@@ -138,8 +138,11 @@ namespace Crossing
             // search per actor or let a refusal poison the next detour.
             var pair=game.View(1).Units.Where(u=>u.Seat==1 && u.Kind==Hull.Worker)
                 .OrderBy(u=>Math.Abs(u.X-x)+Math.Abs(u.Y-y)).ThenBy(u=>u.Id).Take(2).ToArray();
-            Require(pair.Length==2 && pair[0].X==x && pair[0].Y==y &&
-                (pair[1].X!=x || pair[1].Y!=y),"Missing distinct Watch workers in the closed basin");
+            // The role bands moved these two starts south of the original
+            // eight-turn witness above. Keep both exact routes independent
+            // of the planner and of the actors' changing roster IDs.
+            Require(pair.Length==2 && (pair[0].X,pair[0].Y)==(58342,-879100) &&
+                (pair[1].X,pair[1].Y)==(56440,-879100),"Missing distinct Watch workers in the closed basin");
             void March(int gx,int gy,bool reachable)
             {
                 var orders=pair.Select(u=>new Directive(Maneuver.March,u.Id,gx,gy,flags:OrderFlags.Direct)).ToArray();
@@ -158,7 +161,10 @@ namespace Crossing
             }
             March(target.X,target.Y,false);
             March(tx,ty,true);
-            Require(game.DeliveredTurns(pair[0].Id).SequenceEqual(expected),
+            Require(game.DeliveredTurns(pair[0].Id).SequenceEqual(new[]{
+                    (114342,-935100),(140342,-951100),(tx,ty) }) &&
+                game.DeliveredTurns(pair[1].Id).SequenceEqual(new[]{
+                    (110440,-933100),(140440,-951100),(tx,ty) }),
                 "Grouped basin detour changed its ordered turns");
         }
 
@@ -267,17 +273,28 @@ namespace Crossing
             const int x=OriginX-92000;
             var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             var walls=new[] { (x-40,-15,x+40,15), (x-150,-65,x-145,65) };
-            Stack<(int,int)>? Route()=>Battlefield.Route(x-100,0,x+100,0,
+            Stack<(int,int)>? Route(int sx)=>Battlefield.Route(sx,0,x+100,0,
                 null,map,walls,halfX:0,halfY:0);
-            var cold=Route();
-            var filled=Route();
+            // The exact same start can return a completed route without
+            // expanding a corner. Compare that hit, then shift one mm to
+            // exercise the edge table against its own cold reference.
+            int start=x-100,nearby=start-1;
+            var expected=Route(nearby);
+            Battlefield.ColdRoutes();
+            var cold=Route(start);
+            var filled=Route(start);
+            int copies=Battlefield.RouteCopies;
+            var again=Route(start);
+            Require(cold!=null && filled!=null && again!=null && cold.SequenceEqual(filled) &&
+                cold.SequenceEqual(again) && Battlefield.RouteCopies==copies+1,
+                "Repeated start did not reuse its completed route");
             int expanded=0,reused=0;
             Battlefield.RoutingSample=hit=>{ if(hit) reused++; else expanded++; };
             try
             {
-                var hot=Route();
-                Require(cold!=null && filled!=null && hot!=null && cold.SequenceEqual(filled) &&
-                    cold.SequenceEqual(hot) && expanded>0 && expanded<=5 && reused>0,
+                var hot=Route(nearby);
+                Require(expected!=null && hot!=null && expected.SequenceEqual(hot) &&
+                    expanded>0 && expanded<=5 && reused>0,
                     $"Unexpected corner work: {expanded} expansions, {reused} repeated edges");
             }
             finally { Battlefield.RoutingSample=null; }
@@ -350,10 +367,12 @@ namespace Crossing
 
             // Beyond the precision envelope, distinct positive edges can
             // round to zero. Preserve even the original first arrival there.
-            var tiny=new[] { (-8,-3,-1,7), (12,-11,31,7) };
-            var distant=Battlefield.Route(-(double)(1L<<55),0,100,0,
-                null,map,tiny,halfX:0,halfY:0);
-            Require(distant!=null && distant.SequenceEqual(new[] { (4,-19),(100,0) }),
+            // Translate this synthetic ray to dry land. Its off-map
+            // origin exercises the plain box graph, without asking the
+            // survey to support a physical journey of 2^55 millimetres.
+            var tiny=new[] { (x-8,-3,x-1,7), (x+12,-11,x+31,7) };
+            var distant=Battlefield.Route(x-(double)(1L<<55),0,x+100,0,null,map,tiny);
+            Require(distant!=null && distant.SequenceEqual(new[] { (x+4,-19),(x+100,0) }),
                 "Zero-estimate search changed first arrival");
 
             // The same directed edge is clear with one mm of space and
@@ -368,7 +387,7 @@ namespace Crossing
                 var path=Battlefield.Route(axis-100,0,axis+100,0,traffic,owner,boxes,
                     halfX:size,halfY:size);
                 Require(path!=null && path.SequenceEqual(new[] { (axis-28,y), (axis+28,y), (axis+100,0) }),
-                    $"Stale corner clearance at {size} mm, expected y={y}");
+                    $"Stale corner clearance at {axis}, {size} mm, expected y={y}, actual {(path==null ? "denied" : string.Join(",",path))}");
             }
             Check(map,walls,0,-28);
             Check(map,walls,0,28,new() { touching });
@@ -398,7 +417,11 @@ namespace Crossing
             // the same public dimensions has a real orientation. Keep the
             // same broad box so a stale exact edge would remain visible.
             var point=new RidgeSite(0,0,Hull.Base,0,0,0,0);
-            var edited=map.WithSites(new[] { point });
+            // The all-zero site cannot move. Place a real deck across
+            // the river at that coordinate for this private calculation.
+            const int slot=RidgeMap.PassageCount-1;
+            var deck=map.WithGround(RidgeMap.OriginalPassages|(1<<slot),slot,0,map.ClearedMask);
+            var edited=deck.WithSites(new[] { point });
             var boxes=Enumerable.Repeat((-20,-20,20,20),edited.Terrain().Length+1).ToArray();
             boxes[^1]=(-1,-31,1,-28);
             Check(edited,boxes,0,-28,axis:0);
@@ -478,16 +501,25 @@ namespace Crossing
             using var record=Scenario.Record(d,90,30,seed:68231);
             CapacityStart(d);
             int actor=d.SpanFixture(0,Hull.Worker,0,-16000,ore:true);
-            int local=d.SpanFixture(0,Hull.Heavy,0,-24000);
+            // The local control needs a legal four-metre approach outside
+            // the lost bridge, independent of the generated woodland.
+            var map=d.View(0).Layout;
+            int y=map.MainY;
+            const int stride=4000;
+            int start=OriginX-24000;
+            while(start>=OriginX-map.LandMargin &&
+                !(RidgeConvoy.Fits(map,Hull.Heavy,start,y) && RidgeConvoy.Fits(map,Hull.Heavy,start+stride,y) &&
+                  RidgeConvoy.Clear(map,Hull.Heavy,start,y,start+stride,y))) start-=stride;
+            Require(start>=OriginX-map.LandMargin,"Missing a clear local Heavy approach");
+            int local=d.SpanFixture(0,Hull.Heavy,0,start-OriginX);
             int blocker=d.SpanFixture(1,Hull.Patrol,0,18000);
-            int y=d.View(0).Layout.MainY;
             var goal=(X:OriginX+18000,Y:y);
             var journey=new Directive(Maneuver.March,actor,goal.X,goal.Y,flags:OrderFlags.Direct|OrderFlags.Exact);
             var trace=new List<(int Actor,RidgeRouteSignal Result)>();
             d.RouteObserved+=(id,result)=>trace.Add((id,result));
             Require(d.Apply(0,journey) && d.Apply(0,journey) && trace.Contains((actor,Cached)),
                 "Repeated move discarded an active path");
-            March(d,0,local,(OriginX-20000,y));
+            March(d,0,local,(start+stride,y));
             var path=d.KnowledgePath(local);
             Require(!d.Apply(0,new Directive(Maneuver.March,local,OriginX,y+9000)) &&
                 trace.Contains((local,DestinationInvalid)) && d.KnowledgePath(local).SequenceEqual(path),

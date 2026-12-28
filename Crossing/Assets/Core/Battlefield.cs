@@ -436,7 +436,8 @@ namespace Crossing
             // Quantize the cache key, never the route. Four survey tiles
             // cover an ordinary regional formation on either side of a goal.
             // Size affects only reuse. Omitted turns retain a full-map retry.
-            private const int District=4<<RidgeTileRanges.Shift,Reach=District+District/2;
+            internal const int District=4<<RidgeTileRanges.Shift;
+            private const int Reach=District+District/2;
             private int centerX,centerY,radius;
             private ForwardCorners? world;
             internal bool Regional=>world!=null;
@@ -1047,8 +1048,20 @@ namespace Crossing
             }
         }
 
-        // The rescue's two-aperture lane planner cannot route around several
-        // independent obstacles. Search just their corners when a new order arrives.
+        // A detour can be the first graph request on this sight layer.
+        // Publish only static turns. Live traffic and site tangents are
+        // resolved separately for every caller in their original order.
+        private static ForwardCorners? PrepareForward(Duel game,RidgeMap map,RidgeMap.ClearanceLayer layer,
+            int tx,int ty)
+        {
+            int wall=layer.HalfX;
+            if(layer.Forward==null && layer.Boxes.Length>CornerRows.Limit &&
+                map.LandPortals(layer.Boxes,wall,wall,layer)!=null)
+                Resolve(tx,ty,tx,ty,null,map,layer.Boxes,null,wall,wall,null,layer.Index,game,
+                    null,null,layer,primeForward:true);
+            return layer.Forward;
+        }
+
         // Called under the writer's navigation lease. Bind one verified
         // static layer for the whole cut. Stop at the original graph limit
         // and let ordinary forward searches handle oversize surveys.
@@ -1056,11 +1069,7 @@ namespace Crossing
             int tx,int ty,Duel.RouteBatch.Lane scratch)
         {
             int wall=layer.HalfX;
-            if(layer.Forward==null && layer.Boxes.Length>CornerRows.Limit &&
-                map.LandPortals(layer.Boxes,wall,wall,layer)!=null)
-                Resolve(tx,ty,tx,ty,null,map,layer.Boxes,null,wall,wall,null,layer.Index,game,
-                    null,null,layer,primeForward:true);
-            var forward=layer.Forward;
+            var forward=PrepareForward(game,map,layer,tx,ty);
             var table=CornerRows.Get(game,map,layer.Boxes,wall,wall,layer.Grade,forward,tx,ty) ??
                 CornerRows.Get(game,map,layer.Boxes,wall,wall,layer.Grade,forward,tx,ty);
             if(table==null) return null;
@@ -1208,8 +1217,10 @@ namespace Crossing
             // Live traffic can block a site's preferred corner and reveal
             // its two tangents. Rebuild all site turns in the ordinary order.
             // Outside the site section traffic can only remove fixed turns.
-            var fixedTurns=geometry.Length>CornerRows.Limit && walls.Length>geometry.Length &&
-                batch==null && prime==null && !primeForward ? installed?.Forward : null;
+            ForwardCorners? fixedTurns=null;
+            if(geometry.Length>CornerRows.Limit && walls.Length>geometry.Length &&
+                batch==null && prime==null && !primeForward && installed!=null)
+                fixedTurns=game==null ? installed.Forward : PrepareForward(game,oriented!,installed,tx,ty);
             var forward=owner?.Forward;
             var cache=frozen ?? prime ?? (!whole && !primeForward && oriented!=null && piers==null &&
                 (forward==null || CornerRows.WithinReach(x,y,tx,ty))
@@ -1284,11 +1295,24 @@ namespace Crossing
                     Add(pair.B.X,pair.B.Y);
                 }
             }
+            // Each fixed point already passed the static clearance tests.
+            // Integer corners outside the union bounds of the parked boxes
+            // cannot touch any of them, even at the half-mm site tolerance.
+            var parkedBounds=fixedTurns==null ? default : walls[fixedWalls];
+            if(fixedTurns!=null)
+                for(int i=fixedWalls+1;i<walls.Length;++i)
+                {
+                    var w=walls[i];
+                    parkedBounds=(Math.Min(parkedBounds.L,w.L),Math.Min(parkedBounds.T,w.T),
+                        Math.Max(parkedBounds.R,w.R),Math.Max(parkedBounds.B,w.B));
+                }
             void AppendClear(ReadOnlySpan<Turn> fixedPoints)
             {
                 foreach(var point in fixedPoints)
-                    if(Clear(walls,point.X,point.Y,point.X,point.Y,survey:oriented,
-                        halfX:halfX,halfY:halfY,first:fixedWalls)) corners!.Add(point);
+                    if(point.X<parkedBounds.L || point.X>parkedBounds.R ||
+                        point.Y<parkedBounds.T || point.Y>parkedBounds.B ||
+                        Clear(walls,point.X,point.Y,point.X,point.Y,survey:oriented,
+                            halfX:halfX,halfY:halfY,first:fixedWalls)) corners!.Add(point);
             }
             int terrainAt=1,waterAt=0,coastAt=0;
             if(corners==null) RestoredCorners();
@@ -1705,7 +1729,13 @@ namespace Crossing
                 if(cache?.Regional==true) return Retry(startX,startY);
                 if(!limited && !compacted) break;
                 retry=compacted;
-                bound=double.PositiveInfinity;
+                // A short movement can require a long trip around a queue.
+                // Retry on the existing district scale before scanning every
+                // row of a large traffic graph for each reached corner.
+                // The same strict ellipse proof applies. Only a complete
+                // unrestricted search can refuse the request.
+                bound=fixedTurns!=null && bound<CornerRows.District ?
+                    CornerRows.District : double.PositiveInfinity;
             }
             // Clear ground under a straight ray does not guarantee support
             // at an obstacle's tangents. Search the stamped terrain once

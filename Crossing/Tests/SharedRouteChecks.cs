@@ -1254,10 +1254,22 @@ namespace Crossing
             // An organic inlet can leave an unbridged mainland crossing.
             // Use a surveyed detached island, verified independently by
             // the coast's land labels and the worker's actual clearance.
-            const int remote=1257000,remoteY=-1358611;
+            const int nearGoals=2,farGoals=nearGoals+1;
+            (int X,int Y) IslandGoals()
+            {
+                // Select by the survey and footprint alone. The land labels,
+                // order decisions and work counters are checked independently.
+                foreach(var island in map.Coast.Islands)
+                {
+                    int x=(island.L+island.R)/2,centre=(island.T+island.B)/2;
+                    if(x!=local && RidgeConvoy.Clear(map,Hull.Worker,x,centre,x,centre+farGoals-1))
+                        return (x,centre);
+                }
+                throw new InvalidOperationException("Missing supported island goals for closed march");
+            }
+            var (remote,remoteY)=IslandGoals();
             int nodes=game.MarchGraphSize(1,local,y);
             Require(map.FreePlacement && nodes>Battlefield.SmallGraph,$"Closed march geometry {nodes}, {map.FreePlacement}");
-            const int nearGoals=2,farGoals=nearGoals+1;
             for(int i=0;i<farGoals;i++)
                 Require(map.Coast.Disconnected(start,y,remote,remoteY+i) &&
                     RidgeConvoy.Clear(map,Hull.Worker,remote,remoteY+i,remote,remoteY+i),
@@ -3594,15 +3606,30 @@ internal static class SharedRouteChecks
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Route admission");
-        var home=game.View(1).Layout.Home(1);
-        int cx=home.X+16000,cy=home.Y;
-        int worker=game.StageScaleActor(1,Hull.Worker,(cx+6000,cy));
-        game.StageRouteCut(1,cx,cy);
-        Require(game.Navigation.Search.Span.IsEmpty &&
-            game.Apply(1,new Directive(Maneuver.March,worker,cx-6000,cy)) &&
-            !game.Navigation.Search.Span.IsEmpty,"March bypassed its match search columns");
+        // A cliff or tree sends the march through the terrain solver before
+        // the corner search. Only the staged cut should obstruct this lane.
+        var survey=game.View(1).Layout;
+        var home=survey.Home(1);
+        int cy=home.Y;
+        (int Centre,int Start,int Goal) DeliveryLane()
+        {
+            foreach(int side in new[]{1,-1})
+            {
+                int centre=home.X+side*16000,start=centre+side*6000,goal=centre-side*6000;
+                if(RidgeConvoy.Clear(survey,Hull.Worker,start,cy,goal,cy)) return (centre,start,goal);
+            }
+            throw new InvalidOperationException("Missing clear 12 m delivery lane beside the home base");
+        }
+        var lane=DeliveryLane();
+        int worker=game.StageScaleActor(1,Hull.Worker,(lane.Start,cy));
+        var cut=game.StageRouteCut(1,lane.Centre,cy);
+        Require(RidgeConvoy.Fits(cut,Hull.Worker,lane.Start,cy) && RidgeConvoy.Fits(cut,Hull.Worker,lane.Goal,cy) &&
+            !RidgeConvoy.Clear(cut,Hull.Worker,lane.Start,cy,lane.Goal,cy),"Delivery cut must force a legal detour");
+        Require(game.Navigation.Search.Span.IsEmpty,"Match search columns in use before the first march");
+        Require(game.Apply(1,new Directive(Maneuver.March,worker,lane.Goal,cy)),"Delivery march refused");
+        Require(!game.Navigation.Search.Span.IsEmpty,"March bypassed its match search columns");
 
-        game.CheckDeliveryRoutes(worker,(cx-6000,cy));
+        game.CheckDeliveryRoutes(worker,(lane.Goal,cy));
 
         // Populate a second, slalom-shaped graph before binding the actor
         // allocator. Its existing edge words must survive a failed handoff.
@@ -3763,8 +3790,64 @@ internal static class SharedRouteChecks
         var occupied=Query(corner.Y,false);
         Require(fixedPoints.All(p=>!occupied.Turns.Any(t=>t.X==p.X && t.Y==p.Y)),
             "A parked vehicle did not suppress the fixed turn");
-        Require(layer.Forward==null && RidgeConvoy.Plan(board,Hull.Worker,start,0,goal,0)!=null &&
-            layer.Forward!=null,"Traffic published a static graph or the static search failed");
+        // The first match-owned request can meet a parked queue before
+        // any static order has needed this layer. Force a turn outside the
+        // direct ellipse. Compare with a cold unrestricted search, including
+        // its tie order, then close the exit and reopen it on the same list.
+        var queue=new List<Box>{(X-2000,-10000,X+2000,10000)};
+        Path? Around(Duel? owner) => RidgeConvoy.Plan(owner,board,Hull.Worker,start,0,goal,0,queue);
+        var passes=new List<(bool Local,int Count)>();
+        Battlefield.PassSample=(local,count)=>passes.Add((local,count));
+        try
+        {
+            var expected=Around(null);
+            Require(expected is {Count:>1} && passes.Count==2 && passes[0].Local &&
+                !passes[1].Local && layer.Forward==null,$"Expected a cold unrestricted traffic detour, turns={expected?.Count}, passes={string.Join(",",passes)}");
+            int full=passes[1].Count;
+            // A queue two survey tiles deep on either side forces travel
+            // beyond a full district. Get the unrestricted answer before
+            // publishing static turns, independently of the match retry.
+            const int reach=2<<RidgeTileRanges.Shift;
+            var shortQueue=queue[0];
+            Box longQueue=(X-2000,-reach,X+2000,reach);
+            queue[0]=longQueue;
+            passes.Clear();
+            var far=Around(null);
+            Require(far is {Count:>=3} && far.Last()==(goal,0) && far.Any(p=>Math.Abs(p.Y)>reach) &&
+                RidgeStanding.RouteLength(start,0,far)>2*reach && layer.Forward==null &&
+                passes.Count==2 && passes[0].Local && !passes[1].Local,
+                $"Missing a cold route beyond the district, turns={far?.Count}, passes={string.Join(",",passes)}");
+            int farCount=passes[1].Count;
+            queue[0]=shortQueue;
+            passes.Clear();
+            var owner=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            var activeRoute=Around(owner);
+            Require(layer.Forward!=null && activeRoute!=null && activeRoute.SequenceEqual(expected!) &&
+                passes.Count==2 && passes.All(p=>p.Local && p.Count<full),
+                $"A match detour rebuilt the full graph or changed the cold route, turns={activeRoute?.Count}, passes={string.Join(",",passes)}");
+            // Neither local miss can become a refusal. Restore all turns,
+            // including the earlier of two equal-length approaches.
+            queue[0]=longQueue;
+            passes.Clear();
+            var longRoute=Around(owner);
+            Require(longRoute!=null && longRoute.SequenceEqual(far!) && passes.Count==3 &&
+                passes[0].Local && passes[1].Local && !passes[2].Local &&
+                passes[1].Count<farCount && passes[2].Count==farCount,
+                $"Full traffic retry lost the cold route, turns={longRoute?.Count}, passes={string.Join(",",passes)}");
+            Console.WriteLine($"Traffic detour {RidgeStanding.RouteLength(start,0,longRoute!):F2} mm, passes={string.Join(",",passes)}");
+            queue[0]=shortQueue;
+            queue.AddRange(new Box[]{(goal-200,-200,goal+200,-100),(goal-200,100,goal+200,200),
+                (goal-200,-200,goal-100,200),(goal+100,-200,goal+200,200)});
+            passes.Clear();
+            Require(Around(owner)==null && passes.Count>0 && !passes[^1].Local,
+                "A narrowed traffic search settled a refusal");
+            queue.RemoveRange(1,queue.Count-1);
+            Require(Around(owner) is { } reopened && reopened.SequenceEqual(expected!),
+                "Leaving traffic failed to restore the cold route");
+        }
+        finally { Battlefield.PassSample=null; }
+        Require(RidgeConvoy.Plan(board,Hull.Worker,start,0,goal,0)!=null &&
+            layer.Forward!=null,"Static search failed after a traffic detour");
         var active=Query(corner.Y,true);
         Require(active.Turns.SequenceEqual(occupied.Turns) && active.Route.SequenceEqual(occupied.Route),
             "A fixed turn survived a new parked exclusion");
