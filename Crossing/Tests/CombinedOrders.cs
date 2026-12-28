@@ -12,79 +12,133 @@ namespace Crossing
         // crew and current contacts. Only the negative checks reuse a lost contact.
         internal static void CombinedOrders()
         {
-            var d = Match();
-            var m = d.View(0).Layout;
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
+            var m = d.View(0).Layout.ForDeployment();
             var c = d.View(0).Config;
             int[] seats = { 0, 1 };
             int[] builder = new int[2], raider = new int[2], depot = new int[2], guard = new int[2];
             int[] enemyPost = new int[2], threat = new int[2], rareBefore = new int[2];
-            int[] front = seats.Select(s => Enumerable.Range(0, PadCount).Single(p =>
-                Owner(p) == s && Structure(p) == Hull.Depot && m.Pad(p) == m.Expansion(s))).ToArray();
-            int[] seam = seats.Select(s => Enumerable.Range(0, SiteCount).Single(n =>
-                (m.Site(n).X, m.Site(n).Y) == m.Rare(s))).ToArray();
-            int Sign(int s) => Math.Sign(m.Expansion(s).X - OriginX);
-            (int X, int Y) Mouth(int s) => (OriginX + Sign(s) * Bank, s == 0 ? m.MainY : m.BypassY);
-            (int X, int Y) Lookout(int s)
+            // The public seams define the drill. Find a supported receiving
+            // face, a flank door for the trained guard and a clear firing lane
+            // before either crew deploys. Never use a hidden actor to pick a goal.
+            (RidgeSite Site, int Seam, (int X, int Y) Post, (int X, int Y) Aim, (int X, int Y) Rear) Front(int bank)
             {
-                var site = m.Expansion(1 - s);
-                // Overlook the public apron from the corresponding bridge approach.
-                return (site.X + Sign(s) * (c.Reach(Hull.Patrol) - 1200), site.Y + (s == 0 ? 3500 : -3500));
+                int pitch = RidgeMap.ReliefPitch, range = c.Range(Hull.Patrol), reach = range + c.Sight(Hull.Patrol);
+                // Compare every active share at the same distance before widening
+                // the search. A distant first seam can exhaust the drill's haul time.
+                for (int row = 0; row <= RidgeHomestead.Radius / pitch; row++)
+                for (int node = Mine(bank) + 1; node < m.DrySites; node++)
+                {
+                    if (m.CoastNode(node) || RidgeMap.ReserveBase(node) != Mine(bank) + 1 || !m.Active(c, node)) continue;
+                    var source = m.PickupAt(node, SlotCount / 2);
+                    for (int i = 0; i <= 2 * row; i++)
+                    {
+                        int column = (i + 1) / 2 * (i % 2 == 0 ? 1 : -1);
+                        var site = RidgeSiting.Site(m, 0, bank, Hull.Depot, source.X + column * pitch,
+                            source.Y + m.Scale.Site(Hull.Depot).HalfY + 2 * Clearance + row * pitch);
+                        var door = site.Delivery(SlotCount / 2, true);
+                        if (!m.Fits(site) || !RidgeSiting.WorkFaces(m, site).Any() ||
+                            !RidgeConvoy.Clear(m, Hull.Worker, source.X, source.Y, door.X, door.Y)) continue;
+                        // Use an offset door to leave the centre line clear for the probe.
+                        var home = m.Home(bank);
+                        for (int index = 0; index < RidgeSite.ExitCount; index++)
+                        {
+                            var point = RidgeConvoy.Door(site, Hull.Patrol, index);
+                            if (point.X == site.X || point.Y == site.Y || point.Y < site.Y - site.LocalHalfY) continue;
+                            int dx = Math.Abs(point.X - site.X) > site.LocalHalfX ? Math.Sign(point.X - site.X) : 0;
+                            int dy = dx == 0 ? 1 : 0;
+                            int x = site.X + dx * site.LocalHalfX, y = site.Y + dy * site.LocalHalfY;
+                            if ((x - home.X) * dx + (y - home.Y) * dy <= 0) continue;
+                            var aim = (X: x + dx * (range / 2), Y: y + dy * (range / 2));
+                            var rear = (X: x + dx * reach, Y: y + dy * reach);
+                            if (!RidgeConvoy.Fits(m, Hull.Patrol, point.X, point.Y) ||
+                                !RidgeConvoy.Clear(m, Hull.Patrol, aim.X, aim.Y, rear.X, rear.Y) ||
+                                !m.FireLine(aim.X, aim.Y, x, y) || !m.FireLine(point.X, point.Y, aim.X, aim.Y)) continue;
+                            return (site, node, point, aim, rear);
+                        }
+                    }
+                }
+                throw new InvalidOperationException($"No supported combined drill on bank {bank} of {m.Code}");
             }
+            var sites = seats.Select(Front).ToArray();
+            (int X, int Y) Lookout(int s) => sites[1 - s].Aim;
+            (int X, int Y) Withdraw(int s) => sites[1 - s].Rear;
+            foreach (int s in seats)
+            {
+                builder[s] = Own(d, s, Hull.Worker).Id;
+                raider[s] = Own(d, s, Hull.Patrol).Id;
+                var from = Withdraw(s);
+                var pickup = m.PickupAt(sites[s].Seam, SlotCount / 2);
+                Scenario.Order(d, s, new Directive(Maneuver.FoundHome, builder[s], pickup.X, pickup.Y, flags: OrderFlags.Exact));
+                Scenario.Order(d, s, new Directive(Maneuver.FoundHome, raider[s], from.X, from.Y, flags: OrderFlags.Exact));
+            }
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Combined deployment");
             Contact Owned(DuelView v, int id) => v.Units.Single(u => u.Seat == v.Seat && u.Id == id);
-            // Avoid allocating two full snapshots every tick of a long worker march.
+            // Check both seats on every pass. Otherwise a first kill can
+            // age out of one seat's history while the other is still firing.
             void Both(string phase, int budget, Func<int, DuelView, bool> done)
             {
                 int end = d.Tick + budget;
                 while (true)
                 {
-                    int pending = Array.FindIndex(seats, s => !done(s, d.View(s)));
+                    int pending = -1;
+                    foreach (int seat in seats) if (!done(seat, d.View(seat))) pending = seat;
                     if (pending < 0) return;
-                    Require(d.Tick < end && d.Winner < 0, $"combined {phase} seat {pending} stalled at tick {d.Tick}");
+                    if (d.Tick >= end || d.Winner >= 0 || d.Paused)
+                        throw Scenario.Timeout(d, $"combined {phase} seat {pending}");
                     Advance(d, Math.Min(Duel.Rate / 3, end - d.Tick));
                 }
             }
-            int road = Duel.Rate * (m.Margin / Math.Min(c.Speed(Hull.Worker, Side.FarShore),
-                c.Speed(Hull.Worker, Side.Custodians)) + 35);
+            int road = 2 * RidgeHomestead.Radius * Duel.Rate / seats.Min(s => d.MarchSpeed(builder[s]));
+            int cycle = c.GatherTicks + road;
+            int patrol = (c.Range(Hull.Patrol) + c.Sight(Hull.Patrol)) * Duel.Rate / seats.Min(s => d.MarchSpeed(raider[s]));
             const int branch = 1;
             foreach (int s in seats)
             {
                 var v = d.View(s);
-                var crew = v.Units.Where(u => u.Seat == s && u.Kind == Hull.Worker)
-                    .OrderBy(u => Math.Abs(u.X - OriginX)).ToArray();
-                builder[s] = crew[0].Id;
-                int lane = Mouth(s).Y;
-                raider[s] = v.Units.Where(u => u.Seat == s && u.Kind == Hull.Patrol)
-                    .OrderBy(u => Math.Abs(u.Y - lane)).First().Id;
-                Require(v.Stock < c.Price(Hull.Depot) && v.Delivered == 0 &&
-                    !d.Apply(s, new Directive(Maneuver.Build, builder[s], front[s], (int)Hull.Depot)),
+                var site = sites[s].Site;
+                RidgeSiting.Probe(v, builder[s], Hull.Depot, site.X, site.Y, 0, out var reason);
+                Require(v.Stock < c.Price(Hull.Depot) && v.Delivered == 0 && reason == RidgeReason.Budget &&
+                    !d.Apply(s, new Directive(Maneuver.PlaceDepot, builder[s], site.X, site.Y)),
                     $"seat {s} could expand before any income");
-                foreach (var worker in crew) Order(d, s, Maneuver.Gather, worker.Id, HomeNode(v.HomePad));
+                Order(d, s, Maneuver.Found, 0, (int)WorksAction.Commission);
+                foreach (var worker in v.Units.Where(u => u.Seat == s && u.Kind == Hull.Worker && u.Id != builder[s]))
+                    Order(d, s, Maneuver.Gather, worker.Id, HomeNode(v.HomePad));
                 Order(d, s, Maneuver.Stance, raider[s], (int)FirePolicy.Hold);
-                March(d, s, raider[s], Mouth(s));
             }
-            Both("first deliveries", 3 * c.GatherTicks, (s, v) => v.Stock >= c.Price(Hull.Depot));
+            int batch = (c.StartingWorkers - 1) * c.Load(false); // One builder per forward site.
+            int trips = (c.Price(Hull.Depot) - c.StartAlloy + batch - 1) / batch;
+            Both("first deliveries", c.WorksSeat + trips * cycle, (s, v) =>
+                v.HomeWorks.Online && v.Stock >= c.Price(Hull.Depot));
             foreach (int s in seats)
             {
                 var v = d.View(s);
                 Require(v.Stock == c.StartAlloy + v.Delivered && Owned(v, builder[s]).Cargo == 0,
                     $"seat {s} unpaid or duplicate home load");
-                Order(d, s, Maneuver.Build, builder[s], front[s], (int)Hull.Depot);
+                Order(d, s, Maneuver.PlaceDepot, builder[s], sites[s].Site.X, sites[s].Site.Y);
                 Require(d.View(s).Stock == v.Stock - c.Price(Hull.Depot), $"seat {s} missing depot payment");
             }
             Both("front works", road + c.Duration(Hull.Depot), (s, v) =>
-                At(Owned(v, raider[s]), Mouth(s)) && v.Units.Any(u => u.Seat == s && u.Kind == Hull.Depot &&
-                    u.Pad == front[s] && u.BuildTicks == 0));
+                At(Owned(v, raider[s]), Withdraw(s)) && v.Units.Any(u => u.Seat == s && u.Kind == Hull.Depot &&
+                    u.X == sites[s].Site.X && u.Y == sites[s].Site.Y && u.BuildTicks == 0));
             foreach (int s in seats)
             {
                 var v = d.View(s);
                 depot[s] = Own(d, s, Hull.Depot).Id;
-                Require(v.DeliveredRare == 0 && v.Observed(seam[s]) && v.Remaining[seam[s]] > 0 &&
+                Require(v.DeliveredRare == 0 && v.Observed(sites[s].Seam) && v.Remaining[sites[s].Seam] > 0 &&
                     !d.Apply(s, new Directive(Maneuver.Research, depot[s], branch)),
                     $"seat {s} missing rare sight or premature doctrine");
-                Order(d, s, Maneuver.Gather, builder[s], seam[s]);
+                Order(d, s, Maneuver.Gather, builder[s], sites[s].Seam);
             }
+            // Reserve actual ore for the raid and recovery. The fast receiver
+            // can otherwise drain its entire share during the other seat's study.
             Both("rare return", 90 * Duel.Rate, (s, v) =>
-                RidgeAdvance.CanStudy(v, Owned(v, depot[s]), branch));
+            {
+                if (v.DeliveredRare >= c.RequiredRare(branch) && v.Rare >= c.ProjectRare(branch) &&
+                    Owned(v, builder[s]).State == Work.Gather)
+                    Order(d, s, Maneuver.Stop, builder[s]);
+                return RidgeAdvance.CanStudy(v, Owned(v, depot[s]), branch);
+            });
             foreach (int s in seats)
             {
                 var v = d.View(s);
@@ -101,18 +155,22 @@ namespace Crossing
                 var v = d.View(s);
                 Require(v.Doctrine == branch && !d.Apply(s, new Directive(Maneuver.Research, depot[s], 2)),
                     $"seat {s} doctrine did not commit");
-                var post = m.ExitAt(front[s], 0);
-                Order(d, s, Maneuver.Rally, depot[s], post.X, post.Y);
+                Order(d, s, Maneuver.Rally, depot[s], sites[s].Post.X, sites[s].Post.Y);
                 Order(d, s, Maneuver.Train, depot[s], (int)Hull.Patrol);
                 Require(d.View(s).Stock == v.Stock - c.Price(Hull.Patrol), $"seat {s} unpaid guard");
             }
-            Advance(d, c.Duration(Hull.Patrol) + c.DeployTicks);
+            Both("guard rally", c.Duration(Hull.Patrol) + c.DeployTicks + road, (s, v) =>
+                v.Units.Any(u => u.Seat == s && u.Kind == Hull.Patrol && At(u, sites[s].Post)));
             foreach (int s in seats)
             {
                 var v = d.View(s);
-                guard[s] = v.Units.Single(u => u.Seat == s && u.Kind == Hull.Patrol && At(u, m.ExitAt(front[s], 0))).Id;
+                guard[s] = v.Units.Single(u => u.Seat == s && u.Kind == Hull.Patrol && At(u, sites[s].Post)).Id;
                 Order(d, s, Maneuver.Stance, guard[s], (int)FirePolicy.Hold);
                 rareBefore[s] = v.DeliveredRare;
+                // Commit this occupied route explicitly. A delegated worker
+                // can legitimately stop when the hostile patrol appears.
+                Scenario.Order(d, s, new Directive(Maneuver.Gather, builder[s], sites[s].Seam, flags: OrderFlags.Direct));
+                Require(Actor(d, s, builder[s]).Flags == OrderFlags.Direct, $"seat {s} lost supply commitment");
             }
 
             // A probe inflicts one hit, then breaks contact. No firing on memory.
@@ -120,36 +178,53 @@ namespace Crossing
             for (int wave = 0; wave < 2; wave++)
             {
                 foreach (int s in seats) March(d, s, raider[s], Lookout(s));
-                Both("crossing", 45 * Duel.Rate, (s, v) => At(Owned(v, raider[s]), Lookout(s)));
+                Both("raid approach", patrol, (s, v) => At(Owned(v, raider[s]), Lookout(s)));
                 foreach (int s in seats)
                 {
                     var v = d.View(s);
-                    var site = v.Units.Single(u => u.Seat != s && u.Kind == Hull.Depot && u.Pad == front[1 - s]);
+                    var target = sites[1 - s].Site;
+                    var site = v.Units.Single(u => u.Seat != s && u.Kind == Hull.Depot && At(u, (target.X, target.Y)));
                     enemyPost[s] = site.Id;
                     Order(d, s, Maneuver.Attack, raider[s], site.Id);
                 }
-                d.Step();
+                int fire = d.Tick;
+                Both("depot hit", RidgeFlightPath.LongestLife + 1, (s, v) => v.Events.Any(e =>
+                    e.Tick > fire && e.Phase == RidgeEventPhase.Impact && e.Target == depot[s] && e.Damage > 0));
                 foreach (int s in seats)
                 {
                     var v = d.View(s);
-                    var hit = v.Events.Single(e => e.Tick == v.Tick && e.Target == depot[s] && e.Damage > 0);
-                    threat[s] = v.Units.Single(u => u.Seat != s && u.Kind == Hull.Patrol && u.Id == hit.Source).Id;
+                    var hit = v.Events.Single(e => e.Tick > fire && e.Phase == RidgeEventPhase.Impact &&
+                        e.Target == depot[s] && e.Damage > 0);
+                    // Impacts are anonymous. Only the same observer’s linked
+                    // launch and a still-visible shooter authorize a response.
+                    var shot = v.Events.Single(e => e.Serial == hit.LaunchSerial && e.Phase == RidgeEventPhase.Launch);
+                    threat[s] = v.Units.Single(u => u.Seat != s && u.Kind == Hull.Patrol && u.Id == shot.Source).Id;
+                    Require(shot.Tick > fire && shot.Tick < hit.Tick &&
+                        GuardTrace(v, threat[s], depot[s], shot.Serial).Serial == hit.Serial,
+                        $"seat {s} missing depot strike launch");
                     Require(Owned(v, guard[s]).Fire == FirePolicy.Hold && Owned(v, depot[s]).Health < Owned(v, depot[s]).Maximum,
                         $"seat {s} guard stance or site damage");
-                    if (wave == 0) March(d, s, raider[s], Mouth(s));
+                    if (wave == 0) March(d, s, raider[s], Withdraw(s));
                     else Order(d, s, Maneuver.Attack, guard[s], threat[s]);
                 }
                 if (wave != 0) break;
-                Both("withdrawal", 45 * Duel.Rate, (s, v) => At(Owned(v, raider[s]), Mouth(s)));
+                Both("withdrawal", patrol, (s, v) => At(Owned(v, raider[s]), Withdraw(s)));
                 foreach (int s in seats)
                     Require(d.View(s).Units.All(u => u.Id != threat[s] && u.Id != enemyPost[s]) &&
                         !d.Apply(s, new Directive(Maneuver.Attack, guard[s], threat[s])) &&
                         !d.Apply(s, new Directive(Maneuver.Attack, raider[s], enemyPost[s])),
                         $"seat {s} stale focus through fog");
             }
-            int shots = 1 + c.Hits(Hull.Patrol) / c.Damage(Hull.Patrol);
-            Both("counterfire", shots * c.Period(Hull.Patrol), (s, v) => v.Events.Any(e =>
-                e.Source == guard[s] && e.Target == threat[s] && e.Lethal));
+            int shots = c.Hits(Hull.Patrol); // Hull protection can reduce a hit to one point.
+            bool[] defeated = new bool[seats.Length];
+            Both("counterfire", shots * c.Period(Hull.Patrol) + RidgeFlightPath.LongestLife, (s, v) =>
+            {
+                if (defeated[s]) return true;
+                foreach (var e in v.Events)
+                    if (e.Phase == RidgeEventPhase.Impact && e.Target == threat[s] && e.Lethal)
+                        defeated[s] = GuardTrace(v, guard[s], threat[s], e.LaunchSerial).Serial == e.Serial;
+                return defeated[s];
+            });
             foreach (int s in seats)
             {
                 var v = d.View(s);
@@ -165,8 +240,8 @@ namespace Crossing
                 var v = d.View(s);
                 var works = Owned(v, depot[s]);
                 int damage = works.Maximum - works.Health;
-                Require(damage > c.RepairAmount && Owned(v, builder[s]).Cargo == 0 &&
-                    Enumerable.Range(0, SlotCount).Any(i => At(Owned(v, builder[s]), m.DeliveryAt(front[s], i, true))),
+                var carrier = Owned(v, builder[s]);
+                Require(damage > c.RepairAmount && carrier.Cargo == 0 && SupplyFace(works, (carrier.X, carrier.Y)),
                     $"seat {s} missing damage or remote return");
                 Order(d, s, Maneuver.Repair, builder[s], works.Id);
                 int patches = (damage + c.RepairAmount - 1) / c.RepairAmount;
@@ -176,7 +251,7 @@ namespace Crossing
                 Require(end.Stock - end.Delivered == v.Stock - v.Delivered - patches * c.RepairCost &&
                     end.Events.Any(e => e.Tick == end.Tick && e.Source == builder[s] && e.Target == works.Id && e.Repaired > 0) &&
                     end.Winner < 0, $"seat {s} service charge, repair event or unexpected end");
-                Order(d, s, Maneuver.Gather, builder[s], seam[s]);
+                Order(d, s, Maneuver.Gather, builder[s], sites[s].Seam);
                 Until(d, 25 * Duel.Rate, () => d.View(s).DeliveredRare > end.DeliveredRare, $"seat {s} failed restart");
                 Console.WriteLine($"PASS combined {v.Own} seat {s}: paid works, {RidgeAdvance.Name(v.Own, branch)}, " +
                     $"lost sight, guard {guard[s]} countered {threat[s]}, repaired {damage} HP in {patches} patches, rare resumed");
