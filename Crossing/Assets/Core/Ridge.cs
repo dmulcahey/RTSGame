@@ -1445,7 +1445,8 @@ namespace Crossing
         // A waiting unit holds its footprint. Keep the same passing side through
         // contact. Opposite directions naturally take opposite sides head-on.
         private bool Pass(Unit u, Unit other, double vx, double vy, double step,
-            ReadOnlySpan<(double X,double Y)> before,ref CandidateGrid.SweepMask mask,int marchIndex,in TravelBlockers blockers)
+            ReadOnlySpan<(double X,double Y)> before,ref CandidateGrid.SweepMask mask,int marchIndex,in TravelBlockers blockers,
+            bool covered)
         {
             double nx = u.X - other.X, ny = u.Y - other.Y;
             double length = Math.Sqrt(nx * nx + ny * ny);
@@ -1481,8 +1482,14 @@ namespace Crossing
                 double y = u.Y + turn * nx * step / length;
                 // A tangent is a temporary diversion. A large hull may fit
                 // straight into a slot it cannot turn out of on the next tick.
-                if (!Walkable(u, x, y) ||
-                    RidgeConvoy.Large(u.Kind) && !CurrentPassages.TurnClear(u.Kind,x,y,x,y) ||
+                // The matched proposal proved the entire sealed rectangle
+                // clear, including this unchanged start. Only reuse terrain
+                // for a tangent still inside it. Always resolve live traffic.
+                bool large=RidgeConvoy.Large(u.Kind);
+                bool clear=covered && !large && blockers.Kinds.Read(candidates!,marchIndex).Contains(x,y);
+                CheckPassingGround(u,marchIndex,x,y,covered,clear);
+                if (!clear && !Walkable(u,x,y) ||
+                    large && !CurrentPassages.TurnClear(u.Kind,x,y,x,y) ||
                     Conflict(u,x,y,ref mask,before,marchIndex,blockers:in blockers) != null)
                 {
                     // At a rail, let the oncoming mover take the open side.
@@ -1902,6 +1909,7 @@ namespace Crossing
         private readonly PhaseColumn<(double X,double Y)> travelOrigins=new(ColumnUse.Movement);
         private MarchBatch? marchBatch;
 
+        partial void CheckPassingGround(Unit u,int slot,double x,double y,bool covered,bool clear);
         partial void CountClearStep(CandidateGrid grid);
         partial void CountForward(CandidateGrid grid,bool endpoint);
 
@@ -2011,7 +2019,7 @@ namespace Crossing
                 // queue forever behind a slow or stationary convoy.
                 if (!Waiting(blocker) && u.Stalled < Rate / 2 &&
                     vx * (blocker.TargetX - blocker.X) + vy * (blocker.TargetY - blocker.Y) > 0) return false;
-                bool passed=Pass(u,blocker,vx,vy,speed,before,ref mask,rank,in blockers);
+                bool passed=Pass(u,blocker,vx,vy,speed,before,ref mask,rank,in blockers,covered);
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 if(candidates?.Ready(this,RidgePhase.Travel)==true)
                 {

@@ -1336,6 +1336,24 @@ namespace Crossing
             CheckBufferedTravel(x,y,step);
         }
 
+        // Only the opposing-files control repeats each claimed proof
+        // against the full physical sweep and the sealed route bounds.
+        internal bool AuditPassingGround;
+        internal int PassingProofs,PassingEscapes;
+        partial void CheckPassingGround(Unit u,int slot,double x,double y,bool covered,bool clear)
+        {
+            if(!AuditPassingGround) return;
+            if(!clear)
+            {
+                if(covered && !RidgeConvoy.Large(u.Kind)) ++PassingEscapes;
+                return;
+            }
+            if(!covered || candidates==null || !candidates.OnRoute(slot,u.Kind,(u.X,u.Y),x,y) ||
+                !CurrentPassages.TurnClear(u.Kind,u.X,u.Y,x,y))
+                throw new InvalidOperationException($"Unproved passing tangent for {u.Id} at {Tick}");
+            ++PassingProofs;
+        }
+
         // After a sidestep, the next turn can continue on either side.
         // Cover a stride and one reuse. A farther move must
         // still invalidate the list before the next actor reads occupancy.
@@ -3830,6 +3848,7 @@ namespace Crossing
             Require(start.Staged && count>=Duel.IndexedRoster,"Missing staged Scout crossing");
             var direct=start.Fork(game.Tick);
             direct.UseCandidateScans(blockers:true,shooters:true);
+            game.AuditPassingGround=direct.AuditPassingGround=true;
             long hits=0,changed=0,queries=0,clipped=0,visits=0,sweeps=0,passed=0,second=0,blocked=0,attempts=0;
             // Independent seat streams on each side of the comparison.
             // Cold-decode the first full packet per feed. Subsequent reads
@@ -3867,6 +3886,9 @@ namespace Crossing
                 sweeps>0 && passed<attempts && attempts<=blocked,
                 "Opposing files never exercised both tangents and a fresh sweep");
             Require(game.TravelBorrowed>0 && direct.TravelBorrowed==0,"Opposing files missed live and direct controls");
+            Require(game.PassingProofs>0 && game.PassingEscapes>0 &&
+                direct.PassingProofs==0 && direct.PassingEscapes==0,
+                "Opposing files missed a covered or out-of-bounds passing tangent");
             Console.WriteLine($"Borrowed travel queries={game.TravelBorrowed} direct={direct.TravelBorrowed}");
             Require(game.RoundedSkipped>0 && game.RoundedExecuted>0 && direct.RoundedSkipped==0 && direct.RoundedExecuted>0,
                 "Missing filtered and unfiltered rounded collision paths");
