@@ -7,11 +7,14 @@ eligible neighbors. No engine, actual job registry or existing scratch trees.
 """
 from contextlib import nullcontext
 import fcntl
+import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -827,6 +830,9 @@ class Ownership(unittest.TestCase):
         player = 'Library/PlayerDataCache/OSXUniversal2/'
         bundle = 'a'*32+'.bundle'
         symbols = 'Library/BurstCache/JIT/'+bundle+'.dSYM/Contents/Resources/DWARF/'
+        splash = 'Library/SplashScreenCache/d6/d6'+'4'*30
+        compile_dir = 'Library/Bee/artifacts/200b0aE.dag/'
+        nuget = 'Builds/Tools/.local/share/NuGet/http-cache/'+'a'*40+'$ps:_api.nuget.org_v3_index.json/'
         retained = ('Builds/Tools/native-host.json', 'Builds/Tools/scale-verified.json',
                     'Builds/Diagnostics/paired-draws.txt', 'Builds/Preflight/Release/checks/result.json',
                     'Builds/Diagnostics/unknown.bin', 'Temp/local.cs', 'Temp/screenshot.png',
@@ -840,7 +846,14 @@ class Ownership(unittest.TestCase):
                     nested+'Assets/Edited.cs', nested+'Logs/import.log', nested+'Library/LastBuild.buildreport',
                     backup+'il2cppOutput/artist.cpp', 'Builds/Host/CrossingServer.log',
                     'Library/ShaderCache/shader/local/00/notes.bin',
-                    bee+'il2cppOutput/cpp/local.cpp', symbols+'other.bundle')
+                    bee+'il2cppOutput/cpp/local.cpp', symbols+'other.bundle', splash+'.png',
+                    splash.replace('/d6/', '/cc/'), 'Library/Bee/repair.dag_derived',
+                    'Library/Bee/buildreport.json', 'Library/Bee/tundra.log.json',
+                    bee+'HashCache/local.json',
+                    'Library/Bee/CachedNodeOutput/'+32*'a'+'_notes', 'Library/ShaderCache/vfx/Foo/00/custom.bin',
+                    'Library/PackageManager/Cache/index-v5/00/00/notes', 'Library/BurstCache/local.hash',
+                    compile_dir+'local.rsp', 'Library/Bee/MyProject.rsp', nuget+'other.dat',
+                    'Library/PackageManager/projectResolution.json', 'Library/PackageManager/ProjectCache.bak')
         products = ('Library/ArtifactDB', 'Library/DataStore/UDSData_0.bin',
                     database+'Editor/TypeDb-All.json', database+'Player/TypeDb-All.json',
                     database+'Player/RuntimeInitializeOnLoads.json', nested+database+'Editor/TypeDb-All.json',
@@ -851,13 +864,23 @@ class Ownership(unittest.TestCase):
                     hashed+'.bhc', nested+hashed+'.bhc', nested+'Library/DataStore/UDSData_0.bin',
                     'Library/ShaderCache/shader/Foliage/00/'+'a'*32+'.bin',
                     bee+'as3cq/GameAssembly.dylib.unsigned', symbols+bundle,
+                    bee+'HashCache/The Crossing.app-96ff120c.json',
                     bee+'il2cppOutput/cpp/Assembly-CSharp__17.cpp',
                     bee+'as3cq/Data/Metadata/global-metadata.dat',
                     bee+'il2cppOutput/data/Metadata/global-metadata.dat',
                     bee+'as3cq/GameAssembly.dSYM/Contents/Resources/Relocations/aarch64/GameAssembly.dylib.yml',
                     backup+'GameAssembly.dSYM/Contents/Resources/DWARF/GameAssembly.dylib',
                     backup+'il2cppOutput/Assembly-CSharp__17.cpp', 'Builds/Host/CrossingServer',
-                    'Builds/Preflight/Release/checks/artifacts/Checks.dll')
+                    'Builds/Preflight/Release/checks/artifacts/Checks.dll', splash, nested+splash,
+                    'Library/Bee/200b0aE.dag_derived', 'Library/Bee/Playerda213009.dag_fsmtime',
+                    'Library/Bee/200b0aP.dag.outputdata', 'Library/Bee/tundra.scancache',
+                    'Library/Bee/CachedNodeOutput/'+32*'a'+'_out', 'Library/ShaderCache/vfx/Foo/00/'+32*'b'+'.bin',
+                    'Library/BurstCache/AotSettings_StandaloneOSX.hash', 'Library/ShaderCache/EditorEncounteredVariants',
+                    'Library/PackageManager/Cache/index-v5/00/00/'+60*'c',
+                    'Library/PackageManager/Cache/content-v2/sha512/00/00/'+124*'d',
+                    compile_dir+'Assembly-CSharp-Editor.rsp2', compile_dir+'Unity.Collections.dll.mvfrm.rsp',
+                    'Library/PackageManager/ProjectCache', 'Library/PackageManager/ProjectCache.md5',
+                    nuget+'repository_signatures_5.0.0.dat', nuget+'service_index.dat')
         for name in retained + products:
             path = self.dest/'Crossing'/name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -886,6 +909,10 @@ class Ownership(unittest.TestCase):
                 origin.parent.mkdir(parents=True, exist_ok=True)
                 origin.write_text('original' if name == 'edited.cs' else name)
         seal['files'][key+'sealed.png'] = ws.sha(self.dest/(key+'sealed.png'))
+        module = 'com.unity.modules.uielements/package.json'
+        for copy in (self.dest/'Crossing/Library/PackageCache'/module, packages/module):
+            copy.parent.mkdir(parents=True, exist_ok=True)
+            copy.write_text('stock')
         entries = life._inventory(self.dest)[0]
         with mock.patch.object(life, '_builtin_packages', return_value=None):
             fallback = life._selection(self.dest, seal, entries, {})
@@ -893,9 +920,70 @@ class Ownership(unittest.TestCase):
         with mock.patch.object(life, '_builtin_packages', return_value=packages) as resolve:
             selected = life._selection(self.dest, seal, entries, {})
             resolve.assert_called_once_with(self.dest)
-        self.assertEqual(set(fallback)-set(selected), {key+'stock.png'})
+        self.assertEqual(set(fallback)-set(selected), {key+'stock.png', 'Crossing/Library/PackageCache/'+module})
         for name in ('edited.cs', 'local.cs', 'local.pdb', 'sealed.png'):
             self.assertEqual(selected[key+name], ws.sha(self.dest/(key+name)))
+
+    def test_registry_package_requires_sealed_pin_and_matching_installed_tarball(self):
+        # Editor package storage can change. Missing proof must retain the file.
+        # The lifecycle owner compares each installed tarball once per selection.
+        self.create()
+        package = 'com.unity.searcher'
+        builtin = self.directory/'BuiltInPackages'
+        offered = self.directory/'Editor'/f'{package}-4.9.5.tgz'
+        legal = ('LICENSE.md', 'Third Party Notices.md', 'copyright.txt', 'COPYING', 'Licences/data.meta',
+                 'CREDITS.md', 'AUTHORS', 'Docs/LEGAL.txt', 'TERMS.md', 'CREDITS.md.meta', 'AUTHORS.meta',
+                 'Docs/LEGAL.txt.meta', 'TERMS.md.meta')
+        ordinary = ('stock.cs', 'Authoring.cs', 'Authors.cs', 'TermsPanel.cs', 'MyCredits.md')
+        offered.parent.mkdir()
+        with tarfile.open(offered, 'w:gz') as stream:
+            for name in ordinary + ('edited.cs', 'sealed.cs') + legal:
+                entry = tarfile.TarInfo('package/'+name)
+                entry.size = len(name)
+                stream.addfile(entry, io.BytesIO(name.encode()))
+        fp = hashlib.sha1(offered.read_bytes(), usedforsecurity=False).hexdigest()
+        prefix = 'Crossing/Library/PackageCache/'+package+'@'+fp[:12]+'/'
+        for name in ordinary + ('edited.cs', 'local.cs', 'sealed.cs') + legal:
+            path = self.dest/(prefix+name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('different' if name == 'edited.cs' else name)
+        pin = 'Crossing/Packages/packages-lock.json'
+        resolution = 'Crossing/Library/PackageManager/projectResolution.json'
+        for key, data in [
+                (pin, dict(dependencies={package: dict(version='4.9.5', source='registry',
+                                                       url='https://packages.unity.com')})),
+                (resolution, dict(outputs={package+'@4.9.5': dict(name=package, source='registry',
+                    version='4.9.5', fingerprint=fp, resolvedPath=str(self.dest/prefix))}))]:
+            (self.dest/key).parent.mkdir(parents=True, exist_ok=True)
+            (self.dest/key).write_text(json.dumps(data))
+        seal = json.loads((self.dest/ws.SEAL).read_bytes())
+        for k in (pin, prefix+'sealed.cs'):
+            seal['files'][k] = ws.sha(self.dest/k)
+        entries = life._inventory(self.dest)[0]
+        self.enterContext(mock.patch.object(life, '_builtin_packages', return_value=builtin))
+        self.enterContext(mock.patch.object(Path, 'home', return_value=self.directory))
+        def selected():
+            return life._selection(self.dest, seal, entries, {})
+        selected_files = selected()
+        for name in ordinary + legal:
+            self.assertNotIn(prefix+name, selected_files)
+        for name in ('edited.cs', 'local.cs', 'sealed.cs'):
+            self.assertIn(prefix+name, selected_files)
+        original = offered.read_bytes()
+        offered.write_bytes(b'unverified')
+        self.assertIn(prefix+'stock.cs', selected())
+        cache = self.directory/'Library/Caches/Unity/upm/db/content-v2/sha1'/fp[:2]/fp[2:4]/fp[4:]
+        cache.parent.mkdir(parents=True)
+        offered.unlink()
+        cache.write_bytes(original)
+        self.assertEqual(selected(), selected_files | {prefix+k: ws.sha(self.dest/(prefix+k)) for k in legal})
+        original_pin = seal['files'][pin]
+        seal['files'][pin] = '0'*64
+        reviewed = life._selection(self.dest, seal, entries, {pin: original_pin})
+        self.assertIn(prefix+'stock.cs', reviewed)
+        seal['files'][pin] = original_pin
+        (self.dest/resolution).write_text('{}')
+        self.assertIn(prefix+'stock.cs', selected())
 
     def test_sealed_launcher_defers_until_owning_checkout(self):
         self.create()

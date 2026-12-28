@@ -23,9 +23,11 @@ import stat
 import struct
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import uuid
+import zlib
 
 import workspace as ws
 from workspace import require, unique
@@ -848,6 +850,7 @@ _RELOCATIONS = r'GameAssembly\.dSYM/Contents/Resources/Relocations/aarch64/GameA
 _BEE_PLAYER = re.compile(
     r'Crossing/Library/Bee/artifacts/MacStandalonePlayerBuildProgram/(?:'
     r'il2cppOutput/cpp/' + _IL2CPP +
+    r'|HashCache/The Crossing\.app-[0-9a-f]{8}\.json'
     r'|il2cppOutput/data/Metadata/global-metadata\.dat'
     r'|[a-z0-9]+/(?:Data/Metadata/global-metadata\.dat|GameAssembly\.dylib\.unsigned|' + _RELOCATIONS + '))')
 _CACHE = re.compile(
@@ -860,9 +863,22 @@ _CACHE = re.compile(
     r'|PlayerDataCache/OSXUniversal2/(?:DataBuildDirtyInfo\.json|ScriptsOnlyCache\.yaml'
     r'|Data/(?:Resources/unity_builtin_extra|globalgamemanagers|level0|boot\.config'
     r'|(?:ScriptingAssemblies|RuntimeInitializeOnLoads)\.json))'
-    r'|ShaderCache/(?:shader|builtin|compute)/[^/]+/[a-f0-9]{2}/[a-f0-9]{32}\.bin'
+    r'|BurstCache/AotSettings_StandaloneOSX\.hash'
+    r'|ShaderCache/(?:shader|builtin|compute|vfx)/[^/]+/[a-f0-9]{2}/[a-f0-9]{32}\.bin'
+    r'|ShaderCache/EditorEncounteredVariants'
+    r'|SplashScreenCache/([0-9a-f]{2})/\2[0-9a-f]{30}'
+    r'|PackageManager/ProjectCache(?:\.md5)?'
+    r'|PackageManager/Cache/(?:index-v5/[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{60}'
+    r'|content-v2/sha512/[a-f0-9]{2}/[a-f0-9]{2}/[a-f0-9]{124})'
     r'|Bee/(?:[A-Za-z0-9]+(?:\.dag(?:\.json|\.payloads)?|-inputdata\.json)'
-    r'|tundra\.digestcache|TundraBuildState\.state(?:\.map)?))')
+    r'|CachedNodeOutput/[a-f0-9]{32}_out'
+    r'|(?:[0-9a-f]{6}[EP](?:SkipCompile)?|Player[0-9a-f]{8})\.dag(?:_derived|_fsmtime|\.outputdata)'
+    r'|artifacts/(?:[0-9a-f]{6}[EP]\.dag|StandaloneOSX_CodeGen)/'
+    r'(?:Assembly-CSharp(?:-Editor)?|(?:Unity(?:Editor|Engine)?|Crossing)\.[A-Za-z0-9_.-]+)(?:\.dll\.mvfrm)?\.rsp2?'
+    r'|tundra\.(?:digestcache|scancache)|TundraBuildState\.state(?:\.map)?))')
+_NUGET_HTTP = re.compile(
+    r'Crossing/Builds/Tools/\.local/share/NuGet/http-cache/[a-f0-9]{40}\$ps:_api\.nuget\.org_v3_index\.json/'
+    r'(?:service_index|repository_signatures_[0-9]+\.[0-9]+\.[0-9]+)\.dat')
 _PLAYER_OUTPUT = re.compile(
     r'Crossing/Builds/(?:(?:Stage|Diagnostics)/The Crossing(?:'
     r'\.app/Contents/(?:Resources/Data/il2cpp_data/Metadata/global-metadata\.dat|Helpers/CrossingServer'
@@ -871,6 +887,8 @@ _PLAYER_OUTPUT = re.compile(
     + _RELOCATIONS + r'|il2cppOutput/' + _IL2CPP + '))'
     r'|Host/CrossingServer(?:\.dSYM/Contents/Resources/(?:DWARF/CrossingServer|Relocations/aarch64/CrossingServer\.yml))?)')
 _UPM = re.compile(r'Crossing/Library/PackageCache/(com\.unity\.[a-z0-9.-]+)@[a-f0-9]{12}/(.+)')
+_MODULE = re.compile(r'Crossing/Library/PackageCache/(com\.unity\.modules\.[a-z0-9.-]+)/'
+                     r'(package\.(?:json|ModuleCompilationTrigger)(?:\.meta)?)')
 
 
 def _product_key(key):
@@ -880,7 +898,8 @@ def _product_key(key):
 
 def _disposable(key):
     key = _product_key(key)
-    if _CACHE.fullmatch(key) or _PLAYER_OUTPUT.fullmatch(key) or _BEE_PLAYER.fullmatch(key):
+    if (_CACHE.fullmatch(key) or _PLAYER_OUTPUT.fullmatch(key) or _BEE_PLAYER.fullmatch(key)
+            or _NUGET_HTTP.fullmatch(key)):
         return True
     if key in LOCKS or key in ('Crossing/Library/ArtifactDB', 'Crossing/Library/SourceAssetDB',
                                'Crossing/Library/ShaderCache.db', 'Crossing/Library/DataStore/uds.db',
@@ -913,6 +932,56 @@ def _stock_package(packages, match, digest):
         return False
 
 
+def _registry_package(dest, expected, packages, package, folder):
+    """Match only pinned, byte-identical UPM files. Never extract or fetch packages."""
+    if packages is None:
+        return {}
+    try:
+        key = 'Crossing/Packages/packages-lock.json'
+        lock = ws.input_path(dest, key)
+        if expected.get(key) != ws.sha(lock):
+            return {}
+        pin = json.loads(lock.read_bytes(), object_pairs_hook=unique)['dependencies'][package]
+        version = pin['version']
+        if (pin['source'] != 'registry' or pin['url'] != 'https://packages.unity.com'
+                or not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', version)):
+            return {}
+        resolution = ws.input_path(dest, 'Crossing/Library/PackageManager/projectResolution.json')
+        row = json.loads(resolution.read_bytes(), object_pairs_hook=unique)['outputs'][package+'@'+version]
+        fp = row['fingerprint']
+        if (row['name'] != package or row['version'] != version or row['source'] != 'registry'
+                or not re.fullmatch('[0-9a-f]{40}', fp) or not folder.endswith('@'+fp[:12])
+                or row['resolvedPath'] != str(dest/folder)):
+            return {}
+        source = ws.input_path(packages.parent, f'Editor/{package}-{version}.tgz')
+        bundled = source.exists()
+        if not bundled:
+            cache = Path.home()/'Library/Caches/Unity/upm/db/content-v2/sha1'
+            source = ws.input_path(cache, f'{fp[:2]}/{fp[2:4]}/{fp[4:]}')
+        with source.open('rb') as stream:
+            # Unity identifies the compressed tarball by SHA-1. Compare each member by SHA-256.
+            if hashlib.file_digest(stream, lambda: hashlib.sha1(usedforsecurity=False)).hexdigest() != fp:
+                return {}
+            stream.seek(0)
+            with tarfile.open(fileobj=stream, mode='r:gz') as archive:
+                files = {}
+                for entry in archive:
+                    if entry.isfile() and entry.name.startswith('package/'):
+                        name = ws.relative(entry.name.removeprefix('package/'))
+                        # UPM can evict its download. Keep license and attribution records independently.
+                        if not bundled and (
+                                re.search(r'licen[sc]e|copyright|copying|notice|attribution', name, re.I)
+                                or re.fullmatch(r'(?:credits|authors|legal|terms)(?:\.(?:md|txt|rst|html?))?(?:\.meta)?',
+                                                Path(name).name, re.I)):
+                            continue
+                        require(name not in files, 'Duplicate UPM entry')
+                        with archive.extractfile(entry) as content:
+                            files[name] = hashlib.file_digest(content, 'sha256').hexdigest()
+                return files
+    except ERRORS + (EOFError, tarfile.TarError, zlib.error):
+        return {}
+
+
 def _selection(dest, seal, entries, approved):
     """Never let an updated seal hide an unknown or uncommitted source."""
     expected = seal['files']
@@ -921,6 +990,7 @@ def _selection(dest, seal, entries, approved):
         'Invalid reviewed input mapping')
     keep, changed = {}, {}
     packages = None
+    registry = {}
     resolved = False
     for key, signature in entries.items():
         if stat.S_ISDIR(signature[2]):
@@ -929,12 +999,18 @@ def _selection(dest, seal, entries, approved):
         if generated and _disposable(key):
             continue
         digest = ws.sha(ws.input_path(dest, key))
-        if generated and (match := _UPM.fullmatch(_product_key(key))):
+        if generated and (match := _UPM.fullmatch(_product_key(key)) or _MODULE.fullmatch(_product_key(key))):
             if not resolved:
                 packages = _builtin_packages(dest)
                 resolved = True
             if _stock_package(packages, match, digest):
                 continue
+            if match.re is _UPM and key == match[0]:
+                folder = key[:-(len(match[2])+1)]
+                if folder not in registry:
+                    registry[folder] = _registry_package(dest, expected, packages, match[1], folder)
+                if registry[folder].get(match[2]) == digest:
+                    continue
         keep[key] = digest
         if key in expected:
             if digest != expected[key] or bool(signature[2] & 0o111) != (key in seal['executables']):
