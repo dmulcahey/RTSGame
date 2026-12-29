@@ -9,12 +9,340 @@ namespace Crossing
 {
     public static partial class Battlefield
     {
+        // The old corner graph is directed. Learning a denial on one
+        // clearance must not hide an exit from a moved origin, a new goal,
+        // or a graph with the same coordinates after a clearance change.
+        internal static void CheckForwardCut()
+        {
+            var turns=new Turn[]{default,new Turn(10,0,-1),new Turn(20,0,-1),new Turn(30,0,-1)};
+            var rows=new ForwardCorners(turns,30,1,1,1);
+            bool Clear(double x,double y,double tx,double ty)=>
+                x==0 && tx==10 || x==10 && tx==20 || x==40 && tx==10 ||
+                x==20 && tx==41 || x==-1 && tx==30 || x==30 && tx==40;
+            var seen=new Corner[turns.Length];
+            seen[1].Settled=seen[2].Settled=1;
+            rows.Exhausted(seen,0,0);
+            Array.Clear(seen,0,seen.Length);
+            if(!rows.Separated(0,0,40,0,Clear) || !rows.Separated(1,0,40,0,Clear) ||
+                rows.Separated(-1,0,40,0,Clear) || rows.Separated(0,0,41,0,Clear) ||
+                new ForwardCorners(turns,30,1,1,1).Separated(0,0,40,0,Clear))
+                throw new InvalidOperationException("Directed corner cut crossed an opening or a clearance change");
+
+            // Reorder old turns and add a chain of two new tangents.
+            // The second may expose the goal or a route via the far side.
+            var parked=new Turn[]{default,turns[3],new Turn(12,0,-1),turns[1],new Turn(15,0,-1),turns[2]};
+            bool Blocked(int exit)
+            {
+                bool Live(double x,double y,double tx,double ty)=>Clear(x,y,tx,ty) ||
+                    x==20 && tx==12 || x==12 && tx==15 || x==30 && tx==15 || x==15 && tx==exit;
+                return rows.Separated(0,0,40,0,Live,parked);
+            }
+            if(!Blocked(10) || Blocked(30) || Blocked(40) || !rows.Separated(0,0,40,0,Clear))
+                throw new InvalidOperationException("Traffic tangent changed a directed denial or hid an exit");
+        }
+
+        // An exact unsuccessful leg to a second crossing cannot deny a
+        // nearby order, reversed travel, or a fresh obstacle snapshot.
+        internal static void CheckApproachDenial()
+        {
+            var turns=new Turn[]{default,new Turn(10,0,-1)};
+            var rows=new ForwardCorners(turns,10,1,1,1);
+            rows.StopHere(.25,0,10,0);
+            if(!rows.Stopped(.25,0,10,0) || rows.Stopped(.26,0,10,0) || rows.Stopped(.25,1,10,0) ||
+                rows.Stopped(.25,0,10,1) || rows.Stopped(.25,0,11,0) || rows.Stopped(10,0,0,0) ||
+                rows.FailedApproach(.25,0,10,0) || new ForwardCorners(turns,10,1,1,1).Stopped(.25,0,10,0))
+                throw new InvalidOperationException("Repeated terrain refusal escaped the exact input.");
+            for(int i=0;i<ForwardCorners.RecentStops;i++) rows.StopHere(i,0,i+1,0);
+            if(rows.Stopped(.25,0,10,0) || !rows.Stopped(0,0,1,0))
+                throw new InvalidOperationException("Wrong eviction order in the recent terrain refusals.");
+            rows.RefusedApproach(.25,0,10,0);
+            rows.RefusedApproach(.25,0,20,0);
+            if(!rows.FailedApproach(.25,0,20,0) || rows.FailedApproach(.25,0,20,1))
+                throw new InvalidOperationException("Paired bridge ends confused.");
+            var second=rows.BridgeSearch;
+            second.SaveCut(true,new TrailCut(.25,0,0,0,10,0,1024));
+            if(rows.TraceCut(true)!=null || rows.BridgeSearch.TraceCut(true)==null ||
+                rows.BridgeSearch.TraceCut(false)!=null || new ForwardCorners(turns,10,1,1,1).BridgeSearch.TraceCut(true)!=null)
+                throw new InvalidOperationException("Approach lattice escaped its own direction or clearance.");
+            if(!rows.FailedApproach(.25,0,10,0) || rows.FailedApproach(.5,0,10,0) ||
+                rows.FailedApproach(.25,1,10,0) || rows.FailedApproach(.25,0,10,1) ||
+                rows.FailedApproach(.25,0,11,0) || rows.FailedApproach(10,0,0,0) ||
+                new ForwardCorners(turns,10,1,1,1).FailedApproach(.25,0,10,0))
+                throw new InvalidOperationException("Leaked an alternate crossing refusal");
+        }
+
+        internal static void CheckLatticeCut(RidgeMap map)
+        {
+            const int step=RidgeMap.AccessPitch, limit=CornerRows.Limit;
+            int x=RidgeLayout.OriginX-RidgeMap.ApproachOffset-2*SmallGraph*step;
+            int y=map.Top+2*step*((map.Bottom-map.Top)/(4*step));
+            // The inner square exceeds the short strip, but fits the long
+            // one. The only link across its edge points into the pocket.
+            bool Inside(double a,double b)=>Math.Max(Math.Abs(a-x),Math.Abs(b-y))<=18*step;
+            foreach(bool reverse in new[]{false,true})
+            {
+                var path=new Stack<(int X,int Y)>();
+                var turns=new ForwardCorners(new Turn[]{default},1,1,1,1);
+                int calls=0;
+                double start=x+1.25,goal=x+24*step;
+                bool pinned=false,parked=false;
+                bool Clear(double ax,double ay,double bx,double by)
+                {
+                    calls++;
+                    if(pinned && (reverse ? bx : ax)==start) return false;
+                    if(parked && Math.Min(ax,bx)<=x+16*step && Math.Max(ax,bx)>=x+16*step) return false;
+                    return reverse ? !Inside(bx,by) || Inside(ax,ay) : !Inside(ax,ay) || Inside(bx,by);
+                }
+                (bool Found,bool Full) Search(double a,double b,bool shortStrip=false,bool traffic=false)
+                {
+                    calls=0; path.Clear();
+                    bool ok=SeekTrail(map,reverse?b:a,y,reverse?a:b,y,Clear,path,
+                        shortStrip ? limit+SmallGraph : 2*limit,reverse,out bool full,step,
+                        finalAttempt:!shortStrip,paired:shortStrip,attempts:turns,traffic:traffic);
+                    return (ok,full);
+                }
+                if(Search(start,goal,true)!=(false,true) || turns.TraceCut(reverse)!=null ||
+                    Search(start,goal)!=(false,false) || turns.TraceCut(reverse)==null ||
+                    turns.TraceCut(!reverse)!=null)
+                    throw new InvalidOperationException("Incomplete lattice search certified a denial");
+                int cold=calls;
+                if(Search(start+step,goal+step)!=(false,false) || calls>=cold ||
+                    Search(start,goal+step,true)!=(false,true) || calls>=cold ||
+                    !Search(start,x+17*step).Found || !Search(x+20*step,goal).Found)
+                    throw new InvalidOperationException("Survey cut lost an opening or the next strip");
+
+                // A vehicle beside the origin makes the same paired
+                // strip empty. A parked row cuts off a previously open
+                // goal. Neither may contaminate the published search.
+                var prior=turns.TraceCut(reverse);
+                pinned=true;
+                if(Search(start,goal,true,traffic:true)!=(false,false))
+                    throw new InvalidOperationException("Traffic inherited static strip overflow");
+                pinned=false; parked=true;
+                if(Search(start+step,goal,traffic:true)!=(false,false) || calls>=cold ||
+                    Search(start,x+17*step,traffic:true)!=(false,false) ||
+                    !ReferenceEquals(prior,turns.TraceCut(reverse)))
+                    throw new InvalidOperationException("Live lattice changed a directed survey proof");
+                parked=false;
+                if(!Search(start,x+17*step).Found)
+                    throw new InvalidOperationException("Released traffic still closed a route");
+            }
+        }
+
+        // Real survey, both axes, both directions. Every cross-section
+        // rejection must also fail the independent complete clearance.
+        internal static void CheckCrossSections(RidgeMap map)
+        {
+            var layer=map.ConvoyWalls(Hull.Patrol);
+            if(layer.HalfX<CrossSections.Minimum) return;
+            using var cuts=new CrossSections(map,layer);
+            int refused=0,accepted=0;
+            void Check(int x,int y,int tx,int ty)
+            {
+                bool blocked=cuts.Blocked(x,y,tx,ty);
+                bool free=Clear(layer.Boxes,x,y,tx,ty,survey:map,halfX:layer.HalfX,
+                    halfY:layer.HalfY,index:layer.Index);
+                if(blocked && free) throw new InvalidOperationException("Cross section hid a legal leg");
+                if(blocked) refused++;
+                if(free) accepted++;
+            }
+            int tile=1<<RidgeTileRanges.Shift;
+            for(int y=map.Top+tile;y<map.Bottom-tile;y+=4*tile)
+            for(int x=RidgeLayout.OriginX-map.Margin+tile;x<RidgeLayout.OriginX+map.Margin-tile;x+=4*tile)
+            {
+                Check(x-tile,y,x+tile,y+tile/2);
+                Check(x+tile,y+tile/2,x-tile,y);
+                Check(x,y-tile,x-tile/2,y+tile);
+                Check(x-tile/2,y+tile,x,y-tile);
+            }
+            if(refused==0 || accepted==0)
+                throw new InvalidOperationException("Missing open or obstructed survey crossings");
+        }
+
+        internal static void CheckTrailWitness(RidgeMap map)
+        {
+            // Directed interior links, a fractional endpoint and the exact
+            // terminal tile boundary. No inferred edge on a reversed route.
+            int pitch=RidgeMap.ReliefPitch, gx=RidgeLayout.OriginX-92000, gy=map.MainY;
+            double goal=gx+pitch*3+.25;
+            bool Rejected(bool forward) =>
+                ClosedTrailEnd(map,gx,gy,pitch,goal,gy,(x,y,bx,by)=>
+                    y==gy && by==gy && (x==gx+3*pitch && bx==goal ||
+                    x==gx+2*pitch && bx==gx+3*pitch ||
+                    (forward ? x==gx+pitch && bx==gx+2*pitch : bx==gx+pitch && x==gx+2*pitch)));
+            if(!Rejected(false) || Rejected(true) ||
+                ClosedTrailEnd(map,gx,gy,pitch,goal,gy,(x,y,bx,by)=>true) ||
+                ClosedTrailEnd(map,gx,gy,pitch,gx+pitch+(1<<RidgeTileRanges.Shift),gy,
+                    (x,y,bx,by)=>x==gx+pitch && y==gy))
+                throw new InvalidOperationException("Directed closure, budget or last-tile boundary");
+        }
+
+        // The ordinary survey lattice fills its budget at a closed
+        // entrance. A legal double-length step may still cross the gap.
+        internal static void CheckPairedTrail(RidgeMap map)
+        {
+            const int step=RidgeMap.AccessPitch;
+            int x=RidgeLayout.OriginX-RidgeMap.ApproachOffset-2*step*SmallGraph;
+            int y=map.Top+2*step*((map.Bottom-map.Top)/(4*step));
+            int join=x+2*step,goal=x+4*step;
+            var path=new Stack<(int X,int Y)>();
+            foreach(bool open in new[]{false,true})
+            {
+                bool Directed(double ax,double ay,double bx,double by)
+                {
+                    if(bx==goal && by==y) return open && ax==join && ay==y;
+                    return bx!=join || by!=y || open && ax==x && ay==y;
+                }
+                if(SeekTrail(map,x,y,goal,y,Directed,path,CornerRows.Limit+SmallGraph,
+                    false,out bool full,step,paired:true) || full!=open || path.Count!=0)
+                    throw new InvalidOperationException("Incorrect survey retry after narrow approach");
+                if(open && (!SeekTrail(map,x,y,goal,y,Directed,path,CornerRows.Limit,
+                    false,out _,2*step,finalAttempt:true) || path.Count!=1 || path.Peek()!=(join,y)))
+                    throw new InvalidOperationException("Lost a legal coarse approach");
+            }
+        }
+
         [ThreadStatic] internal static int GraphUses;
         static partial void RestoredCorners() => ++GraphUses;
         [ThreadStatic] internal static Action<bool>? RoutingSample;
         static partial void RouteWork(bool reusedEdge)=>RoutingSample?.Invoke(reusedEdge);
         [ThreadStatic] internal static Action<bool,int>? PassSample;
         static partial void RoutePass(bool limited,int candidates)=>PassSample?.Invoke(limited,candidates);
+    }
+
+    public sealed partial class Duel
+    {
+        // Detached controls in an open strip on the real survey. The live
+        // delivery regression also needs an existing build order to survive.
+        internal void CheckDeliveryYield(int seat,int x,int y)
+        {
+            int gap=Scale.Gap(Hull.Worker,Hull.Worker);
+            Unit Worker(int owner,int offset,int goal,Work state)
+            {
+                var c=new Unit(1+offset,owner,Hull.Worker,x+offset*gap,y,Side.FarShore)
+                    { State=state,TargetX=x+goal*gap,TargetY=y,Stalled=Rate };
+                c.SetPath(new Stack<(int,int)>(new[]{(c.TargetX,c.TargetY)}));
+                return c;
+            }
+            var builder=Worker(seat,1,0,Work.Build);
+            var carrier=Worker(seat,0,3,Work.Return);
+            var foreign=Worker(1-seat,0,3,Work.Return);
+            foreign.Cargo=1;
+            if(YieldToDelivery(builder,foreign) || YieldToDelivery(builder,carrier))
+                throw new InvalidOperationException("Used a foreign or empty order for right of way");
+            carrier.Cargo=1;
+            builder.Stalled--;
+            if(YieldToDelivery(builder,carrier)) throw new InvalidOperationException("Yielded during ordinary passing");
+            builder.Stalled++;
+            carrier.RouteHeld=true;
+            if(YieldToDelivery(builder,carrier)) throw new InvalidOperationException("Yielded to a suspended return");
+            carrier.RouteHeld=false;
+            if(builder.Path!.Count!=1 || !YieldToDelivery(builder,carrier) || builder.Path.Count!=2 ||
+                builder.Path.Peek().X<carrier.TargetX+gap || builder.State!=Work.Build ||
+                builder.TargetX!=x || builder.TargetY!=y || builder.X!=x+gap || builder.Y!=y ||
+                carrier.Cargo!=1 || carrier.Path!.Count!=1)
+                throw new InvalidOperationException("Worker yield changed an order, teleported or left no clearance");
+            builder.Path.Pop();
+            if(builder.Path.Peek()!=(x,y)) throw new InvalidOperationException("Lost the outbound clearance leg");
+        }
+
+        internal void StageConvoyAxis(int id,int dx,int dy)
+        {
+            using var edit=new Scenario.Edit(this);
+            Find(id)!.SetFacing(dx,dy);
+        }
+
+        // Deliberate controls on a copy. Never read a different seat's
+        // intentions or move a parked neighbour to free a turn.
+        internal void CheckConvoyYield(int worker,int truck)
+        {
+            var u=Find(worker)!;
+            var v=Find(truck)!;
+            u.AvoidId=v.Id;
+            v.AvoidId=u.Id;
+            v.Stalled=Rate;
+            if(!YieldToConvoy(u,v) || YieldToConvoy(v,u))
+                throw new InvalidOperationException("Wrong right of way in a mutual convoy stall");
+            var foreign=new Unit(v.Id,1-v.Seat,v.Kind,v.MapX,v.MapY,Side.FarShore);
+            foreign.SetPath(new Stack<(int,int)>(new[]{(v.TargetX,v.TargetY)}));
+            foreign.Stalled=v.Stalled;
+            foreign.AvoidId=u.Id;
+            if(YieldToConvoy(u,foreign)) throw new InvalidOperationException("Used another seat's stall");
+            v.Stalled--;
+            if(YieldToConvoy(u,v)) throw new InvalidOperationException("Yielded to a brief hold");
+            v.Stalled=Rate;
+            v.AvoidId=0;
+            if(YieldToConvoy(u,v)) throw new InvalidOperationException("Unrelated traffic took priority");
+            v.AvoidId=u.Id;
+            u.AvoidId=0;
+            if(YieldToConvoy(u,v)) throw new InvalidOperationException("One-way blockage took priority");
+            u.AvoidId=v.Id;
+            v.SetPath(null);
+            if(YieldToConvoy(u,v)) throw new InvalidOperationException("Parked vehicle took priority");
+        }
+
+        // Staged on a disposable copy. Keep the actual march and release
+        // below on the recorded game, with no edits to its traffic state.
+        internal void CheckSharedLanding(int rear,int lead,int owner)
+        {
+            var u=Find(rear)!;
+            var v=Find(lead)!;
+            using var scratch=new DetourScratch(this);
+            var boxes=scratch.Boxes;
+            (bool Queue,bool Held) Landing()
+            {
+                boxes.Clear();
+                return Parked(u,u.X,u.Y,null,boxes);
+            }
+            v.Stalled=Rate;
+            if(Landing()!=(true,true)) throw new InvalidOperationException("Missed occupied shared landing");
+            var occupant=Find(owner)!;
+            int gap=Gap(u,occupant);
+            occupant.State=Work.Move;
+            occupant.TargetX=u.TargetX;
+            occupant.TargetY=u.TargetY;
+            occupant.SetPath(new Stack<(int,int)>(new[]{(u.TargetX,u.TargetY)}));
+            occupant.Stalled=Rate;
+            occupant.Y=u.TargetY+gap-1;
+            if(!Landing().Held) throw new InvalidOperationException("A stalled guard inside the gap was ignored");
+            occupant.Y=u.TargetY+gap;
+            if(Landing().Held) throw new InvalidOperationException("A legal edge contact blocked the destination");
+            occupant.Y=u.TargetY+gap-1;
+            occupant.Stalled=0;
+            if(Landing().Held) throw new InvalidOperationException("A passing guard locked the landing");
+            occupant.Stalled=Rate;
+            occupant.TargetY++;
+            if(Landing().Held) throw new InvalidOperationException("An unrelated move locked the landing");
+            var route=u.Path!;
+            route.Push((u.MapX+1,u.MapY));
+            if(!Landing().Queue) throw new InvalidOperationException("Short sidestep lost the column");
+            route.Push((u.MapX+LocalReach+1,u.MapY));
+            if(Landing().Queue) throw new InvalidOperationException("A remote corner lost its wider search");
+            route.Pop();
+            route.Pop();
+            v.TargetX=u.MapX;
+            if(Landing().Queue) throw new InvalidOperationException("Opposing directions shared the same queue");
+            v.TargetX=u.TargetX;
+            v.State=Work.Idle;
+            v.SetPath(null);
+            if(Landing().Queue) throw new InvalidOperationException("A parked guard suppressed the wider search");
+
+            int delay=Rate+u.Id%11,prior=Tick,first=0,second=0;
+            if(WiderSearch(-1,Tick,u.Id,u.Speed,0)) throw new InvalidOperationException("New arrival widened");
+            // Miss exact retry ticks to exercise other actors using the budget.
+            for(int i=0;i<500;i++)
+            {
+                int next=prior+delay+(i%3);
+                if(WiderSearch(prior,next,u.Id,u.Speed,i))
+                {
+                    if(first==0) first=next;
+                    else { second=next; break; }
+                }
+                prior=next;
+            }
+            if(first==0 || second-first<2*delay || !WiderSearch(Tick,second+delay,u.Id,u.Speed,Rate))
+                throw new InvalidOperationException("Wider retries starved or repeated on each attempt");
+        }
     }
 
     public static partial class DuelChecks
@@ -26,12 +354,20 @@ namespace Crossing
             CornerReuse();
             LongerDetour();
             EnclosedDestination();
+            Battlefield.CheckForwardCut();
+            Battlefield.CheckApproachDenial();
+            Battlefield.CheckLatticeCut(RidgeMap.Reference);
+            Battlefield.CheckCrossSections(RidgeMap.Reference);
+            Battlefield.CheckTrailWitness(RidgeMap.Reference);
+            Battlefield.CheckPairedTrail(RidgeMap.Reference);
             ClosedBasin();
             LocalWallWords();
             WallQueries();
             RouteClearance();
             RouteWithdrawal();
             RouteQueue();
+            SharedLanding();
+            ConvoyStandoff();
             HiddenWithdrawal();
         }
 
@@ -58,16 +394,27 @@ namespace Crossing
 
         private static void EnclosedDestination()
         {
+            EnclosedDestination(false);
+            EnclosedDestination(true);
+        }
+
+        private static void EnclosedDestination(bool crowded)
+        {
             const int x=OriginX-92000;
             var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
             var divider=(x-3,-45,x+3,45);
-            var distant=Enumerable.Range(1,32).Select(i=>(x-400-i*40,300,x-390-i*40,310));
+            var distant=Enumerable.Range(1,crowded ? Battlefield.CornerRows.Limit/4+1 : 32).Select(i=>(x-400-i*40,300,x-390-i*40,310));
             var walls=distant.Prepend(divider).ToArray();
             var index=Battlefield.WallIndex.Build(walls);
             var parked=new List<(int,int,int,int)>
             {
                 (x-80,-85,x+80,-80),(x-80,80,x+80,85),(x+75,-85,x+80,85),(x-80,-85,x-75,85)
             };
+            // Two more stationary bodies add eight reachable turns
+            // inside the sealed pocket. Keep its last wall removable.
+            if(crowded)
+                foreach(int dx in new[]{-47,47})
+                    parked.Insert(0,(x+dx-2,15,x+dx+2,20));
             Stack<(int,int)>? Travel(int start) => Battlefield.Route(x+start,0,x+20,0,
                 parked,map,walls,halfX:0,halfY:0,index:index);
             var expected=Battlefield.Route(x-20,0,x+20,0,null,map,new[]{divider},halfX:0,halfY:0);
@@ -77,7 +424,7 @@ namespace Crossing
             Battlefield.RoutingSample=hit=>{ if(retry && !hit) expanded++; };
             try
             {
-                // Four reachable interior corners, but no way in from the left.
+                // No way in from the left. The larger graph must also avoid a world search.
                 Require(Travel(-140)==null && retry && expanded==0,
                     "Sealed destination searched the rest of the map");
                 // Both endpoints are inside. Their only connection leaves
@@ -91,9 +438,9 @@ namespace Crossing
             finally { Battlefield.PassSample=null; Battlefield.RoutingSample=null; }
         }
 
-        // The paired renewal's worker 249 requested six pickups outside
-        // its basin. Keep a real failed request and a cold-solve witness
-        // across the same slopes. Regenerate both if the survey changes.
+        // Keep the paired renewal's real workers and inaccessible pickup.
+        // Check that the closed basin remains inaccessible on the current survey.
+        // Pin two legal paths independently of roster IDs and cache state.
         private static void ClosedBasin()
         {
             const int people=256;
@@ -101,7 +448,7 @@ namespace Crossing
             CommitRoster(game);
             game.StageWatchRoster(people,false,RenewalOpeningTicks(game,2*RenewalWindow),maneuvers:true);
             var map=game.View(1).Layout;
-            const int x=58342,y=-974232;
+            const int x=58342,y=-879100;
             var target=map.PickupAt(7,0);
             var layer=map.ConvoyWalls(Hull.Worker);
             Require(RidgeConvoy.Fits(map,Hull.Worker,x,y) &&
@@ -117,10 +464,11 @@ namespace Crossing
                     clearance.Selected==2 && clearance.Unindexed==0,
                     "Closed terrain pocket admitted a path or retried the terrain and corner searches");
             }
-            (int X,int Y)[] expected={ (54342,-966232),(52342,-958232),(58342,-954232),
-                (110342,-960232),(128342,-950232),(140342,-952232),(144342,-954232),(168342,-974232) };
-            int tx=expected[^1].X,ty=expected[^1].Y;
-            Require(!Battlefield.CornerRows.WithinReach(x,y,tx,ty) &&
+            const int tx=88342,ty=-749100;
+            (int X,int Y)[] expected={ (86342,-767100),(86342,-763100),(90342,-757100),(tx,ty) };
+            (int X,int Y)[] neighbour={ (86440,-767100),(86440,-763100),(90440,-757100),(tx,ty) };
+            Require(RidgeConvoy.Fits(map,Hull.Worker,tx,ty) &&
+                !Battlefield.CornerRows.WithinReach(x,y,tx,ty) &&
                 !map.GroundPassage(x,y,tx,ty,layer.HalfX,layer.HalfY),
                 "Expected a nonlocal route around unsupported ground");
             var blocked=new List<(int,int,int,int)>{(x-100,y-100,x+100,y+100)};
@@ -138,11 +486,23 @@ namespace Crossing
             // search per actor or let a refusal poison the next detour.
             var pair=game.View(1).Units.Where(u=>u.Seat==1 && u.Kind==Hull.Worker)
                 .OrderBy(u=>Math.Abs(u.X-x)+Math.Abs(u.Y-y)).ThenBy(u=>u.Id).Take(2).ToArray();
-            // The role bands moved these two starts south of the original
-            // eight-turn witness above. Keep both exact routes independent
-            // of the planner and of the actors' changing roster IDs.
-            Require(pair.Length==2 && (pair[0].X,pair[0].Y)==(58342,-879100) &&
-                (pair[1].X,pair[1].Y)==(56440,-879100),"Missing distinct Watch workers in the closed basin");
+            Require(pair.Length==2 && (pair[0].X,pair[0].Y)==(x,y) &&
+                (pair[1].X,pair[1].Y)==(56440,y),"Missing distinct Watch workers in the closed basin");
+            // A matching route list cannot certify its own clearances. Check
+            // each fixed leg, in order, with the actual worker's swept body.
+            void Sweep(Contact worker,(int X,int Y)[] turns)
+            {
+                int sx=worker.X,sy=worker.Y;
+                foreach(var turn in turns)
+                {
+                    Require(RidgeConvoy.Clear(map,worker.Kind,sx,sy,turn.X,turn.Y),
+                        $"Blocked basin witness {sx}/{sy} to {turn} on {map.Code}");
+                    (sx,sy)=turn;
+                }
+                Require((sx,sy)==(tx,ty),"Basin witness missed the ordered destination");
+            }
+            Sweep(pair[0],expected);
+            Sweep(pair[1],neighbour);
             void March(int gx,int gy,bool reachable)
             {
                 var orders=pair.Select(u=>new Directive(Maneuver.March,u.Id,gx,gy,flags:OrderFlags.Direct)).ToArray();
@@ -161,10 +521,8 @@ namespace Crossing
             }
             March(target.X,target.Y,false);
             March(tx,ty,true);
-            Require(game.DeliveredTurns(pair[0].Id).SequenceEqual(new[]{
-                    (114342,-935100),(140342,-951100),(tx,ty) }) &&
-                game.DeliveredTurns(pair[1].Id).SequenceEqual(new[]{
-                    (110440,-933100),(140440,-951100),(tx,ty) }),
+            Require(game.DeliveredTurns(pair[0].Id).SequenceEqual(expected) &&
+                game.DeliveredTurns(pair[1].Id).SequenceEqual(neighbour),
                 "Grouped basin detour changed its ordered turns");
         }
 
@@ -367,12 +725,17 @@ namespace Crossing
 
             // Beyond the precision envelope, distinct positive edges can
             // round to zero. Preserve even the original first arrival there.
-            // Translate this synthetic ray to dry land. Its off-map
-            // origin exercises the plain box graph, without asking the
-            // survey to support a physical journey of 2^55 millimetres.
-            var tiny=new[] { (x-8,-3,x-1,7), (x+12,-11,x+31,7) };
-            var distant=Battlefield.Route(x-(double)(1L<<55),0,x+100,0,null,map,tiny);
-            Require(distant!=null && distant.SequenceEqual(new[] { (x+4,-19),(x+100,0) }),
+            // Keep the tiny boxes and the 2^55 mm ray on the same
+            // eight-mm phase. The goal and all corner candidates need
+            // support, even though the synthetic origin is off the map.
+            int y=map.MainY;
+            var tiny=new[] { (OriginX-8,y-3,OriginX-1,y+7), (OriginX+12,y-11,OriginX+31,y+7) };
+            const double far=OriginX-(double)(1L<<55);
+            Require(!map.Blocked(OriginX+4,y-19) && !map.Blocked(OriginX+100,y) &&
+                Battlefield.Route(far,y,OriginX+100,y,null,map.WithPassages(0),tiny)==null,
+                "The precision control needs a supported open deck and a blocked closed one");
+            var distant=Battlefield.Route(far,y,OriginX+100,y,null,map,tiny);
+            Require(distant!=null && distant.SequenceEqual(new[] { (OriginX+4,y-19),(OriginX+100,y) }),
                 "Zero-estimate search changed first arrival");
 
             // The same directed edge is clear with one mm of space and
@@ -543,6 +906,79 @@ namespace Crossing
             Require(Actor(d,0,actor).Cargo==7 && d.View(0).Delivered==0,"Cargo changed on a manual march");
             CapacityReplay(record,d);
             Console.WriteLine($"PASS one interrupted route, unchanged local route, occupied far bank and release at {d.Tick}");
+        }
+
+        // A loaded road can legally put a worker just beyond an oblique
+        // bumper, inside the vehicle's turning circle. Keep the relative
+        // millimetre offsets of that grazing encounter on generated ground.
+        private static void ConvoyStandoff()
+        {
+            const int seat=1,dx=7800,dy=-900;
+            var d=CapacityGame(CapacityRules(("fog",0)),solo:false);
+            using var record=Scenario.Record(d,30,10,seed:68231);
+            CapacityStart(d);
+            d.StageScaleDuel();
+            var map=d.View(seat).Layout;
+            int gap=map.Scale.Gap(Hull.Thimble,Hull.Worker);
+            int wall=map.Scale.Wall(Hull.Worker);
+            var (x,y)=OpenStrip(map,seat,3*gap,dx,accept:(a,b)=>
+                map.OpenTravel(Hull.Thimble,a-gap,b-3*gap,a+dx,b+3*gap));
+            Duel.RestoreState(d.SaveState()).CheckDeliveryYield(seat,x,y);
+            var nose=RidgeConvoy.SweepBody(Hull.Thimble,x,y,x,y,RidgeConvoy.Bearing(dx,dy),map.Scale);
+            var start=(X:x+2142,Y:y-231);
+            Require(!nose.IntersectsPath(start.X,start.Y,start.X,start.Y,wall,wall,false) &&
+                Battlefield.Length(start.X-x,start.Y-y)<gap,"Expected legal close contact ahead of the bumper");
+            int truck=d.StageScaleActor(seat,Hull.Thimble,(x,y));
+            int worker=d.StageScaleActor(seat,Hull.Worker,start);
+            d.StageConvoyAxis(truck,dx,dy);
+            var goal=(X:x+2133,Y:y+3678);
+            void Move(int actor,int px,int py)=>Scenario.Order(d,seat,
+                new Directive(Maneuver.March,actor,px,py,flags:OrderFlags.Direct|OrderFlags.Exact));
+            Move(truck,x+dx,y+dy);
+            Move(worker,goal.X,goal.Y);
+            Duel.RestoreState(d.SaveState()).CheckConvoyYield(worker,truck);
+            for(int i=0;i<Rate/2;i++) d.Step();
+            Require(At(Actor(d,seat,truck),(x,y)) && !At(Actor(d,seat,worker),goal),
+                "Oblique encounter did not exercise the initial traffic jam");
+            int limit=5*Rate+Rate*3*gap/Math.Min(Actor(d,seat,truck).Speed,Actor(d,seat,worker).Speed);
+            Until(d,limit,()=>At(Actor(d,seat,worker),goal) && Actor(d,seat,truck).X>x+gap,
+                "A tangential worker stalled the crossing freight order");
+            CapacityReplay(record,d);
+            Console.WriteLine("PASS legal oblique service contact, worker escape, freight progress and replay");
+        }
+
+        // A bridge order can send several guards to one point. Keep
+        // occupied goals pending and resume when both leaders move on.
+        private static void SharedLanding()
+        {
+            var d=CapacityGame(CapacityRules(("fog",0)),solo:false);
+            using var record=Scenario.Record(d,30,10,seed:68231);
+            CapacityStart(d);
+            d.StageScaleDuel();
+            var map=d.View(0).Layout;
+            int step=map.Scale.Gap(Hull.Patrol,Hull.Patrol)+100;
+            for(int y=map.Bottom-step;y>map.Top+step;y-=3*step)
+            for(int x=OriginX-map.Margin+step;x<OriginX-10*step;x+=5*step)
+            {
+                if(!RidgeConvoy.Clear(map,Hull.Patrol,x,y,x+8*step,y) ||
+                    !RidgeConvoy.Clear(map,Hull.Patrol,x+3*step,y,x+3*step,y+step)) continue;
+                int Place(int n)=>d.StageScaleActor(0,Hull.Patrol,(x+n*step,y),hold:true);
+                int rear=Place(0),lead=Place(1),owner=Place(3);
+                var goal=(X:x+3*step,Y:y);
+                void Go(int id,int n)=>Scenario.Order(d,0,new Directive(Maneuver.March,id,x+n*step,y,
+                    flags:OrderFlags.Direct|OrderFlags.Exact));
+                Go(lead,3);
+                Go(rear,3);
+                Duel.RestoreState(d.SaveState()).CheckSharedLanding(rear,lead,owner);
+                Go(owner,8);
+                Go(lead,6);
+                int speed=Actor(d,0,rear).Speed;
+                Until(d,4*Rate+Rate*8*step/speed,()=>At(Actor(d,0,rear),goal),"Shared landing after release");
+                CapacityReplay(record,d);
+                Console.WriteLine("PASS occupied landing, clear boundary, short and distant corners, opposing traffic, delayed retries, release and replay");
+                return;
+            }
+            throw new InvalidOperationException("Missing a clear column approach");
         }
 
         // Each moving heavy starts at its legal gap from three stationary

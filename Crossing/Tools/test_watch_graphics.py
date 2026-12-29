@@ -10,6 +10,33 @@ from test_feature_evidence import BATCH
 
 
 class GraphicsReceipt(unittest.TestCase):
+    def test_regional_staging_during_pan(self):
+        # Same sequence as the regional verifier. No graphics allocation.
+        # Revisit the growth trace if direct storage changes ownership.
+        import watch
+        def receipt(rows, capacity, destination="command"):
+            batches=(rows+510)//511
+            return (f"LANDSCAPE STATIC {destination}\nPILOT PLANTS sites={rows}\n"
+                    f"PILOT PLANT ROUTING submittedRows={rows}\n"
+                    f"PILOT PLANTS PACKED rows={rows} batches={batches} allocatedPoseBytes={capacity*64} plan=direct\n")
+        def check(middle, end):
+            first=receipt(5709,5709)
+            return watch.cut_work(first+first+middle+end, batch=True)
+        pan=receipt(5710,8192,"heath")+receipt(256283,262144,"overview")
+        restored=receipt(5709,262144)
+        self.assertEqual(len(check(pan,restored)), len(watch.CUT_NAMES))
+        self.assertEqual(len(watch.cut_work(receipt(5709,5709)*2,batch=False)),1)
+        for changed in (receipt(5709,5709), receipt(5709,262145), receipt(5710,262144)):
+            with self.assertRaises(ValueError):
+                check(pan,changed)
+        for change in (receipt(5710,5709), receipt(5710,5710), receipt(5710,8193),
+                       receipt(0,5709), receipt(watch.PLANT_MAP_ROWS+1,watch.PLANT_MAP_ROWS+1)):
+            with self.assertRaises(ValueError):
+                check(change+receipt(256283,262144,"overview"),restored)
+        limit=watch.PLANT_MAP_ROWS
+        full=receipt(131073,131073+watch.PLANT_COMMAND_ROWS)+receipt(limit-1,limit)
+        self.assertEqual(len(check(full,receipt(5709,limit))),len(watch.CUT_NAMES))
+
     def test_terrain_budget_and_apron_binding(self):
         # Watch cross-checks logical allocations without creating native
         # meshes. Update with MeshData layout or admission changes.
@@ -85,8 +112,8 @@ class GraphicsReceipt(unittest.TestCase):
         import watch
         # Keep all camera samples bound to the measured widths.
         # A swapped size would use the wrong plant and receiver budget.
-        for seed, compact, code, stamp in ((905595137, False, "ABA4F545", "E81A115E43BEE41B"), (615, True, "0DD8B840", "7BA3A49A767B1CDA"),
-                                    (68231, False, "C50CC609", "1F412888DA4DEE81"), (249806689, True, "9E9B64CA", "76F58C19E86EE8D3")):
+        for seed, compact, code, stamp in ((905595137, False, "DAC6EE3B", "C6654FC21CA3A1F9"), (615, True, "19C96390", "D6AABA88CF63D918"),
+                                    (68231, False, "B64781B8", "8FEB78A839ACF910"), (249806689, True, "14125A74", "B1467D69A554271D")):
             with self.subTest(seed=seed):
                 self.assertEqual(watch.landscape_stamp(seed, compact), stamp)
                 self.assertEqual(watch.landscape_board(seed, compact), (code, 3026 if compact else 3506, 1442))
@@ -189,6 +216,10 @@ class GraphicsReceipt(unittest.TestCase):
         for evidence,idle in ((mixed,True),(lobby,False)):
             with self.assertRaises(ValueError):
                 watch.live_plant_work(route,evidence,selection,True,idle)
+        for bad in (127,129,(watch.PLANT_MAP_ROWS+1)*64):
+            with self.assertRaises(ValueError):
+                watch.live_plant_work(route,mixed.replace("allocatedPoseBytes=128",f"allocatedPoseBytes={bad}"),
+                                      selection,True,False)
 
     def test_noncasting_plant_flight_requires_complete_colour_and_independent_evidence(self):
         import watch

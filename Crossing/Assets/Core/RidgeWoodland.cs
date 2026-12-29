@@ -708,6 +708,7 @@ namespace Crossing
             for(int i=0;i<woodOrder.Length && mask!=full;i++)
             {
                 if(woodIndex!=null && (i=rows.Next())==woodOrder.Length) break;
+                if(CrownLost(woodOrder[i])) continue;
                 foreach(var p in StandingWood(woodOrder[i],planned))
                 {
                     if(x<p.L-extent || x>p.R+extent || y<p.T-extent || y>p.B+extent) continue;
@@ -768,6 +769,7 @@ namespace Crossing
             {
                 if(woodIndex!=null && (i=rows.Next())==woodOrder.Length) break;
                 int id=woodOrder[i];
+                if(CrownLost(id)) continue;
                 foreach(var p in StandingWood(id))
                 {
                     int dx=Math.Max(0,Math.Max(p.L-x,x-p.R));

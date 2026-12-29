@@ -77,8 +77,12 @@ namespace Crossing
         // Inspect the actual numeric stamps retired by the single-seat
         // planner. Use the frozen pre-order report to reconstruct the army
         // independently and require the paid service gun to be absent.
-        internal (int Guns,int Guards,int Nearby) CheckServicePressure(DuelView report,int serviced)
+        internal (int Guns,int Guards,int Nearby) CheckServicePressure(DuelView report,int serviced,int courier)
         {
+            var hand=Find(courier);
+            if(hand==null || hand.Seat!=report.Seat || hand.Kind!=Hull.Worker ||
+                hand.State!=Work.Resupply || hand.ResupplyId!=serviced || hand.Escrow!=report.Config.PackCost)
+                throw new Exception($"Missing paid pressure claim {courier}->{serviced}");
             var scratch=controllerScratch.Single;
             var guards=report.Units.Where(c=>c.Seat==report.Seat && c.BoardingId==0 && c.State!=Work.Board &&
                 RidgeStats.Mobile(c.Kind) && !RidgeStats.Marine(c.Kind) && report.Config.Damage(c.Kind)>0).ToArray();
@@ -482,8 +486,8 @@ namespace Crossing
                     foreach(var clinic in view.Units.Where(c=>c.Seat==view.Seat && c.Kind==Hull.Clinic))
                     {
                         last=view.Units.Any(c=>c.Seat==view.Seat && c!=clinic && c.Health<c.Maximum &&
-                            c.BuildTicks==0 && RidgeActions.CivicReach(view.Layout,clinic.Kind,clinic.X,clinic.Y,
-                            c.Kind,c.X,c.Y,view.Config.RelaySight) && c.Crew.Members>=CrewInfo.Complement(c.Kind));
+                            c.BuildTicks==0 && RidgeActions.CivicReach(view.Layout,new RidgeSite(clinic),
+                            new RidgeSite(c),view.Config.RelaySight) && c.Crew.Members>=CrewInfo.Complement(c.Kind));
                         if(NeedsRepair(clinic)!=last) throw new Exception("Clinic objective omitted or kept a patient");
                     }
                     if(repairField==null) throw new Exception("Clinic patient oracle never exercised indexed queries");
@@ -1070,14 +1074,26 @@ namespace Crossing
             var battery=Open(home.X,home.Y,Hull.Heavy).First();
             int empty=game.StageLandmarkActor(seat,Hull.Heavy,battery.X,battery.Y);
             game.StageEmptyMagazine(empty);
+            // Pressure includes pursuit range. Keep the actual battery and
+            // opening hands out of direct fire so service is a legal choice
+            // in all three worlds, including the newly disclosed patrol.
+            var service=game.View(seat).Units.Where(c=>c.Seat==seat &&
+                (c.Id==empty || c.Kind==Hull.Worker && c.State==Work.Idle)).ToArray();
+            bool Flank(int x,int y)
+            {
+                var patrol=new Contact(game.Scale){Seat=other,Kind=Hull.Patrol,X=x,Y=y};
+                return service.All(c=>!RidgeTargeting.Within(map,patrol,c.X,c.Y,cfg.Reach(Hull.Patrol)));
+            }
             int contested=0;
+            (int X,int Y) front=default;
             for(int id=0;id<map.SiteTotal;id++)
             {
                 if(map.WetNode(id) || map.Site(id).Seat!=view.BankOf(seat) || view.Remaining[id]<=0) continue;
-                var points=Open(map.Site(id).X,map.Site(id).Y,count:attackers+1);
+                var points=Open(map.Site(id).X,map.Site(id).Y,legal:Flank,count:attackers+1);
                 if(points.Length<2) continue;
                 game.StageLandmarkActor(seat,Hull.Patrol,points[0].X,points[0].Y);
                 foreach(var p in points.Skip(1)) game.StageLandmarkActor(other,Hull.Patrol,p.X,p.Y);
+                if(contested==0) front=points[0];
                 contested++;
             }
             var remote=Open(away.X,away.Y);
@@ -1090,7 +1106,7 @@ namespace Crossing
             var moved=source.Fork(game.Tick);
             var disclosed=source.Fork(game.Tick);
             moved.StageReach(hidden,remote[^1]);
-            var shown=Open(home.X,home.Y,legal:(x,y)=>disclosed.PressureStand(hidden,x,y)).First();
+            var shown=Open(front.X,front.Y,legal:(x,y)=>Flank(x,y) && disclosed.PressureStand(hidden,x,y)).First();
             disclosed.StageReach(hidden,shown);
             var changed=source.Fork(game.Tick);
             int beforeSight=changed.CheckThreatSight(seat,shown);
@@ -1114,9 +1130,13 @@ namespace Crossing
                 var match=recording.Capture();
                 match.Verify();
                 var inputs=match.Inputs.Where(i=>i.Seat==seat).ToArray();
-                Require(inputs.Any(i=>i.Origin==InputOrigin.Controller && i.Accepted &&
-                    i.Order.Action==Maneuver.Resupply && i.Order.X==empty),"Missing accepted pressure service order");
-                var counts=branch.CheckServicePressure(before,empty);
+                var orders=inputs.Where(i=>i.Origin==InputOrigin.Controller &&
+                    i.Order.Action==Maneuver.Resupply && i.Order.X==empty).ToArray();
+                Require(orders.Count(i=>i.Accepted)==1,
+                    $"Expected one accepted pressure service order for {empty}, attempts={orders.Length}");
+                int courier=orders.Single(i=>i.Accepted).Order.Unit;
+                var counts=branch.CheckServicePressure(before,empty,courier);
+                Console.WriteLine($"Pressure service {courier}->{empty}, escrow={cfg.PackCost}, visible guns={counts.Guns}");
                 Require(assigned==counts.Guards,"Serviced gun retained an army assignment");
                 return (report,SeatPacket(branch.View(seat)),inputs,branch.OpponentBytes(seat),
                     counts.Guns,counts.Guards,counts.Nearby);
@@ -1169,7 +1189,8 @@ namespace Crossing
                 foreach(var stand in lot.WorkFrontage(view.Layout))
                 {
                     if(!game.OpenProjectStand(Hull.Worker,stand.X,stand.Y) ||
-                        !RidgeActions.CivicReach(view.Layout,lot.Kind,lot.X,lot.Y,Hull.Worker,stand.X,stand.Y,cfg.RelaySight))
+                        !RidgeActions.CivicReach(view.Layout,lot,
+                            new RidgeSite(0,seat,Hull.Worker,stand.X,stand.Y,scale:game.Scale),cfg.RelaySight))
                         continue;
                     last=game.StageScaleActor(seat,Hull.Clinic,point);
                     operatorId=game.StageLandmarkActor(seat,Hull.Worker,stand.X,stand.Y);
@@ -1193,7 +1214,7 @@ namespace Crossing
             int health=Actor(game,seat,operatorId).Maximum;
             int remote=0;
             bool Reaches(Contact clinic,int x,int y) => RidgeActions.CivicReach(view.Layout,
-                clinic.Kind,clinic.X,clinic.Y,Hull.Worker,x,y,cfg.RelaySight);
+                new RidgeSite(clinic),new RidgeSite(0,seat,Hull.Worker,x,y,scale:game.Scale),cfg.RelaySight);
             foreach(var p in points)
             {
                 int goal=p.X+RidgeLayout.Clearance;

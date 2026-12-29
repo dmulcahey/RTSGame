@@ -788,10 +788,14 @@ namespace Crossing
         public void Think(int seat)
         {
             if (!InPlay(seat) || Winner >= 0 || (Paused && !RidgeWillStep)) return;
-            // The host admits only readiness or surrender at tick zero.
-            // The AI's first economic orders use the same live tick.
-            if (Tick == 0) BotOrder(seat, new Directive(Maneuver.Commit, 1));
-            else if (Config.AIDue(Tick)) RidgeThink(ControllerView(seat));
+            if (Tick == 0)
+            {
+                // The host polls while humans deploy. A joint placement
+                // conflict clears these plans and permits a fresh commitment.
+                if (plans[seat] == 0) BotOrder(seat, new Directive(Maneuver.Commit, 1));
+                return;
+            }
+            if (Config.AIDue(Tick)) RidgeThink(ControllerView(seat));
         }
     }
 }

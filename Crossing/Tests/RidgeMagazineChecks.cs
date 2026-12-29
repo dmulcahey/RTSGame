@@ -43,16 +43,14 @@ namespace Crossing
             throw new InvalidOperationException($"No guard stand at gun {recipient} on {layout.Code}.");
         }
 
-        internal int EmptyGun(int seat,int otherCourier=0)
+        internal int EmptyGun(int seat,int otherCourier=0,(int Hand,int Gun)? paired=null)
         {
-            // Preserve the northbound delivery distance and interruption
-            // order, but find a lane on this survey before mutating the roster.
+            // Preserve the delivery leg and withdrawal on an actual open
+            // face of this headquarters. The two banks need not face alike.
             var hq=units.First(u=>u.Seat==seat && u.Kind==Hull.Base);
-            const int leg=7300,retreat=3000,stride=RidgeMap.ReliefPitch/2;
+            const int leg=7300,stride=RidgeMap.ReliefPitch/2;
             var site=SiteOf(hq);
-            int distance=site.HalfY+site.ServiceOffset+leg;
-            int y=hq.MapY-distance;
-            var probe=new Unit(0,seat,Hull.Heavy,hq.MapX,y,sides[seat]);
+            var probe=new Unit(0,seat,Hull.Heavy,hq.MapX,hq.MapY,sides[seat]);
             int Stage(int x,int z)
             {
                 using var edit=new Scenario.Edit(this);
@@ -62,12 +60,20 @@ namespace Crossing
                 return u.Id;
             }
             // A parallel delivery needs its own open pickup and approach.
-            // The interruption case below alone requires a northward retreat.
+            // Only the interruption fixture needs an open withdrawal.
             if(otherCourier!=0)
             {
                 var worker=Find(otherCourier)!;
                 int clearance=Gap(worker,probe);
-                foreach(var p in site.WorkFrontage(CurrentPassages).OrderByDescending(p=>p.Y))
+                // A second recipient needs its own approach. Reject a
+                // parked Heavy that would block the first outbound crew,
+                // or a second route through the first recipient.
+                var partner=paired.HasValue ? Find(paired.Value.Hand) : null;
+                var earlier=paired.HasValue ? Find(paired.Value.Gun) : null;
+                var points=site.WorkFrontage(CurrentPassages);
+                points=earlier==null ? points.OrderByDescending(p=>p.Y) :
+                    points.OrderByDescending(p=>Distance2(earlier,p.X,p.Y));
+                foreach(var p in points)
                 {
                     if(!RidgeOpen(worker,p.X,p.Y) ||
                         !CurrentPassages.Visible(p.X,p.Y,hq.MapX,hq.MapY)) continue;
@@ -77,6 +83,11 @@ namespace Crossing
                         int tx=p.X+dx*run,ty=p.Y+dy*run;
                         if(!RidgeOpen(probe,tx,ty) ||
                             !RidgeConvoy.Clear(CurrentPassages,Hull.Worker,p.X,p.Y,tx,ty)) continue;
+                        if(partner!=null && earlier!=null &&
+                            (RidgeFleet.Obstructs(tx,ty,partner.X,partner.Y,earlier.X,earlier.Y,clearance) ||
+                             RidgeFleet.Obstructs(earlier.X,earlier.Y,p.X,p.Y,tx,ty,clearance) ||
+                             RidgeFleet.Obstructs(partner.X,partner.Y,p.X,p.Y,tx,ty,Gap(partner,worker)) ||
+                             RidgeFleet.Obstructs(p.X,p.Y,partner.X,partner.Y,earlier.X,earlier.Y,Gap(partner,worker)))) continue;
                         SetObserverFixture(otherCourier,p);
                         if(!RepairReach(worker,hq)) throw new InvalidOperationException("Second courier beyond pickup reach");
                         return Stage(tx,ty);
@@ -84,15 +95,31 @@ namespace Crossing
                 }
                 throw new InvalidOperationException($"No parallel delivery lane on {layout.Code} seat {seat}.");
             }
-            for(int i=0;i<=2*(distance/stride);++i)
+            var frontage=site.WorkFrontage(CurrentPassages).ToArray();
+            foreach(var (dx,dy) in new[]{(0,-1),(0,1),(-1,0),(1,0)})
             {
-                int x=hq.MapX+((i+1)/2)*(i%2==0 ? -stride : stride);
-                if(!RidgeOpen(probe,x,y) || !RidgeConvoy.Clear(CurrentPassages,Hull.Heavy,x,y,x,y-retreat))continue;
-                if(!site.WorkFrontage(CurrentPassages).Any(p=>p.Y<hq.MapY &&
-                    RidgeConvoy.Clear(CurrentPassages,Hull.Worker,p.X,p.Y,x,y)))continue;
-                return Stage(x,y);
+                int distance=(dx==0 ? site.HalfY : site.HalfX)+site.ServiceOffset+leg;
+                for(int i=0;i<=2*((distance-1)/stride);i++)
+                {
+                    int side=((i+1)/2)*(i%2==0 ? -stride : stride);
+                    int x=hq.MapX+dx*distance-dy*side,y=hq.MapY+dy*distance+dx*side;
+                    if(!RidgeOpen(probe,x,y)) continue;
+                    var exit=GunRetreat(hq.MapX,hq.MapY,x,y);
+                    if(!RidgeConvoy.Clear(CurrentPassages,Hull.Heavy,x,y,exit.X,exit.Y) ||
+                        !RidgeOpen(probe,exit.X,exit.Y)) continue;
+                    if(!frontage.Any(p=>dx*(p.X-hq.MapX)+dy*(p.Y-hq.MapY)>0 &&
+                        RidgeConvoy.Clear(CurrentPassages,Hull.Worker,p.X,p.Y,x,y))) continue;
+                    return Stage(x,y);
+                }
             }
-            throw new InvalidOperationException($"No clear Heavy lane north of {hq.MapX},{hq.MapY} for seat {seat} on {layout.Code}.");
+            throw new InvalidOperationException($"No clear Heavy lane around {hq.MapX},{hq.MapY} for seat {seat} on {layout.Code}.");
+        }
+
+        internal static (int X,int Y) GunRetreat(int homeX,int homeY,int x,int y)
+        {
+            const int retreat=3000;
+            return Math.Abs(x-homeX)>Math.Abs(y-homeY) ?
+                (x+retreat*Math.Sign(x-homeX),y) : (x,y+retreat*Math.Sign(y-homeY));
         }
     }
 
@@ -200,9 +227,14 @@ namespace Crossing
                 !d.Apply(seat,new Directive(Maneuver.Gather,worker,RidgeLayout.HomeNode(hq.Pad))),
                 "Stop refunded or dropped a collected pack, or permitted mixed loads");
             Order(d,seat,Maneuver.Resupply,worker,gun);
-            int pickupY=W().Y;
+            var origin=W();
+            var destination=(origin.TargetX,origin.TargetY);
+            int original=OrderedTravelTicks(d,seat,worker,destination);
             Advance(d,Duel.Rate);
-            Require(W().Y < pickupY && W().Y < hq.Y-3200 && G().Rounds == 0, "No physical delivery leg");
+            var moving=W();
+            Require(OrderedTravelTicks(d,seat,worker,destination)<original &&
+                Battlefield.Length(moving.X-hq.X,moving.Y-hq.Y)>3200 && G().Rounds==0,
+                "No physical delivery leg");
             Until(d,6*Duel.Rate,()=>W().ResupplyId == 0,"Courier never arrived");
             Require(G().Rounds == 2 && W().AmmoPack == 2 && W().Veteran == 0 &&
                 d.View(seat).Events.All(e => e.Repaired == 0), "Overfill, lost remainder or false repair");
@@ -235,7 +267,8 @@ namespace Crossing
             Require(!d.Apply(seat,new Directive(Maneuver.Resupply,second,gun)),
                 "Two funded workers claimed the same gun");
             var old = Actor(d,seat,gun);
-            March(d,seat,gun,(old.X,old.Y-3000));
+            var home=Own(d,seat,Hull.Base);
+            March(d,seat,gun,Duel.GunRetreat(home.X,home.Y,old.X,old.Y));
             d.Step();
             Require(Actor(d,seat,worker).ResupplyId == 0 && d.View(seat).Stock == 100 &&
                 Actor(d,seat,gun).Rounds == 0, "Moving gun kept an uncollected claim");
@@ -262,7 +295,7 @@ namespace Crossing
         {
             var d=CourierBoard(seat,out int first,out int gun,20);
             int hand=d.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=first).Id;
-            int second=d.EmptyGun(seat,hand);
+            int second=d.EmptyGun(seat,hand,(first,gun));
             var brain=Duel.TrialOpponent();
             int accepted=0;
             void Decide()=>brain(d.View(seat),(owner,order)=>
@@ -277,6 +310,11 @@ namespace Crossing
             Require(accepted==2 && claimed.Length==2 && claimed[0].ResupplyId==gun &&
                 claimed[1].ResupplyId==second && d.View(seat).Stock==d.Config.StartAlloy-2*d.Config.PackCost,
                 $"seat {seat} did not reserve both ammunition deliveries, sent {accepted}");
+            foreach(var entry in claimed)
+            {
+                var aim=Actor(d,seat,entry.ResupplyId);
+                Console.WriteLine($"Delivery seat={seat} #{entry.Id} {entry.X},{entry.Y} to #{aim.Id} {aim.X},{aim.Y}");
+            }
             Decide();
             Require(accepted==2 && claimed.All(c=>Actor(d,seat,c.Id).ResupplyId==c.ResupplyId),
                 "A second decision interrupted a paid crew or reserved a magazine twice");
@@ -297,22 +335,65 @@ namespace Crossing
             Require(Actor(d,seat,worker).Standby == Standby.Budget && d.View(seat).Stock == 10,
                 "Standing service spent the reserve");
             Order(d,seat,Maneuver.Reserve,0,0);
-            Until(d,Duel.Rate,()=>Actor(d,seat,worker).ResupplyId == gun,"Duty never dispatched");
-            Until(d,Duel.Rate,()=>Actor(d,seat,worker).AmmoPack == 4,"Standing pickup never finished");
-            // Introduce a visible guard over the remaining journey after
-            // payment. The worker must keep the load and wait for clearance.
-            int enemy = d.SpanFixture(1-seat,Hull.Patrol,0,0);
+            Contact Crew()=>Actor(d,seat,worker);
+            Contact Gun()=>Actor(d,seat,gun);
+            int pack=d.Config.Magazine,paid=d.Config.StartAlloy-d.Config.PackCost;
+            Require(pack==4 && paid==2,"Unexpected service quote");
+            Until(d,Duel.Rate,()=>Crew().ResupplyId==gun,"Duty never dispatched");
+            Require(d.View(seat).Stock==paid && Crew().AmmoPack==0 && Gun().Rounds==0,
+                "Standing dispatch missed the debit or delivered before pickup");
+            Until(d,Duel.Rate,()=>Crew().AmmoPack==pack,"Standing pickup never finished");
+            var loaded=Crew();
+            Require(loaded.ResupplyId==gun && loaded.Duty==Duty.Service && Gun().Rounds==0 &&
+                d.View(seat).Stock==paid && !At(loaded,(loaded.TargetX,loaded.TargetY)),
+                "Expected a paid, moving courier before introducing danger");
+            // Return the staged threat to its actual stand on this
+            // survey. A hidden guard must not hold up a paid journey.
+            int enemy=d.SpanFixture(1-seat,Hull.Patrol,0,0);
+            var guard=Actor(d,1-seat,enemy);
             d.StageCourierThreat(enemy,gun);
-            Require(d.View(seat).Units.Any(c=>c.Id==enemy),"Courier guard was unseen");
-            Until(d,Duel.Rate,()=>Actor(d,seat,worker).Standby == Standby.Unsafe,
+            Require(d.View(seat).ReportedContact(enemy)!=null,"Courier guard was unseen");
+            Until(d,Duel.Rate,()=>Crew().Standby==Standby.Unsafe,
                 "Automatic courier ignored a known threat");
-            var held = Actor(d,seat,worker);
-            Require(held.ResupplyId == 0 && held.AmmoPack == 4 && Actor(d,seat,gun).Rounds == 0 &&
-                d.View(seat).Stock == 2, "Interrupted shipment dropped cargo, paid twice or delivered early");
-            d.SetObserverFixture(enemy,(RidgeLayout.OriginX,d.View(seat).Layout.MainY));
-            Until(d,6*Duel.Rate,()=>Actor(d,seat,gun).Rounds == 4,"Duty never delivered");
-            Require(d.View(seat).Stock == 2 && Actor(d,seat,worker).Duty == Duty.Service,
-                "Standing shipment lost the post or billed twice");
+            var held=Crew();
+            Require(held.ResupplyId==0 && held.AmmoPack==pack && held.Duty==Duty.Service &&
+                Gun().Rounds==0 && d.View(seat).Stock==paid && !At(held,(loaded.X,loaded.Y)),
+                "Interrupted shipment stalled at pickup, lost cargo, paid twice or delivered early");
+            d.SetObserverFixture(enemy,(guard.X,guard.Y));
+            Require(d.View(seat).ReportedContact(enemy)==null,"Courier guard remained visible");
+            int clear=d.Tick;
+            Until(d,Duel.Rate,()=>Crew().ResupplyId==gun,"Duty failed to resume after clearance");
+            var resumed=Crew();
+            Require(resumed.AmmoPack==pack && Gun().Rounds==0 && d.View(seat).Stock==paid,
+                "Duty repurchased the interrupted pack or delivered remotely");
+            // Keep the six-second recovery deadline where physically
+            // possible, including the wait for a new order. If the actual
+            // journey alone needs longer, allow only travel and corner
+            // rounding. A worker must keep moving the same paid load.
+            int depart=d.Tick;
+            var goal=(resumed.TargetX,resumed.TargetY);
+            int travel=OrderedTravelTicks(d,seat,worker,goal);
+            int turns=d.OrderedNorth(worker).Length;
+            Require(travel>0 && turns>0,"Missing physical delivery after clearance");
+            int budget=Math.Max(travel+turns,6*Duel.Rate-(depart-clear));
+            int progress=depart;
+            var last=(resumed.X,resumed.Y);
+            Until(d,budget,()=>
+            {
+                if(Gun().Rounds==pack) return true;
+                var crew=Crew();
+                if(!At(crew,last)) { last=(crew.X,crew.Y); progress=d.Tick; }
+                Require(crew.ResupplyId==gun && crew.AmmoPack==pack && crew.Duty==Duty.Service &&
+                    d.View(seat).Stock==paid && Gun().Rounds==0 && d.Tick-progress<Duel.Rate/2,
+                    $"Service broke down at {last} en route to {goal} on seat {seat} at tick {d.Tick}");
+                return false;
+            },"Duty never delivered");
+            var arrived=Crew();
+            Require(d.View(seat).Stock==paid && arrived.Duty==Duty.Service && arrived.AmmoPack==0 &&
+                arrived.ResupplyId==0 && At(arrived,goal) && d.Tick-depart>=travel-1,
+                "Standing shipment lost its post, missed the handoff or billed twice");
+            Console.WriteLine($"PASS seat={seat} paid {d.Config.PackCost} held={clear} resumed={depart} "+
+                $"route={travel} delivered {pack} at {d.Tick}");
         }
     }
 }

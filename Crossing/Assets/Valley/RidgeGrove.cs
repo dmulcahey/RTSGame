@@ -162,18 +162,43 @@ namespace Crossing
             return foot;
         }
 
+        // Public tidal steel replaces the sliver of open sky a new leader
+        // might otherwise grow into. Bend the low bole away from the rail
+        // without moving the socket, reducing the crown or changing sight.
+        internal static Vector3 TidalLeader(RidgeMap map,int x,int y,int radius,Vector3 axis)
+        {
+            foreach(ref readonly var deck in map.Survey.TidalSpans)
+            {
+                int dx=x-Mathf.Clamp(x,deck.Left,deck.Right);
+                int dz=Mathf.Clamp(y,deck.Top,deck.Bottom)-y;
+                if(Mathf.Abs(dx)>=radius || Mathf.Abs(dz)>=radius) continue;
+                float distance=Mathf.Sqrt(dx*dx+dz*dz);
+                if(distance<=0 || distance>=radius) continue;
+                float projection=(axis.x*dx+axis.z*dz)/distance;
+                float reach=1-Ramp(.29f,.88f,distance/radius);
+                float shift=reach*Mathf.Max(0,.21f*axis.y-projection)/distance;
+                axis.x+=dx*shift;
+                axis.z+=dz*shift;
+            }
+            return axis;
+        }
+
         private static float ForestFlush(int climate,Vector3 foot) =>
             Mathf.PerlinNoise(63+climate%191+.083f*foot.x+.031f*foot.z,
                 78+.097f*foot.z-.034f*foot.x);
 
-        // The lee of a fold collects fresh seed, fallen limbs and fern
-        // runners in the same swath. A contact can extend through several
-        // unrelated seed cells. Break it into lobes along the local strike.
-        private static float Coppice(RidgeMap map,Vector3 foot,float flush)
+        // A seed stand and the runners below it follow the same ledges
+        // as exposed stone, continuing across neighbouring planting cells.
+        private static (float Run,float Cross) Bedding(RidgeMap map,Vector3 foot)
         {
             var rock=map.Geology;
-            float run=rock.East*foot.x+rock.North*foot.z+rock.Along;
-            float cross=rock.North*foot.x-rock.East*foot.z+rock.Across;
+            return (rock.East*foot.x+rock.North*foot.z+rock.Along,
+                rock.North*foot.x-rock.East*foot.z+rock.Across);
+        }
+
+        private static float Coppice(RidgeMap map,Vector3 foot,float flush)
+        {
+            var (run,cross)=Bedding(map,foot);
             float sweep=Mathf.PerlinNoise(21+.039f*run,58+.055f*cross);
             float vein=Mathf.PerlinNoise(34+.051f*run,11+.117f*cross+1.4f*sweep);
             return Ramp(.36f,.65f,.56f*vein+.26f*sweep+.18f*flush);
@@ -241,9 +266,11 @@ namespace Crossing
         {
             int climate=map.Dress(foot.x<0 ? 0 : 1);
             float flush=ForestFlush(climate,foot);
-            float hollow=Mathf.PerlinNoise(41+climate%83+.44f*foot.x+.26f*foot.z+1.7f*flush,
-                19+.37f*foot.z-.29f*foot.x);
-            float patch=Ramp(.33f,.71f,.36f*hollow+.64f*flush+.43f*(Mathf.Clamp01(moisture)-.47f));
+            // A break along a bed catches a whole clump. Across the
+            // grain it drops to a low spreading runner in a few steps.
+            var (run,cross)=Bedding(map,foot);
+            float hollow=Mathf.PerlinNoise(41+climate%83+.12f*run,19+.48f*cross+1.35f*flush);
+            float patch=Ramp(.34f,.68f,.65f*hollow+.35f*flush+.43f*(Mathf.Clamp01(moisture)-.47f));
             int seed=unchecked(climate^Mathf.RoundToInt(1000*foot.x)*73856093^
                 Mathf.RoundToInt(1000*foot.z)*19349663);
             float age=Mathf.Clamp01(.08f+.81f*patch+.44f*(RootDraw(seed,1)-.49f));
@@ -253,11 +280,11 @@ namespace Crossing
             // Leave exposed litter between these knots on the dry side.
             // All three axes stay inside the caller's actual fitted bed.
             float bank=Ramp(.29f,.78f,.54f*patch+.57f*moisture+.21f*(flush-.5f));
-            float head=Ramp(.39f,.71f,.47f*hollow+.32f*age+.21f*RootDraw(seed,3));
-            float spread=Mathf.Lerp(.49f+1.12f*age,1.76f+.37f*arch+.24f*head,bank);
+            float head=Ramp(.43f,.69f,.54f*hollow+.32f*age+.14f*RootDraw(seed,3));
+            float spread=Mathf.Lerp(.66f+.92f*age,1.83f+.37f*arch+.17f*head,bank);
             float width=Mathf.Min(support.x,spread/shape.size.x);
             float depth=Mathf.Min(support.z,width*Mathf.Lerp(.55f+.26f*arch,1.13f-.19f*head,bank));
-            float rise=.25f+.17f*age+.14f*(1-arch)+.17f*bank+head*(.25f+.41f*bank);
+            float rise=.23f+.14f*age+.11f*(1-arch)+.11f*bank+head*(.34f+.46f*bank);
             float height=Mathf.Min(rise,.73f*width*shape.size.x);
             return new Vector3(width,Mathf.Min(support.y,height/shape.size.y),depth);
         }
@@ -448,6 +475,28 @@ namespace Crossing
         {
             private Vector2 occupied;
             private float load,shade;
+            // Two trees can share actual cover while their limbs occupy
+            // different storeys. Keep the strongest such contact during
+            // the existing dry-ground search. The same point on the line
+            // between roots belongs to both crowns, in metres from each.
+            internal Vector2 Neighbour { get; private set; }
+            internal float Seam { get; private set; }
+            internal float Bond { get; private set; }
+            private float lower;
+
+            internal void Meet(Vector2 toward,int radius,float separation,float slope,float rise)
+            {
+                if (separation>=1 || slope<=.5f) return;
+                // Near-level crowns still compete sideways. With enough
+                // headroom, one fork can spread above the next instead.
+                float room=Ramp(.035f,.37f,Mathf.Abs(rise));
+                float bond=room*(1-Ramp(.81f,1,separation))*slope;
+                if (bond<=Bond) return;
+                Bond=bond;
+                Neighbour=toward;
+                Seam=.001f*radius*separation;
+                lower=rise>0 ? 1 : 0;
+            }
 
             internal void Include(Vector2 toward,float contact,float rise)
             {
@@ -457,18 +506,34 @@ namespace Crossing
                 shade=Mathf.Max(shade,contact*Ramp(-.26f,.46f,rise));
             }
 
-            // Perpendicular to the main axis of competition. Choose its
-            // sign from the local opening. Isolated and evenly enclosed
-            // crowns retain their own bearing.
+            // Keep the lateral squeeze separate from the bearing. When
+            // two crowns share a seam, direct the fork along it without
+            // narrowing the whole stand for being on different levels.
             internal (Vector2 Along,float Yaw,float Strength) Corridor(Vector2 opening)
             {
                 float length=occupied.magnitude;
-                if (length<=.06f) return default;
+                if (length<=.06f && Bond==0) return default;
                 float t=.5f*Mathf.Atan2(occupied.y,occupied.x);
                 var free=new Vector2(-Mathf.Sin(t),Mathf.Cos(t));
                 float strength=Ramp(.06f,.69f,length/Mathf.Max(1,load));
-                return Vector2.Dot(free,opening)<0 ?
-                    (-free,180-t*Mathf.Rad2Deg,strength) : (free,-t*Mathf.Rad2Deg,strength);
+                float yaw=-t*Mathf.Rad2Deg;
+                if (Vector2.Dot(free,opening)<0)
+                {
+                    free=-free;
+                    yaw+=180;
+                }
+                if (Bond>0)
+                {
+                    // Arch the high fork across the join. Its companion
+                    // follows the sunny flank and grows out from under it.
+                    var flank=new Vector2(-Neighbour.y,Neighbour.x);
+                    if (Vector2.Dot(flank,opening)<0) flank=-flank;
+                    var reach=lower>0 ? flank-Neighbour*.28f : Neighbour+flank*.23f;
+                    float blend=Bond/(Bond+strength*(1-Bond));
+                    yaw=Mathf.LerpAngle(yaw,Mathf.Atan2(reach.x,reach.y)*Mathf.Rad2Deg,blend);
+                    free=new Vector2(Mathf.Sin(yaw*Mathf.Deg2Rad),Mathf.Cos(yaw*Mathf.Deg2Rad));
+                }
+                return (free,yaw,strength);
             }
 
             // A fork can reach lengthwise between neighbours while its
@@ -486,10 +551,20 @@ namespace Crossing
                 // rather than opening holes through its entire canopy.
                 float across=1-.36f*aisle-.13f*joined*(1-aisle)*(.44f+.56f*low);
                 float along=1-joined*((spire ? .11f : 0)+.06f*(1-leader))*(1-.71f*aisle);
-                size.x*=forward ? across : along;
-                size.z*=forward ? along : across;
-                float floor=Mathf.Max(size.x,size.z)*clearance;
-                size.y=Mathf.Min(size.y,Mathf.Max(floor,size.y*(1-low*(spire ? .21f : .37f))));
+                // A vertical gap releases the long arm from competition.
+                // Keep an irregular, sweeping second tier beneath it. Stay
+                // inside the fitted native axes and the original LOD span.
+                float x=size.x*(forward ? across : along);
+                float z=size.z*(forward ? along : across);
+                float floor=Mathf.Max(x,z)*clearance;
+                float y=Mathf.Min(size.y,Mathf.Max(floor,size.y*(1-low*(spire ? .21f : .37f))));
+                if (Bond==0) return new Vector3(x,y,z);
+                float limit=Mathf.Max(y,Mathf.Max(x,z));
+                float breadth=1-.26f*lower;
+                size.x=Mathf.Lerp(x,Mathf.Min(limit,size.x*(forward ? breadth : 1)),Bond);
+                size.z=Mathf.Lerp(z,Mathf.Min(limit,size.z*(forward ? 1 : breadth)),Bond);
+                floor=Mathf.Max(size.x,size.z)*clearance;
+                size.y=Mathf.Min(Mathf.Min(size.y,limit),Mathf.Max(floor,y*(1-Bond*lower*(spire ? .14f : .23f))));
                 return size;
             }
         }
@@ -593,7 +668,11 @@ namespace Crossing
                     // upper storeys. Compare grade plus relative vigour.
                     float overlap=influence*(1-Ramp(.63f,1.12f,separation));
                     if (overlap>0)
-                        space.Include(toward,overlap,(p.Grade-height+2*(other-own))/(p.Radius+radius));
+                    {
+                        float rise=(p.Grade-height+2*(other-own))/(p.Radius+radius);
+                        space.Include(toward,overlap,rise);
+                        space.Meet(toward,radius,separation,slope,rise);
+                    }
                     gap-=toward*influence;
                     weight+=influence;
                     if (joint>bond) { bond=joint; link=toward*joint; }
@@ -845,6 +924,14 @@ namespace Crossing
                 int recruit=scrub && shoots>1 ? (trail || bend>=0 ? shoots-1 : 0) : -1;
                 float sunny=lip*Ramp(.16f,.64f,sun+.26f*exposure-.38f*wet)*(1-cover);
                 float seepage=Ramp(.19f,.73f,.58f*wet+.27f*mat+.32f*bedMass-.38f*scree);
+                // The shared drip line runs between actual roots. Carry
+                // low runners along its lit side, leaving the dark floor
+                // and the far side of the opening free. Keep fitted log,
+                // rock, buttress, sapling and ledge beds at their sockets.
+                float bankRun=trail || nurse || rootArm || rock || recruit>=0 || shoots<2 ? 0 :
+                    space.Bond*(1-interior)*(1-scree);
+                var flank=new Vector2(-space.Neighbour.y,space.Neighbour.x);
+                if (Vector2.Dot(flank,opening+down)<0) flank=-flank;
                 for (int i=0;i<shoots;i++)
                 {
                     // Stagger two overlapping ranks. On the inside of the
@@ -884,6 +971,13 @@ namespace Crossing
                     else if (trail && i==1 && shoots>=4)
                         delta=Vector2.Lerp(basal,centre,.58f)+along*(.41f*bend);
                     else if (trail && i==shoots/2 && !nurse && !rock) delta=centre;
+                    if (bankRun>0)
+                    {
+                        float progress=.62f+.44f*t;
+                        var frond=space.Neighbour*(space.Seam*progress)+
+                            flank*(.29f+.21f*side+core*(.37f+.19f*space.Seam)+.28f*bend*t);
+                        delta=Vector2.Lerp(delta,frond,bankRun);
+                    }
                     int u=x+Mathf.RoundToInt(delta.x*1000),v=y-Mathf.RoundToInt(delta.y*1000);
                     if (!WoodBed(map,u,v,out int grade)) continue;
                     float strength=Mathf.Clamp01(.37f+.38f*core+.36f*vigor+Pick(-.21f,.16f));
@@ -1312,6 +1406,7 @@ namespace Crossing
             }
             var reachWind=drift*(.22f*wind+.08f*swept);
             var (corridor,bearing,aisle)=space.Corridor(run+reachWind);
+            float turnWeight=Mathf.Max(aisle,space.Bond);
             if (inherited>spires)
             {
                 // The two island masters retain their individual outlines.
@@ -1371,7 +1466,7 @@ namespace Crossing
                 else original.z*=cross;
                 float maturity=Mathf.Max(Mathf.Lerp(age,leader,backing),upper+.58f*lower);
                 var direction=Vector2.Lerp(light,run,Mathf.Max(slot,.86f*second)*(1-.51f*forked));
-                direction=Vector2.Lerp(direction,corridor,aisle);
+                direction=Vector2.Lerp(direction,corridor,turnWeight);
                 var (size,armReach)=BroadleafHabit(form,original,seed,maturity,
                     patch,gap,wet,exposure,direction,down);
                 // Stop new lateral growth at the surveyed diameter.
@@ -1396,9 +1491,10 @@ namespace Crossing
                 }
                 // Reach along the native fork, positive Z on Island 03
                 // and negative X on Island 01. Keep both halves together.
-                if (aisle>0) yaw=Mathf.LerpAngle(yaw,bearing+(form==1 ? 0 : 90),aisle);
+                if (turnWeight>0) yaw=Mathf.LerpAngle(yaw,bearing+(form==1 ? 0 : 90),turnWeight);
                 var bole=Vector3.Lerp(Vector3.up,up,.07f+.09f*(1-age))+
                     new Vector3(armReach.x,0,armReach.y);
+                if(!exterior) bole=TidalLeader(map,x,y,radius,bole);
                 var turn=Quaternion.FromToRotation(Vector3.up,bole)*Quaternion.Euler(0,yaw,0);
                 var pose=Matrix4x4.TRS(Root(width,Flare(form)),turn,size);
                 plants.AddStand(name+"Wood",pose);
@@ -1458,14 +1554,15 @@ namespace Crossing
                 }
                 var size=ConiferSize(key,ref width,height,taper,pressure,shoulder);
                 // On a slope the retained contour bearing takes priority.
-                float slotFit=aisle*(1-slant);
-                if (slotFit>0)
+                float slotTurn=turnWeight*(1-slant);
+                if (slotTurn>0)
                 {
                     bearing-=90;
                     if (Mathf.Abs(Mathf.DeltaAngle(yaw,bearing))>90) bearing+=180;
-                    yaw=Mathf.LerpAngle(yaw,bearing,slotFit);
+                    yaw=Mathf.LerpAngle(yaw,bearing,slotTurn);
                 }
-                size=space.Fit(size,false,slotFit,elder,.52f,key=="Fir");
+                size=space.Fit(size,false,aisle*(1-slant),elder,.52f,key=="Fir");
+                if(!exterior) axis=TidalLeader(map,x,y,radius,axis);
                 var turn=Quaternion.FromToRotation(Vector3.up,axis)*
                     Quaternion.Euler(0,yaw,0);
                 plants.AddStand(key,Matrix4x4.TRS(Root(width),turn,size));

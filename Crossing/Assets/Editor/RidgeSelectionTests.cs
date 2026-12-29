@@ -73,6 +73,98 @@ namespace Crossing.Editor
             Assert.Greater(forms.Count,1,"All shore seams repeat the same face");
         }
 
+        // Grade extends only the wall. Check the live fit with unequal axes
+        // and read the same paving and concrete channels as RidgeWorks.
+        [Test]
+        public void AssayFillPreservesTheLoadingDeckAndWorkingEnvelope()
+        {
+            const float step=RidgeIndustry.PlateDepth, tolerance=.0001f;
+            var source=RidgeScale.DryOre(0);
+            var size=source.Resized(source.SourceWidth*4/5,source.SourceDepth*11/10,source.SourceHeight*3/2);
+            var floor=new Vector3(7,16,-4);
+            var site=new GameObject("Dry loading face").transform;
+            int Seat(float need)=>RidgeIndustry.SeatAssay(site,size,(floor,need*size.ScaleY));
+            try
+            {
+                Assert.Throws<System.ArgumentOutOfRangeException>(()=>Seat(float.NaN));
+                Assert.Throws<System.ArgumentOutOfRangeException>(()=>RidgeIndustry.AssayBase(0));
+                float lip=0;
+                int braced=0;
+                foreach(float need in new[]{step,step+.001f,1.67f,12.4f})
+                {
+                    var support=RidgeIndustry.AssayBase(Seat(need));
+                    Assert.AreEqual(floor,site.localPosition);
+                    Assert.AreEqual(size.ScaleY,site.localScale.y,tolerance,"Loading height stretched with grade");
+                    if(need>2*step)
+                    {
+                        if(braced==0) braced=support.IndexCount;
+                        Assert.AreEqual(braced,support.IndexCount,"Fitting deeper fill multiplied geometry");
+                    }
+                    var mesh=support.Bake("Assay support check",keepReadable:true);
+                    try
+                    {
+                        var box=mesh.bounds;
+                        Assert.AreEqual(0,box.max.y,tolerance,"Skid contact moved");
+                        Assert.That(-box.min.y,Is.InRange(need-tolerance,need+step),"Wall misses grade or overbuilds fill");
+                        Assert.AreEqual(size.WidthM,box.size.x*site.localScale.x,tolerance);
+                        Assert.AreEqual(size.DepthM,box.size.z*site.localScale.z,tolerance);
+                        var points=mesh.vertices;
+                        var paint=mesh.colors32;
+                        float paving=0,concrete=0;
+                        bool anchored=false;
+                        for(int i=0;i<points.Length;i++)
+                        {
+                            float down=-points[i].y;
+                            if(paint[i].a==2) paving=Mathf.Max(paving,down);
+                            if(paint[i].a==1) concrete=Mathf.Max(concrete,down);
+                            if(paint[i].a==0 && down>step) anchored=true;
+                        }
+                        Assert.AreEqual(-box.min.y,concrete,tolerance,"Missing cast support");
+                        if(need==step) lip=paving;
+                        Assert.That(lip,Is.InRange(tolerance,step-tolerance));
+                        Assert.AreEqual(lip,paving,tolerance,"Working surface stretched with grade");
+                        if(need>step) Assert.IsTrue(anchored,"Unframed exposed wall");
+                    }
+                    finally { Object.DestroyImmediate(mesh); }
+                }
+            }
+            finally { Object.DestroyImmediate(site.gameObject); }
+        }
+
+        [Test]
+        public void DenseAssaySurveySharesAndRetiresOnlyItsOwnSupports()
+        {
+            var owner=new RidgeIndustry.AssaySupports();
+            var faces=new MeshFilter[RidgeLayout.MaxSites-RidgeMap.MaxWaterShoals];
+            var root=new GameObject("Dry survey");
+            try
+            {
+                for(int i=0;i<faces.Length;i++)
+                {
+                    var face=new GameObject("Loading face");
+                    face.transform.SetParent(root.transform,false);
+                    faces[i]=face.AddComponent<MeshFilter>();
+                }
+                // Reuse every face across a level, all-distinct and level survey.
+                foreach(int profiles in new[]{1,faces.Length,1})
+                {
+                    var live=new HashSet<Mesh>();
+                    for(int i=0;i<faces.Length;i++)
+                    {
+                        owner.Bind(faces[i],1+i%profiles);
+                        Assert.IsTrue(faces[i].sharedMesh!=null);
+                        live.Add(faces[i].sharedMesh);
+                    }
+                    Assert.AreEqual(profiles,live.Count);
+                    owner.Clear();
+                    // Edit mode retires synchronously. Play mode defers to frame end.
+                    if(!Application.isPlaying)
+                        foreach(var mesh in live) Assert.IsTrue(mesh==null,"Retained an old abutment");
+                }
+            }
+            finally { owner.Clear(); Object.DestroyImmediate(root); }
+        }
+
         [Test]
         public void SurveyReefsFollowSoundingsAndStayInsideTheWaterTarget()
         {

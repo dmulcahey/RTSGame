@@ -16,6 +16,7 @@ namespace Crossing.Editor
 
         public static void Verify()
         {
+            CrownChart();
             SearchAreas();
             SurveyReading();
             TidalArms();
@@ -94,6 +95,33 @@ namespace Crossing.Editor
             Check(old.Overlaps(DuelDesk.OrdersCard) && candidate.width>0 &&
                 !candidate.Overlaps(DuelDesk.OrdersCard) && !candidate.Overlaps(actionsBar) &&
                 !candidate.Overlaps(projects),"expanded map obscured orders or research");
+        }
+
+        // The land tint reads only neutral collision. Revisit the key
+        // if the texture starts storing canopy, private cuts or sight.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void CrownChart()
+        {
+            var survey=RidgeMap.Reference;
+            var map=survey.WithSites(Array.Empty<RidgeSite>());
+            var intact=new DuelDesk.InsetLandKey(map);
+            Check(!intact.Matches(survey) && intact.Matches(map),"placement mode aliased the land texture");
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                ulong crown=1UL<<(bank*RidgeFeature.PerBank);
+                ulong grove=1UL<<RidgeFeature.Grove(bank,bank==0 ? 0 : map.GroveCount-1);
+                var stone=map.Cover(bank,0);
+                var bare=map.WithClearings(crown);
+                var cut=map.WithClearings(grove);
+                var both=map.WithClearings(grove|crown);
+                var neutral=DuelDesk.InsetGround(both);
+                Check(intact.Matches(bare) && !intact.Matches(cut) && !intact.Matches(both) &&
+                    new DuelDesk.InsetLandKey(cut).Matches(both) &&
+                    neutral.ClearedMask==(grove|crown) && neutral.Blocked(stone.X,stone.Y),
+                    "lost a private clearing, removed rock or repainted for fixed crown loss");
+            }
         }
 
         // Public geological hints must survive a small chart without becoming

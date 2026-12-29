@@ -298,7 +298,7 @@ namespace Crossing
             d=Match(cfg);
             worker=Own(d,seat,Hull.Worker).Id;
             // This checks a paid pack at pickup. The separate interrupted
-            // run needs a retreat north of HQ. Any legal working face with
+            // run needs an open retreat away from HQ. Any legal working face with
             // a clear courier lane to the Heavy serves this transaction.
             int gun=d.EmptyGun(seat,worker);
             Order(d,seat,Maneuver.Resupply,worker,gun);

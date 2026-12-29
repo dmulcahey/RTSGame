@@ -20,6 +20,9 @@ namespace Crossing
             internal static int CheckMemory(int pads,int slots)
             {
                 var source=Sample();
+                // A sampled public district may also be a recorded search
+                // goal. Only the goal and its observation history persist.
+                source.districts.Add(source.search[1].Point);
                 source.inspected[pads-1]=123;
                 source.lastOccupied[pads-1]=source.exhausted[slots-1]=true;
                 if(pads<source.inspected.Length)
@@ -35,7 +38,9 @@ namespace Crossing
                 using var reader=new BinaryReader(bytes);
                 var restored=new RidgeOpponent();
                 restored.Transfer(new MatchStream(reader),slots,pads);
-                if(bytes.Position!=bytes.Length || restored.inspected[pads-1]!=123 ||
+                if(source.districts.Count!=1 || restored.districts.Count!=0 ||
+                    restored.search.Count!=source.search.Count || restored.search[1].Point!=source.search[1].Point ||
+                    bytes.Position!=bytes.Length || restored.inspected[pads-1]!=123 ||
                     !restored.lastOccupied[pads-1] || !restored.exhausted[slots-1] ||
                     pads<restored.inspected.Length && (restored.inspected[pads]!=0 || restored.lastOccupied[pads]) ||
                     slots<restored.exhausted.Length && restored.exhausted[slots])
@@ -127,11 +132,15 @@ namespace Crossing
 
             using var live = Scenario.Record(uninterrupted);
             using var restored = Scenario.Record(branch);
+            // Cold-decode each independent branch and seat. Subsequent
+            // packets keep that receiver's validated public survey.
+            var readers=Enumerable.Range(0,uninterrupted.SeatCount)
+                .Select(_=>(Live:new SeatReceiver(),Restored:new SeatReceiver())).ToArray();
             // Both worlds use only ordinary AI decisions and legal host input.
             // Replace both controllers on the branch before each new plan.
             for (int tick = 0; tick <= 361; tick++)
             {
-                for (int seat = 0; seat < 2; seat++)
+                for (int seat = 0; seat < readers.Length; seat++)
                 {
                     if (tick > 1 && rules.PlanDue(tick))
                     {
@@ -143,7 +152,8 @@ namespace Crossing
                     branch.Think(seat);
                     if (rules.PlanDue(tick))
                         Require(uninterrupted.OpponentBytes(seat).SequenceEqual(branch.OpponentBytes(seat)) &&
-                            SeatPacket(uninterrupted.View(seat)).SequenceEqual(SeatPacket(branch.View(seat))),
+                            readers[seat].Live.ReadSnapshot(uninterrupted.View(seat)).SequenceEqual(
+                                readers[seat].Restored.ReadSnapshot(branch.View(seat))),
                             $"Restored opponent diverged at {tick}, seat {seat}");
                 }
                 uninterrupted.Step();

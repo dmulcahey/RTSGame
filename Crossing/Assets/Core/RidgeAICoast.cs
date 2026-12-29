@@ -104,6 +104,27 @@ namespace Crossing
                 return BidDock(plan,sea.Beaches(homeBank,crew.X,crew.Y,true),hands,crew,dock,apply,out paid);
             }
 
+            // Probe the directed last leg to the gangway, including side
+            // approaches. A distant patch of flat land across a bluff is
+            // not a connection. A real order still needs the complete path.
+            private static int PickupApproach(RidgeMap map,int bank,ShoreSite site,int reach,
+                out (int X,int Y) turn)
+            {
+                var foot=site.Landing;
+                turn=foot;
+                if(map.MainlandAccess(bank,foot.X,foot.Y)) return 0;
+                for(int r=RidgeMap.AccessPitch;r<=reach;r+=RidgeMap.AccessPitch)
+                for(int side=-2;side<=2;side++)
+                {
+                    var q=site.At(-site.Step-r,side*r/2);
+                    if(!map.MainlandAccess(bank,q.X,q.Y) ||
+                        !RidgeConvoy.Clear(map,Hull.Patrol,q.X,q.Y,foot.X,foot.Y)) continue;
+                    turn=q;
+                    return r;
+                }
+                return int.MaxValue;
+            }
+
             private static Contact? BidDock(Decision plan,List<ShoreSite> sites,Contact[] hands,Contact crew,
                 bool dock,Func<int,Directive,bool> apply,out bool paid)
             {
@@ -151,7 +172,7 @@ namespace Crossing
                     foreach(var (pier,lot) in fringe)
                         if(RidgeSiting.WorkFaces(map,lot).Any(q=>DockLane(map,pier,q)))
                             Price(pier,lot);
-                var bids=new List<(ShoreSite Pier,Contact Hand,double Delivery)>();
+                var bids=new List<(ShoreSite Pier,Contact Hand,double Walk,double Delivery)>();
                 double fastest=double.PositiveInfinity;
                 var ranked=choices.OrderBy(c=>c.Bid).ToArray();
                 int first=outside && ranked.Length>0 ? v.Tick/v.Config.ThinkTicks%ranked.Length : 0;
@@ -169,13 +190,16 @@ namespace Crossing
                         {
                             if(outside ? !DockFace(map,builder,q) || !DockLane(map,p,q) :
                                 !DockApproach(map,homeBank,builder,q)) continue;
+                            // A sealed apron consumes this rotating bid just as a failed
+                            // route would. Never skip on a missing mainland survey alone.
+                            if(outside && Battlefield.IsolatedApron(map,builder.X,builder.Y,q)) return null;
                             if(FieldRoute(builder.X,builder.Y,q.X,q.Y,map) is not { } path)
                             {
                                 if(outside) return null;
                                 continue;
                             }
                             double walk=RidgeStanding.RouteLength(builder.X,builder.Y,path)/builder.Speed;
-                            bids.Add((p,builder,walk+choice.Haul));
+                            bids.Add((p,builder,walk,walk+choice.Haul));
                             fastest=Math.Min(fastest,walk+choice.Haul);
                             break;
                         }
@@ -183,7 +207,44 @@ namespace Crossing
                     }
                     if(outside && bids.Count>0) break;
                 }
-                foreach(var bid in bids.OrderBy(c=>c.Delivery))
+                var offers=bids.OrderBy(c=>c.Delivery).ToList();
+                // Among the competitive bids, keep a launch and a handoff.
+                // Allow at most one dock build period of extra walking.
+                // With no such alternative retain the original paid order.
+                if(!dock && !outside && offers.Count>1)
+                {
+                    int best=offers.Count;
+                    int reach=RidgeAdvance.Sight(v,Hull.Patrol);
+                    int wall=map.Scale.Wall(Hull.Patrol);
+                    double limit=offers[0].Walk+(double)v.Config.Duration(Hull.Dock)/Rate;
+                    foreach(var beach in map.Coast.Beaches(homeBank,crew.X,crew.Y,false))
+                    {
+                        var lip=beach.Landing;
+                        var stop=beach.LandingBerth;
+                        if(!RidgeFleet.TryLanding(map,beach.X,beach.Y,out _) ||
+                            !RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y) ||
+                            PickupApproach(map,homeBank,beach,reach,out var turn)==int.MaxValue ||
+                            !RidgeFleet.TryRamp(map,stop.X,stop.Y,out var ramp) || ramp.Landing!=lip) continue;
+                        for(int i=0;i<best;i++)
+                        {
+                            var offer=offers[i];
+                            var site=offer.Pier;
+                            if(offer.Walk>limit || RidgeFleet.InApproach(site,stop.X,stop.Y)) continue;
+                            var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,site.X,site.Y,site.Heading,homeBank);
+                            if(lot.Distance(stop.X,stop.Y)<=map.Marine.HullRadius ||
+                                lot.IntersectsPath(turn.X,turn.Y,lip.X,lip.Y,wall,wall,false)) continue;
+                            best=i;
+                        }
+                        if(best==0) break;
+                    }
+                    if(best>0 && best<offers.Count)
+                    {
+                        var handoff=offers[best];
+                        offers.RemoveAt(best);
+                        offers.Insert(0,handoff);
+                    }
+                }
+                foreach(var bid in offers)
                 {
                     var p=bid.Pier;
                     if(!apply(v.Seat,new Directive(Maneuver.PlaceDock,bid.Hand.Id,p.X,p.Y,p.Heading))) continue;
@@ -637,7 +698,15 @@ namespace Crossing
                     bool station=false;
                     if(patrol)
                     {
-                        if(boat.State==Work.Move) continue;
+                        // A search waypoint can become a working shoal while
+                        // the cutter is still sailing. Give the skimmer room
+                        // once that lane is claimed, even when the old search
+                        // point differs from the disclosed extraction point.
+                        if(boat.State==Work.Move && (boat.RouteHeld || boat.HoldPost ||
+                            boat.Flags!=OrderFlags.None || boat.OrderInputs.Length!=0 ||
+                            !chart.Any(g=>plan.Harvesting(g.Id) &&
+                                Squared(boat.TargetX-g.X)+Squared(boat.TargetY-g.Y)<Squared(sea.Marine.Separation))))
+                            continue;
                         foreach(var bar in chart)
                         {
                             if(Distance(boat,bar.X,bar.Y)>Squared(sea.Marine.HullRadius)) continue;
@@ -665,7 +734,7 @@ namespace Crossing
                         }
                         else
                         {
-                            if(boat.State==Work.Move) break;
+                            if(!patrol && boat.State==Work.Move) break;
                             if(Distance(boat,p.X,p.Y)<=Squared(sea.Marine.HullRadius)) continue;
                             if(patrol && !OpenStation(v,boat,point,patrol:true)) continue;
                             if(station && p.Seat!=departed && WaitForConvoy(plan,boat,p.X,p.Y)) break;
@@ -934,12 +1003,7 @@ namespace Crossing
                         return Advance(reach) ? 2 : Advance(reach/2) ? 3 : int.MaxValue;
                     }
                     if(Distance(guard!,p.Landing.X,p.Landing.Y)<=Squared(reach)) return 0;
-                    for(int r=RidgeMap.AccessPitch;r<=reach;r+=RidgeMap.AccessPitch)
-                    {
-                        var q=p.At(-p.Step-r);
-                        if(v.Layout.MainlandAccess(bank,q.X,q.Y)) return r;
-                    }
-                    return int.MaxValue;
+                    return PickupApproach(v.Layout,bank,p,reach,out _);
                 }
                 // Price the actual sailing lane to a mainland landing.
                 // The nearest lip on paper can take the ship around a

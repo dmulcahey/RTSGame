@@ -14,10 +14,10 @@ namespace Crossing
         {
             ulong? stamp = draw switch
             {
-                905595137 => 0xE81A115E43BEE41BUL,
-                615 => 0x7BA3A49A767B1CDAUL,
-                68231 => 0x1F412888DA4DEE81UL,
-                249806689 => 0x76F58C19E86EE8D3UL,
+                905595137 => 0xC6654FC21CA3A1F9UL,
+                615 => 0xD6AABA88CF63D918UL,
+                68231 => 0x8FEB78A839ACF910UL,
+                249806689 => 0xB1467D69A554271DUL,
                 _ => null
             };
             bool compact = draw == 615 || draw == 249806689;

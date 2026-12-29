@@ -101,7 +101,7 @@ namespace Crossing
                 ulong cleared=known.ClearedMask;
                 ulong changedTrees=CurrentPassages.ClearedMask&~cleared;
                 if(changedTrees!=0)
-                    for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
+                    for(int id=0;id<RidgeFeature.Limit;id++)
                         if((changedTrees&(1UL<<id))!=0 && (witnessed[seat,id]==RidgeFeature.Strength(Config,id) || SeesFeature(seat,id,sight)))
                         {
                             witnessed[seat,id]=siteHits[id];
@@ -464,15 +464,16 @@ namespace Crossing
                 if(info.Warning>0) warnings|=1<<i;
             }
             ulong cleared=map.ClearedMask;
-            for(int id=RidgeFeature.Fixed;id<RidgeFeature.Limit;id++)
+            for(int id=0;id<RidgeFeature.Limit;id++)
             {
-                if((cleared&(1UL<<id))!=0 || !RidgeFeature.Exists(layout,id)) continue;
-                // If both possible readings show a standing grove, a
-                // route has no need to query sight at the grove.
+                ulong crown=RidgeFeature.CrownBit(layout,id);
+                if(crown==0 || (cleared&crown)!=0) continue;
+                // If both possible readings show a standing screen, a
+                // route has no need to query sight at the screen.
                 if(features==null && Math.Max(siteHits[id],witnessed[seat,id])<RidgeFeature.Strength(Config,id))
                     continue;
                 if((features!=null ? features[id] : ReportedFeature(seat,all,id,sight)).Health==0)
-                    cleared|=1UL<<id;
+                    cleared|=crown;
             }
             return survey.Apply(map,cleared);
         }

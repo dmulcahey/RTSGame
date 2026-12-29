@@ -136,6 +136,24 @@ def host_for(args, names):
     return args[0] == "regress" and "--allow-native" in args
 
 
+def _check_menu_pressure():
+    # A repeated CPU tick is still warming. Keep _observe's sensor history,
+    # sampling delay and five-second deadline across retries on this lease.
+    state = {}
+    while True:
+        latest = isolation._observe(state, full=True)
+        sample = state["sensor"] if latest is None else latest
+        if sample["degraded"]:
+            raise SystemExit("Menu replay requires full host counters after preparation")
+        if latest is not None:
+            if reason := isolation._pressure(latest, "managed", ()):
+                raise SystemExit(f"Menu replay refused: {reason}")
+            return
+        # Memory pressure is already meaningful without a CPU interval.
+        if sample["pressure_level"] != 1 or not isolation.MIN_AVAILABLE_PCT < sample["memory_free_pct"] <= 100:
+            raise SystemExit("Menu replay refused: memory pressure")
+
+
 def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None,
            paired_scale=False, menu_digest=None, **options):
     args = list(args)
@@ -180,11 +198,7 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
                     raise SystemExit("Menu replay requires full host counters")
                 # Preparation may have rebuilt Checks. Recheck live pressure
                 # without taking another place in the queue while holding one.
-                latest = isolation._observe({}, full=True)
-                if not latest or latest["degraded"]:
-                    raise SystemExit("Menu replay requires full host counters")
-                if reason := isolation._pressure(latest, "managed", ()):
-                    raise SystemExit(f"Menu replay refused: {reason}")
+                _check_menu_pressure()
                 recording = Path(args[1])
                 if not recording.is_file() or recording.resolve() != recording or digest(recording) != menu_digest:
                     raise ValueError("Changed menu recording before replay")

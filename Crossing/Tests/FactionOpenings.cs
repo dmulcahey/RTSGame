@@ -179,7 +179,8 @@ namespace Crossing
                 foreach (int b in new[]{0,1,-1,2,-2})
                 {
                     int x=staff.X+a*(lot.HalfX*2+reach/2), y=staff.Y+b*(lot.HalfY*2+reach/2);
-                    if (neighbour && !RidgeActions.CivicReach(v.Layout,Hull.Clinic,staff.X,staff.Y,Hull.Clinic,x,y,reach)) continue;
+                    if (neighbour && !RidgeActions.CivicReach(v.Layout,lot,
+                        new RidgeSite(0,seat,Hull.Clinic,x,y,scale:v.Layout.Scale),reach)) continue;
                     var worker=RidgeSiting.SelectBuilder(v,crew,Hull.Clinic,x,y,out _);
                     if (worker==null) continue;
                     Order(d,seat,Maneuver.PlaceClinic,worker.Id,x,y);

@@ -151,6 +151,30 @@ namespace Crossing
                     return false;
                 }
 
+                // Prefer a passing gap beside a claimed unloading stand. Reorder
+                // only the usual finalists within one footprint's squared diagonal
+                // of the best score. Every narrow site remains eligible in order
+                // if the other bids fail the ordinary door, crew or order checks.
+                internal IEnumerable<(long Cost,int X,int Y)> FacilityOrder(RidgeSite shape,
+                    IEnumerable<(long Cost,int X,int Y)> offers)
+                {
+                    var best=offers.OrderBy(p=>p.Cost).Take(8).ToArray();
+                    if(best.Length<2) return best;
+                    long spread=Squared(2L*shape.HalfX)+Squared(2L*shape.HalfY);
+                    var scale=shape.Scale;
+                    double room=(double)scale.Wall(Hull.Worker)+scale.Gap(Hull.Worker,Hull.Worker);
+                    int RankLot((long Cost,int X,int Y) p)
+                    {
+                        if(p.Cost-best[0].Cost>spread) return 2;
+                        var lot=new RidgeSite(0,shape.Seat,shape.Kind,p.X,p.Y,shape.Heading,scale,shape.Bank);
+                        foreach(var hand in plan.Workers)
+                            if(hand.State==Work.Return && hand.Cargo>0 && hand.NodeId>=0 &&
+                                lot.Distance(hand.TargetX,hand.TargetY)<=room) return 1;
+                        return 0;
+                    }
+                    return best.OrderBy(RankLot);
+                }
+
                 private Contact? Facility(RidgeOpponent memory,Hull kind,int cx,int cy,Contact[] hands,Func<int,Directive,bool> apply)
                 {
                     var map=view.Layout;
@@ -203,7 +227,7 @@ namespace Crossing
                         }
                         if (choices.Count>=8) break;
                     }
-                    foreach (var p in choices.OrderBy(p=>p.Cost).Take(8))
+                    foreach (var p in FacilityOrder(shape,choices))
                     {
                         if (forward && !FreightLane(prior!,new RidgeSite(0,view.Seat,kind,p.X,p.Y,scale:map.Scale,bank:view.BankOf(view.Seat)))) continue;
                         foreach (var hand in hands.Take(3))

@@ -280,12 +280,28 @@ namespace Crossing
             try { map.GroveBodies(0,map.GroveCount); }
             catch(ArgumentOutOfRangeException) { rejected=true; }
             Require(rejected,"Grove overflow aliased a valid feature");
-            rejected=false;
-            try { map.WithClearings(1UL); }
-            catch(ArgumentException) { rejected=true; }
-            Require(rejected,"Removed stone using a woodlot mask");
+            CrownBoundaries(map);
             Console.WriteLine($"Survey woods {map.Code} bodies={rows} stands={map.GroveCount*RidgeMap.Banks} openCorners={notches} spread={spread}");
             return map;
+        }
+
+        private static void CrownBoundaries(RidgeMap map)
+        {
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int id=bank*RidgeFeature.PerBank;
+                if(map.CoverCount>0)
+                {
+                    var rock=map.Cover(bank,0);
+                    var bare=map.WithClearings(1UL<<id);
+                    Require(!bare.Cleared(id) && bare.Blocked(rock.X,rock.Y) &&
+                        bare.TerrainRows.SequenceEqual(map.TerrainRows),"Crown loss removed solid stone");
+                }
+                bool rejected=false;
+                try { map.WithClearings(1UL<<RidgeFeature.Service(bank)); }
+                catch(ArgumentException) { rejected=true; }
+                Require(rejected,"Civil relay accepted as a woodland screen");
+            }
         }
 
         // Stage one worker at a reachable opening or hill stand.

@@ -25,7 +25,7 @@ if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
     targets=(--target editor)
     if [[ "$1" == build ]]; then targets+=(--target client); fi
     if [[ "$1" == diagnostics ]]; then targets+=(--target diagnostic-client); fi
-    ./Tools/check.sh preflight "${targets[@]}" >&2
+    ./Tools/check.sh preflight --wait 5400 "${targets[@]}" >&2
   fi
   admission=(--resource editor --wait 5400 --timeout 2700)
   if [[ "$1" == diagnostics && "$#" == 2 ]]; then

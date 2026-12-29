@@ -882,7 +882,7 @@ namespace Crossing
                 var f=new RidgeFeature{Health=r.ReadUInt16(),Seen=Flag(r),WorkTicks=r.ReadUInt16()};
                 CheckFeature(v,i,f);
                 v.Features[i]=f;
-                if(f.Health==0 && RidgeFeature.IsGrove(i) && RidgeFeature.Exists(v.Layout,i))cleared|=1UL<<i;
+                if(f.Health==0) cleared|=RidgeFeature.CrownBit(v.Layout,i);
             }
             var known=ReadCutRows(r,v.Layout,false,0);
             v.Layout=v.Layout.WithCuts(RidgeMap.ReadCuts(known)).WithClearings(cleared);

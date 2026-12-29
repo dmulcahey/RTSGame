@@ -44,23 +44,37 @@ namespace Crossing
                     map.Overhead(x,y)==RidgeMap.Canopy.Open) return;
                 var stand=Footprint(map,x,y);
                 if(stand.Crowns<5 || stand.Dry<18) return;
+                void Waterline(ShoreSite at)
+                {
+                    long dx=x-at.X,dy=y-at.Y;
+                    long distance=dx*dx+dy*dy;
+                    if(distance<64L*Step*Step || distance>=shortest) return;
+                    var front=at.At(Step);
+                    var back=at.At(-Step);
+                    if(!map.Coast.Wet(front.X,front.Y) || !map.Coast.Dry(back.X,back.Y,0,0) ||
+                        map.TributaryWet(back.X,back.Y)) return;
+                    var beach=Footprint(map,at.X,at.Y);
+                    if(beach.Dry<5 || beach.Water<5) return;
+                    shortest=distance;
+                    grove=(x,y);
+                    shore=(at.X,at.Y);
+                }
                 foreach(var edge in map.Coast.Shores)
                 {
                     if((uint)edge.Region>=RidgeMap.Banks) continue;
                     int along=(y-edge.Y)*edge.DX-(x-edge.X)*edge.DY;
-                    var at=edge.At(Math.Clamp(along,0,edge.Length));
-                    long dx=x-at.X,dy=y-at.Y;
-                    long distance=dx*dx+dy*dy;
-                    if(distance<64L*Step*Step || distance>=shortest) continue;
-                    var front=at.At(Step);
-                    var back=at.At(-Step);
-                    if(!map.Coast.Wet(front.X,front.Y) || !map.Coast.Dry(back.X,back.Y,0,0) ||
-                        map.TributaryWet(back.X,back.Y)) continue;
-                    var beach=Footprint(map,at.X,at.Y);
-                    if(beach.Dry<5 || beach.Water<5) continue;
-                    shortest=distance;
-                    grove=(x,y);
-                    shore=(at.X,at.Y);
+                    Waterline(edge.At(Math.Clamp(along,0,edge.Length)));
+                }
+                // Natural oblique banks can be the entire coastline. Discard
+                // distant boxes before projecting onto the actual dry lip.
+                var cuts=map.Coast.Cuts;
+                for(int i=0;i<cuts.Length;i++)
+                {
+                    ref readonly var cut=ref cuts[i];
+                    if((uint)cut.Region>=RidgeMap.Banks) continue;
+                    var b=cut.Bounds;
+                    long dx=x-Math.Clamp(x,b.L,b.R),dy=y-Math.Clamp(y,b.T,b.B);
+                    if(dx*dx+dy*dy<shortest) Waterline(map.Coast.ProjectCut(i,x,y));
                 }
             }
             for(int bank=0;bank<RidgeMap.Banks;bank++)

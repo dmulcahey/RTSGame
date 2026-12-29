@@ -13,6 +13,17 @@ namespace Crossing
             Require(RidgeMap.TryBlueprint(map.Blueprint(),out var board) && board.Code==map.Code &&
                 board.SameSurvey(map) && board.Coast!.Shoals.Length==RidgeMap.MaxWaterShoals,
                 "The outpost survey did not reopen");
+            // 615 compact is the contested single-slip control. Its two
+            // surveyed foundations overlap. SharedBerth checks that denial
+            // directly. Two simultaneous opposed launches need separate
+            // berths, as proved on 68231 by the opening checks.
+            var compact=RidgeMap.Generate(68231,true);
+            static void TimedBerth(RidgeMap chart,int seat)
+            {
+                var normal=OutpostBerth(chart,seat,10);
+                foreach(int speed in new[]{37,80})
+                    Require(OutpostBerth(chart,seat,speed).SequenceEqual(normal),"Playback altered a death at the berth");
+            }
             foreach(int seat in new[]{0,1})
             {
                 var loss=OutpostDefeat(board,seat,10);
@@ -22,9 +33,8 @@ namespace Crossing
                 foreach(int speed in new[]{37,80})
                     Require(OutpostDoors(board,seat,speed).SequenceEqual(doors),"Playback altered a paid release");
                 OutpostBank(board,seat);
-                var normal=OutpostBerth(seat,10);
-                foreach(int speed in new[]{37,80})
-                    Require(OutpostBerth(seat,speed).SequenceEqual(normal),"Playback altered a death at the berth");
+                TimedBerth(compact,seat);
+                if(seat==0) TimedBerth(RidgeMap.Generate(615,false),seat);
             }
         }
 

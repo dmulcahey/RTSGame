@@ -525,6 +525,10 @@ namespace Crossing
         // it. Fit only the just-authored hardware, before tracing water and
         // baking. Preserve rest-space wear and use inverse-scale normals.
         internal int BridgeStart => positions.Count;
+#if UNITY_EDITOR
+        // Inspect the seated coordinates before an upload or a mesh copy.
+        internal Vector3 BridgePoint(int index) => positions[index];
+#endif
         internal void SeatBridgePart(int start, float scale, float offset, float lower = 0)
         {
             for (int i = start; i < positions.Count; i++)
@@ -550,7 +554,7 @@ namespace Crossing
             int x = System.Math.Sign(dx), z = System.Math.Sign(dz);
             float run = System.Math.Abs(dx) + System.Math.Abs(dz);
             float grade = (deck.EndHeight - deck.StartHeight) / run;
-            float width = deck.HalfWidth * .001f / ValleyWorks.SourceLane;
+            float width = ValleyWorks.TidalScale(deck);
             float scale = run * .00025f * (end-start);
             for (int i = first; i < positions.Count; i++)
             {

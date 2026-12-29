@@ -209,6 +209,26 @@ namespace Crossing
             return PendingFoundation(v,site,worker) ? "Another worker has reserved this site." : "";
         }
 
+        // An unseated foundation is private to its owner. Keep automatic
+        // parking off the proposed footprint. It is not a travel wall.
+        internal static List<RidgeSite>? PlannedSites(DuelView view)
+        {
+            List<RidgeSite>? sites=null;
+            foreach(var c in view.Units)
+                if(c.Seat==view.Seat && c.Placement && c.FoundationId==0)
+                    (sites??=new()).Add(Site(view.Layout,0,c.Seat,c.PlannedKind,
+                        c.PlannedX,c.PlannedY,c.PlannedHeading,view.BankOf(c.Seat)));
+            return sites;
+        }
+
+        internal static bool Claimed(List<RidgeSite>? sites,Hull kind,int x,int y)
+        {
+            if(sites!=null)
+                foreach(var site in sites)
+                    if(RidgeConvoy.Blocks(site,kind,x,y)) return true;
+            return false;
+        }
+
         internal static bool PendingFoundation(RuleQuery v,RidgeSite site,int exceptWorker=0)
         {
             foreach(var c in v.Construction)

@@ -158,6 +158,24 @@ namespace Crossing
         // Rest lane of the original flush plates. The surveyed road and
         // cable widths scale this kit, never the service equipment.
         internal const float SourceLane = 3.6f;
+
+        // Public tidal surveys reserve the running lane, without the service
+        // shoulders of a field crossing. Bring the walk grating to the rail
+        // and use a vertical edge plate. All dimensions are kit metres until
+        // the same transverse scale seats the fixed and moving parts.
+        internal const float TidalLane = RailOffset - .06f;
+        internal static float TidalScale(in RidgeMap.TidalSpan deck) =>
+            deck.HalfWidth * .001f / TidalLane;
+
+        private const float TidalWeb=.10f;
+        private static void TidalEdge(ValleyMesh mesh,int first,int side)
+        {
+            // Keep the post centre, kick plate, utility pipes and top chord
+            // together. The furthest pipe ends .474 m outside its centre
+            // before fitting. Neither foot of the rail enters the lane.
+            mesh.SeatBridgePart(first,TidalWeb,side*RailOffset*(1-TidalWeb));
+        }
+
         internal const float SillRise = .005f; // above the neutral pavement
         internal const float SillCentre = (RidgeMap.ThirdHalf + RidgeLayout.Bank) * .0005f;
 
@@ -353,7 +371,9 @@ namespace Crossing
                     span.Box(0, -1.255f, 4.08f * sign, 1.21f, .056f, .178f, northern ? PilotLamp : AmberLamp);
                 }
                 RoadSkin(span, section, sign, northern, flush);
+                int first=span.BridgeStart;
                 Bulwark(span, section, sign, northern);
+                if(northern && flush) TidalEdge(span,first,sign);
             }
             if (!flush) span.Box(-.64f, .006f, 0, 2.38f, .01f, .077f, Pale);
         }
@@ -363,9 +383,9 @@ namespace Crossing
         private static void DeckCourse(ValleyMesh span)
         {
             const float depth = RidgeMap.TidalSpan.Thickness * .001f;
-            span.Box(0, -depth + .031f, 0, 4, .062f, 2 * SourceLane, Steel);
+            span.Box(0, -depth + .031f, 0, 4, .062f, 2 * TidalLane, Steel);
             for (int side = -1; side <= 1; side += 2)
-                span.Box(0, .003f, side * (SourceLane + .095f), 3.89f, .006f, .07f, Ochre);
+                span.Box(0, .003f, side * (TidalLane-.095f), 3.89f, .006f, .07f, Ochre);
         }
 
         // One survey batch per crossing. Keep the tied arch continuous over
@@ -402,7 +422,11 @@ namespace Crossing
                 }
                 if (run > 2 * RidgeLayout.Bank)
                     for (int side = -1; side <= 1; side += 2)
+                    {
+                        int rib=span.BridgeStart;
                         TiedRib(span,start,end,side,run);
+                        TidalEdge(span,rib,side);
+                    }
                 if (i == 0) Landing(span, map, deck, -1);
                 if (i == bays - 1) Landing(span, map, deck, 1);
                 span.SeatTributaryBay(first, map, deck, start, end);
@@ -417,7 +441,7 @@ namespace Crossing
         {
             int x = end < 0 ? deck.X : deck.TX, y = end < 0 ? deck.Y : deck.TY;
             int surface = end < 0 ? deck.StartHeight : deck.EndHeight;
-            int across = (int)((long)deck.HalfWidth * RidgeMap.BridgeHalfWidth / RidgeLayout.LaneHalfWidth);
+            int across = Mathf.CeilToInt(RailOffset*TidalScale(deck)*1000);
             int samples = 1 + across / RidgeMap.ReliefPitch;
             int toe = surface;
             for (int i = -samples; i <= samples; i++)
@@ -428,7 +452,7 @@ namespace Crossing
             const float bearing = RidgeMap.TidalSpan.Thickness * .001f + .33f;
             float depth = System.Math.Max(bearing + .84f, (surface - toe) * .001f + .53f);
             float xSeat = end * 1.52f;
-            const float width = RidgeMap.BridgeHalfWidth * .002f;
+            const float width = 2 * RailOffset;
             span.Housing(V(xSeat, -(bearing + depth) * .5f, 0), V(.96f, depth - bearing, width), .13f, .08f, Concrete);
             span.Box(xSeat, -bearing + .06f, 0, .94f, .16f, width - .24f, Pier);
             for (int k = -2; k <= 2; k++)
@@ -486,7 +510,11 @@ namespace Crossing
                     span.Drum(V(bolt, .006f, side * 3.48f), .059f, .059f, .014f, Carbon, 8);
                     span.Drum(V(bolt, .013f, side * 3.48f), .033f, .031f, .012f, Alloy, 6);
                 }
-                span.Box(x, -.055f, side * 4.47f, 1.99f, .098f, .68f, Rubber);
+                // The tidal running surface includes the grating. Keep its
+                // continuous bedding seated all the way out to the slim rail.
+                if (northern && flush)
+                    span.Box(x, -.055f, side * (.5f*(4.13f+RailOffset)), 1.99f, .098f, RailOffset-4.13f, Rubber);
+                else span.Box(x, -.055f, side * 4.47f, 1.99f, .098f, .68f, Rubber);
                 for (int j = 0; j < 10; j++)
                 {
                     float slot = x - .91f + j * .201f;
@@ -532,10 +560,11 @@ namespace Crossing
 
         // Work reaches the straight edge just inside the corner chamfer.
         // A warning escapes at the heavier shoe around each upright.
-        internal static Vector3 RailContact(int side, int end, int post)
+        internal static Vector3 RailContact(int span, int side, int end, int post)
         {
             float x = end == 0 ? post * PostStep : end * (FootLength * .5f - FootClip - .004f);
-            float z = RailOffset + .5f * (end == 0 ? PostDepth : FootDepth);
+            float depth=(end == 0 ? PostDepth : FootDepth)*(span==RidgeMap.Upstream ? TidalWeb : 1);
+            float z = RailOffset + .5f * depth;
             return V(x, .27f, side * (z + .003f));
         }
 

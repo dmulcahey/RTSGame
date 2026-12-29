@@ -835,6 +835,15 @@ namespace Crossing
         private readonly RidgeTileRanges cutIndex;
         public ReadOnlySpan<ShoreCut> Cuts=>cuts;
 
+        // Project to the public lip with the same dry-side rounding and
+        // seaward normal as Contact. This says nothing about berth clearance.
+        public ShoreSite ProjectCut(int index,int x,int y)
+        {
+            ref readonly var cut=ref cuts[index];
+            var at=cut.At(Math.Clamp(cut.Along(x,y),0,cut.Length));
+            return new ShoreSite(at.X,at.Y,cut.EndY-cut.Y,cut.X-cut.EndX,cut.Region,scale:scale);
+        }
+
         private bool IntersectsCut(int l,int t,int r,int b,bool dry)
         {
             foreach(int id in new RidgeTileRanges.Candidates(cutIndex,l,t,r,b))

@@ -332,8 +332,71 @@ namespace Crossing
             }
         }
 
+        // A delayed human can leave the host at tick zero for many polls.
+        // Count the journal itself, including refused attempts, before stepping.
+        private static void ControllerReadiness()
+        {
+            var solo=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
+            var mixed=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(4,mixed:true)));
+            foreach(var game in new[]{solo,mixed})
+            {
+                using var history=Scenario.Record(game);
+                var bots=Enumerable.Range(0,game.SeatCount).Where(seat=>
+                    game.Participants[seat].Controller==RidgeController.Computer).ToArray();
+                for(int i=0;i<game.Config.ThinkTicks;i++) game.ThinkControllers();
+                var waiting=history.Capture();
+                Require(!game.BothReady && bots.Length>0 && waiting.Inputs.Select(i=>i.Seat).SequenceEqual(bots) &&
+                    waiting.Inputs.All(i=>i.Tick==0 && i.Origin==InputOrigin.Controller &&
+                        i.Order.Action==Maneuver.Commit && i.Accepted),"Repeated or missing AI readiness during deployment");
+                var restored=waiting.Fork(0);
+                using(var resumed=Scenario.Record(restored))
+                {
+                    restored.ThinkControllers();
+                    Require(resumed.InputCount==0 && restored.SaveState().SequenceEqual(game.SaveState()),
+                        "Restoring a committed AI triggered a new attempt");
+                }
+                Require(!game.Submit(bots[0],Ready,InputOrigin.Controller) && history.InputCount==bots.Length+1 &&
+                    !history.Input(bots.Length).Accepted,"An explicit refused order disappeared from the journal");
+                ReadyHumans(game);
+                game.ThinkControllers();
+                Require(game.BothReady && history.InputCount==game.SeatCount+1,
+                    "Ready controllers resubmitted before the first live step");
+                game.Step();
+                if(game.Solo)
+                {
+                    int field=GridField("thinkTicks");
+                    Order(game,0,Maneuver.Tune,field,RidgeConfig.Setting(field).Min,game.ConfigRevision);
+                }
+                int next=game.Tick+(game.Solo ? game.Config.ThinkTicks : 0);
+                while(game.Tick<=next) { game.ThinkControllers(); game.Step(); }
+                var match=history.Capture();
+                foreach(int seat in bots)
+                    Require(match.Inputs.Any(i=>i.Tick==1 && i.Seat==seat && i.Origin==InputOrigin.Controller &&
+                        i.Accepted && i.Order.Action!=Maneuver.Commit) && match.Inputs.Any(i=>i.Tick==next &&
+                        i.Seat==seat && i.Origin==InputOrigin.Decision),"AI missed opening work or configured planning time");
+                match.Verify();
+                Require(match.Fork(game.Tick).SaveState().SequenceEqual(game.SaveState()),"Readiness replay changed");
+            }
+
+            // Deliberately stage the same blocked joint deployment as CrewCommitClearance.
+            var conflict=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
+            conflict.OpenAudience();
+            var worker=conflict.View(0).Units.First(c=>c.Kind==Hull.Worker);
+            var hq=conflict.View(1).Layout.Structures.Single();
+            conflict.StageCrowdedFounder(worker.Id,hq.X+hq.HalfX+hq.Scale.Wall(worker.Kind),hq.Y);
+            conflict.ThinkControllers();
+            Scenario.Order(conflict,0,Ready);
+            Require(!conflict.BothReady && conflict.View(0).DeploymentConflict && conflict.View(1).Plan==0,
+                "Joint conflict failed to release readiness");
+            Scenario.Order(conflict,0,new Directive(Maneuver.FoundHome,worker.Id,worker.X,worker.Y,flags:OrderFlags.Exact));
+            conflict.ThinkControllers();
+            Scenario.Order(conflict,0,Ready);
+            Require(conflict.BothReady,"AI failed to recommit after a joint conflict");
+        }
+
         internal static void RosterAIOrders()
         {
+            ControllerReadiness();
             OpeningIncome();
             RosterOpeningOrders();
         }

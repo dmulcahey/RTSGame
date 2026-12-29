@@ -51,6 +51,7 @@ namespace Crossing
             internal long BorrowedQueries;
             internal static int RowBudget => NeighborSlots;
             internal int Slots => neighbors.Length;
+            internal int CoarsePitch=>Pitch<<TierShift;
             internal int SweepPad(Hull kind) => Pad(owner.Scale,kind);
             internal int RouteBytes => System.Runtime.CompilerServices.Unsafe.SizeOf<TravelBox>();
             internal long BufferedBytes => (long)(neighbors.Length+pages.Length+dirtyWords.Length)*sizeof(int)+
@@ -2830,7 +2831,11 @@ namespace Crossing
         {
             units.Clear();
             var grid=new CandidateGrid(Scale.Gap(Hull.Worker,Hull.Worker));
-            int x=RidgeLayout.OriginX, y=(layout.Top+layout.Bottom)/2;
+            // Centre the overlap one fine cell past a coarse boundary. A
+            // different map margin can otherwise put the old ship centre
+            // inside the cutter's conservative bucket as well.
+            int boundary=RidgeLayout.OriginX-layout.Margin%grid.CoarsePitch;
+            int x=boundary+grid.Pitch, y=(layout.Top+layout.Bottom)/2;
             int radius=Scale.Marine.Separation/2;
             var ship=RidgeAdd(1,Hull.Ferry,(x-radius,y));
             var walker=RidgeAdd(0,Hull.Worker,(x,y));
@@ -2846,11 +2851,13 @@ namespace Crossing
                     int i=scan.Next();
                     if(i<0 || units[i].Id!=id) throw new InvalidOperationException("Lost a mixed-size cell or its roster order");
                 }
-                if(scan.Next()!=-1) throw new InvalidOperationException("Duplicate or wrong travel medium");
+                int extra=scan.Next();
+                if(extra!=-1) throw new InvalidOperationException(
+                    $"Unexpected travel candidate {units[extra].Kind} at {px}, sea={sea}");
             }
             At(x,true,ship.Id,other.Id);
             At(x,false,walker.Id);
-            int end=x+3*radius;
+            int end=x+2*radius+grid.CoarsePitch+grid.Pitch;
             ship.X=end;
             grid.Moved(this,0,ship,x-radius,y);
             grid.Moved(this,0,ship,x-radius,y);
@@ -3191,29 +3198,67 @@ namespace Crossing
                 {
                     var v=game.View(seat);
                     int hq=v.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Base).Id;
-                    var point=v.Layout.Approach(0,seat);
+                    var point=v.Layout.Approach(0,v.BankOf(seat));
                     Scenario.Order(game,seat,new Directive(Maneuver.Rally,hq,point.X,point.Y));
-                    for (int i=0;i<scouts+seat;++i)
-                        Scenario.Order(game,seat,new Directive(Maneuver.Train,hq,(int)Hull.Scout));
+                    Scenario.Order(game,seat,new Directive(Maneuver.Train,hq,(int)Hull.Scout));
                 }
             }
             Require(run.NumericRows==0 && !two.SensorsCurrent,"Opening bypassed the short scan");
+            // Each independent seat stream cold-reads its own survey.
+            // Continue validating all private fields and comparing every byte.
+            var feeds=Enumerable.Range(0,one.SeatCount)
+                .Select(_=>(Direct:new SeatReceiver(),Split:new SeatReceiver())).ToArray();
             int expected=one.ActorMembership.Field+2*scouts+1;
             int contacts=0, moving=0;
-            for (int step=0;step<60*Duel.Rate;++step)
+            // Send a paid scout ahead from each bank. Size the march from
+            // the issued routes, including turns. Queue the full reserve
+            // before the longer column enters sight of its approach.
+            int hire=cfg.Duration(Hull.Scout), muster=scouts*hire;
+            int reinforce=-1, limit=hire+muster;
+            for(int step=0;step<limit;++step)
             {
+                if(step==hire)
+                {
+                    int longest=0, approach=0;
+                    for(int seat=0;seat<one.SeatCount;++seat)
+                    {
+                        var scout=Own(one,seat,Hull.Scout);
+                        var goal=one.View(seat).Layout.Approach(0,one.BankOf(seat));
+                        int turns=one.OrderedNorth(scout.Id).Length;
+                        int travel=OrderedTravelTicks(one,seat,scout.Id,goal);
+                        longest=Math.Max(longest,travel+turns);
+                        approach=Math.Max(approach,(cfg.Sight(Hull.Scout)*Duel.Rate+scout.Speed-1)/scout.Speed);
+                        Console.WriteLine($"Sensor lead seat={seat} travel={travel} turns={turns} target={goal}");
+                    }
+                    reinforce=hire+Math.Max(0,longest-muster-approach);
+                    limit=hire+2*longest+muster;
+                }
+                if(step==reinforce)
+                {
+                    foreach(var game in new[]{one,two})
+                    for(int seat=0;seat<game.SeatCount;++seat)
+                    {
+                        int hq=Own(game,seat,Hull.Base).Id;
+                        for(int i=1;i<scouts+seat;++i)
+                            Scenario.Order(game,seat,new Directive(Maneuver.Train,hq,(int)Hull.Scout));
+                    }
+                    Console.WriteLine($"Sensor reinforcements at tick {one.Tick}, actors due={expected}");
+                }
                 one.Step(); two.Step();
                 if (one.Tick%Duel.Rate!=0) continue;
                 contacts=moving=0;
                 for (int seat=0;seat<one.SeatCount;++seat)
                 {
                     var v=one.View(seat);
-                    Require(SeatPacket(v).SequenceEqual(SeatPacket(two.View(seat))),
+                    var feed=feeds[seat];
+                    Require(feed.Direct.ReadSnapshot(v).SequenceEqual(feed.Split.ReadSnapshot(two.View(seat))),
                         $"Live seat {seat} drift at {one.Tick}");
                     if (v.Units.Any(c=>c.Seat!=seat)) ++contacts;
                     moving+=v.Units.Count(c=>c.Seat==seat && c.Kind==Hull.Scout && c.State==Work.Move);
                 }
                 Require(one.SaveState().SequenceEqual(two.SaveState()),$"Live authority drift at {one.Tick}");
+                if(one.Tick%(60*Duel.Rate)==0) Console.WriteLine(
+                    $"Sensor march tick={one.Tick} actors={one.ActorMembership.Field} moving={moving} contacts={contacts}");
                 if (one.ActorMembership.Field==expected && contacts==one.SeatCount && moving>0) break;
             }
             Require(one.ActorMembership.Field==expected && contacts==one.SeatCount && moving>0 && run.Joined>0,
@@ -3239,13 +3284,15 @@ namespace Crossing
             var two=prefix.Fork(prefix.EndTick);
             using var a=one.Continue(prefix);
             using var b=two.Continue(prefix);
+            var directSeat=new SeatReceiver();
+            var splitSeat=new SeatReceiver();
             int stops=0;
             void Same()
             {
                 ++stops;
                 // Solo only sends the player packet. Compare the controller's
                 // filtered contact order locally, including acquisition IDs.
-                Require(SeatPacket(one.View(0)).SequenceEqual(SeatPacket(two.View(0))) &&
+                Require(directSeat.ReadSnapshot(one.View(0)).SequenceEqual(splitSeat.ReadSnapshot(two.View(0))) &&
                     one.View(1).Units.Select(c=>(c.Id,c.X,c.Y,c.Sighting,c.SeenFrom,c.SeenAfter))
                     .SequenceEqual(two.View(1).Units.Select(c=>(c.Id,c.X,c.Y,c.Sighting,c.SeenFrom,c.SeenAfter))),
                     $"Sensor report drift at {one.Tick}/{a.InputCount}");
@@ -3323,7 +3370,7 @@ namespace Crossing
             var game=opening.Fork(opening.EndTick);
             using var capture=game.Record(8,4,watch:true,seed:opening.Seed);
             int hq=Own(game,0,Hull.Base).Id;
-            var goal=game.View(0).Layout.Approach(0,0);
+            var goal=game.View(0).Layout.Approach(0,game.BankOf(0));
             Order(game,0,Maneuver.Rally,hq,goal.X,goal.Y);
             Advance(game,2);
             int faultTick=game.Tick;
@@ -3338,6 +3385,8 @@ namespace Crossing
                 {
                     var schedule=new Random(seed);
                     var direct=match.Open(match.StartTick,0);
+                    var feeds=Enumerable.Range(0,trial.SeatCount)
+                        .Select(_=>(Direct:new SeatReceiver(),Split:new SeatReceiver())).ToArray();
                     if (inject) trial.InjectRallyOffset(hq,faultTick,RidgePhase.Combat);
                     trial.PhaseChanged+=phase=>
                     {
@@ -3352,7 +3401,8 @@ namespace Crossing
                                 // Only the owner sees the changed rally coordinate.
                                 if (inject && end==faultTick && count==1 && seat==0)
                                     ++reference.Units.Single(u=>u.Id==hq).RallyX;
-                                Require(SeatPacket(reference).SequenceEqual(SeatPacket(trial.View(seat))),
+                                var feed=feeds[seat];
+                                Require(feed.Direct.ReadSnapshot(reference).SequenceEqual(feed.Split.ReadSnapshot(trial.View(seat))),
                                     $"Sensor packet seed {seed}, tick {end}/{count}, seat {seat}");
                             }
                             Require(run.Joined==trial.SeatCount && run.Fallback==0,"Seeded split did not run");
@@ -3390,6 +3440,10 @@ namespace Crossing
                     watch.SpeedTenths=speed;
                     watch.PlaybackPaused=false;
                 }
+                // A seek starts three independent streams at the new cursor.
+                var directSeat=new SeatReceiver();
+                var splitSeat=new SeatReceiver();
+                var referenceSeat=new SeatReceiver();
                 using var run=new Duel.SensorRun(split.WatchFixture);
                 for (int frame=0;frame<60 && !direct.Finished;++frame)
                 {
@@ -3399,14 +3453,14 @@ namespace Crossing
                     // Playback projects frozen knowledge. Exercise the independent
                     // partitioned reader explicitly, keeping the other schedule clean.
                     int joined=run.Joined;
-                    var actual=SeatPacket(split.Observe(0));
+                    var actual=splitSeat.ReadSnapshot(split.Observe(0));
                     Require(run.Joined==joined,"Playback consulted the diagnostic sensor reader");
                     var game=split.WatchFixture;
                     var expected=game.CanWatch ? game.WatchReport(0) : game.View(0);
                     Require(direct.Tick==split.Tick && direct.Applied==split.Applied &&
                         direct.WatchFixture.SaveState().SequenceEqual(game.SaveState()) &&
-                        SeatPacket(direct.Observe(0)).SequenceEqual(actual) &&
-                        actual.SequenceEqual(SeatPacket(expected)),
+                        directSeat.ReadSnapshot(direct.Observe(0)).SequenceEqual(actual) &&
+                        actual.SequenceEqual(referenceSeat.ReadSnapshot(expected)),
                         $"Observation schedule changed the replay at {speed}/{frame}");
                 }
                 Require(direct.Finished && split.Finished && run.Joined>0 &&
@@ -3469,13 +3523,26 @@ namespace Crossing
             (int X,int Y) Position(int gap)=>lot.ToWorld(-lot.LocalHalfX-gap,0);
             int house=setup.StageScaleActor(1,Hull.Base,(lot.X,lot.Y),hold:true);
             int eye=setup.StageScaleActor(0,Hull.Heavy,Position(reach+1),hold:true);
+            // Sample one actual wing face on both sides of the sight
+            // boundary. Its east stand can be wet or hidden by the hall.
+            var owner=setup.View(1);
+            var hall=owner.WorksFor(1).Footprint(1,Side.Custodians);
+            bool WingStand(int index,int gap)
+            {
+                var p=wing.ExitAt(index,gap);
+                var face=wing.Nearest(p.X,p.Y);
+                return setup.OpenForStage(eye,p.X,p.Y) && hall.Distance(p.X,p.Y)>gap &&
+                    owner.Layout.FireLine(p.X,p.Y,face.X,face.Y);
+            }
+            int stand=Enumerable.Range(0,RidgeSite.ExitCount)
+                .First(i=>WingStand(i,reach) && WingStand(i,reach+1));
             var snapshot=setup.SaveState();
             var grid=Duel.RestoreState(snapshot);
             var scan=Duel.RestoreState(snapshot);
             long serial=0;
             void Sample(RidgePhase phase,int gap,bool service=false)
             {
-                var point=service ? wing.ToWorld(wing.LocalHalfX+gap,0) : Position(gap);
+                var point=service ? wing.ExitAt(stand,gap) : Position(gap);
                 foreach(var d in new[]{grid,scan}) d.SetObserverFixture(eye,point);
                 int full=scan.MapProbes(phase,true), tested=grid.MapProbes(phase,false);
                 Require(tested<full,$"Building observers scanned the full reserve at {phase}: {tested}/{full}");
@@ -3798,17 +3865,51 @@ namespace Crossing
             int crew=game.SeatCount*game.Config.Capacity;
             Require(game.StageMarchingLines(crew,true)==crew,"Incomplete standard volley");
             int window=crew + game.SeatCount*game.Config.SiteLimit;
-            for (int i=0;i<Duel.Rate+2;i++) game.Step();
+            // Reconstruct the suffix from deliveries at the sender's actual
+            // tick boundary. Guard travel and impact can share one tick.
+            // Even an oversized publication must survive until the next one.
+            var delivered=Enumerable.Range(0,game.SeatCount).Select(_=>new List<BattleEvent>()).ToArray();
+            var retained=new int[game.SeatCount];
+            var wrapped=new bool[game.SeatCount];
+            var oversized=new bool[game.SeatCount];
+            Require(Duel.Rate+2<BattleEvent.RetentionTicks,"Volley test crossed event expiry");
+            for(int i=0;i<Duel.Rate+2;++i)
+            {
+                game.Step();
+                for(int seat=0;seat<game.SeatCount;++seat)
+                {
+                    var stream=delivered[seat];
+                    var batch=game.EventsSince(seat,stream.Count);
+                    Require(batch.Through==stream.Count+batch.Events.Length && batch.Revoked==0,
+                        $"Seat {seat} lost an unsent volley at tick {game.Tick}");
+                    if(batch.Events.Length==0) continue;
+                    foreach(var item in batch.Events)
+                    {
+                        Require(item.Serial==stream.Count+1 && item.Tick==game.Tick,"Volley gap or stale event");
+                        stream.Add(item);
+                    }
+                    int count=Math.Min(stream.Count,Math.Max(window,batch.Events.Length));
+                    var tail=game.EventsSince(seat,0);
+                    Require(tail.Retired==stream.Count-count && tail.Events.SequenceEqual(stream.Skip(stream.Count-count)),
+                        $"Seat {seat} kept the wrong suffix at tick {game.Tick}, expected {count}/{stream.Count}");
+                    retained[seat]=count;
+                    wrapped[seat]|=count==window && stream.Count>window;
+                    oversized[seat]|=count>window;
+                }
+            }
             var restored=CapacityReplay(capture,game);
             for(int seat=0;seat<game.SeatCount;++seat)
             {
                 var report=game.View(seat);
-                Require(report.EventSerial>window && report.Events.Length==window &&
-                    report.Events[0].Serial==report.EventSerial-window+1 &&
+                var stream=delivered[seat];
+                Require(wrapped[seat] && oversized[seat],
+                    $"Seat {seat} did not exercise both window eviction and unsent overflow");
+                Require(report.EventSerial==stream.Count &&
+                    report.Events.SequenceEqual(stream.Skip(stream.Count-retained[seat])) &&
                     report.Events.SequenceEqual(restored.View(seat).Events),
-                    "Installed storage changed the standard event suffix");
+                    $"Seat {seat} lost the standard {window}-event suffix or changed on replay");
             }
-            Console.WriteLine($"PASS two standard volleys, {window} retained per seat across replay");
+            Console.WriteLine($"PASS two standard volleys, window {window}, final suffix {string.Join(",",retained)} across replay");
         }
 
         // Admission can shrink while a paid army is in the field. A quiet

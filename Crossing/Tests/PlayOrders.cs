@@ -96,7 +96,7 @@ namespace Crossing
 
         private static void PlayHaul()
         {
-            // Fixed forward observers reveal the remote seam without revealing a safe route.
+            // No rare assignment until there is a survey. A survey alone cannot make the trip safe.
             var d = Match();
             d.Step();
             const int seat = 1;
@@ -119,8 +119,26 @@ namespace Crossing
             Require(end.Stock == start.Stock + load.Cargo && end.Delivered == load.Cargo &&
                 end.Rare == start.Rare && end.Remaining[node] == start.Remaining[node] - load.Cargo,
                 "first load was not paid once in its original currency at Standard recovery");
-            Require(worker.Duty == Duty.Rare && worker.NodeId < 0 && worker.Standby == Standby.Unsafe,
+            Require(worker.Duty == Duty.Rare && worker.NodeId < 0 && worker.Standby == Standby.NoWork,
+                "a hidden deposit influenced standing work");
+            var map = end.Layout;
+            var post = (from i in Enumerable.Range(0, map.DrySites)
+                        let seam = map.Site(i)
+                        where seam.Seat == end.BankOf(seat) && map.Active(end.Config, i) &&
+                            RidgeLayout.IsRare(seam.Type) && !end.KnownSeam(i)
+                        from slot in Enumerable.Range(0, RidgeLayout.SlotCount)
+                        let p = map.PickupAt(i, slot)
+                        where d.OpenProjectStand(Hull.Worker, p.X, p.Y)
+                        select (i, p)).First();
+            d.StageLandmarkActor(seat, Hull.Worker, post.p.X, post.p.Y);
+            d.Step();
+            var observed = d.View(seat);
+            Require(observed.Observed(post.i) && observed.Remaining[post.i] > 0,
+                "forward observer failed to survey the remote seam");
+            Until(d, 2 * Duel.Rate, () => Carrier().Standby == Standby.Unsafe,
                 "expected a warning for the remote seam beyond the observed corridor");
+            Require(Carrier().Duty == Duty.Rare && Carrier().NodeId < 0,
+                "remote survey authorized an unsafe trip");
             Order(d, seat, Maneuver.Gather, id, node);
             Advance(d, Duel.Rate);
             Require(Carrier().Duty == Duty.Off && Carrier().NodeId == node && Carrier().State == Work.Gather,

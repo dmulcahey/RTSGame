@@ -308,10 +308,89 @@ namespace Crossing
             internal Turn(int x,int y,int row) { X=x; Y=y; Row=row; }
         }
 
+        // A complete corner retry tests long diagonal sweeps between all
+        // reachable turns. A crossing of a tile boundary has a known point
+        // inside the traveller: the nearest transverse half-cell centre.
+        // Use the same necessary terrain test as TerrainPocket. No inference
+        // about the rest of the line, travel direction or a moving obstacle.
+        private sealed class CrossSections : IDisposable
+        {
+            private const int Pitch=RidgeMap.ReliefPitch,Shift=RidgeTileRanges.Shift;
+            internal const int Minimum=Pitch/2+2;
+            private readonly RidgeMap map;
+            private readonly int left,top,nx,ny,start,radius;
+            private readonly RidgeMap.ClearanceLayer layer;
+            private readonly byte[] cells;
+            internal CrossSections(RidgeMap map,RidgeMap.ClearanceLayer layer)
+            {
+                this.map=map; this.layer=layer;
+                int half=layer.HalfX;
+                left=RidgeLayout.OriginX-map.Margin;
+                top=map.Top;
+                radius=half-Pitch/2-1;
+                int dx=map.Margin*2,dy=map.Bottom-top;
+                nx=dx/Pitch+1; ny=dy/Pitch+1;
+                start=checked(ny*((dx>>Shift)+1));
+                int size=checked(start+nx*((dy>>Shift)+1));
+                cells=ArrayPool<byte>.Shared.Rent(size);
+                Array.Clear(cells,0,size);
+            }
+            public void Dispose()=>ArrayPool<byte>.Shared.Return(cells);
+
+            internal bool Blocked(ForwardCorners graph,int from,int to)
+            {
+                if(from<=0 || to<=0) return false;
+                var points=graph.Points;
+                ref readonly var a=ref points[from];
+                ref readonly var b=ref points[to];
+                if(!Blocked(a.X,a.Y,b.X,b.Y)) return false;
+                CrossSectionMiss(map,layer,from,to);
+                return true;
+            }
+
+            internal bool Blocked(int x,int y,int tx,int ty)
+            {
+                if(Math.Abs(tx-x)>=Math.Abs(ty-y))
+                    return Cross(x,y,tx,ty,left,top,ny,0,false);
+                return Cross(y,x,ty,tx,top,left,nx,start,true);
+            }
+
+            private bool Cross(int x,int y,int tx,int ty,int a,int b,int stride,int offset,bool swap)
+            {
+                if(x>tx) { (x,tx)=(tx,x); (y,ty)=(ty,y); }
+                int first=((x-a)>>Shift)+1,last=(tx-a-1)>>Shift;
+                if(first>last) return false;
+                double slope=(double)(ty-y)/(tx-x);
+                for(int i=first;i<=last;i++)
+                {
+                    int p=a+(i<<Shift);
+                    int j=(int)((y-b+(p-x)*slope)/Pitch);
+                    ref byte state=ref cells[offset+i*stride+j];
+                    if(state==0)
+                    {
+                        int q=b+j*Pitch+Pitch/2;
+                        int ax=swap?q:p,ay=swap?p:q;
+                        // The spare millimetre absorbs interpolation error.
+                        // Wrecks permit separating strides. Never use their
+                        // point occupancy to reject a directed sweep.
+                        bool closed=map.Contains(ax,ay) && (map.TerrainBarrier(ax,ay) ||
+                            map.Coast.WaterIndex.Contains(ax,ay) ||
+                            !map.Coast.CutsClear(ax,ay,ax,ay,radius,radius) ||
+                            !map.TimberClear(ax,ay,ax,ay,radius,radius));
+                        state=(byte)(closed ? 2 : 1);
+                    }
+                    if(state==2) return true;
+                }
+                return false;
+            }
+        }
+        static partial void CrossSectionMiss(RidgeMap map,RidgeMap.ClearanceLayer layer,int from,int to);
+        static partial void TrafficDenied(int additions);
+
         // A detailed inlet can exceed the dense table's wall or turn limit.
         // Retain only the immutable, ordered turns of that exact clearance
         // layer. Row numbers belong to a writer's edge table, never the map.
-        internal sealed class ForwardCorners
+        internal sealed class ForwardCorners : TrailSearch
         {
             private readonly Turn[] rows;
             private readonly RidgeTileRanges? tiles;
@@ -343,6 +422,117 @@ namespace Crossing
                 tiles=new RidgeTileRanges(left,top,right,bottom,points);
             }
 
+            // A fully exhausted forward search partitions these immutable
+            // turns. Every clear directed edge from a settled turn would
+            // have reached its destination. No edge can therefore leave
+            // that set. Keep just the last such cut on this layer.
+            private sealed class Cut
+            {
+                internal readonly byte[] Inside;
+                internal readonly double X,Y;
+                internal Cut(ReadOnlySpan<Corner> nodes,double x,double y)
+                {
+                    X=x; Y=y;
+                    Inside=new byte[nodes.Length];
+                    for(int i=1;i<nodes.Length;i++) Inside[i]=nodes[i].Settled;
+                }
+            }
+            private Cut? cut;
+            // Remote bridge legs cross a different part of the same map.
+            // Keep those lattice closures separate from local destinations.
+            private TrailSearch? bridge;
+            internal TrailSearch BridgeSearch => Volatile.Read(ref bridge) ?? MakeBridge();
+            private TrailSearch MakeBridge()
+            {
+                var fresh=new TrailSearch();
+                return Interlocked.CompareExchange(ref bridge,fresh,null) ?? fresh;
+            }
+
+            // An alternate crossing may need the same long approach for
+            // several nearby goals. A failed directed leg on this immutable
+            // layer excludes that split only, never a different route.
+            private sealed class Miss
+            {
+                internal readonly double X,Y;
+                internal readonly int TX,TY;
+                internal Miss(double x,double y,int tx,int ty) { X=x; Y=y; TX=tx; TY=ty; }
+            }
+            // A divided bend can try both ends of the same alternate
+            // deck in succession. Retain only the last two exact refusals.
+            private Miss? approach,otherApproach;
+            // Several guns can sample the same firing arc again before
+            // anything on this clearance layer changes. Only an exact
+            // failed terrain query can be repeated, in the same direction.
+            // Evict in insertion order. Neither a collision nor eviction
+            // can return a positive route or remove a corner-graph retry.
+            internal const int RecentStops=sizeof(ulong)*8;
+            private readonly Miss?[] stops=new Miss?[RecentStops];
+            private int nextStop;
+            internal bool Stopped(double x,double y,int tx,int ty)
+            {
+                for(int i=0;i<stops.Length;i++)
+                {
+                    var row=Volatile.Read(ref stops[i]);
+                    if(row!=null && x==row.X && y==row.Y && tx==row.TX && ty==row.TY) return true;
+                }
+                return false;
+            }
+            internal void StopHere(double x,double y,int tx,int ty) =>
+                Volatile.Write(ref stops[Interlocked.Increment(ref nextStop)&(RecentStops-1)],new Miss(x,y,tx,ty));
+
+            internal bool FailedApproach(double x,double y,int tx,int ty)
+            {
+                var prior=Volatile.Read(ref approach);
+                if(!Matches(prior) && !Matches(Volatile.Read(ref otherApproach))) return false;
+                bool Matches(Miss? row)=>row!=null && x==row.X && y==row.Y && tx==row.TX && ty==row.TY;
+                ReusedApproach();
+                return true;
+            }
+            internal void RefusedApproach(double x,double y,int tx,int ty) =>
+                Volatile.Write(ref otherApproach,Interlocked.Exchange(ref approach,new Miss(x,y,tx,ty)));
+
+            internal void Exhausted(ReadOnlySpan<Corner> nodes,double x,double y)
+            {
+                Volatile.Write(ref cut,new Cut(nodes,x,y));
+                ForwardDenial(false);
+            }
+
+            // Direct travel was already refused. A new start could reach
+            // outside the cut in one leg. A new goal could be reached from
+            // inside. Check both in travel order, never by symmetry. This
+            // rules out only this corner graph, not the terrain search.
+            internal bool Separated(double x,double y,int tx,int ty,
+                Func<double,double,double,double,bool> clear,ReadOnlySpan<Turn> traffic=default)
+            {
+                var prior=Volatile.Read(ref cut);
+                if(prior==null) return false;
+                bool same=x==prior.X && y==prior.Y;
+                for(int i=1;i<rows.Length;i++)
+                {
+                    ref readonly var p=ref rows[i];
+                    if(prior.Inside[i]!=0 ? clear(p.X,p.Y,tx,ty) :
+                        !same && clear(x,y,p.X,p.Y)) return false;
+                }
+                if(!traffic.IsEmpty)
+                {
+                    // Extra boxes only remove static edges. Treat every
+                    // new turn as reachable, even a site tangent exposed
+                    // by parked traffic. None may reach the goal or any
+                    // old outside turn. On uncertainty run ordinary A*.
+                    int added=0;
+                    foreach(ref readonly var p in traffic.Slice(1))
+                    {
+                        if(tiles!=null && tiles.Contains(p.X,p.Y)) continue;
+                        if(++added>SmallGraph || clear(p.X,p.Y,tx,ty)) return false;
+                        for(int i=1;i<rows.Length;i++)
+                            if(prior.Inside[i]==0 && clear(p.X,p.Y,rows[i].X,rows[i].Y)) return false;
+                    }
+                    TrafficDenied(added);
+                }
+                ForwardDenial(true);
+                return true;
+            }
+
             // Reuse the survey's spatial index format. Keep global order and
             // duplicate turns: compacting IDs must preserve every forward tie.
             internal int Copy(int cx,int cy,int radius,int[] ids)
@@ -366,6 +556,8 @@ namespace Crossing
         static partial void ForwardScans(int scans);
         static partial void ForwardCut(int before,int after,bool integrated);
         static partial void ForwardProof(int rows);
+        static partial void ForwardDenial(bool reused);
+        static partial void ReusedApproach();
         static partial void RemappedTurn(int before,int after);
         static partial void RouteCopied();
         static partial void RestoredCorners();
@@ -1188,6 +1380,11 @@ namespace Crossing
             // Use the ordered chassis, never the cached layer's first owner.
             ConvoyLink? Link() => convoy is { } kind && portals!=null && land?.Boxes==geometry
                 ? new ConvoyLink(oriented!,kind,walls,geometry.Length) : null;
+            // LandPortals certified the exact layer and turning clearance.
+            // Live traffic can read only final lattice denials. It
+            // cannot reuse a bridge-leg result or publish any denial.
+            ForwardCorners? Approaches() => portals!=null && land!=null && land.Index==index &&
+                batch==null && convoy==null && piers==null ? land.Forward : null;
             if(trail && !oriented!.GroundPassage(x,y,tx,ty,halfX,halfY,index?.Grade??RidgeMap.CliffRise))
             {
                 // The whole-map retry follows a completed terrain attempt
@@ -1203,7 +1400,7 @@ namespace Crossing
                         !CornerRows.WithinReach(x,y,tx,ty);
                     if(probe && batch==null && TerrainPocket(oriented,x,y,tx,ty,halfX)) return default;
                     if(Trail(oriented,x,y,tx,ty,Free,route,portals,out bool closed,
-                        probe && batch!=null ? halfX : 0,Link())) return new Leg(route);
+                        probe && batch!=null ? halfX : 0,Link(),Approaches(),parked!=null)) return new Leg(route);
                     if(closed) return default;
                 }
                 trail=false;
@@ -1546,7 +1743,13 @@ namespace Crossing
             // Stop at a small fixed work budget and leave A* in charge.
             bool Enclosed(ReadOnlySpan<Corner> graph,double sx,double sy)
             {
-                Span<int> pocket=stackalloc int[8];
+                // A few nearby traffic boxes can expose more than eight
+                // incoming turns. On oversized retries spend at most one
+                // graph row per SmallGraph turns, capped at 512 bytes.
+                // Budget exhaustion always returns to ordered A*.
+                int limit=graph.Length>CornerRows.Limit && walls.Length>fixedWalls ?
+                    Math.Min(4*SmallGraph,graph.Length/SmallGraph) : 8;
+                Span<int> pocket=stackalloc int[limit];
                 pocket[0]=0;
                 int end=1;
                 for(int j=0;j<end;j++)
@@ -1618,7 +1821,20 @@ namespace Crossing
                         TurnIndex=lower.IsEmpty ? (ushort)0 : (ushort)i };
                 }
                 RoutePass(limited,count);
+                // Districts, traffic and guides may change the set or order
+                // of turns. Learn only from the full published graph,
+                // including when this search just published its rows.
+                bool complete=!limited && cache==null && batch==null && guide.IsEmpty &&
+                    count==points.Length && count>CornerRows.Limit;
+                var immutable=complete && walls==geometry ? owner?.Forward : null;
+                // A traffic suffix may consult the static layer but can
+                // never publish its own denial to subsequent travellers.
+                var basis=complete ? fixedTurns : null;
+                if(immutable!=null && immutable.Separated(startX,startY,tx,ty,Free) ||
+                    basis!=null && basis.Separated(startX,startY,tx,ty,Free,points)) break;
                 if(!limited && count>SmallGraph && Enclosed(nodes.Slice(0,count),startX,startY)) break;
+                using var sections=immutable!=null && halfX>=CrossSections.Minimum ?
+                    new CrossSections(oriented!,owner!) : null;
                 // A prior member can join at any bend after a legal
                 // forward relaxation. Allow one narrowing per pass.
                 bool narrow=fixedGoal && !retry && count>SmallGraph && (integrated || !prices.IsEmpty);
@@ -1654,7 +1870,8 @@ namespace Crossing
                                 (cost<nodes[old].Cost || cost==nodes[old].Cost && from<old);
                             if((total<node.Cost || earlier) &&
                                 (!estimate || total+node.Remaining<bound && (i==0 || total+node.Remaining<nodes[0].Cost)) &&
-                                (clear || Edge(source,node.Row,x,y,node.X,node.Y)))
+                                (clear || (sections==null || !sections.Blocked(immutable!,from,i)) &&
+                                    Edge(source,node.Row,x,y,node.X,node.Y)))
                             {
                                 node.Cost=total;
                                 node.Via=from;
@@ -1731,7 +1948,11 @@ namespace Crossing
                 // A failed narrowed search never owns a denial. Restore
                 // the complete ordered graph before returning no path.
                 if(cache?.Regional==true) return Retry(startX,startY);
-                if(!limited && !compacted) break;
+                if(!limited && !compacted)
+                {
+                    immutable?.Exhausted(nodes.Slice(0,count),startX,startY);
+                    break;
+                }
                 retry=compacted;
                 // A short movement can require a long trip around a queue.
                 // Retry on the existing district scale before scanning every
@@ -1744,7 +1965,8 @@ namespace Crossing
             // Clear ground under a straight ray does not guarantee support
             // at an obstacle's tangents. Search the stamped terrain once
             // before denying an installed path that exhausted every turn.
-            if(trail && Free(startX,startY,startX,startY) && Trail(oriented!,startX,startY,tx,ty,Free,route,portals,out _,link:Link()))
+            if(trail && Free(startX,startY,startX,startY) && Trail(oriented!,startX,startY,tx,ty,Free,route,portals,out _,link:Link(),
+                attempts:Approaches(),traffic:parked!=null))
             {
                 if(frozen==null) shared?.Remember(startX,startY,route);
                 return new Leg(route);

@@ -55,10 +55,16 @@ namespace Crossing
                         var from=guards.Single(c=>c.Id==r.Order.Unit);
                         var to=Actor(game,seat,from.Id);
                         long sight=RidgeAdvance.Sight(before[seat],from.Kind);
+                        // Check the accepted order as well as the resulting
+                        // goal. A short first stride on a kilometre-long
+                        // command is not a local survey decision.
                         Require(to.State==Work.Move && (from.X,from.Y)!=(to.X,to.Y) &&
+                            Gap(from.X,from.Y,r.Order.X,r.Order.Y)<=sight*sight &&
                             Gap(from.X,from.Y,to.TargetX,to.TargetY)<=sight*sight &&
                             RidgeConvoy.Fits(v.Layout,to.Kind,to.TargetX,to.TargetY),
-                            $"Opening {seed} seat {seat} patrol {from.Id} missed its local step");
+                            $"Opening {seed} seat {seat} patrol {from.Id} missed its local step "+
+                            $"from {from.X},{from.Y} via {r.Order.X},{r.Order.Y} to {to.X},{to.Y} "+
+                            $"state {to.State}, goal {to.TargetX},{to.TargetY}, sight {sight} mm");
                         if(Enumerable.Range(0,RidgeLayout.BerthCount).Any(n=>home.Muster(n)==(to.TargetX,to.TargetY))) continue;
                         Require(spans.Any(i=>{
                             var exit=v.Layout.BridgeAnchor(i,1-v.BankOf(seat));

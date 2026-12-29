@@ -140,11 +140,21 @@ namespace Crossing
             var depot=Own(d,other,Hull.Depot);
             var site=new RidgeSite(depot);
             var map=d.View(other).Layout;
+            // Stage against the occupied face. An open centre ray can
+            // cross entirely different cover from the guard's actual shot.
+            var body=RidgeBody.From(depot);
+            int reach=Actor(d,seat,gun).Reach;
             var fire=Enumerable.Range(0,RidgeSite.ExitCount)
                 .Select(i=>site.ExitAt(i,d.Scale.Service(Hull.Patrol)+3000))
-                .First(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y) && map.FireLine(p.X,p.Y,depot.X,depot.Y));
+                .First(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y) &&
+                    RidgeBody.Point(p.X,p.Y).To(body).Within(map,reach));
             d.SetObserverFixture(gun,fire);
-            Order(d,seat,Maneuver.Attack,gun,depot.Id);
+            var view=d.View(seat);
+            var target=view.ReportedContact(depot.Id) ??
+                throw new InvalidOperationException($"Seat {seat} cannot see the completed depot from {fire}");
+            Require(RidgeTargeting.Shot(view,Actor(d,seat,gun),target).InReach,
+                $"Seat {seat} has no shot on the depot face from {fire}");
+            Order(d,seat,Maneuver.Attack,gun,target.Id);
             d.Step();
             int Hp() => Actor(d,other,depot.Id).Health;
             int launch=d.Tick;

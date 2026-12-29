@@ -1813,15 +1813,21 @@ namespace Crossing
             if((uint)id>=Layout.SiteTotal || !Layout.Active(Config,id)) return false;
             var p=Layout.Site(id);
             if(p.Type==0) return false;
+            area=ProspectArea(p.X,p.Y);
+            return true;
+        }
+
+        // Use the same survey tile for any public search area. A centre
+        // does not disclose presence, exact position, ownership or stock.
+        internal (int X,int Y) ProspectArea(int x,int y)
+        {
             static int Centre(int value,int start,int last)
             {
                 int low=start+((value-start)/(2*ProspectHalfWidth))*(2*ProspectHalfWidth);
-                // Keep the last partial cell within the public map.
                 return Math.Min(low+ProspectHalfWidth-1,last);
             }
-            area=(Centre(p.X,RidgeLayout.OriginX-Layout.Margin,RidgeLayout.OriginX+Layout.Margin),
-                Centre(p.Y,Layout.Top,Layout.Bottom));
-            return true;
+            return (Centre(x,RidgeLayout.OriginX-Layout.Margin,RidgeLayout.OriginX+Layout.Margin),
+                Centre(y,Layout.Top,Layout.Bottom));
         }
 
         private SeamMask storedObservedSeams;

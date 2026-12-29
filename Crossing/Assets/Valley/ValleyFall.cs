@@ -94,7 +94,7 @@ namespace Crossing
                     if (overhang<=0 || bridge.Y!=bridge.TY || bridge.TX<=bridge.X || bridge.HalfWidth<=0)
                         throw new System.InvalidOperationException("Invalid upstream bridge seats.");
                     float rise = (bridge.EndHeight-bridge.StartHeight)/(float)(bridge.TX-bridge.X);
-                    return new Deck(origin,bridge.HalfWidth*.001f/ValleyWorks.SourceLane,false,0,rise,overhang);
+                    return new Deck(origin,ValleyWorks.TidalScale(bridge),false,0,rise,overhang);
                 }
                 // Odd-millimetre end pairs have a half-millimetre midpoint.
                 origin.z -= (east - west) * .0005f;
@@ -106,6 +106,9 @@ namespace Crossing
             internal static Deck Straight => new(Vector3.zero, 1, false, 0);
             internal float Along(float projected) => projected / cosine;
             internal float ServiceOffset(int lane) =>
+                // A tidal repair occupies one side of the closed lane.
+                // No standing strip exists beyond its outer rail.
+                Extension>0 ? (lane + RidgeLayout.Clearance) * .0005f :
                 FieldShoes ? (lane + RidgeMap.BridgeHalfWidth) * .0005f :
                 (lane + RidgeLayout.Clearance) * .001f;
 

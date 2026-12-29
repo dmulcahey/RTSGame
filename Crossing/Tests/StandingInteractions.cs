@@ -36,13 +36,25 @@ namespace Crossing
             // Egress depends on the occupied opening, including the patrols
             // and workers around the base. Use the fresh game's deployment.
             var d=DeployedMatch();
-            int hq=Own(d,seat,Hull.Base).Id, yard=d.ExtraWorks(seat);
+            int hq=Own(d,seat,Hull.Base).Id, yard=d.FrontierDepot(seat).Id;
             var home=new RidgeSite(Actor(d,seat,hq));
-            // Clear an outer stand. A centre blocker also covers an adjacent
-            // door, which can open first as the body moves away.
-            var exit=Enumerable.Range(0,RidgeSite.ExitCount).Reverse()
-                .Select(i=>RidgeConvoy.Door(home,Hull.Patrol,i))
-                .First(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y));
+            var opening=d.View(seat);
+            var field=opening.Layout;
+            // Walk straight out of an outer door until the posted guard is
+            // one millimetre beyond a full Guard gap. The longer line to a
+            // muster may run through the original workers or other plugs.
+            int release=field.Scale.Gap(Hull.Patrol,Hull.Patrol)+1;
+            bool Free((int X,int Y) door,(int X,int Y) goal) =>
+                RidgeConvoy.Clear(field,Hull.Patrol,door.X,door.Y,goal.X,goal.Y) &&
+                !opening.Units.Any(c=>c.Speed>0 && RidgeFleet.Obstructs(c.X,c.Y,
+                    door.X,door.Y,goal.X,goal.Y,field.Scale.Gap(c.Kind,Hull.Patrol)));
+            var lane=(from i in Enumerable.Range(0,RidgeSite.ExitCount).Reverse()
+                      let door=RidgeConvoy.Door(home,Hull.Patrol,i)
+                      let face=home.Nearest(door.X,door.Y)
+                      let clear=(X:door.X+release*Math.Sign(door.X-face.X),Y:door.Y+release*Math.Sign(door.Y-face.Y))
+                      where d.OpenProjectStand(Hull.Patrol,door.X,door.Y) && Free(door,clear)
+                      select (door,clear)).First();
+            var exit=lane.door;
             int blocker=d.StageLandmarkActor(seat,Hull.Patrol,exit.X,exit.Y);
             d.PlugDoors(hq); // Count the guards only after blocking all remaining doors.
             var v=d.View(seat);
@@ -55,14 +67,15 @@ namespace Crossing
             Advance(d,Duel.Rate);
             Require(d.View(seat).Stock==paid && Actor(d,seat,hq).Queued==1 &&
                     Actor(d,seat,yard).Queued==0,"blocked job double paid or lost");
-            var stands=Enumerable.Range(0,RidgeLayout.BerthCount).Select(home.Muster)
-                .Where(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y) &&
-                    RidgeConvoy.Clear(v.Layout,Hull.Patrol,exit.X,exit.Y,p.X,p.Y)).Take(2).ToArray();
-            Require(stands.Length==2,"Expected distinct clear departure and rally positions");
-            var rally=stands[1];
+            // A rally may turn around the building. Keep the destination
+            // independent of the blocker and test actual dispatch below.
+            var rally=Enumerable.Range(0,RidgeLayout.BerthCount).Select(home.Muster)
+                .First(p=>d.OpenForStage(blocker,p.X,p.Y) &&
+                    Battlefield.Length(p.X-lane.clear.X,p.Y-lane.clear.Y)>=release &&
+                    RidgeConvoy.Plan(v.Layout,Hull.Patrol,exit.X,exit.Y,p.X,p.Y) is {Count:>0});
             Order(d,seat,Maneuver.Rally,hq,rally.X,rally.Y);
             Order(d,seat,Maneuver.Maintain,hq,(int)Hull.Patrol,0);
-            March(d,seat,blocker,stands[0]);
+            March(d,seat,blocker,lane.clear);
             Until(d,4*Duel.Rate,()=>Actor(d,seat,hq).Queued==0,"blocked job did not release");
             var recruit=d.View(seat).Units.Single(c=>c.Seat==seat && c.Kind==Hull.Patrol && !before.Contains(c.Id));
             Require(At(recruit,exit) && (recruit.TargetX,recruit.TargetY)==rally,
@@ -73,30 +86,32 @@ namespace Crossing
 
         private static void GuardSight(int seat)
         {
-            var d=Match();
+            var d=DeployedMatch();
             var g=Own(d,seat,Hull.Patrol);
             var rival=Own(d,1-seat,Hull.Patrol);
             Order(d,seat,Maneuver.Stance,g.Id,(int)FirePolicy.ArmedOnly);
             Order(d,1-seat,Maneuver.Stance,rival.Id,(int)FirePolicy.Hold);
             var v=d.View(seat);
             int gap=v.Layout.Scale.Gap(g.Kind,rival.Kind);
-            var face=new[] {(X:g.X+gap,Y:g.Y),(X:g.X-gap,Y:g.Y),(X:g.X,Y:g.Y+gap),(X:g.X,Y:g.Y-gap)}
-                .First(p=>d.OpenProjectStand(rival.Kind,p.X,p.Y) && v.Layout.FireLine(g.X,g.Y,p.X,p.Y));
-            d.SetObserverFixture(rival.Id,face);
+            var post=OpenStrip(v.Layout,v.BankOf(seat),gap,gap,accept:(x,y)=>
+                d.OpenForStage(g.Id,x,y) && d.OpenForStage(rival.Id,x+gap,y) &&
+                v.Layout.FireLine(x,y,x+gap,y));
+            d.SetObserverFixture(g.Id,post);
+            d.SetObserverFixture(rival.Id,(post.X+gap,post.Y));
             d.Step();
             Require(Actor(d,seat,g.Id).FiringAt==rival.Id && CompleteGuardStrike(d,seat,g.Id,rival.Id).Damage>0,
                 "Armed-only guard failed to acquire and strike the rival");
             d.SetObserverFixture(rival.Id,(rival.X,rival.Y));
             Advance(d,Duel.Rate+1);
             var guard=Actor(d,seat,g.Id);
-            Require(At(guard,(g.X,g.Y)) && guard.FiringAt<0 && guard.AttackId<0 &&
+            Require(At(guard,post) && guard.FiringAt<0 && guard.AttackId<0 &&
                     !d.View(seat).Units.Any(c=>c.Id==rival.Id) &&
                     !d.Apply(seat,new Directive(Maneuver.Attack,g.Id,rival.Id)),"automatic pursuit or retained hidden target");
         }
 
         private static void ServiceAgain(int seat)
         {
-            var d=Match();
+            var d=DeployedMatch();
             int w=Own(d,seat,Hull.Worker).Id, h=Own(d,seat,Hull.Base).Id;
             var foe=Own(d,1-seat,Hull.Patrol);
             var v=d.View(seat);
@@ -109,7 +124,7 @@ namespace Crossing
             var threat=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(home,foe.Kind,i))
                 .Where(p=>RidgeBody.Point(p.X,p.Y).To(RidgeBody.Point(home.X,home.Y))
                     .Within(v.Layout,v.Config.Reach(foe.Kind)))
-                .First(p=>d.OpenProjectStand(foe.Kind,p.X,p.Y) && d.SurveyedNorth(seat,p.X,p.Y));
+                .First(p=>d.OpenForStage(foe.Id,p.X,p.Y) && d.SurveyedNorth(seat,p.X,p.Y));
             d.SetObserverFixture(foe.Id,threat);
             Order(d,seat,Maneuver.Duty,w,(int)Duty.Service);
             Advance(d,Duel.Rate);

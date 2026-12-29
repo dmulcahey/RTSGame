@@ -49,9 +49,9 @@ namespace Crossing
         // decks also carry ungraded hints and must not satisfy that control.
         private static RidgeMap ApproachReplay()
         {
-            ReplayApproaches(-1241888511,false,"41253B50F7EE5A95551A3C532C8AF8AADAF432E59545B62374A8A2A757A2E2ED");
+            ReplayApproaches(-1241888511,false,"3C47545621EC6BBB7FD54F0F4F60EF031072F97A9DF7DB215017E444C33126D6");
             ReplayApproaches(RidgeMap.ShelfVariants-1,true,WideSurveyWitness);
-            return ReplayApproaches(68231,true,"FB73DD7FC48A920123C33934EBCCADAB8B5903EEB3651B7DAE052B1B195114D6");
+            return ReplayApproaches(68231,true,"045B4571F2A7013F407060AB408C100ED60E9407A36088804EBFFF45153C4D2D");
         }
 
         private static RidgeMap ReplayApproaches(int seed,bool switchback,string expected)

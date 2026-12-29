@@ -12,6 +12,67 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // A mainland can reach the sea only across an open deck. Use
+        // the same public district detour as the opening proof in that
+        // case. The assigned seat must actually walk it before building.
+        private static (int Hand,ShoreSite Pier) WorkingPier(Duel game,int seat,
+            Func<ShoreSite,RidgeMap,bool>? accepts=null)
+        {
+            var view=game.View(seat);
+            int bank=view.BankOf(seat);
+            var hand=Own(game,seat,Hull.Worker);
+            var board=view.Layout;
+            ShoreSite? Find(bool local)
+            {
+                var home=(hand.X,hand.Y);
+                var portals=board.ConvoyWalls(hand.Kind).Portals;
+                var failed=new System.Collections.Generic.List<(int X,int Y)>();
+                var options=local ? DockCandidates(view,hand) :
+                    Enumerable.Range(0,RidgeMap.Banks).SelectMany(side=>board.Coast.Beaches(side,hand.X,hand.Y,true))
+                        .OrderBy(p=>Battlefield.Length(hand.X-p.Service.X,hand.Y-p.Service.Y))
+                        .Where(p=>DockAvailable(view,hand.Id,p));
+                foreach(var dock in options)
+                {
+                    var lot=RidgeSiting.Site(board,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading,bank);
+                    if(!board.Fits(lot)) continue;
+                    foreach(var face in DockStations(board,dock,lot).OrderBy(q=>ShoreAccess(board,dock,q)))
+                    {
+                        if(portals?.Disconnected(board,hand.X,hand.Y,face.X,face.Y)==true ||
+                            failed.Any(q=>SameApproach(board,q,face))) continue;
+                        var path=face==home ? null : Duel.FieldRoute(hand.X,hand.Y,face.X,face.Y,board,hand.Kind);
+                        if(face!=home && path==null) { failed.Add(face); continue; }
+                        var built=board.WithSites(board.Structures.Append(lot).ToArray(),board.Supports);
+                        if((face==home ? RidgeConvoy.Fits(built,hand.Kind,home.X,home.Y) :
+                            SlipPaths(built,home,face,path)!=null) && RidgeFleet.CanLaunch(built,dock,seat) &&
+                            (accepts==null || accepts(dock,built))) return dock;
+                    }
+                }
+                return null;
+            }
+            var frontage=board.Coast.Beaches(bank,hand.X,hand.Y,false)
+                .Where(p=>RidgeConvoy.Fits(board,hand.Kind,p.Landing.X,p.Landing.Y));
+            if(BoardingLinks(board,bank,frontage,hand.Kind).Any(p=>p.Turn.HasValue) && Find(true) is { } here)
+                return (hand.Id,here);
+            var (id,moves)=HomeSlip(view,board.Code+" working port",1);
+            foreach(var point in moves)
+            {
+                Scenario.Order(game,seat,new Directive(Maneuver.March,id,point.X,point.Y,
+                    flags:OrderFlags.Direct|OrderFlags.Exact));
+                Until(game,Voyage(game,seat,id,point),()=>
+                {
+                    var step=new Duel.ScenarioPoll(game,seat).Actor(id);
+                    return step!=null && At(step,point);
+                },$"{board.Code} bank {bank} port approach");
+            }
+            // Re-read legal occupancy, including any other pier built on
+            // the same frontage during the trip.
+            view=game.View(seat);
+            board=view.Layout;
+            hand=Actor(game,seat,id);
+            if(Find(false) is { } away) return (id,away);
+            throw new InvalidOperationException($"{board.Code} bank {bank} missing reachable fishing port");
+        }
+
         // Two legal coastal economies on the same public chart. Both seats
         // commission, build, launch, survey and collect without fixture edits.
         // A probe of static dock geometry cannot establish access or payment.
@@ -34,27 +95,13 @@ namespace Crossing
                 var board=view.Layout;
                 var sea=board.Coast!;
                 Require(cfg.Fog && view.HomeWorks.Online,chart.Code+" missing commissioned harbor services");
-                crews[seat]=Own(d,seat,Hull.Worker).Id;
                 int bank=view.BankOf(seat);
-                int home=board.RearStation(bank,CandidateSlot(bank,view.HomePad));
                 var source=sea.Shoals[RidgeMap.Banks+bank];
                 nodes[seat]=Enumerable.Range(board.DrySites,board.SiteTotal-board.DrySites).Single(i=>
                     (board.Site(i).X,board.Site(i).Y)==source);
-                int best=int.MaxValue;
-                foreach(var edge in sea.Shores)
-                {
-                    if(edge.Region!=bank || edge.DX==0) continue;
-                    int along=Math.Clamp((home-edge.Y)*edge.DX,0,edge.Length);
-                    var at=edge.At(along);
-                    if(!sea.TryDock(at.X,at.Y,out var site) || Math.Abs(site.Y-home)>=best ||
-                        !RidgeFleet.CanLaunch(board,site,seat) ||
-                        RidgeSiting.Probe(view,crews[seat],Hull.Dock,site.X,site.Y,site.Heading).Length!=0)
-                        continue;
-                    moorings[seat]=site;
-                    best=Math.Abs(site.Y-home);
-                }
-                Require(best<int.MaxValue,$"{chart.Code} bank {bank} missing legal rear dock");
-                var p=moorings[seat];
+                var (worker,p)=WorkingPier(d,seat);
+                crews[seat]=worker;
+                moorings[seat]=p;
                 Scenario.Order(d,seat,new Directive(Maneuver.PlaceDock,crews[seat],p.X,p.Y,p.Heading));
             }
             bool ReadyDock(int seat)
@@ -62,7 +109,7 @@ namespace Crossing
                 var poll=new Duel.ScenarioPoll(d,seat);
                 return poll.OwnCount(Hull.Dock)==1 && poll.First(Hull.Dock).BuildTicks==0;
             }
-            Until(d,Budget(Hull.Worker)+cfg.Duration(Hull.Dock),()=>seats.All(ReadyDock),chart.Code+" rear docks");
+            Until(d,Budget(Hull.Worker)+cfg.Duration(Hull.Dock),()=>seats.All(ReadyDock),chart.Code+" occupied fishing ports");
             foreach(int seat in seats)
             {
                 var dock=Own(d,seat,Hull.Dock);
@@ -90,7 +137,7 @@ namespace Crossing
             {
                 var own=ShelterPacket(d,seat);
                 int node=nodes[seat],other=nodes[1-seat];
-                Require(own.Observed(node) && own.Remaining[node]==cfg.ShoalAlloy &&
+                Require(own.Observed(node) && own.Remaining[node]==chart.Deposit(cfg,node,seats.Length) &&
                     !own.Observed(other) && own.Remaining[other]==-1,chart.Code+" invalid shoal knowledge");
                 cash[seat]=own.Stock;
                 Order(d,seat,Maneuver.Gather,boats[seat],node);
@@ -100,7 +147,7 @@ namespace Crossing
             {
                 var view=d.View(seat);
                 Require(Actor(d,seat,boats[seat]).Cargo==cfg.SkimmerLoad &&
-                    view.Remaining[nodes[seat]]==cfg.ShoalAlloy-cfg.SkimmerLoad &&
+                    view.Remaining[nodes[seat]]==chart.Deposit(cfg,nodes[seat],seats.Length)-cfg.SkimmerLoad &&
                     view.Stock==cash[seat] && view.Delivered==0 && view.Remaining[nodes[1-seat]]==-1,
                     chart.Code+" missing cargo, early credit or leaked rival extraction");
             }
@@ -219,6 +266,29 @@ namespace Crossing
             }
         }
 
+        // Check both occupied crews. The port and boarding ramp may
+        // lie on different faces. HomeSlip independently sweeps the
+        // worker outward and back with the actual pier in place and
+        // checks the sailing leg from its exit to the selected ramp.
+        private static void OccupiedPort(RidgeMap map,int slot)
+        {
+            int draw=slot*(1+RidgeMap.StartsPerBank);
+            var trial=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map,deployments:draw);
+            Scenario.Order(trial,0,Ready);
+            Scenario.Order(trial,1,Ready);
+            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            {
+                var view=trial.View(seat);
+                string label=$"{map.Code} bank {view.BankOf(seat)} origin {slot}";
+                Require(view.HomePad==Candidate(view.BankOf(seat),slot),label+" displaced start");
+                var walk=HomeSlip(view,label,1);
+                var hand=Actor(trial,seat,walk.id);
+                var goal=walk.moves[^1];
+                Require(goal!=(hand.X,hand.Y) && RidgeConvoy.Fits(view.Layout,hand.Kind,goal.X,goal.Y),
+                    label+" missing legal port approach");
+            }
+        }
+
         // Check current production surveys at both widths and resource
         // densities. A rectangle-only implementation mislabels the two
         // half-cells of every oblique cut.
@@ -245,39 +315,21 @@ namespace Crossing
                     Require(sea.Dry(p.X,p.Y,Clearance,Clearance),map.Code+" submerged resource");
                 foreach(var p in sea.Shoals)
                     Require(sea.Navigable(p.X,p.Y),map.Code+" stranded fishing slip");
-                var field=map.WithSites(Array.Empty<RidgeSite>());
-                for(int bank=0;bank<RidgeMap.Banks;bank++)
-                for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
-                {
-                    int pad=Candidate(bank,slot),y=map.RearStation(bank,slot);
-                    var exit=field.ExitAt(pad,0);
-                    bool found=false;
-                    foreach(var face in sea.Shores)
-                        if(face.Region==bank && face.DX!=0 && sea.TryLanding(face.X,y,out _) &&
-                            sea.TryDock(face.X,y,out var berth))
-                        {
-                            var work=berth.Service;
-                            if(seed==68231 && expanded)
-                                Require(field.Route(exit.X,exit.Y,work.X,work.Y)!=null &&
-                                    field.Route(work.X,work.Y,exit.X,exit.Y)!=null,
-                                    $"{map.Code} severed rear approach {bank}/{slot}");
-                            found=true;
-                            break;
-                        }
-                    Require(found,$"{map.Code} rear approach {bank}/{slot}");
-                }
-                // Check natural turns at the two open headlands. Follow
-                // the actual rim rather than the order of stored strips:
-                // a right or tighter corner gives the old square profile.
+                for(int slot=0;slot<RidgeMap.StartsPerBank;slot++) OccupiedPort(map,slot);
+                // Measure the two actual junctions between the northern
+                // shelf and the flanks. A shelf-wide box also catches
+                // promontories and returning folds well beyond each join.
+                // Either a cardinal elbow or a reversal at the tie fails.
                 int rounded=0;
                 var incoming=sea.Cuts.ToArray().ToDictionary(c=>(c.EndX,c.EndY));
                 foreach(var b in sea.Cuts)
                 {
-                    if(b.Region>=RidgeMap.Banks || b.Y>=sea.ShelfTop-RidgeCoast.Slope ||
-                        Math.Abs(b.X-OriginX)<=sea.SideStart || !incoming.TryGetValue((b.X,b.Y),out var a))
+                    if(b.Region>=RidgeMap.Banks || b.Y>=sea.ShelfTop ||
+                        Math.Abs(b.X-OriginX)!=sea.SideStart || !incoming.TryGetValue((b.X,b.Y),out var a))
                         continue;
                     long dot=(long)(a.EndX-a.X)*(b.EndX-b.X)+(long)(a.EndY-a.Y)*(b.EndY-b.Y);
-                    Require(dot>0,$"{map.Code} squared headland at {b.X}/{b.Y}");
+                    Require(dot>0 && a.Region==b.Region,
+                        $"{map.Code} squared or detached headland at {b.X}/{b.Y}");
                     rounded|=1<<b.Region;
                 }
                 Require(rounded==(1<<RidgeMap.Banks)-1,map.Code+" missing headland turn");
@@ -418,8 +470,67 @@ namespace Crossing
             return (rock,shoulder);
         }
 
+        // Clamped near and far faces used to erase every erosion station
+        // across 60 m of the inner arm and 44 m of the outer headland.
+        // Trace the production chords in their own alongshore direction.
+        private static void FoldedReach(RidgeMap map,bool outer,int start,int end)
+        {
+            var sea=map.Coast;
+            var points=new System.Collections.Generic.Dictionary<int,int>();
+            void Add(int at,int across)
+            {
+                if(at>=start && at<=end)points[at]=across;
+            }
+            void Face(int x,int y,int endX,int endY,int region)
+            {
+                if(outer)
+                {
+                    if(region!=0 || y>=sea.BaseY || endX<=x)return;
+                    Add(x,y); Add(endX,endY);
+                }
+                else
+                {
+                    if(region!=1 || x<=OriginX+sea.SideStart || endY>=y)return;
+                    Add(y,x); Add(endY,endX);
+                }
+            }
+            foreach(var face in sea.Shores)
+            {
+                var p=face.At(face.Length);
+                Face(face.X,face.Y,p.X,p.Y,face.Region);
+            }
+            foreach(var face in sea.Cuts)Face(face.X,face.Y,face.EndX,face.EndY,face.Region);
+
+            // A translated or tilted wall also fails. Look for more than
+            // one cell of transverse relief between the end bearings.
+            bool Curved(Func<int,int> across)
+            {
+                int first=across(start),span=across(end)-first;
+                return points.Keys.Any(s=>Math.Abs((long)(across(s)-first)*(end-start)-
+                    (long)span*(s-start))>(long)RidgeMap.ReliefPitch*(end-start));
+            }
+            Require(points.ContainsKey(start) && points.ContainsKey(end) &&
+                Curved(s=>points[s]) && !Curved(s=>points[start]+(s-start)/2),
+                map.Code+" loss of shoreline curvature");
+            foreach(var (at,across) in points)
+            {
+                bool Wet(int offset)=>outer ? sea.Wet(at,across+offset) : sea.Wet(across+offset,at);
+                Require(Wet(-1) && !Wet(1),map.Code+" detached waterline");
+            }
+            if(outer)return;
+            // Existing clear passage through this sound, in survey mm.
+            const int lane=1391116;
+            Require(sea.Clear(lane,start,lane,end) &&
+                points.Keys.All(s=>sea.Depth(lane,s)>=RidgeCoast.Draft),
+                map.Code+" return passage silted up");
+        }
+
         internal static void ShoreAgreement()
         {
+            FoldedReach(RidgeMap.Generate(-512811929,false,RidgeConfig.Standard.CoverCount),
+                outer:false,-850000,-790000);
+            FoldedReach(RidgeMap.Generate(57040387,false,RidgeConfig.Standard.CoverCount),
+                outer:true,-44000,0);
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),0),(GridField("weatherTicks"),0));
             var rock=new bool[RidgeCapacity.PairedSeats];

@@ -71,7 +71,8 @@ namespace Crossing
                 float west=start==0 ? extension : 0, east=i==sections.Length ? extension : 0;
                 var along=first.right*scale.x;
                 centre+=along*((east-west)*.5f);
-                Add(centre,along*(halfLength+(east+west)*.5f),ValleyWorks.PanelWidth*.5f*scale.z);
+                float halfWidth=extension>0 ? ValleyWorks.TidalLane : ValleyWorks.PanelWidth*.5f;
+                Add(centre,along*(halfLength+(east+west)*.5f),halfWidth*scale.z);
             }
         }
 

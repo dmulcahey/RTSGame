@@ -594,10 +594,16 @@ namespace Crossing
 
             // Before laying down any road, continue the humus bed of
             // the extraction margins beneath their broken tree line.
-            foreach(var (x,y,_,heart) in SeamBeds(map))
+            foreach(var (x,y,_,heart,_,run,scree) in SeamBeds(map))
             {
                 var p=Texel(x,y);
-                Trace(p,p,.83f+1.74f*heart,-(.53f+.42f*heart));
+                float radius=.83f+1.74f*heart;
+                float humus=-(.53f+.42f*heart)*(1-.43f*scree);
+                Trace(p,p,radius,humus);
+                // Rooted runs and soil end at the same surveyed shoulder.
+                // On a bare mineral rib let the substrate show through.
+                if(run.sqrMagnitude>0)
+                    Trace(p,p+run/pitch,radius*(.93f-.35f*scree),humus*(.88f-.45f*scree));
             }
 
             // CU-Y43/44 and FS-Y39. The prepared bank spans the entire

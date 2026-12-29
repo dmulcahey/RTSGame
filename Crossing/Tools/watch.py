@@ -810,14 +810,18 @@ VARIABLE_MIRRORS = (REVEAL, CLIFF)
 ARC_FRAMES = 37
 MATERIAL_FRAMES = 4  # original, two alternatives, restoration
 CUT_NAMES = ("command", "tideland-heath", "full-overview", "command-return")
+# Independent bounds for Submissions.DetailLimit and its broad viewer/probe limits.
+PLANT_COMMAND_ROWS = 72 * 1024
+PLANT_MAP_ROWS = 22 * 65536
+PLANT_MATRIX_BYTES = 16 * 4
 CUT_INPUTS = ("a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf",
               "9d92337e5092aacc4f36983b9ca86c1118c8bfa0208daf5e2208927fbb680348",
               "809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16")
 
 
 def landscape_stamp(seed, compact):
-    surveys = {(905595137, False): "E81A115E43BEE41B", (615, True): "7BA3A49A767B1CDA",
-               (68231, False): "1F412888DA4DEE81", (249806689, True): "76F58C19E86EE8D3"}
+    surveys = {(905595137, False): "C6654FC21CA3A1F9", (615, True): "D6AABA88CF63D918",
+               (68231, False): "8FEB78A839ACF910", (249806689, True): "B1467D69A554271D"}
     require(type(seed) is int and type(compact) is bool and
             (seed, compact) in surveys, "Unexpected landscape seed or width")
     return surveys[seed, compact]
@@ -889,7 +893,7 @@ def live_census(raw, seed):
         faces = tuple(map(int,totals[10].split(",")))
         # RidgePlanting.Capacity, Submissions.CubeLimit and BoundedProbe.
         require((sites is None or count==sites) and 0<batches<=min(rows,4096) and
-                rows<=min(count,22*65536,batches*511,tri) and count<=24*65536 and
+                rows<=min(count,PLANT_MAP_ROWS,batches*511,tri) and count<=24*65536 and
                 proxy<=rows and green+sedge<=count and 0<=casts<=tri<=44<<20 and
                 6*casts==int(evidence[3])<=12<<20 and
                 max(faces)<=tri<=sum(faces)==int(totals[11])<=88<<20, "Contradictory public face budget")
@@ -1082,7 +1086,8 @@ def live_plant_work(route, packed, selection, reflected, idle, *, flight=None):
                 (geometry>indices)==(rejected>0),
                 "Unproven noncasting plant flight")
     require(0<draws<=count<=min(sites,draws*511,geometry//3) and count==v["components"]+v["rejectedAfterSelection"] and
-            0<batches<=rows<=min(batches*511,indices//3) and storage>=64*rows and
+            0<batches<=rows<=min(batches*511,indices//3) and
+            storage%PLANT_MATRIX_BYTES==0 and rows<=storage//PLANT_MATRIX_BYTES<=PLANT_MAP_ROWS and
             shadows<=geometry and (shadows>0)==(casters>0) and faces>0 and 0<=depth<=casters<=indices and
             depth>=3*v["shadowRows"] and (depth>0)==(v["shadowRows"]>0) and
             v["shadowRows"]==v["shadowOnly"]+v["crossShadows"] and
@@ -1268,7 +1273,7 @@ def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only
             rows,batches,total,casts=map(int,item.group(2,3,4,5))
             faces=tuple(map(int,item[6].split(",")))
             probe_rows+=rows
-            require(0<batches<=4096 and batches<=rows<=min(22*65536,batches*511,total//3) and
+            require(0<batches<=4096 and batches<=rows<=min(PLANT_MAP_ROWS,batches*511,total//3) and
                     0<total<=3*(44<<20) and 0<=casts<=min(total,3*(2<<20)) and
                     max(faces)<=total<=sum(faces)<=3*(88<<20) and
                     not any(count%3 for count in (total,casts,*faces)), "Live cube exceeded its profile")
@@ -1539,8 +1544,8 @@ def arc_work(log, pairs, mirrors, *, fixed=False, cuts=False):
 
 
 def cut_work(log, *, batch):
-    # Direct matrices grow to the largest dispatch in this process. Verify
-    # that exact high-water allocation, then compare the work per view.
+    # One retained array per uninterrupted cut sequence. Check every growth
+    # against the submitted rows and keep the original work comparison exact.
     lines = re.findall(r"^(?:LANDSCAPE STATIC |PILOT PLANTS |PILOT PLANT ROUTING ).*$", log, re.M)
     require(len(lines) == 4 * (len(CUT_NAMES)+1 if batch else 2), "Incomplete regional submissions")
     charges, high = [], 0
@@ -1548,8 +1553,12 @@ def cut_work(log, *, batch):
         scene, selection, route, packed = lines[offset:offset+4]
         measured = re.match(r"PILOT PLANTS PACKED rows=(\d+) .*? allocatedPoseBytes=(\d+) ", packed)
         require(measured, "Missing regional storage receipt")
-        high = max(high, int(measured[1]) * 64)
-        require(int(measured[2]) == high, "Unexpected retained regional pose storage")
+        demand = int(measured[1])
+        require(0 < demand <= PLANT_MAP_ROWS, "Invalid regional pose count")
+        if demand > high:
+            high = demand if not high else min(1 << (demand-1).bit_length(),
+                                                demand + PLANT_COMMAND_ROWS, PLANT_MAP_ROWS)
+        require(int(measured[2]) == high * PLANT_MATRIX_BYTES, "Unexpected retained regional pose storage")
         charges.append((scene, selection, route, re.sub(r" allocatedPoseBytes=\d+", "", packed)))
     require(charges[0] == charges[1] == charges[-1], "Regional submission drift on settle or restoration")
     return charges[1:]

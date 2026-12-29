@@ -1244,6 +1244,38 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS no idle relay deadline or income, bounded production writer drained only first and result");
     }
 
+    // The host draws terrain and occupancy independently. Keep a real two-metre
+    // Guard march while the guest is stalled, even on a blocked eastern flank.
+    private static (Contact Guard,Directive March) StallMarch(DuelView view)
+    {
+        var map = view.Layout;
+        const int stride = 2000, bearings = 16;
+        foreach (var guard in view.Units)
+        {
+            if (guard.Seat != view.Seat || guard.Kind != Hull.Patrol) continue;
+            for (int i = 0; i < bearings; i++)
+            {
+                var axis = RidgeHeading.At(i * RidgeHeading.Turn / bearings);
+                int x = guard.X + (int)Math.Round(stride * axis.Cos);
+                int y = guard.Y + (int)Math.Round(stride * axis.Sin);
+                if (map.Blocked(x, y) || !RidgeConvoy.Fits(map, guard.Kind, x, y) ||
+                    !RidgeConvoy.Clear(map, guard.Kind, guard.X, guard.Y, x, y) ||
+                    view.Units.Exists(c => c.Id != guard.Id && RidgeStats.Mobile(c.Kind) &&
+                        RidgeFleet.Obstructs(c.X, c.Y, guard.X, guard.Y, x, y, map.Scale.Gap(guard.Kind, c.Kind)))) continue;
+                return (guard, new Directive(Maneuver.March, guard.Id, x, y));
+            }
+        }
+        throw new InvalidOperationException($"No clear Guard stride on {map.Code}, seat {view.Seat}, pad {view.HomePad}");
+    }
+
+    private static bool StallProgress(Contact start, Directive march, DuelView view)
+    {
+        var now = Actor(view, start.Id);
+        long dx = march.X - start.X, dy = march.Y - start.Y;
+        return (now.TargetX, now.TargetY) == (march.X, march.Y) &&
+            (now.X - start.X) * dx + (now.Y - start.Y) * dy > 0;
+    }
+
     // A paused application reader can still have a growing TCP receive window.
     // Check progress and recovery here. BoundedWriter forces actual pressure.
     private static void StalledReader(string exe)
@@ -1304,24 +1336,27 @@ internal static partial class NetworkChecks
         var reports = new DuelTransport.Receiver();
         long sequence = 0;
         DuelView? previousFrame = null;
+        var decisions = new Dictionary<long, RidgeOrderResult>();
         DuelView ReadGuest()
         {
             Require(input.ReadByte() == DuelTransport.Report, "stall guest frame type");
-            var view = reports.Read(input, previousFrame, out _);
-            Require(view.Seat == 1 && view.Map == Arena.Ridge, "stall guest seat");
+            var view = reports.Read(input, previousFrame, out var replies);
+            Require(view.Seat == 1 && view.Map == Arena.Ridge && !view.Solo, "stall guest seat");
+            foreach (var (number, result) in replies)
+                if (number > 0) decisions.Add(number, result);
             previousFrame = view;
             return view;
         }
-        void Order(Directive d)
+        long Order(Directive d)
         {
             DuelTransport.WriteCommand(output, reports.Epoch, ++sequence, d);
+            return sequence;
         }
         var opening = ReadGuest();
         Require(opening.Tick == 0 && opening.Layout.Scale.PhysicalRevision == RidgeScale.Default.PhysicalRevision &&
             opening.GuardSpeedMmPerSecond == Duel.GuardProjectileSpeed.Initial && opening.Config.Equals(RidgeConfig.Standard) &&
             opening.Stock == RidgeConfig.Standard.StartAlloy, "default Ridge match inherited another session");
         Wait(() => active.Latest != null, "stall host opening");
-        var mover = Opening(active.Latest!, 6);
         Require(active.Send(new Directive(Maneuver.Commit, 1)), "stall host ready");
         Wait(() => active.Latest!.Plan == 1, "stall host did not acknowledge own rules");
         Order(new Directive(Maneuver.Commit, 1, opening.Layout.Agreement(opening.Config) ^ 1, opening.ConfigRevision));
@@ -1336,19 +1371,36 @@ internal static partial class NetworkChecks
         Wait(() => active.Latest!.Tick > 0, "stall start");
         // Bypass the convenience client's refusal. The process must enforce
         // its own PvP policy and still apply the legal order that follows.
-        var rally = opening.Layout.Berth(opening.Seat, 40);
-        Order(new Directive(Maneuver.Pause, 1));
-        Order(new Directive(Maneuver.Tune, 8, 150, 0));
-        Order(new Directive(Maneuver.Step));
-        Order(new Directive(Maneuver.Rally, Headquarters(opening).Id, rally.X, rally.Y));
+        // The guest sees only its own deployment. A fixed muster point can
+        // lie inside an obstacle on a fresh chart. Do not read another frame.
+        var rally = StallMarch(opening).March;
+        long pause = Order(new Directive(Maneuver.Pause, 1));
+        long tune = Order(new Directive(Maneuver.Tune, 8, 150, 0));
+        long step = Order(new Directive(Maneuver.Step));
+        long rallyOrder = Order(new Directive(Maneuver.Rally, Headquarters(opening).Id, rally.X, rally.Y));
         int start = active.Latest!.Tick;
         Wait(() => active.Latest!.Tick >= start + 75, "simulation blocked by stalled reader", 4);
+        var live = active.Latest!;
+        var (mover, march) = StallMarch(live);
+        var hq = Headquarters(live);
+        Require(!RidgeConvoy.Fits(live.Layout, mover.Kind, hq.X, hq.Y), "Missing occupied HQ");
+        Refused(active, new Directive(Maneuver.March, mover.Id, hq.X, hq.Y));
         int issued = active.Latest!.Tick;
-        Require(active.Send(new Directive(Maneuver.March, mover.Id, mover.X + 2000, mover.Y)),
-            "order during stall");
-        Wait(() => Actor(active.Latest!, mover.Id).TargetX == mover.X + 2000 &&
-            Actor(active.Latest!, mover.Id).X > mover.X && active.Latest!.Tick >= issued + 15,
-            "movement stalled", 2);
+        Require(active.Send(march, out long sent), "order during stall");
+        bool accepted = false;
+        Wait(() =>
+        {
+            while (!accepted && active.TryReadReceipt(out var reply))
+            {
+                if (reply.Sequence < sent) continue;
+                Require(reply.Sequence == sent && reply.Order.Equals(march) &&
+                    reply.Result.Stage == RidgeOrderStage.Accepted,
+                    $"Stalled reader on {live.Layout.Code}, Guard {mover.Id} to {(march.X,march.Y)}: {reply.Result.Stage} {reply.Result.Reason}");
+                accepted = true;
+            }
+            var now = active.Latest!;
+            return accepted && now.Tick >= issued + 15 && StallProgress(mover, march, now);
+        }, $"movement stalled on {live.Layout.Code} at tick {issued}, Guard {mover.Id} to {(march.X,march.Y)}", 2);
         Require(active.Send(new Directive(Maneuver.Concede)), "concede during stall");
         Wait(() => active.Latest!.Winner == 1, "active result blocked by stalled reader", 2);
         var result = active.Latest!;
@@ -1362,9 +1414,15 @@ internal static partial class NetworkChecks
             previous = last.Tick;
         } while (last.Winner < 0);
         RidgePair(result, last);
-        Require(last.Config.Equals(RidgeConfig.Standard) &&
-            (Headquarters(last).RallyX, Headquarters(last).RallyY) == rally,
-            "server accepted guest admin or dropped the following rally");
+        foreach (long number in new[] { pause, tune, step })
+            Require(decisions.TryGetValue(number, out var admin) && admin.Stage == RidgeOrderStage.Refused,
+                $"Missing refusal of guest admin order {number}");
+        Require(!last.Paused && last.ConfigRevision == opening.ConfigRevision && last.Config.Equals(RidgeConfig.Standard),
+            "Guest admin changed the live match");
+        var baseSite = Headquarters(last);
+        Require(decisions.TryGetValue(rallyOrder, out var response) && response.Stage == RidgeOrderStage.Accepted &&
+            response.Unit == baseSite.Id && baseSite.HasRally && (baseSite.RallyX, baseSite.RallyY) == (rally.X, rally.Y),
+            $"Guest rally on {last.Layout.Code} at {(rally.X,rally.Y)}: {response.Stage} {response.Reason}");
         Console.WriteLine($"PASS legacy, stale readiness and guest admin denied, stalled reader, shared result at {last.Tick}");
     }
 

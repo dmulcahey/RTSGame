@@ -548,8 +548,11 @@ def editor_fixture(key, source):
         source = source[slice(*guarded.span(1))]
         text = re.sub(r'(?m)^\s*\[Test\](?=\s+public )', test, guarded[1])
     else:
+        # NUnit's Explicit can occupy the next line of the same guard.
+        # Keep both attribute forms and the exact caption in the fixed parts.
         text = re.sub(
-            r'(?m)^#if UNITY_INCLUDE_TESTS\s+\[NUnit\.Framework\.Test(?:, NUnit\.Framework\.Explicit\("" *\))?\]'
+            r'(?m)^#if UNITY_INCLUDE_TESTS\s+\[NUnit\.Framework\.Test'
+            r'(?:(?:, |\]\n[ \t]*\[)NUnit\.Framework\.Explicit\("" *\))?\]'
             r'\s+#endif[ \t]*$(?=\s+public )', test, text)
     if not tests or re.search(r'[#"\']', text.removeprefix('#nullable enable').replace('""', '')):
         return None
@@ -558,15 +561,16 @@ def editor_fixture(key, source):
     alias = rf'using (?!(?:IDisposable|IReadOnlyCollection|NUnit|System|Crossing|UnityEngine)\b){ident} *= *Crossing\.{simple};'
     body = re.fullmatch(
         rf'#nullable enable\s+(?:(?:using (?:Object = )?(?:System|UnityEngine|NUnit\.Framework)(?:\.\w+)*;'
-        rf'|using UnityEditor;|{alias})\s+)*'
+        rf'|using UnityEditor;|using Unity\.Collections;|{alias})\s+)*'
         r'namespace Crossing\.Editor\s*\{\s*public (?:static|sealed) class ' + name +
         r'\s*\{(.*)\}\s*\}\s*', text, re.DOTALL)
     if not body:
         return None
     fixed = [bool(guarded), source[:body.start(1)]]
-    # For fixtures importing the Editor API, allow body edits only. Even
-    # private helper signatures and literal floats must remain identical.
-    editor_api = 'using UnityEditor;' in text[:body.start(1)]
+    # Limit Editor and Unity collection fixtures to body edits, including
+    # helpers. Keep every declaration and literal constant fixed.
+    header = text[:body.start(1)]
+    pin_members = 'using UnityEditor;' in header or 'using Unity.Collections;' in header
     # Only array types, indexing and numeric dictionary initializers remain.
     # Attributes on locals, members and nested types must never be hidden.
     members = body[1]
@@ -584,8 +588,10 @@ def editor_fixture(key, source):
     for _ in range(2):
         field = rf'{result}(?:\[\])?\s+{ident}'
         result = rf'(?:{simple}|\({field}(?:,\s*{field})+\))'
-    arg = rf'{result}(?:<{result}(?:,\s*{result})*>)?(?:\[\])?\??'
-    param = rf'(?:(?:params|ref|in|out) )?{arg}\s+{ident}(?:\s*=\s*(?:{simple}|\d+|""))?'
+    arrays = r'(?:\[\]){0,2}' if pin_members else r'(?:\[\])?'
+    integer = r'-?\d+' if pin_members else r'\d+'
+    arg = rf'{result}(?:<{result}(?:,\s*{result})*>)?{arrays}\??'
+    param = rf'(?:(?:params|ref|in|out) )?{arg}\s+{ident}(?:\s*=\s*(?:{simple}|{integer}|""))?'
     signature = (rf'(?:private|internal|public) (?:static )?{result}(?:\[\])?\s+{ident}(?:<T>)?'
                  rf'\(\s*(?:{param}(?:,\s*{param})*)?\s*\)(?: where T\s*:\s*{ident})?')
     method = re.compile(signature + r'\s*#')
@@ -623,9 +629,9 @@ def editor_fixture(key, source):
                 return None
             fixed.append(marked)
         helper = match.re is method and block.startswith('private static void ')
-        if match.re is method and (marked or editor_api and helper):
+        if match.re is method and (marked or pin_members and helper):
             fixed.append(block[:len(match[0][:-1].rstrip())])
-        elif not helper and (match.re is not constant or editor_api):
+        elif not helper and (match.re is not constant or pin_members):
             fixed.append(block)
         start = space.match(members, match.end()).end()
     return tuple(fixed) if not tests else None

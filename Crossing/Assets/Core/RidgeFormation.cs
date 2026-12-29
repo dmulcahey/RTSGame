@@ -28,7 +28,7 @@ namespace Crossing
 
         // Each kind resumes at its last productive region. Visit the centre
         // once, then interleave the four rotations at each step along an edge.
-        private struct RingCursor
+        internal struct RingCursor
         {
             internal int Ring;
             private int offset;
@@ -438,7 +438,7 @@ namespace Crossing
         // at least two buckets per row, so every unsuccessful search reaches
         // an empty bucket. A collision never replaces a different coordinate.
         // Links are one-based and preserve insertion order within a cell.
-        private readonly struct Reservations : IDisposable
+        internal readonly struct Reservations : IDisposable
         {
             private struct Cell
             {
@@ -494,7 +494,7 @@ namespace Crossing
                 rows[index].Slot=member;
             }
 
-            internal bool Clear(Member member,RidgeScaleSnapshot scale,int pitch,Result result)
+            internal bool Clear(Member member,RidgeScaleSnapshot scale,int pitch,Result? result,bool exceptSelf=false)
             {
                 int cx=Floor(member.X,width),cy=Floor(member.Y,width);
                 for(int j=-1;j<=1;j++)
@@ -502,7 +502,8 @@ namespace Crossing
                 for(int p=Bucket(cx+i,cy+j).First;p!=0;p=rows[p-1].Next)
                 {
                     ref var other=ref rows[p-1].Slot;
-                    result.Comparisons++;
+                    if(result!=null) result.Comparisons++;
+                    if(exceptSelf && member.Id==other.Id) continue;
                     long gap=Math.Max(pitch,scale.Gap(member.Kind,other.Kind));
                     long dx=(long)member.X-other.X,dy=(long)member.Y-other.Y;
                     if(Math.Abs(dx)<gap && Math.Abs(dy)<gap && dx*dx+dy*dy<gap*gap) return false;

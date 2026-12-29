@@ -95,7 +95,10 @@ namespace Crossing
             }
             return true;
         }
-        public bool Cleared(int id)=>RidgeFeature.IsGrove(id) && (ClearedMask&(1UL<<id))!=0;
+        // A fixed screen can lose its crowns while the stone still
+        // obstructs travel and ground fire. Only a grove opens the ground.
+        private bool CrownLost(int id)=>(ClearedMask&(1UL<<id))!=0;
+        public bool Cleared(int id)=>RidgeFeature.IsGrove(id) && CrownLost(id);
         // Slot positions are indexed like the contacts on a seat report.
         // Retain an immutable copy only when the physical geometry changes.
         public RidgeMap WithWorks(int mask, ReadOnlySpan<int> sites, int built, ulong cleared, int? cables=null,
@@ -121,7 +124,7 @@ namespace Crossing
             }
             if(!moved && mask==OpenMask && built==BuiltMask && cleared==ClearedMask && rating==CableMask) return this;
             ulong valid=0;
-            for(int s=0;s<Banks;s++) for(int g=0;g<GroveCount;g++) valid|=1UL<<RidgeFeature.Grove(s,g);
+            foreach(int id in woodOrder) valid|=1UL<<id;
             if((cleared & ~valid)!=0) throw new ArgumentException("Unknown obstruction");
             int[]? next=deckSites;
             if(moved)

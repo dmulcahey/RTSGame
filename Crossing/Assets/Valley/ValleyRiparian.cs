@@ -257,16 +257,55 @@ namespace Crossing
             return (toe,edge,wash,new Vector2(e-w,n-s)*.001f,rim);
         }
 
+        // Index the outer extents once while sowing a bank. A moved fan
+        // usually misses every working face. Only nearby roots need the
+        // exact lane sweep. Include every suggested receiver on the survey.
+        internal static RectInt[] LoadingBounds(RidgeMap map)
+        {
+            map=map.Survey;
+            int reach=GroveApron+map.Scale.Wall(Hull.Worker);
+            var boxes=new RectInt[map.DrySites];
+            for(int id=0;id<boxes.Length;id++)
+            {
+                if(map.CoastNode(id)) continue;
+                var ore=map.Site(id);
+                var size=map.Scale.DryOre(ore.Type);
+                int rx=size.HalfX,ry=size.HalfY;
+                for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
+                {
+                    var p=map.PickupAt(id,slot);
+                    rx=Mathf.Max(rx,Mathf.Abs(p.X-ore.X));
+                    ry=Mathf.Max(ry,Mathf.Abs(p.Y-ore.Y)+2*RidgeLayout.Clearance);
+                }
+                for(int i=0;ore.Type==0 && i<map.SurveyBasins;i++)
+                {
+                    int pad=RidgeLayout.Candidate(ore.Seat,i);
+                    if(RidgeLayout.HomeNode(pad)!=id) continue;
+                    for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
+                    {
+                        var p=map.DeliveryAt(pad,slot,map.NorthFace(pad,id));
+                        rx=Mathf.Max(rx,Mathf.Abs(p.X-ore.X));
+                        ry=Mathf.Max(ry,Mathf.Abs(p.Y-ore.Y));
+                    }
+                }
+                rx+=reach;
+                ry+=reach;
+                boxes[id]=new RectInt(ore.X-rx,ore.Y-ry,2*rx+1,2*ry+1);
+            }
+            return boxes;
+        }
+
         // Protect all public loading faces, including exhausted seams and
         // every unused home suggestion. A player's choice of receiver or a
         // hidden building must never change the planted rim. Survey mm.
-        private static bool OpenSeam(RidgeMap map,int x,int y,int skirt)
+        internal static bool OpenSeam(RidgeMap map,int x,int y,int skirt,RectInt[]? bounds=null)
         {
             map=map.Survey;
             int clearance=skirt+map.Scale.Wall(Hull.Worker);
             long limit=(long)clearance*clearance;
             for(int id=0;id<map.DrySites;id++)
             {
+                if(bounds!=null && skirt<=GroveApron && !bounds[id].Contains(new Vector2Int(x,y))) continue;
                 if(map.CoastNode(id)) continue;
                 var ore=map.Site(id);
                 var size=map.Scale.DryOre(ore.Type);
@@ -306,10 +345,23 @@ namespace Crossing
             return true;
         }
 
-        private static IEnumerable<(int X,int Y,int DX,int DY,int Seed)> SeamRims(RidgeMap map)
+        // Millimetres. A staggered home can put one end of the haul well
+        // inside the width of its receiver. Follow the OUTSIDE of the bend
+        // from each outer pickup to the far shoulder of the surveyed pad.
+        // Use both row ends since their order depends on the bank.
+        internal static (int X,int Y) RimShoulder(RidgeSite pad,(int X,int Y) first,
+            (int X,int Y) last,int side,float phase,int reach)
         {
-            if(!map.FreePlacement) yield break;
-            map=map.Survey;
+            int toe=side<0 ? Mathf.Min(first.X,last.X) : Mathf.Max(first.X,last.X);
+            int face=System.Math.Sign(pad.Y-first.Y);
+            int start=first.Y-face*RidgeMap.ReliefPitch;
+            int x=toe+Mathf.RoundToInt((pad.X+side*pad.HalfX-toe)*Smooth(0,.67f,phase));
+            int y=start+Mathf.RoundToInt((pad.Y+face*pad.HalfY-start)*phase);
+            return (x+side*reach,y);
+        }
+
+        private static IEnumerable<(int X,int Y,int DX,int DY,int Seed,RidgeSite? Home)> SeamRims(RidgeMap map)
+        {
             var claimed=new List<(int X,int Y)>();
             const int step=RidgeMap.ReliefPitch;
             for(int id=0;id<map.DrySites;id++)
@@ -317,6 +369,16 @@ namespace Crossing
                 if(map.CoastNode(id)) continue;
                 var ore=map.Site(id);
                 var mouth=map.PickupAt(id,0);
+                var last=map.PickupAt(id,RidgeLayout.SlotCount-1);
+                RidgeSite? home=null;
+                for(int i=0;ore.Type==0 && i<map.SurveyBasins;i++)
+                {
+                    int pad=RidgeLayout.Candidate(ore.Seat,i);
+                    if(RidgeLayout.HomeNode(pad)!=id) continue;
+                    var p=map.Pad(pad);
+                    home=new RidgeSite(pad,ore.Seat,Hull.Base,p.X,p.Y,scale:map.Scale);
+                    break;
+                }
                 int span=System.Math.Abs(mouth.X-ore.X)*2;
                 int facing=System.Math.Sign(mouth.Y-ore.Y);
                 uint seed=unchecked((uint)(ore.X*397^ore.Y*31^map.Dress(ore.Seat)));
@@ -329,8 +391,18 @@ namespace Crossing
                     (int X,int Y,int DX,int DY,int Seed) rib=default;
                     for(int k=0;k<7;k++)
                     {
-                        int x=ore.X+side*(span+draw.Next(3*step,7*step));
-                        int y=mouth.Y+facing*draw.Next(2*step,10*step);
+                        int x,y;
+                        if(home is RidgeSite pad)
+                        {
+                            float phase=(k+(float)draw.NextDouble())/7;
+                            (x,y)=RimShoulder(pad,mouth,last,side,phase,draw.Next(2*step,5*step));
+                            if(pad.Distance(x,y)<2*step+map.Scale.Wall(Hull.Worker)) continue;
+                        }
+                        else
+                        {
+                            x=ore.X+side*(span+draw.Next(3*step,7*step));
+                            y=mouth.Y+facing*draw.Next(2*step,10*step);
+                        }
                         if(System.Math.Abs(x-RidgeLayout.OriginX)>=map.LandMargin-step ||
                             y<=map.ShelfTop+step || y>=map.Bottom-step ||
                             !map.Coast.Dry(x,y,step,step) || map.RiverWet(x,y) ||
@@ -351,23 +423,36 @@ namespace Crossing
                         if(grade>.38) continue;
                         double vein=map.Geology.Mineral((x-RidgeLayout.OriginX)*.001,(map.MainY-y)*.001);
                         double rank=grade+.21*vein+.41*fold-.0005*map.WoodlandDensity(x,y);
+                        if(home.HasValue)
+                        {
+                            // Crooks in the wooded edge and small hollows
+                            // hold a broad crown. Leave bare spurs for scree.
+                            if(StandUp(map,x,y,530).y<.88f) continue;
+                            var bank=SeedBankProfile(map,x,y);
+                            var climate=WoodClimate(map,ore.Seat,x,y);
+                            rank+=.55*climate.Wet+.34*bank.Edge+.21*bank.Rim-.43*climate.Exposure;
+                        }
                         if(rank<=best) continue;
                         best=rank;
                         rib=(x,y,dx,dy,(int)(mark>>1));
                     }
                     if(double.IsNegativeInfinity(best)) continue;
                     claimed.Add((rib.X,rib.Y));
-                    yield return rib;
+                    yield return (rib.X,rib.Y,rib.DX,rib.DY,rib.Seed,home);
                 }
             }
         }
 
-        // Follow the contour through each parent, with a shorter exposed
-        // end and a longer tail of recruits. The same points hold the
-        // litter mask and the understorey, including at an unused seam.
-        private static IEnumerable<(int X,int Y,int Seed,float End)> SeamBeds(RidgeMap map)
+        // One public contour for both the litter mask and its rooted cover.
+        // A dry rib breaks up the near edge. Its sheltered tongue continues
+        // into the wood; a working apron or a wet hollow can stop it short.
+        // Positions are survey mm. Run is a displacement in world metres.
+        internal static IEnumerable<(int X,int Y,int Seed,float Heart,RidgeSite? Home,Vector2 Run,float Scree)>
+            SeamBeds(RidgeMap map)
         {
-            foreach(var (x,y,dx,dy,seed) in SeamRims(map))
+            if(!map.FreePlacement) yield break;
+            map=map.Survey;
+            foreach(var (x,y,dx,dy,seed,home) in SeamRims(map))
             {
                 var draw=new System.Random(seed);
                 var rock=map.Geology;
@@ -375,20 +460,59 @@ namespace Crossing
                 if (axis.sqrMagnitude<1) axis=new Vector2(rock.East,rock.North);
                 axis.Normalize();
                 if((seed&1)==0) axis=-axis;
+                var wood=Vector2.zero;
+                if(home is RidgeSite receiver)
+                {
+                    wood=SeedBankProfile(map,x,y).Woodward;
+                    var bend=new Vector2(receiver.Y-y,receiver.X-x).normalized;
+                    if(Vector2.Dot(axis,bend)<0) bend=-bend;
+                    axis=(axis+.83f*bend).normalized;
+                    if(Vector2.Dot(axis,wood)<0) axis=-axis;
+                    axis=(axis+.67f*wood).normalized;
+                }
                 var across=new Vector2(-axis.y,axis.x);
                 for(int i=-1;i<3;i++)
                 {
-                    var delta=i==0 ? Vector2.zero : axis*(i*draw.Next(2380,3650))+across*draw.Next(-1930,1830);
+                    int stride=i==0 ? 0 : home.HasValue ? draw.Next(3290,4860) : draw.Next(2380,3650);
+                    var delta=i==0 ? Vector2.zero : axis*(i*stride)+across*draw.Next(-1930,1830);
                     int u=x+Mathf.RoundToInt(delta.x),v=y-Mathf.RoundToInt(delta.y);
                     if(!CatchmentGround(map,u,v) || !OpenSeam(map,u,v,GroveApron)) continue;
-                    yield return (u,v,draw.Next(),i==0 ? 1 : i==1 ? .79f : .47f);
+                    int key=draw.Next();
+                    float heart=i==0 ? 1 : i==1 ? .79f : .47f;
+                    var run=Vector2.zero;
+                    float scree=0;
+                    if(home is RidgeSite pad)
+                    {
+                        if(pad.Distance(u,v)<GroveApron) continue;
+                        var bed=WoodClimate(map,pad.Seat,u,v);
+                        float lode=(float)rock.Mineral((u-RidgeLayout.OriginX)*.001,(map.MainY-v)*.001);
+                        float sun=.001f*map.MeadowLight(u,v);
+                        scree=Smooth(.25f,.91f,.45f*lode+.32f*(1-bed.Wet)+.38f*bed.Exposure+.17f*sun);
+                        var fall=bed.Down.normalized;
+                        var dir=(i<0 ? -axis : axis)+fall*(.29f+.63f*scree)+wood*.43f;
+                        // The outside shoots can reach much farther than
+                        // the root flare. Test the middle and end before
+                        // painting their soil. Test each real fan again.
+                        run=dir.normalized*(2.4f+4.1f*(1-heart)+.001f*(key%1660));
+                        for(int j=1;j<=2;j++)
+                        {
+                            int a=u+Mathf.RoundToInt(run.x*(500*j)),b=v-Mathf.RoundToInt(run.y*(500*j));
+                            if(pad.Distance(a,b)>=GroveApron && CatchmentGround(map,a,b) &&
+                                OpenSeam(map,a,b,GroveApron)) continue;
+                            run=j==1 ? Vector2.zero : .5f*run;
+                            break;
+                        }
+                    }
+                    yield return (u,v,key,heart,home,run,scree);
                 }
             }
         }
 
         private static void SeamThickets(RidgeMap map,ValleyMesh leaves)
         {
-            foreach(var (x,y,seed,heart) in SeamBeds(map))
+            var beds=SeamBeds(map);
+            map=map.Survey;
+            foreach(var (x,y,seed,heart,home,run,scree) in beds)
             {
                 var draw=new System.Random(seed);
                 float Pick(float lo,float hi)=>Mathf.Lerp(lo,hi,(float)draw.NextDouble());
@@ -400,17 +524,71 @@ namespace Crossing
                 // Only decorative kits, never invent a standing timber
                 // obstruction. Their existing paired root is retired by
                 // RidgePlanting.Brush if the viewer reports a real wall.
-                if(OpenSeam(map,x,y,2*RidgeMap.ReliefPitch))
+                const int crown=2*RidgeMap.ReliefPitch;
+                if((!home.HasValue || home.Value.Distance(x,y)>=crown) && OpenSeam(map,x,y,crown))
                 {
                     if(heart==1)
-                        RidgeGrove.PoolTree(map,leaves,x,y,fall,shelter,Pick(.69f,1),Pick(-59,59));
+                    {
+                        var fan=fall;
+                        if(home is RidgeSite pad)
+                        {
+                            var outwards=new Vector2(x-pad.X,pad.Y-y).normalized;
+                            fan=(outwards+fall*.74f+run.normalized*.39f).normalized;
+                        }
+                        if(RidgeGrove.PoolTree(map,leaves,x,y,fan,shelter,Pick(.69f,1),Pick(-59,59))
+                            && home.HasValue)
+                        {
+                            // One real, crossfall-tested buttress, starting
+                            // on the same root as both halves of the tree.
+                            var arm=(fall+.64f*fan).normalized;
+                            float length=1.65f+.53f*shelter;
+                            RidgeGrove.FallenFork(map,leaves,x,y,arm*(length*.5f),arm,length,true,shelter);
+                        }
+                    }
                     else
-                        RidgeGrove.NurseTree(map,leaves,x,y,shelter,Pick(.52f,.89f),heart,
-                            Pick(.72f,1),Pick(0,360),heart*Pick(.42f,.87f));
+                    {
+                        float age=Pick(.52f,.89f),taper=Pick(.72f,1),turn=Pick(0,360);
+                        float head=heart*Pick(.42f,.87f);
+                        if(home.HasValue)
+                            head=Mathf.Lerp(head,heart*(.36f+.45f*shelter+.26f*(1-scree)),.78f);
+                        RidgeGrove.NurseTree(map,leaves,x,y,shelter,age,heart,taper,turn,head);
+                    }
                 }
-                // A few loose flakes above the stem, damp fronds below,
-                // seed heads along the dry fringe. Never fill the working
-                // face or the crew's pickup sockets with verge growth.
+                // Opening shoulders share the same tongues as the ground
+                // material. At remote seams a young shoot follows the lee.
+                Vector2 tail=run;
+                float tailWet=wet,tailExposure=exposure;
+                if(run.sqrMagnitude>0)
+                {
+                    int u=x+Mathf.RoundToInt(1000*run.x),v=y-Mathf.RoundToInt(1000*run.y);
+                    var end=WoodClimate(map,u<RidgeLayout.OriginX ? 0 : 1,u,v);
+                    tailWet=end.Wet;
+                    tailExposure=end.Exposure;
+                    if(Vector2.Dot(along,run)<0) along=-along;
+                }
+                else if(!home.HasValue && heart<1)
+                {
+                    var rock=map.Geology;
+                    var strike=new Vector2(rock.East,rock.North);
+                    if(Vector2.Dot(strike,along)<0) strike=-strike;
+                    var sweep=(along+strike*.61f).normalized;
+                    float best=float.NegativeInfinity;
+                    for(int side=-1;side<=1;side+=2)
+                    {
+                        float length=3.7f+2.8f*(1-heart)+.001f*(PlantMix((uint)seed,side)%2400);
+                        var d=sweep*(side*length)+fall*(.74f+2.41f*exposure);
+                        int u=x+Mathf.RoundToInt(1000*d.x),v=y-Mathf.RoundToInt(1000*d.y);
+                        if(!CatchmentGround(map,u,v) || !OpenSeam(map,u,v,GroveApron)) continue;
+                        var site=WoodClimate(map,u<RidgeLayout.OriginX ? 0 : 1,u,v);
+                        float light=map.MeadowLight(u,v)*.001f;
+                        float quality=.53f*site.Wet+.34f*light*(1-light)+.24f*light-.48f*site.Exposure;
+                        if(quality<=best) continue;
+                        best=quality;
+                        tail=d;
+                        tailWet=site.Wet;
+                        tailExposure=site.Exposure;
+                    }
+                }
                 int count=Mathf.RoundToInt(10+11*heart);
                 for(int i=0;i<count;i++)
                 {
@@ -418,20 +596,37 @@ namespace Crossing
                     float pocket=1-t*t;
                     float bed=Pick(-1.43f,1.92f)*(.63f+.62f*pocket);
                     var d=along*(t*(2.16f+heart))+fall*(bed+.51f*Mathf.Sin(t*4));
+                    float outlying=tail.sqrMagnitude>0 ? Smooth(heart==1 ? .12f : -.36f,.46f,t) : 0;
+                    if(outlying>0)
+                    {
+                        // Leave a few small shoots between the parent and
+                        // the outer cushion. Regain stature at its heart.
+                        float tip=1-((t-.59f)*(t-.59f)*4);
+                        pocket=Mathf.Lerp(pocket,Mathf.Clamp01(tip),outlying);
+                        d=Vector2.Lerp(d,tail+along*((t-.59f)*5.2f)+fall*(bed*.61f),outlying);
+                    }
                     int u=x+Mathf.RoundToInt(1000*d.x),v=y-Mathf.RoundToInt(1000*d.y);
+                    if(home.HasValue && home.Value.Distance(u,v)<GroveApron) continue;
                     if(!CatchmentGround(map,u,v) || !OpenSeam(map,u,v,GroveApron)) continue;
                     float yaw=Pick(0,360);
-                    if(bed<-.74f && SettledChips(map,leaves,u,v,Pick(.41f,.73f),yaw,Pick(.65f,1))) continue;
+                    // A broken line of scree on the exposed side fades
+                    // into rushes, then the damp fern bed under the fork.
+                    bool seam=home.HasValue ? t<-.72f+.47f*scree &&
+                        Mathf.Abs(bed+.5f+.72f*Mathf.Sin(t*5))<.43f+.87f*scree : bed<-.74f;
+                    if(seam && SettledChips(map,leaves,u,v,Pick(.41f,.73f),yaw,Pick(.65f,1))) continue;
                     int grade=map.Grade(u,v);
-                    float shade=Mathf.Max(.001f*map.WoodlandDensity(u,v),heart*pocket*.8f);
+                    float shade=Mathf.Max(.001f*map.WoodlandDensity(u,v),heart*pocket*.8f*(1-outlying));
                     float sun=map.MeadowLight(u,v)*.001f;
-                    var layer=RidgeGrove.Understory(shade,sun,wet,exposure,pocket,(grade-RidgeCoast.Water)*.001f);
+                    float soilWet=Mathf.Lerp(wet,tailWet,outlying);
+                    float wind=Mathf.Lerp(exposure,tailExposure,outlying);
+                    var layer=RidgeGrove.Understory(shade,sun,soilWet,wind,pocket,(grade-RidgeCoast.Water)*.001f);
                     bool bloom=bed<0 && t>.23f && layer.Blossom>.26f && (seed&2)!=0;
                     string key=bloom ? "NurseryBloom" : layer.Rush>.21f || bed<-.48f ||
-                        pocket+.53f*wet+.48f*layer.Bracken<.71f ? "StrandSedge" : "NurseryGreen";
+                        pocket+.53f*soilWet+.48f*layer.Bracken<.71f+.64f*wind*outlying ? "StrandSedge" : "NurseryGreen";
                     float vigor=Mathf.Clamp01(.29f+.41f*pocket+.27f*heart+Pick(-.21f,.23f));
                     WildFan(map,leaves,key,u,v,grade,vigor,shade,.63f+.53f*pocket,
-                        Pick(.62f,.96f),yaw,shelter,meadow:true,cushion:pocket*heart);
+                        Pick(.62f,.96f),yaw,Mathf.Lerp(shelter,soilWet,outlying),
+                        meadow:true,cushion:pocket*Mathf.Lerp(heart,1,outlying));
                 }
             }
         }
@@ -449,6 +644,20 @@ namespace Crossing
                 across*(.77f*bend+sunward*spur));
         }
 
+        // A break between two substrates carries the low plants. A rut
+        // or a bare rock can shelter a rim, but is never the root bed.
+        // Compare the public baked soil across a fold, in the same linear
+        // channels used by ValleySurface and the procedural blade field.
+        internal static bool MarginBed(Color centre,Color outer,float light)
+        {
+            float contrast=Mathf.Abs(outer.r-centre.r)+Mathf.Abs(outer.b-centre.b)+
+                .48f*Mathf.Abs(outer.g-centre.g);
+            float shelter=outer.a-centre.a+.54f*(centre.b-outer.b);
+            float fringe=4*light*(1-light);
+            return outer.a>.31f && outer.b<.78f && shelter>-.08f &&
+                contrast+.36f*fringe+.55f*shelter>.31f;
+        }
+
         // One fall line feeds several interlocking stands. The broad fern
         // heart, wet grass and sunlit seed fringe must each carry a shape
         // across the landscape even at the last authored level of detail.
@@ -460,6 +669,7 @@ namespace Crossing
             var deadwood=patch.HasValue ? new ValleyMesh() : leaves;
             // One public population, never resown by a patch repaint.
             if(bank==0 && !patch.HasValue) SeamThickets(map,leaves);
+            var lanes=map.FreePlacement ? LoadingBounds(map) : null;
             int sign=bank==0 ? -1 : 1, climate=map.Dress(bank);
             int soilClimate=climate; // Repainting a patch never moves the public soil.
             // Four irregular groups per field tile. The shader carries
@@ -602,6 +812,32 @@ namespace Crossing
                     var runner=MeadowRunner(t,phase,seed,along,across,opening,sunward);
                     var root=p+pivot+runner;
                     var soilHere=plan.Profile(root);
+                    // The seed and its woody recruits stay on the original
+                    // bed. Send the other rosettes across the contour to
+                    // catch a change in soil or the edge of a canopy. Move
+                    // the whole clump before choosing its species, never
+                    // individual leaves after placing roots. The signed
+                    // arms alternate so a hollow can feed both shoulders.
+                    bool shifted=false;
+                    if(!coast && recruit<0 && j!=parent && low<.54f)
+                    {
+                        float wing=((j+parent)&1)==0 ? -1 : 1;
+                        var offset=across*(wing*(3.4f+4.5f*seed))+along*(2.8f*t);
+                        var target=root+offset;
+                        int mx=RidgeLayout.OriginX+Mathf.RoundToInt(1000*target.x);
+                        int my=map.MainY-Mathf.RoundToInt(1000*target.y);
+                        if(Bed(mx,my) && map.Grade(mx,my)>RidgeCoast.Water+RiparianSink+RidgeMap.ReliefPitch)
+                        {
+                            var alternate=plan.Profile(target);
+                            if(MarginBed(soilHere,alternate,map.MeadowLight(mx,my)*.001f))
+                            {
+                                shifted=true;
+                                runner+=offset;
+                                root=target;
+                                soilHere=alternate;
+                            }
+                        }
+                    }
                     float wet=Smooth(.18f,.73f,.62f*soilHere.r+.38f*soilHere.g+.23f*toe);
                     float rock=Smooth(.28f,.77f,.54f*soilHere.b+.39f*seam+.32f*exposure+.22f*low);
                     // Distinct colonies share a ridge of retained fines.
@@ -781,10 +1017,13 @@ namespace Crossing
                             shoot=Vector2.Lerp(shoot,island-delta,bunch);
                         }
                         int sx=Mathf.RoundToInt(shoot.x*1000),sy=-Mathf.RoundToInt(shoot.y*1000);
-                        if ((sx!=0 || sy!=0) && Bed(dx+sx,dy+sy))
+                        bool move=(sx!=0 || sy!=0) && Bed(dx+sx,dy+sy);
+                        if(shifted && !move) continue;
+                        if (move)
                         {
                             dx+=sx;
                             dy+=sy;
+                            if(shifted && lanes!=null && !OpenSeam(map,dx,dy,GroveApron,lanes)) continue;
                             grade=map.Grade(dx,dy);
                             light=map.MeadowLight(dx,dy)*.001f;
                             shade=map.WoodlandDensity(dx,dy)*.001f;

@@ -95,6 +95,61 @@ namespace Crossing.Editor
             }
         }
 
+        // Inspect the produced steel, not the travel solver. A bridge can
+        // be entirely passable while a shoulder cuts through a real trunk.
+        // Use the existing upstream checks so both widths and repair run.
+        private static void CheckSteel(RidgeMap map,ValleyFall.Deck deck)
+        {
+            var span=map.UpstreamDeck;
+            float lane=span.HalfWidth*.001f;
+            // Minimum flare-to-tread gap on the occupied witness crossing.
+            // An oversized steel shelf and a rail in the road must both fail.
+            const float standingEdge=(4055-361-3600)*.001f;
+            bool Outside(float edge)=>edge>=lane && edge<lane+standingEdge;
+            Check(!Outside(5.09f*lane/3.6f) && !Outside(lane-.01f),
+                "The service shoulder or a narrowed running lane passed.");
+            void Inspect(ValleyMesh source,bool moving)
+            {
+                float near=float.PositiveInfinity,far=0;
+                int left=0,right=0;
+                for(int i=0;i<source.VertexCount;i++)
+                {
+                    var p=source.BridgePoint(i);
+                    float across=moving ? p.z*deck.Width : p.z-deck.Origin.z;
+                    float elevation=moving ? p.y : p.y-span.Height(
+                        RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),span.Y)*.001f;
+                    far=Mathf.Max(far,Mathf.Abs(across));
+                    if(elevation<=.10f) continue;
+                    near=Mathf.Min(near,Mathf.Abs(across));
+                    if(across<0) left++; else right++;
+                }
+                Check(left>0 && right>0 && Outside(near) && Outside(far),
+                    $"Tidal steel enters the lane or the live flare: {near}..{far} for {lane}.");
+            }
+            Inspect(ValleyWorks.Span(ValleyCollapse.Sections/2,true,true),true);
+            Inspect(ValleyWorks.Tributary(map,span),false);
+            foreach(int end in new[]{-1,0,1})
+            {
+                float tip=ValleyWorks.RailContact(RidgeMap.Upstream,1,end,1).z*deck.Width;
+                float other=ValleyWorks.RailContact(0,1,end,1).z*deck.Width;
+                Check(Outside(tip) && !Outside(other),"A rail burst missed the tidal fitting.");
+            }
+            // Opposite banks must turn outward; a distant tree and an
+            // already outward leader must retain their existing bearings.
+            int mid=map.SpanX(RidgeMap.Upstream);
+            foreach(int sign in new[]{-1,1})
+            {
+                var away=new Vector3(.04f,1,sign*.4f);
+                var into=new Vector3(.04f,1,-sign*.4f);
+                int lip=span.Y-sign*(span.HalfWidth+455);
+                Vector3 Leader(Vector3 original,int y)=>RidgeGrove.TidalLeader(map,mid,y,3474,original);
+                var turned=Leader(into,lip);
+                Check(turned.z*sign>0 && turned.x==into.x && turned.y==into.y &&
+                    Leader(away,lip)==away && Leader(into,lip-sign*4000)==into,
+                    "Lost the bank, turned into traffic or changed unrelated woodland.");
+            }
+        }
+
         // A failed crossing has two usable arms but no road through the
         // gap. Exercise the same survey as the tile seam check before any
         // upload, including a raised replacement leaf from either bank.
@@ -105,6 +160,7 @@ namespace Crossing.Editor
             int x=map.SpanX(slot), y=full.Y;
             var cut=map.WithPassages(map.OpenMask & ~(1<<slot));
             var deck=ValleyFall.Deck.Survey(map,slot,default,map.LaneClearance(slot));
+            CheckSteel(map,deck);
             Check(map.TidalSupport(x,y,out int height) && !cut.TidalSupport(x,y,out _) &&
                   Mathf.Abs(deck.Origin.y-height*.001f)<.0011f,"Lost the upstream opening or retained phantom support.");
             int arms=0;

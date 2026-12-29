@@ -993,6 +993,58 @@ namespace Crossing.Editor
             }
         }
 
+        // Reuse both production widths. A dry tile can discard only reflected
+        // colour or receiver work. Any unresolved water edge must stay active.
+        private static void CheckReturnReceivers(RidgeMap chart)
+        {
+            const int pitch=RidgeMap.ReliefPitch/1000,tile=8*pitch,half=tile/2;
+            int join=RidgeMap.TidalJoin/1000;
+            int margin=chart.LandMargin/1000;
+            for(int sign=-1;sign<=1;sign+=2)
+            {
+                int first=sign*(margin+half+1);
+                Check(!RidgePlanting.OnReturn(chart,sign*(margin+half),join+tile,tile) &&
+                    !RidgePlanting.OnReturn(chart,first,join+half,tile) &&
+                    RidgePlanting.OnReturn(chart,first,join+tile,tile) &&
+                    !RidgePlanting.DryCoast(chart,sign*(chart.Margin/1000+1),join+tile,pitch),
+                    "A displaced return touched the mainland sheet, wake or unsurveyed water.");
+                bool dry=false,wet=false;
+                for(int z=half;z<(chart.MainY-chart.ShelfTop)/1000 && !(dry && wet);z+=tile)
+                for(int x=margin/tile*tile+half;x<chart.Margin/1000;x+=tile)
+                {
+                    int u=RidgeLayout.OriginX+sign*x*1000,v=chart.MainY-z*1000;
+                    if(!RidgePlanting.OnReturn(chart,sign*x,z,tile))continue;
+                    bool rejected=RidgePlanting.DryCoast(chart,sign*x,z,tile);
+                    if(chart.Coast.Wet(u,v))
+                    {
+                        Check(!rejected,"Discarded an open-water return.");
+                        wet=true;
+                    }
+                    else if(rejected) dry=true;
+                }
+                Check(dry && wet,"Missing wet and dry return controls on "+chart.Code);
+            }
+            int edges=0;
+            foreach(var cut in chart.Coast.Cuts)
+            {
+                int x=((cut.X+cut.EndX)/2-RidgeLayout.OriginX)/1000;
+                int z=(chart.MainY-(cut.Y+cut.EndY)/2)/1000;
+                if(!RidgePlanting.OnReturn(chart,x,z,pitch))continue;
+                Check(!RidgePlanting.DryCoast(chart,x,z,pitch),"Lost a sloping waterline.");
+                edges++;
+            }
+            Check(edges>0,"No diagonal return shoreline on "+chart.Code);
+            // TributarySurface covers all four neighbours of each flooded
+            // station. A dry chart alone cannot certify a drainage or pond tile.
+            foreach(var arm in chart.Tributaries)
+            {
+                int y=(arm.Low+arm.High)/2;
+                if(!chart.SurveyedDrainage(y))continue;
+                int x=(arm.X-RidgeLayout.OriginX)/1000,z=(chart.MainY-y)/1000;
+                Check(!RidgePlanting.DryCoast(chart,x,z,pitch),"Lost a drainage or pond receiver.");
+            }
+        }
+
         // Check both mainland returns after generation. Verify that
         // observed occupation never changes the public planting sequence.
         private static void CheckReturnGrowth(RidgeMap chart)
@@ -1037,9 +1089,70 @@ namespace Crossing.Editor
             return axis.magnitude*.387f<sink;
         }
 
+        private static void CheckSeamShoulders(RidgeMap chart)
+        {
+            var beds=ValleyTerrain.SeamBeds(chart).Where(b=>b.Home.HasValue).ToArray();
+            Check(beds.Any(b=>b.Heart==1 && b.Run.sqrMagnitude>0),"No rooted opening shoulder.");
+            var home=beds[0].Home.GetValueOrDefault();
+            var occupied=chart.WithSites(new[]{new RidgeSite(901,home.Seat,Hull.Base,home.X,home.Y,scale:chart.Scale)});
+            Check(ValleyTerrain.SeamBeds(occupied).Where(b=>b.Home.HasValue).SequenceEqual(beds),
+                "A private choice changed public bedding or exposed an occupied receiver.");
+            foreach(var bed in beds)
+            {
+                var pad=bed.Home.GetValueOrDefault();
+                int reach=bed.Heart==1 ? 2*RidgeMap.ReliefPitch : ValleyTerrain.GroveApron;
+                int x=bed.X+Mathf.RoundToInt(1000*bed.Run.x),y=bed.Y-Mathf.RoundToInt(1000*bed.Run.y);
+                Check(pad.Distance(bed.X,bed.Y)>=reach && ValleyTerrain.OpenSeam(chart,bed.X,bed.Y,reach)
+                    && pad.Distance(x,y)>=ValleyTerrain.GroveApron &&
+                    ValleyTerrain.OpenSeam(chart,x,y,ValleyTerrain.GroveApron),
+                    $"A tree or its soil tongue entered the receiver or haul at {bed.X},{bed.Y}.");
+            }
+            // Staged off-axis pickups on either face. A fixed offset
+            // from the deposit can end inside the wall on the near side.
+            int step=RidgeMap.ReliefPitch;
+            foreach(int face in new[]{-1,1})
+            foreach(int side in new[]{-1,1})
+            {
+                int u=home.X-side*home.HalfX,v=home.Y-face*3*home.HalfY;
+                var first=(u+step,v);
+                var last=(u-step,v);
+                var rim=ValleyTerrain.RimShoulder(home,first,last,side,1,3*step);
+                var reversed=ValleyTerrain.RimShoulder(home,last,first,side,1,3*step);
+                Check(rim==reversed && (rim.X-home.X)*side==home.HalfX+3*step &&
+                    (rim.Y-home.Y)*face==home.HalfY && home.Distance(rim.X,rim.Y)>=2*step &&
+                    home.Distance(u+side*home.HalfX,home.Y)<2*step,
+                    "A skewed load put the crown on the pad or changed side with socket order.");
+            }
+        }
+
         private static void CheckEstuaryMantle(RidgeMap chart,ValleyMesh extras,float ceiling,
             Func<string,(Bounds[] boxes,Vector3 factor)> native)
         {
+            CheckSeamShoulders(chart);
+            // A lateral root can land far from its original seed. Both
+            // signs of a working apron must still reject the outermost
+            // loaded worker and its wind-padded fringe, even after pruning
+            // distant sites. Check the exact sweep anywhere boxes overlap.
+            var limits=ValleyTerrain.LoadingBounds(chart);
+            const int skirt=ValleyTerrain.GroveApron;
+            int apron=2*RidgeLayout.Clearance+chart.Scale.Wall(Hull.Worker)+skirt;
+            for(int id=0;id<chart.DrySites;id++)
+            {
+                if(chart.CoastNode(id)) continue;
+                var site=chart.Site(id);
+                for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
+                {
+                    var load=chart.PickupAt(id,slot);
+                    int end=load.Y+Math.Sign(load.Y-site.Y)*apron;
+                    Check(limits[id].Contains(new Vector2Int(load.X,end)) &&
+                        !ValleyTerrain.OpenSeam(chart,load.X,end,skirt,limits),
+                        $"Moved herbs reached a public work face at {id}/{slot}.");
+                    int distant=end+Math.Sign(load.Y-site.Y)*apron;
+                    Check(ValleyTerrain.OpenSeam(chart,load.X,distant,skirt,limits)==
+                        ValleyTerrain.OpenSeam(chart,load.X,distant,skirt),
+                        $"Loading bounds displaced a neighbouring shoulder at {id}/{slot}.");
+                }
+            }
             var floor=ValleyTerrain.Verges(chart,default);
             // The broad tidal reserve also covers dry ground. Reject wet
             // roots through the actual water test, retaining dry shoulders.
@@ -1148,6 +1261,19 @@ namespace Crossing.Editor
         public static void SurveyWoodlotsKeepTheirGroundAndCover()
         {
             FreshForestsFollowTheirOwnGround();
+            // The low population may move a whole clump onto a dry or
+            // shaded shoulder. It must not pile up on a homogeneous field,
+            // exposed stone or worked tread. Keep these Habitat channels
+            // paired with FieldPlan.Soil if its encoding changes.
+            var shoulder=new Color(.44f,.23f,.28f,.57f);
+            var spur=new Color(.19f,.10f,.85f,.13f);
+            var rut=new Color(.57f,.31f,.17f,.24f);
+            Check(ValleyTerrain.MarginBed(spur,shoulder,1) &&
+                ValleyTerrain.MarginBed(shoulder,shoulder,.5f) &&
+                !ValleyTerrain.MarginBed(shoulder,shoulder,1) &&
+                !ValleyTerrain.MarginBed(shoulder,spur,.5f) &&
+                !ValleyTerrain.MarginBed(shoulder,rut,.5f),
+                "An upland runner ignored its soil or the edge of the wood.");
             var map=RidgeMap.Generate(68231).WithSites(Array.Empty<RidgeSite>());
             var root=new GameObject("Woodlot inspection");
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
@@ -1277,6 +1403,7 @@ namespace Crossing.Editor
                     var estuary=fresh.WithSites(Array.Empty<RidgeSite>());
                     CheckFeederBed(estuary);
                     CheckTidalHillside(estuary);
+                    CheckReturnReceivers(estuary);
                     CheckReturnGrowth(estuary);
                     CheckEstuaryWoods(estuary,surface,root.transform,Native);
                     var mantle=new ValleyMesh();

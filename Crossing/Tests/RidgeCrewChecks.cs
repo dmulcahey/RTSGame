@@ -131,9 +131,12 @@ namespace Crossing
                 fresh.Crew.Credits == 0 && fresh.Crew.Honours == 0 && fresh.Veteran == 0,
                 "Unrelated recruits borrowed a retired crew's name or service");
 
-            d = Match(cfg);
+            var siteTerms=cfg.ToArray();
+            siteTerms[GridField("startAlloy")]=cfg.Price(Hull.Depot);
+            Require(RidgeConfig.TryCreate(siteTerms,out var siteRules),"Crew shelter terms");
+            int depot;
+            (d, depot) = SiegePost(siteRules, 0, solo: false);
             guard = Own(d, 0, Hull.Patrol).Id;
-            int depot = d.ExtraWorks(0);
             d.StageDoor(depot, guard);
             Order(d, 0, Maneuver.Shelter, guard, depot);
             Until(d, 90, () => d.View(0).Residents.Length == 1, "Guard failed to board");

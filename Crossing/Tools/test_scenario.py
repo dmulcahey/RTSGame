@@ -568,6 +568,39 @@ class Batches(unittest.TestCase):
         self.assertAlmostEqual(job["ended_s"] - job["started_s"], job["run_s"], places=4)
         self.assertFalse(scenario.isolation._inherited())
 
+    def test_menu_replay_waits_only_for_cold_cpu_within_the_same_lease(self):
+        # A long queue and a valid build were lost on a repeated CPU tick.
+        # Exercise real admission and _observe with only the sensors simulated.
+        self.menu_fixture()
+        self.run.return_value = subprocess.CompletedProcess([], 0)
+        cold = dict(self.quiet, ready=False, cpu_busy_pct=None, disk_busy_pct=None,
+                    compressed_growth_mib_s=None, swap_growth_mib_s=None)
+        repeat = dict(cold)
+        self.sensor.side_effect = [self.quiet, self.quiet, cold, repeat, self.quiet]
+        with patch.object(scenario.isolation, "slot", wraps=scenario.isolation.slot) as slot:
+            self.assertEqual(scenario.invoke(None, self.args, False, wait=9, menu_digest=self.digest), 0)
+            slot.assert_called_once_with("managed", 9)
+        self.assertIs(self.sensor.call_args.args[0], repeat)
+        self.run.assert_called_once()
+
+    def test_menu_replay_cold_interval_cannot_reset_timeout_or_hide_pressure(self):
+        self.menu_fixture()
+        cold = dict(self.quiet, ready=False, cpu_busy_pct=None, disk_busy_pct=None,
+                    compressed_growth_mib_s=None, swap_growth_mib_s=None)
+        with patch.object(scenario.isolation, "time") as clock:
+            for bad, reason in ((dict(cold, degraded=True), "full host counters"),
+                                (dict(cold, pressure_level=2), "memory pressure"),
+                                (dict(cold, memory_free_pct=scenario.isolation.MIN_AVAILABLE_PCT), "memory pressure")):
+                clock.monotonic.side_effect = [10]
+                self.sensor.side_effect = [cold, bad]
+                with self.subTest(reason=reason), self.assertRaisesRegex(SystemExit, reason):
+                    scenario._check_menu_pressure()
+            clock.monotonic.side_effect = [10, 15]
+            self.sensor.side_effect = [cold] * 4
+            with self.assertRaisesRegex(OSError, "No fresh CPU counter interval"):
+                scenario._check_menu_pressure()
+        self.run.assert_not_called()
+
     def test_menu_replay_refuses_changed_inputs_and_incomplete_or_unsafe_sensors(self):
         self.menu_fixture()
         def verify():

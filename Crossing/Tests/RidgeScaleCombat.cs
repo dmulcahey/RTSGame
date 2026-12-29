@@ -23,6 +23,53 @@ namespace Crossing
             return actor.Id;
         }
 
+        // Exercise the real pursuit decision on either side of the volley
+        // observation boundary. Only the intervening casualty is staged.
+        internal void CheckPursuitWreck(int gunId,int targetId)
+        {
+            using var edit=new Scenario.Edit(this);
+            var gun=Find(gunId)!;
+            var target=Find(targetId)!;
+            var goal=(X:gun.TargetX,Y:gun.TargetY);
+            var turns=gun.Path?.ToArray();
+            int reach=LiveFireRange(gun).Flat;
+            bool CanShootFrom(int x,int y) =>
+                CoversFrom(gun,target,CombatBody(target),x,y,reach,TravelFor(gun.Seat));
+            void Retain(string context)
+            {
+                ApproachSurface(gun,target,reach,null);
+                if((gun.TargetX,gun.TargetY)!=goal || turns==null || gun.Path==null || !gun.Path.SequenceEqual(turns))
+                    throw new InvalidOperationException($"Changed {context} pursuit route");
+            }
+            if(!Config.Fog || gun.AttackId!=targetId || turns is not {Length:>0} ||
+                !RidgeConvoy.Fits(CurrentPassages,gun.Kind,goal.X,goal.Y) || !CanShootFrom(goal.X,goal.Y))
+                throw new InvalidOperationException("Expected a clear, ordered firing approach");
+            Retain("clear");
+
+            // Clip the footprint from behind without intersecting the
+            // prospective shot. No live actor competes for this location.
+            var casualty=RidgeAdd(target.Seat,Hull.Patrol,
+                (goal.X-CurrentPassages.WreckRadius-Scale.Wall(gun.Kind)/2,goal.Y));
+            int oldest=0;
+            GridSalvage(gun.Seat,casualty,default,ref oldest);
+            units.Remove(casualty);
+            BindWrecks(observationFollows:true);
+            if(RidgeConvoy.Fits(CurrentPassages,gun.Kind,goal.X,goal.Y) ||
+                !RidgeConvoy.Fits(TravelFor(gun.Seat),gun.Kind,goal.X,goal.Y))
+                throw new InvalidOperationException("Post-order wreck did not isolate physical and observed clearance");
+            Retain("unobserved");
+
+            ObservePassages();
+            var known=TravelFor(gun.Seat);
+            if(RidgeConvoy.Fits(known,gun.Kind,goal.X,goal.Y) || !CanShootFrom(goal.X,goal.Y) ||
+                FiringPlaceTaken(gun,goal.X,goal.Y,null,default))
+                throw new InvalidOperationException("Expected a witnessed obstruction with a clear firing ray");
+            ApproachSurface(gun,target,reach,null);
+            if(gun.AttackId!=targetId || gun.Path is not {Count:>0} || (gun.TargetX,gun.TargetY)==goal ||
+                !RidgeConvoy.Fits(known,gun.Kind,gun.TargetX,gun.TargetY) || !CanShootFrom(gun.TargetX,gun.TargetY))
+                throw new InvalidOperationException("Pursuit failed to replace the obstructed firing position");
+        }
+
         internal void StageScaleDuel()
         {
             using var edit=new Scenario.Edit(this);
@@ -221,6 +268,19 @@ namespace Crossing
                 else Require(!d.View(0).Events.Any(e=>e.Source==gun || e.Target==target),
                     "Diagonal Guard fired beyond reach");
             }
+        }
+
+        private static void ScalePursuitWreck()
+        {
+            var d=ScaleBattle(Preset((GridField("Patrol.rangeMm"),8000),(GridField("rangePercent"),50)));
+            const int gap=10500;
+            var lot=ScaleLot(d,Hull.Tower,gap);
+            int target=d.StageScaleActor(1,Hull.Tower,(lot.X,lot.Y),hold:true);
+            int gun=d.StageScaleActor(0,Hull.Patrol,lot.ToWorld(-lot.LocalHalfX-gap,0));
+            Require(d.Apply(0,new Directive(Maneuver.Attack,gun,target,flags:OrderFlags.Direct)),
+                "Direct pursuit before casualty");
+            d.Step();
+            d.CheckPursuitWreck(gun,target);
         }
 
         private static void ScaleApproaches()
@@ -868,6 +928,7 @@ namespace Crossing
             ScaleShotGeometry();
             ScaleTowerSight();
             ScaleAttackBoundary();
+            ScalePursuitWreck();
             ScaleApproaches();
             ScaleFocus();
             ScaleVisibility();

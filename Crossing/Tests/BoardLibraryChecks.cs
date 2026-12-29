@@ -335,7 +335,7 @@ namespace Crossing
                 "Asymmetric bay check accepted a mirrored or clipped coast");
         }
 
-        private const string WideSurveyWitness="7B00E72C3B3124A920201ABAC3D06F98C6FCF6B0C3DCD5AE0698AD2709AB7BEB";
+        private const string WideSurveyWitness="12589C21652696DCD6C76356FC42590DB0D0B7CCEE79D0CCCD8B505B031D7F41";
 
         // The public blueprint, raw survey and deployed view must agree.
         // Reject an obsolete header even when the fields and checksum are valid.
@@ -358,7 +358,7 @@ namespace Crossing
             // The compact opening also exercises a deposit near a workshop
             // whose swept footprint must clear the earlier ore sites.
             var compactControl=RidgeMap.Generate(68231,true);
-            CheckPhysical(compactControl,"3D12AB5BC4661444CAD494D0CFE419F267B4CC391EF9B8C58D91FC2BB308D4E4");
+            CheckPhysical(compactControl,"AD537B4149CEB299C78E43982353536ED07AF25D73D4C897BBEF4CEF15B9A004");
             // The diagnostic workload admits 68231 wide only. A copied
             // compact stamp can defeat every camera for the same draw.
             Require(!DuelView.AdmittedLandscape(compactControl,68231),

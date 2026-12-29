@@ -613,7 +613,7 @@ namespace Crossing
                 child.CheckAt=Tick+Rate;
                 if(child.NodeId>=0) return;
             }
-            // A manual rally takes precedence. Otherwise leave the five exits
+            // A manual rally takes precedence. Otherwise keep the exits
             // usable by choosing a free berth near this producer.
             if (producer.HasRally)
             {
@@ -636,19 +636,69 @@ namespace Crossing
                     return;
                 }
             }
+            var site=layout.FreePlacement ? SiteOf(producer) : default;
+            var known=layout.FreePlacement ? TravelFor(child.Seat) : layout;
+            // Only automatic parking yields to the seat's paid plans.
+            // Keep rallies, door clearance, travel and physical seating independent.
+            List<RidgeSite>? projects=null;
+            if(layout.FreePlacement)
+            {
+                int cursor=0;
+                while(units.Hot.NextBuilding(ref cursor) is Unit crew)
+                    if(crew.Seat==child.Seat && crew.Health>0 && crew.Kind==Hull.Worker &&
+                        crew.State==Work.Build && crew.Foundation<0)
+                        (projects??=new()).Add(RidgeSiting.Site(layout,0,crew.Seat,crew.PlannedKind,
+                            crew.PlannedX,crew.PlannedY,crew.PlannedHeading,BankOf(crew.Seat)));
+            }
             double nearest = double.PositiveInfinity;
             (int X, int Y) best = default;
             for (int i = 0; i < RidgeLayout.BerthCount; i++)
             {
-                var point = layout.FreePlacement ? SiteOf(producer).Muster(i) : layout.Muster(producer.Pad, i);
-                if(layout.FreePlacement && !RidgeConvoy.Fits(TravelFor(child.Seat),child.Kind,point.X,point.Y)) continue;
+                var point = layout.FreePlacement ? site.Muster(i) : layout.Muster(producer.Pad, i);
+                if(layout.FreePlacement && !RidgeConvoy.Fits(known,child.Kind,point.X,point.Y)) continue;
                 double d = Distance2(child, point.X, point.Y);
-                if (d >= nearest || Assigned(child, point.X, point.Y)) continue;
+                if (d >= nearest || RidgeSiting.Claimed(projects,child.Kind,point.X,point.Y) ||
+                    Assigned(child,point.X,point.Y)) continue;
                 best = point;
                 nearest = d;
             }
             if (nearest < double.PositiveInfinity && RidgeRoute(child, best.X, best.Y))
+            {
                 child.State = Work.Move;
+                return;
+            }
+            if (layout.FreePlacement && !producer.HasRally && producer.RallyNode<0 &&
+                producer.Kind is Hull.Base or Hull.Depot && LocalMuster(site,known,child,projects))
+                child.State=Work.Move;
+        }
+
+        // The regular ranks can all be taken or fall on broken ground.
+        // After a real door release, fill the outer shoulders first. Leave
+        // the service apron clear and never order a detour around an inlet.
+        private bool LocalMuster(RidgeSite site,RidgeMap known,Unit child,List<RidgeSite>? projects)
+        {
+            int pitch=Math.Max(RidgeSite.StandPitch,Scale.Gap(child.Kind,child.Kind));
+            int apron=Math.Max(site.ServiceOffset+Scale.Gap(child.Kind,Hull.Worker),
+                Scale.Service(child.Kind)+pitch);
+            bool Send(int x,int y)
+            {
+                var p=site.ToWorld(x,y);
+                // Only friendly destinations affect the choice. Bodies are
+                // handled by the ordinary traffic sweep when the child moves.
+                return !site.Blocks(p.X,p.Y,apron) && !RidgeSiting.Claimed(projects,child.Kind,p.X,p.Y) &&
+                    !Assigned(child,p.X,p.Y) &&
+                    RidgeConvoy.Clear(known,child.Kind,child.X,child.Y,p.X,p.Y) &&
+                    RidgeRoute(child,p.X,p.Y);
+            }
+            // Same bounded ring walk as the founding crew, in the local
+            // frame of the deployed building. No new orders for earlier units.
+            for(int ring=RidgeHomestead.Radius/pitch;ring>0;ring--)
+            for(int k=-ring;k<ring;k++)
+            {
+                int a=pitch*ring,b=pitch*k;
+                if(Send(a,b) || Send(-b,a) || Send(-a,-b) || Send(b,-a)) return true;
+            }
+            return false;
         }
 
         private bool RidgeBuild(Unit worker, int pad, int role)
@@ -2142,7 +2192,7 @@ namespace Crossing
                         bool visible=all || eyes.Feature(i);
                         int hits=visible ? Damage[i] : witnessed[seat,i];
                         features[i]=new RidgeFeature { Seen=visible,WorkTicks=visible ? WorkLeft[i] : 0,Health=Math.Max(0,RidgeFeature.Strength(rules,i)-hits) };
-                        if(i>=RidgeFeature.Fixed && features[i].Health==0) cleared|=1UL<<i;
+                        if(features[i].Health==0) cleared|=RidgeFeature.CrownBit(Map,i);
                     }
                     var rows=new RidgePassage[spans.Length];
                     var layout=Map;

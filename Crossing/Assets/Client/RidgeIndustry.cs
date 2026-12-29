@@ -15,9 +15,11 @@ namespace Crossing
         internal const float WetRadius = 4.25f; // MarineOre crowns around a surveyed shoal
         private const float Roof = RidgeBuildingFit.Roof;
         private const int Batches = 3;
+        private const float SkidPitch = 1.75f;
         private readonly Transform root;
         private readonly Material works, foliage;
         private readonly Mesh slab;
+        private readonly AssaySupports assayBases = new();
         private readonly RidgeFootingCuts cuts;
         private readonly RidgeBuildingCabin lifts = new();
         private readonly RidgeField ground;
@@ -145,8 +147,7 @@ namespace Crossing
                 ?? throw new InvalidOperationException("Missing RidgeWorks material");
             cuts = new RidgeFootingCuts(root,field.Valley,works);
 
-            // One site join. Valley's wet paving needs its paint byte and edge UVs.
-            // Size instances to the navigation footprints without scaling any kit.
+            // Building and specialist plates fit their navigation footprints.
             var plate = new ValleyMesh();
             plate.Housing(Vector3.down * (PlateDepth * .5f),
                 new Vector3(SiteRadius * 2, PlateDepth, RidgeLayout.PadHalfZ * .002f),
@@ -168,13 +169,105 @@ namespace Crossing
                     Show(trays[i].parent,false);
                     Object.Destroy(trays[i].parent.gameObject);
                 }
-                var face=Pad(Vector3.zero,"Assay face "+i,RidgeLayout.PadHalfX,RidgeLayout.NodeHalfZ,out _);
+                var face=Child(root,"Assay face "+i);
+                face.gameObject.AddComponent<MeshFilter>();
+                face.gameObject.AddComponent<MeshRenderer>().sharedMaterial=works;
                 trays[i]=Child(face,"Assay skids");
                 for(int j=0;j<Batches;j++)
-                    Assay(trays[i], Vector3.right * ((j - 1) * 1.75f), rare, out loads[i, j]);
+                    Assay(trays[i], Vector3.right * ((j - 1) * SkidPitch), rare, out loads[i, j]);
             }
+            var site=trays[i].parent;
+            int courses=SeatAssay(site,map.Scale.DryOre(map.Site(i).Type),AssayBed(map,i));
+            assayBases.Bind(site.GetComponent<MeshFilter>(),courses);
             trays[i].localRotation=map.PickupAt(i,RidgeLayout.SlotCount/2).Y<map.Site(i).Y
                 ? Quaternion.Euler(0,180,0) : Quaternion.identity;
+        }
+
+        // One mesh per fill depth on this survey. Round the buried toe down
+        // to the next course. Never stretch the paving, its bevel or local UVs
+        // to reach the lowest point of a sloping site.
+        internal static int SeatAssay(Transform site,RidgeSize size,(Vector3 Floor,float Depth) bed)
+        {
+            var fit=RidgeKit.Factor(size);
+            float depth=bed.Depth/fit.y;
+            if(!(depth>0) || !float.IsFinite(depth)) throw new ArgumentOutOfRangeException(nameof(bed));
+            int courses=checked((int)Math.Ceiling((double)depth/PlateDepth));
+            site.localScale=fit;
+            site.localPosition=bed.Floor;
+            return courses;
+        }
+
+        internal static ValleyMesh AssayBase(int courses)
+        {
+            if(courses<1) throw new ArgumentOutOfRangeException(nameof(courses));
+            const float end=SiteRadius, side=RidgeLayout.NodeHalfZ*.001f;
+            const uint steel=0x424d50, web=0x596467;
+            float depth=courses*PlateDepth;
+            var bed=new ValleyMesh();
+            // A level wearing surface, rolled edge rail and recessed cast wall.
+            // The overlaps hide the upper chamfers under the projecting drip edges.
+            bed.Housing(Vector3.down*.065f,new Vector3(2*end,.13f,2*side),
+                RidgeFootingCuts.Corner,RidgeFootingCuts.Bevel,0x027a7f80);
+            bed.Housing(Vector3.down*.174f,new Vector3(2*end-.064f,.116f,2*side-.064f),
+                .134f,.012f,steel);
+            bed.Housing(Vector3.down*((depth+.21f)*.5f),new Vector3(2*end-.24f,depth-.21f,2*side-.24f),
+                .11f,.016f,0x01918e81);
+            if(courses==1) return bed;
+
+            // Carry the rail at the actual skid divisions. Tie plates stay on
+            // the long faces. The outside bays brace the bank in both axes.
+            void Frame(float yaw,float span,float reach,int bays)
+            {
+                var turn=Quaternion.Euler(0,yaw,0);
+                Vector3 At(float u,float drop,float inset)=>turn*new Vector3(u,-drop,reach-inset);
+                float edge=span-.30f;
+                for(int j=0;j<=bays;j++)
+                {
+                    float x=j==0 ? -edge : j==bays ? edge : (j-.5f*bays)*SkidPitch;
+                    bed.Prism(At(x,(depth+.22f)*.5f,.105f),new Vector3(.124f,depth-.22f,.124f),web,turn);
+                    if(bays==1) continue;
+                    bed.Prism(At(x,.302f,.057f),new Vector3(.19f,.158f,.066f),steel,turn);
+                    bed.Pipe(At(x,.306f,.038f),At(x,.306f,.004f),.034f,0xba9966,6);
+                }
+                if(courses<3) return;
+                float foot=Mathf.Min(depth-.09f,1.80f);
+                if(bays==1)
+                    bed.Beam(At(-edge,.32f,.105f),At(edge,foot,.105f),.076f,.095f,steel);
+                else for(int sign=-1;sign<=1;sign+=2)
+                    bed.Beam(At(sign*SkidPitch*.5f,.32f,.105f),At(sign*edge,foot,.105f),.076f,.095f,steel);
+            }
+            Frame(0,end,side,Batches);
+            Frame(180,end,side,Batches);
+            Frame(90,side,end,1);
+            Frame(-90,side,end,1);
+            return bed;
+        }
+
+        // MeshFilter does not own its shared mesh. Nothing from a superseded
+        // survey remains in the cache, even when two sites reuse their skids.
+        internal sealed class AssaySupports
+        {
+            private readonly Dictionary<int,Mesh> meshes=new();
+
+            internal void Bind(MeshFilter face,int courses)
+            {
+                if(!meshes.TryGetValue(courses,out var support))
+                {
+                    support=AssayBase(courses).Bake("Ridge | assay abutment");
+                    meshes.Add(courses,support);
+                }
+                face.sharedMesh=support;
+            }
+
+            internal void Clear()
+            {
+                foreach(var mesh in meshes.Values)
+                {
+                    if(Application.isPlaying) Object.Destroy(mesh);
+                    else Object.DestroyImmediate(mesh);
+                }
+                meshes.Clear();
+            }
         }
 
         // Fit the entire public footprint once, including enclosed ridges
@@ -246,7 +339,7 @@ namespace Crossing
                     Exposure.Split => side==0 ? -.23f : .18f,
                     _ => 0
                 };
-                load.parent.parent.localPosition=new Vector3(side*1.75f,0,setback);
+                load.parent.parent.localPosition=new Vector3(side*SkidPitch,0,setback);
                 float yaw=3*twist;
                 var offset=Vector3.zero;
                 if(rare)
@@ -307,7 +400,7 @@ namespace Crossing
             return site;
         }
 
-        // The same slab and wet paving join every field kit to the terrain.
+        // Building and specialist slabs share their wet paving.
         internal Transform BearingPlate(Transform site, int halfX, int halfZ)
         {
             var basePlate = Child(site, "Bearing plate");
@@ -381,9 +474,11 @@ namespace Crossing
             }
             if (physical || view == null)
             {
+                Show(root,false);
                 foreach (var item in buildings.Values) item.Remove();
                 buildings.Clear();
                 ClearWrecks();
+                assayBases.Clear();
                 survey = null;
             }
             foreach (var (id,item) in staged)
@@ -434,6 +529,7 @@ namespace Crossing
             if (!ReferenceEquals(survey,view.Layout.Survey))
             {
                 ClearWrecks();
+                assayBases.Clear();
                 var previous=survey;
                 survey = view.Layout.Survey;
                 var arrangement = new System.Random(survey.LoadSeed);
@@ -444,17 +540,8 @@ namespace Crossing
                         if(trays[i]!=null) Show(trays[i].parent,false);
                         continue;
                     }
-                    var p = survey.Site(i);
                     BindTray(survey,previous,i);
                     ArrangeLoads(survey,i,arrangement);
-                    var fit=RidgeKit.Factor(survey.Scale.DryOre(p.Type));
-                    var bed=AssayBed(survey,i);
-                    trays[i].parent.localScale=fit;
-                    trays[i].parent.localPosition=bed.Floor;
-                    var plate=trays[i].parent.Find("Bearing plate");
-                    var scale=plate.localScale;
-                    scale.y=bed.Depth/(PlateDepth*fit.y);
-                    plate.localScale=scale;
                 }
             }
             perspective = view;
@@ -768,6 +855,7 @@ namespace Crossing
             lifts.Dispose();
             Object.Destroy(root.gameObject);
             Object.Destroy(slab);
+            assayBases.Clear();
         }
     }
 }

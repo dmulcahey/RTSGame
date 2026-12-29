@@ -308,6 +308,8 @@ namespace Crossing
         public static int Strength(RidgeConfig config,int id)=>Relay(id)?config.RelayHealth:config.TreeHealth;
         public static bool Exists(RidgeMap map,int id)=>(uint)id<Limit &&
             (IsGrove(id)? GroveIndex(id)<map.GroveCount : Relay(id)||id%PerBank<map.CoverCount);
+        internal static ulong CrownBit(RidgeMap map,int id)=>
+            Exists(map,id) && !Relay(id) ? 1UL<<id : 0;
         private static (int X,int Y,int Width,int Depth) CoverBox(RidgeMap map,int id) =>
             IsGrove(id)?Woodlot(map,id):map.Cover(id/PerBank,id%PerBank);
 
@@ -636,7 +638,11 @@ namespace Crossing
                 if(siteVolley[i]==0) continue;
                 siteHits[i]=Math.Min(RidgeFeature.Strength(Config,i),siteHits[i]+siteVolley[i]);
                 siteVolley[i]=0;
-                if(RidgeFeature.IsGrove(i) && FeatureHealth(i)==0) { open|=1UL<<i; groveLeft[i]=0; }
+                if(FeatureHealth(i)==0)
+                {
+                    open|=RidgeFeature.CrownBit(layout,i);
+                    if(RidgeFeature.IsGrove(i)) groveLeft[i]=0;
+                }
             }
             // Simultaneously felled stands open one physical terrain snapshot.
             // Knowledge is still earned independently by each observer.

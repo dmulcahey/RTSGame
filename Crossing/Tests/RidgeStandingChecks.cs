@@ -173,11 +173,11 @@ namespace Crossing
             if(!RepairReach(w,t)) throw new InvalidOperationException($"No repair access at {p} on {field.Code}");
             t.Health-=Config.RepairAmount*3;
         }
-        internal void CheckDefence(int id)
+        internal void CheckDefence(int id,int x,int y,int gap)
         {
             var guard=Find(id)!;
-            Unit victim;
-            using (new Scenario.Edit(this)) victim=RidgeAdd(1,Hull.Worker,(Round(guard.X),Round(guard.Y)+2250));
+            SetObserverFixture(id,(x-gap,y));
+            var victim=Find(StageLandmarkActor(1,Hull.Worker,x-gap,y+gap))!;
             void Set(FirePolicy rule)
             {
                 if(!Apply(0,new Directive(Maneuver.Stance,id,(int)rule))) throw new Exception("stance");
@@ -186,22 +186,23 @@ namespace Crossing
             if(RidgeAim(guard)!=null) throw new Exception("armed only shot unarmed worker");
             Set(FirePolicy.Free);
             if(RidgeAim(guard)!=victim) throw new Exception("free defence failed");
-            Unit hostile;
-            using (new Scenario.Edit(this)) hostile=RidgeAdd(1,Hull.Patrol,(Round(guard.X)+2200,Round(guard.Y)));
+            var post=(X:x+2*gap,Y:y);
+            var scout=Find(StageLandmarkActor(0,Hull.Scout,post.X,post.Y))!;
+            if(!Apply(0,new Directive(Maneuver.Duty,scout.Id,(int)Duty.ReturnOnContact))) throw new Exception("withdraw order");
+            SetObserverFixture(scout.Id,(x+gap,y));
+            if(Threat(0,scout.MapX,scout.MapY)) throw new Exception("Unarmed worker or friendly guard triggered withdrawal");
+            var hostile=Find(StageLandmarkActor(1,Hull.Patrol,x,y))!;
             Set(FirePolicy.ArmedOnly);
             if(RidgeAim(guard)!=hostile) throw new Exception("armed threat missed");
             Set(FirePolicy.Hold);
             if(RidgeAim(guard)!=null || !Apply(0,new Directive(Maneuver.Attack,id,victim.Id)) ||
                 RidgeAim(guard)!=victim) throw new Exception("hold vs explicit target");
-            Unit scout;
-            using (new Scenario.Edit(this)) scout=RidgeAdd(0,Hull.Scout,(Round(guard.X),Round(guard.Y)));
-            if(!Apply(0,new Directive(Maneuver.Duty,scout.Id,(int)Duty.ReturnOnContact))) throw new Exception("withdraw order");
-            using (new Scenario.Edit(this))
-            {
-                scout.X+=3000;
-                StandingStep();
-            }
-            if(scout.Standby!=Standby.Returning || scout.TargetX!=scout.PostX) throw new Exception("withdraw on threat");
+            if(!RidgeVisible(0,hostile) || !Threat(0,scout.MapX,scout.MapY))
+                throw new Exception("Scout lacks a visible armed threat");
+            using (new Scenario.Edit(this)) StandingStep();
+            if(scout.Standby!=Standby.Returning || (scout.PostX,scout.PostY)!=post ||
+                (scout.TargetX,scout.TargetY)!=post || !(scout.Path?.Count>0))
+                throw new Exception($"Scout did not withdraw to {post}: {scout.Standby}");
         }
         internal bool SeesRare(int seat)
         {
@@ -252,7 +253,7 @@ namespace Crossing
                 // source with the player's actual command, then delegate.
                 if(w.Receiver!=near.Id || w.Cargo!=7 || w.RouteHeld &&
                     (w.Path?.Count>0 || w.Standby!=Standby.Unsafe))
-                    throw new Exception($"Manual return lost the HQ reservation for {w.Id}");
+                    throw new Exception($"Manual return lost the HQ reservation for {w.Id}: {w.Receiver} instead of {near.Id}, {w.Standby}, held={w.RouteHeld}, from {(w.MapX,w.MapY)} via {(w.TargetX,w.TargetY)}");
                 if(!Apply(w.Seat,new Directive(Maneuver.Gather,w.Id,source,flags:OrderFlags.Direct)) ||
                     w.Receiver!=near.Id || !Committed(w) || !(w.Path?.Count>0) || SafeTrip(w,w.Path))
                     throw new Exception($"Direct haul failed for {w.Id} at {(w.TargetX,w.TargetY)}");
@@ -272,7 +273,7 @@ namespace Crossing
             int before=stock[0];
             for(int i=0;i<=Rate+1;i++) Step();
             if(w.Receiver!=near.Id || w.Cargo!=7 || !(w.Path?.Count>0) || stock[0]!=before)
-                throw new Exception("last load did not resume after threat");
+                throw new Exception($"Last load failed from {(w.MapX,w.MapY)} to {(w.TargetX,w.TargetY)}. HQ {near.Id} yard {far} receiver {w.Receiver} state {w.State} path {w.Path?.Count} cargo {w.Cargo} stock {stock[0]}/{before}");
             if(!Apply(0,new Directive(Maneuver.Stop,id)) ||
                !Apply(0,new Directive(Maneuver.Duty,id,(int)Duty.Alloy))) throw new Exception("resume order");
             using (new Scenario.Edit(this)) StandingStep();
@@ -286,7 +287,13 @@ namespace Crossing
         {
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Standing order opening");
             int worker=Own(d,0,Hull.Worker).Id;
-            var p=LotPoint(d,0,worker,Hull.Depot,1);
+            // The threatened worker stands beyond the HQ guard's weapon.
+            // Pay for a genuinely more distant receiver on the same flank.
+            var home=new RidgeSite(Own(d,0,Hull.Base));
+            int reach=d.Config.Reach(Hull.Patrol)+home.Scale.Gap(Hull.Worker,Hull.Patrol);
+            int origin=home.X+home.HalfX+home.ServiceOffset+reach;
+            var p=LotPoint(d,0,worker,Hull.Depot,1,suitable:site=>
+                site.X>origin && site.Distance(origin,home.Y)>origin-home.X+home.HalfY+home.ServiceOffset+site.ServiceOffset);
             Order(d,0,Maneuver.PlaceDepot,worker,p.X,p.Y);
             var claim=Actor(d,0,worker);
             var face=(claim.TargetX,claim.TargetY);
@@ -301,23 +308,44 @@ namespace Crossing
         private static Duel StandingObserver(int deployment)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",1)),deployments:deployment);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"policy ready");
             var v=d.View(0);
             var map=v.Layout;
             int guard=Own(d,0,Hull.Patrol).Id;
             var home=new RidgeSite(Own(d,0,Hull.Base));
-            // Put the only forward observer beside a remote seam, with a
-            // sight gap even between the headquarters and guard sight rings.
+            // Stage reconnaissance after deployment. Far seams can be
+            // outside the assigned homeland. Require a real close survey
+            // and a sight gap between the HQ and this lone observer.
             var post=(from id in Enumerable.Range(0,map.DrySites)
                       let site=map.Site(id)
                       where site.Seat==0 && RidgeLayout.IsRare(site.Type) && map.Active(v.Config,id)
                       where home.Distance(site.X,site.Y)>2*(v.Config.Sight(Hull.Patrol)+v.Config.Sight(Hull.Base))
                       from slot in Enumerable.Range(0,RidgeLayout.SlotCount)
                       let p=map.PickupAt(id,slot)
-                      where RidgeHomestead.CanPlaceCrew(v,guard,p.X,p.Y) && map.Visible(p.X,p.Y,site.X,site.Y)
-                      select p).First();
-            PlaceBridgeCrew(d,0,guard,post.X,post.Y);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"policy ready");
+                      where d.OpenForStage(guard,p.X,p.Y) && map.FireLine(p.X,p.Y,site.X,site.Y) &&
+                          Battlefield.Length(p.X-site.X,p.Y-site.Y)<=v.SeamSurveyRange(id)
+                      select (id,p)).First();
+            d.SetObserverFixture(guard,post.p);
+            var surveyed=d.View(0);
+            Require(surveyed.Observed(post.id) && surveyed.Remaining[post.id]>0,"Observer failed to survey the remote seam");
             return d;
+        }
+
+        private static void StandingDefence()
+        {
+            var d=DeployedMatch();
+            var field=d.View(0).Layout;
+            int gap=Math.Max(field.Scale.Gap(Hull.Scout,Hull.Patrol),
+                Math.Max(field.Scale.Gap(Hull.Worker,Hull.Patrol),field.Scale.Gap(Hull.Patrol,Hull.Patrol)));
+            // Stage combat on surveyed ground. Choose by fit, line of
+            // sight and retreat clearance before testing threat or duty.
+            var (x,y)=OpenStrip(field,0,2*gap,gap,across:true,accept:(a,b)=>
+                d.OpenProjectStand(Hull.Patrol,a-gap,b) && d.OpenProjectStand(Hull.Patrol,a,b) &&
+                d.OpenProjectStand(Hull.Worker,a-gap,b+gap) && d.OpenProjectStand(Hull.Scout,a+gap,b) &&
+                d.OpenProjectStand(Hull.Scout,a+2*gap,b) && field.FireLine(a-gap,b,a-gap,b+gap) &&
+                field.FireLine(a-gap,b,a,b) && field.FireLine(a,b,a+gap,b) &&
+                RidgeConvoy.Clear(field,Hull.Scout,a+gap,b,a+2*gap,b));
+            d.CheckDefence(Own(d,0,Hull.Patrol).Id,x,y,gap);
         }
 
         private static void StandingChecks()
@@ -381,8 +409,7 @@ namespace Crossing
             Require(Actor(d,0,yard).Queued==1 && d.View(0).Stock==available-2*d.Config.Price(Hull.Patrol),"loss payment");
             Order(d,0,Maneuver.Stop,yard);
             Require(Actor(d,0,yard).Maintain==0 && Queued()==1,"stop refunded paid order");
-            d=Match();
-            d.CheckDefence(Own(d,0,Hull.Patrol).Id);
+            StandingDefence();
             d=Scenario.Fork(placed,placedTick);
             d.CheckUnsafeTrip(Own(d,0,Hull.Worker).Id);
             // The forward guards can observe a seam across a corridor that the

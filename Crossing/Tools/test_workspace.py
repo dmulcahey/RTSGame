@@ -709,6 +709,34 @@ namespace Crossing.Editor
         for key in ('ShaderCache/shader', 'ShaderCache.db'):
             self.assertEqual(ws.sha(self.library/key), ws.sha(self.target/key))
 
+    def test_explicit_native_plant_fixture_only_allows_body_edits(self):
+        # Plant grants use native collections and an explicit graphics test.
+        # Exercise the cache decision on both sealed inputs without a GPU.
+        key, before, _ = self.mirror_fixture()
+        explicit = '[NUnit.Framework.Explicit("Requires a graphics device.")]'
+        before = before.replace('using System;', 'using System;\nusing Unity.Collections;').replace(
+            '[NUnit.Framework.Test]', '[NUnit.Framework.Test]\n        ' + explicit).replace(
+            'VerifyDryBank() { }', 'VerifyDryBank() { CheckGrant(); }\n'
+            '        private static void CheckGrant(Plane[][]? planes=null, int edge=-3) { }')
+        after = before.replace('edge=-3) { }', 'edge=-3) { if (edge > 0) throw new Exception(); }')
+        self.assertNotEqual(before, after)
+        self.prepare_warm(fixture=(key, before, after))
+        self.assertIn('ShaderCache', ws.main(self.cmd)['caches'])
+        for root, source in ((self.donor, before), (self.dest, after)):
+            for old, new in ((explicit, ''), ('Requires', 'Needs'), ('edge=-3', 'edge=3'),
+                             ('Plane[][]?', 'Plane[]?'), ('Unity.Collections;', 'UnityEditor;'),
+                             ('private static void', 'private static void Added() { } private static void')):
+                with self.subTest(root=root, old=old):
+                    self.assertIn(old, source)
+                    (root/key).write_text(source.replace(old, new))
+                    self.assertFalse(ws.shader_compatible([key], self.donor, self.dest))
+                    (root/key).write_text(source)
+        for bad in ('[UnityEditor.InitializeOnLoadMethod]', explicit + '\n        [BuildHook]',
+                    '#else\n        [NUnit.Framework.Test]'):
+            self.assertIsNone(ws.editor_fixture(key, before.replace(explicit, bad)))
+        self.assertFalse(ws.shader_compatible([key, 'Crossing/Assets/Valley/SurfaceWear.hlsl'],
+                                              self.donor, self.dest))
+
     def test_shader_cache_accepts_only_method_helpers_on_both_sides(self):
         # The tidal probe edit was inside a test. Its *unchanged* helpers
         # returned named tuples and accepted nullable callbacks and charts.

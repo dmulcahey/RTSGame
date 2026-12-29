@@ -21,13 +21,15 @@ namespace Crossing
 
         private static void ScoutApproach(int seat)
         {
-            var d=DeployedMatch();
+            // The round trip can span several weather phases. Compare the two
+            // observers at the same daylight level with ordinary fog of war.
+            var d=DeployedMatch(Preset((GridField("weatherTicks"),0)));
             var opening=d.View(seat);
             var m=opening.Layout;
             var cfg=opening.Config;
-            int rival=1-seat;
-            int home=Own(d,seat,Hull.Base).Id, target=Own(d,rival,Hull.Base).Id;
-            int empty=RidgeLayout.Alternative(rival), occupied=RidgeLayout.Candidate(rival,0);
+            int rival=1-seat, bank=opening.BankOf(rival);
+            int home=Own(d,seat,Hull.Base).Id;
+            int empty=RidgeLayout.Alternative(bank), occupied=RidgeLayout.Candidate(bank,0);
             int node=RidgeLayout.HomeNode(empty);
             int guard=Own(d,seat,Hull.Patrol).Id;
             int radius=(cfg.Sight(Hull.Patrol)+cfg.Sight(Hull.Scout))/2;
@@ -38,38 +40,54 @@ namespace Crossing
             var basin=m.Site(node);
             var other=m.Site(RidgeLayout.HomeNode(occupied));
             int far=RidgeTactics.MaximumSight(cfg,cfg.Sight(Hull.Scout));
-            // Choose from public geometry alone. The actual units and fog
-            // are checked only after committing to both positions.
-            ((int X,int Y) edge,(int X,int Y) quiet) Survey()
+            // Sight of an HQ and a close reading of a deposit have different
+            // limits. Choose each stand from public geometry. The districts
+            // need a legal march between them, not an unobstructed straight line.
+            const int bearings=72;
+            (int X,int Y) Edge()
             {
-                const int bearings=36;
-                int direction=Math.Sign(basin.X-pad.X);
+                (int X,int Y) best=default;
+                double distance=double.PositiveInfinity;
                 for(int i=0;i<bearings;i++)
                 {
                     var a=RidgeHeading.At(i*RidgeHeading.Turn/bearings);
-                    int dx=(int)Math.Round(direction*radius*a.Cos),dy=(int)Math.Round(radius*a.Sin);
+                    int dx=(int)Math.Round(radius*a.Cos),dy=(int)Math.Round(radius*a.Sin);
                     var face=hq.Nearest(pad.X+dx,pad.Y+dy);
                     int x=face.X+dx,y=face.Y+dy;
-                    if(m.Blocked(x,y) || !RidgeConvoy.Fits(m,Hull.Patrol,x,y) ||
-                        !m.Visible(x,y,pad.X,pad.Y) || !m.FireLine(x,y,face.X,face.Y)) continue;
-                    foreach(int range in new[]{radius/2,radius})
-                    for(int j=0;j<bearings;j++)
-                    {
-                        var b=RidgeHeading.At(j*RidgeHeading.Turn/bearings);
-                        int u=basin.X+(int)Math.Round(range*b.Cos),v=basin.Y+(int)Math.Round(range*b.Sin);
-                        var near=hq.Nearest(u,v);
-                        if(Battlefield.Length(near.X-u,near.Y-v)<=far || Battlefield.Length(other.X-u,other.Y-v)<=far ||
-                            m.Blocked(u,v) || !m.FireLine(u,v,basin.X,basin.Y) ||
-                            !RidgeConvoy.Clear(m,Hull.Scout,u,v,x,y)) continue;
-                        return ((x,y),(u,v));
-                    }
+                    double span=Battlefield.Length(x-basin.X,y-basin.Y);
+                    if(span>=distance || m.Blocked(x,y) || !RidgeConvoy.Fits(m,Hull.Patrol,x,y) ||
+                        !RidgeConvoy.Fits(m,Hull.Scout,x,y) || !m.Visible(x,y,pad.X,pad.Y) ||
+                        !m.FireLine(x,y,face.X,face.Y)) continue;
+                    best=(x,y);
+                    distance=span;
                 }
-                throw new InvalidOperationException($"No clear survey approach to basin {node} on {m.Code}");
+                Require(!double.IsInfinity(distance),$"No scout sight line to pad {occupied} on {m.Code}");
+                return best;
             }
-            var (edge,quiet)=Survey();
-            Console.WriteLine($"Probe {seat}: {edge} {quiet}");
-            Require(d.View(rival).HomePad==occupied && opening.HomeFor(1-opening.Seat)<0 &&
-                radius>cfg.Sight(Hull.Patrol) && radius<cfg.Sight(Hull.Scout) &&
+            var edge=Edge();
+            // Stay one millimetre inside the survey cap after coordinate rounding.
+            int range=opening.SeamSurveyRange(node)-1;
+            (int X,int Y) quiet=default;
+            double closest=double.PositiveInfinity;
+            for(int i=0;i<bearings;i++)
+            {
+                var a=RidgeHeading.At(i*RidgeHeading.Turn/bearings);
+                int x=basin.X+(int)Math.Round(range*a.Cos),y=basin.Y+(int)Math.Round(range*a.Sin);
+                var near=hq.Nearest(x,y);
+                double span=Battlefield.Length(x-edge.X,y-edge.Y);
+                if(span>=closest || Battlefield.Length(near.X-x,near.Y-y)<=far ||
+                    Battlefield.Length(other.X-x,other.Y-y)<=far || m.Blocked(x,y) ||
+                    !RidgeConvoy.Fits(m,Hull.Scout,x,y) || !m.FireLine(x,y,basin.X,basin.Y)) continue;
+                quiet=(x,y);
+                closest=span;
+            }
+            Require(!double.IsInfinity(closest),$"No close survey of basin {node} on {m.Code}");
+            var post=Own(d,rival,Hull.Base);
+            int target=post.Id;
+            Console.WriteLine($"Scout {seat} on {m.Code}: basin {node} at {quiet}, HQ sight line from {edge}");
+            Require(cfg.Fog && d.View(rival).HomePad==occupied && (post.X,post.Y)==pad &&
+                opening.HomeFor(rival)<0 && !opening.Units.Any(c=>c.Id==target) &&
+                radius>RidgeTactics.MaximumSight(cfg,cfg.Sight(Hull.Patrol)) && radius<cfg.Sight(Hull.Scout) &&
                 m.Visible(edge.X,edge.Y,pad.X,pad.Y) && d.OpenProjectStand(Hull.Patrol,edge.X,edge.Y) &&
                 d.OpenProjectStand(Hull.Scout,quiet.X,quiet.Y),
                 "Reference basin or sight fixture changed");
@@ -86,14 +104,24 @@ namespace Crossing
             d.SetObserverFixture(scout,quiet);
             d.Step();
             var blank=ShelterPacket(d,seat);
-            Require(blank.Observed(node) && blank.Remaining[node]==0 &&
-                !blank.Observed(RidgeLayout.HomeNode(occupied)) && blank.HomeFor(1-blank.Seat)<0 && !Visible(),
-                "An empty basin exposed a second home");
+            Require(blank.Observed(node) && blank.SurveyTick(node)==d.Tick && blank.Remaining[node]==0 &&
+                !blank.KnownSeam(node) && blank.HomeFor(rival)<0 && !Visible(),
+                "The scout failed to survey the vacant basin privately");
+            for(int i=0;i<m.SurveyBasins;i++)
+            {
+                int id=RidgeLayout.HomeNode(RidgeLayout.Candidate(bank,i));
+                if(id!=node) Require(!blank.Observed(id) && !blank.KnownSeam(id) && blank.Remaining[id]<0,
+                    $"Surveying basin {node} disclosed home stock {id}");
+            }
             void Travel((int X,int Y) p)
             {
                 March(d,seat,scout,p);
-                int limit=OrderedTravelTicks(d,seat,scout,p)+2*Duel.Rate;
-                Until(d,limit,()=>At(Actor(d,seat,scout),p),"Survey path blocked");
+                // Each turn can use the rest of its tick.
+                int start=d.Tick, turns=d.OrderedNorth(scout).Length;
+                int travel=OrderedTravelTicks(d,seat,scout,p);
+                Until(d,checked(travel+turns+2*Duel.Rate),()=>At(Actor(d,seat,scout),p),
+                    $"Survey path blocked for scout {scout} to {p}, march={travel}, turns={turns}");
+                Console.WriteLine($"Scout {scout} reached {p}, march={travel}, turns={turns}, elapsed={d.Tick-start}");
             }
             Travel(edge);
             Require(Visible() && d.View(seat).HomeFor(rival)==occupied &&

@@ -69,6 +69,96 @@ namespace Crossing
                         .All(c => plugs.Contains(c.Id)), "Reopened exit replaced the donor or paid twice");
             }
             Console.WriteLine("PASS both banks: private refit donor, one cancellation, blocked return and same veteran on release");
+            UnattendedMuster();
+            ConstructionMuster();
+        }
+
+        // An authorized order can overlap a future site. Automatic parking
+        // and AI guard duty must then leave room for the paid foundation.
+        private static void ConstructionMuster()
+        {
+            foreach(int seat in new[]{0,1})
+            {
+                var game=DeployedMatch();
+                var first=game.View(seat);
+                var crew=Own(game,seat,Hull.Worker);
+                var guard=Own(game,seat,Hull.Patrol);
+                var map=first.Layout;
+                bool Vacant(RidgeSite site) =>
+                    game.OpenForStage(guard.Id,site.X,site.Y) &&
+                    RidgeSiting.WorkFaces(map,site).Any(p=>game.OpenForStage(crew.Id,p.X,p.Y)) &&
+                    Enumerable.Range(0,RidgeLayout.BerthCount).Select(site.Muster).Any(p=>
+                        !RidgeConvoy.Blocks(site,guard.Kind,p.X,p.Y) && game.OpenForStage(guard.Id,p.X,p.Y) &&
+                        RidgeConvoy.Clear(map,guard.Kind,site.X,site.Y,p.X,p.Y));
+                var point=LotPoint(game,seat,crew.Id,Hull.Tower,0,suitable:Vacant);
+                var lot=RidgeSiting.Site(map,0,seat,Hull.Tower,point.X,point.Y,bank:first.BankOf(seat));
+                var face=RidgeSiting.WorkFaces(map,lot).First(p=>game.OpenForStage(crew.Id,p.X,p.Y));
+                // Stage an already occupied stand and an adjacent worker.
+                // All placement, clearance and construction use live orders.
+                game.StageReach(guard.Id,point);
+                game.StageReach(crew.Id,face);
+                int stock=game.View(seat).Stock;
+                Order(game,seat,Maneuver.PlaceTower,crew.Id,point.X,point.Y);
+                Advance(game,Duel.Rate);
+                var held=Actor(game,seat,crew.Id);
+                Require(held.RouteHeld && held.FoundationId==0 && held.Standby==Standby.NoLane &&
+                    held.PaidAlloy==game.Config.Price(Hull.Tower) && game.View(seat).Stock==stock-held.PaidAlloy &&
+                    At(Actor(game,seat,guard.Id),point) && game.View(1-seat).Units.All(c=>c.Id!=crew.Id),
+                    "An occupied site moved an unordered guard, lost escrow or exposed the crew");
+                // One ordinary controller decision must move the blocker.
+                Until(game,Duel.Rate*10,()=>game.Config.PlanDue(game.Tick),"No controller planning turn");
+                game.Think(seat);
+                var moving=Actor(game,seat,guard.Id);
+                Require(moving.State==Work.Move &&
+                    !lot.Blocks(moving.TargetX,moving.TargetY,map.Scale.Wall(guard.Kind)),
+                    $"Automatic guard stayed on its own paid site, seat {seat} at {point}");
+                Until(game,game.Config.Duration(Hull.Tower)+Duel.Rate*20,()=>
+                    game.View(seat).Units.Any(c=>c.Seat==seat && c.Kind==Hull.Tower &&
+                        At(c,point) && c.BuildTicks==0),"Paid tower never opened after the guard moved");
+                Require(!Actor(game,seat,crew.Id).Placement && Actor(game,seat,crew.Id).PaidAlloy==0,
+                    "Completed work retained the private claim");
+            }
+            Console.WriteLine("PASS blocked automatic post, paid hold and actual guard departure on both banks");
+        }
+
+        // On the occupied east frontage the first unissued worker used
+        // to stand in the doorway. Twelve such releases blocked order 29.
+        private static void UnattendedMuster()
+        {
+            const int seat=1, recruits=29;
+            var d=DeployedMatch(CapacityRules(("startAlloy",2000),("capacity",50)));
+            var opening=d.View(seat);
+            var post=Own(d,seat,Hull.Base);
+            var site=new RidgeSite(post,opening.BankOf(seat));
+            var primary=Enumerable.Range(0,RidgeLayout.BerthCount).Select(site.Muster).ToArray();
+            var doors=Enumerable.Range(0,RidgeSite.ExitCount).Select(site.Exit).ToArray();
+            int count=opening.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker);
+            int cycle=d.Config.Duration(Hull.Worker)+d.Config.DeployTicks;
+            var moved=new System.Collections.Generic.List<(int Id,(int X,int Y) Goal)>();
+            for(int i=1;i<=recruits;i++)
+            {
+                Order(d,seat,Maneuver.Train,post.Id,(int)Hull.Worker);
+                Advance(d,cycle);
+                Until(d,cycle,()=>Actor(d,seat,post.Id).Queued==0,$"Unattended HQ stalled at worker {i}");
+                var view=d.View(seat);
+                var workers=view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker).ToArray();
+                var child=workers.MaxBy(u=>u.Id)!;
+                var goal=(X:child.TargetX,Y:child.TargetY);
+                Require(workers.Length==count+i && view.Stock==opening.Stock-i*d.Config.Price(Hull.Worker) &&
+                    !Actor(d,seat,post.Id).HasRally && doors.Contains((child.X,child.Y)),
+                    $"Unattended worker {i} missed the door, payment or identity check");
+                if(primary.Contains(goal) || At(child,goal)) continue;
+                Require(child.State==Work.Move && !doors.Contains(goal) &&
+                    RidgeConvoy.Clear(view.Layout,child.Kind,child.X,child.Y,goal.X,goal.Y) &&
+                    !d.View(1-seat).Units.Any(c=>c.Id==child.Id),
+                    $"Invalid or disclosed overflow destination for {child.Id}");
+                moved.Add((child.Id,goal));
+            }
+            Require(moved.Count>0 && moved.Select(v=>v.Goal).Distinct().Count()==moved.Count,
+                "Missing or conflicting overflow destinations");
+            Until(d,cycle*4,()=>moved.Any(v=>At(Actor(d,seat,v.Id),v.Goal)),
+                "No worker physically reached a new muster point");
+            Console.WriteLine($"PASS unattended HQ {post.Id}: {recruits} paid workers, {moved.Count} additional stands");
         }
     }
 }

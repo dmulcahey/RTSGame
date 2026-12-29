@@ -22,6 +22,21 @@ namespace Crossing.Editor
         private static void CheckViewPlan()
         {
             var (rows,batches)=RidgePlanting.Submissions.ViewCapacity;
+            // Replay allocations from the rising seat transition without
+            // allocating poses. A retained tail never grants more draw rows.
+            const int mapRows=22*65536;
+            int Retain(int current,int need)=>RidgePlanting.Submissions.ViewerPoseCapacity(current,need);
+            Check(Retain(0,0)==0 && Retain(0,5709)==5709 && Retain(5709,5710)==8192 &&
+                Retain(8192,5742)==8192 && Retain(8192,8192)==8192 &&
+                Retain(131072,131073)==131073+rows && Retain(215531,256283)==262144 &&
+                Retain(1048576,mapRows-1)==mapRows && Retain(mapRows,1)==mapRows &&
+                Retain(0,mapRows)==mapRows, "Unbounded or stale direct plant staging.");
+            foreach(var (held,need) in new[]{(0,-1),(-1,1),(mapRows+1,1),(mapRows,mapRows+1)})
+            {
+                bool rejected=false;
+                try { Retain(held,need); } catch(ArgumentOutOfRangeException) { rejected=true; }
+                Check(rejected,"Viewer pose storage exceeded the broad envelope.");
+            }
             // Independent measured floors: confluence at the start of the pan
             // and the oblique crag. Recheck if shadow partitioning changes.
             Check(rows>=68113+1381 && batches>=862 &&
@@ -36,6 +51,31 @@ namespace Crossing.Editor
                 !Stream.Viewer.Supported(true,Stream.Depth,bytes,0,batches) &&
                 !Stream.Viewer.Supported(true,Stream.Depth,bytes,rows,0),
                 "GPU plant page budget, supported depth or undersized graphics buffer.");
+            // A real four-page Metal flight submitted 295,005 rows. Just
+            // 2,082 direct and 5,968 reflected rows were even single-lens.
+            // Use all 810 draws as a conservative bound before filtering.
+            const int pages=4;
+            var full=Stream.Viewer.PageCapacity(Stream.Depth);
+            var flight=Stream.Viewer.PageCapacity(pages);
+            Check(full.Rows==rows && full.Batches==batches &&
+                flight.Batches==batches && flight.Rows<rows &&
+                Stream.Viewer.Fits(flight,2082+5968,810) &&
+                !Stream.Viewer.Fits(flight,295005,810) &&
+                Stream.Viewer.Fits(flight,flight.Rows,flight.Batches) &&
+                !Stream.Viewer.Fits(flight,flight.Rows+1,flight.Batches) &&
+                !Stream.Viewer.Fits(flight,flight.Rows,flight.Batches+1) &&
+                !Stream.Viewer.Fits(flight,0,0),
+                "The indexed subset must fit independently of direct rows and commands.");
+            long largest=(long)flight.Rows*Stream.MatrixBytes;
+            Check(Stream.Viewer.Supported(true,pages,largest,flight.Rows,batches) &&
+                Stream.Viewer.Bytes(flight.Rows,batches,pages)<=Stream.BufferBudget &&
+                Stream.Viewer.Bytes(flight.Rows+1,batches,pages)>Stream.BufferBudget &&
+                !Stream.Viewer.Supported(true,pages,long.MaxValue,flight.Rows+1,batches) &&
+                !Stream.Viewer.Supported(true,pages,largest-1,flight.Rows,batches) &&
+                !Stream.Viewer.Supported(false,pages,largest,flight.Rows,batches) &&
+                !Stream.Viewer.Supported(true,pages+1,largest,1,1) &&
+                Stream.Viewer.PageCapacity(pages+1).Rows==0,
+                "A four-page viewer must charge actual storage and reject unknown queues.");
             Check(Marshal.SizeOf<Stream.Viewer.Site>()==8*sizeof(float) &&
                 Marshal.SizeOf<Stream.Viewer.Run>()==8*sizeof(uint) &&
                 2*RidgePlanting.Capacity<=Stream.Viewer.Lanes*Stream.Viewer.Lanes,

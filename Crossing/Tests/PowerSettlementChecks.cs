@@ -19,29 +19,50 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Keep the tower's circuit and first volley independent of the
+        // depot attackers. The old bridge midpoint put a guard inside
+        // the tower once the occupied footprint was applied.
+        private static (int Tower,int Target) SettlementLane(Duel game)
+        {
+            int gap=game.Config.Reach(Hull.Tower)/2;
+            var lot=ScaleLot(game,Hull.Tower,gap,seat:0);
+            int tower=game.StageLandmarkActor(0,Hull.Tower,lot.X,lot.Y);
+            var stand=lot.ToWorld(-lot.LocalHalfX-gap,0);
+            var view=game.View(0);
+            Require(game.OpenProjectStand(Hull.Patrol,stand.X,stand.Y) &&
+                RidgeTargeting.Within(view,Actor(game,0,tower),stand.X,stand.Y),
+                "No open tower shot on the occupied grid lane");
+            int target=game.StageScaleActor(1,Hull.Patrol,stand,hold:true);
+            game.DamagePost(target,1);
+            return (tower,target);
+        }
+
         internal static void PowerSettlementChecks()
         {
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingGuards"),0),
                 (GridField("fog"),0),(GridField("Worker.ticks"),30),
                 (GridField("basePower"),2),(GridField("depotPower"),4),
                 (GridField("towerPower"),2),(GridField("deployTicks"),3));
-            var d=Match(cfg,true);
+            // Use both occupied depot faces. Fixed permit boxes can screen
+            // the actual wall even with an empty approach and fog disabled.
+            var (d,west)=SiegePost(cfg,0,solo:true);
+            var east=LotPoint(d,1,Own(d,1,Hull.Worker).Id,Hull.Depot,-1);
+            var depots=new[]{west,d.StageLandmarkActor(1,Hull.Depot,east.X,east.Y)};
             var changes=new List<RidgeOrderResult>();
             d.OrderChanged+=changes.Add;
-            var lane=d.GridLane();
+            var lane=SettlementLane(d);
             var home=new int[2];
-            var depots=new int[2];
+            var attackers=new int[2];
             var jobs=new Job[2];
             for(int s=0;s<2;s++)
             {
                 home[s]=Own(d,s,Hull.Base).Id;
-                depots[s]=d.ExtraWorks(s);
                 Order(d,s,Maneuver.Train,home[s],(int)Hull.Worker);
                 Order(d,s,Maneuver.Train,depots[s],(int)Hull.Worker);
                 jobs[s]=Actor(d,s,home[s]).Jobs.Single();
                 d.DamagePost(depots[s],1);
-                int attacker=d.StageSiege(depots[s]);
-                Order(d,1-s,Maneuver.Attack,attacker,depots[s]);
+                attackers[s]=d.StageSiege(depots[s]);
+                Order(d,1-s,Maneuver.Attack,attackers[s],depots[s]);
             }
             Order(d,0,Maneuver.Grid,0,RidgeGrid.Defence);
             var before=d.SaveState();
@@ -68,7 +89,7 @@ namespace Crossing
                 var bank=d.View(s);
                 var producer=bank.Units.Single(c=>c.Id==home[s]);
                 Require(bank.Stock==paid && bank.Rare==cfg.StartRare &&
-                    bank.Events.Any(e=>e.Lethal && e.Target==depots[s] && e.Tick==d.Tick) &&
+                    bank.Events.Any(e=>e.Lethal && e.Source==attackers[s] && e.Target==depots[s] && e.Tick==d.Tick) &&
                     changes.Count(r=>r.Stage==RidgeOrderStage.Destroyed && r.Seat==s && r.Unit==depots[s])==1 &&
                     producer.Jobs.Single().Equals(jobs[s]) && producer.QueueTicks==jobs[s].Duration-s &&
                     producer.GridHeld==(s==0 ? RidgeGrid.Power : 0),
@@ -86,8 +107,8 @@ namespace Crossing
         private static void EligibleFacility()
         {
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("queueLimit"),2),(GridField("fog"),0));
-            var d=Match(cfg);
-            int depot=d.ExtraWorks(0), hq=Own(d,0,Hull.Base).Id, enemy=Own(d,1,Hull.Base).Id;
+            var (d,depot)=SiegePost(cfg,0,solo:false);
+            int hq=Own(d,0,Hull.Base).Id, enemy=Own(d,1,Hull.Base).Id;
             d.Step();
             int Next(params int[] ids)
             {
@@ -115,10 +136,22 @@ namespace Crossing
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingGuards"),0),
                 (GridField("basePower"),2),(GridField("depotPower"),2),(GridField("towerPower"),4),
                 (GridField("Worker.ticks"),30),(GridField("deployTicks"),3));
-            var d=Match(cfg,true);
-            int yard=d.ExtraWorks(0);
-            var lane=d.GridLane();
-            var occupants=d.PlugDoors(yard);
+            var (d,yard)=SiegePost(cfg,0,solo:true);
+            var lane=SettlementLane(d);
+            // Choose a physical door whose occupant can walk straight out.
+            // A fixed eastward order can cross the depot or another blocker.
+            var site=new RidgeSite(Actor(d,0,yard));
+            var field=d.View(0).Layout;
+            int step=2*d.Scale.Gap(Hull.Worker,Hull.Worker);
+            var release=(from i in Enumerable.Range(0,RidgeSite.ExitCount).Reverse()
+                let door=RidgeConvoy.Door(site,Hull.Worker,i)
+                let clear=site.ExitAt(i,site.ServiceOffset+step)
+                where d.OpenProjectStand(Hull.Worker,door.X,door.Y) &&
+                    d.OpenProjectStand(Hull.Worker,clear.X,clear.Y) &&
+                    RidgeConvoy.Clear(field,Hull.Worker,door.X,door.Y,clear.X,clear.Y)
+                select (door,clear)).First();
+            int occupant=d.StageLandmarkActor(0,Hull.Worker,release.door.X,release.door.Y);
+            d.PlugDoors(yard);
             var receipts=new List<RidgeOrderResult>();
             d.OrderChanged+=receipts.Add;
             Order(d,0,Maneuver.Train,yard,(int)Hull.Worker);
@@ -140,14 +173,12 @@ namespace Crossing
                 blocked.Stock==stock && blocked.PowerUsed==cfg.TowerPower &&
                 blocked.PowerDemand==cfg.TowerPower && Actor(d,0,lane.Tower).GridHeld==0,
                 "Completed work consumed a live circuit or bypassed a blocked exit");
-            int occupant=occupants[occupants.Length-1];
-            var face=Actor(d,0,occupant);
             int count=blocked.Units.Count(u=>u.Seat==0 && u.Kind==Hull.Worker);
-            March(d,0,occupant,(face.X+2600,face.Y));
+            March(d,0,occupant,release.clear);
             Until(d,150,()=>Actor(d,0,yard).Queued==0,"One manual departure failed to release the blocked job");
             var released=d.View(0);
             var delivered=receipts.Single(r=>r.Stage==RidgeOrderStage.Completed && r.Ticket==job.Id);
-            Require(released.Stock==stock && At(Actor(d,0,delivered.Actor),(face.X,face.Y)) &&
+            Require(released.Stock==stock && At(Actor(d,0,delivered.Actor),release.door) &&
                 !d.Apply(0,new Directive(Maneuver.CancelJob,yard,job.Id)),
                 "Release used an occupied exit, recharged or allowed a late refund");
             Advance(d,Duel.Rate);

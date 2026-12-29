@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -58,7 +59,11 @@ namespace Crossing
         {
             using var edit = new Scenario.Edit(this);
             var u=Find(worker)!;
-            var p=layout.PickupAt(node,2);
+            // Stage at an available working face. The centre berth may be
+            // blocked or reserved. The live order must still claim the lane.
+            int slot=RidgeLane(u,node);
+            if(slot<0) throw new InvalidOperationException($"No pickup for worker {worker} at seam {node}");
+            var p=layout.PickupAt(node,slot);
             u.X=p.X; u.Y=p.Y;
             RidgeStop(u);
         }
@@ -70,22 +75,40 @@ namespace Crossing
                 .First(p=>OpenProjectStand(Hull.Worker,p.X,p.Y) && CurrentPassages.FireLine(p.X,p.Y,site.X,site.Y));
         }
 
+        // A depot can sit beside a bluff or the map edge. Sample the
+        // surrounding band at survey pitch, independently of the sight ray.
+        private static IEnumerable<(int X,int Y)> FieldStations(int x,int y,int inner,int outer)
+        {
+            for(int radius=inner;radius<=outer;radius+=RidgeMap.ReliefPitch)
+            for(int along=-radius;along<radius;along+=RidgeMap.ReliefPitch)
+            {
+                yield return (x+radius,y+along);
+                yield return (x-radius,y-along);
+                yield return (x-along,y+radius);
+                yield return (x+along,y-radius);
+            }
+        }
+
         // Keep the sight boundary 1 mm beyond an unfitted scout. Neither
         // elevation nor another observer may reveal this worker early.
         internal int FieldScoutWitness(int seat,int depot)
         {
             var site=Find(depot)!;
             int range=Config.Sight(Hull.Scout);
-            foreach(int offset in new[]{3*range,2*range})
-            foreach(var (dx,dy) in new[]{(1,0),(-1,0),(0,1),(0,-1)})
+            var axes=new[]{(1,0),(-1,0),(0,1),(0,-1)};
+            foreach(var (x,y) in FieldStations(site.MapX,site.MapY,2*range,3*range))
             {
-                int x=site.MapX+dx*offset, y=site.MapY+dy*offset;
-                int tx=x+dx*(range+1), ty=y+dy*(range+1);
-                if(!OpenProjectStand(Hull.Scout,x,y) || !OpenProjectStand(Hull.Worker,tx,ty) ||
-                    !CurrentPassages.FireLine(x,y,tx,ty) || RidgeVisible(seat,tx,ty) ||
-                    RidgeTactics.Elevated(Config,layout,x,y,tx,ty,range)>range) continue;
-                StageLandmarkActor(seat,Hull.Scout,x,y);
-                return StageLandmarkActor(1-seat,Hull.Worker,tx,ty);
+                if(!OpenProjectStand(Hull.Scout,x,y)) continue;
+                foreach(var (sx,sy) in axes)
+                {
+                    int tx=x+sx*(range+1), ty=y+sy*(range+1);
+                    if(RidgeSpan(site.MapX,site.MapY,tx,ty)<SquaredReach(2*range) ||
+                        !OpenProjectStand(Hull.Worker,tx,ty) || !CurrentPassages.FireLine(x,y,tx,ty) ||
+                        RidgeTactics.Elevated(Config,CurrentPassages,x,y,tx,ty,range)>range ||
+                        CurrentPassages.Overhead(tx,ty)!=RidgeMap.Canopy.Open || RidgeVisible(seat,tx,ty)) continue;
+                    StageLandmarkActor(seat,Hull.Scout,x,y);
+                    return StageLandmarkActor(1-seat,Hull.Worker,tx,ty);
+                }
             }
             throw new InvalidOperationException($"No clear scout witness for seat {seat}");
         }
@@ -97,19 +120,23 @@ namespace Crossing
             var v=View(seat);
             var home=v.Units.First(c=>c.Seat==seat && c.Kind==Hull.Base);
             int normal=Config.Sight(Hull.Depot), linked=normal*(100+Config.NetworkPercent)/100;
-            for(int i=2;i<=6;i++)
-            foreach(int dir in new[]{-1,1})
-            foreach(int shift in new[]{0,-1,1,-2,2})
+            foreach(var (x,y) in FieldStations(home.X,home.Y,2*normal,6*normal))
             {
-                int x=home.X+normal*shift,y=home.Y+dir*i*normal,ty=y+dir*linked;
-                if(RidgeSiting.Probe(v,builder,Hull.Depot,x,y)!="" ||
-                    !OpenProjectStand(Hull.Worker,x,ty) || !CurrentPassages.FireLine(x,y,x,ty) ||
-                    RidgeVisible(seat,x,ty) || RidgeVisible(1-seat,x,y)) continue;
                 var site=RidgeSiting.Site(layout,0,seat,Hull.Depot,x,y,bank:BankOf(seat));
-                int wall=y+dir*site.HalfY;
-                if(RidgeTactics.Elevated(Config,layout,x,ty,x,wall,Config.Sight(Hull.Worker))>=linked-site.HalfY ||
+                if(!CurrentPassages.Fits(site) || RidgeSiting.Probe(v,builder,Hull.Depot,x,y)!="" ||
+                    SiteVisible(1-seat,site,default) ||
                     units.Exists(u=>u.Health>0 && OnFootprint(layout,site,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY))) continue;
-                return (StageLandmarkActor(seat,Hull.Depot,x,y),x,ty);
+                // Use the narrow face. The worker must remain beyond sight
+                // of the actual wall even when looking downhill.
+                foreach(int dir in new[]{-1,1})
+                {
+                    int ty=y+dir*linked,wall=y+dir*site.HalfY;
+                    if(!OpenProjectStand(Hull.Worker,x,ty) || !CurrentPassages.FireLine(x,y,x,ty) ||
+                        CurrentPassages.Overhead(x,ty)!=RidgeMap.Canopy.Open || RidgeVisible(seat,x,ty) ||
+                        RidgeTactics.Elevated(Config,CurrentPassages,x,y,x,ty,normal)>=linked ||
+                        RidgeTactics.Elevated(Config,CurrentPassages,x,ty,x,wall,Config.Sight(Hull.Worker))>=linked-site.HalfY) continue;
+                    return (StageLandmarkActor(seat,Hull.Depot,x,y),x,ty);
+                }
             }
             throw new InvalidOperationException($"No clear network witness for seat {seat}");
         }
@@ -199,8 +226,14 @@ namespace Crossing
                 int node=HomeNode(V().HomePad);
                 d.FieldPickup(worker,node);
                 Order(d,seat,Maneuver.Gather,worker,node);
-                int faster=(cfg.GatherTicks*100+62)/125;
-                Advance(d,faster-1);
+                int rate=100+cfg.ToolsPercent;
+                int faster=(cfg.GatherTicks*100+rate/2)/rate;
+                d.Step();
+                var quote=Actor(d,seat,worker);
+                Require(quote.NodeId==node && quote.WorkTicks==faster-1 && quote.Cargo==0,
+                    $"Seat {seat} Tools pickup at {quote.X},{quote.Y} bound for {quote.TargetX},{quote.TargetY}, " +
+                    $"expected {faster-1} ticks, got {quote.WorkTicks} with cargo {quote.Cargo}");
+                Advance(d,faster-2);
                 Require(Actor(d,seat,worker).WorkTicks==1 && Actor(d,seat,worker).Cargo==0,
                     "Tools did not quote the expected extraction time");
                 d.Step();

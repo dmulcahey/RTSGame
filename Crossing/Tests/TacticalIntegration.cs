@@ -135,16 +135,44 @@ namespace Crossing
                 });
                 Require(picked==(disrupt?emitter:decoy),$"Guard target {picked}, wanted {(disrupt?emitter:decoy)}");
             }
-            // Give the signal longer reach than any local eye. The change
-            // must not identify a source or create a packet side channel.
-            var blind=Match(Preset((GridField("jamRadius"),30000),(GridField("Scout.sightMm"),10000)));
-            int listen=blind.SpanFixture(bank,Hull.Scout,0,-12000);
-            int signal=blind.SpanFixture(1-bank,Hull.Scout,0,12000);
-            var before=blind.View(bank);
-            Require(before.Units.All(c=>c.Id!=signal),"Signal control already visible");
-            Order(blind,1-bank,Maneuver.Signal,signal,1);
-            Require(SeatPacket(before).SequenceEqual(SeatPacket(blind.View(bank))) &&
-                Actor(blind,bank,listen).JammerId==0,"Unseen interference disclosed an emitter");
+            // A radio outside optical range can disclose a compass sector,
+            // never its operator. Fork before either broadcast and compare
+            // the complete private packet, including all contact history.
+            foreach(bool heard in new[]{false,true})
+            {
+                var blind=Match(Preset((GridField("jamRadius"),heard ? 30000 : 20000),
+                    (GridField("Scout.sightMm"),10000)));
+                int sense=bank==0 ? 1 : -1;
+                int listen=blind.SpanFixture(bank,Hull.Scout,0,-sense*12000);
+                int signal=blind.SpanFixture(1-bank,Hull.Scout,0,sense*12000);
+                var before=blind.View(bank);
+                var twin=Duel.RestoreState(blind.SaveState(),blind.Scale);
+                var quiet=SeatPacket(twin.View(bank),out _,before);
+                Require(before.ReportedContact(signal)==null && before.ForestCues.Length==0 &&
+                    quiet.SequenceEqual(SeatPacket(before,out _,before)),"Signal twin already disclosed");
+                Order(blind,1-bank,Maneuver.Signal,signal,1);
+                var packet=SeatPacket(blind.View(bank),out var read,before);
+                Require(read.ReportedContact(signal)==null && read.ReportedContact(listen)!.JammerId==0 &&
+                    Actor(blind,bank,listen).JammerId==0 && blind.ControllerCues(bank).SequenceEqual(read.ForestCues) &&
+                    !blind.Apply(bank,new Directive(Maneuver.Attack,Own(blind,bank,Hull.Patrol).Id,signal)),
+                    "Unseen signal supplied a target or emitter identity");
+                if(!heard)
+                {
+                    Require(quiet.SequenceEqual(packet),"Distant signal changed an unauthorized seat packet");
+                    continue;
+                }
+                var cue=read.ForestCues.Single();
+                Require(cue.Observer==listen && cue.Kind==ForestCueKind.Scan && !cue.Focused &&
+                    cue.Bearing==(sense>0 ? "E" : "W"),"Wrong passive signal bearing");
+                // The wire adds exactly one sector byte and one friendly ID.
+                int at=0;
+                while(at<quiet.Length && at<packet.Length && packet[at]==quiet[at]) ++at;
+                Require(packet.Length==quiet.Length+1+sizeof(int) && at<quiet.Length &&
+                    quiet[at]==0 && packet[at]==1 && packet[at+1]==cue.Code &&
+                    System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(packet.AsSpan(at+2))==listen &&
+                    quiet.AsSpan(at+1).SequenceEqual(packet.AsSpan(at+2+sizeof(int))),
+                    "Passive bearing disclosed extra information");
+            }
             Console.WriteLine($"PASS tactical signal bank {bank}, hidden control, active scan loss and guard response.");
         }
 

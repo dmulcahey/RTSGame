@@ -155,7 +155,10 @@ namespace Crossing
             preparedSurvey=board?.Survey;
             startup.Start();
             host=new ServerProcess(path,args.ToArray(),monitor ? Status : null);
-            ready = Task.Run(() =>
+            // HostLibrary.Open waits for this handshake before it can
+            // generate the survey. Its blocking pipe must not queue behind
+            // an earlier session's shutdown on the shared worker pool.
+            string? ReadReady()
             {
                 try
                 {
@@ -180,7 +183,17 @@ namespace Crossing
                     // The owner can cancel a lobby before the first Poll.
                     return null;
                 }
-            });
+            }
+            try
+            {
+                ready = Task.Factory.StartNew(ReadReady, System.Threading.CancellationToken.None,
+                    TaskCreationOptions.LongRunning | TaskCreationOptions.DenyChildAttach, TaskScheduler.Default);
+            }
+            catch
+            {
+                host.Dispose();
+                throw;
+            }
         }
 
         private bool CompleteRequest(WriteState result, string? message = null)

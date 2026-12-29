@@ -150,8 +150,31 @@ namespace Crossing
                 if(!Allowed(edge)) throw new Exception("Unobserved pickup inferred after a break");
                 (worker.TargetX,worker.TargetY)=(incoming.TargetX,incoming.TargetY);
                 if(Allowed(edge)) throw new Exception("Construction closed a receiving destination");
+                // A loaded return and an outgoing crew met in a strip two
+                // millimetres too narrow for them to pass. Reuse the owner's
+                // detached report. Keep a pinched finalist as a legal backup.
+                int gap=map.Scale.Gap(Hull.Worker,Hull.Worker);
+                var narrow=Lot(gap-1);
+                var open=Lot(gap+1);
+                worker.Cargo=1;
+                void CheckPreference(bool preferOpen)
+                {
+                    using var plan=new Decision(view,(_,_)=>false);
+                    var supply=new SupplyMap(plan,memory.exhausted,(_,_)=>false,memory.reconsider,null,default);
+                    var bids=new[]{(0L,narrow.X,narrow.Y),(1L,open.X,open.Y)};
+                    var ordered=supply.FacilityOrder(tower,bids).ToArray();
+                    if(ordered.Length!=2 || ordered[0]!=bids[preferOpen ? 1 : 0] ||
+                        ordered[1]!=bids[preferOpen ? 0 : 1])
+                        throw new Exception("Facility ignored active unloading, lost a narrow backup or reserved foreign ground");
+                }
+                if(!Allowed(narrow) || !Allowed(open)) throw new Exception("Passing room became a construction ban");
+                CheckPreference(true);
+                worker.Cargo=0;
+                CheckPreference(false);
+                worker.Cargo=1;
                 worker.Seat=1-view.Seat;
                 if(!Allowed(edge)) throw new Exception("Foreign destination reserved an owner pickup");
+                CheckPreference(false);
             }
         }
 

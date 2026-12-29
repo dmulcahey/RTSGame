@@ -14,9 +14,8 @@ namespace Crossing
         private readonly InsetMarks insetMarks=new();
         private readonly MarkerLayout insetNotes=new();
         private Texture2D? insetLand;
-        private int insetCode;
-        private ulong insetCleared;
-        private bool insetLarge, insetFree;
+        private InsetLandKey insetKey;
+        private bool insetLarge;
         private SurveyBounds insetBounds;
         private RidgeMap? insetSurvey;
         private readonly Vector2[] insetCorners = new Vector2[4];
@@ -33,6 +32,7 @@ namespace Crossing
             if (insetLand) Destroy(insetLand);
             ridge?.Survey.Forget();
             insetLand = null;
+            insetKey = default;
             insetLarge = false;
             insetBounds = default;
             insetSurvey = null;
@@ -167,19 +167,34 @@ namespace Crossing
             return map.ClearedMask==source.ClearedMask ? map : map.WithClearings(source.ClearedMask);
         }
 
+        // This texture samples Blocked on the neutral survey. Losing a
+        // fixed crown leaves its stone, while felling a grove opens land.
+        // The full seat mask still drives shroud, plants and target picks.
+        internal readonly struct InsetLandKey
+        {
+            private readonly RidgeMap? survey;
+            private readonly ulong groves;
+            private readonly bool free;
+            internal InsetLandKey(RidgeMap source)
+            {
+                survey=source.Survey;
+                groves=source.ClearedMask>>RidgeFeature.Fixed;
+                free=source.FreePlacement;
+            }
+            internal bool Matches(RidgeMap source) => source.SameSurvey(survey) &&
+                free==source.FreePlacement && groves==(source.ClearedMask>>RidgeFeature.Fixed);
+        }
+
         private void CacheSurvey(RidgeMap source)
         {
-            if (insetLand && insetCode == source.Fingerprint && insetCleared==source.ClearedMask &&
-                insetFree == source.FreePlacement) return;
+            if (insetLand && insetKey.Matches(source)) return;
             if (insetLand) Destroy(insetLand);
             var pixels=SurveyPixels(source,out int w,out int h);
             insetLand = new Texture2D(w,h,TextureFormat.RGBA32,false)
                 { name="Ridge public survey", filterMode=FilterMode.Bilinear, wrapMode=TextureWrapMode.Clamp };
             insetLand.SetPixels32(pixels);
             insetLand.Apply(false,true);
-            insetCode = source.Survey.Fingerprint;
-            insetCleared=source.ClearedMask;
-            insetFree=source.FreePlacement;
+            insetKey=new InsetLandKey(source);
         }
 
         internal static Color32[] SurveyPixels(RidgeMap source,out int w,out int h)

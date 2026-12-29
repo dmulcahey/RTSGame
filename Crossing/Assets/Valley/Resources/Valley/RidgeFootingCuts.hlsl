@@ -85,7 +85,7 @@ float RidgeYardGrain(float2 p)
 // return from either end sweeps round the nearest corner to the side
 // muster. Short unconnected fronts never grow a lane towards a deposit.
 // Channels: compressed bed, broken stone, worn runs, disturbed ground.
-float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float drift,float grit)
+float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float drift,float grit,float fill)
 {
     float span=bay.x, pitch=bay.y, stop=bay.z;
     float2 q=abs(local);
@@ -119,22 +119,32 @@ float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float drift,float
 
     UNITY_BRANCH if (linked)
     {
-        // Outside an actual corner the distance to a rectangle is a
-        // quarter turn, tangent to both work faces. Fan the outer end
-        // into the delivery slots. Keep mismatched sites unconnected.
+        // Keep the five brake marks. The outer deliveries fan into loose
+        // ballast on the fill side and a shorter scuffed turn on hard ground.
+        // No unit positions or path reservations contribute to the apron.
         float reach=length(max(0,beyond));
         float flare=saturate(-beyond.x/max(.01,halfSize.x-span));
-        float bend=stop*(1.50+.41*drift+.16*grit)+flare*min(1.45,.26*end);
+        float wingTurn=saturate(-beyond.y/max(pitch,halfSize.y));
+        float corner=1-abs(2*flare-1);
+        float bend=stop*(1.30+.59*drift+.21*grit+.41*fill)
+            +flare*min(1.45,.26*end)+corner*(.28+.55*fill);
         float offset=reach-bend;
-        float branch=smoothstep(span-.44,span+1.24,q.x)*smoothstep(.20,pitch,q.y);
-        float border=abs(offset)-(.76+.33*drift-.24*grit);
-        float way=branch*(1-smoothstep(-.44,.64,border));
-        float rut=1-smoothstep(.11,.34,abs(abs(offset)-.33));
-        float shoal=branch*(1-smoothstep(.14,.84,abs(border-.18)));
-        fringe=max(fringe,way*(.87+.18*grit));
-        bed=max(bed,way*(.34+.14*grit+.23*rut));
-        tread=max(tread,way*(.12+.68*rut));
-        chip=max(chip,shoal);
+        float fan=smoothstep(span-.44,span+1.24,q.x);
+        float turnEnd=smoothstep(.08,.82,wingTurn-.31*drift-.16*grit);
+        float decay=1-turnEnd;
+        float branch=fan*decay*smoothstep(.20,pitch,q.y);
+        float fanWidth=.58+.33*drift+.24*grit+.46*fill+.31*flare;
+        float border=abs(offset)-fanWidth;
+        float way=branch*(1-smoothstep(-.33,.56,border));
+        float stoneLip=branch*(1-smoothstep(.04,.78,abs(border-.19)));
+        float slip=lerp(.26,.44,flare)+.07*drift;
+        float rut=1-smoothstep(.056,.28,abs(abs(offset+.1*grit)-slip));
+        float exposure=smoothstep(-.31,.39,drift+.53*grit+.23*flare-.18*fill);
+        float press=rut*decay*exposure;
+        fringe=max(fringe,way*(.56+.25*grit+.29*exposure));
+        bed=max(bed,way*(.29+.15*grit+.22*press+.18*fill));
+        tread=max(tread,way*(.09+.58*press));
+        chip=max(chip,max(stoneLip*(.54+.49*fill),way*(1-press)*(.39+.57*grit)));
     }
     float shoulder=chip*saturate(.73+.83*grit+.35*drift);
     return saturate(float4(bed,max(shoulder,stone),tread,max(fringe,.73*shoulder)));
@@ -190,10 +200,10 @@ void RidgeCutOne(float3 world, int slot, uint width, inout RidgeFoundation hit)
         UNITY_BRANCH if (edge>=abs(size.w)) return;
         float drift=RidgeYardGrain(world.xz*.31)-.5;
         float grit=RidgeYardGrain(world.zx*1.32)-.5;
-        float4 transfer=RidgeLoadingBed(local,size.xy,bay,drift,grit);
+        float fill=saturate((size.z-world.y)*2.8);
+        float4 transfer=RidgeLoadingBed(local,size.xy,bay,drift,grit,fill);
         // Only the wall joint stays continuous. Ballast breaks through
         // along the filled side, with tufts returning between low stones.
-        float fill=saturate((size.z-world.y)*2.8);
         float toe=bay.z*(.63+.36*fill+.57*drift+.29*grit);
         float sill=1-smoothstep(.08,max(.33,toe),edge);
         float marginStone=(1-smoothstep(.06,.62,abs(edge-toe)))*saturate(.42+.89*grit+.49*drift);

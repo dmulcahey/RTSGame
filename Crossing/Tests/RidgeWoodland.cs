@@ -86,13 +86,60 @@ namespace Crossing
                         !Fits(Hull.Scout,1000) || !Fits(Hull.Scout,1000,3000) ||
                         !Fits(Hull.Scout,5300) || !Fits(Hull.Patrol,8200) || !Fits(Hull.Scout,13500) ||
                         !Fits(Hull.Heavy,1900) || !Fits(Hull.Patrol,300,9000) ||
-                        !Fits(Hull.Patrol,3500,9000) || !map.FireLine(probe.X,probe.Y,eye.X,eye.Y))continue;
+                        !Fits(Hull.Patrol,3500,9000) || !map.FireLine(probe.X,probe.Y,eye.X,eye.Y) ||
+                        Participants.Paired && !ScreenShots(map,bank,face)) continue;
                     if(map.WoodedEdge(edge,probe.X,probe.Y,key=>FeatureHealth(key)>0)!=id)continue;
                     return face;
                 }
             }
             throw new InvalidOperationException($"No woodland firing lane on {map.Code} bank {bank}.");
         }
+        // A scout's ray along the normal says nothing about either
+        // diagonal shot. Use the actual slopes and Guard mount before
+        // staging. Launch, impact and damage remain live assertions.
+        private bool ScreenShots(RidgeMap map,int bank,WoodlandFace face)
+        {
+            var target=face.At(1900);
+            var near=face.At(300,9000);
+            var flank=face.At(3500,9000);
+            var lip=RidgeFeature.Point(map,face.Id,near.X,near.Y);
+            if(!map.FireLine(near.X,near.Y,lip.X,lip.Y) ||
+                map.WoodedEdge(Config.EdgeDepth,near.X,near.Y,key=>FeatureHealth(key)>0)==face.Id ||
+                !RidgeMountGeometry.TryPatrol(Scale,sides[1-bank],out var mount)) return false;
+            bool Clear((int X,int Y) gun)
+            {
+                if(!map.FireLine(gun.X,gun.Y,target.X,target.Y)) return false;
+                bool Aimed(Hull kind)
+                {
+                    var line=new RidgeFlightSweep.Segment(gun.X,gun.Y,map.SupportGrade(gun.X,gun.Y),
+                        target.X,target.Y,map.SupportGrade(target.X,target.Y)+Scale.For(sides[bank],kind).Height/2);
+                    return mount.TryAim(line,bank==0 ? -1 : 1,0,out var bore) &&
+                        RidgeFlightSweep.Terrain(bore,map,out _)==RidgeFlightSweep.TerrainResult.Clear;
+                }
+                return Aimed(Hull.Worker) && Aimed(Hull.Heavy);
+            }
+            return Clear(near) && Clear(flank);
+        }
+
+        // Deliberately corrupt a detached copy. A checkpoint cannot
+        // resurrect a destroyed crown or disclose an unwitnessed loss.
+        internal byte[] InvalidCrownState(int seat,int id,bool disclose)
+        {
+            var copy=RestoreState(SaveState(),Scale);
+            ulong bit=1UL<<id;
+            if(disclose)
+            {
+                var report=copy.TravelFor(seat);
+                copy.reports[seat]=report.WithClearings(report.ClearedMask|bit);
+            }
+            else
+            {
+                var map=copy.CurrentPassages;
+                copy.physicalSpans=map.WithClearings(map.ClearedMask&~bit);
+            }
+            return copy.SaveState();
+        }
+
         internal int AtScreen(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
         {
             int direction=bank==0 ? -1 : 1;
@@ -138,6 +185,109 @@ namespace Crossing
     }
     public static partial class DuelChecks
     {
+        // Destroy one fixed screen, leaving the underlying rock. Isolate
+        // the effect at the outer fringe from an adjacent, continuous roof.
+        private static void EdgeLoss(RidgeConfig settings,int bank,bool roof)
+        {
+            var game=Match(settings);
+            Scenario.Audience(game);
+            const int depth=1900;
+            int rival=1-bank,range=settings.Reach(Hull.Patrol);
+            var map=game.View(bank).Layout;
+            var cleared=new RidgeMap?[RidgeFeature.Fixed];
+            bool Clear(Duel.WoodlandFace face)
+            {
+                var tip=face.At(depth);
+                var station=face.At(range);
+                var lip=RidgeFeature.Point(map,face.Id,station.X,station.Y);
+                if(!game.OpenProjectStand(Hull.Scout,tip.X,tip.Y) ||
+                    !game.OpenProjectStand(Hull.Patrol,station.X,station.Y) ||
+                    !roof && !game.OpenProjectStand(Hull.Worker,tip.X,tip.Y) ||
+                    !map.FireLine(station.X,station.Y,lip.X,lip.Y) ||
+                    !map.FireLine(station.X,station.Y,tip.X,tip.Y) ||
+                    map.WoodedEdge(settings.EdgeDepth,tip.X,tip.Y,id=>id!=face.Id)>=0 ||
+                    map.Overhead(tip.X,tip.Y)!=(roof ? RidgeMap.Canopy.Continuous : RidgeMap.Canopy.Patchy)) return false;
+                var after=cleared[face.Id]??=map.WithClearings(map.ClearedMask|1UL<<face.Id);
+                return (after.Overhead(tip.X,tip.Y)!=RidgeMap.Canopy.Open)==roof;
+            }
+            var lane=game.ScreenFace(bank,Clear);
+            int agent=game.AtScreen(bank,bank,Hull.Scout,depth,0,lane:lane);
+            int shooter=game.AtScreen(bank,rival,Hull.Patrol,range,0,lane:lane);
+            var p=map.Cover(bank,lane.Id%RidgeFeature.PerBank);
+            var edge=lane.At(depth);
+            bool Hidden()=>ShelterPacket(game,rival).ReportedContact(agent)==null;
+            var attack=new Directive(Maneuver.Attack,shooter,agent);
+            Require(Hidden() && Actor(game,bank,agent).Concealed && !game.Apply(rival,attack),"Concealment bypass");
+            var clear=new Directive(Maneuver.ClearSite,shooter,lane.Id);
+            Require(game.Apply(rival,clear) && !game.Apply(bank,clear),"Illegal clear authority");
+            game.Step();
+            Require(!game.Apply(rival,clear),"Second clear accepted");
+            var restored=Duel.RestoreState(game.SaveState(),game.Scale);
+            var frozen=game.WatchReports(false);
+            foreach(int seat in new[]{bank,rival})
+            foreach(var view in new[]{game.View(seat),ShelterPacket(game,seat),restored.View(seat),frozen[seat+1]})
+            {
+                var terrain=view.Layout;
+                Require(view.Features[lane.Id].Health==0 && !terrain.Cleared(lane.Id) && terrain.Blocked(p.X,p.Y) &&
+                    !terrain.FireLine(edge.X,edge.Y,p.X,p.Y) && !terrain.WoodlandSight(edge.X,edge.Y,p.X,p.Y),
+                    "Tree loss removed stone, its collision or ground fire obstruction");
+                Require(terrain.WoodedEdge(settings.EdgeDepth,edge.X,edge.Y,_=>true)<0 &&
+                    (terrain.Overhead(edge.X,edge.Y)!=RidgeMap.Canopy.Open)==roof &&
+                    (seat==bank ? view.ReportedContact(agent)!.Concealed==roof : (view.ReportedContact(agent)==null)==roof),
+                    $"Wrong retained cover after loss of screen {lane.Id}, bank {bank}, viewer {seat}, adjacent canopy {roof}");
+            }
+            Require(Hidden()==roof && game.Apply(rival,attack)!=roof,
+                $"Wrong scout disclosure after loss of screen {lane.Id}, bank {bank}, adjacent canopy {roof}");
+            if(!roof) RememberScreen(settings,bank,lane,edge,range);
+        }
+
+        // Keep the same physical strike off the other seat's sight.
+        // Its observer arrives later, then withdraws into fog again.
+        private static void RememberScreen(RidgeConfig settings,int bank,Duel.WoodlandFace lane,(int X,int Y) edge,int range)
+        {
+            var game=Match(settings);
+            Scenario.Audience(game);
+            int rival=1-bank,id=lane.Id;
+            int shooter=game.AtScreen(bank,rival,Hull.Patrol,range,0,lane:lane);
+            var observer=Own(game,bank,Hull.Worker);
+            game.SetObserverFixture(observer.Id,edge);
+            game.Step();
+            var intact=ShelterPacket(game,bank);
+            Require(intact.Features[id].Seen && intact.Features[id].Health>0,"Unseen initial screen");
+            game.SetObserverFixture(observer.Id,(observer.X,observer.Y));
+            game.Step();
+            var before=ShelterPacket(game,bank);
+            Require(!before.Features[id].Seen && before.Features[id].Health==intact.Features[id].Health,
+                "Screen still visible after withdrawal");
+            Order(game,rival,Maneuver.ClearSite,shooter,id);
+            game.Step();
+            var hidden=ShelterPacket(game,bank);
+            var frozen=game.WatchReports(false);
+            Require(frozen[bank+1].Layout.ClearedMask==before.Layout.ClearedMask &&
+                frozen[rival+1].Features[id].Health==0 && !hidden.Features[id].Seen && hidden.Features[id].Health==before.Features[id].Health &&
+                hidden.Layout.ClearedMask==before.Layout.ClearedMask &&
+                hidden.Layout.Overhead(edge.X,edge.Y)==RidgeMap.Canopy.Patchy &&
+                ShelterPacket(game,rival).Features[id].Health==0,"Unseen crown loss leaked");
+            foreach(bool disclose in new[]{true,false})
+            {
+                var bad=game.InvalidCrownState(bank,id,disclose);
+                RejectRecording(()=>Duel.RestoreState(bad,game.Scale),"inconsistent saved screen");
+            }
+            game.SetObserverFixture(observer.Id,edge);
+            game.Step();
+            var known=ShelterPacket(game,bank);
+            var updated=game.WatchReports(false)[bank+1];
+            Require(updated.Features[id].Seen && updated.Features[id].Health==0 &&
+                updated.Layout.Overhead(edge.X,edge.Y)==RidgeMap.Canopy.Open && known.Features[id].Seen && known.Features[id].Health==0 &&
+                known.Layout.Overhead(edge.X,edge.Y)==RidgeMap.Canopy.Open,"Observed crown loss missed");
+            game.SetObserverFixture(observer.Id,(observer.X,observer.Y));
+            game.Step();
+            var saved=Duel.RestoreState(game.SaveState(),game.Scale);
+            foreach(var report in new[]{ShelterPacket(game,bank),saved.View(bank),game.WatchReports(false)[bank+1]})
+                Require(!report.Features[id].Seen && report.Features[id].Health==0 &&
+                    report.Layout.Overhead(edge.X,edge.Y)==RidgeMap.Canopy.Open,"Last known crown loss forgotten");
+        }
+
         internal static void Woodland()
         {
             var settings=Preset((GridField("treeHealth"),5),(GridField("relayHealth"),5),
@@ -151,28 +301,22 @@ namespace Crossing
                     int tip=d.AtScreen(bank,bank,Hull.Worker,1900,0);
                     int gun=d.AtScreen(bank,rival,Hull.Patrol,flank?3500:300,9000);
                     var victim=Actor(d,bank,tip);
+                    var attack=d.View(rival);
+                    Require(attack.ReportedContact(tip) is {} seen &&
+                        RidgeTargeting.Shot(attack,Actor(d,rival,gun),seen).InReach,
+                        $"No disclosed woodland shot on bank {bank}, flank {flank}");
                     Order(d,rival,Maneuver.Attack,gun,tip);
                     d.Step();
+                    Require(d.View(rival).Events.Any(e=>e.Source==gun && e.Phase==RidgeEventPhase.Launch),
+                        $"No woodland launch on bank {bank}, flank {flank}");
                     var hit=CompleteGuardStrike(d,rival,gun,tip);
                     int raw=settings.Shot(Hull.Patrol,Hull.Worker,25);
                     int scaled=flank?raw:(raw*80+50)/100;
                     Require(hit.Damage==scaled && Actor(d,bank,tip).Health==victim.Health-scaled &&
                         ShelterPacket(d,rival).Events.Single(q=>q.Target==tip).Damage==scaled,"Soft edge failed side test");
                 }
-                var edge=Match(settings);
-                int agent=edge.AtScreen(bank,bank,Hull.Scout,1900,0);
-                int shooter=edge.AtScreen(bank,rival,Hull.Patrol,300,9000);
-                var map=edge.View(bank).Layout;
-                int id=edge.ScreenFace(bank).Id;
-                var p=map.Cover(bank,id%RidgeFeature.PerBank);
-                bool Hidden()=>ShelterPacket(edge,rival).Units.All(c=>c.Id!=agent);
-                Require(Hidden() && Actor(edge,bank,agent).Concealed &&
-                    !edge.Apply(rival,new Directive(Maneuver.Attack,shooter,agent)),"Concealment bypass");
-                var clear=new Directive(Maneuver.ClearSite,shooter,id);
-                Require(edge.Apply(rival,clear) && !edge.Apply(bank,clear),"Illegal clear authority");
-                edge.Step();
-                Require(!Hidden() && !Actor(edge,bank,agent).Concealed && edge.View(bank).Features[id].Health==0 &&
-                    map.Blocked(p.X,p.Y) && !edge.Apply(rival,clear),"Tree loss removed rock, contact or legal order guard");
+                EdgeLoss(settings,bank,false);
+                EdgeLoss(settings,bank,true);
                 var relay=Match(settings);
                 int node=RidgeFeature.Service(bank);
                 const int range=7000;

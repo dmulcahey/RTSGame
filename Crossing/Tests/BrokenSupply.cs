@@ -6,59 +6,78 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // Fixed permit boxes can block the actual outer face of a depot.
-        // Place the completed depot on a surveyed lot in another sector.
+        // Select the depot, courier face and two Heavy stands together.
+        // A foundation alone need not have a clear delivery lane beside it.
         internal const int SupplySector=40000;
-        internal int SupplyPost(int seat,int home)
+        internal (int Yard,int Gun,(int X,int Y) Attack) StageDepotSupply(int seat,int home,int courier)
         {
             var hq=Find(home)!;
+            var worker=Find(courier)!;
             var map=CurrentPassages;
             int inward=BankOf(seat)==0 ? 1 : -1;
-            const int pitch=RidgeMap.ReliefPitch;
-            // The valley can run between the base and the main channel.
-            // Survey both flanks, retaining the required lateral separation.
+            const int pitch=RidgeMap.ReliefPitch,leg=7300;
+            int spacing=2*Scale.Gap(Hull.Worker,Hull.Heavy);
+            var doors=Enumerable.Range(0,RidgeSite.Faces).Select(SiteOf(hq).Approach)
+                .Where(p=>RidgeOpen(worker,p.X,p.Y) && map.Visible(p.X,p.Y,hq.MapX,hq.MapY)).ToArray();
+            int lots=0,lanes=0;
             foreach(int side in new[]{inward,-inward})
             for(int dx=SupplySector+pitch;dx<=2*SupplySector;dx+=pitch)
-            for(int i=0;i<=2*(SupplySector/pitch);i++)
+            for(int i=0;i<=2*(dx/pitch);i++)
             {
                 int x=hq.MapX+side*dx,y=hq.MapY+((i+1)/2)*(i%2==0 ? pitch : -pitch);
                 var site=new RidgeSite(0,seat,Hull.Depot,x,y,scale:Scale,bank:BankOf(seat));
                 if(!map.Fits(site) || units.Exists(u=>u.Health>0 && OnFootprint(layout,site,
                     sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY)))continue;
-                return StageLandmarkActor(seat,Hull.Depot,x,y);
+                lots++;
+                var built=map.WithSites(map.Structures.Append(site).ToArray(),map.Supports);
+                bool Stand(int a,int b)=>OpenProjectStand(Hull.Heavy,a,b) &&
+                    RidgeConvoy.Fits(built,Hull.Heavy,a,b);
+                var target=RidgeBody.From(Hull.Depot,x,y,0,0,0,sides[seat],Scale);
+                foreach(var p in Enumerable.Range(0,RidgeSite.Faces).Select(site.Approach)
+                    .OrderBy(p=>Distance2(hq,p.X,p.Y)))
+                {
+                    if(!RidgeOpen(worker,p.X,p.Y) || !RidgeConvoy.Fits(built,Hull.Worker,p.X,p.Y) ||
+                        !built.Visible(p.X,p.Y,x,y))continue;
+                    var wall=site.Nearest(p.X,p.Y);
+                    int nx=Math.Sign(p.X-wall.X),ny=Math.Sign(p.Y-wall.Y);
+                    int ax=p.X+nx*spacing,ay=p.Y+ny*spacing;
+                    if(!Stand(ax,ay) || !RidgeBody.Point(ax,ay).To(target).Within(built,Config.Reach(Hull.Heavy)) ||
+                        !built.FireLine(p.X,p.Y,ax,ay))continue;
+                    // Keep the ambusher off the delivery lane. Search both
+                    // directions along the frontage, outside the depot wall.
+                    foreach(int run in new[]{leg,-leg})
+                    {
+                        int gx=ax+ny*run,gy=ay-nx*run;
+                        if(!Stand(gx,gy) || !built.FireLine(gx,gy,ax,ay) || !map.FireLine(gx,gy,ax,ay) ||
+                            !RidgeConvoy.Clear(built,Hull.Worker,p.X,p.Y,gx,gy))continue;
+                        // The shot removes the depot. A surviving courier may
+                        // need to turn around terrain on the longer trip home.
+                        lanes++;
+                        if(!doors.Any(q=>RidgeConvoy.Plan(map,Hull.Worker,gx,gy,q.X,q.Y)!=null))continue;
+                        int yard=StageLandmarkActor(seat,Hull.Depot,x,y);
+                        int gun=StageLandmarkActor(seat,Hull.Heavy,gx,gy);
+                        StageEmptyMagazine(gun);
+                        StageReach(courier,p);
+                        if(!RepairReach(worker,Find(yard)!))throw new InvalidOperationException("Depot pickup beyond reach");
+                        return (yard,gun,(ax,ay));
+                    }
+                }
             }
-            throw new InvalidOperationException($"No legal remote depot for {seat} on {layout.Code}.");
+            throw new InvalidOperationException($"No remote supply lane with a firing line and HQ return on {map.Code} bank {seat}: {lots} foundations, {lanes} lanes, {doors.Length} doors.");
         }
 
-        // Use the producer's real opening and an unoccupied delivery leg.
-        // No actor is relocated once the crew starts its paid assignment.
-        internal void StageDepotSupply(int depot,int courier,int gun)
+        internal int StageSupplyAmbush(int yard,(int X,int Y) attack)
         {
-            var worker=Find(courier)!;
-            var heavy=Find(gun)!;
-            var yard=Find(depot)!;
-            var site=SiteOf(yard);
-            var map=CurrentPassages;
-            const int leg=7300;
-            // Keep the attacker beside, never across the courier's path.
-            var attack=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>site.ExitAt(i,3500))
-                .First(a=>OpenProjectStand(Hull.Heavy,a.X,a.Y));
-            foreach(var p in site.WorkFrontage(map).OrderBy(p=>Math.Abs(p.X-attack.X)+Math.Abs(p.Y-attack.Y)))
-            {
-                if(!RidgeOpen(worker,p.X,p.Y) || !map.Visible(p.X,p.Y,site.X,site.Y) ||
-                    TargetOverlap(Hull.Worker,p.X,p.Y,Hull.Heavy,attack.X,attack.Y,Scale))continue;
-                var wall=site.Nearest(p.X,p.Y);
-                int x=p.X+(p.X==wall.X ? Math.Sign(p.X-attack.X)*leg : 0);
-                int y=p.Y+(p.Y==wall.Y ? Math.Sign(p.Y-attack.Y)*leg : 0);
-                long dx=x-attack.X,dy=y-attack.Y;
-                if((x,y)==p || dx*dx+dy*dy>(long)Config.Reach(Hull.Heavy)*Config.Reach(Hull.Heavy) ||
-                    !RidgeOpen(heavy,x,y) || !RidgeConvoy.Clear(map,Hull.Worker,p.X,p.Y,x,y))continue;
-                StageReach(gun,(x,y));
-                StageReach(courier,p);
-                if(!RepairReach(worker,yard))throw new InvalidOperationException("Depot pickup beyond reach");
-                return;
-            }
-            throw new InvalidOperationException($"No legal depot pickup on {map.Code} bank {worker.Seat}.");
+            var post=Find(yard)!;
+            int foe=1-post.Seat;
+            int id=StageLandmarkActor(foe,Hull.Heavy,attack.X,attack.Y);
+            // Check the occupied world for the wall, and the attacker's
+            // actual sensor and firing solution before issuing its order.
+            if(CurrentPassages.FireLine(attack.X,attack.Y,2*post.MapX-attack.X,2*post.MapY-attack.Y))
+                throw new InvalidOperationException($"Transparent depot {yard} from {attack}");
+            if(!RidgeVisible(foe,post) || !InFireRange(Find(id)!,post))
+                throw new InvalidOperationException($"No Heavy shot at depot {yard} from {attack}");
+            return id;
         }
     }
 
@@ -76,33 +95,39 @@ namespace Crossing
                     (GridField("packTicks"),6),(GridField("magazine"),4));
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,RidgeMap.Generate(68231));
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Supply readiness");
-                int worker=Own(d,seat,Hull.Worker).Id, gun=d.EmptyGun(seat);
-                int hq=Own(d,seat,Hull.Base).Id, yard=d.SupplyPost(seat,hq);
+                int worker=Own(d,seat,Hull.Worker).Id,hq=Own(d,seat,Hull.Base).Id;
+                var (yard,gun,attack)=d.StageDepotSupply(seat,hq,worker);
+                Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Hold);
                 var source=Actor(d,seat,yard);
                 var receiving=Actor(d,seat,hq);
-                d.StageDepotSupply(yard,worker,gun);
                 Contact Crew()=>Actor(d,seat,worker);
                 Contact Battery()=>Actor(d,seat,gun);
                 var cost=d.Config.PackCost;
                 var paid=d.Config.StartAlloy-cost;
                 Order(d,seat,Maneuver.Duty,worker,(int)Duty.Service);
-                Until(d,2*Duel.Rate,()=>Crew().AmmoPack==4,"The inland depot did not supply the post");
-                Require(d.View(seat).Stock==paid && Battery().Rounds==0,"Pre-delivery balance");
+                Until(d,Duel.Rate,()=>Crew().ResupplyId==gun,"Missing standing supply dispatch");
+                Require(d.HarvestSample(worker).Receiver==yard && Crew().AmmoPack==0 &&
+                    d.View(seat).Stock==paid,"Missing depot claim or pack debit");
+                Until(d,Duel.Rate,()=>Crew().AmmoPack==4,"The inland depot did not supply the post");
+                Require(d.View(seat).Stock==paid && Battery().Rounds==0 &&
+                    WorkLegTicks(d,seat,Crew())>0,"Pre-delivery balance or route");
                 // The new capacity leaves two rounds aboard after handoff.
                 Adjust(d,GridField("magazine"),2);
-                int enemy=d.StageSiege(yard);
+                int enemy=d.StageSupplyAmbush(yard,attack);
                 Order(d,foe,Maneuver.Stance,enemy,(int)FirePolicy.Hold);
                 d.DamagePost(yard,1);
                 Order(d,foe,Maneuver.Attack,enemy,yard);
                 d.Step();
-                Require(d.View(seat).Events.Any(e=>e.Target==yard && e.Lethal) &&
+                Require(d.View(seat).Events.Any(e=>e.Source==enemy && e.Target==yard && e.Lethal) &&
                     d.View(seat).Units.All(u=>u.Id!=yard),"Blast failed to remove the source");
                 Until(d,Duel.Rate,()=>Crew().Standby==Standby.Unsafe,"Automatic supply ignored danger");
+                Require(d.View(seat).ReportedContact(enemy)!=null,"Automatic service reacted to an unseen gun");
                 Require(Crew().AmmoPack==4 && Crew().Duty==Duty.Service && Battery().Rounds==0 &&
                     !d.Apply(seat,new Directive(Maneuver.Resupply,worker,yard)) &&
                     d.View(seat).Stock==paid,"Unsafe hold unloaded or refunded");
                 Order(d,seat,Maneuver.Resupply,worker,gun);
-                Require(Crew().Duty==Duty.Off,"Dispatch did not override the automatic hold");
+                Require(Crew().Duty==Duty.Off && WorkLegTicks(d,seat,Crew())>0,
+                    "Dispatch did not override the automatic hold with a real handoff route");
                 Until(d,8*Duel.Rate,()=>Battery().Rounds==2,"Manual handoff under threat");
                 Require(Crew().AmmoPack==2 && d.View(seat).Stock==paid,"Paid pack was duplicated or discarded");
                 Order(d,seat,Maneuver.Attack,gun,enemy);
@@ -116,6 +141,10 @@ namespace Crossing
                 Require(dx>Duel.SupplySector && Crew().AmmoPack==2 && Actor(d,seat,hq).AmmoPack==0,
                     "Fallback must be a real trip to another sector");
                 int limit=4*Duel.Rate*(dx+Math.Abs(receiving.Y-source.Y))/Crew().Speed;
+                var footprint=new RidgeSite(receiving);
+                var loaded=Crew();
+                Require(Enumerable.Range(0,RidgeSite.Faces).Any(i=>footprint.Approach(i)==(loaded.TargetX,loaded.TargetY)) &&
+                    WorkLegTicks(d,seat,loaded)<=limit,"Missing ordered return to an HQ face");
                 int start=d.Tick;
                 // Check progress once a simulated second on the long leg.
                 while(d.Winner<0 && d.Tick-start<limit && Crew().AmmoPack>0)
@@ -125,7 +154,6 @@ namespace Crossing
                 var returned=end.Units.Single(c=>c.Id==worker);
                 // The HQ's side doors can be over nine metres from its
                 // centre. Check two-axis reach from the actual wall.
-                var footprint=new RidgeSite(receiving);
                 var contact=footprint.Nearest(returned.X,returned.Y);
                 long fx=returned.X-contact.X,fy=returned.Y-contact.Y;
                 var returnedRounds=end.Units.Single(c=>c.Id==hq).AmmoPack;

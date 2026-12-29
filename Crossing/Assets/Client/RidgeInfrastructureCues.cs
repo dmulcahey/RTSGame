@@ -341,7 +341,7 @@ namespace Crossing
             {
                 int side = (i & 1) == 0 ? 1 : -1;
                 float f = i * .618034f % 1;
-                var point = bay.TransformPoint(ValleyWorks.RailContact(side, end, (i & 2) == 0 ? 1 : -1));
+                var point = bay.TransformPoint(ValleyWorks.RailContact(span, side, end, (i & 2) == 0 ? 1 : -1));
                 bool core = i < (end == 0 ? 4 : 2);
                 var velocity = core ? Vector3.up * .58f + across * (side * .11f) :
                     along * ((f - .5f) * 3) + Vector3.up * (.85f + f * 2.6f) + across * (side * (f + .52f));

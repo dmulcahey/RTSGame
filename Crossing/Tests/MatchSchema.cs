@@ -156,7 +156,7 @@ namespace Crossing
             // report before it reads it, including after a cold restore.
             // Bridge reachability is memoized from a survey and an observed rig pose.
             return owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent" &&
-                field is "waitingCarriers" or "bridgeAccess";
+                field is "waitingCarriers" or "bridgeAccess" or "districts";
         }
 
         private static string Name(Type type)
@@ -237,6 +237,12 @@ namespace Crossing
                 layer.FieldType!=typeof(RidgeMap.CutLayer) || map.GetField("woodCut",fields)?.FieldType!=wood)
                 throw new InvalidOperationException("Review woodland forecast ownership and lane persistence.");
             var ai=typeof(Duel).GetNestedType("RidgeOpponent",BindingFlags.NonPublic);
+            // The military search index is rebuilt from the legal roster
+            // and public survey before each decision. The ordered goals,
+            // sightings and failed-order ages still belong to the archive.
+            if(ai?.GetField("districts",fields) is not { IsPrivate:true, IsInitOnly:true } districts ||
+                districts.FieldType!=typeof(HashSet<(int,int)>))
+                throw new InvalidOperationException("Review the district index and opponent memory.");
             var bridgeMemo=ai?.GetField("bridgeAccess",fields);
             if(bridgeMemo==null || !bridgeMemo.IsPrivate || !bridgeMemo.IsInitOnly ||
                 !bridgeMemo.FieldType.IsSealed || !bridgeMemo.FieldType.IsNestedPrivate || bridgeMemo.FieldType.DeclaringType!=ai ||

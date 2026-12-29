@@ -570,6 +570,15 @@ namespace Crossing
                 int bite=Roll(key+8,1900,4300);
                 int slab=Roll(key+9,900,3000);
                 int Height(int fraction)=>Blend(bay,depth,fraction);
+                // For a signed distance from the limit, keep the original
+                // bearing outside the weathered bed. The positive branch
+                // meets it at the same slope. Beyond the limit the return
+                // still depends on how deeply the bed was eroded.
+                static int Inset(int distance,int band)
+                {
+                    if(band<=0 || distance>=band)return Math.Max(0,distance);
+                    return (int)((long)band*band/(2*band-distance));
+                }
                 int r=start,low=Height(core),high=low;
                 for(int i=1;i<=steps;i++)
                 {
@@ -602,11 +611,26 @@ namespace Crossing
                     int wear=Rib(f,arch,2490,1080);
                     int bendBack=Rib(f,ravine,1830,3230);
                     int wash=Blend(350,1600,wear)+Blend(0,1270,bendBack);
-                    int floor=Math.Clamp(back/2+wash+Blend(0,1140,wear)+Roll(sample+3,-350,390),530,6590);
-                    int crown=Math.Clamp((rise*3+6800+body/7)/4+Roll(sample+4,-300,260),
-                        floor+1270,10000-Blend(110,1580,wear));
+                    int fractureSlip=Roll(sample+3,-350,390);
+                    int weathered=back/2+wash+Blend(0,1140,wear)+fractureSlip;
+                    // The outer crest retains one bed beyond the core.
+                    // Dissolve the exposed tip back from the open sound,
+                    // preserving both its true relief and its break angle.
+                    const int bed=1270,shoal=530,divide=6590;
+                    int coreLine=Math.Clamp(weathered,shoal,divide);
+                    int split=Roll(sample+4,-300,260);
+                    int exposed=(rise*3+6800+body/7)/4+split;
+                    int limit=10000-Blend(110,1580,wear);
+                    int shoulder=Math.Min(bed+split,(limit-coreLine-bed)/2);
+                    int crown=Math.Max(coreLine+bed,limit-Inset(limit-exposed,shoulder));
                     int scour=Blend(0,13900,bendBack)+Blend(0,12700,wear);
-                    int inner=Blend(Math.Max(Height(floor),tie+pitch+scour),tie,join);
+                    // Clear both the shoal and the sheltered channel.
+                    // Roll the inside of the fold towards dry rock. Never
+                    // advance into the fairway to break up a straight edge.
+                    int bearing=Math.Max(Height(shoal),tie+pitch+scour);
+                    int free=Height(Math.Min(weathered,divide))-bearing;
+                    int roll=Math.Min(Height(bed+fractureSlip)-bay,(Height(crown)-bearing)/2);
+                    int inner=Blend(bearing+Inset(free,roll),tie,join);
                     int outer=Blend(Height(crown),top,join);
                     if(!last)
                     {

@@ -50,15 +50,24 @@ namespace Crossing
 
         // Measure from actual hulls and foundation faces. Visibility is evaluated
         // against the observer's geometry on orders and live geometry on arrival.
-        internal static bool CivicReach(RidgeMap map, Hull a, int x, int y, Hull b, int tx, int ty, int reach)
+        internal static bool CivicReach(RidgeMap map, in RidgeSite a, in RidgeSite b, int reach)
         {
-            var first = new RidgeSite(0, 0, a, x, y, scale:map.Scale);
-            var last = new RidgeSite(0, 0, b, tx, ty, scale:map.Scale);
-            bool site = RidgeDesigns.Building(a), targetSite = RidgeDesigns.Building(b);
-            long dx = Math.Max(0, Math.Abs((long)tx - x) - (site ? first.HalfX : 0) - (targetSite ? last.HalfX : 0));
-            long dy = Math.Max(0, Math.Abs((long)ty - y) - (site ? first.HalfY : 0) - (targetSite ? last.HalfY : 0));
-            long extent = reach + (site ? 0 : map.Scale.Radius(a)) + (targetSite ? 0 : map.Scale.Radius(b));
-            return dx * dx + dy * dy <= extent * extent && map.Visible(x, y, tx, ty);
+            bool site=RidgeDesigns.Building(a.Kind), target=RidgeDesigns.Building(b.Kind);
+            long dx=Math.Max(0,Math.Abs((long)b.X-a.X)-(site ? a.HalfX : 0)-(target ? b.HalfX : 0));
+            long dy=Math.Max(0,Math.Abs((long)b.Y-a.Y)-(site ? a.HalfY : 0)-(target ? b.HalfY : 0));
+            long extent=(long)reach+(site ? 0 : map.Scale.Radius(a.Kind))+(target ? 0 : map.Scale.Radius(b.Kind));
+            if(dx*dx+dy*dy>extent*extent) return false;
+            // The enclosing boxes are exact only at quarter turns. Keep
+            // the mobile service radius and test the actual oblique faces.
+            if(site && a.Heading%RidgeHeading.QuarterTurn!=0 || target && b.Heading%RidgeHeading.QuarterTurn!=0)
+            {
+                if(site && target)
+                {
+                    if(new RidgeBody(a).To(new RidgeBody(b)).Square>extent*extent) return false;
+                }
+                else if((site ? a.Distance(b.X,b.Y) : b.Distance(a.X,a.Y))>extent) return false;
+            }
+            return map.Visible(a.X,a.Y,b.X,b.Y);
         }
 
         internal static bool WardCover(DuelView v, Contact target)
@@ -66,8 +75,8 @@ namespace Crossing
             foreach (var ward in v.Units)
                 if (ward.Id != target.Id && ward.Kind == Hull.Ward && ward.Seat == target.Seat &&
                     ward.Health > 0 && ward.Detail.Deployed && ward.State == Work.Idle &&
-                    ward.Detail.Mode == FieldOp.Deploy && CivicReach(v.Layout, ward.Kind, ward.X, ward.Y,
-                        target.Kind, target.X, target.Y, v.Config.RelaySight)) return true;
+                    ward.Detail.Mode == FieldOp.Deploy && CivicReach(v.Layout,new RidgeSite(ward),
+                        new RidgeSite(target),v.Config.RelaySight)) return true;
             return false;
         }
 
@@ -116,7 +125,7 @@ namespace Crossing
                     return "Select an idle, empty operator";
                 return "";
             }
-            if (!CivicReach(v.Layout, actor.Kind, actor.X, actor.Y, other.Kind, other.X, other.Y, RampReach))
+            if (!CivicReach(v.Layout,new RidgeSite(actor),new RidgeSite(other),RampReach))
                 return "Move alongside with a clear approach";
             switch (op)
             {
@@ -150,8 +159,9 @@ namespace Crossing
         }
 
         private bool CivicClose(Unit a, Unit b, int reach) =>
-            RidgeActions.CivicReach(CurrentPassages, a.Kind, a.MapX, a.MapY,
-                b.Kind, b.MapX, b.MapY, reach);
+            RidgeActions.CivicReach(CurrentPassages,
+                new RidgeSite(a.Id,a.Seat,a.Kind,a.MapX,a.MapY,a.Heading,Scale),
+                new RidgeSite(b.Id,b.Seat,b.Kind,b.MapX,b.MapY,b.Heading,Scale),reach);
 
         private bool CivicOrder(Unit u, FieldOp op, int target)
         {

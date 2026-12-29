@@ -16,7 +16,7 @@ if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   [[ -f Native/WindowPointer.m ]] || { echo 'Missing native pointer source' >&2; exit 2; }
   [[ -f Native/ServerProcess.c ]] || { echo 'Missing native server launcher' >&2; exit 2; }
   [[ -f Native/PrivateMatch.c ]] || { echo 'Missing private match writer' >&2; exit 2; }
-  exec ./Tools/python.sh ../benchmark/isolation.py --resource managed --wait 600 ./Tools/pointer.sh "$@"
+  exec ./Tools/python.sh ../benchmark/isolation.py --resource managed --wait 5400 ./Tools/pointer.sh "$@"
 fi
 ./Tools/python.sh ../benchmark/isolation.py owned managed
 mkdir -p Assets/Plugins Builds/Tools

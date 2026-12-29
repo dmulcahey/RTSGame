@@ -260,13 +260,19 @@ def plan(root, source, *, design=None):
     # prefabs. Keep every literal match in scope, even if unseen in this view.
     transient = {}
     if source == VALLEY+'RidgeWorks.mat':
-        contract('Client/RidgeIndustry','"Valley/RidgeWorks"', 'sharedMesh = slab','sharedMaterial = works')
+        contract('Client/RidgeIndustry','"Valley/RidgeWorks"','sharedMesh = slab','sharedMaterial = works',compact=True)
         path = 'Crossing/Assets/Client/RidgeIndustry.cs'
-        slab = re.search(r'slab = plate.Bake\("([^"]+)"\)',code.get(path,''))
-        if slab:
-            transient[slab[1]] = path
-        else:
-            missing.add('unknown generated slab')
+        script = re.sub(r'//[^\n]*|/\*.*?\*/','',code.get(path,''),flags=re.S)
+        # STOP records runtime mesh names. A bake alone cannot establish that
+        # a generated support still reaches its renderer.
+        for role, producer in (('slab',r'plate'),('assay abutment',r'AssayBase\s*\([^()]*\)')):
+            bakes = re.findall(r'\b(\w+)\s*=\s*'+producer+r'\s*\.\s*Bake\s*\(\s*"([^"]+)"\s*\)',script)
+            if len(bakes)==1:
+                variable, label = bakes[0]
+                if label not in transient and re.search(r'\bsharedMesh\s*=\s*'+re.escape(variable)+r'\s*;',script):
+                    transient[label] = path
+                    continue
+            missing.add('unknown generated '+role)
         for path, text in code.items():
             for call in re.findall(r'RidgeKit\.Place\(([^;]+?[,]\s*works)\)',text):
                 for name in re.findall(r'"([a-zA-Z0-9_]+)"',call):

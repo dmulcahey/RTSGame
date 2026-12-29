@@ -1,9 +1,200 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        internal static bool LandingRelease(DuelView view)=>RidgeOpponent.LandingRelease(view);
+
+        private sealed partial class RidgeOpponent
+        {
+            // Deliberately stage conflicting targets on a real clear deck.
+            // Check both exact clearance and command acceptance independently.
+            private static bool StopSpacing(DuelView view)
+            {
+                var map=view.Layout;
+                int x=map.SpanX(0),y=map.SpanY(0);
+                int step=Math.Max(RidgeFormation.DefaultPitch,map.Scale.Gap(Hull.Patrol,Hull.Patrol));
+                Contact Patrol(int id,int from,Work state,int to)=>new Contact{
+                    Seat=view.Seat,Kind=Hull.Patrol,Id=id,State=state,
+                    X=x+from,Y=y,TargetX=x+to,TargetY=y };
+                var parked=Patrol(1,0,Work.Idle,0);
+                var arriving=Patrol(2,-2*step,Work.Move,-step/2);
+                var queued=Patrol(3,2*step,Work.Move,step/2);
+                using var stops=new PatrolStops(view,new[]{parked,arriving,queued});
+                if(!stops.Open(parked,x,y) || stops.Open(arriving,x+step-1,y) ||
+                    !stops.Open(arriving,x+step,y) || stops.Open(queued,x,y)) return false;
+                Directive proposed=default;
+                bool Offer(bool accept)=>stops.Offer(view,arriving,x,y,(seat,order)=>{
+                    proposed=order;
+                    return accept && seat==view.Seat && order.Action==Maneuver.March && order.Unit==arriving.Id;
+                });
+                if(Offer(false) || proposed.Unit!=arriving.Id ||
+                    !stops.Open(queued,proposed.X,proposed.Y) || !Offer(true)) return false;
+                // Nine stationary claims occupy the entire first ring, as
+                // happens when several ranks reach the same lookout.
+                var crowd=new Contact[10];
+                for(int i=0;i<9;i++)
+                    crowd[i]=new Contact { Id=i+10,Seat=view.Seat,Kind=Hull.Patrol,State=Work.Idle,
+                        X=x+(i%3-1)*step,Y=y+(i/3-1)*step };
+                crowd[9]=arriving;
+                using var dense=new PatrolStops(view,crowd);
+                Directive berth=default;
+                if(!dense.Offer(view,arriving,x,y,(seat,order)=>{berth=order;return true;}) ||
+                    berth.Unit!=arriving.Id || berth.Action!=Maneuver.March ||
+                    Math.Max(Math.Abs(berth.X-x),Math.Abs(berth.Y-y))!=2*step ||
+                    !RidgeConvoy.Clear(map,Hull.Patrol,x,y,berth.X,berth.Y) ||
+                    dense.Open(queued,berth.X,berth.Y)) return false;
+                long dx=proposed.X-x,dy=proposed.Y-y;
+                return dx*dx+dy*dy>=(long)step*step &&
+                    RidgeConvoy.Clear(map,Hull.Patrol,x,y,proposed.X,proposed.Y) &&
+                    stops.Open(arriving,proposed.X,proposed.Y) && !stops.Open(queued,proposed.X,proposed.Y);
+            }
+
+            // Flip the scoring order, change ranks and withdraw a crossing
+            // while a patrol follows a partial survey leg. Its previous goal
+            // can only commit it to a crossing still in the current pair.
+            private static bool ApproachCommitment(DuelView view)
+            {
+                int bank=view.BankOf(view.Seat),wing=RidgeMap.Upstream;
+                var map=view.Layout;
+                var a=map.BridgeAnchor(0,1-bank);
+                var b=map.BridgeAnchor(wing,1-bank);
+                var c=new Contact { Seat=view.Seat,Kind=Hull.Patrol,State=Work.Idle,
+                    X=(a.X+b.X)/2,Y=(a.Y+b.Y)/2 };
+                if(PatrolEntry(map,bank,c,0,0,wing)!=a || PatrolEntry(map,bank,c,1,0,wing)!=b ||
+                    PatrolEntry(map,bank,c,0,wing,0)!=a || PatrolEntry(map,bank,c,1,wing,0)!=b) return false;
+                c.State=Work.Move;
+                c.TargetX=(c.X+b.X)/2;
+                c.TargetY=(c.Y+b.Y)/2;
+                if(PatrolEntry(map,bank,c,0,0,wing)!=b || PatrolEntry(map,bank,c,0,0,-1)!=a) return false;
+                c.TargetX=a.X; c.TargetY=a.Y;
+                if(PatrolEntry(map,bank,c,1,wing,0)!=a || PatrolEntry(map,bank,c,1,wing,-1)!=b) return false;
+                c.State=Work.Idle;
+                return PatrolEntry(map,bank,c,1,0,wing)==b;
+            }
+
+            // Deliberate report transitions. A distant observer can confirm
+            // our survey, never authorize chasing a different or vanished actor.
+            private static bool SiteApproachControls(DuelView view)
+            {
+                int seat=1-view.Seat;
+                var p=view.Layout.BridgeAnchor(RidgeMap.Upstream,view.BankOf(seat));
+                var site=new RidgeSite(17,seat,Hull.Tower,p.X,p.Y,scale:view.Layout.Scale);
+                var c=new Contact(view.Layout.Scale) { Id=1,Seat=view.Seat,Kind=Hull.Patrol,AttackId=-1,
+                    X=view.Layout.SpanX(0),Y=view.Layout.SpanY(0),Health=1,Reach=view.Config.Reach(Hull.Patrol) };
+                var foe=new Contact(view.Layout.Scale) { Id=site.Id,Seat=seat,Kind=site.Kind,X=site.X,Y=site.Y,Health=1 };
+                bool Approach()=>ApproachSite(view,c,site,false,foe,true);
+                if(!Approach() || ApproachSite(view,c,site,false,foe,false) ||
+                    ApproachSite(view,c,null,false,foe,true)) return false;
+                foe.Id++;
+                if(Approach()) return false;
+                foe.Id=site.Id;
+                foe.X++;
+                if(Approach()) return false;
+                foe.X=site.X;
+                foe.Kind=Hull.Patrol;
+                if(Approach()) return false;
+                // A real defender has a different identity. Its appearance
+                // on the surveyed frontage can preserve a distant march,
+                // never a hidden shot, tactical override or unrelated chase.
+                foe.Id++;
+                foe.X=site.X+site.HalfX+RidgeAdvance.Sight(view,c.Kind);
+                if(!Approach() || ApproachSite(view,c,site,false,foe,false) ||
+                    ApproachSite(view,c,null,false,foe,true)) return false;
+                foe.X++;
+                if(Approach()) return false;
+                foe.X--;
+                foe.Seat=view.Seat;
+                if(Approach()) return false;
+                foe.Seat=seat;
+                c.Fire=FirePolicy.Hold;
+                if(Approach()) return false;
+                c.Fire=FirePolicy.Free;
+                c.EscortId=foe.Id;
+                if(Approach()) return false;
+                c.EscortId=0;
+                foe.Kind=Hull.Skimmer;
+                if(Approach()) return false;
+                foe.Id=site.Id;
+                foe.X=site.X;
+                foe.Kind=site.Kind;
+                c.RouteHeld=true;
+                if(Approach()) return false;
+                c.RouteHeld=false;
+                c.State=Work.Attack;
+                c.AttackId=foe.Id;
+                bool Keep()=>KeepSiteAttack(view,c,foe);
+                if(Approach() || !Keep() || KeepSiteAttack(view,c,null)) return false;
+                // The normal ranker must still break off for a closer gun.
+                var threat=new Contact(view.Layout.Scale) { Id=site.Id+1,Seat=seat,Kind=Hull.Heavy,
+                    X=c.X+view.Layout.Scale.Gap(Hull.Patrol,Hull.Heavy),Y=c.Y,Health=1 };
+                using var rank=new FireSearch();
+                var priority=rank.Target(c,new[]{foe,threat},false,view);
+                if(priority!=threat || KeepSiteAttack(view,c,priority)) return false;
+                c.Fire=FirePolicy.Hold;
+                if(Keep()) return false;
+                c.Fire=FirePolicy.Free;
+                foe.Id++;
+                if(Keep()) return false;
+                foe.Id=site.Id;
+                foe.Health=0;
+                if(Keep()) return false;
+                foe.Health=1;
+                foe.Seat=view.Seat;
+                if(Keep()) return false;
+                foe.Seat=seat;
+                if(!Keep()) return false;
+                c.State=Work.Idle;
+                if(Keep()) return false;
+                c.AttackId=-1;
+                foe.Health=0;
+                if(Approach()) return false;
+                foe.Health=1;
+                var captured=new RidgeSite(site.Id,view.Seat,site.Kind,p.X,p.Y,scale:view.Layout.Scale);
+                if(ApproachSite(view,c,captured,true,null,false)) return false;
+                // A remembered building gives a march destination only.
+                // Losing the report as well must withdraw that destination.
+                return Approach() && !ApproachSite(view,c,site,false,null,false) &&
+                    ApproachSite(view,c,site,true,null,false) && !ApproachSite(view,c,null,true,null,false);
+            }
+
+            // Probe both sides of the arrival threshold on the real survey.
+            // Alter only the local contact, never the controller or map.
+            internal static bool LandingRelease(DuelView view)
+            {
+                if(!StopSpacing(view) || !ApproachCommitment(view) || !SiteApproachControls(view)) return false;
+                int bank=view.BankOf(view.Seat),dir=bank==0 ? 1 : -1;
+                var map=view.Layout;
+                var exit=map.BridgeAnchor(0,1-bank);
+                int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
+                var c=new Contact { Seat=view.Seat,Kind=Hull.Patrol,State=Work.Move,
+                    X=exit.X-2*dir*gap,Y=exit.Y,TargetX=exit.X,TargetY=exit.Y };
+                if(!CrossingMarch(view,c,bank,out bool leaving) || leaving ||
+                    !DeckLeg(view,c,bank,out var leg) || leg!=(exit.X+dir*gap,exit.Y)) return false;
+                c.X=exit.X-dir*gap;
+                if(!CrossingMarch(view,c,bank,out leaving) || !leaving) return false;
+                c.TargetX=leg.X;
+                if(!CrossingMarch(view,c,bank,out leaving) || leaving) return false;
+                c.X=exit.X;
+                if(!CrossingMarch(view,c,bank,out leaving) || !leaving) return false;
+                c.TargetY++;
+                if(CrossingMarch(view,c,bank,out _)) return false;
+                // A granted inland route can still have a corner on
+                // the deck. Keep it, but let an idle patrol move on.
+                c.X=exit.X-dir*gap;
+                c.TargetX=exit.X+2*dir*gap;
+                c.TargetY=exit.Y;
+                if(!DeckLeg(view,c,bank,out leg) || leg!=(c.TargetX,c.TargetY)) return false;
+                c.State=Work.Idle;
+                return DeckLeg(view,c,bank,out leg) && leg==exit;
+            }
+        }
+    }
+
     public static partial class DuelChecks
     {
         private static int Separation(Contact a, Contact b) =>
@@ -306,36 +497,128 @@ namespace Crossing
 
         private static void RidgeOpponent()
         {
-            foreach (int seat in new[] { 0, 1 })
+            // An occupied survey with both approaches in reach of the
+            // normal forces. Neither controller receives the opposing draw.
+            Require(RidgeMap.TryRollBoard(615,false,RidgeConfig.Standard.CoverCount,null,out var map),
+                "Opponent survey refused in the paired lobby");
+            int draw=RidgeMap.PairedDrawCount-1;
+            Duel Start(int seat,int assignment)
             {
-                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, solo: true, freePlacement:false);
-                Require(d.Apply(1 - seat, Ready), "Human ready for solo");
-                int previous = d.View(seat).Stock;
-                int openingId = d.View(seat).Units.Max(c => c.Id);
-                bool loaded = false, deposited = false, recruited = false, fought = false;
-                for (int i = 0; i < 36000 && d.Winner < 0; i++)
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,solo:true,
+                    survey:map,deployments:assignment);
+                Require(game.Apply(1-seat,Ready),"Human ready for solo");
+                return game;
+            }
+            foreach(int seat in new[] { 1, 0 })
+            {
+                var twin=Start(seat,draw-(seat==0 ? RidgeMap.StartsPerBank : 1));
+                var d=Start(seat,draw);
+                var journal=d.Recording ?? throw new InvalidOperationException("Solo needs a live recording");
+                var alternate=twin.Recording ?? throw new InvalidOperationException("Missing the hidden draw");
+                var opening=d.View(seat);
+                Require(Duel.LandingRelease(opening),"Crossing approach failed to release an arriving patrol");
+                Require(opening.Layout.FreePlacement && opening.Config.Fog &&
+                    d.View(1-seat).HomePad!=twin.View(1-seat).HomePad &&
+                    RidgeRoster.PairedReport(opening) &&
+                    ObservationBytes(opening).SequenceEqual(ObservationBytes(twin.View(seat))),
+                    "An unseen occupied district changed the opening report");
+                int openingId=opening.Units.Max(c=>c.Id);
+                bool loaded=false,deposited=false,recruited=false;
+                Contact? first=null;
+                int spotted=-1,lost=-1,line=-1,damage=-1,attack=-1;
+                var ourIds=new HashSet<int>();
+                var seenIds=new HashSet<int>();
+                // Event rows outlive the contact. Attribute impacts only
+                // to our own launches, never to incoming or unseen fire.
+                var launches=new HashSet<long>();
+                // Bound a stalled test by two legal traversals and an
+                // opening allowance. HQ separation can be several times
+                // shorter than the march around an impassable ridge.
+                // Neither controller receives this test-only estimate.
+                var own=Own(d,seat,Hull.Patrol);
+                var other=Own(d,1-seat,Hull.Patrol);
+                var path=RidgeConvoy.Plan(opening.Layout,own.Kind,own.X,own.Y,other.X,other.Y);
+                Require(path!=null && own.Speed>0,"Founding patrol has no physical route across the survey");
+                int march=checked((int)Math.Ceiling(RidgeStanding.RouteLength(own.X,own.Y,path!)*Rate/own.Speed));
+                int budget=checked(2*march+5*60*Rate);
+                int compare=30*Rate;
+                for(int i=0;i<budget && d.Winner<0;i++)
                 {
                     d.Think(seat);
                     d.Step();
-                    if (i % Rate != 0 && d.Winner < 0) continue;
-                    var v = d.View(seat);
-                    loaded |= v.Units.Any(c => c.Seat == seat && c.Cargo > 0);
-                    deposited |= v.Stock > previous;
-                    recruited |= v.Units.Any(c => c.Seat == seat && c.Id > openingId && RidgeStats.Mobile(c.Kind));
-                    fought |= v.Events.Any(e => e.Damage > 0 && (e.Source > 0 ||
-                        e.Phase == RidgeEventPhase.Impact && e.LaunchSerial > 0 && v.Events.Any(launch =>
-                            launch.Serial == e.LaunchSerial && launch.Phase == RidgeEventPhase.Launch && launch.Source > 0)));
-                    previous = v.Stock;
+                    if(i<compare)
+                    {
+                        twin.Think(seat);
+                        twin.Step();
+                        if(i+1==compare)
+                            Require(journal.InputCount==alternate.InputCount &&
+                                Enumerable.Range(0,journal.InputCount).All(k=>SameReceipt(journal.Input(k),alternate.Input(k))) &&
+                                d.OpponentBytes(seat).SequenceEqual(twin.OpponentBytes(seat)) &&
+                                ObservationBytes(d.View(seat)).SequenceEqual(ObservationBytes(twin.View(seat))),
+                                $"Hidden district changed seat {seat} orders before contact");
+                    }
+                    if(i%Rate!=0 && d.Winner<0) continue;
+                    var v=d.View(seat);
+                    loaded|=v.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Cargo>0);
+                    deposited|=v.Delivered>opening.Delivered;
+                    recruited|=v.Units.Any(c=>c.Seat==seat && c.Id>openingId && RidgeStats.Mobile(c.Kind));
+                    // Check the first sighting at each sample. Seeing a scout
+                    // briefly says nothing about our ability to hit the target.
+                    foreach(var c in v.Units)
+                    {
+                        if(c.Seat==seat)
+                        {
+                            ourIds.Add(c.Id);
+                            if(line<0 && c.Reach>0 && c.FiringAt>0 &&
+                                v.ReportedContact(c.FiringAt) is { } target && v.Hostile(target.Seat) &&
+                                RidgeTargeting.Shot(v,c,target).InReach) line=v.Tick;
+                        }
+                        else if(v.Hostile(c.Seat))
+                        {
+                            seenIds.Add(c.Id);
+                            if(first==null) { first=c; spotted=v.Tick; }
+                        }
+                    }
+                    if(first!=null && lost<0 && !first.SameSighting(v.ReportedContact(first.Id))) lost=v.Tick;
+                    if(damage<0)
+                        foreach(var e in v.Events)
+                        {
+                            if(e.Phase==RidgeEventPhase.Launch && ourIds.Contains(e.Source))
+                                launches.Add(e.Serial);
+                            if(e.Damage>0 && seenIds.Contains(e.Target) &&
+                                (ourIds.Contains(e.Source) || e.Phase==RidgeEventPhase.Impact &&
+                                 launches.Contains(e.LaunchSerial)))
+                            {
+                                damage=e.Tick;
+                                break;
+                            }
+                        }
                 }
-                Require(loaded && deposited && recruited && fought && d.Winner == seat &&
-                    !d.View(1 - seat).Units.Any(u => u.Seat != seat && !RidgeStats.Mobile(u.Kind) && u.BuildTicks == 0),
-                    $"Ridge AI {seat} tick {d.Tick}, result {d.Winner}, cargo {loaded}, paid {deposited}, recruit {recruited}, combat {fought}");
+                var last=d.View(seat);
+                for(int i=0;i<journal.InputCount;i++)
+                {
+                    var input=journal.Input(i);
+                    if(input.Origin==InputOrigin.Controller && input.Seat==seat &&
+                        input.Order.Action==Maneuver.Attack && input.Accepted)
+                    {
+                        attack=input.Tick;
+                        break;
+                    }
+                }
+                string result=$"Ridge AI {seat} {map.Code}/{draw} tick {d.Tick}/{budget}, result {d.Winner}, "+
+                    $"cargo {loaded}, paid {last.Delivered}, stock {last.Stock}, recruit {recruited}, "+
+                    $"first observed {first?.Kind} at {spotted}, first sight ended {lost}, "+
+                    $"accepted attack {attack}, firing line {line}, outgoing damage {damage}";
+                Console.WriteLine(result);
+                Require(loaded && deposited && recruited && spotted>=0 && attack>=0 && line>=0 &&
+                    damage>=0 && d.Winner==seat && !d.View(1-seat).Units.Any(u=>u.Seat!=seat &&
+                    !RidgeStats.Mobile(u.Kind) && u.BuildTicks==0),result);
                 int end = d.Tick;
                 d.Think(1 - seat);
                 d.Step();
                 Require(d.Tick == end && !d.Apply(seat, new Directive(Maneuver.Concede)) && d.Winner == seat,
                     "AI victory changed after the final volley");
-                Console.WriteLine($"PASS Ridge AI bank {seat} harvested, delivered, produced and won at simulation tick {d.Tick}");
+                Console.WriteLine($"PASS Ridge AI bank {seat} harvested, delivered, produced and won at tick {d.Tick}");
             }
         }
     }

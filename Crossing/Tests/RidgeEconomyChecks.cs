@@ -292,39 +292,91 @@ namespace Crossing
             int[] producers = { Own(d, 0, Hull.Base).Id, Own(d, 1, Hull.Base).Id };
             int remaining = d.Config.Capacity - d.Config.StartingWorkers - d.Config.StartingGuards - 1;
             int[] recruits = { remaining + 1, remaining };
+            // This is the population control. RidgeProduction covers holding
+            // and releasing a paid job at an occupied exit. Choose a real
+            // door and a clear outward march from the issuing seat's report.
+            ((int X, int Y) Door, (int X, int Y)[] Path) Lane(DuelView view, int producer)
+            {
+                var map = view.Layout;
+                var site = new RidgeSite(view.ReportedContact(producer)!, view.BankOf(view.Seat));
+                var parked = view.Units.Where(u => RidgeStats.Mobile(u.Kind)).Select(u =>
+                {
+                    int gap = map.Scale.Gap(Hull.Worker, u.Kind);
+                    return (L: u.X - gap, T: u.Y - gap, R: u.X + gap, B: u.Y + gap);
+                }).ToList();
+                bool Open((int X, int Y) p) => RidgeConvoy.Fits(map, Hull.Worker, p.X, p.Y) &&
+                    !parked.Any(b => p.X >= b.L && p.X <= b.R && p.Y >= b.T && p.Y <= b.B);
+                var doors = Enumerable.Range(0, RidgeSite.ExitCount)
+                    .Select(i => RidgeConvoy.Door(site, Hull.Worker, i)).Where(Open).ToArray();
+                int pitch = Math.Max(RidgeSite.StandPitch, map.Scale.Gap(Hull.Worker, Hull.Worker) + 1);
+                // Fill outer ranks first. On a wooded site the reachable
+                // assembly ground can be around a bend beyond the doors.
+                int radius = Math.Max(site.HalfX, site.HalfY) + RidgeHomestead.Radius;
+                for (int rank = radius / pitch; rank > 0; rank--)
+                for (int column = -rank; column < rank; column++)
+                foreach (var (u, v) in new[] { (rank, column), (-column, rank), (-rank, -column), (column, -rank) })
+                {
+                    var goal = site.ToWorld(u * pitch, v * pitch);
+                    if (!Open(goal)) continue;
+                    foreach (var door in doors.OrderBy(p => Battlefield.Length(p.X - goal.X, p.Y - goal.Y)))
+                    {
+                        var path = RidgeConvoy.Plan(map, Hull.Worker, door.X, door.Y, goal.X, goal.Y, parked);
+                        if (path != null && path.Count > 0 && RidgeStanding.RouteLength(door.X, door.Y, path) <= 2 * radius)
+                            return (door, path.ToArray());
+                    }
+                }
+                throw new InvalidOperationException($"No clear worker lane on {map.Code} for seat {view.Seat}");
+            }
+            var doors = new (int X, int Y)[producers.Length];
+            var paths = new (int X, int Y)[producers.Length][];
+            var children = new int[producers.Length];
             for (int i = 0; i < recruits[0]; i++)
             {
-                for (int seat = 0; seat < 2; seat++)
+                for (int seat = 0; seat < producers.Length; seat++)
                 {
                     if (i >= recruits[seat]) continue;
+                    var view = d.View(seat);
+                    (doors[seat], paths[seat]) = Lane(view, producers[seat]);
+                    Order(d, seat, Maneuver.Rally, producers[seat], doors[seat].X, doors[seat].Y);
                     Order(d, seat, Maneuver.Train, producers[seat], (int)Hull.Worker);
-                    if (i + 1 != recruits[seat]) continue;
                     int stock = d.View(seat).Stock;
-                    Require(!d.Apply(seat, new Directive(Maneuver.Train, producers[seat], (int)Hull.Worker)) &&
+                    Require(stock == view.Stock - d.Config.Price(Hull.Worker) && Actor(d, seat, producers[seat]).Queued == 1,
+                        $"Worker reservation or charge changed for seat {seat} recruit {i + 1}");
+                    if (i + 1 != recruits[seat]) continue;
+                    Require(stock >= d.Config.Price(Hull.Worker) &&
+                        !d.Apply(seat, new Directive(Maneuver.Train, producers[seat], (int)Hull.Worker)) &&
                         d.View(seat).Stock == stock, "Queued worker did not reserve the last population slot");
                 }
                 Until(d, d.Config.Duration(Hull.Worker) + 450, () =>
                     Actor(d, 0, producers[0]).Queued == 0 && Actor(d, 1, producers[1]).Queued == 0,
                     $"Full muster stalled at recruit {i + 1}");
-                // Orders for replacement IDs beyond the original 100 must
-                // still resolve by identity, including at the last free slot.
-                for (int seat = 0; seat < 2; seat++)
+
+                // Issue every march by the newly assigned ID, including the
+                // replacement IDs beyond 100 and the last free slot.
+                for (int seat = 0; seat < producers.Length; seat++)
                 {
                     if (i >= recruits[seat]) continue;
-                    var view = d.View(seat);
-                    var unit = view.Units.Where(c => c.Seat == seat).MaxBy(c => c.Id)!;
-                    if (unit.Id <= paired) continue;
-                    // A short step from the occupied door isolates individual command
-                    // authority from routing across the packed muster ranks.
-                    int step = view.Layout.Scale.Service(unit.Kind);
-                    var destination = new[] { (X:unit.X + step, Y:unit.Y), (X:unit.X - step, Y:unit.Y),
-                        (X:unit.X, Y:unit.Y + step), (X:unit.X, Y:unit.Y - step) }
-                        .First(p => d.OpenForStage(unit.Id, p.X, p.Y) &&
-                            RidgeConvoy.Clear(view.Layout, unit.Kind, unit.X, unit.Y, p.X, p.Y));
-                    Scenario.Order(d, seat, new Directive(Maneuver.March, unit.Id, destination.X, destination.Y,
-                        flags: OrderFlags.Direct | OrderFlags.Exact));
-                    Until(d, 600, () => At(Actor(d, seat, unit.Id), destination),
-                        $"Replacement {unit.Id} ignored its march from {(unit.X, unit.Y)} to {destination}");
+                    var unit = d.View(seat).Units.Where(c => c.Seat == seat).MaxBy(c => c.Id)!;
+                    Require(unit.Kind == Hull.Worker && At(unit, doors[seat]), $"Wrong recruit or exit for {unit.Id}");
+                    children[seat] = unit.Id;
+                }
+                for (int step = 0; step < Math.Max(paths[0].Length, paths[1].Length); step++)
+                {
+                    int travel = 0;
+                    for (int seat = 0; seat < producers.Length; seat++)
+                    {
+                        if (i >= recruits[seat] || step >= paths[seat].Length) continue;
+                        var goal = paths[seat][step];
+                        var march = new Directive(Maneuver.March, children[seat], goal.X, goal.Y,
+                            flags: OrderFlags.Direct | OrderFlags.Exact);
+                        Require(!d.Apply(1 - seat, march), $"Other seat commanded recruit {children[seat]}");
+                        Scenario.Order(d, seat, march);
+                        travel = Math.Max(travel, OrderedTravelTicks(d, seat, children[seat], goal));
+                    }
+                    bool Arrived(int seat) => i >= recruits[seat] || step >= paths[seat].Length ||
+                        At(Actor(d, seat, children[seat]), paths[seat][step]);
+                    Until(d, travel + Duel.Rate, () => Arrived(0) && Arrived(1),
+                        $"Muster march failed for {children[0]} or {children[1]} at turn {step}");
                 }
             }
             var roster = new[] { 0, 1 }.SelectMany(seat =>
@@ -333,6 +385,14 @@ namespace Crossing
                 roster.Select(u => u.Id).Distinct().Count() == roster.Length &&
                 roster.All(u => u.Id != lost) && roster.Count(u => u.Id > paired) >= 2,
                 "Missing, duplicate or recycled IDs at full muster");
+            for (int seat = 0; seat < producers.Length; seat++)
+            {
+                int expected = d.Config.StartAlloy - recruits[seat] * d.Config.Price(Hull.Worker);
+                Require(d.View(seat).Stock == expected && !d.Apply(seat,
+                    new Directive(Maneuver.Train, producers[seat], (int)Hull.Worker)) &&
+                    d.View(seat).Stock == expected && Actor(d, seat, producers[seat]).Queued == 0,
+                    $"Full roster accepted another payment or job for seat {seat}");
+            }
             var layouts = new[] { d.View(0).Layout, d.View(1).Layout };
             foreach (var u in roster)
             {
@@ -342,7 +402,10 @@ namespace Crossing
             }
             foreach (var u in roster)
                 Require(At(Actor(d, u.Seat, u.Id), (u.X, u.Y)), "Roster changed during individual orders");
-            Console.WriteLine($"PASS Ridge 100 simultaneous mobiles, paid capacity, casualty and stable IDs through {roster.Max(c => c.Id)}");
+            var history = d.Recording!.Capture();
+            Require(!history.Staged && history.Fork(d.Tick).SaveState().SequenceEqual(d.SaveState()),
+                "Full muster did not restore the occupied roster and orders");
+            Console.WriteLine($"PASS Ridge 100 simultaneous mobiles, paid capacity, casualty, owner commands and restore through ID {roster.Max(c => c.Id)}");
         }
     }
 }

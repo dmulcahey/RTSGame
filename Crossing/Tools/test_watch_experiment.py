@@ -202,14 +202,15 @@ class ExperimentTests(unittest.TestCase):
         source = watch.digest(replay)
         self.input.write_text(json.dumps(dict(version=1, issue="verify")))
         signature = "a"*64
+        survey = dict(BoardCode="88888888", SurveyStamp="0123456789ABCDEF")
 
         def receipt(applied, winner, solo=False):
             return dict(Tick=7, Applied=applied, fingerprint=signature if applied == 2 else "b"*64,
                         cursor=dict(tick=7, first=1, last=2, applied=applied, inputs=applied-1,
                                     sourceSha256=source, pov=0, actors={}),
                         original=dict(EndTick=7, InputCount=2, FinalFingerprint=signature,
-                                      Staged=False, arena="Ridge", Solo=solo),
-                        observations=dict(Tick=7, Winner=winner))
+                                      Staged=False, arena="Ridge", Solo=solo, **survey),
+                        observations=dict(Tick=7, Winner=winner, **survey))
 
         def bind(folder, request, digest, *_):
             plan = watch.stops.prepare(json.loads(request.read_bytes()), digest)
@@ -228,6 +229,15 @@ class ExperimentTests(unittest.TestCase):
                 watch.prepare_case(args, folder, source, None, known)
 
         with patch.object(positions, "run_batch") as inspect, patch.object(positions, "output") as output:
+            for part in ("original", "observations"):
+                incomplete = receipt(2, 0)
+                del incomplete[part]["SurveyStamp"]
+                with self.assertRaisesRegex(ValueError, "Malformed survey stamp"):
+                    attempt("missing-stamp-"+part, incomplete)
+            changed = receipt(2, 0)
+            changed["observations"]["SurveyStamp"] = "0123456689ABCDEE"  # Same folded label.
+            with self.assertRaisesRegex(ValueError, "Inconsistent replay survey"):
+                attempt("changed-geometry", changed)
             for dry in (True, False):
                 with self.assertRaisesRegex(ValueError, "finished multiplayer"):
                     attempt("unfinished"+str(dry), receipt(2, -1), dry=dry)

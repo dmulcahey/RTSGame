@@ -78,7 +78,7 @@ namespace Crossing
 
         // A change to the physical survey for identical public fields is
         // incompatible with every saved board, checkpoint and peer.
-        public const int Version = 34, LandFields = 64;
+        public const int Version = 35, LandFields = 64;
         // Public terrain and capacity determine the engineering survey.
         private const int Extension=LandFields+1;
         public const int Fields=Extension+1;
@@ -362,7 +362,8 @@ namespace Crossing
             // The public tile index remains immutable. Only this map's
             // known cuts affect its ordered sight and movement walls.
             ground=survey.ground;
-            terrain=sameCuts && survey.ClearedMask==cleared ? survey.terrain : ground.Resolve(this);
+            bool sameGroves=((survey.ClearedMask^cleared)>>RidgeFeature.Fixed)==0;
+            terrain=sameCuts && sameGroves ? survey.terrain : ground.Resolve(this);
             if(!sameCuts && terrain.AsSpan().SequenceEqual(survey.terrain)) terrain=survey.terrain;
             footprints=FreePlacement==survey.FreePlacement && Structures.SameStorage(survey.Structures)
                 ? survey.footprints : Footprints(0);
@@ -430,13 +431,6 @@ namespace Crossing
         private static (int X, int Y) At(int seat, int across, int z) =>
             (OriginX + BankSign(seat) * across, SouthY - z);
 
-
-        private int BasinStrip(int bank,int slot) =>
-            slot==0 ? 0 : (slot==1)==(D(bank,2)>0) ? -1 : 1;
-        // All three public slips and their approach woods belong to the
-        // return shore. They keep the same projected Y on old and new charts.
-        internal int RearStation(int bank,int slot) =>
-            SouthY-(13500+BasinStrip(bank,slot)*34500+D(bank,3+slot)*1150);
 
         private (int X,int Y) Facing(int seat,int across,int z) => At(seat,across,z+Station);
         private int Forward(int seat) => WildForward(seat);

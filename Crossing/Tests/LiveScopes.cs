@@ -40,8 +40,9 @@ namespace Crossing
 
         internal static void LiveScopes()
         {
-            var d=Match(solo:true);
-            int site=d.ExtraWorks(0), id=Own(d,0,Hull.Worker).Id;
+            var terms=Preset((GridField("startAlloy"),RidgeConfig.Standard.Price(Hull.Depot)));
+            var (d,site)=SiegePost(terms,0,solo:true);
+            int id=Own(d,0,Hull.Worker).Id;
             d.StageDoor(site,id);
             d.Step();
             var start=Actor(d,0,id);

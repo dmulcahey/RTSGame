@@ -277,22 +277,23 @@ namespace Crossing
                 Order(d,seat,Maneuver.Shelter,guard.Id,baseId);
                 Order(d,0,Maneuver.Pause,0);
                 var moving = Actor(d,seat,guard.Id);
-                double dx = moving.TargetX-guard.X, dy = moving.TargetY-guard.Y;
-                int minimum = (int)Math.Ceiling(Math.Sqrt(dx*dx+dy*dy)*Duel.Rate/v.Config.Speed(guard.Kind,v.Own));
+                // The route from the muster to the HQ can wind around whole inlets.
+                // Budget the issued march, then require actual admission and release.
+                int march = OrderedTravelTicks(d,seat,guard.Id,(moving.TargetX,moving.TargetY));
                 int start = d.Tick;
-                int budget = minimum*2+4*Duel.Rate;
+                int budget = checked(march*2+4*Duel.Rate);
                 for (int i=0; i<budget && d.IsWalkingToPost(guard.Id) && d.Winner<0; i++) d.Step();
                 var arrived = d.View(seat);
                 var actor = arrived.Units.FirstOrDefault(c=>c.Id==guard.Id);
                 Require(arrived.Residents.Any(r=>r.Id==guard.Id && r.Host==baseId) && actor==null,
-                    $"Opening guard {guard.Id} failed to reach post {baseId}, state={actor?.State}, pos={actor?.X},{actor?.Y}");
+                    $"Opening guard {guard.Id} failed to reach post {baseId}, march={march}, elapsed={arrived.Tick-start}, state={actor?.State}, pos={actor?.X},{actor?.Y}");
                 Order(d,seat,Maneuver.Evacuate,baseId,guard.Id);
                 d.Step();
                 var released = d.View(seat);
                 Require(released.Residents.Length==0 && released.Evacuated==1 &&
                     released.Units.Count(c=>c.Id==guard.Id && c.Kind==Hull.Patrol && c.Seat==seat)==1,
                     "Opening patrol failed to leave under its own identity");
-                Console.WriteLine($"Ridge shelter seat={seat} guard={guard.Id} host={baseId} min={minimum} elapsed={arrived.Tick-start} boarded={arrived.Tick} released={released.Tick}");
+                Console.WriteLine($"Ridge shelter seat={seat} guard={guard.Id} host={baseId} march={march} elapsed={arrived.Tick-start} boarded={arrived.Tick} released={released.Tick}");
             }
         }
 

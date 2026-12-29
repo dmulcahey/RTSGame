@@ -48,16 +48,19 @@ namespace Crossing
                 (GridField("alloyFronts"),1), (region,1), (rate,95), (GridField("rareRecovery"),145),
                 (GridField("Depot.ticks"),30), (GridField("Depot.hp"),30), (GridField("Worker.hp"),30),
                 (GridField("worksEnabled"),0),(GridField("Patrol.damage"),48), (GridField("guardVsBuilding"),100), (GridField("startingGuards"),1));
-            // Keep west near its fallback HQ. The first eastern opening is closer
-            // than a depot to the mine, so use the farthest legal eastern basin.
-            var mine=survey.Site(Mine(1));
-            int eastSlot=Enumerable.Range(0,survey.Slots(1)).OrderByDescending(i=>
+            // On a generated map the first slot need not be the nearest.
+            // Use the closest western HQ for diversion and a distant eastern
+            // HQ to keep the partial return at the commissioned depot.
+            long Distance(int bank,int slot)
             {
-                var p=survey.Pad(Candidate(1,i));
+                var p=survey.Pad(Candidate(bank,slot));
+                var mine=survey.Site(Mine(bank));
                 long dx=p.X-mine.X,dy=p.Y-mine.Y;
                 return dx*dx+dy*dy;
-            }).First();
-            var d=SupplyMatch(cfg,survey,eastSlot*RidgeMap.StartsPerBank);
+            }
+            int westSlot=Enumerable.Range(0,survey.Slots(0)).OrderBy(i=>Distance(0,i)).First();
+            int eastSlot=Enumerable.Range(0,survey.Slots(1)).OrderByDescending(i=>Distance(1,i)).First();
+            var d=SupplyMatch(cfg,survey,westSlot+eastSlot*RidgeMap.StartsPerBank);
             var map=d.View(0).Layout;
             int[] Crew(int s) => d.View(s).Units.Where(c=>c.Seat==s && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
             int[] west = Crew(0), east = Crew(1);
@@ -204,8 +207,14 @@ namespace Crossing
                     "Remote unload or disabled seam reassigned");
                 return true;
             }
+            // Keep the short-haul limit. Verify the assigned paths reach
+            // their receiving faces within it before waiting for payment.
+            const int limit=100*Duel.Rate;
+            Require(WorkLegTicks(d,0,Actor(d,0,west[2]))<=limit &&
+                WorkLegTicks(d,1,Actor(d,1,east[3]))<=limit,
+                $"Supply return exceeds the short-haul window on {map.Code}. {Dispatch(0,west[2])} {Dispatch(1,east[3])}");
             int westPaid=-1,eastPaid=-1;
-            Until(d,100*Duel.Rate,()=>{
+            Until(d,limit,()=>{
                 if(westPaid<0 && Arrived(0,west[2],home,61)) westPaid=d.Tick;
                 if(eastPaid<0 && Arrived(1,east[3],eastern,39)) eastPaid=d.Tick;
                 // 57.95 + 61 * 1.35 = 140.30. East receives only 39 * 1.35 = 52.65.

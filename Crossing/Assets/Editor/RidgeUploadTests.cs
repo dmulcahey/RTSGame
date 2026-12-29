@@ -846,7 +846,8 @@ namespace Crossing.Editor
 
                 using var commands=new CommandBuffer { name="Shroud hidden depth and return" };
                 Color32[] Draw(bool reverse,float z,Color bottom,int detail,bool recalled=false,
-                               bool opening=false,Texture2D? sky=null,float? strategicHeight=null,float? commandHeight=null)
+                               bool opening=false,Texture2D? sky=null,float? strategicHeight=null,float? commandHeight=null,
+                               bool yard=false)
                 {
                     var mask=sight.GetPixelData<byte>(0);
                     var depth=opaque.GetPixelData<float>(0);
@@ -868,14 +869,15 @@ namespace Crossing.Editor
                     // and x=+1.3125 for z=.75 in the west-facing control.
                     // The strategic control holds the same XZ rays at z=.75,
                     // with a 130 m vertical drop to the ground or a raised part.
-                    float eyeY=strategicHeight.HasValue ? 130+strategicHeight.Value :
-                        commandHeight.HasValue ? 10+commandHeight.Value : opening ? 10 : 18;
+                    float drop=strategicHeight.HasValue ? 130 : yard ? 52 : 10;
+                    float eyeY=strategicHeight.HasValue ? drop+strategicHeight.Value :
+                        commandHeight.HasValue ? drop+commandHeight.Value : opening ? drop : 18;
                     var eye=new Vector4(reverse ? -6 : 6,eyeY,0,1);
                     var inv=Matrix4x4.zero;
                     inv.m00=inv.m21=1;
                     inv.m32=.08f; inv.m33=.04f;
                     inv.m02=eye.x*inv.m32; inv.m03=eye.x*inv.m33;
-                    inv.m12=eye.y*inv.m32; inv.m13=eye.y*inv.m33-(strategicHeight.HasValue ? 13 : 1);
+                    inv.m12=eye.y*inv.m32; inv.m13=eye.y*inv.m33-drop*.1f;
                     var bindings=new MaterialPropertyBlock();
                     bindings.SetTexture("_CameraDepthTexture",opaque);
                     bindings.SetVector("_CameraDepthTexture_TexelSize",new Vector4(1f/size,1f/size,size,size));
@@ -954,6 +956,27 @@ namespace Crossing.Editor
                     Check(field[middle].g-blank[middle].g>byte.MaxValue/2 && field[closed].Equals(blank[closed]),
                         "A narrow visible opening lost the ground or exposed the closed bank.");
                 }
+
+                // Same XZ and flat ground at inspection and yard height.
+                // Pixel 12 sits 3.8125 m inside the visible half, beyond the
+                // original single-cell rim. Changing depth alone previously
+                // left that whole strip bare. Keep the opposing banks of a
+                // small clearing from filling it with the new shoulder.
+                int Through(bool yard,bool gap,int x)
+                {
+                    var white=Draw(false,.75f,Color.white,0,opening:gap,commandHeight:0,yard:yard);
+                    var black=Draw(false,.75f,Color.black,0,opening:gap,commandHeight:0,yard:yard);
+                    int row=(size/2)*size;
+                    int closed=row+(gap ? 24 : 5);
+                    Check(white[closed].Equals(black[closed]) &&
+                        (gap || white[row+24].g-black[row+24].g==byte.MaxValue),
+                        "The yard mist exposed an unknown cell or crossed the clear interior.");
+                    return white[row+x].g-black[row+x].g;
+                }
+                int yardEdge=Through(true,false,12);
+                Check(Through(false,false,12)>yardEdge+16 && yardEdge>0 &&
+                    Through(true,true,8)>byte.MaxValue/2,
+                    "The shoulder lost its depth, erased visible ground or filled a narrow clearing.");
 
                 // Only the strategic ground rim should taper. Four synthetic
                 // draws isolate transmission with the same mask and camera XZ.

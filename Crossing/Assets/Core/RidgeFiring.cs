@@ -447,6 +447,26 @@ namespace Crossing
             return taken;
         }
 
+        private static bool FiringStandFits(RidgeMap known,Unit u,bool ship,int x,int y) =>
+            ship ? RidgeFleet.Navigable(known,x,y,u.Seat) : RidgeConvoy.Fits(known,u.Kind,x,y);
+
+        // A long vehicle may already have a legal straight approach to
+        // a stand on a narrow deck that cannot accommodate a full turn.
+        private static bool AlignedArrival(RidgeMap known,Unit u)
+        {
+            if(!RidgeConvoy.Large(u.Kind) || RidgeStats.Marine(u.Kind)) return false;
+            double x=u.X,y=u.Y;
+            int remaining=u.Path!.Count;
+            foreach(var point in u.Path)
+            {
+                if(--remaining==0)
+                    return (point.X,point.Y)==(u.TargetX,u.TargetY) &&
+                        RidgeConvoy.Clear(known,u.Kind,x,y,point.X,point.Y,u.Path.Count==1 ? u.Heading : -1);
+                x=point.X; y=point.Y;
+            }
+            return false;
+        }
+
         // Search from the near wall itself, then sample each side. A long
         // Hall can expose a clear wall even though its pivot is behind cover.
         // Project back onto both real bodies before committing a route.
@@ -456,12 +476,16 @@ namespace Crossing
             var rows=scratch.Items;
             var known=TravelFor(u.Seat);
             var body=CombatBody(target);
+            bool ship=RidgeStats.Marine(u.Kind);
             if(u.Path?.Count>0)
             {
-                if(FiringPlaceTaken(u,u.TargetX,u.TargetY,bookings,rows)) RidgeStop(u);
+                // A wreck or new works can close an assigned stand without
+                // changing its line of fire. Only use the gunner's report.
+                if(FiringPlaceTaken(u,u.TargetX,u.TargetY,bookings,rows) ||
+                    !FiringStandFits(known,u,ship,u.TargetX,u.TargetY) && !AlignedArrival(known,u))
+                    RidgeStop(u);
                 else if(CoversFrom(u,target,body,u.TargetX,u.TargetY,reach,known)) return;
             }
-            bool ship=RidgeStats.Marine(u.Kind);
             int room=ship ? known.Marine.HullRadius : Scale.Wall(u.Kind);
             int edge=ship ? Scale.For(sides[u.Seat],u.Kind).HalfY : CombatBody(u).Radius;
             int clearance=Gap(u,target);
@@ -477,7 +501,7 @@ namespace Crossing
                 if(target.Speed>0 && !ship && !RidgeStats.Marine(target.Kind) &&
                     RidgeSpan(body.X,body.Y,x,y)<=(long)clearance*clearance) continue;
                 if(bookings!=null && FiringPlaceTaken(u,x,y,bookings,rows)) continue;
-                if(ship ? !RidgeFleet.Navigable(known,x,y,u.Seat) : !RidgeConvoy.Fits(known,u.Kind,x,y)) continue;
+                if(!FiringStandFits(known,u,ship,x,y)) continue;
                 if(!CoversFrom(u,target,body,x,y,reach,known) || bookings==null && FiringPlaceTaken(u,x,y,null,rows)) continue;
                 if(RidgeRoute(u,x,y)) return;
             }

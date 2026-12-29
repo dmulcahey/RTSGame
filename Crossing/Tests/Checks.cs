@@ -71,7 +71,7 @@ internal static partial class Checks
             Environment.ExitCode = SaveHostChecks.HeldHost(args[1..]);
             return;
         }
-        if (args.Length > 0)
+        if (args.Length > 0 && args[0] != "--stage-defaults")
         {
             if (args[0] != "scenario") throw new ArgumentException("Expected scenario command.");
             Environment.ExitCode = ScenarioCommand.Run(args[1..]);
@@ -85,7 +85,7 @@ internal static partial class Checks
                 Environment.ExitCode = 2;
                 return;
             }
-        DefaultChecks();
+        DefaultChecks(args);
     }
 
     private static string Host => Path.GetFullPath("Builds/Host/CrossingServer");
@@ -281,13 +281,40 @@ internal static partial class Checks
         }
     }
 
-    private static void DefaultChecks()
+    private static readonly string[] Defaults = { "SCALE", "DUEL_MANAGED", "NETWORK", "LAYOUT", "DRILL" };
+
+    private static void RunDefault(string key)
     {
-        Suite("SCALE");
-        Suite("DUEL_MANAGED");
-        Suite("NETWORK");
-        Suite("LAYOUT");
-        FilmChecks.Run();
-        Suite("DRILL");
+        Suite(key);
+        if (key == "LAYOUT") FilmChecks.Run();
+    }
+
+    private static void DefaultChecks(string[] args)
+    {
+        if (args.Length == 0)
+        {
+            foreach (string key in Defaults) RunDefault(key);
+            return;
+        }
+
+        // The private Stage launcher splits only these same defaults. A job
+        // must come from this assembly and these effective recording, seed,
+        // candidate and runtime controls. Never accept a suite name here.
+        string Ticket(string key) => ScenarioFiles.Hash(System.Text.Encoding.UTF8.GetBytes(
+            ScenarioFiles.Json(new { key, build = typeof(Checks).Module.ModuleVersionId,
+                controls = OpeningControls(), keep = HostRecordings.Keep })));
+        var jobs = Defaults.Select(key => new { key, resource = Resolve(key).Execution, ticket = Ticket(key) }).ToArray();
+        if (args.Length == 1)
+        {
+            Console.Write(ScenarioFiles.Json(jobs));
+            return;
+        }
+        var job = jobs.SingleOrDefault(row => row.ticket == args[1]);
+        if (job == null || !(args.Length == 2 || args.Length == 3 && job.key == "SCALE"))
+            throw new InvalidDataException("Unknown Stage check or changed controls.");
+        if (args.Length == 3) stageOpenings = args[2];
+        RunDefault(job.key);
+        if (Ticket(job.key) != job.ticket) throw new InvalidDataException("Stage controls changed during checks.");
+        Console.WriteLine("STAGE verified " + job.key + " " + job.ticket);
     }
 }

@@ -99,6 +99,29 @@ namespace Crossing
 
             private readonly BridgeAccess bridgeAccess=new();
 
+            // Unbuilt span slots can all quote the same physical bank.
+            // A fitting stand for the reel says nothing about its surveyor's
+            // way there. Check the actual hull before interrupting a haul.
+            // The map retains only exact static misses. Reconsider live
+            // refusals, changed ground and other stands on the next report.
+            internal static bool SendSurveyor(DuelView view,Contact hand,int x,int y,
+                ref HashSet<(int Id,int X,int Y)>? checkedStands,Func<int,Directive,bool> apply)
+            {
+                checkedStands??=new();
+                if((x,y)!=(hand.X,hand.Y))
+                {
+                    if(!checkedStands.Add((hand.Id,x,y))) return false;
+                    var map=BridgeTravel(view,hand);
+                    int heading=RidgeConvoy.Bearing(hand.FaceX,hand.FaceY);
+                    if(map.PickupApproach(null,hand.Kind,hand.X,hand.Y,x,y,heading)==null) return false;
+                    if(hand.State==Work.Idle)
+                        return apply(view.Seat,new Directive(Maneuver.March,hand.Id,x,y));
+                }
+                if(!checkedStands.Add((hand.Id,hand.X,hand.Y))) return false;
+                return hand.State==Work.Gather ? apply(view.Seat,new Directive(Maneuver.Stop,hand.Id)) :
+                    Operate(view,hand,FieldOp.Survey,0,apply);
+            }
+
             private sealed partial class SupplyMap
             {
                 private bool Crossing(BridgeAccess routes,Contact rig,ref int alloy,out Contact? surveyor,Func<int,Directive,bool> apply)
@@ -115,6 +138,7 @@ namespace Crossing
                     var spans=Enumerable.Range(0,view.Passages.Length).Where(RidgeBridgePermit.IsField);
                     if (spans.Any(i=>view.Passages[i].Open && view.Passages[i].Warning<=0)) return false;
                     var travel=BridgeTravel(view,rig);
+                    HashSet<(int Id,int X,int Y)>? checkedStands=null;
                     foreach (int i in spans.OrderByDescending(i=>view.Passages[i].Built))
                     {
                         var permit=RidgeBridgePermit.Preview(view,i);
@@ -163,21 +187,20 @@ namespace Crossing
                                 c.State is Work.Idle or Work.Gather && c.BoardingId==0 && c.Cargo==0 &&
                                 RidgeBridgePermit.BankOf(map,i,c.X,c.Y)==bank).OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,x,y)))
                             {
-                                if (hand.State==Work.Gather && apply(view.Seat,new Directive(Maneuver.Stop,hand.Id)))
-                                { surveyor=hand; return true; }
                                 int px=RidgeBridgePermit.BridgeFace(map,i,bank,west,east,hand.Kind,0).X;
                                 // Leave the reel's full turning circle free.
                                 // A survey may be taken alongside the stand.
                                 int gap=view.Layout.Scale.Radius(hand.Kind)+view.Layout.Scale.Radius(rig.Kind)+Clearance;
                                 if (Distance(hand,x,y)<=Squared(view.Config.ScanRadius) &&
-                                    Distance(hand,stand.X,stand.Y)>=Squared(gap) && Operate(view,hand,FieldOp.Survey,0,apply))
+                                    Distance(hand,stand.X,stand.Y)>=Squared(gap) &&
+                                    SendSurveyor(view,hand,hand.X,hand.Y,ref checkedStands,apply))
                                 { surveyor=hand; return true; }
                                 for (int sign=-1;sign<=1;sign+=2)
                                 {
                                     int py=stand.Y+sign*gap;
                                     if (Squared(px-x)+Squared(py-y)>Squared(view.Config.ScanRadius) ||
                                         plan.UnderFire(px,py) || !RidgeConvoy.Fits(map,hand.Kind,px,py)) continue;
-                                    if (apply(view.Seat,new Directive(Maneuver.March,hand.Id,px,py)))
+                                    if (SendSurveyor(view,hand,px,py,ref checkedStands,apply))
                                     { surveyor=hand; return true; }
                                 }
                             }
@@ -202,6 +225,34 @@ namespace Crossing
                     return true;
                 }
 
+                // Use the commander's own report and ordinary orders. A
+                // human, allied unit, busy crew or hostile can still deny the
+                // site. Do not push a body, expose an enemy or waive the cost.
+                private HashSet<int>? YieldSites(Func<int,Directive,bool> apply)
+                {
+                    HashSet<int>? moved=null;
+                    foreach(var hand in ours)
+                    {
+                        if(!hand.Placement || hand.FoundationId!=0 || !hand.RouteHeld) continue;
+                        var site=RidgeSiting.Site(view.Layout,0,view.Seat,hand.PlannedKind,
+                            hand.PlannedX,hand.PlannedY,hand.PlannedHeading,view.BankOf(view.Seat));
+                        GuardBerths? berths=null;
+                        foreach(var c in ours)
+                        {
+                            if(c.State!=Work.Idle || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind) ||
+                                c.Kind is Hull.Mover or Hull.Procession || c.BoardingId!=0 || c.HoldPost ||
+                                c.Flags!=OrderFlags.None || c.OrderInputs.Length!=0 || c.Duty!=Duty.Off ||
+                                c.Cargo!=0 || c.Scrap!=0 || c.AmmoPack!=0 || c.EscortId!=0 || c.RouteHeld ||
+                                c.FiringAt>0 || c.AttackId>0 || c.Detail.Mode is not (FieldOp.None or FieldOp.Deploy) ||
+                                !FreeForDuty(c) || moved?.Contains(c.Id)==true ||
+                                !BlocksFoundation(site,view.Own,c.Kind,c.X,c.Y,c.Heading)) continue;
+                            berths??=new GuardBerths(view,true,columns);
+                            if(berths.YieldSite(c,site,apply)) (moved??=new()).Add(c.Id);
+                        }
+                    }
+                    return moved;
+                }
+
                 // These jobs are issued before idle hands return to their ore
                 // lanes. A crew assigned here may not take a second order from
                 // the same report. Ongoing actions retain their own targets.
@@ -212,6 +263,13 @@ namespace Crossing
                         if (c.Kind is Hull.Cradle or Hull.Workshop or Hull.Procession &&
                             c.Detail.Mode is FieldOp.Service or FieldOp.Recover && c.Detail.Target>0)
                             (patients??=new()).Add(c.Detail.Target);
+                    var yielding=YieldSites(apply);
+                    if(yielding!=null)
+                    {
+                        workers=Array.FindAll(workers,c=>!yielding.Contains(c.Id));
+                        army=Array.FindAll(army,c=>!yielding.Contains(c.Id));
+                        scouts=Array.FindAll(scouts,c=>!yielding.Contains(c.Id));
+                    }
                     if (view.Own==Side.Custodians)
                     {
                         foreach (var clinic in ours)
@@ -247,7 +305,7 @@ namespace Crossing
                     {
                         if (!RidgeDesigns.Added(actor.Kind) || actor.BuildTicks!=0 || actor.BoardingId!=0 ||
                             actor==surveyor || actor==carrier || actor==rig && bridging || actor.State!=Work.Idle ||
-                            !FreeForDuty(actor) ||
+                            yielding?.Contains(actor.Id)==true || !FreeForDuty(actor) ||
                             actor.Detail.Mode!=FieldOp.None && actor.Kind is not (Hull.Procession or Hull.Mover))
                             continue;
                         switch (actor.Kind)
@@ -306,7 +364,7 @@ namespace Crossing
                     if(repairField==null && repairTests>=2L*damaged.Length)
                         repairField=writer.Prepare(columns?.Repair,view,damaged,Influence.Repair);
                     bool EligiblePatient(Contact c) => c!=clinic && c.BuildTicks==0 &&
-                        RidgeActions.CivicReach(view.Layout,clinic.Kind,clinic.X,clinic.Y,c.Kind,c.X,c.Y,
+                        RidgeActions.CivicReach(view.Layout,new RidgeSite(clinic),new RidgeSite(c),
                             view.Config.RelaySight) && c.Crew.Members>=CrewInfo.Complement(c.Kind);
                     if(repairField==null)
                     {

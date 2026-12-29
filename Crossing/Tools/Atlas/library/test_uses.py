@@ -162,6 +162,31 @@ class Discovery(unittest.TestCase):
             self.put(prefab+'.meta','guid: '+self.put(prefab,link)[:32])
             self.convert(part,[key],prefab)
 
+    def test_loading_slab_and_assay_abutment_are_distinct_runtime_draws(self):
+        """A missing mesh assignment must reopen the affected RidgeWorks draw."""
+        source = u.VALLEY+'RidgeWorks.mat'
+        industry = 'Crossing/Assets/Client/RidgeIndustry.cs'
+        script = (u.ROOT/industry).read_text()
+        self.put(source,'works')
+        self.put(industry,script)
+        plan = u.plan(self.root,source)
+        labels = ('Ridge | shared loading slab','Ridge | assay abutment')
+        rows = [dict(frame=3,name='yard',parts=[
+            dict(path=label,mesh=label,materials=['RidgeWorks'],draw=3) for label in labels])]
+        self.assertFalse(u.compare(plan,rows)['misses'])
+        for name in labels:
+            self.assertEqual(plan['consumers'][name]['editable'],industry)
+        self.assertEqual(plan['dependencies'][industry],u.sha(self.root/industry))
+        binding, = re.findall(r'\b(\w+)\s*=\s*AssayBase\s*\(',script)
+        broken,n = re.subn(r'\bsharedMesh\s*=\s*'+re.escape(binding)+r'\s*;',r'/* \g<0> */ sharedMesh = slab;',script)
+        self.assertEqual(n,1)
+        self.put(industry,broken)
+        failed = u.plan(self.root,source)
+        self.assertIn('unknown generated assay abutment',failed['unknown'])
+        result = u.compare(failed,rows)
+        self.assertEqual([part['mesh'] for part in result['misses']],[labels[1]])
+        self.assertEqual(result['verification'],'full assembly')
+
     def test_counter_finish_overrides_clear_and_tracks_selection(self):
         """Check the runtime override without Unity. Revisit when RidgeGlass.Finish changes."""
         self.put_parts(['WestCounterGlass','EastShopGlass'])

@@ -8,6 +8,13 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // One simulated report, with a caller-controlled live receipt.
+        internal static Func<Contact,int,int,bool> SurveyOffers(DuelView view,Func<int,Directive,bool> apply)
+        {
+            HashSet<(int Id,int X,int Y)>? checkedStands=null;
+            return (hand,x,y)=>RidgeOpponent.SendSurveyor(view,hand,x,y,ref checkedStands,apply);
+        }
+
         internal int StageServiceSite(int seat,Hull kind,(int X,int Y) point)
         {
             using var edit = new Scenario.Edit(this);
@@ -21,6 +28,7 @@ namespace Crossing
     {
         public static void FactionOpponent()
         {
+            SurveyDispatch();
             FactionResponse();
             FactionDenial();
             FactionCare();
@@ -46,6 +54,45 @@ namespace Crossing
                 return (px,y);
             }
             throw new InvalidOperationException("No clear service bay");
+        }
+
+        // A vacant crossing slot may quote exactly the same work face
+        // as its neighbour. A fit on detached ground must not interrupt
+        // work. A live refusal must leave other plans and retries usable.
+        private static void SurveyDispatch()
+        {
+            var cfg=RidgeConfig.Standard;
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,
+                RidgeMap.Generate(1228173954,false,cfg.CoverCount));
+            var start=ServiceBay(d.View(0));
+            int id=d.FleetActor(0,Hull.Thimble,start);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Survey dispatch setup");
+            d.Step();
+            var view=d.View(0);
+            var map=view.Layout;
+            var hand=Actor(d,0,id);
+            var island=map.Coast.Islands.ToArray().Select(r=>(X:(r.L+r.R)/2,Y:(r.T+r.B)/2))
+                .First(q=>map.Coast.Disconnected(start.X,start.Y,q.X,q.Y) &&
+                    RidgeConvoy.Fits(map,hand.Kind,q.X,q.Y));
+            int step=map.Scale.Gap(hand.Kind,hand.Kind);
+            int x=start.X+step,y=start.Y;
+            Require(RidgeConvoy.Clear(map,hand.Kind,start.X,y,x+step,y) &&
+                !d.Apply(0,new Directive(Maneuver.March,id,island.X,island.Y)),
+                "The isolated face must fit but refuse an actual trip");
+            var hauling=new Contact { Seat=0,Id=id,Kind=hand.Kind,State=Work.Gather,
+                X=hand.X,Y=hand.Y,FaceX=hand.FaceX,FaceY=hand.FaceY };
+            var attempts=new List<Directive>();
+            var offer=Duel.SurveyOffers(view,(s,order)=>{attempts.Add(order);return false;});
+            Require(!offer(hauling,island.X,island.Y) && !offer(hand,island.X,island.Y) && attempts.Count==0,
+                "Interrupted extraction or sent a surveyor to an isolated stand");
+            Require(!offer(hand,x,y) && !offer(hand,x,y) && !offer(hand,x+step,y) &&
+                attempts.Count==2 && attempts[0].X==x && attempts[1].X==x+step,
+                "Repeated a refused face or suppressed the alternative");
+            var retry=Duel.SurveyOffers(view,d.Apply);
+            Require(retry(hand,x,y) && d.Apply(0,attempts[0]),"Fresh decision or deliberate player retry was lost");
+            Until(d,TravelTicks(d,0,id,(x,y))+cfg.ThinkTicks,()=>At(Actor(d,0,id),(x,y)),
+                "Legal survey approach failed");
+            Console.WriteLine("PASS distinct survey faces, isolated rejection, live refusal and player retry");
         }
 
         // Staged depot, light occupant and Bailiff. The blocker has no

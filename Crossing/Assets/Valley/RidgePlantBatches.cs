@@ -1004,6 +1004,40 @@ namespace Crossing
                 throw new InvalidOperationException("Near-plane reflection was reduced.");
         }
 #endif
+        // Use the chart on both outer returns only when the complete
+        // displaced tile clears the mainland tide sheet and southern wake.
+        // Metres in the camera, millimetres in the survey. Unknown edges stay wet.
+        private const int WaterPadX=550,WaterPadZ=50;
+        internal static bool OnReturn(RidgeMap map,float x,float z,int span)
+        {
+            int half=span*500;
+            return Math.Abs((double)x)*1000>map.LandMargin+half+WaterPadX &&
+                (double)z*1000>RidgeMap.TidalJoin+half+WaterPadZ;
+        }
+
+        // Reach uses integral metre centres and the even survey pitch.
+        // ValleySea triangulates only the wet part of its survey. Keep
+        // the whole displaced chart rectangle, the compulsory mouth,
+        // and every tributary cell adjacent to a flooded station, even
+        // when the neighbouring shore would be entirely above water.
+        internal static bool DryCoast(RidgeMap map,float x,float z,int span)
+        {
+            if(x!=(int)x || z!=(int)z)return false;
+            int u=RidgeLayout.OriginX+(int)x*1000,v=map.MainY-(int)z*1000;
+            int half=span*500,dx=half+WaterPadX,dz=half+WaterPadZ;
+            // Match the expanded water bounds, including roundoff.
+            // Across the seam every RiverBanks.TributarySurface cell
+            // either meets the fixed mouth or lies within one pitch
+            // of a station indexed by RidgeMap.BankSections.
+            if(v+dz>=map.ShelfTop)
+            {
+                if(map.TidalWalls.Length==0 ||
+                    Math.Abs(u-RidgeLayout.OriginX)<=RidgeCoast.MouthHalf+dx ||
+                    map.TidalBank(u,v,dx+RidgeMap.ReliefPitch,dz+RidgeMap.ReliefPitch))return false;
+            }
+            return map.Coast.Dry(u,v,dx,dz);
+        }
+
         // Public Foothills geometry only. Keep one lattice per immutable
         // survey, independent of vegetation, structures, fog and
         // seats. The inner rectangle is the regular 2 m lattice produced by
@@ -1513,50 +1547,27 @@ namespace Crossing
                 }
             }
 
-            // Reach uses integral metre centres and the even survey pitch.
-            // ValleySea triangulates only the wet part of its survey. Keep
-            // the whole displaced chart rectangle, the compulsory mouth,
-            // and every tributary cell adjacent to a flooded station, even
-            // when the neighbouring shore would be entirely above water.
-            private bool DryCoast(float x,float z,int span)
-            {
-                if(x!=(int)x || z!=(int)z)return false;
-                int u=RidgeLayout.OriginX+(int)x*1000,v=Map.MainY-(int)z*1000;
-                int half=span*500,dx=half+550,dz=half+50;
-                // Match the expanded water bounds, including roundoff.
-                // Across the seam every RiverBanks.TributarySurface cell
-                // either meets the fixed mouth or lies within one pitch
-                // of a station indexed by RidgeMap.BankSections.
-                if(v+dz>=Map.ShelfTop)
-                {
-                    if(Map.TidalWalls.Length==0 ||
-                        Math.Abs(u-RidgeLayout.OriginX)<=RidgeCoast.MouthHalf+dx ||
-                        Map.TidalBank(u,v,dx+RidgeMap.ReliefPitch,dz+RidgeMap.ReliefPitch))return false;
-                }
-                return Map.Coast.Dry(u,v,dx,dz);
-            }
-
             private void Reach(float x,float z,int span,Views planes)
             {
                 // RiverBanks, ValleySea and the fixed strips include at most
                 // ±2 m vertical and ±0.5 m lateral vertex displacement.
                 var patch=new Bounds(new Vector3(x,ValleyFall.Water,z),new Vector3(span+1.1f,4.1f,span+.1f));
                 if(!GeometryUtility.TestPlanesAABB(planes.Direct,patch) || Screened(patch,false)) return;
-                // Only the nearest north-coast tiles need this refinement.
-                // Bound the work to 8 x 8 children per surviving 16 m tile
+                // Refine the north coast and both outer returns. Bound the
+                // work to 8 x 8 children per surviving 16 m tile
                 // in the same neighbourhood as Channel. Reuse the indexed
                 // public chart, independent of buildings or their apertures.
                 const int reach=Step*24;
-                if(span==Step*2 && !RiverMirror.Lit && z+span*.5f>=Start+rows*Step &&
-                   (patch.center-eye).sqrMagnitude<=reach*reach)
+                if(span==Step*2 && !RiverMirror.Lit && (patch.center-eye).sqrMagnitude<=reach*reach &&
+                   (z+span*.5f>=Start+rows*Step || OnReturn(Map,x,z,span)))
                 {
-                    if(DryCoast(x,z,span))return;
+                    if(DryCoast(Map,x,z,span))return;
                     for(int j=0;j<span && wet;j+=Pitch)
                     for(int i=0;i<span && wet;i+=Pitch)
                     {
                         float u=x-span*.5f+i+Pitch*.5f,v=z-span*.5f+j+Pitch*.5f;
                         var tile=new Bounds(new Vector3(u,ValleyFall.Water,v),new Vector3(Pitch+1.1f,4.1f,Pitch+.1f));
-                        if(GeometryUtility.TestPlanesAABB(planes.Direct,tile) && !DryCoast(u,v,Pitch))Mark(tile);
+                        if(GeometryUtility.TestPlanesAABB(planes.Direct,tile) && !DryCoast(Map,u,v,Pitch))Mark(tile);
                     }
                     return;
                 }
@@ -2271,7 +2282,7 @@ namespace Crossing
             private const long CommandTriangles=40L<<20;
             // The confluence pan routes 69,494 poses including split shadows.
             // Round the peaks up to blocks of 8K rows and 128 draws.
-            // ViewCapacity charges these same maxima against the GPU page budget.
+            // These also bound the eligible subset of a larger map draw.
             private static readonly PlantPass.Limit DetailLimit=new(
                 72*1024,896,3*CommandTriangles,3*CommandCasterTriangles,6*CommandTriangles,
                 3*CommandTriangles,24*65536);
@@ -3299,11 +3310,27 @@ namespace Crossing
                 PackViewer(expected);
             }
 
+            // The first camera gets exactly its demand. During a rising pan,
+            // avoid allocating another full matrix array for every extra row.
+            // Keep at most one command view of slack within the broad ceiling.
+            // Spare rows are never copied, submitted or leased to the GPU.
+            internal static int ViewerPoseCapacity(int retained,int required)
+            {
+                int maximum=checked((int)MapLimit.Rows);
+                if(retained<0 || retained>maximum) throw new ArgumentOutOfRangeException(nameof(retained));
+                if(required<0 || required>maximum) throw new ArgumentOutOfRangeException(nameof(required));
+                if(required<=retained) return retained;
+                if(retained==0) return required;
+                return Math.Min(Mathf.NextPowerOfTwo(required),
+                    Math.Min(maximum,checked(required+(int)DetailLimit.Rows)));
+            }
+
             private void PackViewer(in PlantRoutes expected)
             {
                 slices.Require(expected.Work.Rows);
                 directCount=checked((int)expected.Work.Rows);
-                if(direct.Length<directCount) direct=new Matrix4x4[directCount];
+                if(direct.Length<directCount)
+                    direct=new Matrix4x4[ViewerPoseCapacity(direct.Length,directCount)];
                 int offset=0;
                 foreach(var (source,index,count) in slices.Parts)
                 {
@@ -3399,28 +3426,32 @@ namespace Crossing
 #if UNITY_EDITOR
                 if(InspectSubmission!=null || !Application.isPlaying) return Plan.direct;
 #endif
-                var (rows,batches)=ViewCapacity;
-                if(directCount>rows || draws.Count>batches) return Plan.size;
                 if(device==null && RidgePlantSubmission.Viewer.Budget.Count>0)
                     throw new RidgePlantSubmission.StorageUnavailable("Plant viewer still owns its GPU grant.");
-                if(device==null && !RidgePlantSubmission.Viewer.CanOpen(rows,batches)) return Plan.unavailable;
-                bool started=false;
+                var capacity=device?.Capacity ??
+                    RidgePlantSubmission.Viewer.PageCapacity(RidgePlantSubmission.Viewer.DevicePages);
+                if(device==null && !RidgePlantSubmission.Viewer.CanOpen(capacity.Rows,capacity.Batches))
+                    return Plan.unavailable;
+                // PackViewer has already charged and validated the full direct
+                // path. Only admitted single-lens runs need device storage.
+                // Decide the complete packet before opening any GPU page.
+                int commands=0;
                 for(int i=0;i<draws.Count;i++)
                 {
                     var d=draws[i];
                     if(!RidgePlantSubmission.Viewer.Eligible(d.Settings,d.Mesh,d.ViewKind,wood,leaves)) continue;
-                    if(!started)
-                    {
-                        device??=new RidgePlantSubmission.Viewer(rows,batches);
-                        device.Begin(grant,directCamera!,clippedMirror ? reflectionCamera : null,wood,leaves);
-                        started=true;
-                    }
-                    d.Device=1+device!.Add(d.Settings,d.Mesh,d.ViewKind,d.Count);
+                    d.Device=++commands;
                     draws[i]=d;
                     if(d.ViewKind==1) main+=d.Count;
                     else reflected+=d.Count;
                 }
-                if(!started) return Plan.direct;
+                if(commands==0) return Plan.direct;
+                if(!RidgePlantSubmission.Viewer.Fits(capacity,main+reflected,commands)) return Plan.size;
+                device??=new RidgePlantSubmission.Viewer(capacity.Rows,capacity.Batches);
+                device.Begin(grant,directCamera!,clippedMirror ? reflectionCamera : null,wood,leaves);
+                foreach(var d in draws)
+                    if(d.Device!=0 && d.Device!=1+device.Add(d.Settings,d.Mesh,d.ViewKind,d.Count))
+                        throw new InvalidOperationException("Changed plant command order.");
                 int offset=0;
                 foreach(var (level,index,count) in slices.Parts)
                 {
@@ -3429,11 +3460,11 @@ namespace Crossing
                         for(int i=0;i<count;i++)
                         {
                             int local=slices.Rows[offset+i];
-                            device!.AddSite(command-1,level.ExpectedPose(local),level.Box(local));
+                            device.AddSite(command-1,level.ExpectedPose(local),level.Box(local));
                         }
                     offset+=count;
                 }
-                return device!.Prepare(grant,planes.Direct,mirrorClip) ? Plan.indexed : Plan.busy;
+                return device.Prepare(grant,planes.Direct,mirrorClip) ? Plan.indexed : Plan.busy;
             }
 
             // Functional menu samples only. Use the post-occupation,

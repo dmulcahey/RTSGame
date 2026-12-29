@@ -1359,11 +1359,37 @@ namespace Crossing
         }
 
         private const int TrafficX=8000, TrafficY=13000;
-        private void Parked(Unit u,double sx,double sy,CandidateGrid? grid,List<(int L,int T,int R,int B)> boxes)
+        private const int LocalReach=1<<RidgeTileRanges.Shift;
+
+        private static bool TrafficHit(double x,double y,double tx,double ty,(int L,int T,int R,int B) box)
+        {
+            double enter=0,leave=1;
+            return Battlefield.Clip(x,tx-x,box.L,box.R,ref enter,ref leave) &&
+                Battlefield.Clip(y,ty-y,box.T,box.B,ref enter,ref leave);
+        }
+
+        // A short sidestep can leave several corners before a shared
+        // destination. Never suppress a longer route or an intermediate
+        // order whose real end lies beyond this local search.
+        private static bool LocalArrival(Unit u,double x,double y)
+        {
+            if(u.Path is not { Count:>0 } route) return false;
+            (int X,int Y) end=default;
+            foreach(var step in route)
+            {
+                if(Math.Abs(step.X-x)>LocalReach || Math.Abs(step.Y-y)>LocalReach) return false;
+                end=step;
+            }
+            return end==(u.TargetX,u.TargetY);
+        }
+
+        private (bool Queue,bool Held) Parked(Unit u,double sx,double sy,CandidateGrid? grid,List<(int L,int T,int R,int B)> boxes)
         {
             bool sea=RidgeStats.Marine(u.Kind);
             int dx=sea ? layout.Marine.Separation*2 : TrafficX;
             int dy=sea ? dx : TrafficY;
+            bool final=!sea && LocalArrival(u,sx,sy);
+            bool queue=false,other=false,held=false;
             Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Detours(rows,this,u,dx,dy);
             // Detours only use parked field actors. Decode the complete
@@ -1373,36 +1399,66 @@ namespace Crossing
             {
                 var v=units[i];
                 if (v == u || v.Health <= 0 || v.Speed <= 0 || sea!=RidgeStats.Marine(v.Kind) || !Waiting(v)) continue;
-                int r = Gap(u, v) + 2, x = v.MapX, y = v.MapY;
+                int gap=Gap(u,v), r=gap+2, x=v.MapX, y=v.MapY;
                 int extra = sea ? 0 : Math.Max(0, r - MixedGap - 2);
                 if (Math.Abs(v.X-u.X)>dx+extra || Math.Abs(v.Y-u.Y)>dy+extra ||
                     (v.Seat != u.Seat && !RidgeVisible(u.Seat, v))) continue;
+                // Only our own column can share intent. Waiting already
+                // excludes actors still progressing along their routes.
+                bool together=final && v.Seat==u.Seat && v.State==Work.Move &&
+                    v.Path is { Count:>0 } && v.TargetX==u.TargetX && v.TargetY==u.TargetY;
+                if (Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r)
+                {
+                    // A wider road cannot free an occupied destination.
+                    // Require actual overlap, not just the planning square.
+                    // Recheck at each attempt, as in RidgeMove.
+                    if(final && v.Seat==u.Seat && (together || !(v.Path?.Count>0)) &&
+                        !RidgeConvoy.Large(v.Kind) && Distance2(v,u.TargetX,u.TargetY)<(long)gap*gap)
+                        held=true;
+                    continue;
+                }
                 if (Math.Abs(x - sx) <= r + 1 && Math.Abs(y - sy) <= r + 1) continue;
-                if (Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r) continue;
-                boxes.Add((x - r, y - r, x + r, y + r));
+                var box=(x-r,y-r,x+r,y+r);
+                boxes.Add(box);
+                if(!final) continue;
+                if(together) queue=true;
+                else if(TrafficHit(sx,sy,u.TargetX,u.TargetY,box)) other=true;
             }
+            return (queue && !other,held);
         }
 
         // Rejoin a known route just beyond parked actors. A route to the far
         // goal can go around an inlet when a short turn around a neighbour
         // is all that changed. Retain the original suffix and crossing choice.
         private bool RejoinPastTraffic(Unit u,RidgeMap map,double x,double y,
-            List<(int L,int T,int R,int B)> boxes)
+            List<(int L,int T,int R,int B)> boxes,bool queue,out bool pending)
         {
-            if (boxes.Count==0 || u.Path is not { Count: >1 } route) return false;
+            pending=false;
+            if (boxes.Count==0 || u.Path is not { Count: >0 } route) return false;
             bool Free(double ax,double ay,double bx,double by)
             {
                 foreach (var box in boxes)
-                {
-                    double enter=0,leave=1;
-                    if (Battlefield.Clip(ax,bx-ax,box.L,box.R,ref enter,ref leave) &&
-                        Battlefield.Clip(ay,by-ay,box.T,box.B,ref enter,ref leave)) return false;
-                }
+                    if(TrafficHit(ax,ay,bx,by,box)) return false;
                 return true;
             }
             bool Open(double ax,double ay,double bx,double by) =>
                 Free(ax,ay,bx,by) && map.TurnClear(u.Kind,ax,ay,bx,by);
             var front=route.Peek();
+            pending=queue && !Open(x,y,u.TargetX,u.TargetY);
+            if(route.Count==1)
+            {
+                // A sidestep can put the last corner behind a rail. Try a
+                // swept local path to the shared goal. A separate blocker
+                // on this leg keeps the wider route search available.
+                if(!pending) return false;
+                var bypass=new Stack<(int X,int Y)>();
+                bypass.Push(front);
+                if(!Battlefield.RejoinTrail(map,x,y,front,Open,bypass) ||
+                    !Committed(u) && !SafeTrip(u,bypass))
+                    return false;
+                u.SetPath(bypass);
+                return true;
+            }
             if (Free(x,y,front.X,front.Y)) return false;
             int skip=0;
             foreach (var p in route)
@@ -1426,13 +1482,69 @@ namespace Crossing
             return false;
         }
 
-        private bool Detour(Unit u, Unit? trappedBy = null)
+        // A small mover can sidestep inside a long body's turning
+        // clearance forever. Tiny forward strides reset its own stall.
+        // Require a mutual blockage on our own active orders and use
+        // the vehicle's continuous stall as evidence of the deadlock.
+        private static bool YieldToConvoy(Unit u,Unit other) =>
+            u.Seat==other.Seat && other.Stalled>=Rate &&
+            other.AvoidId==u.Id && u.AvoidId==other.Id &&
+            other.Path is { Count:>0 } && RidgeConvoy.Large(other.Kind) &&
+            !RidgeConvoy.Large(u.Kind) && !RidgeStats.Marine(u.Kind);
+
+        // In a single-file aisle a laden carrier and an outgoing worker
+        // can hold each other indefinitely. Back the empty worker to a
+        // clear point beyond the oncoming leg. Keep the original route
+        // and task. Normal movement checks every stride in both directions.
+        private bool YieldToDelivery(Unit u,Unit v)
+        {
+            if (u.Kind!=Hull.Worker || v.Kind!=Hull.Worker || u.Seat!=v.Seat ||
+                u.Cargo!=0 || v.Cargo<=0 || v.State!=Work.Return || u.Stalled<Rate ||
+                u.Path is not { Count:>0 } path || v.Path is not { Count:>0 } incoming ||
+                NorthernJob(u) || v.RouteHeld || u.RouteHeld) return false;
+            var next=path.Peek();
+            var stop=incoming.Peek();
+            double dx=u.X-next.X,dy=u.Y-next.Y;
+            double length=Math.Sqrt(dx*dx+dy*dy);
+            if (length<1 || (u.X-v.X)*dx+(u.Y-v.Y)*dy<=0 ||
+                (stop.X-v.X)*dx+(stop.Y-v.Y)*dy<=0) return false;
+            dx/=length; dy/=length;
+            double forward=(stop.X-u.X)*dx+(stop.Y-u.Y)*dy;
+            int gap=Gap(u,v);
+            if (forward<=0 || forward>LocalReach) return false;
+            int x=Round(u.X+dx*(forward+gap+2)),y=Round(u.Y+dy*(forward+gap+2));
+            var known=PassagePlan(u,u.X,u.Y);
+            if (!known.TurnClear(u.Kind,u.X,u.Y,x,y) ||
+                !known.TurnClear(u.Kind,x,y,next.X,next.Y)) return false;
+            using var lease=new DetourScratch(this);
+            var boxes=lease.Boxes;
+            Parked(u,u.X,u.Y,candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null,boxes);
+            foreach (var box in boxes)
+                if (TrafficHit(u.X,u.Y,x,y,box)) return false;
+            if (!Committed(u))
+            {
+                var turn=new Stack<(int X,int Y)>(2);
+                turn.Push(next);
+                turn.Push((x,y));
+                if (!SafeTrip(u,turn)) return false;
+            }
+            path.Push((x,y));
+            return true;
+        }
+
+        private bool Detour(Unit u, Unit? trappedBy = null, (int X,int Y)? exit = null)
         {
             if (u.Retry > Tick) return false;
             if (searches == 0) return RouteResult(u,RidgeRouteSignal.RetryDeferred,false);
             searches--;
-            u.Retry = Tick + Rate + u.Id % 11;
-            (int X, int Y)? exit = null;
+            int delay=Rate+u.Id%11;
+            int previous=u.Retry-delay;
+            u.Retry=Tick+delay;
+            if (trappedBy!=null && YieldToDelivery(u,trappedBy))
+            {
+                u.Turn=u.AvoidId=0;
+                return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
+            }
             // A stalled worker can have a live order while inside a
             // long vehicle's turning circle. Both need room to back out
             // before either can follow the detour around the other's body.
@@ -1443,7 +1555,7 @@ namespace Crossing
                 exit = LeaveSquare(u, trappedBy);
             double sx = exit.HasValue ? exit.Value.X : u.X;
             double sy = exit.HasValue ? exit.Value.Y : u.Y;
-            var path=PlanDetour(u,sx,sy,!exit.HasValue,out bool rejoined);
+            var path=PlanDetour(u,sx,sy,!exit.HasValue,previous,out bool rejoined);
             if (!rejoined)
             {
                 if (path==null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
@@ -1454,25 +1566,43 @@ namespace Crossing
             return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
         }
 
-        private Stack<(int X,int Y)>? PlanDetour(Unit u,double sx,double sy,bool repair,out bool rejoined)
+        // Broaden a persistent queue once per trip across the local search
+        // square and back. Compare the actual prior retry, not an exact tick
+        // modulus that a deferred mover could miss. Stagger by actor. Retry
+        // and the authoritative speed already survive save, wire and replay.
+        private static bool WiderSearch(int previous,int tick,int id,int speed,int stalled)
+        {
+            if(previous<0) return false;
+            long period=(4L*LocalReach*Rate+speed-1)/speed;
+            long offset=(long)id*Rate;
+            // A stale retry from an earlier, unobstructed part of this
+            // same trip is not a continuing jam. A stalled actor that
+            // missed an entire period under load still gets its turn.
+            if(tick-previous>=period && stalled==0) return false;
+            return (previous+offset)/period!=(tick+offset)/period;
+        }
+
+        private Stack<(int X,int Y)>? PlanDetour(Unit u,double sx,double sy,bool repair,int previous,out bool rejoined)
         {
             var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
             using var lease=new DetourScratch(this);
             var boxes=lease.Boxes;
-            Parked(u,sx,sy,grid,boxes);
+            var traffic=Parked(u,sx,sy,grid,boxes);
 #if CROSSING_SPATIAL_SHADOW
             if(grid!=null)
             {
                 using var reference=new DetourScratch(this);
-                Parked(u,sx,sy,null,reference.Boxes);
-                if(!System.Linq.Enumerable.SequenceEqual(boxes,reference.Boxes))
+                var expected=Parked(u,sx,sy,null,reference.Boxes);
+                if(traffic!=expected || !System.Linq.Enumerable.SequenceEqual(boxes,reference.Boxes))
                     throw new InvalidOperationException($"Detour mismatch for {u.Id} at {Tick}.");
             }
 #endif
             bool sea=RidgeStats.Marine(u.Kind);
+            bool pending=false;
             rejoined=repair && !sea && !RidgeConvoy.Large(u.Kind) && !NorthernJob(u) &&
-                RejoinPastTraffic(u,PassagePlan(u,sx,sy),sx,sy,boxes);
-            if (rejoined) return null;
+                RejoinPastTraffic(u,PassagePlan(u,sx,sy),sx,sy,boxes,traffic.Queue,out pending);
+            if (rejoined || pending && (traffic.Held || !WiderSearch(previous,Tick,u.Id,u.Speed,u.Stalled)))
+                return null;
             return sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes,this) :
                 u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
                     Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?
@@ -2100,7 +2230,10 @@ namespace Crossing
                     if(passed) ++candidates.TrafficWork.Passed;
                 }
 #endif
-                if(!passed || u.Stalled>=Rate) Detour(u,blocker);
+                if(u.Retry<=Tick && searches!=0 && YieldToConvoy(u,blocker) &&
+                    LeaveSquare(u,blocker) is {} back)
+                    Detour(u,exit:back);
+                else if(!passed || u.Stalled>=Rate) Detour(u,blocker);
                 return false;
             }
             u.CompleteStride(x,y);

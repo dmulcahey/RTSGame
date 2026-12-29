@@ -1016,5 +1016,162 @@ class Reuse(unittest.TestCase):
             checks.affected.reuse(self.root, plan("after"))
 
 
+
+class StageDefaults(unittest.TestCase):
+    """The Stage path used to serialize hours of checks in one native lease.
+    Keep these cheap in-process controls beside dispatcher tests. Revisit with
+    the compiled default set, recording paths or the scheduler contract.
+    """
+    def test_default_dispatch(self):
+        import io
+        import os
+        import signal
+        from types import SimpleNamespace
+        scenario = checks.scenario
+        old = os.umask(0o077)
+        self.addCleanup(os.umask, old)
+        self.enterContext(patch.object(sys, "path", sys.path.copy()))
+        stage = self.enterContext(tempfile.TemporaryDirectory())
+        project = Path(stage).resolve()
+        # Exercise actual Bash argument expansion. On macOS an inline
+        # command substitution once split a Python comprehension at a comma.
+        tools = project/"Tools"
+        tools.mkdir()
+        launcher = tools/"check.sh"
+        launcher.write_bytes(Path(__file__).with_name("check.sh").read_bytes())
+        stub = tools/"python.sh"
+        stub.write_text('#!/bin/bash\nif [[ "$2" == "-c" ]]; then printf "%s" "$3"; fi\n')
+        stub.chmod(0o700)
+        script = subprocess.check_output(["/bin/bash", launcher], text=True)
+        self.assertTrue(script)
+        for selector in ("SCALE", "--stage-defaults", "--stage-openings", "--openings"):
+            refused = subprocess.run(["/bin/bash", launcher, selector, "unverified"], capture_output=True)
+            self.assertEqual(refused.returncode, 2)
+        host = project/"Builds/Host/CrossingServer"
+        rules = project/scenario.FIELD_RULES
+        caption = project/"Assets/StreamingAssets/Film/dialogue.vtt"
+        dll = project/"Tests/bin/Checks.dll"
+        for path in (host, rules, caption, dll, dll.with_suffix(".deps.json"), dll.with_suffix(".runtimeconfig.json")):
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(path.name)
+        for key, value in (("PROJECT", project), ("TESTS", project/"Tests"), ("HOST", host)):
+            self.enterContext(patch.object(scenario, key, value))
+        plan = [dict(key=key, resource="native" if key in ("NETWORK", "DRILL") else "managed", ticket=str(i)*64)
+                for i, key in enumerate(("SCALE", "DUEL_MANAGED", "NETWORK", "LAYOUT", "DRILL"))]
+        source = dict(profile=dict(TargetPath=str(dll)))
+        build = dict(source=source, outputs=scenario.siblings(dll))
+        self.enterContext(patch.dict(os.environ, CROSSING_RECORD_DIR=str(project/"record"), RIDGE_SEEDS="53"))
+        self.enterContext(patch.object(scenario.managed, "require_host"))
+        self.enterContext(patch.object(scenario, "inputs", return_value=source))
+        self.enterContext(patch.object(scenario, "stage_openings", return_value="A"*64))
+        self.enterContext(patch.object(scenario.isolation, "producer", return_value=nullcontext({})))
+        self.enterContext(patch.object(scenario.isolation, "_inherited", return_value=False))
+        self.enterContext(patch.object(scenario.isolation, "require_counter_access"))
+        self.enterContext(patch.object(scenario.submissions, "width", return_value=3))
+
+        def slot(resource, wait, project=None):
+            self.assertGreater(wait, scenario.submissions.DEFAULT_WAIT)
+            self.assertLessEqual(wait, scenario.submissions.MAX_WAIT)
+            if project:
+                self.assertEqual(resource, next(r["resource"] for r in plan if r["key"] == project.name))
+            return nullcontext(dict(pressure={"degraded": bool(project and fault == "sensor")}))
+
+        def command(argv, **opts):
+            if opts.get("stdout") in (None, subprocess.PIPE):
+                if argv[-1] == "--stage-defaults":
+                    return SimpleNamespace(stdout=json.dumps(plan))
+                return
+            case, env = opts["cwd"], opts["env"]
+            self.assertEqual((case/scenario.FIELD_RULES).read_text(), rules.name)
+            self.assertEqual((case/caption.relative_to(project)).read_text(), caption.name)
+            self.assertEqual((case/host.relative_to(project)).exists(), case.name in ("NETWORK", "DRILL"))
+            self.assertEqual(Path(argv[1]).read_text(), dll.name)
+            self.assertEqual(env["RIDGE_SEEDS"], "53")
+            self.assertEqual((env["HOME"], env["TMPDIR"]), (str(case), str(case)))
+            self.assertEqual(Path(env["CROSSING_RECORD_DIR"]).name, case.name)
+            self.assertEqual(argv[4:], ["A"*64] if openings and case.name == "SCALE" else [])
+            seen.append(case.name)
+            failure = fault if case.name == "NETWORK" else None
+            if failure == "changed":
+                replace_input(case)
+            if failure != "marker":
+                ticket = argv[3] if failure != "wrong" else plan[0]["ticket"]
+                opts["stdout"].write(f"STAGE verified {case.name} {ticket}\n".encode())
+            return SimpleNamespace(returncode={"exit": 1, "abort": -signal.SIGABRT,
+                                               "killed": -signal.SIGKILL}.get(failure, 0))
+
+        def replace_input(case):
+            changed = case/scenario.FIELD_RULES
+            changed.with_suffix(".other").write_text("changed")
+            changed.with_suffix(".other").replace(changed)
+
+        def submit(function, take, width):
+            self.assertEqual(width, 3)
+            # NETWORK finishes first with two independent suites live.
+            # A failed suite must be reported before either sibling returns.
+            queue = [take() for _ in range(width)]
+            for i in (2, 1, 0, 3, 4):
+                if i == len(queue):
+                    break
+                if fault == "missing" and i == 4:
+                    continue
+                argv = queue[i]
+                case = Path(argv[4])
+                if fault == "bytes":
+                    replace_input(case)
+                with patch.object(sys, "argv", ["-c", *argv[4:]]), self.assertRaises(SystemExit) as raised:
+                    exec(argv[3], {})
+                status = raised.exception.code
+                if fault in ("bytes", "changed", "sensor"):
+                    self.assertIn("full host counters" if fault == "sensor" else "Changed Stage inputs", status)
+                    status = 1  # A worker exiting with a message reports 1.
+                if fault == "receipt":
+                    (case/"worker.result").write_text("wrong")
+                yield i, status
+                if fault == "duplicate":
+                    yield i, status
+                if i == 2 and fault in drained:
+                    self.assertIn("Stage check failed or incomplete: NETWORK", errors.getvalue())
+                more = take()
+                if more is not None:
+                    queue.append(more)
+
+        self.enterContext(patch.object(scenario.isolation, "slot", side_effect=slot))
+        self.enterContext(patch.object(scenario.isolation, "command", side_effect=command))
+        self.enterContext(patch.object(scenario.submissions, "completed", side_effect=submit))
+        drained = ("exit", "abort", "marker", "wrong")
+        stopped = ("bytes", "sensor", "changed", "killed", "receipt")
+        for openings, fault in [(False, f) for f in (*drained, *stopped, "missing", "duplicate", None)] + [(True, None)]:
+            seen = []
+            argv = ["-c", "--openings", "/valid"] if openings else ["-c"]
+            with self.subTest(openings=openings, fault=fault), patch.object(sys, "argv", argv), \
+                    patch.object(scenario, "prepare", return_value=nullcontext((dll, build))) as prepare, \
+                    patch("sys.stdout") as output, patch("sys.stderr", new_callable=io.StringIO) as errors:
+                with self.assertRaises(SystemExit) if fault else nullcontext() as raised:
+                    exec(script, {})
+                self.assertEqual(prepare.call_count, int(not openings))
+                if not openings:
+                    # Checks preparation shares the same managed queue as
+                    # the long suites. A shorter wait used to lose its place.
+                    queued = prepare.call_args.kwargs["wait"]
+                    self.assertGreater(queued, scenario.submissions.DEFAULT_WAIT)
+                    self.assertLessEqual(queued, scenario.submissions.MAX_WAIT)
+                if fault in drained:
+                    self.assertEqual(raised.exception.code, "Stage checks failed: NETWORK")
+                    self.assertEqual(seen, ["NETWORK", "DUEL_MANAGED", "SCALE"])
+                    for row in plan[:2]:
+                        marker = f"STAGE verified {row['key']} {row['ticket']}\n"
+                        output.buffer.write.assert_any_call(marker.encode())
+                elif fault in stopped or fault == "duplicate":
+                    reason = "Invalid Stage completion" if fault == "duplicate" else "Stage worker stopped or unverified: NETWORK"
+                    self.assertEqual(raised.exception.code, reason)
+                    self.assertEqual(seen, [] if fault in ("bytes", "sensor") else ["NETWORK"])
+                else:
+                    if fault == "missing":
+                        self.assertEqual(raised.exception.code, "Missing Stage checks")
+                    order = (2, 1, 0, 3) if fault == "missing" else (2, 1, 0, 3, 4)
+                    self.assertEqual(seen, [plan[i]["key"] for i in order])
+
+
 if __name__ == "__main__":
     unittest.main()

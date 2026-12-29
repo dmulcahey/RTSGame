@@ -600,6 +600,11 @@ namespace Crossing
         internal sealed class Viewer : IDisposable
         {
             internal static readonly StorageBudget Budget=new("view");
+            // The ordinary Metal player can queue three frames in addition to
+            // the current one. This bounds pages within one owner. Depth still
+            // limits concurrent generations, including those awaiting release.
+            internal const int MaxPages=4;
+            internal static int DevicePages=>Math.Max(1,QualitySettings.maxQueuedFrames)+1;
             internal const int Lanes=8*sizeof(uint);
             internal const string Resource="Valley/RidgePlantNormals";
             internal const string Entry="SelectPlantView";
@@ -638,7 +643,7 @@ namespace Crossing
             // temporary replacement while a smaller, completed page is grown.
             internal static long Bytes(int rows,int batches,int depth)
             {
-                if(rows<=0 || batches<=0 || depth<1 || depth>Depth)
+                if(rows<=0 || batches<=0 || depth<1 || depth>MaxPages)
                     throw new ArgumentOutOfRangeException(nameof(rows));
                 long input=(long)rows*(MatrixBytes+NormalBytes+Marshal.SizeOf<Site>())+
                     (long)batches*Marshal.SizeOf<Run>();
@@ -647,15 +652,33 @@ namespace Crossing
                 return input+(long)batches*Args.size+(depth+1L)*(2*input+changes+output);
             }
 
+            // Bytes is affine in the row count for a fixed command limit.
+            // Reserve every actual page plus the existing replacement allowance.
+            // The tables allocate only the eligible rows passed to Prepare.
+            internal static (int Rows,int Batches) PageCapacity(int pages)
+            {
+                if(pages<1 || pages>MaxPages) return default;
+                var (rows,batches)=RidgePlanting.Submissions.ViewCapacity;
+                long first=Bytes(1,batches,pages);
+                if(first>BufferBudget) return default;
+                long perRow=Bytes(2,batches,pages)-first;
+                return ((int)Math.Min(rows,1+(BufferBudget-first)/perRow),batches);
+            }
+
+            internal (int Rows,int Batches) Capacity=>(poses.Length,slots.Length);
+
+            internal static bool Fits((int Rows,int Batches) capacity,int rows,int batches) =>
+                rows>0 && rows<=capacity.Rows && batches>0 && batches<=capacity.Batches;
+
             internal static bool Supported(bool device,int queued,long bytes,int rows,int batches) =>
-                device && queued>=1 && queued<=Depth && rows>0 && batches>0 &&
+                device && queued>=1 && queued<=MaxPages && rows>0 && batches>0 &&
                 2*RidgePlanting.Capacity<=Lanes*Lanes && batches<=ushort.MaxValue &&
                 (long)rows*MatrixBytes<=bytes && (long)batches*Marshal.SizeOf<Run>()<=bytes &&
                 Bytes(rows,batches,queued)<=BufferBudget;
 
             internal static bool CanOpen(int rows,int batches) =>
                 Budget.Count==0 && Supported(RidgeWalkerCompute.Supported &&
-                    DeviceCompletion!=Completion.Unsupported,Math.Max(1,QualitySettings.maxQueuedFrames)+1,
+                    DeviceCompletion!=Completion.Unsupported,DevicePages,
                     SystemInfo.maxGraphicsBufferSize,rows,batches);
 
             internal static bool Eligible(in RenderParams draw,Mesh mesh,int kind,Material wood,Material leaves)
@@ -762,6 +785,11 @@ namespace Crossing
                 requested+=frame.Readbacks;
                 completed+=frame.ResolvedReadbacks;
                 failed+=frame.Errors;
+                uploadedBytes+=frame.BytesUploaded;
+                sharedBytes+=frame.SharedInputBytes;
+                inputWrites+=frame.DirtyRanges;
+                inputSeeds+=frame.InputSeeds;
+                mergedRanges+=frame.MergedRanges;
             }
             internal static void FinishReport()
             {
@@ -915,6 +943,13 @@ namespace Crossing
                 if(!commands.TryOutput(slotCount,grant,out var args))
                     throw new StorageUnavailable("Incomplete plant GPU command claim.");
                 Dispatch(shader,kernel,coverage,work,rows,args,empty,groupCount,slotCount,rowCount,planes);
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                // Only the four indexed input columns have resident mirrors.
+                // Command clears are mandatory independent writes on every page.
+                offeredBytes+=(long)rowCount*(MatrixBytes+NormalBytes+Marshal.SizeOf<Site>())+
+                    (long)groupCount*Marshal.SizeOf<Run>();
+                resetBytes+=(long)slotCount*Args.size;
+#endif
                 arguments=args;
                 return true;
             }
@@ -1668,6 +1703,7 @@ namespace Crossing
     {
         private static bool configured;
         private static long directRows,probeRows,indexedRows;
+        private static long offeredBytes,uploadedBytes,sharedBytes,resetBytes,inputWrites,inputSeeds,mergedRanges;
         private static long fences,requested,completed,failed,deferredFrames;
 
         internal static void RequireRouted()
@@ -1691,6 +1727,9 @@ namespace Crossing
         private static void ReportPath()
         {
             Viewer.FinishReport();
+            Debug.Log($"Plant indexed inputs offeredBytes={offeredBytes} uploadedBytes={uploadedBytes} " +
+                $"sharedBytes={sharedBytes} writes={inputWrites} seeds={inputSeeds} mergedRanges={mergedRanges} " +
+                $"commandResetBytes={resetBytes}");
             Debug.Log($"Ridge plant submissions indexed={indexedRows} direct={directRows} probes={probeRows}");
             Debug.Log($"Plant completion fences={fences} " +
                 $"readbacks={requested} pending={requested-completed} errors={failed} deferredFenceFrames={deferredFrames}");

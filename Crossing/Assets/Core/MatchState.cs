@@ -438,7 +438,19 @@ namespace Crossing
             EventCursors(io,shotSerial); EventCursors(io,retiredEffects);
             var actual = layers.Transfer(physicalSpans);
             var prior = layers.Transfer(wreckPassages);
-            if (io.Reading) { physicalSpans = actual; wreckPassages = prior; }
+            if (io.Reading)
+            {
+                physicalSpans = actual;
+                wreckPassages = prior;
+                ulong lost=0;
+                for(int id=0;id<RidgeFeature.Limit;id++)
+                {
+                    int limit=HasFeature(id) ? RidgeFeature.Strength(Config,id) : 0;
+                    MatchStream.Check((uint)siteHits[id]<=(uint)limit,"Invalid feature damage.");
+                    if(limit>0 && siteHits[id]==limit) lost|=RidgeFeature.CrownBit(layout,id);
+                }
+                MatchStream.Check(CurrentPassages.ClearedMask==lost,"Saved crowns disagree with feature damage.");
+            }
 
             io.List(wrecks, item => {
                 io.Field(ref item.Id); io.Field(ref item.X); io.Field(ref item.Y); io.Field(ref item.Amount);
@@ -464,7 +476,17 @@ namespace Crossing
                         MatchStream.Check(++stale<=RidgeCapacity.Remembered,"Too many saved building memories.");
                     }
                 }
-                if (io.Reading) reports[seat] = view;
+                if (io.Reading)
+                {
+                    reports[seat] = view;
+                    ulong learned=0;
+                    for(int id=0;id<RidgeFeature.Limit;id++)
+                    {
+                        MatchStream.Check((uint)witnessed[seat,id]<=(uint)siteHits[id],"Invalid remembered damage.");
+                        if(witnessed[seat,id]==RidgeFeature.Strength(Config,id)) learned|=RidgeFeature.CrownBit(layout,id);
+                    }
+                    MatchStream.Check(((view?.ClearedMask??0)&~learned)==0,"Unobserved woodland loss.");
+                }
                 for (int span = 0; span < lastSpan.GetLength(1); span++)
                 {
                     var observed = lastSpan[seat, span];
