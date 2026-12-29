@@ -210,6 +210,22 @@ class GraphicsReceipt(unittest.TestCase):
             return watch.live_plant_work(r,p,s,True,False,flight=flight)
 
         self.assertEqual(verify(),(100002,False,0))
+        # ED7071F1 rejected up to 15 potential casters on the wide
+        # flight despite zero selected shadow indices. They are not
+        # submitted rows. Indexed colour still must fit exclusive work.
+        rejected=route.replace("casterRejects=0","casterRejects=15")
+        indexed=packed.replace("indexedMain=0 indexedMirror=0 plan=size",
+                               "indexedMain=1 indexedMirror=1 plan=indexed")
+        self.assertEqual(verify(r=rejected),(100002,False,0))
+        self.assertEqual(verify(r=rejected,p=indexed),(100002,False,2))
+        for change in (dict(r=route.replace("casterRejects=0 ","")),
+                       dict(r=route.replace("casterRejects=0","casterRejects=-1")),
+                       dict(r=route.replace("casterRejects=0","casterRejects=2147483648")),
+                       dict(r=rejected,flight=None),
+                       dict(p=indexed.replace("indexedMain=1","indexedMain=2")),
+                       dict(p=indexed.replace("plan=indexed","plan=size"))):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                verify(**change)
         for change in (dict(flight=None),dict(flight=(blades.replace("near=0","near=1"),scene)),
                        dict(flight=(blades,scene.replace("caster=24","caster=0"))),
                        dict(p=packed.replace("size","direct")),
@@ -223,7 +239,7 @@ class GraphicsReceipt(unittest.TestCase):
                        dict(r=route+" shadowRows=0")):
             with self.subTest(change=change),self.assertRaises(ValueError):
                 verify(**change)
-        for field in ("casterRejects","crossShadows","shadowRows","reducedRows","shadowOnlyIndices",
+        for field in ("crossShadows","shadowRows","reducedRows","shadowOnlyIndices",
                       "directCasterIndices","reflectedCasterIndices","treesShadowOnly"):
             with self.subTest(field=field),self.assertRaises(ValueError):
                 verify(route.replace(field+"=0",field+"=3"))

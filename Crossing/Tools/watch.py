@@ -1067,13 +1067,16 @@ def live_plant_work(route, packed, selection, reflected, idle, *, flight=None):
     depth = v["shadowOnlyIndices"]
     # RidgePlanting's far tiers need not cast. Only the broad flight
     # between the two verified private desks can establish this exception.
-    # A rejected, split or reduced caster cannot explain a zero selection.
+    # ShadowEnvelope counts offscreen candidates eliminated *before*
+    # selection, including whole bounds. It can reject every nearby
+    # caster while both lenses still draw noncasting distant stands.
     if not shadows:
         rejected = v["rejectedAfterSelection"]
-        require(flight and not idle and reflected and actual[8]=="size" and direct and mirror and
+        require(flight and not idle and reflected and actual[8] in ("size","indexed") and direct and mirror and
+                0<=v.get("casterRejects",-1)<2**31 and
                 flight[0].startswith("BLADE VIEW cells=0 near=0 pages=0 triangles=0 dry=False outer=0 command=0 ") and
                 re.search(r" caster=[1-9]\d* main=[1-9]\d* ",flight[1]) and
-                all(v.get(k)==0 for k in ("casterRejects","shadowRows","reducedRows","savedIndices",
+                all(v.get(k)==0 for k in ("shadowRows","reducedRows","savedIndices",
                                           "treesShadowOnly","directTreeShadowOnly","reflectedTreeShadowOnly")) and
                 direct+mirror<=faces<=2*geometry and geometry-indices>=3*rejected and
                 (geometry>indices)==(rejected>0),
