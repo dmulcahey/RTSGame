@@ -38,7 +38,7 @@ ROUTES = {'compare': {'compare'}, 'preflight': {'preflight','bounds'},
 
 def arguments():
     parser = argparse.ArgumentParser(prog="atlas", description=__doc__)
-    parser.add_argument('action', choices=['inspect','plan','review','library','state','usage',*ROUTES])
+    parser.add_argument('action', choices=['inspect','plan','review','library','state',*ROUTES])
     parser.add_argument('ids', metavar='ID', nargs='*')
     parser.add_argument('--jobs', type=submissions.jobs,
                         help='Bound independent checks across cases. Use 1 for serial reproduction.')
@@ -46,7 +46,6 @@ def arguments():
                         help='Use an existing isolated mesh slot for this asset. Defaults to ATLAS_SLOT.')
     parser.add_argument('--timeout', type=float, default=3600,
                         help='Wall seconds per command, including any mesh wrapper wait (default: %(default)s)')
-    parser.add_argument('--usage-map',type=Path,help='Private worker and stage accounting map')
     parser.add_argument('--full',action='store_true',help='Include commands and unchanged inventory')
     parser.add_argument('--asset',help='Filter library by asset')
     parser.add_argument('--discover',action='store_true',help='Read even stale library records without approving them')
@@ -464,9 +463,6 @@ def main(opts):
         raise ValueError('--discover is only available for library')
     if len(opts.ids)>1 and opts.action not in ROUTES:
         raise ValueError('Choose one asset for this action')
-    if opts.action=='usage':
-        from evidence.usage import report as consumption
-        return consumption(opts.usage_map or (opts.cases or DEFAULT)/'efficiency/usage/baseline.json'),0
     if opts.action=='library':
         from library.components import search
         return dict(matches=search(opts.ids[0] if opts.ids else '',opts.asset,discover=opts.discover)),0
@@ -479,9 +475,6 @@ def main(opts):
         code = execute(cases, opts, retain) if opts.action in ROUTES else 0
         reports = [finish(opts, case) for case in cases]
         report = reports[0] if len(reports) == 1 else dict(assets=reports)
-        if opts.usage_map and opts.action != 'state':
-            from evidence.usage import report as consumption
-            report['usage']=consumption(opts.usage_map)
         owner['result'] = code
         return report, code
 

@@ -506,17 +506,21 @@ class AtlasCommands(unittest.TestCase):
             history = ledger.history(case)
             self.assertTrue(all(row['asset']==case.name for row in history))
             self.assertCountEqual([r['event']['check'] for r in history if r['event']['kind']=='check'],self.checks)
-        with patch("evidence.usage.report",return_value={"count":1}) as usage:
-            report = self.invoke('verify',second.name,'--usage-map','private.json')
-            usage.assert_called_once_with(Path('private.json'))
-            self.assertEqual(report['usage'],{"count":1})
-            self.assertFalse(any('usage' in row for row in report['assets']))
         with self.assertRaisesRegex(ValueError,'Duplicate asset'):
             self.invoke('verify',self.root.name)
         with ExitStack() as stack:
             cli['prepare'](self.options('verify'),self.root.name,stack)
             with self.assertRaisesRegex(ValueError,'in use'):
                 self.invoke('verify')
+
+    def test_private_accounting_is_outside_the_asset_cli(self):
+        # Reject obsolete inputs before opening user files or running a check.
+        for args in (('usage',), ('verify', '--usage-map', 'private.json')):
+            with self.subTest(args=args), patch.object(sys, 'stderr'), self.assertRaises(SystemExit) as caught:
+                self.options(*args)
+            self.assertEqual(caught.exception.code, 2)
+        self.assertFalse((self.root/'history.jsonl').exists())
+        self.calls.assert_not_called()
 
     def test_abort_reuses_only_completed_proof(self):
         def interrupt(fn,ready,width):

@@ -109,6 +109,6 @@ Set `ATLAS_SLOT` only for engine work. The runner uses `benchmark/run-comparison
 
 The [tool resolver](../toolchain.py) finds Blender and Atlas Python. See [discovery and overrides](../KitTransfer/Blender/Atlas.md#inputs). Run `Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py` for offline commands and receipts. The separate `test_route.py` uses actual scheduler admissions with temporary projects and an npm tripwire.
 
-For stage accounting supply `--usage-map` with private worker scopes, nonoverlapping intervals, session root and independent review dates to attach [counter totals](evidence/usage.py) to the result. Never commit session records. The `state.json` cache is regenerable.
+For [wave checkpoints](../../../AGENTS.md#wave-checkpoints), use the private outcome receipt and the dates of the request, first usable result and independent verification. Include retries and waits. The `state.json` cache is regenerable.
 
 The private `focus.json` brief points to a review. Its `recorded_visual_verdict` in fresh state is historical. A positive `visual_verdict` requires the brief's `reviewed_revision` to match the current content revision, intact independent `complete_review` proof and no open defect or geometry hold. If the brief names a `review` file, use the exact path from that proof. Check `review_scope` for the actual views and `status` for the whole case. A scoped review can pass while final Unity approval is pending.
