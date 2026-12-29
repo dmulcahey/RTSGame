@@ -399,6 +399,9 @@ namespace Crossing
         {
             private readonly ActorRoster owner;
             internal ActorColumns(ActorRoster owner) => this.owner=owner;
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            internal ActivityWindow? Activity;
+#endif
 
             private Unit?[] slots=Array.Empty<Unit?>(), packed=Array.Empty<Unit?>();
             private int[] free=Array.Empty<int>();
@@ -1038,6 +1041,9 @@ namespace Crossing
                 data.Rank.Span[count]=data.Order.Span[count]=count;
                 if(identityPrefix==count) identityPrefix++;
                 slots[slot]=packed[count++]=actor;
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                Activity?.Enter(actor);
+#endif
                 // Both a decoded queue and a released guest re-enter here.
                 IntentChanged(actor);
                 DirtyReport(count-1);
@@ -1135,6 +1141,9 @@ namespace Crossing
                     throw new InvalidOperationException("Stale actor removal.");
                 owner.Reservations?.Changed(this,actor);
                 owner.Services?.Changed(this,actor);
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+                Activity?.Leave(actor);
+#endif
                 actor.Leave(retain);
                 slots[key.Slot]=null;
                 free[key.Slot]=firstFree;

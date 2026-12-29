@@ -797,6 +797,9 @@ namespace Crossing.Editor
             (Bounds[] boxes,Vector3 factor) timber)
         {
             var pose=RidgePlanting.PlantPose(m,timber.factor);
+            // The two scans run down +Y with the outer bark facing -X.
+            // Rolling either scan over leaves the support line unchanged.
+            if (pose.m10>=0) return false;
             foreach (var box in timber.boxes)
             for (int j=0;j<=8;j++)
             {
@@ -1049,6 +1052,7 @@ namespace Crossing.Editor
             var sedges=new int[RidgeMap.Banks];
             var ferns=new int[RidgeMap.Banks];
             int flowers=0,gravel=0,plates=0,sleepers=0;
+            bool rootedSlope=false;
             var highland=new HashSet<(int x,int y)>();
             var slopes=new int[RidgeMap.Banks];
             foreach (var (x,y,_,_) in chart.HighlandForest())
@@ -1069,7 +1073,21 @@ namespace Crossing.Editor
                 if (key is "RootCluster" or "FallenTrunk")
                 {
                     Check(DeadwoodSeated(chart,m,native(key)),$"A {key} missed its highland bed at {x},{y}.");
-                    if (key=="RootCluster") plates++;
+                    if (key=="RootCluster")
+                    {
+                        plates++;
+                        // A loose fragment is not evidence of an attached
+                        // buttress. Require a surveyed living socket and a
+                        // fall greater than the bed's full seating tolerance.
+                        if (!rootedSlope && chart.HighlandRoot(x,y) &&
+                            Mathf.Abs(m.m11)*native(key).boxes[0].size.y>.235f)
+                        {
+                            var rolled=m*Matrix4x4.Scale(new Vector3(-1,1,-1));
+                            Check(rolled.determinant>0 && !DeadwoodSeated(chart,rolled,native(key)),
+                                "A rolled root plate exposed its planted face.");
+                            rootedSlope=true;
+                        }
+                    }
                     else sleepers++;
                     continue;
                 }
@@ -1118,6 +1136,7 @@ namespace Crossing.Editor
                 Check(slopes[bank]>0 && sedges[bank]>0 && ferns[bank]>0,"Missing highland or mixed sward on bank "+bank);
             Check(highland.Count==0 && pending.Count==0,$"Missing {highland.Count} highland roots or {pending.Count} seeded plants.");
             Check(plates>0 && sleepers>0,"Missing exposed roots or highland deadwood on "+chart.Code);
+            Check(rootedSlope,"No root plate followed a highland stem down a dry bank on "+chart.Code);
             Check(flowers>0 && gravel>0,"No flowering margin or settled meadow chips on "+chart.Code);
             Debug.Log($"Field mantle {chart.Code} plates={plates} sleepers={sleepers} west={counts[0]} east={counts[1]} gravel={gravel} wetChecks={rejectedWet} "+
                 $"sedges={sedges[0]}/{sedges[1]} ferns={ferns[0]}/{ferns[1]} blooms={flowers}.");

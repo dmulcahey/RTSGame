@@ -98,6 +98,55 @@ namespace Crossing
             Console.WriteLine($"PASS raw, full, delayed delta and invalid bounds for {limit} residents and {hq.Maintain} maintained units");
         }
 
+        // SCALE owns this detached packet control. Interleaved hosts must
+        // retain separate loads and ramps without rescanning the report.
+        private static void ResidentManifests()
+        {
+            const int owner=1;
+            var game=CapacityGame(CapacityRules(("bunks",2),("ferryCapacity",3),("fog",0)),solo:false);
+            CapacityStart(game);
+            var chart=game.View(owner).Layout;
+            int Ship(int bank)=>game.StageEstuary(owner,Hull.Ferry,FleetLanding(chart,bank).LandingBerth);
+            int ship=Ship(0), other=Ship(1);
+            var view=game.View(owner);
+            int home=view.Units.Single(c=>c.Kind==Hull.Base && c.Seat==owner).Id;
+            int enemy=view.Units.Single(c=>c.Kind==Hull.Base && c.Seat!=owner).Id;
+            int id=int.MaxValue;
+            Resident Rider(int host,Hull kind,int slot=0,int ramp=0)=>new Resident {
+                Id=id,Host=host,Kind=kind,Health=1,Maximum=1,DeckSlot=slot,Ramp=ramp,
+                Crew=new CrewInfo{Lineage=id--,Members=CrewInfo.Size,Originals=CrewInfo.Size}
+            };
+            int last=RidgeGangway.Stations;
+            int ramp=RidgeGangway.Length(view.Own,last-1,chart.Scale);
+            var rows=new[]{Rider(ship,Hull.Heavy,1),Rider(home,Hull.Heavy),Rider(other,Hull.Worker,last,ramp),
+                Rider(home,Hull.Heavy),Rider(ship,Hull.Worker,last,ramp)};
+            view.Residents=rows;
+            SeatPacket(view,out var valid);
+            var work=valid.Selection.MembershipWork;
+            Require(valid.Residents.SequenceEqual(rows) && work.Builds==1 && work.Rows<=2*valid.Units.Length,
+                "Lost residents or rebuilt the contact index for each host");
+            void Bad(Resident row,string reason)
+            {
+                view.Residents=rows[..^1].Append(row).ToArray();
+                RejectSeat(()=>SeatPacket(view,out _,valid),reason);
+            }
+            var duplicate=rows[^1];
+            duplicate.Id=rows[1].Id;
+            Bad(duplicate,"duplicate resident across hosts");
+            duplicate.Id=home;
+            Bad(duplicate,"resident also present as a contact");
+            Bad(Rider(rows[0].Id,Hull.Worker),"nested resident host");
+            Bad(Rider(enemy,Hull.Worker),"foreign host");
+            Bad(Rider(home,Hull.Worker),"overbooked bunks");
+            Bad(Rider(ship,Hull.Thimble,last),"ineligible freight");
+            Bad(Rider(ship,Hull.Heavy,last),"overweight ferry");
+            Bad(Rider(ship,Hull.Worker,1),"occupied deck station");
+            Bad(Rider(other,Hull.Worker,1,1),"second simultaneous rider on a ramp");
+            Bad(Rider(ship,Hull.Worker,last,ramp+1),"rider past the end of its ramp");
+            Bad(Rider(ship,Hull.Worker,last+1),"station beyond the deck");
+            Bad(Rider(ship,Hull.Worker),"rider missing a station");
+        }
+
         // Real deployment, paused practice history and two independent seat
         // reports. Mutation cases below edit only disposable report copies.
         internal static void ScaleWire()
@@ -115,29 +164,39 @@ namespace Crossing
                 a.LocalHalfX==b.LocalHalfX && a.LocalHalfY==b.LocalHalfY;
 
             Scenario.Isolated(RosterCounts);
+            Scenario.Isolated(ResidentManifests);
 
-            const int seed=68231;
-            // Both seats may legally choose the same vacant point while
-            // deployments remain hidden. Neither report can reveal who was
-            // there. The only common information is the failed ready check.
-            var conflict=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
-            using(var attempts=Scenario.Record(conflict,1,1))
+            const int seed=905595137;
+            // Opposing starts have disjoint territories. Refuse both a
+            // rival location and a second crew member's occupied position.
+            var openingGame=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            using(var attempts=Scenario.Record(openingGame,1,1))
             {
-                var west=conflict.View(0);
-                var east=conflict.View(1);
+                var west=openingGame.View(0);
+                var east=openingGame.View(1);
                 var mover=east.Units.First(c=>c.Kind==Hull.Worker);
-                var point=west.Units.First(c=>c.Kind==Hull.Worker &&
-                    RidgeHomestead.CanPlaceCrew(east,mover.Id,c.X,c.Y));
-                Require(conflict.Apply(1,new Directive(Maneuver.FoundHome,mover.Id,point.X,point.Y,flags:OrderFlags.Exact)) &&
-                    conflict.Apply(0,Ready) && conflict.Apply(1,Ready) && !conflict.BothReady,"Overlap must reopen deployment");
+                var rival=west.Units.First(c=>c.Kind==Hull.Worker);
+                var occupied=east.Units.First(c=>c.Kind==Hull.Worker && c.Id!=mover.Id);
+                var packets=new[]{SeatPacket(west),SeatPacket(east)};
+                Require(!east.Layout.InHomeland(1,east.HomePad,rival.X,rival.Y) &&
+                    east.Layout.InHomeland(1,east.HomePad,occupied.X,occupied.Y),"Unrepresentative crew sites");
+                foreach(var point in new[]{rival,occupied})
+                    Require(!RidgeHomestead.CanPlaceCrew(east,mover.Id,point.X,point.Y) &&
+                        !openingGame.Apply(1,new Directive(Maneuver.FoundHome,mover.Id,point.X,point.Y,flags:OrderFlags.Exact)),
+                        "Illegal crew placement accepted");
                 var retry=RecordedMatch.Decode(attempts.Capture().Encode()).Fork(0);
+                var restoredStart=Duel.RestoreState(openingGame.SaveState());
+                foreach(var candidate in new[]{openingGame,retry,restoredStart})
                 foreach(int seat in new[]{0,1})
                 {
-                    var report=DecodeSeat(SeatPacket(retry.View(seat)));
-                    Require(report.DeploymentConflict && report.Plan==0 && report.Units.All(c=>c.Seat==seat) &&
-                        report.Layout.Structures.All(s=>s.Seat==seat),"Disclosed private deployment conflict");
+                    var startPacket=SeatPacket(candidate.View(seat));
+                    var report=DecodeSeat(startPacket);
+                    Require(packets[seat].SequenceEqual(startPacket) && report.Plan==0 &&
+                        report.Units.All(c=>c.Seat==seat) && report.Layout.Structures.All(s=>s.Seat==seat),
+                        "Refused crew move altered or disclosed private deployment");
                 }
-                Require(Duel.RestoreState(conflict.SaveState()).View(0).DeploymentConflict,"Conflict lost in snapshot");
+                Require(openingGame.Apply(0,Ready) && openingGame.Apply(1,Ready) && openingGame.BothReady,
+                    "Refused crew move blocked a legal start");
             }
 
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,Preset((RidgeConfig.FogIndex,0)),false,
@@ -159,7 +218,7 @@ namespace Crossing
             var span=new Directive(Maneuver.SiteBridge,crew.Id,2,-19831,0,OrderFlags.Exact,
                 RidgeLayout.OriginX+RidgeLayout.Bank,-18392);
             Require(!game.Apply(0,span),"Crossing constructed before deployment");
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Scaled deployment");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Scaled deployment");
             game.Step();
             var worker=game.View(0).Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
             var march=new Directive(Maneuver.March,worker.Id,worker.X+2100,worker.Y,183,OrderFlags.Direct|OrderFlags.Exact);
@@ -239,7 +298,8 @@ namespace Crossing
             Require(PlanRow.Read(new BinaryReader(new MemoryStream(draft))).Single().Orders.Single().Equals(span),
                 "Private plan lost a bank");
             var retired=(byte[])draft.Clone();
-            retired[0]&=0x7f;
+            retired[0]=1; // A bare row count has no private-format marker.
+            Require(retired[0]!=draft[0], "Missing private plan marker on a valid row");
             RejectSeat(()=>PlanRow.Read(new BinaryReader(new MemoryStream(retired))),"unmarked private plan");
             var invalidDraft=(byte[])draft.Clone();
             Frame(new Directive(Maneuver.March,worker.Id,int.MinValue,0,heading:1)).CopyTo(invalidDraft,
@@ -259,7 +319,7 @@ namespace Crossing
             var reopened=RecordedMatch.Decode(historyBytes);
             reopened.Verify();
             var restored=reopened.Fork(game.Tick);
-            Require(reopened.SourceVersion==6 && reopened.StateVersion==5 && historyBytes.SequenceEqual(reopened.Encode()) &&
+            Require(reopened.SourceVersion==RecordedMatch.FileVersion && reopened.StateVersion==Duel.StateFormat && historyBytes.SequenceEqual(reopened.Encode()) &&
                 reopened.Input(0).Order.Equals(rotate) && reopened.Inputs.Any(input=>input.Order.Equals(tail)) &&
                 reopened.Inputs.Any(input=>input.Order.Equals(refused) && !input.Accepted) &&
                 reopened.Inputs.Any(input=>input.Order.Equals(span) && !input.Accepted) &&
@@ -267,7 +327,7 @@ namespace Crossing
                 SeatPacket(restored.View(0)).SequenceEqual(packet) && SeatPacket(restored.View(1)).SequenceEqual(guest),
                 "Scaled replay, order boundary, snapshot or observer drift");
             reopened.Window(0,game.Tick).Verify();
-            const string script=@"{""version"":2,""tick"":1,
+            const string script=@"{""version"":3,""tick"":1,
                 ""actors"":{""crew"":{""kind"":""Worker"",""seat"":0,""index"":0}},
                 ""steps"":[
                     {""expect"":{""crew.orders"":1,""crew.order.Heading"":3599,

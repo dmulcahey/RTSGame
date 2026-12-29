@@ -11,21 +11,27 @@ namespace Crossing
         {
             for(int seat=0;seat<2;seat++)
             {
-                var survey=RidgeMap.Generate(68231,seat!=0);
-                const int west=HighField,east=west+10501;
+                var survey=BridgeSurvey(seat!=0);
+                int west=SkewWest(survey),east=west+ObliqueRise;
                 Require(survey.SpanCount==RidgeMap.MaxPassages && survey.DeckSiteCount==2*survey.SpanCount &&
                     !survey.FreePlacement && !survey.BridgeCoordinate(survey.SpanCount-1,west),
                     "Public survey lost its span capacity or acquired field permits");
-                ServiceDetours(survey);
+                ServiceDetours(seat==0 ? survey : RidgeMap.Generate(615,true));
                 ScaledBridgeGround(survey,west,east,seat);
-                ReliefRiverGround(survey,west,seat);
+                ReliefRiverGround(survey,seat);
                 InletArmTravel(seat!=0);
-                ScaledBridgeWork(survey,seat==0 ? west : -41750,seat==0 ? east : -31249,seat);
-                // A legal tower seals the work face. Once it falls
-                // the existing forest and grade must still permit entry.
-                if(seat==0) ScaledBlockedApproach(survey,-46750,seat);
-                else ScaledBlockedApproach(RidgeMap.Generate(815,true),-34250,seat);
-                ScaledSpecialistBridge(RidgeMap.Generate(7634,seat!=0),-46749,-57250,seat);
+                ScaledBridgeWork(survey,west,east,seat);
+                // Seal a genuine work face without changing the approach
+                // relief or deleting the roots behind it.
+                var field=survey.ForDeployment();
+                int sign=seat==0 ? -1 : 1;
+                int tower=field.Scale.Site(Hull.Tower).HalfX;
+                int service=OriginX+sign*(Bank+field.Scale.Service(Hull.Worker));
+                int blocked=WorkFace(survey,5,y=>
+                    field.Fits(new RidgeSite(-1,seat,Hull.Tower,OriginX+sign*(Bank+tower),y,0,field.Scale)) &&
+                    RidgeConvoy.Clear(field,Hull.Worker,service+sign*2*tower,y,service,y));
+                ScaledBlockedApproach(survey,blocked,seat);
+                ScaledSpecialistBridge(survey,east,west,seat);
                 if (seat==0) ScaledIndependentOrders(survey,west);
             }
             Console.WriteLine("PASS free bridge anchors, angled clearance, flush obstacles, specialists, both crews, escrow, packets, restoration, collapse and repair");
@@ -38,31 +44,90 @@ namespace Crossing
         private static void ServiceDetours(RidgeMap survey)
         {
             var open=survey.ForDeployment();
+            // Stage one worker-cut lane on each bank of an installed
+            // field span, then remove both public decks. The ground and
+            // the turning room still have to support every commercial rig.
+            int away=RidgeMap.ThirdHalf+RidgeMap.BridgeHalfWidth+Battlefield.CornerPad;
+            int site=open.BridgeRanges(2).First(r=>r.Max<open.MainY).Max;
+            var cuts=new System.Collections.Generic.List<RidgeMap.Cut>();
+            foreach(int x in new[]{OriginX-away,OriginX+away})
+            for(int z=open.MainY;z>=site;z-=RidgeSite.Access)
+                cuts.Add(new RidgeMap.Cut(x,z,2*RidgeMap.BridgeHalfWidth));
+            var bypass=open.ExtendCuts(cuts).WithGround(1<<2,2,site,0);
             foreach(var hull in new[]{Hull.Worker,Hull.Ward,Hull.Sluice})
             for(int lost=0;lost<2;lost++)
             {
-                int y=open.SpanY(lost),away=RidgeMap.ThirdHalf+RidgeMap.BridgeHalfWidth+Battlefield.CornerPad;
-                int west=OriginX-away,east=OriginX+away;
+                int y=open.SpanY(lost);
+                // The graded seats serve the remote crossing. On the
+                // southern wake, start beyond both banks so the largest
+                // rig can turn away from a newly breached approach.
+                int west=lost==0 ? OriginX-away : open.Approach(lost,0).X;
+                int east=lost==0 ? OriginX+away : open.Approach(lost,1).X;
                 var field=open.WithPassages(RidgeMap.OriginalPassages^(1<<lost));
-                Require(RidgeConvoy.Fits(field,hull,west,y) && RidgeConvoy.Fits(field,hull,east,y) &&
+                var a=open.BridgeAnchor(lost,0);
+                var b=open.BridgeAnchor(lost,1);
+                Require(RidgeConvoy.Clear(open,hull,a.X,y,b.X,y) &&
+                    !RidgeConvoy.Clear(field,hull,a.X,y,b.X,y) &&
+                    RidgeConvoy.Fits(field,hull,west,y) && RidgeConvoy.Fits(field,hull,east,y) &&
                     RidgeConvoy.Clear(open,hull,west,y,east,y) && !RidgeConvoy.Clear(field,hull,west,y,east,y),
-                    $"Physical turn or breach {hull} bridge {lost}");
-                var path=RidgeConvoy.Plan(field,hull,west,y,east,y);
-                Require(path!=null,$"Missing working detour {hull} bridge {lost}");
-                int x=west,z=y;
-                bool crossed=false;
-                foreach(var point in path!)
+                    $"Physical turn or breach {open.Code} {hull} bridge {lost}");
+                if(lost==RidgeMap.Upstream)
                 {
-                    Require(RidgeConvoy.Clear(field,hull,x,z,point.X,point.Y),
-                        $"Unsupported detour segment {hull} bridge {lost}");
-                    if(x<OriginX && point.X>=OriginX)
+                    int centre=open.SpanX(lost),radius=open.Scale.Wall(hull);
+                    Require(open.TurnClear(hull,centre,y,centre,y)==(radius<=open.UpstreamDeck.HalfWidth) &&
+                        !RidgeConvoy.Fits(field,hull,centre,y,RidgeHeading.QuarterTurn),
+                        $"Turn or breach admitted the wrong body {hull} on {open.Code}");
+                    if(hull==Hull.Worker)
                     {
-                        double at=z+(point.Y-z)*(double)(OriginX-x)/(point.X-x);
-                        crossed=Math.Abs(at-field.SpanY(1-lost))<=LaneHalfWidth;
+                        foreach(int sign in new[]{-1,1})
+                        {
+                            int edge=centre+sign*RidgeMap.BreakHalf;
+                            Require(open.OnFailedSection(lost,edge,y+open.UpstreamDeck.HalfWidth) &&
+                                !open.OnFailedSection(lost,edge+sign,y) &&
+                                !field.TidalSupport(edge,y,out _) && field.TidalSupport(edge+sign,y,out _),
+                                $"Breach cut the ramp or retained a false lip on {open.Code}");
+                        }
                     }
-                    x=point.X;z=point.Y;
+                    if(hull==Hull.Ward)
+                    {
+                        var row=open.ConvoyWalls(hull).Portals!.Straight.ToArray().Single(p=>p.Id==lost);
+                        Require(row.WestX==west && row.EastX==east && row.West==y && row.East==y &&
+                            !field.ConvoyWalls(hull).Portals!.Straight.ToArray().Any(p=>p.Id==lost),
+                            "In-line turns did not follow the surveyed and breached landings");
+                    }
                 }
-                Require(crossed && x==east && z==y,$"Missed alternate crossing {hull} bridge {lost}");
+                // An aligned heavy vehicle must be able to traverse each
+                // installed span. An end-to-end heavy route between remote
+                // valleys is a separate question from crossing clearance.
+                var direct=RidgeConvoy.Plan(open,hull,west,y,east,y);
+                Require(direct is { Count:1 } && direct.Peek()==(east,y),
+                    $"Unavailable aligned crossing {hull} bridge {lost} on {open.Code}");
+                if(lost==0)
+                {
+                    Require(RidgeConvoy.Clear(bypass,hull,west,y,west,site) &&
+                        RidgeConvoy.Clear(bypass,hull,east,y,east,site) &&
+                        RidgeConvoy.Clear(bypass,hull,west,site,east,site),
+                        $"Unsupported bypass on {bypass.Code} for {hull} y={y},{site}");
+                    Detour(bypass,2);
+                }
+                // This wide survey also has independent worker approaches
+                // to a remote crossing in the other valley in both directions.
+                if(hull==Hull.Worker && open.Span==0) Detour(field,1-lost);
+                void Detour(RidgeMap route,int via)
+                {
+                    var path=RidgeConvoy.Plan(route,hull,west,y,east,y);
+                    Require(path!=null,$"Missing {route.Code} {hull} detour around {lost} via {via}");
+                    int x=west,z=y;
+                    bool crossed=false;
+                    foreach(var point in path!)
+                    {
+                        Require(RidgeConvoy.Clear(route,hull,x,z,point.X,point.Y),
+                            $"Unsupported detour segment {hull} bridge {lost}");
+                        crossed|=CrossesDeck(route,via,x,z,point.X,point.Y);
+                        x=point.X;z=point.Y;
+                    }
+                    Require(crossed && x==east && z==y,$"Missed alternate crossing {hull} bridge {lost}");
+                }
             }
         }
 
@@ -72,7 +137,9 @@ namespace Crossing
         private static void InletArmTravel(bool compact)
         {
             const int span=RidgeMap.MaxPassages-1;
-            int seed=compact ? 615 : 68231;
+            // Both surveys have a dry loop around an isolated tongue,
+            // as well as channels that cannot be tiptoed around locally.
+            int seed=compact ? 7634 : 905595137;
             Require(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var board)
                 && !board.Tributaries.IsEmpty,"Missing fresh inlet for arm travel");
             var map=board.WithSites(Array.Empty<RidgeSite>());
@@ -120,6 +187,18 @@ namespace Crossing
                 // obstacle, not finish earlier on a local forest or cliff path.
                 if(offset<=reach || !map.Visible(x,a,x,b) || !map.GroundPassage(x,a,x,b,radius,radius) ||
                     !RidgeConvoy.Fits(map,Hull.Worker,x,a) || !RidgeConvoy.Fits(map,Hull.Worker,x,b)) continue;
+                // Select a local tongue of water with a demonstrably dry
+                // way around it. A detached island is a different case.
+                bool flank=false;
+                for(int n=1;n<=24 && !flank;n++)
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    int u=x+sign*n*RidgeMap.ReliefPitch/2;
+                    flank|=RidgeConvoy.Clear(map,Hull.Worker,x,a,u,a) &&
+                        RidgeConvoy.Clear(map,Hull.Worker,u,a,u,b) &&
+                        RidgeConvoy.Clear(map,Hull.Worker,u,b,x,b);
+                }
+                if(!flank) continue;
                 reach=offset; at=x; from=a; to=b;
             }
             Require(landing && bearing && reach>0 && map.TryBridgeSite(span,map.MainY,out int dry) &&
@@ -174,7 +253,7 @@ namespace Crossing
 
         // A visual bend may move a blocked feeder, never a rated shoulder
         // or the chart when a concealed deck is built, breached or repaired.
-        private static void ReliefRiverGround(RidgeMap survey,int west,int seat)
+        private static void ReliefRiverGround(RidgeMap survey,int seat)
         {
             const int id=RidgeMap.MaxPassages-1,bit=1<<id;
             var map=survey;
@@ -183,13 +262,19 @@ namespace Crossing
             const int allowance=Bank-edge;
             int angle=(int)(2d*Bank*allowance/Math.Sqrt(half*half-allowance*allowance));
             int sign=seat==0 ? -1 : 1;
-            if(sign<0) west+=angle;
+            // Centre the limiting angle on a full straight interval so
+            // only the inner shoe can invalidate the next millimetre.
+            var strips=ground.BridgeRanges(id);
+            var strip=strips.First(r=>r.Max-r.Min>angle);
+            int west=(strip.Min+strip.Max-sign*angle)/2;
             int east=west+sign*angle;
             int feed=SouthY-(RidgeMap.ShelfEntry+RidgeMap.OldNorth)/2;
-            int retired=SouthY-156347;
+            int retired=Enumerable.Range(1,(map.MainY-RidgeMap.DrainageStart-map.ShelfTop)/RidgeMap.ReliefPitch)
+                .Select(i=>map.MainY-RidgeMap.DrainageStart-i*RidgeMap.ReliefPitch)
+                .First(y=>!ground.RiverWet(OriginX,y));
             Require(!ground.RiverWet(OriginX,retired) && !ground.CanBridge(id,retired,retired+sign*angle) &&
                 !ground.BridgeCoordinate(id,retired,retired+sign*angle) &&
-                !ground.BridgeRanges(id).Any(r=>retired>=r.Min && retired<=r.Max),
+                !strips.Any(r=>retired>=r.Min && retired<=r.Max),
                 $"{map.Code} accepted a deck over the former river axis");
             Require(ground.CanBridge(id,west,east) && !ground.CanBridge(id,west,east+sign) &&
                 !ground.CanBridge(id,feed,feed),$"{map.Code} supported angle or closed feeder");
@@ -212,10 +297,20 @@ namespace Crossing
                     Require(!chart.RiverWet(x,y) && chart.Clear(x-dx,y-dy,x+dx,y+dy),
                         $"{map.Code} dry approach changed at {x},{y}");
             }
+            // The last metres before the surveyed channel blend the wet
+            // edge into the two banks. The steel still needs dry shoes at
+            // both limits of each offered strip. Only the fixed wake has
+            // a waterline exactly one millimetre inside the dry shoulder.
+            foreach(var run in strips)
+            foreach(int y in new[]{run.Min,run.Max})
+                Require(ground.CanBridge(id,y) && ground.RiverWet(OriginX,y) &&
+                    !ground.RiverWet(OriginX+sign*(edge+1),y) &&
+                    !ground.RiverWet(OriginX+sign*Bank,y),
+                    $"{map.Code} unsupported surveyed landing at {y} bank {seat}");
             int moved=0;
             for(int y=map.ShelfTop;y<=map.Bottom;y+=RidgeMap.ReliefPitch/2)
             {
-                if (y>=map.MainY-RidgeMap.NorthReach+2*RidgeMap.ReliefPitch)
+                if (y>=map.MainY-RidgeMap.WakeEnd*1000)
                     Require(map.RiverWet(OriginX+sign*edge,y) && !map.RiverWet(OriginX+sign*(edge+1),y),
                         $"{map.Code} wet or displaced wake bearing at {y}");
                 for(int dx=-RidgeMap.ReliefShoe;dx<=RidgeMap.ReliefShoe;dx+=1000)
@@ -224,7 +319,7 @@ namespace Crossing
                     bool wet=map.RiverWet(x,y);
                     if(ground.RiverWet(x,y)!=wet || live.RiverWet(x,y)!=wet || lost.RiverWet(x,y)!=wet)
                         Require(false,$"{map.Code} private deck altered channel at {x},{y}");
-                    if(wet && Math.Abs(dx)>edge)
+                    if(wet && Math.Abs(dx)>edge && !ground.TidalSupport(x,y,out _))
                     {
                         Require(ground.Blocked(x,y) && (!map.SurveyedDrainage(y) ||
                             map.TidalBank(x,y) && map.InlandGrade(x,y)<=RidgeCoast.Water),
@@ -391,7 +486,8 @@ namespace Crossing
             var narrow=straight.WithGround(3|bit,id,west,0,cable:true);
             var closed=straight.WithPassages(0);
             // This surveyed strip also leaves turning room beyond both steel ends.
-            int portalWest=seat==0 ? west : -38750,portalEast=portalWest+(east-west);
+            var edgeRun=ground.BridgeRanges(id).First(r=>r.Min<=west && east<=r.Max);
+            int portalWest=seat==0 ? edgeRun.Min+347 : west,portalEast=portalWest+east-west;
             CheckBridgePortals(ground.WithGround(bit,id,portalWest,0,farY:portalEast),id,portalWest,portalEast,seat);
             int edge=OriginX+RidgeMap.BreakHalf;
             Require(closed.RiverClear(right,ground.MainY,edge+1,ground.MainY) &&
@@ -415,10 +511,14 @@ namespace Crossing
                 wall.CanBridge(id,west) && wall.TryBridgeSite(id,west,out int proposed) && proposed==west &&
                 !straight.WithSites(new[]{tower}).Clear(OriginX,west,tower.X,west),
                 "A blocked approach moved or reserved otherwise legal steel");
-            int lower=ground.MainY+12000;
-            var more=bridge.WithGround(3|bit|1<<6,6,lower,0,farY:lower+2411);
-            more=more.WithGround(more.OpenMask|1<<19,19,ground.MiddleY,0,farY:ground.MiddleY-501);
-            Require(more.SpanFarY(6)==lower+2411 && more.SpanNearY(id)==west &&
+            var south=bridge.BridgeRanges(6).First(r=>r.Min>ground.MainY);
+            int lower=south.Min;
+            int rise=(south.Max-south.Min-2*RidgeMap.BridgeHalfWidth)/2;
+            Require(rise>501,"Two oblique shoes no longer fit on the selected southern bank");
+            var more=bridge.WithGround(3|bit|1<<6,6,lower,0,farY:lower+rise);
+            more=more.WithGround(more.OpenMask|1<<19,19,south.Max,0,farY:south.Max-501);
+            Require(more.SpanFarY(6)==lower+rise && more.SpanNearY(19)==south.Max &&
+                more.SpanFarY(19)==south.Max-501 && more.SpanNearY(id)==west &&
                 more.SpanFarY(id)==east && more.Open(19) && !bridge.Open(6) &&
                 RidgeBridgePermit.CountOuter(more.BuiltMask)==3,"New outer crossing replaced an unrelated footing");
             int[] ys=Enumerable.Range(0,ground.SpanCount).Select(ground.SpanNearY).ToArray();
@@ -471,7 +571,8 @@ namespace Crossing
             int x=entry+(int)side*1200,tx=exit-(int)side*1200;
             int a=(int)Math.Round(centre+side*reach*slope),b=(int)Math.Round(centre-side*reach*slope);
             int y=a+1200,ty=b+1200;
-            Require(narrow.Reach==reach && !narrow.Through && narrow.Straight.Length==1 &&
+            Require(!narrow.Through && narrow.Straight.Length==1 &&
+                narrow.Straight[0].WestX==OriginX-reach && narrow.Straight[0].EastX==OriginX+reach &&
                 narrow.Straight[0].Id==id && narrow.Straight[0].Width==RidgeMap.CableHalfWidth &&
                 Math.Abs(narrow.Straight[0].West-(centre-reach*slope))<1e-7 &&
                 Math.Abs(narrow.Straight[0].East-(centre+reach*slope))<1e-7 &&

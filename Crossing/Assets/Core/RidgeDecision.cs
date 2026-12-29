@@ -63,7 +63,7 @@ namespace Crossing
                 internal readonly DuelView View;
                 internal readonly Contact[] Team, Seen, Workers, Scouts, Army, Guns, Producers, Damaged, Facilities;
                 internal readonly Contact? Base, Depot, Unfinished;
-                internal readonly int Works,Strength,Shift;
+                internal readonly int Works,Strength,Shift,Opening,Fronts,Pressure,Depleted;
                 internal readonly bool Dock,CanPowerTower;
                 private readonly bool patrolWait,indexedSight;
                 private readonly HashSet<int>? harvesting;
@@ -200,13 +200,29 @@ namespace Crossing
                         {
                             Army[--army]=c;
                             siege|=c.Kind==Hull.Heavy;
+                            // Count only our own reported crew losses and
+                            // damaged hulls. A boarded or refitting guard is
+                            // already absent from the deployable column.
+                            if(c.Health*2<=c.Maximum || c.Crew.Lineage!=0 &&
+                                c.Crew.Members<CrewInfo.Complement(c.Kind)) Depleted++;
                         }
                     }
-                    // Wave size includes the lead. Two extra guards fill
-                    // out a wave that started without a siege hull.
+                    // The preset controls the opening raid. Later waves
+                    // account for observed firepower, damaged crews and
+                    // the routes the seat can still use. Preserve a small
+                    // game's first sortie when the roster cannot grow.
                     int style=view.Config.AIStyle;
                     Shift=style==1 ? -2 : style==2 ? 2 : 0;
-                    Strength=Math.Max(1,view.Config.AttackStrength+(siege ? 0 : 2)+Shift);
+                    Opening=Math.Max(1,view.Config.AttackStrength+(siege ? 0 : 2)+Shift);
+                    int bank=view.BankOf(view.Seat);
+                    foreach(var gun in Guns)
+                        if(!RidgeStats.Marine(gun.Kind) && HomeBank(view.Layout,bank,gun.X,gun.Y)) Pressure++;
+                    for(int i=0;i<view.Layout.SpanCount;i++)
+                        if(view.Layout.Open(i) && view.Passages[i].Warning==0) Fronts++;
+                    Fronts=Math.Max(1,Fronts);
+                    int active=Math.Min(Fronts,Math.Max(1,Works));
+                    int muster=Math.Max(Opening,Guns.Length+active-1);
+                    Strength=Math.Min(muster,Math.Max(Opening,view.Config.Capacity-Workers.Length));
                     CanPowerTower=view.PowerSupply>=view.Config.TowerPower;
                     patrolWait=view.Config.ReactionTicks!=0 && !view.Config.PatrolDue(view.Tick);
                     indexedSight=scratch?.Sight.Prepare(view)==true;
@@ -228,7 +244,7 @@ namespace Crossing
                     var picks=scratch.Picks.Span;
                     int bank=View.BankOf(View.Seat);
                     bool Plans(Contact unit) => unit.Detail.Mode!=FieldOp.Sweep && !WaitForPatrol(unit);
-                    bool Defends(Contact unit) => Army.Length<Strength && HomeBank(bank,unit.X);
+                    bool Defends(Contact unit) => Army.Length<Strength && HomeBank(View.Layout,bank,unit.X,unit.Y);
 
                     // A group with enough confirmed searches already pays for
                     // the tree. Use it from the first pick. A defender without
@@ -481,7 +497,7 @@ namespace Crossing
                 {
                     if(raid.HasValue) return raid.Value;
                     foreach(var c in Guns)
-                        if(HomeBank(View.BankOf(View.Seat),c.X) && !RidgeStats.Marine(c.Kind)) return true;
+                        if(HomeBank(View.Layout,View.BankOf(View.Seat),c.X,c.Y) && !RidgeStats.Marine(c.Kind)) return true;
                     if(View.Layout.FreePlacement && Guns.Length>0)
                         foreach(ref readonly var zone in Alerts)
                         {
@@ -518,7 +534,7 @@ namespace Crossing
                     for(int i=0;i<Seen.Length;i++)
                     {
                         ClassifiedTarget();
-                        if(!HomeBank(View.BankOf(View.Seat),Seen[i].X)) continue;
+                        if(!HomeBank(View.Layout,View.BankOf(View.Seat),Seen[i].X,Seen[i].Y)) continue;
                         mask[i>>5]|=1u<<(i&31);
                         nearby++;
                     }

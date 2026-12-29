@@ -346,11 +346,10 @@ namespace Crossing
                 }
                 if (footings.TryGetValue(pair.Key,out var support))
                 {
-                    float station=pair.Key.EndsWith("-Bypass",StringComparison.Ordinal) ? RidgeMap.Reference.BypassZ : 0;
                     var banks=new RiverBanks();
-                    banks.Take(check.vertices.ToList(),check.triangles.ToList(),station);
+                    banks.Take(check.vertices.ToList(),check.triangles.ToList(),0);
                     var traced=new RiverBanks();
-                    support.Waterline(traced,station);
+                    support.Waterline(traced);
                     Require(banks.ProbeMatches(traced),pair.Key+" waterline");
                 }
             }
@@ -451,13 +450,8 @@ namespace Crossing
         static void Bridge()
         {
             Draw("Rescue",ValleyWorks.Foundations(false));
-            foreach (bool free in new[]{false,true})
-            {
-                var bypass=new ValleyMesh();
-                string prefix=free ? "Free" : "Ridge";
-                Draw(prefix+"-Primary",ValleyWorks.Foundations(true,bypass,free));
-                Draw(prefix+"-Bypass",bypass,Vector3.forward*RidgeMap.Reference.BypassZ);
-            }
+            Draw("Ridge-Primary",ValleyWorks.Foundations(true));
+            Draw("Free-Primary",ValleyWorks.Foundations(true,true));
             Draw("Sills",ValleyWorks.FieldSills());
         }
 
@@ -468,7 +462,7 @@ namespace Crossing
                 var p=ValleyCollapse.Center(i);
                 Draw("Flush-"+i, ValleyWorks.Span(i,false,true),p);
                 Draw("Rescue-"+i, ValleyWorks.Span(i,false),p);
-                Draw("North-"+i, ValleyWorks.Span(i,true),p+Vector3.forward*RidgeMap.Reference.BypassZ);
+                Draw("North-"+i, ValleyWorks.Span(i,true),p+Vector3.forward*ValleyWorks.RescueStation);
             }
             Draw("Interlock",ValleyWorks.Barricades());
             Draw("Stubs",ValleyCollapse.Stubs());

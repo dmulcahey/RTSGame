@@ -6,6 +6,9 @@ namespace Crossing
     public static class RidgeFabrication
     {
         public const byte Complete = 4;
+        // This flag describes a paid assembly at an exact point. Search slots
+        // are local to Choose and are never serialized with a training job.
+        public const byte Assembly = 1;
 
         public static Hull Product(Hull producer) => producer switch
         {
@@ -14,10 +17,10 @@ namespace Crossing
             _ => default
         };
 
-        // Door zero denotes no visible work. An active job owns a precise,
+        // Zero denotes no visible work. An active job owns a precise,
         // immutable working position.
         public static (int X, int Y) Location(Contact producer) =>
-            producer.Bay!=0 ? (producer.PlannedX,producer.PlannedY) :
+            producer.Bay==Assembly ? (producer.PlannedX,producer.PlannedY) :
                 throw new ArgumentOutOfRangeException(nameof(producer),"No visible assembly.");
 
         internal static (int X, int Y) Location(RidgeSite site,byte bay) =>
@@ -41,7 +44,7 @@ namespace Crossing
             return new RidgeSite(producer.Id,producer.Seat,product,p.X,p.Y,producer.Heading,producer.Scale);
         }
 
-        public static bool Started(Contact c)=>c.Bay!=0 &&
+        public static bool Started(Contact c)=>c.Bay==Assembly &&
             (c.QueueTotal==0 || c.QueueTicks<c.QueueTotal);
 
         internal static bool Reserved(DuelView view,RidgeSite site) => Reserved(new RuleQuery(view),site);
@@ -88,7 +91,7 @@ namespace Crossing
             {
                 var area=Lot(producer,i);
                 if(!Reaches(producer,area) || !RidgeConvoy.Fits(view.Layout,area.Kind,area.X,area.Y,area.Heading)) continue;
-                bool busy=Reserved(view,area);
+                bool busy=Reserved(view,area) || RidgeSiting.PendingFoundation(view,area);
                 foreach(var c in view.Visible)
                     if(c.Health>0 && Duel.IndustryOverlap(area,view.FactionOf(c.Seat),c.Kind,c.X,c.Y,c.Heading)) { busy=true;break; }
                 if(busy && !occupied) continue;

@@ -319,13 +319,17 @@ namespace Crossing
             InvalidScale(()=>towerFit.With(new RidgeScaleEdit("CU-Tower",socketY:0)));
         }
 
-        // Raw packets use the caller's physical catalogue. Validate the same
-        // bytes under the installed profile before testing each narrower bound.
+        // The physical catalogue participates in the survey stamp. Use a real
+        // reduced game for positive reports and keep geometry rejection separate
+        // from deliberately malformed occupancy and quota controls.
         private static void BoundedSeatReports()
         {
             var basis=RidgeScale.Default;
             var hard=basis.WithProfile(Capacity.Resolve(Capacity.InitialMobile));
             var small=basis.WithProfile(Capacity.Resolve(16,1));
+            var survey=RidgeMap.Generate(68231);
+            var hardSurvey=survey.WithScale(hard);
+            var smallSurvey=survey.WithScale(small);
             var missed=new System.Collections.Generic.List<string>();
             static DuelView Read(byte[] packet,RidgeScaleSnapshot? scale,DuelView? previous=null)
             {
@@ -335,27 +339,43 @@ namespace Crossing
                 Require(input.BaseStream.Position==packet.Length,"Trailing raw report");
                 return view;
             }
-            void Reject(DuelView report,RidgeScaleSnapshot scale,string field,DuelView? previous=null)
+            byte[] BoundControl(DuelView report,RidgeMap target)
             {
+                // First validate the payload under an envelope wide enough to
+                // carry it. The production writer itself refuses overfull site
+                // rows. To exercise the reader, change only the stamp in this
+                // detached test packet to that of the actual reduced survey.
+                var source=report.Layout;
+                report.Layout=survey.WithSites(source.Structures,source.Supports);
                 var bytes=SeatPacket(report);
-                _=Read(bytes,null);
-                try { Read(bytes,scale,previous); missed.Add(field); }
+                report.Layout=source;
+                var stamp=BitConverter.GetBytes(survey.SurveyStamp);
+                int offset=bytes.AsSpan().IndexOf(stamp);
+                Require(offset>=0 && offset==bytes.AsSpan().LastIndexOf(stamp),"Ambiguous public survey stamp");
+                BitConverter.GetBytes(target.SurveyStamp).CopyTo(bytes,offset);
+                return bytes;
+            }
+            void Reject(DuelView report,RidgeMap target,string field,DuelView? previous=null)
+            {
+                var bytes=BoundControl(report,target);
+                try { Read(bytes,target.Scale,previous); missed.Add(field); }
                 catch (InvalidDataException) { }
             }
 
-            var enlarged=CapacityGame(CapacityRules(("capacity",Capacity.Mobile),("queueLimit",Capacity.Queue)));
-            Reject(enlarged.View(0),hard,"enlarged preset");
+            var enlarged=CapacityGame(CapacityRules(("capacity",Capacity.Mobile),("queueLimit",Capacity.Queue)),survey:survey);
+            Reject(enlarged.View(0),hardSurvey,"enlarged preset");
             var profile=small.Profile;
-            var config=profile.Settings(CapacityRules(("fog",0),("startAlloy",2000),("Worker.alloy",5)));
-            var open=CapacityGame(config,solo:false);
+            // A single site has no room for a research depot.
+            var config=profile.Settings(CapacityRules(("progression",0),("fog",0),("startAlloy",2000),("Worker.alloy",5)));
+            var open=CapacityGame(config,solo:false,survey:survey);
             CapacityStart(open);
-            foreach (string key in new[]{"capacity","queueLimit","hqLimit"})
+            foreach (string key in new[]{"capacity","queueLimit","siteLimit","hqLimit"})
             {
                 var settings=open.View(0);
                 int index=GridField(key);
                 Require(config.TrySet(index,config[index]+1,out var modified),"Invalid wide rule control");
                 settings.Config=modified;
-                Reject(settings,small,key);
+                Reject(settings,smallSurvey,key);
             }
             var build=open.View(0);
             var worker=build.Units.First(u=>u.Seat==0 && u.Kind==Hull.Worker);
@@ -366,26 +386,30 @@ namespace Crossing
             worker.PlannedY=worker.Y;
             worker.BuildTotal=1;
             Require(Capacity.SiteCount(build)==profile.Sites+1,"Missing site reservation");
-            Reject(build,small,"owner dispatch");
+            Reject(build,smallSurvey,"owner dispatch");
             open.CapacityFixture(1,Hull.Depot,1);
-            Reject(open.View(0),small,"rival buildings");
+            Reject(open.View(0),smallSurvey,"rival buildings");
             open.StageScaleDuel();
             open.CapacityFixture(1,Hull.Worker,profile.Mobile+1);
             var crowd=open.View(0);
             Require(crowd.Units.Length<=profile.Contacts &&
                 crowd.Units.Count(u=>u.Seat==1 && RidgeStats.Mobile(u.Kind))==profile.Mobile+1,
                 "Missing visible rival overflow");
-            Reject(crowd,small,"rival mobiles");
+            Reject(crowd,smallSurvey,"rival mobiles");
 
             // Lower live quotas after filling all places. Neither existing
             // jobs nor a previously accepted production target may disappear.
-            var d=CapacityGame(config);
+            var d=CapacityGame(config,survey:smallSurvey);
             CapacityStart(d);
             int hq=Own(d,0,Hull.Base).Id;
             Order(d,0,Maneuver.Maintain,hq,(int)Hull.Worker,profile.Mobile);
             for (int i=RidgeRecruitment.From(d.View(0)).Occupied;i<profile.Mobile;i++)
                 Order(d,0,Maneuver.Train,hq,(int)Hull.Worker);
-            var before=Read(SeatPacket(d.View(0)),small);
+            var actual=SeatPacket(d.View(0));
+            Require(actual.SequenceEqual(BoundControl(d.View(0),smallSurvey)),
+                "Reduced control did not reproduce the production packet");
+            var before=Read(actual,small);
+            RejectSeat(()=>Read(actual,basis),"the same plan with a different physical survey");
             Adjust(d,GridField("capacity"),9);
             Adjust(d,GridField("queueLimit"),1);
             var lowered=d.View(0);
@@ -398,22 +422,22 @@ namespace Crossing
                 producer.Jobs.SequenceEqual(before.Units.Single(c=>c.Id==hq).Jobs),"Lost existing orders under a lower policy");
             var targets=d.View(0);
             targets.Units.Single(c=>c.Id==hq).Maintain++;
-            Reject(targets,small,"production target",prior);
+            Reject(targets,smallSurvey,"production target",prior);
             foreach(int extra in new[]{1,profile.Queue+1-producer.Queued})
             {
                 var paid=d.View(0);
                 var site=paid.Units.Single(c=>c.Id==hq);
                 var job=site.Jobs[^1];
                 var jobs=site.Jobs.ToArray();
-            Array.Resize(ref jobs,site.Queued+extra);
-            site.Jobs=jobs;
+                Array.Resize(ref jobs,site.Queued+extra);
+                site.Jobs=jobs;
                 for(int i=0;i<extra;i++) { job.Id++; site.Jobs[site.Queued++]=job; }
-                Reject(paid,small,extra==1 ? "paid occupancy" : "individual job queue",prior);
+                Reject(paid,smallSurvey,extra==1 ? "paid occupancy" : "individual job queue",prior);
             }
             var housed=d.View(0);
             housed.Residents=new[]{new Resident { Id=1000000,Host=hq,Kind=Hull.Worker,Health=1,Maximum=1,
                 Crew=new CrewInfo { Lineage=1000000,Members=1,Originals=1 } }};
-            Reject(housed,small,"resident occupancy",prior);
+            Reject(housed,smallSurvey,"resident occupancy",prior);
             using var stream=new MemoryStream();
             using var writer=new BinaryWriter(stream);
             DuelWire.WriteView(writer,lowered,lowered.ConfigRevision);
@@ -426,6 +450,13 @@ namespace Crossing
 
         private static void CapacityIdentity(RidgeScaleSnapshot basis)
         {
+            // Storage growth alone must preserve the stock physical stamp,
+            // while an explicitly reduced reader has its own hard envelope.
+            var floor = Capacity.Resolve(sites:Capacity.PairedSiteFloor);
+            Require(Capacity.Default.Compatible("capacity/1/128/64/128/64") &&
+                !Capacity.Default.Compatible(floor.Identity) &&
+                !floor.Compatible(Capacity.Resolve(sites:floor.Sites-1).Identity),
+                "Stock identity changed with storage or aliases a restricted site profile");
             var profile = Capacity.Resolve(mobile:Capacity.InitialMobile);
             var bounded = basis.WithProfile(profile);
             var survey = RidgeMap.Generate(68231);
@@ -497,18 +528,21 @@ namespace Crossing
             Require(manifestCount.Mobile == 1 && manifestCount.Housed == 1 && manifestCount.Queued == 1 &&
                 manifestCount.Occupied == 3 && Capacity.SiteCount(manifest) == 1, "Double-counted passenger or paid ticket");
 
-            var config = limit.Settings(CapacityRules(("startAlloy",2000),("Worker.alloy",5)));
+            var config = limit.Settings();
             var game = CapacityGame(config);
             using var record = Scenario.Record(game,2,1,seed:68231);
             CapacityStart(game);
             int hq = Own(game,0,Hull.Base).Id;
             var train = new Directive(Maneuver.Train,hq,(int)Hull.Worker);
             int free = limit.Mobile - RidgeRecruitment.From(game.View(0)).Occupied;
+            game.FundWorkerQueue(0,free);
+            int before = game.View(0).Stock;
             for (int i=0; i<free; ++i) Scenario.Order(game,0,train);
             var at = game.View(0);
             int paid = at.Stock;
             int ticket = at.Units.Single(c => c.Id == hq).Jobs.Last().Id;
-            Require(limit.Fits(at) && RidgeRecruitment.From(at).Full &&
+            Require(paid >= config.Price(Hull.Worker) && paid == before - free*config.Price(Hull.Worker) &&
+                limit.Fits(at) && RidgeRecruitment.From(at).Full &&
                 !Capacity.Resolve(mobile:limit.Mobile-1).Fits(at) &&
                 !game.Apply(0,train) && game.View(0).Stock == paid &&
                 RidgeRecruitment.From(game.View(0)).Occupied == limit.Mobile &&
@@ -518,6 +552,10 @@ namespace Crossing
             Require(game.Apply(0,cancel) && !game.Apply(0,cancel) && game.View(0).Stock == paid+config.Price(Hull.Worker) &&
                 game.Apply(0,train) && game.View(0).Stock == paid && RidgeConfig.Standard.Capacity == Capacity.InitialMobile &&
                 Capacity.Default.Compatible(basis.Profile.Identity), "Fixture leaked, dropped payment or refunded twice");
+            var restored = CapacityReplay(record,game);
+            Require(restored.View(0).Stock == paid && !restored.Apply(0,cancel) &&
+                !restored.Apply(0,train) && restored.View(0).Stock == paid,
+                "Restored queue forgot an applied replacement or refunded a canceled ticket");
         }
     }
 }

@@ -29,7 +29,7 @@ namespace Crossing
             Require(GeometryOffset(quiet)==geometry,"Projectile packet changed its recorded fit");
             Require(live.Events.Length==0 &&
                 staged.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
-                quiet[map]==(0x88|(byte)Arena.Ridge) &&
+                quiet[map]==(0xB0|(byte)Arena.Ridge) &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(profile))==RidgeMountGeometry.AimRevision &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(speed))==staged.GuardSpeedMmPerSecond,
                 "Projectile wire lost active profile");
@@ -51,9 +51,9 @@ namespace Crossing
                 changed[offset]=value;
                 RefusePacket(changed,reason);
             }
-            foreach(byte tag in new byte[]{0x00,0x08,0x80,0x90,0xa0,0xc0,0x98,0xa8,0xc8,0x8c})
+            foreach(byte tag in new byte[]{0x00,0x08,0x80,0x88,0x90,0xa0,0xc0,0x98,0xa8,0xc8,0x8c})
                 Bad(quiet,map,(byte)(tag|(byte)Arena.Ridge),$"retired or mixed report tag {tag:X2}");
-            foreach(int invalid in new[]{ClearanceAimRevision,RidgeMountGeometry.AimRevision+1})
+            foreach(int invalid in new[]{PreviousAimRevision,RidgeMountGeometry.AimRevision+1})
             {
                 var changed=(byte[])quiet.Clone();
                 BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(profile),invalid);
@@ -119,7 +119,10 @@ namespace Crossing
             // and full queue, sighting and receipt reserves at the same time.
             const int receipt=sizeof(long)+7*sizeof(int)+2*sizeof(byte), mark=2*sizeof(long)+sizeof(int);
             int backlog=BattleEvent.NetworkLimit;
-            long reserved=(long)RidgeCapacity.Wire.Contacts*(DirectiveCodec.QueueLimit*DirectiveCodec.Size+mark)
+            // The two cut lists share one budget. Pending rows carry one
+            // more int than completed cuts. The quiet packet owns all counts.
+            long woodland=(long)RidgeMap.CutCapacity*4*sizeof(int)+ForestCue.Sectors*(sizeof(int)+sizeof(byte));
+            long reserved=woodland+(long)RidgeCapacity.Wire.Contacts*(DirectiveCodec.QueueLimit*DirectiveCodec.Size+mark)
                 +(long)DuelOrders.OutcomeLimit*receipt;
             Require(TransitReportHeader+quiet.Length+(long)backlog*(row+bore)+reserved<=DuelTransport.MaxReport,
                 "Projectile launch pressure exhausted the report reserve");

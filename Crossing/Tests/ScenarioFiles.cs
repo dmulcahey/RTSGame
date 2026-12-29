@@ -125,6 +125,10 @@ namespace Crossing
             }
         }
 
+        // Preserve all 64 bits in JSON tools, including those using binary64 numbers.
+        private static string SurveyIdentity(Duel game) =>
+            game.CheckpointSurvey.SurveyStamp.ToString("X16", System.Globalization.CultureInfo.InvariantCulture);
+
         internal static object Summary(RecordedMatch match)
         {
             var game = match.Fork(match.StartTick, 0);
@@ -143,7 +147,7 @@ namespace Crossing
                 game.BoardVersion, aimRevision=RidgeMountGeometry.AimRevision,
                 guardSpeedMmPerSecond=match.GuardSpeedMmPerSecond,
                 patrolGeometry=RidgeMountGeometry.Identity(),
-                archive = match.SourceVersion, rate = Duel.Rate, arena = game.Map.ToString(), game.BoardCode,
+                archive = match.SourceVersion, rate = Duel.Rate, arena = game.Map.ToString(), game.BoardCode, SurveyStamp = SurveyIdentity(game),
                 game.FreeSites, StartDraw = paired ? game.StartDraw : (int?)null,
                 paired, game.SeatCount, participants, match.Seed, rulesVersion = RidgeConfig.Version,
                 layoutVersion = RidgeMap.Version,
@@ -175,7 +179,7 @@ namespace Crossing
             }).ToArray();
             return new { game.Tick, game.Paused, game.Winner, game.ActiveMask, game.ConfigRevision,
                 simulation = Duel.SimulationVersion, guardSpeedMmPerSecond=game.GuardSpeedMmPerSecond,
-                game.BoardCode, game.BoardVersion, aimRevision=RidgeMountGeometry.AimRevision,
+                game.BoardCode, SurveyStamp = SurveyIdentity(game), game.BoardVersion, aimRevision=RidgeMountGeometry.AimRevision,
                 patrolGeometry=RidgeMountGeometry.Identity(),
                 rules = game.Config.Encode(), inputs, seats };
         }

@@ -1604,7 +1604,7 @@ namespace Crossing
                 Vector3 p = point + path * (i / (float)intervals);
                 int x = RidgeLayout.OriginX + Mathf.RoundToInt(p.x * 1000);
                 int y = map.MainY - Mathf.RoundToInt(p.z * 1000);
-                if (map.Contains(x, y) && map.Grade(x, y) > p.y * 1000) return true;
+                if (map.Contains(x, y) && map.SupportGrade(x, y) > p.y * 1000) return true;
             }
             return false;
         }

@@ -29,6 +29,7 @@ namespace Crossing
             using (var data = new BinaryWriter(body, System.Text.Encoding.UTF8, true)) WriteBody(data);
             MatchStream.Check(body.Length <= MaximumBytes, "Match is too large.");
             length = (int)body.Length;
+            writer.Write(body.Length+Marks.Sum(m=>(long)m.Savings));
             writer.Write(length);
             using (var compressed = new DeflateStream(output, CompressionLevel.Fastest, true))
             {
@@ -50,17 +51,17 @@ namespace Crossing
         internal byte[] ControllerBlock(int index, byte[]? replace = null)
         {
             var item = inputs[index];
-            if (replace != null) inputs[index] = WithState(item, replace);
+            if (replace != null) inputs.Current.SetForTest(index,WithState(item,replace));
             return item.Data!;
         }
     }
 
     public sealed partial class Duel
     {
-        internal bool PassingWorker(int mover,int blocker) =>
+        internal bool PassingWorker(int mover,int blocker,bool equipment) =>
             Find(mover) is { Kind: Hull.Worker, Stalled: > 0 } worker &&
             worker.AvoidId==blocker && Math.Abs(worker.Turn)==1 &&
-            CurrentPassages.FreePlacement && CurrentPassages.Supports.Length==0;
+            CurrentPassages.FreePlacement && (CurrentPassages.Supports.Length>0)==equipment;
 
         // The platform BinaryWriter remains the byte oracle. Only Transfer
         // knows the field order, collection limits and reference identities.
@@ -228,7 +229,8 @@ namespace Crossing
             PausedRecording();
             BranchChecks();
             SyntheticInputs();
-            BlockedTurn();
+            BlockedTurn(Preset((GridField("worksEnabled"), 0)));
+            BlockedTurn(RidgeConfig.Standard);
             int seed = 68231;
             var map = RidgeMap.Generate(seed);
             var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, survey:map, deployments:7);
@@ -293,7 +295,7 @@ namespace Crossing
                 Reject(changed, "changed archive");
             }
             var first = match.Inputs[0];
-            match.Inputs[0] = new MatchInput(first.Tick, first.Seat, first.Order, first.Origin, !first.Accepted);
+            match.Inputs.SetForTest(0,new MatchInput(first.Tick, first.Seat, first.Order, first.Origin, !first.Accepted));
             try { match.Verify(); throw new Exception("Missed divergent acceptance"); }
             catch (InvalidDataException e) { Require(e.Message.Contains("tick 0, operation 0"), "Incorrect first divergence"); }
             Console.WriteLine($"PASS Watch {game.BoardCode}, seed {seed}, {orders} controller inputs, {plans} decisions, " +
@@ -355,9 +357,10 @@ namespace Crossing
 
         // An empty support array used to republish unchanged terrain on the
         // first restored tick, resetting the stalled worker's avoidance path.
-        private static void BlockedTurn()
+        // Exercise the empty layer explicitly and repeat with ordinary works.
+        private static void BlockedTurn(RidgeConfig rules)
         {
-            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, deployments:7);
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, deployments:7);
             Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Traffic deployment");
             game.Step();
             // Stage just the centres on the actual surveyed deck. Avoidance
@@ -366,25 +369,29 @@ namespace Crossing
             var workers = view.Units.Where(u => u.Seat == 0 && u.Kind == Hull.Worker).Take(2).ToArray();
             int mover = workers[0].Id, blocker = workers[1].Id;
             int gap = game.Scale.Gap(Hull.Worker, Hull.Worker);
-            game.CrewLane(blocker, 0);
-            game.CrewLane(mover, -gap);
+            var deck = (X: view.Layout.SpanX(0), Y: view.Layout.SpanY(0));
+            Order(game, 0, Maneuver.Stop, blocker);
+            Order(game, 0, Maneuver.Stop, mover);
+            game.StageReach(blocker, deck);
+            game.StageReach(mover, (deck.X - gap, deck.Y));
             using var record = game.Record(1, 1);
-            March(game, 0, mover, (RidgeLayout.OriginX + 2 * gap, view.Layout.MainY));
+            March(game, 0, mover, (deck.X + 2 * gap, deck.Y));
             game.Step();
-            Require(game.PassingWorker(mover, blocker), "No active turn against the parked worker");
+            Require(At(Actor(game, 0, blocker), deck) && game.PassingWorker(mover, blocker, rules.WorksEnabled),
+                "No active turn against the parked worker");
             int turn = game.Tick;
             var recorded = record.Capture();
             recorded.Verify();
             var cursor = recorded.Open(turn);
             var path = cursor.Game;
-            Require(cursor.RestoredTick == turn && path.PassingWorker(mover, blocker),
+            Require(cursor.RestoredTick == turn && path.PassingWorker(mover, blocker, rules.WorksEnabled),
                 "Replay missed the active turn checkpoint");
             for (int i = 0; i < 12; ++i)
             {
                 game.Step(); path.Step();
                 Require(game.SaveState().SequenceEqual(path.SaveState()), $"Worker avoidance changed at {game.Tick}");
             }
-            Console.WriteLine($"PASS empty supports and verified blocked worker continuation, ticks {turn}–{game.Tick}");
+            Console.WriteLine($"PASS verified blocked worker continuation, works={rules.WorksEnabled}, ticks {turn}–{game.Tick}");
         }
 
         private static void SyntheticInputs()
@@ -397,10 +404,10 @@ namespace Crossing
             foreach (var kind in new[]{ InputOrigin.IdleStep, InputOrigin.Decision, InputOrigin.Fixture })
             {
                 var bad = recorder.Capture();
-                int index = Array.FindIndex(bad.Inputs, i => i.Origin == kind);
+                int index = bad.Inputs.FindIndex(i => i.Origin == kind);
                 Require(index >= 0, "Missing " + kind);
                 var old = bad.Input(index);
-                bad.Inputs[index] = new MatchInput(old.Tick, old.Seat, old.Order, old.Origin, !old.Accepted, old.Data);
+                bad.Inputs.SetForTest(index,new MatchInput(old.Tick, old.Seat, old.Order, old.Origin, !old.Accepted, old.Data));
                 foreach (Action check in new Action[]{ bad.Verify, () => RecordedMatch.Read(bad.Encode()) })
                 {
                     try { check(); throw new Exception("Accepted changed " + kind); }
@@ -691,7 +698,7 @@ namespace Crossing
             // Deliberately corrupt an old directive without touching the
             // published endpoint. Equality of end ticks and hashes is insufficient.
             var wrong=RecordedMatch.Decode(prior.Encode());
-            wrong.Inputs[^1]=wrong.Inputs[^2];
+            wrong.Inputs.SetForTest(wrong.InputCount-1,wrong.Inputs[^2]);
             RejectRecording(()=>saved.VerifiedPlayerSuffix(wrong,0,expected),"changed restored prefix");
             Console.WriteLine("PASS exact restored field history and same-tick player suffix");
         }

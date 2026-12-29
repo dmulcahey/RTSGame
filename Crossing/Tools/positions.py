@@ -31,7 +31,7 @@ from watch_stops import require
 from workspace import sha, unique
 
 # Wire contract with MatchIssue.StepsVersion. The index and issue note keep their own schema.
-STEPS_VERSION = 2
+STEPS_VERSION = 3
 
 
 def text(value):
@@ -64,6 +64,7 @@ def select(index, keys, find):
 
 def identity(receipt):
     cursor, source = receipt['cursor'], receipt['original']
+    require(stops.survey_key(source) == stops.survey_key(receipt['observations']), 'Changed survey at replay position')
     count = stops.declared_roster(source)
     require(stops.integers(cursor, ('pov',)) and -1 <= cursor['pov'] < count,
             'Invalid replay perspective')
@@ -83,7 +84,7 @@ def identity(receipt):
 
 
 def resolve(index, rows):
-    hashes, requests = {}, {}
+    hashes, requests, surveys = {}, {}, {}
     for item in rows:
         replay, receipt = (index.parent / item[k] for k in ('replay', 'receipt'))
         require(replay.suffix == '.rcm' and replay.is_file() and not replay.is_symlink(), f'Invalid replay {replay}')
@@ -104,6 +105,9 @@ def resolve(index, rows):
                             shots=[dict(name='stop', action='seek', camera='home', cursor=spec)])
             stops.prepare(spec, source)
             requests[pin] = {s['name']: identity(s['cursor']) for s in spec['shots']}
+            for state in requests[pin].values():
+                board = stops.survey_key(state['original'])
+                require(surveys.setdefault(source, board) == board, 'Conflicting surveys for one recording')
         stop = item.get('shot', 'stop')
         require(stop in requests[pin], f'{item["key"]} missing shot {stop}')
         state = requests[pin][stop]
@@ -218,7 +222,7 @@ def equivalent(row, clip, before, after, start):
             and clip['original']['EndTick'] == row['cursor']['tick']
             and clip['original']['Staged'] is row['staged']
             and clip['original']['Seed'] == row['original']['Seed']
-            and clip['original']['BoardCode'] == row['original']['BoardCode']
+            and stops.survey_key(clip['original']) == stops.survey_key(row['original'])
             and all(clip['original'][k] == row['original'][k] for k in ('SeatCount','paired','participants'))
             and all(clip['cursor'][k] == row['cursor'][k] for k in ('tick','inputs','pov','rules','actors'))
             and clip['paused'] == row['paused'] and clip['authority'] == row['authority'],
@@ -401,6 +405,7 @@ def check_issue(note, state):
             and all(stops.integers(c, ('seat',)) and 0 <= c['seat'] < count for c in note['contacts'])
             and actors == {k:v['id'] for k,v in cursor['actors'].items()}
             and note['checkpoint'] == state['restoredTick'] and note['board'] == saved['BoardCode']
+            and note.get('surveyStamp') == saved['SurveyStamp']
             and note['rules'] == cursor['rules'] and note['paused'] is state['paused']
             and note['hasSeed'] is (saved['Seed'] is not None) and note['seed'] == (saved['Seed'] or 0)
             and note['finalFingerprint'] == state['authority'] == saved['FinalFingerprint']

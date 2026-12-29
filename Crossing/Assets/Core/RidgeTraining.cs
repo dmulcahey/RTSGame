@@ -300,6 +300,11 @@ namespace Crossing
                 }
                 producer.State=Work.Train;
             }
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+            // Offline, starved and blocked queues do not establish production.
+            if(producer.QueueTicks>0 || producer.DeployTicks>0)
+                watchActivity?.Mark(producer.Key,Participation.Production);
+#endif
             if (producer.QueueTicks > 0)
             {
                 if (--producer.QueueTicks > 0) return;

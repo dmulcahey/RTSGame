@@ -27,8 +27,7 @@ namespace Crossing
 
             private static bool OnDeck(Contact actor,RidgeMap map,int span) =>
                 RidgeStats.Mobile(actor.Kind) && !RidgeStats.Marine(actor.Kind) &&
-                Math.Abs(actor.X-OriginX)<=RidgeMap.GapHalf(span) &&
-                Math.Abs(actor.Y-map.SpanY(span))<=map.LaneClearance(span);
+                map.OnFailedSection(span,actor.X,actor.Y);
 
             // Spot a used field deck from safety. An expired sighting is
             // never grounds for keeping a scout, or firing, at that site.
@@ -40,8 +39,8 @@ namespace Crossing
                 for (int i=0;i<view.Passages.Length;i++)
                 {
                     if (!RidgeBridgePermit.IsField(i) || !map.Open(i) || !view.Passages[i].Seen ||
-                        Distance(scout,OriginX,map.SpanY(i))>Squared(RidgeTactics.Sight(view,scout,OriginX,map.SpanY(i))) ||
-                        !map.FireLine(scout.X,scout.Y,OriginX,map.SpanY(i)) ||
+                        Distance(scout,map.SpanX(i),map.SpanY(i))>Squared(RidgeTactics.Sight(view,scout,map.SpanX(i),map.SpanY(i))) ||
+                        !map.FireLine(scout.X,scout.Y,map.SpanX(i),map.SpanY(i)) ||
                         !seen.Any(c=>OnDeck(c,map,i))) continue;
                     // Exposure is independent of the crossing. Check it
                     // once, only when the scout could take a watch.
@@ -62,7 +61,7 @@ namespace Crossing
                 {
                     if (!RidgeBridgePermit.IsField(i) || !map.Open(i) ||
                         !RidgeTargeting.GunRange(view,gun).Within(view.Config,map,gun.X,gun.Y,
-                            new RidgeShotLine(gun.X,gun.Y,OriginX,map.SpanY(i))) ||
+                            new RidgeShotLine(gun.X,gun.Y,map.SpanX(i),map.SpanY(i))) ||
                         !RidgeBridgePermit.Target(view,i) || view.Units.Any(c=>!view.Hostile(c.Seat) && OnDeck(c,map,i)) ||
                         seen.Count(c=>OnDeck(c,map,i))<2) continue;
                     return gun.State==Work.Breach && gun.Span==i ||
@@ -79,12 +78,12 @@ namespace Crossing
             private sealed class BridgeAccess
             {
                 private WeakReference<RidgeMap>? terrain;
-                private (Hull Kind,int X,int Y,int Front) origin;
+                private (Hull Kind,int X,int Y,int Heading,int Front) origin;
                 private readonly Dictionary<(int X,int Y),bool> reached=new();
 
                 internal bool Reaches(RidgeMap map,Contact rig,int front,int x,int y)
                 {
-                    var pose=(rig.Kind,rig.X,rig.Y,front);
+                    var pose=(rig.Kind,rig.X,rig.Y,rig.Heading,front);
                     if(pose!=origin || terrain==null || !terrain.TryGetTarget(out var prior) || prior!=map)
                     {
                         origin=pose;
@@ -93,7 +92,7 @@ namespace Crossing
                         reached.Clear();
                     }
                     if(!reached.TryGetValue((x,y),out var open))
-                        reached[(x,y)]=open=RidgeConvoy.Plan(map,rig.Kind,rig.X,rig.Y,x,y)!=null;
+                        reached[(x,y)]=open=RidgeConvoy.Plan(map,rig.Kind,rig.X,rig.Y,x,y,heading:rig.Heading)!=null;
                     return open;
                 }
             }
@@ -108,30 +107,42 @@ namespace Crossing
                     if (!view.Layout.FreePlacement || Front==null || view.Config.OuterLimit==0 ||
                         ours.Any(c=>c.State==Work.Engineer)) return false;
                     var map=view.Layout;
-                    int bank=RidgeBridgePermit.BankOf(rig.X);
-                    if (bank!=RidgeBridgePermit.BankOf(Front.X)) return false;
+                    int bank=rig.X<map.MainCourse(rig.Y) ? 0 : 1;
+                    if (!HomeBank(map,bank,Front.X,Front.Y)) return false;
                     // A single open flanking route is enough. Prefer restoring
                     // known foundations. The public map supplies the candidate
                     // geography, current sightings can veto either landing.
                     var spans=Enumerable.Range(0,view.Passages.Length).Where(RidgeBridgePermit.IsField);
-                    if (spans.Any(i=>view.Passages[i].Open)) return false;
+                    if (spans.Any(i=>view.Passages[i].Open && view.Passages[i].Warning<=0)) return false;
+                    var travel=BridgeTravel(view,rig);
                     foreach (int i in spans.OrderByDescending(i=>view.Passages[i].Built))
                     {
                         var permit=RidgeBridgePermit.Preview(view,i);
-                        if (permit.Assigned || permit.LimitReached) continue;
-                        int x=map.Approach(i,bank).X;
-                        int stand=RidgeBridgePermit.StandX(map,i,bank,rig.Kind);
-                        int y=0;
+                        if (permit.Assigned || permit.LimitReached || map.Open(i)) continue;
+                        int x=map.BridgeAnchor(i,bank).X;
+                        int y=0,west=0,east=0;
+                        (int X,int Y) stand=default;
                         bool accessible=false;
-                        for(int offset=0;offset<5;offset++)
+                        // A built field span is locked to both surveyed shoes.
+                        // Reusing its midpoint would send a rig or surveyor
+                        // to a different latitude on an oblique crossing.
+                        int proposals=permit.ChooseSite ? 5 : 1;
+                        for(int offset=0;offset<proposals && !accessible;offset++)
                         {
                             int preference=Front.Y+(offset%2==0 ? 1 : -1)*((offset+1)/2)*view.Config.ScanRadius;
-                            if (!map.TryBridgeSite(i,preference,out int candidate) ||
-                                plan.UnderFire(x,candidate) || plan.UnderFire(map.Approach(i,1-bank).X,candidate) ||
-                                !routes.Reaches(map,rig,Front.Y,stand,candidate)) continue;
-                            y=candidate;
-                            accessible=true;
-                            break;
+                            if (!map.TryBridgeSite(i,preference,out int candidate)) continue;
+                            west=permit.ChooseSite ? candidate : map.SpanNearY(i);
+                            east=permit.ChooseSite ? candidate : map.SpanFarY(i);
+                            if(plan.UnderFire(map.BridgeAnchor(i,0).X,west) ||
+                                plan.UnderFire(map.BridgeAnchor(i,1).X,east)) continue;
+                            y=bank==0 ? west : east;
+                            for(int face=0;face<RidgeBridgePermit.BridgeFaces;face++)
+                            {
+                                stand=RidgeBridgePermit.BridgeFace(map,i,bank,west,east,rig.Kind,face);
+                                if(!routes.Reaches(travel,rig,Front.Y,stand.X,stand.Y)) continue;
+                                accessible=!plan.UnderFire(stand.X,stand.Y);
+                                break;
+                            }
                         }
                         if (!accessible) continue;
                         if (rig.Kind==Hull.Cradle && !rig.Detail.Fitted)
@@ -141,7 +152,8 @@ namespace Crossing
                             return Operate(view,rig,FieldOp.BridgeKit,hall.Id,apply) ||
                                 Approach(rig,ReportedSite(view,hall),apply);
                         }
-                        if (rig.Kind==Hull.Shuttle && !RidgeActions.Surveyed(view,x,y))
+                        if (rig.Kind==Hull.Shuttle && !RidgeBridgePermit.SurveyPair(map,i,bank,west,east,view,
+                            (v,a,b)=>RidgeActions.Surveyed(v,a,b)))
                         {
                             if (!view.HomeWorks.Online) return false;
                             if (ours.Any(c=>c.Kind==Hull.Thimble && (c.Detail.Mode==FieldOp.Survey ||
@@ -149,20 +161,20 @@ namespace Crossing
                                 Squared(c.TargetX-x)+Squared(c.TargetY-y)<=Squared(view.Config.ScanRadius)))) return true;
                             foreach (var hand in ours.Where(c=>c.Kind==Hull.Thimble && c.Detail.Mode==FieldOp.None &&
                                 c.State is Work.Idle or Work.Gather && c.BoardingId==0 && c.Cargo==0 &&
-                                RidgeBridgePermit.BankOf(c.X)==bank).OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,x,y)))
+                                RidgeBridgePermit.BankOf(map,i,c.X,c.Y)==bank).OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,x,y)))
                             {
                                 if (hand.State==Work.Gather && apply(view.Seat,new Directive(Maneuver.Stop,hand.Id)))
                                 { surveyor=hand; return true; }
-                                int px=RidgeBridgePermit.StandX(map,i,bank,hand.Kind);
+                                int px=RidgeBridgePermit.BridgeFace(map,i,bank,west,east,hand.Kind,0).X;
                                 // Leave the reel's full turning circle free.
                                 // A survey may be taken alongside the stand.
                                 int gap=view.Layout.Scale.Radius(hand.Kind)+view.Layout.Scale.Radius(rig.Kind)+Clearance;
                                 if (Distance(hand,x,y)<=Squared(view.Config.ScanRadius) &&
-                                    Distance(hand,stand,y)>=Squared(gap) && Operate(view,hand,FieldOp.Survey,0,apply))
+                                    Distance(hand,stand.X,stand.Y)>=Squared(gap) && Operate(view,hand,FieldOp.Survey,0,apply))
                                 { surveyor=hand; return true; }
                                 for (int sign=-1;sign<=1;sign+=2)
                                 {
-                                    int py=y+sign*gap;
+                                    int py=stand.Y+sign*gap;
                                     if (Squared(px-x)+Squared(py-y)>Squared(view.Config.ScanRadius) ||
                                         plan.UnderFire(px,py) || !RidgeConvoy.Fits(map,hand.Kind,px,py)) continue;
                                     if (apply(view.Seat,new Directive(Maneuver.March,hand.Id,px,py)))

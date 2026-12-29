@@ -17,10 +17,11 @@ namespace Crossing
     {
         // Cover a disjoint travel band, a remote harbour district and a
         // service approach that used to cut the district off from both
-        // decks. Start with the host's actual roll, never a second draw.
+        // decks. On 1801307233 the east Patrol blocked the folded
+        // shop. Start with the host's actual roll, never a second draw.
         internal static void PrivateSurveyAdmission()
         {
-            foreach(int seed in new[]{2084856628,1408601680,2134721695}) CheckAdmission(seed);
+            foreach(int seed in new[]{2084856628,1408601680,2134721695,1801307233}) CheckAdmission(seed);
         }
 
         private static void CheckAdmission(int seed)
@@ -31,28 +32,21 @@ namespace Crossing
             var fields=RidgeMap.DrawSurvey(seed,false,rules.CoverCount,true,true,RidgeMap.MaxStarts);
             Require(Enumerable.Range(0,RidgeMap.Fields).All(i=>board[i]==fields[i]),"Changed private survey draw");
             var field=board.ForDeployment();
-            var shortest=new double[RidgeMap.Banks,RidgeMap.StartsPerBank];
+            int paths=0;
             for(int bank=0;bank<RidgeMap.Banks;bank++)
             for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
             {
                 var opening=RidgeHomestead.Opening(field,bank,Candidate(bank,slot),rules);
                 Require(opening.Allowed && opening.Site.Foundation(field).Supported,"Unsupported private opening");
                 var land=field.WithSites(new[]{opening.Site});
-                var from=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(opening.Site,Hull.Scout,i))
-                    .First(p=>RidgeConvoy.Fits(land,Hull.Scout,p.X,p.Y));
-                shortest[bank,slot]=Math.Min(SurveyRoute(land,from,(OriginX,land.MainY),Hull.Scout),
-                    SurveyRoute(land,from,(OriginX,land.BypassY),Hull.Scout));
+                string label=$"private seed {seed} bank {bank} slot {slot}";
+                CheckHomeAccess(land,opening,Candidate(bank,slot),label,false);
+                ScoutApproach(field,opening,slot,seed,label,ref paths);
             }
-            double worst=1;
             for(int a=0;a<RidgeMap.StartsPerBank;a++)
             for(int b=0;b<RidgeMap.StartsPerBank;b++)
-            {
-                CheckOpeningDistance(board,board.Pad(Candidate(0,a)),board.Pad(Candidate(1,b)));
-                double x=shortest[0,a],y=shortest[1,b];
-                worst=Math.Max(worst,Math.Max(x/y,y/x));
-            }
-            Require(worst<=1.18,$"Private survey travel ratio {worst:F3}");
-            Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} worstTravelRatio={worst:F3}");
+                CheckOpeningDistance(board,Candidate(0,a),Candidate(1,b));
+            Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} scoutRoutes={paths}");
         }
     }
 

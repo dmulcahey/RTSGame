@@ -78,15 +78,15 @@ namespace Crossing
             {
                 var m=RidgeMap.Generate(615,seat==1);
                 var stock=RidgeConfig.Standard;
-                Require(m.DrySites==RidgeLayout.MaxInlandSites+RidgeMap.MaxShoreSeams &&
-                    m.SiteTotal==RidgeLayout.MaxSites &&
-                    Enumerable.Range(0,RidgeLayout.MaxInlandSites).All(i=>!m.CoastNode(i)) &&
-                    Enumerable.Range(RidgeLayout.MaxInlandSites,RidgeMap.MaxShoreSeams).All(i=>
-                        m.CoastNode(i) && !m.WetNode(i) && m.Deposit(stock,i)==
-                            (RidgeLayout.IsRare(m.Site(i).Type) ? stock.CoastRare : stock.CoastAlloy)),
+                Require(m.DrySites==RidgeLayout.PairedInlandSites+RidgeMap.MaxShoreSeams &&
+                    m.SiteTotal==RidgeLayout.PairedMaxSites &&
+                    Enumerable.Range(0,RidgeLayout.PairedInlandSites).All(i=>!m.CoastNode(i)) &&
+                    Enumerable.Range(RidgeLayout.PairedInlandSites,RidgeMap.MaxShoreSeams).All(i=>
+                        m.CoastNode(i) && !m.WetNode(i) && m.Deposit(stock,i,RidgeCapacity.PairedSeats)==
+                            ExpectedShore(stock,RidgeLayout.IsRare(m.Site(i).Type))),
                     "Coastal resources diluted inland seams or changed dry budgets");
                 Require(Enumerable.Range(m.DrySites,RidgeMap.MaxWaterShoals).All(i=>
-                    m.WetNode(i) && m.Deposit(stock,i)==stock.ShoalAlloy &&
+                    m.WetNode(i) && m.Deposit(stock,i,RidgeCapacity.PairedSeats)==ExpectedShoal(stock) &&
                     m.Site(i).Seat==(i-m.DrySites)%RidgeMap.Banks && !RidgeLayout.IsRare(m.Site(i).Type)),
                     "Wrong independent shoal budgets or material");
                 var open=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
@@ -94,17 +94,17 @@ namespace Crossing
                 Require(open.Apply(0,Ready) && open.Apply(1,Ready),"Open water readiness");
                 var packet=ShelterPacket(open,seat);
                 Require(packet.Remaining.Length==m.SiteTotal && packet.Observed(m.SiteTotal-1) &&
-                    packet.Remaining[m.SiteTotal-1]==stock.ShoalAlloy,
+                    packet.Remaining[m.SiteTotal-1]==ExpectedShoal(stock),
                     "Last shoal missing from seat packet");
 
-                var cfg=Preset((GridField("worksEnabled"),0),(GridField("weatherTicks"),0),
+                var cfg=Preset((GridField("frontierReserve"),0),(GridField("worksEnabled"),0),(GridField("weatherTicks"),0),
                     (GridField("shoalAlloy"),500),(GridField("skimmerTicks"),15),
                     (GridField("renewTicks"),30),(GridField("gatherTicks"),15));
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,m);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Harvest readiness");
                 var start=d.View(seat);
                 int worker=Own(d,seat,Hull.Worker).Id;
-                int rare=Enumerable.Range(RidgeLayout.MaxInlandSites,RidgeMap.MaxShoreSeams)
+                int rare=Enumerable.Range(RidgeLayout.PairedInlandSites,RidgeMap.MaxShoreSeams)
                     .First(i=>m.Site(i).Seat==seat && RidgeLayout.IsRare(m.Site(i).Type) && !start.Observed(i));
                 var (wet,shore)=HarvestLane(start);
                 Require(!start.Observed(rare) && !start.Observed(wet) &&

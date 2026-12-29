@@ -225,6 +225,19 @@ namespace Crossing
 
         private static void ScaleApproaches()
         {
+            // A rotated plate has one projected half-mm margin for integer
+            // aim. The published impact rounds the continuous sweep contact
+            // once more. Its half-mm cell must touch the plate on both local
+            // axes, within the same world envelope. Aim still uses Contains.
+            static bool Impact(RidgeSite site,int x,int y)
+            {
+                if(site.Heading%RidgeHeading.QuarterTurn==0) return site.Contains(x,y);
+                var p=site.ToLocal(x,y);
+                return Math.Abs(x-site.X)<=site.HalfX && Math.Abs(y-site.Y)<=site.HalfY &&
+                    Math.Abs(p.X)<=site.LocalHalfX+2*site.Rounding &&
+                    Math.Abs(p.Y)<=site.LocalHalfY+2*site.Rounding;
+            }
+
             var cfg=Preset((GridField("fog"),0),(GridField("Patrol.rangeMm"),8000),(GridField("rangePercent"),50));
             foreach(Hull kind in new[]{Hull.Base,Hull.Depot,Hull.Tower,Hull.Hall})
             {
@@ -241,9 +254,34 @@ namespace Crossing
                 var station=Actor(d,0,gun);
                 var aim=RidgeTargeting.Point(station,Actor(d,1,target));
                 long dx=station.X-aim.X,dy=station.Y-aim.Y;
+                Duel? resumed=null;
+                if(kind==Hull.Tower)
+                {
+                    // The Custodian drum is tall enough that a legal centre
+                    // bearing expires before reaching the wall. Keep this
+                    // negative control separate from the actual impact.
+                    var board=d.View(0).Layout;
+                    int centre=board.SupportGrade(lot.X,lot.Y)+d.Scale.For(Side.Custodians,kind).Height/2;
+                    var oldAim=new RidgeFlightSweep.Segment(station.X,station.Y,board.SupportGrade(station.X,station.Y),
+                        aim.X,aim.Y,centre);
+                    Require(RidgeMountGeometry.TryPatrol(d.Scale,Side.FarShore,out var mount) &&
+                        mount.TryAim(oldAim,station.FaceX,station.FaceY,out var bore) &&
+                        RidgeFlightPath.TryGuard(board,station.X,station.Y,station.Reach,d.GuardSpeedMmPerSecond,bore,out var miss) &&
+                        miss.Ray.TX<lot.X-lot.LocalHalfX,"Expected the centre-height bore to expire short of the tower");
+                    resumed=Duel.RestoreState(d.SaveState(),d.Scale);
+                }
                 var hit=CompleteGuardStrike(d,0,gun,target);
-                Require(dx*dx+dy*dy<=4000L*4000 && lot.Contains(hit.TX,hit.TY) &&
+                if(resumed!=null)
+                {
+                    var restored=CompleteGuardStrike(resumed,0,gun,target);
+                    Require(restored.Tick==hit.Tick && d.SaveState().SequenceEqual(resumed.SaveState()),
+                        "Restoring the tower shot changed its impact");
+                }
+                Require(dx*dx+dy*dy<=4000L*4000 && lot.Contains(aim.X,aim.Y) &&
                     !lot.Blocks(station.X,station.Y),$"Guard fired from an invalid approach to {kind}");
+                var outside=lot.ToWorld(-lot.LocalHalfX-3,0);
+                Require(Impact(lot,hit.TX,hit.TY) && !Impact(lot,outside.X,outside.Y),
+                    $"Guard impact at {hit.TX},{hit.TY} missed the {kind} plate at {lot.X},{lot.Y}");
             }
         }
 
@@ -397,18 +435,7 @@ namespace Crossing
             Require(blocked.Square==ray.Square && !clean.FireLine(blocked.X,blocked.Y,blocked.TX,blocked.TY) &&
                 !RidgeTargeting.CanAttack(v,gun,terrain),"An equal range shot bypassed the survey");
 
-            // An existing grove lies between an off-axis tower and a point
-            // across the trees. Removing just that grove restores the ray.
-            var forest=map;
-            var grove=forest.Grove(0,3);
-            var watch=ScalePiece(Hull.Tower,grove.X,grove.Y-grove.Depth-7600,100);
-            var guard=ScalePiece(Hull.Heavy,grove.X,grove.Y+grove.Depth+1100,seat:1);
-            var woods=forest.WithSites(new[]{new RidgeSite(watch)});
-            var cleared=woods.WithClearings(1UL<<RidgeFeature.Grove(0,3));
-            Require(!RidgeTargeting.Within(woods,watch,guard,watch.Reach) &&
-                !RidgeTargeting.Within(woods,guard,watch,guard.Reach) &&
-                RidgeTargeting.Within(cleared,watch,guard,watch.Reach) &&
-                RidgeTargeting.Within(cleared,guard,watch,guard.Reach),"Tower ignored trees or their removal");
+            ScaleTowerGrove(map);
 
             // At reduced sight only the Heavy can see its target. The gun
             // surface is nine metres away, but its sensor remains at 15 m.
@@ -421,6 +448,54 @@ namespace Crossing
             var incoming=low.View(1).Events;
             Require(incoming.Any(e=>e.Source==-1 && e.Target==blind) && incoming.All(e=>e.Source!=blind),
                 "Off-axis shot leaked a concealed source or gave the tower a free response");
+        }
+
+        // A compound stand can be wider than either gun and hollow at its
+        // centre. Cross a real corner diagonally, one relief cell inside the
+        // two faces. Select by physical fit and bare ground before seating
+        // the tower. Neither a blocked nor a successful shot selects the case.
+        private static void ScaleTowerGrove(RidgeMap map)
+        {
+            const int heading=100,cut=RidgeMap.ReliefPitch;
+            int rim=new RidgeSite(0,0,Hull.Tower,0,0,heading,scale:map.Scale).HalfX+1;
+            int gap=map.Scale.Wall(Hull.Heavy)+1;
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int i=0;i<map.GroveCount;i++)
+            {
+                int id=RidgeFeature.Grove(bank,i);
+                RidgeMap? open=null;
+                foreach(var body in map.StandingWood(id))
+                for(int sx=-1;sx<=1;sx+=2)
+                for(int sy=-1;sy<=1;sy+=2)
+                {
+                    int x=sx>0 ? body.L : body.R,y=sy>0 ? body.T : body.B;
+                    var watch=ScalePiece(Hull.Tower,x-sx*rim,y+sy*(rim+cut),heading);
+                    var guard=ScalePiece(Hull.Heavy,x+sx*(gap+cut),y-sy*gap,seat:1);
+                    var lot=new RidgeSite(watch);
+                    if(!map.Fits(lot) || !RidgeConvoy.Fits(map,guard.Kind,guard.X,guard.Y)) continue;
+                    open??=map.WithClearings(1UL<<id);
+                    var shot=RidgeTargeting.Line(watch,guard);
+                    if(!open.FireLine(watch.X,watch.Y,guard.X,guard.Y) ||
+                        !open.FireLine(shot.X,shot.Y,shot.TX,shot.TY)) continue;
+                    int reach=Math.Min(watch.Reach,guard.Reach);
+                    Require(shot.Square<=(long)reach*reach &&
+                        RidgeFeature.WoodlotContains(map,id,x+sx*cut/2,y+sy*cut/2),
+                        $"Tower control missed the stand or exceeded reach at wood {id}");
+                    var woods=map.WithSites(new[]{lot});
+                    var cleared=woods.WithClearings(1UL<<id);
+                    foreach(var (ground,visible) in new[]{(woods,false),(cleared,true)})
+                    {
+                        Require(ground.FireLine(watch.X,watch.Y,guard.X,guard.Y)==visible &&
+                            ground.FireLine(guard.X,guard.Y,shot.X,shot.Y)==visible,
+                            $"Tower sensor to Heavy and return to drum at wood {id}, cleared={visible}");
+                        Require(RidgeTargeting.Within(ground,watch,guard,watch.Reach)==visible &&
+                            RidgeTargeting.Within(ground,guard,watch,guard.Reach)==visible,
+                            $"Off-axis reciprocal fire at wood {id}, cleared={visible}");
+                    }
+                    return;
+                }
+            }
+            throw new InvalidOperationException($"No supported tower and Heavy across standing wood on {map.Code}");
         }
 
         private static void ScaleTowerPlan()
@@ -442,19 +517,67 @@ namespace Crossing
             watch.X-=20000;
             Require(policy.Coverage(watch)==0,"Distant tower counted as a defence");
 
-            // Give the controller a reported raider out of engagement range.
-            // Only the opening threat is staged. The controller chooses the
-            // building and its coordinates through normal order validation.
+            // A legal HQ does not guarantee buildable neighbouring ground.
+            // Choose by physical frontage before asking the controller once.
+            // Never select a basin by observing what the AI ordered there.
+            bool WatchFront(DuelView v,Contact home)
+            {
+                var hq=new RidgeSite(home,bank:v.BankOf(home.Seat));
+                var extent=v.Layout.Scale.Site(Hull.Tower);
+                var crew=v.Units.First(c=>c.Seat==v.Seat && c.Kind==Hull.Worker);
+                var frontage=hq.WorkFrontage(v.Layout).ToArray();
+                // A breach between tracts can be off-centre. Cover the
+                // whole production face, including both open corners.
+                int span=Math.Max(hq.HalfX,hq.HalfY)+RidgeSite.Access;
+                for(int distance=4*Clearance;distance<=6*Clearance;distance+=2*Clearance)
+                for(int i=0;i<4;i++)
+                for(int shift=0;shift<=span;shift+=2*Clearance)
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    var p=hq.ExitAt(i,Math.Max(extent.HalfX,extent.HalfY)+distance);
+                    if(p.X==hq.X) p.X+=sign*shift; else p.Y+=sign*shift;
+                    var lot=new RidgeSite(0,v.Seat,Hull.Tower,p.X,p.Y,scale:v.Layout.Scale);
+                    if(!v.Layout.Fits(lot) || v.Units.Any(c=>RidgeStats.Mobile(c.Kind) &&
+                        RidgeConvoy.Blocks(lot,c.Kind,c.X,c.Y))) continue;
+                    var post=ScalePiece(Hull.Tower,p.X,p.Y,seat:v.Seat);
+                    int reach=v.Config.Reach(Hull.Tower);
+                    if(RidgeTargeting.Within(v.Layout,post,home.X,home.Y,reach) ||
+                        !frontage.Any(f=>!lot.Blocks(f.X,f.Y) && RidgeTargeting.Within(v.Layout,post,f.X,f.Y,reach))) continue;
+                    if(RidgeSiting.Probe(v,crew.Id,Hull.Tower,p.X,p.Y).Length==0) return true;
+                }
+                return false;
+            }
+            Duel Challenge(int seat)
+            {
+                foreach(var survey in new Func<RidgeMap>[]{()=>RidgeMap.Reference,()=>RidgeMap.Generate(615,false)})
+                {
+                    var chart=survey();
+                    for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+                    {
+                        int starts=seat==0 ? slot : slot*RidgeMap.StartsPerBank;
+                        var trial=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,d.Config,survey:chart,deployments:starts);
+                        Require(trial.Apply(0,Ready) && trial.Apply(1,Ready),"AI deployment");
+                        var v=trial.View(seat);
+                        var home=Own(trial,seat,Hull.Base);
+                        if(!WatchFront(v,home)) continue;
+                        int sign=seat==0 ? 1 : -1;
+                        // Keep the threatening patrol clear of construction and
+                        // out of the opening garrison's immediate firing range.
+                        foreach(int n in Enumerable.Range(24,24).Reverse())
+                        {
+                            int x=home.X+sign*n*1000;
+                            if(!RidgeConvoy.Fits(v.Layout,Hull.Patrol,x,home.Y)) continue;
+                            trial.StageScaleActor(1-seat,Hull.Patrol,(x,home.Y),hold:true);
+                            return trial;
+                        }
+                    }
+                }
+                throw new InvalidOperationException($"No open tower frontage for controller {seat}");
+            }
             for(int seat=0;seat<2;seat++)
             {
-                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,d.Config);
-                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"AI deployment");
+                var game=Challenge(seat);
                 var home=Own(game,seat,Hull.Base);
-                int sign=seat==0 ? 1 : -1;
-                var map=game.View(seat).Layout;
-                int raid=Enumerable.Range(24,24).Select(n=>home.X+sign*n*1000)
-                    .First(x=>RidgeConvoy.Fits(map,Hull.Patrol,x,home.Y));
-                game.StageScaleActor(1-seat,Hull.Patrol,(raid,home.Y),hold:true);
                 var before=game.View(seat);
                 Directive chosen=default;
                 Duel.TrialOpponent()(before,(bank,order)=>
@@ -463,7 +586,7 @@ namespace Crossing
                     if(order.Action==Maneuver.PlaceTower) chosen=order;
                     return true;
                 });
-                Require(chosen.Action==Maneuver.PlaceTower,$"Controller {seat} did not protect its opening");
+                Require(chosen.Action==Maneuver.PlaceTower,$"Controller {seat} did not protect its opening at {home.X},{home.Y} in basin {before.HomePad}");
                 var proposed=ScalePiece(Hull.Tower,chosen.X,chosen.Y,chosen.Heading,seat);
                 proposed.Reach=before.Config.Reach(Hull.Tower);
                 Require(new RidgeDefence(before,home).Coverage(proposed)>0 &&
@@ -494,7 +617,10 @@ namespace Crossing
         {
             foreach(var test in new (int Gap,bool Fog,bool Dead)[]{(12000,false,false),(12001,false,true),(9000,true,true)})
             {
-                var d=ScaleBattle(Preset((GridField("fog"),test.Fog?1:0),(GridField("sightPercent"),50)));
+                // A folded Far Shore shop can still provide a reserve
+                // surveyor even at zero stock. Isolate the two last guns.
+                var d=ScaleBattle(Preset((GridField("fog"),test.Fog?1:0),(GridField("sightPercent"),50),
+                    (GridField("worksEnabled"),0)));
                 var board=d.View(0).Layout;
                 int half=RidgeScale.Site(Hull.Base).HalfX;
                 bool staged=false;
@@ -521,7 +647,6 @@ namespace Crossing
             var cfg=Preset((GridField("fog"),0),(GridField("worksEnabled"),0),(GridField("Cutter.rangeMm"),20000));
             var sea=chart.Coast!;
             var board=chart.WithSites(Array.Empty<RidgeSite>());
-            const int stop=RidgeCoast.StandOff+1;
             int bow=RidgeScale.Site(Hull.Cutter).HalfY,reach=cfg.Range(Hull.Cutter);
             // Two public views of the same firing segment must reconstruct
             // the fleet's own heading and the opposing faction's true length.
@@ -546,86 +671,196 @@ namespace Crossing
                         $"Wire and authority disagree on {faction} ship extent for seat {seat}");
                 }
             }
-            int inset=reach+bow-stop;
-            var size=RidgeScale.Site(Hull.Depot);
-            int margin=size.HalfX+inset+2;
             bool docked=false,coastal=false,screened=false;
-            foreach(var edge in sea.Shores)
+            // Use a legal waterline, including an oblique one. The arm centre
+            // and surface contact are each rounded once in the placed frame.
+            foreach(var shore in sea.Beaches(1,OriginX,sea.ShelfTop,true))
             {
-                if(edge.Region!=1 || edge.DY!=-1) continue;
-                for(int along=margin;along<=edge.Length-margin;along+=1000)
+                var pier=RidgeSiting.Site(board,0,1,Hull.Dock,shore.X,shore.Y,shore.Heading);
+                if(!board.Fits(pier) || !sea.Navigable(shore.Exit.X,shore.Exit.Y)) continue;
+                var game=ScaleBattle(cfg,map:chart);
+                int target=game.StageScaleActor(1,Hull.Dock,(shore.X,shore.Y),shore.Heading);
+                int gun=game.StageScaleActor(0,Hull.Cutter,shore.Exit);
+                game.Step();
+                double tolerance=shore.Heading%RidgeHeading.QuarterTurn==0 ? 0 : 2*pier.Rounding;
+                Require(game.View(0).Events.Any(e=>e.Source==gun && e.Target==target &&
+                    Math.Abs(shore.Across(e.TX,e.TY))>=shore.Pier.SlipHalf-tolerance &&
+                    Math.Abs(shore.Across(e.TX,e.TY))<=shore.Pier.DockHalf+tolerance &&
+                    Math.Abs(shore.Along(e.TX,e.TY)-shore.Pier.WetLength)<=tolerance),
+                    $"Cutter shot missed both pier arms at {shore.X},{shore.Y} bearing {shore.Heading}");
+                docked=true;
+                break;
+            }
+
+            var size=board.Scale.Site(Hull.Depot);
+            var control=Preset((GridField("fog"),0),(GridField("worksEnabled"),0));
+            int limit=control.Range(Hull.Cutter);
+            const int pitch=RidgeMap.ReliefPitch/2;
+            // Work in cardinal millimetres across real shores and oblique
+            // cuts. Keep exact range ties without rounding a rotated hull.
+            int maxima=0,clear=0,fit=0;
+            bool Lane(int x,int y,int dx,int dy)
+            {
+                (int X,int Y) Station(int forward,int side=0) =>
+                    (x+forward*dx+side*dy,y+forward*dy-side*dx);
+                bool Wet(int forward,int side)
                 {
-                    var q=edge.At(along);
-                    // At this inclination the sensor ray clears the bank but
-                    // the muzzle ray from the bow touches the crest. A live
-                    // sighting cannot turn that contact into a valid shot.
-                    if(!screened)
+                    var p=Station(forward,side);
+                    return sea.Navigable(p.X,p.Y);
+                }
+                // The ship must actually sail this approach. Refine the
+                // last navigable station of the continuous run to one mm.
+                int Last(int side)
+                {
+                    int open=-sea.Pier.ExitDistance,land=0;
+                    var start=Station(open,side);
+                    if(!Wet(open,side) || Wet(land,side)) return int.MinValue;
+                    while(land-open>1)
                     {
-                        var control=Preset((GridField("fog"),0),(GridField("worksEnabled"),0));
-                        var landing=q.At(stop);
-                        var target=q.At(-control.Range(Hull.Cutter)-bow+stop-size.HalfY);
-                        int face=target.Y-size.HalfY;
-                        if(sea.Clear(q.Exit.X,q.Exit.Y,landing.X,landing.Y) &&
-                            board.Fits(new RidgeSite(0,1,Hull.Depot,target.X,target.Y)) &&
-                            board.FireLine(landing.X,landing.Y,target.X,face) &&
-                            !board.FireLine(landing.X,landing.Y+bow,target.X,face))
-                        {
-                            var game=ScaleBattle(control,map:chart);
-                            int site=game.StageScaleActor(1,Hull.Depot,target);
-                            int cutter=game.StageScaleActor(0,Hull.Cutter,q.Exit);
-                            March(game,0,cutter,landing);
-                            Until(game,15*Rate,()=>At(Actor(game,0,cutter),landing),"Screened coastal approach");
-                            var report=game.View(0);
-                            var ray=RidgeTargeting.Line(report.Units.Single(c=>c.Id==cutter),
-                                report.Units.Single(c=>c.Id==site));
-                            int limit=control.Range(Hull.Cutter);
-                            Require(ray.Square==(long)limit*limit && !ray.Within(report.Layout,limit) &&
-                                report.EventSerial==0,"A sighting allowed a shot through the bank");
-                            screened=true;
-                        }
+                        int mid=open+(land-open)/2;
+                        var test=Station(mid,side);
+                        if(sea.Clear(start.X,start.Y,test.X,test.Y)) open=mid;
+                        else land=mid;
                     }
-                    if(!docked && sea.TryDock(q.X,q.Y,out var shore,heading:0))
+                    return open;
+                }
+                int last=Last(0);
+                if(last==int.MinValue) return false;
+                int depth=dy==0 ? size.HalfX : size.HalfY;
+                int width=dy==0 ? size.HalfY : size.HalfX;
+                if(!screened)
+                {
+                    var face=Station(last+limit+bow);
+                    var target=Station(last+limit+bow+depth);
+                    var landing=Station(last);
+                    var muzzle=Station(last+bow);
+                    // Only the crest separates sensor and bow. Neither a
+                    // stand of trees nor a solid obstacle is the occluder.
+                    if(board.FireLine(landing.X,landing.Y,face.X,face.Y) &&
+                        !board.FireLine(muzzle.X,muzzle.Y,face.X,face.Y) &&
+                        board.Visible(muzzle.X,muzzle.Y,face.X,face.Y) &&
+                        board.WoodlandSight(muzzle.X,muzzle.Y,face.X,face.Y) &&
+                        board.Fits(new RidgeSite(0,1,Hull.Depot,target.X,target.Y)))
                     {
-                        var pier=RidgeSiting.Site(board,0,1,Hull.Dock,q.X,q.Y);
-                        if(board.Fits(pier) && sea.Navigable(shore.Exit.X,shore.Exit.Y))
-                        {
-                            var game=ScaleBattle(cfg,map:chart);
-                            int target=game.StageScaleActor(1,Hull.Dock,(q.X,q.Y));
-                            int gun=game.StageScaleActor(0,Hull.Cutter,shore.Exit);
-                            game.Step();
-                            Require(game.View(0).Events.Any(e=>e.Source==gun && e.Target==target &&
-                                Math.Abs(e.TX-q.X)>=shore.Pier.SlipHalf && e.TY==q.Y-shore.Pier.WetLength),
-                                "Cutter shot missed both pier arms");
-                            docked=true;
-                        }
+                        var game=ScaleBattle(control,map:chart);
+                        int site=game.StageScaleActor(1,Hull.Depot,target);
+                        int cutter=game.StageScaleActor(0,Hull.Cutter,Station(-sea.Pier.ExitDistance));
+                        March(game,0,cutter,landing);
+                        Until(game,15*Rate,()=>At(Actor(game,0,cutter),landing),"Screened coastal approach");
+                        var report=game.View(0);
+                        var ray=RidgeTargeting.Line(report.Units.Single(c=>c.Id==cutter),
+                            report.Units.Single(c=>c.Id==site));
+                        Require(ray.Square==(long)limit*limit && !ray.Within(report.Layout,limit) &&
+                            report.EventSerial==0,"A sighting allowed a shot through the bank");
+                        screened=true;
                     }
-                    if(!coastal)
+                }
+                if(coastal) return screened;
+                if(Wet(last+1,-pitch) || Wet(last+1,pitch)) return false;
+                // Find the inner end of a cove between stations. At either
+                // side of the depot, a diagonal approach must spend part
+                // of the same range crossing the lateral gap to a corner.
+                int lateral=0;
+                for(int step=pitch/2;step>0;step/=2)
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    int side=lateral+sign*step;
+                    if(!Wet(last+1,side)) continue;
+                    int next=Last(side);
+                    if(next>last) { lateral=side; last=next; }
+                }
+                if(Wet(last+1,lateral) || Wet(last+1,lateral-1) || Wet(last+1,lateral+1)) return false;
+                maxima++;
+                int span=reach+bow;
+                var gun=Station(last+bow,lateral);
+                var near=Station(last+span,lateral);
+                if(!board.FireLine(gun.X,gun.Y,near.X,near.Y)) return false;
+                clear++;
+
+                // Place any point of a supported wall opposite the bow.
+                // Sliding the plate along its face leaves the shot and
+                // station fixed, but changes the two possible flank shots.
+                bool Isolated(int centre,int half)
+                {
+                    for(int side=pitch;side<=half+span;side+=pitch)
                     {
-                        var p=q.At(-inset-size.HalfY);
-                        var shot=q.At(stop);
-                        if(!sea.Clear(q.Exit.X,q.Exit.Y,shot.X,shot.Y) ||
-                            !board.FireLine(shot.X,shot.Y+bow,p.X,p.Y-size.HalfY) ||
-                            !board.Fits(new RidgeSite(0,1,Hull.Depot,p.X,p.Y)) ||
-                            !board.Fits(new RidgeSite(0,1,Hull.Depot,p.X,p.Y+1))) continue;
+                        int gap=Math.Max(0,side-half);
+                        int first=last+1+span-(int)Math.Sqrt((long)span*span-(long)gap*gap);
+                        if(Wet(first,centre-side) || Wet(first,centre+side)) return false;
+                    }
+                    return true;
+                }
+                for(int heading=0;heading<=RidgeHeading.QuarterTurn;heading+=RidgeHeading.QuarterTurn)
+                {
+                    int half=heading==0 ? width : depth;
+                    int deep=heading==0 ? depth : width;
+                    for(int shift=-half;shift<=half;shift+=pitch/2)
+                    {
+                        int centre=lateral+shift;
+                        if(!Isolated(centre,half)) continue;
+                        var p=Station(last+span+deep,centre);
+                        var lot=new RidgeSite(0,1,Hull.Depot,p.X,p.Y,heading);
+                        if(!board.Fits(lot) ||
+                            !board.Fits(new RidgeSite(0,1,Hull.Depot,p.X+dx,p.Y+dy,heading))) continue;
+                        fit++;
+                        var berth=Station(last,lateral);
+                        Require(lot.Nearest(berth.X,berth.Y)==near &&
+                            !Wet(last+1,lateral),"Control missed the depot face or the last legal station");
                         for(int offset=1;offset>=0;offset--)
                         {
                             var game=ScaleBattle(cfg,map:chart);
-                            int site=game.StageScaleActor(1,Hull.Depot,(p.X,p.Y+offset));
-                            int cutter=game.StageScaleActor(0,Hull.Cutter,q.Exit);
+                            int site=game.StageScaleActor(1,Hull.Depot,(p.X+offset*dx,p.Y+offset*dy),heading);
+                            int cutter=game.StageScaleActor(0,Hull.Cutter,Station(-sea.Pier.ExitDistance,lateral));
                             game.Step();
-                            Require(game.View(0).DeadPosition==(offset==1),$"Last coastal shot plus {offset} mm");
+                            Require(game.View(0).DeadPosition==(offset==1),
+                                $"Last coastal shot plus {offset} mm at {p}, berth {berth}, heading {heading}");
                             if(offset!=0) continue;
                             Require(game.Apply(0,new Directive(Maneuver.Attack,cutter,site,flags:OrderFlags.Direct)),
                                 "Last coastal attack rejected");
                             Until(game,15*Rate,()=>game.View(0).Events.Any(e=>e.Source==cutter && e.Target==site &&
-                                e.TY==p.Y-size.HalfY),"Last legal bow shot never struck the dry face");
+                                (dx==0 ? e.TY==near.Y : e.TX==near.X)),"Last legal bow shot never struck the dry face");
                         }
                         coastal=true;
+                        return screened;
                     }
-                    if(coastal && docked && screened) return;
                 }
+                return false;
             }
-            throw new InvalidOperationException($"Missing coastal test geometry. Dock {docked}, shore {coastal}, crest {screened}");
+            bool Coast()
+            {
+                foreach(var edge in sea.Shores)
+                {
+                    for(int i=0;i<=edge.Length;i+=pitch)
+                    {
+                        var p=edge.At(i);
+                        if(Lane(p.X,p.Y,-p.DX,-p.DY)) return true;
+                    }
+                }
+                foreach(var cut in sea.Cuts)
+                {
+                    int dx=cut.AlongX ? 0 : Math.Sign(cut.Y-cut.EndY);
+                    int dy=cut.AlongX ? Math.Sign(cut.EndX-cut.X) : 0;
+                    var box=cut.Bounds;
+                    int end=cut.AlongX ? box.R : box.B;
+                    for(int u=cut.AlongX ? box.L : box.T;u<=end;u+=pitch)
+                    {
+                        var p=cut.Lip(u);
+                        if(Lane(p.X,p.Y,dx,dy)) return true;
+                    }
+                }
+                return false;
+            }
+            // A survey need not admit a buildable firing cove. Also inspect
+            // the ordinary reference survey already used by the land tests.
+            if(Coast() && docked) return;
+            if(!coastal)
+            {
+                chart=RidgeMap.Reference;
+                board=chart.WithSites(Array.Empty<RidgeSite>());
+                sea=chart.Coast!;
+                if(Coast() && docked) return;
+            }
+            throw new InvalidOperationException($"Missing coastal test geometry. Dock {docked}, shore {coastal}, crest {screened}, candidate maxima {maxima}, clear {clear}, supported {fit}");
         }
 
         internal static void ScaleCombat()

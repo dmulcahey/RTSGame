@@ -408,6 +408,16 @@ namespace Crossing
             return Mathf.SmoothStep(0, 1, nearest / open);
         }
 
+        // The final wing row and the first cells of the drowned valley
+        // share position, sounding, drift and the displacement input.
+        internal static Vector4 TidalFlow(float bed,float offshoreDepth)
+        {
+            float depth=Mathf.Clamp(ValleyFall.Water-bed,0,offshoreDepth);
+            float exposure=Mathf.SmoothStep(0,1,Mathf.InverseLerp(0,offshoreDepth,depth));
+            float speed=.046f+.19f*exposure;
+            return new Vector4(depth,-WindX*speed,-speed,-1-exposure);
+        }
+
         // Match ValleySea.hlsl SeaMix for velocity alone. The shared lip
         // follows the river bed. Every offshore row has its own sounding,
         // including shoals inside the current's mixing distance.
@@ -457,9 +467,8 @@ namespace Crossing
             int outlet=zs.BinarySearch(RiverBanks.Outlet*1000-station);
             if(outlet<1)throw new InvalidOperationException("Missing tide row at river outlet.");
             int southernRows=zs.Count+1;
-            // Cover every inlet cut into the mainland, stopping two
-            // terrain cells short of the separate tributary mesh.
-            int tidalLength=Math.Min(RidgeMap.TidalReach,RidgeMap.DrainageStart-2*RidgeMap.ReliefPitch-end);
+            // Continue on the sparse tributary mesh at the shared row.
+            int tidalLength=RidgeMap.TidalJoin-end;
             int bayRows=(tidalLength+pitch-1)/pitch;
             for (int i = yy.Length - 1; i >= 0; i--) zs.Add(top - yy[i]);
             for (int d = 4000; d <= 256000; d *= 2)
@@ -505,7 +514,8 @@ namespace Crossing
             int throatStart=checked(southernStart+2*wing);
             const int shoulder=8;
             const int through=2*shoulder+RiverBanks.OutletCells;
-            int total=checked(throatStart+(outlet+1)*(through-1));
+            int splice=checked(throatStart+(outlet+1)*(through-1));
+            int total=checked(splice+2*(columns-1));
             bool lit=RiverMirror.Lit;
             long limit=ValleyMesh.SurveyBufferLimit;
             int stride=System.Runtime.InteropServices.Marshal.SizeOf<WaterPoint>()+(lit ? 3*sizeof(float) : 0);
@@ -596,13 +606,7 @@ namespace Crossing
                     points[grid+k]=new WaterPoint(position,flow);
                 }
 
-                Vector4 Tide(float bed)
-                {
-                    float depth=Mathf.Clamp(ValleyFall.Water-bed,0,offshoreDepth);
-                    float exposure=Mathf.SmoothStep(0,1,Mathf.InverseLerp(0,offshoreDepth,depth));
-                    float speed=.046f+.19f*exposure;
-                    return new Vector4(depth,-WindX*speed,-speed,-1-exposure);
-                }
+                Vector4 Tide(float bed)=>TidalFlow(bed,offshoreDepth);
                 void Inlet(int side,int border,int start)
                 {
                     int At(int row,int col) => col==columns ? Vertex(border,row) : start+row*columns+col;
@@ -623,7 +627,17 @@ namespace Crossing
                             if(row==0 || mainland && col==columns-1)continue;
                             int left=side>0 ? col : col+1,right=side>0 ? col+1 : col;
                             int a=At(row-1,left),b=At(row,left),c=At(row,right),d=At(row-1,right);
-                            indices.Add(a); indices.Add(b); indices.Add(c);
+                            if(row==southernRows+bayRows-1)
+                            {
+                                // Split only the shared edge. The 4 m swell
+                                // lattice meets both 2 m drainage intervals.
+                                int mid=splice+(side<0 ? 0 : columns-1)+col;
+                                float mx=side*(spine+col*pitch+RidgeMap.ReliefPitch)*.001f;
+                                points[mid]=new WaterPoint(new Vector3(mx,ValleyFall.Water,z),Tide(map.Terrace(mx,z)));
+                                indices.Add(a); indices.Add(b); indices.Add(mid);
+                                indices.Add(a); indices.Add(mid); indices.Add(c);
+                            }
+                            else { indices.Add(a); indices.Add(b); indices.Add(c); }
                             indices.Add(a); indices.Add(c); indices.Add(d);
                         }
                     }

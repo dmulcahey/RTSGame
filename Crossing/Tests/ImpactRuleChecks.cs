@@ -104,6 +104,7 @@ namespace Crossing
             if(first!=1 || wrecks.Count!=RidgeEconomy.WreckLimit || wrecks[0].Id!=id+1 ||
                 wrecks.Any(w=>w.Id==id+2) || wrecks.Last().Id!=id)
                 throw new Exception("Wrong hidden site retired.");
+            BindWrecks();
         }
     }
 

@@ -136,7 +136,7 @@ namespace Crossing
         internal RecordedMatch VerifiedPrefix(out (int Tick, int Applied)? failure)
         {
             failure = null;
-            RecordedMatch Through(int index) => new RecordedMatch(Inputs.Take(Marks[index].Applied).ToArray(),
+            RecordedMatch Through(int index) => new RecordedMatch(Inputs.Slice(0,Marks[index].Applied),
                 Marks.Take(index + 1).ToArray(), SnapshotEvery, FingerprintEvery, Seed, StagedAtStart, scale:Scale);
             int low = 0, high = Marks.Length;
             var valid = Through(0);

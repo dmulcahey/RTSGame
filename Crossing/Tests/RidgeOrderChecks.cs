@@ -31,30 +31,78 @@ namespace Crossing
             var cfg = CapacityRules(("startAlloy", 2000), ("startRare", 100), ("fog", 0),
                 ("heavyYard", 0), ("progression", 0), ("Tower.ticks", 30), ("Heavy.ticks", 60));
             var board = RidgeMap.Generate(seed, false);
-            var d = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, cfg, solo, survey:board);
+            var d = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, cfg, solo, survey:board, deployments:2);
             using var recording = Scenario.Record(d, 60, 15, seed:seed);
             var changes = new List<RidgeOrderResult>();
             d.OrderChanged += changes.Add;
             var crew = d.View(seat).Units.Where(u => u.Seat == seat && u.Kind != Hull.Base)
                 .OrderBy(u => u.Kind != Hull.Worker).Select(u => u.Id).ToArray();
-            int x = seat == 0 ? -69000 : 81000, y = -16500;
-            Order(d, seat, Maneuver.FoundHome, 0, x, y);
-            var v = d.View(seat);
-            int home = Own(d, seat, Hull.Base).Id;
-            var hq = new RidgeSite(Actor(d, seat, home));
-            var tower = v.Layout.Scale.Site(Hull.Tower);
-            int side = hq.HalfX + tower.HalfY, down = hq.HalfY + tower.HalfX;
-            int stand = tower.HalfY + v.Layout.Scale.Service(Hull.Worker);
-            var gate = RidgeConvoy.Door(hq, Hull.Heavy, 2);
-            int node = HomeNode(v.HomePad);
-            var poses = new (int X, int Y)[]
+            // Exercise a flush build on a real patch in the assigned
+            // district. Keep the pickup on its surveyed seam, and clear the
+            // watch from the flanks before moving the tower crews.
+            var start = d.View(seat);
+            int node = HomeNode(start.HomePad);
+            var pad = board.Pad(start.HomePad);
+            var tower = board.Scale.Site(Hull.Tower);
+            var baseSize = board.Scale.Site(Hull.Base);
+            int side = baseSize.HalfX + tower.HalfY, down = baseSize.HalfY + tower.HalfX;
+            int stand = tower.HalfY + board.Scale.Service(Hull.Worker);
+            (int X,int Y)[] Deploy()
             {
-                (x-side-stand, y), (x+side+stand, y), (x,y+down+stand), gate,
-                v.Layout.PickupAt(node, 2), (x-10000,y-18300), (x+10000,y-18300),
-                (x+6000,y-18300), (x+17000,y-18300)
-            };
-            for (int i = 0; i < crew.Length; ++i)
-                Scenario.Order(d, seat, new Directive(Maneuver.FoundHome, crew[i], poses[i].X, poses[i].Y, flags:Exact));
+                const int pitch = RidgeMap.ReliefPitch;
+                int distance = side + stand;
+                // Free up the former HQ during the site search. No one
+                // has committed yet. Only the private district is visible.
+                var ground=start.Layout.WithSites(Array.Empty<RidgeSite>());
+                for(int r=1;r<=RidgeHomestead.SearchReach/pitch;r++)
+                for(int i=-r;i<=r;i++)
+                for(int j=-r;j<=r;j++)
+                {
+                    if(Math.Max(Math.Abs(i),Math.Abs(j))!=r) continue;
+                    int px=pad.X+i*pitch, py=pad.Y+j*pitch;
+                    var hq=new RidgeSite(0,seat,Hull.Base,px,py,scale:board.Scale);
+                    RidgeSite Tower(int tx,int ty)=>new RidgeSite(0,seat,Hull.Tower,tx,ty,900,board.Scale);
+                    var walls=new[]{hq,Tower(px-side,py),Tower(px+side,py),Tower(px,py+down)};
+                    if(!walls.All(site=>ground.Fits(site))) continue;
+                    // The paid producer later tests every real exit.
+                    // First reserve the only intended release lane.
+                    var exit=RidgeConvoy.Door(hq,Hull.Heavy,2);
+                    var points=new (int X,int Y)[]
+                    {
+                        (px-distance,py),(px+distance,py),(px,py+down+stand),exit,
+                        board.PickupAt(node,SlotCount/2),(px-10000,py-18300),(px+10000,py-18300),
+                        (px+6000,py-18300),(px+17000,py-18300)
+                    };
+                    bool FreePickup(int slot)
+                    {
+                        var p=board.PickupAt(node,slot);
+                        return walls.Skip(1).All(site=>!Duel.BlocksFoundation(site,start.Own,Hull.Worker,p.X,p.Y,0)) &&
+                            ground.InHomeland(seat,start.HomePad,p.X,p.Y) && !ground.Blocked(p.X,p.Y);
+                    }
+                    int free=Enumerable.Range(0,SlotCount).OrderBy(i=>Math.Abs(i-SlotCount/2)).Where(FreePickup).DefaultIfEmpty(-1).First();
+                    if(free<0) continue;
+                    points[4]=board.PickupAt(node,free);
+                    if(points.Any(q=>!ground.InHomeland(seat,start.HomePad,q.X,q.Y) || ground.Blocked(q.X,q.Y)) ||
+                        !RidgeConvoy.Clear(ground,Hull.Worker,exit.X,exit.Y,px,py-17000) ||
+                        !RidgeConvoy.Clear(ground,Hull.Lead,px-10000,py-18300,px-12500,py-18300) ||
+                        !RidgeHomestead.Survey(start,px,py).Allowed) continue;
+                    Order(d,seat,Maneuver.FoundHome,0,px,py);
+                    bool ready=true;
+                    foreach(int role in Enumerable.Range(0,crew.Length).OrderBy(i=>i<SlotCount))
+                    {
+                        var p=points[role];
+                        if(!RidgeHomestead.CanPlaceCrew(d.View(seat),crew[role],p.X,p.Y)) { ready=false; break; }
+                        Scenario.Order(d,seat,new Directive(Maneuver.FoundHome,crew[role],p.X,p.Y,flags:Exact));
+                    }
+                    if(ready) return points;
+                }
+                throw new InvalidOperationException($"No supported blocked exit in district {start.HomePad} on {board.Code}");
+            }
+            var poses=Deploy();
+            var v=d.View(seat);
+            var baseActor=Own(d,seat,Hull.Base);
+            int home=baseActor.Id, x=baseActor.X, y=baseActor.Y;
+            var gate=poses[3];
             CapacityStart(d);
             Order(d, seat, Maneuver.Gather, crew[4], node);
             Until(d, 20 * Rate, () => Actor(d, seat, crew[4]).Cargo > 0, "Load before interruption");
@@ -71,7 +119,8 @@ namespace Crossing
             Until(d, Rate, () => Actor(d, seat, crew[0]).FoundationId > 0, "First builder commitment");
             int foundation = Actor(d, seat, crew[0]).FoundationId;
             Order(d, seat, Maneuver.Stop, crew[0]);
-            Until(d, 3 * Rate, () => Actor(d, seat, crew[2]).State == Work.Idle, "Replacement still busy");
+            Until(d, 3 * Rate, () => d.View(seat).Units.Count(u=>u.Seat==seat && u.Kind==Hull.Tower && u.BuildTicks==0)==2 &&
+                Actor(d, seat, crew[2]).State==Work.Idle, "Both flank towers must be built before resuming");
             int towersPaid = opening - sites.Length * cfg.Price(Hull.Tower);
             Require(Actor(d, seat, foundation).BuildTicks > 0 && d.View(seat).Stock == towersPaid,
                 "Interrupted tower lost payment or built itself");
@@ -118,7 +167,11 @@ namespace Crossing
                 blocked.Pending == 1 && blocked.Alloy == job.Alloy && blocked.Rare == job.Rare &&
                 held.Units.Single(u => u.Id == home).Jobs.Single().Equals(job) && At(Actor(d, seat, crew[3]), gate) &&
                 held.Stock == balance && held.Rare == premium && changes.Count == 1 &&
-                d.SaveState().SequenceEqual(outage.SaveState()), "Blocked departure lost its paid reservation");
+                d.SaveState().SequenceEqual(outage.SaveState()),
+                $"Blocked departure lost its paid reservation on {board.Code} HQ {x},{y} gate={gate} " +
+                $"at {d.Tick}, stage={blocked.Stage}/{blocked.Reason}, pending={blocked.Pending}, free={held.Stock}, " +
+                $"events={changes.Count}, crew {crew[3]} at {Actor(d,seat,crew[3]).X},{Actor(d,seat,crew[3]).Y}, " +
+                $"positions {string.Join(" ",held.Units.Where(u=>u.Seat==seat).Select(u=>$"{u.Id}:{u.Kind}@{u.X-x},{u.Y-y} heading={u.Heading} construction={u.BuildTicks}"))}");
             var saved = RecordedMatch.Decode(recording.Capture().Encode());
             saved.Verify();
             var one = saved.Fork(tick, before);
@@ -190,7 +243,7 @@ namespace Crossing
             using var capture = Scenario.Record(d);
             int id = d.SpanFixture(0, Hull.Patrol, 0, -7600);
             int target = d.SpanFixture(1, Hull.Worker, 0, 4400);
-            int x = OriginX - 7600, y = d.View(0).Layout.MainY;
+            int x = d.View(0).Layout.SpanX(0) - 7600, y = d.View(0).Layout.SpanY(0);
             d.Step();
             Order(d, 0, Maneuver.Pause, 1);
             var move = new Directive(Maneuver.March, id, x+1700, y, flags:Direct | Exact);
@@ -294,7 +347,7 @@ namespace Crossing
             using var capture = Scenario.Record(d);
             int id = d.SpanFixture(0, Hull.Patrol, 0, -7400);
             int gun = d.SpanFixture(1, Hull.Heavy, 0, 16000);
-            int x = OriginX + 4600, y = d.View(0).Layout.MainY;
+            int x = d.View(0).Layout.SpanX(0) + 4600, y = d.View(0).Layout.SpanY(0);
             var wait = new Directive(Maneuver.March, id, x, y, flags:Cautious | Exact);
             var go = new Directive(Maneuver.March, id, x, y, flags:Direct | Exact);
             Require(d.View(0).Units.All(u => u.Id != gun) && d.Apply(0, wait, out var allowed) &&

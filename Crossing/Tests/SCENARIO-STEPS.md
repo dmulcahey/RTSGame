@@ -1,6 +1,6 @@
 # Scenario steps
 
-`ScenarioScript.Run(json, source)` takes a version 2 JSON script and a private
+`ScenarioScript.Run(json, source)` takes a version 3 JSON script and a private
 `RecordedMatch`. It returns a new recording. Use `result.Verify()` to replay
 that branch. The original match stays available for other alternatives.
 Keep recordings, private scripts and failure archives outside Git.
@@ -17,7 +17,7 @@ for a second debit or duplicate release.
 
 ```json
 {
-  "version": 2,
+  "version": 3,
   "tick": 1,
   "actors": { "base": { "kind": "Base", "seat": 0 } },
   "steps": [
@@ -137,8 +137,8 @@ rebound in their namespace. JSON is case sensitive. Unknown fields, duplicate
 keys, unsupported versions, comments and trailing commas fail validation.
 The file reader accepts at most 1 MiB of UTF-8. The parser allows up to
 1,048,576 characters and 12 levels of nesting.
-The sum of advance counts and timeout budgets cannot exceed the recording
-entry limit (currently 1,000,000). The recording's own size limits still apply.
+Advance counts and timeouts together allow up to 1,000,000 ticks per script.
+Recording size and entry limits apply separately.
 
 After validation the optional observer receives the opening duel before
 initial selection. It also receives the replacement duel when a recorded

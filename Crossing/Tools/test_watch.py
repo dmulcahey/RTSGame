@@ -353,16 +353,36 @@ class ReplayTests(unittest.TestCase):
                          pixelsSha256=watch.stops.sha(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()))
         (self.folder / "unity.log").write_text(ROUTED_PLANTS + scene_log(size) + "Ridge readback sync\n")
 
+    def test_menu_uses_fresh_physical_survey(self):
+        # One label can describe two different public surveys. Both the live
+        # match and the fresh reconstruction have to bind the complete stamp.
+        header = dict(seed="615", starts="0", board="1234ABCD", stamp="000000001234ABCD",
+                      survey="1", rules="5678CDEF")
+        contract = dict(width=900, height=600, version=1, guardSpeedMmPerSecond=1000)
+        line = ("LIVE MENU draws=615,1 starts=0 board=1234ABCD stamp=000000001234ABCD "
+                "expected=1234ABCD expectedStamp=000000001234ABCD width=900 height=600 "
+                "version=1 rules=5678CDEF guard=1000 cliffs=10 reaches=9")
+        self.assertEqual(watch.menu_roll(line, header, contract, 1)["surveyStamp"], header["stamp"])
+        other = "100000000234ABCD"
+        self.assertEqual(watch.survey_code(other), header["board"])
+        for key in ("stamp", "expectedStamp"):
+            for value in ("", f" {key}={other}"):
+                with self.subTest(key=key, value=value), self.assertRaises(ValueError):
+                    watch.menu_roll(line.replace(f" {key}={header['stamp']}", value), header, contract, 1)
+        with self.assertRaises(ValueError):
+            watch.menu_roll(line, dict(header, stamp=other), contract, 1)
+
     def test_input_to_motion_receipt(self):
         host, opening, saved = "a"*64, "b"*32, "c"*32
         line = ("Watch drill verified tick=4 checkpoints=2\n"
-                f"Watch input verified host={host} id={saved} board=1234ABCD unit=42 x=49000 y=3000 "
+                f"Watch input verified host={host} id={saved} board=1234ABCD stamp=000000001234ABCD unit=42 x=49000 y=3000 "
                 f"accepted=8 moved=9 end=11 queueMs=16.2 acceptedMs=27 movedMs=50 fingerprint={'F'*64}\n")
         def check(text):
-            return watch.input_receipt(text, opening, "1234ABCD", host)
+            return watch.input_receipt(text, opening, "1234ABCD", "000000001234ABCD", host)
         receipt = check(line)
         self.assertEqual((receipt["id"], receipt["unit"], receipt["pointerQueueMs"]), (saved, 42, 16.2))
         for bad in ("", line*2, line.replace("checkpoints=2", "checkpoints=1"),
+                    line.replace(" stamp=000000001234ABCD", ""), line.replace("000000001234ABCD", "100000000234ABCD"),
                     line.replace(host, "0"*64), line.replace(saved, opening),
                     line.replace("1234ABCD", "other"), line.replace("moved=9", "moved=8"),
                     line.replace("end=11", "end=8"), line.replace("16.2", "0"), line.replace("27", "nan"),
@@ -1096,6 +1116,28 @@ class ReplayTests(unittest.TestCase):
                 watch.parse_case(self.base + extra)
 
 
+def population_fixture(seats, steps, mobiles=100, *, loss=0, shares=None):
+    # A field body may act before it dies on the same step. Keep the HQ
+    # and any idle mobiles in the denominator without claiming their work.
+    rows = []
+    for seat in range(seats):
+        opened = shares[seat] if shares else mobiles // seats + (seat < mobiles % seats)
+        casualty = loss if seat == 0 else 0
+        now = opened - casualty
+        active = (80 // seats + (seat < 80 % seats)) if loss else opened
+        extra = (5 // seats + (seat < 5 % seats)) if loss else 0
+        row = {k: 0 for k in watch.POPULATION_COLUMNS}
+        row.update(opening=opened+1, openingMobile=opened, live=now+1, mobile=now, buildings=1,
+                   complete=now+1, sensing=now, casualties=casualty, minimum=now+1, maximum=now+1,
+                   liveTicks=(now+1)*steps, activeMinimum=active+(extra if steps == 1 else 0),
+                   activeMaximum=active+extra, actorTicks=active*steps+extra, mobileTicks=active*steps+extra,
+                   movementTicks=active*steps)
+        if loss or mobiles > 100:
+            row.update(combatTicks=int(seat < 2), economyTicks=10 // seats + (seat < 10 % seats))
+        rows.append(row)
+    return dict({k: sum(row[k] for row in rows) for k in watch.POPULATION_COLUMNS}, seats=rows)
+
+
 class WorkloadTests(unittest.TestCase):
     """Fabricated receipts for the launcher. The shared C# loader tests use real staged archives."""
 
@@ -1112,11 +1154,11 @@ class WorkloadTests(unittest.TestCase):
         self.reference(self.maximum)
 
     def reference(self, seats, ticks=2):
-        self.ref = dict(version=3, active=100, seats=seats, paired=False, staged=True, controller="Computer",
+        self.ref = dict(version=4, active=100, seats=seats, population=population_fixture(seats, ticks, loss=1), paired=False, staged=True, controller="Computer",
                         activity=dict(movement=80, combat=2, economy=10, directed=1, sensing=99, actors=85,
                                       minimum=80 if ticks > 1 else 85, maximum=85, steps=ticks, actorTicks=80*ticks+5),
                         startTick=1, endTick=ticks+1, firstApplied=0, applied=seats+1, decisions=seats, controllers=1,
-                        seed=68231, survey=1, rate=30, board="1111BBBB", rules="2222CCCC",
+                        seed=68231, survey=1, rate=30, board="1111BBBB", surveyStamp="000000001111BBBB", rules="2222CCCC",
                         winner=-1, draw=self.maximum+1, moved=80, events=seats, damage=2**31, mobile=99,
                         sourceSha256=watch.digest(self.source), canonicalHash="A"*64, fullHash="B"*64,
                         openingFingerprint="C"*64, finalFingerprint="D"*64,
@@ -1124,10 +1166,10 @@ class WorkloadTests(unittest.TestCase):
         self.manifest.write_text(json.dumps(self.ref))
 
     def movement_reference(self, seats):
-        # A separate v1 fixture for the four worker legs. Leave actual speed
+        # A separate fixture for the four worker legs. Leave actual speed
         # and per-step motion verification to the game's real archive checks.
         self.reference(seats, ticks=80)
-        self.ref.update(version=1, kind="movement", controller="Human", applied=400, players=400, decisions=0,
+        self.ref.update(version=2, kind="movement", population=population_fixture(seats, 80), controller="Human", applied=400, players=400, decisions=0,
                         controllers=0, moved=0, events=0, damage=0, mobile=100, legTicks=20, strideMm=50,
                         arrivals=400, departures=400, distanceMm=400000,
                         activity=dict(movement=100, combat=0, economy=0, directed=100, sensing=100, actors=100,
@@ -1317,11 +1359,44 @@ class WorkloadTests(unittest.TestCase):
         self.assertIn("activity", self.reject())
         # Count repeated participation over the whole interval in Int64.
         self.reference(self.maximum, 108000)
-        self.ref.update(active=50000, mobile=50000)
+        self.ref.update(active=50000, mobile=50000, population=population_fixture(self.maximum, 108000, 50000))
         self.ref["activity"].update(movement=50000, actors=50000, minimum=50000,
                                     maximum=50000, actorTicks=50000*108000)
         self.manifest.write_text(json.dumps(self.ref))
         self.assertEqual(watch.workload_reference(self.source)[1], self.ref)
+
+    def test_combined_population_excludes_storage_and_binds_all_seats(self):
+        self.reference(self.paired)
+        population = population_fixture(self.paired, 2, loss=1, shares=[48, 52])
+        self.ref["population"] = population
+        for d in (population, population["seats"][0]):
+            d.update(housed=1, transit=1, queued=2, refitting=1, reserved=1)
+        self.manifest.write_text(json.dumps(self.ref))
+        args = watch.parse_case(self.command)
+        self.assertEqual(args.opening_mobiles, "48,52")
+        self.assertEqual(watch.ordinary_population(args.expected_population, self.paired, 2), population)
+        self.assertEqual(population["opening"], 102)
+        self.assertEqual(population["live"], 101)
+        self.assertEqual(population["actorTicks"], 165)
+        missing_fire = json.loads(json.dumps(population))
+        for row in (missing_fire, *missing_fire["seats"]):
+            row["combatTicks"] = 0
+        self.manifest.write_text(json.dumps(dict(self.ref, population=missing_fire)))
+        self.assertIn("opening cohort", self.reject())
+        with self.assertRaisesRegex(ValueError, "live population"):
+            watch.ordinary_population("|".join([":".join("0" for _ in watch.POPULATION_COLUMNS)] * 3), 2, 2)
+        for key, value in (("live", 102), ("openingMobile", 102), ("mobile", 97), ("buildings", 3),
+                           ("foundations", 1), ("casualties", 0), ("replacements", 1), ("actorTicks", 161),
+                           ("refitting", 3), ("sensing", 102), ("activeMinimum", 81), ("liveTicks", 2**63),
+                           ("seats", population["seats"][:-1]), ("housed", True), ("transit", -1)):
+            with self.subTest(key=key):
+                self.manifest.write_text(json.dumps(dict(self.ref, population=dict(population, **{key:value}))))
+                self.assertIn("population", self.reject().lower())
+        for version in (3, 4):
+            old = dict(self.ref, version=version)
+            del old["population"]
+            self.manifest.write_text(json.dumps(old))
+            self.assertIn("schema", self.reject())
 
     def test_workload_refuses_malformed_or_unbound_projection(self):
         for key, value in (("version", True), ("paired", True), ("staged", 1), ("startTick", 0),
@@ -1457,7 +1532,7 @@ class WorkloadTests(unittest.TestCase):
         pov = -1 if view == "all" else int(view)
         fields = {key: ref[key] for key in ("seed", "board", "survey", "rules", "rate", "seats", "paired", "draw",
                                            "active", "startTick", "firstApplied", "openingFingerprint", "sourceSha256")}
-        fields.update(pov=pov, lobby=False, speedTenths=10, warmupTicks=args.ticks)
+        fields.update(pov=pov, stamp=ref["surveyStamp"], lobby=False, speedTenths=10, warmupTicks=args.ticks)
         self.features = live_capture(folder, args, " ".join(f"{k}={v}" for k, v in fields.items()))
         if ref.get("kind") == "movement":
             with (folder / "unity.log").open("a") as log:
@@ -1470,7 +1545,7 @@ class WorkloadTests(unittest.TestCase):
         states = ["cycle,tick,winner,seat,hash"]
         receipts = ["cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,"
                     "moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256,"
-                    "movement,combat,economy,directed,sensing,actors,minimum,maximum,steps,actorTicks"]
+                    "movement,combat,economy,directed,sensing,actors,minimum,maximum,steps,actorTicks,population"]
         memory = ["cycle,stage,tick,allocated,reserved,monoUsed,collections"]
         frames = ["cycle,pollFrame,tick,wallSeconds,rendered,stamp,cpuMs,mainMs,renderMs,gpuMs,collections,"
                   "stepMs,reportMs,updateMs,presentMs,submitMs,contacts,events,workerStepMs,workerReportMs,publishMs,workerQueueMs,readyToPollMs,reportAgeMs,completeStamp,firstSubmitStamp,gpuEvidence," + ",".join(watch.ALLOCATION_FIELDS)]
@@ -1485,7 +1560,7 @@ class WorkloadTests(unittest.TestCase):
                 counters = f"Computer,{args.seats},1,80,{args.seats},{ref['damage']},99"
                 activity = f"80,2,10,1,99,85,80,85,{args.ticks},{80*args.ticks+5}"
             receipts.append(f"{cycle},1,{end},{ref['applied']},-1,{pov},10,True,{counters},"
-                            f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)},{activity}")
+                            f"{ref['finalFingerprint']},{ref['fullHash']},{ref['canonicalHash']},{watch.digest(path)},{activity},{watch.population_row(ref['population'])}")
             memory.extend(f"{cycle},{stage},{tick},100,200,20,0"
                           for stage, tick in (("open", 1), ("active", end), ("idle", 0)))
             for tick in range(1, end+1):
@@ -2141,7 +2216,7 @@ class WatchTests(unittest.TestCase):
         args.warmup_ticks = args.ticks = 59  # The synthetic observation window above.
         _, count = watch.stops.participant_limits()
         live_capture(self.folder, args,
-            f"board=survey pov=-1 west=FarShore starts=0 rules=fixture seats={count} paired=False draw={count+1}\n"
+            f"board=1234ABCD stamp=000000001234ABCD pov=-1 west=FarShore starts=0 rules=fixture seats={count} paired=False draw={count+1}\n"
             "lobby=False speedTenths=10 rate=30 warmupTicks=59 seed=68231 compact=0\n")
         table = self.folder / "seats.csv"
         rows = [f"{cycle},59,-1,{seat},{seat:064X}\n" for cycle in range(args.cycles+1) for seat in range(count)]
@@ -2167,14 +2242,14 @@ class WatchTests(unittest.TestCase):
                                  "--warmup-ticks", "60", "--ticks", "75"])
         count, limit = watch.stops.participant_limits()
         live_capture(self.folder, args,
-            f"board=1234ABCD pov=1 rules=5678CDEF seats={count} paired=True draw={limit+1}\n"
+            f"board=1234ABCD stamp=000000001234ABCD pov=1 rules=5678CDEF seats={count} paired=True draw={limit+1}\n"
             "lobby=True speedTenths=11 rate=30 warmupTicks=60 survey=13 west=Custodians starts=7 seed=76039 compact=0")
         # Reuse the observation windows with distinct warmup and measured endpoints.
         memory = self.folder / "memory.csv"
         memory.write_text(memory.read_text().replace("0,active,59,", "0,active,60,").replace(",active,59,", ",active,75,"))
         self.frames.write_text(self.frames.read_text().replace("0,58,59,", "0,58,60,").replace(",58,59,", ",58,75,"))
         columns = ("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
-                   "rolledSeed,starts,west,board,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256")
+                   "rolledSeed,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population")
         rows, seats = [], ["cycle,tick,winner,seat,hash"]
         for cycle in range(args.cycles+1):
             tick = args.ticks if cycle else args.warmup_ticks
@@ -2183,7 +2258,8 @@ class WatchTests(unittest.TestCase):
             packets = [f"{seat + tick:064X}" for seat in range(count)]
             seats.extend(f"{cycle},{tick},-1,{seat},{packet}" for seat, packet in enumerate(packets))
             rows.append(f"{cycle},0,{tick},12,-1,1,11,False,Watch,4,8,76039,76040,7,Custodians,"
-                        f"1234ABCD,13,5678CDEF,{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(archive)}")
+                        f"1234ABCD,000000001234ABCD,13,5678CDEF,{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(archive)},"
+                        f"{watch.population_row(population_fixture(count, tick))}")
         (self.folder / "seats.csv").write_text("\n".join(seats))
         table = self.folder / "ordinary.csv"
         def check(values):
@@ -2192,6 +2268,7 @@ class WatchTests(unittest.TestCase):
         result = check(rows)
         self.assertEqual(result["ordinary"][0]["endTick"], "60")
         self.assertEqual(result["ordinary"][-1]["endTick"], "75")
+        self.assertEqual(result["ordinary"][-1]["population"]["live"], 100+count)
         seeds = result["configurationComparison"]["inputs"]
         self.assertEqual((seeds["seed"], seeds["rolledSeed"]), (76039, 76040))
         self.assertEqual(result["files"]["ordinary.csv"], watch.digest(table))
@@ -2208,7 +2285,7 @@ class WatchTests(unittest.TestCase):
             with self.subTest(column=name):
                 parts = rows[-1].split(",")
                 parts[index] = {"fullHash":"C"*64, "finalFingerprint":"D"*64, "rolledSeed":"76041",
-                                "board":"1234ABCE", "starts":"6", "applied":"11"}.get(name, "wrong")
+                                "board":"1234ABCE", "surveyStamp":"100000000234ABCD", "starts":"6", "applied":"11"}.get(name, "wrong")
                 with self.assertRaises(ValueError):
                     check(rows[:-1]+[",".join(parts)])
         with self.assertRaises(ValueError):

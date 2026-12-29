@@ -144,7 +144,36 @@ namespace Crossing
                 }
             }
 
-            internal bool Clear(in Footing body)
+            // A chassis entering lengthwise can still have its rear on the
+            // graded approach when its nose crosses a cliff under the steel.
+            // Keep the full body between the rails. Along the road only the
+            // part touching this cell needs deck support. Adjacent ground
+            // and wet faces still pass their own independent sweeps.
+            private static bool Carried(in Footing body,ReadOnlySpan<TidalSpan> spans,int x,int y,
+                double enter,double leave)
+            {
+                if(spans.IsEmpty) return false;
+                double x0=body.X+body.DX*enter,x1=body.X+body.DX*leave;
+                double y0=body.Y+body.DY*enter,y1=body.Y+body.DY*leave;
+                double l=Math.Min(x0,x1)-Math.Ceiling(body.EX),r=Math.Max(x0,x1)+Math.Ceiling(body.EX);
+                double t=Math.Min(y0,y1)-Math.Ceiling(body.EY),b=Math.Max(y0,y1)+Math.Ceiling(body.EY);
+                foreach(ref readonly var span in spans)
+                {
+                    if(span.X==span.TX)
+                    {
+                        if(l<span.Left || r>span.Right || Math.Max(t,y)<span.Top ||
+                            Math.Min(b,y+Step)>span.Bottom) continue;
+                    }
+                    else if(t<span.Top || b>span.Bottom || Math.Max(l,x)<span.Left ||
+                        Math.Min(r,x+Step)>span.Right) continue;
+                    int rise=(int)Math.Ceiling((double)Step*Math.Abs(span.EndHeight-span.StartHeight)/
+                        Math.Abs(span.TX-span.X+span.TY-span.Y));
+                    if(!body.Tilt(span.X==span.TX ? 0 : rise,span.Y==span.TY ? 0 : rise)) return true;
+                }
+                return false;
+            }
+
+            internal bool Clear(in Footing body,ReadOnlySpan<TidalSpan> spans=default)
             {
                 double lowX=Math.Min(body.X,body.X+body.DX)-body.EX-.5;
                 double highX=Math.Max(body.X,body.X+body.DX)+body.EX+.5;
@@ -180,8 +209,9 @@ namespace Crossing
                                 if(coast!=null && y>=coast.ShelfTop && x>=OriginX-coast.SideStart &&
                                     x+Step<=OriginX+coast.SideStart) continue;
                                 Heights(x,y,out int a,out int b,out int c,out int d);
-                                if(body.Tilt(b-a,d-b) && body.Touches(x,y,true,enter,leave) ||
-                                    body.Tilt(d-c,c-a) && body.Touches(x,y,false,enter,leave)) return false;
+                                if((body.Tilt(b-a,d-b) && body.Touches(x,y,true,enter,leave) ||
+                                    body.Tilt(d-c,c-a) && body.Touches(x,y,false,enter,leave)) &&
+                                    !Carried(body,spans,x,y,enter,leave)) return false;
                             }
                         }
                     }
@@ -193,10 +223,13 @@ namespace Crossing
         private TravelSheet? inlandTravel,coastalTravel;
         private bool Supported(in Footing body)
         {
+            if(UpstreamGap(body.X,body.Y,body.X+body.DX,body.Y+body.DY,body.EX,body.EY)) return false;
+            // Heights are immutable. The supporting road sections belong
+            // to the live match or this seat's latest disclosed report.
             var map=Survey;
             var land=Volatile.Read(ref map.inlandTravel) ??
                 PublishGeometry(ref map.inlandTravel,new TravelSheet(map,true));
-            if(!land.Clear(body)) return false;
+            if(!land.Clear(body,TidalSpans)) return false;
             if(Math.Min(body.Y,body.Y+body.DY)-body.EY>=ShelfTop &&
                 Math.Max(Math.Abs(body.X-OriginX),Math.Abs(body.X+body.DX-OriginX))+body.EX<=LandMargin)
                 return true;
@@ -213,7 +246,7 @@ namespace Crossing
         internal bool TerrainBarrier(int x,int y) =>
             !Supported(new Footing(x,y,x,y,0,0,CliffRise,CliffRise)) ||
             y>ShelfTop && y<Bottom && Math.Abs(x-OriginX)<LandMargin &&
-            TidalBank(x,y) && InlandGrade(x,y)<RidgeCoast.Water;
+            TidalBank(x,y) && InlandGrade(x,y)<RidgeCoast.Water && !TidalSupport(x,y,out _);
 
         public bool SupportsTravel(Hull kind,double x,double y,double tx,double ty,int heading=-1)
         {
@@ -233,19 +266,63 @@ namespace Crossing
         internal bool MovementGeometry((int,int,int,int)[] geometry)=>geometry==walls;
 
         internal bool GroundBox(double x,double y,int hx,int hy,int grade)=>
-            Supported(new Footing(x,y,x,y,hx,hy,grade,grade)) && TimberBoxClear(x,y,hx,hy);
+            Supported(new Footing(x,y,x,y,hx,hy,grade,grade)) && TimberBoxClear(x,y,hx,hy) &&
+            (wreckLayer==null || BoxBodies(wreckLayer.Index,false,x,y,hx,hy));
 
         internal bool GroundPassage(double x,double y,double tx,double ty,int hx,int hy,int grade=CliffRise)=>
-            Supported(new Footing(x,y,tx,ty,hx,hy,grade,grade)) && TimberClear(x,y,tx,ty,hx,hy);
+            Supported(new Footing(x,y,tx,ty,hx,hy,grade,grade)) && TimberClear(x,y,tx,ty,hx,hy) &&
+            WreckClear(x,y,tx,ty,hx,hy);
     }
 
     public static partial class Battlefield
     {
         private static bool Trail(RidgeMap map,double sx,double sy,int tx,int ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
-            out bool closed,int probeHalf=0)
+            RidgeMap.BridgePortals? portals,out bool closed,int probeHalf=0,ConvoyLink? link=null)
         {
-            if(GroundTrail(map,sx,sy,tx,ty,clear,route,out closed,probeHalf)) return true;
+            if(TerrainTrail(map,sx,sy,tx,ty,clear,route,out closed,probeHalf,link)) return true;
+            if(closed || portals==null || !portals.Through) return false;
+            // The remaining crossing may be far outside the search strip
+            // between the ends of a broken deck. Split at real turning
+            // points in this seat's clearance layer. Both approaches and
+            // the entire intervening run need the same directed sweeps.
+            int saved=route.Count;
+            uint choices=portals.ThroughMask;
+            while(choices!=0)
+            {
+                int span=RidgeBits.TakeBit(ref choices);
+                int bank=RidgeBridgePermit.BankOf(map,span,sx,(int)Math.Round(sy));
+                if(bank==RidgeBridgePermit.BankOf(map,span,tx,ty))
+                {
+                    // A severed peninsula may still be reachable by
+                    // crossing out and back. Split at the nearer end of
+                    // the order so the other leg may use a second deck.
+                    if((portals.ThroughMask&~(1u<<span))==0) continue;
+                    var seat=map.BridgeAnchor(span,bank);
+                    if(Length(sx-seat.X,sy-seat.Y)>Length(tx-seat.X,ty-seat.Y)) bank=1-bank;
+                }
+                var lane=new RidgeMap.StraightPassage(map,span,portals.Radius);
+                int entryX=bank==0 ? lane.WestX : lane.EastX;
+                int exitX=bank==0 ? lane.EastX : lane.WestX;
+                int entryY=(int)Math.Round(bank==0 ? lane.West : lane.East);
+                int exitY=(int)Math.Round(bank==0 ? lane.East : lane.West);
+                if(!clear(entryX,entryY,exitX,exitY) || !Leg(exitX,exitY,tx,ty)) continue;
+                if(exitX!=tx || exitY!=ty) route.Push((exitX,exitY));
+                if(entryX!=sx || entryY!=sy) route.Push((entryX,entryY));
+                if(Leg(sx,sy,entryX,entryY)) return true;
+                while(route.Count>saved) route.Pop();
+            }
+            return false;
+
+            bool Leg(double x,double y,int bx,int by)=>
+                clear(x,y,bx,by) || TerrainTrail(map,x,y,bx,by,clear,route,out _,link:link);
+        }
+
+        private static bool TerrainTrail(RidgeMap map,double sx,double sy,int tx,int ty,
+            Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
+            out bool closed,int probeHalf=0,ConvoyLink? link=null)
+        {
+            if(GroundTrail(map,sx,sy,tx,ty,clear,route,out closed,probeHalf,link)) return true;
             if(closed) return false;
             // A route into a distant valley can hit the search bound even
             // though the survey already provides a continuous switchback.
@@ -260,9 +337,11 @@ namespace Crossing
                     roads[last].Y==roads[last+1].TY) last++;
                 var tip=roads[first];
                 var near=roads[last];
-                int sign=Math.Sign(tip.TX-OriginX);
-                bool inward=(sx-near.X)*sign>0;
-                if(first!=last && (tip.TX-near.X)*sign>0 && inward!=((tx-near.X)*sign>0))
+                // A winding river can put both ends of the order west of
+                // the bridge. Enter a surveyed chain at the nearer end
+                // when the goal favours its other end.
+                bool inward=Length(sx-tip.TX,sy-tip.TY)<Length(sx-near.X,sy-near.Y);
+                if(first!=last && inward!=(Length(tx-tip.TX,ty-tip.TY)<Length(tx-near.X,ty-near.Y)))
                 {
                     int exitX=inward ? near.X : tip.TX,exitY=inward ? near.Y : tip.TY;
                     int entryX=inward ? tip.TX : near.X,entryY=inward ? tip.TY : near.Y;
@@ -291,7 +370,7 @@ namespace Crossing
             return false;
 
             bool Leg(double x,double y,int bx,int by) =>
-                clear(x,y,bx,by) || GroundTrail(map,x,y,bx,by,clear,route,out _);
+                clear(x,y,bx,by) || GroundTrail(map,x,y,bx,by,clear,route,out _,link:link);
         }
 
         private const int TrailCells=(1<<RidgeTileRanges.Shift)/RidgeMap.ReliefPitch;
@@ -363,7 +442,7 @@ namespace Crossing
         // allocate a map per actor or bypass the exact wall-graph retry.
         private static bool GroundTrail(RidgeMap map,double sx,double sy,int tx,int ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
-            out bool closed,int probeHalf=0)
+            out bool closed,int probeHalf=0,ConvoyLink? link=null)
         {
             const int interval=1<<RidgeTileRanges.Shift,cells=TrailCells;
             int strips=1+(int)((Math.Abs(tx-sx)+Math.Abs(ty-sy))/interval);
@@ -372,6 +451,10 @@ namespace Crossing
             // Seek from both endpoints before treating one exhausted grid
             // as a failure. All sweeps use the actual direction of travel.
             closed=false;
+            // A bridge or a surveyed approach splits one order into
+            // separate searches. Carry the same chassis and traffic into
+            // both legs, but begin each with ordinary turning clearance.
+            if(link!=null) link.Runs=link.ReverseFull=false;
             if(SeekTrail(map,sx,sy,tx,ty,clear,route,limit,false,out bool front)) return true;
             // Prepared marches often finish on the first strip. If that
             // misses, a certified closure makes every other lattice, road
@@ -387,32 +470,45 @@ namespace Crossing
             // A worker and its goal can both miss a narrow passage seen
             // on the public survey lattice, even with the same spacing.
             // Recheck its alignment against the actual body and occupancy.
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out bool full,RidgeMap.AccessPitch))
-                return true;
+            // Opposite endpoints can snap to different survey shoulders.
+            // Exhaustion on one says nothing about the other. Preserve each
+            // frontier independently and sweep only in the ordered direction.
+            if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out bool full,RidgeMap.AccessPitch,link)) return true;
+            bool other;
+            if(link!=null) other=link.ReverseFull;
+            else if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,true,out other,RidgeMap.AccessPitch)) return true;
             // On a long detour the full strip can fill before reaching a
             // distant shore. Skip alternate lattice points without increasing
             // storage. Each longer segment still needs the exact same sweep.
-            if(full && SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _,2*RidgeMap.AccessPitch))
-                return true;
+            if(full && SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _,2*RidgeMap.AccessPitch) ||
+                other && SeekTrail(map,sx,sy,tx,ty,clear,route,width,true,out _,2*RidgeMap.AccessPitch)) return true;
             if(width>limit && (front && SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _) ||
                 back && SeekTrail(map,sx,sy,tx,ty,clear,route,width,true,out _))) return true;
+            // A narrow pass can have several separate turning pockets.
+            // Only after the normal join fails, search the same lattice
+            // with straight approaches between certified turns.
+            if(link!=null)
+            {
+                link.Runs=true;
+                if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _,RidgeMap.AccessPitch,link)) return true;
+                // A same-side order samples one shoulder twice. Either end
+                // may be the one trapped on the wrong side of a narrow gap.
+                if((sx<OriginX)==(tx<OriginX) && SeekTrail(map,sx,sy,tx,ty,clear,route,width,
+                    false,out _,RidgeMap.AccessPitch,link,opposite:true)) return true;
+            }
             // A gap between coarse samples may be the only way out of a
             // valley. When both searches filled their strips, give the
             // denser half-cell search the full survey budget too. Keep a
             // shorter probe when either frontier emptied near its endpoint.
             int fine=front && back ? width : Math.Min(width,limit*cells);
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,fine,false,out _,RidgeMap.ReliefPitch/2))
-                return true;
+            if(SeekTrail(map,sx,sy,tx,ty,clear,route,fine,false,out _,RidgeMap.ReliefPitch/2) ||
+                SeekTrail(map,sx,sy,tx,ty,clear,route,fine,true,out _,RidgeMap.ReliefPitch/2)) return true;
             // Nearby points across an inlet can be several valleys apart
             // on foot. If the survey search filled its strip, use both
             // full sides of the existing budget. Their straight-line
             // distance is not a bound on the extent of a drainage divide.
-            if(!full) return false;
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,2*side,false,out bool spent,RidgeMap.AccessPitch))
-                return true;
-            // A broad basin at one end and a narrow neck at the other
-            // can make only the goal-first search fit the same bound.
-            return spent && SeekTrail(map,sx,sy,tx,ty,clear,route,2*side,true,out _,RidgeMap.AccessPitch);
+            return full && SeekTrail(map,sx,sy,tx,ty,clear,route,2*side,false,out _,RidgeMap.AccessPitch) ||
+                other && SeekTrail(map,sx,sy,tx,ty,clear,route,2*side,true,out _,RidgeMap.AccessPitch);
         }
 
         private struct TrailPoint : IFrontierEntry
@@ -423,8 +519,106 @@ namespace Crossing
             public int Position { get; set; }
         }
 
+        // A chassis can drive straight across ground on which it cannot
+        // turn. Keep the ordinary survey searches alive together, using at
+        // most TrailSide points each. Connect two actual turning positions
+        // with a directed body sweep, including this order's known traffic.
+        private sealed class ConvoyLink
+        {
+            private readonly RidgeMap map;
+            private readonly Hull kind;
+            private readonly (int L,int T,int R,int B)[] walls;
+            private readonly int first,stride;
+            private const int Shift=RidgeTileRanges.Shift;
+            internal bool ReverseFull,Runs;
+
+            internal ConvoyLink(RidgeMap map,Hull kind,(int,int,int,int)[] walls,int first)
+            {
+                this.map=map; this.kind=kind; this.walls=walls; this.first=first;
+                stride=1+(map.Margin*2>>Shift);
+            }
+
+            private bool Straight(double ax,double ay,double bx,double by) =>
+                (first==walls.Length || Clear(walls,ax,ay,bx,by,first:first)) &&
+                RidgeConvoy.Clear(map,kind,ax,ay,bx,by);
+
+            // Do not install waypoints that require a turn inside the
+            // passage. Extend the axial edge to the first turnable cell
+            // within two neighbouring tiles. Certify the entire sweep.
+            internal bool Advance(int ax,int ay,ref int x,ref int y,bool reverse,
+                Func<double,double,double,double,bool> clear)
+            {
+                bool Fits(int bx,int by) => reverse ? Straight(bx,by,ax,ay) : Straight(ax,ay,bx,by);
+                int dx=x-ax,dy=y-ay;
+                if(dx!=0 && dy!=0 || !Fits(x,y)) return false;
+                for(int i=2;i<=2*TrailCells;i++)
+                {
+                    x+=dx;y+=dy;
+                    if(!map.Contains(x,y)) return false;
+                    if(clear(x,y,x,y)) return Fits(x,y);
+                }
+                return false;
+            }
+
+            // Reuse the completed side's hash table. Check the surrounding
+            // tiles in a fixed order and reject collisions by exact distance.
+            internal bool Connect(TrailPoint[] points,int[] heads,int used,int limit,
+                double sx,double sy,double tx,double ty,Func<double,double,double,double,bool> clear,
+                Stack<(int X,int Y)> route,int spacing,bool opposite,out int joined)
+            {
+                int left=OriginX-map.Margin;
+                int Bucket(int i,int j)=>(j*stride+i)%limit;
+                Array.Clear(heads,0,limit);
+                for(int i=1;i<used;i++)
+                {
+                    ref var p=ref points[i];
+                    int key=Bucket((p.X-left)>>Shift,(p.Y-map.Top)>>Shift);
+                    p.Next=heads[key];heads[key]=i;
+                }
+                int hit=0;
+                bool Link(int x,int y)
+                {
+                    int u=(x-left)>>Shift,v=(y-map.Top)>>Shift;
+                    for(int j=Math.Max(0,v-1);j<=v+1;j++)
+                    for(int i=Math.Max(0,u-1);i<=u+1;i++)
+                    for(int row=heads[Bucket(i,j)];row!=0;row=points[row].Next)
+                    {
+                        ref var p=ref points[row];
+                        if(Math.Abs(p.X-x)>1<<Shift || Math.Abs(p.Y-y)>1<<Shift ||
+                            !Straight(p.X,p.Y,x,y)) continue;
+                        hit=row;
+                        return true;
+                    }
+                    return false;
+                }
+                bool found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out ReverseFull,spacing,this,Link);
+                // Probe the opposite offset at the destination as well,
+                // without shifting both fronts off the surveyed shoulder.
+                if(!found && Runs && !opposite && (sx<OriginX)==(tx<OriginX))
+                    found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out _,spacing,this,Link,opposite:true);
+                joined=hit;
+                return found;
+            }
+        }
+
+        // Parked units can leave substantially less turning space than a
+        // relief sample. Keep both the reach and scratch local to one tile.
+        // The full planner still runs when no short bypass is available.
+        internal static bool RejoinTrail(RidgeMap map,double sx,double sy,(int X,int Y) stop,
+            Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> leg)
+        {
+            const int pitch=RidgeMap.ReliefPitch/8;
+            const int tile=1<<RidgeTileRanges.Shift;
+            const int cells=tile/pitch;
+            bool Local(double x,double y,double tx,double ty) =>
+                (tx==stop.X && ty==stop.Y || Math.Abs(tx-sx)<=tile && Math.Abs(ty-sy)<=tile) &&
+                clear(x,y,tx,ty);
+            return SeekTrail(map,sx,sy,stop.X,stop.Y,Local,leg,cells*cells,false,out _,pitch);
+        }
+
         private static bool SeekTrail(RidgeMap map,double sx,double sy,double tx,double ty,
-            Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,int limit,bool reverse,out bool full,int spacing=0)
+            Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,int limit,bool reverse,out bool full,
+            int spacing=0,ConvoyLink? link=null,Func<int,int,bool>? meet=null,bool opposite=false)
         {
             if(reverse) { (sx,tx)=(tx,sx); (sy,ty)=(ty,sy); }
             bool Open(double ax,double ay,double bx,double by)=>
@@ -435,7 +629,7 @@ namespace Crossing
             int gx=originX,gy=originY;
             if(spacing>0)
             {
-                int shoulder=OriginX+(sx<OriginX ? -RidgeMap.ApproachOffset : RidgeMap.ApproachOffset);
+                int shoulder=OriginX+((sx<OriginX)!=opposite ? -RidgeMap.ApproachOffset : RidgeMap.ApproachOffset);
                 gx=shoulder+pitch*(int)Math.Round((sx-shoulder)/pitch);
                 gy=map.Top+pitch*(int)Math.Round((sy-map.Top)/pitch);
             }
@@ -460,28 +654,15 @@ namespace Crossing
                 {
                     ref var current=ref points[from];
                     double ax=from==0 ? sx : current.X,ay=from==0 ? sy : current.Y;
-                    if(from!=0 && Math.Abs(tx-ax)<=interval && Math.Abs(ty-ay)<=interval &&
-                        Open(ax,ay,tx,ty))
+                    if(from!=0 && Math.Abs(tx-ax)<=interval && Math.Abs(ty-ay)<=interval && Open(ax,ay,tx,ty))
                     {
-                        // Erase grid stair steps only after a full sweep of
-                        // each shortcut, including diagonal and close turns.
-                        double x=tx,y=ty;
-                        int last=0;
-                        while(from>0)
-                        {
-                            int prev=points[from].Via;
-                            if(!Open(prev==0 ? sx : points[prev].X,prev==0 ? sy : points[prev].Y,x,y))
-                            {
-                                x=points[from].X;y=points[from].Y;
-                                if(reverse) { points[from].Next=last; last=from; }
-                                else route.Push((points[from].X,points[from].Y));
-                            }
-                            from=prev;
-                        }
-                        // A goal-first search just traced the turns in
-                        // travel order. Link them back into stack order.
-                        for(;last!=0;last=points[last].Next)
-                            route.Push((points[last].X,points[last].Y));
+                        Trace(from,tx,ty);
+                        return true;
+                    }
+                    if(from!=0 && meet!=null && meet(current.X,current.Y))
+                    {
+                        Trace(from,ax,ay);
+                        route.Push((current.X,current.Y));
                         return true;
                     }
                     for(int j=-1;j<=1;j++)
@@ -490,16 +671,18 @@ namespace Crossing
                         int x=(from==0?gx:current.X)+i*pitch,y=(from==0?gy:current.Y)+j*pitch;
                         if(x==current.X && y==current.Y) continue;
                         if(!map.Contains(x,y)) continue;
-                        int bucket=Bucket(x,y),id=heads[bucket]-1;
-                        while(id>=0 && (points[id].X!=x || points[id].Y!=y))
-                            id=points[id].Next-1;
-                        bool seen=id>=0;
                         double cost=current.Cost+Length(x-ax,y-ay);
-                        if(seen && (points[id].Position<0 || points[id].Cost<=cost)) continue;
-                        if(!Open(ax,ay,x,y)) continue;
-                        if(!seen)
+                        if(!Improves(x,y,cost,out int bucket,out int id)) continue;
+                        if(!Open(ax,ay,x,y))
                         {
-                            if(count==limit) { full=true; return false; }
+                            if(from==0 || link==null || !link.Runs ||
+                                !link.Advance(current.X,current.Y,ref x,ref y,reverse,clear)) continue;
+                            cost=current.Cost+Length(x-ax,y-ay);
+                            if(!Improves(x,y,cost,out bucket,out id)) continue;
+                        }
+                        if(id<0)
+                        {
+                            if(count==limit) { full=true; return Join(count); }
                             id=count++;
                             // id is beyond the active heap. Its Heap field
                             // cannot contain a queued index yet.
@@ -517,7 +700,50 @@ namespace Crossing
                     }
                     from=open.Take();
                 }
-                return false;
+                return Join(count);
+
+                bool Improves(int x,int y,double cost,out int bucket,out int id)
+                {
+                    bucket=Bucket(x,y);
+                    id=heads[bucket]-1;
+                    while(id>=0 && (points[id].X!=x || points[id].Y!=y))
+                        id=points[id].Next-1;
+                    return id<0 || points[id].Position>=0 && points[id].Cost>cost;
+                }
+
+                // Erase stair steps only after sweeping each shortcut.
+                // For a goal-first search, link the turns back into stack order.
+                void Trace(int row,double x,double y)
+                {
+                    int last=0;
+                    while(row>0)
+                    {
+                        int prev=points[row].Via;
+                        if((link==null || !link.Runs || x!=points[row].X || y!=points[row].Y) &&
+                            !Open(prev==0 ? sx : points[prev].X,prev==0 ? sy : points[prev].Y,x,y))
+                        {
+                            x=points[row].X;y=points[row].Y;
+                            if(reverse) { points[row].Next=last; last=row; }
+                            else route.Push((points[row].X,points[row].Y));
+                        }
+                        row=prev;
+                    }
+                    for(;last!=0;last=points[last].Next)
+                        route.Push((points[last].X,points[last].Y));
+                }
+
+                bool Join(int used)
+                {
+                    if(reverse || link==null || !link.Connect(points,heads,used,limit,sx,sy,tx,ty,
+                        clear,route,spacing,opposite,out int join)) return false;
+                    if(join!=0)
+                    {
+                        var p=points[join];
+                        if(route.Peek()!=(p.X,p.Y)) route.Push((p.X,p.Y));
+                        Trace(join,p.X,p.Y);
+                    }
+                    return true;
+                }
             }
             finally
             {

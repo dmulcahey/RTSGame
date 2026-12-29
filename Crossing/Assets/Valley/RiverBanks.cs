@@ -364,8 +364,9 @@ namespace Crossing
                 yield break;
             }
             yield return Surface(OutletRow,1,water,true,OutletCells);
-            for (int row = 1; row <= 561; row += 80)
-                yield return Surface(row,row + 80,water,true);
+            const int page=10*WakeSamples;
+            for (int row = 1; row < UpperStart; row += page)
+                yield return Surface(row,Math.Min(row+page,UpperStart),water,true);
         }
 
         internal static Mesh UpperSurface(RidgeMap survey,RiverMirror.Footprint? water=null) =>
@@ -381,13 +382,15 @@ namespace Crossing
         // Terminate on a shared tide row before the salt marsh opens.
         internal const int Outlet=-284, OutletCells=40;
         private const int OutletRow=-83+(Outlet+76)/2;
-        private const int UpperStart=641, UpperRow=UpperStart+2*(SurveyJoin-46);
+        private const int WakeSamples=8, WakeOrigin=-34;
+        private const int UpperStart=1+(RidgeMap.WakeEnd-WakeOrigin)*WakeSamples;
+        private const int UpperRow=UpperStart+2*(SurveyJoin-RidgeMap.WakeEnd);
         private static float RiverZ(int row)
         {
             if (row < -83) return -76 + 2 * (row + 83);
-            if (row < 1) return -34 + .5f * (row - 1);
-            if (row > UpperStart) return 46 + .5f * (row - UpperStart);
-            return (row - 1) * .125f - 34;
+            if (row < 1) return WakeOrigin + .5f * (row - 1);
+            if (row > UpperStart) return RidgeMap.WakeEnd + .5f * (row - UpperStart);
+            return (row - 1) / (float)WakeSamples + WakeOrigin;
         }
 
         // Follow each shore independently as the river opens into a bay.
@@ -501,10 +504,12 @@ namespace Crossing
             // Dense in the playable channel. Taper vertex motion to still
             // outer strips before the spacing increases at the perimeter.
             var bars=BarsFor(survey);
-            int stride = across + 1;
-            var points = new Vector3[(last - first + 1) * stride];
+            if(last<=first || across<=0)
+                throw new ArgumentOutOfRangeException(nameof(last),"Empty or reversed river section.");
+            int stride = checked(across + 1);
+            var points = new Vector3[checked((last - first + 1) * stride)];
             var current = new Vector4[points.Length];
-            var indices = new int[(last - first) * across * 6];
+            var indices = new int[checked((last - first) * across * 6)];
             int k = 0;
             for (int z = first; z <= last; z++)
             {
@@ -668,6 +673,22 @@ namespace Crossing
                     }
                 }
             }
+            // Cut bays into the same surface as their tributaries. A
+            // covered creek retains its actual flow. A newly drowned
+            // shoulder needs only the four cells touching a wet vertex.
+            // Keep the wake, side sheets and any dry relief unallocated.
+            const int shore=RidgeMap.TidalJoin;
+            const int spine=ValleyTerrain.SoundSpine*1000;
+            int limit=map.LandMargin/pitch*pitch;
+            float offshore=map.Coast.Depth(origin,map.Coast.Top)*.001f;
+            for(int z=shore;z<=RidgeMap.TidalHead;z+=pitch)
+            for(int x=-limit+pitch;x<limit;x+=pitch)
+            {
+                if(Math.Abs(x)<=spine || map.Grade(origin+x,map.MainY-z)>RidgeCoast.Water) continue;
+                Cover(x,z,-1); Cover(x-pitch,z,-1);
+                if(z==shore)continue;
+                Cover(x,z-pitch,-1); Cover(x-pitch,z-pitch,-1);
+            }
             // The two receiving sections exist even if the last flooded
             // sample is between pitches or the edge has exactly zero depth.
             for(int x=-root;x<root;x+=pitch)Cover(x,join,creek);
@@ -677,11 +698,13 @@ namespace Crossing
             int Vertex(int x,int z,float kind)
             {
                 if(vertices.TryGetValue((x,z),out int found))return found;
-                float px=z==front ? x*.001f : x/1000f;
+                float px=z==front || z==shore ? x*.001f : x/1000f;
                 int index=start+extra.Count;
                 vertices.Add((x,z),index);
-                extra.Add(new Vector3(px,ValleyFall.Water,z==front ? z*.001f : z/1000f));
-                if(z==front && Mathf.Abs(x)<=mouth)
+                extra.Add(new Vector3(px,ValleyFall.Water,z==front || z==shore ? z*.001f : z/1000f));
+                if(z==shore || kind==-1 && !flow.ContainsKey((x,z)))
+                    fields.Add(ValleySea.TidalFlow(map.Terrace(px,z*.001f),offshore));
+                else if(z==front && Mathf.Abs(x)<=mouth)
                 {
                     var inlet=MouthSample(map,x);
                     fields.Add(new Vector4(inlet.x,inlet.y,inlet.z,-1));

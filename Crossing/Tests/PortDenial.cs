@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Linq;
-using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
@@ -27,35 +26,71 @@ namespace Crossing
             var sea = map.Coast ?? throw new InvalidOperationException("Port denial needs a coastal survey");
             int rival = 1 - seat;
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, map, freePlacement: true);
-            // Use the two open beaches from CoastChecks. The offers are exact,
-            // asymmetric millimetre offsets, never a predetermined dock socket.
-            ShoreSite Choose(bool outer)
-            {
-                int innerX = OriginX + (seat == 0 ? -40123 : 40123);
-                foreach (var edge in sea.Shores)
-                {
-                    if (edge.Region != seat || edge.DY != -1) continue;
-                    if (outer && (Math.Abs(edge.X + edge.Length / 2 - OriginX) <= 130000 || edge.Length < 35000)) continue;
-                    int along = outer ? edge.Length / 2 + 83 : innerX - edge.X;
-                    if ((uint)along > edge.Length) continue;
-                    var q = edge.At(along);
-                    if (sea.TryDock(q.X, q.Y, out var shore)) return shore;
-                }
-                throw new InvalidOperationException($"No port offer seat {seat}, outer={outer}");
-            }
-            var near = Choose(false);
-            var spare = Choose(true);
             var shoal = sea.Shoals[seat];
             int node = Enumerable.Range(0, map.SiteTotal).Single(i => map.WetNode(i) &&
                 (map.Site(i).X, map.Site(i).Y) == shoal);
             var ore = map.Site(node);
+            // The same public deposit must be invisible at both docks.
+            // Use actual headings, dry service stands, a clear patrol stand
+            // and two distinct slips in order of navigable return length.
+            var field = d.View(seat).Layout;
+            int sight = Math.Max(RidgeAdvance.Sight(d.View(seat), Hull.Skimmer),
+                RidgeAdvance.Sight(d.View(seat), Hull.Dock));
+            double Range((int X, int Y) q) => Math.Sqrt((double)(q.X-ore.X)*(q.X-ore.X) +
+                (double)(q.Y-ore.Y)*(q.Y-ore.Y));
+            RidgeSite Lot(ShoreSite q) => RidgeSiting.Site(field, 0, seat, Hull.Dock, q.X, q.Y, q.Heading);
+            var gunView=d.View(rival);
+            var marksman=Own(d,rival,Hull.Patrol);
+            bool Battery(ShoreSite p, (int X,int Y) aim, (int X,int Y) work)
+            {
+                if (Range(aim)<=sight || !d.OpenProjectStand(Hull.Patrol, aim.X, aim.Y)) return false;
+                int gap=map.Scale.Gap(Hull.Patrol,Hull.Worker);
+                if ((long)(aim.X-work.X)*(aim.X-work.X)+(long)(aim.Y-work.Y)*(aim.Y-work.Y)<(long)gap*gap)
+                    return false;
+                var gunner = new Contact(map.Scale){Seat=rival,Kind=Hull.Patrol,Reach=marksman.Reach,X=aim.X,Y=aim.Y};
+                var receiver = new Contact(map.Scale){Seat=seat,Kind=Hull.Dock,Heading=p.Heading,X=p.X,Y=p.Y};
+                return RidgeTargeting.Shot(gunView,gunner,receiver).InReach;
+            }
+            var options = sea.Beaches(seat, ore.X, ore.Y, true)
+                .Where(p => Range(p.Berth) > sight && Range(p.Service) > sight &&
+                    Range((p.X,p.Y)) > sight + p.Pier.DockHalf &&
+                    RidgeFleet.CanLaunch(field, p, seat) && field.Fits(Lot(p)) &&
+                    RidgeSiting.WorkFaces(field, Lot(p)).Any(q=>d.OpenProjectStand(Hull.Worker,q.X,q.Y)))
+                .OrderBy(p => Range(p.Exit)).ToArray();
+            double Trip(ShoreSite q)
+            {
+                var path = RidgeFleet.Route(field, ore.X, ore.Y, q.Exit.X, q.Exit.Y, seat);
+                return path == null ? double.PositiveInfinity : RidgeStanding.RouteLength(ore.X, ore.Y, path);
+            }
+            (int X,int Y) Worker(ShoreSite p) => RidgeSiting.WorkFaces(field, Lot(p))
+                .First(q=>d.OpenProjectStand(Hull.Worker,q.X,q.Y));
+            (ShoreSite, ShoreSite, (int X,int Y)) Receivers()
+            {
+                foreach (var first in options)
+                {
+                    var work=Worker(first);
+                    var aims=RidgeSiting.WorkFaces(field,Lot(first)).Where(q=>Battery(first,q,work)).ToArray();
+                    if (aims.Length==0) continue;
+                    double primary = Trip(first);
+                    if (double.IsInfinity(primary)) continue;
+                    foreach (var other in options)
+                    {
+                        if (Lot(first).Distance(other.X, other.Y) < first.Pier.ExitDistance ||
+                            Range(other.Exit) <= primary || double.IsInfinity(Trip(other))) continue;
+                        if (RidgeFleet.Route(field, first.Berth.X, first.Berth.Y, other.Exit.X, other.Exit.Y, seat) != null)
+                            return (first, other, aims[0]);
+                    }
+                }
+                throw new InvalidOperationException($"No two hidden working approaches on {map.Code} bank {seat}");
+            }
+            var (near, spare, battery) = Receivers();
             int[] hands = d.View(seat).Units.Where(u => u.Seat == seat && u.Kind == Hull.Worker).Select(u => u.Id).ToArray();
             int gun = Own(d, rival, Hull.Patrol).Id, lead = Own(d, seat, Hull.Lead).Id;
             // Stage only opening actors before either player commits. Every
             // building, vessel, load and lethal hit comes from a public order.
-            d.StageReach(hands[0], near.Service);
-            d.StageReach(hands[1], spare.Service);
-            d.StageReach(gun, near.At(-RidgeCoast.ServiceDistance, 3500));
+            d.StageReach(hands[0], Worker(near));
+            d.StageReach(hands[1], Worker(spare));
+            d.StageReach(gun, battery);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Port admission");
             Order(d, rival, Maneuver.Stance, gun, (int)FirePolicy.Hold);
             Order(d, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
@@ -65,9 +100,9 @@ namespace Crossing
             int cash = cfg.StartAlloy;
             Contact Build(int worker, ShoreSite q)
             {
-                string reason = RidgeSiting.Probe(d.View(seat), worker, Hull.Dock, q.X, q.Y);
+                string reason = RidgeSiting.Probe(d.View(seat), worker, Hull.Dock, q.X, q.Y, q.Heading);
                 Require(reason.Length == 0, $"Port seat {seat} anchor {q.X},{q.Y}: {reason}");
-                Order(d, seat, Maneuver.PlaceDock, worker, q.X, q.Y);
+                Scenario.Order(d, seat, new Directive(Maneuver.PlaceDock, worker, q.X, q.Y, q.Heading));
                 cash -= cfg.Price(Hull.Dock);
                 var w = Actor(d, seat, worker);
                 Require(w.Placement && w.PlannedKind == Hull.Dock && (w.PlannedX, w.PlannedY) == (q.X, q.Y) &&
@@ -119,7 +154,7 @@ namespace Crossing
                 var hidden = d.View(seat);
                 Require(!hidden.Observed(node) && hidden.Remaining[node] == -1 &&
                     !d.Apply(seat, new Directive(Maneuver.Gather, id, node)), "Unseen shoal authorized a fresh claim");
-                var channel = (near.X, sea.BaseY - 69000);
+                var channel = (ore.X, ore.Y);
                 March(d, seat, id, channel);
                 SailUntil((x, y, _) => (x, y) == channel, "survey");
                 var seen = d.View(seat);
@@ -134,17 +169,36 @@ namespace Crossing
                 (loaded.TargetX, loaded.TargetY) == near.Berth && d.View(seat).Delivered == 0 &&
                 d.View(seat).Remaining[node] == cfg.ShoalAlloy - load, "Wrong extraction, destination or premature payment");
 
-            // The berth leg is axial. Order the volley while exactly one step
-            // remains. Both the impact and arrival must occur on the next tick.
-            SailUntil((x, y, _) => x == near.Berth.X && near.Berth.Y - y > 0 && near.Berth.Y - y <= stride, "inbound");
+            // Measure the two independent outcomes from the same admitted
+            // approach. A real guard shot can travel for several ticks. Keep
+            // the lethal impact and physical arrival on exactly the same one.
+            SailUntil((x, y, _) => Math.Abs(near.Across(x,y)) <= 1 &&
+                near.Along(x,y) > near.Pier.BerthDistance &&
+                near.Along(x,y) - near.Pier.BerthDistance <= boat.Speed, "inbound");
+            bool DockHit(DuelView report) => report.Events.Any(hit =>
+                hit.Tick == report.Tick && hit.Phase == RidgeEventPhase.Impact &&
+                hit.Target == first.Id && hit.Lethal && hit.LaunchSerial > 0 &&
+                report.Events.Any(launch => launch.Phase == RidgeEventPhase.Launch &&
+                    launch.Serial == hit.LaunchSerial && launch.Source == gun && launch.Tick < hit.Tick));
+            var approach = d.CaptureCheckpoint();
+            var ordinary = Scenario.Staged(approach.Restore());
+            Until(ordinary, Duel.Rate + 1, () => ordinary.View(seat).Delivered == load, "No ordinary delivery");
+            Require(At(Actor(ordinary, seat, id), near.Berth) && ordinary.View(seat).Stock == cash + load,
+                "Ordinary return did not settle at first port");
+            var strike = Scenario.Staged(approach.Restore());
+            Order(strike, rival, Maneuver.Attack, gun, first.Id);
+            Until(strike, Duel.Rate, () => DockHit(strike.View(seat)), "No port strike");
+            int leadTicks = strike.Tick - d.Tick;
+            int fire = ordinary.Tick - leadTicks;
+            Require(leadTicks > 0 && fire >= d.Tick && strike.View(seat).Delivered == 0, "Late denial control");
+            if (fire > d.Tick) SailUntil((_, _, _) => d.Tick == fire, "launch window");
             Require(!d.View(seat).Observed(node) && d.View(seat).Remaining[node] == -1 &&
                 d.View(rival).Units.Any(u => u.Id == first.Id && u.Kind == Hull.Dock), "Missing fog transition or dock sight");
             Order(d, rival, Maneuver.Attack, gun, first.Id);
-            SailUntil((_, _, _) => true, "lethal volley");
+            SailUntil((_, _, _) => d.Tick == ordinary.Tick, "lethal volley");
             var hit = d.View(seat);
             Require((prev.X, prev.Y) == near.Berth && prev.Cargo == load && hit.Delivered == 0 &&
-                hit.Units.All(u => u.Id != first.Id) && hit.Events.Any(e =>
-                    e.Tick == hit.Tick && e.Target == first.Id && e.Source == gun && e.Lethal),
+                hit.Units.All(u => u.Id != first.Id) && DockHit(hit),
                 $"Seat {seat} receiver must die on physical arrival without settling cargo");
             if (second == null)
             {
@@ -158,7 +212,7 @@ namespace Crossing
                 second = Build(hands[1], spare);
                 Require(At(Actor(d, seat, id), near.Berth) && Actor(d, seat, id).Cargo == load,
                     "Unfinished replacement admitted a delivery");
-                Until(d, Duel.Rate + 1, () => Actor(d, seat, id).TargetX == spare.Berth.X, "No retry after completion");
+                Until(d, Duel.Rate + 1, () => (Actor(d, seat, id).TargetX, Actor(d, seat, id).TargetY) == spare.Berth, "No retry after completion");
             }
             var diverted = Actor(d, seat, id);
             Require((diverted.TargetX, diverted.TargetY) == spare.Berth && diverted.Cargo == load &&

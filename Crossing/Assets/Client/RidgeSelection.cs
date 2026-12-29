@@ -238,37 +238,10 @@ namespace Crossing
         private static float AssistPixels(Camera lens) =>
             Mathf.Max(5,9*Mathf.Min(lens.pixelWidth/1440f,lens.pixelHeight/810f));
 
-        // A public estimate can mark a known location. Only direct observation
+        // A dated survey can mark a known location. Only direct observation
         // permits physical stock, its depletion state or a corresponding shadow.
         internal static int ObservedStock(DuelView view,int id) =>
-            view.Observed(id) && KnownNode(view,id) ? view.Remaining[id] : -1;
-
-        // Shared by picking, label placement and dispatch. Neutral map
-        // footprints never reveal which opposing bay is in use.
-        internal static bool KnownNode(DuelView v,int id)
-        {
-            if ((uint)id>=v.Layout.SiteTotal || (uint)id>=v.Remaining.Length || v.Remaining[id]<0 || !v.Layout.Active(v.Config,id))
-                return false;
-            // A zero reading cannot distinguish a spent seam from a spare
-            // starting bay. Exclude spare bays only for a disclosed home.
-            var site=v.Layout.Site(id);
-            if (site.Type!=0) return true;
-            return KnownHome(v,site.Seat,id,out _);
-        }
-
-        internal static bool KnownHome(DuelView v,int bank,int id,out bool disclosed)
-        {
-            disclosed=false;
-            bool unknown=false;
-            for(int seat=0;seat<v.SeatCount;seat++)
-            {
-                if(v.BankOf(seat)!=bank) continue;
-                int home=v.HomeFor(seat);
-                if(home<0) unknown=true;
-                else if(RidgeLayout.HomeNode(home)==id) return disclosed=true;
-            }
-            return unknown;
-        }
+            view.Observed(id) && view.KnownSeam(id) ? view.Remaining[id] : -1;
 
         internal static Target SiteAt(RidgeField field,Vector2 pixel) =>
             field.TryGround(pixel,out int x,out int y) ? new Target(Subject.Ground,-1,x,y) : default;
@@ -380,7 +353,7 @@ namespace Crossing
             private Rect viewport;
             private Vector3 origin,dx,dy,forward,fx,fy;
             internal float Near,Far,Focal;
-            internal int Occupied { get; private set; }
+            internal readonly bool[] Occupied=new bool[RidgeLayout.PadCount];
 
             // Four assist diameters per cell. Index only when there are at
             // least as many primary colour rows as cells. Neither quantity
@@ -507,7 +480,8 @@ namespace Crossing
             {
                 Stamp=default;
                 surface=default;
-                columns=rows=Occupied=0;
+                columns=rows=0;
+                System.Array.Clear(Occupied,0,Occupied.Length);
                 heads.Clear();
                 links.Clear();
                 hits.Clear();
@@ -578,11 +552,12 @@ namespace Crossing
                         }
                     }
                     row.End=parts.Count;
-                    if(!RidgeDesigns.Added(row.Kind) && !RidgeStats.Marine(row.Kind) && row.Kind!=Hull.Dock &&
-                        !RidgeStats.Mobile(row.Kind) && (uint)row.Pad<RidgeLayout.PadCount) Occupied|=1<<row.Pad;
+                    if(!shown.Layout.FreePlacement && !RidgeDesigns.Added(row.Kind) && !RidgeStats.Marine(row.Kind) &&
+                        row.Kind!=Hull.Dock && !RidgeStats.Mobile(row.Kind) && (uint)row.Pad<shown.Layout.ActivePads)
+                        Occupied[row.Pad]=true;
                     Bodies.Add(row);
                 }
-                for(int id=0;id<shown.Layout.SiteTotal;id++) nodes.Add(KnownNode(shown,id));
+                for(int id=0;id<shown.Layout.SiteTotal;id++) nodes.Add(shown.KnownSeam(id));
                 SaveGroves(shown);
                 supportStart=parts.Count;
                 Stamp=field.Submitted;
@@ -750,10 +725,9 @@ namespace Crossing
                     Current(sampled,current,shown)==null)
                     return new Target(Subject.Lost,-1);
             }
-            if(target.What==Subject.Node && (!(prior?.Known(target.Id) ?? KnownNode(sampled,target.Id)) || !KnownNode(current,target.Id)))
+            if(target.What==Subject.Node && (!(prior?.Known(target.Id) ?? sampled.KnownSeam(target.Id)) || !current.KnownSeam(target.Id)))
                 return new Target(Subject.Lost,-1);
-            if(target.What==Subject.Pad && (current.Layout.FreePlacement ||
-                !RidgeLayout.Allowed(current.BankOf(current.Seat),current.HomePad,target.Id)))
+            if(target.What==Subject.Pad && !RidgeOrders.OfferedPad(current,target.Id))
                 return new Target(Subject.Lost,-1);
             if(target.What==Subject.Grove && !RidgeOrders.GroveHit(current,target.Id,target.X,target.Y))
                 return new Target(Subject.Lost,-1);
@@ -778,13 +752,17 @@ namespace Crossing
             float near=prior?.Near ?? lens.nearClipPlane,far=prior?.Far ?? lens.farClipPlane;
             Vector3 Screen(Vector3 point) => prior?.Pixel(point) ?? lens.WorldToScreenPoint(point);
             bool Clipped(float depth) => !(prior?.InClip(ray,depth) ?? InClip(lens,ray,depth));
-            bool Known(int id) => prior?.Known(id) ?? KnownNode(v,id);
+            bool Known(int id) => prior?.Known(id) ?? v.KnownSeam(id);
             float slop=AssistPixels(lens);
             float nearest=float.PositiveInfinity, bestSlop=float.PositiveInfinity;
             Target best=default, assisted=default;
             var rows=field.PickRows(v);
             candidates=rows?.Candidates(v,pixel,pixel);
-            int occupied=rows?.Occupied ?? 0;
+            // The report can contain pad IDs above bit 31. Keep one entry per
+            // public pad and never infer occupancy from the other seat.
+            int padCount=v.Layout.FreePlacement ? 0 : v.Layout.ActivePads;
+            System.Span<bool> occupied=rows==null ? stackalloc bool[RidgeLayout.PadCount] : rows.Occupied;
+            if(rows==null) occupied.Clear();
 
             void Assist(Subject what,int id,float distance)
             {
@@ -874,7 +852,7 @@ namespace Crossing
                     continue;
                 }
                 bool mobile=RidgeStats.Mobile(u.Kind);
-                if(rows==null && !mobile && (uint)u.Pad<RidgeLayout.PadCount) occupied|=1<<u.Pad;
+                if(rows==null && !mobile && (uint)u.Pad<padCount) occupied[u.Pad]=true;
                 if(u.Mounted) Mounted(u,live);
                 else Consider(Subject.Unit,u.Id,u.Center,u.Radius,mobile ? Vector3.zero : Footprint(u));
             }
@@ -886,10 +864,9 @@ namespace Crossing
             }
             // Only own empty pads are actionable. A hidden opposing building
             // and its empty pad must produce exactly the same local answer.
-            for (int id=0;!v.Layout.FreePlacement && id<RidgeLayout.PadCount;id++)
+            for (int id=0;id<padCount;id++)
             {
-                if (!RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,id)) continue;
-                if ((occupied&(1<<id))!=0) continue;
+                if (!RidgeOrders.OfferedPad(v,id) || occupied[id]) continue;
                 var p=v.Layout.Pad(id);
                 float h=RidgeIndustry.PadHeight*.5f;
                 Consider(Subject.Pad,id,field.Ground(p.X,p.Y)+Vector3.up*h,0,

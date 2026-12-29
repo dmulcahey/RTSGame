@@ -304,7 +304,7 @@ namespace Crossing
                     group.position=RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*Water;
                     shoalPlaced[n]=true;
                 }
-                int full=map.Deposit(v.Config,i);
+                int full=map.Deposit(v.Config,i,v.SeatCount);
                 for(int j=0;j<group.childCount;j++)
                     Show(group.GetChild(j),(long)left*group.childCount>(long)full*j);
                 Show(group,true);

@@ -67,12 +67,15 @@ namespace Crossing
 
         // Keep the two landings together on their measured shore, beyond
         // either selectable approach. The fittings and lights follow the root.
-        readonly List<(Transform Root,float Z)> landingRoots=new();
+        readonly List<(Transform Root,bool North)> landingRoots=new();
         readonly List<(ValleyMesh Plants,Transform Root,Material Material)> planters=new();
-        bool banksBound;
-        int? bankStation;
+        (int North,int South)? landingLimits;
+        private const float LandingClearance=3;
         int? strandMap;
         RidgePlanting? strand;
+        internal int StemRevision=>strand?.StemRevision ?? 0;
+        internal void FormerStems(RidgeMap report,Rect area,System.Action<Vector3,float> take) =>
+            strand?.FormerStems(report,false,area,take);
         List<Rect> clearings=new(), visible=new();
         readonly List<RidgePlanting.ServiceLane> services=new();
 
@@ -94,6 +97,9 @@ namespace Crossing
 
         internal void ObserveStrand(RidgeMap map,DuelView? view,RidgePlanting field)
         {
+            // The strand can outlive both an observer and their clearings.
+            // Empty dock footprints do not establish an unchanged forest.
+            field.ObserveCuts(view?.Layout);
             var coast=map.Coast;
             visible.Clear();
             int count=0;
@@ -164,20 +170,13 @@ namespace Crossing
         internal void BindBanks(RidgeMap map,DuelView? view)
         {
             BindStrand(map,view);
-            int? station=map.FreePlacement ? map.Station : (int?)null;
-            if(banksBound && station==bankStation)return;
-            banksBound=true;
-            bankStation=station;
-            float north=RidgeMap.NorthReach*.001f, south=-RidgeMap.SouthReach*.001f;
-            if (station.HasValue)
-            {
-                var lower=map.BridgeShores[0];
-                north=(map.MainY-lower.Min)*.001f;
-                south=(map.MainY-lower.Max)*.001f;
-            }
+            var lower=map.BridgeShores[0];
+            var ends=(North:map.MainY-lower.Min,South:map.MainY-lower.Max);
+            if(landingLimits==ends)return;
+            landingLimits=ends;
             foreach(var item in landingRoots)
             {
-                float z=item.Z>0 ? north+3 : south-3;
+                float z=item.North ? ends.North*.001f+LandingClearance : ends.South*.001f-LandingClearance;
                 item.Root.localPosition=P(0,0,z);
             }
             // Planting caches world poses. Rebind only the two terraced
@@ -263,8 +262,9 @@ namespace Crossing
             string label=east ? (north ? "Market overlook" : "Garden stairs")
                               : (north ? "Intake winch" : "Coil transfer");
             Transform pier=Child(transform,label);
-            pier.localPosition=P(0,0,north ? 39.5f : -13.5f);
-            landingRoots.Add((pier,pier.localPosition.z));
+            pier.localPosition=P(0,0,north ? RidgeMap.NorthReach*.001f+LandingClearance :
+                -RidgeMap.SouthReach*.001f-LandingClearance);
+            landingRoots.Add((pier,north));
             if(!east) pier.localRotation=Quaternion.Euler(0,180,0);
             var frame=new ValleyMesh();
             var trim=new ValleyMesh();

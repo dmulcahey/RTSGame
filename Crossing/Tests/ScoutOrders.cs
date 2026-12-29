@@ -34,7 +34,7 @@ namespace Crossing
             int second=d.SpanFixture(seat,Hull.Scout,0,sign*17000);
             d.Step();
             int oldest=Alternative(other), post=HomePost(oldest);
-            int[] last=new int[PadCount];
+            int[] last=new int[map.ActivePads];
             void Survey(int a,int b,int offset=-9000)
             {
                 var p=map.Pad(a);
@@ -42,7 +42,7 @@ namespace Crossing
                 d.StageReach(first,(p.X+sign*offset,p.Y));
                 d.StageReach(second,(q.X+sign*9000,q.Y));
                 var v=ShelterPacket(d,seat);
-                for(int id=0;id<PadCount;id++)
+                for(int id=0;id<map.ActivePads;id++)
                 {
                     var pad=map.Pad(id);
                     if(Owner(id)==other && RidgeVision.Current(v,pad.X,pad.Y)) last[id]=v.Tick;
@@ -50,10 +50,15 @@ namespace Crossing
                 d.Think(seat);
                 Advance(d,cfg.ThinkTicks);
             }
-            foreach(int home in new[]{oldest,Candidate(other,2),Candidate(other,0)})
+            Survey(oldest,post);
+            for(int slot=2;slot<map.SurveyBasins;slot++)
+            {
+                int home=Candidate(other,slot);
                 Survey(home,HomePost(home));
-            Survey(Yard(other),Yard(other)+1);
+            }
             int homePad=Candidate(other,0);
+            Survey(homePad,HomePost(homePad));
+            Survey(Yard(other),Yard(other)+1);
             Survey(homePad+1,homePad+2,9000);
             d.StageReach(first,(OriginX+sign*14000,map.MainY));
             d.StageReach(second,(OriginX+sign*17000,map.MainY));
@@ -61,7 +66,7 @@ namespace Crossing
             var target=map.Pad(oldest);
             var tower=map.Pad(post);
             Require(last[oldest]==1 && last[post]==1 && !RidgeVision.Current(current,tower.X,tower.Y) &&
-                !RidgeVision.Current(current,target.X,target.Y) && Enumerable.Range(0,PadCount).All(id=>
+                !RidgeVision.Current(current,target.X,target.Y) && Enumerable.Range(0,map.ActivePads).All(id=>
                     Owner(id)==seat || id==oldest || id==post || last[id]>1),
                 $"Bank {seat} did not have two equally stale sites");
             d.Think(seat);

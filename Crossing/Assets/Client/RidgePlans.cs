@@ -232,7 +232,9 @@ namespace Crossing
         private bool StillValid(DuelView v,PlanRow plan,Directive d)
         {
             if (!DirectiveCodec.ValidExtension(d)) return false;
-            if (d.Action>=Maneuver.Stance && d.Action<=RidgeStanding.Last &&
+            // Exact cutting has two world points and a width. The ordinary
+            // ClearSite form takes a feature ID and a reserved zero instead.
+            if (!RidgeFelling.LaneFrame(d) && d.Action>=Maneuver.Stance && d.Action<=RidgeStanding.Last &&
                 !RidgeStanding.Valid(d.Action,d.Unit,d.X,d.Y)) return false;
             if (d.Action==Maneuver.Reserve || d.Action==Maneuver.Grid && d.Unit==0) return true;
             if (d.Action==Maneuver.SiteWorks)
@@ -241,6 +243,8 @@ namespace Crossing
             var u=RidgeSelection.Find(v,d.Unit);
             if (u==null || u.Seat!=v.Seat || u.BuildTicks!=0) return false;
             if ((d.Flags&OrderFlags.Append)!=0 && (!RidgeStanding.Queueable(d.Action) || !RidgeStats.Mobile(u.Kind))) return false;
+            if ((d.Flags&OrderFlags.Via)!=0 && (d.Action!=Maneuver.March || RidgeStats.Marine(u.Kind) ||
+                !v.Layout.Contains(d.X2,d.Y2) || !RidgeConvoy.Fits(v.Layout,u.Kind,d.X2,d.Y2))) return false;
             if (RidgeSiting.IsPlacement(d.Action) || d.Action==Maneuver.ResumeSite)
                 return RidgeOrders.ValidSiteOrder(v,d);
             int[] one={d.Unit};
@@ -312,6 +316,7 @@ namespace Crossing
             return d.Action switch
             {
                 Maneuver.Land=>$"Land ferry {actor}",
+                Maneuver.March when (d.Flags&OrderFlags.Via)!=0=>$"Move via bend · {actor}",
                 Maneuver.March=>$"{((d.Flags&OrderFlags.AttackMove)!=0?"Attack-move":"Move")} {actor}",
                 Maneuver.Stop=>$"{((d.Flags&OrderFlags.Reset)!=0?"Reset":"Stop")} {actor}",
                 Maneuver.SiteWorks=>d.Unit==0 ? "Move foundry" : $"Plant {actor}",
@@ -323,7 +328,8 @@ namespace Crossing
                 Maneuver.ResumeSite=>$"{who} resume #{d.X}",
                 Maneuver.Recover=>$"{who} {(d.Y==0?"strip":"rebuild")} #{d.X}",
                 Maneuver.Face=>$"{who} face {d.X},{d.Y}",
-                Maneuver.Signal=>$"{who} {(d.X==0?"listen":"jam")}",
+                Maneuver.Signal=>$"{who} {(d.X==0?"listen":"scan + jam")}",
+                Maneuver.ClearSite when RidgeFelling.LaneFrame(d)=>$"{who} cut {RidgeFelling.Width(d)*.001f:0.###} m",
                 Maneuver.ClearSite=>$"{who} clear #{d.X+1}",
                 Maneuver.Resupply=>$"{who} ammunition #{d.X}",
                 Maneuver.Breach=>$"{who} breach {PassageName(v.Layout,d.X)}",

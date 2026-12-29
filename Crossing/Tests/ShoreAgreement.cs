@@ -320,7 +320,7 @@ namespace Crossing
 
         // The outlines and terrain cells are public. Check the edge itself
         // and one millimetre to either side, including the short island faces.
-        private static void ShoreContours(RidgeMap map,RidgeCoast original)
+        private static (bool Rock,bool Shoulder) ShoreContours(RidgeMap map,RidgeCoast original)
         {
             var sea=map.Coast ?? throw new InvalidOperationException("Missing shore in seat report");
             Require(sea.Land.SequenceEqual(original.Land) && sea.Rocks.SequenceEqual(original.Rocks) &&
@@ -337,37 +337,64 @@ namespace Crossing
                     map.Grade(wet.X,wet.Y)==RidgeCoast.Water && map.Blocked(wet.X,wet.Y) &&
                     !sea.Navigable(wet.X,wet.Y),map.Code+$" wet/dry split at {lip.X}/{lip.Y}");
             }
-            // Pick a real island, its rock and an exposed shoulder by
-            // public chart geometry. No island is pinned to the map origin.
+            // Choose the rock, raised shoulder and clear water independently.
+            // The same navigable endpoints need not straddle all three.
             var barriers=map.TerrainRows.ToArray().Concat(map.LotRows.ToArray()).ToArray();
-            bool IslandRay()
+            bool IslandRay(int x,int y,bool raised)
             {
-                foreach(var rock in sea.Rocks)
+                if(!sea.Island(x,y) || !sea.Dry(x,y,0,0) ||
+                    raised && map.Grade(x,y)<=RidgeCoast.Water+RidgeTactics.SensorHeight) return false;
+                foreach(bool across in new[]{false,true})
                 {
-                    int x=(rock.L+rock.R)/2,mid=(rock.T+rock.B)/2;
-                    if(!sea.Island(x,mid)) continue;
-                    int near=mid,far=mid;
-                    while(near<sea.ShelfTop && !sea.Navigable(x,near)) near+=RidgeMap.ReliefPitch;
-                    while(far>sea.Top && !sea.Navigable(x,far)) far-=RidgeMap.ReliefPitch;
-                    if(!sea.Navigable(x,near) || !sea.Navigable(x,far)) continue;
-                    foreach(int sign in new[]{1,-1})
-                    for(int off=1;off<=sea.Pier.WetLength;off+=RidgeMap.ReliefPitch)
+                    (int X,int Y) Point(int offset)=>across ? (x+offset,y) : (x,y+offset);
+                    (int X,int Y) Water(int sign)
                     {
-                        int side=(sign>0?rock.R:rock.L)+sign*off;
-                        int open=side+sign*sea.Marine.StandOff;
-                        if(!sea.Island(side,mid) || map.Grade(side,mid)<=RidgeCoast.Water+RidgeTactics.SensorHeight ||
-                            !sea.Navigable(side,near) || !sea.Navigable(side,far) || !sea.Navigable(open,near) ||
-                            barriers.Any(r=>side>=r.L && side<=r.R && r.B>=far && r.T<=near)) continue;
-                        Require(!map.Visible(x,near,x,far) && map.Visible(side,near,side,far) &&
-                            !map.FireLine(side,near,side,far) && !map.FireLine(side,far,side,near) &&
-                            !sea.Clear(side,near,side,far) && sea.Clear(side,near,open,near) &&
-                            map.FireLine(side,near,open,near),map.Code+$" island cover {x}/{mid} or open water fire {side}/{near}");
-                        return true;
+                        var p=(X:x,Y:y);
+                        while(p.X>=sea.Left && p.X<=sea.Right && p.Y>=sea.Top && p.Y<=sea.Bottom &&
+                            !sea.Navigable(p.X,p.Y))
+                            p=Point((across ? p.X-x : p.Y-y)+sign*RidgeMap.ReliefPitch);
+                        return p;
                     }
+                    var a=Water(-1);
+                    var b=Water(1);
+                    if(!sea.Navigable(a.X,a.Y) || !sea.Navigable(b.X,b.Y)) continue;
+                    if(raised && barriers.Any(r=>a.X<=r.R && b.X>=r.L && a.Y<=r.B && b.Y>=r.T)) continue;
+                    Require(map.Visible(a.X,a.Y,b.X,b.Y)==raised && map.Visible(b.X,b.Y,a.X,a.Y)==raised &&
+                        !map.FireLine(a.X,a.Y,b.X,b.Y) && !map.FireLine(b.X,b.Y,a.X,a.Y) &&
+                        !sea.Clear(a.X,a.Y,b.X,b.Y),$"{map.Code} island {x}/{y} raised={raised} {a} to {b}");
+                    return true;
                 }
                 return false;
             }
-            Require(IslandRay(),map.Code+" missing island and open-water controls");
+            bool rock=false,shoulder=false;
+            foreach(var r in sea.Rocks)
+            {
+                rock|=IslandRay((r.L+r.R)/2,(r.T+r.B)/2,false);
+                if(rock) break;
+            }
+            foreach(var area in sea.Islands)
+            {
+                for(int x=area.L;x<=area.R && !shoulder;x+=RidgeMap.ReliefPitch)
+                for(int row=area.T;row<=area.B && !shoulder;row+=RidgeMap.ReliefPitch)
+                    shoulder=IslandRay(x,row,true);
+                if(shoulder) break;
+            }
+            bool OpenWater()
+            {
+                int gap=sea.Marine.StandOff;
+                for(int y=sea.Top+gap;y<sea.ShelfTop;y+=gap)
+                for(int x=sea.Left+gap;x+gap<sea.Right;x+=gap)
+                {
+                    if(!sea.Navigable(x,y) || !sea.Navigable(x+gap,y) ||
+                        !sea.Navigable(x+gap/2,y) ||
+                        barriers.Any(r=>x<=r.R && x+gap>=r.L && r.T<=y && r.B>=y)) continue;
+                    Require(sea.Clear(x,y,x+gap,y) && map.FireLine(x,y,x+gap,y) &&
+                        map.FireLine(x+gap,y,x,y),$"{map.Code} clear water fire {x}/{y}");
+                    return true;
+                }
+                return false;
+            }
+            Require(OpenWater(),map.Code+" missing navigable open water");
             int y=sea.ShelfTop;
             Require(!map.BridgeCoordinate(RidgeMap.NorthSite,y+RidgeMap.BridgeHalfWidth-1),
                 map.Code+" allowed a bridge beyond the bank");
@@ -388,12 +415,15 @@ namespace Crossing
                     map.Grade(x,y-1)==RidgeCoast.Water && map.Grade(x,y+1)==map.ReliefSurface.Sample(x,y+1),
                     map.Code+$" inlet seam {x}/{y} grade {map.Grade(x,y)} vs {sea.Grade(x,y)}");
             }
+            return (rock,shoulder);
         }
 
         internal static void ShoreAgreement()
         {
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),0),(GridField("weatherTicks"),0));
+            var rock=new bool[RidgeCapacity.PairedSeats];
+            var raised=new bool[RidgeCapacity.PairedSeats];
             foreach(var (seed,compact) in new[]{(68231,false),(615,true)})
             {
                 var map=RidgeMap.Generate(seed,compact);
@@ -405,7 +435,9 @@ namespace Crossing
                 game.Step();
                 for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
-                    ShoreContours(ShelterPacket(game,seat).Layout,sea);
+                    var cover=ShoreContours(ShelterPacket(game,seat).Layout,sea);
+                    rock[seat]|=cover.Rock;
+                    raised[seat]|=cover.Shoulder;
                     var ground=game.View(seat).Layout;
                     var depot=ground.Scale.Site(Hull.Depot);
                     int id=Own(game,seat,Hull.Worker).Id;
@@ -495,9 +527,11 @@ namespace Crossing
                         !built.Layout.Fits(site) && built.Layout.Structures.Any(b=>b.Id==foundation.Id &&
                             (b.X,b.Y,b.HalfX,b.HalfY)==(lot.X,lot.Y,site.HalfX,site.HalfY)),
                         map.Code+" moved, resized, overlapping or unpaid foundation");
-                    Console.WriteLine($"PASS {map.Code} seat {seat}, {sea.Shores.Length} straight edges and {sea.Cuts.Length} cuts, inlet seam, island cover, dock snap, depot {lot} and 1 mm denial");
+                    Console.WriteLine($"PASS {map.Code} seat {seat}, {sea.Shores.Length} straight edges and {sea.Cuts.Length} cuts, inlet seam, island rock={cover.Rock} shoulder={cover.Shoulder}, open water, dock snap, depot {lot} and 1 mm denial");
                 }
             }
+            // Require each independent physical control in both seat reports.
+            Require(rock.All(ok=>ok) && raised.All(ok=>ok),"Generated charts lack island rock or exposed shoulder controls");
         }
     }
 }

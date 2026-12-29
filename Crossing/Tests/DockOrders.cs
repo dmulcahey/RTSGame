@@ -96,6 +96,41 @@ namespace Crossing
             throw new InvalidOperationException($"No dry approach and clear slip for seat {v.Seat} on {v.Layout.Code}");
         }
 
+        // Only the two completed shipyards are staged. Keep a single
+        // authoritative purse and count queued hulls on the next report.
+        private static void FleetProduction(int seat,RidgeMap map)
+        {
+            var cfg=Preset((GridField("startAlloy"),1500),(GridField("weatherTicks"),0),(GridField("fog"),0),
+                (GridField("basePower"),8),(GridField("baseCompute"),4));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+            Order(d,0,Maneuver.Commit,1);
+            Order(d,1,Maneuver.Commit,1);
+            d.Step();
+            int Open()
+            {
+                var shore=DockCandidates(d.View(seat),Own(d,seat,Hull.Worker)).First();
+                return d.StageEstuaryDock(seat,shore);
+            }
+            int first=Open(),second=Open();
+            var brain=Duel.TrialOpponent();
+            int sent=0;
+            void Decide()=>brain(d.View(seat),(owner,order)=>
+            {
+                if(order.Action!=Maneuver.Train || order.Unit!=first && order.Unit!=second) return false;
+                if(!d.Apply(owner,order)) return false;
+                sent++;
+                return true;
+            });
+            Decide();
+            var paid=new[]{Actor(d,seat,first),Actor(d,seat,second)}.SelectMany(c=>c.Jobs).ToArray();
+            Require(sent==2 && paid.Length==2 && paid.Count(j=>j.Kind==Hull.Skimmer)==1 &&
+                paid.Count(j=>j.Kind==Hull.Cutter)==1 && d.View(seat).Stock==cfg.StartAlloy-paid.Sum(j=>j.Alloy),
+                $"seat {seat} paid {sent} hulls across two open yards");
+            Decide();
+            Require(sent==2,"Duplicate order on a paid slip");
+            Console.WriteLine($"PASS seat={seat} parallel shipyards={sent} paid={paid.Sum(j=>j.Alloy)}");
+        }
+
         internal static void DockOrders()
         {
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingWorkers"),2),
@@ -104,6 +139,7 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 var land=RidgeMap.Generate(68231,compact);
+                if(compact==(seat==1)) FleetProduction(seat,land);
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,land);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Coastal readiness");
                 d.Step();

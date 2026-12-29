@@ -350,8 +350,8 @@ namespace Crossing
             // the file reader will require before writing an in-memory match.
             Duel.CheckpointIdentity opening=default;
             foreach (var mark in match.Marks)
-                if (mark.State != null)
-                    MatchStream.Check(Duel.InspectCheckpoint(mark.State,scale,null,ref opening)==match.StateVersion &&
+                if (mark.HasState)
+                    MatchStream.Check(mark.Inspect(scale,null,ref opening)==match.StateVersion &&
                         opening.Speed==match.GuardSpeedMmPerSecond,
                         "Incompatible checkpoint in match.");
             var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft, out _);
@@ -459,10 +459,13 @@ namespace Crossing
         private RecordedMatch Read(BinaryReader file, string id, out MatchCursor verified)
         {
             var entry = ReadHeader(file, id, out int length, out byte[] digest, out int archive);
-            byte[] body = file.ReadBytes(length);
-            MatchStream.Check(body.Length == length && file.BaseStream.Position == file.BaseStream.Length &&
-                MatchRecording.Fingerprint(body).SequenceEqual(digest), "Damaged saved match.");
-            var match = RecordedMatch.Decode(body, scale);
+            var source=file.BaseStream;
+            long start=source.Position;
+            RecordedMatch.CheckFileSize(length);
+            MatchStream.Check(MatchRecording.Fingerprint(source).SequenceEqual(digest) &&
+                source.Position-start==length && source.Position==source.Length,"Damaged saved match.");
+            source.Position=start;
+            var match=RecordedMatch.Decode(source,scale);
             MatchStream.Check(match.SourceVersion==archive &&
                 match.GuardSpeedMmPerSecond==entry.GuardSpeedMmPerSecond,"Match summary disagrees with its recording format.");
             var actual = Describe(id, entry.Title, entry.CreatedUtc, match, entry.Draft, out verified);

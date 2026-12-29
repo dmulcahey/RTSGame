@@ -361,6 +361,36 @@ namespace Crossing.Editor
         }
 
         [Test]
+        public void MotionHistoryKeepsThePriorTailUntilBothPathsHaveReadIt()
+        {
+            using var batch = new Draws();
+            var company = batch.Company;
+            batch.Begin();
+            company.Draw();
+            Assert.AreEqual((0,0),company.MotionStorage);
+            batch.Begin();
+            for (int i=1;i<=4;i++) batch.Add(i);
+            company.Draw();
+            Assert.AreEqual((0,4),company.MotionStorage);
+            batch.Begin();
+            batch.Add(4);
+            company.Draw();
+            Assert.AreEqual((4,1),company.MotionStorage);
+            Assert.GreaterOrEqual(batch.Commands[0].Old[0].w,0f);
+            batch.Begin();
+            for (int i=1;i<=5;i++) batch.Add(i);
+            company.Draw();
+            Assert.AreEqual(1,company.MotionStorage.Before);
+            Assert.GreaterOrEqual(company.MotionStorage.Now,5);
+            Assert.AreEqual(1,Array.FindAll(batch.Commands[0].Old[..5],row=>row.w>=0).Length);
+            batch.Begin(viewer:1);
+            batch.Add(4);
+            company.Draw();
+            Assert.AreEqual((0,1),company.MotionStorage);
+            Assert.Less(batch.Commands[0].Old[0].w,0f);
+        }
+
+        [Test]
         public void OnlyTheImmediatelyPrecedingPrimaryDrawMaySupplyMotion()
         {
             using var batch = new Draws();

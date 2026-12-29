@@ -8,7 +8,8 @@ namespace Crossing
     {
         internal static bool CoastalApproaches(DuelView v)=>RidgeOpponent.CoastalApproaches(v);
 
-        internal static bool DetachedDock(DuelView v)=>RidgeOpponent.DetachedDock(v);
+        internal static bool OffChartDock(DuelView v,bool connected,out Directive order,out int travel)=>
+            RidgeOpponent.OffChartDock(v,connected,out order,out travel);
 
         internal static bool WaitingStation(DuelView v,Contact boat,(int X,int Y) station)=>
             RidgeOpponent.WaitingStation(v,boat,station);
@@ -79,11 +80,13 @@ namespace Crossing
                 return false;
             }
 
-            // This district has funded, launchable placements, but no
-            // mainland work face. A permissive portal index alone cannot
-            // justify sending its builders all the way across the bank.
-            internal static bool DetachedDock(DuelView v)
+            // Both openings have legal piers but neither has a charted
+            // mainland work face. Confirm the closest point really is
+            // unreachable before testing a possible winding approach.
+            internal static bool OffChartDock(DuelView v,bool connected,out Directive order,out int travel)
             {
+                order=default;
+                travel=0;
                 using var plan=new Decision(v,null);
                 var map=v.Layout;
                 int bank=v.BankOf(v.Seat);
@@ -110,13 +113,30 @@ namespace Crossing
                 }
                 if(double.IsPositiveInfinity(distance) ||
                     FieldRoute(crew.X,crew.Y,nearest.X,nearest.Y,map)!=null) return false;
-                bool offered=false;
-                BeachWork(plan,map.Coast,workers,false,true,(_,order)=>
+                int offers=0;
+                Directive proposed=default;
+                var selected=BeachWork(plan,map.Coast,workers,false,true,(seat,bid)=>
                 {
-                    offered|=order.Action==Maneuver.PlaceDock;
-                    return false;
-                },out _);
-                return !offered;
+                    if(bid.Action!=Maneuver.PlaceDock) return false;
+                    offers++;
+                    proposed=bid;
+                    return seat==v.Seat;
+                },out bool paid);
+                if(!connected) return offers==0 && !paid && selected==null;
+                if(offers!=1 || !paid || selected==null || selected.Id!=proposed.Unit ||
+                    !map.Coast.TryDock(proposed.X,proposed.Y,out var pier,heading:proposed.Heading) ||
+                    !RidgeFleet.CanLaunch(map,pier,v.Seat)) return false;
+                var target=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,pier.X,pier.Y,pier.Heading,bank);
+                foreach(var q in RidgeSiting.WorkFaces(map,target).OrderBy(q=>Distance(selected,q.X,q.Y)))
+                {
+                    var path=FieldRoute(selected.X,selected.Y,q.X,q.Y,map);
+                    if(path==null) continue;
+                    if(path.Count<2 || map.MainlandAccess(bank,q.X,q.Y)) return false;
+                    order=proposed;
+                    travel=(int)Math.Ceiling(RidgeStanding.RouteLength(selected.X,selected.Y,path)*Rate/selected.Speed);
+                    return true;
+                }
+                return false;
             }
 
             // Counterfactual charts only. Prove the static staging query
@@ -540,19 +560,55 @@ namespace Crossing
             throw new InvalidOperationException($"{map.Code}: no round trip from {dock.Berth}");
         }
 
+        // Keep the rejection and the successful detour on real occupied
+        // openings. The bid is a focused AI decision. Only the selected
+        // order is issued, and the live simulation must finish the work.
+        private static void OffChartCoasts()
+        {
+            var cfg=RidgeConfig.Standard;
+            void Check(int seed,int seat,bool connected)
+            {
+                var map=RidgeMap.Generate(seed,true,cfg.CoverCount);
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
+                Scenario.Order(game,0,Ready);
+                Scenario.Order(game,1,Ready);
+                game.Step();
+                var view=game.View(seat);
+                Require(Duel.OffChartDock(view,connected,out var order,out int travel),
+                    $"{map.Code}: shore bid disagrees with actual crew access");
+                if(!connected) return;
+                Scenario.Order(game,seat,order);
+                var start=game.View(seat);
+                var worker=start.ReportedContact(order.Unit);
+                Require(worker!=null && worker.State==Work.Build && !worker.RouteHeld &&
+                    start.Stock==view.Stock-cfg.Price(Hull.Dock),$"{map.Code}: no paid builder route");
+                // Allow one extra trip for yielding or a local diversion.
+                int limit=game.Tick+2*travel+cfg.Duration(Hull.Dock);
+                while(game.Tick<limit && game.Winner<0)
+                {
+                    Advance(game,Math.Min(Duel.Rate,limit-game.Tick));
+                    var now=game.View(seat);
+                    var dock=now.Units.FirstOrDefault(c=>c.Seat==seat && c.Kind==Hull.Dock && c.BuildTicks==0);
+                    if(dock==null) continue;
+                    Require(dock.X==order.X && dock.Y==order.Y && dock.Heading==order.Heading &&
+                        now.Layout.Coast.TryDock(dock.X,dock.Y,out var p,heading:dock.Heading) &&
+                        RidgeFleet.CanLaunch(now.Layout,p,seat),$"{map.Code}: lost occupied slip");
+                    return;
+                }
+                throw Scenario.Timeout(game,$"{map.Code}: detour failed to deliver a working pier");
+            }
+            Check(68231,0,false);
+            Check(0,1,true);
+            Console.WriteLine("PASS isolated dock rejected, off-chart crew reached a launchable dock");
+        }
+
         // Opt-in opening. Both banks get the same chart and normal economy.
         // Only the tested seat thinks. Its rival commits, then gives no orders.
         internal static void CoastOpening()
         {
             ShortHaul();
             var cfg=RidgeConfig.Standard;
-            var inland=RidgeMap.Generate(68231,false);
-            var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,inland);
-            Scenario.Order(control,0,Ready);
-            Scenario.Order(control,1,Ready);
-            control.Step();
-            Require(Duel.DetachedDock(control.View(1)),$"{inland.Code}: detached dock bid or lost route control");
-            Console.WriteLine($"PASS {inland.Code} bank 1 legal placement without a worker route, no dock bid");
+            OffChartCoasts();
 
             var map=RidgeMap.Generate(615,false);
             var failures=new System.Collections.Generic.List<Exception>();

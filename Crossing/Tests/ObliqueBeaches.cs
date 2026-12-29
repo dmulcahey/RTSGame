@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -51,52 +52,175 @@ namespace Crossing
     {
         // A lip labelled with the other region can lie back across the
         // meander. Exercise the selected transfer through release, not
-        // just the proposal. One production launch per bank and width.
+        // just the proposal. Exercise both widths and the narrow-frontage case.
         // Revisit the two-width bound when the chart or fleet scale changes.
-        private static void FerryPassage(RidgeMap chart,int seat)
+        private static void FerryPassage(RidgeMap chart,int seat,int draw=0)
         {
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0));
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart,draw);
+            Scenario.Order(d,0,Ready);
+            Scenario.Order(d,1,Ready);
+            d.Step();
             var start=d.View(seat);
             var map=start.Layout;
             var sea=map.Coast;
             int bank=start.BankOf(seat);
             var patrol=Own(d,seat,Hull.Patrol);
-            var hand=Own(d,seat,Hull.Worker);
+            var hand=Actor(d,seat,RidgeHomestead.OpeningId(seat,SlotCount-1));
             var tag=$"Ferry {map.Code} seat {seat}";
 
-            // Pay for a real departure. Start the patrol at an accessible
-            // inlet near the channel. Do not prescribe its pickup or exit.
-            var ramps=sea.Beaches(bank,OriginX,map.ShelfTop,false)
-                .Where(p=>(p.Landing.X<map.MainCourse(p.Landing.Y))==(bank==0) &&
-                    RidgeFleet.TryLanding(map,p.X,p.Y,out _) &&
-                    RidgeHomestead.CanPlaceCrew(start,patrol.Id,p.Landing.X,p.Landing.Y))
-                .OrderBy(p=>Math.Abs(p.X-OriginX));
-            var ports=sea.Beaches(bank,OriginX,map.ShelfTop,true)
-                .Where(p=>RidgeFleet.CanLaunch(map,p,seat))
+            // An inland homeland need not contain either shore station.
+            // Find a service face and a boarding approach reachable by
+            // these actual crews, then walk both under the live rules.
+            bool Possible(Contact u,(int X,int Y) q)=>
+                map.ConvoyWalls(u.Kind).Portals?.Disconnected(map,u.X,u.Y,q.X,q.Y)!=true;
+            bool Inland((int X,int Y) q)=>map.MainlandAccess(bank,q.X,q.Y);
+            var ramps=BoardingLinks(map,bank,sea.Beaches(bank,patrol.X,patrol.Y,false)
+                .Where(p=>Possible(patrol,p.Landing) && RidgeFleet.TryLanding(map,p.X,p.Y,out _) &&
+                    RidgeConvoy.Fits(map,patrol.Kind,p.Landing.X,p.Landing.Y)),patrol.Kind);
+            var ports=sea.Beaches(bank,hand.X,hand.Y,true)
+                .Where(p=>RidgeFleet.CanLaunch(map,p,seat) &&
+                    RidgeSiting.Probe(start,hand.Id,Hull.Dock,p.X,p.Y,p.Heading).Length==0)
                 .Select(p=>(p,lot:RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading,bank)))
                 .Where(c=>map.Fits(c.lot))
-                .SelectMany(c=>RidgeSiting.WorkFaces(map,c.lot)
-                    .Where(q=>RidgeHomestead.CanPlaceCrew(start,hand.Id,q.X,q.Y))
-                    .Take(1).Select(q=>(c.p,c.lot,q))).ToArray();
-            (ShoreSite Port,(int X,int Y) Face,ShoreSite Ramp) Departure()
+                .SelectMany(c=>DockStations(map,c.p,c.lot).Where(q=>Possible(hand,q))
+                    .Select((q,i)=>(c.p,c.lot,q,i)))
+                .OrderByDescending(c=>Inland(c.q)).ThenBy(c=>c.i)
+                .ThenBy(c=>Battlefield.Length(c.q.X-hand.X,c.q.Y-hand.Y));
+            (ShoreSite Port,(int X,int Y) Face,ShoreSite Ramp,(int X,int Y) Approach) Departure()
             {
-                foreach(var ramp in ramps)
-                foreach(var (p,lot,q) in ports.OrderBy(c=>Battlefield.Length(c.p.X-ramp.X,c.p.Y-ramp.Y)))
+                // Both units walk before construction. Price a common
+                // approach once, but test every launch on its seated map.
+                var marches=new Dictionary<(int X,int Y),bool>();
+                bool Reaches((int X,int Y) point)
                 {
-                    var stop=ramp.LandingBerth;
-                    if(lot.Distance(ramp.Landing.X,ramp.Landing.Y)>=map.Marine.Separation &&
-                        !RidgeFleet.InApproach(p,stop.X,stop.Y) &&
-                        RidgeFleet.Clear(map,seat,p.Exit.X,p.Exit.Y,stop.X,stop.Y)) return (p,q,ramp);
+                    if(marches.TryGetValue(point,out var found)) return found;
+                    return marches[point]=Duel.FieldRoute(patrol.X,patrol.Y,point.X,point.Y,map,patrol.Kind)!=null;
                 }
-                throw new InvalidOperationException(tag+" missing paid departure");
+                var seats=ports.ToArray();
+                var seen=new HashSet<(int X,int Y,int Heading)>();
+                var walks=new Dictionary<(int X,int Y),bool>();
+                Console.WriteLine($"{tag} faces={seats.Length} ramps={ramps.Length} linked={ramps.Count(r=>r.Turn.HasValue)}");
+                foreach(bool connected in new[]{true,false})
+                {
+                    seen.Clear();
+                    foreach(var (p,lot,q,_) in seats)
+                    {
+                        var key=(p.X,p.Y,p.Heading);
+                        if(seen.Contains(key)) continue;
+                        var options=ramps.Where(r=>!connected || r.Turn is { } turn &&
+                                BoardingRoom(map,p,lot,r.Site,turn,patrol.Kind))
+                            .OrderByDescending(r=>Inland(r.Site.Landing))
+                            .ThenBy(r=>Battlefield.Length(r.Site.X-p.X,r.Site.Y-p.Y)).ToArray();
+                        if(options.Length==0) continue;
+                        if(!walks.TryGetValue(q,out var fits))
+                            fits=walks[q]=Duel.FieldRoute(hand.X,hand.Y,q.X,q.Y,map,hand.Kind)!=null;
+                        if(!fits) continue;
+                        seen.Add(key);
+                        var built=map.WithSites(map.Structures.Append(lot).ToArray(),map.Supports);
+                        foreach(var (ramp,waypoint) in options)
+                        {
+                            var stop=ramp.LandingBerth;
+                            var lip=ramp.Landing;
+                            if(lot.Distance(lip.X,lip.Y)<map.Marine.Separation || RidgeFleet.InApproach(p,stop.X,stop.Y) ||
+                                !RidgeFleet.TryLanding(built,ramp.X,ramp.Y,out _)) continue;
+                            var approach=lip;
+                            if(!Reaches(lip))
+                            {
+                                if(waypoint is not { } bend || !Reaches(bend)) continue;
+                                approach=bend;
+                            }
+                            if(RidgeFleet.Clear(built,seat,p.Exit.X,p.Exit.Y,stop.X,stop.Y) ||
+                                RidgeFleet.Route(built,p.Exit.X,p.Exit.Y,stop.X,stop.Y,seat)!=null)
+                                return (p,q,ramp,approach);
+                        }
+                    }
+                }
+                throw new InvalidOperationException($"{tag} missing paid departure walks={walks.Count} approaches={marches.Count}");
             }
-            var (port,face,ramp)=Departure();
-            PlaceBridgeCrew(d,seat,hand.Id,face.X,face.Y);
-            PlaceBridgeCrew(d,seat,patrol.Id,ramp.Landing.X,ramp.Landing.Y);
-            Scenario.Order(d,0,Ready);
-            Scenario.Order(d,1,Ready);
-            d.Step();
+            var (port,face,ramp,approach)=Departure();
+            int Walk(Contact u,(int X,int Y) q)
+            {
+                Scenario.Order(d,seat,new Directive(Maneuver.March,u.Id,q.X,q.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
+                return OrderedTravelTicks(d,seat,u.Id,q);
+            }
+            // Use the issued directed legs. A traffic detour can replace
+            // the original path entirely. Reprice only a changed path to
+            // the same goal, with a shared survey-sized stop as in WalkSlips.
+            // On 68231 wide east a local blocker once replaced 33 turns
+            // with 576. Reject that route before burning the whole budget.
+            int budget=checked((map.Width+map.Height)*1000*Duel.Rate)/Math.Min(hand.Speed,patrol.Speed);
+            int stop=checked(d.Tick+budget);
+            Func<bool> Journey(Contact u,(int X,int Y) goal)
+            {
+                int Due(int travel,int turns)
+                {
+                    Console.WriteLine($"{tag} {u.Kind} {u.Id} t={d.Tick} to {goal}, ticks={travel}, turns={turns}");
+                    if(travel>stop-d.Tick)
+                        throw Scenario.Timeout(d,$"{tag} {u.Kind} route needs {travel} ticks, remaining {stop-d.Tick}");
+                    return checked(d.Tick+travel+turns*Duel.Rate+cfg.ThinkTicks);
+                }
+                int initial=Walk(u,goal);
+                var path=d.OrderedNorth(u.Id);
+                int due=Due(initial,path.Length);
+                return ()=>
+                {
+                    var now=Actor(d,seat,u.Id);
+                    if(At(now,goal)) return true;
+                    if(d.Tick%cfg.ThinkTicks!=0 && d.Tick<due) return false;
+                    var next=d.OrderedNorth(u.Id);
+                    if(now.RouteHeld || now.State!=Work.Move || (now.TargetX,now.TargetY)!=goal || next.Length==0)
+                        throw Scenario.Timeout(d,$"{tag} lost {u.Kind} order at {now.X}/{now.Y} to {goal}");
+                    if(next.Length>path.Length || !path.AsSpan(path.Length-next.Length).SequenceEqual(next))
+                        due=Due(OrderedTravelTicks(d,seat,u.Id,goal),next.Length);
+                    path=next;
+                    if(d.Tick>=due) throw Scenario.Timeout(d,$"{tag} stalled {u.Kind} at {now.X}/{now.Y} to {goal}");
+                    return false;
+                };
+            }
+            var workerAtDock=Journey(hand,face);
+            var patrolAtRamp=Journey(patrol,approach);
+            // On the wide east departure a real parked unit blocks the
+            // first patrol corner. Check the occupied turn independently
+            // of the elapsed travel bound. Keep the original route beyond
+            // the bypass without prescribing a turn count or bypass length.
+            if(bank==1 && map.Width==RidgeMap.SurveyDimensions(false).Width)
+            {
+                var original=d.OrderedNorth(patrol.Id);
+                Require(original.Length>1 && RidgeConvoy.Clear(map,patrol.Kind,patrol.X,patrol.Y,
+                    original[0].X,original[0].Y),tag+" no terrain-clear first turn");
+                bool Occupied(Contact u)
+                {
+                    long dx=u.X-original[0].X,dy=u.Y-original[0].Y;
+                    long gap=map.Scale.Gap(patrol.Kind,u.Kind);
+                    return dx*dx+dy*dy<gap*gap;
+                }
+                var parked=start.Units.FirstOrDefault(u=>u.Seat==seat && u.Id!=patrol.Id && u.Id!=hand.Id &&
+                    u.Speed>0 && !RidgeStats.Marine(u.Kind) && Occupied(u)) ??
+                    throw new InvalidOperationException(tag+" missing occupied first turn");
+                d.Step();
+                var next=d.OrderedNorth(patrol.Id);
+                int shared=0;
+                while(shared<Math.Min(original.Length,next.Length) &&
+                    original[original.Length-1-shared]==next[next.Length-1-shared]) shared++;
+                Require(At(Actor(d,seat,parked.Id),(parked.X,parked.Y)) && shared>1 && shared<original.Length,
+                    tag+" bypass lost the approach or retained the obstructed turn");
+                var from=(patrol.X,patrol.Y);
+                foreach(var turn in next.Take(next.Length-shared+1))
+                {
+                    Require(RidgeConvoy.Clear(map,patrol.Kind,from.X,from.Y,turn.X,turn.Y) &&
+                        !RidgeFleet.Obstructs(parked.X,parked.Y,from.X,from.Y,turn.X,turn.Y,
+                            map.Scale.Gap(patrol.Kind,parked.Kind)),tag+" blocked bypass to "+turn);
+                    from=turn;
+                }
+            }
+            // Evaluate both on each tick even while the worker is walking.
+            Until(d,stop-d.Tick,()=>workerAtDock() & patrolAtRamp(),tag+" approach");
+            if(approach!=ramp.Landing)
+            {
+                var leg=Journey(Actor(d,seat,patrol.Id),ramp.Landing);
+                Until(d,stop-d.Tick,leg,tag+" final boarding approach");
+            }
             Scenario.Order(d,seat,new Directive(Maneuver.PlaceDock,hand.Id,port.X,port.Y,port.Heading));
             Until(d,cfg.Duration(Hull.Dock)+2*cfg.ThinkTicks,
                 ()=>d.View(seat).Units.Any(u=>u.Seat==seat && u.Kind==Hull.Dock && u.BuildTicks==0),tag+" paid dock");
@@ -139,14 +263,17 @@ namespace Crossing
             Require(RidgeFleet.TryLanding(aboard.Layout,voyage.X,voyage.Y,out var goal) &&
                 voyage.Unit==ship.Id && goal.Region==1-bank,tag+" incorrect shore");
             var lip=goal.Landing;
-            Require((lip.X<map.MainCourse(lip.Y))!=(bank==0) && !sea.Wet(lip.X,lip.Y) &&
+            bool FarSide((int X,int Y) q)=>q.Y<map.ShelfTop || (q.X<map.MainCourse(q.Y))!=(bank==0);
+            Require(FarSide(lip) && !sea.Wet(lip.X,lip.Y) &&
+                RidgeFleet.TryRamp(aboard.Layout,goal.LandingBerth.X,goal.LandingBerth.Y,out var back) &&
+                back.Region==1-bank && back.Landing==lip &&
                 RidgeConvoy.Fits(aboard.Layout,Hull.Patrol,lip.X,lip.Y),tag+" inaccessible landing "+lip);
             // Check every legal lip on this bank independently. The
             // surveyed district need not reach the sea on either width.
             bool connected=map.MainlandAccess(1-bank,lip.X,lip.Y);
             if(!connected)
                 Require(!sea.Beaches(1-bank,ship.X,ship.Y,false).Any(p=>
-                    (p.Landing.X<map.MainCourse(p.Landing.Y))!=(bank==0) &&
+                    FarSide(p.Landing) &&
                     map.MainlandAccess(1-bank,p.Landing.X,p.Landing.Y) &&
                     RidgeFleet.TryLanding(aboard.Layout,p.X,p.Y,out _) &&
                     RidgeConvoy.Fits(aboard.Layout,Hull.Patrol,p.Landing.X,p.Landing.Y)),
@@ -158,47 +285,82 @@ namespace Crossing
                 landed.Residents.Length==0 && landed.Evacuated==1 && landed.LostCrew==0 &&
                 At(Actor(d,seat,ship.Id),goal.LandingBerth),tag+" passenger or berth changed");
             Until(d,cfg.ThinkTicks,()=>!At(Actor(d,seat,patrol.Id),lip),tag+" patrol could not leave ramp");
-            // Issue a real follow-through order. A turn at the gangway
-            // alone cannot prove a patrol can make progress inland.
+            // Issue a separate inland order beyond the automatic gangway
+            // step. A patrol may need to turn round a rock or a stand of
+            // trees. Prove the actual trip instead of requiring a straight
+            // ray along one of three headings from the first movement tick.
             var v=d.View(seat);
             rider=Actor(d,seat,patrol.Id);
-            int depth=connected ? RidgeMap.AccessPitch : RidgeAdvance.Sight(v,Hull.Patrol);
-            var leg=Enumerable.Range(-1,3).Select(i=>goal.At(-goal.Step-depth,i*depth))
-                .Where(q=>(q.X<map.MainCourse(q.Y))!=(bank==0) &&
-                    (!connected || map.MainlandAccess(1-bank,q.X,q.Y)) &&
-                    RidgeConvoy.Clear(v.Layout,Hull.Patrol,rider.X,rider.Y,q.X,q.Y))
-                .OrderBy(q=>Battlefield.Length(q.X-rider.X,q.Y-rider.Y)).ToArray();
-            Require(leg.Length!=0,tag+" no onward route at "+lip);
-            var dest=leg[0];
-            Order(d,seat,Maneuver.March,patrol.Id,dest.X,dest.Y);
-            int ticks=(int)Math.Ceiling(Battlefield.Length(dest.X-rider.X,dest.Y-rider.Y)*Duel.Rate/(double)rider.Speed);
-            Until(d,ticks+Duel.Rate,()=>At(Actor(d,seat,patrol.Id),dest),tag+" inland march");
-            Console.WriteLine($"PASS {tag} paid ship {ship.Id}, guard {patrol.Id}, landed {lip} and reached {dest} mainland={connected} at {d.Tick}");
+            int sight=RidgeAdvance.Sight(v,rider.Kind);
+            int stride=map.Scale.Gap(rider.Kind,rider.Kind)+2;
+            int minimum=connected ? Math.Max(RidgeMap.AccessPitch,2*stride) : Math.Max(sight,2*stride);
+            var legs=new[]{sight,sight/2,minimum}.Where(n=>n>=minimum).Distinct()
+                .SelectMany(depth=>Enumerable.Range(-2,5).Select(i=>goal.At(-goal.Step-depth,i*depth/2)))
+                .Where(q=>FarSide(q) && (!connected || map.MainlandAccess(1-bank,q.X,q.Y)) &&
+                    RidgeConvoy.Fits(v.Layout,rider.Kind,q.X,q.Y))
+                .OrderByDescending(q=>RidgeConvoy.Clear(v.Layout,rider.Kind,rider.X,rider.Y,q.X,q.Y));
+            foreach(var dest in legs)
+            {
+                if(Duel.FieldRoute(rider.X,rider.Y,dest.X,dest.Y,v.Layout,rider.Kind)==null) continue;
+                int ticks=Walk(rider,dest);
+                Until(d,2*ticks+Duel.Rate,()=>At(Actor(d,seat,patrol.Id),dest),tag+" inland march");
+                Console.WriteLine($"PASS {tag} paid ship {ship.Id}, guard {patrol.Id}, landed {lip} and reached {dest} mainland={connected} at {d.Tick}");
+                return;
+            }
+            throw new InvalidOperationException($"{tag} no onward route at {lip}, mainland={connected}, rider {rider.X}/{rider.Y}");
         }
 
-        // A purely cardinal enumeration loses every mainland slip on
-        // 68231. Keep a mixed survey too. Revisit with the working face,
-        // draft or vessel dimensions. No world scan is needed per tick.
+        // Exercise real diagonal lips on both banks and widths. Keep the
+        // deck, the worker's approach and the ramp as separate checks.
         internal static void ObliqueBeaches()
         {
             foreach(int seed in new[]{68231,615})
             foreach(bool compact in new[]{false,true})
             {
                 var chart=RidgeMap.Generate(seed,compact);
-                var map=chart.WithSites(Array.Empty<RidgeSite>());
-                var sea=map.Coast;
+                var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:chart);
+                // A valid dry ferry ramp is not a licence to deploy a
+                // patrol there. Check the actual founding command before
+                // making the separate paid journey from occupied ground.
+                if(seed==68231)
+                for(int seat=0;seat<RidgeMap.Banks;seat++)
+                {
+                    var open=game.View(seat);
+                    var field=open.Layout;
+                    var guard=Own(game,seat,Hull.Patrol);
+                    int side=open.BankOf(seat);
+                    var dry=field.Coast.Beaches(side,guard.X,guard.Y,false).First(site=>
+                        !field.InHomeland(side,open.HomePad,site.Landing.X,site.Landing.Y) &&
+                        RidgeFleet.TryLanding(field,site.X,site.Y,out _) &&
+                        RidgeConvoy.Fits(field,guard.Kind,site.Landing.X,site.Landing.Y)).Landing;
+                    Require(!RidgeHomestead.CanPlaceCrew(open,guard.Id,dry.X,dry.Y) &&
+                        !game.Apply(seat,new Directive(Maneuver.FoundHome,guard.Id,dry.X,dry.Y,flags:OrderFlags.Exact)) &&
+                        At(Actor(game,seat,guard.Id),(guard.X,guard.Y)),field.Code+" patrol deployed on a remote ramp");
+                }
+                Scenario.Order(game,0,Ready);
+                Scenario.Order(game,1,Ready);
+                game.Step();
                 for(int bank=0;bank<RidgeMap.Banks;bank++)
                 {
+                    var v=game.View(bank);
+                    var map=v.Layout;
+                    var sea=map.Coast;
+                    Require(!v.PublicAudience && v.BankOf(v.Seat)==bank && v.Passages.Length==map.SpanCount,
+                        $"Incomplete private coastal report {seed}/{compact}/{bank}");
                     var home=map.Pad(Candidate(bank,0));
                     bool Cut(ShoreSite p)=>p.Region==bank && p.DX!=0 && p.DY!=0;
                     var docks=sea.Beaches(bank,home.X,home.Y,true).Where(Cut)
-                        .Where(p=>RidgeFleet.CanLaunch(map,p,bank) && !map.Blocked(p.Service.X,p.Service.Y) &&
-                           map.Fits(RidgeSiting.Site(map,0,bank,Hull.Dock,p.X,p.Y,p.Heading))).ToArray();
+                        .Where(p=>RidgeFleet.CanLaunch(map,p,bank))
+                        .Select(p=>(p,lot:RidgeSiting.Site(map,0,bank,Hull.Dock,p.X,p.Y,p.Heading,bank)))
+                        .Where(c=>map.Fits(c.lot))
+                        .SelectMany(c=>DockStations(map,c.p,c.lot)
+                            .Where(q=>(q.X<map.MainCourse(q.Y))==(bank==0))
+                            .Take(1).Select(q=>(c.p,q))).ToArray();
                     var beaches=sea.Beaches(bank,home.X,home.Y,false).Where(Cut)
                         .Where(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out _)).ToArray();
                     var label=$"{seed}/{compact}/{bank}";
                     Console.WriteLine($"Oblique {label} docks={docks.Length} beaches={beaches.Length}");
-                    Require(docks.Length>0 && beaches.Length>0,label+" no viable oblique frontage");
+                    Require(docks.Length>1 && beaches.Length>0,label+" no viable oblique frontage");
                     foreach(var landing in beaches)
                     {
                         var p=landing.Landing;
@@ -210,7 +372,7 @@ namespace Crossing
                         var shortStop=landing.At(landing.Marine.FerryDistance-2);
                         Require(!RidgeFleet.TryRamp(map,shortStop.X,shortStop.Y,out _),label+" automatic ramp moved a stopped boat");
                     }
-                    foreach(var p in docks)
+                    foreach(var (p,_) in docks)
                     {
                         var lot=RidgeSiting.Site(map,0,bank,Hull.Dock,p.X,p.Y,p.Heading);
                         var reverse=(p.Heading+RidgeHeading.HalfTurn)%RidgeHeading.Turn;
@@ -219,18 +381,19 @@ namespace Crossing
                             !sea.TryDock(p.X,p.Y,out _,heading:reverse) &&
                             !sea.TryDock(offshore.X,offshore.Y,out _),label+" dock bearing or exact lip");
                     }
-                    var a=docks[0];
+                    var a=docks[0].p;
                     CoastSweep(sea,a.Berth,label);
                     CoastSweep(sea,beaches[0].LandingBerth,label);
-                    // Place two hands on separate clear service points. No
-                    // opposing reports, private reserves or synthesized sites.
-                    var config=RidgeConfig.Standard;
-                    var v=new DuelView{Seat=bank,Layout=map,Config=config,Stock=config.Price(Hull.Dock)}
-                        .WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
-                    Contact Hand(int id,ShoreSite p)=>new Contact{Id=id,Seat=bank,Kind=Hull.Worker,
+                    // Stage just the hands and payment in this seat's report.
+                    // Keep its real known obstacles, prospects and crossings.
+                    var config=v.Config;
+                    v.Stock=config.Price(Hull.Dock);
+                    Contact Hand(int id,(int X,int Y) q)=>new Contact(map.Scale){Id=id,Seat=bank,Kind=Hull.Worker,
                         Speed=config.Speed(Hull.Worker,v.Own),Health=config.Hits(Hull.Worker),
-                        X=p.Service.X,Y=p.Service.Y,State=Work.Idle};
-                    v.Units=new[]{Hand(1,a),Hand(2,docks[^1])};
+                        X=q.X,Y=q.Y,State=Work.Idle};
+                    var first=docks[0].q;
+                    var second=docks.Last(c=>c.q!=first).q;
+                    v.Units=new[]{Hand(1,first),Hand(2,second)};
                     var order=Duel.CoastalDecision(v);
                     Require(order.HasValue,label+" no coastal work assigned");
                     var job=order!.Value;
@@ -239,13 +402,13 @@ namespace Crossing
                         RidgeFleet.CanLaunch(map,berth,bank) &&
                         RidgeSiting.Probe(v,job.Unit,Hull.Dock,job.X,job.Y,job.Heading).Length==0 &&
                         RidgeSiting.WorkFaces(map,RidgeSiting.Site(map,0,bank,Hull.Dock,job.X,job.Y,job.Heading))
-                            .Any(q=>map.Route(crew.X,crew.Y,q.X,q.Y)!=null),label+" AI could not reach or launch");
+                            .Any(q=>RidgeConvoy.Plan(map,Hull.Worker,crew.X,crew.Y,q.X,q.Y)!=null),label+" AI could not reach or launch");
                     v.Stock=0;
                     Require(!Duel.CoastalDecision(v).HasValue,label+" AI spent unavailable alloy");
 
                     // Pilot, passenger and the reserve patrol have distinct
                     // roles. A lone patrol must not abandon the home bank.
-                    Contact AtLip(int id,Hull kind,(int X,int Y) p)=>new Contact{Id=id,Seat=bank,Kind=kind,
+                    Contact AtLip(int id,Hull kind,(int X,int Y) p)=>new Contact(map.Scale){Id=id,Seat=bank,Kind=kind,
                         Speed=config.Speed(kind,v.Own),Health=config.Hits(kind),X=p.X,Y=p.Y,State=Work.Idle};
                     var front=beaches.First(p=>(p.Landing.X<map.MainCourse(p.Landing.Y))==(bank==0));
                     var ferry=AtLip(3,Hull.Ferry,front.LandingBerth);
@@ -267,13 +430,85 @@ namespace Crossing
                     v.Units=new[]{ferry};
                     v.Residents=new[]{new Resident{Id=rider.Id,Host=ferry.Id,Kind=rider.Kind}};
                     var land=Duel.FerryDecision(v);
-                    Require(land.HasValue && land.Value.Unit==ferry.Id && land.Value.Action==Maneuver.Land &&
-                        RidgeFleet.TryLanding(map,land.Value.X,land.Value.Y,out var destination) &&
+                    Require(land.HasValue && land.Value.Unit==ferry.Id && land.Value.Action==Maneuver.Land,
+                        label+" loaded ferry missing landing order");
+                    var delivery=land!.Value;
+                    Require(RidgeFleet.TryLanding(map,delivery.X,delivery.Y,out var destination) &&
                         destination.Region==1-bank &&
-                        (destination.Landing.X<map.MainCourse(destination.Landing.Y))!=(bank==0) &&
+                        (destination.Landing.Y<map.ShelfTop ||
+                            (destination.Landing.X<map.MainCourse(destination.Landing.Y))!=(bank==0)) &&
                         RidgeConvoy.Fits(map,Hull.Patrol,destination.Landing.X,destination.Landing.Y),
                         label+" loaded ferry has no usable destination");
-                    if(seed==68231) FerryPassage(chart,bank);
+                    // Stage the issued order at its actual wet berth.
+                    // Preserve the course until a friendly occupies the dry
+                    // handoff. The existing passenger then needs another
+                    // clear ramp or a stop, never an overlapping release.
+                    ferry=ferry.Fork();
+                    ferry.State=Work.Land;
+                    (ferry.TargetX,ferry.TargetY)=destination.LandingBerth;
+                    v.Units=new[]{ferry};
+                    Require(!Duel.FerryDecision(v).HasValue,label+" clear ferry order changed");
+                    int need=map.Scale.Gap(rider.Kind,Hull.Patrol);
+                    void RequireDiversion((int X,int Y) q)
+                    {
+                        v.Units=new[]{ferry,AtLip(6,Hull.Patrol,q)};
+                        var change=Duel.FerryDecision(v);
+                        Require(change.HasValue && change.Value.Unit==ferry.Id,
+                            $"{label} handoff {destination.Landing} retained with guard {q} inside {need} mm");
+                        var divert=change!.Value;
+                        if(divert.Action==Maneuver.Stop) return;
+                        Require(RidgeFleet.TryLanding(map,divert.X,divert.Y,out var diverted) && divert.Action==Maneuver.Land,
+                            label+" invalid diversion");
+                        long dx=diverted.Landing.X-q.X,dy=diverted.Landing.Y-q.Y;
+                        long clearance=dx*dx+dy*dy;
+                        Require(diverted.Region==1-bank && clearance>=(long)need*need,
+                            $"{label} guard {q}, proposed {diverted.Landing} gap={Math.Sqrt(clearance)}/{need}");
+                    }
+                    RequireDiversion(destination.Landing);
+                    if(seed==68231 && !compact && bank==0)
+                    {
+                        // The same dry lip once admitted a patrol inside
+                        // the swept clearance. Use integer axis offsets so
+                        // rounding an oblique normal cannot mask one mm.
+                        var lip=destination.Landing;
+                        bool tested=false;
+                        foreach(var (x,y) in new[]{(1,0),(-1,0),(0,1),(0,-1)})
+                        {
+                            (int X,int Y) AtGap(int gap)=>(lip.X+x*gap,lip.Y+y*gap);
+                            var clear=AtGap(need);
+                            var overlap=AtGap(need-1);
+                            if(!RidgeConvoy.Fits(map,Hull.Patrol,clear.X,clear.Y) ||
+                                !RidgeConvoy.Fits(map,Hull.Patrol,overlap.X,overlap.Y)) continue;
+                            bool CanLeave(int along,int across)
+                            {
+                                var step=destination.At(-destination.Step-along,across);
+                                return RidgeConvoy.Clear(map,rider.Kind,lip.X,lip.Y,step.X,step.Y) &&
+                                    !RidgeFleet.Obstructs(clear.X,clear.Y,lip.X,lip.Y,step.X,step.Y,need);
+                            }
+                            if(!RidgeGangway.Disperse(need,0,CanLeave)) continue;
+                            v.Units=new[]{ferry,AtLip(6,Hull.Patrol,clear)};
+                            Require(!Duel.FerryDecision(v).HasValue,$"{label} clear handoff rejected at {need} mm");
+                            RequireDiversion(overlap);
+                            tested=true;
+                            break;
+                        }
+                        Require(tested,label+" no legal patrol pair at the handoff boundary");
+                    }
+                    // Both directions on each width, including the
+                    // compact east departure. Keep an independent
+                    // occupied draw on a second compact coastline.
+                    if(seed==68231)
+                    {
+                        FerryPassage(chart,bank);
+                        if(compact && bank==1)
+                            FerryPassage(RidgeMap.Generate(905595137,true),bank,RidgeMap.StartsPerBank);
+                    }
+                    else if(seed==615 && !compact && bank==0)
+                    {
+                        // Narrow frontage can share one inland exit.
+                        // Prove a paid crossing, not a second port claim.
+                        FerryPassage(chart,bank);
+                    }
                 }
             }
         }

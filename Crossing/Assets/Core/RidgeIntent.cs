@@ -45,6 +45,8 @@ namespace Crossing
             {
                 case Maneuver.March:
                     var known = TravelFor(u.Seat);
+                    if ((d.Flags&OrderFlags.Via)!=0 &&
+                        (RidgeStats.Marine(u.Kind) || !RidgeConvoy.Fits(known,u.Kind,d.X2,d.Y2))) return false;
                     return RidgeStats.Marine(u.Kind) ? RidgeFleet.Navigable(known, d.X, d.Y, u.Seat) :
                         known.Contains(d.X, d.Y) && (RidgeConvoy.Large(u.Kind) || RidgeConvoy.Fits(known, u.Kind, d.X, d.Y));
                 case Maneuver.Attack:
@@ -57,12 +59,12 @@ namespace Crossing
                 case Maneuver.Escort:
                     return u.Kind == Hull.Patrol && Escortable(Find(d.X), u.Seat);
                 case Maneuver.Gather:
-                    if ((uint)d.X >= remaining.Length || !layout.Active(Config, d.X)) return false;
-                    if (u.Kind == Hull.Worker)
-                        return !layout.WetNode(d.X) && SupplyKnown(u.Seat, d.X);
-                    if (!(RidgeDesigns.Industrial(u.Kind) || u.Kind == Hull.Skimmer && layout.WetNode(d.X))) return false;
-                    var site = layout.Site(d.X);
-                    return RidgeVisible(u.Seat, site.X, site.Y) && remaining[d.X] > 0;
+                    if ((uint)d.X >= remaining.Length) return false;
+                    if (u.Kind == Hull.Worker || RidgeDesigns.Industrial(u.Kind))
+                        return SupplyKnown(u.Seat,d.X,u.Kind==Hull.Worker && u.Cargo>0);
+                    if (u.Kind!=Hull.Skimmer || !layout.WetNode(d.X)) return false;
+                    if (u.Cargo>0 && u.LoadNode==d.X) return true;
+                    return SkimKnown(u.Seat,d.X);
                 default: return false;
             }
         }
@@ -77,7 +79,7 @@ namespace Crossing
         private static OrderFlags ActivePolicy(Hull kind,Directive order) =>
             order.Action is Maneuver.Stop or Maneuver.Duty ? OrderFlags.None :
             kind==Hull.Worker && order.Action==Maneuver.March && (order.Flags&OrderFlags.Direct)==0 ?
-                order.Flags : order.Flags & ~OrderFlags.Append;
+                order.Flags & ~OrderFlags.Via : order.Flags & ~(OrderFlags.Append|OrderFlags.Via);
 
         private bool RidgeIntent(int seat, Directive order, ref OrderDecision decision,bool resuming)
         {

@@ -15,20 +15,25 @@ namespace Crossing
                 (GridField("fit.ticks"),30),(GridField("fit.requiredAlloy"),10),(GridField("fit.requiredRare"),5),
                 (GridField("gatherTicks"),30),(GridField("alloyLoad"),8),(GridField("toolsPercent"),25),
                 (GridField("veteranWork"),1),(GridField("veteranPercent"),25),(GridField("fog"),0));
+            // The shop needs exposed alloy within a legal swept move. The
+            // independent plant needs a second foundation on the other bank.
+            // These opportunities need not coexist on every generated survey.
+            var district=RidgeMap.Generate(119,true);
             foreach(int seat in new[]{0,1})
             {
-                var map=RidgeMap.Generate(68231,seat!=0);
-                Duel Start(bool solo=false,RidgeConfig? preset=null)
+                Duel Start(RidgeMap map,bool solo=false,RidgeConfig? preset=null)
                 {
                     var d=Scenario.Open(Arena.Ridge,seat==0?Side.FarShore:Side.Custodians,Side.FarShore,preset??cfg,solo,map);
                     Order(d,0,Maneuver.Commit,1);Order(d,1,Maneuver.Commit,1);
                     return d;
                 }
                 int other=1-seat;
-                var d=Start();
+                var d=Start(RidgeMap.Generate(seat==0 ? 25619 : 4));
                 var m=d.View(seat).Layout;
                 int w=Own(d,seat,Hull.Worker).Id,c=Own(d,other,Hull.Worker).Id;
-                int h=Own(d,seat,Hull.Base).Id;
+                var h=Own(d,seat,Hull.Base);
+                Require(!d.Apply(seat,new Directive(Maneuver.SiteWorks,0,h.X,h.Y)),
+                    "Folded shop accepted an occupied headquarters");
                 Require(!d.Apply(seat,new Directive(Maneuver.Found,c,4)),"enemy founding");
                 var visitor=new SeatReceiver();
                 var home=new SeatReceiver();
@@ -80,6 +85,12 @@ namespace Crossing
                 Require(walking>60 && d.View(seat).Stock==508 && d.View(seat).Delivered==8,"northern paid return");
                 Order(d,seat,Maneuver.Stop,w);
                 home.Read(d.View(seat));
+
+                d=Start(district);
+                m=d.View(other).Layout;
+                c=Own(d,other,Hull.Worker).Id;
+                visitor=new SeatReceiver();
+                visitor.Read(d.View(other));
                 Order(d,other,Maneuver.Found,c,2);
                 visitor.Read(d.View(other),out var pending);
                 var cu=pending.HomeWorks;
@@ -91,7 +102,8 @@ namespace Crossing
                 Advance(d,30);
                 visitor.Read(d.View(other),out var v);
                 Require(v.HomeWorks.Phase==SitePhase.Isolated && v.PowerSupply==6 && v.Stock==240,"independent output");
-                var active=Start(true);active.Step();
+                var active=Start(district,true);active.Step();
+                w=Own(active,seat,Hull.Worker).Id;
                 int worker=Own(active,other,Hull.Worker).Id;
                 active.StageReach(worker,cu.Door(m,other));
                 Order(active,other,Maneuver.Found,worker,2);
@@ -128,13 +140,13 @@ namespace Crossing
                 Adjust(active,GridField("worksStock"),10);Adjust(active,GridField("worksStock"),120);
                 Require(active.View(seat).HomeWorks.Rack==112,"reserve refill exploit");
                 SeatPacket(active.View(0));
-                var bot=Start();
+                var bot=Start(district);
                 bot.AskToFound(0);bot.AskToFound(1);
                 Require(bot.View(0).HomeWorks.Phase==SitePhase.Seating && bot.View(1).HomeWorks.Phase==SitePhase.Seating,"opponent did not commit");
-                var off=Start(false,Preset((GridField("worksEnabled"),0)));
+                var off=Start(district,false,Preset((GridField("worksEnabled"),0)));
                 Require(!off.Apply(seat,new Directive(Maneuver.Found,0,1)) && ShelterPacket(off,seat).HomeWorks.Phase==SitePhase.None,"disabled opening active");
                 Console.WriteLine($"PASS Reach FS {seat} on {distance/1000:F1}m course, reversal, abort, seal, 8 ore in {walking} return ticks, CU paid build, quote lock, cancellation, arrears, reserve retention, AI, hidden choice");
-                ReachHarvest(Start(true,harvest),seat);
+                ReachHarvest(Start(RidgeMap.Generate(ProjectSeed,seat!=0),true,harvest),seat);
             }
         }
 

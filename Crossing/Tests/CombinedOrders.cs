@@ -29,7 +29,7 @@ namespace Crossing
                 for (int row = 0; row <= RidgeHomestead.Radius / pitch; row++)
                 for (int node = Mine(bank) + 1; node < m.DrySites; node++)
                 {
-                    if (m.CoastNode(node) || RidgeMap.ReserveBase(node) != Mine(bank) + 1 || !m.Active(c, node)) continue;
+                    if (m.CoastNode(node) || m.ReserveBase(node) != Mine(bank) + 1 || !m.Active(c, node)) continue;
                     var source = m.PickupAt(node, SlotCount / 2);
                     for (int i = 0; i <= 2 * row; i++)
                     {

@@ -23,7 +23,7 @@ import watch_defaults
 import feature_evidence
 import watch_experiment
 import watch_stops as stops
-from watch_stops import require
+from watch_stops import require, survey_code
 
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 HOST = ROOT / "Crossing/Builds/Host/CrossingServer"
@@ -34,6 +34,14 @@ WATCH_QUEUE_SECONDS = 5400
 TRANSITION_POLLS = 8
 ACTIVITY_COLUMNS = ("movement", "combat", "economy", "directed", "sensing",
                     "actors", "minimum", "maximum", "steps", "actorTicks")
+# Canonical private endpoint from RidgeWatchSeat.Counts. Unit and site
+# lifetimes come from the authority, never observer or remembered rows.
+POPULATION_COLUMNS = tuple((
+    "opening openingMobile live mobile buildings foundations complete housed transit queued refitting reserved sensing "
+    "arrivals replacements returns withdrawals casualties minimum maximum liveTicks activeMinimum activeMaximum actorTicks "
+    "mobileTicks buildingTicks movementTicks combatTicks economyTicks productionTicks").split())
+POPULATION_LONG = {"arrivals", "replacements", "returns", "withdrawals", "casualties"} | {
+    key for key in POPULATION_COLUMNS if key.endswith("Ticks")}
 MOVEMENT_COLUMNS = ("players", "legTicks", "strideMm", "arrivals", "departures", "distanceMm")
 
 
@@ -330,21 +338,22 @@ def private_file(path):
                 "Expected owner-only private storage")
 
 
-def input_receipt(log, opening, board, host):
+def input_receipt(log, opening, board, stamp, host):
     drills = re.findall(r"^Watch drill verified tick=(\d+) checkpoints=(\d+)$", log, re.M)
     require(len(drills) == 1 and int(drills[0][0]) > 0 and int(drills[0][1]) >= 2,
             "Missing native drill before field input receipt")
-    rows = re.findall(r"^Watch input verified host=([0-9a-f]{64}) id=([0-9a-f]{32}) board=(\S+) "
+    rows = re.findall(r"^Watch input verified host=([0-9a-f]{64}) id=([0-9a-f]{32}) board=([0-9A-F]{8}) stamp=([0-9A-F]{16}) "
                       r"unit=(\d+) x=(-?\d+) y=(-?\d+) accepted=(\d+) moved=(\d+) end=(\d+) "
                       r"queueMs=(\S+) acceptedMs=(\S+) movedMs=(\S+) fingerprint=([0-9A-F]{64})$", log, re.M)
     require(len(rows) == 1, "Missing or repeated field input receipt")
-    binary, saved, survey, unit, x, y, accepted, moved, end, queued, receipt, shown, state = rows[0]
+    binary, saved, survey, received_stamp, unit, x, y, accepted, moved, end, queued, receipt, shown, state = rows[0]
     queued, receipt, shown = map(float, (queued, receipt, shown))
-    require(binary == host and opening != saved and board == survey and int(unit) > 0 and
+    require(binary == host and opening != saved and board == survey == survey_code(stamp) and
+            stamp == received_stamp and int(unit) > 0 and
             0 < int(accepted) < int(moved) <= int(end) and all(map(isfinite, (queued, receipt, shown))) and
             queued > 0 and 0 <= receipt <= shown, "Invalid field input receipt")
     return dict(hostSha256=binary, drillTick=int(drills[0][0]), drillCheckpoints=int(drills[0][1]),
-                id=saved, board=board, unit=int(unit), x=int(x), y=int(y),
+                id=saved, board=board, surveyStamp=stamp, unit=int(unit), x=int(x), y=int(y),
                 acceptedTick=int(accepted), movedTick=int(moved), endTick=int(end), pointerQueueMs=queued,
                 acceptanceMs=receipt, movementMs=shown, fingerprint=state)
 
@@ -550,6 +559,59 @@ def field_receipt(log, opening, single, resolution, pressure_sha=None):
         "Host validation, commit and publication wall clocks, GPU completion, sound and physical display are unobserved."])
 
 
+def population_row(population):
+    return "|".join(":".join(str(row[k]) for k in POPULATION_COLUMNS)
+                    for row in (population, *population["seats"]))
+
+
+def check_population(population, count, steps):
+    """Reconcile field bodies, handle transitions, occupied jobs and measured work independently."""
+    keys = set(POPULATION_COLUMNS)
+    require(isinstance(population, dict) and population.keys() == keys | {"seats"}, "Invalid population schema")
+    rows = population["seats"]
+    require(isinstance(rows, list) and len(rows) == count and
+            all(isinstance(row, dict) and row.keys() == keys for row in rows), "Invalid population seats")
+    for row in (population, *rows):
+        require(all(type(row[k]) is int and 0 <= row[k] < (2**63 if k in POPULATION_LONG else 2**31)
+                    for k in keys), "Invalid population counters")
+        supplied = row["opening"] + row["arrivals"] + row["returns"]
+        require(0 < row["openingMobile"] < row["opening"] and row["complete"] == row["mobile"] + row["buildings"]
+                and row["live"] == row["complete"] + row["foundations"]
+                and row["live"] + row["withdrawals"] + row["casualties"] == supplied
+                and row["replacements"] <= row["arrivals"] and row["refitting"] <= row["queued"]
+                and row["reserved"] <= row["mobile"] and row["sensing"] <= row["live"]
+                and row["minimum"] <= row["live"] <= row["maximum"], "Impossible live population")
+        for low, high, ticks in (("minimum", "maximum", "liveTicks"),
+                                 ("activeMinimum", "activeMaximum", "actorTicks")):
+            require(row[low] <= row[high] <= supplied and
+                    row[low]*(steps-1)+row[high] <= row[ticks] <= row[high]*(steps-1)+row[low],
+                    "Impossible population interval")
+        roles = [row[k] for k in ("movementTicks", "combatTicks", "economyTicks", "productionTicks")]
+        # Actors leaving during a step can still earn that step's action.
+        require(row["actorTicks"] == row["mobileTicks"] + row["buildingTicks"] and
+                row["actorTicks"] <= row["liveTicks"] + row["withdrawals"] + row["casualties"] and
+                max(roles) <= row["actorTicks"] <= sum(roles), "Impossible population participation")
+    extrema = {"minimum", "maximum", "activeMinimum", "activeMaximum"}
+    require(all(population[k] == sum(row[k] for row in rows) for k in keys - extrema),
+            "Population disagrees with per-seat totals")
+    for low, high in (("minimum", "maximum"), ("activeMinimum", "activeMaximum")):
+        require(sum(row[low] for row in rows) <= population[low] <= population[high] <= sum(row[high] for row in rows)
+                and all(row[high] <= population[high] for row in rows), "Inconsistent population bounds")
+
+
+def ordinary_population(receipt, count, steps):
+    require(isinstance(receipt, str) and receipt.count("|") == count, "Invalid ordinary population")
+    rows = []
+    for values in receipt.split("|"):
+        fields = values.split(":")
+        require(len(fields) == len(POPULATION_COLUMNS) and
+                all(re.fullmatch("0|[1-9][0-9]{0,18}", field) for field in fields), "Invalid population encoding")
+        rows.append(dict(zip(POPULATION_COLUMNS, map(int, fields))))
+    population = dict(rows[0], seats=rows[1:])
+    check_population(population, count, steps)
+    return population
+
+
 def check_activity(ref):
     """Distinct opening lifetimes, overlapping roles and a per-step union."""
     activity = ref["activity"]
@@ -569,7 +631,7 @@ def check_activity(ref):
 
 
 def check_movement(ref):
-    """Version 1 covers two complete round trips. The game verifies speed, lanes and every committed step."""
+    """The movement control covers two complete round trips. The game verifies speed, lanes and every committed step."""
     actors, activity = ref["active"], ref["activity"]
     legs, steps = 4, activity["steps"]
     # Never let a forged lower rate turn this measured workload into a
@@ -595,13 +657,13 @@ def workload_reference(source):
     numbers = {"version", "active", "seats", "startTick", "endTick", "firstApplied", "applied",
                "seed", "survey", "winner", "draw", "moved", "events", "mobile", "decisions", "controllers", "rate"}
     hashes = {"openingFingerprint", "finalFingerprint", "canonicalHash", "fullHash"}
-    fields = {"controller", "paired", "staged", "sourceSha256", "board", "rules", "seatsHash", "damage", "activity"}
+    fields = {"controller", "paired", "staged", "sourceSha256", "board", "surveyStamp", "rules", "seatsHash", "damage", "activity", "population"}
     movement = isinstance(ref, dict) and ref.get("kind") == "movement"
     if movement:
         numbers.update(MOVEMENT_COLUMNS[:-1])
         fields.update(("kind", "distanceMm"))
     require(isinstance(ref, dict) and ref.keys() == numbers | hashes | fields and stops.integers(ref, numbers)
-            and type(ref["damage"]) is int and ref["version"] == (1 if movement else 3),
+            and type(ref["damage"]) is int and ref["version"] == (2 if movement else 4),
             "Invalid staged roster reference schema")
     count, draw = stops.case_roster(ref)
     stops.outcome(ref["winner"], count, draw)
@@ -620,9 +682,24 @@ def workload_reference(source):
                 # A 64-bit sum of nonnegative Int32 impacts. Repairs contribute zero.
                 and 0 < ref["damage"] <= ref["events"] * (2**31 - 1),
                 "Expected a live staged computer roster with movement, decisions and positive combat damage")
+    population = ref["population"]
+    check_population(population, count, ref["activity"]["steps"])
+    require(population["openingMobile"] == ref["active"] and population["mobile"] == ref["mobile"]
+            and population["sensing"] >= ref["activity"]["sensing"]
+            and all(population[role+"Ticks"] >= ref["activity"][role]
+                    for role in ("movement", "combat", "economy")),
+            "Population disagrees with the staged deployment or opening cohort")
+    if movement:
+        require(population["actorTicks"] == population["movementTicks"] == ref["activity"]["actorTicks"]
+                and population["mobileTicks"] == population["movementTicks"]
+                and population["activeMinimum"] == population["activeMaximum"] == ref["active"]
+                and population["live"] == population["opening"] == ref["active"] + count
+                and population["arrivals"] == population["returns"] == 0,
+                "Movement population differs from the worker control")
     require(all(stops.valid_hash(value) and value.upper() == value
                 for value in [*(ref[key] for key in hashes), *ref["seatsHash"]])
             and all(isinstance(ref[key], str) and re.fullmatch("[0-9A-F]{8}", ref[key]) for key in ("board", "rules"))
+            and survey_code(ref["surveyStamp"]) == ref["board"]
             and ref["sourceSha256"] == digest(source), "Unbound or malformed staged roster reference")
     return data, ref
 
@@ -630,6 +707,8 @@ def workload_reference(source):
 def workload_controls(ref):
     controls = dict(active=ref["active"], seats=ref["seats"], source_sha256=ref["sourceSha256"],
                     canonical_hash=ref["canonicalHash"], expected_damage=ref["damage"],
+                    opening_mobiles=",".join(str(row["openingMobile"]) for row in ref["population"]["seats"]),
+                    expected_population=population_row(ref["population"]),
                     expected_activity=",".join(str(ref["activity"][key]) for key in ACTIVITY_COLUMNS))
     if ref.get("kind") == "movement":
         controls.update(movement=True, expected_movement=",".join(str(ref[key]) for key in MOVEMENT_COLUMNS))
@@ -655,14 +734,14 @@ def bind_workload(args, folder, *, prepare=False):
 def check_workload(folder, args, reference, seats, recordings):
     names = ("cycle", "startTick", "endTick", "applied", "winner", "pov", "speedTenths", "staged", "controller",
              "decisions", "controllers", "moved", "events", "damage", "mobile", "finalFingerprint", "fullHash", "canonicalHash",
-             "recordingSha256") + ACTIVITY_COLUMNS
+             "recordingSha256") + ACTIVITY_COLUMNS + ("population",)
     with (folder / "workload.csv").open(newline="") as stream:
         rows = csv.DictReader(stream, strict=True)
         require(rows.fieldnames == list(names), "Unexpected staged workload columns")
         receipts = list(rows)
     require(len(receipts) == args.cycles + 1, "Incomplete staged workload")
     for cycle, receipt in enumerate(receipts):
-        expected = dict(reference, **reference["activity"], cycle=cycle, pov=stops.viewpoint(args.view, True),
+        expected = dict(reference, **reference["activity"], population=population_row(reference["population"]), cycle=cycle, pov=stops.viewpoint(args.view, True),
                         speedTenths=args.speed, recordingSha256=recordings[cycle])
         require(receipt == {key: str(expected[key]) for key in names},
                 f"Cycle {cycle} disagrees with the staged reference or live request")
@@ -677,9 +756,10 @@ def check_ordinary(folder, args, fields, seats, recordings):
     roster = stops.live_roster(fields)
     count, _ = stops.case_roster(roster)
     require(roster["paired"] and all(re.fullmatch("[0-9A-F]{8}", fields.get(k, "")) for k in ("board", "rules"))
+            and survey_code(fields.get("stamp")) == fields["board"]
             and re.fullmatch("[1-9][0-9]*", fields.get("survey", "")), "Invalid paired Watch survey")
     columns = ("cycle startTick endTick applied winner pov speedTenths staged controller decisions controllers seed "
-               "rolledSeed starts west board survey rules finalFingerprint fullHash seatHashes recordingSha256").split()
+               "rolledSeed starts west board surveyStamp survey rules finalFingerprint fullHash seatHashes recordingSha256 population").split()
     path = folder / "ordinary.csv"
     require(path.is_file() and not path.is_symlink(), "Missing ordinary Watch endpoints")
     with path.open(newline="") as stream:
@@ -693,7 +773,7 @@ def check_ordinary(folder, args, fields, seats, recordings):
         expected = dict(cycle=cycle, startTick=0, endTick=args.ticks if cycle else args.warmup_ticks,
                         winner=packets[0]["winner"], pov=stops.viewpoint(args.view, False), speedTenths=args.speed,
                         staged=False, controller="Watch", seed=args.seed, starts=args.starts, west=args.west,
-                        board=fields["board"], survey=fields["survey"], rules=fields["rules"],
+                        board=fields["board"], surveyStamp=fields["stamp"], survey=fields["survey"], rules=fields["rules"],
                         seatHashes="|".join(packet["hash"] for packet in packets), recordingSha256=recordings[cycle])
         if getattr(args,"fresh_menu",False):
             expected.update(pov=1,seed=fields["seed"],rolledSeed=fields["seed"],starts=fields["starts"])
@@ -708,6 +788,7 @@ def check_ordinary(folder, args, fields, seats, recordings):
         # board is found. The player checks the actual seed against that map.
         require(row["rolledSeed"] == (rows[0]["rolledSeed"] if args.lobby else str(args.seed)),
                 "Ordinary Watch changed its survey seed")
+        row["population"] = ordinary_population(row["population"], count, expected["endTick"])
         endpoint = {key: value for key, value in row.items() if key != "cycle"}
         require(seen.setdefault(row["endTick"], endpoint) == endpoint,
                 f"Ordinary Watch diverged at the same tick in cycle {cycle}")
@@ -716,23 +797,27 @@ def check_ordinary(folder, args, fields, seats, recordings):
 
 CONFLUENCE = "8601c29c9e65e2b2c2af41d193c913ebe6e920a68dd8bfc23ef92193732f7627"
 REVEAL = "58fa6119da6ced47a4d2c3c860dab4185d57c6a35199c776302ff017e2cb58b5"
-CLIFF = "3c1a4dfc9aefcc26210b0759f46ecc6e19934fd1d383b89faa8ec87ff3a9c98d"
+CLIFF = "8b8ffc3d8575f66ee57a8e4706817c13bbf52a3230380ef2cf99906dd32ec41a"
 MOTION = {CONFLUENCE: "confluence-37", REVEAL: "reveal-east-37", CLIFF: "cliff-return-37"}
 VARIABLE_MIRRORS = (REVEAL, CLIFF)
 ARC_FRAMES = 37
 MATERIAL_FRAMES = 4  # original, two alternatives, restoration
-CUT_NAMES = ("command", "tideland-heath", "live-weak-bank-command", "command-return")
+CUT_NAMES = ("command", "tideland-heath", "full-overview", "command-return")
 CUT_INPUTS = ("a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf",
               "9d92337e5092aacc4f36983b9ca86c1118c8bfa0208daf5e2208927fbb680348",
-              "f586eb179a58507b605dc6b5f3ae2c688db2576a0e7aaf5bbac2d688aa027ee9")
+              "809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16")
 
 
-def landscape_board(seed, compact):
-    surveys = {(905595137, False): ("5B6A9163", 3506, 1442), (615, True): ("C4D94BD7", 3026, 1442),
-               (68231, False): ("44F59D67", 3506, 1442), (249806689, True): ("48CCD3FB", 3026, 1442)}
+def landscape_stamp(seed, compact):
+    surveys = {(905595137, False): "E81A115E43BEE41B", (615, True): "7BA3A49A767B1CDA",
+               (68231, False): "1F412888DA4DEE81", (249806689, True): "76F58C19E86EE8D3"}
     require(type(seed) is int and type(compact) is bool and
             (seed, compact) in surveys, "Unexpected landscape seed or width")
     return surveys[seed, compact]
+
+
+def landscape_board(seed, compact):
+    return survey_code(landscape_stamp(seed, compact)), 3026 if compact else 3506, 1442
 
 
 def surveyed_camera(project, seed, digest):
@@ -778,7 +863,7 @@ def live_census(raw, seed):
     require(active[:len(before)] == before and active[-len(after):] == after and
             len(active)==len(before)+1+3*len(PROBE_ORIGINS)+len(after), "Missing completed Null survey or lifecycle controls")
     survey, *checks = active[len(before):-len(after)]
-    require(survey.startswith(f"CURRENT map={board} draw={seed-(1<<31)} size={w}x{h} ") and
+    require(survey.startswith(f"CURRENT map={board} draw={seed-(1<<31)} size={w}x{h} stamp={landscape_stamp(seed, False)} ") and
             survey.endswith(" shader=Crossing/ValleySurface lodBias=2 staged=empty-observer publicInlandOwners=2"),
             "Wrong survey, shader, owners or coverage")
     sites = None
@@ -948,12 +1033,16 @@ def check_capture_session(label, args, environment):
     isolation.check_live_desk(label, environment)
 
 
-def live_plant_work(route, packed, selection, reflected, idle):
+def live_plant_work(route, packed, selection, reflected, idle, *, flight=None):
     # Only a verified lobby interval may claim no direct plants here. A real
     # reflected colour draw must still exist. Neither shadows nor a camera
     # callback demonstrate this. Never credit this work to the active seat.
     work = arc_routing(route, reflected, idle=idle)
-    v = {key:int(value) for key,value in re.findall(r"(\w+)=(\d+)(?: |$)",route)}
+    fields = re.findall(r"(\w+)=(\d+)(?: |$)",route)
+    v = {key:int(value) for key,value in fields}
+    require(len(fields)==len(v) and
+            v.keys()>={"shadowRows","fullShadowOnlyIndices","reducedRows","savedIndices","shadowOnlyIndices"},
+            "Missing or duplicate plant routing field")
     actual = watch_experiment.packed_plants(packed,v["directOnly"],v["reflectedOnly"])
     require(idle==(actual[8]=="lobby"),"Gameplay and lobby plant grants disagree")
     selected = re.fullmatch(r"PILOT PLANTS sites=(\d+) rows=(\d+) batches=(\d+) indices=(\d+) "
@@ -964,9 +1053,23 @@ def live_plant_work(route, packed, selection, reflected, idle):
     direct, mirror = v["directColorIndices"], v["reflectedColorIndices"]
     main, other = v["directCasterIndices"], v["reflectedCasterIndices"]
     depth = v["shadowOnlyIndices"]
-    require(0<draws<=count<=sites and count==v["components"]+v["rejectedAfterSelection"] and
-            0<batches<=rows<=batches*511 and storage>=64*rows and
-            0<shadows<=geometry and faces>0 and 0<=depth<=casters<=indices and
+    # RidgePlanting's far tiers need not cast. Only the broad flight
+    # between the two verified private desks can establish this exception.
+    # A rejected, split or reduced caster cannot explain a zero selection.
+    if not shadows:
+        rejected = v["rejectedAfterSelection"]
+        require(flight and not idle and reflected and actual[8]=="size" and direct and mirror and
+                flight[0].startswith("BLADE VIEW cells=0 near=0 pages=0 triangles=0 dry=False outer=0 command=0 ") and
+                re.search(r" caster=[1-9]\d* main=[1-9]\d* ",flight[1]) and
+                all(v.get(k)==0 for k in ("casterRejects","shadowRows","reducedRows","savedIndices",
+                                          "treesShadowOnly","directTreeShadowOnly","reflectedTreeShadowOnly")) and
+                direct+mirror<=faces<=2*geometry and geometry-indices>=3*rejected and
+                (geometry>indices)==(rejected>0),
+                "Unproven noncasting plant flight")
+    require(0<draws<=count<=min(sites,draws*511,geometry//3) and count==v["components"]+v["rejectedAfterSelection"] and
+            0<batches<=rows<=min(batches*511,indices//3) and storage>=64*rows and
+            shadows<=geometry and (shadows>0)==(casters>0) and faces>0 and 0<=depth<=casters<=indices and
+            depth>=3*v["shadowRows"] and (depth>0)==(v["shadowRows"]>0) and
             v["shadowRows"]==v["shadowOnly"]+v["crossShadows"] and
             v["fullShadowOnlyIndices"]==depth+v["savedIndices"] and
             max(main,other)<=casters<=main+other and max(direct,mirror)<=indices-depth<=direct+mirror and
@@ -1016,7 +1119,7 @@ def terrain_uploads(log, *, live):
     require(seen, "Missing terrain upload or viewer")
 
 
-def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False):
+def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only=False):
     # WatchDiagnostics records every active poll then renders 30 camera
     # pairs on the lobby after Leave(), including after the second cycle.
     terrain_uploads(log, live=True)
@@ -1030,6 +1133,8 @@ def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False)
     markers = ("Public ground proved=", "PILOT PLANTS ", "PILOT PLANT ROUTING ", "LANDSCAPE STATIC cube=False ",
                "PILOT CAMERA slot=3 mirror=", "PILOT CAMERA slot=0 mirror=", "PUBLIC BIND ", "LIVE DESK ", "LIVE WALKERS")
     sources = {}
+    if fresh:
+        markers += ("BLADE VIEW ",)
     if allocation_only:
         require(not fresh, "An allocation control cannot certify a fresh menu")
         markers += ("LANDSCAPE SOURCE", "LIVE DRAIN")
@@ -1055,11 +1160,17 @@ def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False)
         selection = take("PILOT PLANTS sites=")
         route = take("PILOT PLANT ROUTING ")
         packed = take("PILOT PLANTS PACKED ")
+        blades = take("BLADE VIEW ") if fresh else None
         views = take("LANDSCAPE STATIC cube=False views=")
         reflected = views.startswith("LANDSCAPE STATIC cube=False views=2 ")
         require((reflected or views.startswith("LANDSCAPE STATIC cube=False views=1 ")) and
                 route.startswith(f"PILOT PLANT ROUTING mirror={reflected} "), "Incomplete live viewer coverage")
-        rows, reflected_alone, gpu = live_plant_work(route,packed,selection,reflected,idle)
+        # Home is issued after seat zero's capture. Both endpoints have
+        # real caster requirements, including the final frame of the flight.
+        pan = (fresh and witnesses==[-1,0] and not idle and
+               row["tick"]==frames[-1]["tick"] and schedule[i+1] is not None)
+        rows, reflected_alone, gpu = live_plant_work(route,packed,selection,reflected,idle,
+                                                     flight=(blades,views) if pan else None)
         indexed += gpu
         submitted += rows
         reflected_only += int(reflected_alone)
@@ -1077,7 +1188,7 @@ def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False)
                 if not allocation_only:
                     take(f"LIVE DESK cycle={cycle} frame={frame} tick={row['tick']} pov={pov} ")
                 require(take("PUBLIC BIND ")==
-                        f"PUBLIC BIND status=bound cubes=7/7 cycle={cycle} pov={pov} survey={board} lobby=False",
+                        f"PUBLIC BIND status=bound cubes=7/7 cycle={cycle} pov={pov} survey={board} stamp={stamp} lobby=False",
                         "Missing active scene publication")
                 witnesses.append(pov)
                 if final and not allocation_only:
@@ -1091,9 +1202,9 @@ def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False)
                             break
                         waits.append(int(item[2]))
     require(witnesses==expected, "Incomplete audience or seat sequence")
-    end = re.fullmatch(r"PUBLIC BIND status=bound cubes=7/7 cycle=-1 pov=-1 survey=([A-F0-9]{8}) lobby=True",
+    end = re.fullmatch(r"PUBLIC BIND status=bound cubes=7/7 cycle=-1 pov=-1 survey=([A-F0-9]{8}) stamp=([A-F0-9]{16}) lobby=True",
                        take("PUBLIC BIND "))
-    require(end and end[1]!=board and next(events,None) is None, "Missing distinct final lobby or extra presentation")
+    require(end and end[2]!=stamp and end[1]==survey_code(end[2]) and next(events,None) is None, "Missing distinct final lobby or extra presentation")
     pairs = viewer_markers(log, mirrors)
     # A published endpoint may await instance readers after both viewer
     # markers complete. Require each positive wait and zero on the first
@@ -1118,19 +1229,19 @@ def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False)
     opened=last=-1
     surveys=[]
     probe_rows=0
-    public_scene={begin:(end[1] if row is None else board)
+    public_scene={begin:(end.group(1,2) if row is None else (board,stamp))
                   for (begin,_),row in zip(pairs,schedule,strict=True)}
     for line in log.splitlines():
         if not line.startswith(("PUBLIC ACQUIRE ","PUBLIC BOUNDS ","PUBLIC CUBE ","PUBLIC RETIRED ")):
             continue
         if state==0:
-            item=re.fullmatch(r"PUBLIC ACQUIRE frame=(\d+) slot=(\d+) edge=(\d+) survey=([A-F0-9]{8})",line)
+            item=re.fullmatch(r"PUBLIC ACQUIRE frame=(\d+) slot=(\d+) edge=(\d+) survey=([A-F0-9]{8}) stamp=([A-F0-9]{16})",line)
             require(item and int(item[2])==slot and int(item[3])==(128 if slot else 256)
                     and int(item[1]) in starts and int(item[1])>opened and int(item[1])>=last,
                     "Wrong or overlapping public probe")
             opened=int(item[1])
-            if not slot: surveys.append(item[4])
-            require(surveys[-1]==item[4]==public_scene[opened],"Mixed public reflection survey")
+            if not slot: surveys.append(item.group(4,5))
+            require(surveys[-1]==item.group(4,5)==public_scene[opened],"Mixed public reflection survey")
         elif state==1:
             item=re.fullmatch(r"PUBLIC BOUNDS frame=(\d+) rows=(\d+) batches=(\d+) indices=(\d+) "
                               r"casters=(\d+) faces=(\d+(?:,\d+){5})",line)
@@ -1153,10 +1264,11 @@ def live_desk_receipt(log, board, frames, fresh=False, *, allocation_only=False)
             require(surveys[-1]==public_scene[last],"Unretired public probe on scene change")
             slot=(slot+1)%7
         state=(state+1)%4
-    require(state==slot==0 and surveys==[board,end[1]], "Missing or unbound public reflection work")
+    require(state==slot==0 and surveys==[(board,stamp),end.group(1,2)], "Missing or unbound public reflection work")
     require(re.findall(r"^Ridge plant submissions indexed=(\d+) direct=(\d+) probes=(\d+)$",log,re.M)==
             [(str(indexed),str(submitted-indexed),str(probe_rows))],"Live viewer or probe rows did not reach the renderer")
-    return dict(pairs=len(pairs),planar=sum(mirrors),drainFrames=drains,walkerDrainFrames=walker_drains,publicSets=surveys,
+    return dict(pairs=len(pairs),planar=sum(mirrors),drainFrames=drains,walkerDrainFrames=walker_drains,publicSets=[s[0] for s in surveys],
+                publicStamps=[s[1] for s in surveys],
                 livePairs=len(frames),lobbyPairs=len(pairs)-len(frames),lobbyReflectedOnly=reflected_only,
                 directRows=submitted-indexed,indexedRows=indexed,probeRows=probe_rows)
 
@@ -1194,7 +1306,7 @@ def landscape_receipt(log, planar, digest, *, materials=False, cuts=False):
     require(not materials or digest not in MOTION, "Cannot mix motion and material treatments")
     wet = (
         CONFLUENCE,
-        "a8c58012cbc747e1bde34eca5fd0f8b8fe559b13caccbef060a7d54876132a41",
+        "f3e5d5356f9fa45283086564581f32c9cb1ecb1c8c813653d6ce5c5bc3a2825a",
         "c4f93363ad0cff28d69aa30139666feab5c304969547702eb5b274fee8cf65ea",
         "e9dbd0dab5bdcbc77acede3f41f62c73512537e550737aa7b65ef90fe86d3403",
         "29aa70cb9888576435df0b4972142fe50572e92d13da36de2cb76dec097d3a36",
@@ -1367,8 +1479,8 @@ def arc_camera(i, digest):
         # Independent surveyed heights at the two fixed command witnesses.
         # BoardLibraryChecks also measures both on the compact seed before a render.
         u = ease(1 - abs(2*i/last - 1))
-        x, y, z = -250, 21.691 + 1.092083 + (23.860 - 21.691)*u, 1064 + 8*u
-        distance, pitch, yaw = 34.992081, 37.112202, -100.144422
+        x, y, z = -583, 21.545 + 1.092083 + (37.186 - 21.545)*u, 610 + 8*u
+        distance, pitch, yaw = 34.992081, 37.112202, -10.144422
     elif digest == REVEAL:
         start = (-12, 9.301083, 300, 35, 48, -22)
         end = (130, 1.3, 389, 133, 47, -10)
@@ -1564,6 +1676,7 @@ def landscape_frames(folder, entry, record, args, intended, size, log):
                 row["build"] and row["build"] == rows[0]["build"] and row["board"] and abs(row["fov"] - 39) < .001,
                 "Unconfirmed landscape activation " + name)
         require(row["version"] == intended["version"] and
+                row.get("surveyStamp") == landscape_stamp(args.seed, args.compact) and
                 (intended["width"], intended["height"]) == landscape_board(905595137, False)[1:] and
                 (row["board"], row["mapWidth"], row["mapHeight"]) == landscape_board(args.seed, args.compact),
                 "Unexpected generated landscape")
@@ -1759,22 +1872,24 @@ def menu_roll(log, fields, contract, deployments):
     # A current label or matching camera alone cannot establish a new board.
     rows=[s for s in log.splitlines() if s.startswith("LIVE MENU ")]
     require(len(rows)==1,"Missing or ambiguous fresh menu action")
-    entry=re.fullmatch(r"LIVE MENU draws=(-?\d+),(-?\d+) starts=(\d+) board=([0-9A-F]{8}) expected=([0-9A-F]{8}) "
+    entry=re.fullmatch(r"LIVE MENU draws=(-?\d+),(-?\d+) starts=(\d+) board=([0-9A-F]{8}) stamp=([0-9A-F]{16}) "
+                       r"expected=([0-9A-F]{8}) expectedStamp=([0-9A-F]{16}) "
                        r"width=(\d+) height=(\d+) version=(\d+) rules=([0-9A-F]{8}) guard=(\d+) "
                        r"cliffs=([1-9]\d*) reaches=([1-9]\d*)",rows[0])
     require(entry, "Malformed ordinary menu receipt")
-    draws = [int(entry[1]),int(entry[2])]
+    first,second,starts,board,stamp,expected,fresh,width,height,version,rules,guard,cliffs,reaches=entry.groups()
+    draws = [int(first),int(second)]
     require(all(-(1<<31)<=d<(1<<31) for d in draws) and
             fields["seed"]==str(draws[0]&0x7fffffff) and
-            fields["starts"]==entry[3] and int(entry[3])<deployments and
-            fields["board"]==entry[4]==entry[5] and fields["rules"]==entry[9] and
-            fields["survey"]==entry[8] and
-            tuple(int(entry[i]) for i in (6,7,8,10))==
+            fields["starts"]==starts and int(starts)<deployments and
+            fields["board"]==board==expected==survey_code(stamp) and fields.get("stamp")==stamp==fresh and
+            fields["rules"]==rules and fields["survey"]==version and
+            tuple(map(int,(width,height,version,guard)))==
             tuple(contract[k] for k in ("width","height","version","guardSpeedMmPerSecond")),
             "Menu draw, deployment, actual dimensions, current survey or rules mismatch")
-    return dict(draws=draws, starts=int(entry[3]), width=int(entry[6]), height=int(entry[7]),
-                survey=int(entry[8]), board=entry[4], rules=entry[9],
-                cliffs=int(entry[11]), reaches=int(entry[12]))
+    return dict(draws=draws, starts=int(starts), width=int(width), height=int(height),
+                survey=int(version), board=board, surveyStamp=stamp, rules=rules,
+                cliffs=int(cliffs), reaches=int(reaches))
 
 
 def live_result(folder, args, player):
@@ -1782,6 +1897,7 @@ def live_result(folder, args, player):
     pairs = re.findall(r"\b(\w+)=(\S+)", "\n".join(lines))
     from workspace import unique
     fields = unique(pairs)
+    require(survey_code(fields.get("stamp")) == fields.get("board"), "Missing or inconsistent live survey stamp")
     expected = dict(pov=stops.viewpoint(args.view, bool(args.workload)), lobby=args.lobby,
                     speedTenths=args.speed, warmupTicks=args.warmup_ticks)
     ticks, warmup = args.ticks, args.warmup_ticks
@@ -1790,6 +1906,7 @@ def live_result(folder, args, player):
         expected.update({key: reference[key] for key in (
             "seed", "board", "survey", "rules", "rate", "seats", "paired", "draw", "active", "startTick",
             "firstApplied", "openingFingerprint", "sourceSha256")})
+        expected["stamp"] = reference["surveyStamp"]
         ticks = warmup = reference["endTick"]
     else:
         expected.update(west=args.west, starts=args.starts, seed=args.seed, compact=int(args.compact))
@@ -1801,7 +1918,7 @@ def live_result(folder, args, player):
     desk = allocation = None
     if hasattr(args, "allocation_only"):
         allocation_settings(args)
-        allocation = ((folder/"unity.log").read_text(errors="replace"), fields["board"])
+        allocation = ((folder/"unity.log").read_text(errors="replace"), fields["board"], fields["stamp"])
     if getattr(args,"live_desk",False):
         log=(folder/"unity.log").read_text(errors="replace")
         if fresh:
@@ -1811,8 +1928,8 @@ def live_result(folder, args, player):
             require(watch_defaults.profile(log,True)[0]==contract["localDefaults"],
                     "Live menu settings differ from sealed production defaults")
         else:
-            require(fields["board"] == landscape_board(args.seed,args.compact)[0], "Unexpected live desk survey")
-        desk = (log,fields["board"])
+            require(fields["stamp"] == landscape_stamp(args.seed,args.compact), "Unexpected live desk survey")
+        desk = (log,fields["board"],fields["stamp"])
     result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
                      frequency=int(fields["cpuTimerFrequency"]),
                      functional=short_workload(args) or desk is not None or allocation is not None,
@@ -1851,6 +1968,7 @@ def live_result(folder, args, player):
     if args.workload:
         result["workload"] = check_workload(folder, args, reference, seats, result["recordings"])
         result["activity"] = reference["activity"]
+        result["population"] = reference["population"]
         raw.extend(["workload.json", "workload.csv"])
         result["workloadKind"] = reference.get("kind", "active-roster")
         if result["workloadKind"] == "movement":
@@ -1864,6 +1982,13 @@ def live_result(folder, args, player):
     elif args.record:
         result["ordinary"] = check_ordinary(folder, args, fields, seats, result["recordings"])
         raw.append("ordinary.csv")
+        result["notes"].append("Ordinary population is measured on the verified post-clock replay.")
+    if args.record:
+        result["notes"].append("Population counts live on-map units, completed buildings and foundations once by owner. "
+                               "Housed, in transit, queued or reserved are separate. Refits are a subset of the queue. "
+                               "Replacements are new arrivals reusing vacated actor slots. Returns retain their ID. "
+                               "Actor-ticks count a body's travel, fire, economy dispatch or production progress once "
+                               "per step. Role counts can overlap. Orders and sensing alone earn no work.")
     if desk is not None:
         import watch_desk
         result["liveMemory"] = live_memory(stops.read(folder/"player-memory.jsonl"))
@@ -1880,7 +2005,7 @@ def live_result(folder, args, player):
         raw.append("player-memory.jsonl")
         for i in range(3 if fresh else args.cycles+1):
             raw.extend([f"desk-{i}.png",f"scene-{i}.png",f"desk-{i}.json"])
-    inputs = dict(board=fields["board"], rules=fields["rules"], rate=int(fields["rate"]),
+    inputs = dict(board=fields["board"], surveyStamp=fields["stamp"], rules=fields["rules"], rate=int(fields["rate"]),
                   speedTenths=args.speed, cpuTimerFrequency=int(fields["cpuTimerFrequency"]))
     if args.workload:
         inputs.update(source="workload", workloadKind=result["workloadKind"],
@@ -1913,7 +2038,7 @@ def live_result(folder, args, player):
                 raw.append(steps)
         saves = re.findall(r"^Private solo save verified id=([a-f0-9]{32}) tick=1$", log, re.M)
         require(len(saves) == 1, "Missing private solo save control")
-        result["input"] = input_receipt(log, saves[0], fields["board"], digest(HOST))
+        result["input"] = input_receipt(log, saves[0], fields["board"], fields["stamp"], digest(HOST))
         if args.verify_field_orders:
             pressure = getattr(args, "field_pressure_sha256", None)
             result["fieldOrders"] = field_receipt(log, saves[0], result["input"], (args.width, args.height), pressure)

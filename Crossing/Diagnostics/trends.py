@@ -42,6 +42,7 @@ def record(path, key):
     if (result["status"] != "passed" or result["stateHash"] != report["stateHash"]
             or audit["tick"] != result["tick"] or report["tick"] != result["tick"]):
         raise ValueError(f"Inconsistent metrics in {path}")
+    runner.survey_stamp(case)  # Pairing and cohorts use this exact board.
     data = dict(key=key, case=case, result=result, audit=audit, platform=manifest["platform"])
     if case.get("measurementVersion") != 1:
         return data

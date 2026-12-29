@@ -160,9 +160,9 @@ namespace Crossing
             // obstructs the turn before the new ship can make open water.
             var home=map.Home(seat);
             foreach(var p in sea.Beaches(seat,home.X,home.Y,dock:true))
-            foreach(int cant in new[]{0,73,-73,130,-130})
+            foreach(int yawOffset in new[]{0,73,-73,130,-130})
             {
-                int heading=(p.Heading+cant+RidgeHeading.Turn)%RidgeHeading.Turn;
+                int heading=(p.Heading+yawOffset+RidgeHeading.Turn)%RidgeHeading.Turn;
                 if(!sea.TryDock(p.X,p.Y,out var s,heading:heading) || !sea.Navigable(s.Berth.X,s.Berth.Y) ||
                    sea.Navigable(s.Exit.X,s.Exit.Y) || map.Blocked(s.Service.X,s.Service.Y)) continue;
                 int x=s.X;
@@ -200,9 +200,9 @@ namespace Crossing
             {
                 var home=map.Home(seat);
                 foreach(var p in sea.Beaches(seat,home.X,home.Y,dock:true))
-                foreach(int cant in new[]{73,-73})
+                foreach(int yawOffset in new[]{73,-73})
                 {
-                    int heading=(p.Heading+cant+RidgeHeading.Turn)%RidgeHeading.Turn;
+                    int heading=(p.Heading+yawOffset+RidgeHeading.Turn)%RidgeHeading.Turn;
                     if(!sea.TryDock(p.X,p.Y,out var s,heading:heading) ||
                        !RidgeFleet.CanLaunch(map,s,seat) || map.Blocked(s.Service.X,s.Service.Y)) continue;
                     var rally=s.At(62000);

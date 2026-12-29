@@ -148,6 +148,37 @@ namespace Crossing
             }
 
             var opening=Compare("opening");
+            // Demand every other lens from a frozen primary. In particular
+            // the public reader must not treat an upper shoal as an unused
+            // home with the same low six bits. No extra simulation needed.
+            var frozen=game.LivePublisher()(0);
+            for(int index=0;index<opening.Length;index++)
+            {
+                var direct=game.WatchReport(index-1);
+                var later=frozen.View(index-1);
+                var map=direct.Layout;
+                Require(map.SiteTotal>SeamMask.WordBits && direct.ObservedSeams==later.ObservedSeams &&
+                    direct.ObservedSeams==opening[index].ObservedSeams && direct.Remaining.SequenceEqual(later.Remaining) &&
+                    direct.SurveyTicks.SequenceEqual(later.SurveyTicks),$"Seam knowledge changed for audience {index}");
+                int last=map.SiteTotal-1;
+                if(index==0)
+                {
+                    Require(direct.Observed(last) && direct.Remaining[last]>=0,"Upper shoal withheld from full audience");
+                    continue;
+                }
+                SeatPacket(later,out var received);
+                Require(received.ObservedSeams==direct.ObservedSeams && received.Remaining.SequenceEqual(direct.Remaining),
+                    "Private seam knowledge changed in transit");
+                if(map.Site(last).Seat==direct.BankOf(direct.Seat)) continue;
+                Require(!received.Observed(last) && received.Remaining[last]<0,"Opening disclosed an unseen upper shoal");
+                // Codec-only disclosure control on a detached receiver.
+                var staged=received.ObservedSeams.With(last);
+                received.ObservedSeams=staged;
+                received.Remaining[last]=0;
+                SeatPacket(received,out var copy);
+                Require(copy.ObservedSeams==staged && copy.Observed(last) && copy.SurveyTick(last)==copy.Tick,
+                    "Private packet lost or aliased the last shoal");
+            }
             Require(opening.Skip(1).All(v=>v.Units.All(c=>c.Seat==v.Seat)),
                 "Predeployment proposal leaked through a shared sight grant");
             CommitRoster(game);
@@ -197,18 +228,19 @@ namespace Crossing
             Console.WriteLine($"PASS {count} viewers, {workers} off-thread projections, serial, direct, withheld, persistent and fatal faults, single retry, transfer and held packets");
         }
 
-        // Two starting workers, continuous fog and no fixture inputs. Shorten
-        // travel, sight and the work quote, hold daylight and omit guards.
+        // The public Watch must accept this history. Commit the real homes
+        // and march both workers under continuous fog, without fixture edits.
         private static void PublicationChecks()
         {
+            const int seed=0;
             foreach(bool compact in new[]{false,true})
             {
-                var survey=RidgeMap.Generate(ProjectSeed,compact);
-                Require(survey.SameSurvey(RidgeMap.Generate(ProjectSeed,compact)) &&
-                    !survey.SameSurvey(RidgeMap.Generate(ProjectSeed,!compact)) &&
+                var survey=RidgeMap.Generate(seed,compact);
+                Require(survey.SameSurvey(RidgeMap.Generate(seed,compact)) &&
+                    !survey.SameSurvey(RidgeMap.Generate(seed,!compact)) &&
                     survey.Coast!.Seams.Length==RidgeMap.MaxShoreSeams && survey.SpanCount==RidgeMap.MaxPassages,
                     $"Unstable or incomplete clearing survey {survey.Code}");
-                for(int bank=0;bank<RidgeMap.Banks;bank++) ClearingPublication(survey,bank);
+                for(int bank=0;bank<RidgeMap.Banks;bank++) ClearingPublication(survey,bank,seed);
             }
         }
 
@@ -235,30 +267,41 @@ namespace Crossing
 
         // Use the face of a real body in a compound stand. A bounding
         // rectangle can put the witness in open ground or an internal seam.
-        private static void ClearingPublication(RidgeMap survey,int bank)
+        private static void ClearingPublication(RidgeMap survey,int bank,int seed)
         {
             int seat=1-bank;
             var cfg=CapacityRules(("fellTicks",6),("weatherTicks",0),("speedPercent",200),
                 ("Worker.speedMm",1500),("startingWorkers",1),("startingGuards",0),("sightPercent",70));
             var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey);
-            using var record=Scenario.Record(d,120,30,watch:true,seed:ProjectSeed);
             int hand=Own(d,bank,Hull.Worker).Id, observer=Own(d,seat,Hull.Worker).Id;
             var ownStart=d.View(bank);
             var otherStart=d.View(seat);
             (int Id,int X,int Y,int Face) SelectStand()
             {
-                for(int i=survey.GroveCount-1;i>=0;i--)
+                // Prefer a shared approach, rather than assuming the last
+                // stand can be reached from both ends of a large survey.
+                var a=Actor(d,bank,hand);
+                var b=Actor(d,seat,observer);
+                long Reach(int i)
+                {
+                    var point=CuttingBody(survey,RidgeFeature.Grove(bank,i));
+                    long Dist(Contact u)=>Math.Abs(u.X-point.X)+Math.Abs(u.Y-point.Y);
+                    return Math.Max(Dist(a),Dist(b));
+                }
+                foreach(int i in Enumerable.Range(0,survey.GroveCount).OrderBy(Reach))
                 {
                     int feature=RidgeFeature.Grove(bank,i);
                     var body=CuttingBody(survey,feature);
                     int face=body.Y+body.Depth;
                     var map=ownStart.Layout;
-                    if(!RidgeHomestead.CanPlaceCrew(ownStart,hand,body.X,face+2100) ||
-                        !RidgeHomestead.CanPlaceCrew(otherStart,observer,body.X,face+6500) ||
+                    if(!RidgeConvoy.Fits(map,Hull.Worker,body.X,face+2100) ||
+                        !RidgeConvoy.Fits(otherStart.Layout,Hull.Worker,body.X,face+6500) ||
                         !RidgeConvoy.Clear(map,Hull.Worker,body.X,face+RidgeSite.Access,body.X,face+20000) ||
                         !RidgeConvoy.Clear(otherStart.Layout,Hull.Worker,body.X,face+5500,body.X,face+20000) ||
                         !map.FireLine(body.X,face+5500,body.X,face+1) ||
-                        map.WithClearings(1UL<<feature).Blocked(body.X,body.Y)) continue;
+                        map.WithClearings(1UL<<feature).Blocked(body.X,body.Y) ||
+                        Duel.FieldRoute(a.X,a.Y,body.X,face+RidgeSite.Access,map)==null ||
+                        Duel.FieldRoute(b.X,b.Y,body.X,face+5500,otherStart.Layout)==null) continue;
                     return (feature,body.X,body.Y,face);
                 }
                 throw new InvalidOperationException($"No exposed clearing and retreat on {survey.Code} bank {bank}");
@@ -269,8 +312,6 @@ namespace Crossing
             var edge=Outside(RidgeSite.Access);
             var near=Outside(5500);
             var far=Outside(20000);
-            PlaceBridgeCrew(d,bank,hand,g.X,g.Face+2100);
-            PlaceBridgeCrew(d,seat,observer,g.X,g.Face+6500);
             CapacityStart(d);
             var label=$"{survey.Code} bank {bank} grove {id} worker {hand} observer {observer}";
             var stops=new List<(string Name,int Tick,int Applied,bool Cut,byte[] Owner,byte[] Rival,string Hash)>();
@@ -281,10 +322,18 @@ namespace Crossing
                     view.Layout.ClearedMask==(open?1UL<<id:0) && view.Layout.Blocked(g.X,g.Y)!=open,
                     $"Grove publication {label} at {at}, tick {view.Tick}");
             }
+            // Start the paired replay at first contact, after both live
+            // marches. Every later order, including the hidden cut, is recorded.
+            March(d,bank,hand,edge);
+            March(d,seat,observer,near);
+            Arrive(near);
+            using var record=Scenario.Record(d,120,30,watch:true,seed:seed);
+            var ownerStream=new SeatReceiver();
+            var rivalStream=new SeatReceiver();
             void Stop(string name,bool contact,bool cut)
             {
-                var owner=SeatPacket(d.View(bank),out var own);
-                var rival=SeatPacket(d.View(seat),out var other);
+                var owner=ownerStream.ReadSnapshot(d.View(bank),out var own);
+                var rival=rivalStream.ReadSnapshot(d.View(seat),out var other);
                 Ground(own,true,cut,name);
                 Ground(other,contact,contact && cut,name);
                 Require(other.Config.Fog && other.Units.Any(u=>u.Id==hand)==contact &&
@@ -293,12 +342,10 @@ namespace Crossing
             }
             void Arrive((int X,int Y) point)
             {
-                Until(d,200*Duel.Rate,()=>d.Tick%15==0 && At(Actor(d,seat,observer),point) &&
+                int travel=Math.Max(OrderedTravelTicks(d,seat,observer,point),OrderedTravelTicks(d,bank,hand,edge));
+                Until(d,travel+200*Duel.Rate,()=>d.Tick%15==0 && At(Actor(d,seat,observer),point) &&
                     At(Actor(d,bank,hand),edge),$"Missing worker rendezvous {label} at {point}");
             }
-            March(d,bank,hand,edge);
-            March(d,seat,observer,near);
-            Arrive(near);
             Stop("contact",true,false);
             March(d,seat,observer,far);
             Arrive(far);
@@ -340,7 +387,7 @@ namespace Crossing
 
             var bytes=record.Capture().Encode();
             var history=RecordedMatch.Decode(bytes,d.Scale,cfg);
-            Require(!history.Staged && history.Seed==ProjectSeed &&
+            Require(!history.Staged && history.Seed==seed &&
                 history.Fork(history.StartTick,0).View(0).Layout.SameSurvey(survey) &&
                 history.FinalFingerprint==stops[^1].Hash,$"Played history {label}");
             history.Verify();

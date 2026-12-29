@@ -47,7 +47,10 @@ namespace Crossing
             carrier.Returning=false;
         }
 
-        // A fresh claim needs current sight. A stopped loaded boat can
+        private bool SkimKnown(int seat,int node) => layout.Active(Config,node) &&
+            ReportedSeam(seat,node,false,false,out bool measured)>0 && measured;
+
+        // A fresh claim needs a current survey. A stopped loaded boat can
         // always resume its return, even when its source is now closed.
         private bool Skim(Unit boat,int node)
         {
@@ -55,7 +58,7 @@ namespace Crossing
             if(boat.NodeId==node) return true;
             var site=layout.Site(node);
             bool loaded=boat.Cargo>0;
-            bool known=layout.Active(Config,node) && RidgeVisible(boat.Seat,site.X,site.Y) && remaining[node]>0;
+            bool known=SkimKnown(boat.Seat,node);
             if(!known && !(loaded && boat.LoadNode==node)) return false;
             if(!loaded && !RidgeRoute(boat,site.X,site.Y)) return false;
             ReleaseTask(boat);
@@ -210,7 +213,7 @@ namespace Crossing
                 boat.Standby=Standby.Ready;
                 var source=layout.Site(node);
                 if(boat.DropOnly || !layout.Active(Config,node) ||
-                   remaining[node]==0 && RidgeVisible(boat.Seat,source.X,source.Y) ||
+                   SeamExhausted(boat.Seat,node) ||
                    !RidgeRoute(boat,source.X,source.Y))
                 {
                     ReleaseTask(boat);
@@ -220,8 +223,7 @@ namespace Crossing
                 return;
             }
             var p=layout.Site(node);
-            if(!layout.Active(Config,node) ||
-               remaining[node]==0 && RidgeVisible(boat.Seat,p.X,p.Y))
+            if(!layout.Active(Config,node) || SeamExhausted(boat.Seat,node))
             {
                 RidgeStop(boat);
                 ReleaseTask(boat);

@@ -530,6 +530,57 @@ namespace Crossing
             }
         }
 
+        // A prospect is a public search tile, never a deposit or a hit target.
+        // Discard it on discovery, including a dated or depleted reading.
+        internal static bool InsetProspect(DuelView view,int id,Rect box,out Vector2 point)
+        {
+            point=default;
+            if(!view.Player(view.Seat) || view.KnownSeam(id) || !view.TryProspect(id,out var area)) return false;
+            point=InsetPoint(view.Layout,box,area.X,area.Y);
+            return true;
+        }
+
+        // A spaced ellipsis stays distinct from a contact, resource or route.
+        // Snap the whole mark in device pixels so the gaps survive small HUDs.
+        internal static Rect ProspectDots(Rect pixels,Vector2 point,float scale)
+        {
+            float dot=Mathf.Max(1,Mathf.Round(1.25f*scale));
+            float width=5*dot;
+            if(pixels.width<width || pixels.height<dot) return default;
+            return new Rect(Mathf.Clamp(Mathf.Round(point.x*scale-width*.5f),pixels.x,pixels.xMax-width),
+                Mathf.Clamp(Mathf.Round(point.y*scale-dot*.5f),pixels.y,pixels.yMax-dot),width,dot);
+        }
+
+        private bool InsetProspects(DuelView view,Rect box,Rect pixels,bool large)
+        {
+            bool any=false;
+            float scale=Scale;
+            Color tint=hudSettings.HighContrast ? White : new Color32(116,146,157,255);
+            for(int i=0;i<view.Layout.SiteTotal;i++)
+            {
+                if(!InsetProspect(view,i,box,out var point)) continue;
+                if(large)
+                {
+                    const int size=14;
+                    point.x=Mathf.Clamp(point.x,box.x+size/2f,box.xMax-size/2f);
+                    point.y=Mathf.Clamp(point.y,box.y+size/2f,box.yMax-size/2f);
+                    var marker=Center(point,size);
+                    ui.Fill(marker,Ink);
+                    ui.Fit(marker,"?",size,Quiet,true,TextAnchor.MiddleCenter,minimum:10);
+                    insetNotes.Add(marker);
+                }
+                else
+                {
+                    var dots=ProspectDots(pixels,point,scale);
+                    if(dots.height==0) continue;
+                    for(int j=0;j<3;j++)
+                        ui.FillPixels(new Rect(dots.x+2*j*dots.height,dots.y,dots.height,dots.height),tint);
+                }
+                any=true;
+            }
+            return any;
+        }
+
         private void InsetOre(Vector2 at,bool rare,float size,Color tint,bool observed)
         {
             // The diamond repeats the rare-material silhouette on the stock
@@ -765,9 +816,7 @@ namespace Crossing
                 var point = InsetTarget(view.Layout,box,ui.PressPoint);
                 ridge.CameraPath.SurveyFocus(point.x,point.y);
             },survey);
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             if(ui.LayoutOnly) return null;
-#endif
             // Keep the seat mask, icons and camera independent of the land
             // opacity. Unknown cells stay concealed even on a faint survey.
             var pixels=ui.Actual(box);
@@ -775,14 +824,33 @@ namespace Crossing
             GUI.color=new Color(prior.r,prior.g,prior.b,prior.a*backing.a);
             GUI.DrawTexture(pixels,insetLand!);
             GUI.color=prior;
+            insetNotes.Begin(box,Scale);
+            // Fixed tributary decks belong to the survey. Draw below the
+            // seat mask and keep the existing field click target intact.
+            foreach(ref readonly var deck in map.TidalSpans)
+            {
+                // The public crossing is drawn once from this seat's report,
+                // including both surviving ends after an observed breach.
+                if (map.UpstreamSection(deck)) continue;
+                var from=InsetPoint(map,box,deck.X,deck.Y);
+                var to=InsetPoint(map,box,deck.TX,deck.TY);
+                float across=deck.X==deck.TX ? box.width/(2*map.Margin) : box.height/(map.Bottom-map.Top);
+                float thickness=Mathf.Max(2,2*deck.HalfWidth*across);
+                Line(from,to,SurveyRoad,thickness);
+                float half=thickness*.5f;
+                insetNotes.Add(Rect.MinMaxRect(Mathf.Min(from.x,to.x)-half,Mathf.Min(from.y,to.y)-half,
+                    Mathf.Max(from.x,to.x)+half,Mathf.Max(from.y,to.y)+half));
+            }
             bool fog=!v.PublicAudience && v.Config.Fog;
             bool covered=ridge!.Survey.DrawOverlay(v,pixels);
             if(!covered && fog) ui.Fill(box,RidgeShroud.Unknown);
+            // Keep indications beneath tactical information. Only the larger
+            // map reserves room for individual search labels.
+            bool prospect=InsetProspects(v,box,pixels,large);
             int metres=SurveyInterval(map,box);
             float pitch=SurveyGrid(map,box,metres);
             InsetView(map,box);
             ui.EdgePixels(pixels,Hair,1);
-            insetNotes.Begin(box,Scale);
             var focus=InsetWorld(map,box,ridge.CameraPath.SurveyCentre);
             focus.x=Mathf.Clamp(focus.x,box.x+1,box.xMax-1);
             focus.y=Mathf.Clamp(focus.y,box.y+1,box.yMax-1);
@@ -793,38 +861,25 @@ namespace Crossing
             for (int i=0;i<v.Passages.Length;i++)
             {
                 var span = v.Passages[i];
-                if(map.FreePlacement)
+                bool pending=span.Builder>0 && (span.Side==v.Seat || span.Seen);
+                if(!span.Built && !pending && (!planning || PlannedEngineer(i)==0)) continue;
+                var (west,east)=ReportedSpan(v,i);
+                var from=InsetPoint(map,box,map.BridgeAnchor(i,0).X,west);
+                var to=InsetPoint(map,box,map.BridgeAnchor(i,1).X,map.FreePlacement ? east : west);
+                float thickness=Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
+                insetNotes.Add(Rect.MinMaxRect(from.x,Mathf.Min(from.y,to.y)-thickness,
+                    to.x,Mathf.Max(from.y,to.y)+thickness));
+                var ink=span.Warning>0 ? Amber : span.Seen ? White : Quiet;
+                if(span.Open) Line(from,to,ink,thickness);
+                else
                 {
-                    bool pending=span.Builder>0 && (span.Side==v.Seat || span.Seen);
-                    if(!span.Built && !pending && (!planning || PlannedEngineer(i)==0)) continue;
-                    var (west,east)=ReportedSpan(v,i);
-                    var from=InsetPoint(map,box,OriginX-Bank,west);
-                    var to=InsetPoint(map,box,OriginX+Bank,east);
-                    float thickness=Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
-                    insetNotes.Add(Rect.MinMaxRect(from.x,Mathf.Min(from.y,to.y)-thickness,
-                        to.x,Mathf.Max(from.y,to.y)+thickness));
-                    var ink=span.Warning>0 ? Amber : span.Seen ? White : Quiet;
-                    if(span.Open) Line(from,to,ink,thickness);
-                    else
-                    {
-                        Line(from,Vector2.Lerp(from,to,.23f),ink,thickness);
-                        Line(to,Vector2.Lerp(to,from,.23f),ink,thickness);
-                    }
-                    continue;
-                }
-                int y = ReportedBridgeY(v,i);
-                Vector2 a = InsetPoint(map,box,OriginX-Bank,y);
-                Vector2 b = InsetPoint(map,box,OriginX+Bank,y);
-                Color tint = span.Warning>0 ? Amber : span.Seen ? White : Quiet;
-                float h = Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
-                float stub = (b.x-a.x)*.23f;
-                insetNotes.Add(new Rect(a.x,a.y-h*.5f,b.x-a.x,h));
-                if (span.Open)
-                    ui.Fill(new Rect(a.x,a.y-h*.5f,b.x-a.x,h),tint);
-                else if (span.Built || span.Builder>0)
-                {
-                    ui.Fill(new Rect(a.x,a.y-h*.5f,stub,h),tint);
-                    ui.Fill(new Rect(b.x-stub,a.y-h*.5f,stub,h),tint);
+                    // Keep the surveyed gap, enlarged only when too small
+                    // to read at chart scale. Leave both ends visible.
+                    float gap=(float)RidgeMap.GapHalf(i)/map.SpanHalfLength(i);
+                    float length=(to-from).magnitude;
+                    float stub=.5f*(1-Mathf.Max(gap,Mathf.Min(.5f,thickness/Mathf.Max(1,length))));
+                    Line(from,Vector2.Lerp(from,to,stub),ink,thickness);
+                    Line(to,Vector2.Lerp(to,from,stub),ink,thickness);
                 }
             }
             // Only fixed lanes have public end markings. A movable works
@@ -858,7 +913,7 @@ namespace Crossing
             }
             for (int i=0;i<map.SiteTotal;i++)
             {
-                if (!RidgeSelection.KnownNode(v,i) || v.Remaining[i]==0) continue;
+                if (!v.KnownSeam(i) || v.Remaining[i]==0) continue;
                 var site = map.Site(i);
                 var at = InsetPoint(map,box,site.X,site.Y);
                 insetNotes.Add(Center(at,10));
@@ -909,6 +964,8 @@ namespace Crossing
             DrawIncidentMarks(v,box);
             InsetAim(box,focus);
             if(!hover) return null;
+            if(prospect) return large ? $"{visibility}   ·   ? marks a search area. Click to look." :
+                $"{visibility}   ·   Dots mark search areas. Click to look.";
             return covered && fog ? $"{visibility}   ·   Click to look. Broken outlines mark last sightings." :
                 $"{visibility}   ·   Click to look.";
         }

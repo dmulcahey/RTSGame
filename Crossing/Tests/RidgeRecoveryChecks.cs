@@ -82,6 +82,15 @@ namespace Crossing
                 "Next repair pulse did not use the revised terms");
         }
 
+        // Only the initial exchange is staged. Check real terrain and bodies
+        // after both headquarters have committed. Subsequent moves, combat,
+        // service, reporting and the economy all run on the match clock.
+        private static void ServiceStand(Duel d,int id,int x,int y)
+        {
+            Require(d.BothReady && d.OpenForStage(id,x,y),$"Blocked service stand for {id} at {x},{y}");
+            d.KnowledgePose(id,x,y);
+        }
+
         private static void RidgeLeadService()
         {
             // Keep both hulls visible to both seats. Seeing the patient's HP
@@ -92,12 +101,10 @@ namespace Crossing
             int lead = Own(d, 0, Hull.Lead).Id, rival = Own(d, 1, Hull.Lead).Id;
             int worker = Own(d, 0, Hull.Worker).Id;
             int row = d.View(0).Layout.MainY;
-            // Deploy the service party through the desk. Their HQs may be
-            // kilometres away from the exchange on the open span.
-            PlaceBridgeCrew(d, 0, lead, -8000, row);
-            PlaceBridgeCrew(d, 1, rival, 20000, row);
-            PlaceBridgeCrew(d, 0, worker, -12000, row);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Lead repair deployment");
+            ServiceStand(d,lead,-8000,row);
+            ServiceStand(d,rival,20000,row);
+            ServiceStand(d,worker,-12000,row);
             March(d, 0, lead, (-1000, row));
             March(d, 1, rival, (13000, row));
             Until(d, 5400, () => At(Actor(d, 0, lead), (-1000, row)) &&
@@ -187,8 +194,8 @@ namespace Crossing
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
             // Place both patrols near the pickup so the loaded worker can
             // take over service without an unrelated cross-map march.
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Patrol deployment");
             var view = d.View(0);
-            var rival = d.View(1);
             var field = view.Layout;
             var ore = field.Alloy(0);
             int left = Own(d, 0, Hull.Patrol).Id, right = Own(d, 1, Hull.Patrol).Id;
@@ -199,15 +206,14 @@ namespace Crossing
                         from k in Enumerable.Range(-steps, 2 * steps + 1).OrderBy(Math.Abs)
                         let p = (X: ore.X + side * RidgeLayout.Bank, Y: ore.Y + k * RidgeMap.ReliefPitch)
                         let q = (X: p.X + side * 2 * stretch, Y: p.Y)
-                        where RidgeHomestead.CanPlaceCrew(view, left, p.X, p.Y) &&
-                              RidgeHomestead.CanPlaceCrew(rival, right, q.X, q.Y) &&
+                        where d.OpenForStage(left,p.X,p.Y) &&
+                              d.OpenForStage(right,q.X,q.Y) &&
                               RidgeConvoy.Clear(field, Hull.Patrol, p.X, p.Y, q.X, q.Y) &&
                               RidgeConvoy.Fits(field, Hull.Patrol, p.X, p.Y - departure)
                         select (p, q, side)).FirstOrDefault();
             Require(lane.side != 0, $"No patrol exchange beside the pickup on {field.Code}");
-            PlaceBridgeCrew(d, 0, left, lane.p.X, lane.p.Y);
-            PlaceBridgeCrew(d, 1, right, lane.q.X, lane.q.Y);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Patrol deployment");
+            ServiceStand(d,left,lane.p.X,lane.p.Y);
+            ServiceStand(d,right,lane.q.X,lane.q.Y);
             int worker = Own(d, 0, Hull.Worker).Id;
             int other = d.View(0).Units.First(c => c.Kind == Hull.Worker && c.Id != worker).Id;
             Require(!d.Apply(0, new Directive(Maneuver.Repair, worker, worker)) &&
@@ -246,13 +252,13 @@ namespace Crossing
             Advance(d, 2 * d.Config.RepairTicks);
             Require(d.View(0).Stock == stock, "Stop did not end repair spending");
 
-            var strike = OpenNearBypass(Preset((1, 40), (9, 200), (70, 0), (80, 0), (97, 0)), solo: true);
-            var west = strike.View(0).Layout.Approach(1, 0);
-            var east = strike.View(0).Layout.Approach(1, 1);
+            var strike = OpenUpstream(Preset((1, 40), (9, 200), (70, 0), (80, 0), (97, 0)), solo: true);
+            var west = strike.View(0).Layout.Approach(RidgeMap.Upstream, 0);
+            var east = strike.View(0).Layout.Approach(RidgeMap.Upstream, 1);
             int heavy = RecruitHeavy(strike, 0), hq = Own(strike, 1, Hull.Base).Id;
             Until(strike, OrderedTravelTicks(strike, 0, heavy, west) + 1000, () => At(Actor(strike, 0, heavy), west), "Repair attacker rally");
             March(strike, 0, heavy, east);
-            Until(strike, 1700, () => At(Actor(strike, 0, heavy), east), "Repair attacker approach");
+            Until(strike, OrderedTravelTicks(strike, 0, heavy, east) + 1000, () => At(Actor(strike, 0, heavy), east), "Repair attacker approach");
             ApproachHQ(strike, 0, heavy);
             Order(strike, 0, Maneuver.Attack, heavy, hq);
             Until(strike, 600, () => Actor(strike, 1, hq).Health < strike.Config.Hits(Hull.Base),

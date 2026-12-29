@@ -51,7 +51,7 @@ namespace Crossing
             right=Mathf.Max(right,Mathf.Abs(centre.x)+Mathf.Abs(axis.x)+3*halfWidth);
         }
 
-        internal void Gather(Transform[] sections)
+        internal void Gather(Transform[] sections,float extension=0)
         {
             for(int i=0;i<sections.Length;)
             {
@@ -66,7 +66,12 @@ namespace Crossing
                       rotation.Equals(sections[i].rotation) && scale.Equals(sections[i].lossyScale)) i++;
                 var centre=(first.position+sections[i-1].position)*.5f;
                 float halfLength=(i-start)*ValleyCollapse.HalfSteel/ValleyCollapse.Sections;
-                Add(centre,first.right*(halfLength*scale.x),ValleyWorks.PanelWidth*.5f*scale.z);
+                // The upstream approaches are permanently seated, even
+                // after a centre break. Join each one to its own outer bay.
+                float west=start==0 ? extension : 0, east=i==sections.Length ? extension : 0;
+                var along=first.right*scale.x;
+                centre+=along*((east-west)*.5f);
+                Add(centre,along*(halfLength+(east+west)*.5f),ValleyWorks.PanelWidth*.5f*scale.z);
             }
         }
 

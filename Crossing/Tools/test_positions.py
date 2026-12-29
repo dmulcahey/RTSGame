@@ -23,8 +23,9 @@ class PositionTests(unittest.TestCase):
         self.stop = dict(Tick=12, Applied=6, RestoredTick=10, fingerprint='F'*64,
                          cursor=dict(tick=12, first=5, last=7, inputs=1, applied=6, pov=0, rules='12345678',
                                      sourceSha256=p.sha(self.match), actors={'unit': dict(id=7, seat=0)}),
-                         observations=dict(Paused=True, Tick=12),
+                         observations=dict(Paused=True, Tick=12, BoardCode='88888888', SurveyStamp='0123456789ABCDEF'),
                          original=dict(Staged=False, CanWatch=False, StartTick=10, EndTick=12, InputCount=7,
+                                       BoardCode='88888888', SurveyStamp='0123456789ABCDEF',
                                        paired=True, SeatCount=p.stops.participant_limits()[0], participants=None))
         self.pin(self.stop)
 
@@ -97,6 +98,25 @@ class PositionTests(unittest.TestCase):
         self.assertEqual(batch['expected'], ['hidden'])
         self.assertEqual(batch['cases'][0]['sequence'], str(self.record.resolve()))
 
+    def test_changed_survey_rejected_even_with_the_same_board_code(self):
+        for field in ('original', 'observations'):
+            for stamp in (None, 1, '01234567', 'X123456789ABCDEF', '0123456689ABCDEE'):
+                altered = copy.deepcopy(self.stop)
+                altered[field]['SurveyStamp'] = stamp
+                self.pin(altered)
+                with self.subTest(field=field, stamp=stamp), self.assertRaisesRegex(ValueError, 'survey'):
+                    self.rows()
+        # Two internally consistent receipts for the same recording must agree.
+        altered = copy.deepcopy(self.stop)
+        altered['original']['SurveyStamp'] = altered['observations']['SurveyStamp'] = '0123456689ABCDEE'
+        self.pin(self.stop)
+        first = self.item.copy()
+        self.record = self.root / 'other.json'
+        self.pin(altered)
+        other = dict(self.item, key='second', receipt=self.record.name)
+        with self.assertRaisesRegex(ValueError, 'Conflicting surveys'):
+            self.rows(first, other)
+
     def test_new_replay_must_match_even_a_well_formed_replacement(self):
         row, = self.rows()
         p.compare(row, self.stop)
@@ -104,7 +124,7 @@ class PositionTests(unittest.TestCase):
                         dict(cursor=dict(self.stop['cursor'], applied=7, inputs=2)),
                         dict(original=dict(self.stop['original'], Staged=True)),
                         dict(cursor=dict(self.stop['cursor'], rules='87654321')),
-                        dict(observations=dict(Paused=False, Tick=12))):
+                        dict(observations=dict(self.stop['observations'], Paused=False))):
             with self.assertRaisesRegex(ValueError, 'changed replay position'):
                 p.compare(row, dict(self.stop, **invalid))
 
@@ -143,7 +163,7 @@ class PositionTests(unittest.TestCase):
 
     def test_trajectory_and_cursor_both_required(self):
         row, = self.rows()
-        row['original'].update(Seed=None, BoardCode='fixed')
+        row['original'].update(Seed=None, BoardCode='88888888')
         clip = copy.deepcopy(row)
         clip['original'].update(StartTick=12, InputCount=1)
         clip['cursor'].update(first=0, last=1, applied=1, sourceSha256='c'*64)
@@ -158,6 +178,7 @@ class PositionTests(unittest.TestCase):
                 p.equivalent(row, clip, before, dict(after, outputs=dict(outputs, **delta)), 12)
         for delta in (dict(authority='6'*64), dict(paused=False),
                       dict(cursor=dict(clip['cursor'], inputs=2)), dict(cursor=dict(clip['cursor'], pov=1)),
+                      dict(original=dict(clip['original'], SurveyStamp='0123456689ABCDEE')),
                       dict(original=dict(clip['original'], Staged=True)), dict(original=dict(clip['original'], Seed=1))):
             with self.assertRaisesRegex(ValueError, 'boundary'):
                 p.equivalent(row, dict(clip, **delta), before, after, 12)
@@ -191,11 +212,11 @@ class PositionTests(unittest.TestCase):
                     inspected=7, selected=[7], expectation='Actor', flight=[dict(viewer=0)],
                     contacts=[dict(id=7, seat=0, kind='Worker', x=90, y=60, health=15),
                               dict(id=8, seat=1, kind='Heavy', x=92, y=61, health=200)])
-        steps = dict(version=2, perspective=0, tick=12, applied=6, actors={'subject': dict(id=7, seat=0)},
+        steps = dict(version=3, perspective=0, tick=12, applied=6, actors={'subject': dict(id=7, seat=0)},
                      steps=[dict(expect=attrs), dict(order={'action':'Pause'})])
         cursor, report = p.issue_opening(note, steps)
         self.assertEqual(cursor, dict(pov=0, tick=12, applied=6, actors={'subject': dict(id=7)}))
-        self.assertEqual(report['version'], 2)
+        self.assertEqual(report['version'], 3)
         self.assertEqual(len(report['steps']), 1)
         self.assertEqual(report['steps'][0]['expect']['count.*.*'], 2)
         self.assertEqual(report['steps'][0]['expect']['u8.Health'], 200)
@@ -220,7 +241,8 @@ class PositionTests(unittest.TestCase):
                       dict(expectation='None'), dict(inputs=7), dict(stock={'ge':0})):
             with self.assertRaises(ValueError):
                 p.issue_opening(dict(note, **delta), steps)
-        for bad in (None, dict(steps, version=1), dict(steps, applied=5), dict(steps, perspective=1), dict(steps, tick=13),
+        for bad in (None, dict(steps, version=2), dict(steps, version=4),
+                    dict(steps, applied=5), dict(steps, perspective=1), dict(steps, tick=13),
                     dict(steps, actors={'subject': dict(id=8, seat=1)}), dict(steps, steps=[]),
                     dict(steps, steps=[dict(expect={**attrs, 'subject.Health':16})])):
             with self.assertRaises(ValueError):
@@ -264,16 +286,23 @@ class PositionTests(unittest.TestCase):
         self.match.rename(self.root / 'match.rcm')
         note, steps = self.root / 'issue.json', self.root / 'steps.json'
         self.stop['cursor'].update(last=6, actors={'subject':dict(id=7, seat=0)})
-        self.stop['original'].update(arena='Ridge', Seed=None, BoardCode='fixed', InputCount=6,
+        self.stop['original'].update(arena='Ridge', Seed=None, BoardCode='88888888', InputCount=6,
                                      FinalFingerprint=self.stop['fingerprint'], CanWatch=True)
         self.pin(self.stop)
         note.write_text(json.dumps(dict(replay=True, inspected=7, selected=[7], tick=12, applied=6, inputs=1,
                                         viewer=0, contacts=[dict(id=7, seat=0)],
-                                        checkpoint=10, board='fixed', rules='12345678', paused=True,
+                                        checkpoint=10, board='88888888', surveyStamp=self.stop['original']['SurveyStamp'],
+                                        rules='12345678', paused=True,
                                         hasSeed=False, seed=0, finalFingerprint=self.stop['fingerprint'],
                                         sourceSha256=self.stop['cursor']['sourceSha256'])))
         row = dict(self.item, replay='match.rcm', capture=p.issue_files(self.root))
         self.rows(row)
+        original = note.read_bytes()
+        # A changed survey can share the eight-digit display code.
+        note.write_text(json.dumps(dict(json.loads(original), surveyStamp='0123456689ABCDEE')))
+        with self.assertRaisesRegex(ValueError, 'authoritative replay'):
+            self.rows(dict(row, capture=p.issue_files(self.root)))
+        note.write_bytes(original)
         steps.write_bytes(b'{}')
         with self.assertRaisesRegex(ValueError, 'Changed issue'):
             self.rows(row)

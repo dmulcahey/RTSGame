@@ -21,6 +21,14 @@ namespace Crossing
         // very steep missed shots at most one diameter of that envelope
         // in 3D travel. A steeper bore cannot acquire an unlimited tail.
         private static long Travel(int reach) => 2L*reach;
+        // The permitted horizontal station range can admit a point above
+        // the 3D travel envelope. The round starts at the fitted muzzle.
+        internal bool AimInTravel(int reach,int x,int y,int z)
+        {
+            long dx=(long)x-Ray.X,dy=(long)y-Ray.Y,dz=(long)z-Ray.Z,limit=Travel(reach);
+            return Math.Abs(dz)<=limit && dx*dx+dy*dy+dz*dz<=limit*limit;
+        }
+
         internal static int LongestLife => checked((int)((Travel(RidgeConfig.MaximumGuardReach)*
             Duel.Rate+Duel.GuardProjectileSpeed.Min-1)/Duel.GuardProjectileSpeed.Min));
 

@@ -496,6 +496,66 @@ namespace Crossing.Editor
             Check(faster,new FieldHud.HudTarget(RidgeWatch.Scale+1,1),false);
         }
 
+        // A third participant on bank zero and a swapped first seat.
+        // Stage disclosure transitions only. Exercise the real advice,
+        // preview and revalidation paths with the same report.
+        private static void OpeningResources()
+        {
+            var roster=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,1),
+                new RidgeParticipant(1,1,Side.FarShore,RidgeController.Human,0),
+                new RidgeParticipant(2,2,Side.Custodians,RidgeController.Human,0));
+            var map=RidgeMap.Reference;
+            foreach(int seat in new[]{0,2})
+            {
+                int bank=seat==0 ? 1 : 0;
+                int pad=RidgeLayout.Candidate(bank,0),home=RidgeLayout.HomeNode(pad);
+                var amounts=new int[map.SiteTotal];
+                var dates=new int[map.SiteTotal];
+                Array.Fill(amounts,-1);
+                Array.Fill(dates,-1);
+                var v=new DuelView { Map=Arena.Ridge,Layout=map,Seat=seat,Tick=9,HomePad=pad,
+                    Units=new[]{new Contact { Id=1,Seat=seat,Kind=Hull.Worker,Health=1 },
+                        new Contact { Id=2,Seat=seat,Kind=Hull.Base,Health=1 }} }.WithRoster(roster);
+                void Publish() { v.Remaining=amounts; v.SurveyTicks=dates; }
+                var crew=new[]{1};
+                var hq=new[]{2};
+                RidgeOrders.Order Offer(int[] ids,int id) =>
+                    RidgeOrders.Resolve(v,ids,new RidgeSelection.Target(RidgeSelection.Subject.Node,id));
+                amounts[home]=1;
+                Publish();
+                Require(DuelDesk.OpeningAlloy(v)==home && Offer(crew,home).Allowed &&
+                    Offer(hq,home).Action==Maneuver.RallyNode,"undisclosed home advice");
+                int next=-1;
+                for(int i=0;i<map.DrySites;i++)
+                {
+                    var site=map.Site(i);
+                    if(site.Seat==bank && site.Type!=0 && !map.CoastNode(i) &&
+                        !RidgeLayout.IsRare(site.Type) && map.Active(v.Config,i)) { next=i; break; }
+                }
+                Require(next>=0,"missing eligible inland seam");
+                amounts[home]=0;
+                dates[home]=v.Tick;
+                Publish();
+                Require(DuelDesk.OpeningAlloy(v)==-1 && !Offer(crew,next).Allowed &&
+                    !Offer(hq,next).Allowed,"unseen reserve offered");
+                dates[next]=v.Tick-2;
+                Publish();
+                Require(v.KnownSeam(next) && v.SurveyTick(next)==-1 && !Offer(crew,next).Allowed &&
+                    !Offer(hq,next).Allowed && DuelDesk.OpeningAlloy(v)==-1,"distant discovery authorized extraction");
+                amounts[next]=1;
+                Publish();
+                var order=Offer(crew,next);
+                Require(DuelDesk.OpeningAlloy(v)==next && order.Allowed && order.Action==Maneuver.Gather &&
+                    Offer(hq,next).Action==Maneuver.RallyNode,"known local fallback lost on a swapped bank");
+                amounts[next]=-1;
+                dates[next]=-1;
+                Publish();
+                Require(RidgeOrders.Issue(v,crew,order,_=>throw new InvalidOperationException("Hidden order issued"))==0,
+                    "stale disclosure authorized an order");
+            }
+        }
+
         // Movement and bright terrain can wash out a price. Check the
         // native bounds and focus clearance here, and paint in Watch.
         private static void ProductionOffers()
@@ -840,6 +900,7 @@ namespace Crossing.Editor
             RepaintedChoices();
             RepaintedSettings();
             ProductionOffers();
+            OpeningResources();
             var input=new RidgeInputAcquisition();
             var edge=new RidgeInputAcquisition.Edge(1,4,default,0,1,Button.None,Button.Right,Chord.None,0);
             Require(edge.DelayMs(6.5)==2500 && edge.DelayMs(3)==-1 && edge.DelayMs(double.NaN)==-1 &&

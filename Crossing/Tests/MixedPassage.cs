@@ -25,7 +25,9 @@ namespace Crossing
             foreach (bool fog in new[]{false,true})
             {
                 var cfg=RiverSettings(fog);
-                var d=DeployedMatch(cfg);
+                var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,
+                    survey:RidgeMap.Generate(1,false));
+                CapacityStart(d);
                 var m=d.View(seat).Layout;
                 int direction=seat==0 ? 1 : -1;
                 int gun=d.SpanFixture(seat,Hull.Heavy,0,-direction*6000);
@@ -84,7 +86,15 @@ namespace Crossing
                 // Rebuild while the two still on orders are committed to the bypass.
                 // Reopening must not revive the stopped unit or replace a new order.
                 bool restore=false, finished=false;
-                int budget=Duel.Rate*125000/cfg.Speed(Hull.Patrol,d.View(seat).Own);
+                const int backup=RidgeMap.Upstream;
+                for(int i=0;i<2;i++)
+                {
+                    var u=d.PassageLocation(group[i]);
+                    Require(Duel.CrossesDeck(m,backup,u.X,u.Y,d.OrderedNorth(group[i])),
+                        $"No surveyed detour for {group[i]} at {u}");
+                }
+                int budget=Enumerable.Range(0,2).Max(i=>OrderedTravelTicks(d,seat,group[i],Goal(i)))+
+                    cfg.BridgeTicks(d.View(seat).Own,false)+Duel.Rate;
                 for(int t=0;t<budget;t++)
                 {
                     d.Step();
@@ -96,8 +106,11 @@ namespace Crossing
                     for(int i=0;i<2;i++)
                     {
                         var p=i==0?a:b;
-                        if(Math.Abs(p.X-OriginX)>1000) continue;
-                        Require(Math.Abs(p.Y-m.BypassY)<=LaneHalfWidth,"Member left bypass while route changed");
+                        Require(!m.OnFailedSection(0,p.X,p.Y),"Member took the reopened main span");
+                        if(Math.Abs(p.X-m.SpanX(backup))>RidgeMap.BreakHalf) continue;
+                        if(Math.Abs(p.Y-m.SpanY(backup))>m.LaneClearance(backup)) continue;
+                        Require(m.TidalSupport(p.X,p.Y,out var h) && h==m.SpanDeckHeight(backup,p.X),
+                            "Member left the surveyed deck while the route changed");
                         crossed[i]=true;
                     }
                     if(!restore && crossed[0])

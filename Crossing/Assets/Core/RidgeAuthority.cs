@@ -199,8 +199,10 @@ namespace Crossing
             // must reestablish sensor eligibility before another query.
             InvalidateOptics();
         }
-        internal bool SameFixture(Duel other) => map == other.map &&
-            layout.Fingerprint == other.layout.Fingerprint &&
+        // Only a stopped fixture can request a physical edit. Regenerate the
+        // expected survey from our own fields before comparing its full stamp.
+        internal bool SameFixture(Duel other,RidgeScaleSnapshot? rebuildAt=null) => map == other.map &&
+            (rebuildAt==null ? layout : layout.Survey.WithScale(rebuildAt)).SameSurvey(other.layout) &&
             layout.FreePlacement == other.layout.FreePlacement &&
             Participants.SameAs(other.Participants) && SameStarts(other) && ActiveMask == other.ActiveMask &&
             Solo == other.Solo && Tick == other.Tick &&
@@ -366,6 +368,7 @@ namespace Crossing
             private readonly byte conditions;
             internal bool Scanner => (conditions&1)!=0;
             internal bool Emitter => (conditions&2)!=0;
+            internal bool FiringExposure => (conditions&16)!=0;
             internal bool Alive => (conditions&4)!=0;
             internal readonly ulong Life,Exposure;
             internal bool Deployed => (conditions&8)!=0;
@@ -384,17 +387,21 @@ namespace Crossing
                 Heading=heading;
                 FX=faceX; FY=faceY;
                 conditions=(byte)((u.Kind==Hull.Scout && Stationary(u) ? 1 : 0) |
-                    (u.Emitting ? 2 : 0) | (health>0 ? 4 : 0) | (deployed ? 8 : 0));
-                Exposure=Life!=previous.Life || X!=previous.X || Y!=previous.Y || SensorKey!=previous.SensorKey
+                    (u.Emitting ? 2 : 0) | (health>0 ? 4 : 0) | (deployed ? 8 : 0) | (u.ShotRevealUntil>0 ? 16 : 0));
+                Exposure=Life!=previous.Life || X!=previous.X || Y!=previous.Y || SensorKey!=previous.SensorKey ||
+                    (u.ShotRevealUntil>0)!=previous.FiringExposure
                     ? generation : previous.Exposure;
             }
 
             internal bool Optics(in EyeState other) => Life!=other.Life || X!=other.X || Y!=other.Y || SensorKey!=other.SensorKey ||
                 Scanner!=other.Scanner || Emitter!=other.Emitter;
+            // A discharge changes only the shooter's disclosure. Its own
+            // sensor footprint and neighboring contacts remain unchanged.
             // Detect uses the rounded centre for a point hull. Its heading
             // still publishes and affects armour, but cannot change a ray.
             // A body can rotate a nearer surface into or out of sight.
             internal bool Changed(in EyeState other) => Alive!=other.Alive || Optics(other) ||
+                FiringExposure!=other.FiringExposure ||
                 (Heading!=other.Heading || FX!=other.FX || FY!=other.FY) && !RidgeBody.IsPoint(Kind);
         }
 
@@ -412,8 +419,18 @@ namespace Crossing
                 span=default;
                 if(!prior.FreePlacement || !map.FreePlacement ||
                     !prior.SameSurvey(map) || prior.OpenMask!=map.OpenMask ||
-                    prior.ClearedMask!=map.ClearedMask) return false;
+                    prior.ClearedMask!=map.ClearedMask || !prior.SameCuts(map)) return false;
                 // Travelling equipment contributes only to movement walls.
+                if(!prior.SameWrecks(map))
+                {
+                    var was=prior.WreckBounds;
+                    var now=map.WreckBounds;
+                    int head=0,last=was.Length,end=now.Length;
+                    while(head<last && head<end && was[head]==now[head]) head++;
+                    while(head<last && head<end && was[last-1]==now[end-1]) { last--; end--; }
+                    for(int j=head;j<last;j++) span.Add(was[j]);
+                    for(int j=head;j<end;j++) span.Add(now[j]);
+                }
                 if(prior.Structures.SameStorage(map.Structures)) return true;
                 var old=prior.Structures;
                 var next=map.Structures;
@@ -425,9 +442,12 @@ namespace Crossing
                 return true;
             }
 
-            private void Add(in RidgeSite site)
+            private void Add(in RidgeSite site) =>
+                Add((site.X-site.HalfX,site.Y-site.HalfY,site.X+site.HalfX,site.Y+site.HalfY));
+
+            private void Add((int L,int T,int R,int B) box)
             {
-                int l=site.X-site.HalfX,r=site.X+site.HalfX,t=site.Y-site.HalfY,b=site.Y+site.HalfY;
+                var (l,t,r,b)=box;
                 L=Any ? Math.Min(L,l) : l;
                 T=Any ? Math.Min(T,t) : t;
                 R=Any ? Math.Max(R,r) : r;
@@ -621,7 +641,7 @@ namespace Crossing
                     long outer=(long)Limit*Limit;
                     if(closest>outer) return -1;
                     if(Limit==longest) return outer;
-                    if(grade==int.MinValue) grade=game.layout.Grade(x,y);
+                    if(grade==int.MinValue) grade=game.CurrentPassages.SupportGrade(x,y);
                     int reach=RidgeTactics.GradedSight(game.Config,peak,grade,longest);
                     long bound=(long)reach*reach;
                     return closest<=bound ? bound : -1;
@@ -789,7 +809,7 @@ namespace Crossing
                             index.Work.Visits++;
                             ref readonly var eye=ref inputs[i];
                             if(!eye.Alive || !RidgeBody.IsPoint(eye.Kind) ||
-                                eye.Kind==Hull.Scout && game.Concealed(game.units[i])) continue;
+                                game.ForestSubject(game.units[i])) continue;
                             index.Work.Tests++;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                             index.Cost.Points++;
@@ -1119,7 +1139,7 @@ namespace Crossing
                         if((owners&mark)==0) { pair=default; owners|=mark; }
                         ref var group=ref (inputs[slot].Exposure==generation ? ref pair.Changed : ref pair.Still);
                         var sensor=profiles.At(keys[slot]);
-                        int grade=game.layout.Grade(xs[slot],ys[slot]);
+                        int grade=game.CurrentPassages.SupportGrade(xs[slot],ys[slot]);
                         next[slot]=group.Prepend(slot,xs[slot],ys[slot],sensor.Radius,grade,sensor.Range.Limit);
                     }
                 }
@@ -2812,17 +2832,24 @@ namespace Crossing
                 {
                     int y=survey.Bottom-row*cell-cell/2;
                     for(int col=0;col<width;col++)
-                        plane[row*width+col]=survey.Grade(left+col*cell+cell/2,y);
+                        plane[row*width+col]=survey.SupportGrade(left+col*cell+cell/2,y);
                 }
                 samples=plane;
             }
 
+            // The plane includes the public upstream deck. A known
+            // breach changes the gap and the rounded grades of both ramps.
+            // Sample that viewer's own map directly until repair. Other
+            // viewers continue to use the intact immutable plane.
+            private bool Matches(RidgeMap layer) => survey!.SameSurvey(layer) &&
+                survey.Open(RidgeMap.Upstream)==layer.Open(RidgeMap.Upstream);
+
             internal ReadOnlyMemory<int> For(RidgeMap layer) =>
-                samples!=null && survey!.SameSurvey(layer) ? samples : default;
+                samples!=null && Matches(layer) ? samples : default;
 
             internal void Credit(RidgeMap layer,long requests)
             {
-                if(remaining>0 && requests!=0 && survey!.SameSurvey(layer)) remaining-=requests;
+                if(remaining>0 && requests!=0 && Matches(layer)) remaining-=requests;
             }
         }
 
@@ -2911,9 +2938,10 @@ namespace Crossing
                 bottom=map.Bottom;
                 bool replacement=prior!=null && !prior.SameSurvey(map);
                 reray=prior==null || high!=game.Config.HighSight || replacement ||
-                    prior.OpenMask!=map.OpenMask || prior.ClearedMask!=map.ClearedMask ||
+                    prior.OpenMask!=map.OpenMask || prior.ClearedMask!=map.ClearedMask || !prior.SameCuts(map) ||
                     prior.FreePlacement!=map.FreePlacement;
-                if(!reray && !full && prior!=map && !prior!.Structures.SameStorage(map.Structures))
+                if(!reray && !full && prior!=map &&
+                    (!prior!.Structures.SameStorage(map.Structures) || !prior.SameWrecks(map)))
                     reray=!game.BothReady || !SightBlockers.Between(prior,map,out blockers);
                 high=game.Config.HighSight;
                 bool reset=game.Tick==0 && last==0 && !game.BothReady;
@@ -3439,7 +3467,7 @@ namespace Crossing
                 long revision = Current.Revision;
                 Replacing?.Invoke(scale);
                 var next = Build(scale);
-                if (ReferenceEquals(Current,next) || !Current.SameFixture(next) ||
+                if (ReferenceEquals(Current,next) || !Current.SameFixture(next,scale) ||
                     Current.Revision != revision || !Stopped(Current))
                     throw new InvalidOperationException("Reconstruction did not reproduce the stopped position.");
                 var previous = Current;

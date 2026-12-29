@@ -84,6 +84,8 @@ namespace Crossing
         {
             public string name = "", action = "", camera = "", isolate = "";
             public int tick = 0, applied = 0, pov = 0, actor = 0;
+            public int lost = 0;
+            public float[] navigate = Array.Empty<float>();
             public int owner = -1;
             public float[] pose = Array.Empty<float>();
             public bool inspect = false;
@@ -103,11 +105,14 @@ namespace Crossing
         {
             public string name = "", build = Application.buildGUID, unity = Application.unityVersion,
                 gpu = SystemInfo.graphicsDeviceName, quality = QualitySettings.names[QualitySettings.GetQualityLevel()],
-                plan = "", sourceSha256 = "", frameSha256 = "", pixelsSha256 = "", board = "", rules = "",
+                plan = "", sourceSha256 = "", frameSha256 = "", pixelsSha256 = "", board = "", surveyStamp = "", rules = "",
                 authority = "", packet = "", camera = "", sky = "", kind = "";
             public int tick, applied, first, last, pov, actor, seat, x, y, heading;
             public long serial, through;
             public int frame, readback, rendered, settled, focus, rate = Duel.Rate;
+            public int picked, eyeHeightMm, canopyHeightMm;
+            public string roof = "", eyeRoof = "";
+            public Vector4 aperture;
             public bool audience, paused, held, paired;
             public int drawTargets, drawCallbacks;
             public int seats;
@@ -520,6 +525,11 @@ namespace Crossing
                 // through the pre-shot update too. An intermediate wall-time
                 // dolly can select a different walker LOD for the next view.
                 if (shot.action != "step" && shot.action != "hold") camera.DiagnosticPose = null;
+                bool follow = shot.camera == "follow", lost = shot.camera == "lost";
+                int previousFocus = camera.FocusId;
+                if ((follow || lost) && (shot.pov < 0 || session != null || plan.draws || shot.inspect ||
+                    camera.DiagnosticPose.HasValue || metal != null))
+                    throw new InvalidDataException("Follow requires an ordinary seat image.");
                 if (shot.action == "seek" || shot.action == "switch" || shot.generation != 0)
                 {
                     foreach (var wait in captures.Drain()) yield return wait;
@@ -560,8 +570,41 @@ namespace Crossing
                 }
                 camera.DiagnosticPose = null;
                 session?.Begin(shot, player, field, report, industry, actor);
-                if (!direct) camera.Start(report, shot.camera == "overview");
-                if (shot.camera == "pose" || shot.camera == "subject")
+                if (!direct && !follow && !lost) camera.Start(report, shot.camera == "overview");
+                if (follow)
+                {
+                    // Use only the selected seat's contact. The replay never
+                    // gains command authority. Reuse the desk's Follow decision
+                    // and the pending request consumed by ordinary presentation.
+                    if (actor == null || !RidgeStats.Mobile(actor.Kind) || RidgeStats.Marine(actor.Kind))
+                        throw new InvalidDataException("Follow needs a reported ground unit.");
+                    var group = new RidgeSeatOverview(report).SelectedRows(new HashSet<int>{actor.Id},new List<int>());
+                    int id = FollowTarget(report,report,group,actor);
+                    if (id != actor.Id) throw new InvalidDataException("Not a controllable Follow target.");
+                    if (shot.action is "seek" or "switch")
+                    {
+                        camera.SurveyFocus(actor.X,actor.Y,direct:true);
+                        field.Focus(id);
+                    }
+                    else
+                    {
+                        if (previousFocus != id || camera.FocusId != id)
+                            throw new InvalidDataException("Lost or rebound Follow.");
+                        camera.Tilt(shot.navigate[1]);
+                        camera.Orbit(shot.navigate[2]);
+                        camera.Zoom(shot.navigate[0],lens.pixelRect.center);
+                    }
+                }
+                else if (lost)
+                {
+                    // The preceding step really had a visible subject. A seek
+                    // or a reset here would conceal a stale camera tether.
+                    if (shot.action != "step" || previousFocus <= 0 || previousFocus != shot.lost ||
+                        actor != null || report.ReportedContact(previousFocus) != null || camera.FocusId != 0)
+                        throw new InvalidDataException("Expected immediate loss of the tracked contact.");
+                    field.Focus(previousFocus); // challenge a late, stale request
+                }
+                else if (shot.camera == "pose" || shot.camera == "subject")
                 {
                     var p = shot.pose;
                     var centre = shot.camera == "subject" ? field.Member(actor!) : Vector3.zero;
@@ -621,7 +664,9 @@ namespace Crossing
                         name = label, plan = planHash, sourceSha256 = plan.sourceSha256,
                         authority = player.StopFingerprint(),
                         packet = report.PublicAudience ? "" : PacketHash(report),
-                        board = report.Layout.Code, rules = report.Config.Digest, tick = player.Tick,
+                        board = report.Layout.Code,
+                        surveyStamp = report.Layout.SurveyStamp.ToString("X16", System.Globalization.CultureInfo.InvariantCulture),
+                        rules = report.Config.Digest, tick = player.Tick,
                         first = player.FirstAtTick, applied = player.Applied, last = player.LastAtTick,
                         pov = watchPov, audience = report.PublicAudience, held = player.PlaybackPaused, paused = report.Paused,
                         seats = player.SeatCount, paired = player.Paired,
@@ -655,6 +700,28 @@ namespace Crossing
                         row.y = actor.Y;
                         row.heading = actor.Heading;
                         row.subject = field.Member(actor);
+                    }
+                    if (follow || lost)
+                    {
+                        if (field.InputReport(report) != report || camera.DiagnosticPose.HasValue)
+                            throw new InvalidDataException("Missing submitted Follow report.");
+                        row.picked = RidgeSelection.Pick(field,report,lens.pixelRect.center);
+                        row.aperture = StopReader<ViewRig>(field,"rig").PlantAperture;
+                        if (lost)
+                        {
+                            if (row.focus != 0 || row.picked == shot.lost || row.aperture.w > 0)
+                                throw new InvalidDataException("Lost subject retained tracking, pick or foliage window.");
+                        }
+                        else
+                        {
+                            var map = report.Layout;
+                            int x = RidgeLayout.OriginX + Mathf.RoundToInt(row.eye.x*1000);
+                            int y = map.MainY - Mathf.RoundToInt(row.eye.z*1000);
+                            row.eyeHeightMm = Mathf.RoundToInt(1000*row.eye.y) - map.SupportGrade(x,y);
+                            row.canopyHeightMm = map.CanopyHeight;
+                            row.roof = map.Overhead(row.x,row.y).ToString();
+                            row.eyeRoof = map.Overhead(x,y).ToString();
+                        }
                     }
                     string action = acknowledgement;
                     captures.Capture(target, generation, label, draw, row, (image, raw) =>

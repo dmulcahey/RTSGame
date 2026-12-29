@@ -164,7 +164,7 @@ namespace Crossing
             if (u.Kind==Hull.Eccentric && d.Charge>0) return "Cooling   ·   "+JobTime(d.Charge);
             if (RidgeDesigns.Industrial(u.Kind))
                 return state+target+progress+load+(u.Kind==Hull.Thimble && d.Deployed ?
-                    summary ? " · Surveyed" : "   ·   Survey "+CampusLocation(v.Layout,d.SurveyX,d.SurveyY) : "");
+                    summary ? " · Surveyed" : "   ·   Survey "+SurveyLocation(v.Layout,d.SurveyX,d.SurveyY) : "");
             if (v.Own==Side.FarShore && RidgeEconomy.Trainer(u.Kind) && u.Kind!=Hull.Dock)
                 return (d.Returning ? "Cooling" : state+target+progress)+
                     $"   ·   Heat {d.Charge}/{FieldOrders.FarDuty(v)} t   ·   {FieldOrders.FarCooling(v)} hot slots";

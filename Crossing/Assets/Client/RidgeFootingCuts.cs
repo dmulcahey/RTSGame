@@ -39,38 +39,55 @@ namespace Crossing
         // own short forecourt. Never infer a road to a proposed start.
         internal readonly struct Receiver
         {
-            internal readonly float Half, Pitch, Offset, Run;
-            internal readonly int Source;
-            // The full transfer controls occupied ground. Only the short
-            // braking contact lies in line with the five receiving shoes.
-            internal Color Channels => new Color(Half,Pitch,Offset,Mathf.Min(Run,Offset*1.12f));
+            internal readonly float Half,Pitch,Offset,Run,Bend,PickupHalf,StockEnd;
+            internal readonly int Source,Side;
+            // Millimetres in the survey become local metres here. The sign
+            // selects the working face. Only the brake marks reach the pad.
+            internal Color Channels=>new Color(Half,Pitch,Offset,Side*Mathf.Min(Run,Offset*1.12f));
+            internal float Margin=>Mathf.Max(StockEnd,Mathf.Abs(Bend)+PickupHalf+Offset);
 
             internal Receiver(RidgeMap survey,in RidgeSite site)
             {
                 this=default;
-                if (site.Kind!=Hull.Base) return;
+                if(site.Kind!=Hull.Base) return;
                 var first=site.Delivery(0,false);
-                var last=site.Delivery(RidgeLayout.SlotCount-1,false);
                 Half=.001f*(float)Math.Abs(site.ToLocal(first.X,first.Y).X);
                 Pitch=2*Half/(RidgeLayout.SlotCount-1);
                 Offset=.001f*site.Scale.Service(Hull.Worker);
-                // Dry starter loads always face north. Verify both outer
-                // lanes against this site's actual span before joining.
-                if (site.Heading!=0) return;
-                for(int id=0;id<survey.SiteTotal;id++)
+                if(site.Heading!=0) return;
+                // The observed HQ must occupy this surveyed pad. An empty
+                // suggestion, another basin or a moved HQ cannot create wear.
+                for(int slot=0;slot<survey.SurveyBasins;slot++)
                 {
-                    if (survey.CoastNode(id)) continue;
-                    var node=survey.Site(id);
-                    if (node.Type!=0 || node.X!=site.X) continue;
-                    var a=survey.PickupAt(id,0);
-                    var b=survey.PickupAt(id,RidgeLayout.SlotCount-1);
-                    if (a.Y!=b.Y || a.Y<=first.Y ||
-                        Math.Min(a.X,b.X)!=Math.Min(first.X,last.X) ||
-                        Math.Max(a.X,b.X)!=Math.Max(first.X,last.X)) continue;
-                    float reach=(a.Y-site.Y-site.LocalHalfY)*.001f;
-                    if (reach<=ApronReach(site)-Offset) Run=reach;
-                    if (Run>0) { Source=id; break; }
+                    int pad=RidgeLayout.Candidate(site.Bank,slot);
+                    if(survey.Pad(pad)!=(site.X,site.Y)) continue;
+                    int id=RidgeLayout.HomeNode(pad);
+                    bool north=survey.NorthFace(pad,id);
+                    var give=site.Delivery(0,north);
+                    var take=survey.PickupAt(id,0);
+                    var last=survey.PickupAt(id,RidgeLayout.SlotCount-1);
+                    var load=survey.PickupAt(id,RidgeLayout.SlotCount/2);
+                    int sign=north ? -1 : 1;
+                    if(take.Y!=last.Y || (load.Y-give.Y)*sign<=0) return;
+                    Source=id;
+                    Side=sign;
+                    Half=.001f*Math.Abs(give.X-site.X);
+                    Pitch=2*Half/(RidgeLayout.SlotCount-1);
+                    Run=.001f*((load.Y-site.Y)*sign-site.LocalHalfY);
+                    Bend=.001f*(load.X-site.X);
+                    PickupHalf=.0005f*Math.Abs(take.X-last.X);
+                    StockEnd=Run+Offset+.002f*site.Scale.DryOre(0).HalfY;
+                    break;
                 }
+            }
+
+            // Signed distance to the fan swept by the five real work lanes.
+            // Interpolate each row's centre and span independently. A worker
+            // can turn at the stops without cutting a rectangle to the ore.
+            internal float Verge(float across,float beyond)
+            {
+                float t=Mathf.InverseLerp(Offset,Run,beyond);
+                return Mathf.Abs(across-t*Bend)-Mathf.Lerp(Half,PickupHalf,t);
             }
         }
 
@@ -339,23 +356,28 @@ namespace Crossing
                 float lip=2.18f*bay.Offset;
                 // Unlinked stationary end. Keep actual stand clearance at
                 // the receiving row and never continue tracks past the ore.
-                presses.Add((pads.Count,new Color(bay.Half,bay.Pitch,bay.Offset,0)));
+                presses.Add((pads.Count,new Color(bay.PickupHalf,2*bay.PickupHalf/(RidgeLayout.SlotCount-1),bay.Offset,0)));
                 Add(stock,Quaternion.identity,new Color(hx,hz,0,-lip),stock,hx+lip,hz+lip);
-                int centre=site.Y+site.LocalHalfY+Mathf.RoundToInt(500*(bay.Offset+bay.Run));
+                var give=site.Delivery(RidgeLayout.SlotCount/2,bay.Side<0);
+                var take=map.PickupAt(bay.Source,RidgeLayout.SlotCount/2);
+                int x=(give.X+take.X)/2,y=(give.Y+take.Y)/2;
                 int span=Mathf.RoundToInt(1000*bay.Half);
-                float fall=Mathf.Clamp((map.Grade(site.X+span,centre)-map.Grade(site.X-span,centre))
-                                       /(.16f*span),-1,1);
-                float lane=bay.Run-bay.Offset;
+                float fall=Mathf.Clamp((map.Grade(x+span,y)-map.Grade(x-span,y))/(.16f*span),-1,1);
+                var start=RidgeField.World(give.X,give.Y,map.Station);
+                var end=RidgeField.World(take.X,take.Y,map.Station);
+                var axis=end-start;
+                float lane=axis.magnitude;
+                float yaw=Mathf.Atan2(axis.x,axis.z)*Mathf.Rad2Deg;
                 for(int side=-1;side<=1;side+=2)
                 {
-                    var u=RidgeField.World(site.X,centre,map.Station);
-                    u.x+=side*bay.Half*.51f;
-                    u.z+=side*lane*(.083f+.108f*fall);
-                    var turn=Quaternion.Euler(0,side*(25+11*fall)+9*fall,0);
-                    // Overlap the wings in the working throat so grass
-                    // breaks up the outer verge and leaves the stops open.
-                    float width=bay.Pitch*(1.08f+.12f*side),depth=.12f*bay.Offset;
-                    float reach=Mathf.Min(.78f*lane,2.46f*bay.Offset);
+                    float t=.5f+side*(.055f+.045f*fall);
+                    float spread=Mathf.Lerp(bay.Half,bay.PickupHalf,t);
+                    var u=start+axis*t+Vector3.right*(side*spread*.48f);
+                    var turn=Quaternion.Euler(0,yaw+bay.Side*side*(16+7*fall),0);
+                    // Oblique shoulders follow the haul bearing. Keep both
+                    // skids within the short run between the actual stops.
+                    float width=spread*(.59f+.05f*side),depth=.12f*bay.Offset;
+                    float reach=lane*(.69f-.04f*side*fall);
                     float radius=reach+width+depth;
                     Add(u,turn,new Color(width,depth,0,-reach),u,radius,radius);
                 }

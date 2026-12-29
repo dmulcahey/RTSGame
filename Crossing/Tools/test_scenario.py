@@ -80,6 +80,7 @@ class Batches(unittest.TestCase):
         copies = {}
         frozen = self.root / "inputs"
         checks = (("ai", ["--fresh-ai", "1"]), ("workers", ["--movement-roster", "100"]),
+                  ("combined", ["--combined-roster", "4000", "--shares", "2100,1900"]),
                   ("renew", ["--renewal-roster", "256"]), ("fresh", ["--renewal-roster", "256", "--fresh-ai", "1"]))
         for name, flags in checks:
             source = self.root / name / "eight.rcm"

@@ -43,7 +43,7 @@ namespace Crossing
             // the first inland alloy seams still hold 200 and 100 after division.
             var survey=RidgeMap.Reference;
             int shares=1+survey.Pairs;
-            var cfg = Preset((GridField("startAlloy"),500), (GridField("west.yardAlloy"),200*shares), (GridField("east.yardAlloy"),100*shares),
+            var cfg = Preset((GridField("frontierReserve"),0), (GridField("startAlloy"),500), (GridField("west.yardAlloy"),200*shares), (GridField("east.yardAlloy"),100*shares),
                 (GridField("alloyLoad"),61), (GridField("rareLoad"),5), (GridField("gatherTicks"),15),
                 (GridField("alloyFronts"),1), (region,1), (rate,95), (GridField("rareRecovery"),145),
                 (GridField("Depot.ticks"),30), (GridField("Depot.hp"),30), (GridField("Worker.hp"),30),
@@ -70,7 +70,7 @@ namespace Crossing
             var yard=Own(d,0,Hull.Depot);
             var eastern=Own(d,1,Hull.Depot);
             int depot=yard.Id,cash=cfg.StartAlloy-cfg.Price(Hull.Depot);
-            Require(map.Deposit(cfg,a)==200 && map.Deposit(cfg,b)==100,
+            Require(map.Deposit(cfg,a,d.SeatCount)==200 && map.Deposit(cfg,b,d.SeatCount)==100,
                 "Depletion control requires independent 200 and 100 alloy seams");
             // Build different private balances before the edit. West has 57.95 alloy, east 7.25 rare.
             Order(d,0,Maneuver.Gather,west[1],HomeNode(d.View(0).HomePad));

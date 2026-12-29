@@ -67,7 +67,7 @@ namespace Crossing
                 ReadOnlySpan<int> samples,int spot)
             {
                 if(!NeedsGrade(distanceSquared,out bool inside)) return inside;
-                if(grade==int.MinValue) grade=map.Grade(x,y);
+                if(grade==int.MinValue) grade=map.SupportGrade(x,y);
                 int reach=GradedSight(bonus,grade,samples[spot],Radius);
                 return distanceSquared<=(long)reach*reach;
             }
@@ -89,7 +89,7 @@ namespace Crossing
         public static int Elevated(RidgeConfig cfg,RidgeMap layout,int x,int y,int tx,int ty,int sight) =>
             Elevated(cfg.HighSight,layout,x,y,tx,ty,sight);
         private static int Elevated(int bonus,RidgeMap layout,int x,int y,int tx,int ty,int sight)
-            => GradedSight(bonus,layout.Grade(x,y),layout.Grade(tx,ty),sight);
+            => GradedSight(bonus,layout.SupportGrade(x,y),layout.SupportGrade(tx,ty),sight);
         public static int Sector(int fx,int fy,int x,int y)
         {
             // Dot vs cross avoids classification drift at exactly 45 degrees.
@@ -190,7 +190,7 @@ namespace Crossing
                     if(structure) site[0]=layout.Structures[index];
                     if(!Battlefield.Clear(wall,x,y,tx,ty,index>=0,structure ? site : null)) return false;
                 }
-                return layout.ReliefClear(x,y,tx,ty);
+                return layout.ReliefClear(x,y,tx,ty) && layout.WoodlandSight(x,y,tx,ty);
             }
 
             public void Clear()
@@ -203,7 +203,7 @@ namespace Crossing
 
         // Both structures and the surveyed terrain block rays even without fog.
         public bool FireLine(int x,int y,int tx,int ty) =>
-            Visible(x,y,tx,ty) && ReliefClear(x,y,tx,ty);
+            Visible(x,y,tx,ty) && ReliefClear(x,y,tx,ty) && WoodlandSight(x,y,tx,ty);
 
         // The public relief is a triangulation. On either side of an
         // edge the difference between ground and ray is linear. Endpoints
@@ -216,8 +216,8 @@ namespace Crossing
             // alone cannot rule out an intervening headland.
             if(!inland && (bottom<ShelfTop || r<OriginX-LandMargin || l>OriginX+LandMargin) &&
                 Coast.OpenWater(l,t,r,bottom)) return true;
-            int a=RidgeTactics.Surface(Grade(x,y))+RidgeTactics.SensorHeight;
-            int b=RidgeTactics.Surface(Grade(tx,ty))+RidgeTactics.SensorHeight-targetDebit;
+            int a=RidgeTactics.Surface(SupportGrade(x,y))+RidgeTactics.SensorHeight;
+            int b=RidgeTactics.Surface(SupportGrade(tx,ty))+RidgeTactics.SensorHeight-targetDebit;
             if(!inland)
             {
                 // Trace the actual rock, water and inland intervals once.
@@ -226,6 +226,12 @@ namespace Crossing
             }
             var grid=ReliefSurface;
             if(Math.Min(a,b)>grid.Maximum) return true;
+            if(!TidalSpans.IsEmpty)
+            {
+                var hit=default(RidgeFlightSweep.Hit);
+                if(RidgeFlightSweep.TidalDeck(new RidgeFlightSweep.Segment(x,y,a,tx,ty,b),this,ref hit))
+                    return false;
+            }
             int sx=x-grid.Left,sy=y-grid.Top,ex=tx-grid.Left,ey=ty-grid.Top;
             return Edges(sx,ex,sy,ey,0,1) && Edges(sy,ey,sx,ex,1,0) &&
                 Edges(sx-sy,ex-ey,sx,ex,1,1);
@@ -285,11 +291,17 @@ namespace Crossing
             map.GroveBodies(Bank(id),GroveIndex(id));
         public static bool WoodlotContains(RidgeMap map,int id,int x,int y)
         {
+            if(map.HasWoodCut(id))
+            {
+                foreach(var p in map.StandingWood(id))
+                    if(p.L<=x && x<=p.R && p.T<=y && y<=p.B) return true;
+                return false;
+            }
             foreach(var p in WoodlotBodies(map,id))
                 if(Math.Abs((long)x-p.X)<=p.Width && Math.Abs((long)y-p.Y)<=p.Depth) return true;
             return false;
         }
-        public int Health;
+        public int Health,WorkTicks;
         public bool Seen;
         public static int Service(int bank)=>bank*PerBank+RidgeMap.Breaks;
         public static bool Relay(int id)=>id<Fixed && id%PerBank==RidgeMap.Breaks;
@@ -314,7 +326,7 @@ namespace Crossing
         public static (int X,int Y) Point(RidgeMap map,int id,int x,int y)
         {
             if(Relay(id)) return map.ServicePoint(id/PerBank);
-            if(IsGrove(id)) return map.GrovePoint(id,x,y);
+            if(IsGrove(id) || map.HasWoodCut(id)) return map.GrovePoint(id,x,y);
             var p=CoverBox(map,id);
             int dx=x-p.X, dy=y-p.Y;
             int px=Math.Clamp(dx,-p.Width,p.Width),py=Math.Clamp(dy,-p.Depth,p.Depth);
@@ -383,7 +395,44 @@ namespace Crossing
         private Func<int,bool>? intactEdge;
         private int Fringe(Unit u) => RidgeTactics.Fringe(layout,Config.EdgeDepth,
             u.Kind,u.MapX,u.MapY,intactEdge??=id=>FeatureHealth(id)>0);
-        private bool Concealed(Unit u)=>u.Kind==Hull.Scout && !u.Emitting && Stationary(u) && Fringe(u)>=0;
+        private sealed partial class Unit
+        {
+            // Authority only. The shot can change what a live observer sees,
+            // never the viewer permissions or the last remembered position.
+            internal int ShotRevealUntil;
+
+            internal void RevealUntil(int expiry)
+            {
+                bool changed=(expiry==0)!=(ShotRevealUntil==0);
+                ShotRevealUntil=expiry;
+                if(!changed) return;
+                ReportChanged();
+                if(Row>=0) columns?.DirtyKnowledge(Row);
+            }
+        }
+
+        private RidgeMap.Canopy CoverAt(Unit u) => RidgeStats.Mobile(u.Kind) && !RidgeStats.Marine(u.Kind)
+            ? CurrentPassages.Overhead(u.MapX,u.MapY) : RidgeMap.Canopy.Open;
+
+        private bool Concealed(Unit u) => u.Kind==Hull.Scout && !u.Emitting && Stationary(u) &&
+            u.ShotRevealUntil<=Tick && (Fringe(u)>=0 || CoverAt(u)!=RidgeMap.Canopy.Open);
+
+        // A high observer looks through the target's crown. An observer
+        // below the canopy still needs the actual clear stem and terrain ray.
+        private bool CrownAllows(RidgeMap.Canopy cover,Unit u,int ox,int oy,int x,int y,int reach,bool elevated)
+        {
+            if(cover==RidgeMap.Canopy.Open) return true;
+            var map=CurrentPassages;
+            int rise=RidgeTactics.Surface(map.SupportGrade(ox,oy))-RidgeTactics.Surface(map.SupportGrade(x,y));
+            if(rise+RidgeTactics.SensorHeight<map.CanopyHeight) return true;
+            if(cover==RidgeMap.Canopy.Continuous) return false;
+            if(u.ShotRevealUntil>Tick) return true;
+            int range=elevated ? RidgeTactics.Elevated(Config,map,ox,oy,x,y,reach) : reach;
+            return RidgeSpan(ox,oy,x,y)<=SquaredReach(RidgeTactics.Lit(range,Config.PatchySight));
+        }
+
+        private bool ForestSubject(Unit u) => Config.Fog && (Concealed(u) || CoverAt(u)!=RidgeMap.Canopy.Open);
+
         // Only acknowledge interference from an emitter already detected by
         // this side. A warning must never become a sensor through night fog.
         private int KnownJammer(Unit scout,SurveyCost? cost) => Config.Fog && scout.Kind==Hull.Scout &&
@@ -454,16 +503,36 @@ namespace Crossing
             if(!InPlay(seat)) return false;
             int x=u.MapX,y=u.MapY;
             if(!Config.Fog) return true;
+            var cover=CoverAt(u);
             if(!RidgeBody.IsPoint(u.Kind))
-                return BodyVisible(seat,CombatBody(u),observers:observers);
-            if(!Concealed(u)) return RidgeVisible(seat,x,y,observers,remember ? u.Id : 0);
-            var eyes=new ObserverScan(this,seat,observers);
+                return BodyVisible(seat,CombatBody(u),observers:observers,subject:u,cover:cover);
+            bool hidden=Concealed(u);
+            if(!hidden && cover==RidgeMap.Canopy.Open)
+                return RidgeVisible(seat,x,y,observers,remember ? u.Id : 0);
+            var proposal=ProposalTerrain(seat);
+            var eyes=new ObserverScan(this,seat,observers,personal:proposal!=null);
             while(eyes.Next(out var eye,out int i))
             {
-                var o=eyes.Observer(i);
-                int scan=o.Kind==Hull.Scout && Stationary(o) && !o.Emitting && Jammer(o)==0
-                    ? Config.ScanRadius:Config.CloseDetect;
-                if(GroundSight(eye,x,y,scan)) return true;
+                int scan=int.MaxValue;
+                if(hidden)
+                {
+                    var o=eyes.Observer(i);
+                    scan=o.Kind==Hull.Scout && Stationary(o) && !o.Emitting && Jammer(o)==0
+                        ? Config.ScanRadius:Config.CloseDetect;
+                }
+                if(!GroundSight(eye,x,y,scan,proposal) ||
+                    !CrownAllows(cover,u,eye.X,eye.Y,x,y,eye.Sight,true)) continue;
+                if(remember) observers.Grid?.Suggest(u.Id,i);
+                return true;
+            }
+            if(!Participants.Paired || hidden) return false;
+            for(int owner=0;owner<SeatCount;owner++)
+            {
+                if(!CanSeeThrough(seat,owner)) continue;
+                if(ServiceSensor(owner,false) is {} relay && ServiceSight(owner,x,y) &&
+                    CrownAllows(cover,u,relay.X,relay.Y,x,y,relay.Radius,false)) return true;
+                if(ShopSensor(owner,false) is {} shop && ShopSight(owner,x,y) &&
+                    CrownAllows(cover,u,shop.X,shop.Y,x,y,shop.Radius,false)) return true;
             }
             return false;
         }
@@ -567,7 +636,7 @@ namespace Crossing
                 if(siteVolley[i]==0) continue;
                 siteHits[i]=Math.Min(RidgeFeature.Strength(Config,i),siteHits[i]+siteVolley[i]);
                 siteVolley[i]=0;
-                if(RidgeFeature.IsGrove(i) && FeatureHealth(i)==0) open|=1UL<<i;
+                if(RidgeFeature.IsGrove(i) && FeatureHealth(i)==0) { open|=1UL<<i; groveLeft[i]=0; }
             }
             // Simultaneously felled stands open one physical terrain snapshot.
             // Knowledge is still earned independently by each observer.
@@ -584,7 +653,7 @@ namespace Crossing
             bool seen=all || SeesFeature(seat,id,sight);
             return new RidgeFeature
             {
-                Seen=seen,
+                Seen=seen,WorkTicks=seen ? groveLeft[id] : 0,
                 Health=seen ? FeatureHealth(id) : Math.Max(0,RidgeFeature.Strength(Config,id)-witnessed[seat,id])
             };
         }

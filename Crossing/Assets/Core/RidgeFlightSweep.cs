@@ -285,6 +285,26 @@ namespace Crossing
             if(!hit.Found || at<hit.Time || at==hit.Time && part<hit.Part) hit=new Hit(at,part);
         }
 
+        // Clip the same inclined slab against the ray clock used by the
+        // terrain sweep. The river still owns the water below its soffit.
+        internal static bool TidalDeck(in Segment ray,RidgeMap map,ref Hit hit)
+        {
+            bool crossed=false;
+            foreach(ref readonly var span in map.TidalSpans)
+            {
+                if(!span.Overlap(Math.Min(ray.X,ray.TX),Math.Min(ray.Y,ray.TY),
+                    Math.Max(ray.X,ray.TX),Math.Max(ray.Y,ray.TY))) continue;
+                double enter=0,leave=hit.Found ? hit.Time : 1;
+                if(!Axis(ray.X,ray.TX,span.Left,span.Right,ref enter,ref leave) ||
+                   !Axis(ray.Y,ray.TY,span.Top,span.Bottom,ref enter,ref leave) ||
+                   !Axis(ray.Z-span.Elevation(ray.X,ray.Y),ray.TZ-span.Elevation(ray.TX,ray.TY),
+                       -RidgeMap.TidalSpan.Thickness,0,ref enter,ref leave)) continue;
+                if(!hit.Found || enter<hit.Time) hit=new Hit(enter);
+                crossed=true;
+            }
+            return crossed;
+        }
+
         // Reject off-survey inputs before any altitude shortcut. Unsupported
         // is distinct from a clear interval.
         internal static TerrainResult Terrain(in Segment shot,RidgeMap survey,out Hit hit)
@@ -308,6 +328,8 @@ namespace Crossing
             if(floor>RidgeTactics.Surface(grid.Maximum) && (inland || floor>survey.Coast.Maximum))
                 return TerrainResult.Clear;
             var result=Solid(shot,survey,grid,inland,out hit);
+            if(result!=TerrainResult.Unsupported && TidalDeck(shot,survey,ref hit))
+                result=TerrainResult.Contact;
             if(shot.TZ<=RidgeCoast.Water)
             {
                 double time=(shot.Z-(double)RidgeCoast.Water)/(shot.Z-(double)shot.TZ);

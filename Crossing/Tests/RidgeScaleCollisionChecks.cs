@@ -28,13 +28,13 @@ namespace Crossing
         // Stage a single usable exit on a rotated producer. The two flanking
         // workers cover only the side stands. The last worker either parks
         // inside the Heavy's gap or approaches from several metres away.
-        internal (int Worker,(int X,int Y) Door,(int X,int Y) Away) StageScaleDoor(int id,bool parked)
+        internal (int Worker,(int X,int Y) Door,(int X,int Y) Away) StageScaleDoor(int id,bool parked,(int X,int Y) stand)
         {
             using var edit=new Scenario.Edit(this);
             var host=Find(id)!;
             units.RemoveAll(u=>u.Seat==host.Seat && u!=host);
-            host.X=host.TargetX=OriginX-172000;
-            host.Y=host.TargetY=SouthY-28500;
+            host.X=host.TargetX=stand.X;
+            host.Y=host.TargetY=stand.Y;
             host.Heading=347;
             RefreshBuildings();
             var site=SiteOf(host);
@@ -77,6 +77,15 @@ namespace Crossing
             return game;
         }
 
+        // The original collision fixture extends 13 m beyond the depot.
+        // Require a clear pad around it before staging the actual doors
+        // and obstacles. Never select by the result of a route search.
+        private const int ScalePadRadius=13000;
+        private static (int X,int Y) ScaleContactPad(RidgeMap field,Func<int,int,bool>? accepts=null) =>
+            OpenStrip(field,0,ScalePadRadius,ScalePadRadius,accept:(x,y)=>
+                field.OpenTravel(Hull.Heavy,x-ScalePadRadius,y-ScalePadRadius,x+ScalePadRadius,y+ScalePadRadius) &&
+                (accepts==null || accepts(x,y)));
+
         private static void ScaleApertures()
         {
             Require(RidgeScale.Sweep(Hull.Worker)==800 && RidgeScale.Sweep(Hull.Scout)==800 &&
@@ -86,26 +95,61 @@ namespace Crossing
             Require(RidgeScale.Gap(Hull.Worker,Hull.Scout)==1702 && RidgeScale.Gap(Hull.Worker,Hull.Heavy)==2250 &&
                 RidgeScale.Gap(Hull.Patrol,Hull.Heavy)==2450 && RidgeScale.Gap(Hull.Heavy,Hull.Heavy)==2800,
                 "Mixed-hull spacing lost the extreme travel envelope or the historical minimum.");
-            const int x=OriginX-30000,y=SouthY-16000;
             var scaled=RidgeMap.Reference;
+            var ground=scaled.ForDeployment();
+            var (x,y)=ScaleContactPad(ground,(u,v)=>ground.Fits(new RidgeSite(11,0,Hull.Depot,u,v,377)));
             var host=new RidgeSite(11,0,Hull.Depot,x,y,377);
-            var field=scaled.WithSites(new[]{host});
+            var field=ground.WithSites(new[]{host});
             foreach (var kind in new[]{Hull.Worker,Hull.Scout,Hull.Patrol,Hull.Heavy})
             for (int i=0;i<RidgeSite.ExitCount;i++)
             {
                 var p=RidgeConvoy.Door(host,kind,i);
                 Require(Math.Abs(host.Distance(p.X,p.Y)-RidgeScale.Service(kind))<1 &&
-                    RidgeConvoy.Fits(field,kind,p.X,p.Y),$"Rotated {kind} door {i} clipped its host.");
+                    !RidgeConvoy.Blocks(host,kind,p.X,p.Y),$"Rotated {kind} door {i} clipped its host.");
+                Require(RidgeConvoy.Fits(ground,kind,p.X,p.Y),
+                    $"Unoccupied ground blocked {kind} door {i} on {ground.Code} at {p}.");
+                Require(RidgeConvoy.Fits(field,kind,p.X,p.Y),
+                    $"Installing the depot closed a clear rotated {kind} door {i} at {p}.");
             }
+            // Move the Heavy 200 mm inward on the same face, leaving a
+            // worker-sized stand. Only the depot may invalidate this goal.
             var close=host.ToWorld(host.LocalHalfX+1400,0);
+            Require(!RidgeConvoy.Blocks(host,Hull.Worker,close.X,close.Y) &&
+                RidgeConvoy.Blocks(host,Hull.Heavy,close.X,close.Y),
+                "The rotated depot no longer separates Worker and Heavy clearance.");
+            Require(RidgeConvoy.Fits(ground,Hull.Heavy,close.X,close.Y) &&
+                RidgeConvoy.Fits(field,Hull.Heavy,x+ScalePadRadius,y) &&
+                RidgeConvoy.Plan(ground,Hull.Heavy,x+ScalePadRadius,y,close.X,close.Y)!=null,
+                $"Heavy needs an open approach before siting the depot on {ground.Code} at {close}.");
             Require(RidgeConvoy.Fits(field,Hull.Worker,close.X,close.Y) &&
                 !RidgeConvoy.Fits(field,Hull.Heavy,close.X,close.Y) &&
-                RidgeConvoy.Plan(field,Hull.Heavy,x+13000,y,close.X,close.Y)==null,
+                RidgeConvoy.Plan(field,Hull.Heavy,x+ScalePadRadius,y,close.X,close.Y)==null,
                 "A Heavy used a worker-only stand.");
-            var empty=ConvoyBoard(68231).WithSites(Array.Empty<RidgeSite>());
-            const int west=HighField,east=west+10501;
+            // The two turning areas and the oblique steel must all fit.
+            // A denied cable route is only meaningful from usable ground.
+            var survey=BridgeSurvey(true);
+            var empty=survey.ForDeployment();
+            int west=empty.BridgeRanges(2).First(run=>run.Max<empty.MainY).Min+347;
+            int east=west+ObliqueRise;
+            Require(empty.CanBridge(2,west,east),"Unsupported oblique clearance control");
+            var (padX,padY)=ScaleContactPad(empty,(u,v)=>empty.OpenTravel(Hull.Procession,u,v,u,v));
             var steel=empty.WithGround(4,2,west,0,farY:east);
             var cable=empty.WithGround(4,2,west,0,true,east);
+            int deckHeading=RidgeConvoy.Bearing(Bank*2,east-west);
+            int startY=west+6000,endY=east+12000;
+            // Keep the original offset and separate the test of a
+            // blocked shoe from the test of an oversize hull. Big rigs
+            // sometimes need a wider turning pad farther up the bank.
+            int Stand(Hull kind,int side)
+            {
+                int z=side<0 ? startY : endY;
+                for(int arm=24000;arm<empty.LandMargin;arm+=RidgeMap.ReliefPitch)
+                {
+                    int u=OriginX+side*arm;
+                    if(RidgeConvoy.Fits(steel,kind,u,z) && RidgeConvoy.Fits(cable,kind,u,z)) return u;
+                }
+                throw new InvalidOperationException($"No {kind} stand on bank {side} of {empty.Code}.");
+            }
             foreach (var design in RidgeDesigns.All)
             {
                 if (design.Speed<=0) continue;
@@ -113,15 +157,19 @@ namespace Crossing
                 Require(Math.Abs(host.Distance(offset.X,offset.Y)-RidgeScale.Service(design.Kind))<1 &&
                     !RidgeConvoy.Blocks(host,design.Kind,offset.X,offset.Y),
                     $"{design.Kind} service point no longer follows the rotated bay.");
-                Require(RidgeConvoy.Fits(empty,design.Kind,OriginX-151000,SouthY-143000,0),
+                Require(RidgeConvoy.Fits(empty,design.Kind,padX,padY,0),
                     $"{design.Kind} failed a clear stationary placement.");
+                int from=Stand(design.Kind,-1),to=Stand(design.Kind,1);
                 foreach (var span in new[]{steel,cable})
                 {
                     bool fits=design.Width<=span.LaneClearance(2)*2;
-                    var route=RidgeConvoy.Plan(span,design.Kind,OriginX-24000,west+6000,OriginX+24000,east+12000);
+                    Require(span.RiverClear(OriginX-Bank,west,OriginX+Bank,east,
+                        RidgeConvoy.Half(design.Width),RidgeConvoy.Half(design.Depth),deckHeading)==fits,
+                        $"Physical opening disagrees with the rating for {design.Kind}.");
+                    var route=RidgeConvoy.Plan(span,design.Kind,from,startY,to,endY);
                     Require((route!=null)==fits,$"{design.Kind} got the wrong aligned route on {span.LaneClearance(2)*2} mm.");
                     if (route==null) continue;
-                    int px=OriginX-24000,py=west+6000,heading=-1;
+                    int px=from,py=startY,heading=-1;
                     foreach (var p in route)
                     {
                         Require(RidgeConvoy.Clear(span,design.Kind,px,py,p.X,p.Y,heading),
@@ -129,17 +177,17 @@ namespace Crossing
                         heading=RidgeConvoy.Bearing(p.X-px,p.Y-py);
                         (px,py)=p;
                     }
-                    Require((px,py)==(OriginX+24000,east+12000),"Aligned route lost its exact goal.");
+                    Require((px,py)==(to,endY),"Aligned route lost its exact goal.");
                 }
             }
-            var twoDecks=steel.WithGround(12,3,HighExtra,0,true);
+            var twoDecks=steel.WithGround(12,3,FieldSites(survey).Extra,0,true);
             double ShuttleCost(RidgeMap map)
             {
-                var route=RidgeConvoy.Plan(map,Hull.Shuttle,OriginX-24000,west+6000,OriginX+24000,east+12000);
-                return route==null ? double.PositiveInfinity : RidgeStanding.RouteLength(OriginX-24000,west+6000,route);
+                int from=Stand(Hull.Shuttle,-1),to=Stand(Hull.Shuttle,1);
+                var route=RidgeConvoy.Plan(map,Hull.Shuttle,from,startY,to,endY);
+                return route==null ? double.PositiveInfinity : RidgeStanding.RouteLength(from,startY,route);
             }
             Require(ShuttleCost(twoDecks)<=ShuttleCost(steel)+1,"An extra cable diverted a Shuttle off a nearer road.");
-            var deckHeading=RidgeConvoy.Bearing(Bank*2,east-west);
             foreach (int side in new[]{-1,1})
                 Require(RidgeConvoy.Plan(steel,Hull.Ward,OriginX,steel.SpanYAt(2,OriginX),
                     OriginX+side*24000,west+3000,heading:deckHeading)!=null,
@@ -163,8 +211,13 @@ namespace Crossing
             foreach (var pair in new[]{(Hull.Worker,Hull.Heavy),(Hull.Patrol,Hull.Heavy),(Hull.Heavy,Hull.Heavy)})
             {
                 var game=ScaleDoorMatch();
-                var p=(X:OriginX-33000,Y:SouthY-16000);
-                var q=(X:p.X+12000,Y:p.Y);
+                var field=game.View(0).Layout;
+                const int half=6000;
+                int flank=field.Scale.Gap(Hull.Heavy,Hull.Heavy)+RidgeMap.ReliefPitch;
+                var (x,y)=OpenStrip(field,0,half,flank,across:true,accept:(u,v)=>
+                    field.OpenTravel(Hull.Heavy,u-half,v-flank,u+half,v+flank));
+                var p=(X:x-half,Y:y);
+                var q=(X:x+half,Y:y);
                 int a=game.FleetActor(0,pair.Item1,p),b=game.FleetActor(0,pair.Item2,q);
                 int gap=RidgeScale.Gap(pair.Item1,pair.Item2);
                 March(game,0,a,q);
@@ -188,7 +241,12 @@ namespace Crossing
         private static void ScaleNarrowTravel()
         {
             var game=ScaleDoorMatch();
-            const int x=OriginX-172000,y=SouthY-28500;
+            var field=game.View(1).Layout;
+            int offset=field.Scale.Site(Hull.Tower).HalfX+2600;
+            var (x,y)=OpenStrip(field,1,17000,15000,accept:(u,v)=>
+                field.OpenTravel(Hull.Sifter,u-offset,v,u+15000,v+16000) &&
+                field.Fits(new RidgeSite(-1,1,Hull.Tower,u-offset,v)) &&
+                field.Fits(new RidgeSite(-2,1,Hull.Tower,u+offset,v)));
             game.StageNarrowTravel(x,y);
             var start=(x,y+12500);
             int actor=game.FleetActor(1,Hull.Sifter,start);
@@ -237,7 +295,8 @@ namespace Crossing
         private static void ScaleProcessionDoor()
         {
             var game=ScaleDoorMatch();
-            const int x=OriginX-166000,y=SouthY-28500;
+            var field=game.View(0).Layout;
+            var (x,y)=ScaleContactPad(field,(u,v)=>RidgeConvoy.Fits(field,Hull.Procession,u,v,900));
             int host=game.StageProcessionDoor(x,y);
             var site=new RidgeSite(Actor(game,0,host));
             var door=site.ToWorld(site.LocalHalfX+RidgeScale.Service(Hull.Heavy),0);
@@ -256,7 +315,9 @@ namespace Crossing
         {
             var game=ScaleDoorMatch();
             int host=Own(game,0,Hull.Base).Id;
-            var setup=game.StageScaleDoor(host,parked);
+            var field=game.View(0).Layout;
+            var stand=ScaleContactPad(field,(u,v)=>field.Fits(new RidgeSite(host,0,Hull.Base,u,v,347)));
+            var setup=game.StageScaleDoor(host,parked,stand);
             var start=game.View(0);
             Order(game,0,Maneuver.Train,host,(int)Hull.Heavy);
             var job=Actor(game,0,host).Jobs.Single();

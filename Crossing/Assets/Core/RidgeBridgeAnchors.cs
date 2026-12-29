@@ -6,6 +6,18 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
+        // The public survey owns the upstream footings. A match or seat
+        // changes only its known open state. Positions and heights are mm.
+        public const int Upstream=1;
+        private TidalSpan upstream;
+        public TidalSpan UpstreamDeck=>Survey.upstream;
+        public int SpanX(int i)=>(uint)i>=SpanCount ? throw new ArgumentOutOfRangeException(nameof(i)) :
+            i==Upstream ? (UpstreamDeck.X+UpstreamDeck.TX)/2 : OriginX;
+        public int SpanHalfLength(int i)=>(uint)i>=SpanCount ? throw new ArgumentOutOfRangeException(nameof(i)) :
+            i==Upstream ? (UpstreamDeck.TX-UpstreamDeck.X)/2 : Bank;
+        public int SpanDeckHeight(int i,int x)=>i==Upstream ? UpstreamDeck.Height(x,UpstreamDeck.Y) :
+            DeckHeight((int)Math.Round(SpanYAt(i,x)));
+
         // West and east are geographical. Neither depends on who issued the
         // order, which bank their rig is on, or the direction of travel.
         private int SpanCentre(int i) => deckSites![i] + (deckSites[SpanCount+i]-deckSites[i])/2;
@@ -15,13 +27,14 @@ namespace Crossing
             (uint)i<SpanCount ? deckSites[SpanCount+i] : throw new ArgumentOutOfRangeException(nameof(i));
         public (int X,int Y) BridgeAnchor(int i,int bank) => bank switch
         {
-            0 => (OriginX-Bank,SpanNearY(i)),
-            1 => (OriginX+Bank,SpanFarY(i)),
+            0 => (SpanX(i)-SpanHalfLength(i),SpanNearY(i)),
+            1 => (SpanX(i)+SpanHalfLength(i),SpanFarY(i)),
             _ => throw new ArgumentOutOfRangeException(nameof(bank))
         };
         public double SpanYAt(int i,double x)
         {
             int west=SpanNearY(i);
+            if(i==Upstream) return west;
             return west+(SpanFarY(i)-west)*((x-OriginX+Bank)/(2*Bank));
         }
 
@@ -95,6 +108,13 @@ namespace Crossing
         internal bool DeckMeetsStem(int i,int x,int y,int radius)
         {
             if ((uint)i>=SpanCount || (BuiltMask&(1<<i))==0) return false;
+            if(i==Upstream)
+            {
+                int alongBank=Math.Abs(x-SpanX(i));
+                int off=Math.Max(0,Math.Max(alongBank-SpanHalfLength(i),Open(i) ? 0 : GapHalf(i)-alongBank));
+                int beside=Math.Max(0,Math.Abs(y-SpanY(i))-UpstreamDeck.HalfWidth);
+                return (long)off*off+(long)beside*beside<=(long)radius*radius;
+            }
             var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
             double dx=(double)x-OriginX,dy=y-deck.Centre;
             double along=Math.Abs(dx*deck.Cos+dy*deck.Sin);
@@ -108,9 +128,11 @@ namespace Crossing
         {
             foreach(var road in CrossingApproaches)
                 if(site.IntersectsPath(road.X,road.Y,road.TX,road.TY,road.HalfWidth,road.HalfWidth,false)) return true;
+            foreach(ref readonly var span in TidalSpans)
+                if(site.OverlapsBox(span.Left,span.Top,span.Right,span.Bottom)) return true;
             if (!FreePlacement) return BridgeOverlap(site.X,site.Y,site.HalfX,site.HalfY);
             for(int i=0;i<SpanCount;i++)
-                if ((BuiltMask&(1<<i))!=0 &&
+                if (i!=Upstream && (BuiltMask&(1<<i))!=0 &&
                     new BridgeBody(SpanNearY(i),SpanFarY(i)).Meets(site,Open(i) ? 0 : GapHalf(i))) return true;
             return false;
         }
@@ -129,7 +151,7 @@ namespace Crossing
             double top=deck.Centre-deck.ExtentY, bottom=deck.Centre+deck.ExtentY;
             if (top<bank.Min || bottom>bank.Max)
                 return "Keep both ramps on the level river reach.";
-            if (deck.Meets(new BridgeBody(MainY,MainY)) || deck.Meets(new BridgeBody(BypassY,BypassY)))
+            if (deck.Meets(new BridgeBody(MainY,MainY)))
                 return "The span would overlap an original crossing.";
             foreach (var box in TidalWalls)
                 if (deck.Meets(box)) return "Keep both ramps on dry ground clear of the inlet.";

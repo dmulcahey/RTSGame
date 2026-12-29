@@ -52,7 +52,7 @@ namespace Crossing
         private void UseBoard(RidgeMap candidate, string note, RidgeConfig? setup=null)
         {
             // Preserve a pending Admin edit even when the next action changes
-            // something else, such as capacity or distance between bridges.
+            // the survey size, starting districts or Main station.
             var rules=setup??adminNext;
             if(candidate.CoverCount!=rules.CoverCount &&
                 !candidate.Resite(candidate.Station,rules.CoverCount,candidate.Span!=0,out candidate))
@@ -82,30 +82,52 @@ namespace Crossing
             int station=board.Station+offset;
             if(!board.Resite(station,adminNext.CoverCount,compact,out var changed))
             {
-                boardNote="That bridge position or cover count is outside the allowed range.";
+                boardNote="No viable survey at that size, Main position and cover. Try a new roll.";
                 return;
             }
             UseBoard(changed,"Map updated. Save a copy to keep this layout.");
         }
 
-        private void SpanSpacing(int delta)
+        private static string UpstreamSurvey(RidgeMap map)
         {
-            if(board==null) return;
-            int gap=board.GapMetres+delta;
-            if(gap<RidgeMap.MinGapMetres || gap>RidgeMap.MaxGapMetres) return;
-            var changed=board.WithGap(gap);
-            if(!changed.Playable(adminNext))
-            {
-                boardNote="That separation blocks an approach. Choose another spacing or roll again.";
-                return;
-            }
-            UseBoard(changed,"Spacing updated. Save a copy to keep these positions.");
+            const int slot=RidgeMap.Upstream;
+            return $"Upstream   {map.SpanHalfLength(slot)*.002:0.##} m long   ·   "+
+                SurveyLocation(map,map.SpanX(slot),map.SpanY(slot));
         }
 
-        private void Slots(int delta)
+        // Fixed counts apply to explicit deployments. A paired game still
+        // shuffles all surveyed districts independently on each bank.
+        private void ChangeDistricts(int? count)
         {
             if(board==null) return;
-            UseBoard(board.WithCapacity(board.Capacity+delta),"Two players. Unused starts remain empty.");
+            try
+            {
+                if(count.HasValue)
+                    UseBoard(board.WithCapacity(count.Value),"Fixed counts apply to custom starts only.");
+                else
+                    UseBoard(board.AutomaticCapacity(),"Districts adjust to the players on each bank.");
+            }
+            catch(System.ArgumentException e) when(RidgeMap.IsUnavailable(e))
+            {
+                boardNote="No fit. Change the count or roll another map.";
+            }
+        }
+
+        internal static string DistrictLabel(int? count,bool automatic) =>
+            count.HasValue ? $"{count} districts · {(automatic ? "Auto" : "Fixed")}" : "Districts · Auto";
+
+        internal static void DistrictControls(FieldHud ui,float x,float y,int? count,bool automatic,
+            System.Action<int?> change)
+        {
+            // Auto and a fixed maximum can have the same displayed count.
+            // The last step must restore automatic sizing for future games.
+            bool restore=!automatic && count==RidgeMap.MaxStarts;
+            var current=count??0;
+            ui.Button(new Rect(x,y,126,39),"Fewer",()=>change(System.Math.Min(current-1,RidgeMap.MaxStarts)),
+                enabled:current>RidgeMap.Banks,binding:new HudTarget(current,-1,state:automatic?1:0));
+            ui.Fit(new Rect(x+130,y,240,39),DistrictLabel(count,automatic),17,White,true,TextAnchor.MiddleCenter);
+            ui.Button(new Rect(x+374,y,126,39),restore ? "Use auto" : "More",()=>change(restore ? null : current+1),
+                enabled:count.HasValue && !automatic,binding:new HudTarget(current,1,state:automatic?1:0));
         }
 
         private void NameBoard()
@@ -232,22 +254,19 @@ namespace Crossing
             ui.Button(new Rect(x+255,y+220,244,43),$"Standard · {standard.Width} × {standard.Height} m",()=>ChangeBoard(false,0),active:board?.Span==0);
             ui.Button(new Rect(x,y+279,126,44),$"− {RidgeMap.StationStep/1000} m",()=>ChangeBoard(board?.Span>0,-RidgeMap.StationStep),enabled:board?.Station> -RidgeMap.MaxStation);
             ui.Button(new Rect(x+374,y+279,126,44),$"+ {RidgeMap.StationStep/1000} m",()=>ChangeBoard(board?.Span>0,RidgeMap.StationStep),enabled:board?.Station<RidgeMap.MaxStation);
-            string spans=board==null ? "Bridge positions" : $"Bridges   {board.Station/1000}  /  {board.GapMetres+board.Station/1000} m";
-            ui.Text(new Rect(x+130,y+279,240,44),spans,17,White,true,TextAnchor.MiddleCenter);
-            ui.Button(new Rect(x,y+333,126,39),"Fewer",()=>Slots(-1),enabled:board?.Capacity>RidgeCapacity.PairedSeats);
-            ui.Button(new Rect(x+374,y+333,126,39),"More",()=>Slots(1),enabled:board?.Capacity<RidgeMap.MaxStarts);
-            ui.Text(new Rect(x+130,y+333,240,39),$"{board?.Capacity??RidgeMap.MaxStarts} starts   ·   1v1",17,White,true,TextAnchor.MiddleCenter);
-            ui.Button(new Rect(x,y+376,126,32),"Narrower",()=>SpanSpacing(-1),enabled:board?.GapMetres>RidgeMap.MinGapMetres,size:15);
-            ui.Button(new Rect(x+374,y+376,126,32),"Wider",()=>SpanSpacing(1),enabled:board?.GapMetres<RidgeMap.MaxGapMetres,size:15);
-            string gap=board==null ? "Variable spacing" : $"Spacing   {board.GapMetres} m";
-            ui.Text(new Rect(x+130,y+376,240,32),gap,16,White,true,TextAnchor.MiddleCenter);
+            string station=board==null ? "Main bridge offset" : $"Main offset   {board.Station*.001:+0;-0;0} m";
+            ui.Text(new Rect(x+130,y+279,240,44),station,17,White,true,TextAnchor.MiddleCenter);
+            DistrictControls(ui,x,y+333,board?.Capacity,board?.AutomaticDistricts??true,ChangeDistricts);
+            ui.Fit(new Rect(x,y+376,500,32),board==null ?
+                "Roll a map to survey the upstream crossing." : UpstreamSurvey(board),
+                16,board==null ? Quiet : White,true,TextAnchor.MiddleCenter);
             ui.Button(new Rect(x,y+412,244,44),"Save new copy",NameBoard,enabled:board!=null);
             ui.Button(new Rect(x+255,y+412,244,44),"Load latest",()=>LoadBoard(0));
             ui.Button(new Rect(x,y+466,137,43),"Previous",()=>LoadBoard(boardCursor-1),enabled:boardCursor>1);
             ui.Button(new Rect(x+363,y+466,137,43),"Next",()=>LoadBoard(boardCursor+1),enabled:boardCursor>0 && boardCursor<boardLast);
             ui.Fit(new Rect(x+140,y+466,220,43),boardCursor==0 ? "Local maps" :
                 boardCursor!=boardSlot ? $"Browsing {boardCursor} of {boardLast}" : $"Saved {boardSlot} of {boardLast}",17,White,true,TextAnchor.MiddleCenter);
-            ui.Fit(new Rect(x,y+516,503,35),"Each roll changes the landscape. Save a copy to replay it.",16,Quiet);
+            ui.Fit(new Rect(x,y+516,503,35),$"1v1 draws from all {RidgeMap.StartsPerBank} districts per bank.",16,Quiet);
             ui.Fit(new Rect(x,y+553,503,37),boardNote,15,Amber);
             ui.Button(new Rect(x,y+593,500,43),"Done",()=>boardOpen=false,true);
         }

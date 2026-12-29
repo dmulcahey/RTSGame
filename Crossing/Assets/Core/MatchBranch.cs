@@ -31,7 +31,7 @@ namespace Crossing
                 var a=prior.Marks[i];
                 var b=Marks[i];
                 if (a.Tick!=b.Tick || a.Applied!=b.Applied || !a.Hash.AsSpan().SequenceEqual(b.Hash) ||
-                    !a.State.AsSpan().SequenceEqual(b.State))
+                    a.StateBytes!=b.StateBytes || !a.Block.AsSpan().SequenceEqual(b.Block))
                     throw new InvalidDataException($"Changed restored mark {i}.");
             }
             for (int i=0;i<prior.InputCount;i++)
@@ -85,8 +85,7 @@ namespace Crossing
                 this.source=source;
                 cursor=source.Open(from,applied);
                 first=cursor.Applied;
-                var state=Game.SaveState();
-                opening=new MatchMark(from,0,MatchRecording.Fingerprint(state),state);
+                opening=MatchRecording.Checkpoint(Game,0);
                 // Keep only what each seat could know at this exact boundary.
                 knowledge=from==source.StartTick && first==0 ? source.Timeline.Knowledge.Fork() :
                     MatchKnowledge.Window(Game,opening);
@@ -105,26 +104,26 @@ namespace Crossing
             {
                 int through=Game.Tick,last=cursor.Applied;
                 var marks=new List<MatchMark> { opening };
-                var events=new MatchInput[last-first];
-                Array.Copy(source.Inputs,first,events,0,events.Length);
+                var events=new MatchInputJournal();
                 // A partial clip must not disclose proposals beyond its cut.
-                for(int i=0;i<events.Length;i++)
+                for(int i=first;i<last;i++)
                 {
-                    ref var row=ref events[i];
+                    var row=source.Inputs[i];
                     if(row.Origin==InputOrigin.Controller && row.Data!=null &&
-                       new MarchPlan(row.Data).Attempts>events.Length-i)
+                       new MarchPlan(row.Data).Attempts>last-i)
                         row=new MatchInput(row.Tick,row.Seat,row.Order,row.Origin,row.Accepted);
+                    events.Add(row);
                 }
                 foreach(var mark in source.Marks)
                 {
                     if(mark.Tick<opening.Tick || mark.Applied<first || mark.Tick==opening.Tick && mark.Applied==first) continue;
                     if(mark.Tick>through || mark.Applied>last) break;
-                    marks.Add(new MatchMark(mark.Tick,mark.Applied-first,mark.Hash,mark.State));
+                    marks.Add(mark.Rebase(first));
                 }
                 var end=marks[marks.Count-1];
-                if(end.Tick!=through || end.Applied!=events.Length)
-                    marks.Add(new MatchMark(through,events.Length,MatchRecording.Fingerprint(Game),null));
-                return new RecordedMatch(events,marks.ToArray(),source.SnapshotEvery,source.FingerprintEvery,
+                if(end.Tick!=through || end.Applied!=events.Count)
+                    marks.Add(new MatchMark(through,events.Count,MatchRecording.Fingerprint(Game),null));
+                return new RecordedMatch(events.Prefix,marks.ToArray(),source.SnapshotEvery,source.FingerprintEvery,
                     source.Seed,source.Staged,scale:source.Scale,knowledge:knowledge);
             }
         }

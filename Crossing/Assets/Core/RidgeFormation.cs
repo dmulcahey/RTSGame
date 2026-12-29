@@ -5,7 +5,7 @@ using System.Collections.Generic;
 
 namespace Crossing
 {
-    // Destination planning only. The caller supplies eligible members, known
+    // Route and destination planning. The caller supplies eligible members, known
     // reservations and a terrain test from the issuing seat's own report.
     public static class RidgeFormation
     {
@@ -50,21 +50,282 @@ namespace Crossing
             }
         }
 
+        public enum RouteChoice : byte { Fastest, Covered, ScoutsAhead }
+
+        // Everything here is a prediction from one seat's current report.
+        // A scout request leaves every other selected member's intent alone.
+        public readonly struct MarchReport
+        {
+            public readonly bool Available,Narrowed;
+            public readonly int Eligible,Moving,Scouts,ExposedMm;
+            public bool CanScout=>Scouts>0 && Scouts<Eligible;
+            public bool Exposed=>ExposedMm>0;
+            private readonly (int X,int Y) via;
+            public bool Guided=>via!=default;
+            private readonly IReadOnlyList<(int X,int Y)>? path;
+            private readonly IReadOnlyList<((int X,int Y) From,(int X,int Y) To)>? gaps;
+            private readonly string? hint;
+            public string Hint=>hint??"Choose a land crew and a reachable destination.";
+            public IReadOnlyList<(int X,int Y)> Path=>path??Array.Empty<(int,int)>();
+            public IReadOnlyList<((int X,int Y) From,(int X,int Y) To)> Gaps=>
+                gaps??Array.Empty<((int,int),(int,int))>();
+
+            internal MarchReport(int eligible,int scouts,string reason)
+            {
+                this=default;
+                Eligible=eligible; Scouts=scouts; hint=reason;
+            }
+
+            internal MarchReport(int eligible,int moving,int scouts,Course course,RouteChoice choice)
+            {
+                Available=true; Narrowed=course.Narrowed;
+                Eligible=eligible; Moving=moving; Scouts=scouts; ExposedMm=course.Open;
+                path=course.Path; gaps=course.Gaps; via=course.Via;
+                string label=choice==RouteChoice.ScoutsAhead ? "Scouts only" :
+                    choice==RouteChoice.Covered ? "Cover preferred" : "Fastest known";
+                hint=label+(Narrowed ? " · Narrow then reform" : "")+
+                    (ExposedMm>0 ? $" · {(ExposedMm+999)/1000} m exposed" : " · No open crossing seen");
+            }
+
+            // One fixed-size command per member even across a constriction.
+            // The turn is consumed en route. Each member still has its own slot.
+            public Directive Guide(Directive d)
+            {
+                if(!Guided || d.Action!=Maneuver.March || (d.Flags&(OrderFlags.Append|OrderFlags.Exact))!=0 ||
+                    (d.X,d.Y)==via) return d;
+                return new Directive(d.Action,d.Unit,d.X,d.Y,d.Heading,d.Flags|OrderFlags.Via,via.X,via.Y);
+            }
+        }
+
+        internal sealed class Course
+        {
+            internal (int X,int Y) Via;
+            internal bool Narrowed;
+            internal long Length;
+            internal int Open,Patchy;
+            internal readonly List<(int X,int Y)> Path=new();
+            internal readonly List<((int X,int Y) From,(int X,int Y) To)> Gaps=new();
+        }
+
+        public static MarchReport Chart(DuelView view,IReadOnlyList<Contact> pending,
+            int x,int y,RouteChoice choice,OrderFlags flags=OrderFlags.None)
+        {
+            if(view.PublicAudience || view.Map!=Arena.Ridge || !view.InPlay(view.Seat) ||
+                pending.Count==0 || pending.Count>RidgeCapacity.Walkers || pending.Count>view.Contacts.Length) return default;
+            using var scratch=new RidgeCapacity.Scratch<Member>(pending.Count);
+            var members=scratch.Items.Slice(0,pending.Count);
+            var chosen=new HashSet<int>();
+            for(int i=0;i<members.Length;i++)
+            {
+                var c=pending[i];
+                if(c==null || !ReferenceEquals(c,view.ReportedContact(c.Id)) || !chosen.Add(c.Id) ||
+                    !view.Controls(c.Seat) || c.Health<=0 || RidgeStats.Marine(c.Kind) ||
+                    RidgeActions.MarchNeed(view,c).Length!=0) return default;
+                members[i]=new Member(c.Id,c.Kind,c.X,c.Y);
+            }
+            return PlanRoute(view.Layout,members,x,y,choice,flags);
+        }
+
+        // The centreline uses the actual turning, grade and root clearances.
+        // Share it by hull, independently of the number of selected actors.
+        internal static MarchReport PlanRoute(RidgeMap map,ReadOnlySpan<Member> group,
+            int x,int y,RouteChoice choice,OrderFlags flags)
+        {
+            int count=group.Length,scouts=0,moving=0,wall=0,pitch=0;
+            long sx=0,sy=0;
+            var kinds=new List<Hull>();
+            bool scoutOnly=choice==RouteChoice.ScoutsAhead;
+            foreach(var u in group)
+            {
+                if(u.Kind==Hull.Scout) scouts++;
+                else if(scoutOnly) continue;
+                moving++;
+                sx+=u.X; sy+=u.Y;
+                if(kinds.Contains(u.Kind)) continue;
+                kinds.Add(u.Kind);
+                wall=Math.Max(wall,map.Scale.Wall(u.Kind));
+                pitch=Math.Max(pitch,map.Scale.Gap(u.Kind,u.Kind));
+            }
+            MarchReport Refuse(string reason)=>new MarchReport(count,scouts,reason);
+            if((uint)choice>(uint)RouteChoice.ScoutsAhead || !DirectiveCodec.KnownFlags(flags) ||
+                (flags&(OrderFlags.Exact|OrderFlags.Append|OrderFlags.Via|OrderFlags.Reset))!=0)
+                return Refuse("Use an immediate formation move for a route preview.");
+            if(moving==0) return Refuse(scoutOnly ? "Select a scout first." : "Select a land crew.");
+            if(!map.Contains(x,y) || map.Blocked(x,y)) return Refuse("Choose a clear land destination.");
+            kinds.Sort((a,b)=>
+            {
+                int side=map.Scale.Wall(b).CompareTo(map.Scale.Wall(a));
+                if(side==0) side=map.TurnGrade(a).CompareTo(map.TurnGrade(b));
+                return side==0 ? a.CompareTo(b) : side;
+            });
+            // An actual support near the centroid avoids anchoring a
+            // scattered selection in a lake, tree or unobserved structure.
+            Member lead=default;
+            long nearest=long.MaxValue;
+            foreach(var u in group)
+            {
+                if(u.Kind!=kinds[0]) continue;
+                long dx=u.X-sx/moving,dy=u.Y-sy/moving,d=dx*dx+dy*dy;
+                if(d<nearest || d==nearest && u.Id<lead.Id) { lead=u; nearest=d; }
+            }
+            (int X,int Y) start=(lead.X,lead.Y),aim=(x,y);
+            // Use the width of one actual formation region. Distant
+            // reservations must not turn a nearby tree into a bottleneck.
+            int radius=wall+(Math.Min(Side,(int)Math.Ceiling(Math.Sqrt(moving)))-1)*pitch/2;
+            var best=Trace(map,kinds,start,aim,default,radius,moving);
+            if(best==null)
+                return Refuse(scouts>0 && scouts<count ? "No common route. Try sending scouts ahead." :
+                    "No known route for the whole group.");
+            if(choice==RouteChoice.Covered && best.Open+best.Patchy>0)
+            {
+                // Sample the two edges of the largest break in overhead
+                // cover. Search in terrain cells, no scan of the forest.
+                var a=start; var b=aim;
+                long longest=0;
+                foreach(var gap in best.Gaps)
+                {
+                    long dx=gap.To.X-gap.From.X,dy=gap.To.Y-gap.From.Y,d=dx*dx+dy*dy;
+                    if(d>longest) { longest=d; a=gap.From; b=gap.To; }
+                }
+                double len=Math.Sqrt((double)(b.X-a.X)*(b.X-a.X)+(double)(b.Y-a.Y)*(b.Y-a.Y));
+                for(int sign=-1;len>0 && sign<=1;sign+=2)
+                {
+                    (int X,int Y) candidate=default;
+                    var roof=RidgeMap.Canopy.Open;
+                    for(int offset=RidgeMap.ReliefPitch;offset<=Math.Min(len,map.CanopyHeight);offset+=RidgeMap.ReliefPitch)
+                    {
+                        int tx=(a.X+b.X)/2+(int)Math.Round((a.Y-b.Y)*sign*offset/len);
+                        int ty=(a.Y+b.Y)/2+(int)Math.Round((b.X-a.X)*sign*offset/len);
+                        if(!map.Contains(tx,ty) || (tx,ty)==default || (tx,ty)==aim || (tx,ty)==start) continue;
+                        var cover=map.Overhead(tx,ty);
+                        if(cover<=roof || !TurnFits(map,kinds,tx,ty)) continue;
+                        candidate=(tx,ty); roof=cover;
+                        if(cover==RidgeMap.Canopy.Continuous) break;
+                    }
+                    if(candidate==default) continue;
+                    var trial=Trace(map,kinds,start,aim,candidate,radius,moving);
+                    if(trial!=null && (trial.Open,trial.Patchy,trial.Length).CompareTo(
+                        (best.Open,best.Patchy,best.Length))<0) best=trial;
+                }
+            }
+            // A shared centreline is insufficient for detached members
+            // beyond a known obstruction. Prove each approach on the same
+            // seat map, sharing local reachability inside a terrain tile.
+            if(moving>1 && !CanJoin(map,group,scoutOnly,best.Via==default ? aim : best.Via))
+                return Refuse("A crew cannot join the route. Regroup or select scouts.");
+            return new MarchReport(count,moving,scouts,best,choice);
+        }
+
+        private static bool TurnFits(RidgeMap map,List<Hull> kinds,int x,int y)
+        {
+            foreach(var kind in kinds) if(!RidgeConvoy.Fits(map,kind,x,y)) return false;
+            return true;
+        }
+
+        private static bool CanJoin(RidgeMap map,ReadOnlySpan<Member> group,bool scouts,(int X,int Y) turn)
+        {
+            var joined=new Dictionary<(Hull,int,int),Member>();
+            foreach(var u in group)
+            {
+                if(scouts && u.Kind!=Hull.Scout) continue;
+                var tile=(u.Kind,u.X>>RidgeTileRanges.Shift,u.Y>>RidgeTileRanges.Shift);
+                if(joined.TryGetValue(tile,out var neighbour) &&
+                    RidgeConvoy.Clear(map,u.Kind,u.X,u.Y,neighbour.X,neighbour.Y)) continue;
+                if(!RidgeConvoy.Clear(map,u.Kind,u.X,u.Y,turn.X,turn.Y) &&
+                    Duel.FieldRoute(u.X,u.Y,turn.X,turn.Y,map,u.Kind)==null) return false;
+                joined[tile]=u;
+            }
+            return true;
+        }
+
+        private static Course? Trace(RidgeMap map,List<Hull> kinds,(int X,int Y) start,(int X,int Y) aim,
+            (int X,int Y) turn,int radius,int moving)
+        {
+            // A wider turning envelope and a steeper permissible grade
+            // are different constraints. Test the complete mixed sweep.
+            Course? best=null;
+            foreach(var kind in kinds)
+            {
+                var path=turn==default ? Duel.FieldRoute(start.X,start.Y,aim.X,aim.Y,map,kind) :
+                    Duel.FieldRoute(turn.X,turn.Y,aim.X,aim.Y,map,kind);
+                if(path==null) continue;
+                if(turn!=default)
+                {
+                    var first=Duel.FieldRoute(start.X,start.Y,turn.X,turn.Y,map,kind);
+                    if(first==null) continue;
+                    Battlefield.Prepend(null,path,first);
+                }
+                var trial=new Course { Via=turn };
+                trial.Path.Add(start);
+                bool legal=true;
+                foreach(var point in path)
+                {
+                    var p=trial.Path[trial.Path.Count-1];
+                    if(p==point) continue;
+                    foreach(var hull in kinds)
+                        if(!RidgeConvoy.Clear(map,hull,p.X,p.Y,point.X,point.Y)) { legal=false; break; }
+                    if(!legal) break;
+                    trial.Path.Add(point);
+                    Inspect(map,trial,p,point,radius,moving>1,aim,kinds);
+                }
+                if(!legal || trial.Path[trial.Path.Count-1]!=aim) continue;
+                if(best==null || trial.Length<best.Length) best=trial;
+                if(trial.Path.Count<=2 || turn!=default && trial.Path.Count==3) break;
+            }
+            return best;
+        }
+
+        private static void Inspect(RidgeMap map,Course trial,(int X,int Y) a,(int X,int Y) b,
+            int radius,bool group,(int X,int Y) aim,List<Hull> kinds)
+        {
+            long dx=b.X-a.X,dy=b.Y-a.Y;
+            int length=(int)Math.Ceiling(Math.Sqrt(dx*dx+dy*dy));
+            trial.Length+=length;
+            int n=(length+RidgeMap.ReliefPitch-1)/RidgeMap.ReliefPitch;
+            var previous=a;
+            bool open=false;
+            for(int i=1;i<=n;i++)
+            {
+                var p=(X:a.X+(int)(dx*i/n),Y:a.Y+(int)(dy*i/n));
+                var mid=(X:(previous.X+p.X)/2,Y:(previous.Y+p.Y)/2);
+                int distance=(int)((long)length*i/n-(long)length*(i-1)/n);
+                var sky=map.Overhead(mid.X,mid.Y);
+                if(sky==RidgeMap.Canopy.Open)
+                {
+                    trial.Open+=distance;
+                    if(open) trial.Gaps[trial.Gaps.Count-1]=(trial.Gaps[trial.Gaps.Count-1].From,p);
+                    else trial.Gaps.Add((previous,p));
+                }
+                if(sky==RidgeMap.Canopy.Patchy) trial.Patchy+=distance;
+                open=sky==RidgeMap.Canopy.Open;
+                if(group && (!trial.Narrowed || trial.Via==default) && !map.WoodlandClear(previous.X,previous.Y,p.X,p.Y,radius,radius))
+                {
+                    // Enter single file on the shared approach. Orders
+                    // keep their individual exit slots for reformation.
+                    if(trial.Via==default && mid!=default && mid!=aim && mid!=trial.Path[0] &&
+                        TurnFits(map,kinds,mid.X,mid.Y)) trial.Via=mid;
+                    trial.Narrowed=trial.Via!=default;
+                }
+                previous=p;
+            }
+        }
+
         // A slot refusal and a send interruption are distinct. These are
         // local facts only, never an acknowledgement from the authority.
         public readonly struct Preview
         {
             public readonly int Eligible, Sent;
             public readonly bool Regional;
+            public readonly MarchReport Route;
             public readonly IReadOnlyList<int> Unassigned, Unsent, Displaced;
 
             public Preview(int eligible,int sent,bool regional,IReadOnlyList<int> unassigned,
-                IReadOnlyList<int> unsent,IReadOnlyList<int> displaced)
+                IReadOnlyList<int> unsent,IReadOnlyList<int> displaced,MarchReport route=default)
             {
-                if ((uint)eligible>RidgeCapacity.Mobile || (uint)sent>eligible ||
+                if ((uint)eligible>RidgeCapacity.Walkers || (uint)sent>eligible ||
                     unassigned.Count+unsent.Count!=eligible-sent || displaced.Count>eligible-unassigned.Count)
                     throw new ArgumentOutOfRangeException(nameof(eligible));
-                Eligible=eligible; Sent=sent; Regional=regional;
+                Eligible=eligible; Sent=sent; Regional=regional; Route=route;
                 Unassigned=unassigned; Unsent=unsent; Displaced=displaced;
             }
         }
@@ -80,6 +341,7 @@ namespace Crossing
         {
             public readonly List<Member> Assigned = new();
             public readonly List<int> Displaced = new(), Unassigned = new();
+            public MarchReport Route { get; internal set; }
             public long Probes { get; internal set; }
             public long Comparisons { get; internal set; }
             public int RepairRegions { get; internal set; }
@@ -111,7 +373,7 @@ namespace Crossing
                 throw new ArgumentException("Expected a player land formation.");
             var contacts=view.Contacts;
             int count=eligible.Count;
-            if(count>contacts.Length) throw InvalidMember();
+            if(count>RidgeCapacity.Walkers || count>contacts.Length) throw InvalidMember();
             using var rows=new RidgeCapacity.Scratch<Member>(contacts.Length);
             var members=rows.Items.Slice(0,count);
             var occupied=rows.Items.Slice(count);
@@ -372,6 +634,29 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // A route hint never grants admission. Check both legs on the
+        // current seat map before replacing any prior intent. Keeping a
+        // single ordinary path preserves the assigned slot across retries.
+        private bool MarchRoute(Unit actor,Directive order)
+        {
+            if((order.Flags&OrderFlags.Via)==0) return RidgeRoute(actor,order.X,order.Y);
+            if(actor.Speed<=0 || RidgeStats.Marine(actor.Kind)) return false;
+            var map=PassagePlan(actor,actor.X,actor.Y);
+            int x=order.X2,y=order.Y2;
+            if(!RidgeConvoy.Fits(map,actor.Kind,x,y) || !map.Contains(order.X,order.Y))
+                return RouteResult(actor,RidgeRouteSignal.DestinationInvalid,false);
+            var approach=FieldRoute(actor,x,y,map);
+            if(approach==null) return RouteResult(actor,RidgeRouteSignal.Failed,false);
+            var departure=FieldRoute(x,y,order.X,order.Y,map,actor.Kind,this);
+            if(departure==null) return RouteResult(actor,RidgeRouteSignal.Failed,false);
+            Battlefield.Prepend(this,departure,approach);
+            actor.SetPath(departure);
+            actor.TargetX=order.X;
+            actor.TargetY=order.Y;
+            actor.Retry=actor.Stalled=actor.AvoidId=actor.Turn=0;
+            return RouteResult(actor,RidgeRouteSignal.Planned,true);
+        }
+
         // Only selected, owned land crews need private readiness. All other
         // owner reservations contribute just their reported destination.
         internal RidgeFormation.Result ArmyPlan(int seat,RidgeArmyGesture command,int[] group)
@@ -414,8 +699,22 @@ namespace Crossing
                 var claim=ReportedDestination(u,opening);
                 items[next++]=new RidgeFormation.Member(u.Id,u.Kind,claim.X,claim.Y);
             }
-            return RidgeFormation.Prepare(map,members,items.Slice(count,next-count),sx,sy,
+            var plan=RidgeFormation.Prepare(map,members,items.Slice(count,next-count),sx,sy,
                 command.X,command.Y,command.Spacing,command.Turns);
+            if((command.Flags&OrderFlags.Append)==0)
+                foreach(var u in members)
+                {
+                    if(u.Kind==members[0].Kind) continue;
+                    plan.Route=RidgeFormation.PlanRoute(map,members,command.X,command.Y,
+                        RidgeFormation.RouteChoice.Fastest,command.Flags);
+                    if(!plan.Route.Available || plan.Unassigned.Count!=0)
+                    {
+                        foreach(var slot in plan.Assigned) plan.Unassigned.Add(slot.Id);
+                        plan.Unassigned.Sort(); plan.Assigned.Clear(); plan.Displaced.Clear();
+                    }
+                    break;
+                }
+            return plan;
         }
     }
 }

@@ -208,7 +208,8 @@ def paths(args, prepare_file=None):
                                  if (directory / name).exists())
         else:
             files.append(file)
-            if args[0] == "verify" and {"--movement-roster", "--renewal-roster", "--fresh-ai"}.intersection(args):
+            if args[0] == "verify" and {"--movement-roster", "--renewal-roster", "--combined-roster",
+                                        "--fresh-ai"}.intersection(args):
                 reference = Path(str(file) + ".json")
                 files.append(reference)
                 if prepare_file:

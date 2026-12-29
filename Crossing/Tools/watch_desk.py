@@ -65,12 +65,14 @@ def _identity(row, cycle, tick, endpoint, polls, build, *, pov=0, fresh=False):
     if fresh and pov!=1:
         index=next((i for i,p in enumerate(polls) if p["tick"]==str(tick)),len(polls))+pov+1
     require(0<=index<len(polls), "Missing authorized desk sample")
+    require(stops.survey_code(endpoint.get('surveyStamp')) == endpoint.get('board'),
+            'Inconsistent live Watch survey')
     poll=polls[index]
     audience=pov==-1
     viewer=max(0,pov)
     expected = dict(cycle=cycle, tick=tick, poll=index, frame=int(poll['pollFrame']), build=build,
                     contacts=int(poll['contacts']), events=int(poll['events']), applied=int(endpoint['applied']),
-                    board=endpoint['board'], rules=endpoint['rules'], pov=pov, sight=1<<viewer, control=1<<viewer,
+                    board=endpoint['board'], surveyStamp=endpoint['surveyStamp'], rules=endpoint['rules'], pov=pov, sight=1<<viewer, control=1<<viewer,
                     width=1920, height=1080, calls=1, repaints=1, sent=0, decisions=0,
                     sheet='Watch', profile='Balanced', packet=endpoint['finalFingerprint'] if audience else
                     endpoint['seatHashes'].split('|')[viewer])

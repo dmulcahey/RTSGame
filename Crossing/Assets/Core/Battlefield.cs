@@ -1112,7 +1112,7 @@ namespace Crossing
             (int L,int T,int R,int B)[] geometry,RidgeCoast? sea,
             int halfX,int halfY,RidgeSite[]? piers,WallIndex? index,Duel? game,
             Duel.RouteBatch.Lane? batch,CornerRows? prime,RidgeMap.ClearanceLayer? land,
-            bool primeForward=false,bool whole=false)
+            bool primeForward=false,bool whole=false,Hull? convoy=null)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && sea==null ? survey : null;
@@ -1184,6 +1184,10 @@ namespace Crossing
             // solver for a longer road, portal, site or traffic detour.
             bool trail=prime==null && !primeForward && oriented!=null && halfX==halfY && piers==null &&
                 (land?.Boxes==geometry || oriented.MovementGeometry(geometry));
+            // Equal turning radii can hide different aligned dimensions.
+            // Use the ordered chassis, never the cached layer's first owner.
+            ConvoyLink? Link() => convoy is { } kind && portals!=null && land?.Boxes==geometry
+                ? new ConvoyLink(oriented!,kind,walls,geometry.Length) : null;
             if(trail && !oriented!.GroundPassage(x,y,tx,ty,halfX,halfY,index?.Grade??RidgeMap.CliffRise))
             {
                 // The whole-map retry follows a completed terrain attempt
@@ -1198,8 +1202,8 @@ namespace Crossing
                         parked==null && geometry.Length>CornerRows.Limit &&
                         !CornerRows.WithinReach(x,y,tx,ty);
                     if(probe && batch==null && TerrainPocket(oriented,x,y,tx,ty,halfX)) return default;
-                    if(Trail(oriented,x,y,tx,ty,Free,route,out bool closed,
-                        probe && batch!=null ? halfX : 0)) return new Leg(route);
+                    if(Trail(oriented,x,y,tx,ty,Free,route,portals,out bool closed,
+                        probe && batch!=null ? halfX : 0,Link())) return new Leg(route);
                     if(closed) return default;
                 }
                 trail=false;
@@ -1229,7 +1233,7 @@ namespace Crossing
             // author a denial. Use independent scratch for the complete
             // ordered retry because this lane still owns its columns.
             Leg Retry(double sx,double sy) => Resolve(sx,sy,tx,ty,parked,survey,geometry,sea,halfX,halfY,
-                piers,index,null,null,null,land,whole:true);
+                piers,index,null,null,null,land,whole:true,convoy:convoy);
             double districtBound=double.PositiveInfinity;
             if(cache?.Regional==true)
             {
@@ -1740,7 +1744,7 @@ namespace Crossing
             // Clear ground under a straight ray does not guarantee support
             // at an obstacle's tangents. Search the stamped terrain once
             // before denying an installed path that exhausted every turn.
-            if(trail && Free(startX,startY,startX,startY) && Trail(oriented!,startX,startY,tx,ty,Free,route,out _))
+            if(trail && Free(startX,startY,startX,startY) && Trail(oriented!,startX,startY,tx,ty,Free,route,portals,out _,link:Link()))
             {
                 if(frozen==null) shared?.Remember(startX,startY,route);
                 return new Leg(route);

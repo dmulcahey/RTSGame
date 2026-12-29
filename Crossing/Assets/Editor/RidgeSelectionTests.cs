@@ -15,14 +15,28 @@ namespace Crossing.Editor
         {
             var map=RidgeMap.Reference;
             var quantities=new int[map.SiteTotal];
-            var report=new DuelView { Layout=map,Config=RidgeConfig.Standard };
-            foreach(int id in new[]{map.DrySites-1,map.SiteTotal-1})
+            var report=new DuelView { Layout=map,Config=RidgeConfig.Standard }.PairedView();
+            int Sample(bool wet)
             {
-                quantities[id]=map.Deposit(report.Config,id);
+                for(int i=0;i<map.SiteTotal;i++)
+                    if(map.WetNode(i)==wet && map.Site(i).Type!=0 && map.Active(report.Config,i) &&
+                        map.Deposit(report.Config,i,report.SeatCount)>0) return i;
+                throw new AssertionException("Missing active ore on the reference survey.");
+            }
+            foreach(int id in new[]{Sample(false),Sample(true)})
+            {
+                quantities[id]=map.Deposit(report.Config,id,report.SeatCount);
                 report.Remaining=quantities;
-                report.ObservedSeams=0;
+                report.ObservedSeams=default;
                 Assert.AreEqual(-1,RidgeSelection.ObservedStock(report,id),"Estimate became a visible load");
-                report.ObservedSeams=1UL<<id;
+                report.Tick=4*Duel.Rate;
+                var dates=new int[map.SiteTotal];
+                System.Array.Fill(dates,-1);
+                dates[id]=report.Tick-2*Duel.Rate;
+                report.SurveyTicks=dates;
+                Assert.IsTrue(report.KnownSeam(id),"A dated reading lost its known location");
+                Assert.AreEqual(-1,RidgeSelection.ObservedStock(report,id),"A dated reading drew current ore");
+                report.ObservedSeams=default(SeamMask).With(id);
                 Assert.AreEqual(quantities[id],RidgeSelection.ObservedStock(report,id));
                 quantities[id]=0;
                 report.Remaining=quantities;

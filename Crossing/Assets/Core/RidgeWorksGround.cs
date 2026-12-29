@@ -35,7 +35,7 @@ namespace Crossing
         public static bool PrimeAt(RidgeMap m,int x,int y)
         {
             int diameter=m.Scale.Get("FS-Anchored").Width;
-            for(int i=SiteCount;i<m.DrySites;i++)
+            for(int i=m.FoundingSites;i<m.DrySites;i++)
             {
                 var seam=m.Site(i);
                 if(IsRare(seam.Type)) continue;
@@ -173,7 +173,7 @@ namespace Crossing
             }
             if(preferPrime && shop)
             {
-                for(int i=SiteCount;i<m.DrySites;i++)
+                for(int i=m.FoundingSites;i<m.DrySites;i++)
                 {
                     var p=m.Site(i);
                     if(!IsRare(p.Type) && (p.X<OriginX)==(start.X<OriginX))

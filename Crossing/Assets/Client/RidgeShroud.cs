@@ -416,7 +416,7 @@ namespace Crossing
             for(int j=0;j<height;++j)
                 for(int i=0;i<width;++i)
                 {
-                    float y=map.Grade(left+i*Cell+Cell/2,bottom-j*Cell-Cell/2)*.001f;
+                    float y=map.SupportGrade(left+i*Cell+Cell/2,bottom-j*Cell-Cell/2)*.001f;
                     metres[i+j*width]=y;
                     peak=Mathf.Max(peak,y);
                 }
@@ -827,7 +827,7 @@ namespace Crossing
                 // its footprint while the report authorizes the actual ore
                 // tray. Public estimates never expose an unseen working.
                 for(int i=0;i<v.Remaining.Length;i++)
-                    if(v.Observed(i) && RidgeSelection.KnownNode(v,i))
+                    if(v.Observed(i) && v.KnownSeam(i))
                     {
                         var tray=v.Layout.Site(i);
                         if(v.Layout.WetNode(i))

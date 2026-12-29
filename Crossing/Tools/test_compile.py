@@ -88,6 +88,29 @@ class EditorTestCompilation(unittest.TestCase):
         self.assertEqual(list(commands), [assembly, dedicated])
 
 
+class InitializationOrder(unittest.TestCase):
+    def test_guard_reserve_is_not_eager_on_duel(self):
+        # An eager reserve once read the zero speed of a later partial file.
+        # Catch both field forms before a player build. Revisit if the Guard
+        # no longer depends on Duel settings. Leave the arithmetic to SCALE.
+        eager = re.compile(r'\bstatic\s+(?:readonly\s+)?int\s+FlightLimit\s*'
+                           r'(?:\{\s*get\s*;\s*\})?\s*=(?!>)')
+        self.assertRegex('static int FlightLimit { get; } = Reserve();', eager)
+        self.assertRegex('static readonly int FlightLimit = Reserve();', eager)
+        self.assertNotRegex('static int FlightLimit => Reserve();', eager)
+        root = preflight.PROJECT/'Assets/Core'
+        self.assertTrue((root/'RidgeFlightLedger.cs').is_file())
+        offenders = []
+        for path in root.glob('*.cs'):
+            text = path.read_text()
+            if 'FlightLimit' not in text:
+                continue
+            code = re.sub(r'//[^\n]*|/\*.*?\*/', '', text, flags=re.S)
+            if re.search(r'\bpartial\s+class\s+Duel\b', code) and eager.search(code):
+                offenders.append(path.name)
+        self.assertEqual(offenders, [], "Defer the Guard reserve outside partial Duel initialization")
+
+
 class WireDiagnostics(unittest.TestCase):
     def test_peer_labels_follow_the_hello(self):
         # A passing suite once named a retired peer. Check direct diagnostics
@@ -217,6 +240,7 @@ class Catalogue(unittest.TestCase):
         doc = scale.decode(path.read_bytes())
         cap = doc['capacity']
         self.assertEqual(self.digest_trial(self.project), 'integratedTrial' in cap)
+        cap.pop('combinedShares', None)
         if cap.pop('integratedTrial', None) is None:
             cap['integratedTrial'] = scale.TRIAL_TOTALS[0]
         path.write_bytes(scale.encode(doc))
@@ -638,7 +662,9 @@ class ServerProcess {{
     def test_new_capacity_channels_need_registered_readers(self):
         # Run over the real production tree, independent of the fixture assembled
         # from SOURCES. An omitted consumer must not disappear from both checks.
-        access = re.compile(r'\bRidgeCapacity\.(?:Command|Wire|Save|Render)\.\w+')
+        # A shared order previously disappeared from both the registry and
+        # its fixtures because the client read a single-seat mobile ceiling.
+        access = re.compile(r'\bRidgeCapacity\.(?:(?:Command|Wire|Save|Render)\.\w+|Mobile|Walkers)\b')
         def missing():
             for folder in ("Assets", "Server"):
                 for path in (preflight.PROJECT/folder).rglob("*.cs"):
@@ -656,7 +682,74 @@ class ServerProcess {{
         self.assertEqual(list(missing()), [])
         with patch.dict(limits.BINDINGS, {"Link/DuelTransport.cs": ()}):
             self.assertEqual(list(missing()), [("Link/DuelTransport.cs",
-                                               ["RidgeCapacity.Wire.Contacts", "RidgeCapacity.Wire.Orders"])])
+                                               ["RidgeCapacity.Mobile", "RidgeCapacity.Wire.Contacts",
+                                                "RidgeCapacity.Wire.Orders"])])
+        with patch.dict(limits.BINDINGS, {"Client/RidgeOrders.cs": ()}):
+            self.assertEqual(list(missing()), [("Client/RidgeOrders.cs", ["RidgeCapacity.Walkers"])])
+
+    def test_site_catalogue_fits_installed_profile(self):
+        # The catalogue has to initialize before the game can lower a policy.
+        # Reject a short compiled capacity even when downstream channels fit.
+        import scale
+        cap = scale.decode((self.project/'Rules/RidgeScale.json').read_bytes())['capacity']
+        initial = projections.check(self.project)[0]['limits']['initialSites']
+        limits.inspect(self.project.parent, dict(cap, sites=initial))
+        with self.assertRaisesRegex(ValueError, 'site limit must bind'):
+            limits.inspect(self.project.parent, dict(cap, sites=initial-1))
+
+    def test_observation_reader_cannot_drop_the_upper_word(self):
+        # Literal shift counts wrap at a word. Catch a short wire reader or
+        # missing frozen lens even while the paired survey still fits.
+        import scale
+        cap = scale.decode((self.project/'Rules/RidgeScale.json').read_bytes())['capacity']
+        limits.inspect(self.project.parent, cap)
+        for name, original, bad in (
+                ("Client/RidgeSelection.cs", "Occupied=new bool[RidgeLayout.PadCount];", "Occupied=new bool[RidgeLayout.PairedPadCount];"),
+                ("Client/RidgeSelection.cs", "stackalloc bool[RidgeLayout.PadCount]", "stackalloc bool[RidgeLayout.PadCount-1]"),
+                ("Core/DuelTypes.cs", "Capacity=2*WordBits;", "Capacity=WordBits;"),
+                ("Core/RidgeRules.cs", "unassigned.Contains(i)", "unassigned.Contains(i%64)"),
+                ("Link/DuelLink.cs", "count>SeamMask.WordBits ? r.ReadUInt64() : 0UL", "0UL"),
+                ("Link/DuelLink.cs", "w.Write(mask.High);", "w.Write((byte)mask.High);")):
+            with self.subTest(reader=name, mutation=bad):
+                path = self.project/'Assets'/name
+                source = path.read_text()
+                self.assertEqual(source.count(original), 1)
+                try:
+                    path.write_text(source.replace(original, bad))
+                    with self.assertRaisesRegex(ValueError, 'Capacity contract: ' + re.escape(name)):
+                        limits.inspect(self.project.parent, cap)
+                finally:
+                    path.write_text(source)
+
+    def test_shared_gesture_rejects_short_readers(self):
+        # A legal selection can exceed every individual seat. Mutate just one
+        # reader in the same file so a second correct reference cannot mask it.
+        before, _ = projections.check(self.project)
+        for name, original, bad in (
+                ("Client/RidgeOrders.cs", "pending.Count>RidgeCapacity.Walkers", "pending.Count>RidgeCapacity.Mobile"),
+                ("Core/RidgeFormation.cs", "eligible>RidgeCapacity.Walkers", "eligible>RidgeCapacity.Walkers-1"),
+                ("Link/DuelOrders.cs", "orders.Count > RidgeCapacity.Walkers", "orders.Count > RidgeCapacity.Mobile"),
+                ("Core/RidgeArmyGesture.cs", "writer.Write(frame.Length)", "writer.Write((ushort)frame.Length)"),
+                ("Core/RidgeArmyGesture.cs", "length=reader.ReadInt32()", "length=reader.ReadUInt16()"),
+                ("Core/RidgeArmyGesture.cs", "Math.Min(RidgeCapacity.Walkers,", "Math.Min(RidgeCapacity.Mobile,"),
+                ("Core/RidgeCapacity.cs", "Layer=checked(Live+Remembered)", "Layer=Remembered"),
+                ("Link/DuelLink.cs", "sites.Length>RidgeCapacity.Wire.SiteLayerCapacity",
+                 "sites.Length>=RidgeCapacity.Wire.SiteLayerCapacity"),
+                ("Link/DuelLink.cs", "sites.Count+count>RidgeCapacity.Wire.SiteLayerCapacity",
+                 "sites.Count+count>=RidgeCapacity.Wire.SiteLayerCapacity"),
+                ("Core/MatchState.cs", "if (view!=null && view.Structures.Length>",
+                 "if (!Participants.Paired && view!=null && view.Structures.Length>")):
+            with self.subTest(reader=name, mutation=bad):
+                path = self.project/'Assets'/name
+                source = path.read_text()
+                self.assertEqual(source.count(original), 1)
+                try:
+                    path.write_text(source.replace(original, bad))
+                    with self.assertRaisesRegex(ValueError, 'Capacity contract: ' + re.escape(name)):
+                        projections.check(self.project)
+                finally:
+                    path.write_text(source)
+        self.assertEqual((before, "unchanged"), projections.check(self.project))
 
     def test_checkpoint_consumers_and_overflow(self):
         # An elevated roster previously passed generation and failed only
@@ -678,6 +771,37 @@ class ServerProcess {{
         state.write_text(original)
         projections.check(self.project)
 
+    def test_woodland_packet_shares_one_station_allowance(self):
+        # Recheck the warmed peer protocol proof before launching a player. Lane
+        # recordings exercise actual bytes and the last legal station.
+        projections.check(self.project)
+        for name, old, bad in (
+                ('Assets/Core/RidgeFelling.cs', 'n<=CutCapacity-cutLayer.Cuts.Length;',
+                 'n<=CutCapacity;'),
+                ('Assets/Core/RidgeFelling.cs', 'source?.Count??0,CutCapacity);',
+                 'source?.Count??0,CutCapacity-1);'),
+                ('Assets/Link/DuelLink.cs', 'writer.Write(checked((ushort)records.Length));',
+                 'writer.Write(checked((byte)records.Length));'),
+                ('Assets/Link/DuelLink.cs', 'int count=reader.ReadUInt16();',
+                 'int count=reader.ReadByte();'),
+                ('Assets/Link/DuelLink.cs', 'count>RidgeMap.CutCapacity-used)',
+                 'count>=RidgeMap.CutCapacity-used)'),
+                ('Assets/Link/DuelLink.cs', 'ReadCutRows(r,v.Layout,true,known.Length);',
+                 'ReadCutRows(r,v.Layout,true,0);'),
+                ('Tests/TransitWireChecks.cs', 'RidgeMap.CutCapacity*4*sizeof(int)',
+                 'RidgeMap.CutCapacity*3*sizeof(int)')):
+            with self.subTest(reader=name, binding=old):
+                path=self.project/name
+                original=path.read_text()
+                self.assertEqual(original.count(old),1)
+                try:
+                    path.write_text(original.replace(old,bad))
+                    with self.assertRaisesRegex(ValueError, 'Capacity contract'):
+                        projections.check(self.project)
+                finally:
+                    path.write_text(original)
+        projections.check(self.project)
+
     def test_archive_last_byte_reaches_every_reader(self):
         # A prefix alone also matches a reader one byte short. Exercise the
         # exact predicate on a warmed proof, without creating a large file.
@@ -688,9 +812,12 @@ class ServerProcess {{
                 ("Assets/Core/MatchStream.cs", "n - extra <= remaining"),
                 ("Assets/Core/MatchStream.cs", "remaining -= Math.Max(0,n-extra);"),
                 ("Assets/Core/MatchFile.cs", "Duel.CheckStateSize(nextLength);"),
+                ("Assets/Core/MatchFile.cs", "Duel.CheckStateSize(length);"),
                 ("Assets/Core/MatchFile.cs", "CheckBodySize(nextLength);"),
                 ("Assets/Core/MatchFile.cs", "Exact(reader, size, limit);"),
                 ("Assets/Core/MatchFile.cs", "size <= MaximumBytes"),
+                ("Assets/Core/MatchFile.cs", "size <= ExpandedLimit"),
+                ("Assets/Core/MatchFile.cs", "canonical<=expanded"),
                 ("Assets/Core/MatchFile.cs", "size <= FileLimit"),
                 ("Assets/Core/MatchFile.cs", "nextLength<=FileLimit"),
                 ("Assets/Core/MatchFile.cs", "output.Length <= FileLimit - HashLength"),
@@ -698,8 +825,12 @@ class ServerProcess {{
                 ("Assets/Core/MatchFile.cs", "int limit = Duel.BlockLimit"),
                 ("Assets/Core/MatchFile.cs", "size <= limit &&"),
                 ("Assets/Core/MatchRecording.cs", "bytes > RecordedMatch.MaximumBytes"),
+                ("Assets/Core/MatchRecording.cs", "work > RecordedMatch.ExpandedLimit"),
+                ("Assets/Core/MatchRecording.cs", "entries > RecordedMatch.MaximumEntries"),
                 ("Assets/Core/MatchRecording.cs", "Math.Max(0, RecordedMatch.MaximumBytes"),
                 ("Assets/Core/MatchRecording.cs", "Duel.CheckStateSize(nextLength);"),
+                ("Assets/Core/MatchRecording.cs", "Duel.CheckStateSize(expanded);"),
+                ("Assets/Core/MatchRecording.cs", "block.Length<=expanded"),
                 ("Assets/Core/MatchRecording.cs", "data.Length<=Duel.BlockLimit"),
                 ("Assets/Core/MatchRecording.cs", "length<=Duel.BlockLimit"),
                 ("Assets/Core/MatchIssue.cs", "size > RecordedMatch.FileLimit"),
@@ -856,7 +987,7 @@ class ServerProcess {{
                 ("Core/RidgeAuthority.cs", "int count=hot.Count;"),
                 ("Core/RidgeAuthority.cs", "height=RidgeExploration.Rows(survey)"),
                 ("Core/RidgeAuthority.cs", "plane[row*width+col]"),
-                ("Core/RidgeAuthority.cs", "survey.Grade(left+col*cell+cell/2,y)"),
+                ("Core/RidgeAuthority.cs", "survey.SupportGrade(left+col*cell+cell/2,y)"),
                 ("Core/RidgeAuthority.cs", "ref grade,heights,spot"),
                 ("Core/RidgeTactics.cs", "grade,samples[spot]"),
                 ("Core/RidgeAuthority.cs", "var actor=hot.At(row);"),
@@ -903,7 +1034,7 @@ class ServerProcess {{
                 ("Core/RidgeGrid.cs", "new int[RidgeLayout.MaxSites]"),
                 ("Core/RidgeGrid.cs", "wrecks.Count == RidgeEconomy.WreckLimit"),
                 ("Core/MatchState.cs", "RidgeEconomy.WreckLimit"),
-                ("Core/OpponentState.cs", "Transfer(stream,layout.ResourceSlots)"),
+                ("Core/OpponentState.cs", "Transfer(stream,layout.ResourceSlots,layout.ActivePads)"),
                 ("Core/MatchState.cs", "i<layout.ResourceSlots"),
                 ("Client/RidgeIndustry.cs", "new Transform[DryLimit, Batches]"),
                 ("Client/RidgeFleetView.cs", "new Transform?[RidgeMap.MaxWaterShoals]"),
@@ -937,7 +1068,7 @@ class ServerProcess {{
                 ("Core/MatchState.cs", "BattleEvent.NetworkLimit"),
                 ("Core/DuelTypes.cs", "Reserve(Limit)"),
                 ("Core/DuelTypes.cs", "Reserve(Backlog)"),
-                ("Core/DuelTypes.cs", "roster.Count * (mobile + RidgeCapacity.Sites)"),
+                ("Core/DuelTypes.cs", "roster.Count * (mobile + sites)"),
                 ("Core/RidgeWatch.cs", "BattleEvent.ObserverWindow"),
                 ("Core/RidgeWatch.cs", "BattleEvent.NetworkLimit"),
                 ("Core/RidgeWatch.cs", "RidgeConfig.Standard"),
@@ -1007,6 +1138,8 @@ class ServerProcess {{
                 ("Link/DuelLink.cs", "limits.Fits(sites.Count,count)"),
                 ("Client/RidgeShroud.cs", "RidgeCapacity.Render.SiteLayerCapacity"),
                 ("Core/RidgeArmyGesture.cs", "RidgeCapacity.Wire.Orders"),
+                ("Core/RidgeStanding.cs", "RidgeCapacity.Mobile"),
+                ("Core/RidgeSiting.cs", "v.Config.SiteLimit"),
                 ("Client/RidgeEffects.cs", "RidgeCapacity.Render.SiteCapacity"),
                 ("Client/RidgeRemains.cs", "new Remains?[RidgeEconomy.WreckLimit]"),
                 ("Client/RidgePlans.cs", "RidgeCapacity.Command.Orders"),

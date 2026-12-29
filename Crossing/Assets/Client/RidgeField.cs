@@ -130,7 +130,7 @@ namespace Crossing
         // A private fixed camera path. Null counts exactly the samples the player submits.
         internal const string ConfluenceDigest="8601c29c9e65e2b2c2af41d193c913ebe6e920a68dd8bfc23ef92193732f7627";
         internal const string RevealDigest="58fa6119da6ced47a4d2c3c860dab4185d57c6a35199c776302ff017e2cb58b5";
-        internal const string CliffDigest="3c1a4dfc9aefcc26210b0759f46ecc6e19934fd1d383b89faa8ec87ff3a9c98d";
+        internal const string CliffDigest="8b8ffc3d8575f66ee57a8e4706817c13bbf52a3230380ef2cf99906dd32ec41a";
         internal const float CliffLift=1.092083f;
         internal const int ConfluenceCount=37;
         internal static bool VariableMirror(string? digest) => digest==RevealDigest || digest==CliffDigest;
@@ -142,12 +142,12 @@ namespace Crossing
         internal static (Vector3 focus,float range,float pitch,float yaw) Cliff(RidgeMap map,int index)
         {
             if((uint)index>=ConfluenceCount) throw new ArgumentOutOfRangeException(nameof(index));
-            const int x=-250,near=1064,far=1072;
+            const int x=-583,near=610,far=618;
             float Height(int z) => map.Grade(RidgeLayout.OriginX+x*1000,map.MainY-z*1000)*.001f+CliffLift;
             float u=Math.Min(index,ConfluenceCount-1-index)/((ConfluenceCount-1)*.5f);
             float t=u*u*(3-2*u);
             return (new Vector3(x,Mathf.Lerp(Height(near),Height(far),t),near+(far-near)*t),
-                34.992081f,37.112202f,-100.144422f);
+                34.992081f,37.112202f,-10.144422f);
         }
         internal static (Vector3 focus,float range,float pitch,float yaw) MotionPose(
             string digest,RidgeMap map,int index) => digest switch
@@ -293,7 +293,9 @@ namespace Crossing
         internal float UnitTime { get; private set; }
         public int Mode => CameraPath.Mode;
         internal RidgeCamera CameraPath { get; }
-        private int requestedMode = -1, requestedFocus = -1;
+        private int requestedMode=-1;
+        private RidgeActorKey? requestedFocus;
+        private ulong requestedSession;
         private (int X,int Y)? opening;
 
         public RidgeField(Transform root,RidgeLocalSettings settings)
@@ -433,7 +435,7 @@ namespace Crossing
             bool ready=matches && ProbeAllowed && !SurveyPending;
             string code=layout.Survey.Code;
             Debug.Log($"PUBLIC BIND status={(ready ? "bound" : !matches ? "mismatched" : ProbeAllowed ? "incomplete" : "unavailable")} "+
-                $"cubes={surveyReflections.Acquired}/{PublicProbeCount} cycle={cycle} pov={actual} survey={code} lobby={audience==null}");
+                $"cubes={surveyReflections.Acquired}/{PublicProbeCount} cycle={cycle} pov={actual} survey={code} stamp={layout.Survey.SurveyStamp:X16} lobby={audience==null}");
             if(!ready)
                 throw new InvalidOperationException("Unpublished or mismatched Watch reflection survey.");
         }
@@ -695,7 +697,7 @@ namespace Crossing
             float viewerReturn=bankBounce.intensity;
             var ticket=surveyReflections.Start(slot);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-            Debug.Log($"PUBLIC ACQUIRE frame={Time.frameCount} slot={slot} edge={edge} survey={layout.Survey.Code}");
+            Debug.Log($"PUBLIC ACQUIRE frame={Time.frameCount} slot={slot} edge={edge} survey={layout.Survey.Code} stamp={layout.Survey.SurveyStamp:X16}");
 #endif
             bool mips=false;
             try
@@ -1222,10 +1224,12 @@ namespace Crossing
             if (unit.Kind!=Hull.Lead) return .5f * Mathf.Max(size.WidthM,size.DepthM);
             return (far ? RidgeFilm.LintelGameRadius : .82f)*Mathf.Max(size.ScaleX,size.ScaleZ);
         }
-        internal static Vector3 SpanPoint(RidgeMap map,int x,int y)
+        internal static Vector3 SpanPoint(RidgeMap map,int slot,int x,int y)
         {
             Vector3 p=World(x,y,map.Station);
-            p.y=map.DeckHeight(y)*.001f;
+            // A field proposal may be away from the reported deck. Only the
+            // surveyed upstream span has its own sloping support plane.
+            p.y=(slot==RidgeMap.Upstream ? map.SpanDeckHeight(slot,x) : map.DeckHeight(y))*.001f;
             return p;
         }
 
@@ -1315,9 +1319,28 @@ namespace Crossing
 
         // Resolve input against this frame's roster, even when a reveal or
         // deletion arrived between Update and the preceding LateUpdate.
-        public void SetMode(int mode) { requestedMode = mode; requestedFocus = -1; }
+        public void SetMode(int mode) { requestedMode=mode; requestedFocus=null; }
         internal void OpenAt(int x,int y) => opening=(x,y);
-        public void Focus(int id) { requestedFocus = id; requestedMode = -1; }
+        public void Focus(int id)
+        {
+            // Input and presentation can straddle a lost sighting, seat
+            // change or replay seek. Never retarget a recycled numeric ID.
+            requestedFocus=motion.Visible(id) ? motion.Actor(id) : null;
+            requestedSession=motion.Frame.Session;
+            requestedMode=-1;
+        }
+
+        internal void ApplyFocus(DuelView? match)
+        {
+            if (match != null)
+            {
+                if (requestedMode >= 0) CameraPath.Select(requestedMode);
+                if(requestedFocus is { } target && motion.Frame.Session==requestedSession &&
+                    RidgeCamera.Reported(match,target)) CameraPath.Focus(target.Id,keepRange:true);
+            }
+            requestedMode=-1;
+            requestedFocus=null;
+        }
 
         internal void NextLead()
         {
@@ -1631,7 +1654,8 @@ namespace Crossing
             preserveLens=preserve;
             motion.Clear();
             Company.Clear();
-            requestedMode = requestedFocus = -1;
+            requestedMode=-1;
+            requestedFocus=null;
             opening=null;
         }
 
@@ -1681,12 +1705,7 @@ namespace Crossing
                 {
                     Company.Clear();
                     if(preserveLens) CameraPath.SwitchObserver(match);
-                    else
-                    {
-                        CameraPath.Start(match,fullMap);
-                        if(fullMap && opening is { } yard)
-                            CameraPath.SurveyFocus(yard.X,yard.Y,direct:true);
-                    }
+                    else CameraPath.Start(match,fullMap,opening);
                     preserveLens=false;
                     ResetLeads(match.SeatCount);
                 }
@@ -1704,12 +1723,7 @@ namespace Crossing
                 lintel.Model.Pose(0,.075f,0);
             }
             Side own = match?.Own ?? chosen;
-            if (match != null)
-            {
-                if (requestedMode >= 0) CameraPath.Select(requestedMode);
-                if (requestedFocus >= 0) CameraPath.Focus(requestedFocus);
-            }
-            requestedMode = requestedFocus = -1;
+            ApplyFocus(match);
             opening=null;
             CameraPath.Present(match != null,own,dt,time);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR

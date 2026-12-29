@@ -35,6 +35,36 @@ namespace Crossing
                 Enumerable.Range(0,RidgeSite.Faces).Any(i=>site.Approach(i)==pt);
         }
 
+        // Replay the actual approach up to the requested boundary on a
+        // restored control. The Guard fires from a fitted muzzle and the ray
+        // may meet another body first. Only the live impact can decide the job.
+        private static void OutpostVolley(Duel game,int shooter,int guard,int target,int remaining)
+        {
+            int due=game.Tick+remaining;
+            Require(remaining>=2,"No launch interval before the terminal step");
+            void Launch(Duel match)
+            {
+                Order(match,shooter,Maneuver.Attack,guard,target);
+                match.Step();
+                Require(match.View(shooter).Events.Any(e=>e.Tick==match.Tick && e.Source==guard &&
+                    e.Phase==RidgeEventPhase.Launch),$"Guard {guard} did not fire at {target} on {match.Tick}");
+            }
+            var control=Scenario.Staged(game.CaptureCheckpoint().Restore());
+            Advance(control,remaining-2);
+            Launch(control);
+            int fired=control.Tick;
+            Until(control,RidgeFlightPath.LongestLife,()=>control.View(shooter).Events.Any(e=>
+                e.Tick==control.Tick && e.Phase==RidgeEventPhase.Impact && e.Target==target && e.Lethal),
+                $"No lethal Guard impact on {target} after launch at {fired}");
+            int travel=control.Tick-fired;
+            Require(travel>0 && travel<remaining,"Insufficient flight time");
+            Advance(game,remaining-travel-1);
+            Launch(game);
+            Advance(game,travel-1);
+            Require(game.Tick==due-1 && game.View(shooter).Units.Any(c=>c.Id==target),
+                $"Guard shot reached {target} before the final work tick");
+        }
+
         private static void OutpostBank(RidgeMap board,int seat)
         {
             int rival=1-seat;
@@ -56,8 +86,8 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,board);
             foreach(int s in new[]{0,1})
             {
-                var home=Own(d,s,Hull.Base);
-                Order(d,s,Maneuver.FoundHome,0,home.X+(s==0 ? 931 : -931),home.Y-327);
+                var home=PersonalHome(d.View(s));
+                Order(d,s,Maneuver.FoundHome,0,home.X,home.Y);
                 Require(d.Apply(s,Ready),"Outpost readiness");
             }
             DuelView V()=>d.View(seat);
@@ -70,20 +100,63 @@ namespace Crossing
             Order(d,seat,Maneuver.Gather,carrier,HomeNode(start.HomePad));
             Until(d,2000,()=>V().Delivered>0,"Missing first delivery");
             Order(d,seat,Maneuver.Stop,carrier);
-            int node=Mine(seat);
-            var ore=board.Site(node);
+
             int outward=seat==0 ? -1 : 1;
-            var primary=(X:ore.X+341*outward,Y:ore.Y+11715);
-            var reserve=(X:primary.X+12000*outward,Y:primary.Y);
-            var flank=(X:primary.X-6305*outward,Y:primary.Y-3785);
+            // The seam is surveyed. Find two independent foundations on
+            // its loading side, with a real firing and reinforcement flank.
+            var ground=V();
+            bool Supported(int x,int y)=>RidgeSiting.Probe(ground,builder,Hull.Depot,x,y).Length==0;
+            (int Node,(int X,int Y) Primary,(int X,int Y) Reserve) Camp()
+            {
+                int pitch=RidgeMap.ReliefPitch;
+                var map=ground.Layout;
+                var seams=Enumerable.Range(0,board.DrySites)
+                    .Where(n=>!board.CoastNode(n) && board.Site(n).Seat==seat && board.Site(n).Type!=0 &&
+                        !IsRare(board.Site(n).Type) && ground.Remaining[n]>0)
+                    .OrderBy(n=>n!=Mine(seat));
+                foreach(int n in seams)
+                foreach(int dx in new[]{0,pitch,-pitch,2*pitch,-2*pitch,3*pitch,-3*pitch,4*pitch,-4*pitch,5*pitch,-5*pitch,6*pitch,-6*pitch})
+                foreach(int dy in new[]{0,pitch,-pitch,2*pitch,3*pitch,4*pitch,5*pitch,-2*pitch})
+                {
+                    var ore=board.Site(n);
+                    int x=ore.X+341*outward+dx,y=ore.Y+11715+dy;
+                    int fx=x-8100*outward,fy=y-3785;
+                    if(!Supported(x,y) || !RidgeConvoy.Fits(map,Hull.Patrol,fx,fy) ||
+                        !map.FireLine(fx,fy,x,y) || !RidgeConvoy.Fits(map,Hull.Heavy,x-8200*outward,y+1300) ||
+                        !RidgeConvoy.Fits(map,Hull.Patrol,x-8100*outward,y-7100)) continue;
+                    var main=new RidgeSite(0,seat,Hull.Depot,x,y,scale:map.Scale);
+                    foreach(int away in new[]{20000,24000,28000,16000,12000,32000})
+                    foreach(int sign in new[]{outward,-outward})
+                    foreach(int shift in new[]{0,2*pitch,-2*pitch,4*pitch,-4*pitch,7*pitch,-7*pitch,9*pitch,-9*pitch})
+                    {
+                        if(sign!=outward && away<20000) continue;
+                        int rx=x+away*sign,ry=y+shift;
+                        if(!Supported(rx,ry)) continue;
+                        var rear=new RidgeSite(0,seat,Hull.Depot,rx,ry,scale:map.Scale);
+                        if(Enumerable.Range(0,SlotCount).Select(i=>map.PickupAt(n,i)).All(p=>
+                            main.Distance(p.X,p.Y)<rear.Distance(p.X,p.Y))) return (n,(x,y),(rx,ry));
+                    }
+                }
+                throw new InvalidOperationException($"No outpost pair at {board.Code}, bank {seat}, seams {string.Join("/",seams)}");
+            }
+            var (node,primary,reserve)=Camp();
             int lead=Own(d,seat,Hull.Lead).Id;
             var cap=GridField("depotLimit");
             int price=config.Price(Hull.Depot);
 
+            // Travel from the homeland to an outlying seam can exceed
+            // the old local budget. Measure the actual assigned turns.
+            int Leg(int worker)
+            {
+                var order=Actor(d,seat,worker);
+                return OrderedTravelTicks(d,seat,worker,(order.TargetX,order.TargetY));
+            }
             void Load()
             {
-                Order(d,seat,Maneuver.Gather,carrier,node);
-                Until(d,5000,()=>d.CrewStepSample(carrier,lead).Cargo>0,"Remote pickup stalled");
+                // The later collection is a deliberate run through a
+                // known gun's reach. Never rely on an automatic safe route.
+                Scenario.Order(d,seat,new Directive(Maneuver.Gather,carrier,node,flags:OrderFlags.Direct));
+                Until(d,Leg(carrier)+5000,()=>d.CrewStepSample(carrier,lead).Cargo>0,"Remote pickup stalled");
                 var c=Actor(d,seat,carrier);
                 Require(c.Cargo==config.Load(false) && c.State==Work.Return,"Wrong remote load");
             }
@@ -91,10 +164,10 @@ namespace Crossing
             {
                 var before=V();
                 var cargo=Actor(d,seat,carrier);
-                Require(AtFace(receiver,(cargo.TargetX,cargo.TargetY)), $"Wrong receiver {receiver.Id} at {d.Tick}");
+                Require(AtFace(receiver,(cargo.TargetX,cargo.TargetY)), $"Wrong receiver {receiver.Id} at {d.Tick}: expected {receiver.X},{receiver.Y} for worker {cargo.X},{cargo.Y} bound for {cargo.TargetX},{cargo.TargetY}");
                 double distance=0;
                 var last=d.CrewStepSample(carrier,lead);
-                Until(d,5000,()=>
+                Until(d,Leg(carrier)+5000,()=>
                 {
                     var next=d.CrewStepSample(carrier,lead);
                     long dx=next.X-last.X,dy=next.Y-last.Y;
@@ -130,7 +203,7 @@ namespace Crossing
                 "Replacement dispatch retained a claim or debited twice");
             Order(d,seat,Maneuver.Stop,builder);
             Require(V().Stock==wallet && d.Apply(seat,order),"Pre-foundation refund");
-            Until(d,5000,()=>V().Units.Any(c=>c.Kind==Hull.Depot),"First foundation missing");
+            Until(d,Leg(builder)+5000,()=>Actor(d,seat,builder).FoundationId>0,"First foundation missing");
             var shell=Own(d,seat,Hull.Depot);
             Require(At(shell,reserve) && shell.BuildTicks>0,"Wrong outpost address");
             Order(d,seat,Maneuver.Stop,builder);
@@ -150,7 +223,7 @@ namespace Crossing
                     Actor(d,seat,carrier).FoundationId==shell.Id,"Paused takeover lost the shell or advanced work");
                 Order(d,seat,Maneuver.Pause,0);
             }
-            Until(d,5000,()=>Actor(d,seat,shell.Id).BuildTicks==0,"Second builder could not finish");
+            Until(d,Leg(carrier)+5000,()=>Actor(d,seat,shell.Id).BuildTicks==0,"Second builder could not finish");
             var lab=Actor(d,seat,shell.Id);
             Require(lab.Health==lab.Maximum && V().Stock==wallet-price,"Takeover lost the quote");
             // Both research branches leave worker speed unchanged between trips.
@@ -199,12 +272,21 @@ namespace Crossing
             var shortRun=Deliver(Actor(d,seat,post));
             Require(2*shortRun.ticks<longRun.ticks && 2*shortRun.mm<longRun.mm,"Local depot failed to shorten the return");
 
-            March(d,rival,guard,flank);
-            Until(d,15000,()=>
+            // Stage the raider outside the occupied service frontage.
+            // The march and both attacks use the actual clearance and sight.
+            var target=Actor(d,seat,post);
+            var approach=(X:primary.X-8100*outward,Y:primary.Y-7100);
+            var flank=(X:approach.X,Y:primary.Y-3785);
+            Require(RidgeConvoy.Clear(V().Layout,Hull.Patrol,approach.X,approach.Y,flank.X,flank.Y) &&
+                V().Layout.FireLine(flank.X,flank.Y,target.X,target.Y),"Outpost flank obstructed");
+            d.StageReach(guard,approach);
+            d.Step();
+            Scenario.Order(d,rival,new Directive(Maneuver.March,guard,flank.X,flank.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
+            Until(d,OrderedTravelTicks(d,rival,guard,flank)+Duel.Rate*10,()=>
             {
                 var gun=d.CrewStepSample(guard,lead);
                 return (gun.X,gun.Y)==flank;
-            },"Guard did not reach the outpost");
+            },$"Guard did not reach the outpost at {flank}");
             Load();
             var depart=Actor(d,seat,carrier);
             Require(AtFace(Actor(d,seat,post),(depart.TargetX,depart.TargetY)),"Worker did not choose the primary");
@@ -212,20 +294,20 @@ namespace Crossing
             int beforeTraining=V().Stock;
             Order(d,seat,Maneuver.Train,post,(int)Hull.Scout);
             var doomed=Actor(d,seat,post).Jobs.Single();
-            Advance(d,doomed.Duration+doomed.DeployTicks-1);
+            OutpostVolley(d,rival,guard,post,doomed.Duration+doomed.DeployTicks);
             var due=Actor(d,seat,post);
             Require(due.QueueTicks+due.DeployTicks==1 && due.Jobs.Single().Id==doomed.Id,
                 "Scout not due on the next tick");
             var moving=Actor(d,seat,carrier);
             Require(!At(moving,(depart.X,depart.Y)) && moving.Cargo==depart.Cargo,"Lost in-transit load");
             var loaded=V();
-            Order(d,rival,Maneuver.Attack,guard,post);
             d.Step();
             var loss=ShelterPacket(d,seat);
             Require(loss.Events.Any(e=>e.Tick==d.Tick && e.Lethal && e.Target==post) &&
                 loss.NetworkBuilt && !loss.NetworkReady && !loss.NetworkActive && !d.Apply(seat,network) &&
                 Actor(d,seat,carrier).Cargo==moving.Cargo && loss.Stock==loaded.Stock &&
-                loss.AlloyFraction==loaded.AlloyFraction,"Missing loss, early payment or lost cargo");
+                loss.AlloyFraction==loaded.AlloyFraction,
+                $"Missing loss, early payment or lost cargo at {d.Tick}, {primary} guard {flank}, target {post} HP {loss.Units.FirstOrDefault(a=>a.Id==post)?.Health} network={loss.NetworkActive} cargo={Actor(d,seat,carrier).Cargo}/{moving.Cargo} alloy={loss.Stock}/{loaded.Stock} events {string.Join(" ",loss.Events.Select(e=>$"{e.Tick} #{e.Source} -> #{e.Target} lethal {e.Lethal}"))}");
             var cancel=new Directive(Maneuver.CancelJob,post,doomed.Id);
             Require(loss.Stock==beforeTraining-doomed.Alloy &&
                 loss.Units.All(c=>c.Kind!=Hull.Scout && c.Id!=post) && !d.Apply(seat,cancel),
@@ -245,6 +327,8 @@ namespace Crossing
             // The same worker, pickup, receiving face and finite seam. Wait
             // until a single legal movement step reaches the face. A live shot
             // must terminate there before the credit, preserving the prior fractional credit.
+            int returnTicks=0;
+            (int X,int Y) destination=default, beforeArrival=default;
             foreach(bool fire in new[]{false,true})
             {
                 int initial=V().Remaining[node];
@@ -252,12 +336,26 @@ namespace Crossing
                 var arrival=Actor(d,seat,carrier);
                 var face=(arrival.TargetX,arrival.TargetY);
                 Require(AtFace(successorPost,face),"Rebuilt receiver unavailable");
-                Until(d,1200,()=>
+                if(!fire)
                 {
-                    var w=d.CrewStepSample(carrier,lead);
-                    long dx=face.TargetX-w.X,dy=face.TargetY-w.Y;
-                    return (dx*dx+dy*dy)*Rate*Rate<=(long)arrival.Speed*arrival.Speed;
-                },"Never approached the rebuilt depot");
+                    int begin=d.Tick;
+                    Until(d,Leg(carrier)+Rate,()=>
+                    {
+                        var w=d.CrewStepSample(carrier,lead);
+                        long dx=face.TargetX-w.X,dy=face.TargetY-w.Y;
+                        return (dx*dx+dy*dy)*Rate*Rate<=(long)arrival.Speed*arrival.Speed;
+                    },"Never approached the rebuilt depot");
+                    returnTicks=d.Tick-begin+1;
+                    destination=face;
+                    var approaching=Actor(d,seat,carrier);
+                    beforeArrival=(approaching.X,approaching.Y);
+                }
+                else
+                {
+                    Require(face==destination,"Paired return did not use the same loading face");
+                    OutpostVolley(d,rival,guard,carrier,returnTicks);
+                    Require(At(Actor(d,seat,carrier),beforeArrival),"Raid changed the last step before delivery");
+                }
                 var last=V();
                 Require(last.Remaining[node]==initial-arrival.Cargo && Actor(d,seat,carrier).Cargo==arrival.Cargo &&
                     !At(Actor(d,seat,carrier),face),"Late arrival check missed pickup");
@@ -266,11 +364,10 @@ namespace Crossing
                     Require(Deliver(successorPost).ticks==1,"Control did not unload at the next tick");
                     continue;
                 }
-                Order(d,rival,Maneuver.Attack,guard,carrier);
                 d.Step();
                 var terminal=ShelterPacket(d,seat);
                 Require(terminal.Events.Count(e=>e.Tick==d.Tick && e.Lethal && e.Target==carrier &&
-                    (e.TX,e.TY)==face)==1 && terminal.Units.All(c=>c.Id!=carrier) &&
+                    e.Phase==RidgeEventPhase.Impact)==1 && terminal.Units.All(c=>c.Id!=carrier) &&
                     terminal.Stock==last.Stock && terminal.Delivered==last.Delivered &&
                     terminal.AlloyFraction==last.AlloyFraction && terminal.HomeWorks.Rack==last.HomeWorks.Rack &&
                     terminal.Remaining[node]==last.Remaining[node],

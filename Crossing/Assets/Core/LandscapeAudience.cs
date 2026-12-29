@@ -1,4 +1,4 @@
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#if (CROSSING_DIAGNOSTICS || CROSSING_CHECKS) && !UNITY_EDITOR
 #nullable enable
 using System;
 using System.IO;
@@ -12,20 +12,21 @@ namespace Crossing
         // separately before reuse. No release player depends on these samples.
         public static bool AdmittedLandscape(RidgeMap board, int draw)
         {
-            string? code = draw switch
+            ulong? stamp = draw switch
             {
-                905595137 => "5B6A9163",
-                615 => "C4D94BD7",
-                68231 => "44F59D67",
-                249806689 => "48CCD3FB",
+                905595137 => 0xE81A115E43BEE41BUL,
+                615 => 0x7BA3A49A767B1CDAUL,
+                68231 => 0x1F412888DA4DEE81UL,
+                249806689 => 0x76F58C19E86EE8D3UL,
                 _ => null
             };
             bool compact = draw == 615 || draw == 249806689;
-            return code != null && board.SourceSeed == draw && board.Code == code &&
+            return stamp.HasValue && board.SourceSeed == draw && board.SurveyStamp == stamp.Value &&
                 board.CoverCount == RidgeConfig.Standard.CoverCount &&
                 (board.Width, board.Height) == RidgeMap.SurveyDimensions(compact);
         }
 
+#if CROSSING_DIAGNOSTICS
         // A terrain-only diagnostic, with no match, deployment, commands or private state.
         // LiveBoard(lobby:true) supplies the ordinary map. Use its actual public layout
         // and normal detached report barrier. Do not deserialize a historic board.
@@ -50,12 +51,12 @@ namespace Crossing
                 if (RidgeFeature.Exists(layout, i))
                     features[i] = new RidgeFeature { Seen = true, Health = RidgeFeature.Strength(config, i) };
             var amounts = new int[layout.SiteTotal];
-            ulong seams = 0;
+            SeamMask seams = default;
             for (int i = 0; i < amounts.Length; i++)
                 if (layout.Active(config, i))
                 {
-                    amounts[i] = layout.Deposit(config, i);
-                    seams |= 1UL << i;
+                    amounts[i] = layout.Deposit(config, i, RidgeCapacity.PairedSeats);
+                    seams = seams.With(i);
                 }
             return new DuelView
             {
@@ -64,6 +65,7 @@ namespace Crossing
                 Features = features, Remaining = amounts, ObservedSeams = seams
             }.WithRoster(RidgeRoster.Pair(Side.Custodians, Side.FarShore, false)).PublishDetached();
         }
+#endif
     }
 }
 #endif

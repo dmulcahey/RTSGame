@@ -71,7 +71,7 @@ namespace Crossing
             Require(!source.Staged && source.Input(0).Origin == InputOrigin.Player &&
                 source.Input(1).Origin == InputOrigin.Controller && source.Fork(1).BothReady,
                 "Solo setup did not record human and host deployment");
-            const string edit = @"{""version"":2,""tick"":0,""applied"":0,""steps"":[
+            const string edit = @"{""version"":3,""tick"":0,""applied"":0,""steps"":[
                 {""advance"":1},{""expect"":{""view.ConfigRevision"":0,""view.Rule.fog"":1}},
                 {""order"":{""action"":""Pause"",""unit"":1}},
                 {""order"":{""action"":""Tune"",""unit"":""Rule.fog"",""x"":0,""y"":0}},
@@ -118,7 +118,7 @@ namespace Crossing
                 resumed.Step();
                 both=second.Capture();
             }
-            const string script=@"{""version"":2,""tick"":0,""applied"":0,""steps"":[
+            const string script=@"{""version"":3,""tick"":0,""applied"":0,""steps"":[
                 {""advance"":1},{""ai"":[]},{""advance"":1},{""expect"":{""view.Tick"":2}}]}";
             var source=ScenarioScript.Run(script,both);
             var bytes=source.Encode();
@@ -189,7 +189,7 @@ namespace Crossing
             byte[] archive = source.Encode();
 
             // Playback must drain the remaining pause input and its receipt.
-            const string resume = @"{""version"":2,""tick"":1,""applied"":1,""steps"":[
+            const string resume = @"{""version"":3,""tick"":1,""applied"":1,""steps"":[
                 {""waitUntil"":{""timeout"":1,""expect"":{""view.Paused"":true}}},
                 {""expect"":{""view.Paused"":true}}, {""advance"":1},
                 {""expect"":{""view.Paused"":false,""view.Tick"":2}},
@@ -208,7 +208,7 @@ namespace Crossing
             // Restore between two inputs in the same tick, pay once, and
             // track both the original ticket and the resulting head count.
             const string production = @"{
-                ""version"":2,""tick"":1,""applied"":1,
+                ""version"":3,""tick"":1,""applied"":1,
                 ""actors"":{""base"":{""kind"":""Base"",""seat"":0},""first"":{""kind"":""Worker"",""seat"":0,""index"":0}},
                 ""steps"":[
                     {""expect"":{""view.Paused"":true,""first.visible"":true,""base.detail.Offline"":false}},
@@ -239,7 +239,7 @@ namespace Crossing
 
             // An alternative from the just-paid frame uses the saved ticket as
             // a real order argument. It must leave the successful run untouched.
-            const string cancel = @"{""version"":2,""tick"":2,""steps"":[
+            const string cancel = @"{""version"":3,""tick"":2,""steps"":[
                 {""actors"":{""home"":{""id"":3,""kind"":""Base""}}},
                 {""remember"":{""stock"":""view.Stock"",""price"":""home.job.Alloy"",""ticket"":""home.job.Id""}},
                 {""order"":{""action"":""CancelJob"",""unit"":""home"",""x"":""$ticket""}},
@@ -250,7 +250,7 @@ namespace Crossing
             Require(refund.EndTick == 2 && refund.InputCount == 1 && paid.Fork(2).View(0).Units.Single(u => u.Id == 3).Jobs.Length == 1,
                 "Immediate refund changed paid history or consumed an extra tick");
 
-            const string ai = @"{""version"":2,""tick"":1,""ai"":[1],""steps"":[
+            const string ai = @"{""version"":3,""tick"":1,""ai"":[1],""steps"":[
                 {""expect"":{""view.Paused"":false}},{""advance"":90},{""ai"":[]},{""advance"":90},
                 {""expect"":{""view.Tick"":181}}]}";
             var fresh = ScenarioScript.Run(ai, source);
@@ -259,7 +259,7 @@ namespace Crossing
                 fresh.Inputs.All(i => i.Seat == 1 && i.Tick < 91), "Fresh AI selection or stop");
             // Controller memory and commands are consumed from the recording,
             // even when fresh planning would have selected another seat.
-            const string replay = @"{""version"":2,""tick"":1,""applied"":0,""steps"":[
+            const string replay = @"{""version"":3,""tick"":1,""applied"":0,""steps"":[
                 {""advance"":180},{""expect"":{""view.Tick"":181}}]}";
             var copy = ScenarioScript.Run(replay, RecordedMatch.Read(fresh.Encode()));
             copy.Verify();
@@ -272,7 +272,7 @@ namespace Crossing
             ScriptFailures(source);
             Require(archive.SequenceEqual(source.Encode()) && game.Tick == 5, "Branch rewrote the original");
             recorder.Staged();
-            const string staged = @"{""version"":2,""tick"":5,""steps"":[{""expect"":{""view.Tick"":5}}]}";
+            const string staged = @"{""version"":3,""tick"":5,""steps"":[{""expect"":{""view.Tick"":5}}]}";
             var marked = RecordedMatch.Read(ScenarioScript.Run(staged, recorder.Capture()).Encode());
             marked.Verify();
             Require(marked.Staged && marked.InputCount == 0 && !source.Staged, "Staged fork lost provenance or relabelled original");
@@ -282,11 +282,13 @@ namespace Crossing
 
         private static void ScriptFailures(RecordedMatch source)
         {
-            static string Script(string steps) => "{\"version\":2,\"tick\":1,\"steps\":[" + steps + "]}";
+            static string Script(string steps) => "{\"version\":3,\"tick\":1,\"steps\":[" + steps + "]}";
             const string tick = "{\"expect\":{\"view.Tick\":1}}";
             foreach (string invalid in new[]
             {
-                Script(""), Script("{\"advance\":1}"), Script(tick).Replace("\"version\":2", "\"version\":3"),
+                Script(""), Script("{\"advance\":1}"),
+                Script(tick).Replace("\"version\":3", "\"version\":2"),
+                Script(tick).Replace("\"version\":3", "\"version\":4"),
                 Script(tick).Replace("\"tick\":1", "\"tick\":1,\"extra\":false"),
                 Script("{\"expect\":{\"view.Tick\":1,\"view.Tick\":2}}"),
                 Script("{\"expect\":{\"\\ud800.State\":0}}"), Script("{\"expect\":{\"view.Map\":\"\\ud800\"}}"),

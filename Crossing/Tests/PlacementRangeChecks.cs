@@ -73,12 +73,88 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Completed work is staged here to isolate the wall, route and sight
+        // consumers. Choose the first pair of free approaches on each diagonal
+        // before applying any cuts. Revisit when hulls or stand forms change.
+        private static void WoodlandLanes(RidgeMap field)
+        {
+            const Hull small=Hull.Worker,large=Hull.Eccentric;
+            const int step=RidgeMap.CutLayer.Pitch;
+            int narrow=RidgeFelling.GroupWidth(field.Scale,small)-2*RidgeMap.MaxFlare;
+            int wide=RidgeFelling.GroupWidth(field.Scale,large);
+            void Cross(int direction)
+            {
+                for(int tree=0;tree<field.GroveCount;tree++)
+                foreach(var p in field.GroveBodies(0,tree))
+                {
+                    int x=p.X,y=p.Y,edge=Math.Min(p.Width,p.Depth)+field.Scale.Wall(large);
+                    int first=(edge/step+1)*step;
+                    for(int reach=first;reach<=first+RidgeFelling.MaxWidth;reach+=RidgeMap.StationStep)
+                    {
+                        int ax=x-reach,ay=y-direction*reach,bx=x+reach,by=y+direction*reach;
+                        if(!RidgeConvoy.Fits(field,large,ax,ay) || !RidgeConvoy.Fits(field,large,bx,by)) continue;
+                        bool Clear(RidgeMap m,Hull kind)=>RidgeConvoy.Clear(m,kind,ax,ay,bx,by);
+                        RidgeMap Line(int width,int end)
+                        {
+                            var disks=new RidgeMap.Cut[1+(end+reach)/step];
+                            for(int i=0;i<disks.Length;i++)
+                            {
+                                int j=i*step-reach;
+                                disks[i]=new RidgeMap.Cut(x+j,y+direction*j,width);
+                            }
+                            return field.ExtendCuts(disks);
+                        }
+                        var stopped=Line(narrow,0);
+                        var slit=Line(RidgeFelling.MinWidth,reach);
+                        var tight=Line(narrow,reach);
+                        var broad=Line(wide,reach);
+                        Require(!Clear(field,small) && !field.Visible(ax,ay,bx,by) && !field.WoodlandSight(ax,ay,bx,by) &&
+                            stopped.CutAt(ax,ay) && !stopped.CutAt(bx,by) && !Clear(stopped,small) &&
+                            !stopped.Visible(ax,ay,bx,by),"Interrupted work opened the far side");
+                        Require(slit.Visible(ax,ay,bx,by) && slit.WoodlandSight(ax,ay,bx,by) && !Clear(slit,small) &&
+                            !tight.Visible(x,y-p.Depth,x,y+p.Depth),"A clear ray granted vehicle access or erased the sides");
+                        var route=RidgeConvoy.Plan(tight,small,ax,ay,bx,by);
+                        Require(Clear(tight,small) && RidgeConvoy.Clear(tight,small,bx,by,ax,ay) &&
+                            route!=null && route.Count==1 && route.Peek()==(bx,by) && !Clear(tight,large) &&
+                            Clear(broad,large) && RidgeConvoy.Clear(broad,large,bx,by,ax,ay) &&
+                            !RidgeConvoy.Fits(tight,large,x,y) && RidgeConvoy.Fits(broad,large,x,y),
+                            "Angled lane admitted the wrong hull or lost the return route");
+                        var point=new RidgeSite(-1,0,Hull.Depot,x,y,step,step,scale:field.Scale);
+                        var overlap=new RidgeSite(-1,0,Hull.Depot,x,y,p.Width,p.Depth,scale:field.Scale);
+                        bool Placed()=>!field.SiteObstaclesClear(point) && tight.SiteObstaclesClear(point) &&
+                            !tight.SiteObstaclesClear(overlap);
+                        Require(Placed(),"Terrain tiles ignored a cut or exposed a retained shoulder");
+                        using(var scan=new RidgeMap.PlacementSample { Direct=true })
+                            Require(Placed(),"Direct placement and terrain tiles disagree");
+                        var whole=tight.WithClearings(1UL<<RidgeFeature.Grove(0,tree));
+                        var held=whole.WithClearings(0);
+                        var hidden=tight.WithCuts(RidgeMap.CutLayer.Empty);
+                        foreach(var m in new[]{field,stopped,slit,tight,broad,whole,held,hidden})
+                            Require(m.TerrainTiles==field.TerrainTiles && m.TerrainRows.SequenceEqual(m.Terrain()),
+                                "Clearing republished public tiles or reordered the wall rows");
+                        Require(held.SameCuts(tight) && held.TerrainRows.SequenceEqual(tight.TerrainRows) &&
+                            Clear(held,small) && !Clear(hidden,small) && !hidden.Visible(ax,ay,bx,by) && !field.CutAt(x,y),
+                            "A held or unobserved map borrowed a different clearing");
+                        return;
+                    }
+                }
+                throw new InvalidOperationException("No exterior woodland crossing for this diagonal");
+            }
+            Cross(-1); Cross(1);
+            var cover=field.Cover(0,0);
+            var rock=field.TerrainRows[0];
+            int rx=(rock.L+rock.R)/2,ry=(rock.T+rock.B)/2;
+            var patch=field.ExtendCuts(new[]{new RidgeMap.Cut(cover.X,cover.Y,wide),new RidgeMap.Cut(rx,ry,wide)});
+            Require(field.Blocked(cover.X,cover.Y) && !patch.Blocked(cover.X,cover.Y) &&
+                patch.Blocked(rx,ry) && patch.TerrainRows[0]==rock,"A local cut ignored cover or removed fixed rock");
+        }
+
         // Bounded geometry control. Production placement and the seat-specific
         // clearing in FreeTerrain cover the rules around this predicate.
         // Revisit these edges when the bank shapes or footprint order change.
         private static void PlacementRangeChecks()
         {
-            var chart=RidgeMap.Generate(68231,true);
+            var chart=BridgeSurvey(true);
             var fitted=chart.Scale.WithFits(new RidgeScaleFit("CU-Tower/gun","Elevation","Muzzle",RidgeFitPolicy.Battery,null,null,null));
             var cosmetic=chart.WithScale(fitted);
             int last=chart.GroveCount-1;
@@ -87,9 +163,11 @@ namespace Crossing
             var free=chart.WithSites(Array.Empty<RidgeSite>());
             var grove=free.GroveBodies(1,last)[0];
             var point=new RidgeSite(-1,1,Hull.Depot,grove.X,grove.Y,1,1,0);
-            // First build through the reader that already knows the clearing.
+            // Deployment removes reserved pad footprints, while keeping
+            // the survey tiles shared and each seat's clearing private.
             Require(cleared.SiteObstaclesClear(point) && !free.SiteObstaclesClear(point) &&
-                cleared.TerrainTiles==free.TerrainTiles && free.TerrainTiles!=chart.TerrainTiles &&
+                cleared.TerrainTiles==free.TerrainTiles && free.TerrainTiles==chart.TerrainTiles &&
+                free.TerrainRows==chart.TerrainRows && free.LotRows.SequenceEqual(chart.LotRows.Slice(chart.ActivePads)) &&
                 !cleared.WithClearings(0).SiteObstaclesClear(point),"First reader published its private grove mask");
             var closed=free.WithPassages(0);
             Require(closed.TerrainTiles==free.TerrainTiles && closed.WithPassages(free.OpenMask).TerrainTiles==free.TerrainTiles &&
@@ -119,6 +197,8 @@ namespace Crossing
                 occupied.SiteObstaclesClear(point) && moved.TerrainTiles==occupied.TerrainTiles,
                 "Last footprint failed to move independently of the held map");
 
+            var reference=RidgeMap.Reference.ForDeployment();
+            WoodlandLanes(reference);
             int probes=0,frontages=0;
             using var work=new RidgeMap.PlacementSample();
             void Compare(RidgeMap map,bool edgesOnly=false)
@@ -130,6 +210,10 @@ namespace Crossing
                 // Search by easting instead of using the production tiles.
                 // Test covered roots against the actual occupied bodies.
                 var trees=map.HighlandForest().OrderBy(t=>t.X).ToArray();
+                // Apply the same public bridge occupation as the road
+                // controls. Scan every nearby root independently of tiles.
+                var roadbed=new System.Collections.Generic.HashSet<(int X,int Y)>();
+                for(int i=0;i<map.SpanCount;i++) map.TrimDeckRoots(i,roadbed);
                 bool StandingRoot(RidgeSite site)
                 {
                     int low=site.X-site.HalfX-RidgeMap.MaxFlare;
@@ -146,6 +230,7 @@ namespace Crossing
                         if(Math.Abs(tree.Y-site.Y)>site.HalfY+RidgeMap.MaxFlare) continue;
                         int radius=RidgeMap.PlacementFlare(tree.Radius);
                         if(!site.Blocks(tree.X,tree.Y,radius)) continue;
+                        if(roadbed.Contains((tree.X,tree.Y)) || map.CutAt(tree.X,tree.Y)) continue;
                         bool seated=false;
                         foreach(var body in map.Structures)
                             if(body.Blocks(tree.X,tree.Y,radius)) { seated=true; break; }
@@ -161,6 +246,16 @@ namespace Crossing
                 {
                     bool Touch((int L,int T,int R,int B) q) => site.OverlapsBox(q.L,q.T,q.R,q.B);
                     bool mobile=RidgeStats.Mobile(site.Kind);
+                    // Fixed crossings reserve their complete deck for travel.
+                    // Reconstruct each footprint from the measured end points.
+                    if(!mobile)
+                        foreach(var span in map.TidalSpans)
+                        {
+                            int dx=span.X==span.TX ? span.HalfWidth : 0;
+                            int dy=span.Y==span.TY ? span.HalfWidth : 0;
+                            if(Touch((Math.Min(span.X,span.TX)-dx,Math.Min(span.Y,span.TY)-dy,
+                                Math.Max(span.X,span.TX)+dx,Math.Max(span.Y,span.TY)+dy))) return false;
+                        }
                     if((site.Id<0 || mobile) && StandingRoot(site)) return false;
                     // Ordinary foundation water belongs to Fits. Dock slips
                     // exclude whole arms. A mobile body needs actual contact.
@@ -170,7 +265,7 @@ namespace Crossing
                                 site.Y+site.HalfY>=box.T && site.Y-site.HalfY<=box.B && Touch(box)) return false;
                     foreach(var box in terrain) if(Touch(box)) return false;
                     foreach(var building in map.Structures) if(site.Overlaps(building)) return false;
-                    int first=map.FreePlacement ? map.Structures.Length : PadCount;
+                    int first=map.FreePlacement ? map.Structures.Length : map.ActivePads;
                     for(int i=first;i<lots.Length;i++) if(Touch(lots[i])) return false;
                     foreach(var support in map.Supports)
                         if(!(site.Id<0 && site.Id==support.Id && site.Seat==support.Seat) && site.Overlaps(support)) return false;
@@ -205,12 +300,20 @@ namespace Crossing
                 {
                     foreach(var lot in map.Structures) Edge(lot.X-lot.HalfX,lot.Y,angle);
                     Edge(OriginX-map.Margin,map.Bottom,angle);
-                    Edge(OriginX,map.MainY,angle);
-                    Edge(OriginX-Bank,map.MainY,angle);
-                    Edge(OriginX+Bank,map.BypassY,angle);
+                    foreach(int span in new[]{0,RidgeMap.Upstream})
+                    {
+                        Edge(map.SpanX(span),map.SpanY(span),angle);
+                        foreach(int bank in new[]{0,1})
+                        {
+                            var lip=map.BridgeAnchor(span,bank);
+                            Edge(lip.X,lip.Y,angle);
+                        }
+                    }
                     Edge(grove.X,grove.Y,angle);
                 }
                 if(edgesOnly) return;
+                foreach(var span in map.TidalSpans)
+                    Check(new RidgeSite(-1,0,Hull.Depot,(span.X+span.TX)/2,(span.Y+span.TY)/2,1,1,0));
                 if(!map.TidalWalls.IsEmpty)
                 {
                     var arm=map.TidalWalls[map.TidalWalls.Length/2];
@@ -230,7 +333,7 @@ namespace Crossing
                     Check(new RidgeSite(-1,1,Hull.Depot,box.R+1,box.T,1,1,0));
                     Check(new RidgeSite(-1,1,Hull.Depot,box.R,box.T,1,1,0));
                 }
-                Check(new RidgeSite(-1,0,Hull.Depot,OriginX,map.MiddleY,pitch*2,pitch,137));
+                Check(new RidgeSite(-1,0,Hull.Depot,map.SpanX(2),map.SpanY(2),pitch*2,pitch,137));
                 Check(new RidgeSite(-1,0,Hull.Depot,OriginX+map.Margin,map.Bottom,1,1,0));
                 // The current survey always has enough deposits to index.
                 // Exercise the independent lot fallback on a clear preview
@@ -240,7 +343,7 @@ namespace Crossing
                 work.LotScan=false;
             }
             Compare(RidgeMap.Reference);
-            Compare(RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>()));
+            Compare(reference);
             Compare(chart); Compare(free); Compare(cleared); Compare(occupied); Compare(moved);
             ulong all=0;
             for(int bank=0;bank<RidgeMap.Banks;bank++)

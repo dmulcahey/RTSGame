@@ -8,26 +8,64 @@ using static Crossing.ScenarioFiles;
 
 namespace Crossing
 {
+    public sealed partial class MatchRecording
+    {
+        // Probe the production admission arithmetic without constructing
+        // millions of additional operations just to represent the tail.
+        internal bool CheckEntryRoom(int entries) => Reserve(0,entries:entries);
+    }
+
     public static partial class DuelChecks
     {
         internal static void ScenarioLimits()
         {
-            // No tick advances, so every item needs its own ordinal. The
-            // final digest still counts against the entry and payload limits.
+            // Archive growth must not authorize unbounded scenario work.
+            string Script(int timeout) => JsonSerializer.Serialize(new
+            {
+                version=ScenarioScript.Version,tick=0,
+                steps=new object[] { new { advance=999_999 },
+                    new { waitUntil=new { expect=new System.Collections.Generic.Dictionary<string,int>
+                        { ["view.Tick"]=1_000_000 },timeout } } }
+            });
+            Require(ScenarioScript.Assertions(Script(1))==1,"Rejected last script tick");
+            RejectRecording(()=>ScenarioScript.Assertions(Script(2)),"script exceeds the operation budget");
+            Scenario.Isolated(WideCheckpointArchive);
+            // Hold the clock. These deliberately rejected commands exercise
+            // the 21 x 49,878 operation regression, not a populated battle.
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore);
             using var recording = game.Record();
-            for (int i = 0; i < RecordedMatch.MaximumEntries - 2; i++) game.Step();
+            const int redeployments=21, orders=49_878;
+            for(int batch=0;batch<redeployments;batch++)
+                for(int actor=1;actor<=orders;actor++)
+                    if(game.Apply(-1,new Directive(Maneuver.Stop,actor)))
+                        throw new InvalidOperationException("An invalid seat directed a unit.");
+            game.Step();
             Require(game.Tick == 0 && recording.Error == null, "Unexpected early limit");
             var last = RecordedMatch.Read(recording.Capture().Encode());
             last.Verify();
-            Require(last.InputCount + last.FingerprintCount == RecordedMatch.MaximumEntries, "Wrong boundary");
-            game.Step();
-            Require(recording.Error != null && game.Recording == null, "Unserializable terminal mark");
-            recording.LastValid().Verify();
+            Require(last.InputCount==checked(redeployments*orders+1) && last.Inputs[^1].Origin==InputOrigin.IdleStep &&
+                last.Input(orders-1).Order.Unit==orders && last.Input(orders).Order.Unit==1 &&
+                last.Position(0,true)==0 && last.Position(0)==last.InputCount,
+                "Long command history lost a held-clock operation");
+            var cursor=last.Open(0,orders);
+            int boundary=last.InputCount-1;
+            cursor.Seek(0,boundary);
+            Require(cursor.Applied==boundary,"Long recording seek lost the applied count.");
+            var clip=last.Window(0,0,boundary-MatchInputJournal.PageSize,boundary);
+            Require(clip.InputCount==MatchInputJournal.PageSize && clip.Input(clip.InputCount-1).Order.Unit==orders,
+                "Long command window lost an endpoint.");
+            RecordedMatch.Read(clip.Encode()).Verify();
+            int remaining=RecordedMatch.MaximumEntries-last.InputCount-last.FingerprintCount;
+            Require(remaining==recording.RemainingEntries && recording.CheckEntryRoom(remaining) &&
+                !recording.CheckEntryRoom(checked(remaining+1)), "Wrong entry reserve boundary");
+            Require(recording.Error?.Contains("entry limit")==true && game.Recording == null, "Unserializable terminal mark");
+            var prefix=recording.LastValid();
+            prefix.Verify();
+            Require(prefix.EndTick==0 && prefix.InputCount==0,"Recovery included unsealed commands");
             Require(game.Apply(0, Ready) && game.Apply(1, Ready), "Recording failure stopped play");
             game.Step();
             Require(game.Tick == 1, "A full archive stopped the simulation");
-            Console.WriteLine("PASS archive entry boundary, sealed prefix and gameplay continuation");
+            Console.WriteLine($"PASS {last.InputCount} held operations, entry boundary {RecordedMatch.MaximumEntries}, sealed prefix and continuation");
         }
 
         // Use the same deployment, clear ground and fixture operations as the
@@ -92,8 +130,9 @@ namespace Crossing
                     keys.Split(',').All(key=>view.Units.Any(u=>u.Seat==0 &&
                         u.Kind==RidgeScale.Get(key).Kind && u.Health>0)),"Missing staged subject");
             }
-            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Generate(890));
-            using var recording = game.Record(75, 31, true);
+            const int branchSeed = 890;
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Generate(branchSeed));
+            using var recording = game.Record(75, 31, true, seed: branchSeed);
             for (int t = 0; t < 341; t++) game.WatchTick();
             var match = recording.Capture();
             var recorded = ScenarioCommand.Branch(match, 89, -1, 189, "recorded");
@@ -101,13 +140,13 @@ namespace Crossing
             var held = ScenarioCommand.Branch(match, 89, -1, 189, "none");
             foreach (var branch in new[] {recorded, fresh, held}) branch.Verify();
             Require(recorded.EndTick == 278 && recorded.FinalFingerprint == fresh.FinalFingerprint &&
-                recorded.FinalFingerprint != held.FinalFingerprint && match.Seed == fresh.Seed,
+                recorded.FinalFingerprint != held.FinalFingerprint && match.Seed == branchSeed && fresh.Seed == branchSeed,
                 "Recorded and fresh controllers or inactive alternative");
             var area = Directory.CreateTempSubdirectory("crossing-regression-");
             string root = area.FullName;
             string source = Path.Combine(root, "source.rcm");
             string original = Path.Combine(root, "original.json");
-            const string script = @"{""version"":2,""tick"":89,""steps"":[
+            const string script = @"{""version"":3,""tick"":89,""steps"":[
                 {""expect"":{""view.Tick"":89}}, {""remember"":{""first"":""view.Tick""}},
                 {""advance"":1}, {""waitUntil"":{""expect"":{""view.Tick"":91},""timeout"":1}},
                 {""expect"":{""view.Tick"":{""delta"":""$first"",""eq"":2}}}]}";
@@ -137,21 +176,27 @@ namespace Crossing
                     }
                 }
                 string unsupported = Path.Combine(root, "unsupported.json");
-                Save(unsupported, Encoding.UTF8.GetBytes(script.Replace(@"""version"":2", @"""version"":1")));
+                Save(unsupported, Encoding.UTF8.GetBytes(script.Replace(@"""version"":3", @"""version"":2")));
                 string denied = Failure(() => ScenarioCase.Run(unsupported, source, root), "unsupported script version");
                 Failure(() => ScenarioCase.Recheck(denied, root), "unsupported script version");
                 string bad = Path.Combine(root, "wrong.json");
                 Save(bad, Encoding.UTF8.GetBytes(script.Replace(@"""eq"":2", @"""eq"":3")));
                 string failed = Failure(() => ScenarioCase.Run(bad, source, root), "actual 2");
                 string second = Failure(() => ScenarioCase.Recheck(failed, root), "actual 2");
+                string stamp = game.CheckpointSurvey.SurveyStamp.ToString("X16");
                 foreach (string d in new[] {failed,second})
                 {
                     foreach (string name in new[]{"original.json","failure.json","review.json","recent.json"})
                         Require(File.Exists(Path.Combine(d,name)), "Missing " + name);
+                    using var recent = JsonDocument.Parse(Read(Path.Combine(d, "recent.json")));
+                    Require(recent.RootElement.GetProperty("SurveyStamp").GetString() == stamp,
+                        "Diagnostic receipt changed the generated survey");
                     foreach (string name in new[]{"checkpoint.rcm","history.rcm","original.rcm"})
                         RecordedMatch.Read(Read(Path.Combine(d,name))).Verify();
                 }
                 using var doc = JsonDocument.Parse(Read(baseline));
+                Require(doc.RootElement.GetProperty("evidence").GetProperty("SurveyStamp").GetString() == stamp,
+                    "Scenario baseline did not retain the generated survey");
                 string expected = doc.RootElement.GetProperty("final").GetString()!;
                 var changed = System.Text.Json.Nodes.JsonNode.Parse(Read(baseline))!.AsObject();
                 changed["format"] = 0;

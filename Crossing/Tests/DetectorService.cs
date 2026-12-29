@@ -65,8 +65,147 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Staged on a surveyed stem. A spotter can report a unit at this
+        // range but cannot authorize a shot through the intervening wood.
+        private static void UnderstoryFire(int seat)
+        {
+            var d=DeployedMatch();
+            var map=d.View(seat).Layout;
+            int wall=map.Scale.Wall(Hull.Patrol),scoutWall=map.Scale.Wall(Hull.Scout);
+            int offset=wall+RidgeMap.MaxFlare+1,gap=d.Config.CloseDetect+1;
+            foreach(var tree in map.HighlandForest())
+            {
+                if(tree.Radius<=offset || !map.StandingTree(tree.X,tree.Y)) continue;
+                int x=tree.X-offset,tx=tree.X+offset,y=tree.Y,sy=y+gap;
+                if(!map.Contains(x,y) || !map.Contains(tx,sy) ||
+                    map.Overhead(tx,y)!=RidgeMap.Canopy.Continuous || map.Overhead(tx,sy)==RidgeMap.Canopy.Open ||
+                    Math.Abs(map.SupportGrade(tx,y)-map.SupportGrade(tx,sy))+RidgeTactics.SensorHeight>=map.CanopyHeight ||
+                    !map.Visible(x,y,tx,y) || map.WoodlandSight(x,y,tx,y) ||
+                    !map.FireLine(tx,sy,tx,y) || !map.FireLine(tx,y,tx,sy) ||
+                    !map.WoodlandClear(x,y,x,y,wall,wall) || !map.WoodlandClear(tx,y,tx,y,wall,wall) ||
+                    !map.WoodlandClear(tx,sy,tx,sy,scoutWall,scoutWall) ||
+                    !d.OpenProjectStand(Hull.Patrol,x,y) || !d.OpenProjectStand(Hull.Patrol,tx,y) ||
+                    !d.OpenProjectStand(Hull.Scout,tx,sy)) continue;
+                var rays=new RidgeMap.SurveyRays();
+                rays.Begin(map,x,y,d.Config.Sight(Hull.Patrol));
+                Require(!map.FireLine(x,y,tx,y) && !rays.FireLine(tx,y),"Standing stem passed direct or prepared sight");
+                rays.Begin(map,tx,sy,d.Config.Sight(Hull.Scout));
+                Require(rays.FireLine(tx,y),"Clear ground sight blocked beneath crown");
+                int other=1-seat;
+                int gun=d.StageLandmarkActor(seat,Hull.Patrol,x,y);
+                int target=d.StageLandmarkActor(other,Hull.Patrol,tx,y);
+                Require(!d.View(seat).Units.Any(u=>u.Id==target),"Trunk leaked concealed target");
+                int eye=d.StageLandmarkActor(seat,Hull.Scout,tx,sy);
+                var v=d.View(seat);
+                Require(v.Units.Any(u=>u.Id==target) && Actor(d,seat,eye).Concealed &&
+                    !d.View(other).Units.Any(u=>u.Id==eye),"Stationary scout lost the understory advantage");
+                Require(!RidgeTargeting.Shot(v,Actor(d,seat,gun),Actor(d,seat,target)).InReach,
+                    "Friendly scout made a shot through a stem legal");
+                d.Step();
+                Require(Actor(d,seat,gun).FiringAt!=target && !d.View(seat).Events.Any(e=>e.Source==gun),
+                    "Spotting overrode the shooter's physical line");
+                Order(d,seat,Maneuver.Signal,eye,1);
+                Require(d.View(other).Units.Any(u=>u.Id==eye),"Silent cover survived active emission");
+                Console.WriteLine($"PASS ground observer seat {seat}, stem {tree.X},{tree.Y}, automatic fire rejected");
+                return;
+            }
+            throw new InvalidOperationException($"Missing under-crown observation lane on {map.Code}.");
+        }
+
+        // Select occupied legal ground from the production survey. Only the
+        // initial cast is staged. Contacts, volleys and timers run normally.
+        private static (int Gun,int Watch) HillPair(Duel game,int seat,RidgeMap.Canopy cover)
+        {
+            var map=game.View(seat).Layout;
+            int wall=map.Scale.Wall(Hull.Patrol),reach=game.Config.Range(Hull.Patrol);
+            int near=RidgeTactics.Lit(RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Patrol)),game.Config.PatchySight);
+            int gap=reach-RidgeMap.ReliefPitch;
+            Require(gap>near && gap<=game.Config.Sight(Hull.Patrol),"Canopy witness outside detection band");
+            bool Free(Hull kind,int x,int y)
+            {
+                int width=map.Scale.Wall(kind);
+                return map.WoodlandClear(x,y,x,y,width,width) && game.OpenProjectStand(kind,x,y);
+            }
+            var dirs=new (int X,int Y)[]{(1,0),(0,1),(-1,0),(0,-1)};
+            foreach(var tree in map.HighlandForest())
+            {
+                if(tree.Radius<=wall+RidgeMap.MaxFlare || !map.StandingTree(tree.X,tree.Y)) continue;
+                foreach(var dir in dirs)
+                {
+                    int offset=cover==RidgeMap.Canopy.Patchy?tree.Radius:Math.Max(wall+RidgeMap.MaxFlare+1,tree.Radius/2);
+                    int x=tree.X+dir.X*offset,y=tree.Y+dir.Y*offset;
+                    int u=x+dir.X*gap,v=y+dir.Y*gap;
+                    if(!map.Contains(u,v) || !map.Contains(x,y) ||
+                        map.SupportGrade(u,v)+RidgeTactics.SensorHeight<map.SupportGrade(x,y)+map.CanopyHeight ||
+                        map.Overhead(x,y)!=cover || !Free(Hull.Patrol,x,y) || !Free(Hull.Heavy,u,v) ||
+                        !map.FireLine(x,y,u,v) || !map.FireLine(u,v,x,y)) continue;
+                    return (game.StageLandmarkActor(seat,Hull.Patrol,x,y),game.StageLandmarkActor(1-seat,Hull.Heavy,u,v));
+                }
+            }
+            throw new InvalidOperationException($"Missing high {cover} observation lane on {map.Code}.");
+        }
+
+        private static void ForestContact()
+        {
+            var exposure=RidgeConfig.Setting(GridField("shotRevealTicks"));
+            var patchy=RidgeConfig.Setting(GridField("patchySight"));
+            foreach(var setting in new[]{exposure,patchy})
+                Require(setting.Accepts(setting.Min) && setting.Accepts(setting.Max) &&
+                    !setting.Accepts(setting.Min-1) && !setting.Accepts(setting.Max+1),"Forest rule boundary");
+            var cfg=Preset((GridField("weatherTicks"),0),(GridField("rangePercent"),150),
+                (GridField("Patrol.rangeMm"),RidgeStats.Range(Hull.Heavy)),(GridField("patchySight"),50),
+                (GridField("shotRevealTicks"),RidgeStats.Period(Hull.Patrol)+1));
+            for(int home=0;home<2;home++)
+            {
+                UnderstoryFire(home);
+                int other=1-home;
+                var d=DeployedMatch(cfg);
+                // Both heavy weapons can return fire at this depression.
+                // A Far Shore Guard's mount cannot, even with a legal sighting.
+                var broken=HillPair(d,home,RidgeMap.Canopy.Patchy);
+                var full=HillPair(d,home,RidgeMap.Canopy.Continuous);
+                var group=new[]{broken,full};
+                bool Seen(int id) => d.View(other).Units.Any(u=>u.Id==id);
+                bool Fired(int seat,int gun,int tick) => d.View(seat).Events.Any(e=>e.Source==gun &&
+                    e.Tick==tick && e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Instant);
+                foreach(var pair in group)
+                {
+                    Require(!Seen(pair.Gun) && !d.Apply(other,new Directive(Maneuver.Attack,pair.Watch,pair.Gun)),
+                        $"Overhead contact leaked before launch, seat {home}, gun {pair.Gun}.");
+                    Order(d,home,Maneuver.Stance,pair.Gun,(int)FirePolicy.Hold);
+                }
+                d.Step();
+                foreach(var pair in group)
+                {
+                    Require(!Fired(home,pair.Gun,d.Tick) && !Seen(pair.Gun),"Held gun gave away its location");
+                    Order(d,home,Maneuver.Attack,pair.Gun,pair.Watch);
+                }
+                d.Step();
+                int first=d.Tick;
+                foreach(var pair in group)
+                    Require(Fired(home,pair.Gun,first) && !Fired(other,pair.Watch,first) &&
+                        Actor(d,home,pair.Gun).Fire==FirePolicy.Hold,"Explicit held-group first shot or same-volley response");
+                Require(Seen(broken.Gun) && !Seen(full.Gun),"Firing exposure ignored crown depth");
+                d.Step();
+                Require(Fired(other,broken.Watch,d.Tick) && !Fired(other,full.Watch,d.Tick),
+                    "Only the capable observer may answer the salvo");
+                int next=first+cfg.Period(Hull.Patrol);
+                Advance(d,next-d.Tick);
+                Require(Fired(home,broken.Gun,next),"Missing renewed discharge");
+                foreach(var pair in group) Order(d,home,Maneuver.Stop,pair.Gun);
+                Advance(d,cfg.ShotRevealTicks-1);
+                Require(Seen(broken.Gun) && !Seen(full.Gun),"Renewed exposure ended early or exposed the wrong gun");
+                d.Step();
+                Require(!Seen(broken.Gun) && !Seen(full.Gun) &&
+                    !d.Apply(other,new Directive(Maneuver.Attack,broken.Watch,broken.Gun)),
+                    "Expired firing contact remained targetable");
+                Console.WriteLine($"PASS forest first volley seat {home}, reply {first+1}, renewal {next}, expiry {d.Tick}");
+            }
+        }
+
         internal static void DetectorService()
         {
+            Scenario.Probe(ForestContact);
             foreach (int home in new[]{0,1})
             {
                 var d=Match();

@@ -243,7 +243,9 @@ namespace Crossing
         {
             var cfg=Preset((GridField("startAlloy"),260),(GridField("fog"),0),
                 (GridField("packCost"),8),(GridField("packTicks"),6),(GridField("magazine"),4));
-            var map=RidgeMap.Generate(68231,seat!=0);
+            // Use a surveyed district with room for a separate plant on
+            // both banks. The keyboard order needs an actual offered site.
+            var map=RidgeMap.Generate(119,true);
             var d=Scenario.Open(Arena.Ridge,seat==0?Side.Custodians:Side.FarShore,Side.Custodians,cfg,false,map);
             Order(d,0,Maneuver.Commit,1);
             Order(d,1,Maneuver.Commit,1);
@@ -263,8 +265,19 @@ namespace Crossing
             int span=RidgeBridgePermit.NextSpan(field);
             Require(span>=0,"No field bridge slot");
             Require(field.Layout.TryBridgeSite(span,field.Layout.MainY,out int y),"No escrow crossing");
-            d.StageReach(worker,(RidgeBridgePermit.StandX(field.Layout,span,seat,Hull.Worker),y));
+            var landing=RidgeBridgePermit.BridgeFace(field.Layout,span,field.BankOf(seat),y,y,Hull.Worker,0);
+            d.StageReach(worker,landing);
+            var ready=d.View(seat);
+            var hq=Own(d,seat,Hull.Base);
+            Require(!d.Apply(seat,new Directive(Maneuver.SiteWorks,worker,hq.X,hq.Y)) &&
+                !d.View(seat).HomeWorks.Pending,"Occupied plant site took a reservation");
+            Held(0,260);
+            Require(CampusReport.TryDestination(ready,worker,false,out int x,out int plantY) &&
+                CampusReport.Preview(ready,worker,x,plantY)=="",$"No independent plant on {map.Code}, bank {seat}");
             Order(d,seat,Maneuver.Found,worker,(int)WorksAction.TravelOrBuild);
+            var claim=d.View(seat).HomeWorks;
+            Require(claim.Pending && claim.Builder==worker && (claim.TargetX,claim.TargetY)==(x,plantY),
+                "Worker did not reserve the offered plant");
             Held(260,0);
             // A quote alone neither claims a wreck nor releases a reservation.
             var report=ShelterPacket(d,seat);
@@ -284,8 +297,10 @@ namespace Crossing
 
             d=Match(cfg);
             worker=Own(d,seat,Hull.Worker).Id;
-            int gun=d.EmptyGun(seat);
-            d.StageCourier(worker,gun);
+            // This checks a paid pack at pickup. The separate interrupted
+            // run needs a retreat north of HQ. Any legal working face with
+            // a clear courier lane to the Heavy serves this transaction.
+            int gun=d.EmptyGun(seat,worker);
             Order(d,seat,Maneuver.Resupply,worker,gun);
             Held(8,252);
             Order(d,seat,Maneuver.Stop,worker);

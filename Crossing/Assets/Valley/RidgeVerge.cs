@@ -44,30 +44,28 @@ namespace Crossing
         static float GardenWalk(float x) => 11.3f + 1.81f*Mathf.Sin((x-22)*.34f) + .14f*(x-22);
         static float QuayWalk(float z)
         {
-            // Ease both paved ends into the ramp axis. The old walk lost
-            // its stone edging ~2 m before the narrower road surface.
-            float span = Mathf.Min(z,26-z);
+            float span = Mathf.Min(z,GardenEnd-z);
             float bend = Mathf.Sin((span-5)*Mathf.PI/16);
             return 43 - 1.86f*bend*Fade(2.4f,5,span);
         }
 
-        // The ramp entries at x=43 have a broad stone fan on the field
-        // side of each gutter. Use the same widths for the turf cut and
-        // the physical edging, including the narrower north carriageway.
+        // Broaden only the south end where it joins the main carriageway.
+        // The far end is a garden, independent of the upstream crossing.
         static float QuayHalf(float z)
         {
-            float fromGutter = z>13 ? 26-z-2.14f : z-2.73f;
+            float fromGutter = z-2.73f;
             return .59f + .67f*(1-Fade(.18f,2.71f,fromGutter));
         }
 
         static float GardenHalf(float x) =>
             .59f + .48f*(1-Fade(20.39f,23.62f,x)) + .3f*Fade(38.46f,40.54f,x);
 
+        private const float GardenEnd=South+(Height-Margin)*Step+2;
         static Color32 Plot(float worldX, float z)
         {
             bool east = worldX > 0;
             float x = Mathf.Abs(worldX);
-            float span = Mathf.Min(z, 26-z);
+            float span = Mathf.Min(z,GardenEnd-z);
             if (x < 9.5f || x > 47.8f || span < 1.82f)
                 return default;
 
@@ -83,7 +81,7 @@ namespace Crossing
             float edge = 0, turnWear = 0, pool = 0;
             if (x < 18)
             {
-                // Between the bridges: a looping paved walk on the east and
+                // Beside the main crossing, a looping paved walk on the east and
                 // a worn maintenance trail to the western inspection grate.
                 float distance = Mathf.Abs(x-RiverWalk(east,Mathf.Clamp(z,5,21)));
                 path = east ? 1-Fade(.66f,.77f,distance) :
@@ -114,9 +112,8 @@ namespace Crossing
                 if (east)
                 {
                     // Bent strips of ground cover in the ferry gardens flank
-                    // the path between the bypass and the two quay entries.
-                    // Run the last stones to the two gates at |x| = 43
-                    // and into the inner service street across the shoulder.
+                    // the path from the drain to the two quay entries.
+                    // Run the last stones back to the service shoulder.
                     float walk = z-GardenWalk(x);
                     float branch = x-QuayWalk(z);
                     // Open the inside of the bend into a three-way landing.
@@ -163,9 +160,8 @@ namespace Crossing
                     cover = .06f + .79f*lush + .41f*damp - .31f*scrape;
                     pool = rut*(.44f+.34f*throat+.16f*braking);
                 }
-                // The northern carriageway is narrower. Follow each road's
-                // actual shoulder with a broken fringe of low ground cover.
-                float shoulder = span - (z>13 ? 2.14f : 2.73f);
+                // Follow the road shoulder with a broken fringe of cover.
+                float shoulder = z-2.73f;
                 cover *= Fade(.34f,2.91f,shoulder + .78f*patch + .91f*(lush-.5f));
                 // Broken runoff at the foot of each shoulder, feeding the
                 // same hollows as the existing drainage and planting.
@@ -251,14 +247,13 @@ namespace Crossing
                     {
                         float x = Mathf.Lerp(inner ? 10.21f : 22.36f, inner ? 14.79f : 45.92f, (float)random.NextDouble());
                         float z = Mathf.Lerp(5.34f,20.66f,(float)random.NextDouble());
-                        float gap = Mathf.Min(z-4.85f,RidgeMap.MinGapMetres-4.85f-z);
+                        float gap = z-4.85f;
                         float cross = Mathf.Abs(x-18.5f)-3.35f;
                         if (Mathf.Min(gap,cross) < .43f || gap+cross < 2.18f) continue;
                         if (Mathf.Abs(x-23)<.69f && Mathf.Abs(z-Outlet(east))<1.64f) continue;
                         int col = (int)(Width*.5f + side*x/Step), row=(int)((z-South)/Step);
                         Color plot = pixels[row*Width+col];
                         if (plot.r > .25f || random.NextDouble() > plot.g*plot.a) continue;
-                        if (inner && PermitApron(z)) continue;
                         Tuft(plants,new Vector3(side*x,-.006f,z),random,plot.g,plot.b,east);
                     }
                     Draw(plants,foliage,inner ? "River walk" : east ? "Ferry gardens" : "Haul road");
@@ -313,9 +308,6 @@ namespace Crossing
             }
         }
 
-        static bool PermitApron(float z) =>
-            z >= RidgeMap.MinGapMetres*.5f - 5.2f && z <= RidgeMap.MaxGapMetres*.5f + 5.2f;
-
         static void RiverBed(ValleyMesh plants, int side)
         {
             // The planted ledge sits entirely inside the existing closed
@@ -327,7 +319,7 @@ namespace Crossing
             {
                 float z = 5.65f+14.7f*Noise();
                 float patch = Mathf.PerlinNoise(18+side*5.24f,z*.61f);
-                if (PermitApron(z) || Mathf.Abs(z-Outlet(east))<1.04f || patch < .35f) continue;
+                if (Mathf.Abs(z-Outlet(east))<1.04f || patch < .35f) continue;
                 float x = 10.37f+.59f*Noise();
                 Vector3 foot = new Vector3(side*x,-.012f,z);
                 float radius = .18f+.135f*Noise();

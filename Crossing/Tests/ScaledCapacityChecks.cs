@@ -8,6 +8,16 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Stage only the funding for the queue. Keep one extra purchase
+        // funded so an empty treasury cannot pass the boundary check.
+        internal void FundWorkerQueue(int seat, int purchases)
+        {
+            int needed = checked((purchases + 1) * Config.Price(Hull.Worker));
+            if (stock[seat] >= needed) return;
+            using var edit = new Scenario.Edit(this);
+            stock[seat] = needed;
+        }
+
         // The strip is deliberate staging for focused reports. Use real
         // clearances when filling the entire roster on both banks.
         private const int StripStart = 36000, StripPitch = 1950, StripRows = 11;
@@ -170,23 +180,41 @@ namespace Crossing
         {
             var c = RidgeConfig.Standard;
             Require(c.Capacity == Capacity.InitialMobile && c.QueueLimit == Capacity.InitialMobile &&
+                c.SiteLimit == RidgeConfig.InitialSites &&
                 c.OuterLimit == Capacity.Outer && Capacity.Outer > 2 &&
-                c.BuildingLimit(Hull.Base) == Capacity.Sites && c.BuildingLimit(Hull.Dock) == Capacity.Sites &&
-                c.BuildingLimit(Hull.Tower) == Capacity.Sites && c.BuildingLimit(Hull.Depot) == Capacity.Sites &&
+                c.BuildingLimit(Hull.Base) == RidgeConfig.InitialSites && c.BuildingLimit(Hull.Dock) == RidgeConfig.InitialSites &&
+                c.BuildingLimit(Hull.Tower) == RidgeConfig.InitialSites && c.BuildingLimit(Hull.Depot) == RidgeConfig.InitialSites &&
                 RidgeAdvance.SetupExclusions(c) == "", "Starting allowances changed");
             foreach (var design in RidgeDesigns.All)
                 if (design.Limit > 0)
-                    Require(c.BuildingLimit(design.Kind) == Capacity.Sites, $"Starting allowance changed for {design.Kind}");
+                    Require(c.BuildingLimit(design.Kind) == RidgeConfig.InitialSites, $"Starting allowance changed for {design.Kind}");
             Require(CapacityGame().Config.Equals(c),"Current match did not select the standard preset");
             var limited = CapacityRules(("outerLimit", 2), ("capacity", 51), ("queueLimit", 6),
-                ("depotLimit", 1), ("Substation.limit", 1), ("Crane.limit", 1));
+                ("siteLimit", 4), ("depotLimit", 1), ("Substation.limit", 1), ("Crane.limit", 1));
             string disabled = RidgeAdvance.SetupExclusions(limited);
             Require(disabled.Contains("Depot links") && disabled.Contains("Procession") && disabled.Contains("House mover") &&
-                limited.OuterLimit == 2 && limited.Capacity == 51 && limited.QueueLimit == 6,
+                limited.OuterLimit == 2 && limited.Capacity == 51 && limited.QueueLimit == 6 && limited.SiteLimit == 4,
                 "Intentional restrictions must be visible without granting prerequisites");
-            var high = CapacityRules(("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue));
-            Require(high.Hash != c.Hash &&
+            var high = CapacityRules(("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue),
+                ("siteLimit", Capacity.Sites));
+            Require(high.Hash != c.Hash && high.SiteLimit == Capacity.Sites &&
                 CapacityGame(high, solo:false).Config.Equals(high), "Full preset did not reach host rules");
+            // Check both storage envelopes independently. A narrower reader
+            // must reject the first unsupported setting, even before spawning.
+            var paired = RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            Require(BattleEvent.SeatWindow(limited,paired) ==
+                Capacity.PairedSeats*(Capacity.PairedMobileFloor+Capacity.PairedSiteFloor) &&
+                BattleEvent.SeatWindow(high,paired) == Capacity.Contacts, "Paired event window lost its rule bounds");
+            int cap = GridField("capacity");
+            for (int seats = Capacity.PairedSeats; seats <= Capacity.Participants; ++seats)
+            {
+                int last = Capacity.MobilePerSeat(seats,Capacity.Default);
+                Require(Capacity.Admits(seats,c,Capacity.Default) && last >= c.Capacity &&
+                    last == Math.Min(Capacity.Walkers/seats,Capacity.Contacts/seats-Capacity.Sites) &&
+                    high.TrySet(cap,last,out var at) && Capacity.Admits(seats,at,Capacity.Default) &&
+                    (!high.TrySet(cap,last+1,out var over) || !Capacity.Admits(seats,over,Capacity.Default)),
+                    $"Unsupported default or wrong terminal roster allowance at {seats} seats");
+            }
             foreach (var config in new[] { c, limited, high })
             {
                 string text = config.ExportText();
@@ -197,7 +225,7 @@ namespace Crossing
             for (int i = 0; i < RidgeConfig.Count; i++)
             {
                 var field = RidgeConfig.Setting(i);
-                if (field.Stat!=RidgeStat.BuildingLimit && field.Key is not ("capacity" or "queueLimit" or "outerLimit")) continue;
+                if (field.Stat!=RidgeStat.BuildingLimit && field.Key is not ("capacity" or "queueLimit" or "siteLimit" or "outerLimit")) continue;
                 Require(c.TrySet(i,field.Min,out var low) && low[i]==field.Min &&
                     c.TrySet(i,field.Max,out var max) && max[i]==field.Max &&
                     !c.TrySet(i,field.Max+1,out _) && !c.TrySet(i,field.Min-1,out _),
@@ -225,16 +253,17 @@ namespace Crossing
                     "First run, named copy or preservation of an explicit restricted default");
             }
             finally { local.Delete(true); }
-            Console.WriteLine($"PASS current settings · {c.Capacity} mobile slots, host preset up to {high.Capacity}, {Capacity.Sites} sites, {Capacity.Outer} outer permits · configured limits preserved");
+            Console.WriteLine($"PASS current settings · {c.Capacity} mobile slots, {c.SiteLimit} sites, host preset up to {high.Capacity}/{high.SiteLimit}, {Capacity.Outer} outer permits · configured limits preserved");
         }
 
         private static void CapacityPaid()
         {
-            var d = CapacityGame(CapacityRules(("startAlloy", 2000), ("Worker.alloy", 5)));
+            var d = CapacityGame();
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
             int hq = Own(d, 0, Hull.Base).Id;
             int free = d.Config.Capacity - RidgeRecruitment.From(d.View(0)).Occupied;
+            d.FundWorkerQueue(0, free);
             var train = new Directive(Maneuver.Train, hq, (int)Hull.Worker);
             int initial = d.View(0).Stock;
             for (int i = 0; i < free; i++) Scenario.Order(d, 0, train);
@@ -242,16 +271,19 @@ namespace Crossing
             int paid = initial - free * price;
             var v = ShelterPacket(d, 0);
             var jobs = v.Units.Single(u => u.Id == hq).Jobs;
-            Require(free > 50 && jobs.Length == free && jobs.Select(j => j.Id).Distinct().Count() == free &&
+            Require(paid >= price && jobs.Length == free && jobs.Select(j => j.Id).Distinct().Count() == free &&
+                jobs.All(job => job.Kind == Hull.Worker && job.Alloy == price) &&
                 RidgeRecruitment.From(v).Full && !d.Apply(0, train) && d.View(0).Stock == paid &&
                 !d.View(1).Units.Any(u => u.Seat == 0 && u.Jobs.Length != 0),
                 "Tail, queue capacity, over-limit charge or opposing visibility");
             Order(d, 0, Maneuver.Pause, 1);
-            Adjust(d, GridField("queueLimit"), 1);
-            Adjust(d, GridField("capacity"), 9);
-            Adjust(d, GridField("Worker.alloy"), 40);
+            Adjust(d, GridField("queueLimit"), RidgeConfig.Setting(GridField("queueLimit")).Min);
+            Adjust(d, GridField("capacity"), Capacity.OpeningMobiles(d.Config));
+            int alloy = GridField("Worker.alloy");
+            Adjust(d, alloy, RidgeConfig.Setting(alloy).Min);
             var fork = CapacityReplay(history, d);
-            Require(ShelterPacket(fork, 0).Units.Single(u => u.Id == hq).Jobs.Select(j => j.Id)
+            Require(fork.Config.Price(Hull.Worker) < price &&
+                ShelterPacket(fork, 0).Units.Single(u => u.Id == hq).Jobs.Select(j => j.Id)
                 .SequenceEqual(jobs.Select(j => j.Id)) && !fork.Apply(0, train), "Lower limits lost paid IDs on restore");
             var cancel = new Directive(Maneuver.CancelJob, hq, jobs[^1].Id);
             Require(fork.Apply(0,cancel) && !fork.Apply(0,cancel) && fork.View(0).Stock == paid + price &&
@@ -265,41 +297,57 @@ namespace Crossing
 
         private static void CapacityAdmin()
         {
-            var d = CapacityGame(CapacityRules(("startAlloy", 2000), ("Worker.alloy", 5)));
+            var d = CapacityGame();
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
             int cap = GridField("capacity"), queue = GridField("queueLimit");
             int hq = Own(d,0,Hull.Base).Id;
             var train = new Directive(Maneuver.Train,hq,(int)Hull.Worker);
             int live = RidgeRecruitment.From(d.View(0)).Live;
-            for (int i = live; i < Capacity.InitialMobile; ++i) Scenario.Order(d,0,train);
+            int original = d.Config.Capacity, queueLimit = d.Config.QueueLimit;
+            int raisedJobs = checked(queueLimit + 1);
+            d.FundWorkerQueue(0,raisedJobs);
+            int initial = d.View(0).Stock;
+            for (int i = live; i < original; ++i) Scenario.Order(d,0,train);
             int balance = d.View(0).Stock;
-            Require(!d.Apply(0,train) && d.View(0).Stock == balance, "Default roster admitted excess work");
+            Require(original-live < queueLimit && balance == initial-(original-live)*d.Config.Price(Hull.Worker) &&
+                !d.Apply(0,train) && d.View(0).Stock == balance, "Default roster admitted or charged excess work");
             Order(d,0,Maneuver.Pause,1);
             foreach (int field in new[] {cap,queue})
             {
                 var setting = RidgeConfig.Setting(field);
                 var tune = new Directive(Maneuver.Tune,field,setting.Max,d.ConfigRevision);
-                Require(setting.Initial == Capacity.InitialMobile && setting.Max == Capacity.Mobile &&
+                Require(setting.Initial == (field == cap ? original : queueLimit) &&
+                    setting.Max == (field == cap ? Capacity.Mobile : Capacity.Queue) &&
                     !d.Apply(1,tune) && !d.Apply(0,new Directive(Maneuver.Tune,field,setting.Max+1,d.ConfigRevision)),
                     "Admin range or permissions changed");
                 Adjust(d,field,setting.Max);
                 Require(!d.Apply(0,tune), "Stale capacity edit accepted");
+                if (field == cap)
+                {
+                    Order(d,0,Maneuver.Pause,0);
+                    for (int i = original-live; i < queueLimit; ++i) Scenario.Order(d,0,train);
+                    var atQueue = d.View(0);
+                    Require(!RidgeRecruitment.From(atQueue).Full && Actor(d,0,hq).Queued == queueLimit &&
+                        !d.Apply(0,train) && d.View(0).Stock == atQueue.Stock,
+                        "Raising the roster allowance bypassed the per-producer limit");
+                    Order(d,0,Maneuver.Pause,1);
+                }
             }
             Order(d,0,Maneuver.Pause,0);
-            int total = Capacity.InitialMobile + live + 1;
-            for (int i = Capacity.InitialMobile; i < total; ++i) Scenario.Order(d,0,train);
+            Scenario.Order(d,0,train);
+            int total = live + raisedJobs;
             var fork = CapacityReplay(history,d);
             Require(fork.Config.Capacity == Capacity.Mobile && fork.Config.QueueLimit == Capacity.Queue &&
-                Actor(fork,0,hq).Queued == Capacity.InitialMobile+1 &&
+                Actor(fork,0,hq).Queued == raisedJobs &&
                 RidgeRecruitment.From(ShelterPacket(fork,0)).Occupied == total &&
-                fork.View(0).Stock == balance - (total-Capacity.InitialMobile)*d.Config.Price(Hull.Worker),
+                fork.View(0).Stock == initial - raisedJobs*d.Config.Price(Hull.Worker),
                 "Admin raise lost paid work, admission or settings");
-            Adjust(d,cap,Capacity.InitialMobile);
-            Adjust(d,queue,Capacity.InitialMobile);
-            Require(!d.Apply(0,train) && Actor(CapacityReplay(history,d),0,hq).Queued == Capacity.InitialMobile+1,
+            Adjust(d,cap,original);
+            Adjust(d,queue,queueLimit);
+            Require(!d.Apply(0,train) && Actor(CapacityReplay(history,d),0,hq).Queued == raisedJobs,
                 "Lowering the allowance admitted or removed paid work");
-            Console.WriteLine($"PASS Admin raised {Capacity.InitialMobile} to {Capacity.Mobile}, admitted {total} occupied including {Capacity.InitialMobile+1} paid, then lowered and restored");
+            Console.WriteLine($"PASS Admin raised {original} to {Capacity.Mobile}, admitted {total} occupied including {raisedJobs} paid, then lowered and restored");
         }
 
         private static void CapacityCustom()
@@ -331,31 +379,67 @@ namespace Crossing
 
         private static void CapacityConstruction()
         {
-            // Stage six completed sites, then use the real filtered preview
-            // and three separate workers for a seventh through ninth site.
+            // Stage six completed sites. Use the actual settlement's local
+            // lots so a reservation check never searches from the map edge.
             var d = CapacityGame(CapacityRules(("startAlloy", 2000)));
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
             d.CapacityFixture(0, Hull.Tower, 6);
             var workers = d.View(0).Units.Where(c => c.Seat == 0 && c.Kind == Hull.Worker).ToArray();
+            int sites = Capacity.SiteCount(d.View(0)), aggregate = GridField("siteLimit");
+            Adjust(d,aggregate,sites+3);
             int start = d.View(0).Stock;
+            // The local free-placement fixtures require vacant approach
+            // and crew space. A dispatch only reserves the foundation.
+            Directive Dispatch(Contact worker)
+            {
+                var view = d.View(0);
+                int pitch = RidgeMap.ReliefPitch;
+                var hq = Own(d,0,Hull.Base);
+                for (int ring = pitch; ring <= view.Layout.Margin*2; ring += pitch)
+                for (int i = -ring; i < ring; i += pitch)
+                foreach (var (dx,dy) in new[]{(i,ring),(-i,-ring),(ring,-i),(-ring,i)})
+                {
+                    int x = hq.X+dx, y = hq.Y+dy;
+                    if (RidgeSiting.Probe(view,worker.Id,Hull.Tower,x,y) == "")
+                        return new Directive(Maneuver.PlaceTower,worker.Id,x,y);
+                }
+                throw new InvalidOperationException($"Missing tower reservation on {view.Layout.Code}");
+            }
             for (int i = 0; i < 3; ++i)
             {
-                var v = d.View(0);
                 var w = workers[i];
-                bool placed = false;
-                for (int y = v.Layout.Top + 10000; !placed && y < v.Layout.Bottom - 6000; y += 6000)
-                for (int x = w.X; !placed && x < RidgeLayout.OriginX - 25000; x += 6000)
+                var order = Dispatch(w);
+                if (i == 2)
                 {
-                    if (RidgeSiting.Probe(v,w.Id,Hull.Tower,x,y) != "") continue;
-                    Order(d,0,Maneuver.PlaceTower,w.Id,x,y);
-                    placed = true;
+                    Adjust(d,aggregate,sites+2);
+                    var at = d.View(0);
+                    Require(at.Stock >= d.Config.Price(Hull.Tower) &&
+                        RidgeSiting.Probe(at,w.Id,Hull.Tower,order.X,order.Y,0,out var reason).Length > 0 &&
+                        reason == RidgeReason.Capacity && !d.Apply(0,order) && d.View(0).Stock == at.Stock,
+                        "A full site allowance admitted or charged the next dispatch");
+                    Adjust(d,aggregate,sites+3);
                 }
-                Require(placed && RidgeSiting.Count(d.View(0),Hull.Tower) == 7 + i,
+                Scenario.Order(d,0,order);
+                Require(RidgeSiting.Count(d.View(0),Hull.Tower) == 7 + i &&
+                    Capacity.SiteCount(d.View(0)) == sites+i+1,
                     $"Could not place paid tower {7+i}");
             }
             int price = d.Config.Price(Hull.Tower);
-            Require(d.View(0).Stock == start - 3 * price, "Paid construction quote");
+            var full = d.View(0);
+            int idle = workers[3].Id;
+            Require(full.Stock == start - 3 * price && full.Stock >= price &&
+                RidgeSiting.Ready(full,idle,Hull.Tower).Contains("capacity"),
+                "The last paid site did not reserve the aggregate allowance");
+            Adjust(d,aggregate,sites+2);
+            var over = CapacityReplay(history,d);
+            var preserved = ShelterPacket(over,0);
+            Require(preserved.Config.SiteLimit == sites+2 && Capacity.SiteCount(preserved) == sites+3 &&
+                preserved.Stock == full.Stock && RidgeSiting.Ready(preserved,idle,Hull.Tower).Contains("capacity"),
+                "A lower aggregate allowance lost a paid site or admitted new work");
+            Adjust(d,aggregate,sites+4);
+            Require(RidgeSiting.Ready(d.View(0),idle,Hull.Tower) == "",
+                "Raising the aggregate allowance did not reopen construction");
             Adjust(d,GridField("towerLimit"),6);
             var restored = CapacityReplay(history,d);
             var current = ShelterPacket(restored,0);
@@ -363,7 +447,8 @@ namespace Crossing
                 RidgeSiting.Ready(current,workers[3].Id,Hull.Tower).Contains("limit") &&
                 current.Stock == start - 3 * price, "Lower limit lost reservations or let another order through");
             Order(restored,0,Maneuver.Stop,workers[2].Id);
-            Require(restored.View(0).Stock == start - 2 * price && RidgeSiting.Count(restored.View(0),Hull.Tower) == 8,
+            Require(restored.View(0).Stock == start - 2 * price && RidgeSiting.Count(restored.View(0),Hull.Tower) == 8 &&
+                Capacity.SiteCount(restored.View(0)) == sites+2,
                 "Stopping a paid dispatch did not restore its one reservation");
             Console.WriteLine("PASS paid seventh through ninth tower, live cap, restore, owner cancellation");
         }
@@ -373,7 +458,7 @@ namespace Crossing
             foreach (bool emptied in new[] { false, true })
             {
                 int limit = emptied ? Capacity.Mobile : Capacity.InitialMobile;
-                var c = CapacityRules(("startAlloy", 2000), ("Worker.alloy", 5), ("fog", 0),
+                var c = CapacityRules(("Worker.alloy", RidgeConfig.Setting(GridField("Worker.alloy")).Min), ("fog", 0),
                     ("capacity", limit), ("queueLimit", limit));
                 var d = CapacityGame(c,solo:false);
                 using var history = Scenario.Record(d, 30, 15, seed:68231);
@@ -383,7 +468,7 @@ namespace Crossing
                 {
                     // No remaining field crew. All places can be occupied by
                     // paid orders at one producer, including the last slot.
-                    d.LastBanks(0,(limit+1)*c.Price(Hull.Worker));
+                    d.LastBanks(0);
                 }
                 else
                 {
@@ -392,6 +477,7 @@ namespace Crossing
                     Until(d, 900, () => d.View(0).Residents.Any(g => g.Id == worker), "Worker did not enter the HQ");
                 }
                 var initial = RidgeRecruitment.From(d.View(0));
+                d.FundWorkerQueue(0, limit-initial.Occupied);
                 Require(emptied ? initial.Live == 0 : initial.Housed == 1, "Wrong garrison fixture");
                 var train = new Directive(Maneuver.Train,hq,(int)Hull.Worker);
                 for (int i = initial.Occupied; i < limit; i++) Scenario.Order(d,0,train);
@@ -489,7 +575,8 @@ namespace Crossing
         private static void CapacityStorage()
         {
             var d = MarchingField(CapacityRules(("fog", 0), ("startAlloy", 2000),
-                ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue)),dense:false);
+                ("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue),
+                ("siteLimit", Capacity.Sites), ("towerLimit", Capacity.Sites)),dense:false);
             using var history = Scenario.Record(d, 2, 1, seed:68231);
             CapacityStart(d);
             d.FillStorage();

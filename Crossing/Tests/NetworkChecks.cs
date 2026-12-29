@@ -30,13 +30,13 @@ internal static partial class NetworkChecks
         // update here and an old-peer refusal in StalledReader.
         // Keep every arena id separate from the physical packet tag.
         foreach(Arena arena in Enum.GetValues(typeof(Arena)))
-            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL36 packet tag");
-        const uint expected = 0x36334C44u;
+            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL39 packet tag");
+        const uint expected = 0x39334C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x35334C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x38334C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -336,7 +336,7 @@ internal static partial class NetworkChecks
         var config=RidgeConfig.Standard;
         var survey=RidgeMap.Generate(68231,false,config.CoverCount);
         Require(RidgeMap.TryBlueprint(survey.Blueprint(),out var loaded) && loaded.SameSurvey(survey) &&
-            loaded.SiteTotal==RidgeLayout.MaxSites && loaded.Expanded && loaded.Rich,"Fresh coastal survey");
+            loaded.SiteTotal==RidgeLayout.PairedMaxSites && loaded.Expanded && loaded.Rich,"Fresh coastal survey");
         if (free)
         {
             int key=0;
@@ -455,6 +455,43 @@ internal static partial class NetworkChecks
         throw new InvalidOperationException($"No supported HQ relocation with a clear haul on {field.Code}, seat {view.Seat}, pad {view.HomePad}");
     }
 
+    // Survey the actual deployment route backwards. The first legal crew
+    // point is still inside this seat's district. The march starts in play.
+    internal static (int X,int Y) GuardStart(DuelView view,int id,int tx,int ty)
+    {
+        var unit=Actor(view,id);
+        var route=RidgeConvoy.Plan(view.Layout,Hull.Patrol,unit.X,unit.Y,tx,ty) ??
+            throw new InvalidOperationException($"No Guard route on {view.Layout.Code} from {(unit.X,unit.Y)} to {(tx,ty)}");
+        var points=route.ToArray();
+        for(int j=points.Length-1;j>=0;j--)
+        {
+            var prior=j==0 ? (unit.X,unit.Y) : points[j-1];
+            int dx=points[j].X-prior.X, dy=points[j].Y-prior.Y;
+            int n=1+Math.Max(Math.Abs(dx),Math.Abs(dy))/RidgeLayout.Clearance;
+            for(int i=n;i>0;i--)
+            {
+                int x=prior.X+(int)((long)i*dx/n),y=prior.Y+(int)((long)i*dy/n);
+                if(RidgeHomestead.CanPlaceCrew(view,id,x,y)) return (x,y);
+            }
+        }
+        throw new InvalidOperationException($"No legal Guard deployment on {view.Layout.Code}, seat {view.Seat}");
+    }
+
+    internal static int GuardMarchTicks(DuelView view,int id,int tx,int ty)
+    {
+        var unit=Actor(view,id);
+        var route=RidgeConvoy.Plan(view.Layout,Hull.Patrol,unit.X,unit.Y,tx,ty) ??
+            throw new InvalidOperationException($"No Guard march on {view.Layout.Code}, seat {view.Seat}");
+        int x=unit.X,y=unit.Y,ticks=0;
+        foreach(var p in route)
+        {
+            double length=Math.Sqrt(Math.Pow(p.X-x,2)+Math.Pow(p.Y-y,2));
+            ticks+=checked((int)Math.Ceiling(length*Duel.Rate/unit.Speed));
+            x=p.X; y=p.Y;
+        }
+        return ticks;
+    }
+
     private static void Ridge(string exe)
     {
         // Use the normal host settings path. Shorter queues and faster travel
@@ -466,6 +503,8 @@ internal static partial class NetworkChecks
         var draft = RidgeConfig.Standard.ToArray();
         int[] overrides = { siege ? 460 : 320, 40, 50, 200, 50, 50, 100, 200, 50, 200 };
         overrides.CopyTo(draft, 0);
+        int speed=RidgeConfig.IndexOf("Patrol.speedMm");
+        draft[speed]=RidgeConfig.Setting(speed).Max;
         if (siege) { draft[97]=0; draft[80]=0; }
         Require(RidgeConfig.TryCreate(draft, out var rules), "invalid fast Ridge preset");
         var saved=RidgeMap.Generate(615,true,rules.CoverCount).WithCapacity(siege?5:4);
@@ -500,6 +539,7 @@ internal static partial class NetworkChecks
             Require(lead.Kind == Hull.Lead && lead.Maximum == RidgeStats.Hits(Hull.Lead) / 2 &&
                 lead.Health == lead.Maximum, "host HP not applied or stock substituted for health");
         }
+        int yDeck=pinned.SpanY(0), westX=pinned.SpanX(0)-6000, eastX=pinned.SpanX(0)+6000;
         // Same signed client path as the field chooser. Its first
         // authorized report acknowledges the exact point before commitment.
         foreach(var link in new[]{a,b})
@@ -520,10 +560,14 @@ internal static partial class NetworkChecks
             Require(changed.Layout.Structures.Length==1 && changed.Tick==0 && changed.Plan==0 &&
                 changed.HomeFor(PairedOpponent(changed))<0 && Headquarters(changed).Y==y &&
                 Headquarters(changed).Id==current.Id && changed.Layout.Blocked(x,y),"private setup lost its chosen centre");
-            // The paired transfer exercises a march into contact. Deploy
-            // one Guard on each surveyed approach before the clock starts.
             int guard=Opening(changed,6).Id;
-            var start=changed.Layout.Approach(0,changed.BankOf(changed.Seat));
+            int bank=changed.BankOf(changed.Seat);
+            var forbidden=changed.Layout.Pad(RidgeLayout.Candidate(1-bank,0));
+            Require(!RidgeHomestead.Survey(changed,forbidden.X,forbidden.Y).Allowed &&
+                !RidgeHomestead.CanPlaceCrew(changed,guard,forbidden.X,forbidden.Y),"Foreign territory admitted");
+            Refused(link,new Directive(Maneuver.FoundHome,0,forbidden.X,forbidden.Y));
+            Refused(link,new Directive(Maneuver.FoundHome,guard,forbidden.X,forbidden.Y,flags:OrderFlags.Exact));
+            var start=GuardStart(changed,guard,bank==0?westX:eastX,yDeck);
             Require(link.Send(new Directive(Maneuver.FoundHome,guard,start.X,start.Y,flags:OrderFlags.Exact)),
                 "Place the opening Guard");
             Wait(()=>
@@ -538,12 +582,12 @@ internal static partial class NetworkChecks
         var ready = new Directive(Maneuver.Commit, 1);
         var patrol = Opening(east, 6);
         var foreign = Opening(west, 6);
-        int westX = RidgeLayout.OriginX - 6000, eastX = RidgeLayout.OriginX + 6000;
-        var foreignMarch = new Directive(Maneuver.March, foreign.Id, eastX, east.Layout.MainY);
+        int march=Math.Max(GuardMarchTicks(west,foreign.Id,westX,yDeck),GuardMarchTicks(east,patrol.Id,eastX,yDeck));
+        var foreignMarch = new Directive(Maneuver.March, foreign.Id, eastX, yDeck);
         Refused(b, foreignMarch);
         Require(b.Send(ready), "guest ready");
         Wait(() => b.Latest!.Plan == 1, "guest commitment");
-        Refused(b, new Directive(Maneuver.March, patrol.Id, eastX, east.Layout.MainY));
+        Refused(b, new Directive(Maneuver.March, patrol.Id, eastX, yDeck));
         Refused(b, new Directive(Maneuver.Train, Headquarters(east).Id, (int)Hull.Patrol));
         var held = Actor(b.Latest!, patrol.Id);
         Require(b.Latest!.Tick == 0 && b.Latest!.Stock == east.Stock && Headquarters(b.Latest!).Queued == 0 &&
@@ -601,14 +645,14 @@ internal static partial class NetworkChecks
         Refused(b, foreignMarch);
         var idle = Actor(a.Latest!, attacker);
         Require((idle.TargetX, idle.TargetY) == (foreign.TargetX, foreign.TargetY), "foreign march applied");
-        // The two guards can now see one another before the first haul.
+        // Construction and the delivery proceed while the Guards cross their own territory.
         // Hold automatic fire until the test issues explicit attack orders.
         Require(a.Send(new Directive(Maneuver.Stance,attacker,(int)FirePolicy.Hold)) &&
             b.Send(new Directive(Maneuver.Stance,defender,(int)FirePolicy.Hold)) &&
             a.Send(new Directive(Maneuver.Gather, eastIdle, RidgeLayout.HomeNode(east.HomePad))) &&
             b.Send(new Directive(Maneuver.Gather, westIdle, node)) &&
-            a.Send(new Directive(Maneuver.March, attacker, westX, west.Layout.MainY)) &&
-            b.Send(new Directive(Maneuver.March, defender, eastX, east.Layout.MainY)) &&
+            a.Send(new Directive(Maneuver.March, attacker, westX, yDeck)) &&
+            b.Send(new Directive(Maneuver.March, defender, eastX, yDeck)) &&
             a.Send(new Directive(Maneuver.Gather, gatherer, node)), "Ridge field orders");
         Wait(() => Actor(a.Latest!, attacker).TargetX == westX && Actor(b.Latest!, defender).TargetX == eastX &&
             Actor(a.Latest!, gatherer).NodeId == node, "Ridge order barriers");
@@ -632,9 +676,9 @@ internal static partial class NetworkChecks
             "training queue or worker build");
         int paid = west.Stock + cargo - rules.Price(Hull.Patrol) - rules.Price(Hull.Depot);
         Wait(() => a.Latest!.Stock == paid, "incorrect debit for expansion and patrol");
-        // Production continues on the bank while the patrols fight.
+        // Add the actual march to the action deadline on this generated map.
         Wait(() => a.Latest!.Units.Exists(c => c.Id == defender) &&
-            b.Latest!.Units.Exists(c => c.Id == attacker), "failed to reveal opposing patrols", 60);
+            b.Latest!.Units.Exists(c => c.Id == attacker), "failed to reveal opposing patrols", 60+(march+Duel.Rate-1)/Duel.Rate);
         Require(Actor(a.Latest!,attacker).Health==foreign.Health && Actor(b.Latest!,defender).Health==patrol.Health &&
             Actor(a.Latest!,attacker).Fire==FirePolicy.Hold && Actor(b.Latest!,defender).Fire==FirePolicy.Hold,
             "Guards failed to hold before the explicit exchange");
@@ -1174,7 +1218,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
@@ -1315,7 +1359,8 @@ internal static partial class NetworkChecks
         Wait(() => link.Latest!.ConfigRevision == 1 && link.Latest.Tick > 2, "live edit acknowledgement");
         var running=link.Latest!;
         Require(!running.Paused && running.Config.Fronts(false)==1 &&
-            ((running.Remaining[1]>0) != (running.Remaining[6]>0)), "real-time density change");
+            running.Layout.Active(running.Config,1)!=running.Layout.Active(running.Config,6) &&
+            running.TryProspect(1,out _)!=running.TryProspect(6,out _), "real-time density change");
         Require(link.Send(new Directive(Maneuver.Pause, 1)),
             "solo pause");
         Wait(() => link.Latest!.Paused, "solo pause acknowledgement");
@@ -1377,7 +1422,8 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS startup/lobby cancel, AI rematch, live pause, edit, revision lock, step and queued plan before resume");
     }
 
-    private static DuelView RoundTrip(DuelView source, Action<BinaryWriter>? corrupt = null, DuelView? previous = null)
+    private static DuelView RoundTrip(DuelView source, Action<BinaryWriter>? corrupt = null, DuelView? previous = null,
+        RidgeMap? preparedSurvey = null)
     {
         using var bytes = new MemoryStream();
         using var output = new BinaryWriter(bytes, Encoding.UTF8, true);
@@ -1387,14 +1433,14 @@ internal static partial class NetworkChecks
         bytes.Position = 0;
         using var input = new BinaryReader(bytes);
         Require(input.ReadByte() == DuelWire.Playing, "missing view marker");
-        var result = DuelWire.ReadView(input, previous);
+        var result = DuelWire.ReadView(input, previous, preparedSurvey:preparedSurvey);
         Require(bytes.Position == bytes.Length, "trailing data in seat report");
         return result;
     }
 
-    private static void Invalid(DuelView source, string message, Action<BinaryWriter>? corrupt = null)
+    private static void Invalid(DuelView source, string message, Action<BinaryWriter>? corrupt = null, DuelView? previous = null)
     {
-        try { RoundTrip(source, corrupt); }
+        try { RoundTrip(source, corrupt, previous); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException(message);
     }
@@ -1464,7 +1510,7 @@ internal static partial class NetworkChecks
         rival.Id = 204;
         mine.X = RidgeLayout.OriginX - 3000;
         rival.X = RidgeLayout.OriginX + 3000;
-        mine.Y = rival.Y = RidgeLayout.SouthY;
+        mine.Y = rival.Y = view.Layout.SpanY(0);
         mine.AttackId = rival.Id;
         rival.AttackId = mine.Id;
         mine.State = rival.State = Work.Attack;
@@ -1550,6 +1596,11 @@ internal static partial class NetworkChecks
         // A complete replacement report must share only the immutable
         // survey, and only after verifying even its last field. Keep the
         // normal seat, contact and visibility checks active on both passes.
+        var opening=RoundTrip(source,preparedSurvey:source.Layout);
+        Require(ReferenceEquals(opening.Layout.Survey,source.Layout.Survey) &&
+            !ReferenceEquals(opening.Layout,source.Layout) && opening.HomePad==copy.HomePad &&
+            opening.HomeFor(PairedOpponent(source))<0 && opening.Units.Length==copy.Units.Length,
+            "local survey was rebuilt or private opening state reused");
         var repeated=RoundTrip(source,previous:copy);
         Require(ReferenceEquals(copy.Layout.Survey,repeated.Layout.Survey) &&
             repeated.HomePad==source.HomePad && repeated.HomeFor(PairedOpponent(source))<0 &&
@@ -1558,19 +1609,42 @@ internal static partial class NetworkChecks
         using var fields=new MemoryStream();
         using var plan=new BinaryWriter(fields);
         for(int i=0;i<RidgeMap.Fields;i++) plan.Write(source.Layout[i]);
-        try
+        var declared=fields.ToArray();
+        int SurveyStart(BinaryWriter writer)
         {
-            RoundTrip(source,writer=>
-            {
-                var bytes=((MemoryStream)writer.BaseStream).ToArray();
-                int start=bytes.AsSpan().IndexOf(fields.ToArray());
-                Require(start>0,"no public plan in full report");
-                writer.BaseStream.Position=start+(RidgeMap.Fields-1)*sizeof(int);
-                writer.Write(source.Layout[RidgeMap.Fields-1]^1);
-            },copy);
-            throw new InvalidOperationException("accepted a changed public plan on a known connection");
+            var bytes=((MemoryStream)writer.BaseStream).ToArray();
+            int start=bytes.AsSpan().IndexOf(declared);
+            Require(start>0 && start==bytes.AsSpan().LastIndexOf(declared),"missing or ambiguous public plan");
+            Require(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(start+declared.Length))==
+                source.Layout.Survey.SurveyStamp,"full report omitted the public geometry stamp");
+            return start;
         }
-        catch(InvalidDataException e) when(e.Message=="Changed public survey.") { }
+        foreach(bool prepared in new[]{false,true})
+        {
+            try
+            {
+                RoundTrip(source,writer=>
+                {
+                    writer.BaseStream.Position=SurveyStart(writer)+(RidgeMap.Fields-1)*sizeof(int);
+                    writer.Write(source.Layout[RidgeMap.Fields-1]^1);
+                },prepared ? null : copy,prepared ? copy.Layout : null);
+                throw new InvalidOperationException("accepted a changed public plan on a known connection");
+            }
+            catch(InvalidDataException e) when(e.Message=="Changed public survey.") { }
+        }
+        foreach(var (prior,known) in new (DuelView?,RidgeMap?)[]{(null,null),(copy,null),(null,copy.Layout)})
+        {
+            try
+            {
+                RoundTrip(source,writer=>
+                {
+                    writer.BaseStream.Position=SurveyStart(writer)+RidgeMap.Fields*sizeof(int);
+                    writer.Write(source.Layout.Survey.SurveyStamp^(1UL<<63));
+                },prior,known);
+                throw new InvalidOperationException("accepted a false public geometry stamp");
+            }
+            catch(InvalidDataException e) when(e.Message=="Changed public survey geometry.") { }
+        }
         void BadInt(int offset,int value,string message) => Invalid(source,message,writer=>
         {
             writer.BaseStream.Position=offset;
@@ -1615,7 +1689,7 @@ internal static partial class NetworkChecks
     {
         Require((byte)Arena.Ridge == 2 && DuelSession.RidgeArgument == "2", "Ridge map id changed");
         // The packet tag must never select an arena at the session boundary.
-        const byte tag=0x88;
+        const byte tag=0xB0;
         foreach (byte id in new byte[] { 0, 1, 3, 0x80 | (byte)Arena.Ridge, tag | (byte)Arena.Ridge })
         foreach (bool solo in new[] { false, true })
         {
@@ -1722,7 +1796,7 @@ internal static partial class NetworkChecks
         RidgePair(a.Latest!, b.Latest!);
         foreach (var view in new[] { a.Latest!, b.Latest! })
         {
-            Require(view.Layout.SiteTotal==RidgeLayout.MaxSites && view.Config.Equals(maximum) && view.Config.Encode() == encoded && view.Tick == 0 &&
+            Require(view.Layout.SiteTotal==RidgeLayout.PairedMaxSites && view.Config.Equals(maximum) && view.Config.Encode() == encoded && view.Tick == 0 &&
                 view.Stock == maximum.StartAlloy && view.Rare == maximum.StartRare &&
                 view.Remaining[RidgeLayout.HomeNode(view.HomePad)] == maximum.Deposit(view.BankOf(view.Seat) * 3) &&
                 Headquarters(view).Maximum == maximum.Hits(Hull.Base) &&
@@ -1790,7 +1864,7 @@ namespace Crossing
             d.rare[0]=40; d.rare[1]=75;
             if(depleted)
             {
-                for(int i=0;i<d.mined.Length;i++) d.mined[i]=d.layout.Deposit(d.Config,i);
+                for(int i=0;i<d.mined.Length;i++) d.mined[i]=d.layout.Deposit(d.Config,i,d.SeatCount);
                 d.RefreshSeams();
             }
             if(survivor.HasValue) d.RidgeAdd(capable,survivor.Value,position);
@@ -1810,13 +1884,15 @@ namespace Crossing
             return (guard.Id,rival.Id);
         }
 
-        internal static Duel RidgeVolleyFixture(bool repair = false)
+        internal static Duel RidgeVolleyFixture(bool repair = false, RidgeConfig? config = null)
         {
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians);
+            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, config);
+            var ready = new Directive(Maneuver.Commit, 1);
+            if (!game.Apply(0, ready) || !game.Apply(1, ready) || !game.BothReady)
+                throw new InvalidOperationException("volley fixture failed readiness");
             int pitch = game.Scale.Gap(Hull.Patrol,Hull.Patrol);
             game.units.RemoveAll(u => u.Kind != Hull.Base);
             var field=game.CurrentPassages;
-            int startX=RidgeLayout.OriginX-RidgeMap.ApproachOffset, startY=field.SpanY(0);
             // A turnable position need not let a Guard depress its mount
             // to the nearest rival on a slope. Keep contact and ID order,
             // and find a site where each first-choice bore can actually aim.
@@ -1836,12 +1912,16 @@ namespace Crossing
                 }
                 return true;
             }
-            while(!ClearGrid(startX,startY))
+            // Search connected ground in both axes. No particular shore or
+            // line of latitude is guaranteed to support all seventy hulls.
+            (int X,int Y) VolleySite()
             {
-                startX-=pitch;
-                if(startX-4*pitch<=RidgeLayout.OriginX-field.Margin)
-                    throw new InvalidOperationException($"No supported volley grid on {field.Code}");
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
+                    foreach(var p in field.MainlandSites(bank))
+                        if(ClearGrid(p.X,p.Y)) return p;
+                throw new InvalidOperationException($"No supported volley grid on {field.Code}");
             }
+            var (startX,startY)=VolleySite();
             for (int row = 0; row < 14; row++)
             for (int column = 0; column < 5; column++)
             {
@@ -1855,16 +1935,13 @@ namespace Crossing
                 if (row == 0 && column == 1) guard.Health = 1;
             }
             Scenario.Staged(game);
-            var ready = new Directive(Maneuver.Commit, 1);
-            if (!game.Apply(0, ready) || !game.Apply(1, ready))
-                throw new InvalidOperationException("volley fixture failed readiness");
             if (repair)
             {
                 // North bridge, within service reach and in plain sight of an
                 // unarmed opponent. The final patch must stop exactly at full HP.
-                int gap=game.Scale.Gap(Hull.Worker,Hull.Worker), y=field.SpanY(1);
-                int x=RidgeLayout.OriginX;
-                if(!field.Open(1) || !field.FireLine(x-gap,y,x+gap,y) ||
+                int gap=game.Scale.Gap(Hull.Worker,Hull.Worker), y=field.SpanY(RidgeMap.Upstream);
+                int x=field.SpanX(RidgeMap.Upstream);
+                if(!field.Open(RidgeMap.Upstream) || !field.FireLine(x-gap,y,x+gap,y) ||
                     !RidgeConvoy.Fits(field,Hull.Worker,x-gap,y) || !RidgeConvoy.Fits(field,Hull.Worker,x,y) ||
                     !RidgeConvoy.Fits(field,Hull.Worker,x+gap,y))
                     throw new InvalidOperationException($"No supported repair lane on {field.Code} at {y}");

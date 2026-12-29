@@ -155,6 +155,7 @@
     {"name": "NurseryGreen","profile": "NurseryBloom"},
     {"name": "NurseryTrough","profile": "NurseryTrough"},
     {"name": "NurseryTruck","profile": "CollectorTruck"},
+    {"name": "RockFace02","profile": "Beachcomb"},
     {"name": "OreSpill","profile": "BailiffCU"},
     {"name": "ParasolCombFS","profile": "BailiffCU"},
     {"name": "ParasolCrownFS","profile": "BailiffCU"},

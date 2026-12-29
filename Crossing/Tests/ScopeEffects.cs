@@ -53,16 +53,25 @@ namespace Crossing
             }
 
             var travel=Match(Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0)),solo:true);
-            int slow=travel.SpanFixture(0,Hull.Patrol,0,-4000);
-            int fast=travel.SpanFixture(0,Hull.Patrol,1,-4000);
+            const int upstream=RidgeMap.Upstream,run=4000;
+            int slow=travel.SpanFixture(0,Hull.Patrol,0,-run);
+            int fast=travel.SpanFixture(0,Hull.Patrol,upstream,-run);
             travel.Step();
             ChangeActor(travel,slow,"Patrol.speedMm",600);
             var v=ShelterPacket(travel,0);
             Require(v.Units.Single(c=>c.Id==slow).Speed==600 && v.Units.Single(c=>c.Id==fast).Speed==1500,"Personal speed display");
-            Order(travel,0,Maneuver.March,slow,RidgeLayout.OriginX,v.Layout.MainY);
-            Order(travel,0,Maneuver.March,fast,RidgeLayout.OriginX,v.Layout.BypassY);
+            var map=v.Layout;
+            bool Advanced(int id,int span,int mm)
+            {
+                var actor=Actor(travel,0,id);
+                return actor.X==map.SpanX(span)-run+mm && actor.Y==map.SpanY(span);
+            }
+            Require(Advanced(slow,0,0) && Advanced(fast,upstream,0),"Scoped travel missed a surveyed crossing");
+            Order(travel,0,Maneuver.March,slow,map.SpanX(0),map.SpanY(0));
+            Order(travel,0,Maneuver.March,fast,map.SpanX(upstream),map.SpanY(upstream));
             Advance(travel,Duel.Rate);
-            Require(Actor(travel,0,slow).X==2600 && Actor(travel,0,fast).X==3500,"Speed differs from independent one-second displacement");
+            Require(Advanced(slow,0,600) && Advanced(fast,upstream,1500),
+                "Speed differs from independent one-second displacement");
             Require(!travel.Apply(0,new Directive(Maneuver.TuneActor,slow,RidgeScope.Pack(GridField("startAlloy"),500),travel.ConfigRevision)),"Role gained setup control");
             Require(!travel.Apply(0,new Directive(Maneuver.TuneFuture,GridField("Lead.hp"),350,travel.ConfigRevision)),
                 "Unique lead accepted an unusable future rule");

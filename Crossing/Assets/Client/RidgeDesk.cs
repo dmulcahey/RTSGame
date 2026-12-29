@@ -24,7 +24,7 @@ namespace Crossing
         // submission or HUD hit that is allowed to trigger it.
         private bool FieldPointer=>CanCommand && !TextEntry && !controlsOpen && !historyOpen &&
             !libraryOpen && issueDraft==null && !choosingHome;
-        private bool TargetingField=>positioningOperation || PlacingCampus || PlacingBridge || ChoosingOperationTarget;
+        private bool TargetingField=>ChoosingWoodland || positioningOperation || PlacingCampus || PlacingBridge || ChoosingOperationTarget;
         private bool TargetLeft=>dispatchEdge is { } e && (e.Down&RidgeInputAcquisition.Button.Left)!=0;
         private bool TargetRight=>dispatchEdge is { } e && (e.Down&RidgeInputAcquisition.Button.Right)!=0;
 
@@ -77,6 +77,7 @@ namespace Crossing
         {
             ridge!.RevokeInput();
             ClearIncidents();
+            ClearWoodland();
             showActivity=false;
             CloseMatch();
             ResetOverview();
@@ -110,6 +111,7 @@ namespace Crossing
             if (first || v.Winner>=0)
             {
                 groups.Clear();
+                ClearWoodland();
                 ClearPlans();
             }
             else if (planning) ObservePlans(v);
@@ -200,6 +202,7 @@ namespace Crossing
 
         private void CancelBuild()
         {
+            if(woodlandPlan!=null) SetWoodlandPlan(null);
             ResetAim();
             fieldGesture=FieldGesture.Context;
             ClearOperationTarget();
@@ -464,6 +467,7 @@ namespace Crossing
 
         private string RidgeHint(DuelView v)
         {
+            if (ChoosingWoodland) return WoodlandInstruction();
             if (PlacingCampus) return CampusSiteHint;
             if (PlacingBridge) return v.Layout.FreePlacement ? FreeBridgeHint : BridgeSiteHint;
             var pixel=FieldPixel;
@@ -473,6 +477,8 @@ namespace Crossing
             if (!order.Allowed) return order.Hint;
             if (!placement.HasValue)
             {
+                if(order.Target.What==Subject.Grove && order.Action==Maneuver.ClearSite)
+                    return (keyboardAim ? "Enter" : "Right-click")+"   ·   Review   ·   "+order.Hint;
                 string label=CommandLabel(order);
                 string how=(order.Flags&OrderFlags.Append)!=0 ? "Queue" : keyboardAim ? "Enter" : "Right-click";
                 return how+"   ·   "+(label.Length==0 ? order.Hint : label+"   ·   "+order.Hint)+
@@ -497,23 +503,33 @@ namespace Crossing
                 if (!placement.HasValue || !v.Layout.FreePlacement) Notice(order.Hint);
                 return;
             }
+            if(order.Action==Maneuver.ClearSite && order.Target.What==Subject.Grove)
+            { PreviewWoodlot(v,order); return; }
+            SubmitRidge(v,order);
+        }
+
+        private bool SubmitRidge(DuelView v,RidgeOrders.Order order,
+            RidgeFormation.RouteChoice route=RidgeFormation.RouteChoice.Fastest)
+        {
             var priorNotice=(message,until);
             long beforeOrders=submitted;
             RidgeFormation.Preview? formation=null;
             int n=order.Action==Maneuver.March && order.Target.What==Subject.Ground && order.Eligible>1
                 ? RidgeOrders.Issue(v,selected,order,SendIntent,preview=>formation=preview,
-                    planning ? null : SendFormation,localSettings)
-                : RidgeOrders.Issue(v,selected,order,SendIntent,preferences:localSettings);
-            if (n<order.Eligible && planning && !addingPlan && (message,until)!=priorNotice) return;
+                    planning ? null : SendFormation,localSettings,route)
+                : RidgeOrders.Issue(v,selected,order,SendIntent,preferences:localSettings,route:route);
+            if (n<order.Eligible && planning && !addingPlan && (message,until)!=priorNotice) return false;
             if (n==0)
             {
                 // A full private plan or failed send supplies a specific reason.
-                if ((message,until)==priorNotice)
+                if ((message,until)==priorNotice && formation is { } denied && !denied.Route.Available && denied.Route.Eligible>0)
+                    Notice(denied.Route.Hint);
+                else if ((message,until)==priorNotice)
                     Notice(order.Action==Maneuver.March && v.Units.Exists(u=>u.Seat==v.Seat &&
                         selected.Contains(u.Id) && RidgeConvoy.Large(u.Kind)) ?
                         "No clear route. Check the crossing width and space around the destination." :
                         "No orders sent. Check the selection and target.");
-                return;
+                return false;
             }
             placement=null;
             ResetAim();
@@ -522,7 +538,7 @@ namespace Crossing
             {
                 RequestSiteOrder(v,order);
                 painted=Sheet.None;
-                return;
+                return true;
             }
             string action=order.Action switch
             {
@@ -534,7 +550,9 @@ namespace Crossing
             string label=CommandLabel(order);
             if (label.Length>0) action=label;
             if ((order.Flags&OrderFlags.Append)!=0) action="Queue "+action;
-            if (formation is { } move && (move.Unassigned.Count!=0 || move.Displaced.Count!=0))
+            if(route==RidgeFormation.RouteChoice.ScoutsAhead)
+                Acknowledge($"Scouts only   ·   {n} "+(planning ? "planned" : "requested")+$"   ·   {selected.Count-n} unchanged");
+            else if (formation is { } move && (move.Unassigned.Count!=0 || move.Displaced.Count!=0))
             {
                 string detail=move.Unassigned.Count>0 ? $"   ·   {move.Unassigned.Count} without space" : "";
                 if (move.Displaced.Count>0) detail+=$"   ·   {move.Displaced.Count} shifted";
@@ -555,6 +573,7 @@ namespace Crossing
                 journal.BindMoveRequest(v,order,beforeOrders,n,selected.Count,shifted ? "" : message,
                     formation?.Unassigned.Count ?? 0);
             }
+            return true;
         }
 
         // Changing presentation isn't a request to abandon a preview. Only a
@@ -620,6 +639,7 @@ namespace Crossing
                 if (adminOpen && localPanel) BackLocal();
                 else if (adminOpen) SetAdmin(false);
                 else if (ExitHomestead()) return;
+                else if (ChoosingWoodland) SetWoodlandPlan(null);
                 else if (ChoosingOperationTarget) ClearOperationTarget();
                 else if (operationsOpen) ToggleOperations();
                 else if (placement.HasValue || PlacingBridge || PlacingCampus || positioningOperation ||
@@ -723,7 +743,7 @@ namespace Crossing
         }
 
         private bool TargetInput(DuelView v,Vector2 pixel,bool blocked,bool chord) =>
-            OperationSiteInput(v,pixel,blocked) || CampusSiteInput(v,pixel,blocked) ||
+            WoodlandTarget(v,pixel,blocked,chord) || OperationSiteInput(v,pixel,blocked) || CampusSiteInput(v,pixel,blocked) ||
             BridgeSiteInput(v,pixel,blocked) || operationsOpen && OperationInput(v,pixel,blocked,chord);
 
         private void DrainFieldPointer(DuelView v,RidgeField fieldView,RidgeInputAcquisition events)
@@ -1017,7 +1037,8 @@ namespace Crossing
             ui.Text(new Rect(x+15,y+12,610,43),heading,26,White,true,TextAnchor.MiddleCenter);
             if (done || confirming)
             {
-                string line=v.DeadPosition ? "Neither side can field a unit or attack a building." :
+                string line=v.DeadPosition && !v.Paired ? "The remaining forces cannot continue the contest." :
+                    v.DeadPosition ? "Neither side can field a unit or attack a building." :
                     v.Outcome.Finish==RidgeFinish.Draw ? "No completed HQ, depot or tower remains." :
                     done ? "Match complete" : "Your opponent wins if you surrender.";
                 ui.Text(new Rect(x+12,y+53,616,34),line,17,Quiet,false,TextAnchor.MiddleCenter);
@@ -1067,11 +1088,20 @@ namespace Crossing
             OpeningChoices(x,y);
             if(session==null)
             {
-                ui.Button(new Rect(x,y+252,364,39),board==null?"Map    /    Random map   ›":$"Map   ·   {board.Capacity} possible homes   ·   {board.Width} m  ›",
+                ui.Button(new Rect(x,y+252,364,39),board==null ? "Map    /    Random map   ›" :
+                    $"Map · {board.Width} m · {DistrictLabel(board.Capacity,board.AutomaticDistricts)}  ›",
                     ()=>boardOpen=!boardOpen,active:boardOpen);
                 if(boardOpen) BoardMenu(y);
             }
-            else if(view!=null) ui.Text(new Rect(x,y+252,364,39),$"{view.Layout.Code}  ·  {view.Layout.Width} m  ·  {view.Layout.Capacity} starts",18,Amber,true);
+            else if(view!=null)
+            {
+                var row=new Rect(x,y+252,364,39);
+                var map=view.Layout;
+                string districts=DistrictLabel(map.Capacity,map.AutomaticDistricts);
+                string headline=$"{map.Code} · {map.Width} m · {districts}";
+                if(ui.LabelWidth(headline,13,true)>row.width) headline=$"{map.Code} · {districts}";
+                ui.Fit(row,headline,18,Amber,true);
+            }
             if (session==null)
             {
                 ui.Button(new Rect(x,y+302,364,44),"Admin   "+Shortcut(RidgeKey.Admin)+"   /   "+AdminSummary(),ShowAdmin);

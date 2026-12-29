@@ -4,8 +4,148 @@ using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Keep the commercial and fleet branches on the same private data
+        // and issue path as a normal decision. Leave general strategy to the
+        // separate autonomous match. The test pays for the requested ferry.
+        internal static void PlanHarbour(DuelView v,bool build,Func<int,Directive,bool> issue)=>
+            RidgeOpponent.PlanHarbour(v,build,issue);
+
+        private sealed partial class RidgeOpponent
+        {
+            internal static void PlanHarbour(DuelView v,bool build,Func<int,Directive,bool> issue)
+            {
+                using var plan=new Decision(v,issue);
+                if(build) BeachWork(plan,v.Layout.Coast,plan.Workers,false,true,plan.Issue,out _);
+                else new RidgeOpponent().FleetOrders(plan,v.Layout.Coast,plan.Army,plan.Issue);
+            }
+        }
+    }
+
     public static partial class DuelChecks
     {
+        // A surviving span may only serve a tributary. Stage one gun on a
+        // verified stand, then follow a real paid crossing to the lost road.
+        // Recheck this draw when the watershed or hull envelopes change.
+        internal static void FerryRecovery(RidgeMap board,int seat)
+        {
+            var cfg=RiverSettings();
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
+            Scenario.Order(game,0,Ready);
+            Scenario.Order(game,1,Ready);
+            game.Step();
+            DuelView Report()=>game.View(seat);
+            var before=Report();
+            int bank=before.BankOf(seat);
+            int rival=1-seat;
+            var map=before.Layout;
+            var home=map.Approach(0,bank);
+            var road=map.Approach(0,1-bank);
+            bool Reaches(RidgeMap field,(int X,int Y) start)=>
+                Duel.FieldRoute(start.X,start.Y,road.X,road.Y,field,Hull.Patrol)!=null;
+            int stand=map.SpanX(0)+Math.Sign(home.X-map.SpanX(0))*(RidgeMap.GapHalf(0)+map.Scale.Wall(Hull.Heavy));
+            int gun=TerrainStand(game,map,seat,Hull.Heavy,stand,(int)Math.Round(map.SpanYAt(0,stand)));
+            Require(cfg.Fog && Reaches(map,home) && !game.View(rival).Passages[0].Seen &&
+                !game.Apply(rival,new Directive(Maneuver.Breach,gun,0)),"Expected an opening road and a private gun");
+            Order(game,seat,Maneuver.Breach,gun,0);
+            int rounds=(cfg.SpanHP+cfg.Damage(Hull.Heavy)-1)/cfg.Damage(Hull.Heavy);
+            Until(game,rounds*cfg.Period(Hull.Heavy),()=>Report().Passages[0].Warning>0,"No bridge warning");
+            Until(game,cfg.CollapseTicks,()=>!Report().Passages[0].Open,"Main deck stayed open");
+            var cut=Report();
+            var blind=game.View(rival);
+            Require(cut.Passages[0].Seen && !cut.Layout.Open(0) && cut.Layout.Open(RidgeMap.Upstream) &&
+                !Reaches(cut.Layout,home) && blind.Layout.Open(0) && blind.Passages[0].Open &&
+                !blind.Passages[0].Seen && blind.Passages[0].Warning==0,"Wrong road or private closure report");
+
+            Directive Pick(Maneuver need)
+            {
+                Directive? sent=null;
+                Duel.PlanHarbour(Report(),need==Maneuver.PlaceDock,(owner,order)=>
+                {
+                    Require(owner==seat,"Crossed seats during recovery");
+                    if(!game.Apply(owner,order)) return false;
+                    Require(sent==null && order.Action==need,$"Expected one {need}, got {order.Action}");
+                    sent=order;
+                    return true;
+                });
+                return sent??throw Scenario.Timeout(game,$"No {need} on {board.Code} for seat {seat}");
+            }
+            int Travel(int id)
+            {
+                var actor=Actor(game,seat,id);
+                return OrderedTravelTicks(game,seat,id,(actor.TargetX,actor.TargetY))+
+                    game.OrderedNorth(id).Length+Duel.Rate;
+            }
+
+            Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Advance(game,cfg.WorksSeat);
+            var build=Pick(Maneuver.PlaceDock);
+            Require(cut.Layout.Coast.TryDock(build.X,build.Y,out var p,heading:build.Heading) &&
+                RidgeFleet.CanLaunch(cut.Layout,p,seat) && !Actor(game,seat,build.Unit).RouteHeld,
+                "Dock missing a real approach or launch");
+            Until(game,Travel(build.Unit)+cfg.Duration(Hull.Dock),()=>Actor(game,seat,build.Unit).FoundationId>0,
+                "Builder missed the dock");
+            int pier=Actor(game,seat,build.Unit).FoundationId;
+            Advance(game,Actor(game,seat,pier).BuildTicks);
+            int stock=cfg.StartAlloy-cfg.Price(Hull.Dock);
+            Require(Actor(game,seat,pier).Kind==Hull.Dock && Actor(game,seat,pier).BuildTicks==0 &&
+                Report().Stock==stock,"Unpaid or incomplete dock");
+            Order(game,seat,Maneuver.Train,pier,(int)Hull.Ferry);
+            Advance(game,cfg.Duration(Hull.Ferry)+cfg.DeployTicks);
+            var ship=Own(game,seat,Hull.Ferry);
+            Require(At(ship,p.Berth) && Report().Stock==stock-cfg.Price(Hull.Ferry),"Wrong berth or fare");
+            Until(game,Travel(ship.Id),()=>Actor(game,seat,ship.Id).State==Work.Idle,"Ferry stayed in the slip");
+
+            var fetch=Pick(Maneuver.Land);
+            Require(RidgeFleet.TryLanding(Report().Layout,fetch.X,fetch.Y,out var pickup) && fetch.Unit==ship.Id &&
+                pickup.Region==bank,"Wrong pickup");
+            Until(game,Travel(ship.Id),()=>At(Actor(game,seat,ship.Id),pickup.LandingBerth),"Missed pickup");
+            var order=Pick(Maneuver.Shelter);
+            var guard=Actor(game,seat,order.Unit);
+            var start=(guard.X,guard.Y);
+            Require(guard.Kind==Hull.Patrol && guard.Crew.Lineage>0 && guard.BoardingId==ship.Id &&
+                Reaches(map,start) && !Reaches(cut.Layout,start),"Rider did not lose the ground route");
+            int ramp=RidgeGangway.OpenTicks+Duel.Rate+
+                (int)Math.Ceiling((double)RidgeGangway.Length(before.Own,0,map.Scale)*Duel.Rate/guard.Speed);
+            // Allow one decision for local traffic in the occupied home.
+            Until(game,Travel(guard.Id)+ramp+cfg.ThinkTicks,
+                ()=>new Duel.ScenarioPoll(game,seat).Actor(guard.Id)==null,"Crew missed the ramp");
+            Until(game,ramp,()=>Report().Residents.Any(c=>c.Id==guard.Id && c.Host==ship.Id && c.Ramp==0),
+                "Crew failed to board");
+            var manifest=ShelterPacket(game,seat);
+            var watched=ShelterPacket(game,rival);
+            Require(manifest.Residents.Any(c=>c.Id==guard.Id && c.Host==ship.Id && c.Crew.Lineage==guard.Crew.Lineage) &&
+                manifest.Units.All(c=>c.Id!=guard.Id) && watched.Residents.All(c=>c.Id!=guard.Id) &&
+                watched.Units.All(c=>c.Id!=guard.Id) && !game.Apply(rival,new Directive(Maneuver.Evacuate,ship.Id)),
+                "Private crew leaked or changed authority");
+
+            var voyage=Pick(Maneuver.Land);
+            Require(RidgeFleet.TryLanding(Report().Layout,voyage.X,voyage.Y,out var beach) && voyage.Unit==ship.Id &&
+                beach.Region==1-bank && Reaches(Report().Layout,beach.Landing),"Ship chose a stranded shelf");
+            var prior=Actor(game,seat,ship.Id);
+            int left=Travel(ship.Id);
+            while(left-->0 && !At(prior,beach.LandingBerth))
+            {
+                game.Step();
+                var now=Actor(game,seat,ship.Id);
+                long dx=now.X-prior.X,dy=now.Y-prior.Y;
+                Require(Math.Sqrt(dx*dx+dy*dy)<=prior.Speed/(double)Duel.Rate+2 &&
+                    map.Coast.Clear(prior.X,prior.Y,now.X,now.Y),"Ferry jumped or crossed dry land");
+                prior=now;
+            }
+            Require(At(prior,beach.LandingBerth),"Ferry missed the opposite berth");
+            Until(game,ramp,()=>Report().Units.Any(c=>c.Id==guard.Id),"Passenger did not leave the ship");
+            var landed=Actor(game,seat,guard.Id);
+            Require(At(landed,beach.Landing) && landed.Crew.Lineage==guard.Crew.Lineage &&
+                Report().Residents.All(c=>c.Id!=guard.Id),"Wrong crew or dry handoff");
+            Until(game,Travel(guard.Id),()=>Actor(game,seat,guard.Id).State==Work.Idle,"Ramp remained blocked");
+            var inland=Pick(Maneuver.March);
+            Require(inland.Unit==guard.Id && (inland.X,inland.Y)==road,"Patrol missed the lost bridgehead");
+            Until(game,Travel(guard.Id),()=>At(Actor(game,seat,guard.Id),road),"No recovery inland");
+            Console.WriteLine($"PASS {board.Code} seat {seat} cut, ferry {ship.Id}, crew {guard.Id}, road {road} t={game.Tick}");
+        }
+
         // This scenario needs two mainland ports. Neither a permitted
         // foundation nor a dry lip alone proves a route for a home crew.
         // Check one real approach per role before spending a full match.
@@ -37,10 +177,12 @@ namespace Crossing
         // that the running opponents receive. End on decisions, not a winner.
         public static void CoastExpedition()
         {
+            var choke=RidgeMap.Generate(119,true,RidgeConfig.Standard.CoverCount);
+            for(int seat=0;seat<2;seat++) FerryRecovery(choke,seat);
             var cfg=RidgeConfig.Standard;
-            // CoastOpening independently checks the detached east district
-            // and its refusal. It cannot supply a two-sided cutter engagement.
-            var inland=RidgeMap.Generate(68231,false);
+            // The eastern district has legal piers but no charted mainland
+            // pickup. It cannot supply this two-sided expedition.
+            var inland=RidgeMap.Generate(0,false,cfg.CoverCount);
             var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,inland);
             Scenario.Order(control,0,Ready);
             Scenario.Order(control,1,Ready);
@@ -48,7 +190,7 @@ namespace Crossing
             Require(ExpeditionAccess(control.View(0)) && !ExpeditionAccess(control.View(1)),
                 $"{inland.Code} detached coast admitted or western route lost");
 
-            var board=RidgeMap.Generate(615,false);
+            var board=RidgeMap.Generate(905595137,false,cfg.CoverCount);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
             d.Think(0);
             d.Think(1);
@@ -96,6 +238,7 @@ namespace Crossing
                 {
                     Deadline+=OrderedTravelTicks(game,after.Seat,actor.Id,(actor.TargetX,actor.TargetY));
                 }
+                bool present=false;
                 foreach(var u in after.Units)
                 {
                     if(u.Seat!=after.Seat) continue;
@@ -151,6 +294,7 @@ namespace Crossing
                                 }
                     }
                     if(u.Id!=guard || acting!=0) continue;
+                    present=true;
                     Require(u.Crew.Lineage==lineage && after.Residents.All(r=>r.Id!=u.Id),
                         "Lost or duplicated expedition crew");
                     if(landed==0)
@@ -171,6 +315,13 @@ namespace Crossing
                         target=u.AttackId; x=u.X; y=u.Y;
                     }
                 }
+                // A replacement cannot complete the first crew's voyage.
+                // Fail at the actual loss while its orders are still recent.
+                if(guard!=0 && acting==0 && !present && !after.Residents.Any(r=>r.Id==guard))
+                    throw new InvalidOperationException($"Expedition lost crew at t={tick} seat={after.Seat} {this}");
+                if(tick==dock || tick==receipt || tick==walking || tick==boarded || tick==landed ||
+                    tick==acting || volley>tick-after.Config.ThinkTicks && volley>0)
+                    Console.WriteLine($"EXPEDITION {after.Layout.Code} t={tick} seat={after.Seat} {this}");
             }
 
             public override string ToString()=>$"dock={dock} paid={skimmer}/{cutter}/{ferry} " +

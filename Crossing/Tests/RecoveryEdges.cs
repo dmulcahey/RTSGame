@@ -28,7 +28,7 @@ namespace Crossing
             int last=RidgeLayout.HomeNode(homePads[seat]);
             // The public survey allocates inland shares and additional coastal
             // stocks. Config only quotes the underlying commodity settings.
-            for (int i=0; i<layout.SiteTotal; i++) mined[i]=layout.Deposit(Config,i);
+            for (int i=0; i<layout.SiteTotal; i++) mined[i]=layout.Deposit(Config,i,SeatCount);
             mined[last]--;
             RefreshSeams();
             if (remaining.Length!=layout.SiteTotal || remaining[last]!=1 || remaining.Sum()!=1)

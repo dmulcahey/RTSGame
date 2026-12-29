@@ -424,9 +424,9 @@ namespace Crossing
         {
             var axis=RidgeHeading.At(bearing);
             double c=axis.SiteCos,s=axis.SiteSin;
-            int centre=map.Grade(x,y);
-            int e=map.Grade(x+tread,y),w=map.Grade(x-tread,y);
-            int n=map.Grade(x,y-tread),b=map.Grade(x,y+tread);
+            int centre=map.SupportGrade(x,y);
+            int e=map.SupportGrade(x+tread,y),w=map.SupportGrade(x-tread,y);
+            int n=map.SupportGrade(x,y-tread),b=map.SupportGrade(x,y+tread);
             // As in RidgeMotion.Grade, an exposed water face is not
             // continuous tread. Never stretch the ankle down to sea level.
             if(centre==RidgeCoast.Water || e==RidgeCoast.Water || w==RidgeCoast.Water ||
@@ -442,7 +442,7 @@ namespace Crossing
             {
                 double rise=r*across+f*along;
                 double a=across-r*rise/(1+u),d=along-f*rise/(1+u);
-                int z=map.Grade(x+(int)Math.Round(c*a+s*d),y+(int)Math.Round(s*a-c*d));
+                int z=map.SupportGrade(x+(int)Math.Round(c*a+s*d),y+(int)Math.Round(s*a-c*d));
                 return z==RidgeCoast.Water ? double.NegativeInfinity : z-centre+rise;
             }
             double Pad(double offset)
@@ -681,8 +681,8 @@ namespace Crossing
                     if(p.Kind==Hull.Dock || RidgeStats.Marine(p.Kind)) p.Z=p.TZ=RidgeCoast.Water;
                     else
                     {
-                        p.Z=map.Grade(p.X,p.Y);
-                        p.TZ=p.DX==0 && p.DY==0 ? p.Z : map.Grade(x,y);
+                        p.Z=map.SupportGrade(p.X,p.Y);
+                        p.TZ=p.DX==0 && p.DY==0 ? p.Z : map.SupportGrade(x,y);
                     }
                     // Same two rounds as RidgeBody.Bound for integer half
                     // extents and rotated endpoints. Include both tick ends.

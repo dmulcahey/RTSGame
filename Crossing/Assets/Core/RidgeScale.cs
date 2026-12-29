@@ -48,7 +48,7 @@ namespace Crossing
         // Bind the neutral fit, tread and contact geometry to the aiming
         // model. Advance the revision for changes to chassis bounds, rounding,
         // admission or the bore solution.
-        internal const int AimRevision = 2;
+        internal const int AimRevision = 3;
         internal static string Identity() => RidgeScaleData.GroundedGeometry;
 
         internal readonly int PivotRight, PivotUp, PivotForward, PortRight, PortUp, PortForward;

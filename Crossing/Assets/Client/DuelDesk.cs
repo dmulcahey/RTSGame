@@ -424,7 +424,7 @@ namespace Crossing
     {
         [Serializable] private sealed class LiveDeskReceipt
         {
-            public string build="",board="",rules="",packet="",profile="",sheet="";
+            public string build="",board="",surveyStamp="",rules="",packet="",profile="",sheet="";
             public string frameSha256="",pixelsSha256="",sceneSha256="",scenePixelsSha256="";
             public int cycle,poll,frame,pov,tick,applied,sight,control,contacts,events,width,height,calls,repaints;
             public long submission,sent,decisions;
@@ -528,7 +528,8 @@ namespace Crossing
                 }
                 var row=new LiveDeskReceipt {
                     build=Application.buildGUID,cycle=cycle,poll=poll,frame=frame,pov=pov,tick=tick,applied=applied,
-                    packet=packet,board=shown.Layout.Code,rules=shown.Config.Digest,sight=shown.SightMask,
+                    packet=packet,board=shown.Layout.Code,surveyStamp=shown.Layout.SurveyStamp.ToString("X16",System.Globalization.CultureInfo.InvariantCulture),
+                    rules=shown.Config.Digest,sight=shown.SightMask,
                     control=shown.ControlMask,audience=shown.PublicAudience,fog=shown.Config.Fog,
                     contacts=shown.Contacts.Length,events=shown.Events.Length,profile=hudSettings.Profile.ToString(),
                     sheet=painted.ToString(),submission=checked((long)stamp),sent=submitted,decisions=decided,

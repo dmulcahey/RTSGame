@@ -77,15 +77,16 @@ namespace Crossing
         // Only dismissal persists. No timer, simulated progress or wallet deltas.
         private enum FirstFocus { None, Works, Alloy, Follow, Select, Resume, Build, Complete }
 
-        private static int OpeningAlloy(DuelView v)
+        internal static int OpeningAlloy(DuelView v)
         {
             int home=RidgeLayout.HomeNode(v.HomePad);
-            if (RidgeSelection.KnownNode(v,home) && v.Remaining[home]>0) return home;
-            for (int i=0;i<v.Layout.SiteTotal;i++)
+            if (RidgeStanding.SupplyReason(v,home).Length==0) return home;
+            int bank=v.BankOf(v.Seat);
+            for (int i=0;i<v.Layout.DrySites;i++)
             {
+                if (RidgeStanding.SupplyReason(v,i).Length!=0) continue;
                 var site=v.Layout.Site(i);
-                if (site.Seat==v.Seat && !RidgeLayout.IsRare(site.Type) &&
-                    RidgeSelection.KnownNode(v,i) && v.Remaining[i]>0) return i;
+                if (site.Seat==bank && !RidgeLayout.IsRare(site.Type)) return i;
             }
             return -1;
         }

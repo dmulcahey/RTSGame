@@ -44,8 +44,8 @@ namespace Crossing
     {
         // Changing the field contract and changing the simulation have separate
         // compatibility gates. Network reports are never a source of checkpoints.
-        internal const int StateFormat = 5;
-        public const int SimulationVersion = 5;
+        internal const int StateFormat = 7;
+        public const int SimulationVersion = 7;
 
         // Physical dimensions, fitted bores and launch speed all affect the
         // simulation and must be checked before restoring any gameplay state.
@@ -100,6 +100,7 @@ namespace Crossing
             internal RidgeDeployment? Deployment;
             internal RidgeRoster? Roster;
             internal int[]? PairedPlan;
+            internal ulong PairedStamp;
             internal int Speed;
         }
 
@@ -109,6 +110,12 @@ namespace Crossing
             ref CheckpointIdentity opening)
         {
             using var input = new BinaryReader(new MemoryStream(checkpoint, false));
+            return InspectCheckpoint(input,scale,expectedRules,ref opening);
+        }
+
+        internal static int InspectCheckpoint(BinaryReader input,RidgeScaleSnapshot scale,
+            RidgeConfig? expectedRules,ref CheckpointIdentity opening)
+        {
             var io = new MatchStream(input);
             int version = Header(io,null,scale,out _,out int speed);
             var rules = Setup(io, null, out var roster, out var starts, out _);
@@ -117,7 +124,7 @@ namespace Crossing
             {
                 opening.Roster=roster;
                 opening.Speed=speed;
-                if(starts==null) opening.PairedPlan=RidgeMap.Layers.ReadPlan(io);
+                if(starts==null) (opening.PairedPlan,opening.PairedStamp)=RidgeMap.Layers.ReadPlan(io);
                 else
                 {
                     var survey=new RidgeMap.Layers(io,null,scale,roster).Survey;
@@ -128,7 +135,7 @@ namespace Crossing
             {
                 MatchStream.Check(opening.Speed==speed, "Projectile speed changed during replay.");
                 MatchStream.Check(roster.SameAs(opening.Roster), "Participant roster changed during replay.");
-                if(starts==null) RidgeMap.Layers.CheckSurvey(io,opening.PairedPlan!);
+                if(starts==null) RidgeMap.Layers.CheckSurvey(io,opening.PairedPlan!,opening.PairedStamp);
                 else
                 {
                     var deployment=opening.Deployment!;
@@ -170,10 +177,17 @@ namespace Crossing
 
         internal RidgeMap CheckpointSurvey => layout.Survey;
 
+        internal static Duel RestoreState(MatchMark mark,RidgeScaleSnapshot scale)
+        {
+            using var input=mark.Open();
+            return RestoreState(input,scale,mark.StateBytes,null,null,null);
+        }
+
         internal static Duel RestoreCheckpoint(MatchTimeline history,int at,RidgeMap? survey)
         {
-            var state=history.Marks[at].State ?? throw new InvalidDataException("Missing checkpoint.");
-            return RestoreState(state,history.Scale,state.Length,history.Staged,history.Seed,survey);
+            var mark=history.Marks[at];
+            using var input=mark.Open();
+            return RestoreState(input,history.Scale,mark.StateBytes,history.Staged,history.Seed,survey);
         }
 
         internal byte[] SaveState()
@@ -242,6 +256,12 @@ namespace Crossing
         {
             CheckStateSize(checkpoint.Length);
             using var input = new BinaryReader(new MemoryStream(checkpoint,0,length,false));
+            return RestoreState(input,scale,length,staged,seed,survey);
+        }
+
+        private static Duel RestoreState(BinaryReader input,RidgeScaleSnapshot scale,int length,bool? staged,int? seed,
+            RidgeMap? survey)
+        {
             var game = Transfer(new MatchStream(input), null, scale, survey);
             MatchStream.Check(input.BaseStream.Position == length, "Unexpected data after checkpoint.");
             game.stagedSource=staged;
@@ -282,7 +302,14 @@ namespace Crossing
 
         private static RidgeDeployment DeploymentFor(RidgeRoster roster, RidgeMap survey, RidgeConfig rules, RidgeStart[] starts)
         {
-            try { return RidgeDeployment.Restore(roster, survey, rules, starts); }
+            try
+            {
+                var deployment=RidgeDeployment.Restore(roster,survey,rules,starts);
+                // The journal verified this exact generated survey before
+                // reading occupancy. A restore must never resize it.
+                MatchStream.Check(deployment.Map.SameSurvey(survey),"Restored deployment changed the survey.");
+                return deployment;
+            }
             catch (ArgumentException e) { throw new InvalidDataException("Invalid saved deployment.", e); }
         }
 
@@ -315,6 +342,8 @@ namespace Crossing
             Header(io,source,scale,out var arena,out int speed);
             var rules = Setup(io, source, out var roster, out var starts, out bool solo);
             var layers = new RidgeMap.Layers(io, source?.layout, scale, roster, survey);
+            if(roster.Paired)
+                MatchStream.Check(layers.Survey.AcceptsRoster(1,true),"Incompatible paired survey.");
             var board = roster.Paired ? layers.Transfer(source?.layout) ??
                 throw new InvalidDataException("Missing match layout.") : layers.Survey;
             var game = source ?? (roster.Paired ?
@@ -373,16 +402,31 @@ namespace Crossing
             io.Field(ref RidgeWillStep);
             io.Field(ref searches);
             io.Fixed(plans); io.Fixed(homePads); io.Fixed(nextId); io.Fixed(lastJobId);
-            if (!Participants.Paired)
+            if(!Participants.Paired) MatchStream.Check(nextId[0]>0,"Invalid actor sequence.");
+            for(int seat=0;seat<SeatCount;++seat)
             {
-                MatchStream.Check(nextId[0] > 0, "Invalid actor sequence.");
-                for (int seat = 0; seat < SeatCount; ++seat)
-                    MatchStream.Check(homePads[seat] == RidgeLayout.Candidate(BankOf(seat), Deployment![seat].Basin),
+                MatchStream.Check(layout.AcceptsHome(BankOf(seat),homePads[seat],Participants.Paired),
+                    "Home pad outside the recorded survey.");
+                if(!Participants.Paired)
+                    MatchStream.Check(homePads[seat]==RidgeLayout.Candidate(BankOf(seat),Deployment![seat].Basin),
                         "Home pad disagrees with deployment.");
             }
             io.Field(ref deploymentConflict);
             MatchStream.Check(!deploymentConflict || Tick==0 && !BothReady, "Invalid deployment conflict.");
             io.Fixed(stock); io.Fixed(rare); io.Fixed(remaining); io.Fixed(mined);
+            // Dated private readings survive a cold restore or seek even
+            // when that seat no longer sees the site. Never reconstruct a
+            // past amount from the present mine or a new Admin budget.
+            for(int seat=0;seat<SeatCount;seat++)
+                for(int node=0;node<layout.SiteTotal;node++)
+                {
+                    var reading=seamHistory[seat,node];
+                    int seen=io.Number(reading.Tick), amount=io.Number(reading.Amount);
+                    MatchStream.Check(seen==-1 ? amount==-1 :
+                        (uint)seen<=(uint)Tick && amount>=-1 && amount<=RidgeConfig.MaxDeposit,
+                        "Invalid private resource survey.");
+                    if(io.Reading) seamHistory[seat,node]=new SeamReading(amount,seen);
+                }
             // Fixed-width state follows the recorded survey's capacity.
             for(int i=0;i<layout.ResourceSlots;i++) io.Field(ref renewal[i]);
             io.Fixed(alloyFraction); io.Fixed(rareFraction); io.Fixed(keepAlloy); io.Fixed(keepRare);
@@ -402,12 +446,15 @@ namespace Crossing
                 return item;
             }, RidgeEconomy.WreckLimit);
             ActorState(io);
+            if(io.Reading) MatchStream.Check(CurrentPassages.WithWrecks(wrecks)==CurrentPassages,
+                "Saved chassis occupancy differs from the salvage ledger.");
+            TransferFelling(io);
             for (int seat = 0; seat < SeatCount; ++seat)
             {
                 var view = layers.Transfer(reports[seat],observed:true);
                 // A remembered shape can outlive its actor or a relocation.
                 // Check the extra rows even when the combined layer fits.
-                if (!Participants.Paired && view!=null && view.Structures.Length>RidgeCapacity.Remembered)
+                if (view!=null && view.Structures.Length>RidgeCapacity.Remembered)
                 {
                     int stale=0;
                     foreach (var site in view.Structures)

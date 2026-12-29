@@ -20,7 +20,8 @@ namespace Crossing
             HarvestReason(v,actor,node).Length==0;
 
         public static string HarvestReason(DuelView v,Contact actor,int node) =>
-            HarvestQuote(new RidgeHarvestFacts(v,node),actor,node,out _);
+            (uint)node<v.Layout.DrySites && v.Layout.Active(v.Config,node) && !v.KnownSeam(node)
+                ? RidgeStanding.SupplyReason(v,node) : HarvestQuote(new RidgeHarvestFacts(v,node),actor,node,out _);
 
         internal static string HarvestQuote(RidgeHarvestFacts v,Contact actor,int node,out HarvestLeg leg)
         {
@@ -33,12 +34,8 @@ namespace Crossing
             if(actor.NodeId==node && actor.State is Work.Gather or Work.Return) return "";
             if(actor.Detail.Mode!=FieldOp.None) return "Stop the current assignment first.";
             if(actor.Cargo>0) return actor.Kind==Hull.Sifter ? "Transfer the load first." : "Unload first.";
-            var seam=v.Layout.Site(node);
-            if((seam.Seat!=v.Bank || v.Layout.CoastNode(node)) && (!v.Layout.FreePlacement || !v.Observed))
-                return "Bring this deposit into sight.";
-            if(v.Amount<=0 ||
-                seam.Type==0 && seam.Seat==v.Bank && node!=HomeNode(v.HomePad))
-                return "No material available.";
+            string reason=RidgeStanding.SupplyReason(v.Layout,v.Bank,v.HomePad,node,v.Amount,v.Observed);
+            if(reason.Length!=0) return reason;
             leg=HarvestRoute(v,actor,node);
             return leg.Path==null ? "No open approach for this collector." : "";
         }
@@ -101,8 +98,7 @@ namespace Crossing
             bool risk=((source??mover).Flags&OrderFlags.Direct)!=0;
             int mask=v.Layout.OpenMask;
             for(int i=0;!risk && i<v.Layout.SpanCount;i++)
-                if((v.Warnings&(1<<i))!=0 && (Math.Abs(mover.X-OriginX)>RidgeMap.GapHalf(i) ||
-                    Math.Abs(mover.Y-v.Layout.SpanYAt(i,mover.X))>v.Layout.LaneClearance(i))) mask&=~(1<<i);
+                if((v.Warnings&(1<<i))!=0 && !v.Layout.OnFailedSection(i,mover.X,mover.Y)) mask&=~(1<<i);
             var board=v.Layout.WithPassages(mask);
             var options=new List<(bool RearBlocked,long Bound,int Host,int Face,int X,int Y)>();
             void Offer(RidgeSite site,int i)
@@ -338,8 +334,7 @@ namespace Crossing
                 return;
             }
             if(u.DropOnly || u.NodeId<0 || !layout.Active(Config,u.NodeId)) { ReleaseTask(u); return; }
-            var seam=layout.Site(u.NodeId);
-            if(remaining[u.NodeId]==0 && RidgeVisible(u.Seat,seam.X,seam.Y)) { ReleaseTask(u); return; }
+            if(SeamExhausted(u.Seat,u.NodeId)) { ReleaseTask(u); return; }
             u.State=Work.Gather;
             u.ServiceAt=Tick;
         }
@@ -448,7 +443,7 @@ namespace Crossing
             u.FieldCharge=Tick;
             RidgeCredit(u);
             HarvestReturn(carrier);
-            if(u.NodeId<0 || !layout.Active(Config,u.NodeId) || remaining[u.NodeId]==0) ReleaseTask(u);
+            if(u.NodeId<0 || !layout.Active(Config,u.NodeId) || SeamExhausted(u.Seat,u.NodeId)) ReleaseTask(u);
         }
 
         partial void HarvestVisit();

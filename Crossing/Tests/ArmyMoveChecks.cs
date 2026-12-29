@@ -16,10 +16,596 @@ namespace Crossing
         internal static void ArmyMoveChecks()
         {
             FormationFrames();
+            WoodlandMarch();
+            WoodlandAmbush();
+            WoodlandDiscovery();
+            WoodlandAdmin();
             ArmyFrames();
             ArmyOrders(0);
             ArmyOrders(48);
             ArmyOrders(64);
+        }
+
+        // A real crossing and its surrounding forest. Legal initial actors are
+        // staged deliberately. The game owns all subsequent positions, sight,
+        // weapons and clearing work. Store both seats at the exact input cut.
+        private sealed class AmbushProof
+        {
+            private readonly Duel game;
+            private readonly MatchRecording log;
+            private readonly List<(int Tick,int Input,int Seat,byte[] Packet)> frames=new();
+            internal AmbushProof(Duel game,MatchRecording log) { this.game=game;this.log=log; }
+            // Compare serialized projections without rebuilding a fresh map for each frame.
+            private static byte[] Packet(Duel d,int seat)
+            {
+                using var bytes=new MemoryStream();
+                using(var writer=new BinaryWriter(bytes,System.Text.Encoding.UTF8,true))
+                    DuelWire.WriteView(writer,d.WatchReport(seat));
+                return bytes.ToArray();
+            }
+            internal void Mark()
+            {
+                for(int seat=0;seat<2;seat++)
+                    frames.Add((game.Tick,log.InputCount,seat,Packet(game,seat)));
+            }
+            internal void Verify()
+            {
+                Mark();
+                var archive=RecordedMatch.Read(log.Capture().Encode());
+                Require(archive.Staged,"Staged crossing was misidentified as an ordinary match.");
+                archive.Verify();
+                var cursor=archive.Open(game.Tick);
+                Require(cursor.Game.SaveState().SequenceEqual(game.SaveState()),"Crossing replay changed the final state.");
+                foreach(var frame in frames)
+                {
+                    cursor.Seek(frame.Tick,frame.Input);
+                    Require(Packet(cursor.Game,frame.Seat).SequenceEqual(frame.Packet),
+                        $"Ambush report changed at tick {frame.Tick}, input {frame.Input}, seat {frame.Seat}.");
+                }
+            }
+        }
+
+        // Place the same drill beside the nearest usable upstream approach.
+        // All offsets are local survey mm. Reflect or rotate the entire party,
+        // never the landscape. Select by physical fit before issuing any order.
+        private readonly struct AmbushStand
+        {
+            internal readonly (int X,int Y) Stem,Spot,Mouth,Finish,Turn,Reserve,Clearing,
+                Pullout,Opposite,First,Last,Gun;
+            private readonly int dx,dy;
+            internal AmbushStand(int x,int y,int gap,int along,int across,bool vertical)
+            {
+                this=default;
+                Stem=(x,y);
+                Spot=vertical ? (x+across*gap,y) : (x,y+across*gap);
+                dx=vertical ? 0 : along;
+                dy=vertical ? along : 0;
+                Mouth=Point(-6200); Finish=Point(6200);
+                Reserve=Point(-10300); Clearing=Point(10300);
+                Turn=Point(0,3400);
+                Pullout=Point(-6200,-4300); Opposite=Point(6200,-4300);
+                First=Point(-2000); Last=Point(2000);
+                Gun=Point(-2300,-3900);
+            }
+            internal (int X,int Y) Point(int run,int side=0) =>
+                (Spot.X+dx*run+Math.Sign(Spot.X-Stem.X)*side,
+                 Spot.Y+dy*run+Math.Sign(Spot.Y-Stem.Y)*side);
+        }
+
+        private static (AmbushStand Stand,(int X,int Y) Scout) AmbushGround(RidgeMap map,RidgeConfig rules)
+        {
+            const int span=RidgeMap.Upstream;
+            var west=map.BridgeAnchor(span,0);
+            var east=map.BridgeAnchor(span,1);
+            var deck=(X:map.SpanX(span),Y:map.SpanY(span));
+            static long D2((int X,int Y) a,(int X,int Y) b)
+            {
+                long x=a.X-b.X,y=a.Y-b.Y;
+                return x*x+y*y;
+            }
+            long Distance((int X,int Y) p)=>Math.Min(D2(west,p),D2(east,p));
+            bool Clear(Hull k,(int X,int Y) a,(int X,int Y) b)=>RidgeConvoy.Clear(map,k,a.X,a.Y,b.X,b.Y);
+            bool Sight((int X,int Y) a,(int X,int Y) b)=>map.FireLine(a.X,a.Y,b.X,b.Y);
+            long scan=(long)rules.ScanRadius*rules.ScanRadius;
+            long close=(long)rules.CloseDetect*rules.CloseDetect;
+            long shot=(long)rules.Range(Hull.Patrol)*rules.Range(Hull.Patrol);
+            int small=map.Scale.Wall(Hull.Scout),big=map.Scale.Wall(Hull.Heavy);
+            Require(map.Open(span) && RidgeConvoy.Fits(map,Hull.Scout,deck.X,deck.Y) &&
+                !RidgeConvoy.Fits(map.WithPassages(map.OpenMask&~(1<<span)),Hull.Scout,deck.X,deck.Y),
+                $"Missing live or denied upstream crossing on {map.Code} at {deck}.");
+            // Keep the approach within one thirty-second staged march on
+            // either side. Check the actual swept route as well as distance.
+            int reach=30*Math.Min(rules.Speed(Hull.Scout,Side.Custodians),rules.Speed(Hull.Scout,Side.FarShore));
+            int gaps=0,detours=0,stations=0,targets=0,linked=0;
+            // The head of the graded road can be bare. Require an actual
+            // route from the gap to the bridge, even around a bend or scarp.
+            foreach(var tree in map.HighlandForest().OrderBy(t=>Distance((t.X,t.Y))))
+            {
+                if(Distance((tree.X,tree.Y))>(long)reach*reach) break;
+                if(!map.StandingTree(tree.X,tree.Y)) continue;
+                int root=Math.Clamp((2*tree.Radius*RidgeMap.FlareMmPerMetre+500)/1000,
+                    RidgeMap.MinFlare,RidgeMap.MaxFlare);
+                for(int axis=0;axis<2;axis++)
+                for(int side=1;side>=-1;side-=2)
+                for(int along=1;along>=-1;along-=2)
+                {
+                    var p=new AmbushStand(tree.X,tree.Y,root+(small+big)/2,along,side,axis!=0);
+                    if(map.Overhead(p.Spot.X,p.Spot.Y)!=RidgeMap.Canopy.Continuous ||
+                        !Clear(Hull.Scout,p.Mouth,p.Clearing) || Clear(Hull.Heavy,p.Mouth,p.Finish)) continue;
+                    gaps++;
+                    if(!Clear(Hull.Heavy,p.Reserve,p.Mouth) || !Clear(Hull.Heavy,p.Reserve,p.Turn) ||
+                        !Clear(Hull.Heavy,p.Turn,p.Finish)) continue;
+                    detours++;
+                    if(!Clear(Hull.Worker,p.Pullout,p.First) || !Clear(Hull.Worker,p.Opposite,p.Finish) ||
+                        !Sight(p.Opposite,p.First) || !RidgeConvoy.Fits(map,Hull.Patrol,p.Gun.X,p.Gun.Y)) continue;
+                    stations++;
+                    // The silent scout must be outside the starting scan,
+                    // inside the stopped scout's scan, and beyond close contact.
+                    (int X,int Y)? target=null;
+                    for(int back=10000;target==null && back>=8000;back-=500)
+                    for(int run=3000;run<=5500;run+=500)
+                    {
+                        var q=p.Point(run,-back);
+                        if(D2(p.Mouth,q)<=scan || D2(p.Spot,q)>scan || D2(p.Gun,q)<=close || D2(p.Gun,q)>shot ||
+                            map.Overhead(q.X,q.Y)==RidgeMap.Canopy.Open || !RidgeConvoy.Fits(map,Hull.Scout,q.X,q.Y) ||
+                            !Sight(p.Spot,q) || !Sight(p.Gun,q)) continue;
+                        target=q;
+                        break;
+                    }
+                    if(target==null) continue;
+                    targets++;
+                    // The root must be the removable obstruction. Model only
+                    // the proposed stations, leaving grade and water intact.
+                    var width=RidgeFelling.GroupWidth(map.Scale,Hull.Heavy);
+                    var lane=new RidgeFelling.Lane(new Directive(Maneuver.ClearSite,1,
+                        p.First.X,p.First.Y,width,OrderFlags.Exact,p.Last.X,p.Last.Y));
+                    var cuts=Enumerable.Range(0,lane.Steps+1).Select(lane.At).Where(map.NeedsCut).ToArray();
+                    var opened=map.ExtendCuts(cuts);
+                    if(!opened.CutAt(tree.X,tree.Y) ||
+                        !RidgeConvoy.Clear(opened,Hull.Heavy,p.Reserve.X,p.Reserve.Y,p.Finish.X,p.Finish.Y)) continue;
+                    var path=RidgeConvoy.Plan(map,Hull.Scout,p.Clearing.X,p.Clearing.Y,deck.X,deck.Y);
+                    if(path==null) continue;
+                    linked++;
+                    double length=CheckSurveySegments(map,path,p.Clearing,deck,Hull.Scout,"Ambush approach ");
+                    if(length>reach) continue;
+                    Console.WriteLine($"AMBUSH {map.Code} upstream {deck}, stem {p.Stem}, spot {p.Spot}, " +
+                        $"target {target}, scout exit to deck {length/1000:F1} m, {path.Count} legs");
+                    return (p,target.Value);
+                }
+            }
+            throw new InvalidOperationException($"No upstream ambush on {map.Code}, {west} to {east}: " +
+                $"{gaps} gaps, {detours} detours, {stations} working stands, {targets} targets, {linked} routes, {reach} mm reach.");
+        }
+
+        internal static void WoodlandAmbush()
+        {
+            const int seed=615;
+            foreach(int seat in new[]{0,1})
+            {
+                int other=1-seat;
+                // Admin speeds shorten the exercise. Keep a measured gap
+                // between close detection and a stopped scout's survey.
+                var rules=CapacityRules(("speedPercent",200),("Heavy.speedMm",1500),("Scout.speedMm",3000),
+                    ("scanRadius",12500),("weatherTicks",0),("Scout.hp",20),("Patrol.damage",48),
+                    ("rangePercent",150),("Patrol.rangeMm",RidgeStats.Range(Hull.Heavy)),("patchySight",50));
+                var d=CapacityGame(rules,false,RidgeMap.Generate(seed,compact:true));
+                using var log=Scenario.Record(d,watch:true,seed:seed);
+                CapacityStart(d);
+                // Keep the actual opening and both seats' original actors.
+                var map=d.View(seat).Layout;
+                var proof=new AmbushProof(d,log);
+                var (site,hidden)=AmbushGround(map,rules);
+                var (x,y)=site.Stem;
+                var spot=site.Spot;
+                var mouth=site.Mouth;
+                var finish=site.Finish;
+                var reserve=site.Reserve;
+                var turn=site.Turn;
+                var pullout=site.Pullout;
+                var opposite=site.Opposite;
+                var clearing=site.Clearing;
+                int wall=map.Scale.Wall(Hull.Heavy);
+                Require(map.StandingTree(x,y) &&
+                    RidgeConvoy.Clear(map,Hull.Scout,mouth.X,mouth.Y,finish.X,finish.Y) &&
+                    !RidgeConvoy.Clear(map,Hull.Heavy,mouth.X,mouth.Y,finish.X,finish.Y) &&
+                    !map.TimberClear(spot.X,spot.Y,spot.X,spot.Y,wall,wall,out var root) && (root.X,root.Y)==site.Stem &&
+                    RidgeConvoy.Clear(map,Hull.Heavy,reserve.X,reserve.Y,turn.X,turn.Y) &&
+                    RidgeConvoy.Clear(map,Hull.Heavy,turn.X,turn.Y,finish.X,finish.Y),
+                    $"Missing scout gap, blocking stem or intact heavy detour at {site.Stem} on {map.Code}.");
+                int heavy=d.StageLandmarkActor(seat,Hull.Heavy,reserve.X,reserve.Y);
+                int scout=d.StageLandmarkActor(seat,Hull.Scout,mouth.X,mouth.Y);
+                int crew=d.StageLandmarkActor(seat,Hull.Worker,pullout.X,pullout.Y);
+                int rival=d.StageLandmarkActor(other,Hull.Worker,opposite.X,opposite.Y);
+                // A silent enemy scout is concealed from ordinary hulls on
+                // the opposite shoulder. Hold both guns while finding the contact.
+                int gun=d.StageLandmarkActor(seat,Hull.Patrol,site.Gun.X,site.Gun.Y);
+                int target=d.StageLandmarkActor(other,Hull.Scout,hidden.X,hidden.Y);
+                var column=StageCoveredColumn(d,seat,site);
+                var patchy=HillPair(d,seat,RidgeMap.Canopy.Patchy);
+                var full=HillPair(d,seat,RidgeMap.Canopy.Continuous);
+                var ground=ApproachCover(d,seat,full.Gun);
+                foreach(int id in new[]{column.Heavy,patchy.Gun,full.Gun}) Order(d,seat,Maneuver.Stance,id,(int)FirePolicy.Hold);
+                foreach(int id in new[]{patchy.Watch,full.Watch}) Order(d,other,Maneuver.Stance,id,(int)FirePolicy.Hold);
+                bool Seen()=>d.View(seat).ReportedContact(target)!=null;
+                bool Fired(int id)=>d.View(seat).Events.Any(e=>e.Source==id &&
+                    e.Phase is RidgeEventPhase.Launch or RidgeEventPhase.Instant);
+                Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Hold);
+                Order(d,seat,Maneuver.Stance,heavy,(int)FirePolicy.Hold);
+                d.Step();
+                Require(Actor(d,seat,heavy).Fire==FirePolicy.Hold && !d.View(seat).Events.Any(e=>e.Source==heavy),
+                    "Holding heavy fired before the decision.");
+                Require(!Seen() && Actor(d,other,target).Concealed && !Fired(gun) &&
+                    !d.Apply(seat,new Directive(Maneuver.Attack,gun,target)),
+                    "Concealed scout leaked before the ambush.");
+                proof.Mark();
+                var start=d.View(seat);
+                var offer=RidgeFormation.Chart(start,new[]{start.ReportedContact(heavy)!,start.ReportedContact(scout)!},
+                    spot.X,spot.Y,RidgeFormation.RouteChoice.ScoutsAhead);
+                Require(offer.Available && offer.Eligible==2 && offer.Moving==1 && offer.CanScout,
+                    "No explicit scout-only crossing choice.");
+                Scenario.Order(d,seat,offer.Guide(new Directive(Maneuver.March,scout,spot.X,spot.Y,flags:OrderFlags.Direct)));
+                Until(d,6*Duel.Rate,()=>At(Actor(d,seat,scout),spot),"Scout did not take the concealed stand.");
+                d.Step();
+                Require(Seen() && Actor(d,seat,scout).Concealed && map.Overhead(spot.X,spot.Y)==RidgeMap.Canopy.Continuous &&
+                    !Fired(gun) && !Fired(heavy),$"Stopped spot={Seen()}, concealed={Actor(d,seat,scout).Concealed}, crown={map.Overhead(spot.X,spot.Y)}, shots={Fired(gun)}/{Fired(heavy)}.");
+                proof.Mark();
+                Order(d,seat,Maneuver.Attack,gun,target);
+                d.Step();
+                Require(Fired(gun) && !Fired(heavy) && Actor(d,seat,gun).Fire==FirePolicy.Hold,
+                    "Explicit first shot was not confined to the selected guard.");
+                proof.Mark();
+                var strike=CompleteGuardStrike(d,seat,gun,target);
+                Require(strike.Lethal && strike.Damage>0 && d.View(other).ReportedContact(target)==null &&
+                    !d.Apply(seat,new Directive(Maneuver.Attack,gun,target)),"Missing terminal loss or a stale target remained legal.");
+                proof.Mark();
+                Console.WriteLine($"PASS seat {seat} stationary scout, under-canopy first shot and loss at tick {d.Tick}");
+                March(d,seat,scout,finish);
+                Until(d,20*Duel.Rate,()=>At(Actor(d,seat,scout),finish),"Scout did not fit the gap.");
+                Require(At(Actor(d,seat,heavy),reserve) && d.View(seat).Layout.CutPatches.IsEmpty,
+                    "Sending the scout moved the heavy or opened the forest.");
+                March(d,seat,scout,clearing);
+                Until(d,10*Duel.Rate,()=>At(Actor(d,seat,scout),clearing),"Scout did not release the exit.");
+                proof.Mark();
+                Console.WriteLine($"PASS seat {seat} scout through intact gap on {map.Code}, tick {d.Tick}");
+                CompareCrownSight(d,seat,proof,patchy,full,ground);
+                MarchCoveredColumn(d,seat,proof,column);
+                var alternative=log.Capture().Fork(d.Tick);
+                using(var otherLog=Scenario.Record(alternative,watch:true,seed:seed))
+                {
+                    var alt=new AmbushProof(alternative,otherLog);
+                    var bypass=new Directive(Maneuver.March,heavy,finish.X,finish.Y,flags:OrderFlags.Via|OrderFlags.Direct,x2:turn.X,y2:turn.Y);
+                    Scenario.Order(alternative,seat,bypass);
+                    Require(alternative.KnowledgePath(heavy).Contains(turn),"Player's detour lost its turn.");
+                    alt.Mark();
+                    Until(alternative,30*Duel.Rate,()=>At(Actor(alternative,seat,heavy),finish),"Heavy missed the intact detour.");
+                    Require(alternative.View(seat).Layout.StandingTree(x,y) && alternative.View(seat).Layout.CutPatches.IsEmpty,
+                        "Detour silently cleared a stem.");
+                    alt.Verify();
+                    Console.WriteLine($"PASS seat {seat} held heavy took the uncut detour, tick {alternative.Tick}");
+                }
+                var initial=d.View(seat);
+                int width=RidgeFelling.GroupWidth(initial,new[]{heavy,crew});
+                RidgeLaneOffer Quote(DuelView v)=>RidgeFelling.PreviewLane(v,crew,site.First.X,site.First.Y,site.Last.X,site.Last.Y,width,new[]{crew,heavy});
+                var lane=Quote(initial);
+                Require(lane.Allowed && lane.Ticks>1 && !d.Apply(other,lane.Order),"Crossing work refusal or seat error: "+lane.Reason);
+                Scenario.Order(d,seat,lane.Order);
+                Until(d,20*Duel.Rate,()=>Actor(d,seat,crew).WorkTicks>0,"Cutting crew did not reach the gap.");
+                var observed=d.View(other);
+                var pending=d.View(seat).LaneWork.Single();
+                Require(observed.LaneWork.Length==1 && observed.LaneWork[0].Same(pending) &&
+                    observed.LaneWork[0].Left==pending.Left && observed.LaneWork[0].FaceX==0 && observed.LaneWork[0].FaceY==0 &&
+                    d.View(seat).Layout.StandingTree(x,y) && pending.Left==Actor(d,seat,crew).WorkTicks,
+                    $"Unexpected visible work or early cut: {observed.LaneWork.Length}, {pending.Left} at {d.Tick}.");
+                Order(d,seat,Maneuver.Stop,crew);
+                d.Step();
+                var resume=Quote(d.View(seat));
+                Require(resume.Allowed && resume.Ticks==lane.Ticks-1 && d.View(seat).Layout.CutPatches.IsEmpty,
+                    "The interrupted cut lost progress or opened early.");
+                proof.Mark();
+                // One stem can occupy several adjacent stations. Count actual
+                // labor, excluding travel and dispatch. A newly completed
+                // cap contributes its last tick even when WorkTicks is zero.
+                var state=d.SaveState();
+                var restored=Duel.RestoreState(state);
+                Require(restored.SaveState().SequenceEqual(state) && Quote(restored.View(seat)).Ticks==resume.Ticks,
+                    "Interrupted lane changed across save and load.");
+                Scenario.Order(d,seat,resume.Order);
+                Scenario.Order(restored,seat,resume.Order);
+                int spent=0;
+                var oldCuts=d.View(seat).Layout.Cuts;
+                for(int i=0;i<30*Duel.Rate && Actor(d,seat,crew).State==Work.Fell;i++)
+                {
+                    d.Step();
+                    restored.Step();
+                    var now=d.View(seat).Layout.Cuts;
+                    if(Actor(d,seat,crew).WorkTicks>0 || !now.Matches(oldCuts)) spent++;
+                    oldCuts=now;
+                }
+                Require(Actor(d,seat,crew).State!=Work.Fell && d.SaveState().SequenceEqual(restored.SaveState()),
+                    "Clearing failed to resume identically after restoration.");
+                Require(resume.Ticks==spent && lane.Ticks==spent+1,
+                    $"Overlap charged work twice. Predicted {lane.Ticks}, after stop {resume.Ticks}, worked {spent+1}.");
+                var after=d.View(seat).Layout;
+                Require(after.CutAt(x,y) && !after.StandingTree(x,y) && initial.Layout.StandingTree(x,y) &&
+                    RidgeConvoy.Clear(after,Hull.Heavy,mouth.X,mouth.Y,finish.X,finish.Y),
+                    "A completed cut did not admit the larger hull.");
+                proof.Mark();
+                March(d,seat,crew,pullout);
+                Until(d,20*Duel.Rate,()=>At(Actor(d,seat,crew),pullout),"Cutter did not release the lane.");
+                March(d,seat,heavy,finish);
+                Until(d,30*Duel.Rate,()=>At(Actor(d,seat,heavy),finish),"Heavy failed to take the opening.");
+                March(d,seat,heavy,turn);
+                Until(d,20*Duel.Rate,()=>At(Actor(d,seat,heavy),turn),"Heavy did not release the exit.");
+                March(d,other,rival,finish);
+                Until(d,20*Duel.Rate,()=>At(Actor(d,other,rival),finish),"Rival missed the exit.");
+                Require(d.View(other).Layout.CutAt(x,y),"Rival did not observe the physical gap.");
+                March(d,other,rival,mouth);
+                Until(d,30*Duel.Rate,()=>At(Actor(d,other,rival),mouth),"Rival did not traverse the cut.");
+                proof.Verify();
+                Console.WriteLine($"PASS crossing seat {seat} seed {seed}, scout, detour, interrupted cut {lane.Ticks} to {resume.Ticks}, heavy and rival tick {d.Tick}");
+            }
+        }
+
+        internal static void WoodlandMarch()
+        {
+            // Deliberate mixed staging on a real generated woodland. The
+            // authority, report, body sweeps and both orders are production.
+            const int seed=905595137;
+            var game=CapacityGame(solo:false,survey:RidgeMap.Generate(seed));
+            using var history=Scenario.Record(game,seed:seed,watch:true);
+            CapacityStart(game);
+            game.StageScaleDuel();
+            var map=game.View(0).Layout;
+            int big=map.Scale.Wall(Hull.Heavy),small=map.Scale.Wall(Hull.Scout);
+            int gap=Math.Max(map.Scale.Gap(Hull.Heavy,Hull.Scout),3000);
+            (int X,int Y) mouth=default,goal=default,narrow=default;
+            foreach(var tree in map.HighlandForest())
+            {
+                // Prove a real stem admits the scout but not the heavy.
+                int offset=Math.Clamp((2*tree.Radius*RidgeMap.FlareMmPerMetre+500)/1000,
+                    RidgeMap.MinFlare,RidgeMap.MaxFlare)+(small+big)/2;
+                int tx=tree.X+offset;
+                if(narrow==default && RidgeConvoy.Fits(map,Hull.Scout,tx,tree.Y) &&
+                    !map.TimberClear(tx,tree.Y,tx,tree.Y,big,big) &&
+                    !RidgeConvoy.Fits(map,Hull.Heavy,tx,tree.Y)) narrow=(tx,tree.Y);
+                int y=tree.Y+tree.Radius,a=tree.X-7000,b=tree.X+7000;
+                if(mouth==default && RidgeConvoy.Clear(map,Hull.Heavy,a,y,b,y) &&
+                    RidgeConvoy.Clear(map,Hull.Scout,a,y+gap,b,y+gap))
+                {
+                    var group=new[]{new RidgeFormation.Member(1,Hull.Heavy,a,y),
+                        new RidgeFormation.Member(2,Hull.Scout,a,y+gap)};
+                    var direct=RidgeFormation.PlanRoute(map,group,b,y,RidgeFormation.RouteChoice.Fastest,0);
+                    var hidden=RidgeFormation.PlanRoute(map,group,b,y,RidgeFormation.RouteChoice.Covered,0);
+                    if(direct.Available && direct.Guided && hidden.Guided && hidden.ExposedMm<direct.ExposedMm)
+                    { mouth=(a,y); goal=(b,y); }
+                }
+                if(mouth!=default && narrow!=default) break;
+            }
+            Require(mouth!=default && narrow!=default,"Missing real mixed-group gap or cover alternative.");
+            int heavy=game.StageScaleActor(0,Hull.Heavy,mouth),
+                scout=game.StageScaleActor(0,Hull.Scout,(mouth.X,mouth.Y+gap));
+            var view=game.View(0);
+            var groupRows=new[]{view.ReportedContact(heavy)!,view.ReportedContact(scout)!};
+            RidgeFormation.MarchReport Ask(RidgeFormation.RouteChoice choice,OrderFlags flags=0)=>
+                RidgeFormation.Chart(view,groupRows,goal.X,goal.Y,choice,flags);
+            var route=Ask(RidgeFormation.RouteChoice.Fastest);
+            var covered=Ask(RidgeFormation.RouteChoice.Covered);
+            var alone=Ask(RidgeFormation.RouteChoice.ScoutsAhead);
+            Require(route.Available && route.CanScout && route.Narrowed && route.Guided &&
+                route.Eligible==2 && route.Moving==2 && route.Exposed && route.Gaps.Count>0 &&
+                covered.Available && covered.ExposedMm<route.ExposedMm &&
+                covered.Path[0]==mouth && covered.Path[^1]==goal &&
+                alone.Moving==1 && alone.Eligible==2 && alone.Path[0].Y==mouth.Y+gap,
+                "Mixed, covered and scout-only previews were not distinct.");
+            Require(!Ask(RidgeFormation.RouteChoice.Covered,OrderFlags.Exact).Available &&
+                !Ask(RidgeFormation.RouteChoice.Covered,OrderFlags.Append).Available &&
+                !RidgeFormation.Chart(view,new[]{groupRows[0],groupRows[0]},goal.X,goal.Y,
+                    RidgeFormation.RouteChoice.Fastest).Available &&
+                !RidgeFormation.Chart(game.AudienceView(),groupRows,goal.X,goal.Y,
+                    RidgeFormation.RouteChoice.Fastest).Available &&
+                !RidgeFormation.Chart(game.View(1),groupRows,goal.X,goal.Y,
+                    RidgeFormation.RouteChoice.Fastest).Available &&
+                !RidgeFormation.Chart(view,groupRows,narrow.X,narrow.Y,
+                    RidgeFormation.RouteChoice.Fastest).Available,
+                "Invalid, repeated, rival or impossibly narrow march previewed.");
+            var guide=covered.Guide(new Directive(Maneuver.March,heavy,goal.X,goal.Y,flags:OrderFlags.Direct));
+            Require(guide.Flags==(OrderFlags.Via|OrderFlags.Direct) && covered.Path.Contains((guide.X2,guide.Y2)),
+                "Cover turn or explicit direct policy lost.");
+            WoodlandFrames(game,guide);
+            var baseline=history.Capture();
+            var script=ScenarioFiles.Json(new
+            {
+                version=ScenarioScript.Version,tick=game.Tick,
+                steps=new object[] {
+                    new { order=new { action="March",unit=heavy,x=guide.X,y=guide.Y,x2=guide.X2,y2=guide.Y2,
+                        flags=new[]{"Direct","Via"} } },
+                    new { expect=new Dictionary<string,int>{{"view.Tick",game.Tick}} }
+                }
+            });
+            var scripted=ScenarioScript.Run(script,baseline);
+            Require(scripted.Input(scripted.InputCount-1).Order.Equals(guide),"Scenario script dropped the route anchor.");
+            scripted.Verify();
+            RejectSeat(()=>ScenarioScript.Assertions(script.Replace("Via","Cautious")),
+                "conflicting direct and cautious route flags");
+            var mixed=baseline.Fork(game.Tick);
+            using(var replay=Scenario.Record(mixed,seed:seed))
+            {
+                var session=new RidgeArmyGesture.Session(mixed,0,ArmyEpoch);
+                var frame=MarchGroup(1,1,new[]{scout,heavy},goal.X,goal.Y,heading:0,spacing:gap);
+                var receipt=session.Receive(frame) ?? throw new InvalidOperationException("Mixed formation refused");
+                Require(receipt.Complete && receipt.Plan.Route.Narrowed && receipt.Orders.Count==2 &&
+                    receipt.Orders.All(o=>(o.Flags&OrderFlags.Via)!=0) &&
+                    receipt.Orders.Select(o=>(o.X2,o.Y2)).Distinct().Count()==1 &&
+                    receipt.Orders.Select(o=>(o.X,o.Y)).Distinct().Count()==2 &&
+                    receipt.Outcomes.All(o=>o.Stage==RidgeOrderStage.Accepted),"Mixed turn or slots not retained.");
+                Require(receipt.Orders.All(o=>mixed.KnowledgePath(o.Unit).Contains((o.X2,o.Y2))),
+                    "The host discarded the planned common turn.");
+                Until(mixed,600,()=>receipt.Orders.All(o=>At(Actor(mixed,0,o.Unit),(o.X,o.Y))),
+                    "Mixed formation never reformed at its ordered slots");
+                CapacityReplay(replay,mixed);
+                Console.WriteLine($"PASS shared woodland turn and two distinct arrival slots at tick {mixed.Tick}");
+            }
+            var host=new DuelHost.Commands();
+            Require(host.Decide(game,0,1,guide,out bool changed,out var result) && changed &&
+                result.Stage==RidgeOrderStage.Accepted &&
+                host.Decide(game,0,1,guide,out changed,out var retry) && !changed && retry.Equals(result) &&
+                !host.Decide(game,1,1,guide,out _,out _) && !game.Apply(1,guide) &&
+                Actor(game,0,heavy).Flags==OrderFlags.Direct,"Host duplicated, delegated or lost a turn.");
+            var queued=new Directive(Maneuver.March,heavy,mouth.X,mouth.Y,
+                flags:OrderFlags.Append|OrderFlags.Via|OrderFlags.Direct,x2:guide.X2,y2:guide.Y2);
+            Require(host.Decide(game,0,2,queued,out changed,out var accepted) && changed &&
+                accepted.Stage==RidgeOrderStage.Queued && Actor(game,0,heavy).Orders.Single().Equals(queued),
+                "Queued turn lost its anchors.");
+            var packet=SeatPacket(game.View(0));
+            Require(DecodeSeat(packet).ReportedContact(heavy)!.Orders.Single().Equals(queued),
+                "Private seat lost its queued turning point.");
+            using(var bytes=new MemoryStream())
+            {
+                using var writer=new BinaryWriter(bytes);
+                DirectiveCodec.Write(writer,queued);
+                int at=packet.AsSpan().IndexOf(bytes.ToArray());
+                Require(at>=0,"Missing queued turn in the seat packet");
+                var malformed=packet.ToArray();
+                Array.Clear(malformed,at+DirectiveCodec.Size-2*sizeof(int),2*sizeof(int));
+                RejectSeat(()=>DecodeSeat(malformed),"queued turn without a waypoint");
+            }
+            var bad=new Directive(Maneuver.March,heavy,goal.X,goal.Y,flags:OrderFlags.Via,x2:narrow.X,y2:narrow.Y);
+            Require(!game.Apply(0,bad) && Actor(game,0,heavy).Orders.Single().Equals(queued),
+                "A rejected turn replaced the accepted route.");
+            var restored=CapacityReplay(history,game);
+            Require(Actor(restored,0,heavy).Orders.Single().Equals(queued),"Restore lost queued turn");
+            Until(game,600,()=>At(Actor(game,0,heavy),goal),"Covered route never reached exit");
+            Until(game,600,()=>At(Actor(game,0,heavy),mouth),"Queued turn never reformed");
+            CapacityReplay(history,game);
+            Console.WriteLine($"PASS exposed {route.ExposedMm}→{covered.ExposedMm} mm, large/scout root clearance, host, retry, refusal, queue and replay tick {game.Tick}");
+        }
+
+        // Two identical requests must produce the same preview and
+        // initial paths until the obstruction is legally discovered.
+        internal static void WoodlandDiscovery()
+        {
+            const int seed=905595137,seat=1;
+            var config=CapacityRules(("weatherTicks",0),("sightPercent",50),("highSight",0),
+                ("speedPercent",200),("Heavy.speedMm",1500),("Scout.sightMm",10000));
+            var d=CapacityGame(config,false,RidgeMap.Generate(seed));
+            using var log=Scenario.Record(d,seed:seed);
+            CapacityStart(d);
+            d.StageScaleDuel();
+            var map=d.View(seat).Layout;
+            int width=map.Scale.Wall(Hull.Heavy);
+            int span=Math.Max(3000,map.Scale.Gap(Hull.Heavy,Hull.Scout));
+            int reach=Math.Max(config.Sight(Hull.Heavy),config.Sight(Hull.Scout))+RidgeMap.ReliefPitch*2;
+            (int X,int Y) start=default,end=default;
+            RidgeSite screen=default;
+            for(int y=RidgeLayout.MinY+12000;start==default && y<=RidgeLayout.MaxY-12000;y+=RidgeMap.ReliefPitch)
+            for(int x=RidgeLayout.OriginX+30000;x<=RidgeLayout.OriginX+map.LandMargin;x+=RidgeMap.ReliefPitch)
+            {
+                var candidate=new RidgeSite(0,0,Hull.Depot,x,y);
+                int left=x-candidate.HalfX-reach,right=x+candidate.HalfX+3*width;
+                if(!map.Fits(candidate) ||
+                    !RidgeConvoy.Clear(map,Hull.Heavy,left,y,right,y) ||
+                    !RidgeConvoy.Clear(map,Hull.Scout,left,y+span,right,y+span)) continue;
+                screen=candidate; start=(left,y); end=(right,y); break;
+            }
+            Require(start!=default,"No supported hidden-depot crossing");
+            int heavy=d.StageScaleActor(seat,Hull.Heavy,start,hold:true);
+            int scout=d.StageScaleActor(seat,Hull.Scout,(start.X,start.Y+span));
+            var empty=log.Capture().Fork(d.Tick);
+            using var clear=Scenario.Record(empty,seed:seed);
+            int depot=d.StageScaleActor(0,Hull.Depot,(screen.X,screen.Y));
+            var ids=new[]{heavy,scout};
+            RidgeFormation.MarchReport Chart(Duel match)
+            {
+                var v=match.View(seat);
+                return RidgeFormation.Chart(v,ids.Select(id=>v.ReportedContact(id)!).ToArray(),
+                    end.X,end.Y,RidgeFormation.RouteChoice.Fastest);
+            }
+            var a=Chart(d); var b=Chart(empty);
+            Require(a.Available && a.Path.SequenceEqual(b.Path) && a.Gaps.SequenceEqual(b.Gaps) && a.Hint==b.Hint &&
+                SeatPacket(d.View(seat)).SequenceEqual(SeatPacket(empty.View(seat))) &&
+                d.View(0).ReportedContact(depot)!=null,"Unseen occupancy changed the seat's march preview");
+            var detoured=new HashSet<int>();
+            d.RouteObserved+=(actor,signal)=>{ if(signal==RidgeRouteSignal.SiteInvalidated) detoured.Add(actor); };
+            foreach(int id in ids)
+            {
+                var order=new Directive(Maneuver.March,id,end.X,end.Y+(id==heavy ? 0 : span),
+                    flags:OrderFlags.Direct|OrderFlags.Via,x2:screen.X,y2:screen.Y);
+                Require(d.Apply(seat,order) && empty.Apply(seat,order) &&
+                    d.KnowledgePath(id).SequenceEqual(empty.KnowledgePath(id)) &&
+                    d.KnowledgePath(id).Contains((screen.X,screen.Y)),
+                    "A hidden depot changed a guided march");
+            }
+            Require(detoured.Count==0,"Formation replanned before sight");
+            Until(d,600,()=>d.View(seat).ReportedContact(depot)!=null,"Formation never observed the depot");
+            Require(detoured.SetEquals(ids) && ids.All(id=>!d.KnowledgePath(id).Contains((screen.X,screen.Y))) &&
+                d.View(seat).Layout.Blocked(screen.X,screen.Y),"Discovery did not replace both obstructed paths");
+            Until(d,1000,()=>At(Actor(d,seat,heavy),end) && At(Actor(d,seat,scout),(end.X,end.Y+span)),
+                "Detour lost the formation's distinct exit slots");
+            CapacityReplay(log,d);
+            Console.WriteLine($"PASS hidden depot in seat {seat}, both replanned and reformed at tick {d.Tick}");
+        }
+
+        internal static void WoodlandAdmin()
+        {
+            const int seed=905595137;
+            var game=CapacityGame(survey:RidgeMap.Generate(seed));
+            using var log=Scenario.Record(game,seed:seed);
+            CapacityStart(game);
+            Require(!game.Apply(0,new Directive(Maneuver.Pause,1,flags:OrderFlags.Via,x2:1)) &&
+                !game.Apply(0,new Directive(Maneuver.Pause,1,heading:1)) && !game.Paused &&
+                game.Apply(0,new Directive(Maneuver.Pause,1)) && game.Paused &&
+                !game.Apply(0,new Directive(Maneuver.Step,flags:OrderFlags.Direct)) && !game.StepPending &&
+                game.Apply(0,new Directive(Maneuver.Step)) && game.StepPending,
+                "Malformed administrative extension or legitimate pause/step rejected");
+            game.Step();
+            Require(game.Paused && !game.StepPending && game.Apply(0,new Directive(Maneuver.Pause)),
+                "Legitimate resume failed after a single step.");
+            CapacityReplay(log,game);
+            Console.WriteLine("PASS invalid movement flags on administrative orders and legal solo pause, step and resume");
+        }
+
+        private static void WoodlandFrames(Duel game,Directive via)
+        {
+            using var data=new MemoryStream();
+            using var writer=new BinaryWriter(data);
+            using var reader=new BinaryReader(data);
+            Directive Read(Directive d)
+            {
+                data.SetLength(0);
+                DuelTransport.WriteCommand(writer,ArmyEpoch,1,d);
+                data.Position=0;
+                var frame=DuelTransport.ReadCommand(reader);
+                Require(frame.Next==null && data.Position==DuelTransport.CommandBytes && frame.Order.Equals(d),
+                    "Changed raw route bits or framing.");
+                return frame.Order;
+            }
+            Require(DirectiveCodec.RidgeFrame(Read(via),false) && !DirectiveCodec.KnownFlags(via.Flags) && !DuelTransport.FormationMember(via),
+                "Valid turn lost or packed as a second member.");
+            foreach(var invalid in new[]
+            {
+                new Directive(Maneuver.March,via.Unit,via.X,via.Y,flags:OrderFlags.Via),
+                new Directive(Maneuver.March,via.Unit,via.X,via.Y,x2:via.X2,y2:via.Y2),
+                new Directive(Maneuver.March,via.Unit,via.X,via.Y,flags:OrderFlags.Via,x2:via.X,y2:via.Y),
+                new Directive(Maneuver.March,via.Unit,via.X,via.Y,flags:OrderFlags.Via,x2:int.MaxValue),
+                new Directive(Maneuver.March,via.Unit,via.X,via.Y,flags:OrderFlags.Via|OrderFlags.Exact,x2:via.X2,y2:via.Y2),
+                new Directive(Maneuver.Attack,via.Unit,1,flags:OrderFlags.Via,x2:via.X2,y2:via.Y2)
+            })
+            {
+                var raw=Read(invalid);
+                Require(!DirectiveCodec.RidgeFrame(raw,false) && !game.Apply(0,raw) &&
+                    new DuelHost.Commands().Decide(game,0,1,raw,out bool applied,out var refused) &&
+                    !applied && refused.Stage==RidgeOrderStage.Refused,"Malformed woodland march admitted");
+            }
+            var first=new Directive(Maneuver.March,via.Unit,via.X,via.Y);
+            var second=new Directive(Maneuver.March,via.Unit+1,via.X2,via.Y2);
+            data.SetLength(0);
+            DuelTransport.WritePair(writer,ArmyEpoch,1,first,second);
+            data.Position=DuelTransport.CommandBytes-2*sizeof(int)-1;
+            writer.Write((byte)OrderFlags.Via);
+            data.Position=0;
+            try { _=DuelTransport.ReadCommand(reader); }
+            catch(InvalidDataException) { return; }
+            throw new InvalidOperationException("Packed pair admitted a shared turn");
         }
 
         private static void FormationFrames()
@@ -86,29 +672,63 @@ namespace Crossing
                 catch (EndOfStreamException) { return true; }
                 return false;
             }
-            int limit=RidgeArmyGesture.JournalMembers;
-            Require(RidgeArmyGesture.FrameLength(limit)>ushort.MaxValue-sizeof(int) &&
+            int limit=RidgeArmyGesture.MaximumMembers;
+            Require(limit==RidgeCapacity.Walkers && Refused(()=>RidgeArmyGesture.FrameLength(-1)) &&
                 Refused(()=>RidgeArmyGesture.FrameLength(limit+1)) &&
-                Refused(()=>MarchGroup(1,1,new int[RidgeArmyGesture.MaximumMembers+1],0,0)) &&
+                Refused(()=>MarchGroup(1,1,Enumerable.Range(1,limit+1).ToArray(),0,0)) &&
                 Refused(()=>MarchGroup(1,1,new[]{1,1},0,0)) &&
                 Refused(()=>MarchGroup(1,1,new[]{1},0,0,flags:OrderFlags.Exact)),
-                "Unrepresentable, duplicate or exact membership encoded");
-            var frame=MarchGroup(1,1,Enumerable.Range(1,RidgeArmyGesture.MaximumMembers).ToArray(),0,0);
-            Require(RidgeArmyGesture.TryDecode(frame,out var parsed) && parsed!=null &&
-                parsed.Members.Count==RidgeArmyGesture.MaximumMembers &&
-                !RidgeArmyGesture.TryDecode(frame.Append((byte)0).ToArray(),out _) &&
-                !RidgeArmyGesture.TryDecode(frame.Take(frame.Length-1).ToArray(),out _),
-                "Accepted truncated or oversized army frame");
-            using var bytes=new MemoryStream();
-            using var writer=new BinaryWriter(bytes);
-            Require(Refused(()=>RidgeArmyGesture.WriteJournal(writer,1,new byte[ushort.MaxValue+1])) &&
-                bytes.Length==0,"Journal length wrapped or partially written");
-            RidgeArmyGesture.WriteJournal(writer,1,frame);
-            bytes.SetLength(bytes.Length-1);
-            bytes.Position=0;
-            using var reader=new BinaryReader(bytes);
-            Require(Refused(()=>RidgeArmyGesture.ReadJournal(reader)),"Truncated journal replayed");
-            Console.WriteLine($"PASS checked army framing, journal width {limit} members, installed {parsed!.Members.Count}");
+                "Army membership ceiling, duplicate or exact order validation drifted");
+            // The 33 + 4N byte journal used to wrap between these two
+            // counts. Exercise both when admitted, and every profile's last slot.
+            foreach (int count in new[]{16_375,16_376,limit}.Where(n=>n<=limit).Distinct())
+            {
+                var ids=Enumerable.Range(1,count).ToArray();
+                var frame=MarchGroup(1,1,ids,0,0);
+                Require(RidgeArmyGesture.TryDecode(frame,out var parsed) && parsed!=null &&
+                    parsed.Members.SequenceEqual(ids) && frame.Length==RidgeArmyGesture.FrameLength(count) &&
+                    !RidgeArmyGesture.TryDecode(frame.Append((byte)0).ToArray(),out _) &&
+                    !RidgeArmyGesture.TryDecode(frame.Take(frame.Length-1).ToArray(),out _),
+                    "Incorrect, truncated or oversized army frame");
+                using var bytes=new MemoryStream();
+                using var writer=new BinaryWriter(bytes);
+                using var reader=new BinaryReader(bytes);
+                var invalid=(byte[])frame.Clone();
+                void ReplaceInt(byte[] data,int offset,int value)
+                {
+                    using var stream=new MemoryStream(data);
+                    stream.Position=offset;
+                    using var edit=new BinaryWriter(stream);
+                    edit.Write(value);
+                }
+                int at=RidgeArmyGesture.FrameLength(0)-sizeof(int);
+                ReplaceInt(invalid,at,-1);
+                Require(!RidgeArmyGesture.TryDecode(invalid,out _),"Negative membership accepted");
+                ReplaceInt(invalid,at,limit+1);
+                Require(Refused(()=>RidgeArmyGesture.WriteJournal(writer,1,invalid)) &&
+                    bytes.Length==0,"Oversize journal record partially written");
+                ReplaceInt(invalid,at,count);
+                ReplaceInt(invalid,0,ArmyEpoch);
+                Require(!RidgeArmyGesture.TryDecode(invalid,out _),"Unversioned army frame accepted");
+                RidgeArmyGesture.WriteJournal(writer,1,frame);
+                bytes.Position=0;
+                var entry=RidgeArmyGesture.ReadJournal(reader);
+                Require(entry.Tick==1 && entry.Frame.SequenceEqual(frame) && bytes.Position==bytes.Length,
+                    "Army journal changed membership or lost framing");
+                var damaged=bytes.ToArray();
+                ReplaceInt(damaged,2*sizeof(int),int.MaxValue);
+                using var bad=new BinaryReader(new MemoryStream(damaged));
+                Require(Refused(()=>RidgeArmyGesture.ReadJournal(bad)) &&
+                    bad.BaseStream.Position==3*sizeof(int),"Unbounded army journal read");
+                ReplaceInt(damaged,0,1);
+                bad.BaseStream.Position=0;
+                Require(Refused(()=>RidgeArmyGesture.ReadJournal(bad)) &&
+                    bad.BaseStream.Position==sizeof(int),"Unversioned journal accepted");
+                bytes.SetLength(bytes.Length-1);
+                bytes.Position=0;
+                Require(Refused(()=>RidgeArmyGesture.ReadJournal(reader)),"Truncated journal replayed");
+                Console.WriteLine($"PASS checked army framing, {count} members, {frame.Length} bytes");
+            }
         }
 
         private static void ArmyReceipts(DuelOrders queue,RidgeArmyGesture.Receipt receipt,DuelView report)
@@ -154,7 +774,7 @@ namespace Crossing
                 }));
                 return reply;
             }
-            RidgeArmyGesture.Receipt? Receive(byte[] frame,int budget=RidgeCapacity.Mobile) =>
+            RidgeArmyGesture.Receipt? Receive(byte[] frame,int budget=RidgeCapacity.Walkers) =>
                 Track(s=>s.Receive(frame,budget));
             bool Reset(int epoch,long through=0)
             {
@@ -195,7 +815,12 @@ namespace Crossing
             var stale=Frame(1,1);
             Require(Receive(stale)!=null,"New epoch lost member cache");
             var obsolete=Enumerable.Range(1_000_000,RidgeArmyGesture.MaximumMembers).ToArray();
-            Require(Receive(Frame(3,1,obsolete))!=null,"Missing unavailable group");
+            var large=Frame(3,1,obsolete);
+            var pending=Receive(large,RidgeCapacity.Mobile) ?? throw new InvalidOperationException("Missing unavailable group");
+            Require(!pending.Complete && Receive(large)==pending && pending.Outcomes.Count==RidgeCapacity.Mobile &&
+                Track(s=>s.Interrupt())==pending && pending.Complete && pending.Orders.Count==0 &&
+                pending.Outcomes.Select(o=>o.Unit).SequenceEqual(obsolete) && Receive(large)==pending,
+                "Full-roster retry lost the prefix or interrupted suffix");
             while (session.Through<=DuelOrders.Window+ids.Length)
                 Require(Receive(Frame(3,1))!=null,"Lost retry window progress");
             Require(Receive(stale)==null && Reset(ArmyEpoch+2,long.MaxValue-1) &&
@@ -277,12 +902,12 @@ namespace Crossing
                 "Membership enumeration changed bytes");
             using var journal=new MemoryStream();
             using var save=new BinaryWriter(journal);
-            long wire=0,work=0,pairs=0;
-            int repairs=0,growth=0,tick=game.Tick,movement=-1;
+            long wire=0,work=0,pairs=0,growth=0;
+            int repairs=0,tick=game.Tick,movement=-1;
             for (int n=0;n<packets.Length;n++)
             {
                 byte[] frame=packets[n];
-                int startBytes=history.CapturedBytes;
+                long startBytes=history.CapturedBytes;
                 var receipt=session.Receive(frame) ?? throw new InvalidOperationException("Gesture refused");
                 var other=blind.Receive(frame);
                 Require(other!=null && other.Orders.SequenceEqual(receipt.Orders) &&
@@ -318,14 +943,15 @@ namespace Crossing
                     var stale=MarchGroup(1+ids.Length,1,reduced,b.X,b.Y);
                     var duplicate=MarchGroup(1+ids.Length,2,new[]{ids[0],ids[1]},b.X,b.Y);
                     Buffer.BlockCopy(duplicate,duplicate.Length-8,duplicate,duplicate.Length-4,4);
-                    var wrongEpoch=(byte[])packets[1].Clone(); wrongEpoch[0]++;
+                    var wrongEpoch=RidgeArmyGesture.Encode(ArmyEpoch+1,1+ids.Length,1,1,Array.Empty<int>(),
+                        b.X,b.Y,2700,3000,2,OrderFlags.Direct|OrderFlags.Append);
                     Require(session.Receive(stale)==null && session.Receive(duplicate)==null &&
                         session.Receive(wrongEpoch)==null &&
                         session.Receive(MarchGroup(1,1,ids,b.X,b.Y))==null,
                         "Changed membership, retry bytes or stale connection accepted");
                 }
                 Require(inputs==history.InputCount && state.SequenceEqual(game.SaveState()),"Retry mutated history or match");
-                growth+=history.CapturedBytes-startBytes;
+                growth=checked(growth+history.CapturedBytes-startBytes);
                 work+=receipt.Plan.Probes; pairs+=receipt.Plan.Comparisons; repairs+=receipt.Plan.Displaced.Count;
                 // A coalesced socket write contains the same epoch, sequence
                 // and extended directive for every actor, with no delimiter.
@@ -382,8 +1008,8 @@ namespace Crossing
             var unchanged=Actor(split,0,ids[1]);
             Require(peer.State==unchanged.State && peer.TargetX==unchanged.TargetX && peer.TargetY==unchanged.TargetY &&
                 peer.Orders.SequenceEqual(unchanged.Orders),"Individual stop disturbed another member");
-            Require(history.InputCount*(RecordedMatch.InputBytes+DirectiveCodec.Size)==growth &&
-                history.InputCount*DuelTransport.CommandBytes==wire,"Input or wire accounting drift");
+            Require((long)history.InputCount*(RecordedMatch.InputBytes+DirectiveCodec.Size)==growth &&
+                (long)history.InputCount*DuelTransport.CommandBytes==wire,"Input or wire accounting drift");
             if (!staged) ArmySessions(start.Fork(tick),ids,a.X,a.Y);
             Console.WriteLine($"PASS army commands staged={staged} members={ids.Length} inputs={history.InputCount} "+
                 $"individualBytes={wire} coalescedBytes={wire} gestureBytes={string.Join(',',packets.Select(p=>p.Length))} "+

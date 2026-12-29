@@ -22,6 +22,10 @@ from test_watch import NATIVE, scene_log
 from test_watch_experiment import ROUTED_PLANTS
 
 
+SURVEY = dict(BoardCode='88888888', SurveyStamp='0123456789ABCDEF')
+OTHER_STAMP = '0123456689ABCDEE'  # Same label with different generated geometry.
+
+
 RUNTIME = ("GfxDevice: creating device client; kGfxThreadingModeClientWorkerNativeJobs\n"
            "Watch runtime backend=Mono device=Metal graphics=NativeGraphicsJobs workers=3\n" + BATCH + ROUTED_PLANTS)
 
@@ -40,6 +44,50 @@ class StopTests(unittest.TestCase):
 
     def ready(self, spec=None):
         return stops.prepare(spec or self.spec, self.source)
+
+    def test_private_follow_deltas_and_loss(self):
+        # Plans catch a missing seat, discontinuous acquisition or a hidden
+        # target before launch. Only the player has authoritative visibility.
+        enter = dict(name='command', camera='follow', actor='hq', cursor=self.cursor, action='seek')
+        move = dict(enter, name='below', action='hold', navigate=[22,-26,20], under=True)
+        tick = dict(self.cursor, tick=3, first=7, last=7, applied=7, inputs=0, actors={})
+        lost = dict(name='loss', camera='lost', cursor=tick, action='step')
+        def plan(*shots):
+            return self.ready(dict(version=1, shots=shots, expected=[s['name'] for s in shots]))
+        a,b,c = plan(enter,move,lost)['shots']
+        self.assertEqual((b['navigate'],c['lost']), ([22,-26,20],a['actor']))
+        for changes in (dict(under=True),dict(navigate=[1,0,0]),dict(cursor=dict(self.cursor,pov=-1))):
+            with self.subTest(changes=changes), self.assertRaises(ValueError):
+                plan(dict(enter,**changes))
+        for controls in ([0,0,181],[1,2],[True,0,0],[float('nan'),0,0]):
+            with self.assertRaisesRegex(ValueError, 'Follow controls'):
+                plan(enter,dict(move,navigate=controls))
+        for invalid in (dict(enter,camera='home'),dict(enter,camera='focus')):
+            with self.assertRaisesRegex(ValueError, 'changed subject'):
+                plan(invalid,move)
+        with self.assertRaisesRegex(ValueError,'loss requires'):
+            plan(enter,dict(lost,action='seek'))
+        with self.assertRaisesRegex(ValueError,'callback-free'):
+            self.ready(dict(version=1,shots=[enter],expected=['command'],draws=True))
+
+    def test_follow_rejects_retained_fade_and_stale_pick(self):
+        self.synthetic()
+        check = lambda r,s: stops.check_camera(r,s,stops.SIZE)
+        window = dict(x=0,y=0,z=10,w=.13)
+        shot = dict(camera='follow', actor=3, under=True)
+        row = dict(self.rows[0], camera='follow', focus=3, picked=3, aperture=window,
+                   roof='Continuous', eyeRoof='Patchy', eyeHeightMm=1400, canopyHeightMm=7000)
+        check(row,shot)
+        for bad in (dict(eyeHeightMm=7000), dict(roof='Open'), dict(eyeRoof='Open'),
+                    dict(focus=0), dict(picked=4), dict(aperture=dict(window,w=.9))):
+            with self.assertRaises(ValueError):
+                check(dict(row,**bad),shot)
+        hidden = dict(camera='lost',lost=3)
+        after = dict(row,camera='lost',picked=-1,focus=0,contacts=[],aperture=dict.fromkeys(window,0))
+        check(after,hidden)
+        for bad in (dict(contacts=[3]),dict(focus=3),dict(picked=3),dict(aperture=window)):
+            with self.assertRaises(ValueError):
+                check(dict(after,**bad),hidden)
 
     def test_actor_identity_does_not_attach_draw_callbacks(self):
         # A callback can exclude the renderer from the resident drawer and
@@ -151,7 +199,7 @@ class StopTests(unittest.TestCase):
     def test_staged_seat_inspection_requires_a_recorded_audience(self):
         def prepare(staged, audience):
             receipt = dict(cursor=self.cursor, Tick=2, Applied=6, fingerprint='f'*64,
-                           original=dict(Staged=staged, CanWatch=audience))
+                           original=dict(SURVEY, Staged=staged, CanWatch=audience))
             return self.ready(dict(self.spec, shots=[dict(self.shot, cursor=receipt)]))
 
         with self.assertRaisesRegex(ValueError, 'requires a recorded audience'):
@@ -162,12 +210,12 @@ class StopTests(unittest.TestCase):
     def test_staged_marker_requires_consistent_complete_receipts(self):
         self.assertNotIn('staged', self.ready())
         receipt = dict(cursor=self.cursor, Tick=2, Applied=6, fingerprint='f'*64,
-                       original=dict(Staged=True))
+                       original=dict(SURVEY, Staged=True))
         first = dict(self.shot, cursor=receipt)
         plan = dict(self.spec, shots=[first])
         self.assertIs(self.ready(plan)['staged'], True)
-        for item in (dict(self.cursor, original=dict(Staged=True)),
-                     dict(receipt, original=dict(Staged=1))):
+        for item in (dict(self.cursor, original=dict(SURVEY, Staged=True)),
+                     dict(receipt, original=dict(SURVEY, Staged=1))):
             with self.assertRaisesRegex(ValueError, 'provenance'):
                 self.ready(dict(self.spec, shots=[dict(first, cursor=item)]))
         second = dict(name='held', action='hold', cursor=self.cursor, camera='home')
@@ -199,7 +247,7 @@ class StopTests(unittest.TestCase):
 
     def test_only_the_requested_roster_perspectives_are_authorized(self):
         paired, maximum = stops.participant_limits()
-        original = dict(SeatCount=maximum, paired=False, CanWatch=True, participants=[
+        original = dict(SURVEY, SeatCount=maximum, paired=False, CanWatch=True, participants=[
             dict(Id=i, Bank=0) for i in range(maximum)])
         receipt = dict(cursor=dict(self.cursor, pov=maximum-1, actors={'hq':dict(
             self.cursor['actors']['hq'], seat=maximum-1)}), Tick=2, Applied=6, fingerprint='a'*64,
@@ -313,8 +361,8 @@ class StopTests(unittest.TestCase):
     def test_tune_uses_current_rules(self):
         self.synthetic()
         item = dict(self.shot,cursor=dict(Tick=2,Applied=6,cursor=dict(self.cursor),fingerprint='f'*64,
-                    original=dict(BoardCode='map',rate=30,rules='before'),
-                    observations=dict(Paused=True,ConfigRevision=1)))
+                    original=dict(SURVEY, rate=30,rules='before'),
+                    observations=dict(SURVEY, Paused=True,ConfigRevision=1)))
         plan = dict(self.spec,shots=[item])
         with self.assertRaisesRegex(stops.Inconclusive,'tuned rules'):
             self.ready(plan)
@@ -324,6 +372,46 @@ class StopTests(unittest.TestCase):
         stops.check_row(row,shot,item,row['plan'],self.source)
         with self.assertRaisesRegex(ValueError,'current rule'):
             stops.check_row(dict(row,rules='before'),shot,item,row['plan'],self.source)
+
+    def test_full_survey_is_bound_even_on_a_short_label_collision(self):
+        self.synthetic()
+        self.assertEqual(stops.survey_code(OTHER_STAMP), SURVEY['BoardCode'])
+        first = self.rows[0]
+        for bad in (None, 1, '01234567', '0123456789abcdef', '0123456789ABCDE0', OTHER_STAMP):
+            with self.subTest(stamp=bad), self.assertRaisesRegex(ValueError, 'survey'):
+                self.check([dict(first, surveyStamp=bad), *self.rows[1:]])
+        receipt = dict(Tick=2, Applied=6, fingerprint=first['authority'], cursor=self.cursor,
+                       original=dict(SURVEY, rate=30, rules='rules'), observations=dict(SURVEY, Paused=True))
+        item = dict(self.shot, cursor=receipt)
+        spec = dict(self.spec, shots=[item])
+        shot = self.ready(spec)['shots'][0]
+        stops.check_row(first, shot, item, first['plan'], self.source)
+        with self.assertRaisesRegex(ValueError, 'survey'):
+            stops.check_row(dict(first, surveyStamp=OTHER_STAMP), shot, item, first['plan'], self.source)
+        receipt['observations']['SurveyStamp'] = OTHER_STAMP
+        with self.assertRaisesRegex(ValueError, 'survey'):
+            self.ready(spec)
+        del receipt['original']['SurveyStamp']
+        with self.assertRaisesRegex(ValueError, 'survey'):
+            self.ready(spec)
+
+    def test_live_desk_needs_the_endpoint_geometry(self):
+        import watch_desk
+        endpoint = dict(cycle='0', endTick='2', applied='6', board=SURVEY['BoardCode'],
+                        surveyStamp=SURVEY['SurveyStamp'], rules='r', pov='0', staged='False',
+                        controller='Watch', seatHashes='a'*64)
+        polls = [dict(pollFrame='3', contacts='4', events='5', tick='2')]
+        row = dict(cycle=0, tick=2, poll=0, frame=3, build='b', contacts=4, events=5, applied=6,
+                   board=endpoint['board'], surveyStamp=endpoint['surveyStamp'], rules='r',
+                   pov=0, sight=1, control=1, width=1920, height=1080, calls=1, repaints=1, sent=0,
+                   decisions=0, sheet='Watch', profile='Balanced', packet='a'*64, audience=False,
+                   fog=True, submission=1, distance=10, fov=60, eye=dict(x=0,y=0,z=0),
+                   rotation=dict(x=0,y=0,z=0,w=1))
+        watch_desk._identity(row, 0, 2, endpoint, polls, 'b')
+        with self.assertRaisesRegex(ValueError, 'survey'):
+            watch_desk._identity(dict(row, surveyStamp=OTHER_STAMP), 0, 2, endpoint, polls, 'b')
+        with self.assertRaisesRegex(ValueError, 'survey'):
+            watch_desk._identity(row, 0, 2, dict(endpoint, surveyStamp=None), polls, 'b')
 
     def test_conflicting_old_arguments(self):
         from contextlib import redirect_stderr
@@ -368,7 +456,8 @@ class StopTests(unittest.TestCase):
                 draw.rectangle([x-20,y-30,x+20,y+30],fill='green')
             path=self.out/(name+'.png')
             image.save(path, compress_level=1)
-            row=dict(name=name,build='test',unity='test',gpu='test',quality='test',board='map',rules='rules',
+            row=dict(name=name,build='test',unity='test',gpu='test',quality='test',rules='rules',
+                     board=SURVEY['BoardCode'],surveyStamp=SURVEY['SurveyStamp'],
                      plan=identity['sequence'],sourceSha256=self.source,frameSha256=stops.sha(path.read_bytes()),
                      pixelsSha256=stops.sha(image.transpose(Image.Transpose.FLIP_TOP_BOTTOM).tobytes()),
                      tick=2,first=5,applied=6,last=7,pov=0,held=True,paused=True,audience=False,rate=30,

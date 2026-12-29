@@ -32,6 +32,28 @@ namespace Crossing
         internal void CheckClinicCuts(int seat,int id,int health) =>
             RidgeOpponent.CheckClinicCuts(this,seat,id,health);
         internal int RepairBuilds => controllerScratch.Single.Repair.Rebuilds;
+        // The AI keeps only the nearest defenders. Exercise a true
+        // report-sized shortlist and the first omitted guard against
+        // an independent full sort, including equal-distance ties.
+        internal static void CheckGuardShortlist()
+        {
+            int n=4*IndexedRoster;
+            var rows=Enumerable.Range(0,n).Select(i=>new Contact{Id=n-i,Kind=Hull.Patrol}).ToArray();
+            long Gap(int i) => (long)(i%IndexedRoster)*(i%IndexedRoster);
+            foreach(int limit in new[]{0,1,n/3,n})
+            {
+                var chosen=new GuardRank[limit];
+                int used=0;
+                for(int i=0;i<n;i++)
+                    GuardRank.Retain(chosen,ref used,rows,new GuardRank(i,Gap(i)));
+                var expected=Enumerable.Range(0,n).OrderBy(Gap).ThenBy(i=>rows[i].Id).ToArray();
+                if(used!=limit || !chosen.Select(c=>c.Rank).OrderBy(i=>i)
+                    .SequenceEqual(expected.Take(limit).OrderBy(i=>i)) ||
+                    limit<n && chosen.Any(c=>c.Rank==expected[limit]))
+                    throw new Exception($"Adaptive guard selection failed for {limit}/{n}");
+            }
+        }
+
         internal int AuditedAssignments(int seat)
         {
             RidgeOpponent.waveMembers=0;
@@ -261,15 +283,22 @@ namespace Crossing
 
             [ThreadStatic] internal static bool auditRoles;
             [ThreadStatic] internal static int waveMembers;
+            private static bool OnOwnBank(DuelView view,Contact actor)
+            {
+                var map=view.Layout;
+                var deck=map.UpstreamDeck;
+                int centre=deck.Contains(actor.X,actor.Y) ? (deck.X+deck.TX)/2 : map.MainCourse(actor.Y);
+                return Math.Sign(actor.X-centre)==(view.BankOf(view.Seat)==0 ? -1 : 1);
+            }
+
             static partial void CheckWave(DuelView view,Contact[] army,ReadOnlySpan<byte> roles,int screen,
-                bool threatened,(int X,int Y) fallback,Contact? site,bool incoming,bool advancing)
+                int reinforce,(int X,int Y) fallback,Contact? site,bool incoming,bool advancing)
             {
                 if(!auditRoles) return;
-                int bank=view.BankOf(view.Seat);
-                bool Here(Contact c) => HomeBank(bank,c.X);
+                bool Here(Contact c) => OnOwnBank(view,c);
                 bool Eligible(Contact c) => c.Kind==Hull.Patrol &&
                     (Here(c) || view.Layout.FreePlacement && site!=null && !Here(site));
-                if(threatened) screen=Math.Max(screen,Math.Min(screen+2,(army.Count(Eligible)+1)/2));
+                if(reinforce>0) screen=Math.Max(screen,Math.Min(screen+reinforce,(army.Count(Eligible)+1)/2));
                 var guards=army.Where(Eligible).OrderBy(c=>Distance(c,fallback.X,fallback.Y)).ThenBy(c=>c.Id)
                     .Take(screen).Select(c=>c.Id).ToHashSet();
                 for(int i=0;i<army.Length;i++)
@@ -323,11 +352,31 @@ namespace Crossing
                 int writes=columns.Repair.Added;
                 Check(true);
                 if(writes==0 || writes!=columns.Repair.Added) throw new Exception("Clinic pressure failed to warm");
+                // The last damaged rank can leave and return without shifting
+                // any other patient. Require the incremental update itself.
+                var tail=game.View(seat).Units.Last(c=>c.Seat==seat && c.Health<c.Maximum);
+                int builds=columns.Repair.Rebuilds;
+                game.DamagePost(tail.Id,tail.Maximum);
+                Check(tail.Id!=id);
+                if(columns.Repair.Removed!=1 || columns.Repair.Added!=writes || columns.Repair.Rebuilds!=builds)
+                    throw new Exception("Healing the last patient did not remove exactly one repair entry");
+                game.DamagePost(tail.Id,tail.Health);
+                Check(true);
+                if(columns.Repair.Removed!=1 || columns.Repair.Added!=writes+1 || columns.Repair.Rebuilds!=builds)
+                    throw new Exception("Injuring the last patient did not restore exactly one repair entry");
+
+                // Healing the operator shifts later ranks. Widely spaced
+                // workers can warrant a full rebuild instead of individual
+                // erases. Either path must remove the only reachable patient.
+                int removed=columns.Repair.Removed;
                 game.DamagePost(id,health);
                 Check(false);
+                if(columns.Repair.Removed==removed && columns.Repair.Rebuilds==builds)
+                    throw new Exception("Healing the operator retained a stale repair entry");
+                writes=columns.Repair.Added;
                 game.DamagePost(id,health-1);
                 Check(true);
-                if(columns.Repair.Removed==0 || columns.Repair.Added==writes)
+                if(columns.Repair.Added==writes)
                     throw new Exception("Interrupted clinic never changed patient membership");
             }
 
@@ -665,7 +714,7 @@ namespace Crossing
 
             internal static void CheckRoundedAlerts(DuelView view,Contact a,Contact b)
             {
-                if(!view.Layout.FreePlacement || HomeBank(view.BankOf(view.Seat),b.X) ||
+                if(!view.Layout.FreePlacement || OnOwnBank(view,b) ||
                     CombatGap(a,b)>Squared(AlertRange))
                     throw new Exception("Missing rotated base alert control");
                 using var plan=new Decision(view,(_,_)=>false);
@@ -677,7 +726,7 @@ namespace Crossing
             internal static void CheckAlertReport(DuelView view)
             {
                 using var plan=new Decision(view,(_,_)=>false);
-                bool home(Contact c) => HomeBank(view.BankOf(view.Seat),c.X);
+                bool home(Contact c) => OnOwnBank(view,c);
                 bool near(Contact a,Contact b) => CombatGap(a,b)<=Squared(AlertRange);
                 bool free=view.Layout.FreePlacement;
                 bool raid=plan.Guns.Any(c=>home(c) && !RidgeStats.Marine(c.Kind) ||
@@ -1089,56 +1138,83 @@ namespace Crossing
         // legal service orders, then let fresh controllers choose the shift.
         private static void ClinicAssignments()
         {
-            const int seat=0;
+            const int seat=0, operators=3;
             int n=Duel.IndexedRoster;
-            var cfg=CapacityRules(("capacity",n+RidgeCapacity.InitialMobile*2),
+            var cfg=CapacityRules(("capacity",n+RidgeCapacity.OpeningMobiles(RidgeConfig.Standard)+operators),
                 ("thinkTicks",RidgeConfig.Setting(GridField("thinkTicks")).Min),
                 ("repairTicks",RidgeConfig.Setting(GridField("repairTicks")).Min),
                 ("basePower",RidgeConfig.Setting(GridField("basePower")).Max));
             var game=CapacityGame(cfg,solo:false);
             CapacityStart(game);
-            var ground=game.View(seat).Layout;
-            System.Collections.Generic.IEnumerable<(int X,int Y)> Points(int direction,int gap)
-            {
-                for(int offset=2*cfg.RelaySight;offset<ground.Margin-gap;offset+=gap)
-                for(int y=ground.Top+gap;y<ground.Bottom-gap;y+=gap)
-                    yield return (RidgeLayout.OriginX+direction*offset,y);
-            }
-            int last=0,operatorId=0;
-            var terrain=ground;
+            var hq=Own(game,seat,Hull.Base);
+            int last=0,operatorId=0,bank=game.BankOf(seat);
+            var view=game.View(seat);
+            // Search the HQ's connected mainland nearest first. Three staffed
+            // foundations need not fit within a few relay radii of the HQ.
+            int Distance((int X,int Y) p)=>Math.Max(Math.Abs(p.X-hq.X),Math.Abs(p.Y-hq.Y));
+            var points=view.Layout.MainlandSites(bank).OrderBy(Distance).ToArray();
             // Two quiet full passes precede the active clinic. Require
             // non-overlapping service areas and free operator access.
+            var size=game.Scale.Site(Hull.Clinic);
+            int reach=cfg.RelaySight+game.Scale.Radius(Hull.Worker);
             var sites=new System.Collections.Generic.List<(int X,int Y)>();
-            foreach(var point in Points(-1,RidgeSite.Access))
+            foreach(var point in points)
             {
-                if(sites.Any(p=>Math.Abs(p.X-point.X)<3*cfg.RelaySight && Math.Abs(p.Y-point.Y)<3*cfg.RelaySight))
+                if(Distance(point)<2*cfg.RelaySight ||
+                    sites.Any(p=>Math.Abs(p.X-point.X)<=2*(size.HalfX+reach) &&
+                        Math.Abs(p.Y-point.Y)<=2*(size.HalfY+reach)))
                     continue;
-                var lot=new RidgeSite(0,seat,Hull.Clinic,point.X,point.Y,scale:game.Scale);
-                var stand=lot.Approach(0);
-                if(!terrain.Fits(lot) || !game.OpenProjectStand(Hull.Worker,stand.X,stand.Y)) continue;
-                last=game.StageScaleActor(seat,Hull.Clinic,point);
-                operatorId=game.StageLandmarkActor(seat,Hull.Worker,stand.X,stand.Y);
-                CivicAction(game,seat,last,FieldOp.Service,operatorId);
-                sites.Add(point);
-                terrain=game.View(seat).Layout;
-                if(sites.Count==3) break;
+                var lot=new RidgeSite(0,seat,Hull.Clinic,point.X,point.Y,scale:game.Scale,bank:bank);
+                if(!view.Layout.Fits(lot) || RidgeSiting.InUse(view,lot,-1)) continue;
+                foreach(var stand in lot.WorkFrontage(view.Layout))
+                {
+                    if(!game.OpenProjectStand(Hull.Worker,stand.X,stand.Y) ||
+                        !RidgeActions.CivicReach(view.Layout,lot.Kind,lot.X,lot.Y,Hull.Worker,stand.X,stand.Y,cfg.RelaySight))
+                        continue;
+                    last=game.StageScaleActor(seat,Hull.Clinic,point);
+                    operatorId=game.StageLandmarkActor(seat,Hull.Worker,stand.X,stand.Y);
+                    CivicAction(game,seat,last,FieldOp.Service,operatorId);
+                    sites.Add(point);
+                    view=game.View(seat);
+                    break;
+                }
+                if(sites.Count==operators) break;
             }
+            Require(sites.Count==operators,$"Clinic foundations with access on {view.Layout.Code}: {sites.Count}/{operators}");
             Advance(game,cfg.ThinkTicks);
-            var clinics=game.View(seat).Units.Where(c=>c.Seat==seat && c.Kind==Hull.Clinic).ToArray();
-            Require(cfg.PlanDue(game.Tick) && clinics.Length==3 &&
-                clinics.All(c=>c.Detail.Deployed && c.Detail.Mode==FieldOp.Treat),"Clinic operators did not settle");
-            int step=game.Scale.Gap(Hull.Worker,Hull.Worker)+RidgeLayout.Clearance;
+            view=game.View(seat);
+            var clinics=view.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Clinic).ToArray();
+            Require(cfg.PlanDue(game.Tick) && clinics.Length==operators,$"Clinic plan tick {game.Tick}, sites {clinics.Length}");
+            foreach(var clinic in clinics)
+                Require(clinic.Detail.Deployed && clinic.Detail.Mode==FieldOp.Treat && !clinic.Detail.Offline &&
+                    view.ReportedContact(clinic.Detail.Target)?.Detail.Target==clinic.Id,
+                    $"Clinic {clinic.Id} mode={clinic.Detail.Mode}, operator={clinic.Detail.Target}, " +
+                    $"deployed={clinic.Detail.Deployed}, power={view.PowerUsed}/{view.PowerSupply}");
             int health=Actor(game,seat,operatorId).Maximum;
             int remote=0;
-            foreach(var p in Points(1,step))
+            bool Reaches(Contact clinic,int x,int y) => RidgeActions.CivicReach(view.Layout,
+                clinic.Kind,clinic.X,clinic.Y,Hull.Worker,x,y,cfg.RelaySight);
+            foreach(var p in points)
             {
-                if(!game.OpenProjectStand(Hull.Worker,p.X,p.Y)) continue;
+                int goal=p.X+RidgeLayout.Clearance;
+                if(clinics.Any(c=>Reaches(c,p.X,p.Y)) || !game.OpenProjectStand(Hull.Worker,p.X,p.Y) ||
+                    !game.OpenProjectStand(Hull.Worker,goal,p.Y) ||
+                    !RidgeConvoy.Clear(view.Layout,Hull.Worker,p.X,p.Y,goal,p.Y)) continue;
                 int id=game.StageLandmarkActor(seat,Hull.Worker,p.X,p.Y);
+                // A direct march reserves the worker for its own orders. The
+                // patient still participates in both complete repair scans.
+                Scenario.Order(game,seat,new Directive(Maneuver.March,id,goal,p.Y,flags:OrderFlags.Direct|OrderFlags.Exact));
                 game.DamagePost(id,health-1);
                 if(++remote==n) break;
             }
-            Require(remote==n,"Incomplete remote patient cohort");
+            Require(remote==n,$"Local clinic cohort on {view.Layout.Code}: {remote}/{n}");
             game.DamagePost(operatorId,health-1);
+            var patients=game.View(seat).Units.Where(c=>c.Seat==seat && c.Health<c.Maximum).ToArray();
+            Require(patients.Length==n+1 && patients.All(c=>c.Kind==Hull.Worker && c.BuildTicks==0 &&
+                c.Crew.Members>=CrewInfo.Complement(c.Kind) && (c.Id==operatorId ||
+                c.State==Work.Move && (c.Flags&OrderFlags.Direct)!=0)) &&
+                clinics.All(clinic=>patients.All(p=>Reaches(clinic,p.X,p.Y)==(clinic.Id==last && p.Id==operatorId))),
+                "Expected two quiet clinics and one injured operator in reach of the last clinic alone");
             using var setup=Scenario.Record(game);
             var source=setup.Capture();
             source.Verify();
@@ -1162,6 +1238,7 @@ namespace Crossing
 
         internal static void RidgeDecisionChecks()
         {
+            Duel.CheckGuardShortlist();
             ClinicAssignments();
             PressurePrivacy();
             PressureOrders();

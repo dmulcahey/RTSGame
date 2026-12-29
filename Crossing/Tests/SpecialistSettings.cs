@@ -25,7 +25,7 @@ namespace Crossing
                 catalogue.PropertyType == typeof(ReadOnlySpan<RidgeDesign>), "Writable installed specialist catalogue");
             var stock = RidgeConfig.Standard;
             var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
-            Require(RidgeConfig.Version == 17 && fields.Length == 296 && fields.Count(f => f.Live) == 286 &&
+            Require(RidgeConfig.Version == 19 && fields.Length == 302 && fields.Count(f => f.Live) == 292 &&
                 fields.Count(f => f.Role.HasValue) == 144 && fields.Select(f => f.Key).Distinct().Count() == fields.Length &&
                 RidgeDesigns.All.Length == 17, "Unexpected Ridge specialist catalogue");
             Require(RidgeScope.Pack(-1, 0) < 0 && RidgeScope.Pack(fields.Length, 0) < 0 &&
@@ -80,13 +80,32 @@ namespace Crossing
                 Check(role + ".alloy", design.Alloy, c => c.Price(role), RidgeStat.Alloy, role, side);
                 Check(role + ".rare", design.Rare, c => c.RareCost(role), RidgeStat.Rare, role, side);
                 Check(role + ".ticks", design.Ticks, c => c.Duration(role), RidgeStat.Duration, role, side);
-                Check(role + ".limit", design.Limit > 0 ? RidgeCapacity.Sites : 0, c => c.BuildingLimit(role), RidgeStat.BuildingLimit, role, side);
+                Check(role + ".limit", design.Limit > 0 ? RidgeConfig.InitialSites : 0, c => c.BuildingLimit(role), RidgeStat.BuildingLimit, role, side);
                 Check(role + ".speedMm", design.Speed, c => c.Speed(role, side), RidgeStat.Speed, role, side);
                 Check(role + ".damage", design.Damage, c => c.Damage(role), RidgeStat.Damage, role, side);
                 Check(role + ".rangeMm", design.Range, c => c.Range(role), RidgeStat.Range, role, side);
                 Check(role + ".periodTicks", design.Period, c => c.Period(role), RidgeStat.Period, role, side);
             }
-            Require(next == fields.Length - 1 && fields[next].Key == "reactionTicks", "Unbound specialist rule");
+            Require(fields[next++].Key == "reactionTicks", "Missing home patrol interval");
+            // These shared rules occupy the end of the compact preset. Hold
+            // their public units and accepted steps independently of the UI.
+            var shared = new (string key, int initial, int min, int max, int step, string unit, Func<RidgeConfig,int> read)[]
+            {
+                ("shotRevealTicks", Duel.Rate, 1, BattleEvent.RetentionTicks, 1, " t", c => c.ShotRevealTicks),
+                ("patchySight", 75, 10, 95, 5, "%", c => c.PatchySight),
+                ("engineHearing", 13000, 2000, 24000, 500, " mm", c => c.EngineHearing),
+                ("cutHearing", 16000, 2000, 30000, 500, " mm", c => c.CutHearing),
+                ("siteLimit", RidgeConfig.InitialSites, 1, RidgeCapacity.Sites, 1, "", c => c.SiteLimit),
+                ("frontierReserve", 150, 0, 200, 5, "%", c => c.FrontierReserve)
+            };
+            foreach (var rule in shared)
+            {
+                var field = fields[next];
+                Require((field.Min,field.Max,field.Step,field.Suffix) == (rule.min,rule.max,rule.step,rule.unit),
+                    $"Shared rule bounds or units changed for {rule.key}");
+                Check(rule.key, rule.initial, rule.read);
+            }
+            Require(next == fields.Length, "Unbound Ridge rule");
             foreach (var side in new[] { Side.Custodians, Side.FarShore })
             {
                 var limits = fields.Where(f => f.Stat == RidgeStat.BuildingLimit && f.Faction == side);
@@ -113,6 +132,22 @@ namespace Crossing
             d.Step();
             Order(d, 0, Maneuver.Pause, 1);
             int tick = d.Tick;
+            foreach (var rule in shared)
+            {
+                int index = GridField(rule.key);
+                int revision = d.ConfigRevision;
+                bool Tune(int value) => d.Apply(0, new Directive(Maneuver.Tune, index, value, revision));
+                Require(!Tune(rule.min - 1) && !Tune(rule.max + 1) && (rule.step == 1 || !Tune(rule.min + 1)) &&
+                    !d.Apply(1, new Directive(Maneuver.Tune, index, rule.min, revision)) &&
+                    d.ConfigRevision == revision && rule.read(d.Config) == rule.initial,
+                    $"Unauthorized or invalid {rule.key} changed the match");
+                Adjust(d, index, rule.min);
+                Require(!Tune(rule.max) && rule.read(d.Config) == rule.min, $"Stale edit accepted for {rule.key}");
+                Adjust(d, index, rule.max);
+                Require(rule.read(ShelterPacket(d, 0).Config) == rule.max, $"Lost {rule.key} at the wire boundary");
+                Adjust(d, index, rule.initial);
+            }
+            Require(d.Config.Equals(stock) && d.Tick == tick, "Paused settings edits leaked");
             Adjust(d, 255, 600);
             FutureTerm(d, "Ward.speedMm", 1400);
             FutureTerm(d, "Mover.speedMm", 900);
@@ -132,7 +167,7 @@ namespace Crossing
                 "Personal specialist edit leaked or mismatched directive succeeded");
             Adjust(d, hp, stock[hp]);
             Require(Actor(d, 0, id).Maximum == stock[hp] && d.Tick == tick, "Paused specialist reset");
-            Console.WriteLine("PASS Ridge 17 specialists, 77 fields, indexed edits, scoped profiles and support limits");
+            Console.WriteLine("PASS Ridge 17 specialists, 77 specialist fields, 4 reconnaissance controls, site and expansion rules, scoped edits and support limits");
         }
     }
 }

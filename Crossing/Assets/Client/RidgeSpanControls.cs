@@ -28,7 +28,7 @@ namespace Crossing
             for (int i=0;i<v.Passages.Length;i++)
             {
                 var p=v.Passages[i];
-                if (!v.Layout.FreePlacement || i<2 || p.Built || p.Builder>0 || (used&(1<<i))!=0)
+                if ((!v.Layout.FreePlacement && i<=RidgeMap.NorthSite) || !NewSpan(i) || p.Built || p.Builder>0 || (used&(1<<i))!=0)
                     rows.Add(i);
             }
             if (v.Layout.FreePlacement)
@@ -102,9 +102,10 @@ namespace Crossing
                 if (distance<0 || distance>(ridge.Borrowed?.Far ?? ridge.Lens.farClipPlane)) continue;
                 var hit=ValleyScene.RayPoint(ray, distance);
                 int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
+                float dx=hit.x*1000-(map.SpanX(crossing)-RidgeLayout.OriginX);
                 if (at<reach.Min || at>reach.Max || map.DeckHeight(at)!=level ||
-                    Mathf.Abs(hit.x)*1000>RidgeLayout.Bank+RidgeMap.BridgeHalfWidth) continue;
-                bank=hit.x<0 ? 0 : 1;
+                    Mathf.Abs(dx)>map.SpanHalfLength(crossing)+RidgeMap.BridgeHalfWidth) continue;
+                bank=dx<0 ? 0 : 1;
                 y=at;
                 return true;
             }

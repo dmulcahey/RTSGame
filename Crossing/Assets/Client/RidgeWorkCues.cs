@@ -146,7 +146,7 @@ namespace Crossing
         {
             int node=old.NodeId;
             if (node!=u.NodeId || !before.Observed(node) || !view.Observed(node) ||
-                !RidgeSelection.KnownNode(before,node) || !RidgeSelection.KnownNode(view,node) ||
+                !before.KnownSeam(node) || !view.KnownSeam(node) ||
                 view.Remaining[node]<0 || before.Remaining[node]-view.Remaining[node]<u.Cargo) return;
             bool rare=RidgeLayout.IsRare(view.Layout.Site(node).Type);
             if (rare!=(u.CargoKind==1)) return;
@@ -180,7 +180,7 @@ namespace Crossing
             }
             int node=u.NodeId;
             if (u.State!=Work.Gather || old.NodeId!=node || !view.Observed(node) || !before.Observed(node) ||
-                !RidgeSelection.KnownNode(view,node) || !RidgeSelection.KnownNode(before,node) ||
+                !view.KnownSeam(node) || !before.KnownSeam(node) ||
                 view.Remaining[node]<=0 || before.Remaining[node]<=0) return;
             bool rare=RidgeLayout.IsRare(view.Layout.Site(node).Type);
             Vector3? at;
@@ -237,7 +237,7 @@ namespace Crossing
                     for (int i=0;i<RidgeSite.Faces;i++) if (site.Approach(i)==at) return true;
                 return false;
             }
-            if (!receipt && host.Bay!=0 && host.Bay<=RidgeSite.ExitCount)
+            if (!receipt && host.Bay==RidgeFabrication.Assembly)
                 return RidgeFabrication.Location(host)==at;
             int doors=map.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount;
             for (int i=0;i<doors;i++)

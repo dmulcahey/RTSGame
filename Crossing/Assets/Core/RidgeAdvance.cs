@@ -93,13 +93,39 @@ namespace Crossing
         public static bool CanTrain(DuelView v,Hull producer,Hull kind) =>
             Train(v.Config, v.Siege, producer, kind);
 
-        // Report exclusions before starting. A live match can still have
-        // grandfathered orders, so the actual order uses its current sites.
+        // Reserve the founding HQ and one laboratory, then use the remaining
+        // site allowance for the larger source first. Only these two kinds
+        // supply compute in GridBudgetFor. A depot alone covers StudyPower
+        // across its legal range. This is a rules ceiling, not current output.
+        private static int StudyCeiling(RidgeConfig c,int heldBases=1,int heldDepots=0)
+        {
+            int slots=Math.Max(c.SiteLimit,heldBases+heldDepots);
+            int labs=Math.Max(1,heldDepots);
+            if (slots<heldBases+labs) return -1;
+            int spare=slots-heldBases-labs;
+            int moreBases=Math.Max(0,c.BuildingLimit(Hull.Base)-heldBases);
+            int moreLabs=Math.Max(0,c.BuildingLimit(Hull.Depot)-labs);
+            int bases=c.BaseCompute>c.DepotCompute ? Math.Min(spare,moreBases) :
+                Math.Min(moreBases,Math.Max(0,spare-moreLabs));
+            int depots=Math.Min(spare-bases,moreLabs);
+            return checked((heldBases+bases)*c.BaseCompute+(labs+depots)*c.DepotCompute);
+        }
+
+        public static string StudySetupIssue(RidgeConfig c)
+        {
+            if (!c.Progression) return "";
+            int ceiling=StudyCeiling(c);
+            if (ceiling<0) return "Research needs sites for an HQ and a depot";
+            return ceiling<c.StudyCompute ? $"Research needs {c.StudyCompute} compute · rules allow {ceiling}" : "";
+        }
+
+        // Report exclusions before starting. Live changes preserve paid work.
         public static string SetupExclusions(RidgeConfig config)
         {
             string text = "";
             void Add(string name) => text += (text.Length == 0 ? "" : " · ") + name;
             if (!config.Progression) Add("Research");
+            else if (StudySetupIssue(config) is { Length: >0 } issue) Add(issue);
             else if (config.BuildingLimit(Hull.Depot) < 2) Add("Depot links");
             var support = new RidgeDesigns.Support();
             foreach (var design in RidgeDesigns.All)
@@ -153,6 +179,12 @@ namespace Crossing
             if (project>=3 && doctrine==0) return "Choose a doctrine";
             if (project==Network && !v.NetworkReady) return NetworkRequirement(v);
             if (producer.HasJobs) return "Finish recruitment";
+            // Solo can deliberately lower limits during play. Count retained
+            // buildings, foundations and paid dispatches before refusing a new
+            // project. A recoverable shortage still allows a held ticket.
+            if (StudyCeiling(c)<c.StudyCompute &&
+                StudyCeiling(c,RidgeSiting.Count(v,Hull.Base),RidgeSiting.Count(v,Hull.Depot))<c.StudyCompute)
+                return StudySetupIssue(c);
             if (v.Delivered<c.RequiredAlloy(project) || v.DeliveredRare<c.RequiredRare(project))
                 return $"Deliver {c.RequiredAlloy(project)} alloy and {c.RequiredRare(project)} rare";
             if (alloy<c.ProjectAlloy(project) || rare<c.ProjectRare(project))

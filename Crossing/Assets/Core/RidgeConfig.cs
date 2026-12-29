@@ -58,7 +58,7 @@ namespace Crossing
         // A side's building allowance belongs to the rules, never to an
         // individual actor or a future trainee's quoted stats.
         internal RidgeSetting(Hull building, string key, string label)
-            : this("Buildings", key, label, RidgeCapacity.Sites, 1, RidgeCapacity.Sites, 1, "")
+            : this("Buildings", key, label, RidgeConfig.InitialSites, 1, RidgeCapacity.Sites, 1, "")
         {
             Role = building;
             Stat = RidgeStat.BuildingLimit;
@@ -74,11 +74,12 @@ namespace Crossing
         }
 
         internal RidgeSetting AtScale(RidgeCapacityProfile profile) => Stat == RidgeStat.BuildingLimit
-            ? new RidgeSetting(this, profile.Sites)
+            ? new RidgeSetting(this, profile.Sites, Initial)
             : Key switch
             {
                 "capacity" => new RidgeSetting(this, profile.Mobile, RidgeCapacity.InitialMobile),
                 "queueLimit" => new RidgeSetting(this, profile.Queue, RidgeCapacity.InitialMobile),
+                "siteLimit" => new RidgeSetting(this, profile.Sites, Initial),
                 "outerLimit" => new RidgeSetting(this, RidgeCapacity.Outer),
                 _ => this
             };
@@ -143,7 +144,9 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 17, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 19, CoverIndex=106;
+        // Aggregate and per-kind host defaults stay fixed when site storage grows.
+        public const int InitialSites = 64;
         public static int Count => settings.Length;
         public const int MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
         public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Banks;
@@ -403,7 +406,7 @@ namespace Crossing
                 rows.Add(TimeField(label, role, group));
                 if (design.Limit > 0)
                     rows.Add(new RidgeSetting(role, RidgeStat.BuildingLimit, group, "limit",
-                        label + " limit", RidgeCapacity.Sites, 1, RidgeCapacity.Sites, 1, ""));
+                        label + " limit", InitialSites, 1, RidgeCapacity.Sites, 1, ""));
                 if (design.Speed > 0) rows.Add(SpeedField(label, role, group));
                 if (design.Damage > 0)
                 {
@@ -413,6 +416,17 @@ namespace Crossing
                 }
             }
             rows.Add(new RidgeSetting("Solo opponent", "reactionTicks", "Home patrol reaction", 0, 0, 300, 15, " t"));
+            // One simulation second by default, up to the existing event history.
+            // Duration is quoted on discharge. The optical and bearing limits
+            // are consulted again on the next seat projection.
+            rows.Add(new RidgeSetting("Reconnaissance", "shotRevealTicks", "Firing exposure", Duel.Rate, 1, BattleEvent.RetentionTicks, 1, " t"));
+            rows.Add(new RidgeSetting("Reconnaissance", "patchySight", "Sight through patchy canopy", 75, 10, 95, 5, "%"));
+            rows.Add(new RidgeSetting("Reconnaissance", "engineHearing", "Moving engine bearing", 13000, 2000, 24000, 500, " mm"));
+            rows.Add(new RidgeSetting("Reconnaissance", "cutHearing", "Cutting bearing", 16000, 2000, 30000, 500, " mm"));
+            // One site per occupied building or reserved foundation. Independent
+            // of individual building limits, the mobile roster and storage.
+            rows.Add(new RidgeSetting("Buildings", "siteLimit", "Sites per side", InitialSites, 1, RidgeCapacity.Sites, 1, ""));
+            rows.Add(new RidgeSetting("Deposits", "frontierReserve", "Expansion reserve", 150, 0, 200, 5, "%"));
             foreach (var row in rows)
                 if (!row.Accepts(row.Initial))
                     throw new InvalidOperationException($"Invalid design value for {row.Key}.");
@@ -561,6 +575,12 @@ namespace Crossing
             internal static readonly int RainSight = byKey["rainSight"];
             internal static readonly int CloseDetect = byKey["closeDetect"];
             internal static readonly int ScanRadius = byKey["scanRadius"];
+            internal static readonly int ShotRevealTicks = byKey["shotRevealTicks"];
+            internal static readonly int PatchySight = byKey["patchySight"];
+            internal static readonly int EngineHearing = byKey["engineHearing"];
+            internal static readonly int CutHearing = byKey["cutHearing"];
+            internal static readonly int SiteLimit = byKey["siteLimit"];
+            internal static readonly int FrontierReserve = byKey["frontierReserve"];
             internal static readonly int JamRadius = byKey["jamRadius"];
             internal static readonly int EdgeDepth = byKey["edgeDepth"];
             internal static readonly int TreeHealth = byKey["treeHealth"];
@@ -688,6 +708,11 @@ namespace Crossing
         public int RainSight => values[Slot.RainSight];
         public int CloseDetect => values[Slot.CloseDetect];
         public int ScanRadius => values[Slot.ScanRadius];
+        public int ShotRevealTicks => values[Slot.ShotRevealTicks];
+        public int PatchySight => values[Slot.PatchySight];
+        public int EngineHearing => values[Slot.EngineHearing];
+        public int CutHearing => values[Slot.CutHearing];
+        public int SiteLimit => values[Slot.SiteLimit];
         public int JamRadius => values[Slot.JamRadius];
         public int EdgeDepth => values[Slot.EdgeDepth];
         public int TreeHealth => values[Slot.TreeHealth];
@@ -728,9 +753,10 @@ namespace Crossing
         public int Refine(bool rare,int raw,ref int fraction)
         {
             if ((uint)fraction>=100 || raw<0) throw new ArgumentOutOfRangeException();
-            int hundredths=checked(raw*RecoveryRate(rare)+fraction);
-            fraction=hundredths%100;
-            return hundredths/100;
+            long hundredths=checked((long)raw*RecoveryRate(rare)+fraction);
+            int credit=checked((int)(hundredths/100));
+            fraction=(int)(hundredths%100);
+            return credit;
         }
         public int FerryCapacity => values[Slot.FerryCapacity];
         public int FellTicks => values[Slot.FellTicks];
@@ -984,7 +1010,8 @@ namespace Crossing
             text.AppendLine("# Each accepted order locks its fee, training and deployment. Cancel before exit to recover payment.");
             text.AppendLine("# Bridge jobs reserve alloy on dispatch. Stop before arrival for a refund. Assembly and evacuation use their original quotes.");
             text.AppendLine("# outerLimit is shared across the map. Middle is separate. Lower limits preserve paid work, footings and repairs.");
-            text.AppendLine($"# Each side can hold {RidgeCapacity.Sites} building sites in total. Setting a type to that value removes its separate restriction.");
+            text.AppendLine($"# siteLimit allows up to {RidgeCapacity.Sites} sites per side. Existing buildings and paid reservations survive a reduction.");
+            text.AppendLine("# Each new building must also fit its type limit. Mobile crews and building sites have separate allowances.");
             text.AppendLine($"# Each side starts with a limit of {RidgeCapacity.InitialMobile} mobile crews, including paid jobs and garrisons. The maximum is {RidgeCapacity.Mobile}.");
             text.AppendLine("# Salvage is the share of a destroyed enemy guard or heavy available for worker recovery.");
             text.AppendLine("# Renewal adds one raw unit per active depleted land deposit per interval. Zero disables it. Shoals never renew.");
@@ -999,6 +1026,8 @@ namespace Crossing
             text.AppendLine("# Both sides start with a lead and HQ plus the chosen workers and guards.");
             text.AppendLine("# Solo AI plans on tick 1 and then every thinkTicks ticks.");
             text.AppendLine("# reactionTicks sets the home patrol response interval from tick 1. Zero follows planning. Automatic fire is unchanged.");
+            text.AppendLine("# shotRevealTicks is quoted per discharge. patchySight scales optical range from above patchy crowns.");
+            text.AppendLine("# engineHearing and cutHearing set bearing ranges in mm. A bearing alone never identifies a target.");
             text.AppendLine("# Its normal attack threshold counts armed mobiles. Without a heavy it asks for two more.");
             text.AppendLine("# Counterplay applies once on firing. Only completed depots can train heavies when heavyYard is on.");
             text.AppendLine("# With progression on, study one doctrine at a depot, then unlock siege to train heavies.");
@@ -1006,7 +1035,9 @@ namespace Crossing
             text.AppendLine("# A veteran can earn two ranks. Research and experience last for this match only.");
             text.AppendLine("# Home always has alloy. Expansion counts are per bank. A single zone uses 0 surveyed, 1 inland or 2 crossing.");
             text.AppendLine("# Turning a site off releases empty workers. Loads in transit still arrive. Restoring a site never resets mined stock.");
-            text.AppendLine("# Deposit sizes are total raw budgets. Changes subtract all ore already mined. Density only changes availability.");
+            text.AppendLine("# Home stock is absolute. Expansion and sea amounts are raw bases and weights for a finite additional reserve.");
+            text.AppendLine("# frontierReserve is a percentage of each seat's mobile and site allowances at their mean catalogue costs.");
+            text.AppendLine("# Costs, limits and deposit edits recalculate that raw reserve less ore already mined. Density only changes availability.");
             text.AppendLine("# Population and queue limits govern new orders. Paid research keeps the original duration and refund.");
             text.AppendLine("# Building limits count paid orders, foundations and completed sites per side. Lower limits block new orders only.");
             text.AppendLine("# Coastal stocks are per site. Skimmer pickups use gather and yield percentages. Felling time is per grove.");
@@ -1216,8 +1247,8 @@ namespace Crossing
                 Period=(Basis(RidgeStat.Period)*100+rules.FireRatePercent/2)/rules.FireRatePercent;
                 custodialSpeed=Scale(rules.BaseStat(role,RidgeStat.Speed,Side.Custodians),rules.SpeedPercent);
                 farSpeed=Scale(rules.BaseStat(role,RidgeStat.Speed,Side.FarShore),rules.SpeedPercent);
-                Price=Scale(Basis(RidgeStat.Alloy),rules.CostPercent);
-                Rare=Scale(Basis(RidgeStat.Rare),rules.CostPercent);
+                Price=rules.QuotedCost(role,false);
+                Rare=rules.QuotedCost(role,true);
                 Duration=Scale(Basis(RidgeStat.Duration),RidgeStats.Mobile(role) ? rules.TrainPercent : rules.BuildPercent);
                 Limit=Basis(RidgeStat.BuildingLimit);
             }
@@ -1252,6 +1283,75 @@ namespace Crossing
         public int Duration(Hull kind) => Profile(kind).Duration;
         public int GatherTicks => fieldTerms.Gather;
         public int Load(bool rare) => rare ? fieldTerms.Rare : fieldTerms.Alloy;
+        private int QuotedCost(Hull kind,bool rare) =>
+            Scale(BaseStat(kind,rare ? RidgeStat.Rare : RidgeStat.Alloy),CostPercent);
+
+        public int FrontierReserve => values[Slot.FrontierReserve];
+
+        // Use the prices paid under these rules. Each trainable crew and
+        // buildable site contributes once to its category mean. No prescribed
+        // army, proportional building quota or hidden map information.
+        private int frontierAlloy=-1,frontierRare=-1;
+        internal int FrontierBudget(bool rare,int seats)
+        {
+            if(seats<RidgeCapacity.PairedSeats || seats>RidgeCapacity.Participants)
+                throw new ArgumentOutOfRangeException(nameof(seats));
+            if(FrontierReserve==0) return 0;
+            ref int cache=ref (rare ? ref frontierRare : ref frontierAlloy);
+            int perSeat=Volatile.Read(ref cache);
+            if(perSeat<0)
+            {
+                long mobiles=0,sites=0;
+                int mobileCount=0,siteCount=0;
+                for(int i=0;i<RoleCount;i++)
+                {
+                    var kind=(Hull)i;
+                    if(kind==Hull.Lead) continue;
+                    int price=QuotedCost(kind,rare);
+                    if(RidgeDesigns.Building(kind)) { sites+=price; siteCount++; }
+                    else if(RidgeStats.Mobile(kind)) { mobiles+=price; mobileCount++; }
+                }
+                checked
+                {
+                    long estimate=mobiles*Capacity*siteCount+sites*SiteLimit*mobileCount;
+                    perSeat=(int)(estimate*FrontierReserve/(100L*siteCount*mobileCount));
+                }
+                Volatile.Write(ref cache,perSeat);
+            }
+            return checked(perSeat*seats);
+        }
+
+        // Each inland grant, the coastal belt and the shoal network have
+        // one weight apiece. A denser survey splits an allocation. Turning a
+        // site off never reallocates ore that may already have been mined.
+        internal int ExpansionShare(bool rare,int raw,int seats,int locations)
+        {
+            int weights=rare ? values[Slot.WestRare]+values[Slot.EastRare]+
+                values[Slot.WestYardRare]+values[Slot.EastYardRare]+CoastRare :
+                values[Slot.WestReserve]+values[Slot.EastReserve]+
+                values[Slot.WestYardAlloy]+values[Slot.EastYardAlloy]+CoastAlloy+ShoalAlloy;
+            return checked(raw+(int)((long)FrontierBudget(rare,seats)*raw/(weights*locations)));
+        }
+
+        // A dated observation can outlive a live edit. Bound it even if
+        // one reservoir received the entire largest legal match budget.
+        public static int MaxDeposit => DepositBounds.Amount;
+        private static class DepositBounds
+        {
+            internal static readonly int Amount;
+            static DepositBounds()
+            {
+                int price=0,stock=Math.Max(settings[Slot.ShoalAlloy].Max,
+                    Math.Max(settings[Slot.CoastAlloy].Max,settings[Slot.CoastRare].Max));
+                foreach(int slot in Slot.Deposits) stock=Math.Max(stock,settings[slot].Max);
+                foreach(var field in settings)
+                    if(field.Stat is RidgeStat.Alloy or RidgeStat.Rare) price=Math.Max(price,field.Max);
+                long roster=RidgeCapacity.Contacts;
+                long maximum=checked(roster*Scale(price,settings[Slot.CostPercent].Max)*settings[Slot.FrontierReserve].Max/100);
+                Amount=checked((int)(stock+maximum));
+            }
+        }
+
         public int Deposit(int siteId) => (uint)siteId < Slot.Deposits.Length
             ? values[Slot.Deposits[siteId]] : throw new ArgumentOutOfRangeException(nameof(siteId));
 

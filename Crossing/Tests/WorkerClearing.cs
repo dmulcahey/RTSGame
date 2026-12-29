@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.IO;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -11,7 +12,7 @@ namespace Crossing
         {
             for (int bank=0;bank<2;bank++)
             {
-                var survey=RidgeMap.Generate(68231,bank!=0);
+                var survey=ClearingSurvey(bank!=0);
                 int id=CuttingStand(survey,bank);
                 FellAndBuild(survey,bank,id);
                 FellRace(survey,bank,id);
@@ -29,19 +30,23 @@ namespace Crossing
                 Console.WriteLine($"PASS worker clearing bank {bank}, wood {id}, approach, Stop, dry access, paid depot, " +
                     "hidden seat, simultaneous volley and competing hands");
             }
+            LaneClearing();
             FellTerms();
             HiddenFelling();
             PublicationChecks();
         }
 
-        private static Duel CutBoard(RidgeMap map,bool solo=false,bool fog=true)
+        private static RidgeMap ClearingSurvey(bool compact)=>
+            RidgeMap.Generate(compact ? 615 : 905595137,compact);
+
+        private static Duel CutBoard(RidgeMap map,bool solo=false,bool fog=true,int work=6)
         {
-            var config=Preset((GridField("fellTicks"),6),(GridField("treeHealth"),5),
+            var config=Preset((GridField("fellTicks"),work),(GridField("treeHealth"),5),
                 (GridField("Worker.hp"),20),(GridField("Patrol.damage"),48),(GridField("guardVsBuilding"),100),
                 (GridField("Depot.ticks"),30),(GridField("startAlloy"),1000),(GridField("weatherTicks"),0),
                 (GridField("fog"),fog?1:0));
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,map,freePlacement:true);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Woodland readiness");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Woodland readiness");
             return game;
         }
 
@@ -109,7 +114,8 @@ namespace Crossing
             int x=g.X+dx, y=g.Y+g.Depth+outside;
             Require(!d.View(seat).Layout.Blocked(x,y) && d.OpenProjectStand(kind,x,y),
                 $"Wood {id} needs a free {kind} approach {x} {y}");
-            return d.SpanFixture(seat,kind,0,x-OriginX,y-survey.MainY,loaded);
+            var map=d.View(seat).Layout;
+            return d.SpanFixture(seat,kind,0,x-map.SpanX(0),y-map.SpanY(0),loaded);
         }
 
         private static void FellAndBuild(RidgeMap survey,int seat,int id)
@@ -156,8 +162,8 @@ namespace Crossing
                 stopped.Features[id].Health==5 && stopped.Layout.Blocked(g.X,g.Y) && Hidden(),
                 "Last-tick Stop cut a tree or disclosed the plan");
             Require(d.Apply(seat,clear),"Reissue after Stop");
-            Advance(d,5);
-            Require(!d.View(seat).Layout.Cleared(id) && !d.Apply(seat,build),"Early cut or building");
+            Require(stopped.Features[id].WorkTicks==1 && RidgeFelling.Preview(stopped,worker,id).Ticks==1 &&
+                !d.View(seat).Layout.Cleared(id) && !d.Apply(seat,build),"Lost work, early cut or building");
             d.Step();
             var open=ShelterPacket(d,seat);
             Require(open.Layout.ClearedMask==(1UL<<id) && open.Features[id].Health==0 &&
@@ -238,7 +244,7 @@ namespace Crossing
 
         private static void FellTerms()
         {
-            var survey=RidgeMap.Generate(68231,false);
+            var survey=ClearingSurvey(false);
             int id=CuttingStand(survey,0);
             var d=CutBoard(survey,solo:true);
             int worker=AtWood(d,survey,0,id,2100);
@@ -258,13 +264,41 @@ namespace Crossing
 
         private static void HiddenFelling()
         {
-            var survey=RidgeMap.Generate(68231,false);
-            int id=CuttingStand(survey,0);
-            var live=CutBoard(survey,true,false);
-            var control=CutBoard(survey,true,false);
-            int worker=Own(live,0,Hull.Worker).Id;
-            int guard=AtWood(live,survey,1,id,1900,Hull.Patrol,3900);
-            Require(guard==AtWood(control,survey,1,id,1900,Hull.Patrol,3900),"Fog fixture identity");
+            var survey=ClearingSurvey(false);
+            // Start normally. A rival guard cannot deploy into our homeland.
+            // Stage only the late encounter on physically open ground, and
+            // let normal seat sight and orders resolve the unseen clearance.
+            (Duel Game,int Tree,int Worker,int Guard) Encounter()
+            {
+                var d=CutBoard(survey,solo:true,fog:false);
+                var v=d.View(0);
+                var other=d.View(1);
+                var map=v.Layout;
+                var hand=Own(d,0,Hull.Worker);
+                int reach=RidgeTactics.MaximumSight(v.Config,RidgeAdvance.Sight(v,hand));
+                int distance=reach+hand.Speed+RidgeSite.Access;
+                for(int i=0;i<map.GroveCount;i++)
+                {
+                    int wood=RidgeFeature.Grove(0,i);
+                    foreach(var body in RidgeFeature.WoodlotBodies(map,wood))
+                    {
+                        int x=body.X, y=body.Y+body.Depth, start=y+distance,guardY=y+1900;
+                        if(RidgeFeature.Point(map,wood,x,start)!=(x,y+1) ||
+                            !map.FireLine(x,y+RidgeSite.Access,x,y+1) || !map.FireLine(x,guardY,x,y+1) ||
+                            !RidgeConvoy.Clear(map,Hull.Worker,x,start,x,y+RidgeSite.Access) ||
+                            map.InHomeland(other.BankOf(1),other.HomePad,x,guardY) ||
+                            !d.OpenProjectStand(Hull.Worker,x,start) || !d.OpenProjectStand(Hull.Patrol,x,guardY))
+                            continue;
+                        int worker=d.SpanFixture(0,Hull.Worker,0,x-map.SpanX(0),start-map.SpanY(0));
+                        int guard=d.SpanFixture(1,Hull.Patrol,0,x-map.SpanX(0),guardY-map.SpanY(0));
+                        return (d,wood,worker,guard);
+                    }
+                }
+                throw new InvalidOperationException($"No concealed approach on {map.Code}");
+            }
+            var (live,id,worker,guard)=Encounter();
+            var (control,twin,hand,gun)=Encounter();
+            Require((id,worker,guard)==(twin,hand,gun),"Fog fixture identity");
             foreach (var d in new[]{live,control})
             {
                 d.Step();
@@ -287,6 +321,295 @@ namespace Crossing
             Require(ShelterPacket(live,0).Layout.Cleared(id) && Actor(live,0,worker).State==Work.Idle,
                 "Revealed empty grove did not release the approach");
             Console.WriteLine("PASS accepted worker route survives unseen rival clearing, matched packet, released on legal sight");
+        }
+
+        // Width uses the same effective catalogue as travel, in survey mm.
+        // The old bridge-size ceiling excluded five installed land hulls.
+        // Keep this on the clearing suite so later catalogue changes reach
+        // the codec and both boundary controls before a player build.
+        private static void LaneProfiles(RidgeMap map,RidgeConfig config)
+        {
+            var scale=map.Scale;
+            int widest=0,profiles=0;
+            for(int h=0;h<=(int)RidgeDesigns.Last;h++)
+            {
+                var kind=(Hull)h;
+                if(!RidgeStats.Mobile(kind) || RidgeStats.Marine(kind)) continue;
+                int turn=RidgeFelling.GroupWidth(scale,kind);
+                int axis=RidgeFelling.AlignedWidth(scale,kind,0,-RidgeMap.StationStep);
+                int diagonal=RidgeFelling.AlignedWidth(scale,kind,RidgeMap.StationStep,RidgeMap.StationStep);
+                if(RidgeConvoy.Large(kind))
+                {
+                    profiles++;
+                    Require(axis>=scale.Site(kind).Width && axis<turn && diagonal>=scale.Site(kind).Width,
+                        $"Aligned {kind} lost its real beam or retained its turning box.");
+                }
+                else Require(diagonal==turn && axis<turn,$"Wrong cross-section for {kind}.");
+                widest=Math.Max(widest,turn);
+                foreach(int width in new[]{axis,diagonal,turn})
+                {
+                    var command=new Directive(Maneuver.ClearSite,1,OriginX,map.MainY,width,
+                        OrderFlags.Exact,OriginX,map.MainY-RidgeMap.StationStep);
+                    Require(DirectiveCodec.RidgeFrame(command,false),$"Lane excluded {kind} at {width} mm.");
+                }
+            }
+            Require(profiles>0 && widest==RidgeFelling.MaxWidth,"No installed profile uses the final lane width.");
+            var full=new RidgeMap.Cut(OriginX,map.MainY,widest);
+            long diameter=2L*full.Radius;
+            long required=checked((long)widest*widest+(long)RidgeSite.Access*RidgeSite.Access);
+            Require(diameter*diameter>=required && full.Valid(map,false),"Wide clearing radius overflowed.");
+            const int approach=2*RidgeMap.BridgeHalfWidth;
+            long area=(long)approach*approach;
+            int cost=full.Quote(config);
+            long work=(long)widest*RidgeSite.Access*config.FellTicks;
+            Require((cost-1)*area<work && cost*area>=work && cost<=RidgeFelling.MaxTicks,
+                "Wider physical clearance discounted or overflowed the station quote.");
+            var step=new RidgeMap.Cut(OriginX,map.MainY,approach);
+            int station=step.Quote(config),n=(approach+RidgeSite.Access-1)/RidgeSite.Access;
+            Require(station>0 && (long)station*n>=config.FellTicks,
+                "Full approach area became cheaper than its whole-woodlot basis.");
+            Console.WriteLine($"PASS {profiles} specialist lane profiles up to {widest} mm. "+
+                $"Grove {config.FellTicks} ticks, {n} full approach stations × {station} = {n*station} before travel.");
+        }
+
+        // Stage only a second body and one independent obstruction. Use
+        // actual surveyed woodland, the issuing seat and production travel.
+        private static void LaneEscort(DuelView v,int hand,int x,int y,int stop)
+        {
+            var source=v.ReportedContact(hand)!;
+            var escort=new Contact { Seat=v.Seat,Id=hand+1,Health=1,Kind=Hull.Heavy,X=x,Y=y+2100 };
+            var cutter=new Contact { Seat=v.Seat,Id=hand,Health=source.Health,Kind=source.Kind,
+                X=source.X,Y=source.Y,Speed=source.Speed };
+            var view=new DuelView{Seat=v.Seat,Map=v.Map,Layout=v.Layout,Config=v.Config,Passages=v.Passages,
+                Units=new[]{cutter,escort}}.WithRoster(RidgeRoster.Pair(v.FactionOf(0),v.FactionOf(1),false));
+            var group=new[]{hand,escort.Id};
+            int width=RidgeFelling.GroupWidth(view,group,0,stop-y);
+            RidgeLaneOffer Trial(int mm)=>RidgeFelling.PreviewLane(view,hand,x,y,x,stop,mm,group);
+            var lane=Trial(width);
+            Require(lane.Allowed && lane.Order.Unit==hand && lane.BlockedCount==0,
+                $"A reachable heavy could not use a cleared lane on {v.Layout.Code}: {lane.Reason}");
+            var thin=Trial(width-1);
+            Require(!thin.Allowed && thin.BlockedCount==1 && thin.FirstBlockedId==escort.Id &&
+                thin.FirstBlockedKind==escort.Kind && thin.Order.Unit==0 &&
+                RidgeFelling.PreviewLane(view,hand,x,y,x,stop,width-1).Allowed,
+                "A worker-only line promised group passage or lost the explicit worker option.");
+            // A tower beside the far end leaves a worker through line
+            // but takes the heavy's turn. The unobserved seat stays identical.
+            int gap=(v.Layout.Scale.Wall(Hull.Worker)+v.Layout.Scale.Wall(escort.Kind))/2;
+            var tower=v.Layout.Scale.Site(Hull.Tower);
+            var site=new RidgeSite(-1,1-v.Seat,Hull.Tower,x+gap+tower.HalfX,stop-tower.HalfY,
+                scale:v.Layout.Scale);
+            view.Layout=v.Layout.WithSites(v.Layout.Structures.Append(site).ToArray(),v.Layout.Supports);
+            var turn=Trial(width);
+            Require(!turn.Allowed && turn.BlockedCount==1 && turn.FirstBlockedId==escort.Id &&
+                turn.Reason.Contains("exit") && RidgeFelling.PreviewLane(view,hand,x,y,x,stop,width).Allowed,
+                $"A worker-only exit certified a heavy turn: {turn.Reason}");
+            view.Layout=v.Layout;
+            var restored=Trial(width);
+            Require(restored.Allowed && restored.Order.Same(lane.Order) && restored.Ticks==lane.Ticks &&
+                v.Layout.CutPatches.IsEmpty,"Unobserved obstruction changed the seat's preview.");
+        }
+
+        // Exercise the live seat codec independently of the terrain index.
+        // These synthetic rows establish framing, not a gameplay workload.
+        // Guard the wire boundary and shared allowance whenever it changes.
+        private static void LaneWireLimits(RidgeMap map)
+        {
+            const int n=ushort.MaxValue;
+            var rows=new RidgeMap.Cut[n];
+            int x=OriginX-n/2,y=map.MainY;
+            for(int i=0;i<n;i++) rows[i]=new RidgeMap.Cut(x+i,y,
+                i==n-1 ? RidgeFelling.MaxWidth : RidgeFelling.MinWidth);
+            using var data=new MemoryStream();
+            using var writer=new BinaryWriter(data);
+            using var reader=new BinaryReader(data);
+            DuelWire.WriteCutRows(writer,map,rows,false,0);
+            long bytes=sizeof(ushort)+(long)n*3*sizeof(int);
+            Require(data.Length==bytes && data.GetBuffer()[0]==255 && data.GetBuffer()[1]==255,
+                "Clearing count was truncated or used an oversized field.");
+            data.Position=0;
+            var decoded=DuelWire.ReadCutRows(reader,map,false,0);
+            Require(decoded.Length==n && decoded[^1].Same(rows[^1]) && data.Position==bytes,
+                "Lost the final clearing record.");
+            static void Refuse(Action read,string label)
+            {
+                try { read(); }
+                catch(InvalidDataException) { return; }
+                throw new InvalidOperationException("Accepted invalid clearing "+label);
+            }
+            Refuse(()=>DuelWire.WriteCutRows(writer,map,new RidgeMap.Cut[n+1],false,0),"count");
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,false,1),"undersized remaining allowance");
+            data.SetLength(0);
+            writer.Write((ushort)2);
+            writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MinWidth);
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"short body");
+            data.Position=data.Length;
+            writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MinWidth);
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"duplicate centre");
+            data.SetLength(0);
+            writer.Write((ushort)1);
+            writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MaxWidth+1);
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"invalid width");
+            data.SetLength(0);
+            writer.Write((ushort)1);
+            writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MinWidth); writer.Write(0);
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,true,0),"zero pending work");
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,true,n),"completed plus unfinished overflow");
+            data.SetLength(0);
+            var last=new[]{new RidgeMap.Cut(x,y,RidgeFelling.MaxWidth,1)};
+            DuelWire.WriteCutRows(writer,map,last,true,n-1);
+            data.Position=0;
+            var active=DuelWire.ReadCutRows(reader,map,true,n-1);
+            Require(active.Length==1 && active[0].Same(last[0]) && active[0].Left==1,
+                "Lost work at the shared completed plus pending limit.");
+            data.Position=data.Length-sizeof(int);
+            writer.Write(RidgeFelling.MaxTicks+1);
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,true,n-1),"impossible pending duration");
+            Console.WriteLine($"PASS clearing wire {n} rows, {bytes} bytes including ushort, overflow and malformed controls");
+        }
+
+        // Deliberately staged geometry. Identical knowledge reached via
+        // different scouting directions must produce the same route corners
+        // and closest working lips. A wider pass cannot regrow a narrow one.
+        private static void LaneOrderGeometry(RidgeMap map,int id,int width)
+        {
+            var body=map.StandingWood(id)[0];
+            int x=(body.L+body.R)/2,y=(body.T+body.B)/2;
+            var marks=new[]{new RidgeMap.Cut(x,y,width),new RidgeMap.Cut(x+1900,y+1000,width),
+                new RidgeMap.Cut(x+600,y+1900,width)};
+            var a=map.ExtendCuts(marks);
+            var b=map.ExtendCuts(marks.Reverse().ToArray());
+            Require(a.CutPatches.SequenceEqual(b.CutPatches) && a.StandingWood(id).SequenceEqual(b.StandingWood(id)) &&
+                a.GroveLips(id).SequenceEqual(b.GroveLips(id)),"Discovery order changed the remaining woodland.");
+            var broader=a.ExtendCuts(new[]{new RidgeMap.Cut(x,y,width+1)});
+            foreach(var p in a.CutPatches)
+                Require(broader.CutAt(p.L,p.T) && broader.CutAt(p.R,p.B),"Widening put a stem back.");
+        }
+
+        // Staged service approach only. Record ordinary commands and read
+        // the resulting route from a fresh seat packet, including the rival.
+        public static void LaneClearing()
+        {
+            for(int seat=0;seat<2;seat++)
+            {
+                var survey=ClearingSurvey(seat!=0);
+                int id=CuttingStand(survey,seat);
+                var g=CuttingPoint(survey,id);
+                var d=CutBoard(survey,work:RidgeConfig.Setting(GridField("fellTicks")).Initial);
+                int hand=AtWood(d,survey,seat,id,RidgeSite.Access);
+                var v=d.View(seat);
+                int width=RidgeFelling.GroupWidth(v,new[]{hand});
+                int x=g.X,y=g.Y+g.Depth,x2=x+seat*RidgeMap.ReliefPitch/2,y2=y-Math.Min(g.Depth,RidgeMap.ReliefPitch*3);
+                if(seat==0)
+                {
+                    LaneProfiles(v.Layout,v.Config);
+                    LaneWireLimits(v.Layout);
+                    LaneOrderGeometry(v.Layout,id,width);
+                    LaneEscort(v,hand,x,y,y2);
+                }
+                var lane=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,width);
+                Require(lane.Allowed && lane.Width==width && lane.Ticks>1 && !lane.Exposed &&
+                    RidgeFelling.GroupWidth(v,Array.Empty<int>())==0 && DirectiveCodec.RidgeFrame(lane.Order,false),
+                    $"Seat {seat} lane: {lane.Reason} at {x},{y} to {x2},{y2}, width={width}.");
+                var wide=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,2*RidgeMap.BridgeHalfWidth);
+                var largest=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,RidgeFelling.MaxWidth);
+                Require(wide.Allowed && wide.Exposed && wide.Ticks>lane.Ticks && largest.Allowed &&
+                    largest.Exposed && largest.Ticks>=wide.Ticks,"Wide cut must quote more work and exposure.");
+                Require(!v.Layout.WoodlandClear(x,y,x2,y2,0,0) && v.Layout.CutPatches.IsEmpty &&
+                    !RidgeFelling.PreviewLane(v,hand,x,y,x,y,width).Allowed &&
+                    !RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,RidgeFelling.MinWidth-1).Allowed &&
+                    !RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,RidgeFelling.MaxWidth+1).Allowed &&
+                    !d.Apply(1-seat,lane.Order),"Invalid or remote lane accepted.");
+                Require(DirectiveCodec.RidgeFrame(new Directive(Maneuver.ClearSite,hand,id,flags:OrderFlags.Cautious),false) &&
+                    DirectiveCodec.RidgeFrame(new Directive(Maneuver.ClearSite,hand,id,flags:OrderFlags.Direct),false),
+                    "Plain clearing lost its travel policy.");
+                var bad=new Directive(Maneuver.ClearSite,hand,x,y,width,OrderFlags.Exact|OrderFlags.Append,x2,y2);
+                Require(!DirectiveCodec.RidgeFrame(bad,false) && !d.Apply(seat,bad),"Invalid lane extension accepted.");
+                // Deliberately invalid preview: a known wreck on the face
+                // must block cutting without exposing any remote salvage.
+                var obstruction=ShelterPacket(d,seat);
+                obstruction.Wrecks=new[]{new Wreck { Id=hand, Kind=Hull.Patrol,X=x,Y=y+RidgeSite.Access,Amount=1,Reusable=true }};
+                Require(!RidgeFelling.PreviewLane(obstruction,hand,x,y,x2,y2,width).Allowed &&
+                    RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,width).Allowed,"Wreck obstructed the wrong survey.");
+                var stripped=obstruction.Wrecks[0];
+                stripped.Reusable=false; obstruction.Wrecks=new[]{stripped};
+                Require(RidgeFelling.PreviewLane(obstruction,hand,x,y,x2,y2,width).Allowed,
+                    "Recoverable parts still blocked a work face after removing the hull.");
+                Scenario.Order(d,seat,lane.Order);
+                Until(d,3*Duel.Rate,()=>Actor(d,seat,hand).WorkTicks>0,"Lane crew never reached the first station.");
+                int left=Actor(d,seat,hand).WorkTicks;
+                var before=ShelterPacket(d,seat);
+                Require(before.Layout.CutPatches.IsEmpty && before.LaneWork.Length==1 && before.LaneWork[0].Left==left &&
+                    ShelterPacket(d,1-seat).LaneWork.Length==0,$"Partial lane mismatch: ours {before.LaneWork.Length}, left {left}, rival {ShelterPacket(d,1-seat).LaneWork.Length}, patches {before.Layout.CutPatches.Length}.");
+                Scenario.Order(d,seat,lane.Order);
+                Require(Actor(d,seat,hand).WorkTicks==left,"Repeat restarted lane work.");
+                Order(d,seat,Maneuver.Stop,hand);
+                d.Step();
+                var interrupted=ShelterPacket(d,seat);
+                var resume=RidgeFelling.PreviewLane(interrupted,hand,x,y,x2,y2,width);
+                Require(resume.Allowed && resume.Ticks==lane.Ticks-1 && interrupted.Layout.CutPatches.IsEmpty,
+                    $"Interrupted lane changed the quote: {lane.Ticks} to {resume.Ticks} ({resume.Reason}).");
+                Scenario.Order(d,seat,resume.Order);
+                var saved=d.SaveState();
+                var restored=Duel.RestoreState(saved);
+                Require(saved.SequenceEqual(restored.SaveState()),"Lane work changed at restore.");
+                Advance(d,left); Advance(restored,left);
+                var part=ShelterPacket(d,seat);
+                Require(part.Layout.CutAt(x,y) && !part.Layout.CutAt(x2,y2) && !part.Layout.CanopyCutAt(x,y) &&
+                    !v.Layout.CutAt(x,y) && part.Layout.Blocked(x2,y2) && ShelterPacket(d,1-seat).Layout.CutPatches.IsEmpty &&
+                    d.SaveState().SequenceEqual(restored.SaveState()),"Opening leaked, skipped work or diverged after restore.");
+                var midway=d.SaveState();
+                var again=Duel.RestoreState(midway);
+                Require(midway.SequenceEqual(again.SaveState()),"Cut geometry or job changed at restore.");
+                int tick=d.Tick;
+                Until(d,10*Duel.Rate,()=>Actor(d,seat,hand).State!=Work.Fell,"Lane did not advance.");
+                Advance(again,d.Tick-tick);
+                var done=ShelterPacket(d,seat);
+                var mover=Actor(d,seat,hand);
+                Require(done.Layout.CutAt(x2,y2) && RidgeConvoy.Clear(done.Layout,Hull.Worker,x,y,x2,y2) &&
+                    done.Layout.WoodlandSight(x,y,x2,y2) && !done.Layout.Cleared(id) && done.Stock==v.Stock && d.SaveState().SequenceEqual(again.SaveState()) &&
+                    ShelterPacket(d,1-seat).Layout.CutPatches.IsEmpty,
+                    $"Incomplete lane or changed economy: {mover.Standby}, ({mover.X},{mover.Y}), tick={d.Tick}.");
+                // Move the cutter clear first. A hostile worker can discover
+                // and traverse a real opening without any ownership grant.
+                var aside=(X:x+1900,Y:y+RidgeSite.Access);
+                March(d,seat,hand,aside);
+                Until(d,10*Duel.Rate,()=>At(Actor(d,seat,hand),aside),"Cutter failed to release the lane.");
+                int rival=AtWood(d,survey,1-seat,id,1900);
+                d.Step();
+                var discovered=ShelterPacket(d,1-seat);
+                Require(discovered.Layout.CutAt(x,y) && discovered.Layout.CutAt(x2,y2),
+                    "Observed opening never reached the other seat.");
+                March(d,1-seat,rival,(x2,y2));
+                Until(d,10*Duel.Rate,()=>At(Actor(d,1-seat,rival),(x2,y2)),"Rival could not traverse the lane.");
+                if(seat==0)
+                {
+                    March(d,1-seat,rival,(x,y+1900));
+                    Until(d,10*Duel.Rate,()=>At(Actor(d,1-seat,rival),(x,y+1900)),"Rival lost the reverse route.");
+                    March(d,1-seat,rival,(x-2200,y+1900));
+                    Until(d,10*Duel.Rate,()=>At(Actor(d,1-seat,rival),(x-2200,y+1900)),"Failed to release the rival.");
+                    var widen=RidgeFelling.PreviewLane(d.View(seat),hand,x,y,x2,y2,largest.Width);
+                    Require(widen.Allowed && widen.Exposed,"A legal widening was refused: "+widen.Reason);
+                    Scenario.Order(d,seat,widen.Order);
+                    // Include the separately quoted trip between stations.
+                    // The end-of-step dispatch can add one tick per mark.
+                    int allowance=widen.TravelTicks+widen.Ticks+new RidgeFelling.Lane(widen.Order).Steps+Duel.Rate;
+                    Until(d,allowance,()=>Actor(d,seat,hand).State!=Work.Fell,
+                        $"Broad lane failed to advance ({widen.TravelTicks} travel + {widen.Ticks} work).");
+                    var open=ShelterPacket(d,seat).Layout;
+                    Require(open.Cuts.Done(new RidgeMap.Cut(x,y,widen.Width)) && open.CanopyCutAt(x,y) &&
+                        open.Overhead(x,y)==RidgeMap.Canopy.Open &&
+                        !done.Layout.CanopyCutAt(x,y),"Wide clearance retained cover or changed the old layer.");
+                }
+                Console.WriteLine($"PASS durable lane seat {seat} width {width} mm, approach {lane.TravelTicks}, work {lane.Ticks}, broad {wide.Ticks}, interruption, hostile traversal, observation and replay");
+            }
         }
     }
 }

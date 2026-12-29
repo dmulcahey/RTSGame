@@ -414,7 +414,7 @@ namespace Crossing
         {
             var game=GuardSetup(CapacityRules(("fog",1),("sightPercent",50)));
             const int gap=7000;
-            var lot=ScaleLot(game,Hull.Depot,gap);
+            var lot=GuardObservationLot(game,gap,fan:false);
             var origin=lot.ToWorld(-lot.LocalHalfX-gap,0);
             int depot=game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
             int gun=game.StageScaleActor(0,Hull.Patrol,origin,hold:true);
@@ -457,17 +457,26 @@ namespace Crossing
             const int pitch=RidgeMap.ReliefPitch;
             int depth=fan ? GuardFanDepth : 5000;
             var map=game.View(1).Layout;
+            // The working shelf now extends well beyond the old start
+            // strip. Pick the flattest legal opening without clearing it.
             int rise=RidgeTactics.SensorHeight;
             RidgeSite best=default;
-            for(int x=RidgeLayout.OriginX+30000;x<=RidgeLayout.OriginX+RidgeLayout.HomeDepth;x+=pitch)
-            for(int y=map.Bottom-GuardFanDepth;y>=RidgeLayout.MinY-GuardFanDepth;y-=pitch)
+            for(int y=map.Bottom-GuardFanDepth;y>=map.ShelfTop && rise>0;y-=pitch)
+            for(int x=RidgeLayout.OriginX+30000;x<=RidgeLayout.OriginX+RidgeLayout.HomeDepth && rise>0;x+=pitch)
             {
                 var lot=new RidgeSite(0,1,Hull.Depot,x,y);
                 var p=lot.ToWorld(-lot.LocalHalfX-gap,0);
                 int width=fan ? gap : x-p.X;
                 var box=new RidgeSite(-1,1,Hull.Depot,p.X+width/2,y+depth/2,width/2,depth/2);
+                int reference=map.Grade(p.X,y);
+                if(reference<=RidgeCoast.Water || Math.Abs(reference-map.Grade(p.X+width,y))>=rise ||
+                    Math.Abs(reference-map.Grade(p.X+width/2,y+depth))>=rise) continue;
                 var band=box.Grade(map);
                 if(band.Low<=RidgeCoast.Water || band.High-band.Low>=rise ||
+                    // The handoff tests the overlap of pure detector discs.
+                    // Reserve no stand: find an existing opening covering all
+                    // the staged observers and the entire target chord.
+                    !map.WoodlandClear(p.X+width*.5,y,p.X+width*.5,y+depth,(width+1)/2,0) ||
                     !map.Fits(lot) || !RidgeConvoy.Fits(map,Hull.Patrol,p.X,y) ||
                     !map.Clear(p.X,y,p.X+gap-pitch,y) || !map.Visible(p.X,y,p.X+gap,y) ||
                     !map.Visible(p.X+4000,y+depth,p.X,y) || !map.Visible(p.X+4000,y+depth,p.X+gap,y)) continue;
@@ -513,6 +522,27 @@ namespace Crossing
             }
         }
 
+        // Endpoint and midpoint grants leave an unsampled interior gap.
+        // A standing trunk can cut that gap even on an otherwise clear fan.
+        private static void GuardStemFan(RidgeMap map)
+        {
+            int arm=4*(RidgeMap.MaxFlare+1);
+            foreach(var tree in map.HighlandForest())
+            {
+                int x=tree.X-arm,y=tree.Y,tx=tree.X+arm;
+                int a=y-arm,b=y+3*arm,mid=y+arm;
+                if(!map.Contains(x,y) || !map.Contains(tx,a) || !map.Contains(tx,b) ||
+                    !map.StandingTree(tree.X,y) || !map.Visible(x,y,tx,y) ||
+                    map.WoodlandSight(x,y,tx,y) || !map.FireLine(x,y,tx,a) ||
+                    !map.FireLine(x,y,tx,mid) || !map.FireLine(x,y,tx,b) ||
+                    !map.SightFan(x,y,tx,mid,tx,b)) continue;
+                Require(!map.SightFan(x,y,tx,a,tx,b) && !map.SightFan(x,y,tx,b,tx,a) &&
+                    !map.SightFan(x,y,tx,y,tx,y),$"Guard trace through a standing stem at {tree.X},{tree.Y}");
+                return;
+            }
+            throw new InvalidOperationException($"No standing stem within a clear flight fan on {map.Code}.");
+        }
+
         // Deliberately staged sight geometry. The historical three samples
         // pass even with a gap. Keep a true handoff, a one-mm miss, an
         // intervening footprint and an unmodified surveyed crest separate.
@@ -520,6 +550,7 @@ namespace Crossing
         {
             const int length=8000;
             var game=GuardSetup(CapacityRules(("fog",1),("sightPercent",50),("Scout.sightMm",10000),("highSight",0)));
+            GuardStemFan(game.View(1).Layout);
             var lot=GuardObservationLot(game,length,fan:true);
             var p=lot.ToWorld(-lot.LocalHalfX-length,0);
             int x=p.X,y=p.Y;
@@ -559,6 +590,17 @@ namespace Crossing
                 map.SightFan(ox,oy,x+1000,y,x+3000,y) && !wall.SightFan(ox,oy,x+1000,y,x+3000,y),
                 "Guard sight through a rotated footprint");
 
+            // Same occupied survey and chord, one low chassis and one
+            // deliberately raised contact. The first permits the trace.
+            var debris=new[]{new Wreck{Id=1,Kind=Hull.Patrol,Reusable=true,X=ox,Y=y+GuardFanDepth/2}};
+            var low=map.WithWrecks(debris);
+            var raised=map.Survey.WithScale(map.Scale.With(new RidgeScaleEdit("Wreck-Bare",
+                height:2*RidgeTactics.SensorHeight))).WithSites(map.Structures,map.Supports).WithWrecks(debris);
+            int half=map.WreckRadius;
+            Require(low.FireLine(ox,oy,ox,y) && low.SightFan(ox,oy,ox-half,y,ox+half,y) &&
+                !raised.FireLine(ox,oy,ox,y) && !raised.SightFan(ox,oy,ox-half,y,ox+half,y) &&
+                !raised.SightFan(ox,oy,ox,y,ox,y),"Guard fan ignored a chassis or hid a clear overhead sight");
+
             // Default survey, public relief only. Both footprints and
             // terrain boxes clear the hidden points. Only grade blocks.
             var hill=GuardSetup(CapacityRules(("fog",1),("sightPercent",100),("Scout.sightMm",30000),("highSight",0)));
@@ -581,7 +623,7 @@ namespace Crossing
                         int z=terrain.Grade(tx,end)+RidgeTactics.SensorHeight;
                         var s=new RidgeFlightSweep.Segment(x,y,eye,tx,end,z);
                         return Math.Min(eye,z)>RidgeCoast.Water+RidgeTactics.SensorHeight &&
-                            terrain.Visible(x,y,tx,end) &&
+                            terrain.Visible(x,y,tx,end) && terrain.WoodlandSight(x,y,tx,end) &&
                             FlightGeometryChecks.TriangleOracle(terrain.ReliefSurface,s).HasValue==blocked;
                     }
                     if(Ray(2000,true) && Ray(-4000,false) && Ray(0,false) && Ray(4000,false)) return (x,y);
@@ -606,7 +648,7 @@ namespace Crossing
                 ("opticsPercent",60),("highSight",0));
             var game=GuardSetup(rules);
             const int gap=7000;
-            var lot=ScaleLot(game,Hull.Depot,gap);
+            var lot=GuardObservationLot(game,gap,fan:false);
             var origin=lot.ToWorld(-lot.LocalHalfX-gap,0);
             int depot=game.StageScaleActor(1,Hull.Depot,(lot.X,lot.Y));
             int gun=game.StageScaleActor(0,Hull.Patrol,origin,hold:true);

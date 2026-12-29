@@ -93,7 +93,7 @@ def instrument(project):
           mark('body','if (lane == 0) JackTower','Tower'),
           mark('body','Margin(body, bank, route, rail,','Margin'),
           mark('work','Inlet(work, bank);','Inlet'),
-          mark('north','int startIndex = north.BridgeStart;','Stays'),
+          mark('north','float sag = height - 1.94f;','Stays'),
           mark('span','span.Box(0, -.225f, 0, 3.98f','Core'),
           mark('span','float x = sign * 1.793f;','Joists'),
           mark('span','RoadSkin(span, section, sign, northern, flush);','Road'),

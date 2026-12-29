@@ -161,7 +161,7 @@ namespace Crossing
                 {
                     if (actor.Id != next.Builder || actor.Seat != next.Side || !view.Reports(actor) ||
                         !RidgeBridgePermit.Builder(actor.Kind) || actor.State != Work.Engineer) continue;
-                    int bank = actor.X < RidgeLayout.OriginX ? -1 : 1;
+                    int bank = actor.X < view.Layout.SpanX(i) ? -1 : 1;
                     // Follow the actual leaf hinge, or the innermost laid bay
                     // at the working bank. Never throw sparks from open air.
                     int section = ValleyCollapse.Sections / 2;

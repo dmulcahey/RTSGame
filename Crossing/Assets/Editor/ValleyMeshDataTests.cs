@@ -462,7 +462,7 @@ namespace Crossing.Editor
         public static void FailedMeshTransfersRetireNativeOwners()
         {
             InlandPageTransfers();
-            static void Verify(Func<Mesh> create, bool sea = false)
+            static void Verify(Func<Mesh> create, bool sea = false, float? join = null)
             {
                 var live = create();
                 Mesh? failed = null, unexpected = null;
@@ -485,6 +485,10 @@ namespace Crossing.Editor
                     Check(sea == !ReferenceEquals(child,null) && child == null,
                         "Failed transfer must retire only its own sea object");
                     Check(live != null && live.vertexCount > 0, "A failed rebuild destroyed the previous mesh");
+                    if(join.HasValue)
+                        Check(live!=null && Mathf.Abs(live.bounds.min.z-join.Value)<.001f &&
+                            live.bounds.max.z>RidgeMap.DrainageStart*.001f,
+                            "The surveyed channel must start at the last fixed wave and continue inland.");
                     if(sea)
                         Check(live!=null && !live.isReadable && live.GetVertexAttributeDimension(VertexAttribute.Position)==3 &&
                             live.GetVertexAttributeDimension(VertexAttribute.TexCoord0)==4 &&
@@ -505,7 +509,23 @@ namespace Crossing.Editor
             var floor = TidalFloor(Vector3.zero);
             Verify(() => floor.Bake("Transfer control",true));
             var map = RidgeMap.Generate(68231,false);
-            Verify(() => RiverBanks.UpperSurface(map));
+            // Use actual mesh boundaries. Moving the survey in front of a
+            // fixed page used to allocate a negative-length channel.
+            float seam=RiverBanks.Outlet;
+            var fixedWater=new RiverMirror.Footprint();
+            foreach(var mesh in RiverBanks.FixedSurfaces(true,fixedWater))
+            {
+                try
+                {
+                    var bounds=mesh.bounds;
+                    Check(Mathf.Abs(bounds.min.z-seam)<.001f && bounds.max.z>seam,
+                        "Overlapping or detached fixed channel page.");
+                    seam=bounds.max.z;
+                }
+                finally { Object.DestroyImmediate(mesh); }
+            }
+            Check(seam<RidgeMap.DrainageStart*.001f,"No space to resolve the tributary lip.");
+            Verify(() => RiverBanks.UpperSurface(map),join:seam);
             var chart = new ValleySea.Chart(map,map.Coast!);
             // No surface sampling is needed for an ownership test. Run it
             // even in an empty batch-mode project with the null device.
@@ -1365,6 +1385,21 @@ namespace Crossing.Editor
 #endif
         public static void SurveyTrianglesOwnGroundAndCoast()
         {
+            // A tall rock fin can pass the 3D aspect check while resting
+            // on a sliver of the cliff. Exercise the fitted wall cut before
+            // baking, including a steep face with a short, sound footprint.
+            // Revisit with changes to the wall projection or scan support.
+            {
+                var across=Vector3.right;
+                var outcrop=Vector3.forward;
+                var sliver=outcrop+.002f*Vector3.up;
+                Check(!ValleyStrata.Supported(Vector3.zero,across,sliver,outcrop),
+                    "Accepted a cliff fin on a two-millimetre footprint");
+                var ledge=outcrop+.16f*Vector3.up;
+                Check(ValleyStrata.Supported(Vector3.zero,.16f*across,ledge,outcrop) &&
+                    !ValleyStrata.Supported(Vector3.zero,ledge,.16f*across,outcrop),
+                    "Steep ledge lost its support or reversed winding");
+            }
             // Compare real picking geometry with the public millimetre
             // survey. The old east split and the old fixed southern row
             // can pass every grid-corner check while missing a unit's feet.

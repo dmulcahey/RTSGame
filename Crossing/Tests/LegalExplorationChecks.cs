@@ -85,7 +85,7 @@ namespace Crossing
         private static Finding? CheckOrder(RecordedMatch match, Maneuver action, string assertion, int tick,
             int? actor, string field, object expected, object actual)
         {
-            int at = Array.FindIndex(match.Inputs, i => i.Order.Action == action);
+            int at = match.Inputs.FindIndex(i => i.Order.Action == action);
             if (at < 0 || expected.Equals(actual)) return null;
             return new Finding(new Signature(assertion, tick, RidgePhase.End,
                 new ReplayDivergence.Field(actor, field, expected, actual), match.Input(at)),
@@ -111,7 +111,7 @@ namespace Crossing
                     PauseAndLoad(d, rng);
                 }, history =>
                 {
-                    int at = Array.FindIndex(history.Inputs, i => i.Order.Action == Maneuver.Reserve);
+                    int at = history.Inputs.FindIndex(i => i.Order.Action == Maneuver.Reserve);
                     return at < 0 ? null : CheckOrder(history, Maneuver.Reserve, "reserve across load", history.EndTick,
                         null, "KeepAlloy", history.Input(at).Order.X, history.Fork(history.EndTick).View(0).KeepAlloy);
                 });
@@ -260,7 +260,7 @@ namespace Crossing
                     Advance(d, 4 * Duel.Rate);
                 }, history =>
                 {
-                    var exit = Array.FindIndex(history.Inputs, i => i.Order.Action == Maneuver.Evacuate);
+                    var exit = history.Inputs.FindIndex(i => i.Order.Action == Maneuver.Evacuate);
                     if (exit < 0) return null;
                     int tick = history.Input(exit).Tick;
                     var held = history.Fork(tick, exit);

@@ -22,6 +22,11 @@ namespace Crossing.Editor
         private static void CheckViewPlan()
         {
             var (rows,batches)=RidgePlanting.Submissions.ViewCapacity;
+            // Independent measured floors: confluence at the start of the pan
+            // and the oblique crag. Recheck if shadow partitioning changes.
+            Check(rows>=68113+1381 && batches>=862 &&
+                Stream.Viewer.Bytes(rows,batches,Stream.Depth)<=Stream.BufferBudget,
+                "Paired plant views exceed their admitted storage.");
             long bytes=(long)rows*Stream.MatrixBytes;
             Check(Stream.Viewer.Supported(true,Stream.Depth,bytes,rows,batches) &&
                 !Stream.Viewer.Supported(false,Stream.Depth,bytes,rows,batches) &&

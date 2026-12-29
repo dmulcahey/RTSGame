@@ -129,7 +129,7 @@ namespace Crossing
     [Serializable]
     public sealed class MatchIssue
     {
-        public const int StepsVersion = 2;
+        public const int StepsVersion = 3;
 
         [Serializable] public struct Observation
         {
@@ -200,7 +200,7 @@ namespace Crossing
         // local Watch recording. "paused" describes the authority, not its viewer.
         public bool hasSeed, paused, replay;
         public int seed, inspected;
-        public string board, rules, settings, expectation, sourceSha256 = "", finalFingerprint = "";
+        public string board, surveyStamp, rules, settings, expectation, sourceSha256 = "", finalFingerprint = "";
         public int[] selected;
         public Observation[] contacts = Array.Empty<Observation>();
         public Impact[] events = Array.Empty<Impact>();
@@ -230,6 +230,7 @@ namespace Crossing
             aimRevision=RidgeMountGeometry.AimRevision;
             patrolGeometry=RidgeMountGeometry.Identity();
             board = view.Layout.Code;
+            surveyStamp = Invariant($"{view.Layout.SurveyStamp:X16}");
             boardVersion=RidgeMap.Version;
             rules = view.Config.Digest;
             settings = view.Config.Encode();
@@ -260,7 +261,8 @@ namespace Crossing
                 game.Winner >= 0 || !game.BothReady) || !(game.Player(viewer) || viewer == RidgeWatch.All && game.CanWatch))
                 throw new InvalidDataException("Capture permission changed.");
             var v = cursor.Observe(viewer);
-            if (v.Map != Arena.Ridge || v.Layout.Code != board || boardVersion!=RidgeMap.Version || v.ConfigRevision != revision ||
+            if (v.Map != Arena.Ridge || v.Layout.Code != board || boardVersion!=RidgeMap.Version ||
+                Invariant($"{v.Layout.SurveyStamp:X16}")!=surveyStamp || v.ConfigRevision != revision ||
                 simulation != Duel.SimulationVersion ||
                 v.GuardSpeedMmPerSecond!=guardSpeedMmPerSecond || guardSpeedMmPerSecond!=source.GuardSpeedMmPerSecond ||
                 aimRevision!=RidgeMountGeometry.AimRevision ||

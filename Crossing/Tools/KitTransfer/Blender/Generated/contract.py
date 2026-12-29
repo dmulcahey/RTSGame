@@ -10,7 +10,7 @@ BOOKS['Wards'] = ('Homes','Quays')
 ACTIVE = ('Walkers','Bridge','Sections','Relay','Fixtures','Verge','Access','Homes')
 KEYS = {
     'Walkers': ['Lark-LOD0','Lark-LOD1','Lark-LOD2','Carrier'],
-    'Bridge': ['Rescue','Ridge-Primary','Ridge-Bypass','Free-Primary','Free-Bypass','Sills'],
+    'Bridge': ['Rescue','Ridge-Primary','Free-Primary','Sills'],
     'Sections': [mode+'-'+str(i) for i in range(5) for mode in ('Flush','Rescue','North')]+[
         'Interlock','Stubs','17','18','19'],
     'Relay':['Rescue','Ridge','Windows','Aerial','Halo'],

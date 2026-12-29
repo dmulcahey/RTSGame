@@ -230,7 +230,7 @@ class Comparisons(unittest.TestCase):
             args = watch.parse_case(["--output", str(root), "--lobby", "--configuration", profile,
                                      "--cycles", "1", "--ticks", "61", "--seed", "17", "--starts", "0"])
             count, limit = watch.stops.participant_limits()
-            test_watch.live_capture(root, args, f"board=1234ABCD pov=-1 rules=5678CDEF seats={count} "
+            test_watch.live_capture(root, args, f"board=1234ABCD stamp=000000001234ABCD pov=-1 rules=5678CDEF seats={count} "
                 f"paired=True draw={limit+1} lobby=True speedTenths=10 rate=30 warmupTicks=61 "
                 "survey=13 west=FarShore starts=0 seed=17 compact=0")
             packets = [f"{i:064X}" for i in range(count)]
@@ -238,9 +238,10 @@ class Comparisons(unittest.TestCase):
                 "".join(f"{c},61,-1,{i},{p}\n" for c in (0,1) for i,p in enumerate(packets)))
             (root/"ordinary.csv").write_text(
                 "cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,"
-                "rolledSeed,starts,west,board,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256\n" +
-                "".join(f"{c},0,61,12,-1,-1,10,False,Watch,4,8,17,18,0,FarShore,1234ABCD,13,5678CDEF,"
-                        f"{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(root/f'cycle-{c}.rcm')}\n"
+                "rolledSeed,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population\n" +
+                "".join(f"{c},0,61,12,-1,-1,10,False,Watch,4,8,17,18,0,FarShore,1234ABCD,000000001234ABCD,13,5678CDEF,"
+                        f"{'A'*64},{'B'*64},{'|'.join(packets)},{watch.digest(root/f'cycle-{c}.rcm')},"
+                        f"{watch.population_row(test_watch.population_fixture(count, 61))}\n"
                         for c in (0,1)))
         build = "a" if index < 2 else "b"
         card = root/"player.txt"

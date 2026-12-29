@@ -20,6 +20,7 @@ import workspace
 from unity_log import check_shutdown
 from watch_defaults import settings_map
 from watch_graphics import MODES
+from watch_stops import survey_code
 from workspace import require, sha, unique
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,11 +43,19 @@ STAGE = "Crossing/Assets/Client/StageSmoke.cs"
 SCENARIO = "Crossing/Tools/scenario.sh"
 MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Core/RidgeShelf.cs", "Crossing/Assets/Core/RidgeConfig.cs",
+               "Crossing/Assets/Core/RidgeBridgeAnchors.cs", "Crossing/Assets/Core/RidgeCauseways.cs",
+               "Crossing/Assets/Core/RidgeTidalTravel.cs", "Crossing/Assets/Core/RidgeCrossings.cs",
+               "Crossing/Assets/Core/RidgeRiver.cs", "Crossing/Assets/Core/RidgeRelief.cs",
+               "Crossing/Assets/Core/RidgeWoodland.cs", "Crossing/Assets/Core/RidgeDeployment.cs",
                "Crossing/Assets/Valley/RidgePlantBatches.cs", "Crossing/Assets/Valley/ValleyScene.cs",
                LOCAL, *DEFAULTS.values(),
+               "Crossing/Assets/Client/DuelDesk.cs", "Crossing/Assets/Client/RidgeDesk.cs",
+               "Crossing/Assets/Client/RidgeIssue.cs", "Crossing/Assets/Client/RidgeSelection.cs",
+               "Crossing/Assets/Client/RidgeOrders.cs", "Crossing/Assets/Client/RidgeLibrary.cs",
+               "Crossing/Assets/Link/DuelSession.cs", "Crossing/Server/DuelHost.cs", "Crossing/Server/HostRecordings.cs",
                "Crossing/Assets/Client/RidgeBoardMenu.cs", "Crossing/Assets/Client/RidgeSpectator.cs",
                "Crossing/Tests/ScenarioFiles.cs", "Crossing/Tests/ScenarioCommand.cs",
-               SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh")
+               SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh", "Crossing/Tools/watch_stops.py")
 
 
 def built(log):
@@ -97,13 +106,17 @@ def results(text):
     mode = graphics(text)
     markers = [s for s in text.splitlines() if s.startswith("Stage smoke ")]
     require(len(markers) == 1, "Missing or duplicate Stage completion")
-    match = re.fullmatch(rf"Stage smoke IL2CPP Metal {mode} seed=(\d+) board=([A-F0-9]{{8}}) invalid=refused "
-                         r"tick=([1-9]\d*) damage=([1-9]\d*) inputs=([1-9]\d*) replay=([A-F0-9]{64}) retired=2 "
+    match = re.fullmatch(rf"Stage smoke IL2CPP Metal {mode} seed=(\d+) board=([A-F0-9]{{8}}) stamp=([A-F0-9]{{16}}) invalid=refused "
+                         r"tick=([1-9]\d*) guard=([1-9]\d*) woodland=(\d+) health=([1-9]\d*)->(\d+) "
+                         r"inputs=([1-9]\d*) replay=([A-F0-9]{64}) retired=2 "
                          r"save=confirmed refusal=reported reads=revoked closed=combined", markers[0])
     require(match and "Input System module state changed to: Shutdown." in text.split(markers[0], 1)[1],
             "Incomplete Stage run or shutdown")
-    seed, board, tick, damage, inputs, digest = match.groups()
-    return dict(seed=int(seed), board=board, tick=int(tick), damage=int(damage), inputs=int(inputs),
+    seed, board, stamp, tick, guard, woodland, before, after, inputs, digest = match.groups()
+    require(int(before) > int(after), "Guard did not damage woodland")
+    require(survey_code(stamp) == board, "Stage survey stamp disagrees with label")
+    return dict(seed=int(seed), board=board, surveyStamp=stamp, tick=int(tick), inputs=int(inputs),
+                guard=int(guard), woodland=int(woodland), woodlandDamage=int(before)-int(after),
                 save="confirmed", refusal="reported", reads="revoked", closed="combined",
                 replay=digest, requestedGraphics="native", graphics=mode,
                 display=feature_evidence.display(text, scope="offscreen"))
@@ -144,6 +157,10 @@ def survey_bounds(*sources):
         except SyntaxError as error:
             raise ValueError(f"Invalid survey limit {key}") from error
 
+    # The only fields following the land draw are capacity and resources.
+    # A labelled fallback can otherwise retain a separate crossing control.
+    require(value("Extension") == value("LandFields") + 1 and value("Fields") == value("Extension") + 1,
+            "Unexpected public survey fields")
     left, right, top, bottom = map(value, ("MinX", "MaxX", "LowestY", "MaxY"))
     width, height = right - left, bottom - top
     require(left + right == 2 * value("OriginX") and min(width, height) > 1000 and
@@ -182,30 +199,9 @@ def fresh_survey(project):
         require(len(found) == 1, f"Need one current {field} declaration")
         return found[0]
 
-    # Only a playable result of this exact draw may become the new map.
-    # Failed validation must leave the caller's prior map untouched.
-    body = r"\([^{};]*\)\{((?:[^{}]|\{[^{}]*\})*)\}"
-    roll = one(source(BOARD), "publicstaticboolTryRollBoard" + body, "RidgeMap.TryRollBoard")
-    direct = ("revised=template!;if(!RidgeConfig.Setting(RidgeConfig.CoverIndex).Accepts(cover))returnfalse;"
-              "try{varboard=GenerateSurvey(seed&int.MaxValue,compact,cover,template?.Expanded??true,"
-              "template?.Rich??true,template?.Capacity??MaxStarts);"
-              "if(!board.Playable())returnfalse;revised=board;returntrue;}"
-              "catch(UnsupportedOpening){returnfalse;}")
-    require(roll == direct,
-            "Fresh board must use the direct GenerateSurvey result")
+    # Bind constants to sealed sources. StageGeometry checks actual draw
+    # identity, refusal, playability and the live survey in the signed game.
     layout = source(LAYOUT)
-    # The draw is also the production replay contract. Check direct
-    # forwarding independently of the draw body. A block search starting
-    # at an expression-bodied wrapper can accidentally read the next method.
-    construct = ("privatestaticRidgeMapGenerateSurvey(intseed,boolcompact,intcoverCount,"
-                 "boolexpanded,boolrich,intcapacity)=>newRidgeMap(DrawSurvey("
-                 "seed,compact,coverCount,expanded,rich,capacity)){sourceSeed=seed};")
-    require(layout.count(construct) == 1 and layout.count("privatestaticRidgeMapGenerateSurvey(") == 1,
-            "Missing direct current survey construction")
-    draw = one(layout, r"internalstaticint\[\]DrawSurvey" + body, "RidgeMap.DrawSurvey")
-    require(draw.count("return") == 1 and draw.endswith(
-        "parameters[Extension]=CurrentExtension(seed,expanded,rich);returnparameters;"),
-        "Missing current survey draw")
     version = one(layout.partition("publicsealedpartialclassRidgeMap{")[2],
                   r"publicconstintVersion=([1-9]\d*)[,;]", "RidgeMap.Version")
     speed = one(source(DUEL), r'GuardProjectileSpeed=newRidgeSetting\("","","",([1-9][\d_]*),',
@@ -234,7 +230,7 @@ def fresh_survey(project):
                 patrolGeometry=geometry, localDefaults=defaults, **survey_bounds(layout, source(FRONTIER), source(COAST)))
 
 
-def menu_result(text, draws=None, *, project=None):
+def menu_result(text, draws=None, *, project=None, solo=False):
     mode = graphics(text)
     def one(pattern):
         prefix = pattern.partition("=")[0] + "="
@@ -243,24 +239,56 @@ def menu_result(text, draws=None, *, project=None):
         require(match, "Missing, malformed or duplicate menu evidence: " + prefix)
         return match.groups()
     lines = [line for line in text.splitlines() if line.startswith("Stage ")]
-    entropy, repeat, board, survey, width, height, relief, rules, sky, quality = one(
-        r"Stage menu draws=(-?\d+,-?\d+) repeated=(True|False) board=([A-F0-9]{8}) v=(\d+) "
-        r"width=(\d+) height=(\d+) relief=(True|False) pov=-1 rules=([A-F0-9]{8}) sky=(\w+) quality=(.+)")
-    require((repeat == "True") == (draws is not None) and
-            (draws is None or entropy == ",".join(map(str, draws))), "Wrong entropy source")
     expected = fresh_survey(project or ROOT)
-    require(survey == str(expected["version"]) and (int(width), int(height)) == (expected["width"], expected["height"])
-            and relief == "True" and sky == "Day",
-            f"Unexpected menu map or opening light: expected v{expected['version']} {expected['width']}x{expected['height']} "
-            f"with relief and Day, saw v{survey} {width}x{height} relief={relief} sky={sky}")
-    margin, top, bottom, full_width, full_height, fresh, reaches, drift, cliffs = one(
+    if solo:
+        entropy, repeat, board, stamp, survey, width, height, rules = one(
+            r"Stage solo draw=(-?\d+) repeated=(True|False) board=([A-F0-9]{8}) stamp=([A-F0-9]{16}) v=(\d+) "
+            r"width=(\d+) height=(\d+) seat=0 rules=([A-F0-9]{8})")
+        require((repeat == "True") == (draws is not None) and
+                (draws is None or list(draws) == [int(entropy)]) and -(2**31) <= int(entropy) < 2**31 and
+                (int(survey), int(width), int(height)) == (expected["version"], expected["width"], expected["height"]),
+                "Unexpected Solo roll or dimensions")
+    else:
+        entropy, repeat, board, stamp, survey, width, height, relief, rules, sky, quality = one(
+            r"Stage menu draws=(-?\d+,-?\d+) repeated=(True|False) board=([A-F0-9]{8}) stamp=([A-F0-9]{16}) v=(\d+) "
+            r"width=(\d+) height=(\d+) relief=(True|False) pov=-1 rules=([A-F0-9]{8}) sky=(\w+) quality=(.+)")
+        require((repeat == "True") == (draws is not None) and
+                (draws is None or entropy == ",".join(map(str, draws))), "Wrong entropy source")
+        require(survey == str(expected["version"]) and (int(width), int(height)) == (expected["width"], expected["height"])
+                and relief == "True" and sky == "Day",
+                f"Unexpected menu map or opening light: expected v{expected['version']} {expected['width']}x{expected['height']} "
+                f"with relief and Day, saw v{survey} {width}x{height} relief={relief} sky={sky}")
+    margin, top, bottom, full_width, full_height, fresh, fresh_stamp, reaches, drift, cliffs = one(
         r"Stage geometry marginMm=(\d+) topMm=(-?\d+) bottomMm=(-?\d+) "
-        r"expectedWidth=(\d+) expectedHeight=(\d+) expectedBoard=([A-F0-9]{8}) "
-        r"sameSurvey=True sameLots=True sameRoots=True expanded=True rich=True freePlacement=True "
+        r"expectedWidth=(\d+) expectedHeight=(\d+) expectedBoard=([A-F0-9]{8}) expectedStamp=([A-F0-9]{16}) "
+        r"directDraw=True rejectInvalid=True playable=True "
+        r"sameSurvey=True sameLots=True sameRoots=True sameCrossing=True expanded=True rich=True freePlacement=True "
         r"mainReaches=([1-9]\d*) channelDriftMm=([1-9]\d*) cliffWalls=([1-9]\d*)")
     require((int(margin), int(top), int(bottom)) == (expected["marginMm"], expected["topMm"], expected["bottomMm"])
-            and (full_width, full_height, fresh) == (width, height, board) and int(drift) < int(margin),
+            and (full_width, full_height, fresh, fresh_stamp) == (width, height, board, stamp)
+            and survey_code(stamp) == board and int(drift) < int(margin),
             "Menu geometry differs from the sealed bounds or independent roll")
+    standard, speed, catalogue = one(
+        r"Stage defaults ordinary=True defaults=True standardRules=([A-F0-9]{8}) guardSpeedMmPerSecond=(\d+) local=(\S+)")
+    defaults = settings_map(catalogue)
+    require(standard == rules and int(speed) == expected["guardSpeedMmPerSecond"] and defaults == expected["localDefaults"],
+            "Wrong menu rules, speed or defaults")
+    if solo:
+        worker, x, y, tx, ty, issued, accepted, moved, mx, my, tick, applied, digest = one(
+            r"Stage solo worker=([1-9]\d*) at=(-?\d+),(-?\d+) target=(-?\d+),(-?\d+) "
+            r"issued=(\d+) accepted=(\d+) moved=(\d+) to=(-?\d+),(-?\d+) "
+            r"tick=(\d+) applied=(\d+) replay=([A-F0-9]{64}) blocked=True ai=True lobby=True")
+        x, y, tx, ty, mx, my = map(int, (x, y, tx, ty, mx, my))
+        require(0 < int(issued) <= int(accepted) < int(moved) <= int(tick) and int(applied) >= 4 and
+                all(abs(a) <= int(margin) and int(top) <= b <= int(bottom) for a, b in ((x,y), (tx,ty), (mx,my))) and
+                (mx-tx)**2+(my-ty)**2 < (x-tx)**2+(y-ty)**2 and
+                "Input System module state changed to: Shutdown." in text.split("Stage solo worker=", 1)[1],
+                "No confirmed Solo movement, retirement or shutdown")
+        return dict(solo=True, draws=[int(entropy)], repeated=draws is not None, board=board, surveyStamp=stamp,
+                    survey=int(survey), width=int(width), height=int(height), rules=rules, localDefaults=defaults,
+                    worker=int(worker), at=[x,y], target=[tx,ty], issued=int(issued), accepted=int(accepted),
+                    moved=int(moved), to=[mx,my], tick=int(tick), applied=int(applied), replay=digest,
+                    hudBlocked=True, ai=True, lobby=True, graphics=mode, display=feature_evidence.display(text, scope="offscreen"))
     bank, bank_indices, bank_triangles, bank_width, channel, channel_indices, channel_triangles, end, span = map(int, one(
         r"Stage terrain bankVertices=(\d+) bankIndices=(\d+) bankTriangles=(\d+) bankWidthMm=(\d+) "
         r"channelVertices=(\d+) channelIndices=(\d+) channelTriangles=(\d+) "
@@ -274,15 +302,21 @@ def menu_result(text, draws=None, *, project=None):
     require(bank_width == 2 * int(margin) and int(drift) <= span <= bank_width
             and end > 0 and abs(station) <= expected["maxStationMm"] and station % expected["stationStepMm"] == 0,
             "Rendered terrain does not cover the active catchment")
-    standard, speed, catalogue = one(
-        r"Stage defaults ordinary=True defaults=True standardRules=([A-F0-9]{8}) guardSpeedMmPerSecond=(\d+) local=(\S+)")
-    defaults = settings_map(catalogue)
-    require(standard == rules and int(speed) == expected["guardSpeedMmPerSecond"] and defaults == expected["localDefaults"],
-            "Wrong menu rules, speed or defaults")
     across, along, rise, dry, x, y = one(
         r"Stage landform acrossMm=(\d+) alongMm=(\d+) shoreRiseMm=(\d+) dry=(True|False) approach=(-?\d+),(-?\d+)")
     require(min(int(across), int(along), int(rise)) > 0 and dry == "True",
             "Missing playable relief or dry shore approach")
+    # Recheck coverage against the submitted lens. Complete the movie
+    # even on a missed landmark so the failed view remains reviewable.
+    subjects = {}
+    for subject, frame in (("woodland", 144), ("shore", 204)):
+        u, v, canopy, wet, land = map(int, one(
+            rf"Stage {subject} frame={frame} at=(-?\d+),(-?\d+) crowns=(\d+) water=(\d+) dry=(\d+) pixels=unknown"))
+        require(int(top) <= v <= int(bottom) and 0 <= canopy <= land <= 25 and land + wet <= 25 and
+                (canopy > 0 if subject == "woodland" else wet > 0 and land > 0),
+                f"Missing or obstructed {subject} in menu frame {frame}")
+        subjects[subject] = dict(frame=frame, at=[u, v], crowns=canopy, water=wet, dry=land, pixels=None)
+    require(subjects["woodland"]["at"] != subjects["shore"]["at"], "One site reported as both targets")
     patrol, seat, gx, gy = one(r"Stage inspection patrol=([1-9]\d*) seat=([01]) at=(-?\d+),(-?\d+)")
     floor, litter, ballast, loam, track, shader = one(
         r"Stage ground floor=(True|False) litter=(True|False) ballast=(True|False) "
@@ -296,12 +330,12 @@ def menu_result(text, draws=None, *, project=None):
     require(sampled == 7 and 0 < overviews <= 2 and 0 <= crowns - overviews <= sampled - 2,
             "Missing or inconsistent highland submissions")
     frames, tick, applied, digest = one(
-        r"Stage menu complete frames=(\d+) tick=(\d+) applied=(\d+) replay=([A-F0-9]{64})")
+        r"Stage menu complete frames=(\d+) tick=(\d+) applied=(\d+) replay=([A-F0-9]{64}) lobby=True")
     require("Input System module state changed to: Shutdown." in text.split("Stage menu complete", 1)[1]
             and int(frames) == int(tick) == 541 and int(applied)>0, "Incomplete live menu sequence")
     require(floor == litter == ballast == loam == track == "True",
             f"Ordinary presentation fallback: floor={floor} litter={litter} ballast={ballast} loam={loam} track={track}")
-    return dict(draws=list(map(int, entropy.split(","))), repeated=draws is not None, board=board,
+    return dict(draws=list(map(int, entropy.split(","))), repeated=draws is not None, board=board, surveyStamp=stamp,
                 survey=int(survey), width=int(width), height=int(height), rules=rules, sky=sky, quality=quality,
                 shader=shader, localDefaults=defaults,
                 highland=dict(sampled=sampled, mainCrownViews=crowns, overviewCrownViews=overviews, pixels=None),
@@ -309,9 +343,9 @@ def menu_result(text, draws=None, *, project=None):
                              bankVertices=bank, bankIndices=bank_indices, bankTriangles=bank_triangles, bankWidthMm=bank_width,
                              channelVertices=channel, channelIndices=channel_indices, channelTriangles=channel_triangles,
                              channelEndMm=end, channelSpanMm=span),
-                landform=dict(acrossMm=int(across), alongMm=int(along), shoreRiseMm=int(rise), approach=[int(x), int(y)]),
+                subjects=subjects, landform=dict(acrossMm=int(across), alongMm=int(along), shoreRiseMm=int(rise), approach=[int(x), int(y)]),
                 inspection=dict(patrol=int(patrol), seat=int(seat), at=[int(gx), int(gy)]),
-                frames=int(frames), tick=int(tick), applied=int(applied), replay=digest, graphics=mode,
+                lobby=True, frames=int(frames), tick=int(tick), applied=int(applied), replay=digest, graphics=mode,
                 display=feature_evidence.display(text, scope="offscreen"))
 
 
@@ -354,25 +388,32 @@ def menu_settings(path, result):
 def menu_files(folder, result):
     from PIL import Image
     settings = menu_settings(folder / "settings.txt", result)
-    with (folder / "frames.csv").open() as rows:
-        poses = list(csv.DictReader(rows))
-    menu_poses(poses, result)
+    if result.get("solo"):
+        names, files = ("solo-start.png", "solo-moved.png"), ("solo.rcm",)
+    else:
+        with (folder / "frames.csv").open() as rows:
+            poses = list(csv.DictReader(rows))
+        menu_poses(poses, result)
+        names = [f"menu-{i:03}.png" for i in range(0, len(poses), 2)]
+        files = ("frames.csv", "menu.rcm")
     images = {}
-    for i in range(0, len(poses), 2):
-        path = folder / f"menu-{i:03}.png"
+    for name in names:
+        path = folder / name
+        require(path.is_file() and path.resolve() == path, f"Missing or linked frame {name}")
         with Image.open(path) as image:
             require(image.size == (1920, 1080) and image.mode == "RGB" and
                     any(b>a for a, b in image.getextrema()), f"Invalid frame {path.name}")
         images[path.name] = sha(path)
     require(len(set(images.values())) > 1, "Static menu sequence")
-    return {**images, "settings.txt": settings, **{name: sha(folder/name) for name in ("frames.csv", "menu.rcm")}}
+    return {**images, "settings.txt": settings, **{name: sha(folder/name) for name in files}}
 
 
 def verify_menu_recording(project, path, report):
     # Independent decoder and replay in the selected build workspace. A
     # relabelled menu log or inherited terrain flag cannot establish identity.
     require(path.is_file() and path.resolve() == path, "Missing or linked menu recording")
-    digest = report["evidence"]["menu.rcm"]
+    solo = report["result"].get("solo", False)
+    digest = report["evidence"]["solo.rcm" if solo else "menu.rcm"]
     require(sha(path) == digest, "Changed menu recording")
     raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project)
     replay = json.loads(raw, object_pairs_hook=unique)
@@ -382,21 +423,24 @@ def verify_menu_recording(project, path, report):
     require(result["survey"] == expected["version"] and
             all(result.get(key) == expected[key] for key in ("width", "height", "localDefaults")),
             "Changed fresh survey contract")
+    # Solo transports the validated blueprint to its host. The authored
+    # draw belongs to the client. Bind the host replay by full survey identity.
+    seed = None if solo else result["draws"][0] & 0x7fffffff
     for key, value in dict(BoardVersion=expected["version"], layoutVersion=expected["version"],
-                           BoardCode=result["board"], Seed=result["draws"][0] & 0x7fffffff,
+                           BoardCode=result["board"], SurveyStamp=result["surveyStamp"], Seed=seed,
                            guardSpeedMmPerSecond=expected["guardSpeedMmPerSecond"],
                            aimRevision=expected["aimRevision"], patrolGeometry=expected["patrolGeometry"],
-                           paired=True, FreeSites=True, CanWatch=True, Solo=False, Staged=False,
+                           paired=True, FreeSites=True, CanWatch=True, Solo=solo, Staged=False,
                            rules=result["rules"], StartTick=0, EndTick=result["tick"],
                            InputCount=result["applied"], FinalFingerprint=result["replay"]).items():
-        require(type(replay.get(key)) is type(value) and replay[key] == value,
+        require(key in replay and type(replay[key]) is type(value) and replay[key] == value,
                 f"Menu recording {key}: expected {value}, saw {replay.get(key)}")
     return dict(**expected, verifiedRecordingSHA256=digest)
 
 
-def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False):
+def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False, solo=False):
     project = release.private(project or ROOT)
-    if not menu:
+    if not (menu or solo):
         return run_player(out, expected, wait, menu, draws, project, installed)
     # Retain the workspace through both admissions. Release the player
     # before the scenario launcher reserves its own managed and native slots.
@@ -411,16 +455,19 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
                         f"Changed sealed menu input: {key}")
         verify_inputs()
         fresh_survey(project)  # Refuse an obsolete roll or profile before player admission.
-        report = run_player(out, expected, wait, menu, draws, project, installed)
+        report = run_player(out, expected, wait, menu, draws, project, installed, solo=solo)
         verify_inputs()
-        report["freshSurvey"] = verify_menu_recording(project, out/"menu/menu.rcm", report)
+        require(report["result"].get("solo", False) is solo, "Wrong Stage route")
+        name = "solo" if solo else "menu"
+        report["freshSurvey"] = verify_menu_recording(project, out/name/(name+".rcm"), report)
         verify_inputs()
         report["freshSurvey"]["sourceSealSHA256"] = source
         owner["result"] = 0
         return report
 
 
-def run_player(out, expected, wait, menu, draws, project, installed):
+def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False):
+    require(not solo or (not menu and (draws is None or len(draws) == 1) and not installed), "Solo needs a fresh Stage profile")
     app = (Path.home() / "Library/Application Support/The Crossing/Current" if installed else
            project / "Crossing/Builds/Stage") / release.APP
     data = app / "Contents"
@@ -436,7 +483,7 @@ def run_player(out, expected, wait, menu, draws, project, installed):
         controls(data, root, bindings)
         # Refuse pre-smoke builds before running their unrelated batch entry point.
         metadata = data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
-        entry = b"\0StageMenu\0" if menu else b"\0StageMatch\0"
+        entry = b"\0StageSolo\0" if solo else b"\0StageMenu\0" if menu else b"\0StageMatch\0"
         require(entry in metadata.read_bytes(), "Rebuild Stage with the requested smoke entry point")
         home = root / "home"
         home.mkdir(mode=0o700)
@@ -448,21 +495,24 @@ def run_player(out, expected, wait, menu, draws, project, installed):
         command = [data / release.PLAYER, "-batchmode", "-force-metal", *MODES["native"][0],
                    "-noaudio", "-crossing-stage-smoke",
                    "-logFile", log, "-job-worker-count", os.environ["MERIDIAN_JOB_WORKERS"]]
-        if menu:
+        if solo:
+            command.append("-crossing-stage-solo")
+        elif menu:
             command.append("-crossing-stage-menu")
-            if draws is not None:
-                env["CROSSING_STAGE_DRAWS"] = ",".join(map(str, draws))
+        if draws is not None:
+            env["CROSSING_STAGE_DRAWS"] = ",".join(map(str, draws))
         try:
             with (out / "process.log").open("xb") as output:
-                isolation.command(command, cwd=root, env=env, timeout=180, stdout=output, stderr=subprocess.STDOUT, check=True)
+                isolation.command(command, cwd=root, env=env, timeout=180 if menu or solo else 240, stdout=output, stderr=subprocess.STDOUT, check=True)
         finally:
-            if menu and (home / "Stage").is_dir():
-                shutil.copytree(home / "Stage", out / "menu", symlinks=True)
-        if menu:
+            folder = out / ("solo" if solo else "menu")
+            if (menu or solo) and (home / "Stage").is_dir():
+                shutil.copytree(home / "Stage", folder, symlinks=True, ignore=shutil.ignore_patterns("RidgeMatches"))
+        if menu or solo:
             verify()
-            result = menu_result(log.read_text(errors="replace"), draws, project=project)
+            result = menu_result(log.read_text(errors="replace"), draws, project=project, solo=solo)
             return dict(version=1, signed=expected, result=result, installed=installed,
-                        evidence=menu_files(out/"menu", result), logSHA256=sha(log), harnessSHA256=sha(Path(__file__)))
+                        evidence=menu_files(folder, result), logSHA256=sha(log), harnessSHA256=sha(Path(__file__)))
         result = results(log.read_text(errors="replace"))
         saves = list((home / "Stage/RidgeMatches").glob("*.crossing-match"))
         require(len(saves) == 1 and saves[0].is_file() and not saves[0].is_symlink(), "Missing isolated save")
@@ -476,12 +526,16 @@ def main():
     parser.add_argument("--build-log", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--wait", type=int, default=600)
-    parser.add_argument("--menu", action="store_true", help="Exercise the ordinary Watch AI vs AI lobby action")
-    parser.add_argument("--draws", nargs=2, type=int, help="Repeat a prior menu roll and starting draw")
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument("--solo", action="store_true", help="Deploy in a fresh Skirmish and verify a worker command")
+    route.add_argument("--menu", action="store_true", help="Exercise the ordinary Watch AI vs AI lobby action")
+    parser.add_argument("--draws", nargs="+", type=int, help="Repeat a prior Solo map roll or both Watch draws")
     parser.add_argument("--installed", action="store_true", help="Check the receipt-matched installed player offscreen")
     parser.add_argument("--project", type=Path, help="Verified private workspace containing the signed build")
     args = parser.parse_args()
-    require(args.menu or not (args.draws or args.installed), "Draws and installed checks require --menu")
+    require(not args.installed or args.menu, "Installed checks require --menu")
+    require(args.draws is None or len(args.draws) == (2 if args.menu else 1 if args.solo else 0),
+            "Repeat exactly one Solo or two Watch draws")
     require(all(-(2**31) <= n < 2**31 for n in args.draws or []), "Invalid random draw")
     require(args.wait >= 0 and args.out.is_absolute() and ROOT not in args.out.parents,
             "Use nonnegative wait and a fresh absolute private output outside the checkout")
@@ -489,7 +543,7 @@ def main():
     release.private(args.out.parent)
     args.out.mkdir(mode=0o700)
     report = exercise(release.private(args.out), expected, args.wait, menu=args.menu, draws=args.draws,
-                      project=args.project, installed=args.installed)
+                      project=args.project, installed=args.installed, solo=args.solo)
     with (args.out / "receipt.json").open("x") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     print("PASS ordinary signed Stage", args.out / "receipt.json")

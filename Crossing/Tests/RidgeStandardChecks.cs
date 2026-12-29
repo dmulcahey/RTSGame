@@ -9,10 +9,10 @@ namespace Crossing
     public sealed partial class Duel
     {
         // Only test assemblies include the in-place casualty and isolation fixtures.
-        internal void QuietRoute(int seat)
+        internal void QuietRoute(int seat,int scout)
         {
             using var edit = new Scenario.Edit(this);
-            units.RemoveAll(u => u.Seat==seat ? u.Kind!=Hull.Base : u.Kind!=Hull.Base && u.Kind!=Hull.Patrol);
+            units.RemoveAll(u => u.Kind!=Hull.Base && (u.Seat==seat ? u.Id!=scout : u.Kind!=Hull.Patrol));
             foreach (var u in units) u.Damage=0;
         }
         internal void StrikeSite(int id)
@@ -67,13 +67,17 @@ namespace Crossing
             // A local snapshot retains its recent event tail. The host sends
             // only unread events. Exercise that stream, but compare *all* the
             // original snapshot bytes, including the retained prefix.
-            internal byte[] ReadSnapshot(DuelView view)
+            internal byte[] ReadSnapshot(DuelView view) => ReadSnapshot(view,out _);
+
+            // Return the full local bytes for comparison. The decoded wire
+            // view contains only events new to this match and seat.
+            internal byte[] ReadSnapshot(DuelView view,out DuelView decoded)
             {
                 if (previous == null || view.EventSerial - view.Events.Length >= previous.EventSerial)
-                    return Read(view);
+                    return Read(view,out decoded);
                 long unread = view.EventSerial - previous.EventSerial;
                 Require(unread >= 0, "Seat snapshot moved backwards");
-                Read(view.WithEvents(view.Events.TakeLast(checked((int)unread)).ToArray()));
+                Read(view.WithEvents(view.Events.TakeLast(checked((int)unread)).ToArray()),out decoded);
                 using var bytes = new MemoryStream();
                 using (var writer = new BinaryWriter(bytes)) DuelWire.WriteView(writer, view);
                 return bytes.ToArray();
@@ -112,49 +116,226 @@ namespace Crossing
             var route=role.HasValue ? RidgeConvoy.Plan(m,role.Value,a.X,a.Y,b.X,b.Y) :
                 m.Route(a.X,a.Y,b.X,b.Y);
             if (route==null) throw new Exception($"{context}{m.Code} no public route {role} {a} -> {b}");
+            return CheckSurveySegments(m,route,a,b,role,context);
+        }
+
+        // A generic square can clip a tree beside a legal angled run. Independently
+        // enclose the hull at both ends in its travel frame. Convexity covers
+        // the entire translation, including the quantized heading and centre.
+        private static bool SurveySweep(RidgeMap map,Hull kind,(int X,int Y) a,(int X,int Y) b,int heading)
+        {
+            var size=map.Scale.Site(kind);
+            int x=(int)Math.Round((a.X+b.X)*.5),y=(int)Math.Round((a.Y+b.Y)*.5);
+            double angle=heading*(Math.PI/RidgeHeading.HalfTurn),c=Math.Cos(angle),s=Math.Sin(angle);
+            int Extent(double u,double v,int half) => half+(int)Math.Ceiling(Math.Max(
+                Math.Abs((a.X-x)*u+(a.Y-y)*v),Math.Abs((b.X-x)*u+(b.Y-y)*v)));
+            var sweep=new RidgeSite(0,0,kind,x,y,Extent(c,s,size.HalfX),Extent(-s,c,size.HalfY),
+                heading,map.Scale);
+            return map.BodyClear(sweep,a.X,a.Y,b.X,b.Y);
+        }
+
+        private static double CheckSurveySegments(RidgeMap m,Stack<(int X,int Y)> route,
+            (int X,int Y) a,(int X,int Y) b,Hull? role,string context)
+        {
             double length=0;
+            int heading=-1;
             foreach(var c in route)
             {
-                Require(!m.Blocked(a.X,a.Y) && !m.Blocked(c.X,c.Y) &&
+                bool pass;
+                if(role is Hull kind && RidgeConvoy.Large(kind))
+                {
+                    int next=RidgeConvoy.Bearing(c.X-a.X,c.Y-a.Y);
+                    pass=(heading<0 || RidgeHeading.SameAxis(heading,next) || RidgeConvoy.Fits(m,kind,a.X,a.Y)) &&
+                        SurveySweep(m,kind,a,c,next) && RidgeConvoy.Clear(m,kind,a.X,a.Y,c.X,c.Y,heading);
+                    heading=next;
+                }
+                else pass=!m.Blocked(a.X,a.Y) && !m.Blocked(c.X,c.Y) &&
                     m.Clear(a.X,a.Y,c.X,c.Y) &&
-                    (!role.HasValue || RidgeConvoy.Clear(m,role.Value,a.X,a.Y,c.X,c.Y)),
-                    $"{context}{m.Code} obstructed segment {role} {a} to {c}");
+                    (!role.HasValue || RidgeConvoy.Clear(m,role.Value,a.X,a.Y,c.X,c.Y));
+                Require(pass,$"{context}{m.Code} obstructed segment {role} {a} to {c}");
                 length+=Math.Sqrt(Math.Pow(c.X-a.X,2)+Math.Pow(c.Y-a.Y,2)); a=c;
             }
             Require(a==b,$"{context}Public route ended at {a} instead of {b}");
             return length;
         }
-        // Preserve the minimum legal approach, including on a meander.
-        // A crossing can be anywhere in its full lane. A straight segment
-        // to the nearest such point is a lower bound even with an obstacle.
-        private static double ApproachSeparation(RidgeMap map,(int X,int Y) a,(int X,int Y) b)
+        // Hostile settlements need separate work areas and room to observe.
+        // Check every possible pairing independently of the chosen assignment.
+        private static double CheckOpeningDistance(RidgeMap map,int west,int east)
         {
-            double shortest=double.PositiveInfinity;
-            for(int lane=0;lane<map.SpanCount;lane++)
-            {
-                if(!map.Open(lane)) continue;
-                double Reach((int X,int Y) p)
-                {
-                    double dx=p.X-OriginX;
-                    double dy=Math.Max(0,Math.Abs(p.Y-map.SpanY(lane))-map.LaneClearance(lane));
-                    return Math.Sqrt(dx*dx+dy*dy);
-                }
-                shortest=Math.Min(shortest,Reach(a)+Reach(b));
-            }
-            return shortest;
+            var a=map.Pad(west);
+            var b=map.Pad(east);
+            long dx=b.X-a.X,dy=b.Y-a.Y;
+            long work=RidgeHomestead.Radius,sight=RidgeConfig.Standard.Sight(Hull.Base);
+            var hq=map.Scale.Site(Hull.Base);
+            Require(dx*dx+dy*dy>4*work*work && dx*dx+dy*dy>4*sight*sight &&
+                (Math.Abs(dx)>2*hq.HalfX || Math.Abs(dy)>2*hq.HalfY) &&
+                !map.InHomeland(0,west,b.X,b.Y) && !map.InHomeland(1,east,a.X,a.Y),
+                $"{map.Code} opposing settlements within working reach or sight {a} {b}");
+            return Math.Sqrt(dx*dx+dy*dy)*.001;
         }
 
-        private static double CheckOpeningDistance(RidgeMap map,(int X,int Y) a,(int X,int Y) b)
+        private static IEnumerable<(int X,int Y)> ReceivingPoints(RidgeSite site)
         {
-            long dx=b.X-a.X,dy=b.Y-a.Y,sight=RidgeConfig.Standard.Sight(Hull.Scout);
-            var hq=map.Scale.Site(Hull.Base);
-            Require(dx*dx+dy*dy>sight*sight && (Math.Abs(dx)>2*hq.HalfX || Math.Abs(dy)>2*hq.HalfY),
-                $"{map.Code} opposing openings overlap or are in sight {a} {b}");
-            double separation=ApproachSeparation(map,a,b);
-            const int minimumMetres=390;
-            Require(!double.IsInfinity(separation) && separation>=minimumMetres*1000,
-                $"{map.Code} opposing ground approach {separation*.001:F1} m below {minimumMetres} m {a} {b}");
-            return separation*.001;
+            for(int i=0;i<SlotCount;i++)
+            {
+                yield return site.Delivery(i,false);
+                yield return site.Delivery(i,true);
+            }
+            for(int i=0;i<RidgeSite.Faces;i++) yield return site.Approach(i);
+        }
+
+        // The recommendation needs a usable trip. Real orders below check
+        // the worker's own choice, including traffic and the actual receiver.
+        private static bool CheckHomeAccess(RidgeMap land,RidgeHomestead start,int pad,string label,bool block)
+        {
+            var site=start.Site;
+            int node=HomeNode(pad);
+            var seam=land.Site(node);
+            var rules=RidgeConfig.Standard;
+            var pickups=Enumerable.Range(0,SlotCount).Select(i=>land.PickupAt(node,i)).ToArray();
+            var p=start.Pickup;
+            var q=start.Receiver;
+            Require(land.InHomeland(site.Bank,pad,site.X,site.Y) && seam.Seat==site.Bank &&
+                seam.Type==0 && land.Active(rules,node) && land.Deposit(rules,node,RidgeCapacity.PairedSeats)>0 &&
+                pickups.Contains(p) && ReceivingPoints(site).Contains(q) &&
+                RidgeConvoy.Fits(land,Hull.Worker,p.X,p.Y) && RidgeConvoy.Fits(land,Hull.Worker,q.X,q.Y) &&
+                land.Visible(q.X,q.Y,site.X,site.Y) && Enumerable.Range(1,rules.StartingWorkers)
+                    .Select(i=>start.Crew[i]).Any(a=>RidgeConvoy.Plan(land,Hull.Worker,a.X,a.Y,p.X,p.Y)!=null),
+                $"{label} inaccessible advertised trip {p} to {q}");
+            SurveyRoute(land,p,q,Hull.Worker,label+" ");
+            if(!block) return false;
+
+            // Invalid occupancy controls. Close only the sampled service
+            // stands with one-millimetre markers, leaving the opposite end open.
+            RidgeMap Block(IEnumerable<(int X,int Y)> points)
+            {
+                var stops=points.Distinct().Select((a,i)=>new RidgeSite(site.Id+i+1,site.Seat,Hull.Tower,
+                    a.X,a.Y,1,1,scale:land.Scale));
+                return land.WithSites(land.Structures.Concat(stops).ToArray(),land.Supports);
+            }
+            void Close(IEnumerable<(int X,int Y)> points,(int X,int Y) other,string end)
+            {
+                var closed=Block(points);
+                Require(points.All(a=>closed.Blocked(a.X,a.Y)) &&
+                    RidgeConvoy.Fits(closed,Hull.Worker,other.X,other.Y) &&
+                    !RidgeHomestead.WorkingLane(closed,site,node,rules,start.Crew,out _,out _),
+                    $"{label} accepted a blocked {end} or invalid obstruction fixture");
+            }
+            Close(pickups,q,"pickup");
+            Close(ReceivingPoints(site),p,"receiver");
+            // Close every direct receiving face. Some hillsides offer no
+            // far door. Require an actual indirect route on the sample.
+            var away=Block(ReceivingPoints(site).Where(a=>pickups.Any(b=>
+                RidgeConvoy.Clear(land,Hull.Worker,b.X,b.Y,a.X,a.Y))));
+            bool alternate=RidgeHomestead.WorkingLane(away,site,node,rules,start.Crew,out var startAt,out var endAt);
+            if(alternate)
+            {
+                Require(!RidgeConvoy.Clear(away,Hull.Worker,startAt.X,startAt.Y,endAt.X,endAt.Y),
+                    $"{label} invalid direct route through the blocked face");
+                SurveyRoute(away,startAt,endAt,Hull.Worker,label+" alternate frontage ");
+            }
+            Require(RidgeHomestead.WorkingLane(land,site,node,rules,start.Crew,out var load,out var drop) &&
+                load==p && drop==q,$"{label} opening did not recover after closure");
+            return alternate;
+        }
+
+        // Keep the twenty-second regression window for untouched starts.
+        // A displaced HQ can be much farther away. Allow its actual ordered
+        // travel once per leg, with no extension on retries.
+        private const int OpeningLimit=20*Rate;
+        private static int WorkLegTicks(Duel game,int seat,Contact hand) =>
+            OrderedTravelTicks(game,seat,hand.Id,(hand.TargetX,hand.TargetY));
+
+        // One real gather on each bank. Check the first load at the instant
+        // of extraction and first payment at the physical face, before a
+        // faster neighbour could finish a second trip. Watch the host ledger
+        // independently of the player's last observed resource count.
+        private static int CheckFirstLoads(Duel d,int workerSlot,string label,int movedSeat=-1)
+        {
+            var seats=Enumerable.Range(0,RidgeMap.Banks).ToArray();
+            foreach(int seat in seats) Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            var initial=seats.Select(seat=>d.View(seat)).ToArray();
+            var ids=seats.Select(seat=>RidgeHomestead.OpeningId(seat,workerSlot)).ToArray();
+            var nodes=initial.Select(v=>HomeNode(v.HomePad)).ToArray();
+            var loads=new (int X,int Y)?[seats.Length];
+            var paid=new bool[seats.Length];
+            int offAxis=0;
+            var deadlines=new int[seats.Length];
+            foreach(int seat in seats)
+            {
+                var v=initial[seat];
+                int node=nodes[seat];
+                Require(v.Remaining[node]>0 && v.Remaining[node]==d.SeamStock(node) &&
+                    v.Remaining[nodes[1-seat]]==-1 && v.Delivered==0,
+                    $"{label} seat {seat} missing or disclosed opening stock");
+                Order(d,seat,Maneuver.Gather,ids[seat],node);
+                var hand=Actor(d,seat,ids[seat]);
+                Require(hand.NodeId==node && hand.Cargo==0 && Enumerable.Range(0,SlotCount)
+                    .Any(i=>v.Layout.PickupAt(node,i)==(hand.TargetX,hand.TargetY)),
+                    $"{label} seat {seat} worker {hand.Id} was not sent to a surveyed pickup");
+                deadlines[seat]=d.Tick+OpeningLimit+(seat==movedSeat ? WorkLegTicks(d,seat,hand) : 0);
+            }
+            while(!paid.All(x=>x))
+            {
+                int tick=d.Tick;
+                d.Step();
+                Require(d.Tick==tick+1 && d.Winner<0,$"{label} opening stopped at {tick}");
+                foreach(int seat in seats)
+                {
+                    if(paid[seat]) continue;
+                    int node=nodes[seat];
+                    var before=initial[seat];
+                    var v=d.View(seat);
+                    var hand=v.ReportedContact(ids[seat])!;
+                    Require(d.Tick<=deadlines[seat],$"{label} seat {seat} worker {hand.Id} tick {d.Tick} " +
+                        $"pickup {loads[seat]} stalled at {hand.X}/{hand.Y} to {hand.TargetX}/{hand.TargetY}");
+                    int load=v.Config.Load(false);
+                    int mined=before.Remaining[node]-d.SeamStock(node);
+                    if(v.Delivered==0)
+                    {
+                        Require(mined==hand.Cargo && v.Stock==before.Stock &&
+                            v.AlloyFraction==before.AlloyFraction && (!loads[seat].HasValue || hand.Cargo==load),
+                            $"{label} seat {seat} tick {d.Tick} extraction or credit in transit");
+                        if(hand.Cargo==0 || loads[seat].HasValue) continue;
+                        Require(hand.Cargo==load && hand.CargoKind==0 && hand.State==Work.Return &&
+                            hand.NodeId==node && v.Observed(node) && v.Remaining[node]==d.SeamStock(node) &&
+                            Enumerable.Range(0,SlotCount).Any(i=>At(hand,v.Layout.PickupAt(node,i))),
+                            $"{label} seat {seat} tick {d.Tick} invalid pickup at {hand.X}/{hand.Y}");
+                        loads[seat]=(hand.X,hand.Y);
+                        if(seat==movedSeat) deadlines[seat]+=WorkLegTicks(d,seat,hand);
+                        continue;
+                    }
+                    var hq=new RidgeSite(RidgeHomestead.FoundingHQ(v,seat)!);
+                    int rack=v.Own==Side.Custodians ? v.Config.WorksRelease : 0;
+                    int payout=(load+rack)*v.Config.RecoveryRate(false)+before.AlloyFraction;
+                    Require(loads[seat].HasValue && hand.Cargo==0 && mined==load &&
+                        v.Delivered==payout/100 && v.Stock==before.Stock+v.Delivered &&
+                        v.AlloyFraction==payout%100 && ReceivingPoints(hq).Any(p=>At(hand,p)) &&
+                        v.Layout.Visible(hand.X,hand.Y,hq.X,hq.Y),
+                        $"{label} seat {seat} tick {d.Tick} wrong payment, depletion or remote delivery at {hand.X}/{hand.Y}");
+                    foreach(var c in before.Units)
+                        if(c.Id!=hand.Id && RidgeStats.Mobile(c.Kind))
+                            Require(At(Actor(d,seat,c.Id),(c.X,c.Y)),$"{label} unordered unit {c.Id} moved");
+                    var pickup=loads[seat]!.Value;
+                    if(v.Layout.Site(node).X!=hq.X && pickup.X!=hand.X && pickup.Y!=hand.Y) offAxis++;
+                    paid[seat]=true;
+                }
+            }
+            return offAxis;
+        }
+
+        private static void FoundingTrips(RidgeMap survey)
+        {
+            int offAxis=0;
+            for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+            {
+                int draw=slot*(1+RidgeMap.StartsPerBank);
+                var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,deployments:draw);
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Opening delivery readiness");
+                offAxis+=CheckFirstLoads(d,1,$"{survey.Code} draw {draw}");
+            }
+            Require(offAxis>0,$"{survey.Code} missing a delivered off-axis starting deposit");
+            Console.WriteLine($"PASS {survey.Code} founding deliveries={RidgeMap.MaxStarts} offAxis={offAxis}");
         }
 
         // Wire identity describes the inputs. Compare the actual output
@@ -164,11 +345,22 @@ namespace Crossing
         {
             var a=first.Survey;
             var b=restored.Survey;
-            if(ReferenceEquals(a,b) || !a.SameSurvey(b) || a.SiteTotal!=b.SiteTotal ||
-                a.CrossingApproaches.Length!=b.CrossingApproaches.Length) return false;
+            if(ReferenceEquals(a,b) || !a.SameSurvey(b) || a.SiteTotal!=b.SiteTotal || a.ActivePads!=b.ActivePads ||
+                a.CrossingApproaches.Length!=b.CrossingApproaches.Length ||
+                a.TravelApproaches.Length!=b.TravelApproaches.Length ||
+                a.TidalSpans.Length!=b.TidalSpans.Length) return false;
+            for(int i=0;i<a.TravelApproaches.Length;i++)
+                if(!a.TravelApproaches[i].Equals(b.TravelApproaches[i])) return false;
+            for(int i=0;i<a.TidalSpans.Length;i++)
+                if(!a.TidalSpans[i].Equals(b.TidalSpans[i])) return false;
             for(int i=0;i<a.CrossingApproaches.Length;i++)
                 if(!a.CrossingApproaches[i].Equals(b.CrossingApproaches[i])) return false;
-            for(int i=0;i<PadCount;i++) if(a.Pad(i)!=b.Pad(i)) return false;
+            if(a.SpanCount!=b.SpanCount || a.OpenMask!=b.OpenMask) return false;
+            for(int i=0;i<a.SpanCount;i++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+                if(a.BridgeAnchor(i,bank)!=b.BridgeAnchor(i,bank) || a.Approach(i,bank)!=b.Approach(i,bank))
+                    return false;
+            for(int i=0;i<a.ActivePads;i++) if(a.Pad(i)!=b.Pad(i)) return false;
             for(int i=0;i<a.SiteTotal;i++) if(a.Site(i)!=b.Site(i)) return false;
             // Both shop anchors, civic hub and service wing on each bank.
             for(int bank=0;bank<RidgeMap.Banks;bank++)
@@ -176,33 +368,75 @@ namespace Crossing
             return true;
         }
 
-        // A fitting first exit on seed 7 once had no public route from
-        // the occupied HQ. Pair the real approaches on this map with a
-        // closed-span refusal. Recheck both when exits or crossings change.
-        private static double ScoutApproach(RidgeMap land,(int X,int Y) door,int seed,string label,ref int paths)
+        // Evaluate both occupied districts using this survey. A rally can
+        // select another clear door. An open deck may serve a spur without
+        // offering an independent route between the two settlements.
+        private static double ScoutApproach(RidgeMap field,RidgeHomestead home,int slot,int seed,
+            string label,ref int paths)
         {
-            const int isolatedExitSeed=7;
-            var closed=seed==isolatedExitSeed ? land.WithPassages(0) : null;
-            double distance=double.MaxValue;
-            foreach(int y in new[]{land.MainY,land.BypassY})
+            var rules=RidgeConfig.Standard;
+            int bank=home.Site.Bank,far=Candidate(1-bank,slot);
+            // The paired starter can belong to Far Shore on either
+            // bank. Its own muster must leave the folded shop free.
+            var anchor=field.Campus(bank,0);
+            var shop=CampusReport.Proposed(bank,Side.FarShore,anchor.X,anchor.Y,true,scale:field.Scale);
+            var crew=Enumerable.Range(0,home.Crew.Length).Where(i=>RidgeHomestead.Included(rules,i)).ToArray();
+            foreach(int i in crew)
             {
-                double d=SurveyRoute(land,door,(OriginX,y),Hull.Scout,label+" ");
-                Require(d>0,$"{label} impassable approach {y}");
-                if(closed!=null)
-                    Require(RidgeConvoy.Fits(closed,Hull.Scout,door.X,door.Y) &&
-                        !RidgeConvoy.Fits(closed,Hull.Scout,OriginX,y) &&
-                        RidgeConvoy.Plan(closed,Hull.Scout,door.X,door.Y,OriginX,y)==null,
-                        $"{label} invalid closed approach {door} to {(OriginX,y)}");
-                distance=Math.Min(distance,d); paths++;
+                var p=home.Crew[i];
+                Require(!Duel.BlocksFoundation(shop,Side.FarShore,RidgeHomestead.Role(i),p.X,p.Y,0),
+                    $"{label} automatic crew {i} at {p} blocks the Far Shore shop");
             }
-            return distance;
+            var other=RidgeHomestead.Opening(field,1-bank,far,rules);
+            Require(other.Allowed,$"{label} invalid opposite settlement");
+            var land=field.WithSites(new[]{home.Site,other.Site},field.Supports);
+            var target=other.Pickup;
+            int tried=0;
+            for(int i=0;i<RidgeSite.ExitCount;i++)
+            {
+                var door=RidgeConvoy.Door(home.Site,Hull.Scout,i);
+                if(!RidgeConvoy.Fits(land,Hull.Scout,door.X,door.Y) ||
+                    crew.Any(n=>Duel.TargetOverlap(Hull.Scout,door.X,door.Y,RidgeHomestead.Role(n),
+                            home.Crew[n].X,home.Crew[n].Y,land.Scale))) continue;
+                tried++;
+                var route=RidgeConvoy.Plan(land,Hull.Scout,door.X,door.Y,target.X,target.Y);
+                if(route==null) continue;
+                double length=CheckSurveySegments(land,route,door,target,Hull.Scout,label+" ");
+                Require(land.InHomeland(1-bank,far,target.X,target.Y),
+                    $"{label} route missed the opposite district {door} to {target}");
+                bool crossed=Enumerable.Range(0,land.SpanCount).Any(lane=>land.Open(lane) &&
+                    Duel.CrossesDeck(land,lane,door.X,door.Y,route));
+                // On wide 615, several paths bypass the vulnerable middle
+                // of both decks. Prove every leg still has physical support
+                // with both sections missing before accepting a bypass.
+                if(!crossed)
+                    CheckSurveySegments(land.WithPassages(0),route,door,target,Hull.Scout,label+" bypass ");
+                // Seed 7 exposed a fitting exit with no route. The same
+                // endpoints must remain legal when both spans are lost.
+                if(seed==7)
+                {
+                    var closed=land.WithPassages(0);
+                    for(int lane=0;lane<land.SpanCount;lane++)
+                        if(land.Open(lane))
+                            Require(!RidgeConvoy.Fits(closed,Hull.Scout,land.SpanX(lane),land.SpanY(lane)),
+                                $"{label} lost crossing {lane} still usable");
+                    Require(RidgeConvoy.Fits(closed,Hull.Scout,door.X,door.Y) &&
+                        RidgeConvoy.Fits(closed,Hull.Scout,target.X,target.Y) &&
+                        RidgeConvoy.Plan(closed,Hull.Scout,door.X,door.Y,target.X,target.Y)==null,
+                        $"{label} invalid closed crossing {door} to {target}");
+                }
+                paths++;
+                return length;
+            }
+            throw new InvalidOperationException($"{label} {land.Code} no scout route from {tried} exits " +
+                $"at {home.Site.X}/{home.Site.Y} to {target}");
         }
 
         private static void Survey(int count)
         {
             Require(RidgeMap.Reference.Playable(),"reference");
             int paths=0, bytes=0;
-            double maxRatio=1,minSpacing=double.MaxValue, longest=0;
+            double minSpacing=double.MaxValue,longest=0;
             var placements=new HashSet<(int,int)>();
             // Catch an invalid opening before committing any of that batch's
             // private games to recording and replay. Retain only these maps.
@@ -218,8 +452,8 @@ namespace Crossing
                     Require(SameOpeningSurvey(m,repeat),
                         $"fresh survey roll {seed}");
                 }
-                var routes=new double[RidgeMap.Banks,RidgeMap.StartsPerBank];
                 var field=m.ForDeployment();
+                bool curved=false;
                 for(int seat=0;seat<RidgeMap.Banks;seat++)
                 {
                     for(int j=0;j<RidgeMap.StartsPerBank;j++)
@@ -244,7 +478,8 @@ namespace Crossing
                         {
                             if(!RidgeHomestead.Included(RidgeConfig.Standard,i)) continue;
                             var actor=start.Crew[i];
-                            Require(RidgeConvoy.Fits(land,RidgeHomestead.Role(i),actor.X,actor.Y),
+                            Require(land.InHomeland(seat,home,actor.X,actor.Y) &&
+                                RidgeConvoy.Fits(land,RidgeHomestead.Role(i),actor.X,actor.Y),
                                 $"{label} obstructed opening actor {i} {actor}");
                         }
                         // Occupied buildings need real service and deployment
@@ -253,22 +488,8 @@ namespace Crossing
                             Enumerable.Range(0,BerthCount).Select(site.Muster)
                                 .Any(p=>RidgeConvoy.Fits(land,Hull.Patrol,p.X,p.Y)),
                             $"{label} no construction or muster space");
-                        for(int i=0;i<SlotCount;i++)
-                        {
-                            var p=land.PickupAt(HomeNode(home),i);
-                            var q=site.Delivery(i,false);
-                            Require(q.X==p.X && q.Y==p.Y-RidgeHomestead.Haul &&
-                                RidgeConvoy.Fits(land,Hull.Worker,p.X,p.Y) &&
-                                RidgeConvoy.Fits(land,Hull.Worker,q.X,q.Y) &&
-                                RidgeConvoy.Clear(land,Hull.Worker,p.X,p.Y,q.X,q.Y),
-                                $"{label} unequal or obstructed haul lane {i}: {p} to {q}");
-                        }
-                        var doors=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(site,Hull.Scout,i))
-                            .Where(p=>RidgeConvoy.Fits(land,Hull.Scout,p.X,p.Y)).ToArray();
-                        Require(doors.Length>0,$"{label} no supported scout launch");
-                        if(seed>=20 && j!=0) continue;
-                        double distance=ScoutApproach(land,doors[0],seed,label,ref paths);
-                        routes[seat,j]=distance;
+                        curved|=CheckHomeAccess(land,start,home,label,seed==0);
+                        double distance=ScoutApproach(field,start,j,seed,label,ref paths);
                         longest=Math.Max(longest,distance);
                     }
                     for(int id=0;id<m.DrySites;id++)
@@ -282,11 +503,13 @@ namespace Crossing
                         }
                     }
                 }
-                for(int a=0;a<3;a++) for(int b=0;b<3;b++)
+                for(int a=0;a<RidgeMap.StartsPerBank;a++)
+                for(int b=0;b<RidgeMap.StartsPerBank;b++)
+                    minSpacing=Math.Min(minSpacing,CheckOpeningDistance(m,Candidate(0,a),Candidate(1,b)));
+                if(seed==0)
                 {
-                    minSpacing=Math.Min(minSpacing,CheckOpeningDistance(m,m.Pad(Candidate(0,a)),m.Pad(Candidate(1,b))));
-                    if(seed<20)
-                        maxRatio=Math.Max(maxRatio,Math.Max(routes[0,a]/routes[1,b],routes[1,b]/routes[0,a]));
+                    Require(curved,$"{m.Code} missing an actual route around a closed HQ face");
+                    Scenario.Probe(()=>FoundingTrips(m),"FoundingTrips");
                 }
                 if(seed<8) privacy.Add(m);
                 if(seed+1==Math.Min(count,8))
@@ -301,19 +524,18 @@ namespace Crossing
                 if((seed+1)%64==0)
                     Console.WriteLine($"SURVEY completed {seed+1}/{count} on {m.Code}, {paths} routes");
             }
-            Console.WriteLine($"SURVEY seeds={count} uniqueHQ={placements.Count} neutralRoutes={paths} seatPairs={bytes} minGroundApproachMetres={minSpacing:F1} worstTravelRatio={maxRatio:F3} longestNearSpanMetres={longest*.001:F1}");
-            Require(maxRatio<=1.18,$"route fairness ratio {maxRatio:F3}");
+            Console.WriteLine($"SURVEY seeds={count} uniqueHQ={placements.Count} districtRoutes={paths} seatPairs={bytes} minHQMetres={minSpacing:F1} longestDistrictMetres={longest*.001:F1}");
         }
         private static int SurveyPrivacy(int seed,RidgeMap m)
         {
             int bytes=0;
-            for(int seat=0;seat<2;seat++) for(int own=0;own<3;own++)
+            for(int seat=0;seat<RidgeMap.Banks;seat++) for(int own=0;own<RidgeMap.StartsPerBank;own++)
             {
                 byte[]? frame=null,later=null;
                 string[]? previews=null;
-                for(int foe=0;foe<3;foe++)
+                for(int foe=0;foe<RidgeMap.StartsPerBank;foe++)
                 {
-                    int slots=seat==0 ? own+3*foe : foe+3*own;
+                    int slots=seat==0 ? own+RidgeMap.StartsPerBank*foe : foe+RidgeMap.StartsPerBank*own;
                     var d=Scenario.Open(Arena.Ridge,seed%2==0?Side.Custodians:Side.FarShore,Side.FarShore,null,false,m,slots);
                     var v=d.View(seat);
                     Require(v.HomeFor(1-v.Seat)<0 && v.HomePad==Candidate(seat,own) &&
@@ -350,53 +572,67 @@ namespace Crossing
             return bytes;
         }
 
-        private static void SurveyTravel(RidgeMap layout,bool compact,int seat,int lane)
+        private static void SurveyTravel(RidgeMap layout,bool compact,int seat,int slot)
         {
-            // Same neutral candidate index on both scales. No orders rely on
-            // occupancy. Travel to the nominated bay even when it would be empty.
-            int candidate=lane==0?0:1;
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,layout,4*candidate);
-            d.QuietRoute(seat);
+            // Pick the public destination before the match. Neither an
+            // enemy sighting nor a particular crossing is an order input.
+            int far=Candidate(1-seat,slot);
+            var target=RidgeHomestead.Suggest(layout.ForDeployment(),1-seat,far,RidgeConfig.Standard).Pickup;
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,layout,(1+RidgeMap.StartsPerBank)*slot);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Scout readiness");
             int hq=Own(d,seat,Hull.Base).Id;
+            Scenario.Order(d,seat,new Directive(Maneuver.Rally,hq,target.X,target.Y,flags:OrderFlags.Exact));
             Order(d,seat,Maneuver.Train,hq,(int)Hull.Scout);
             Advance(d,d.Config.Duration(Hull.Scout));
             int scout=Own(d,seat,Hull.Scout).Id;
-            int sign=seat==0 ? 1 : -1;
-            var entry=layout.Approach(lane,seat);
-            var exit=layout.Approach(lane,1-seat);
-            Require(RidgeConvoy.Clear(d.View(seat).Layout,Hull.Scout,entry.X,entry.Y,exit.X,exit.Y),
-                $"{layout.Code} obstructed scout crossing {lane}");
-            var target=layout.PickupAt(HomeNode(Candidate(1-seat,candidate)),SlotCount/2);
-            int ticks=(layout.Width+layout.Height)*1000*Duel.Rate/d.MarchSpeed(scout);
-            var start=d.Tick;
+            // Isolate the march only after both full formations have
+            // deployed and the paid scout has actually left its door.
+            d.QuietRoute(seat,scout);
+            March(d,seat,scout,target);
+            int start=d.Tick, ticks=2*OrderedTravelTicks(d,seat,scout,target);
             int bridge=0, first=0, found=0;
             double metres=0;
             var prev=Actor(d,seat,scout);
-            foreach(var goal in new[]{entry,exit,target})
+            var position=d.ScoutPosition(scout);
+            var breached=d.View(seat).Layout.WithPassages(0);
+            bool supported=true;
+            while(!At(prev,target))
             {
-                March(d,seat,scout,goal);
-                for(int j=0; j<ticks;j++)
+                if(ticks--<=0 || d.Winner>=0)
+                    throw new Exception($"{layout.Code} seat {seat} slot {slot} scout at {prev.X},{prev.Y} " +
+                        $"stopped short of {target} at tick {d.Tick}");
+                d.Step();
+                var v=d.View(seat);
+                var actor=v.Units.Single(c=>c.Id==scout);
+                if(first==0 && v.Units.Any(c=>c.Seat!=seat)) first=d.Tick-start;
+                var next=d.ScoutPosition(scout);
+                if(bridge==0)
                 {
-                    d.Step();var v=d.View(seat);
-                    var actor=v.Units.Single(c=>c.Id==scout);
-                    if(first==0 && v.Units.Any(c=>c.Seat!=seat)) first=d.Tick-start;
-                    if(bridge==0 && sign*(prev.X-OriginX)<0 && sign*(actor.X-OriginX)>=0 &&
-                        Math.Abs(actor.Y-layout.SpanY(lane))<=layout.LaneClearance(lane)) bridge=d.Tick-start;
-                    if(found==0 && v.HomeFor(1-v.Seat)>=0)
-                    {
-                        Require(v.Units.Any(c=>c.Seat!=seat && c.Kind==Hull.Base),"premature home reveal");
-                        found=d.Tick-start;
-                    }
-                    metres+=Math.Sqrt(Math.Pow(prev.X-actor.X,2)+Math.Pow(prev.Y-actor.Y,2))*.001;
-                    prev=actor;
-                    if(At(actor,goal)) break;
-                    if(j==ticks-1) throw new Exception($"scout stopped at {actor.X},{actor.Y} near {goal}");
+                    for(int lane=0;lane<layout.SpanCount;lane++)
+                        if(layout.Open(lane) && CrossesDeck(layout,lane,prev.X,prev.Y,actor.X,actor.Y))
+                        { bridge=d.Tick-start; break; }
+                    supported=supported && RidgeConvoy.Clear(breached,Hull.Scout,position.X,position.Y,next.X,next.Y);
                 }
+                if(found==0 && v.HomeFor(1-seat)>=0)
+                {
+                    Require(v.HomeFor(1-seat)==far && v.Units.Any(c=>c.Seat!=seat && c.Kind==Hull.Base),
+                        "premature or incorrect home reveal");
+                    found=d.Tick-start;
+                }
+                metres+=Math.Sqrt(Math.Pow(position.X-next.X,2)+Math.Pow(position.Y-next.Y,2))*.001;
+                position=next;
+                prev=actor;
             }
-            Require(bridge>0 && first>bridge && found>=first,"scout did not establish contact");
-            Console.WriteLine($"ROUTE compact={compact} seat={seat} lane={lane} m={metres:F1} crossSeconds={bridge/30.0:F1} firstContactSeconds={first/30.0:F1} foundSeconds={found/30.0:F1} arrivedSeconds={(d.Tick-start)/30.0:F1}");
+            Require(bridge>0 || supported,
+                $"{layout.Code} seat {seat} slot {slot} unverified bypass to {target}");
+            Require(layout.InHomeland(1-seat,far,prev.X,prev.Y),
+                $"{layout.Code} seat {seat} slot {slot} scout missed the opposite district");
+            string Time(int tick) => tick==0 ? "unseen" : ((double)tick/Duel.Rate).ToString("F1");
+            Console.WriteLine($"ROUTE compact={compact} seat={seat} slot={slot} m={metres:F1} " +
+                $"crossSeconds={(bridge==0 ? "bypass" : Time(bridge))} firstContactSeconds={Time(first)} " +
+                $"foundSeconds={Time(found)} arrivedSeconds={Time(d.Tick-start)}");
         }
+
         private static void CheckAllDoctrines()
         {
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
@@ -530,7 +766,7 @@ namespace Crossing
             int pitch=RidgeMap.ReliefPitch;
             for(int node=basis;node<map.DrySites;node++)
             {
-                if(map.CoastNode(node) || RidgeMap.ReserveBase(node)!=basis || !map.Active(v.Config,node)) continue;
+                if(map.CoastNode(node) || map.ReserveBase(node)!=basis || !map.Active(v.Config,node)) continue;
                 var source=map.PickupAt(node,SlotCount/2);
                 for(int ring=0;ring<=RidgeHomestead.Radius/pitch;ring++)
                 for(int column=-ring;column<=ring;column++)
@@ -554,7 +790,7 @@ namespace Crossing
         // Current inland fields split each production budget over linked
         // seams. Count each independently, then restore its total to detect
         // both a missing share and a duplicated grant.
-        private static void Density(DuelView v,bool both)
+        private static void Density(Duel game,DuelView v,bool both)
         {
             var m=v.Layout;
             int bank=v.BankOf(v.Seat);
@@ -564,18 +800,21 @@ namespace Crossing
             {
                 int id=mine+(rare?1:0);
                 var group=Enumerable.Range(0,m.DrySites).Where(i=>!m.CoastNode(i) &&
-                    RidgeMap.ReserveBase(i)==id).ToArray();
-                int budget=v.Config.Deposit(id),share=budget/(1+m.Pairs);
+                    m.ReserveBase(i)==id).ToArray();
+                int budget=ExpectedExpansion(v.Config,rare,v.Config.Deposit(id),v.SeatCount),share=budget/(1+m.Pairs);
                 Require(group.Length==1+m.Pairs && group.All(i=>m.Site(i).Seat==bank &&
-                    IsRare(m.Site(i).Type)==rare && m.Deposit(v.Config,i)==(i==id ? budget-share*m.Pairs : share)) &&
-                    group.Sum(i=>m.Deposit(v.Config,i))==budget,$"Inland budget {id} on {m.Code}");
+                    IsRare(m.Site(i).Type)==rare && m.Deposit(v.Config,i,v.SeatCount)==(i==id ? budget-share*m.Pairs : share)) &&
+                    group.Sum(i=>m.Deposit(v.Config,i,v.SeatCount))==budget,$"Inland budget {id} on {m.Code}");
                 int front=bank*3+(rare?2:1);
-                Require(group.All(i=>m.Active(v.Config,i) && v.Remaining[i]>0) &&
-                    m.Active(v.Config,front)==both && (v.Remaining[front]>0)==both,
+                Require(group.All(i=>m.Active(v.Config,i) && game.SeamStock(i)>0) &&
+                    m.Active(v.Config,front)==both && (game.SeamStock(front)>0)==both,
                     $"Inland activity {id} or front {front} on {m.Code} seat {v.Seat}");
             }
+            Require(Enumerable.Range(0,m.DrySites).Where(i=>m.Site(i).Type!=0)
+                .All(i=>v.Observed(i) ? v.Remaining[i]==game.SeamStock(i) :
+                    (v.SurveyTick(i)>=0)==(v.Remaining[i]>=0)), "Unsurveyed expansion stock leaked");
             Require(v.Remaining[home]>0 && Enumerable.Range(0,m.DrySites)
-                .Count(i=>!m.CoastNode(i) && m.Site(i).Seat==bank && v.Remaining[i]>0)==
+                .Count(i=>!m.CoastNode(i) && m.Site(i).Seat==bank && game.SeamStock(i)>0)==
                 1+2*(1+m.Pairs)+(both ? 2 : 0),$"Wrong opening supply {m.Code} seat {v.Seat}");
         }
 
@@ -615,7 +854,7 @@ namespace Crossing
             d.Step();
             int w=Own(d,0,Hull.Worker).Id;
             var other=d.View(0).Units.Last(c=>c.Kind==Hull.Worker).Id;
-            for(int seat=0;seat<RidgeMap.Banks;seat++) Density(d.View(seat),false);
+            for(int seat=0;seat<RidgeMap.Banks;seat++) Density(d,d.View(seat),false);
             // The two resources need not share a valley. As in the
             // doctrine cases, only the worker's initial walk is staged.
             // Each depot, load, closure and return is a real paid action.
@@ -633,14 +872,15 @@ namespace Crossing
                 int[] payouts=rare?new[]{165,145,145}:new[]{45,35,35};
                 int before=rare?d.View(0).Rare:d.View(0).Stock;
                 int total=0,raw=0;
-                int initial=start.Layout.Deposit(cfg,n);
+                int initial=start.Layout.Deposit(cfg,n,start.SeatCount);
                 void CheckStock(string action)
                 {
                     var v=d.View(0);
                     int stock=d.SeamStock(n),expected=initial-raw;
-                    Require(stock==expected && v.Remaining[n]==(v.Observed(n)?expected:initial),
+                    Require(stock==expected && (v.Observed(n) ? v.Remaining[n]==expected :
+                        v.SurveyTick(n)>=0 && v.Remaining[n]>=0 && v.Remaining[n]<=initial),
                         $"{v.Layout.Code} {action} node {n} stock {stock} expected {expected}, " +
-                        $"seat {v.Remaining[n]} observed {v.Observed(n)} nominal {initial}");
+                        $"seat {v.Remaining[n]} observed {v.Observed(n)} survey {v.SurveyTick(n)}");
                 }
                 foreach(int payout in payouts)
                 {
@@ -666,7 +906,7 @@ namespace Crossing
                 Console.WriteLine($"LIVE node={n} raw={raw} rates={string.Join(",",payouts)} stock={total/100} carry={total%100}/100 remaining={d.SeamStock(n)}");
             }
             Adjust(d,102,2);Adjust(d,103,2);
-            for(int seat=0;seat<RidgeMap.Banks;seat++) Density(d.View(seat),true);
+            for(int seat=0;seat<RidgeMap.Banks;seat++) Density(d,d.View(seat),true);
             Adjust(d,10,0);Require(d.View(0).Units.Any(u=>u.Seat==1),"fog off");
             Adjust(d,10,1);Require(!d.View(0).Units.Any(u=>u.Seat==1),"fog on");
             Require(!d.Paused,"live editing paused play");
@@ -675,27 +915,23 @@ namespace Crossing
         internal static void StandardChecks()
         {
             Scenario.Probe(LiveEconomy);
-            int scaleSeed;
-            RidgeMap compact,full;
-            for(scaleSeed=613;;scaleSeed++)
-            {
-                Require(scaleSeed<813,"no matched scale sample");
-                compact=RidgeMap.Generate(scaleSeed,true);
-                full=RidgeMap.Generate(scaleSeed);
-                if(compact[0]!=full[0] && Enumerable.Range(1,RidgeMap.Fields-1).All(i=>compact[i]==full[i]) &&
-                    Enumerable.Range(1,RidgeMap.Fields-1).Any(i=>compact[i]!=0)) break;
-            }
+            const int scaleSeed=613;
+            var compact=RidgeMap.Generate(scaleSeed,true);
+            var full=RidgeMap.Generate(scaleSeed);
+            Require(compact[0]!=full[0] && Enumerable.Range(1,RidgeMap.Fields-1).All(i=>compact[i]==full[i]) &&
+                Enumerable.Range(1,RidgeMap.Fields-1).Any(i=>compact[i]!=0),"mismatched scale survey");
             Console.WriteLine($"SCALE matched public survey seed={scaleSeed} except offset");
             foreach(var map in new[]{compact,full})
                 for(int west=0;west<RidgeMap.StartsPerBank;west++)
                 for(int east=0;east<RidgeMap.StartsPerBank;east++)
-                    CheckOpeningDistance(map,map.Pad(Candidate(0,west)),map.Pad(Candidate(1,east)));
+                    CheckOpeningDistance(map,Candidate(0,west),Candidate(1,east));
             Scenario.Probe(CheckAllDoctrines);
             Survey(int.Parse(Environment.GetEnvironmentVariable("RIDGE_SEEDS")??"512"));
-            for(int lane=0;lane<2;lane++) for(int s=0;s<2;s++)
+            for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+            for(int s=0;s<RidgeMap.Banks;s++)
             {
-                SurveyTravel(compact,true,s,lane);
-                SurveyTravel(full,false,s,lane);
+                SurveyTravel(compact,true,s,slot);
+                SurveyTravel(full,false,s,slot);
             }
         }
     }

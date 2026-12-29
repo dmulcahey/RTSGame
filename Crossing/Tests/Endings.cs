@@ -14,7 +14,7 @@ namespace Crossing
             units.RemoveAll(u => u.Kind != Hull.Base);
             stock[seat] = alloy;
             stock[1 - seat] = rare[0] = rare[1] = 0;
-            for (int i = 0; i < mined.Length; ++i) mined[i] = layout.Deposit(Config, i);
+            for (int i = 0; i < mined.Length; ++i) mined[i] = layout.Deposit(Config, i, SeatCount);
             RefreshSeams();
             RefreshBuildings();
         }

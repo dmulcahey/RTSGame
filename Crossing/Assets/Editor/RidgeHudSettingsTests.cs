@@ -33,12 +33,42 @@ namespace Crossing.Editor
             try
             {
                 HeaderTargets();
+                DistrictTargets();
                 Ledger();
                 BlockedJob();
                 Exercise(dir.FullName);
                 desk.AddComponent<DuelDesk>().CheckSoloPilot(dir.FullName,Check);
             }
             finally { UnityEngine.Object.DestroyImmediate(desk); dir.Delete(true); }
+        }
+
+        // These are map choices. Exercise the real menu hit regions without
+        // generating a landscape for each press or inspecting a private draw.
+        private static void DistrictTargets()
+        {
+            var ui=new FieldHud { LayoutOnly=true, Display=new RidgeHudSettings() };
+            ui.Begin(default);
+            int calls=0;
+            int? requested=null;
+            void Click(int? districts,bool automatic,bool fewer,bool enabled,int? expected=null)
+            {
+                ui.BeginLayout(1440,900,-Vector2.one);
+                int before=calls;
+                DuelDesk.DistrictControls(ui,46,333,districts,automatic,n=>{ calls++; requested=n; });
+                var at=ui.Actual(new Rect(fewer?100:485,350,1,1)).center;
+                Check(ui.Hit(at,true) && calls==before+(enabled?1:0) && (!enabled || requested==expected),
+                    "district count, automatic reset or disabled target");
+            }
+            int max=RidgeMap.MaxStarts;
+            Check(DuelDesk.DistrictLabel(max,true).Contains("districts") &&
+                DuelDesk.DistrictLabel(max,true)!=DuelDesk.DistrictLabel(max,false),"district mode hidden");
+            Click(null,true,fewer:true,enabled:false);
+            Click(null,true,fewer:false,enabled:false);
+            Click(max,true,fewer:true,enabled:true,expected:max-1);
+            Click(RidgeMap.Banks,false,fewer:true,enabled:false);
+            Click(max-1,false,fewer:false,enabled:true,expected:max);
+            Click(max,false,fewer:false,enabled:true,expected:null);
+            Click(max,true,fewer:false,enabled:false);
         }
 
         // The old two-line backing intercepted a strip of otherwise playable

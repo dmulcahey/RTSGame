@@ -23,34 +23,51 @@ namespace Crossing
                 Advance(d,quote.Duration+quote.DeployTicks);
                 var end=ShelterPacket(d,seat);
                 var recruit=end.Units.Single(c=>c.Seat==seat && c.Kind==kind && start.Units.All(p=>p.Id!=c.Id));
-                Require(Enumerable.Range(0,RidgeSite.ExitCount).Any(i=>At(recruit,site.Exit(i))) &&
+                Require(Enumerable.Range(0,RidgeSite.ExitCount).Any(i=>At(recruit,RidgeConvoy.Door(site,kind,i))) &&
                     end.Stock==start.Stock-quote.Alloy && end.Rare==start.Rare-quote.Rare &&
-                    end.Events.All(e=>e.Source!=recruit.Id && e.Target!=recruit.Id),"Recruit missed its door, fee or birth tick");
+                    end.Events.All(e=>e.Source!=recruit.Id && e.Target!=recruit.Id),$"{kind} {recruit.Id} at {recruit.X-post.X},{recruit.Y-post.Y} missed its door, fee or birth tick {end.Tick}");
                 return recruit;
             }
 
             Require(!d.Apply(seat,new Directive(Maneuver.Train,id,(int)Hull.Heavy)),"Heavy available before research");
             Order(d,seat,Maneuver.Research,lab,3);
             Advance(d,config.ProjectTicks(3));
-            var goal=(X:post.X+8200*forward,Y:post.Y+1300);
+            // Retain space for a separate pack hand-off, beyond the
+            // workshop frontage. A firing stand can adjoin a cliff.
+            var goal=(from dx in new[]{11700,9700,13700,15700}
+                      from dy in new[]{3200,1300,5200,7200,0}
+                      let p=(X:post.X+dx*forward,Y:post.Y+dy)
+                      where d.OpenProjectStand(Hull.Heavy,p.X,p.Y)
+                      select p).First();
             Order(d,seat,Maneuver.Rally,id,goal.X,goal.Y);
             var fresh=Train(Hull.Heavy);
             Contact Gun()=>Actor(d,seat,fresh.Id);
             Order(d,1-seat,Maneuver.Attack,attacker,fresh.Id);
             d.Step();
-            Require(V().Events.Any(e=>e.Tick==d.Tick && e.Target==fresh.Id && e.Source==attacker) &&
+            Require(V().Events.Any(e=>e.Tick==d.Tick && e.Phase==RidgeEventPhase.Launch && e.Source==attacker) &&
                 V().Events.Any(e=>e.Tick==d.Tick && e.Source==fresh.Id && e.Target==attacker) &&
-                Gun().Rounds==0 && Gun().Health>0,"First field exchange did not consume the last round");
+                Gun().Rounds==0 && Gun().Health==fresh.Health,"First field exchange did not launch both weapons");
+            // Hold suppresses new shots, not an explicit attack order.
+            // Cancel that order while the first round remains in flight.
+            Order(d,1-seat,Maneuver.Stop,attacker);
             Order(d,1-seat,Maneuver.Stance,attacker,(int)FirePolicy.Hold);
             Order(d,seat,Maneuver.Stance,fresh.Id,(int)FirePolicy.Hold);
-            Until(d,500,()=>At(Gun(),goal),"Heavy did not reach its rally");
+            Until(d,RidgeFlightPath.LongestLife,()=>V().Events.Any(e=>e.Tick==d.Tick &&
+                e.Phase==RidgeEventPhase.Impact && e.Target==fresh.Id),"Guard shot did not reach the moving Heavy");
+            Require(Gun().Health>0 && Gun().Health<fresh.Health && Gun().Rounds==0,
+                "The Heavy must be damaged and out of rounds before field service");
+            Require((Gun().TargetX,Gun().TargetY)==goal,$"Rally {goal} diverted to {Gun().TargetX},{Gun().TargetY} from {Gun().X},{Gun().Y}");
+            int travel=OrderedTravelTicks(d,seat,fresh.Id,goal);
+            Until(d,travel+Duel.Rate,()=>At(Gun(),goal),"Heavy did not reach its rally");
             int cash=V().Stock;
             Order(d,seat,Maneuver.Resupply,worker,fresh.Id);
             Order(d,seat,Maneuver.Resupply,worker,fresh.Id);
+            Require(d.HarvestSample(worker).Receiver==post.Id,"Pack ordered from another site");
             Until(d,800,()=>Builder().AmmoPack>0,"No physical pack");
             var loaded=Builder();
-            Require(AtFace(post,(loaded.X,loaded.Y)) && Gun().Rounds==0 && V().Stock==cash-config.PackCost,
-                "Pack missed the restored depot or charged twice");
+            Require(site.Distance(loaded.X,loaded.Y)<=RidgeSite.Access && V().Layout.Visible(loaded.X,loaded.Y,post.X,post.Y) &&
+                Gun().Rounds==0 && V().Stock==cash-config.PackCost,
+                $"Pack missed the restored depot at {loaded.X-post.X},{loaded.Y-post.Y}, {site.Distance(loaded.X,loaded.Y)} mm out, or charged {cash-V().Stock} instead of {config.PackCost}");
             Until(d,800,()=>Gun().Rounds>0,"Field pack never arrived");
             var hands=Builder();
             Require(Builder().AmmoPack==0 && Gun().Rounds==config.Magazine &&

@@ -103,7 +103,7 @@ namespace Crossing
     public sealed class MatchTimeline
     {
         private readonly object source;
-        private readonly ArraySegment<MatchInput> inputs;
+        private readonly MatchInputs inputs;
         internal readonly ArraySegment<MatchMark> Marks;
         // Immutable prefix of mark offsets. No state, perspective or
         // retention decision is cached in this index.
@@ -118,7 +118,7 @@ namespace Crossing
         public int StartTick => Marks[0].Tick;
         public MatchPosition End { get; }
 
-        internal MatchTimeline(object identity,ArraySegment<MatchInput> entries,ArraySegment<MatchMark> marks,
+        internal MatchTimeline(object identity,MatchInputs entries,ArraySegment<MatchMark> marks,
             ReadOnlyMemory<int> checkpoints,int tick,bool staged,int? seed,RidgeScaleSnapshot scale,
             MatchKnowledge knowledge,int snapshot,int fingerprint,
             bool packed=false,bool? openingStaged=null,byte[]? finalHash=null)
@@ -166,7 +166,7 @@ namespace Crossing
                 if(revised)
                 {
                     end=next+plan.Attempts;
-                    plan.Check(inputs.AsSpan(next,plan.Attempts));
+                    plan.Check(inputs.Slice(next,plan.Attempts));
                     game.BeginPreparedMarch(first.Seat,plan);
                 }
             }
@@ -181,7 +181,7 @@ namespace Crossing
             var nested=revised ? game.Recording : null;
             int start=nested?.InputCount ?? 0;
             bool prepared=revised || end-next>1;
-            if(prepared && !revised) game.BeginPreparedMarch(first.Seat,inputs.AsSpan(next,end-next));
+            if(prepared && !revised) game.BeginPreparedMarch(first.Seat,inputs.Slice(next,end-next));
             try
             {
                 while(next<end)
@@ -257,7 +257,7 @@ namespace Crossing
         // Manual saves and terminal exports carry the owner's exact digest.
         internal RecordedMatch Export()
         {
-            var rows=packed ? MatchRecording.Snapshot(inputs) : inputs.ToArray();
+            var rows=packed ? MatchRecording.Snapshot(inputs) : inputs;
             var last=Marks[Marks.Count-1];
             bool append=last.Tick!=End.Tick || last.Applied!=End.Applied;
             var marks=new MatchMark[Marks.Count+(append ? 1 : 0)];
@@ -469,11 +469,14 @@ namespace Crossing
     // cannot distinguish an edit, a pending single step and a second edit.
     public sealed partial class RecordedMatch
     {
-        // Preserve the two checkpoint budgets shared by the opening, later
-        // marks and inputs. Archive and entry limits both apply to a history.
+        // Bound packed bytes independently of canonical work. Allow a full hour
+        // of worst-case checkpoints at the production cadence in addition to
+        // ordinary archive overhead. This is a decoder ceiling, never a timer.
         internal const int MaximumBytes = checked(2 * Duel.StateLimit);
-        internal const int MaximumEntries = 1_000_000;
-        internal readonly MatchInput[] Inputs;
+        internal const int SnapshotReserve = 60 * 60 * Duel.Rate / MatchRecording.DefaultSnapshotEvery;
+        internal const long ExpandedLimit = checked(MaximumBytes + (long)Duel.StateLimit * SnapshotReserve);
+        internal const int MaximumEntries = MatchStream.CollectionBudget;
+        internal readonly MatchInputs Inputs;
         internal readonly MatchMark[] Marks;
         public int SnapshotEvery { get; }
         public int FingerprintEvery { get; }
@@ -494,7 +497,7 @@ namespace Crossing
         public string FinalFingerprint => Hex(Marks[Marks.Length - 1].Hash);
         internal static string Hex(byte[] bytes) => BitConverter.ToString(bytes).Replace("-", "");
 
-        internal RecordedMatch(MatchInput[] inputs, MatchMark[] marks, int interval, int frequency, int? seed,
+        internal RecordedMatch(MatchInputs inputs, MatchMark[] marks, int interval, int frequency, int? seed,
             bool stagedAtStart = false, RidgeScaleSnapshot? scale = null, MatchKnowledge? knowledge=null,
             ReadOnlyMemory<int>? checkpoints=null)
         {
@@ -505,12 +508,11 @@ namespace Crossing
             Seed = seed;
             Scale = scale ?? RidgeScale.Default;
             Duel.CheckpointIdentity opening=default;
-            StateVersion = Duel.InspectCheckpoint(marks[0].State ?? throw new InvalidDataException("Missing opening state."),
-                Scale,null,ref opening);
+            StateVersion = marks[0].Inspect(Scale,null,ref opening);
             GuardSpeedMmPerSecond=opening.Speed;
             StagedAtStart = stagedAtStart;
             Staged = stagedAtStart || inputs.Any(i => i.Origin == InputOrigin.Fixture);
-            Timeline=new MatchTimeline(new object(),new ArraySegment<MatchInput>(Inputs),
+            Timeline=new MatchTimeline(new object(),Inputs,
                 new ArraySegment<MatchMark>(Marks),checkpoints??MatchRecording.IndexCheckpoints(Marks),
                 EndTick,Staged,Seed,Scale,knowledge??new MatchKnowledge(),
                 SnapshotEvery,FingerprintEvery,openingStaged:StagedAtStart);
@@ -632,8 +634,7 @@ namespace Crossing
             var survey = ready ? game.CheckpointSurvey : null;
             ready = false;
             var mark=match.Marks[at];
-            var state=mark.State ?? throw new InvalidDataException("Missing checkpoint.");
-            Install(Duel.RestoreCheckpoint(match,at,survey),state.Length);
+            Install(Duel.RestoreCheckpoint(match,at,survey),mark.StateBytes);
             LoadedMark=at;
             MatchStream.Check(game.Tick == mark.Tick, "Checkpoint clock disagrees with its index.");
             if(snapshot!=null) game.RestoreKnowledge(snapshot);
@@ -658,9 +659,9 @@ namespace Crossing
                 var hash = MatchRecording.Fingerprint(game);
                 if (!hash.SequenceEqual(mark.Hash))
                     throw Diverged($"Expected {RecordedMatch.Hex(mark.Hash)}, got {RecordedMatch.Hex(hash)}.");
-                if (mark.State != null && !MatchRecording.Fingerprint(mark.State).SequenceEqual(hash))
+                if (mark.HasState && !mark.Digest().SequenceEqual(hash))
                     throw Diverged("Checkpoint bytes have changed.");
-                if(mark.State!=null) match.Knowledge.Remember(nextMark,game);
+                if(mark.HasState) match.Knowledge.Remember(nextMark,game);
                 ++nextMark;
             }
         }

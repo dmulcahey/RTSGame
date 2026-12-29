@@ -5,6 +5,28 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // A staged occupied survey, actual paid tickets and the same owner
+        // report used by Think. No actions are accepted by this observation.
+        internal void CheckShift(int producer,bool topUp,bool expansion) =>
+            RidgeOpponent.CheckShift(this,producer,topUp,expansion);
+
+        private sealed partial class RidgeOpponent
+        {
+            internal static void CheckShift(Duel game,int producer,bool topUp,bool expansion)
+            {
+                var v=game.View(0);
+                using var plan=new Decision(v,null);
+                var site=plan.Team.Single(c=>c.Id==producer);
+                if (NextShift(site,false,v.Config.ThinkTicks)!=topUp)
+                    throw new System.InvalidOperationException($"Wrong booking at {v.Tick}: {site.Queued} jobs, {site.QueueTicks} ticks");
+                var ai=new RidgeOpponent();
+                var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider,null,new PlanWriter(game));
+                Hull? kind=supply.Plan(plan.Workers,null,false,false,out var focus);
+                if ((kind==Hull.Depot && focus.Node<0)!=expansion)
+                    throw new System.InvalidOperationException($"Unexpected production expansion {kind} at {focus} · {supply.Mills} depots · {plan.Workers.Length} workers");
+            }
+        }
+
         // Seed a short firing lane on the clear main span. All shooting,
         // allocation and casualty credit still pass through normal steps.
         internal (int Tower, int Target) GridLane()
@@ -23,7 +45,7 @@ namespace Crossing
         internal void GridDeplete(params int[] sites)
         {
             using var edit = new Scenario.Edit(this);
-            foreach (int site in sites) mined[site] = layout.Deposit(Config,site);
+            foreach (int site in sites) mined[site] = layout.Deposit(Config,site,SeatCount);
             RefreshSeams();
         }
 
@@ -148,8 +170,7 @@ namespace Crossing
             d.Step();
             Require(Actor(d, 0, hq).QueueTicks == queued.QueueTicks - 1, "AI failed to resume paid training");
 
-            // Open vision makes exhaustion observable. A fogged seat sees
-            // starting geology on an unobserved bank, even after extraction.
+            // Use open vision so that actual exhaustion is observable.
             d = RecoveryOpening(Preset((GridField("fog"), 0), (GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
                 (GridField("startingGuards"), 0), (GridField("salvagePercent"), 50)));
             var opening = d.View(0);
@@ -165,9 +186,16 @@ namespace Crossing
             Require(visible.Wrecks.Count()==1,"No first-step kill on the AI recovery lane");
             var scrap = visible.Wrecks.Single();
             var idle = Own(d, 0, Hull.Worker);
+            // Along this +Y lane the worker is already within reach of the
+            // edge. The standing crew can service the chassis even though
+            // it is physically impossible to travel to its centre.
+            int reach=visible.Layout.WreckRadius+visible.Layout.Scale.Service(Hull.Worker);
             Require(scrap.Id == victim && idle.State == Work.Idle && idle.Cargo == 0 &&
-                visible.Layout.Clear(idle.X, idle.Y, scrap.X, scrap.Y),
-                "AI recovery fixture requires a visible wreck and a clear approach");
+                scrap.X==idle.X && scrap.Y>idle.Y && scrap.Y-idle.Y<=reach &&
+                !visible.Layout.Clear(idle.X,idle.Y,scrap.X,scrap.Y) &&
+                visible.Layout.Visible(idle.X,idle.Y,scrap.X,scrap.Y) &&
+                visible.Layout.WoodlandSight(idle.X,idle.Y,scrap.X,scrap.Y),
+                $"Expected blocked chassis and crew in service range {idle.Id} at {idle.X},{idle.Y}, {idle.State}, wreck {scrap.X},{scrap.Y} reach {reach}");
             d.Think(0);
             var assigned = Own(d, 0, Hull.Worker);
             Require(assigned.Id == idle.Id && assigned.State == Work.Salvage &&
@@ -179,8 +207,85 @@ namespace Crossing
             System.Console.WriteLine("PASS Ridge AI decision cadence, research, tower priority, boarding, evacuation and worker scrap recovery");
         }
 
+        private static void IndustryChecks()
+        {
+            // Boundary from a real rejected competitive setup. A single
+            // free site cannot host both the founding HQ and its lab.
+            RidgeConfig Rules(int compute,int sites=4,int depots=2,int progress=1) =>
+                CapacityRules(("hqLimit",1),("depotLimit",depots),("siteLimit",sites),
+                    ("baseCompute",1),("depotCompute",1),("studyCompute",compute),
+                    ("progression",progress),("startAlloy",1000),("startRare",100),
+                    ("doctrine.requiredAlloy",0),("doctrine.requiredRare",0));
+            var impossible=Rules(4);
+            string issue=RidgeAdvance.StudySetupIssue(impossible);
+            Require(issue.Contains("4 compute") && issue.Contains("3") &&
+                RidgeAdvance.SetupExclusions(impossible).Contains(issue) &&
+                RidgeAdvance.StudySetupIssue(Rules(3))=="" &&
+                RidgeAdvance.StudySetupIssue(Rules(4,3,3))!="" &&
+                RidgeAdvance.StudySetupIssue(Rules(4,4,3))=="" &&
+                RidgeAdvance.StudySetupIssue(Rules(0,1))!="" &&
+                RidgeAdvance.StudySetupIssue(Rules(4,1,1,0))=="","Invalid progression ceiling");
+            try
+            {
+                _=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,impossible);
+                throw new System.InvalidOperationException("Impossible competitive research admitted");
+            }
+            catch (System.ArgumentException ex) when (ex.Message.Contains(issue)) { }
+            _=Match(Rules(4,1,1,0));
+
+            // Stage a lab. A currently underpowered project is legal if
+            // another depot can supply it. Live edits do not void its fee.
+            var game=Match(Rules(3),true);
+            int lab=game.ExtraWorks(0);
+            game.Step();
+            var ticket=new Directive(Maneuver.Research,lab,1);
+            var opening=game.View(0);
+            int charge=opening.Config.ProjectAlloy(1),premium=opening.Config.ProjectRare(1);
+            Require(opening.ComputeSupply<opening.Config.StudyCompute && game.Apply(0,ticket),
+                "Recoverable study shortage rejected");
+            int ticks=game.View(0).ResearchTicks;
+            Adjust(game,GridField("studyCompute"),4);
+            game.Step();
+            var paid=game.View(0);
+            Require(paid.Stock==opening.Stock-charge && paid.Rare==opening.Rare-premium &&
+                paid.ResearchTicks==ticks && Actor(game,0,lab).GridHeld==RidgeGrid.Compute,
+                "Shortage consumed or refunded the paid ticket");
+            var restored=Duel.RestoreState(game.SaveState());
+            Adjust(restored,GridField("baseCompute"),3);
+            restored.Step();
+            Require(restored.View(0).ResearchTicks==ticks-1 && restored.View(0).Stock==paid.Stock &&
+                restored.View(0).Rare==paid.Rare,"Restored study lost progress or paid twice");
+            Order(game,0,Maneuver.CancelResearch,lab);
+            var check=game.View(0);
+            Require(RidgeAdvance.Need(check,Actor(game,0,lab),1)==issue &&
+                !game.Apply(0,ticket) && game.View(0).Stock==opening.Stock && game.View(0).Rare==opening.Rare,
+                "Permanently infeasible replacement charged");
+
+            // An idle trainer is usable capacity. Only a busy settlement
+            // should consider another local mill. Preserve every paid tail.
+            var live=CapacityGame(Rules(2));
+            CapacityStart(live);
+            var lot=ScaleLot(live,Hull.Depot,RidgeSite.Access,seat:0);
+            int yard=live.StageScaleActor(0,Hull.Depot,(lot.X,lot.Y),lot.Heading);
+            int hq=Own(live,0,Hull.Base).Id;
+            using var log=Scenario.Record(live,watch:true);
+            Order(live,0,Maneuver.Train,hq,(int)Hull.Patrol);
+            live.CheckShift(hq,false,false);
+            Order(live,0,Maneuver.Train,yard,(int)Hull.Patrol);
+            live.CheckShift(hq,false,true);
+            Advance(live,Actor(live,0,hq).QueueTicks-live.Config.ThinkTicks);
+            live.CheckShift(hq,true,true);
+            Order(live,0,Maneuver.Train,hq,(int)Hull.Worker);
+            live.CheckShift(hq,false,true);
+            Require(RidgeRecruitment.From(live.View(0)).Strength(Hull.Worker)==live.Config.StartingWorkers+1,
+                "Paid tail worker absent from staffing");
+            CapacityReplay(log,live);
+            System.Console.WriteLine("PASS study feasibility, live shortage, restore, trainer utilization and paid tail");
+        }
+
         private static void GridChecks()
         {
+            IndustryChecks();
             var config = Preset((GridField("startAlloy"), 1000), (GridField("startRare"), 100),
                 (GridField("fog"), 0), (GridField("doctrine.requiredAlloy"), 0),
                 (GridField("doctrine.requiredRare"), 0));
@@ -250,6 +355,11 @@ namespace Crossing
                 kill.Stock == before && kill.Delivered == 0 && d.View(1).Wrecks.Length == 0 &&
                 kill.Wrecks.Single().Amount == 35 && kill.Wrecks.Single().Id == lane.Target &&
                 Actor(d, 0, hq).QueueTicks == job, "salvage repriced, leaked or paid on lethal hit");
+            var restored=Duel.RestoreState(d.SaveState());
+            Require(kill.Layout.HasWrecks && ShelterPacket(d,0).Layout.HasWrecks &&
+                !d.View(1).Layout.HasWrecks &&
+                ShelterPacket(restored,0).Layout.HasWrecks && !restored.View(1).Layout.HasWrecks,
+                "An unobserved wreck disclosed its position through movement geometry");
             Adjust(d, GridField("basePower"), 4);
             int collector = Own(d, 0, Hull.Worker).Id;
             Order(d, 0, Maneuver.Recover, collector, lane.Target);

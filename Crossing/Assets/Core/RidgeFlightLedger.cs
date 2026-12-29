@@ -6,9 +6,9 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // At most one launch per field slot per tick. Do not rely on reload
-        // to justify the reserve: destroyed launchers may have replacements.
-        internal static int FlightLimit { get; } = checked(RidgeCapacity.Walkers*RidgeFlightPath.LongestLife);
+        // LongestLife reads GuardProjectileSpeed from a different part of
+        // Duel. Bind the reserve outside Duel's unordered field initializers.
+        internal static int FlightLimit => FlightLedger.Limit;
 
         // Never expose the simulation's array index. Each audience has its
         // own monotone, revocable launch reference. No per-round GC objects.
@@ -50,6 +50,10 @@ namespace Crossing
 
         private sealed class FlightLedger
         {
+            // At most one launch per field slot per tick. Do not rely on reload
+            // to justify the reserve: destroyed launchers may have replacements.
+            internal static readonly int Limit = checked(RidgeCapacity.Walkers*RidgeFlightPath.LongestLife);
+
             internal GuardRound[] rounds=Array.Empty<GuardRound>();
             internal int count;
 
@@ -79,7 +83,7 @@ namespace Crossing
             int x=round.StationX,y=round.StationY;
             if(!RidgeFlightPath.Inside(map,x,y) || !RidgeFlightPath.Inside(map,round.AimX,round.AimY) ||
                 !RidgeMountGeometry.TryPatrol(Scale,sides[round.Seat],out var mount)) return false;
-            var station=new Segment(x,y,map.Grade(x,y),round.AimX,round.AimY,round.AimZ);
+            var station=new Segment(x,y,map.SupportGrade(x,y),round.AimX,round.AimY,round.AimZ);
             return mount.TryAim(station,round.FaceX,round.FaceY,out var bore) &&
                 RidgeFlightPath.TryGuard(map,x,y,round.Reach,GuardSpeedMmPerSecond,bore,out path);
         }
@@ -92,7 +96,7 @@ namespace Crossing
             var line=AimSurface(source.Kind,CombatBody(source),target,CombatBody(target),out int section);
             int reach=LiveFireRange(source).Radius(Config,layout,x,y,line);
             int floor=target.Kind==Hull.Dock || RidgeStats.Marine(target.Kind)
-                ? RidgeCoast.Water : map.Grade(target.MapX,target.MapY);
+                ? RidgeCoast.Water : map.SupportGrade(target.MapX,target.MapY);
             int aim=floor+(target.Kind==Hull.Dock ? section : Scale.For(sides[target.Seat],target.Kind).Height/2);
             var item=new GuardRound
             {
@@ -102,6 +106,18 @@ namespace Crossing
                 Launch=Config.CaptureLaunch(source.Kind,VeteranBonus(source,source.Damage))
             };
             if(!FitGuard(map,item,out var path)) return false;
+            // A short-range Guard can traverse to the centre of a tall
+            // building yet expire before its near wall. Preserve a rejected
+            // mount. For a legal but clipped bore, try the exposed sensor
+            // height on that same solid face. A dock needs its own plate.
+            if(target.Kind!=Hull.Dock && RidgeDesigns.Building(target.Kind) &&
+                !path.AimInTravel(reach,line.TX,line.TY,aim))
+            {
+                int exposed=RidgeTactics.Surface(map.SupportGrade(line.TX,line.TY))+RidgeTactics.SensorHeight;
+                if(aim<=floor || exposed>=aim) return false;
+                item.AimZ=Math.Max(floor+1,exposed);
+                if(!FitGuard(map,item,out path) || !path.AimInTravel(reach,line.TX,line.TY,item.AimZ)) return false;
+            }
             item.Path=path;
             var bore=path.Ray;
             var shooter=new DisclosureQuery(this,source,eyes);
@@ -360,7 +376,7 @@ namespace Crossing
                         neutral.X=neutral.TX=victim!.MapX;
                         neutral.Y=neutral.TY=victim.MapY;
                         neutral.Z=neutral.TZ=RidgeStats.Marine(victim.Kind) ? RidgeCoast.Water :
-                            CurrentPassages.Grade(victim.MapX,victim.MapY);
+                            CurrentPassages.SupportGrade(victim.MapX,victim.MapY);
                         RidgeRecord(seat,neutral);
                     }
                     continue;
@@ -394,6 +410,16 @@ namespace Crossing
             return TravelCovered(seat,s,nearby,ProposalTerrain(seat),0,1);
         }
 
+        // A segment's observer and target heights come from the same
+        // passage state, even while one seat remembers an intact deck.
+        private int TravelSight(RidgeMap line,in SensorOrigin o,int high)
+        {
+            var range=o.Sensor.Range;
+            return range.Limit>range.Radius
+                ? RidgeTactics.GradedSight(Config,line.SupportGrade(o.X,o.Y),high,range.Radius)
+                : range.Radius;
+        }
+
         private bool TravelCovered(int seat,Segment s,MapSight eyes,RidgeMap? proposal,double left,double right)
         {
             int dx=s.TX-s.X,dy=s.TY-s.Y;
@@ -406,11 +432,7 @@ namespace Crossing
                 var scan=new ObserverScan(this,seat,eyes,personal:proposal!=null);
                 while(scan.Next(out var o,out _))
                 {
-                    var range=o.Sensor.Range;
-                    int radius=range.Radius;
-                    if(range.Limit>radius)
-                        radius=RidgeTactics.GradedSight(Config,layout.Grade(o.X,o.Y),heights.High,radius);
-                    if(Extend(line,o.X,o.Y,radius)) return true;
+                    if(Extend(line,o.X,o.Y,TravelSight(line,o,heights.High))) return true;
                 }
                 if(Participants.Paired)
                 for(int owner=0;owner<SeatCount;owner++)
@@ -471,6 +493,17 @@ namespace Crossing
             if(r>east) Slope(Math.Max(l,east),t,r,b);
             if(t<=ShelfTop && r>=west && l<=east)
                 Slope(Math.Max(l,west),t,Math.Min(r,east),Math.Min(ShelfTop,b));
+            foreach(ref readonly var span in TidalSpans)
+            {
+                if(!span.Overlap(l,t,r,b)) continue;
+                // The blocking slab is continuous. Round outwards to
+                // enclose grazing rays as well as integer support samples.
+                double first=span.Elevation(Math.Max(l,span.Left),Math.Max(t,span.Top));
+                double last=span.Elevation(Math.Min(r,span.Right),Math.Min(b,span.Bottom));
+                hi=Math.Max(hi,(int)Math.Ceiling(Math.Max(first,last)));
+                if(span.Contains(l,t) && span.Contains(r,b))
+                    lo=(int)Math.Floor(Math.Min(first,last));
+            }
             // The raw terrain bounds remain conservative for wet strips
             // after applying the same monotone clamp as the point query.
             return (RidgeTactics.Surface(lo),RidgeTactics.Surface(hi));
@@ -515,7 +548,21 @@ namespace Crossing
             int l=(int)Math.Floor(Math.Min(x,Math.Min(ax,bx))),t=(int)Math.Floor(Math.Min(y,Math.Min(ay,by)));
             int r=(int)Math.Ceiling(Math.Max(x,Math.Max(ax,bx))),b=(int)Math.Ceiling(Math.Max(y,Math.Max(ay,by)));
             if(!Walls(terrain,terrainIndex,false) || !Walls(footprints,footprintIndex,true)) return false;
-            if(InlandBounds(l,t,r,b))
+            if(!Discs(Timber,true)) return false;
+            if(WreckIndex is {} wrecks)
+            {
+                if(ax==bx && ay==by && ax==(int)ax && ay==(int)ay)
+                {
+                    if(!WreckSight(x,y,(int)ax,(int)ay)) return false;
+                }
+                else if(!Discs(wrecks,false)) return false;
+            }
+            // A deck edge is a support discontinuity. Use the same
+            // conservative strip bounds as the coastal cuts in that case.
+            bool deck=false;
+            foreach(ref readonly var crossing in TidalSpans)
+                if(crossing.Overlap(l,t,r,b)) { deck=true; break; }
+            if(!deck && InlandBounds(l,t,r,b))
             {
                 // At fraction u, every ray differs from the centre ray
                 // by at most u*span in L1. Lower its target by BOTH the
@@ -527,7 +574,7 @@ namespace Crossing
                 int debit=2*FanRise(span,l,t,r,b);
                 return debit<RidgeTactics.SensorHeight && ReliefClear(x,y,cx,cy,debit);
             }
-            int eye=RidgeTactics.Surface(Grade(x,y)),target=FanHeight(ax,ay,bx,by).Low;
+            int eye=RidgeTactics.Surface(SupportGrade(x,y)),target=FanHeight(ax,ay,bx,by).Low;
             return Band(0,1);
 
             // Enclose each ruled strip by its four corners. A dry edge
@@ -543,6 +590,39 @@ namespace Crossing
                 if((z-a)*Math.Max(r-l,b-t)<=ReliefPitch/2) return false;
                 double m=(a+z)*.5;
                 return Band(a,m) && Band(m,z);
+            }
+
+            // A stem can be wholly inside this fan even when the observer
+            // sees both ends and the midpoint. Test the three edges against
+            // each candidate disc, then test the centre for full enclosure.
+            bool Discs(RidgeTileRanges index,bool timber)
+            {
+                int? minimum=null;
+                foreach(int i in new RidgeTileRanges.Candidates(index,l,t,r,b))
+                {
+                    var box=index.Boxes[i];
+                    if(!RidgeTileRanges.Meets(box,(l,t,r,b))) continue;
+                    var body=Stem(box);
+                    int cx=body.X,cy=body.Y;
+                    double radius=body.Radius+(timber ? .5 : 0),sq=radius*radius;
+                    if(RidgeFleet.SegmentDistanceSquared(cx,cy,x,y,ax,ay)>sq &&
+                       RidgeFleet.SegmentDistanceSquared(cx,cy,x,y,bx,by)>sq &&
+                       RidgeFleet.SegmentDistanceSquared(cx,cy,ax,ay,bx,by)>sq &&
+                       !FanHits((x,y),(ax,ay),(bx,by),cx,cy,cx,cy)) continue;
+                    if(timber)
+                    {
+                        if(Standing(body)) return false;
+                        continue;
+                    }
+                    if(cx==x && cy==y) continue;
+                    // A chassis below both the observer and the lowest
+                    // possible target cannot cut any ray. TravelCovered
+                    // retries smaller strips when a wider interval fails.
+                    minimum??=Math.Min(RidgeTactics.Surface(SupportGrade(x,y)),
+                        RidgeTactics.Surface(FanHeight(ax,ay,bx,by).Low))+RidgeTactics.SensorHeight;
+                    if(WreckTop(cx,cy)>=minimum.Value) return false;
+                }
+                return true;
             }
 
             bool Walls((int L,int T,int R,int B)[] boxes,Battlefield.WallIndex? index,bool sites)

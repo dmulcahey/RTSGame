@@ -236,12 +236,16 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Keep two indexed cohorts per seat in the direct-scan parity cases.
+        // Exercise the installed upper bound separately on separated banks.
+        private static int AimCohort => 2*Duel.IndexedRoster;
+
         private static void CheckApproachFire()
         {
             var game=MarchingField(CapacityRules(("fog",0)),false);
             CapacityStart(game);
             game.StageScaleDuel();
-            Require(game.StageSeparatedAims(RidgeCapacity.InitialMobile)==RidgeCapacity.PairedSeats*RidgeCapacity.InitialMobile,
+            Require(game.StageSeparatedAims(AimCohort)==RidgeCapacity.PairedSeats*AimCohort,
                 "Incomplete divided field");
             var pair=game.StageAimApproach();
             var work=game.MeasureAims(false);
@@ -252,8 +256,13 @@ namespace Crossing
             {
                 game.Step(); exact.Step();
                 Require(game.SaveState().SequenceEqual(exact.SaveState()),$"Approach divergence tick {game.Tick}");
-                if (!exact.View(0).Events.Any(e=>e.Source==pair.Gun && e.Target==pair.Target)) continue;
-                Require(work.ProbeSkips>0 && game.View(0).Events.Any(e=>e.Source==pair.Gun && e.Target==pair.Target),
+                // A launch carries no target. The shooter identifies the
+                // intended actor, while a later impact can hit someone else.
+                bool Launched(Duel d) => d.View(0).Events.Any(e=>e.Tick==d.Tick &&
+                    e.Phase==RidgeEventPhase.Launch && e.Source==pair.Gun);
+                if (!Launched(exact)) continue;
+                Require(work.ProbeSkips>0 && Launched(game) &&
+                    Actor(exact,0,pair.Gun).FiringAt==pair.Target && Actor(game,0,pair.Gun).FiringAt==pair.Target,
                     $"Missing first shot after {work.ProbeSkips} deferrals");
                 Console.WriteLine($"PASS aim approach first shot tick={game.Tick} gunDeferrals={work.ProbeSkips} state={ScenarioFiles.Hash(game.SaveState())}");
                 return;
@@ -268,7 +277,7 @@ namespace Crossing
             foreach (string field in new[]{"separated","spread","dense","maximum"})
             {
                 bool dense=field=="dense";
-                int perSeat=field=="maximum"?RidgeCapacity.Mobile:RidgeCapacity.InitialMobile;
+                int perSeat=field=="maximum"?RidgeCapacity.Mobile:AimCohort;
                 int requested=perSeat*RidgeCapacity.PairedSeats;
                 var game=MarchingField(CapacityRules(("fog",1)),dense);
                 CapacityStart(game);

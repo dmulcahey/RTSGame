@@ -174,9 +174,24 @@ namespace Crossing
                 float breakage=Smooth(.13f,.44f,slope+.13f*eroded+.09f*outcrop-.16f*lee);
                 float turf=Smooth(1.25f,5.7f,level-RidgeCoast.Water*.001f)*(1-breakage)*
                     (1-Smooth(.30f,.66f,pool))*(.39f+.61f*lee);
-                // One public profile feeds the ground, blade fields and
-                // low rosettes. Saturated hollows and cliffs retain their
-                // own response. Disturbance is applied by the actual cut.
+                // The ground, blade fields and rosettes share one public
+                // profile. Break the damp fill of high open benches into
+                // folds of retained fines and short runs of old straw.
+                // Keep the actual rut, duff, bank and steep cut.
+                float pasture=turf*cover*(1-Smooth(.02f,.31f,humus+rut));
+                if (pasture>0)
+                {
+                    int u=RidgeLayout.OriginX+Mathf.RoundToInt(x*1000);
+                    int v=survey.MainY-Mathf.RoundToInt(z*1000);
+                    pasture*=MeadowSky(survey.MeadowLight(u,v)*.001f,
+                        survey.WoodlandDensity(u,v)*.001f,level-RidgeCoast.Water*.001f);
+                    if (pasture>0)
+                    {
+                        float fold=MeadowFold(climate,x,z,hollow);
+                        float fines=Smooth(.30f,.70f,fold+.21f*toe+.28f*flush-.17f*eroded);
+                        turf=Mathf.Lerp(turf,Mathf.Lerp(.06f,1,fines),pasture);
+                    }
+                }
                 pool+=turf*Mathf.Max(0,.56f+.11f*lee-pool);
                 outcrop*=1-.79f*turf;
                 float water=Mathf.Clamp01(.34f+.56f*pool+.28f*hollow+.19f*humus-.18f*outcrop+.11f*turf);
@@ -204,6 +219,15 @@ namespace Crossing
                 return Mathf.Abs(dry);
             }
         }
+
+        // Shared by the public soil bake and the low, passable planting.
+        // Both sample the same metre-space sweep along the valley folds.
+        // Humid, low shelves and the forest keep their own communities.
+        private static float MeadowSky(float sun,float cover,float height) =>
+            Smooth(.18f,.68f,sun)*(1-Smooth(.14f,.52f,cover))*Smooth(3.1f,7.4f,height);
+
+        private static float MeadowFold(int climate,float x,float z,float bend) =>
+            Hollow(climate,.79f*x+.64f*z+7*bend,2.31f*z-1.46f*x-11*bend);
 
         // The passable flanks run near 15%. A constant incline sheds
         // some loam but does not expose an entire sheet of bedrock.
@@ -296,7 +320,15 @@ namespace Crossing
                 var fall=new Vector2(up.x+.14f*Mathf.Cos(angle),up.z+.14f*Mathf.Sin(angle)).normalized;
                 float curl=((draw>>16)/65535f-.5f)*1.2f/reach;
                 float bed=.62f+.36f*survey.WoodlandDensity(x,y)*.001f;
-                float core=.44f*crown;
+                // On the downslope side the dripline forks around a
+                // scoured collar. Leaves collect between the buttresses
+                // and below them, leaving streaks of bare loam above.
+                // The blade and terrain shaders see the same bed at both
+                // pitches. Neither reads private occupancy or live cuts.
+                float core=.38f*crown;
+                float grade=Smooth(.001f,.14f,1-up.y);
+                float arm=.39f+.31f*((draw>>16)/65535f);
+                float scour=.71f+.29f*grade;
                 for (int row=start;row<end;row++)
                 for (int col=left;col<right;col++)
                 {
@@ -310,9 +342,18 @@ namespace Crossing
                     if (d2>=reach*reach) continue;
                     float run=dx*fall.x+dz*fall.y, uphill=Mathf.Min(0,run);
                     float side=dz*fall.x-dx*fall.y+curl*run*run;
-                    float distance=Mathf.Sqrt(d2+.73f*side*side+.92f*uphill*uphill);
+                    float distance=Mathf.Sqrt(d2+.94f*side*side+1.46f*uphill*uphill);
                     float skirt=1-Smooth(core,reach,distance);
                     float weight=skirt*Mathf.Lerp(1,bed,Smooth(core,crown,distance));
+                    // Use the same bounded footprint. The two arms spread
+                    // across the contour on low benches and narrow on
+                    // exposed faces. Taper fully before the next cell.
+                    float foot=Mathf.Max(0,run);
+                    float fork=side<0 ? arm : 1.23f-arm;
+                    float offset=Mathf.Abs(side)-foot*(1-.49f*grade)*fork;
+                    float vein=1-Smooth(.08f*reach,.46f*reach,Mathf.Abs(offset));
+                    float apron=Smooth(0,.36f*reach,foot)*(1-Smooth(.36f*reach,reach,Mathf.Sqrt(d2)));
+                    weight=Mathf.Max(weight*(1-.21f*scour*apron*(1-vein)),apron*vein*bed);
                     if (bankGrade!=null)
                         texels[k+1]=(byte)Mathf.Max(texels[k+1],Mathf.RoundToInt(255*weight));
                     else
@@ -581,6 +622,15 @@ namespace Crossing
             foreach(var road in map.CrossingApproaches)
                 Trace(Texel(road.X,road.Y),Texel(road.TX,road.TY),
                     road.HalfWidth*.001f,1,rut:true,landing:true);
+            // The distant seats have their own positions, grade and width.
+            // Stop at the bearing rather than painting a track across water.
+            for (int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                var pier=map.BridgeAnchor(RidgeMap.Upstream,bank);
+                var stand=map.Approach(RidgeMap.Upstream,bank);
+                Trace(Texel(pier.X,pier.Y),Texel(stand.X,stand.Y),
+                    map.UpstreamDeck.HalfWidth*.001f,1,rut:true,landing:true);
+            }
             Vector2 highBank, southBank, middleBank;
             if (map.FreePlacement)
             {
@@ -649,13 +699,13 @@ namespace Crossing
                         previous=next;
                     }
                 }
-                for (int i=0;i<RidgeMap.StartsPerBank;i++)
+                for (int i=0;i<map.SurveyBasins;i++)
                 {
                     int pad=RidgeLayout.Candidate(bank,i);
                     Track(map.ExitAt(pad,0),map.BuildAt(RidgeLayout.HomePost(pad)));
                     int node=RidgeLayout.HomeNode(pad);
                     for (int slot=0;slot<RidgeLayout.SlotCount;slot++)
-                        Track(map.PickupAt(node,slot),map.DeliveryAt(pad,slot,false),.59f);
+                        Track(map.PickupAt(node,slot),map.DeliveryAt(pad,slot,map.NorthFace(pad,node)),.59f);
                 }
             }
             for(int bank=0;bank<RidgeMap.Banks;bank++)
@@ -682,7 +732,7 @@ namespace Crossing
                 }
                 Trace(Corner(-1,back),Corner(1,back),.45f,.58f,rut:true);
             }
-            for (int id=0;!map.FreePlacement && id<RidgeLayout.PadCount;id++)
+            for (int id=0;!map.FreePlacement && id<map.ActivePads;id++)
             {
                 var b=map.Pad(id);
                 var p=Texel(b.X,b.Y);
@@ -733,7 +783,7 @@ namespace Crossing
                         Trace(start-along*(.52f/pitch),end,.42f,.99f,rut:true);
                     }
                 }
-                if (map.FreePlacement || node.Type==0 || id>=RidgeLayout.SiteCount) continue;
+                if (map.FreePlacement || node.Type==0 || id>=map.FoundingSites) continue;
                 int pad=node.Type<=2 ? node.Seat*3+1 : RidgeLayout.Yard(node.Seat);
                 Track(load,map.DeliveryAt(pad,RidgeLayout.SlotCount/2,true));
             }

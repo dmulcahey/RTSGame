@@ -58,10 +58,10 @@ namespace Crossing
                 CapacityStart(game);
                 // The outer survey margin is now sea. Keep one dry test edge
                 // fixed across the three profiles, one millimetre clear of a tower.
-                int y=survey.BypassY;
+                int y=survey.SpanY(0);
                 int x=OriginX+Bank,edge=x+2*wall;
                 game.StageScaleActor(0,Hull.Tower,(edge+wall+profile.Site(Hull.Tower).HalfX+1,y));
-                var start=survey.Approach(1,0);
+                var start=survey.Approach(0,0);
                 int first=game.StageScaleActor(0,Hull.Worker,start);
                 int second=game.StageScaleActor(0,Hull.Worker,(start.X+wide.Gap(Hull.Worker,Hull.Worker),start.Y));
                 var map=game.View(0).Layout;
@@ -78,14 +78,66 @@ namespace Crossing
             Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,id,x,y,flags:OrderFlags.Exact));
         }
 
+        // Exact placement belongs to the assigned homeland. Pick two
+        // unobstructed parallel lanes from public ground and check commands
+        // against the real founding report. A foreign dry site must fail.
+        private static (int X,int Y) PatrolLanes(Duel game,int[] ids,int gap,int length)
+        {
+            var entry=game.View(0);
+            var land=entry.Layout;
+            var home=land.Pad(entry.HomePad);
+            var far=land.Home(1);
+            Require(RidgeConvoy.Fits(land,Hull.Patrol,far.X,far.Y) &&
+                !land.InHomeland(entry.BankOf(0),entry.HomePad,far.X,far.Y) &&
+                !RidgeHomestead.CanPlaceCrew(entry,ids[0],far.X,far.Y) &&
+                !game.Apply(0,new Directive(Maneuver.FoundHome,ids[0],far.X,far.Y,flags:OrderFlags.Exact)),
+                "Allowed a guard to deploy in the foreign homeland");
+            for(int step=RidgeHomestead.Radius;step<=RidgeHomestead.Radius*3;step+=RidgeMap.ReliefPitch)
+            foreach(int side in new[]{-1,1})
+            for(int offset=-step;offset<=step;offset+=RidgeMap.ReliefPitch)
+            {
+                int x=home.X+offset,y=home.Y+side*step;
+                bool Suitable(int id,int lane)=>RidgeConvoy.Clear(land,Hull.Patrol,x,lane,x+length,lane) &&
+                    entry.Units.All(u=>!RidgeStats.Mobile(u.Kind) || ids.Contains(u.Id) ||
+                        u.X<x-gap || u.X>x+length+gap || Math.Abs(u.Y-lane)>=land.Scale.Gap(Hull.Patrol,u.Kind)) &&
+                    RidgeHomestead.CanPlaceCrew(entry,id,x,lane);
+                if(!Suitable(ids[0],y-gap) || !Suitable(ids[1],y+gap)) continue;
+                for(int i=0;i<ids.Length;i++)
+                    Scenario.Order(game,0,new Directive(Maneuver.FoundHome,ids[i],x,y+(i==0?-gap:gap),flags:OrderFlags.Exact));
+                return (x,y);
+            }
+            throw new InvalidOperationException($"Missing two lawful patrol lanes on {land.Code}");
+        }
+
+        // Public works can be far outside either homeland. March from the
+        // real deployments and start recording the crossing after arrival.
+        private static void ApproachWorks(Duel game,params (int Seat,int Id,(int X,int Y) Goal)[] crew)
+        {
+            int budget=0;
+            foreach(var (seat,id,goal) in crew)
+            {
+                March(game,seat,id,goal);
+                int leg=OrderedTravelTicks(game,seat,id,goal);
+                budget=Math.Max(budget,leg+game.OrderedNorth(id).Length*Rate);
+            }
+            bool Arrived()
+            {
+                foreach(var (seat,id,goal) in crew)
+                    if(game.PassageLocation(id)!=goal) return false;
+                return true;
+            }
+            Until(game,budget,Arrived,"Crews at their surveyed approaches");
+            foreach(var (seat,id,goal) in crew)
+                Require(At(Actor(game,seat,id),goal),$"Unreported arrival for {id}");
+        }
+
         // The desk emits individual exact commands. The server rechecks
         // the destination on its own report, without trusting the preview.
         internal static void BridgeMarch()
         {
-            const int seed=68231,span=1;
+            const int seed=68231,span=0;
             var survey=RidgeMap.Generate(seed,false);
             var game=CapacityGame(CapacityRules(("fog",1)),solo:false,survey:survey);
-            using var history=Scenario.Record(game,seed:seed,watch:true);
             var entry=game.View(0);
             var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
             var map=entry.Layout;
@@ -94,10 +146,16 @@ namespace Crossing
             int victim=Own(game,1,Hull.Worker).Id;
             int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol),goal=east.X+gap;
             Require(ids.Length==2 && map.FreePlacement && map.Open(span),"Missing bridge or patrol pair");
-            PlaceBridgeCrew(game,0,ids[0],west.X,west.Y-gap);
-            PlaceBridgeCrew(game,0,ids[1],west.X,west.Y+gap);
-            PlaceBridgeCrew(game,1,victim,goal+game.Config.Reach(Hull.Patrol)+gap,east.Y);
+            // The target must be visible but outside both final weapon
+            // ranges. Keep the actual eastern terrain and its cover.
+            int reach=game.Config.Reach(Hull.Patrol);
+            int target=Enumerable.Range(0,gap).Select(i=>goal+reach+gap-i)
+                .First(x=>RidgeConvoy.Clear(map,Hull.Worker,goal,east.Y,x,east.Y) &&
+                    map.FireLine(goal,east.Y,x,east.Y));
             CapacityStart(game);
+            ApproachWorks(game,(0,ids[0],(west.X,west.Y-gap)),(0,ids[1],(west.X,west.Y+gap)),
+                (1,victim,(target,east.Y)));
+            using var history=Scenario.Record(game,seed:seed,watch:true);
             var start=game.View(0);
             Require(game.BothReady && start.ReportedContact(victim)==null &&
                 !game.Apply(0,new Directive(Maneuver.Attack,ids[0],victim)),"Unseen bridge target accepted");
@@ -178,20 +236,19 @@ namespace Crossing
         // lanes make one second of displacement an independent mm/s oracle.
         internal static void MovementProfiles()
         {
-            const int seed=ScenarioRules.DefaultSeed,span=1;
+            const int seed=ScenarioRules.DefaultSeed;
             var survey=RidgeMap.Generate(seed,false);
             var game=CapacityGame(CapacityRules(("fog",1)),solo:true,survey:survey);
             using var record=Scenario.Record(game,Rate,Rate,seed:seed);
             var entry=game.View(0);
             var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
-            var west=entry.Layout.Approach(span,0);
-            var east=entry.Layout.Approach(span,1);
             int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
-            Require(ids.Length==2 && west.Y==east.Y && entry.Layout.Open(span),"Missing parallel bridge lanes");
+            Require(ids.Length==2 && entry.Layout.FreePlacement,"Missing deployable patrols");
+            int length=4*entry.Config.Speed(Hull.Patrol,entry.Own)+gap;
+            var west=PatrolLanes(game,ids,gap,length);
             int[] lanes={west.Y-gap,west.Y+gap};
-            for(int i=0;i<ids.Length;i++) PlaceBridgeCrew(game,0,ids[i],west.X,lanes[i]);
             CapacityStart(game);
-            for(int i=0;i<ids.Length;i++) March(game,0,ids[i],(east.X,lanes[i]));
+            for(int i=0;i<ids.Length;i++) March(game,0,ids[i],(west.X+length,lanes[i]));
 
             int field=GridField("Patrol.speedMm");
             var setting=RidgeConfig.Setting(field);
@@ -271,14 +328,12 @@ namespace Crossing
         // their legal surfaces in one played match, including the build and launch.
         internal static void ShoreRain()
         {
-            const int seed=68231,span=1;
+            const int seed=905595137,span=0;
             var survey=RidgeMap.Generate(seed,false);
             int cost=RidgeConfig.Standard.Price(Hull.Dock)+RidgeConfig.Standard.Price(Hull.Cutter);
             var config=CapacityRules(("fog",1),("weatherTicks",40*Rate),("startAlloy",cost));
             var game=CapacityGame(config,solo:false,survey:survey);
-            using var history=Scenario.Record(game,seed:seed,watch:true);
             var owning=game.View(0);
-            var rival=game.View(1);
             var map=owning.Layout;
             var shore=map.Coast;
             int worker=Own(game,0,Hull.Worker).Id,witness=Own(game,1,Hull.Worker).Id;
@@ -290,25 +345,36 @@ namespace Crossing
             (ShoreSite,(int X,int Y),(int X,int Y),(int X,int Y)) Launch()
             {
                 var home=map.Home(0);
+                var ownStart=Actor(game,0,worker);
+                var rivalStart=Actor(game,1,witness);
                 foreach(var p in shore.Beaches(0,home.X,home.Y,dock:true))
+                foreach(int side in new[]{-1,1})
                 {
-                    var watch=p.At(-gap,-p.Pier.DockHalf-2*gap);
-                    int flank=-(p.Pier.DockHalf+map.Marine.HullRadius+gap);
+                    var watch=p.At(-gap,side*(p.Pier.DockHalf+2*gap));
+                    int flank=side*(p.Pier.DockHalf+map.Marine.HullRadius+gap);
                     var a=p.At(p.Pier.BerthDistance,flank);
                     var b=p.At(p.Pier.ExitDistance,flank);
-                    if(RidgeHomestead.CanPlaceCrew(owning,worker,p.Service.X,p.Service.Y) &&
-                        RidgeHomestead.CanPlaceCrew(rival,witness,watch.X,watch.Y) &&
+                    if(RidgeConvoy.Fits(map,Hull.Worker,p.Service.X,p.Service.Y) &&
+                        RidgeConvoy.Fits(map,Hull.Worker,watch.X,watch.Y) &&
                         map.Fits(RidgeSiting.Site(map,0,0,Hull.Dock,p.X,p.Y,p.Heading)) &&
                         RidgeFleet.CanLaunch(map,p,0) && shore.Clear(a.X,a.Y,b.X,b.Y) &&
-                        shore.Clear(p.Exit.X,p.Exit.Y,b.X,b.Y)) return (p,watch,a,b);
+                        shore.Clear(p.Exit.X,p.Exit.Y,b.X,b.Y) &&
+                        RidgeConvoy.Plan(map,Hull.Worker,ownStart.X,ownStart.Y,p.Service.X,p.Service.Y)!=null &&
+                        RidgeConvoy.Plan(map,Hull.Worker,rivalStart.X,rivalStart.Y,watch.X,watch.Y)!=null)
+                        return (p,watch,a,b);
                 }
                 throw new InvalidOperationException("No legal shore with a dock, witness and rain patrol lane");
             }
             var (pier,bank,near,far)=Launch();
-            PlaceBridgeCrew(game,0,worker,pier.Service.X,pier.Service.Y);
-            PlaceBridgeCrew(game,1,witness,bank.X,bank.Y);
-            PlaceBridgeCrew(game,0,guard,west.X,west.Y);
             CapacityStart(game);
+            // Their marches can intersect before reaching the dock. The
+            // cutter must fire the first shot and leave a living witness.
+            Order(game,0,Maneuver.Stance,guard,(int)FirePolicy.Hold);
+            ApproachWorks(game,(0,worker,pier.Service),(1,witness,bank),(0,guard,west));
+            int cycle=config.WeatherTicks*RidgeTactics.Phases;
+            Advance(game,(cycle-game.Tick%cycle)%cycle);
+            int rain=game.Tick+config.WeatherTicks;
+            using var history=Scenario.Record(game,seed:seed,watch:true);
             Scenario.Order(game,0,new Directive(Maneuver.PlaceDock,worker,pier.X,pier.Y,pier.Heading));
             Until(game,config.Duration(Hull.Dock)+Rate,()=>game.View(0).Units.Any(c=>c.Kind==Hull.Dock && c.BuildTicks==0),
                 "Completed Custodian dock");
@@ -316,7 +382,7 @@ namespace Crossing
             Order(game,0,Maneuver.Train,dock.Id,(int)Hull.Cutter);
             Advance(game,config.Duration(Hull.Cutter)+config.DeployTicks);
             var boat=Own(game,0,Hull.Cutter);
-            int id=boat.Id,launch=game.Tick,rain=config.WeatherTicks;
+            int id=boat.Id,launch=game.Tick;
             var water=game.View(0).Layout;
             Require(At(boat,pier.Berth) && game.View(0).Stock==0 && map.Open(span) &&
                 RidgeFleet.Navigable(water,near.X,near.Y,0) && !RidgeFleet.Navigable(water,OriginX,map.SpanY(span),0),
@@ -327,7 +393,7 @@ namespace Crossing
                 !game.Apply(1,new Directive(Maneuver.March,id,far.X,far.Y)),
                 "Cutter accepted an underpass or a rival order");
 
-            // Time the guard's ordinary crossing to the first rain phase.
+            // Time the guard's ordinary crossing to the next rain phase.
             int approach=(OriginX-west.X)*Rate/Actor(game,0,guard).Speed;
             Require(game.Tick<rain-approach,"Launch missed the daylight approach");
             Advance(game,rain-approach-game.Tick);
@@ -342,25 +408,31 @@ namespace Crossing
             var leaving=Actor(game,0,guard);
             Require(RidgeTactics.Phase(config,game.Tick)==1 && map.OnFailedSection(span,leaving.X,leaving.Y) &&
                 leaving.X>OriginX && (wet.X,wet.Y)!=(sun.X,sun.Y),"Missing motion into rain");
-            Until(game,rain,()=>At(Actor(game,0,id),near),"Cutter alongside dock");
+            Until(game,config.WeatherTicks,()=>At(Actor(game,0,id),near),"Cutter alongside dock");
             Require(At(Actor(game,0,guard),(east.X+gap,east.Y)) && game.View(0).ReportedContact(witness)!=null,
                 "Patrol failed to cross or target stayed hidden");
+            var beforeShot=Actor(game,1,witness);
+            Require(game.View(1).ReportedContact(id) is {HasOwnerFacts:false} &&
+                beforeShot.Health>config.Damage(Hull.Cutter),"Absent or wounded shore witness before volley");
             Order(game,0,Maneuver.Attack,id,witness);
             game.Step();
             int fire=game.Tick;
             var shot=game.View(0).Events.Single(e=>e.Source==id && e.Target==witness);
-            Require(shot.Tick==fire && shot.Damage>0 && RidgeTactics.Phase(config,fire)==1,"No rainy shore hit");
+            Require(shot.Tick==fire && shot.Damage>0 && RidgeTactics.Phase(config,fire)==1 &&
+                Actor(game,1,witness).Health==beforeShot.Health-shot.Damage &&
+                game.View(1).ReportedContact(id) is {HasOwnerFacts:false},
+                "Rain volley failed or removed the shore witness");
             March(game,0,id,far);
-            Until(game,rain,()=>game.View(1).ReportedContact(id)==null,"Cutter left rival sight");
+            Until(game,config.WeatherTicks,()=>game.View(1).ReportedContact(id)==null,"Cutter left rival sight");
             int lost=game.Tick;
-            Until(game,rain,()=>At(Actor(game,0,id),far),"Cutter offshore");
+            Until(game,config.WeatherTicks,()=>At(Actor(game,0,id),far),"Cutter offshore");
             int offshore=game.Tick;
             Require(fire<lost && lost<offshore && game.View(1).ReportedContact(id)==null,
-                "Rival retained cutter out of sight");
+                $"Invalid cutter sight interval on {map.Code}: fire={fire} lost={lost} offshore={offshore}");
             March(game,0,id,near);
-            Until(game,rain,()=>game.View(1).ReportedContact(id)!=null,"Rival reacquired cutter");
+            Until(game,config.WeatherTicks,()=>game.View(1).ReportedContact(id)!=null,"Rival reacquired cutter");
             int seen=game.Tick;
-            Until(game,rain,()=>At(Actor(game,0,id),near),"Cutter returned alongside");
+            Until(game,config.WeatherTicks,()=>At(Actor(game,0,id),near),"Cutter returned alongside");
             var watch=new RidgeWatch(history.Capture());
             watch.Seek(fire-1);
             var first=watch.Display(1).ReportedContact(id)!;
@@ -410,7 +482,7 @@ namespace Crossing
             var layout=game.View(0).Layout;
             int goals=layout.FreePlacement
                 ? Enumerable.Range(0,layout.SiteTotal).Count(i=>!layout.WetNode(i) && layout.Site(i).Seat!=0)
-                : Enumerable.Range(0,PadCount).Count(i=>Owner(i)!=0);
+                : Enumerable.Range(0,layout.ActivePads).Count(i=>Owner(i)!=0);
             int scouts=2*goals;
             for(int i=0;i<scouts;i++)
             {
@@ -498,7 +570,7 @@ namespace Crossing
             (int X,int Y) Lane()
             {
                 for(int x=OriginX+Bank+2*reach;x<OriginX+HomeDepth;x+=RidgeMap.ReliefPitch)
-                for(int y=map.BypassY;y<map.MainY;y+=RidgeMap.ReliefPitch)
+                for(int y=map.MainY-RidgeMap.NorthReach;y<map.MainY;y+=RidgeMap.ReliefPitch)
                 {
                     var lot=new RidgeSite(0,0,Hull.Tower,x,y,scale:map.Scale);
                     if(!map.Fits(lot) || !RidgeConvoy.Clear(map,Hull.Worker,x-reach-wall,y,x+reach,y) ||
@@ -549,9 +621,77 @@ namespace Crossing
             game.CheckRouteLease(orders.AsSpan(0,2).ToArray());
         }
 
+        // Exercise fractional starts on today's survey. Both scouts leave
+        // occupied production doors and march toward the opposite landing.
+        internal static void ScoutApproaches()
+        {
+            var game=CapacityGame(solo:false);
+            CapacityStart(game);
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                Order(game,seat,Maneuver.Train,Own(game,seat,Hull.Base).Id,(int)Hull.Scout);
+            Advance(game,game.Config.Duration(Hull.Scout)+game.Config.DeployTicks+Rate);
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var opening=game.View(seat);
+                var scout=Own(game,seat,Hull.Scout);
+                int bank=opening.BankOf(seat);
+                var (tx,ty)=opening.Layout.Approach(RidgeMap.Upstream,1-bank);
+                var start=game.ScoutPosition(scout.Id);
+                March(game,seat,scout.Id,(tx,ty));
+                int budget=OrderedTravelTicks(game,seat,scout.Id,(tx,ty));
+                var turns=game.OrderedNorth(scout.Id);
+                Require(turns.Length>1 && game.Config.Fog &&
+                    game.View(1-seat).ReportedContact(scout.Id)==null &&
+                    (Duel.CrossesDeck(opening.Layout,0,start.X,start.Y,turns) ||
+                     Duel.CrossesDeck(opening.Layout,RidgeMap.Upstream,start.X,start.Y,turns)),
+                    $"Scout {seat} missing a private crossing order on {opening.Layout.Code}");
+                // A parked unit can require a new turn before departure.
+                // An axial leg can also advance in whole millimetres. Wait
+                // for real fractional motion within the ordered journey.
+                bool Fractional()
+                {
+                    var p=game.ScoutPosition(scout.Id);
+                    return p!=start && (Math.Truncate(p.X)!=p.X || Math.Truncate(p.Y)!=p.Y);
+                }
+                Until(game,budget,Fractional,$"No fractional motion for scout {seat} on {opening.Layout.Code}");
+                var (x,y)=game.ScoutPosition(scout.Id);
+                var moving=game.View(seat);
+                var board=moving.Layout;
+                var current=moving.ReportedContact(scout.Id);
+                Require(current is { HasOwnerFacts:true, State:Work.Move, RouteHeld:false } &&
+                    (current.TargetX,current.TargetY)==(tx,ty) && game.View(1-seat).ReportedContact(scout.Id)==null,
+                    $"Scout {seat} lost its order or was disclosed at departure on {board.Code}");
+                Require(RidgeConvoy.Clear(board,Hull.Scout,x,y,x,y) && RidgeConvoy.Fits(board,Hull.Scout,tx,ty),
+                    $"Unsupported scout endpoints on {board.Code} at {(x,y)} -> {(tx,ty)}");
+                var path=RidgeConvoy.Plan(board,Hull.Scout,x,y,tx,ty);
+                Require(path is {Count:>1} && path.Last()==(tx,ty) &&
+                    (Duel.CrossesDeck(board,0,x,y,path) || Duel.CrossesDeck(board,RidgeMap.Upstream,x,y,path)),
+                    $"Lost a surveyed Watch scout approach on {board.Code} at {(x,y)} -> {(tx,ty)}");
+                // A legal destination can still be unreachable. Park a closed
+                // ring around the west scout's goal, leaving the point clear.
+                if(bank==0)
+                {
+                    int r=board.Scale.Wall(Hull.Scout);
+                    var ring=new List<Box>{
+                        (tx-2*r,ty-2*r,tx+2*r,ty-r),(tx-2*r,ty+r,tx+2*r,ty+2*r),
+                        (tx-2*r,ty-2*r,tx-r,ty+2*r),(tx+r,ty-2*r,tx+2*r,ty+2*r)
+                    };
+                    Require(Battlefield.Clear(ring.ToArray(),tx,ty,tx,ty) &&
+                        RidgeConvoy.Plan(board,Hull.Scout,x,y,tx,ty,ring)==null,
+                        "A scout entered a sealed approach");
+                }
+                foreach(var step in path!)
+                {
+                    Require(RidgeConvoy.Clear(board,Hull.Scout,x,y,step.X,step.Y),
+                        $"Scout cut unsupported ground at {step}");
+                    x=step.X; y=step.Y;
+                }
+            }
+        }
+
         internal static void BerthOrders()
         {
-            var chart=RidgeMap.Generate(68231,true);
+            var chart=RidgeMap.Generate(615,true);
             var config=CapacityRules(("fog",1),("capacity",Duel.IndexedRoster));
             byte[] Run(bool scan)
             {
@@ -1073,6 +1213,12 @@ namespace Crossing
                 EnterPhase(RidgePhase.Idle);
             }
             Require(meter.Host.Live==0,"Retained phase storage after ground test");
+        }
+
+        internal (double X,double Y) ScoutPosition(int id)
+        {
+            var scout=Find(id)!;
+            return (scout.X,scout.Y);
         }
 
         internal void CheckBridgeStep(int[] group)
@@ -1787,7 +1933,7 @@ internal static class SharedRouteChecks
             Scenario.Isolated(DuelChecks.MarchRevisions);
             Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
             DuelChecks.BerthOrders();
-            Scenario.Isolated(ScoutApproaches);
+            Scenario.Isolated(DuelChecks.ScoutApproaches);
             Scenario.Isolated(()=>WorkerApproaches(map));
             Scenario.Isolated(()=>ChangingTraffic(map));
         }
@@ -3895,44 +4041,6 @@ internal static class SharedRouteChecks
         var traffic=new List<Box>{(goal-1,-1,goal+1,1)};
         Require(Plan(open,X,goal,traffic)==null && Plan(open,X,goal)?.Peek()==(goal,0),
             "A temporary blockage or a different site map poisoned the worker approach");
-    }
-
-    // These fractional Watch starts now serve as terrain probes. The west
-    // detour outlasts a reduced half-cell search. Keep both starts and the
-    // commanded banks fixed, verify each sweep and allow different turns.
-    private static void ScoutApproaches()
-    {
-        var board=RidgeMap.Generate(-1241888511,false,RidgeConfig.Standard.CoverCount).ForDeployment();
-        void Cross(double x,double y,int tx)
-        {
-            const int ty=-22350;
-            Require(RidgeConvoy.Clear(board,Hull.Scout,x,y,x,y) && RidgeConvoy.Fits(board,Hull.Scout,tx,ty),
-                $"Unsupported scout endpoints on {board.Code} at {(x,y)} -> {(tx,ty)}");
-            var path=RidgeConvoy.Plan(board,Hull.Scout,x,y,tx,ty);
-            Require(path is {Count:>1} && path.Last()==(tx,ty),
-                $"Lost a surveyed Watch scout approach on {board.Code} at {(x,y)} -> {(tx,ty)}");
-            // A legal destination can still be unreachable. Park a closed
-            // ring around the west scout's goal, leaving the point clear.
-            if(x<OriginX)
-            {
-                int r=board.Scale.Wall(Hull.Scout);
-                var ring=new List<Box>{
-                    (tx-2*r,ty-2*r,tx+2*r,ty-r),(tx-2*r,ty+r,tx+2*r,ty+2*r),
-                    (tx-2*r,ty-2*r,tx-r,ty+2*r),(tx+r,ty-2*r,tx+2*r,ty+2*r)
-                };
-                Require(Battlefield.Clear(ring.ToArray(),tx,ty,tx,ty) &&
-                    RidgeConvoy.Plan(board,Hull.Scout,x,y,tx,ty,ring)==null,
-                    "A scout entered a sealed approach");
-            }
-            foreach(var step in path!)
-            {
-                Require(RidgeConvoy.Clear(board,Hull.Scout,x,y,step.X,step.Y),
-                    $"Scout cut unsupported ground at {step}");
-                x=step.X; y=step.Y;
-            }
-        }
-        Cross(-512619.3747416007,-37721.68737080014,15050);
-        Cross(424272.3747416007,-331721.6873708,-3050);
     }
 
     private static void Passages()

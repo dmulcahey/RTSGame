@@ -7,6 +7,73 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // A participant ID is not a bank. Use an occupied, asymmetric
+        // production deployment. Only the collector and sight probes are staged.
+        internal static void ResourceOrderParity()
+        {
+            var people=MatchFixtures.People(3);
+            people[2]=new RidgeParticipant(2,2,Side.Custodians,RidgeController.Human,0);
+            var game=MatchFixtures.Open(new RidgeRoster(people));
+            CommitRoster(game);
+            foreach(int seat in new[]{2,0})
+            {
+                var start=game.View(seat);
+                int bank=start.BankOf(seat),home=HomeNode(start.HomePad);
+                var map=start.Layout;
+                int worker=Own(game,seat,Hull.Worker).Id,hq=Own(game,seat,Hull.Base).Id;
+                Require(bank!=seat && map.Site(home).Seat==bank && start.KnownSeam(home) &&
+                    RidgeStanding.SupplyReason(start,home).Length==0,"Bank-swapped starting economy");
+                Order(game,seat,Maneuver.RallyNode,hq,home);
+                Order(game,seat,Maneuver.Gather,worker,home);
+                bool Append(int id,int node)=>game.Apply(seat,new Directive(Maneuver.Gather,id,node,flags:OrderFlags.Append));
+                Require(Append(worker,home) && Actor(game,seat,worker).OrderInputs.Length==1,
+                    $"Seat {seat} lost its queued supply");
+                int other=Enumerable.Range(0,map.DrySites).First(i=>map.Site(i).Seat==bank &&
+                    map.Site(i).Type==0 && i!=home && Enumerable.Range(0,game.SeatCount)
+                        .All(s=>HomeNode(game.View(s).HomePad)!=i));
+                int hidden=Enumerable.Range(0,map.DrySites).First(i=>map.Site(i).Seat==bank &&
+                    !map.CoastNode(i) && start.TryProspect(i,out _) && !start.KnownSeam(i));
+                int wet=Enumerable.Range(map.DrySites,map.SiteTotal-map.DrySites)
+                    .First(i=>start.TryProspect(i,out _) && !start.KnownSeam(i));
+                var seam=map.Site(home);
+                var size=map.Scale.DryOre(seam.Type);
+                var box=new RidgeSite(home,seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,scale:map.Scale,bank:bank);
+                var stand=Enumerable.Range(0,RidgeSite.Faces).Select(i=>RidgeConvoy.Door(box,Hull.Sluice,i))
+                    .First(p=>RidgeConvoy.Fits(map,Hull.Sluice,p.X,p.Y) && map.Visible(p.X,p.Y,seam.X,seam.Y));
+                int rig=game.FleetActor(seat,Hull.Sluice,stand);
+                var before=game.View(seat);
+                var collector=Actor(game,seat,rig);
+                Require(RidgeActions.HarvestAccess(before,collector,home) &&
+                    game.Apply(seat,new Directive(Maneuver.Gather,rig,home)) && Append(rig,home),
+                    $"Seat {seat} could not harvest its starter with an industrial order");
+                void Reject(int id)
+                {
+                    var view=game.View(seat);
+                    var packet=SeatPacket(view);
+                    Require(!game.Apply(seat,new Directive(Maneuver.RallyNode,hq,id)) &&
+                        !game.Apply(seat,new Directive(Maneuver.Gather,worker,id)) && !Append(worker,id) &&
+                        !RidgeActions.HarvestAccess(view,Actor(game,seat,rig),id) &&
+                        !game.Apply(seat,new Directive(Maneuver.Gather,rig,id)) && !Append(rig,id) &&
+                        packet.SequenceEqual(SeatPacket(game.View(seat))),
+                        $"Seat {seat} probed or changed orders through deposit {id}");
+                }
+                Reject(other); Reject(hidden); Reject(wet);
+                Require(RidgeActions.HarvestReason(before,collector,hidden)=="Bring this deposit into sight.",
+                    "Collector quoted an unsighted resource as discovered");
+                // A visibly used home belonging to another seat on our bank
+                // has positive stock. Visibility alone must not authorize it.
+                if(seat==2)
+                {
+                    int occupied=HomeNode(game.View(1).HomePad);
+                    game.SetObserverFixture(Own(game,seat,Hull.Patrol).Id,map.PickupAt(occupied,SlotCount/2));
+                    var sight=game.View(seat);
+                    Require(sight.Observed(occupied) && sight.Remaining[occupied]>0,"Missing shared-bank control");
+                    Reject(occupied);
+                }
+            }
+            Console.WriteLine("PASS swapped and third-seat resource orders, private prospects and industrial parity");
+        }
+
         // A real recruit reaches an already-full ore face. No units, money,
         // damage or map positions are injected after setup.
         internal static void WorkLanes()
@@ -58,7 +125,10 @@ namespace Crossing
                     return dx*dx+dy*dy;
                 }
                 int closer=Distance(local)<Distance(inland) ? local : inland;
-                Require(!d.View(seat).Observed(closer),"Alternate supply should start concealed");
+                var blind=d.View(seat);
+                Require(!blind.Observed(closer) && !blind.KnownSeam(closer) && blind.Remaining[closer]<0 &&
+                    !d.Apply(seat,new Directive(Maneuver.Gather,left,closer)),
+                    "Alternate supply should start undiscovered");
                 Adjust(d,fog,0);
                 var open=d.View(seat);
                 Require(open.Remaining[local]>0 && open.Remaining[inland]>0,"Missing alternate supply");
@@ -130,97 +200,83 @@ namespace Crossing
             Console.WriteLine("PASS both banks: blocked delivery retains carrier, duty and held route, moves only idle crew");
         }
 
-        // Repeat the same eastern conflict with both factions. The compact
-        // surveys also exercise the west bank, both ends of its alloy row
-        // and both directions in world space. Reject a missing overlap.
+        // New surveys spread reserves apart. Keep real occupied jobs on
+        // both outer lanes and isolate a neighbouring seam in the private
+        // AI report. The return trip must retain its earlier pickup claim.
         private static void AdjacentPickups()
         {
-            var east = RidgeMap.Generate(2);
-            CheckFront(east, bank: 1, facing: SlotCount - 1, seat: 0);
-            CheckFront(east, bank: 1, facing: SlotCount - 1, seat: 1);
-            CheckFront(RidgeMap.Generate(3, compact: true), bank: 0, facing: SlotCount - 1, seat: 0);
-            CheckFront(RidgeMap.Generate(6, compact: true), bank: 0, facing: 0, seat: 0);
-
-            static void CheckFront(RidgeMap survey, int bank, int facing, int seat)
+            foreach(int bank in new[]{0,1})
+            foreach(int facing in new[]{0,SlotCount-1})
             {
-                // Measure the actual slot separation independently of the
-                // allocator. The rare worker must obstruct exactly one lane.
-                long gap = survey.Scale.Gap(Hull.Worker, Hull.Worker);
-                var slots = Enumerable.Range(0, SlotCount);
-                var nodes = Enumerable.Range(0, survey.DrySites)
-                    .Where(n => survey.Site(n).Seat == bank && survey.Site(n).Type != 0).ToArray();
-                bool Overlap(int alloy, int slot, (int X,int Y) p)
+                var cfg=Preset((GridField("startAlloy"),RidgeEconomy.Price(Hull.Worker)),
+                    (GridField("Worker.ticks"),30),(GridField("gatherTicks"),90));
+                var west=facing==0 ? Side.Custodians : Side.FarShore;
+                var east=facing==0 ? Side.FarShore : Side.Custodians;
+                var d=Scenario.Open(Arena.Ridge,west,east,cfg,survey:RidgeMap.Reference);
+                CommitRoster(d);
+                int seat=bank;
+                var first=d.View(seat);
+                var map=first.Layout;
+                int ore=HomeNode(first.HomePad),rare=Mine(bank)+1;
+                var ids=first.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
+                Order(d,seat,Maneuver.Train,Own(d,seat,Hull.Base).Id,(int)Hull.Worker);
+                Advance(d,cfg.Duration(Hull.Worker));
+                int spare=d.View(seat).Units.Single(c=>c.Seat==seat && c.Kind==Hull.Worker && !ids.Contains(c.Id)).Id;
+                var vacancy=map.PickupAt(ore,facing);
+                var other=map.PickupAt(ore,facing==0 ? 1 : facing-1);
+                int gap=map.Scale.Gap(Hull.Worker,Hull.Worker),sign=Math.Sign(vacancy.X-other.X);
+                var conflict=(X:vacancy.X+sign*(gap-1),Y:vacancy.Y);
+                var clear=(X:vacancy.X+sign*gap,Y:vacancy.Y);
+                Require(sign!=0 && Duel.TargetOverlap(Hull.Worker,conflict.X,conflict.Y,Hull.Worker,vacancy.X,vacancy.Y,map.Scale) &&
+                    !Duel.TargetOverlap(Hull.Worker,clear.X,clear.Y,Hull.Worker,vacancy.X,vacancy.Y,map.Scale),
+                    "Collector gap threshold");
+                for(int i=0;i<SlotCount;i++)
                 {
-                    var q = survey.PickupAt(alloy, slot);
-                    long dx = (long)p.X - q.X, dy = (long)p.Y - q.Y;
-                    return dx * dx + dy * dy < gap * gap;
+                    d.StageReach(ids[i],map.PickupAt(ore,i));
+                    Order(d,seat,Maneuver.Gather,ids[i],ore);
                 }
-                var pairs = (from a in nodes where !IsRare(survey.Site(a).Type)
-                    from b in nodes where IsRare(survey.Site(b).Type)
-                    from j in slots let point = survey.PickupAt(b, j)
-                    where Overlap(a, facing, point) && slots.All(i => i == facing || !Overlap(a, i, point))
-                    select (ore: a, rare: b, edge: j)).ToArray();
-                Require(pairs.Length == 1, $"Expected one isolated overlap on {survey.Code} bank {bank} edge {facing}, found {pairs.Length}");
-                var (ore, rare, edge) = pairs.Single();
-                var cfg = Preset((GridField("startAlloy"), RidgeEconomy.Price(Hull.Worker)),
-                    (GridField("Worker.ticks"), 30), (GridField("gatherTicks"), 600));
-                var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, survey:survey);
-                var map = d.View(seat).Layout;
-                var ids = d.View(seat).Units.Where(c => c.Seat == seat && c.Kind == Hull.Worker).Select(c => c.Id).ToArray();
-                int step = facing == 0 ? 1 : -1;
-                for (int i = 0; i < SlotCount; i++)
-                {
-                    var p=i==0 ? map.PickupAt(rare,edge) : map.PickupAt(ore,facing+i*step);
-                    Scenario.Order(d,seat,new Directive(Maneuver.FoundHome,ids[i],p.X,p.Y,flags:OrderFlags.Exact));
-                }
-                Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Adjacent pickup opening");
-                Order(d, seat, Maneuver.Train, Own(d, seat, Hull.Base).Id, (int)Hull.Worker);
-                Advance(d, cfg.Duration(Hull.Worker));
-                int spare = d.View(seat).Units.Single(c => c.Seat == seat && c.Kind == Hull.Worker && !ids.Contains(c.Id)).Id;
-                Order(d, seat, Maneuver.Gather, ids[0], rare);
-                for (int i = 1; i < SlotCount; i++) Order(d, seat, Maneuver.Gather, ids[i], ore);
-                var brain = Duel.TrialOpponent();
+                int holder=ids[facing];
+                var brain=Duel.TrialOpponent();
                 void Check(bool available)
                 {
-                    var v = d.View(seat);
-                    // Isolate this seam as the only source of fresh alloy.
-                    for (int i = 0; i < v.Remaining.Length; i++)
-                        if (i != ore) v.Remaining[i] = 0;
-                    int attempts = 0;
-                    brain(v, (owner, order) =>
+                    var v=d.View(seat);
+                    // A detached seat report can stage a 1 mm overlap on
+                    // another seam without changing shared survey geometry.
+                    for(int i=0;i<v.Remaining.Length;i++) if(i!=ore) v.Remaining[i]=0;
+                    var occupant=v.Units.Single(u=>u.Id==holder);
+                    if(occupant.NodeId==ore)
                     {
-                        if (order.Action != Maneuver.Gather || order.Unit != spare || order.X != ore) return false;
+                        occupant.NodeId=rare;
+                        if(occupant.State==Work.Gather) (occupant.TargetX,occupant.TargetY)=conflict;
+                    }
+                    int attempts=0;
+                    brain(v,(owner,order)=>
+                    {
+                        if(order.Action!=Maneuver.Gather || order.Unit!=spare || order.X!=ore) return false;
                         attempts++;
-                        return d.Apply(owner, order);
+                        return d.Apply(owner,order);
                     });
-                    Require(attempts == (available ? 1 : 0) && (Actor(d, seat, spare).NodeId == ore) == available,
+                    Require(attempts==(available?1:0) && (Actor(d,seat,spare).NodeId==ore)==available,
                         $"Seat {seat} made {attempts} attempts with adjacent pickup available={available}");
                 }
-                var conflict=map.PickupAt(rare,edge);
-                Require((Actor(d,seat,ids[0]).TargetX,Actor(d,seat,ids[0]).TargetY)==conflict &&
-                    !d.Apply(seat, new Directive(Maneuver.Gather, spare, ore)), "Overlapping pickup accepted");
+                Require(!d.Apply(seat,new Directive(Maneuver.Gather,spare,ore)),"Full pickup accepted");
                 Check(false);
-                Until(d, cfg.GatherTicks + Rate, () => Actor(d, seat, ids[0]).State == Work.Return,
+                Until(d,cfg.GatherTicks+Rate,()=>Actor(d,seat,holder).State==Work.Return,
                     "Adjacent pickup did not start delivery");
-                Require(!d.Apply(seat, new Directive(Maneuver.Gather, spare, ore)), "Return lost pickup reservation");
+                Require(!d.Apply(seat,new Directive(Maneuver.Gather,spare,ore)),"Return lost pickup reservation");
                 Check(false);
-                Order(d, seat, Maneuver.Stop, ids[0]);
-                var exit = map.PickupAt(rare, edge < SlotCount / 2 ? SlotCount - 1 : 0);
-                March(d, seat, ids[0], exit);
-                Advance(d, cfg.ThinkTicks);
-                // A patrol moving into the only free space claims it, too.
-                var guard = Own(d, seat, Hull.Patrol);
-                March(d, seat, guard.Id, map.PickupAt(ore, facing));
-                Require(!d.Apply(seat, new Directive(Maneuver.Gather, spare, ore)), "Ignored patrol target");
+                Order(d,seat,Maneuver.Stop,holder);
+                var exit=map.PickupAt(ore,facing==0?SlotCount-1:0);
+                March(d,seat,holder,exit);
+                var guard=Own(d,seat,Hull.Patrol);
+                March(d,seat,guard.Id,vacancy);
+                Require(!d.Apply(seat,new Directive(Maneuver.Gather,spare,ore)),"Ignored patrol target");
                 Check(false);
-                Order(d, seat, Maneuver.Stop, guard.Id);
-                Advance(d, cfg.ThinkTicks);
+                Order(d,seat,Maneuver.Stop,guard.Id);
                 Check(true);
-                var won = Actor(d, seat, spare);
-                var vacancy = map.PickupAt(ore, facing);
-                Require((won.TargetX, won.TargetY) == vacancy, $"Seat {seat} did not reclaim {vacancy}");
-                Console.WriteLine($"PASS adjacent pickups {survey.Code} seat {seat} bank {bank}: alloy {ore}/{facing} {vacancy}, " +
-                    $"rare {rare}/{edge} {conflict}, returning owner, patrol and reopened lane");
+                var won=Actor(d,seat,spare);
+                Require((won.TargetX,won.TargetY)==vacancy,$"Seat {seat} did not reclaim {vacancy}");
+                Console.WriteLine($"PASS bank {bank} lane {facing}: live reservation and adjacent AI return, patrol and release");
             }
         }
     }

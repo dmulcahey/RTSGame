@@ -16,6 +16,15 @@ namespace Crossing
         {
             survivors &= ActiveMask;
             int result=RidgeOutcome.Settlement(Participants,survivors);
+            // Withdrawals can occur before deployment or while paused. Settle
+            // here too, without requiring another tick. A departing Guard's
+            // round can still remove a survivor before the impasse is final.
+            if(result==RidgeOutcome.Playing && survivors!=Participants.All &&
+                flights is not { count: >0 } && !Participants.HasHostilePair(survivors))
+            {
+                deadPosition=true;
+                result=RidgeOutcome.Draw;
+            }
             if(result!=RidgeOutcome.Playing)
             {
                 Winner=result;

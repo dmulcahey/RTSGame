@@ -177,7 +177,7 @@ Record on the current geometry. Verify [field orders and private views](SCENARIO
 ```sh
 cat > "$cases/clock.json" <<'JSON'
 {
-  "version": 2,
+  "version": 3,
   "tick": 89,
   "steps": [
     {"expect":{"view.Tick":89}},
@@ -191,14 +191,14 @@ JSON
 Tools/scenario.sh run "$cases/clock.json" "$cases/game.rcm" --output "$cases/first"
 ```
 
-[Version 2 steps](SCENARIO-STEPS.md) follow the recorded game through each reached tick. Start at an exact `applied` count to inspect a partial tick. Reads and waits keep the original orders. The first `order` or explicit `ai` selection branches at the current cursor. The result keeps the replayed prefix. Set `ai` to an ordered list of seat IDs to test fresh decisions or `[]` to continue without them. Never infer AI quality from recorded orders.
+[Scenario steps](SCENARIO-STEPS.md) follow the recorded game through each reached tick. Start at an exact `applied` count to inspect a partial tick. Reads and waits keep the original orders. The first `order` or explicit `ai` selection branches at the current cursor. The result keeps the replayed prefix. Set `ai` to an ordered list of seat IDs to test fresh decisions or `[]` to continue without them. Never infer AI quality from recorded orders.
 
 For a legal Admin change, capture a solo start. Restore before deployment, follow both commitments, then pause as West, edit the fog rule at revision zero and authorize one step. Check the reported fog value, revision and held clock independently. The parent remains available for a control.
 
 ```sh
 Tools/scenario.sh record --solo 1 --rules "$cases/control.txt" --seed 68231 --starts 0 --ticks 3 --output "$cases/solo.rcm"
 cat > "$cases/admin.json" <<'JSON'
-{"version":2,"tick":0,"applied":0,"steps":[
+{"version":3,"tick":0,"applied":0,"steps":[
   {"advance":1},{"expect":{"view.ConfigRevision":0,"view.Rule.fog":1}},
   {"order":{"action":"Pause","unit":1}},
   {"order":{"action":"Tune","unit":"Rule.fog","x":0,"y":0}},
@@ -245,7 +245,7 @@ This deliberate negative control expects tick 90 at tick 89. Both attempts must 
 (
   cd "$cases"
   cat > wrong.json <<'JSON'
-{"version":2,"tick":89,"steps":[{"expect":{"view.Tick":90}}]}
+{"version":3,"tick":89,"steps":[{"expect":{"view.Tick":90}}]}
 JSON
   cat > plan.json <<'JSON'
 [{"key":"wrong-tick","args":["run","wrong.json","game.rcm"]}]

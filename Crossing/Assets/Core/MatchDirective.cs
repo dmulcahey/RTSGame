@@ -13,8 +13,10 @@ namespace Crossing
             OrderFlags.Cautious | OrderFlags.AttackMove | OrderFlags.Reset;
 
         public static bool Bearing(int heading) => (uint)heading < RidgeHeading.Turn;
+        // Via exists only on complete commands. Active actor policy has no anchors.
         public static bool KnownFlags(OrderFlags flags) => (flags & ~Known) == 0 &&
             (flags & (OrderFlags.Direct|OrderFlags.Cautious)) != (OrderFlags.Direct|OrderFlags.Cautious);
+        public static bool RequestFlags(OrderFlags flags) => KnownFlags(flags & ~OrderFlags.Via);
         public static bool Extended(Directive d) =>
             d.Heading != 0 || d.Flags != OrderFlags.None || d.X2 != 0 || d.Y2 != 0;
 
@@ -26,12 +28,19 @@ namespace Crossing
         public static bool ValidExtension(Directive d)
         {
             if (!Extended(d)) return true;
+            if (d.Action==Maneuver.ClearSite) return (d.Flags&OrderFlags.Exact)!=0 ? RidgeFelling.LaneFrame(d) :
+                d.Heading==0 && d.X2==0 && d.Y2==0 && d.Flags is OrderFlags.Direct or OrderFlags.Cautious;
             if (!PlanRow.Allowed(d.Action) && d.Action != Maneuver.FoundHome ||
-                !Bearing(d.Heading) || !KnownFlags(d.Flags) || !Point(d.X2,d.Y2) ||
+                !Bearing(d.Heading) || !RequestFlags(d.Flags) || !Point(d.X2,d.Y2) ||
                 (d.Flags & OrderFlags.Append) != 0 && !RidgeStanding.Queueable(d.Action) ||
                 (d.Flags & OrderFlags.AttackMove) != 0 && d.Action != Maneuver.March ||
                 (d.Flags & OrderFlags.Reset) != 0 && d.Action != Maneuver.Stop) return false;
             bool exact = (d.Flags & OrderFlags.Exact) != 0;
+            // A formation turn and its final slot travel in one command.
+            // The reserved zero pair still means no secondary point.
+            if ((d.Flags & OrderFlags.Via) != 0)
+                return d.Action == Maneuver.March && !exact && Point(d.X,d.Y) && (d.X2 != 0 || d.Y2 != 0) &&
+                    (d.X2 != d.X || d.Y2 != d.Y);
             if (d.Action == Maneuver.SiteBridge && exact) return d.X2 == RidgeLayout.OriginX + RidgeLayout.Bank;
             if (d.X2 == 0 && d.Y2 == 0) return true;
             return exact && (d.Action == Maneuver.Train && (uint)d.X <= (int)RidgeDesigns.Last &&
@@ -59,6 +68,7 @@ namespace Crossing
             return action switch
             {
                 Maneuver.Concede => unit == 0 && x == 0 && y == 0,
+                Maneuver.ClearSite when (order.Flags&OrderFlags.Exact)!=0 => RidgeFelling.LaneFrame(order),
                 Maneuver.March or Maneuver.Rally => unit > 0 && Point(x,y),
                 Maneuver.FoundHome when unit>0 =>
                     order.Flags==OrderFlags.Exact && order.Heading==0 && Point(x,y),

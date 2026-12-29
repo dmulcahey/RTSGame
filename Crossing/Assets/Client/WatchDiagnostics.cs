@@ -186,7 +186,7 @@ namespace Crossing
                     if (PacketHash(replay.View(seat)) != packets[seat])
                         throw new InvalidDataException($"Watch packet disagrees with the replay at seat {seat}.");
                 receipts.WriteLine(FormattableString.Invariant(
-                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{OrdinarySeed},{saved.Seed},{starts},{side},{board.Code},{RidgeMap.Version},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)}"));
+                    $"{cycle},{saved.StartTick},{saved.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{saved.Staged},Watch,{decisions},{saved.InputCount-decisions},{OrdinarySeed},{saved.Seed},{starts},{side},{board.Code},{board.SurveyStamp:X16},{RidgeMap.Version},{replay.Config.Digest},{saved.FinalFingerprint},{fullHash},{string.Join("|", packets)},{WatchDigest(bytes)},{replay.WatchPopulation.Row()}"));
                 receipts.Flush();
             });
         }
@@ -209,7 +209,7 @@ namespace Crossing
             File.WriteAllBytes(path, history.Encode());
             var bytes = workload.ReadCompletedCycle(path);
             receipts.WriteLine(FormattableString.Invariant(
-                $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{live.WorkloadDamage},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)},{ActivityRow(activity)}"));
+                $"{cycle},{history.StartTick},{history.EndTick},{live.Applied},{live.Winner},{watchPov},{live.SpeedTenths},{history.Staged},{workload.Controller},{workload.Decisions},{workload.Controllers},{workload.Moved(full)},{workload.EventDelta(full)},{live.WorkloadDamage},{workload.Mobile(full)},{history.FinalFingerprint},{workload.FullDigest(full)},{workload.CanonicalHash},{WatchDigest(bytes)},{ActivityRow(activity)},{workload.Population.Row()}"));
             receipts.Flush();
             audienceCapture = null;
             journal.Dispose();
@@ -298,8 +298,10 @@ namespace Crossing
                (map.Width,map.Height)!=RidgeMap.SurveyDimensions(false) || !map.Expanded || !map.Rich ||
                map.Capacity!=RidgeMap.MaxStarts || !view.Layout.FreePlacement || map.GroveCount<=0 ||
                map.Tributaries.Length==0 || map.CliffWalls.Length==0 ||
-               map.SiteTotal!=fresh.SiteTotal ||
-               !Enumerable.Range(0,RidgeLayout.PadCount).All(i=>map.Pad(i)==fresh.Pad(i)) ||
+               map.SurveyBasins!=RidgeMap.StartsPerBank || map.SurveyBasins!=fresh.SurveyBasins ||
+               map.ActivePads!=RidgeLayout.PairedPadCount || map.ActivePads!=fresh.ActivePads ||
+               map.FoundingSites!=fresh.FoundingSites || map.SiteTotal!=fresh.SiteTotal ||
+               !Enumerable.Range(0,map.ActivePads).All(i=>map.Pad(i)==fresh.Pad(i)) ||
                !Enumerable.Range(0,map.SiteTotal).All(i=>map.Site(i)==fresh.Site(i)) ||
                !map.HighlandForest().SequenceEqual(fresh.HighlandForest()) ||
                map.Tributaries.Length!=fresh.Tributaries.Length || map.CliffWalls.Length!=fresh.CliffWalls.Length)
@@ -308,7 +310,7 @@ namespace Crossing
             int Basin(int bank)=>map.StartBasin(bank,deployment.Next(map.Slots(bank)),
                 deployment.Next(RidgeMap.StartsPerBank*2));
             starts=Basin(0)+RidgeMap.StartsPerBank*Basin(1);
-            Debug.Log(FormattableString.Invariant($"LIVE MENU draws={observedDraws[0]},{observedDraws[1]} starts={starts} board={map.Code} expected={fresh.Code} width={map.Width} height={map.Height} version={RidgeMap.Version} rules={RidgeConfig.Standard.Digest} guard={view.GuardSpeedMmPerSecond} cliffs={map.CliffWalls.Length} reaches={map.Tributaries.Length}"));
+            Debug.Log(FormattableString.Invariant($"LIVE MENU draws={observedDraws[0]},{observedDraws[1]} starts={starts} board={map.Code} stamp={map.SurveyStamp:X16} expected={fresh.Code} expectedStamp={fresh.SurveyStamp:X16} width={map.Width} height={map.Height} version={RidgeMap.Version} rules={RidgeConfig.Standard.Digest} guard={view.GuardSpeedMmPerSecond} cliffs={map.CliffWalls.Length} reaches={map.Tributaries.Length}"));
             return map;
         }
 
@@ -706,11 +708,13 @@ namespace Crossing
                 var movement=Environment.GetEnvironmentVariable("CROSSING_WATCH_MOVEMENT");
                 var proof=Environment.GetEnvironmentVariable("CROSSING_WATCH_EXPECTED_MOVEMENT");
                 if (movement!=null && movement!="1") throw new InvalidDataException("Invalid staged movement selector.");
-                workload = RidgeWatchWorkload.Read(source, int.Parse(Setting("ACTIVE")), int.Parse(Setting("SEATS")), ticks, movement=="1");
+                var shares=Array.ConvertAll(Setting("OPENING_MOBILES").Split(','),int.Parse);
+                workload = RidgeWatchWorkload.Read(source, int.Parse(Setting("ACTIVE")), int.Parse(Setting("SEATS")), ticks, movement=="1",shares);
                 if (workload.MovementProof!=proof) throw new InvalidDataException("Movement reference changed.");
                 if (proof!=null) Debug.Log("Watch movement proof="+proof);
                 if (workload.SourceSha256 != Setting("SOURCE_SHA256") || workload.CanonicalHash != Setting("CANONICAL_HASH") ||
                     workload.Damage != long.Parse(Setting("EXPECTED_DAMAGE")) ||
+                    workload.Population.Row()!=Setting("EXPECTED_POPULATION") ||
                     ActivityRow(workload.Activity) != Setting("EXPECTED_ACTIVITY"))
                     throw new InvalidDataException("The staged input changed.");
                 Debug.Log(FormattableString.Invariant($"Watch validated hash={workload.SourceSha256} canonical={workload.CanonicalHash} start={workload.OpeningFingerprint} ticks={System.Diagnostics.Stopwatch.GetTimestamp()-validationStart} frequency={System.Diagnostics.Stopwatch.Frequency}"));
@@ -870,8 +874,8 @@ namespace Crossing
                 using var receipts = workload == null ? null : new StreamWriter(Path.Combine(folder, "workload.csv"));
                 using var ordinary = workload == null && Setting("RECORD") == "1" ?
                     new StreamWriter(Path.Combine(folder, "ordinary.csv")) : null;
-                ordinary?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,rolledSeed,starts,west,board,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256");
-                receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256,movement,combat,economy,directed,sensing,actors,minimum,maximum,steps,actorTicks");
+                ordinary?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,seed,rolledSeed,starts,west,board,surveyStamp,survey,rules,finalFingerprint,fullHash,seatHashes,recordingSha256,population");
+                receipts?.WriteLine("cycle,startTick,endTick,applied,winner,pov,speedTenths,staged,controller,decisions,controllers,moved,events,damage,mobile,finalFingerprint,fullHash,canonicalHash,recordingSha256,movement,combat,economy,directed,sensing,actors,minimum,maximum,steps,actorTicks,population");
                 using (var states = new StreamWriter(Path.Combine(folder, "seats.csv")))
                 using (var memory = new StreamWriter(Path.Combine(folder, "memory.csv")))
                 using (var frames = new StreamWriter(Path.Combine(folder, "frames.csv")))
@@ -913,7 +917,7 @@ namespace Crossing
                                 SystemInfo.graphicsDeviceName, SystemInfo.graphicsDeviceVersion,
                                 QualitySettings.names[QualitySettings.GetQualityLevel()],
                                 $"vSync={QualitySettings.vSyncCount} target={Application.targetFrameRate} size={texture.width}x{texture.height}",
-                                $"board={board.Code} pov={pov} rules={watch.RulesDigest} seats={watch.SeatCount} paired={watch.Paired} draw={RidgeOutcome.Draw}",
+                                $"board={board.Code} stamp={board.SurveyStamp:X16} pov={pov} rules={watch.RulesDigest} seats={watch.SeatCount} paired={watch.Paired} draw={RidgeOutcome.Draw}",
                                 $"lobby={lobby} speedTenths={speed} rate={Duel.Rate} warmupTicks={warmup} survey={RidgeMap.Version} {origin}",
                                 $"graphics={SystemInfo.renderingThreadingMode} workers={Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount}",
                                 $"cpuTimerFrequency={frequency}"

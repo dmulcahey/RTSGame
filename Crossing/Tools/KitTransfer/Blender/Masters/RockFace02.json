@@ -1,0 +1,20 @@
+{
+  "blend_sha256": "89ac76cc87b901d69f80244ea2dbe5dbb33592726a912f911b51147275fcab7c",
+  "inputs": {
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02.prefab": "64de660f20533a52b48dcf77859bb8daa577c70e3dbb6981739129d2b728ebac",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02.prefab.meta": "4ae0f415af7ad3416fd0819fa6c6dcc3ec103c11f452f4c707a8d26318225ee0",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02_LOD0.asset": "7f82b8633c5662cf2229413c02a8e49d204722f0e33f49ed5a97ad5f182f8c71",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02_LOD0.asset.meta": "3553d4a4373730e133e4018d49158cb432c9afd36dc40b58d22e9307a0a65a14",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02_LOD1.asset": "c6fa3a529ad1c6e2cb43a31def9e6b86de8200038ef32af2947aa44d6a75c100",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02_LOD1.asset.meta": "e7883a203b1f7bf6c26ddbb8661218216d78f6a1df48a3267b73d17254a13053",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02_LOD2.asset": "a70c9b0cec50c31a962f1906a8594179c0f4676edb4f72113081e8baccc3857a",
+    "Crossing/Assets/Valley/Resources/Valley/Kits/RockFace02_LOD2.asset.meta": "03df5a1d9b9b8d3ce1e013ef1a4aa5b6a0b1fe1f55824492a5a4c87cd33c00ad"
+  },
+  "levels": [
+    "RockFace02_LOD0",
+    "RockFace02_LOD1",
+    "RockFace02_LOD2"
+  ],
+  "name": "RockFace02",
+  "version": 1
+}

@@ -695,7 +695,15 @@ Shader "Crossing/ValleyRiver"
                               * (1-smoothstep(.17,.58,pixel));
                 UNITY_BRANCH if (nearBed>0 && _Sheltered>.5)
                     banks = nearBed*MarshSorting(p,i.silt,windBias);
-                float calm = shallow*saturate(.68*slack+.63*banks.z-.46*banks.y)*(.82+.18*inland.x);
+                // A sheltered patch extends beyond its emergent stems.
+                // Let the lee follow the public sounding and the broad
+                // deposited lobe through the mouth. A cross-current or
+                // exposed gravel tongue breaks the slick back into waves.
+                float shelter = smoothstep(.13,.83,.53+.51*i.silt-.37*basin.y-.31*sea.y
+                                          +.16*inland.y-.13*windBias);
+                float slick = shelter*sea.x*(1-_Still)*(1-smoothstep(.57,3.45,sea.z));
+                float calm = max(slick*(1-.56*banks.y),
+                    shallow*saturate(.68*slack+.63*banks.z-.46*banks.y)*(.82+.18*inland.x));
                 float crest = 0;
                 float pressure = 0;
                 UNITY_BRANCH
@@ -739,7 +747,9 @@ Shader "Crossing/ValleyRiver"
                     float2 creek = (.23+.58*gust)*facets+.51*train;
                     facets = lerp(facets,lerp(creek,facets*(.13+.44*gust),inland.y),inland.x);
                     // Let the wind spectrum take over from the river strands.
-                    facets *= 1-.24*sea.x;
+                    // Subdue capillaries in the lee, never the public
+                    // swell, wake texture, pressure fronts or falling rain.
+                    facets *= (1-.24*sea.x)*(1-.76*slick);
                     slope += facets;
                     // Blend sampled coverage so the outer edges do not
                     // sweep sideways as the two traces exchange weight.
@@ -749,7 +759,8 @@ Shader "Crossing/ValleyRiver"
                     // The coarse outer strips cannot displace short waves.
                     // Tilt their reflected facets with the broader advected
                     // gradient, strongest across the fast part of each bend.
-                    slope += outside * transit * (float2(.062*(rafts.r-.5),0) - .095*flow*(rafts.g-.5));
+                    slope += outside * transit * (1-.55*slick) *
+                        (float2(.062*(rafts.r-.5),0) - .095*flow*(rafts.g-.5));
                     swirl = SAMPLE_TEXTURE2D(_Detail,sampler_Detail,
                         (p + .51*(rafts.rg-.5) + float2(0,t*.13))*float2(.058,.035));
                     // Long disturbances turn with the current. Use
@@ -761,7 +772,7 @@ Shader "Crossing/ValleyRiver"
                         float2 crossFlow = float2(-along.y,along.x);
                         float2 runs = fronts.r*crossFlow + 1.8*fronts.g*along;
                         float2 surface = lerp(fronts,runs,basin.y);
-                        float energy = (.26+.74*breeze)*(.19+.81*smoothstep(.04,1.63,sea.z));
+                        float energy = (.26+.74*breeze)*(.19+.81*smoothstep(.04,1.63,sea.z))*(1-.65*slick);
                         float resolve = 1-smoothstep(.25,1.7,pixel);
                         // Use the same underlying normal for reflected
                         // light, refraction and the solar footprint.
@@ -952,68 +963,70 @@ Shader "Crossing/ValleyRiver"
                         float bankRun = min(washPath,sea.z/clamp(bankGrade,.16,1));
                         float contactFade = 1-smoothstep(.16,.64,pixel);
 
-                        // Fixed bands of scoured gravel and suspended fines
-                        // modulate transmission under the passing curls.
-                        // Only tint the existing column. An intervening hull
-                        // shortens it and clear water still shows the bed.
-                        float depthBand = smoothstep(.04,.49,depthHere)
-                                        * (1-smoothstep(1.18,3.64,depthHere));
+                        // Sort the apron into long, washed tongues of
+                        // gravel and slack pockets of suspended fines.
+                        // The bar is fixed to the ground. Place the gravel
+                        // on the mean refracted ray below it. Use the
+                        // shorter visible column on a stone, hull or pile.
+                        float column = min(depthHere,path);
                         float scour = .5;
                         float gravel = .5;
-                        // Sort coarse bars into smaller tongues of gravel and
-                        // retained fines. Both live on the surveyed bed. A short
-                        // foreground path is contact, never a new sandbar.
+                        float grooves = 0;
                         float marsh = wet*contactFade*(1-smoothstep(.72,2.76,sea.z))
                                     * (1-smoothstep(.48,.86,bankGrade));
                         float2 bar = _BedrockFrame.xy, cut = float2(-bar.y,bar.x);
                         UNITY_BRANCH if (depthHere < 3.64 && contactFade > 0 && wet > 0)
                         {
-                            const float2 scale = float2(.039,.146);
+                            const float2 scale = float2(.013,.057);
                             float3 grit = SAMPLE_TEXTURE2D_GRAD(_Detail,sampler_Detail,
                                 float2(dot(p,bar),dot(p,cut))*scale,
                                 float2(dot(dx,bar),dot(dx,cut))*scale,
                                 float2(dot(dz,bar),dot(dz,cut))*scale).rgb;
-                            scour = smoothstep(.31,.64,grit.b+.31*(grit.r-.5)-.13*(grit.g-.5)
-                                                   -.18*i.silt+.08*exposureWind);
+                            // Fractures in the public bed divert the inner
+                            // arm of the fan back towards the main current.
+                            float exposed = smoothstep(.29,.72,grit.b+.29*(grit.r-.5)-.17*(grit.g-.5)
+                                                     -.19*i.silt+.09*exposureWind+.13*banks.x);
+                            scour = lerp(.5,exposed,contactFade*(1-smoothstep(2.4,3.64,depthHere)));
                             UNITY_BRANCH if (marsh > 0)
                             {
-                                float2 grain = float2(.39,.82);
-                                float3 fleck = SAMPLE_TEXTURE2D_GRAD(_Detail,sampler_Detail,
-                                    float2(dot(p,cut),dot(p,bar))*grain+.42*(grit.rg-.5),
+                                // The 56-cell seam channel gives submerged
+                                // cobbles 14–27 cm across. Fade the small
+                                // shadow slits before they alias in motion.
+                                const float2 grain = float2(.067,.126);
+                                float2 toe = p-v.xz*(AirToWater*min(path,1.19*column));
+                                float4 fleck = SAMPLE_TEXTURE2D_GRAD(_Detail,sampler_Detail,
+                                    float2(dot(toe,cut),dot(toe,bar))*grain+.069*(grit.rg-.5),
                                     float2(dot(dx,cut),dot(dx,bar))*grain,
-                                    float2(dot(dz,cut),dot(dz,bar))*grain).rgb;
-                                gravel = smoothstep(.34,.64,.66*fleck.b+.34*grit.g+.22*(fleck.r-fleck.g));
+                                    float2(dot(dz,cut),dot(dz,bar))*grain);
+                                gravel = smoothstep(.31,.69,.71*fleck.b+.29*grit.b+.21*(fleck.r-fleck.g));
+                                grooves = fleck.a*(1-smoothstep(.018,.105,pixel));
                             }
                         }
-                        // Cooler slots incise the gravel. A submerged
-                        // face or hull shortens both paths, preserving
-                        // the dry colour right up to its visible contact.
-                        float column = min(depthHere,path);
-                        float fines = saturate(.13+.63*slack+.23*basin.x-.28*scour+.19*gravel);
+                        float fines = saturate(.13+.27*slack+.37*slick+.24*basin.x-.33*scour+.26*banks.z);
                         float wade = marsh*smoothstep(.015,.29,column);
-                        // Small washed stones show through the shoal. A
-                        // sheltered runnel holds finer, darker sediment.
-                        // Keep the real underwater geometry and its shadow.
-                        float barWindow = wade*(1-smoothstep(.32,1.18,column));
-                        float sift = smoothstep(.24,.80,.51*scour+.31*gravel+.28*(1-slack));
-                        float3 bars = lerp(float3(.48,.74,.81),float3(1.45,1.28,1.04),sift);
-                        bars *= lerp(float3(1,1,1),float3(1.33,1.19,.98),barWindow*sift);
-                        bars *= 1+barWindow*(gravel-.5)*.55;
-                        water *= lerp(1,bars,wet*depthBand*contactFade*(.81-.31*fines));
-                        // Re-suspended amber fines hang under a calm pocket.
-                        // Beyond the bar the blue-green scattering dominates.
-                        // Do not paint over the reflected scene or the wake.
-                        float suspension = saturate(.16+.49*fines-.15*sift+.16*_RidgeClimate.x
-                                                  +.21*banks.z-.36*banks.x);
-                        float3 suspended = lerp(float3(.012,.127,.143),float3(.153,.122,.054),fines);
-                        water = lerp(water,suspended*daylight*(.30+.70*shadow),
-                                     wade*smoothstep(.09,1.17,column)*suspension);
-                        float deep = smoothstep(.76,3.39,column);
+                        // At the head of each bar the receiver comes
+                        // through the thin film. The coarse, raised grains
+                        // catch daylight while the gaps retain dark silt.
+                        float sift = smoothstep(.21,.81,.53*scour+.28*gravel+.33*banks.x-.19*fines);
+                        float worn = wade*(1-smoothstep(.47,1.86,column))*sift;
+                        float3 mineral = lerp(float3(.45,.71,.74),float3(1.83,1.62,1.17),gravel);
+                        water *= lerp(float3(1,1,1),mineral*(1-.59*grooves),worn);
+                        // Settle pearl-green fines over the exposed shelf,
+                        // darker tea in the sheltered inlet. A submerged
+                        // face must not borrow the light of a distant bar.
+                        float beam = daylight*(.30+.70*shadow);
+                        float shoalBand = smoothstep(.038,.68,column)*(1-smoothstep(1.32,3.64,depthHere));
+                        float suspension = saturate(.39+.23*fines+.16*_RidgeClimate.x-.24*worn);
+                        float3 vein = lerp(float3(.017,.097,.111),float3(.043,.234,.196),scour);
+                        float3 pocket = lerp(float3(.021,.078,.065),float3(.109,.126,.069),gravel);
+                        float3 tint = lerp(vein,pocket,fines);
+                        float suspended = wet*contactFade*shoalBand*suspension*(1-.87*face);
+                        water = lerp(water,tint*beam,suspended);
+                        float deep = smoothstep(.79,3.45,column);
                         float cutWater = smoothstep(.18,.83,.5-.28*i.silt+.25*scour-.14*basin.x);
                         float3 trough = lerp(float3(.008,.048,.057),float3(.004,.059,.099),cutWater);
-                        float beam = daylight*(.49+.51*shadow);
                         float loss = wet*deep*(.24+.40*cutWater)*(.73+.27*inland.x)*(1-.52*banks.x);
-                        water = lerp(water,trough*beam,loss);
+                        water = lerp(water,trough*daylight*(.49+.51*shadow),loss);
 
                         // Run-up and the broken returning curl use the same
                         // moving packet as the short waves. At a vertical
@@ -1055,8 +1068,13 @@ Shader "Crossing/ValleyRiver"
                         float seam = 1-smoothstep(.012,.076+.137*gravel,bankRun);
                         float skin = smoothstep(.004,.025,bankRun)*seam*marsh;
                         float returnLight = smoothstep(.43,.72,.53*silk.b+.29*fine.z+.18*rafts.b);
+                        // A quiet wall catches a darker, glassy foot.
+                        // Keep the short wet seam attached even when the
+                        // first visible receiver is a steep submerged face.
+                        float rim = wet*contactFade*(1-smoothstep(.018,.17+.19*gravel,bankRun));
+                        float poolFoot = rim*saturate(.24*face+.28*slick+.18*fines);
                         water *= 1-wet*contactFade*lip*(.14+.29*face+.13*(1-scour));
-                        water *= 1-.34*skin;
+                        water *= (1-.34*skin)*(1-poolFoot);
                         water += float3(.194,.236,.188)*skin*returnLight*daylight*(.26+.74*shadow);
                         water += float3(.038,.121,.117)*washBack*daylight*(.19+.81*shadow);
                         // Only the short wind field dies in the lee. Keep
@@ -1088,7 +1106,7 @@ Shader "Crossing/ValleyRiver"
                         // in the planar return. Its existing foot stays fixed.
                         float windReturn = .14+.18*gusts.x+.11*crest
                             + inland.x*stillGap*(.095+.21*trains+.12*_RidgeClimate.x);
-                        windReturn *= 1-.72*calm*marsh;
+                        windReturn *= 1-.72*max(calm*marsh,slick);
                         mirror = normalize(n - n.y*float3(ripple.x,0,ripple.y)*windReturn - .075*tilt);
                         film = normalize(n - n.y*float3(ripple.x,0,ripple.y) - tilt);
                         grazing = 1-saturate(dot(film,v));

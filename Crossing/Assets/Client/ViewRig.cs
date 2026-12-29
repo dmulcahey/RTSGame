@@ -459,7 +459,7 @@ namespace Crossing
                 radius * Mathf.Min(1.48f,lens.aspect), radius);
         }
 
-        public void FrameDeck(float distance,Vector3 focus,RidgeMap? map,float boardHeight)
+        public void FrameDeck(float distance,Vector3 focus,RidgeMap? map,float boardHeight,bool tracking)
         {
             float far=CommandReach(distance,focus,map,boardHeight);
             if (Tactical.farClipPlane!=far) Tactical.farClipPlane=far;
@@ -474,7 +474,9 @@ namespace Crossing
             // the near plane. Work in the focus cone, retaining peripheral
             // canopy, branches at the point of interest and the full horizon.
             // Restrict the cut to the depth of a mature woodland stand.
-            plantClearance = ForegroundCone(Tactical,distance,lens.weight);
+            // Follow uses the actor-sized, depth-tested fade only. The
+            // command overview can also clear a branch against the lens.
+            plantClearance = tracking ? Vector4.zero : ForegroundCone(Tactical,distance,lens.weight);
             exposure ??= lens.profile.Add<ColorAdjustments>();
             exposure.postExposure.Override(-.055f);
             // The tactical radius is larger than the entire lunar machine.

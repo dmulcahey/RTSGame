@@ -11,8 +11,38 @@ namespace Crossing
         internal void StageOpponent() => opponents[0] = RidgeOpponent.Sample();
         internal bool OpponentMatches(int contacts = 0) => opponents[0]?.MatchesSample(contacts) == true;
 
+        internal static int ScoutMemoryBytes(int pads,int slots) => RidgeOpponent.CheckMemory(pads,slots);
+
         private sealed partial class RidgeOpponent
         {
+            // Exercise both ends of the active prefix without creating a
+            // second match. Unused storage is deliberately nonzero.
+            internal static int CheckMemory(int pads,int slots)
+            {
+                var source=Sample();
+                source.inspected[pads-1]=123;
+                source.lastOccupied[pads-1]=source.exhausted[slots-1]=true;
+                if(pads<source.inspected.Length)
+                {
+                    source.inspected[pads]=456;
+                    source.lastOccupied[pads]=true;
+                }
+                if(slots<source.exhausted.Length) source.exhausted[slots]=true;
+                using var bytes=new MemoryStream();
+                using var writer=new BinaryWriter(bytes);
+                source.Transfer(new MatchStream(writer),slots,pads);
+                bytes.Position=0;
+                using var reader=new BinaryReader(bytes);
+                var restored=new RidgeOpponent();
+                restored.Transfer(new MatchStream(reader),slots,pads);
+                if(bytes.Position!=bytes.Length || restored.inspected[pads-1]!=123 ||
+                    !restored.lastOccupied[pads-1] || !restored.exhausted[slots-1] ||
+                    pads<restored.inspected.Length && (restored.inspected[pads]!=0 || restored.lastOccupied[pads]) ||
+                    slots<restored.exhausted.Length && restored.exhausted[slots])
+                    throw new InvalidOperationException("Scout memory escaped its survey or lost the last active row");
+                return checked((int)bytes.Length);
+            }
+
             internal static RidgeOpponent Sample()
             {
                 var a = new RidgeOpponent { advancing = true, sweeping = true, observedTick = 230,
@@ -48,6 +78,10 @@ namespace Crossing
     {
         internal static void OpponentStateChecks()
         {
+            int paired=Duel.ScoutMemoryBytes(RidgeLayout.PairedPadCount,RidgeLayout.PairedMaxSites);
+            int full=Duel.ScoutMemoryBytes(RidgeLayout.PadCount,RidgeLayout.MaxSites);
+            Require(full-paired==(RidgeLayout.PadCount-RidgeLayout.PairedPadCount)*(sizeof(int)+sizeof(byte))+
+                (RidgeLayout.MaxSites-RidgeLayout.PairedMaxSites)*sizeof(byte),"Inactive rows changed paired opponent bytes");
             var rules = Preset((GridField("thinkTicks"), 15));
             Duel Open() => new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,
                 survey: RidgeMap.Generate(68231, false));

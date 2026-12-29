@@ -62,11 +62,15 @@ namespace Crossing
         // Identity alone misses a relocated site. Its enclosing box alone
         // misses a rotated site or a change to one local axis. The zeroed
         // default struct has no rotation basis, unlike a zero-degree site.
+        // Cosmetic fits share surveyed foundations. A detached snapshot
+        // must still agree on physical dimensions and actual storage caps.
         public bool SameOccupancy(in RidgeSite other) =>
             Id==other.Id && Seat==other.Seat && bank==other.bank && Kind==other.Kind && X==other.X && Y==other.Y &&
             LocalHalfX==other.LocalHalfX && LocalHalfY==other.LocalHalfY && HalfX==other.HalfX && HalfY==other.HalfY &&
             cosine==other.cosine && sine==other.sine &&
-            Heading==other.Heading && Scale==other.Scale;
+            Heading==other.Heading && (Scale==other.Scale ||
+                Scale.Profile.Mobile==other.Scale.Profile.Mobile && Scale.Profile.Sites==other.Scale.Profile.Sites &&
+                Scale.PhysicalRevision==other.Scale.PhysicalRevision);
 
         public (int X,int Y) ToWorld(int x,int y) => ToWorld((double)x,y);
         private static (int X,int Y) Rotate(int ox,int oy,double x,double y,double c,double s) =>
@@ -654,8 +658,10 @@ namespace Crossing
 
         // Dry lots and shoreline slips share the same observed or physical
         // obstacles. Their bearing surfaces have different requirements.
-        internal bool SiteObstaclesClear(RidgeSite candidate)
+        internal bool SiteObstaclesClear(RidgeSite candidate,
+            (double X,double Y,double TX,double TY)? travel=null)
         {
+            if(!WreckClear(candidate)) return false;
             int x=candidate.X,y=candidate.Y,hx=candidate.HalfX,hy=candidate.HalfY;
             int l=x-hx,r=x+hx,t=y-hy,b=y+hy;
             bool Touches((int L,int T,int R,int B) box) =>
@@ -663,9 +669,12 @@ namespace Crossing
             // Tidal boxes surround entire cells, including high and dry
             // corners. A foundation tests every clipped triangle below.
             // Mobile bodies and clearances cannot displace standing trees.
-            // The one surveyed expansion is eligible for seating. The actual
-            // occupied support determines which roots are displaced.
+            // Only the exact surveyed anchor plates and civic wings may
+            // displace roots. The folded vehicle still needs clear travel.
             bool mobile=RidgeStats.Mobile(candidate.Kind);
+            if(!mobile)
+                foreach(ref readonly var span in TidalSpans)
+                    if(candidate.OverlapsBox(span.Left,span.Top,span.Right,span.Bottom)) return false;
             if((mobile || candidate.Id<0) && !TimberClear(candidate) &&
                 (mobile || !Survey.access.CanExpand(candidate))) return false;
             if((mobile || candidate.Kind==Hull.Dock) && Survey.tidal is { } water)
@@ -676,7 +685,19 @@ namespace Crossing
                     // A straight vehicle's oriented swept body already
                     // encloses the whole translation. A dock has its own
                     // open-water rules. Keep its slip clear of tributaries.
-                    if(!mobile || candidate.Grade(this).Low<=RidgeCoast.Water) return false;
+                    if(!mobile) return false;
+                    if(candidate.Grade(this).Low<=RidgeCoast.Water)
+                    {
+                        if(travel is not { } leg) return false;
+                        // The box above includes the full translation. Clip
+                        // the actual vehicle, not that long box, to the deck.
+                        // Stopped assemblies use the real plan. Moving ones
+                        // retain the same rounding margin as SweepBody.
+                        var hull=leg.X==leg.TX && leg.Y==leg.TY ? candidate :
+                            RidgeConvoy.SweepBody(candidate.Kind,0,0,0,0,candidate.Heading,Scale);
+                        if(TidalSpans.IsEmpty || !DryTidalPassage(leg.X,leg.Y,leg.TX,leg.TY,
+                            hull.HalfX,hull.HalfY)) return false;
+                    }
                     break;
                 }
             }
@@ -688,9 +709,15 @@ namespace Crossing
                 var boxes=tiles.Boxes;
                 foreach(int i in new RidgeTileRanges.Candidates(tiles,l,t,r,b))
                 {
-                    if(!ground.Present(i,ClearedMask)) continue;
+                    int id=ground.Wood(i);
+                    if(id>=0 && Cleared(id)) continue;
                     PlacementProbe(true,true);
-                    if(Touches(boxes[i])) return false;
+                    if(!Touches(boxes[i])) continue;
+                    // A local lane can split a single survey wall. Keep
+                    // the original spatial buckets as the broad phase.
+                    if(id<0 || !HasWoodCut(id)) return false;
+                    foreach(var part in WoodAfterCuts(id))
+                        if(Touches(part)) return false;
                 }
             }
             else
@@ -701,7 +728,7 @@ namespace Crossing
                 }
 
             // Only the occupied map has structures. Skip the raw survey pads.
-            int first=FreePlacement ? 0 : PadCount;
+            int first=FreePlacement ? 0 : ActivePads;
             var rows=lots==null ? default : new Battlefield.WallIndex.Rows(lots,l,t,r,b);
             for(int i=lots==null ? first : rows.Next();i<footprints.Length;i=lots==null ? i+1 : rows.Next())
             {

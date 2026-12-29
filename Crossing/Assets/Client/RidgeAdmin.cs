@@ -840,7 +840,7 @@ namespace Crossing
             check(RidgeMap.TryRollBoard(68231,false,adminNext.CoverCount,null,out var starting),
                 "Solo speed map");
             UseBoard(starting,"");
-            check(BoardOptions().Code==starting.Code,"changed explicit Solo map");
+            check(BoardOptions().SameSurvey(starting),"changed explicit Solo map");
             void Click(float x,float y)
             {
                 ui.BeginLayout(1440,900,-Vector2.one);
@@ -852,7 +852,7 @@ namespace Crossing
             Click(500,350);
             check(SoloGuardSpeed==rule.Initial,"Guard speed default");
             Click(592,464);
-            check(SoloGuardSpeed==rule.Initial+rule.Step && BoardOptions().Code==starting.Code,
+            check(SoloGuardSpeed==rule.Initial+rule.Step && BoardOptions().SameSurvey(starting),
                 "Guard speed step or changed map");
             Click(92,465);
             check(SoloGuardSpeed==rule.Initial,"Guard speed decrement");
@@ -1336,9 +1336,11 @@ namespace Crossing
             if (c.Span >= 0 && c.Span < v.Passages.Length)
             {
                 var p = v.Passages[c.Span];
-                return c.State == Work.Breach ? $"Breach crossing #{c.Span}" :
-                    p.Left == p.Total ? $"Approaching crossing #{c.Span}" :
-                    $"Build crossing #{c.Span}   ·   {p.Left}/{p.Total} ticks left";
+                string name=PassageName(v.Layout,c.Span);
+                string job=c.State==Work.Breach ? "Breach" : p.Left==p.Total ? "Approaching" :
+                    p.Built ? "Restore" : "Build";
+                string progress=c.State==Work.Breach || p.Left==p.Total ? "" : $"   ·   {p.Left}/{p.Total} ticks left";
+                return $"{job} {name} (#{c.Span}){progress}";
             }
             if (c.NodeId >= 0) return $"{c.State}   ·   Deposit #{c.NodeId}   ·   {c.WorkTicks} work ticks";
             if (c.State == Work.Move)

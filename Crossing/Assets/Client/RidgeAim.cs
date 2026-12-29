@@ -179,8 +179,9 @@ namespace Crossing
             if (ConfirmPoint)
             {
                 bool span=PlacingBridge;
+                var bank=span ? v.Layout.BridgeShores[0] : default;
                 if (!ParsePosition(coordinateText,!span && CanTurn,out int x,out int y,out int heading) ||
-                    (span ? x<v.Layout.Top || y<v.Layout.Top || x>v.Layout.Bottom || y>v.Layout.Bottom :
+                    (span ? x<bank.Min || y<bank.Min || x>bank.Max || y>bank.Max :
                         !DirectiveCodec.Point(x,y) || !v.Layout.Contains(x,y)))
                 { coordinateError=true; return true; }
                 if (span) PinSpan(x,y);
@@ -261,10 +262,11 @@ namespace Crossing
                 CanTurn ? "X and Y in mm, optional heading in degrees" : "X and Y in mm";
             ui.Fit(new Rect(left+16,y0+11,472,29),title,18,White,true);
             ui.Fit(new Rect(left+16,y0+42,472,30),coordinateText+"_",19,Mint,true);
-            string help=PlacingBridge ? $"Enter two bank Y values in {v.Layout.Top}–{v.Layout.Bottom} mm." :
+            var bank=PlacingBridge ? v.Layout.BridgeShores[0] : default;
+            string help=PlacingBridge ? $"Enter two bank Y values in {bank.Min}–{bank.Max} mm." :
                 CanTurn ? "Check map bounds and heading 0–359.9°." : "Enter X and Y inside the map.";
             ui.Fit(new Rect(left+16,y0+76,472,30),coordinateError ? help :
-                PlacingBridge ? "Example   -35000, -32500" : "X increases east, Y south. Separate values with a comma.",15,coordinateError ? Coral : Quiet);
+                PlacingBridge ? $"Lower river   {bank.Min}–{bank.Max} mm. Separate with a comma." : "X increases east, Y south. Separate values with a comma.",15,coordinateError ? Coral : Quiet);
             ui.Fit(new Rect(left+16,y0+112,472,28),"Enter pins the preview   ·   Esc returns without changing it",16,White);
         }
     }

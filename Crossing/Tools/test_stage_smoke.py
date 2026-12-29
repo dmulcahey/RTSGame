@@ -39,21 +39,25 @@ class StageSmoke(unittest.TestCase):
 
     def test_completion(self):
         text = (LOBBY+
-                "Stage smoke IL2CPP Metal NativeGraphicsJobs seed=1 board=A0001111 invalid=refused "
-                "tick=32 damage=5 inputs=8 replay="+"A"*64+" retired=2 save=confirmed refusal=reported reads=revoked closed=combined\n"
+                "Stage smoke IL2CPP Metal NativeGraphicsJobs seed=1 board=A0001111 stamp=10000000B0001111 invalid=refused "
+                "tick=32 guard=12 woodland=0 health=9->4 inputs=8 replay="+"A"*64+" retired=2 save=confirmed refusal=reported reads=revoked closed=combined\n"
                 "Input System module state changed to: Shutdown.\n")
         result = smoke.results(text)
-        self.assertEqual(result["damage"], 5)
+        self.assertEqual((result["guard"], result["woodland"], result["woodlandDamage"]), (12, 0, 5))
         self.assertEqual(result["closed"], "combined")
         self.assertEqual((result["save"], result["refusal"], result["reads"]), ("confirmed", "reported", "revoked"))
         for original, changed in (("IL2CPP","other"), ("Metal","Null"), ("ClientWorkerNativeJobs","NonThreaded"),
-                                  ("refused","accepted"), ("damage=5","damage=0"), ("retired=2","retired=1"),
+                                  (" stamp=10000000B0001111",""), ("B0001111","B0001110"),
+                                  ("refused","accepted"), ("health=9->4","health=9->9"), ("health=9->4","health=9->10"),
+                                  ("guard=12","guard=0"), ("woodland=0","actor=0"), ("retired=2","retired=1"),
                                   ("save=confirmed", "save=unknown"), ("refusal=reported", "refusal=lost"),
                                   ("closed=combined", "closed=lost"), ("reads=revoked", "reads=held"),
                                   ("Shutdown.","ShutdownInProgress."), ("tick=32","tick=0")):
             with self.subTest(field=original), self.assertRaises(ValueError):
                 smoke.results(text.replace(original, changed))
-        for tail in (text, "Leak Detected: native array\n", "InvalidOperationException: failure\n"):
+        for tail in (text, "Leak Detected: native array\n", "InvalidOperationException: failure\n",
+                     "TimeoutException: Stage tick= orders=0/0 status= save= retired=2 sheet=Lobby "
+                     "busy=False pending=True draining=False\n"):
             with self.assertRaises(ValueError):
                 smoke.results(text+tail)
 
@@ -73,26 +77,30 @@ class StageSmoke(unittest.TestCase):
         catalogue = ",".join(f"{key}:{value}" for key, value in survey["localDefaults"].items())
         return (LOBBY+
                 f"Stage geometry marginMm={survey['marginMm']} topMm={survey['topMm']} bottomMm={survey['bottomMm']} "
-                f"expectedWidth={survey['width']} expectedHeight={survey['height']} expectedBoard=A0001111 "
-                "sameSurvey=True sameLots=True sameRoots=True expanded=True rich=True freePlacement=True mainReaches=9 channelDriftMm=52000 cliffWalls=31\n"
+                f"expectedWidth={survey['width']} expectedHeight={survey['height']} expectedBoard=A0001111 expectedStamp=10000000B0001111 "
+                "directDraw=True rejectInvalid=True playable=True "
+                "sameSurvey=True sameLots=True sameRoots=True sameCrossing=True expanded=True rich=True "
+                "freePlacement=True mainReaches=9 channelDriftMm=52000 cliffWalls=31\n"
                 f"Stage defaults ordinary=True defaults=True standardRules=DEF01234 guardSpeedMmPerSecond={survey['guardSpeedMmPerSecond']} "
                 f"local={catalogue}\n"
-                f"Stage menu draws=-7,1 repeated=False board=A0001111 v={survey['version']} "
+                f"Stage menu draws=-7,1 repeated=False board=A0001111 stamp=10000000B0001111 v={survey['version']} "
                 f"width={survey['width']} height={survey['height']} relief=True pov=-1 rules=DEF01234 sky=Day quality=PC\n"
                 f"Stage terrain bankVertices=84000 bankIndices=120000 bankTriangles=40000 bankWidthMm={survey['marginMm']*2} "
                 "channelVertices=32000 channelIndices=90000 channelTriangles=30000 "
                 f"channelEndMm={survey['basinEndMm']} channelSpanMm=131000 habitat=True heights=True foliage=True\n"
                 "Stage landform acrossMm=700 alongMm=1020 shoreRiseMm=3250 dry=True approach=-200000,-389000\n"
                 "Stage ground floor=True litter=True ballast=True loam=True track=True shader=Crossing/ValleySurface\n"
+                "Stage woodland frame=144 at=-230000,-326000 crowns=12 water=0 dry=21 pixels=unknown\n"
+                "Stage shore frame=204 at=-225000,-382000 crowns=1 water=11 dry=9 pixels=unknown\n"
                 "Stage inspection patrol=13 seat=0 at=-201000,-32000\n"
                 "Stage highland sampled=7 mainCrownViews=2 overviewCrownViews=2 pixels=unknown\n"
-                "Stage menu complete frames=541 tick=541 applied=2 replay="+"A"*64+"\n"
+                "Stage menu complete frames=541 tick=541 applied=2 replay="+"A"*64+" lobby=True\n"
                 "Input System module state changed to: Shutdown.\n")
 
     @staticmethod
     def recorded_menu(survey):
         return dict(BoardVersion=survey["version"], layoutVersion=survey["version"],
-                    BoardCode="A0001111", Seed=(-7 & 0x7fffffff),
+                    BoardCode="A0001111", SurveyStamp="10000000B0001111", Seed=(-7 & 0x7fffffff),
                     guardSpeedMmPerSecond=survey["guardSpeedMmPerSecond"],
                     aimRevision=survey["aimRevision"], patrolGeometry=survey["patrolGeometry"],
                     paired=True, FreeSites=True, CanWatch=True, Solo=False, Staged=False,
@@ -106,6 +114,51 @@ class StageSmoke(unittest.TestCase):
             item.write_bytes((smoke.ROOT / key).read_bytes())
             item.chmod((smoke.ROOT / key).stat().st_mode & 0o700)
 
+    def test_solo_requires_ground_command_and_return(self):
+        # A successful menu hit, accepted request or Watch-only replay
+        # cannot establish control of the worker in a fresh Skirmish.
+        survey = smoke.fresh_survey(smoke.ROOT)
+        log = self.menu_log(survey)
+        text = (log.split("Stage menu draws=", 1)[0]+
+                "Stage solo draw=-7 repeated=False board=A0001111 stamp=10000000B0001111 "
+                f"v={survey['version']} width={survey['width']} height={survey['height']} seat=0 rules=DEF01234\n"
+                "Stage solo worker=3 at=-120000,4000 target=-124000,4000 issued=2 accepted=3 moved=7 "
+                "to=-120250,4000 tick=65 applied=8 replay="+"A"*64+" blocked=True ai=True lobby=True\n"
+                "Input System module state changed to: Shutdown.\n")
+        result = smoke.menu_result(text, solo=True)
+        self.assertFalse(result["repeated"])
+        reroll = text.replace("repeated=False", "repeated=True")
+        self.assertTrue(smoke.menu_result(reroll, [-7], solo=True)["repeated"])
+        for raw, draws in ((text, [-7]), (reroll, None), (reroll, [-6]), (reroll, [-7, 1])):
+            with self.subTest(draws=draws), self.assertRaises(ValueError):
+                smoke.menu_result(raw, draws, solo=True)
+        self.assertEqual((result["worker"], result["target"], result["moved"]), (3, [-124000, 4000], 7))
+        for before, after in (("draw=-7", "draw=3,4"), ("seat=0", "seat=1"), ("accepted=3", "accepted=1"),
+                              ("moved=7", "moved=3"), ("moved=7", "moved=80"), ("-120250", "-120000"),
+                              ("-120250", "-119990"), ("blocked=True", "blocked=False"),
+                              ("ai=True", "ai=False"), ("lobby=True", "lobby=False"),
+                              ("expectedStamp=10000000B0001111", "expectedStamp=2000000080001111")):
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(before, after), solo=True)
+        with self.assertRaises(ValueError):
+            smoke.menu_result(log, solo=True)
+        with self.assertRaises(ValueError):
+            smoke.menu_result(log.replace(" lobby=True", ""))
+        with self.assertRaises(ValueError):
+            smoke.menu_result(text, [1,2], solo=True)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke.subprocess, "check_output") as verify:
+            path = Path(tmp).resolve() / "solo.rcm"
+            path.write_bytes(b"controlled Solo recording")
+            report = dict(result=result, evidence={path.name: smoke.sha(path)})
+            replay = dict(self.recorded_menu(survey), Solo=True, Seed=None, EndTick=65, InputCount=8)
+            verify.return_value = json.dumps(replay)
+            smoke.verify_menu_recording(smoke.ROOT, path, report)
+            for field, bad in (("Solo", False), ("Staged", True), ("Seed", 99),
+                               ("SurveyStamp", "2000000080001111"), ("FinalFingerprint", "B"*64)):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    verify.return_value = json.dumps({**replay, field: bad})
+                    smoke.verify_menu_recording(smoke.ROOT, path, report)
+
     def test_ordinary_menu_needs_real_bank_materials(self):
         # A valid signed build can ship the assets but skip the floor or
         # a scan on a default roll. Keep this independent of Watch.
@@ -114,6 +167,16 @@ class StageSmoke(unittest.TestCase):
         text = self.menu_log(survey)
         result = smoke.menu_result(text)
         self.assertEqual(result["draws"], [-7, 1])
+        self.assertEqual(result["surveyStamp"], "10000000B0001111")
+        # Different surveys can carry the same eight-character player label.
+        self.assertEqual(smoke.survey_code("2000000080001111"), result["board"])
+        for marker in ("stamp", "expectedStamp"):
+            old = f" {marker}=10000000B0001111"
+            for bad in ("", f" {marker}=2000000080001111", old.lower(), old[:-1]):
+                with self.subTest(marker=marker, bad=bad), self.assertRaises(ValueError):
+                    smoke.menu_result(text.replace(old, bad))
+        with self.assertRaises(ValueError):
+            smoke.menu_result(text.replace("10000000B0001111", "10000000B0001110"))
         self.assertEqual(result["landform"]["alongMm"], 1020)
         self.assertEqual(result["inspection"]["patrol"], 13)
         for old in (version - 1, version + 1):
@@ -130,6 +193,10 @@ class StageSmoke(unittest.TestCase):
                                   ("sky=Day", "sky=Night"),
                                   ("acrossMm=700", "acrossMm=0"), ("alongMm=1020", "alongMm=0"),
                                   ("shoreRiseMm=3250", "shoreRiseMm=0"), ("dry=True", "dry=False"),
+                                  ("crowns=12", "crowns=0"), ("water=11", "water=0"),
+                                  ("water=11", "water=22"), ("dry=9 pixels", "dry=0 pixels"),
+                                  ("-225000,-382000", "-230000,-326000"),
+                                  ("woodland frame=144", "woodland frame=204"),
                                   ("patrol=13", "patrol=0"), ("seat=0", "seat=-1"),
                                   ("quality=PC", "quality=Mobile"), ("Crossing/ValleySurface", "Fallback"),
                                   ("tick=541", "tick=1"), ("applied=2", "applied=0"), ("Shutdown.", "Stopping.")):
@@ -172,7 +239,8 @@ class StageSmoke(unittest.TestCase):
                    mainReaches=0, channelDriftMm=0, cliffWalls=0, bankVertices=0, bankWidthMm=1000,
                    channelVertices=0, channelEndMm=0, channelSpanMm=51999, rules="AA000000",
                    standardRules="ABC01234", guardSpeedMmPerSecond=survey["guardSpeedMmPerSecond"]+1)
-        for key in ("sameSurvey", "sameLots", "sameRoots", "expanded", "rich", "freePlacement", "habitat", "heights", "foliage",
+        for key in ("directDraw", "rejectInvalid", "playable", "sameSurvey", "sameLots", "sameRoots", "sameCrossing", "expanded", "rich", "freePlacement",
+                    "habitat", "heights", "foliage",
                     "ordinary", "defaults"):
             bad[key] = False
         for key, value in bad.items():
@@ -184,6 +252,25 @@ class StageSmoke(unittest.TestCase):
         for end in (survey["basinEndMm"] - 1, survey["basinEndMm"] + survey["maxStationMm"] + survey["stationStepMm"]):
             with self.subTest(end=end), self.assertRaisesRegex(ValueError, "terrain"):
                 smoke.menu_result(text.replace(f"channelEndMm={survey['basinEndMm']}", f"channelEndMm={end}"))
+
+    def test_crossing_must_come_from_the_land_draw(self):
+        # Independently rolling a matching seed and public version cannot
+        # establish that the live world launched its surveyed crossing.
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            self.copy_menu_inputs(project)
+            log = self.menu_log(smoke.fresh_survey(project))
+            smoke.menu_result(log, project=project)
+            with self.assertRaisesRegex(ValueError, "Stage geometry"):
+                smoke.menu_result(log.replace(" sameCrossing=True", ""), project=project)
+            layout = project / smoke.LAYOUT
+            original = layout.read_text()
+            for key in ("Extension", "Fields"):
+                code, count = re.subn(rf"\b({key}\s*=\s*)([^,;]+)", r"\1(\2)+1", original)
+                self.assertEqual(count, 1)
+                layout.write_text(code)
+                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "public survey fields"):
+                    smoke.menu_result(log, project=project)
 
     def test_current_label_needs_indexed_terrain(self):
         # StageTerrain checks the bound MeshFilter after submission. Keep this
@@ -259,9 +346,9 @@ class StageSmoke(unittest.TestCase):
             coast.write_text(original)
             self.assertEqual(smoke.fresh_survey(project), expected)
 
-    def test_only_the_direct_production_roll_is_admitted(self):
-        # Stage compares the live plan to a separate generation from the
-        # random draw. Catch a source fallback before incurring a player run.
+    def test_fresh_draw_uses_sealed_version_and_live_outcomes(self):
+        # A harmless refactor cannot invalidate a current draw. A fallback
+        # labelled with the current version and a matching code must still fail.
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp).resolve()
             self.copy_menu_inputs(project)
@@ -280,33 +367,18 @@ class StageSmoke(unittest.TestCase):
             self.assertEqual(smoke.menu_result(promoted_log, project=project)["survey"], promoted)
             with self.assertRaisesRegex(ValueError, "menu map"):
                 smoke.menu_result(self.menu_log(expected), project=project)
-            for old, new in (("var board=GenerateSurvey(", "var board=Fallback("),
-                             ("seed&int.MaxValue,compact,cover", "0,compact,cover"),
-                             ("template?.Rich??true", "template?.Rich??false"),
-                             ("var board=GenerateSurvey(", "if(compact) return true; var board=GenerateSurvey("),
-                             ("revised=board;", "revised=template!;"),
-                             ("if(!board.Playable()) return false;", "if(!board.Playable()) return true;"),
-                             ("revised=board;", "revised=Fallback(board);"),
-                             ("template?.Capacity??MaxStarts);", "template?.Capacity??MaxStarts).WithOther();")):
-                self.assertIn(old, original)
-                board.write_text(original.replace(old, new) + "\n/*"+original+"*/")
-                with self.subTest(change=new), self.assertRaisesRegex(ValueError, "GenerateSurvey"):
-                    smoke.menu_result(promoted_log, project=project)
-            board.write_text(original)
+            board.write_text(original.replace("GenerateSurvey(", "GenerateSurvey /* normal roll */ ("))
+            layout.write_text(updated.replace("sourceSeed=seed", "sourceSeed = seed")
+                                      .replace("parameters", "surveyFields"))
+            self.assertEqual(smoke.menu_result(promoted_log, project=project)["survey"], promoted)
+            for flag in ("directDraw", "rejectInvalid", "playable", "sameSurvey", "sameLots", "sameRoots",
+                         "sameCrossing"):
+                for result in ("", f"{flag}=False "):
+                    with self.subTest(flag=flag, result=result), self.assertRaises(ValueError):
+                        smoke.menu_result(promoted_log.replace(f"{flag}=True ", result), project=project)
             for bad in (updated + "\npublic const int Version = 1;", ""):
                 layout.write_text(bad)
                 with self.assertRaises(ValueError):
-                    smoke.fresh_survey(project)
-            # Change the live draw or its consumer. A matching historical
-            # comment or neighbouring method cannot supply the contract.
-            for old, new in (("new RidgeMap(DrawSurvey(", "Fallback(DrawSurvey("),
-                             ("DrawSurvey(seed,compact,coverCount", "DrawSurvey(seed,false,coverCount"),
-                             ("sourceSeed=seed", "sourceSeed=0"),
-                             ("CurrentExtension(seed,expanded,rich)", "0"),
-                             ("return parameters;", "return Fallback(parameters);")):
-                self.assertIn(old, updated)
-                layout.write_text(updated.replace(old, new, 1) + "\n/*" + updated + "*/")
-                with self.subTest(change=new), self.assertRaisesRegex(ValueError, "survey"):
                     smoke.fresh_survey(project)
 
     def test_menu_exercise_binds_workspace_through_replay(self):
@@ -345,7 +417,7 @@ class StageSmoke(unittest.TestCase):
                         smoke.exercise(project, {}, 0, menu=True)
                     item.write_bytes(original)
                 run.assert_not_called()
-                def change_seal(*args):
+                def change_seal(*args, **kwargs):
                     seal.write_bytes(seal.read_bytes()+b"\n")
                     return report
                 run.side_effect = change_seal
@@ -380,6 +452,7 @@ class StageSmoke(unittest.TestCase):
                 geometry = survey["patrolGeometry"]
                 stale = ("0" if geometry[0] != "0" else "1") + geometry[1:]
                 for key, bad in dict(BoardVersion=version-1, layoutVersion=version-1, BoardCode="B0001111",
+                                     SurveyStamp="2000000080001111",
                                      Seed=-7, guardSpeedMmPerSecond=survey["guardSpeedMmPerSecond"]+1,
                                      aimRevision=survey["aimRevision"]+1, patrolGeometry=stale,
                                      paired=False, FreeSites=False, CanWatch=False, Solo=True, Staged=True,
@@ -387,7 +460,7 @@ class StageSmoke(unittest.TestCase):
                     verify.return_value = json.dumps({**summary, key: bad})
                     with self.subTest(field=key), self.assertRaisesRegex(ValueError, key):
                         smoke.verify_menu_recording(project, path, report)
-                for key in ("Seed", "guardSpeedMmPerSecond", "aimRevision", "patrolGeometry", "FreeSites"):
+                for key in ("Seed", "SurveyStamp", "guardSpeedMmPerSecond", "aimRevision", "patrolGeometry", "FreeSites"):
                     verify.return_value = json.dumps({k: v for k, v in summary.items() if k != key})
                     with self.subTest(missing=key), self.assertRaisesRegex(ValueError, key):
                         smoke.verify_menu_recording(project, path, report)
@@ -456,6 +529,28 @@ class StageSmoke(unittest.TestCase):
                 self.assertEqual(env["HOME"], env["CFFIXED_USER_HOME"])
                 self.assertEqual(env["HOME"], env["DOTNET_CLI_HOME"])
                 self.assertFalse(Path(env["HOME"]).exists())
+
+                with self.assertRaisesRegex(ValueError, "requested smoke entry"):
+                    smoke.run_player(root, stamp, 0, False, None, root, False, solo=True)
+                metadata.write_bytes(b"\0StageSolo\0")
+                for other, draws, installed in ((True, None, False), (False, [1,2], False), (False, None, True)):
+                    with self.assertRaisesRegex(ValueError, "fresh Stage profile"):
+                        smoke.run_player(root, stamp, 0, other, draws, root, installed, solo=True)
+                solo = root / "skirmish"
+                solo.mkdir()
+                with patch.dict(os.environ, CROSSING_STAGE_DRAWS="9,8", CROSSING_WATCH_REPLAY="/unused"), \
+                        self.assertRaises(TimeoutError):
+                    smoke.run_player(solo, stamp, 0, False, None, root, False, solo=True)
+                command, launch = run.call_args.args[0], run.call_args.kwargs["env"]
+                self.assertEqual([arg for arg in command if str(arg).startswith("-crossing-")],
+                                 ["-crossing-stage-smoke", "-crossing-stage-solo"])
+                self.assertEqual({k for k in launch if k.startswith("CROSSING_")}, {"CROSSING_WATCH_DEFAULTS"})
+
+                repeat_solo = root / "repeat-skirmish"
+                repeat_solo.mkdir()
+                with self.assertRaises(TimeoutError):
+                    smoke.run_player(repeat_solo, stamp, 0, False, [-7], root, False, solo=True)
+                self.assertEqual(run.call_args.kwargs["env"]["CROSSING_STAGE_DRAWS"], "-7")
 
                 # A repeat supplies only the map and start draws. The signed
                 # live menu must never inherit a Watch scenario or saved profile.

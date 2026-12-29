@@ -20,6 +20,194 @@ namespace Crossing.Editor
             new RidgeOrderResult(tick,seat,id,stage);
         private static readonly Vector3 Moved=new Vector3(0,0,.2f);
 
+        // A delayed HUD hit must not change recipients after a split, a
+        // reacquired sighting, a viewer switch or a step back in the replay.
+        [Test]
+        public void WoodlandScopePinsTheViewerCrewAndSightings()
+        {
+            var a=Actor(); var b=Actor(2);
+            a.Speed=b.Speed=2400;
+            var v=View(a,b);
+            var ids=new HashSet<int>{2,1};
+            var group=new RidgeOrders.WoodlandGroup(v,ids);
+            Assert.True(group.Matches(v,ids));
+            Assert.AreEqual(1,group.Cutter);
+            Assert.False(group.Matches(v,new HashSet<int>{1}));
+            Assert.False(group.Matches(View(a,Actor(2,sighting:2)),ids));
+            var changed=View(a,b);
+            changed.ConfigRevision++;
+            Assert.False(group.Matches(changed,ids));
+            v.Tick--;
+            Assert.False(group.Matches(v,ids));
+            v.Tick++;
+            v.SwitchPairedViewer(1);
+            Assert.False(group.Matches(v,ids));
+        }
+
+        [Test]
+        public void MarksAndRedrawsNeverAuthorizeAStaleOrHalfCut()
+        {
+            var hand=Actor(); hand.Speed=2400;
+            var ids=new HashSet<int>{hand.Id};
+            var v=View(hand);
+            var group=new RidgeOrders.WoodlandGroup(v,ids);
+            var p=new RidgeOrders.WoodlandPlan(group,RidgeOrders.WoodlandTool.Lane,OrderFlags.None,
+                RidgeFelling.MinWidth);
+            var start=new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,hand.X,hand.Y);
+            p.Mark(start);
+            Assert.False(p.Marked);
+            Assert.False(p.Allowed);
+            int revision=p.Revision;
+            p.Mark(new RidgeSelection.Target(RidgeSelection.Subject.Unit,hand.Id));
+            Assert.AreEqual(revision,p.Revision);
+            p.Mark(start);
+            Assert.True(p.Marked);
+            p.Quote(v,ids);
+            Assert.False(p.Allowed,"A zero-length lane cannot be sent");
+            Assert.IsNotEmpty(p.Reason);
+            var prior=new FieldHud.HudTarget(7,1,p.Worker,revision:p.Revision);
+            p.Mark(start);
+            Assert.False(p.Marked);
+            Assert.False(p.Allowed);
+            Assert.False(prior.Same(new FieldHud.HudTarget(7,1,p.Worker,revision:p.Revision)));
+            var march=new RidgeOrders.WoodlandPlan(group,RidgeOrders.WoodlandTool.March,OrderFlags.None);
+            Assert.AreEqual(RidgeFormation.RouteChoice.Fastest,march.Route);
+            march.Mark(start);
+            Assert.True(march.Marked);
+            Assert.False(march.Allowed,"Marking a destination is not a reviewed route");
+            CollectionAssert.AreEquivalent(new[]{hand.Id},ids);
+        }
+
+        // Stage the selection beside a real grove. A worker-sized lane must
+        // not certify a wide vehicle or silently opt into a worker-only cut.
+        [Test]
+        public void NarrowLaneRequiresExplicitWorkerReviewAndResetsOnRedraw()
+        {
+            var hand=Actor();
+            var vehicle=Actor(2); vehicle.Kind=Hull.Procession;
+            var ids=new HashSet<int>{vehicle.Id,hand.Id};
+            var v=View(hand,vehicle);
+            hand.Speed=v.Config.Speed(hand.Kind,v.Own);
+            vehicle.Speed=v.Config.Speed(vehicle.Kind,v.Own);
+            var map=v.Layout;
+            int narrow=RidgeFelling.GroupWidth(v,new[]{hand.Id});
+            for(int i=0;i<map.GroveCount;i++)
+            foreach(var body in map.GroveBodies(0,i))
+            {
+                int x=body.X,y=body.Y+body.Depth,stop=y-Math.Min(body.Depth,RidgeMap.ReliefPitch);
+                hand.X=hand.TargetX=x;
+                hand.Y=hand.TargetY=y+RidgeSite.Access;
+                if(!RidgeConvoy.Fits(map,Hull.Worker,hand.X,hand.Y) ||
+                    !RidgeFelling.PreviewLane(v,hand.Id,x,y,x,stop,narrow).Allowed) continue;
+                var group=new RidgeOrders.WoodlandGroup(v,ids);
+                var p=new RidgeOrders.WoodlandPlan(group,RidgeOrders.WoodlandTool.Lane,OrderFlags.None,
+                    RidgeFelling.GroupWidth(v,ids));
+                var start=new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,x,y);
+                p.Mark(start);
+                p.Mark(new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,x,stop));
+                p.Quote(v,ids);
+                Assert.True(p.AutoFit);
+                Assert.AreEqual(p.FitWidth(v,ids),p.Width);
+                Assert.That(p.Width,Is.InRange(map.Scale.Site(vehicle.Kind).Width,RidgeFelling.MaxWidth));
+                p.Resize(narrow);
+                p.Quote(v,ids);
+                Assert.False(p.Allowed || p.CrewOnly || p.AutoFit);
+                Assert.AreEqual(vehicle.Id,p.Lane.FirstBlockedId);
+                StringAssert.Contains($"#{vehicle.Id}",DuelDesk.LaneScope(v,p));
+                int blocked=p.Revision;
+                p.CrewOnly=true;
+                p.Invalidate();
+                Assert.False(p.Allowed);
+                p.Quote(v,ids);
+                Assert.True(p.Allowed,p.Reason);
+                Assert.Greater(p.Revision,blocked);
+                Assert.AreEqual(hand.Id,p.Lane.Order.Unit);
+                Assert.AreEqual(narrow,RidgeFelling.Width(p.Lane.Order));
+                Assert.True(group.Matches(v,ids));
+                p.Mark(start);
+                Assert.False(p.CrewOnly || p.Marked || p.Allowed);
+                p.Resize(0);
+                p.Quote(v,ids);
+                Assert.True(p.AutoFit);
+                Assert.AreEqual(RidgeFelling.GroupWidth(v,ids),p.Width);
+                return;
+            }
+            Assert.Fail("No worker-accessible woodland face on the reference survey.");
+        }
+
+        [Test]
+        public void CoverDoesNotPromiseInvisibilityOrRevealUnreportedContacts()
+        {
+            var scout=Actor();
+            scout.Kind=Hull.Scout;
+            var v=View(scout);
+            var ids=new HashSet<int>{scout.Id};
+            Assert.AreEqual("",DuelDesk.WoodlandCue(v,ids,0,out int count));
+            Assert.AreEqual(0,count);
+            StringAssert.Contains("does not guarantee",DuelDesk.WoodlandExposure(scout,RidgeMap.Canopy.Continuous));
+            StringAssert.Contains("Open",DuelDesk.WoodlandExposure(scout,RidgeMap.Canopy.Open));
+            scout.Jamming=true;
+            StringAssert.Contains("bearing",DuelDesk.WoodlandExposure(scout,RidgeMap.Canopy.Patchy));
+            scout.Jamming=false;
+            scout.FiringAt=991;
+            var firing=DuelDesk.WoodlandExposure(scout,RidgeMap.Canopy.Patchy);
+            StringAssert.Contains("Firing",firing);
+            StringAssert.DoesNotContain("991",firing);
+        }
+
+        [Test]
+        public void WoodlandRouteSendsOnlyScoutsAfterASeparateSplitChoice()
+        {
+            // Exercise the real opening survey and command resolver with a
+            // deliberately mixed pair at two occupied, known ground positions.
+            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            var deploy=new Directive(Maneuver.Commit,1);
+            Assert.True(d.Apply(0,deploy) && d.Apply(1,deploy));
+            d.Step();
+            foreach(int seat in new[]{0,1})
+            {
+                var live=d.View(seat);
+                var pair=new List<Contact>();
+                foreach(var unit in live.Units)
+                {
+                    if(unit.Seat!=seat || unit.Kind!=Hull.Worker) continue;
+                    var c=Actor(unit.Id,unit.X,seat);
+                    c.Kind=pair.Count==0 ? Hull.Worker : Hull.Scout;
+                    c.Y=c.TargetY=unit.Y;
+                    c.Speed=unit.Speed;
+                    pair.Add(c);
+                    if(pair.Count==2) break;
+                }
+                Assert.AreEqual(2,pair.Count);
+                var v=new DuelView { Tick=live.Tick,Seat=seat,Map=Arena.Ridge,Layout=live.Layout,
+                    Config=live.Config,Units=pair.ToArray() }.PairedView();
+                var ids=new HashSet<int>{pair[0].Id,pair[1].Id};
+                var g=new RidgeOrders.WoodlandGroup(v,ids);
+                var p=new RidgeOrders.WoodlandPlan(g,RidgeOrders.WoodlandTool.March,OrderFlags.Direct);
+                p.Mark(new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,RidgeLayout.OriginX,v.Layout.MainY));
+                p.Quote(v,ids);
+                Assert.True(p.Allowed,p.Reason);
+                Assert.True(p.March.CanScout);
+                Assert.AreEqual(ids.Count,p.March.Moving);
+                var issued=new List<Directive>();
+                p.Route=RidgeFormation.RouteChoice.ScoutsAhead;
+                p.Invalidate();
+                Assert.False(p.Allowed);
+                p.Quote(v,ids);
+                Assert.True(p.Allowed,p.Reason);
+                Assert.AreEqual(1,p.March.Moving);
+                Assert.AreEqual(2,ids.Count);
+                Assert.AreEqual(0,issued.Count);
+                Assert.AreEqual(1,RidgeOrders.Issue(v,ids,p.Request,o=>{issued.Add(o);return true;},route:p.Route));
+                Assert.AreEqual(pair[1].Id,issued[0].Unit);
+                Assert.True(DirectiveCodec.RidgeFrame(issued[0],false));
+                Assert.AreEqual(0,RidgeOrders.Issue(v,ids,p.Request.WithIntent(OrderFlags.Exact),
+                    o=>{issued.Add(o);return true;},route:p.Route));
+                Assert.AreEqual(1,issued.Count);
+                Assert.True(g.Matches(v,ids));
+            }
+        }
+
         // The full slot table is the independent oracle. Enumerating Active
         // must visit each occupied slot once, in paint order, across expiry and reuse.
         private static void CheckActive(RidgeIntent intents)
@@ -250,6 +438,47 @@ namespace Crossing.Editor
             Assert.IsFalse(preview.Regional);
             foreach(var cmd in issued) Assert.AreEqual((target.X,target.Y),(cmd.X,cmd.Y));
             foreach(var command in issuedBefore) Assert.IsTrue(d.Apply(0,command));
+        }
+
+        // The synthetic report isolates the desk's membership and partial-send
+        // bookkeeping. ROSTER_TEAMS covers live grants, transport and replay.
+        [Test]
+        public void DelegatedMarchRetainsTheOddMemberAndTheUnsentSuffix()
+        {
+            const int half=250;
+            var rows=new Contact[2*half+1];
+            var crew=new HashSet<int>();
+            for(int i=0;i<rows.Length;i++)
+            {
+                rows[i]=Actor(i+1,seat:i%2);
+                crew.Add(i+1);
+            }
+            var v=View(rows).WithRoster(DelegatedRoster());
+            var target=new RidgeSelection.Target(RidgeSelection.Subject.Ground,0,RidgeLayout.OriginX,v.Layout.MainY);
+            var order=RidgeOrders.Resolve(v,crew,target);
+            Assert.AreEqual(rows.Length,order.Eligible);
+            RidgeFormation.Preview preview=default;
+            var sent=new List<int>();
+            int Send(int limit)
+            {
+                sent.Clear();
+                return RidgeOrders.Issue(v,crew,order.WithIntent(OrderFlags.Exact),d=>
+                {
+                    if(sent.Count==limit) return false;
+                    sent.Add(d.Unit);
+                    return true;
+                },p=>preview=p);
+            }
+            Assert.AreEqual(rows.Length-1,Send(rows.Length-1));
+            Assert.AreEqual(rows.Length,preview.Eligible);
+            Assert.AreEqual(rows.Length-1,preview.Sent);
+            CollectionAssert.AreEqual(new[]{rows.Length},preview.Unsent);
+            Assert.AreEqual(rows.Length,Send(rows.Length));
+            CollectionAssert.AreEquivalent(crew,sent);
+            // Recheck the click against a newer grant before issuing anything.
+            v.ControlMask&=~(1<<1);
+            Assert.AreEqual(half+1,Send(rows.Length));
+            Assert.IsTrue(sent.TrueForAll(id=>rows[id-1].Seat==0));
         }
 
         [Test]

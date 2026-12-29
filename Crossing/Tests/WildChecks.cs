@@ -12,29 +12,50 @@ namespace Crossing
         // inland shares independent of the separate coastal budgets.
         private static void SurveyResources(RidgeMap map,RidgeMap copy,string label)
         {
-            var cfg=RidgeConfig.Standard;
+            var cfg=CapacityRules(("west.home",2200),("east.home",3700));
             var coast=map.Coast;
             int pairs=(map.Rich ? 1 : 0)+(map.Expanded ? 1 : 0);
-            int inland=SiteCount+4*pairs;
-            Require(map.Pairs==pairs && map.DrySites==inland+RidgeMap.MaxShoreSeams &&
+            int founding=SiteCount+RidgeMap.Banks*(map.SurveyBasins-RidgeMap.StartsPerBank);
+            int inland=founding+4*pairs;
+            Require(map.FoundingSites==founding && map.Pairs==pairs && map.DrySites==inland+RidgeMap.MaxShoreSeams &&
                 map.SiteTotal==map.DrySites+RidgeMap.MaxWaterShoals && map.SiteTotal<=MaxSites &&
                 coast.Seams.Length==RidgeMap.MaxShoreSeams && coast.Shoals.Length==RidgeMap.MaxWaterShoals,
                 label+" dry or water resource count");
+            // Reading the wrong survey used to assign the first additional
+            // opening a yard share. Challenge both banks with unequal grants.
+            for(int slot=0;slot<map.SurveyBasins;slot++)
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int pad=Candidate(bank,slot),node=HomeNode(pad);
+                var seam=map.Site(node);
+                var home=map.Pad(pad);
+                Require(seam.Type==0 && seam.Seat==bank && map.Active(cfg,node) &&
+                    map.Shares(node)==1 && map.ReserveBase(node)==node &&
+                    map.Deposit(cfg,node,RidgeCapacity.Participants)==cfg.Deposit(bank*3) &&
+                    (slot<RidgeMap.StartsPerBank || node==SiteCount+(slot-RidgeMap.StartsPerBank)*RidgeMap.Banks+bank),
+                    $"{label} lost bank {bank} opening {slot} at {node}");
+                for(int lane=0;lane<SlotCount;lane++)
+                {
+                    var pickup=map.PickupAt(node,lane);
+                    Require(Math.Sign(pickup.Y-seam.Y)==Math.Sign(home.Y-seam.Y) &&
+                        pickup==copy.PickupAt(node,lane),$"{label} reversed opening {node} lane {lane}");
+                }
+            }
             var points=new HashSet<(int X,int Y)>();
-            var held=new int[SiteCount];
+            var held=new int[founding];
             for(int i=0;i<map.SiteTotal;i++)
             {
                 var p=map.Site(i);
                 bool water=i>=map.DrySites;
-                int amount=map.Deposit(cfg,i);
-                Require(p==copy.Site(i) && points.Add((p.X,p.Y)) && amount==copy.Deposit(cfg,i) &&
+                int amount=map.Deposit(cfg,i,RidgeCapacity.PairedSeats);
+                Require(p==copy.Site(i) && points.Add((p.X,p.Y)) && amount==copy.Deposit(cfg,i,RidgeCapacity.PairedSeats) &&
                     map.WetNode(i)==water && map.CoastNode(i)==(i>=inland),
                     $"{label} duplicate, moved or misclassified deposit {i}");
                 if(water)
                 {
                     int j=i-map.DrySites;
                     Require(p.Seat==j%RidgeMap.Banks && p.Type==3 && (p.X,p.Y)==coast.Shoals[j] &&
-                        amount==cfg.ShoalAlloy && coast.Navigable(p.X,p.Y) && coast.Depth(p.X,p.Y)>=RidgeCoast.Draft,
+                        amount==ExpectedShoal(cfg) && coast.Navigable(p.X,p.Y) && coast.Depth(p.X,p.Y)>=RidgeCoast.Draft,
                         $"{label} unavailable shoal {j}");
                     continue;
                 }
@@ -49,19 +70,25 @@ namespace Crossing
                     int bank=local/2, material=local%2;
                     Require(p.Seat==bank && p.Type==3+material &&
                         (p.X,p.Y)==coast.Seams[j-local+material*RidgeMap.Banks+bank] &&
-                        amount==(material==1 ? cfg.CoastRare : cfg.CoastAlloy),
+                        amount==ExpectedShore(cfg,material==1),
                         $"{label} landed seam {j} missing or assigned to the wrong tray");
                     continue;
                 }
-                int basis=i<SiteCount ? i : Mine(0)+(i-SiteCount)%4;
+                int basis=i<founding ? i : Mine(0)+(i-founding)%4;
                 int shares=basis>=Mine(0) && basis<=Mine(1)+1 ? pairs+1 : 1;
-                int total=cfg.Deposit(basis);
-                Require(RidgeMap.ReserveBase(i)==basis && map.Shares(i)==shares &&
+                int total=p.Type==0 ? cfg.Deposit(p.Seat*3) :
+                    ExpectedExpansion(cfg,IsRare(p.Type),cfg.Deposit(basis),RidgeCapacity.PairedSeats);
+                Require(map.ReserveBase(i)==basis && map.Shares(i)==shares &&
                     amount==total/shares+(i==basis ? total%shares : 0),$"{label} deposit {i} changed reserve split");
                 held[basis]+=amount;
             }
             for(int i=0;i<held.Length;i++)
-                Require(held[i]==cfg.Deposit(i),$"{label} inland stock changed for {i}");
+            {
+                var type=map.Site(i).Type;
+                int total=type==0 ? cfg.Deposit(map.Site(i).Seat*3) :
+                    ExpectedExpansion(cfg,IsRare(type),cfg.Deposit(i),RidgeCapacity.PairedSeats);
+                Require(held[i]==total,$"{label} inland stock changed for {i}");
+            }
         }
 
         public static void WildChecks()
@@ -106,6 +133,20 @@ namespace Crossing
                     boards++;
                 }
             }
+            // A full asymmetric roster requires a survey at the storage
+            // boundary. Reject the next ID before it can alias a yard grant.
+            var owners=Enumerable.Range(0,RidgeCapacity.Participants).Select(i=>
+                new RidgeParticipant(i,i,Side.Custodians,RidgeController.Human,0)).ToArray();
+            var largest=RidgeMap.Reference.ForRoster(new RidgeRoster(owners));
+            Require(largest.SurveyBasins==owners.Length && largest.SiteTotal==MaxSites &&
+                largest.ResourceSlots==MaxSites && largest.WetNode(MaxSites-1),"Missing final surveyed shoal");
+            Require(RidgeMap.TryBlueprint(largest.Blueprint(),out var restored) &&
+                restored.SameSurvey(largest),"Largest resource survey changed during restore");
+            SurveyResources(largest,restored,"Full asymmetric survey");
+            bool refused=false;
+            try { largest.ReserveBase(MaxSites); }
+            catch(ArgumentOutOfRangeException) { refused=true; }
+            Require(refused,"Invalid site wrapped to a legal expansion reserve");
             Require(positions.Count>RidgeFeature.GroveSlots && asymmetric>0,"Surveys repeated or mirrored the forest");
             Console.WriteLine($"PASS {boards} surveys with independent bank resources, {positions.Count} distinct west stands and {asymmetric} asymmetric pairs");
         }

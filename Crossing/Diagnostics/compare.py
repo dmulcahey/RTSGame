@@ -31,6 +31,8 @@ def rendered(core, player):
     view = stops.viewpoint(actual["view"], True)
     if not expected.get("rulesDigest") or fields.get("rules") != expected["rulesDigest"]:
         raise ValueError("Missing or different rendered rules digest")
+    if fields.get("stamp") != runner.survey_stamp(expected):
+        raise ValueError("Rendered survey geometry differs")
     if (fields["board"] != expected["code"] or fields["pov"] != str(view) or view >= seats or
             not roster["paired"] and actual["view"] in ("west", "east") or
             fields.get("west") != expected["west"] or fields.get("starts") != str(expected["starts"]) or

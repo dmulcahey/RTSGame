@@ -212,11 +212,24 @@ namespace Crossing
         private static void RevealPeak(Peak p,int at)
         {
             var d=p.Game;
-            var source=(X:OriginX-54000,Y:NorthY);
-            var target=(X:OriginX+40000,Y:NorthY);
+            var map=d.View(0).Layout;
+            int gap=map.Scale.Gap(Hull.Worker,Hull.Worker)+50;
+            int radius=3*gap;
+            // The full worker grid needs contiguous ground and a clear
+            // line to the central scout. The observer starts out of sight.
+            var target=OpenStrip(map,1,radius,radius,accept:(x,y)=>
+            {
+                if(!RidgeConvoy.Fits(map,Hull.Scout,x,y)) return false;
+                for(int dx=-radius;dx<=radius;dx+=gap)
+                for(int dy=-radius;dy<=radius;dy+=gap)
+                    if(!RidgeConvoy.Fits(map,Hull.Worker,x+dx,y+dy) ||
+                        !map.Visible(x,y,x+dx,y+dy)) return false;
+                return true;
+            });
+            var source=OpenStrip(map,0,gap,gap,accept:(x,y)=>
+                Math.Abs(x-target.X)>d.Config.Sight(Hull.Scout)+radius && RidgeConvoy.Fits(map,Hull.Scout,x,y));
             var scout=d.StageScaleActor(0,Hull.Scout,source);
             var hidden=new HashSet<int>();
-            int gap=RidgeScale.Gap(Hull.Worker,Hull.Worker)+50;
             using(new Scenario.Edit(d))
             {
                 for(int x=-3;x<=3;x++)

@@ -87,8 +87,29 @@ namespace Crossing
             return leg;
         }
 
-        // The pickup slot stays reserved. At each producer prefer that
-        // lane, then other lanes, then accessible service stands. A nearby
+        // Keep distinct row lanes on parallel frontages. At a transverse
+        // frontage numbered slots run along the incoming route, so the same
+        // index can send a carrier through the entire crew. Match the
+        // nearest physical lane instead. Ties retain the original index.
+        internal static int ReceivingLane(in RidgeSite site,(int X,int Y) pickup,bool north,int slot)
+        {
+            ref readonly var axis=ref RidgeHeading.At(site.Heading);
+            if(Math.Abs(axis.SiteSin)<=Math.Abs(axis.SiteCos)) return slot;
+            int best=slot;
+            long bound=long.MaxValue;
+            for(int i=0;i<RidgeLayout.SlotCount;i++)
+            {
+                int lane=(slot+i)%RidgeLayout.SlotCount;
+                var p=site.Delivery(lane,north);
+                long span=RidgeSpan(pickup.X,pickup.Y,p.X,p.Y);
+                if(span<bound) { bound=span; best=lane; }
+            }
+            return best;
+        }
+
+        // The pickup slot stays reserved. At each producer prefer the
+        // facing lane, then compare other lanes by route
+        // cost before trying the remaining service stands. A nearby
         // yard with only one usable side still competes with a distant HQ.
         // The selected stack belongs to the caller, so committing a loaded
         // trip never substitutes another route after the safety check.
@@ -100,7 +121,8 @@ namespace Crossing
             dest=default;
             path=null;
             length=double.PositiveInfinity;
-            bool north=layout.Site(node).Type!=0,automatic=worker.Duty!=Duty.Off, direct=Committed(worker);
+            var pickup=layout.PickupAt(node,slot);
+            bool automatic=worker.Duty!=Duty.Off, direct=Committed(worker);
             var map=PassagePlan(worker,x,y);
             FrontierCampus.Survey? report=null;
             // Only search the graph for producers which can beat the best
@@ -127,6 +149,11 @@ namespace Crossing
                 if(receiver.Bound>length*length) break;
                 var site=receiver.Site;
                 var footprint=receiver.Footprint;
+                // Match the founding survey in the producer's local frame.
+                // A blocked stand does not justify circling the whole
+                // building to the same numbered bay on its far side.
+                bool north=footprint.ToLocal(pickup.X,pickup.Y).Y<0;
+                int preferred=ReceivingLane(footprint,pickup,north,slot);
                 var access=AccessFor(map,footprint);
                 void Consider((int X,int Y) p,int index)
                 {
@@ -147,10 +174,10 @@ namespace Crossing
                     {
                         for(int i=0;i<RidgeSite.Faces;i++) Consider(footprint.Approach(i),i);
                     }
-                    else for(int i=pass;i<(pass==0 ? 1 : RidgeLayout.SlotCount);i++)
+                    else if(pass==0) Lane(preferred,north);
+                    else for(int lane=0;lane<RidgeLayout.SlotCount;lane++)
                     {
-                        int lane=(slot+i)%RidgeLayout.SlotCount;
-                        Lane(lane,north);
+                        if(lane!=preferred) Lane(lane,north);
                         Lane(lane,!north);
                     }
                     choices.Sort((a,b) => a.Bound!=b.Bound ? a.Bound.CompareTo(b.Bound) :

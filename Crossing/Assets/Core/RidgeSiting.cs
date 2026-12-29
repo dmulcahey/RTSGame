@@ -49,6 +49,10 @@ namespace Crossing
             return result?.ToArray() ?? Array.Empty<RidgeSite>();
         }
 
+        // One works footprint, plus its landed hall and service during
+        // cancellable seating. These supports have their own negative IDs.
+        internal const int EquipmentPerSeat=3;
+
         internal static void AddEquipment(List<RidgeSite> result,RidgeMap map,int owner,Side faction,
             CampusReport report)
         {
@@ -90,8 +94,9 @@ namespace Crossing
             var crew=Worker(v,worker);
             if(crew==null) return "Select a worker.";
             code=RidgeReason.Capacity;
-            if(RidgeCapacity.SiteCount(v,worker)>=v.Layout.Scale.Profile.Sites)
-                return $"Site capacity {v.Layout.Scale.Profile.Sites} reached.";
+            int sites=Math.Min(v.Config.SiteLimit,v.Layout.Scale.Profile.Sites);
+            if(RidgeCapacity.SiteCount(v,worker)>=sites)
+                return $"Site capacity {sites} reached.";
             if(Count(v,kind,worker)>=cap) return $"Building limit {cap} reached.";
             code=RidgeReason.Budget;
             int cost=v.Config.Price(kind), rare=v.Config.RareCost(kind);
@@ -201,14 +206,18 @@ namespace Crossing
             checkedSite=site;
             int worker=crew.Id;
             if(RidgeBridgePermit.ReservesGround(v,worker,site)) return "Conflicts with a bridge crew.";
+            return PendingFoundation(v,site,worker) ? "Another worker has reserved this site." : "";
+        }
+
+        internal static bool PendingFoundation(RuleQuery v,RidgeSite site,int exceptWorker=0)
+        {
             foreach(var c in v.Construction)
             {
-                if(c.Seat!=v.Seat || c.Id==worker || !c.Placement || c.FoundationId!=0) continue;
+                if(c.Seat!=v.Seat || c.Id==exceptWorker || !c.Placement || c.FoundationId!=0) continue;
                 var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,v.BankOf(v.Seat));
-                if(site.Overlaps(other))
-                    return "Another worker has reserved this site.";
+                if(site.Overlaps(other)) return true;
             }
-            return "";
+            return false;
         }
 
         public static string ResumeProbe(DuelView v,int worker,int id) =>
@@ -327,8 +336,9 @@ namespace Crossing
                 // its last reported position, even if destroyed remotely.
                 if(BothReady && Config.Fog)
                 {
-                    // The list owns report order. Membership is local to this
-                    // seat and observation, even for two passes in one tick.
+                    // Only this seat's currently observed sites count as live.
+                    // Keep them all, then retain earlier reports in order. No
+                    // unseen change on the physical map may force an eviction.
                     int limit=new RidgeCapacity.SiteLimits(layout,SeatCount,Participants.Paired).WithMemory(siteBuffer.Count);
                     observedIds.Clear();
                     bool indexed=false;

@@ -49,7 +49,7 @@ namespace Crossing
 
             int node=Enumerable.Range(0,map.SiteTotal).Single(i=>map.WetNode(i) &&
                 (map.Site(i).X,map.Site(i).Y)==sea.Shoals[seat]);
-            int left=config.ShoalAlloy;
+            int left=map.Deposit(config,node,d.SeatCount);
             foreach(bool lethal in new[]{false,true})
             {
                 var channel=(here.X,sea.BaseY-69000);
@@ -81,7 +81,9 @@ namespace Crossing
                 for(int f=0;f<frames;f++)
                     watch.Advance((10000000L*ticks+frames*speed*Rate-1)/(frames*speed*Rate));
                 var after=ShelterPacket(d,seat);
-                Require(d.Tick==due+ticks-1 && after.Remaining[node]==-1,"Wrong arrival tick or stale shoal sight");
+                Require(d.Tick==due+ticks-1 && !after.Observed(node) && after.Remaining[node]==left &&
+                    after.SurveyTick(node)>=0 && after.SurveyTick(node)<after.Tick,
+                    "Wrong arrival tick, lost survey or stale shoal still reported as current");
                 if(!lethal)
                 {
                     var paid=Actor(d,seat,boat);

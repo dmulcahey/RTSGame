@@ -402,7 +402,7 @@ namespace Crossing
                 try
                 {
                     writerOwner.Observe(record);
-                    int frozen = record.CapturedBytes;
+                    long frozen = record.CapturedBytes;
                     for (int i=0;i<2*3600*Duel.Rate;i++) writerOwner.Poll(game,2);
                     Require(game.Paused && game.Tick==1 && record.CapturedBytes==frozen && !writing.IsSet,
                         "Long pause grew the recording or crossed the pending order");

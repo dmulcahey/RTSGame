@@ -31,7 +31,7 @@ namespace Crossing
             Require(views.Select(v => v.Seat).SequenceEqual(expected), "Wrong scenario planner inputs");
             var result = journal.Capture();
             var branch = ScenarioCommand.Branch(opening, 1, 0, 1, "3,0,1");
-            const string script = @"{""version"":2,""tick"":1,""ai"":[3,0,1],
+            const string script = @"{""version"":3,""tick"":1,""ai"":[3,0,1],
                 ""steps"":[{""advance"":1},{""expect"":{""view.SeatCount"":4}}]}";
             var scripted = ScenarioScript.Run(script, opening);
             foreach (var history in new[] { result, branch, scripted })
@@ -106,7 +106,7 @@ namespace Crossing
             }
 
             // Perspective-only inspection omits selectors. Empty actor maps fail.
-            const string lens = @"{""version"":2,""tick"":1,""perspective"":3,""steps"":[{""expect"":{""view.Tick"":1}}]}";
+            const string lens = @"{""version"":3,""tick"":1,""perspective"":3,""steps"":[{""expect"":{""view.Tick"":1}}]}";
             RejectRecording(() => ScenarioScript.Opening(lens.Replace(@"""steps""", @"""actors"":{},""steps""")),
                 "an empty actor selector object");
             string casePath = Path.Combine(area.FullName, "lens.json");
@@ -168,7 +168,7 @@ namespace Crossing
             Require(all.EndTick == game.Tick, "All-seat branch did not advance");
             CheckScenarioControllers(source);
 
-            const string script = @"{""version"":2,""tick"":1,""perspective"":3,""ai"":[0,1,2,3],
+            const string script = @"{""version"":3,""tick"":1,""perspective"":3,""ai"":[0,1,2,3],
                  ""actors"":{""lead"":{""kind"":""Lead"",""seat"":3}},
                  ""steps"":[{""expect"":{""lead.Seat"":3,""count.3.Lead"":1,""view.SeatCount"":4}},
                           {""order"":{""seat"":3,""unit"":""lead"",""action"":""Stop""}},
@@ -180,7 +180,7 @@ namespace Crossing
             string pairPath = Path.Combine(area.FullName, "pair.rcm");
             ScenarioFiles.Save(pairPath, paired.Capture().Encode());
             Query("seat", "replay", pairPath, "--work-from", "0", "--seat", "2");
-            const string bad = @"{""version"":2,""tick"":0,""steps"":[{""expect"":{""count.2.*"":0}}]}";
+            const string bad = @"{""version"":3,""tick"":0,""steps"":[{""expect"":{""count.2.*"":0}}]}";
             try { ScenarioScript.Run(bad, paired.Capture()); throw new Exception("A nonexistent seat counted as empty"); }
             catch (InvalidDataException e) when (e.Message.Contains("seat 2")) { }
             area.Delete(true);

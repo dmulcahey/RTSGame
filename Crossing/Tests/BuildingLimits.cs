@@ -17,7 +17,7 @@ namespace Crossing
                 (Key: "towerLimit", Slot: 186, Role: Hull.Tower),
                 (Key: "dockLimit",  Slot: 187, Role: Hull.Dock)
             };
-            const int max = RidgeCapacity.Sites;
+            int max = RidgeCapacity.Sites;
             var standard = RidgeConfig.Standard;
             Require(standard.BuildingLimit((Hull)255) == 0, "Unknown building role received an allowance");
             var text = standard.ExportText();
@@ -34,9 +34,9 @@ namespace Crossing
             {
                 var field = RidgeConfig.Setting(slot);
                 Require(field.Key == key && field.Group == "Buildings" && field.Live &&
-                    field.Min == 1 && field.Step == 1 && field.Max == max && field.Initial == max &&
-                    standard.BuildingLimit(role) == max, $"Building control {key}");
-                string line = $"{key}={max}";
+                    field.Min == 1 && field.Step == 1 && field.Max == max && field.Initial == RidgeConfig.InitialSites &&
+                    standard.BuildingLimit(role) == RidgeConfig.InitialSites, $"Building control {key}");
+                string line = $"{key}={field.Initial}";
                 foreach (var invalid in new[] { "", $"{key}=0", $"{key}={max + 1}", $"{line}\n{line}" })
                     Require(!RidgeConfig.TryImportText(text.Replace(line, invalid), out _, out var error) &&
                         error.Length > 0, $"Malformed {key} loaded");
@@ -56,10 +56,16 @@ namespace Crossing
             }
             Require(limits.All(l => solo.Config.BuildingLimit(l.Role) == 1), "Live building allowances");
             Order(solo, 0, Maneuver.Pause, 1);
-            foreach (var limit in limits) Adjust(solo, limit.Slot, max);
+            foreach (var limit in limits)
+            {
+                Adjust(solo, limit.Slot, max);
+                Require(solo.Config.BuildingLimit(limit.Role)==max, "Last legal building allowance denied");
+                if(max!=RidgeConfig.InitialSites) Adjust(solo, limit.Slot, RidgeConfig.InitialSites);
+            }
             var after = Actor(solo, 0, hq);
-            Require(solo.Tick == 1 && solo.ConfigRevision == 8 && pvp.Config.Equals(standard) &&
-                limits.All(l => solo.Config.BuildingLimit(l.Role) == max) &&
+            int changes=limits.Length*(max==RidgeConfig.InitialSites ? 2 : 3);
+            Require(solo.Tick == 1 && solo.ConfigRevision == changes && pvp.Config.Equals(standard) &&
+                solo.Config.Equals(standard) &&
                 after.Jobs.Single().Id == job.Id && after.QueueTicks == paid.QueueTicks &&
                 after.PaidAlloy == job.Alloy && solo.View(0).Stock == balance,
                 "Global limits crossed matches or changed paid production");

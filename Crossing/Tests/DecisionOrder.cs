@@ -9,6 +9,9 @@ namespace Crossing
     {
         internal static void DecisionOrder()
         {
+            for(int seat=0;seat<RidgeMap.Banks;seat++)
+                IsolatedBridge(RidgeMap.Reference,seat,false);
+            IsolatedBridge(RidgeMap.Generate(905595137),1,true);
             var cfg = Preset((GridField("thinkTicks"), 15), (GridField("startingGuards"), 1),
                 (GridField("startingWorkers"), 1), (GridField("startAlloy"), 80),
                 (GridField("fs.repairBridgeTicks"), 30), (GridField("cu.repairBridgeTicks"), 30));
@@ -21,6 +24,81 @@ namespace Crossing
                 RepairDecision(west, cfg, 0);
                 RepairDecision(west, cfg, 1);
             }
+        }
+
+        // AI policy owns this two-bank regression. A remote open deck can
+        // remain useless after a known breach. Recheck the two generated
+        // districts if terrain or patrol clearance changes. Stage only the
+        // gun and an available worker. Damage, knowledge, orders and the
+        // repair itself run through the normal match.
+        private static void IsolatedBridge(RidgeMap survey,int seat,bool detour)
+        {
+            var cfg=RiverSettings();
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true);
+            Scenario.Order(d,0,Ready);
+            Scenario.Order(d,1,Ready);
+            d.Step();
+            var map=d.View(seat).Layout;
+            int bank=d.View(seat).BankOf(seat);
+            var near=map.Approach(0,bank);
+            var far=map.Approach(0,1-bank);
+            int x=map.SpanX(0)+(bank==0 ? -1 : 1)*(RidgeMap.GapHalf(0)+map.Scale.Service(Hull.Heavy)+RidgeLayout.Clearance);
+            int gun=TerrainStand(d,map,seat,Hull.Heavy,x,map.SpanY(0));
+            Order(d,seat,Maneuver.Breach,gun,0);
+            int shots=(cfg.SpanHP+cfg.Damage(Hull.Heavy)-1)/cfg.Damage(Hull.Heavy);
+            Until(d,shots*cfg.Period(Hull.Heavy)+cfg.CollapseTicks,
+                ()=>!d.View(seat).Passages[0].Open,"Breach never reached the observer");
+            // All vehicles, including our own gun, occupy the worksite.
+            // Withdraw along the surviving deck before sending the crew.
+            int sign=bank==0 ? -1 : 1;
+            int stand=RidgeBridgePermit.StandX(map,0,bank,Hull.Worker);
+            int clear=stand+sign*(map.Scale.Gap(Hull.Heavy,Hull.Worker)+map.Scale.Service(Hull.Heavy));
+            Order(d,seat,Maneuver.March,gun,clear,map.MainY);
+            Until(d,Rate+Math.Abs(clear-x)*Rate/Actor(d,seat,gun).Speed,
+                ()=>At(Actor(d,seat,gun),(clear,map.MainY)),"Gun failed to clear the deck");
+            int hand=StageBridgeWorker(d,seat,0);
+            var v=d.View(seat);
+            var remote=d.View(1-seat);
+            Require(v.Passages[0].Seen && !v.Layout.Open(0) && v.Layout.Open(RidgeMap.Upstream) &&
+                !remote.Passages[0].Seen && remote.Layout.Open(0),"Breach leaked or no open alternative remained");
+            bool path=Duel.FieldRoute(near.X,near.Y,far.X,far.Y,v.Layout,Hull.Patrol)!=null;
+            var guard=Own(d,seat,Hull.Patrol);
+            bool local=Duel.FieldRoute(guard.X,guard.Y,far.X,far.Y,v.Layout,Hull.Patrol)!=null;
+            Require((path && local)==detour,$"Recheck known detour on {map.Code}, bridge={path}, patrol={local}");
+            Duel.TrialOpponent()(remote,(_,order)=>{
+                Require(order.Action!=Maneuver.Engineer && order.Action!=Maneuver.SiteBridge,"Repair leaked an unseen loss");
+                return false;
+            });
+            int sent=0;
+            Duel.TrialOpponent()(v,(owner,order)=>{
+                if(order.Action==Maneuver.Engineer || order.Action==Maneuver.SiteBridge)
+                {
+                    Require(!detour && order.Action==Maneuver.Engineer && order.Unit==hand && order.X==0 &&
+                        RidgeBridgePermit.Allows(v,order),"AI chose an unnecessary or unreachable bridge");
+                    sent++;
+                }
+                return d.Apply(owner,order);
+            });
+            Require(sent==(detour ? 0 : 1),"Repair decision ignored the known passage on "+map.Code);
+            if(detour)
+            {
+                // Confirm the surviving route can take an actual patrol,
+                // not merely two points on the public survey.
+                Order(d,seat,Maneuver.March,guard.Id,far.X,far.Y);
+                var patrol=Actor(d,seat,guard.Id);
+                Require(patrol.State==Work.Move && !patrol.RouteHeld &&
+                    (patrol.TargetX,patrol.TargetY)==far,"Surviving patrol route refused");
+            }
+            else
+            {
+                var builder=Actor(d,seat,hand);
+                Require(builder.State==Work.Engineer && !builder.RouteHeld &&
+                    builder.PaidAlloy==cfg.BridgePrice(v.Own,false),"Bridge crew stranded or unpaid");
+                Advance(d,cfg.BridgeTicks(v.Own,false));
+                Require(d.View(seat).Layout.Open(0) && d.View(seat).Layout.Open(RidgeMap.Upstream) &&
+                    d.View(seat).Layout.Clear(near.X,near.Y,far.X,far.Y),"No usable repaired crossing");
+            }
+            Console.WriteLine($"PASS {map.Code} seat {seat} repair={sent} detour={detour} hidden loss respected");
         }
 
         private static void FireDecision(Side west, RidgeConfig cfg, Hull kind, bool lethal)

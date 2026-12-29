@@ -42,6 +42,29 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Malformed save controls only. Stage out-of-survey references
+        // on an isolated restore and put back the exact legal worker row.
+        internal void CheckFounderReferences()
+        {
+            var worker=units.First(u=>u.Kind==Hull.Worker);
+            int pad=worker.Pad,node=worker.LoadNode;
+            void Reject()
+            {
+                try { SaveState(); }
+                catch(InvalidDataException e) when(e.Message.Contains("outside the recorded survey")) { return; }
+                throw new Exception("Saved a worker using an inactive survey slot.");
+            }
+            try
+            {
+                worker.Pad=layout.ActivePads;
+                Reject();
+                worker.Pad=pad;
+                worker.LoadNode=layout.SiteTotal;
+                Reject();
+            }
+            finally { worker.Pad=pad; worker.LoadNode=node; }
+        }
+
         // The uncached observer walk is independent of the compact report
         // selection. Neighbours within sight are public once play starts.
         internal void CheckViewerRows(DuelView view)
@@ -100,7 +123,17 @@ namespace Crossing
                 map.Coast.Shoals.Length==RidgeMap.MaxWaterShoals && map.SpanCount==RidgeMap.MaxPassages,
                 "Missing coastal lobby survey, resource coverage or bridge slots");
             var roster=new RidgeRoster(MatchFixtures.People(count,computers:true));
-            var game=new Duel(new RidgeDeployment(roster,map,rules));
+            var deployment=new RidgeDeployment(roster,map,rules);
+            var ground=deployment.Map.Survey;
+            Require(ground.SurveyBasins==count/RidgeMap.Banks && !ground.SameSurvey(map) &&
+                ground.SourceSeed==map.SourceSeed && ground.SurveyStamp!=map.SurveyStamp &&
+                ground.ActivePads<RidgeLayout.PadCount && ground.SiteTotal>RidgeLayout.PairedMaxSites &&
+                ground.SiteTotal<RidgeLayout.MaxSites,
+                "The balanced roster did not expand its own public survey.");
+            Require(RidgeMap.TryBlueprint(ground.Blueprint(),out var printed) &&
+                printed.SameSurvey(ground) && printed.ActivePads==ground.ActivePads &&
+                printed.SiteTotal==ground.SiteTotal,"Expanded public survey changed in its blueprint.");
+            var game=new Duel(deployment);
             using var record=game.Record(2,1,watch:true);
             game.WatchTick();
             game.WatchTick();
@@ -108,14 +141,38 @@ namespace Crossing
             var playback=RecordedMatch.Read(record.Capture().Encode());
             playback.Verify();
             var restored=playback.Fork(game.Tick);
+            var state=game.SaveState();
+            var cold=Duel.RestoreState(state);
+            Require(playback.Fork(1).CheckpointSurvey.SameSurvey(ground) &&
+                restored.CheckpointSurvey.SameSurvey(ground) && cold.CheckpointSurvey.SameSurvey(ground) &&
+                cold.SaveState().SequenceEqual(state) && restored.SaveState().SequenceEqual(state),
+                "A cold checkpoint or replay seek lost the deployed survey.");
+            cold.CheckFounderReferences();
+            Require(cold.SaveState().SequenceEqual(state),"The invalid slot controls changed the cold restore.");
             for(int i=0;i<count;++i)
             {
                 var view=game.View(i);
                 game.CheckViewerRows(view);
-                Require(view.Layout.SameSurvey(map) && view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
-                    SeatPacket(view).SequenceEqual(SeatPacket(restored.View(i))),"Coastal deployment or replay drift");
+                var bytes=SeatPacket(view,out var decoded);
+                Require(view.Layout.SameSurvey(ground) && decoded.Layout.SameSurvey(ground) &&
+                    view.HomePad==RidgeLayout.Candidate(roster[i].Bank,deployment[i].Basin) &&
+                    view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
+                    bytes.SequenceEqual(SeatPacket(restored.View(i))),"Coastal deployment or replay drift");
+                if(i!=0) continue;
+                // A globally supported candidate just beyond this survey
+                // must be rejected even in another participant's home row.
+                var homes=decoded.HomePads.ToArray();
+                int bank=decoded.BankOf(1);
+                homes[1]=RidgeLayout.Candidate(bank,ground.SurveyBasins);
+                decoded.HomePads=homes;
+                try
+                {
+                    SeatPacket(decoded,out _,view);
+                    throw new Exception("Accepted an inactive home in a private report.");
+                }
+                catch(InvalidDataException e) when(e.Message=="Invalid home report.") { }
             }
-            Console.WriteLine("PASS coastal multiplayer deployment, all controller reports and replay");
+            Console.WriteLine("PASS expanded coastal roster, every private report, cold restore, replay and inactive slot rejection");
         }
 
         internal static void ThreePlayer()
@@ -162,6 +219,7 @@ namespace Crossing
                     x.CableMask==y.CableMask && x.ClearedMask==y.ClearedMask &&
                     x.Structures.SequenceEqual(y.Structures) && x.Supports.SequenceEqual(y.Supports) &&
                     a.ObservedSeams==b.ObservedSeams && a.Remaining.SequenceEqual(b.Remaining) &&
+                    a.SurveyTicks.SequenceEqual(b.SurveyTicks) &&
                     a.Features.SequenceEqual(b.Features) && a.Passages.SequenceEqual(b.Passages);
                 bool packet=SeatPacket(a).SequenceEqual(SeatPacket(b));
                 Require(terrain && packet,$"{label} changed private survey (terrain={terrain}, packet={packet})");
@@ -175,71 +233,63 @@ namespace Crossing
                 return direct;
             }
 
-            // Find a dry seam whose only observer is the lead. Its full
-            // sight ray must cross an independently legal rival HQ.
+            // A rival may change an actual supported HQ while we are
+            // committed. Neither the legal change nor a rejected proposal
+            // into our district can alter our rehearsed map or knowledge.
             var pair=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard);
             pair.OpenAudience();
-            var start=pair.View(viewer);
-            var lead=start.Units.Single(c=>c.Kind==Hull.Lead);
-            int range=RidgeAdvance.Sight(start,lead);
-            (int Node,int X,int Y,RidgeHomestead HQ) Obstruction()
-            {
-                var rival=pair.View(other);
-                for(int node=0;node<RidgeLayout.SiteCount;node++)
-                {
-                    if(start.Observed(node)) continue;
-                    var s=start.Layout.Site(node);
-                    foreach(var (dx,dy) in new[]{(0,-range),(0,range),(-range,0),(range,0)})
-                    {
-                        int px=s.X+dx,py=s.Y+dy;
-                        if(!RidgeHomestead.CanPlaceCrew(start,lead.Id,px,py) || !start.Layout.FireLine(px,py,s.X,s.Y))
-                            continue;
-                        var h=RidgeHomestead.Survey(rival,s.X+dx/2,s.Y+dy/2);
-                        if(h.Allowed && !start.Layout.WithSites(new[]{start.Layout.Structures.Single(),h.Site})
-                            .FireLine(px,py,s.X,s.Y)) return (node,px,py,h);
-                    }
-                }
-                throw new Exception("No supported rival HQ obstructed a legal lead's ray");
-            }
-            var (reserve,x,y,proposal)=Obstruction();
-            Require(pair.Apply(viewer,new Directive(Maneuver.FoundHome,lead.Id,x,y,flags:OrderFlags.Exact)) &&
-                pair.Apply(viewer,Ready),"Missing sole sight line across the proposed HQ");
+            Require(pair.Apply(viewer,Ready),"Viewer could not hold a proposal");
             var clear=Preview(pair);
-            Require(clear.Observed(reserve) &&
-                pair.Apply(other,new Directive(Maneuver.FoundHome,0,proposal.Site.X,proposal.Site.Y)),
-                "Rival HQ proposal rejected");
+            var local=clear.Layout.Structures.Single();
+            Require(!pair.Apply(other,new Directive(Maneuver.FoundHome,0,local.X,local.Y)),
+                "Rival proposal escaped its district");
+            Same(clear,Preview(pair),"Rejected rival proposal");
+            var rival=pair.View(other);
+            var hq=rival.Layout.Structures.Single();
+            int[] rotations={31,3599,1800};
+            int rotated=rotations.First(h=>h!=hq.Heading && RidgeHomestead.Survey(rival,hq.X,hq.Y,h).Allowed);
+            Require(pair.Apply(other,new Directive(Maneuver.FoundHome,0,hq.X,hq.Y,rotated)) &&
+                pair.View(other).Layout.Structures.Single().Heading==rotated,"Rival HQ proposal rejected");
             Same(clear,Preview(pair),"Rival proposal");
-            Require(pair.Apply(other,Ready) && pair.BothReady && !pair.View(viewer).Observed(reserve),
-                "Committed rival HQ did not obstruct the reserve");
+            Require(pair.Apply(other,Ready) && pair.BothReady &&
+                RidgeHomestead.FoundingHQ(pair.View(other),other)?.Heading==rotated &&
+                RidgeHomestead.FoundingHQ(pair.View(viewer),other)==null,
+                "Private rival choice leaked or failed to commit");
 
-            // A multiplayer deployment is fixed before rehearsal. Validate
-            // both simultaneous assignments, moving just the ally near cover.
-            const int count=4, offsetMm=14000;
+            // In multiplayer compare two legal recorded arrangements
+            // differing only in an ally's private HQ and accompanying crew.
+            const int count=4;
             var roster=new RidgeRoster(MatchFixtures.People(count,teamSize:2,sight:true));
             var deployment=new RidgeDeployment(roster,RidgeMap.Reference,MatchFixtures.Rules(count));
             var distant=new Duel(deployment);
             distant.OpenAudience();
             var starts=Enumerable.Range(0,count).Select(i=>deployment[i]).ToArray();
             var prior=starts[other];
-            // The third stand has supported ground 14 m from its centre.
-            int cover=prior.Bank*RidgeFeature.PerBank+2;
-            var grove=RidgeFeature.Bounds(deployment.Map,cover);
-            var near=RidgeHomestead.Survey(distant.View(other),grove.X-3*offsetMm/5,grove.Y+4*offsetMm/5);
-            Require(near.Allowed,"Missing legal allied observation post");
-            starts[other]=new RidgeStart(prior.Bank,prior.Basin,near.Site.X,near.Site.Y,near.Site.Heading);
-            var adjacent=new Duel(RidgeDeployment.Restore(roster,deployment.Map,deployment.Config,starts));
+            RidgeDeployment Alternative()
+            {
+                foreach(int heading in rotations)
+                {
+                    starts[other]=new RidgeStart(prior.Bank,prior.Basin,prior.X,prior.Y,heading);
+                    try { return RidgeDeployment.Restore(roster,deployment.Map,deployment.Config,starts); }
+                    catch(ArgumentException) { }
+                }
+                throw new Exception("Missing a second legal allied deployment");
+            }
+            var adjacent=new Duel(Alternative());
             adjacent.OpenAudience();
-            Require(!distant.View(other).Features[cover].Seen && adjacent.View(other).Features[cover].Seen &&
-                distant.Apply(viewer,Ready) && adjacent.Apply(viewer,Ready),"Ally lacks independent sight");
+            Require(distant.View(other).Layout.Structures.Single().Heading==prior.Heading &&
+                adjacent.View(other).Layout.Structures.Single().Heading!=prior.Heading &&
+                distant.Apply(viewer,Ready) && adjacent.Apply(viewer,Ready),"Ally lacks independent assignment");
             var hidden=Preview(distant);
-            Require(!hidden.Features[cover].Seen,"Viewer can see distant cover without an ally");
+            Require(!hidden.Units.Any(c=>c.Seat==other),"Viewer could see an ally before commitment");
             Same(hidden,Preview(adjacent),"Shared-sight ally proposal");
             foreach(var game in new[]{distant,adjacent})
             {
                 for(int i=1;i<count;i++) Require(game.Apply(i,Ready),"Rejected legal allied deployment");
                 Require(game.BothReady,"Allied deployment conflict");
             }
-            Require(!distant.View(viewer).Features[cover].Seen && adjacent.View(viewer).Features[cover].Seen,
+            Require(RidgeHomestead.FoundingHQ(distant.View(viewer),other)?.Heading==prior.Heading &&
+                RidgeHomestead.FoundingHQ(adjacent.View(viewer),other)?.Heading==starts[other].Heading,
                 "Shared sight did not activate on commitment");
         }
 
@@ -250,8 +300,8 @@ namespace Crossing
             var people=MatchFixtures.People(count);
             var roster=new RidgeRoster(people);
             var rules=MatchFixtures.Rules(count);
-            var map=RidgeMap.Reference;
-            var deployment=new RidgeDeployment(roster,map,rules);
+            var deployment=new RidgeDeployment(roster,RidgeMap.Reference,rules);
+            var map=deployment.Map.Survey;
             var starts=Enumerable.Range(0,count).Select(i=>deployment[i]).ToArray();
             var restored=RidgeDeployment.Restore(roster,map,rules,starts);
             Require(starts.Distinct().Count()==count && starts.Select((s,i)=>s.Equals(restored[i])).All(x=>x),
@@ -259,18 +309,20 @@ namespace Crossing
             static void Reject(Action action,string label)
             {
                 try { action(); }
-                catch(ArgumentException e) when(label!="unsupported HQ footprint" || e.Message.Contains("supported grade")) { return; }
+                catch(ArgumentException e) when(label!="rival district" || e.Message.Contains("district")) { return; }
                 throw new Exception("Invalid admission accepted "+label);
             }
             Reject(()=>new RidgeRoster(MatchFixtures.People(count+1)),"participant bound");
+            Reject(()=>RidgeDeployment.Restore(roster,RidgeMap.Reference,rules,starts),"stale automatic survey");
+            Reject(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map),"expanded paired draw");
             Reject(()=>RidgeDeployment.Restore(roster,map,rules,starts[..^1]),"missing usable site");
             var overlap=(RidgeStart[])starts.Clone();
             overlap[^1]=overlap[^3];
             Reject(()=>RidgeDeployment.Restore(roster,map,rules,overlap),"same footprint");
-            // Preserve the formerly invalid inner slope as a refusal.
             var invalid=(RidgeStart[])starts.Clone();
-            invalid[^1]=new RidgeStart(0,0,RidgeLayout.OriginX-56000,RidgeLayout.SouthY+25000);
-            Reject(()=>RidgeDeployment.Restore(roster,map,rules,invalid),"unsupported HQ footprint");
+            var away=starts.First(s=>s.Bank!=invalid[^1].Bank);
+            invalid[^1]=new RidgeStart(invalid[^1].Bank,invalid[^1].Basin,away.X,away.Y);
+            Reject(()=>RidgeDeployment.Restore(roster,map,rules,invalid),"rival district");
             var wrong=(RidgeParticipant[])people.Clone();
             wrong[^1]=wrong[0];
             Reject(()=>new RidgeRoster(wrong),"duplicate id");
@@ -405,8 +457,115 @@ namespace Crossing
             Require(structure.Owned==1 && !structure.CanMarch,"A stationary HQ enabled movement gestures");
         }
 
+        // Exercise the shared storage envelope independently of current seat
+        // grants. The first oversized request must leave no suffix on the wire.
+        private static void SharedFormationLimits()
+        {
+            int limit=RidgeCapacity.Walkers;
+            var group=Enumerable.Range(1,limit+1).Select(id=>new Directive(Maneuver.March,id,0,0)).ToList();
+            var queue=new DuelOrders();
+            Require(queue.EnqueueFormation(group,out var first)==0 && first==0 && queue.Submitted==0 && queue.Count==0,
+                "Oversized shared march partially sent.");
+            bool refused=false;
+            try { _=new RidgeFormation.Preview(group.Count,group.Count,true,Array.Empty<int>(),Array.Empty<int>(),Array.Empty<int>()); }
+            catch(ArgumentOutOfRangeException) { refused=true; }
+            group.RemoveAt(limit);
+            Require(refused && queue.EnqueueFormation(group,out first)==limit && first==1,
+                "Shared preview or queue bound does not match the roster.");
+            _=new RidgeFormation.Preview(limit,limit,true,Array.Empty<int>(),Array.Empty<int>(),Array.Empty<int>());
+        }
+
+        // Reproduce the 250+250 and 251+250 shared selections. Staging supplies
+        // workers on legal lanes, never authority. Exercise the live pair codec,
+        // host retry journal and ordinary replay, not the army gesture fixture.
+        private static void SharedFormation()
+        {
+            const int seats=3,half=250;
+            Require(MatchFixtures.Rules(seats).TrySet(RidgeConfig.IndexOf("capacity"),half+1,out var rules),
+                "Shared formation roster does not fit.");
+            var people=MatchFixtures.People(seats,teamSize:2,sight:true,control:true);
+            var game=new Duel(new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,rules));
+            CommitRoster(game);
+            var crews=game.StageMovementRoster(seats*(half+1));
+            var own=crews.Where(p=>p.Seat==0).Select(p=>p.Outward).ToArray();
+            var grant=crews.Where(p=>p.Seat==1).Select(p=>p.Outward).ToArray();
+            var group=own.Take(half).Zip(grant,(a,b)=>new[]{a,b}).SelectMany(pair=>pair).Append(own.Last()).ToArray();
+            var view=game.View(0);
+            Require(view.Controls(1) && !view.Controls(2) && group.Length==2*half+1 &&
+                group.All(d=>view.ReportedContact(d.Unit) is Contact c && RidgeActions.MarchNeed(view,c).Length==0),
+                "Combined grant did not expose every ready member.");
+            using var log=Scenario.Record(game,watch:true);
+            var queue=new DuelOrders();
+            var host=new DuelHost.Commands();
+            int inputs=0;
+            void Dispatch(Directive[] request,bool revoke=false)
+            {
+                int sent=queue.EnqueueFormation(request,out var first);
+                Require(sent==request.Length && first==host.Received+1,"Combined march truncated or reordered.");
+                var preview=new RidgeFormation.Preview(request.Length,sent,true,Array.Empty<int>(),Array.Empty<int>(),Array.Empty<int>());
+                Require(preview.Sent==preview.Eligible,"Shared preview dropped a member.");
+                long retry=first+1; // second slot of the first pair belongs to the ally
+                Require(queue.Retry(retry),"Pending shared order not retriable.");
+                using var frames=new MemoryStream();
+                using var output=new BinaryWriter(frames);
+                while(queue.Count>0) queue.WriteNext(output,ArmyEpoch);
+                frames.Position=0;
+                using var reader=new BinaryReader(frames);
+                if(revoke)
+                {
+                    Require(game.Apply(1,new Directive(Maneuver.Concede)) && !game.Controls(0,1),
+                        "No revocation before host receipt.");
+                    inputs++;
+                }
+                var outcomes=new List<(long,RidgeOrderResult)>();
+                void Decide(long sequence,Directive order)
+                {
+                    int index=(int)(sequence-first);
+                    bool repeat=outcomes.Count==sent;
+                    Require(sequence==(repeat ? retry : first+outcomes.Count) && request[index].Equals(order),
+                        "Shared pair changed logical membership.");
+                    Require(host.Decide(game,0,sequence,order,out bool applied,out var result),
+                        "Valid shared command rejected by transport.");
+                    if(repeat)
+                        Require(!applied && result.Equals(outcomes[1].Item2),"Retry executed or changed a decision.");
+                    else if(revoke && index%2==1)
+                        Require(!applied && result.Stage==RidgeOrderStage.Refused && result.Reason==RidgeReason.Unavailable &&
+                            result.Actor==0,"Revoked member acted or leaked private state.");
+                    else Require(applied,"Authorized member missed its order.");
+                    outcomes.Add((sequence,result));
+                }
+                while(frames.Position<frames.Length)
+                {
+                    var frame=DuelTransport.ReadCommand(reader);
+                    Decide(frame.Sequence,frame.Order);
+                    if(frame.Next is Directive tail) Decide(frame.Sequence+1,tail);
+                }
+                inputs+=sent;
+                Require(outcomes.Count==sent+1 && log.InputCount==inputs &&
+                    !host.Decide(game,0,retry,new Directive(Maneuver.Stop,request[1].Unit),out _,out _),
+                    "Duplicate or altered retry reached the simulation.");
+                queue.Publish(outcomes.ToArray(),game.View(0));
+                for(int i=0;i<sent;i++)
+                    Require(queue.TryRead(out var row) && row.Sequence==first+i && row.Order.Equals(request[i]) &&
+                        row.Result.Equals(outcomes[i].Item2),"Missing shared member outcome.");
+                Require(!queue.TryRead(out _) && !queue.Retry(retry),"Duplicate shared decision.");
+                game.Step();
+            }
+            Dispatch(group.Take(2*half).ToArray());
+            Dispatch(group);
+            Dispatch(group,revoke:true);
+            var archive=RecordedMatch.Read(log.Capture().Encode());
+            archive.Verify();
+            var restored=archive.Fork(game.Tick);
+            Require(!restored.Controls(0,1) && restored.SaveState().SequenceEqual(game.SaveState()),
+                "Shared replay changed command membership or restored authority.");
+            Console.WriteLine("PASS shared march 500/501, paired retries, mixed revocation outcomes and replay.");
+        }
+
         internal static void RosterTeams()
         {
+            SharedFormationLimits();
+            SharedFormation();
             DelegatedOrders();
             FrontierThreats();
             foreach(int count in new[] {4,RidgeCapacity.Participants})

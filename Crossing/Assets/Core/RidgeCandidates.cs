@@ -637,6 +637,7 @@ namespace Crossing
                     if(!game.GroundSight(eye,x,y)) return false;
                     line.Remember(eye,x,y);
                 }
+                if(!game.CrownAllows(game.CoverAt(target),target,eye.X,eye.Y,x,y,eye.Sight,true)) return false;
                 if(target.Kind!=Hull.Scout) return true;
                 // Both scan modes include this inner radius. Concealed
                 // contacts outside it need the full jammer-aware check.
@@ -1505,10 +1506,6 @@ namespace Crossing
             // The broad phase omits teammates, neutrals and inactive owners.
             // Reach, detection and damage eligibility remain live per shot.
             internal ReadOnlySpan<uint> ExcludeNonHostile(int seat) => Exclusions(seat,OwnerRows.NonHostile);
-
-            // Standing orders warn on every other seat, even an ally.
-            // The unmerged row contains exactly this owner's slots.
-            internal ReadOnlySpan<uint> ExcludeOwner(int seat) => Exclusions(seat,OwnerRows.Own);
 
             internal ReadOnlySpan<uint> OtherMedium(bool sea) =>
                 excluded.Span.Slice(sea ? Words-summary : 0,Words-summary);

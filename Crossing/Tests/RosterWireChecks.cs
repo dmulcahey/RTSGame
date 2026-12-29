@@ -126,11 +126,12 @@ namespace Crossing
         // Relief can hide a depot as well as a starting base. Use the full
         // sensor scan to stage a witness only where sight is actually missing.
         // The normal observation pass must still publish every physical ID.
-        internal RidgeSite[] StageSiteWitnesses(int viewer)
+        internal RidgeSite[] StageSiteWitnesses(int viewer,int? requiredOwner=null)
         {
             var field=CurrentPassages;
             foreach(var site in field.Structures)
             {
+                if(requiredOwner.HasValue && site.Seat!=requiredOwner.Value) continue;
                 if(!Hostile(viewer,site.Seat) || SiteVisible(viewer,site,default)) continue;
                 bool placed=false;
                 foreach(var p in site.WorkFrontage(field).Concat(Enumerable.Range(0,RidgeLayout.BerthCount).Select(site.Muster)))
@@ -185,6 +186,66 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // A paired lobby is not an explicit two-seat roster. The first
+        // paired profile over one byte used to fail both readers even with
+        // fog off. Stage real disjoint sites at that boundary and the ceiling.
+        private static void PairedSiteRows(RidgeMap map,RidgeConfig rules,RidgeConfig clear)
+        {
+            int stale=RidgeCapacity.Remembered, seats=RidgeCapacity.PairedSeats;
+            int lastByte=byte.MaxValue/seats, maximum=map.Scale.Profile.Sites;
+            foreach(int n in new[]{lastByte,lastByte+1,maximum}.Where(n=>n<=maximum).Distinct())
+            {
+                var profile=RidgeCapacity.Resolve(sites:n);
+                var scale=n==maximum ? map.Scale : map.Scale.WithProfile(profile);
+                var board=map.WithScale(scale);
+                var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,profile.Settings(clear),survey:board);
+                CommitRoster(game);
+                game.StageSiteRows();
+                var view=game.View(0);
+                var occupied=view.Layout.Structures;
+                int live=seats*n;
+                var limits=new RidgeCapacity.SiteLimits(board,seats,true);
+                Require(view.Paired && !view.Config.Fog && occupied.Length==live &&
+                    Enumerable.Range(0,seats).All(i=>occupied.Count(s=>s.Seat==i)==n) &&
+                    limits.Layer==live+stale && limits.Fits(live,stale) &&
+                    !limits.Fits(live+1,0) && !limits.Fits(0,stale+1) &&
+                    !limits.Fits(-1,0) && !limits.Fits(0,-1),
+                    "Paired live and additional site limits are not independent");
+                var packet=SeatPacket(view,out var copy);
+                var snapshot=game.SaveState();
+                var restored=Duel.RestoreState(snapshot,scale);
+                Require(copy.Layout.Structures.SequenceEqual(occupied) &&
+                    snapshot.SequenceEqual(restored.SaveState()) && packet.SequenceEqual(SeatPacket(restored.View(0))),
+                    "Lost an occupied paired site on the wire or during restore");
+                game.StageSiteRows(excess:1);
+                RejectRecording(()=>game.SaveState(),"paired stale allowance borrowed for a live site");
+                RejectRecording(()=>SeatPacket(game.View(0)),"paired excess live contact on the wire");
+                Console.WriteLine($"PASS paired {n} sites per seat, {live} live and first excess rejected");
+            }
+
+            // The opponent observes no part of this private history. There
+            // are spare live slots, but only one byte of extra rows per seat.
+            var fog=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:map);
+            CommitRoster(fog);
+            var visible=fog.View(0).Layout.Structures;
+            var history=fog.StageHiddenRows(0,stale+1);
+            RejectRecording(()=>fog.SaveState(),"spare paired slots borrowed for memories in a checkpoint");
+            RejectRecording(()=>SeatPacket(fog.View(0)),"spare paired slots borrowed for memories on the wire");
+            fog.RefreshSiteRows();
+            var expected=visible.Concat(history.Take(stale)).ToArray();
+            var allowed=fog.View(0);
+            var mixed=SeatPacket(allowed,out var decoded);
+            var saved=fog.SaveState();
+            var replay=Duel.RestoreState(saved);
+            Require(allowed.Layout.Structures.SequenceEqual(expected) &&
+                decoded.Layout.Structures.SequenceEqual(expected) &&
+                !fog.View(1).Layout.Structures.Any(site=>history.Any(row=>row.Id==site.Id)) &&
+                saved.SequenceEqual(replay.SaveState()) && mixed.SequenceEqual(SeatPacket(replay.View(0))),
+                "Paired site eviction, ownership or private restoration changed");
+            NetworkChecks.RejectRememberedOwner(allowed,history[0]);
+            Console.WriteLine($"PASS paired {visible.Length} observed + {stale} private stale, ordered eviction");
+        }
+
         private static void SiteRows()
         {
             const int count=RidgeCapacity.Participants;
@@ -192,6 +253,7 @@ namespace Crossing
             var rules=MatchFixtures.Rules(count);
             Require(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var clear),"Cannot stage open survey");
             Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map),"Missing extended survey");
+            PairedSiteRows(map,rules,clear);
             var game=new Duel(new RidgeDeployment(roster,map,clear));
             CommitRoster(game);
             game.StageSiteRows();
@@ -250,9 +312,6 @@ namespace Crossing
                 bank:allowed.BankOf(old.Seat));
             allowed.Layout=allowed.Layout.WithSites(expected,allowed.Layout.Supports);
             RejectRecording(()=>SeatPacket(allowed),"duplicate remembered actor");
-            var paired=new RidgeCapacity.SiteLimits(view.Layout,RidgeCapacity.PairedSeats,true);
-            Require(paired.Fits(paired.Live,remembered-paired.Live) &&
-                !paired.Fits(paired.Live,remembered-paired.Live+1),"Paired eviction boundary changed");
             Console.WriteLine($"PASS {count*sites} live sites and {live} shared + {remembered} stale, saved and decoded");
         }
 
@@ -326,8 +385,15 @@ namespace Crossing
             var game=MatchFixtures.Create(RidgeCapacity.Participants);
             CommitRoster(game);
             int viewer=game.SeatCount-1;
+            // Distant homelands need not see one another on tick one.
+            // Stage a real witness to one hostile base, keeping the unrelated
+            // same-faction seat hidden as the independent privacy control.
+            int other=Enumerable.Range(0,viewer).First(i=>game.Participants[i].Faction==game.Participants[viewer].Faction &&
+                game.BankOf(i)!=game.BankOf(viewer));
+            int seen=Enumerable.Range(0,viewer).First(i=>i!=other && game.Hostile(viewer,i));
+            game.StageSiteWitnesses(viewer,seen);
             var opening=game.View(viewer);
-            int other=Enumerable.Range(0,viewer).First(i=>opening.FactionOf(i)==opening.Own && opening.BankOf(i)!=opening.BankOf(viewer));
+            Require(opening.Units.Any(u=>u.Seat==seen && u.Kind==Hull.Base),"Missing hostile HQ witness");
             var foreign=game.View(other);
             var bytes=SeatPacket(opening,out var decoded);
             Require(decoded.Seat==viewer && decoded.Hostile(other) && !decoded.Controls(other) &&
@@ -337,7 +403,6 @@ namespace Crossing
             game.CheckViewerRows(decoded);
             NetworkChecks.RejectRosterFields(opening,other);
             RejectResult(game,viewer,viewer,"victory in a contested FFA");
-            int seen=opening.Units.First(u=>opening.Hostile(u.Seat)).Seat;
             NetworkChecks.RejectParticipation(opening,"live contact from a retired seat",retired:seen);
             RejectRecording(()=>Duel.RestoreState(game.CorruptResult(active:game.ActiveMask & ~(1<<seen))),
                 "saved live actor from a retired seat");

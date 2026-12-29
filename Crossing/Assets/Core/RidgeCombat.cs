@@ -131,16 +131,18 @@ namespace Crossing
         private bool GroundSight(SensorOrigin o,int x,int y,long distanceSquared,int cap=int.MaxValue,RidgeMap? proposal=null)
         {
             CountSensorProbe();
-            bool visible=GroundLine(layout,proposal??CurrentPassages,o,x,y,cap,distanceSquared,out bool sampled);
+            // The authorized proposal or the physical world supplies both
+            // endpoint heights and obstructions, including a broken deck.
+            bool visible=GroundLine(proposal??CurrentPassages,o,x,y,cap,distanceSquared,out bool sampled);
             if(sampled) CountGradeProbe();
             return visible;
         }
 
-        private static bool GroundLine(RidgeMap map,RidgeMap line,SensorOrigin o,
+        private static bool GroundLine(RidgeMap line,SensorOrigin o,
             int x,int y,int cap,out bool sampled) =>
-            GroundLine(map,line,o,x,y,cap,RidgeSpan(o.X,o.Y,x,y),out sampled);
+            GroundLine(line,o,x,y,cap,RidgeSpan(o.X,o.Y,x,y),out sampled);
 
-        private static bool GroundLine(RidgeMap map,RidgeMap line,SensorOrigin o,
+        private static bool GroundLine(RidgeMap line,SensorOrigin o,
             int x,int y,int cap,long distanceSquared,out bool sampled)
         {
             int ox=o.X,oy=o.Y;
@@ -150,7 +152,7 @@ namespace Crossing
 #endif
             sampled=false;
             if(distanceSquared>(long)cap*cap) return false;
-            return o.Sensor.Range.Contains(map,ox,oy,x,y,distanceSquared,out sampled) && line.FireLine(ox,oy,x,y);
+            return o.Sensor.Range.Contains(line,ox,oy,x,y,distanceSquared,out sampled) && line.FireLine(ox,oy,x,y);
         }
 
         private bool SeesPoint(int seat,int x,int y,MapSight sight) =>
@@ -236,7 +238,8 @@ namespace Crossing
             return BodyVisible(seat,body,observers:sight.Near(SensorBounds(body.X,body.Y,site.Kind)));
         }
 
-        private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false,MapSight observers=default)
+        private bool BodyVisible(int seat,RidgeBody body,bool fullDay=false,MapSight observers=default,
+            Unit? subject=null,RidgeMap.Canopy cover=RidgeMap.Canopy.Open)
         {
             if(!InPlay(seat)) return false;
             if(!Config.Fog) return true;
@@ -244,7 +247,8 @@ namespace Crossing
             while(scan.Next(out var o,out _))
             {
                 var p=body.Nearest(o.X,o.Y);
-                if(GroundSight(o,p.X,p.Y)) return true;
+                if(GroundSight(o,p.X,p.Y) && (subject==null ||
+                    CrownAllows(cover,subject,o.X,o.Y,p.X,p.Y,o.Sight,true))) return true;
             }
             if(!Participants.Paired) return false;
             for(int owner=0;owner<SeatCount;owner++)
@@ -253,11 +257,15 @@ namespace Crossing
                 int bank=BankOf(owner);
                 var relay=layout.ServicePoint(bank);
                 var edge=body.Nearest(relay.X,relay.Y);
-                if(ServiceSight(owner,edge.X,edge.Y,fullDay)) return true;
+                if(ServiceSight(owner,edge.X,edge.Y,fullDay) && (subject==null ||
+                    ServiceSensor(owner,fullDay) is {} station &&
+                    CrownAllows(cover,subject,station.X,station.Y,edge.X,edge.Y,station.Radius,false))) return true;
                 if(RidgeActions.ShopVision(sides[owner],works[owner],Config,fullDay?0:Tick)==0) continue;
                 var shop=works[owner].Point(layout,bank);
                 edge=body.Nearest(shop.X,shop.Y);
-                if(ShopSight(owner,edge.X,edge.Y,fullDay)) return true;
+                if(ShopSight(owner,edge.X,edge.Y,fullDay) && (subject==null ||
+                    ShopSensor(owner,fullDay) is {} facility &&
+                    CrownAllows(cover,subject,facility.X,facility.Y,edge.X,edge.Y,facility.Radius,false))) return true;
             }
             return false;
         }
@@ -384,7 +392,7 @@ namespace Crossing
         private bool PointFocus(Unit gun,Unit target)
         {
             if(!Config.Fog || Tick==0 || candidates?.Sensors==false ||
-                target.Kind==Hull.Scout || !RidgeBody.IsPoint(target.Kind) ||
+                target.Kind==Hull.Scout || !RidgeBody.IsPoint(target.Kind) || ForestSubject(target) ||
                 target.Health<=0 || !Hostile(gun.Seat,target.Seat) ||
                 !ObserverEligible(gun) || !CanSeeThrough(gun.Seat,gun.Seat)) return false;
 #if CROSSING_SPATIAL_SHADOW
@@ -645,16 +653,17 @@ namespace Crossing
         private bool ShotPermitted(Unit u,Unit other,RidgeShotLine shot,MapSight eyes,bool potential=false)
         {
             if (!CurrentPassages.FireLine(shot.X,shot.Y,shot.TX,shot.TY)) return false;
-            if (potential) return !Config.Fog || BodyVisible(u.Seat,CombatBody(other),true);
+            if (potential) return !Config.Fog || BodyVisible(u.Seat,CombatBody(other),true,
+                subject:other,cover:CoverAt(other));
             return ShotDisclosed(u,other,shot,eyes);
         }
 
         private bool ShotDisclosed(Unit u,Unit other,RidgeShotLine shot,MapSight eyes)
         {
             // Reach already includes the sensor limit. Only a muzzle
-            // off the pivot, a concealed scout or a ship firing at a dock
+            // off the pivot, a forest contact or a ship firing at a dock
             // needs a separate friendly sighting.
-            if (shot.X!=u.MapX || shot.Y!=u.MapY || Concealed(other) ||
+            if (shot.X!=u.MapX || shot.Y!=u.MapY || ForestSubject(other) ||
                 other.Kind==Hull.Dock && RidgeStats.Marine(u.Kind)) return Disclosed(u.Seat,other,eyes);
             return true;
         }
@@ -853,7 +862,7 @@ namespace Crossing
                     ClassifyAim(actor);
                 // Held, empty and cooling guns still advance their timers.
                 // A retired weapon may also have a firing cue to clear.
-                if((type&AimClass.Armed)!=0 || firing.Cue[row]!=-1) volley.Add(slot);
+                if((type&AimClass.Armed)!=0 || firing.Cue[row]!=-1 || actor.ShotRevealUntil!=0) volley.Add(slot);
                 // A restored cut can carry damage into combat even when
                 // the victim has no weapon and takes no fresh hit.
                 if(firing.Pending[row]!=0) MarkWounded(slot);
@@ -1273,9 +1282,12 @@ namespace Crossing
 
         // These three installations accumulate damage by site. They have
         // no actor event or crew. Fire still spends a round at zero damage.
+        private readonly PhaseList<int> discharges=new(ColumnUse.Combat);
+
         private int SiteRound(Unit gun)
         {
             SpendRound(gun);
+            discharges.Add(units.Hot.Rank(gun.Row));
             int damage=Config.Shot(gun.Kind,Hull.Depot,VeteranBonus(gun,gun.Damage));
             gun.Cooldown=gun.Period;
             return damage;
@@ -1292,6 +1304,7 @@ namespace Crossing
             int count=index==null ? units.Count : active.Length;
             // Acquire both columns before mutating authoritative state. The
             // compact ordinal has the same order as its full roster rank.
+            discharges.Begin(this,count);
             ImpactBatch? shots=null;
             if(count!=0)
             {
@@ -1312,6 +1325,7 @@ namespace Crossing
                 var u=units[slot];
                 // The previous cue can bound a search, never decide it.
                 // Publish the live result once, including a lost target.
+                if(u.ShotRevealUntil!=0 && u.ShotRevealUntil<=Tick) u.RevealUntil(0);
                 var target=VolleyTarget(u,slot,eyes,prepared);
                 u.FiringAt=target?.Id ?? -1;
                 if(target==null || u.Cooldown!=0) continue;
@@ -1320,6 +1334,7 @@ namespace Crossing
                     if(LaunchGuard(u,target,eyes,out var launch))
                     {
                         SpendRound(u);
+                        discharges.Add(slot);
                         u.Cooldown=u.Period;
                         shots!.Put(i,launch);
                     }
@@ -1327,6 +1342,7 @@ namespace Crossing
                     continue;
                 }
                 SpendRound(u);
+                discharges.Add(slot);
                 RidgeShotLine line;
                 int raw;
                 int targetSlot=index==null ? -1 : units.Hot.Rank(target.Row);
@@ -1358,6 +1374,15 @@ namespace Crossing
                 shots!.Put(i,RidgeShot(u,target,result,lethal,eyes,line));
             }
             shots?.Commit(this);
+            // Do not give a later roster slot a same-volley reaction. Only
+            // committed shots expose a source, and never through an opaque
+            // crown, a solid obstruction or a viewer's missing observation.
+            foreach(int slot in discharges.Rows)
+            {
+                var gun=units[slot];
+                if(RidgeStats.Mobile(gun.Kind))
+                    gun.RevealUntil(checked(Tick+Config.ShotRevealTicks));
+            }
             // All launches use the same pre-impact rank. Grant earlier
             // rounds' credit only after this volley has frozen its shots,
             // while every firing crew is still present for casualty review.

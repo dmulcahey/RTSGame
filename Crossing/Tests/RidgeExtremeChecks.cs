@@ -32,13 +32,14 @@ namespace Crossing
                 (39, 1800), (43, 1500), (44, 1800), (48, 1500), (54, 1800));
             foreach (var pair in new[]
             {
-                (Hull.Lead, Hull.Lead, RidgeMap.Reference.MainY),
-                (Hull.Worker, Hull.Worker, RidgeMap.Reference.BypassY),
-                (Hull.Lead, Hull.Worker, RidgeMap.Reference.MainY),
-                (Hull.Patrol, Hull.Heavy, RidgeMap.Reference.BypassY)
+                (Hull.Lead, Hull.Lead, 0),
+                (Hull.Worker, Hull.Worker, RidgeMap.Upstream),
+                (Hull.Lead, Hull.Worker, 0),
+                (Hull.Patrol, Hull.Heavy, RidgeMap.Upstream)
             })
             {
-                var d = Match(config);
+                var d = DeployedMatch(config);
+                var map = d.View(0).Layout;
                 foreach (int seat in new[] { 0, 1 })
                 {
                     var v = d.View(seat);
@@ -46,7 +47,7 @@ namespace Crossing
                         v.Units.All(c => c.Seat == seat && c.Kind != Hull.Patrol &&
                             c.Maximum == 3600 && c.Health == c.Maximum), "Reduced Ridge opening or maximum HP");
                 }
-                var (first, second, lane) = pair;
+                var (first, second, span) = pair;
                 if (first == Hull.Patrol)
                 {
                     Order(d, 0, Maneuver.Train, Own(d, 0, Hull.Base).Id, (int)first);
@@ -56,8 +57,13 @@ namespace Crossing
                         "Omitted starting roles caused recycled IDs");
                 }
                 int left = Own(d, 0, first).Id, right = Own(d, 1, second).Id;
-                var p = (RidgeLayout.OriginX - 7000, lane);
-                var q = (RidgeLayout.OriginX + 7000, lane);
+                // Stage the approach only, after real deployment and recruitment.
+                // Both the approach to the pass and the exchange use live orders.
+                int x = map.SpanX(span), y = map.SpanY(span);
+                var p = (x - 7000, y);
+                var q = (x + 7000, y);
+                d.StageReach(left, map.BridgeAnchor(span, 0));
+                d.StageReach(right, map.BridgeAnchor(span, 1));
                 March(d, 0, left, p);
                 March(d, 1, right, q);
                 Until(d, Math.Max(TravelTicks(d, 0, left, p), TravelTicks(d, 1, right, q)) + 1200, () => At(Actor(d, 0, left), p) && At(Actor(d, 1, right), q),
@@ -75,8 +81,8 @@ namespace Crossing
                     if (i == 0)
                         Require(nextA.X - a.X == speedA && b.X - nextB.X == speedB,
                             $"Extreme {first}/{second} did not apply maximum speed");
-                    CheckStep(a, nextA, speedA);
-                    CheckStep(b, nextB, speedB);
+                    CheckStep(map, a, nextA, speedA);
+                    CheckStep(map, b, nextB, speedB);
                     CheckSweep(a, b, nextA, nextB, d.Tick);
                     a = nextA;
                     b = nextB;
@@ -85,27 +91,41 @@ namespace Crossing
                     $"Extreme {first}/{second} stopped at ({a.X},{a.Y}) and ({b.X},{b.Y})");
             }
 
-            var spare = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians,
-                Preset((0, 0), (18, 9), (69, 1), (70, 0)), solo: true, freePlacement:false);
-            Require(spare.Apply(0, Ready), "Small solo opening");
-            for (int i = 0; i < 9000; i++)
+            // A seam can lie on either side of the HQ. Both kinds of
+            // opening need a real worker outside the footprint and actual
+            // credit before a zero-stock AI can pay for reinforcements.
+            var crossing=RidgeMap.Generate(0,true);
+            foreach(bool free in new[]{true,false})
             {
-                spare.Think(1);
-                spare.Step();
-                if (i % Rate != 0) continue;
-                if (spare.View(1).Units.Count(c => c.Seat == 1 && c.Kind == Hull.Worker) >= 3) break;
+                var spare = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians,
+                    Preset((0, 0), (18, 9), (69, 1), (70, 0)), solo: true, survey:crossing, freePlacement:free);
+                var start=spare.View(1);
+                int seam=RidgeLayout.HomeNode(start.HomePad);
+                var first=Own(spare,1,Hull.Worker);
+                Require(RidgeConvoy.Fits(start.Layout,Hull.Worker,first.X,first.Y),
+                    $"Worker #{first.Id} starts obstructed on {start.Layout.Code} at {first.X},{first.Y} free={free}");
+                Require(spare.Apply(0, Ready), "Small solo opening");
+                for (int i = 0; i < 9000; i++)
+                {
+                    spare.Think(1);
+                    spare.Step();
+                    if (i % Rate != 0) continue;
+                    if (spare.View(1).Units.Count(c => c.Seat == 1 && c.Kind == Hull.Worker) >= 3) break;
+                }
+                var end=spare.View(1);
+                Require(end.Units.Count(c=>c.Seat==1 && c.Kind==Hull.Worker)>=3 && end.Delivered>0 &&
+                    end.Remaining[seam]<start.Remaining[seam],
+                    $"AI did not bootstrap from one worker on {start.Layout.Code} free={free}");
             }
-            Require(spare.View(1).Units.Count(c => c.Seat == 1 && c.Kind == Hull.Worker) >= 3 &&
-                spare.View(1).Remaining[3] < spare.Config.Deposit(3), "AI did not bootstrap from one worker");
             Console.WriteLine("PASS Ridge reduced openings, zero-stock AI bootstrap, maximum speed and HP swept passes");
         }
 
-        private static void CheckStep(Contact old, Contact current, int speed)
+        private static void CheckStep(RidgeMap map, Contact old, Contact current, int speed)
         {
             // Rounding both coordinates contributes under 1.42 mm to a delta.
             long dx = current.X - old.X, dy = current.Y - old.Y;
             Require(dx * dx + dy * dy <= (speed + 2) * (speed + 2) &&
-                !RidgeMap.Reference.Blocked(current.X, current.Y), "Extreme motion crossed terrain or teleported");
+                !map.Blocked(current.X, current.Y), "Extreme motion crossed terrain or teleported");
         }
     }
 }

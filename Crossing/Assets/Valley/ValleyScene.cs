@@ -116,9 +116,9 @@ namespace Crossing
         private Texture2D? flow;
         private readonly Transform?[,] service = new Transform?[RidgeMap.MaxPassages, 2]; // Float and reel kits
         private readonly Transform[,] spools = new Transform[RidgeMap.MaxPassages, 2];
-        private readonly (bool open, int bank, Side faction, float progress, float z, float y,
-                          bool ends, int lane, float yaw, bool shoes, float service)?[] shown =
-            new (bool, int, Side, float, float, float, bool, int, float, bool, float)?[RidgeMap.MaxPassages];
+        private readonly (bool open, int bank, Side faction, float progress, Vector3 origin,
+                          bool ends, int lane, Quaternion angle, Vector3 scale, bool shoes, float service, float extension)?[] shown =
+            new (bool, int, Side, float, Vector3, bool, int, Quaternion, Vector3, bool, float, float)?[RidgeMap.MaxPassages];
         private readonly List<Transform> inspection = new();
         private readonly Transform gate;
         private readonly Transform antenna;
@@ -273,8 +273,8 @@ namespace Crossing
                 for (int i = 0; i < spans.Length; i++)
                 {
                     spans[i] = Draw("Primary span " + i, ValleyWorks.Span(i, false, flushDeck), alloy);
-                    Transform bypass = Draw("North span " + i, ValleyWorks.Span(i, true), alloy);
-                    if (!flushDeck) bypass.localPosition = ValleyCollapse.Center(i) + Vector3.forward * 26;
+                    Transform bypass = Draw("North span " + i, ValleyWorks.Span(i, true, flushDeck), alloy);
+                    if (!flushDeck) bypass.localPosition = ValleyCollapse.Center(i) + Vector3.forward * ValleyWorks.RescueStation;
                     if (crossings == null) continue;
                     // Layer 8 participates in the actual river mirror, never the
                     // static cubemaps. Field sites share the five flush deck
@@ -324,7 +324,7 @@ namespace Crossing
                 Shader.SetGlobalFloat(Quality, quality ? 1 : 0);
                 sun.shadows = quality ? LightShadows.Soft : LightShadows.Hard;
             }
-            Active(gate, !detourAvailable);
+            Active(gate, crossings == null && !detourAvailable);
             Active(halo, occupied);
             landing.intensity = occupied ? 16 + 3 * Mathf.Sin(seconds * 3) : 7;
             antenna.localRotation = Quaternion.Euler(0, seconds * 14, 0);
@@ -602,16 +602,11 @@ namespace Crossing
             Place(WideRiver ? "Surveyed channel" : "Ravine",cliffs,fieldStone);
             Place(WideRiver ? "Surveyed bank trees" : "Wind breaks",leaves,fieldTrees);
 
-            var north=WideRiver ? new ValleyMesh() : null;
-            var main=ValleyWorks.Foundations(WideRiver,north,free:map?.FreePlacement==true);
+            var main=ValleyWorks.Foundations(WideRiver,free:map?.FreePlacement==true);
             Place("Abutments",main,fieldWorks);
             main.Waterline(banks);
-            if (north!=null && map!=null)
+            if (map!=null)
             {
-                var bypass=Place("Bypass | abutments and stays",north,fieldWorks);
-                bypass.gameObject.layer=8;
-                bypass.localPosition=Vector3.forward*map.BypassZ;
-                north.Waterline(banks,map.BypassZ);
                 foreach (var (lamp,z,tower) in bearingLights)
                 {
                     Vector3 p=lamp.localPosition;
@@ -671,6 +666,7 @@ namespace Crossing
                     if (fieldPlates[j] is { } plate) MarkPlate(plate, j);
             }
             bool coverChanged=false;
+            float extension=0;
             elevatedCount=0;
             foreach (var lamp in inspection) Active(lamp, map.Open(0));
             for (int i = 0; i < crossings.Length; i++)
@@ -693,7 +689,10 @@ namespace Crossing
                 // the known open decks can share the upper level.
                 int lane = ValleyFall.Deck.Lane(map, i, site, v);
                 var deck = ValleyFall.Deck.Survey(map, i, site, lane);
-                if (open && deck.Origin.y>0) elevatedDecks[elevatedCount++]=(deck,lane*.001f);
+                // The inclined deck and each surviving approach have their
+                // own analytic support and ray tests on the viewer's map.
+                if (i==RidgeMap.Upstream) extension=deck.Extension;
+                else if (open && deck.Origin.y>0) elevatedDecks[elevatedCount++]=(deck,lane*.001f);
                 int bank = 0;
                 Side faction = default;
                 float progress = 0;
@@ -708,7 +707,7 @@ namespace Crossing
                         foreach (var actor in v.Units)
                         {
                             if (actor.Id != site.Builder || actor.Seat != site.Side || !RidgeBridgePermit.Builder(actor.Kind)) continue;
-                            bank = actor.X < RidgeLayout.OriginX ? -1 : 1;
+                            bank = actor.X < map.SpanX(i) ? -1 : 1;
                             faction = v.FactionOf(site.Side);
                             if (own) progress = 1 - (float)site.Left / site.Total;
                             break;
@@ -718,12 +717,12 @@ namespace Crossing
                 bool ends = site.Built || bank!=0;
                 // A new deck can touch either civil alignment's outer steel.
                 // Keep the trolley within its own service strip on that map.
-                float serviceOffset = deck.ServiceOffset(map, i, lane);
+                float serviceOffset = deck.ServiceOffset(lane);
                 // Unity's approximate Quaternion equality misses small
                 // endpoint edits that leave the midpoint unchanged.
-                var pose = (open, bank, faction, progress, deck.Origin.z, deck.Origin.y, ends,
-                    lane, deck.Rotation.y, deck.FieldShoes, serviceOffset);
-                if (shown[i] is { } old && old == pose) continue;
+                var pose = (open, bank, faction, progress, deck.Origin, ends,
+                    lane, deck.Rotation, deck.Scale, deck.FieldShoes, serviceOffset, deck.Extension);
+                if (shown[i] is { } old && old.Equals(pose)) continue;
                 coverChanged=true;
                 shown[i] = pose;
                 StageService(i, deck, bank, faction, progress, serviceOffset);
@@ -735,6 +734,7 @@ namespace Crossing
                 {
                     Vector3 p = ValleyCollapse.Center(j);
                     bool show = open || ends && Mathf.Abs(p.x)>=gap;
+                    float hinge = 0;
                     Quaternion rotation = Quaternion.identity;
                     if (!show && bank != 0)
                     {
@@ -743,8 +743,7 @@ namespace Crossing
                             // Lift the replacement leaf from the working end.
                             // Its far shoe stays clear until the server opens it.
                             rotation = Quaternion.AngleAxis(-bank * Mathf.Lerp(77, 60, progress), Vector3.forward);
-                            Vector3 hinge = Vector3.right * (bank * gap);
-                            p += hinge - rotation * hinge;
+                            hinge=bank*gap;
                             show = true;
                         }
                         else show = ValleyCollapse.Laid(j, bank, progress);
@@ -752,8 +751,8 @@ namespace Crossing
                     var part = parts[j];
                     if (show)
                     {
-                        var seated = deck.Place(new Pose(p, rotation));
-                        if (i>=2 && !part.localScale.Equals(deck.Scale)) part.localScale=deck.Scale;
+                        var seated = deck.Seat(p,rotation,hinge);
+                        if (!part.localScale.Equals(deck.Scale)) part.localScale=deck.Scale;
                         if (!part.localPosition.Equals(seated.position) || !part.localRotation.Equals(seated.rotation))
                             part.SetLocalPositionAndRotation(seated.position, seated.rotation);
                     }
@@ -763,7 +762,8 @@ namespace Crossing
             if(coverChanged)
             {
                 shelter!.Begin();
-                foreach(var parts in crossings) shelter.Gather(parts);
+                for(int i=0;i<crossings.Length;i++)
+                    shelter.Gather(crossings[i],i==RidgeMap.Upstream ? extension : 0);
                 shelter.Publish();
             }
         }
@@ -975,6 +975,18 @@ namespace Crossing
                 }
             }
             DrawWatershed(next);
+            // A remembered breach changes only the five live centre bays.
+            // Batch the rest once, even if the first report already has two
+            // surviving halves. Their cut ends are not additional landings.
+            void FixedSteel(string label, RidgeMap.TidalSpan crossing)
+            {
+                var span=Draw(label,ValleyWorks.Tributary(next,crossing),fieldWorks);
+                span.gameObject.layer=8;
+                northTiles.Add(span);
+            }
+            FixedSteel("Upstream | approaches and tied arches",next.UpstreamDeck);
+            foreach(ref readonly var crossing in next.TidalSpans)
+                if(!next.UpstreamSection(crossing)) FixedSteel("Tributary span",crossing);
             foreach (int side in new[]{-1,1})
             {
                 var line=Draw("Upland feeder",ValleyTerrain.UtilityLines(next,side),fieldWorks,false);
@@ -1114,6 +1126,7 @@ namespace Crossing
             {
                 int sx=RidgeLayout.OriginX+Mathf.RoundToInt(x*1000);
                 int sy=shelfMap.MainY-Mathf.RoundToInt(z*1000);
+                if ((chart ?? shelfMap).TidalSupport(sx,sy,out int height)) return height*.001f;
                 if (OnSeaChart(coast,sx,sy))
                     return coast.Grade(sx,sy)*.001f;
             }
@@ -1199,6 +1212,22 @@ namespace Crossing
         public Vector3 Ground(Ray ray)
         {
             float distance=GroundLimit(ray,shelfMap,riverEnd);
+            // The dry bank collider can be closer. Give it the nearest
+            // inclined public deck as a limit instead of the channel floor.
+            if(shelfMap!=null && ray.direction.y<-.001f)
+            {
+                double x=RidgeLayout.OriginX+1000d*ray.origin.x,y=shelfMap.MainY-1000d*ray.origin.z;
+                double dx=1000d*ray.direction.x,dy=-1000d*ray.direction.z;
+                double nearest=double.PositiveInfinity;
+                foreach(ref readonly var span in (chart ?? shelfMap).TidalSpans)
+                {
+                    double h=span.Elevation(x,y),approach=span.Elevation(x+dx,y+dy)-h-1000d*ray.direction.y;
+                    if(approach<=0) continue;
+                    double at=(1000d*ray.origin.y-h)/approach;
+                    if(at>=0 && at<nearest && span.Contains(x+at*dx,y+at*dy)) nearest=at;
+                }
+                if(nearest<double.PositiveInfinity) distance=(float)nearest;
+            }
             foreach (var ridge in ridges)
                 if (ridge.surface.Raycast(ray, out RaycastHit hit, distance)) distance = hit.distance;
             for(int i=0;ray.direction.y<-.001f && i<elevatedCount;i++)
@@ -1389,7 +1418,6 @@ namespace Crossing
             foreach(var key in publicWorks.GetComponentsInChildren<Light>(true))
                 if(key.shadows==LightShadows.Soft && key.name==RidgeMarketLighting.Centre)
                     shopLights.Add((key,basin.InverseTransformPoint(key.transform.position)));
-            fieldStone.SetFloat("_BypassZ", layout.BypassZ);
             BindGround(layout);
             // All potential loading aprons are physical neutral surfaces.
             // Their appearance and their picking mask must not reveal occupancy.
@@ -1434,7 +1462,9 @@ namespace Crossing
                 RidgeFeature.GroveIndex(id),wood,variant),basin);
             group.Add(wood,basin,fieldWorks);
             group.Damage(forkTrees[id]?.Loss ?? 0);
+            group.ObserveCuts(chart);
             forkTrees[id]=group;
+            slash?.Forget();
             return true;
         }
 
@@ -1519,6 +1549,7 @@ namespace Crossing
                     return;
                 }
                 var layout=state?.Layout ?? RidgeMap.Reference;
+                slash?.Forget();
                 bool rebuild=NeedsShelf(shelfMap,layout,chart==null,state!=null);
                 if(rebuild)
                 {
@@ -1639,6 +1670,7 @@ namespace Crossing
                 standing[i]=show;
                 if (RidgeFeature.IsGrove(i) && forkTrees[i] is RidgePlanting lot)
                 {
+                    lot.ObserveCuts(state.Layout);
                     float lost=i<state.Features.Length
                         ? 1-state.Features[i].Health/(float)RidgeFeature.Strength(state.Config,i) : 0;
                     lot.Damage(Mathf.Max(lost,cutting[i]));
@@ -1705,6 +1737,9 @@ namespace Crossing
 
         internal void FrameShops(RidgePlanting.Submissions plants,float seconds,float foliage,RidgeShroud.Ground masked)
         {
+            if(chart!=null && (chart.ClearedMask!=0 || !chart.CutPatches.IsEmpty))
+                (slash??=new ReportedSlash()).Bind(this,chart,plants.Eye,masked);
+            else slash?.Forget();
             foreach (var home in homes) RidgeSettlements.DrawHome(home,plants,seconds);
             // Standing and damage already use this observer's last report.
             // Filter individual crowns too, except for a currently reported
@@ -1716,6 +1751,223 @@ namespace Crossing
             DrawRooted(plants,masked,northTrees);
             plants.Add(uplandForest,foliage);
             PrepareShopShadows(plants.Eye);
+        }
+
+        private ReportedSlash? slash;
+
+        // A single viewer-only, non-colliding detail mesh. Keep the public
+        // landscape and the cube immutable. Do not spend per-frame work
+        // rebuilding the terrain, or retain a shroud or report between views.
+        private sealed class ReportedSlash
+        {
+            private readonly List<(Vector3 Foot,Vector3 End,Vector3 Up,float Height,int Key,float Range)> marks=new();
+            private readonly HashSet<(int,int)> sampled=new();
+            private readonly List<int> shown=new(),next=new();
+            private Transform? part;
+            private object? cuts;
+            private ulong lots;
+            private int inland,coast;
+            private Vector3 origin;
+
+            internal void Forget()
+            {
+                if(part!=null) Active(part,false);
+                cuts=null;
+                marks.Clear();
+                shown.Clear();
+                next.Clear();
+                sampled.Clear();
+            }
+
+            internal void Bind(ValleyScene scene,RidgeMap map,Vector3 eye,RidgeShroud.Ground ground)
+            {
+                if(!scene.basin.localToWorldMatrix.isIdentity ||
+                   ground.View!=null && !ReferenceEquals(ground.View.Layout,map))
+                {
+                    Forget();
+                    return;
+                }
+                int north=scene.northTrees?.StemRevision ?? 0,shore=scene.waterfront?.StemRevision ?? 0;
+                bool changed=!ReferenceEquals(cuts,map.CutIdentity) || lots!=map.ClearedMask ||
+                    north!=inland || shore!=coast || (origin-eye).sqrMagnitude>12*12;
+                if(changed)
+                {
+                    Forget();
+                    origin=eye;
+                    Collect(scene,map);
+                    cuts=map.CutIdentity;
+                    lots=map.ClearedMask;
+                    inland=north;
+                    coast=shore;
+                }
+                if(!changed && !ground.Changed && ground.Roots.Active) return;
+
+                // Only complete pieces, never a partial stump at a page
+                // boundary. One close stump costs at most 330 vertices,
+                // a complete windrow at most 364. Both fit in 384.
+                next.Clear();
+                int left=ushort.MaxValue;
+                for(int i=0;i<marks.Count;i++)
+                {
+                    var mark=marks[i];
+                    var root=Matrix4x4.Translate(mark.Foot);
+                    if(ground.Roots.HiddenRoot(root)) continue;
+                    if(mark.Height==0 && (ground.Roots.HiddenRoot(Matrix4x4.Translate(mark.End)) ||
+                        ground.Roots.HiddenRoot(Matrix4x4.Translate((mark.End+mark.Foot)*.5f)))) continue;
+                    int cost=mark.Range<38*38 ? 384 : mark.Height>0 ? 56 : 168;
+                    if(left<cost) continue;
+                    left-=cost;
+                    next.Add(i);
+                }
+                if(!changed && next.Count==shown.Count)
+                {
+                    int n=0;
+                    while(n<next.Count && next[n]==shown[n]) n++;
+                    if(n==next.Count) return;
+                }
+                if(part!=null) Active(part,false);
+                var surface=new ValleyMesh();
+                foreach(int i in next)
+                {
+                    var mark=marks[i];
+                    bool near=mark.Range<38*38;
+                    if(mark.Height>0)
+                        ValleyTerrain.Slash.Stump(surface,mark.Foot,mark.Up,mark.End-mark.Foot,mark.Height,mark.Key,near);
+                    else
+                        ValleyTerrain.Slash.Windrow(surface,mark.Foot,mark.End,mark.Up,mark.Key,(mark.Key&3)!=0,near);
+                }
+                if(surface.VertexCount>ushort.MaxValue)
+                    throw new InvalidOperationException("Cleared timber exceeded its detail page.");
+                if(surface.HasFaces)
+                {
+                    if(part==null)
+                    {
+                        var mesh=surface.Bake("Cleared timber",true);
+                        part=scene.Draw("Cleared timber",mesh,scene.fieldWorks,true);
+                        part.gameObject.layer=8;
+                    }
+                    else
+                    {
+                        var mesh=part.GetComponent<MeshFilter>().sharedMesh;
+                        mesh.Clear();
+                        surface.Upload(mesh,true);
+                        Active(part,true);
+                    }
+                }
+                shown.Clear();
+                shown.AddRange(next);
+            }
+
+            private void Collect(ValleyScene scene,RidgeMap map)
+            {
+                // Detail range is for the sub-metre wood only. Large-scale
+                // loss of the actual stand does not depend on this page.
+                const int reach=156;
+                Rect area=Rect.MinMaxRect(origin.x-reach,origin.z-reach,origin.x+reach,origin.z+reach);
+                int lot=-1;
+                void Take(Vector3 foot,float height)
+                {
+                    float d=(foot-origin).sqrMagnitude;
+                    if(d>reach*reach || height<.7f) return;
+                    var (x,y)=Point(map,foot);
+                    if(!sampled.Add((x,y))) return;
+                    Place(scene,map,foot,height,lot,d);
+                }
+                scene.northTrees?.FormerStems(map,false,area,Take);
+                scene.waterfront?.FormerStems(map,area,Take);
+                for(int id=0;id<scene.forkTrees.Length;id++)
+                {
+                    if(!RidgeFeature.IsGrove(id) || scene.forkTrees[id] is not RidgePlanting trees) continue;
+                    bool whole=!scene.standing[id] && map.Cleared(id);
+                    lot=whole ? id : -1;
+                    trees.FormerStems(map,whole,area,Take);
+                }
+                // Sample the union of known, completed strips. Fixed world
+                // cells prevent duplicates where adjacent stations overlap.
+                // Neither the start point nor an unfinished extension is read.
+                const int step=1600;
+                var (cx,cy)=Point(map,origin);
+                foreach(var p in map.CutPatches)
+                {
+                    if(p.L>cx+reach*1000 || p.R<cx-reach*1000 ||
+                       p.T>cy+reach*1000 || p.B<cy-reach*1000) continue;
+                    for(int u=Mathf.CeilToInt(p.L/(float)step)*step;u<=p.R;u+=step)
+                    for(int v=Mathf.CeilToInt(p.T/(float)step)*step;v<=p.B;v+=step)
+                    {
+                        if(!sampled.Add((u,v))) continue;
+                        uint seed=ValleyTerrain.PlantMix(unchecked((uint)u),v);
+                        int x=u+(int)(seed%1101)-550,y=v+(int)((seed>>16)%1101)-550;
+                        if(!map.CutAt(x,y)) { x=u; y=v; }
+                        Vector3 foot=RidgeField.World(x,y,map.Station);
+                        foot.y=map.Grade(x,y)*.001f;
+                        float d=(foot-origin).sqrMagnitude;
+                        if(d<=reach*reach) Place(scene,map,foot,0,-1,d);
+                    }
+                }
+                marks.Sort((a,b)=>{
+                    // Favour the felled wood slightly, without losing
+                    // nearby slash to distant trunks on long clearings.
+                    int r=(a.Range*(a.Height>0 ? .72f : 1)).CompareTo(b.Range*(b.Height>0 ? .72f : 1));
+                    if(r!=0) return r;
+                    r=a.Foot.x.CompareTo(b.Foot.x);
+                    return r!=0 ? r : a.Foot.z.CompareTo(b.Foot.z);
+                });
+            }
+
+            private static (int X,int Y) Point(RidgeMap map,Vector3 p) =>
+                (RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),map.MainY-Mathf.RoundToInt(p.z*1000));
+
+            private void Place(ValleyScene scene,RidgeMap map,Vector3 root,float height,int lot,float range)
+            {
+                var (x,y)=Point(map,root);
+                bool Support(int a,int b)
+                {
+                    if(!map.Contains(a,b) || map.RiverWet(a,b) || map.Grade(a,b)<=RidgeCoast.Water) return false;
+                    if(map.CutAt(a,b)) return true;
+                    if(lot<0 || !map.Cleared(lot)) return false;
+                    foreach(var q in map.GroveBodies(RidgeFeature.Bank(lot),RidgeFeature.GroveIndex(lot)))
+                        if(Math.Abs(a-q.X)<=q.Width && Math.Abs(b-q.Y)<=q.Depth) return true;
+                    return false;
+                }
+                if(!Support(x,y)) return;
+                var up=ValleyTerrain.StandUp(map,x,y,250);
+                if(up.y<.69f) return;
+                root.y=map.Grade(x,y)*.001f;
+                if(scene.northTrees?.OnFooting(root)==true) return;
+                int key=unchecked((int)ValleyTerrain.PlantMix((uint)x,y));
+                // Follow the observed lip, never the direction of an
+                // unseen worker or the next point in a crew's order.
+                int In(int a,int b)=>Support(a,b) ? 1 : 0;
+                int dx=In(x+960,y)-In(x-960,y),dz=In(x,y-960)-In(x,y+960);
+                float angle=dx==0 && dz==0 ? (key&255)*(2*Mathf.PI/256) :
+                    Mathf.Atan2(-dx,dz)+(key<0 ? Mathf.PI : 0)+(key%67)*.005f;
+                var fall=new Vector3(Mathf.Cos(angle),0,Mathf.Sin(angle));
+                if(height>0)
+                {
+                    marks.Add((root,root+fall,up,height,key,range));
+                    // A completed woodlot has no lane stations. Let
+                    // individual boles leave a loose fan of their own.
+                    if(lot<0 || height<1.5f) return;
+                    root+=fall*Mathf.Clamp(.041f*height,.28f,.68f);
+                    var (tx,ty)=Point(map,root);
+                    if(!Support(tx,ty)) return;
+                    root.y=map.Grade(tx,ty)*.001f;
+                    if(scene.northTrees?.OnFooting(root)==true) return;
+                }
+                float length=.68f+.82f*((key>>8)&255)/255;
+                var end=root+fall*length;
+                var (u,v)=Point(map,end);
+                if(!Support(u,v)) return;
+                end.y=map.Grade(u,v)*.001f;
+                if(scene.northTrees?.OnFooting(end)==true) return;
+                var mid=(root+end)*.5f;
+                var (a,b)=Point(map,mid);
+                if(!Support(a,b) || scene.northTrees?.OnFooting(mid)==true ||
+                    Mathf.Abs(map.Grade(a,b)*.001f-mid.y)>.048f) return;
+                var support=ValleyTerrain.StandUp(map,a,b,250);
+                if(support.y<.71f) return;
+                marks.Add((root,end,support,0,key,range));
+            }
         }
 
         internal void PrepareShopShadows(Vector3 eye) =>

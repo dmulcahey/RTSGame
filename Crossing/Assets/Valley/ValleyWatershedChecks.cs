@@ -11,7 +11,7 @@ namespace Crossing
         // Null-device geometry control for the Foothills producer. A signed
         // edge inventory catches unstitched T-junctions and reversed faces
         // without assuming any particular diagonal in the reduced mesh.
-        public static void CheckWatershedLod()
+        public static void CheckWatershedLod(RidgeMap map)
         {
             if(!Application.isBatchMode || Application.isPlaying ||
                SystemInfo.graphicsDeviceType!=UnityEngine.Rendering.GraphicsDeviceType.Null)
@@ -96,31 +96,25 @@ namespace Crossing
             catch(InvalidOperationException) { refused=true; }
             Need(refused,"accepted a duplicate cell");
 
-            // Use the same public production constructor as the parcel
-            // controls. Report candidate geometry only, never GPU timings.
-            foreach(bool compact in new[]{false,true})
+            int tiles=0,changed=0;
+            long fine=0,distant=0,added=0;
+            foreach(var tile in ValleyTerrain.Hinterland(map))
             {
-                var map=RidgeMap.Generate(68231,compact).WithSites(Array.Empty<RidgeSite>());
-                int tiles=0,changed=0;
-                long fine=0,distant=0,added=0;
-                foreach(var tile in ValleyTerrain.Hinterland(map))
-                {
-                    tiles++;
-                    var full=tile.Stone;
-                    int before=full.IndexCount;
-                    var far=full.DistantWatershed();
-                    Need(full.IndexCount==before,"mutated the full picking mesh");
-                    fine+=before/3;
-                    distant+=(far?.IndexCount ?? before)/3;
-                    if(far==null)continue;
-                    changed++;
-                    added+=(long)far.VertexCount*SurfaceStride+
-                        (long)far.IndexCount*(far.VertexCount>ushort.MaxValue ? sizeof(int) : sizeof(ushort));
-                }
-                Need(changed>0 && distant<fine,"current generator did not produce a reduced terrain tile");
-                Debug.Log($"WATERSHED compact={compact} tiles={tiles} reduced={changed} nearTriangles={fine} "+
-                    $"farTriangles={distant} extraStreamBytes={added}");
+                tiles++;
+                var full=tile.Stone;
+                int before=full.IndexCount;
+                var far=full.DistantWatershed();
+                Need(full.IndexCount==before,"mutated the full picking mesh");
+                fine+=before/3;
+                distant+=(far?.IndexCount ?? before)/3;
+                if(far==null)continue;
+                changed++;
+                added+=(long)far.VertexCount*SurfaceStride+
+                    (long)far.IndexCount*(far.VertexCount>ushort.MaxValue ? sizeof(int) : sizeof(ushort));
             }
+            Need(changed>0 && distant<fine,"current generator did not produce a reduced terrain tile");
+            Debug.Log($"WATERSHED survey={map.Code} tiles={tiles} reduced={changed} nearTriangles={fine} "+
+                $"farTriangles={distant} extraStreamBytes={added}");
         }
     }
 }

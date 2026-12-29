@@ -3,6 +3,9 @@ using System;
 using System.Collections.Generic;
 using UnityEngine;
 using static Crossing.FieldHud;
+using RouteChoice = Crossing.RidgeFormation.RouteChoice;
+using WoodlandTool = Crossing.RidgeOrders.WoodlandTool;
+using Subject = Crossing.RidgeSelection.Subject;
 
 namespace Crossing
 {
@@ -14,10 +17,374 @@ namespace Crossing
         private int woodWorker,woodChoice=-1,woodIndex,woodJob=-1;
         private RidgeFellOffer woodOffer;
 
+        private bool woodlandPage;
+        private RidgeOrders.WoodlandGroup? woodlandGroup;
+        private RidgeOrders.WoodlandPlan? woodlandPlan;
+        private long woodlandVersion;
+        private bool WoodlandOpen=>tacticsOpen && woodlandPage;
+        private bool ChoosingWoodland=>WoodlandOpen && woodlandPlan!=null;
+
+        private void ClearWoodland()
+        {
+            woodlandPage=false;
+            woodlandBearing=0;
+            woodlandGroup=null;
+            woodlandPlan=null;
+            woodlandVersion++;
+        }
+
+        private void SetWoodlandPlan(RidgeOrders.WoodlandPlan? plan)
+        {
+            woodlandPlan=plan;
+            woodlandVersion++;
+            dragging=false;
+            painted=Sheet.None;
+            ui.Blur();
+        }
+
+        private void PreviewWoodlot(DuelView v,RidgeOrders.Order order)
+        {
+            if(!CanCommand || view!=v || !order.Allowed || order.Target.What!=Subject.Grove) return;
+            if(!tacticsOpen) ToggleTactics();
+            woodlandPage=true;
+            woodlandGroup=new RidgeOrders.WoodlandGroup(v,selected);
+            SetWoodlandPlan(new RidgeOrders.WoodlandPlan(woodlandGroup,WoodlandTool.Woodlot,order.Flags,lot:order));
+        }
+
+        private string WoodlandInstruction()
+        {
+            if(woodlandPlan is not { } p) return "";
+            if(p.Tool==WoodlandTool.Woodlot) return "Check the crew and site before clearing the entire woodlot.";
+            if(p.Marked && p.Tool==WoodlandTool.Lane)
+                return p.Allowed ? "Mark a new start to redraw, or confirm the cut." :
+                    "Adjust the width or mark a new start to redraw.";
+            if(p.Marked) return "Select a new destination, or confirm the route.";
+            return p.Tool==WoodlandTool.March ? "Mark a destination on land." :
+                p.Start.What==Subject.None ? "Mark the start of the lane." : "Mark the far end of the lane.";
+        }
+
+        private bool WoodlandTarget(DuelView v,Vector2 pixel,bool blocked,bool chord)
+        {
+            if(!ChoosingWoodland || woodlandPlan is not { } p) return false;
+            if(blocked) return true;
+            if(TargetRight) { SetWoodlandPlan(null); return true; }
+            if(!TargetLeft && (chord || !keyboardAim || !ConfirmPoint)) return true;
+            if(ridge==null || ridge.InputReport(v)==null || !p.Group.Matches(v,selected))
+            {
+                SetWoodlandPlan(null);
+                Notice("Selection changed. Mark the order again.");
+                return true;
+            }
+            if(p.Tool==WoodlandTool.Woodlot) { Notice(WoodlandInstruction()); return true; }
+            var point=RidgeSelection.SiteAt(ridge,pixel);
+            if(point.What!=Subject.Ground) { Notice("Choose a point on the terrain."); return true; }
+            p.Mark(point);
+            painted=Sheet.None;
+            return true;
+        }
+
+        // Only draw the seat's reported course or the two requested cut
+        // margins. Neither is a reservation or a promise of safe passage.
+        private void DrawWoodlandPreview(DuelView v)
+        {
+            if(woodlandPlan is not { } p || !p.Group.Matches(v,selected) || ridge is not { } scene) return;
+            p.Quote(v,selected);
+            var lens=scene.Lens;
+            void Dot(int x,int y,Color color)
+            {
+                if(!v.Layout.Contains(x,y) || !ui.Project(lens,scene.Ground(x,y),out var point) ||
+                    !ridgePins.OnField(Center(point,10))) return;
+                ui.Fill(Center(point,10),Ink);
+                ui.Fill(Center(point,6),color);
+            }
+            void Stroke(int x,int y,int xx,int yy,Color color)
+            {
+                if(v.Layout.Contains(x,y) && v.Layout.Contains(xx,yy))
+                    DrawSiteStroke(lens.WorldToScreenPoint(scene.Ground(x,y)),
+                        lens.WorldToScreenPoint(scene.Ground(xx,yy)),lens.nearClipPlane,color);
+            }
+            if(p.Start.What!=Subject.None) Dot(p.Start.X,p.Start.Y,Mint);
+            if(!p.Marked) return;
+            var end=p.End;
+            var tint=p.Allowed ? Mint : Amber;
+            if(p.Tool==WoodlandTool.Woodlot)
+            {
+                if(RidgeFelling.Visible(v,end.Id)) DrawWoodlot(scene,v.Layout,end.Id,tint);
+                return;
+            }
+            if(p.Tool==WoodlandTool.Lane)
+            {
+                int x=p.Start.X,y=p.Start.Y;
+                float dx=end.X-x,dy=end.Y-y;
+                float scale=p.Width*.5f/Mathf.Max(1,Mathf.Sqrt(dx*dx+dy*dy));
+                int ox=Mathf.RoundToInt(-dy*scale),oy=Mathf.RoundToInt(dx*scale);
+                if(p.Allowed && p.Lane.Exposed) tint=Amber;
+                Stroke(x-ox,y-oy,end.X-ox,end.Y-oy,tint);
+                Stroke(x+ox,y+oy,end.X+ox,end.Y+oy,tint);
+                Stroke(x-ox,y-oy,x+ox,y+oy,tint);
+                Stroke(end.X-ox,end.Y-oy,end.X+ox,end.Y+oy,tint);
+                if(p.Allowed) Dot(p.Lane.X,p.Lane.Y,White);
+            }
+            else if(p.Allowed)
+            {
+                var path=p.March.Path;
+                for(int i=1;i<path.Count;i++)
+                    Stroke(path[i-1].X,path[i-1].Y,path[i].X,path[i].Y,Mint);
+                foreach(var gap in p.March.Gaps) Stroke(gap.From.X,gap.From.Y,gap.To.X,gap.To.Y,Amber);
+            }
+            Dot(end.X,end.Y,tint);
+        }
+
+        internal static string WoodlandExposure(Contact u,RidgeMap.Canopy cover)
+        {
+            string cause=u.Jamming ? "Broadcasting reveals your bearing" :
+                u.FiringAt>0 ? "Firing can disclose your position" :
+                u.Concealed ? "Concealed scout · close detection still works" :
+                u.State==Work.Fell ? "Cutting can give away your bearing" :
+                u.State==Work.Move ? "Moving · engines may be heard" :
+                cover==RidgeMap.Canopy.Open ? "Open to overhead observation" :
+                "Canopy limits sight but does not guarantee concealment";
+            return $"#{u.Id}   ·   {cause}";
+        }
+
+        // Bearings are uncertain reports, never contact locations or aim
+        // points. Text and focus traversal expose every sector even on mute.
+        private int woodlandBearing,woodlandListener;
+        internal static string WoodlandCue(DuelView v,HashSet<int> ids,int index,out int count)
+        {
+            count=0;
+            ForestCue current=default;
+            foreach(var cue in v.ForestCues)
+            {
+                if(!ids.Contains(cue.Observer) || RidgeSelection.Find(v,cue.Observer) is not { } observer ||
+                    observer.Seat!=v.Seat) continue;
+                if(count==0 || index==count) current=cue;
+                count++;
+            }
+            if(count==0) return "";
+            string kind=current.Kind switch
+            {
+                ForestCueKind.Scan=>"Scan signal",ForestCueKind.Return=>"Scan return",
+                ForestCueKind.Engine=>"Engine",_=>"Cutting"
+            };
+            return $"#{current.Observer}   ·   {kind}   ·   {current.Bearing}   ·   "+
+                (current.Focused ? "Narrow sector" : "Broad sector");
+        }
+
+        private void BearingRow(DuelView v,int y,int listener)
+        {
+            if(woodlandListener!=listener) { woodlandBearing=0; woodlandListener=listener; }
+            string cue=WoodlandCue(v,selected,woodlandBearing,out int count);
+            if(woodlandBearing>=count) woodlandBearing=0;
+            ui.Fit(new Rect(31,y,count>1 ? 376 : 533,24),count==0 ? "No bearings reported." : cue,
+                16,count==0 ? Quiet : Amber);
+            if(count<=1) return;
+            int index=woodlandBearing;
+            long version=woodlandVersion;
+            ui.Button(new Rect(413,y-3,151,29),$"Next   {index+1}/{count}",()=>
+            {
+                if(CanCommand && tacticsOpen && version==woodlandVersion && woodlandListener==listener)
+                    woodlandBearing=(index+1)%count;
+            },size:15,binding:new HudTarget(listener,index,version,count));
+        }
+
+        // A width is an estimate until the seat has checked the marked
+        // approach and turns. A worker quote never promises group passage.
+        internal static string LaneScope(DuelView v,RidgeOrders.WoodlandPlan p)
+        {
+            string width=$"{p.Width*.001f:0.###} m wide";
+            if(!p.Marked) return width+"   ·   Mark both ends to check clearance.";
+            if(p.CrewOnly) return $"{width}   ·   Worker #{p.Worker} only. Group fit unchecked.";
+            if(p.Lane.BlockedCount>0)
+            {
+                int id=p.Lane.FirstBlockedId;
+                var unit=RidgeSelection.Find(v,id);
+                if(unit==null || !RidgeSelection.CanSelect(v,unit) || unit.Kind!=p.Lane.FirstBlockedKind)
+                    return "Selection changed. Check the group again.";
+                string name=RidgeDesigns.Name(v.FactionOf(unit.Seat),unit.Kind);
+                return $"{width}   ·   {p.Lane.BlockedCount} blocked   ·   {name} #{id}";
+            }
+            return width+(p.Allowed ? "   ·   Land units fit on known ground." : "");
+        }
+
+        private void WoodlandPanel(DuelView v)
+        {
+            if(woodlandGroup==null || !woodlandGroup.Matches(v,selected) ||
+                woodlandPlan==null && woodlandGroup.Cutter!=RidgeOrders.WoodlandGroup.ChooseWorker(v,selected))
+            {
+                if(woodlandPlan!=null) Notice("Selection changed. Mark the order again.");
+                woodlandGroup=new RidgeOrders.WoodlandGroup(v,selected);
+                woodlandBearing=0;
+                woodlandPlan=null;
+                woodlandVersion++;
+            }
+            var group=woodlandGroup;
+            var plan=woodlandPlan;
+            plan?.Quote(v,selected);
+            int revision=plan?.Revision??0;
+            long version=woodlandVersion;
+            bool Current()=>CanCommand && WoodlandOpen && CurrentSheet()==Sheet.Command && view!=null &&
+                version==woodlandVersion && group.Matches(view,selected) && (plan?.Revision??0)==revision;
+            void Row(int y,string text,Color color,bool bold=false)=>
+                ui.Fit(new Rect(31,y,533,24),text,16,color,bold);
+            void Button(int x,int y,int w,string text,Action action,bool enabled=true,bool active=false)
+            {
+                ui.Button(new Rect(x,y,w,33),text,()=>
+                {
+                    if(!Current()) { Notice("Check the current selection and order."); return; }
+                    action();
+                },enabled:enabled,active:active,size:15,
+                    binding:new HudTarget(version,x,plan?.Worker??0,y,revision,guarded:action));
+            }
+
+            int open=0,patchy=0,dense=0,armed=0,held=0;
+            Contact? single=null;
+            RidgeMap.Canopy overhead=default;
+            foreach(int id in selected)
+            {
+                var u=RidgeSelection.Find(v,id);
+                if(u==null || !RidgeSelection.CanSelect(v,u) || u.BuildTicks!=0) continue;
+                if(u.Seat==v.Seat && RidgeStanding.Armed(u.Kind))
+                {
+                    armed++;
+                    if(u.Fire==FirePolicy.Hold) held++;
+                }
+                if(!RidgeStats.Mobile(u.Kind) || RidgeStats.Marine(u.Kind)) continue;
+                single=u;
+                overhead=v.Layout.Overhead(u.X,u.Y);
+                if(overhead==RidgeMap.Canopy.Open) open++;
+                else if(overhead==RidgeMap.Canopy.Patchy) patchy++;
+                else dense++;
+            }
+            int total=open+patchy+dense;
+            ui.Fit(new Rect(31,168,353,28),$"Woodland   ·   {total} on land",18,White,true);
+            Button(392,166,172,"Unit orders",()=> { ClearWoodland(); painted=Sheet.None; });
+            Row(202,$"Overhead   ·   {dense} continuous    {patchy} patchy    {open} open",open>0 ? Amber : Mint,true);
+            Row(226,total==1 ? WoodlandExposure(single!,overhead) :
+                "Select one to inspect. Cover does not mean unseen.",White);
+            BearingRow(v,250,0);
+            Button(31,279,255,$"Hold fire   {held}/{armed}",()=>SetPolicy(Maneuver.Stance,(int)FirePolicy.Hold,true),
+                armed>held,held>0 && held==armed);
+            Button(294,279,270,"Fire at will",()=>SetPolicy(Maneuver.Stance,(int)FirePolicy.Free,true),armed>0);
+            Row(314,"Hold stops automatic fire. Ordered attacks still fire.",Quiet);
+            void Begin(WoodlandTool tool)
+            {
+                var now=view!;
+                int width=tool==WoodlandTool.Lane ? RidgeFelling.GroupWidth(now,selected) : 0;
+                if(tool==WoodlandTool.Lane && width==0) { Notice("Select ground units to fit the cut."); return; }
+                var flags=tool==WoodlandTool.March ? IntentFlags(Maneuver.March,FieldGesture.Context) : OrderFlags.None;
+                SetWoodlandPlan(new RidgeOrders.WoodlandPlan(group,tool,flags,width));
+            }
+            bool ready=group.Cutter>0 && RidgeSelection.Find(v,group.Cutter) is { } worker && RidgeFelling.Ready(worker);
+            Button(31,342,255,"Plan route",()=>Begin(WoodlandTool.March),total>0,plan?.Tool==WoodlandTool.March);
+            Button(294,342,270,ready ? $"Cut lane   ·   #{group.Cutter}" : "Cut lane",()=>Begin(WoodlandTool.Lane),
+                ready,plan?.Tool==WoodlandTool.Lane);
+
+            if(plan==null)
+            {
+                Row(388,"Plan a route to compare speed, cover and scout options.",White,true);
+                Row(419,ready ? "Mark both ends to check group clearance and turns." :
+                    "Select an empty worker with the group to cut a lane.",Quiet);
+                Row(450,"Right-click a visible woodlot to review clearing it all.",Quiet);
+                Row(484,"Marking ground alone never sends an order.",Mint);
+                Row(534,$"{Shortcut(RidgeKey.Browse)}   Browse actions      {Shortcut(RidgeKey.Cancel)}   Back",Quiet);
+                return;
+            }
+            var p=plan;
+            bool march=p.Tool==WoodlandTool.March, lane=p.Tool==WoodlandTool.Lane;
+            bool split=march && p.Route==RouteChoice.ScoutsAhead;
+            string submit=split ? "Send scouts only" : march ? "Confirm move" :
+                !lane ? "Clear whole woodlot" : p.CrewOnly ? "Confirm worker-only cut" : "Confirm cut";
+            if(march)
+            {
+                void Route(RouteChoice choice) { p.Route=choice; p.Invalidate(); painted=Sheet.None; }
+                Button(31,381,152,"Fastest",()=>Route(RouteChoice.Fastest),true,p.Route==RouteChoice.Fastest);
+                Button(190,381,156,"Covered",()=>Route(RouteChoice.Covered),true,p.Route==RouteChoice.Covered);
+                Button(353,381,211,"Preview scouts",()=>Route(RouteChoice.ScoutsAhead),
+                    p.Marked && p.March.CanScout,split);
+            }
+            if(lane)
+            {
+                int fit=p.FitWidth(v,selected);
+                void Resize(int mm)
+                {
+                    p.Resize(mm);
+                    painted=Sheet.None;
+                }
+                const int metre=1000;
+                bool valid=fit>=RidgeFelling.MinWidth && fit<=RidgeFelling.MaxWidth;
+                string label=!valid ? "Needed" : p.Marked ? "Fit group" : "Auto fit ~";
+                Button(31,381,251,$"{label} {fit*.001f:0.###} m",()=>Resize(0),valid,p.AutoFit && !p.CrewOnly && valid);
+                int smaller=Math.Max(RidgeFelling.MinWidth,p.Width-metre);
+                int larger=Math.Min(RidgeFelling.MaxWidth,p.Width+metre);
+                Button(289,381,133,smaller==p.Width-metre ? "−1 m" : "Minimum",()=>Resize(smaller),smaller<p.Width);
+                Button(429,381,135,larger==p.Width+metre ? "+1 m" : "Maximum",()=>Resize(larger),larger>p.Width);
+                Row(416,LaneScope(v,p),p.Marked && (!p.Allowed || p.CrewOnly) ? Amber : White);
+            }
+            if(!p.Marked)
+            {
+                Row(443,WoodlandInstruction(),White,true);
+                Row(471,$"Click the field or use {Shortcut(RidgeKey.Aim)} then {Shortcut(RidgeKey.Confirm)}.",Quiet);
+            }
+            else
+            {
+                if(!lane) Row(418,march ? $"{p.March.Moving} would move   ·   {selected.Count-p.March.Moving} unchanged" :
+                    "Remove the entire visible woodlot. Rock stays in place.",White);
+                if(!p.Allowed) Row(445,p.Reason,Amber,true);
+                else if(lane)
+                {
+                    var offer=p.Lane;
+                    Row(443,$"{offer.Length*.001f:0.#} m   ·   Travel ~{JobTime(offer.TravelTicks)}   ·   Cut {JobTime(offer.Ticks)}",White,true);
+                    Row(471,offer.Exposed ? "Exposed cut. Noise may give away your bearing." :
+                        "No known open crossing. Cutting can still be heard.",offer.Exposed ? Amber : Mint);
+                }
+                else
+                {
+                    Row(445,p.Reason,march && p.March.Exposed ? Amber : Mint,true);
+                    Row(471,split ? "Only scouts receive orders. Selection stays intact." :
+                        march ? "Amber marks uncovered sections of the known route." :
+                        "Cutting can give away the worker’s bearing.",Quiet);
+                }
+            }
+            if(lane && p.Marked && (p.CrewOnly || p.Lane.BlockedCount>0))
+            {
+                bool crew=p.CrewOnly;
+                Button(31,495,210,crew ? "Check group" : "Preview worker only",()=>
+                {
+                    p.CrewOnly=!crew;
+                    p.Invalidate();
+                    painted=Sheet.None;
+                });
+                ui.Fit(new Rect(251,499,313,24),planning ? "Orders checked on resume." :
+                    crew ? "No group movement ordered." : "Resize or redraw for the group.",16,Quiet);
+            }
+            else Row(497,!p.Marked ? "Nothing is sent until you confirm." :
+                planning ? "Orders will be checked on resume." :
+                lane && p.Allowed ? $"Worker #{p.Worker} cuts from the white mark. No group move." :
+                WoodlandInstruction(),Quiet);
+            Button(31,533,174,"Cancel",()=>SetWoodlandPlan(null));
+            Button(214,533,350,submit,()=>
+            {
+                var now=view!;
+                p.Quote(now,selected);
+                if(!p.Allowed || revision!=p.Revision)
+                { Notice("Conditions changed. Review the new estimate."); return; }
+                if(lane)
+                {
+                    if(!Send(p.Lane.Order)) return;
+                    Acknowledge((planning ? "Lane planned" : "Lane requested")+$"   ·   Worker #{p.Worker}   ·   {p.Width*.001f:0.###} m");
+                }
+                else if(!SubmitRidge(now,p.Request,p.Route)) return;
+                SetWoodlandPlan(null);
+            },p.Marked && p.Allowed);
+        }
+
         private void ToggleTactics()
         {
             if(!CanCommand) return;
             campusOpen=false;tacticsOpen=!tacticsOpen;
+            ClearWoodland();
+            woodlandPage=tacticsOpen && selected.Count>1;
             woodWorker=0;
             crossingsOpen=ordersOpen=utilitiesOpen=rosterOpen=clean=dragging=false;
             painted=Sheet.None;
@@ -44,8 +411,11 @@ namespace Crossing
         }
         private static bool TacticalValid(DuelView v,Contact u,Directive d)
         {
-            if(u.Seat!=v.Seat || u.Id!=d.Unit || u.Health<=0 || u.BuildTicks>0 ||
-                !RidgeStanding.Valid(d.Action,u.Id,d.X,d.Y)) return false;
+            if(u.Seat!=v.Seat || u.Id!=d.Unit || u.Health<=0 || u.BuildTicks>0) return false;
+            if(d.Action==Maneuver.ClearSite && (d.Flags&OrderFlags.Exact)!=0)
+                return RidgeFelling.LaneFrame(d) &&
+                    RidgeFelling.PreviewLane(v,u.Id,d.X,d.Y,d.X2,d.Y2,RidgeFelling.Width(d)).Allowed;
+            if(!RidgeStanding.Valid(d.Action,u.Id,d.X,d.Y)) return false;
             return d.Action switch
             {
                 Maneuver.Face=>u.Kind==Hull.Heavy && u.State==Work.Idle &&
@@ -84,14 +454,16 @@ namespace Crossing
         private void DrawFellingPreview(DuelView v)
         {
             woodlots.Clear();
-            if(!tacticsOpen || !CanCommand) return;
+            if(!tacticsOpen) { if(woodlandPage) ClearWoodland(); return; }
+            if(!CanCommand) return;
+            if(WoodlandOpen) { DrawWoodlandPreview(v); return; }
             var u=TacticalActor(v);
             if(u==null || u.Kind!=Hull.Worker) { woodWorker=0; return; }
             int job=u.State==Work.Fell ? u.AimSite : -1;
             if(woodWorker!=u.Id || job!=woodJob) woodChoice=job;
             woodWorker=u.Id;
             woodJob=job;
-            if(u.State==Work.Fell && !RidgeFelling.Visible(v,job)) return;
+            if(u.State==Work.Fell && (job<0 || !RidgeFelling.Visible(v,job))) return;
             for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
                 if(RidgeFelling.Visible(v,id))
                     woodlots.Add((RidgeOrders.GroveDistance2(v,u,id),id));
@@ -133,10 +505,17 @@ namespace Crossing
                 if(!SameCrew()) return;
                 var now=RidgeSelection.Find(view!,u.Id);
                 if(now!=null && now.State==Work.Fell && now.AimSite==u.AimSite &&
-                    Send(new Directive(Maneuver.Stop,u.Id))) Acknowledge($"Stop requested   ·   Worker #{u.Id}");
+                    (u.AimSite>=0 || now.TargetX==u.TargetX && now.TargetY==u.TargetY) && Send(new Directive(Maneuver.Stop,u.Id))) Acknowledge($"Stop requested   ·   Worker #{u.Id}");
             }
             ui.Fill(new Rect(31,414,533,1),Hair);
-            if(u.State==Work.Fell && !RidgeFelling.Visible(v,u.AimSite))
+            if(u.State==Work.Fell && u.AimSite<0)
+            {
+                Row(424,"Cutting a lane",White,true);
+                Row(456,u.WorkTicks>0 ? $"Working   ·   {JobTime(u.WorkTicks)} left" : "Approaching cut.",Mint);
+                ui.Button(new Rect(317,481,247,36),"Stop cutting",StopCut,size:15,
+                    binding:new HudTarget(u.Id,target:u.TargetX,state:u.TargetY));
+            }
+            else if(u.State==Work.Fell && !RidgeFelling.Visible(v,u.AimSite))
             {
                 Row(424,"Clearing order    ·    Woodlot out of sight",White,true);
                 Row(456,"Your worker still has the order. Scout the site to inspect it.",Quiet);
@@ -171,13 +550,21 @@ namespace Crossing
                     var body=RidgeSelection.NearestGroveBody(map,id,envelope.X,envelope.Y);
                     ridge?.CameraPath.SurveyFocus(body.X,body.Y);
                 },size:15,binding:new HudTarget(u.Id,target:id));
-                ui.Button(new Rect(317,481,247,36),active ? "Stop clearing" : "Clear woodlot",()=>
+                ui.Button(new Rect(317,481,247,36),active ? "Stop clearing" : "Review woodlot",()=>
                 {
                     if(!Current()) { Notice("Recheck the selected worker and woodlot."); return; }
                     if(active) StopCut();
-                    else FieldCommand(new Directive(Maneuver.ClearSite,u.Id,id));
+                    else
+                    {
+                        var now=view!;
+                        var lot=RidgeFeature.Woodlot(now.Layout,id);
+                        var body=RidgeSelection.NearestGroveBody(now.Layout,id,lot.X,lot.Y);
+                        var order=RidgeOrders.Fell(now,selected,new RidgeSelection.Target(Subject.Grove,id,body.X,body.Y));
+                        if(!order.Allowed) { Notice(order.Hint); return; }
+                        PreviewWoodlot(now,order.WithIntent(IntentFlags(order.Action,FieldGesture.Context)));
+                    }
                 },enabled:active || woodOffer.Allowed,active:active,size:15,binding:new HudTarget(u.Id,active ? 1 : 0,id));
-                Row(521,"Right-click a woodlot to clear it. Rock stays in place.",Quiet);
+                Row(521,"Right-click to review. Use Routes & cover for a lane.",Quiet);
             }
             Row(550,"O    Local resupply         U    Recover a wreck",Quiet);
         }
@@ -252,12 +639,18 @@ namespace Crossing
             string status=TacticsStatus(ui,sky,light,next,seconds);
             CommandTab(CommandTool.Tactics,Shortcut(RidgeKey.Tactics),"Tactics",ToggleTactics,tacticsOpen,status);
             if(!tacticsOpen) return;
-            var actor=TacticalActor(v);
             ui.Card(TacticsCard);
+            if(woodlandPage) { WoodlandPanel(v); return; }
+            var actor=TacticalActor(v);
             void Line(int y,string t,Color col,int size=16,bool strong=false,string compact="")=>
                 CommandLine(new Rect(31,y,536,26),t,size,col,strong,compact);
-            Line(170,$"{sky}   ·   {light}% sight    ·    downhill up to +{cfg.HighSight}%    ·    edge −{cfg.CoverGuard}%",White,16,true,
-                $"{sky} · {light}% sight · downhill up to +{cfg.HighSight}% · edge −{cfg.CoverGuard}%");
+            ui.Fit(new Rect(31,167,351,29),$"{sky} {light}% · downhill +{cfg.HighSight}% · edge −{cfg.CoverGuard}%",16,White,true);
+            ui.Button(new Rect(392,166,172,32),"Routes & cover",()=>
+            {
+                if(!CanCommand || !tacticsOpen) return;
+                woodlandPage=true;
+                painted=Sheet.None;
+            },size:15);
             string incoming=actor==null?"":IncomingText(v,actor);
             if(incoming.Length!=0) ui.Fit(new Rect(31,198,536,26),incoming,16,Amber,true);
             else Line(198, cfg.WeatherTicks==0?"Clear daylight fixed in Admin":
@@ -267,14 +660,14 @@ namespace Crossing
                 Line(248,"Select one mobile unit to give field orders.",White,18,true);
                 Line(295,"Heavy     Face its armour toward an approach.",Quiet);
                 Line(330,"Worker   Clear a visible woodlot or move ammunition.",Quiet);
-                Line(365,"Scout      Hide at a wooded edge, scan or jam.",Quiet);
+                Line(365,"Scout      Hide in cover, listen or scan and jam.",Quiet);
                 Line(400,"Gun         Strip a nearby screen or cut a civil relay.",Quiet);
                 Line(460,"Use U at a wreck to strip scrap or rebuild the chassis.",Mint,15);
                 return;
             }
             Contact u=actor;
             int actorId=u.Id;
-            int elevation=RidgeStats.Marine(u.Kind) ? RidgeCoast.Water : v.Layout.Grade(u.X,u.Y);
+            int elevation=RidgeStats.Marine(u.Kind) ? RidgeCoast.Water : v.Layout.SupportGrade(u.X,u.Y);
             Line(232,$"#{u.Id}    {RidgeTitle(u.Kind,v.Own)}   ·   {elevation/1000f:0.0} m elevation   ·   {RidgeAdvance.Sight(v,u)/1000f:0.#} m level sight",Mint,17,true);
             if(u.Kind is Hull.Skimmer or Hull.Ferry)
             {
@@ -337,11 +730,16 @@ namespace Crossing
             else if(u.Kind==Hull.Scout)
             {
                 var d=new Directive(Maneuver.Signal,u.Id,u.Jamming?0:1);
-                Line(267,u.Jamming?"Broadcasting   ·   concealment and scan offline":u.Concealed?"Hidden in cover unless detected":"Exposed   ·   stop near a wooded outcrop",White);
-                ui.Button(new Rect(31,301,298,39),u.Jamming?"Return to listening":"Jam opposing scans",()=>FieldCommand(d),
+                Line(267,u.Jamming?"Active scan + jam   ·   passive scan off":u.Concealed?"Concealed unless detected":"Stop in cover to conceal the scout.",White);
+                ui.Button(new Rect(31,301,298,39),u.Jamming?"Return to listening":"Active scan + jam",()=>FieldCommand(d),
                     active:u.Jamming,enabled:TacticalValid(v,u,d),binding:new HudTarget(u.Id,d.X));
                 Line(354,$"Close {cfg.CloseDetect/1000f:0.#} m   ·   scan {cfg.ScanRadius/1000f:0.#} m   ·   jam {cfg.JamRadius/1000f:0.#} m",Mint);
-                if(u.JammerId>0)
+                if(u.Jamming)
+                {
+                    Line(391,"Active returns give bearings, never a target lock.",White);
+                    Line(422,"Movement ends the broadcast.",Quiet);
+                }
+                else if(u.JammerId>0)
                 {
                     Line(391,$"Scan jammed by scout #{u.JammerId}   ·   close detection works",Amber,16,true);
                     Line(422,"Approach the target or send a guard after the jammer.",White);
@@ -352,9 +750,9 @@ namespace Crossing
                         "Stop to scan for concealed scouts within sight.",White);
                     Line(422,"Opposing signals suppress long scans.",Quiet);
                 }
-                Line(451,"No signal passes through a ridge. Movement ends jamming.",Quiet,15);
-                Line(484,$"Stop within {cfg.EdgeDepth/1000f:0.#} m of an intact wooded edge to hide.",Quiet);
-                Line(518,"An exposed unit can still go unseen in fog.",Quiet);
+                Line(451,"Active scanning reveals your bearing and ends concealment.",Amber,15,true);
+                BearingRow(v,484,u.Id);
+                Line(518,$"Overhead   ·   {v.Layout.Overhead(u.X,u.Y)}   ·   Cover cannot guarantee secrecy.",Quiet);
                 return;
             }
             else

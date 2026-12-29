@@ -6,8 +6,8 @@ using Object = UnityEngine.Object;
 
 namespace Crossing
 {
-    // Ore faces belong to the survey. A foundation, its fittings and even
-    // its bearing plate exist only for an authorized live building contact.
+    // The seat must know a deposit before its bearing plate can appear.
+    // A building and its fittings require an authorized live contact.
     internal sealed partial class RidgeIndustry : IDisposable
     {
         internal const float PadHeight = RidgeBatteryDatum.PadHeight;
@@ -83,7 +83,7 @@ namespace Crossing
 
         internal Vector3? OrePoint(int node,Vector3 from)
         {
-            if ((uint)node>=trays.Length) return null;
+            if (survey==null || (uint)node>=survey.DrySites) return null;
             Transform? nearest=null;
             float range=float.PositiveInfinity;
             for (int i=0;i<Batches;i++)
@@ -98,7 +98,7 @@ namespace Crossing
             // Pickup marks the lifting height over the centre of the batch.
             // The highest shared alloy chip and the rim of the rare sample
             // are off-axis, at these local offsets on all three native levels.
-            if (nearest==null || survey==null) return null;
+            if (nearest==null) return null;
             var pickup=nearest.Find("Pickup");
             if (pickup==null) return null;
             return pickup.TransformPoint(RidgeLayout.IsRare(survey.Site(node).Type)
@@ -152,21 +152,29 @@ namespace Crossing
                 new Vector3(SiteRadius * 2, PlateDepth, RidgeLayout.PadHalfZ * .002f),
                 RidgeFootingCuts.Corner, RidgeFootingCuts.Bevel, 0x027a7f80);
             slab = plate.Bake("Ridge | shared loading slab");
-            // Wet seams use the shipping view. Across every survey shape
-            // only the preceding dry slots can ever require a loading pad.
-            for (int i = 0; i < trays.Length; i++)
+        }
+
+        // A row may change from a linked rare yard to a home seam on
+        // the next survey. Bind the public material and actual loading
+        // direction there. The observer still controls every visible load.
+        private void BindTray(RidgeMap map,RidgeMap? previous,int i)
+        {
+            bool rare=RidgeLayout.IsRare(map.Site(i).Type);
+            if(trays[i]==null || previous==null || i>=previous.DrySites ||
+                RidgeLayout.IsRare(previous.Site(i).Type)!=rare)
             {
-                var site = RidgeMap.Reference.Site(RidgeMap.ReserveBase(i));
-                var face = Pad(field.Ground(site.X, site.Y), "Assay face " + i,
-                    RidgeLayout.PadHalfX, RidgeLayout.NodeHalfZ, out _);
-                // The open ends face the five pickup lanes. Home ore loads north,
-                // the two exposed deposits load south toward the upper crossing.
-                trays[i] = Child(face, "Assay skids");
-                if (site.Type == 0) trays[i].localRotation = Quaternion.Euler(0, 180, 0);
-                bool rare = RidgeLayout.IsRare(site.Type);
-                for (int j = 0; j < Batches; j++)
+                if(trays[i]!=null)
+                {
+                    Show(trays[i].parent,false);
+                    Object.Destroy(trays[i].parent.gameObject);
+                }
+                var face=Pad(Vector3.zero,"Assay face "+i,RidgeLayout.PadHalfX,RidgeLayout.NodeHalfZ,out _);
+                trays[i]=Child(face,"Assay skids");
+                for(int j=0;j<Batches;j++)
                     Assay(trays[i], Vector3.right * ((j - 1) * 1.75f), rare, out loads[i, j]);
             }
+            trays[i].localRotation=map.PickupAt(i,RidgeLayout.SlotCount/2).Y<map.Site(i).Y
+                ? Quaternion.Euler(0,180,0) : Quaternion.identity;
         }
 
         // Fit the entire public footprint once, including enclosed ridges
@@ -426,14 +434,18 @@ namespace Crossing
             if (!ReferenceEquals(survey,view.Layout.Survey))
             {
                 ClearWrecks();
+                var previous=survey;
                 survey = view.Layout.Survey;
                 var arrangement = new System.Random(survey.LoadSeed);
                 for (int i = 0; i < trays.Length; i++)
                 {
-                    bool supported=i<survey.DrySites;
-                    Show(trays[i].parent,supported);
-                    if(!supported) continue;
+                    if(i>=survey.DrySites)
+                    {
+                        if(trays[i]!=null) Show(trays[i].parent,false);
+                        continue;
+                    }
                     var p = survey.Site(i);
+                    BindTray(survey,previous,i);
                     ArrangeLoads(survey,i,arrangement);
                     var fit=RidgeKit.Factor(survey.Scale.DryOre(p.Type));
                     var bed=AssayBed(survey,i);
@@ -468,11 +480,12 @@ namespace Crossing
             for (int i = 0; i < view.Layout.DrySites; i++)
             {
                 int left = RidgeSelection.ObservedStock(view,i);
-                // Unknown leaves a neutral slab. Only an observed exhausted
-                // deposit shows all three empty trays.
+                // A dated report can keep the neutral slab. Live stock and
+                // depleted trays require a current observation.
+                Show(trays[i].parent,view.KnownSeam(i));
                 Show(trays[i], left >= 0);
                 if (left < 0) continue;
-                int full = view.Layout.Deposit(view.Config,i);
+                int full = view.Layout.Deposit(view.Config,i,view.SeatCount);
                 for (int j = 0; j < Batches; j++)
                     Show(loads[i, j], left > 0 && (long)left * Batches > (long)full * j);
             }

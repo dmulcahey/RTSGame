@@ -14,8 +14,8 @@ namespace Crossing
             var map = RidgeMap.Generate(68231);
             var cfg = RiverSettings();
             Require(map.SpanCount == RidgeMap.MaxPassages && map.DeckSiteCount == 2 * map.SpanCount &&
-                !map.FreePlacement && !map.CanBridge(map.SpanCount - 1, map.MiddleY) &&
-                !map.TryBridgeSite(map.SpanCount - 1, map.MiddleY, out _) &&
+                !map.FreePlacement && !map.CanBridge(map.SpanCount - 1, map.SpanY(2)) &&
+                !map.TryBridgeSite(map.SpanCount - 1, map.SpanY(2), out _) &&
                 !map.CanBridge(map.SpanCount, map.MainY),
                 "Missing bridge capacity or invalid span index accepted");
             Duel Start(RidgeMap m)
@@ -26,13 +26,13 @@ namespace Crossing
             }
             foreach (int i in new[] { 2, 3 })
             {
-                // Independently size the selectable strip from the steel,
-                // keeping a whole deck width clear of either existing span.
-                int width=2*RidgeMap.BridgeHalfWidth;
-                int lo=(i==2 ? map.BypassY : map.MainY)+width;
-                int hi=i==2 ? map.MainY-width : map.MainY+RidgeMap.SouthReach-RidgeMap.BridgeHalfWidth;
-                Require(map.CanBridge(i, lo) && map.CanBridge(i, hi) &&
-                    !map.CanBridge(i, lo - 1) && !map.CanBridge(i, hi + 1),
+                var (lo,hi)=map.BridgeBand(i);
+                // Both selected bands must admit full-width service edges
+                // and reject the first millimetre outside each band.
+                Require(hi>lo && !RidgeMap.DecksOverlap(lo,map.MainY) &&
+                    !RidgeMap.DecksOverlap(hi,map.MainY) &&
+                    map.CanBridge(i,lo) && map.CanBridge(i,hi) &&
+                    !map.CanBridge(i,lo-1) && !map.CanBridge(i,hi+1),
                     $"Wrong bank clearance for crossing {i}");
                 foreach (int seat in new[] { 0, 1 })
                 {

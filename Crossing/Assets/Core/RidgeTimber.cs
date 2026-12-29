@@ -117,6 +117,19 @@ namespace Crossing
             if ((uint)i>=SpanCount || (BuiltMask&(1<<i))==0) return;
             foreach(var road in CrossingApproaches)
                 if(road.Span==i) road.Trim(Timber,roots);
+            // A public footing persists through a collapse. Bind each
+            // approach to its own public id, regardless of bank position.
+            if(i==0)
+                foreach(ref readonly var span in Survey.tidalSpans.AsSpan())
+                    if(!UpstreamSection(span))
+                        new CrossingApproach(i,RidgeBridgePermit.BankOf(span.TX),span.X,span.Y,span.TX,span.TY,span.HalfWidth).Trim(Timber,roots);
+            if(i==Upstream)
+            {
+                var deck=UpstreamDeck;
+                if(deck.HalfWidth>0)
+                    new CrossingApproach(i,0,deck.X,deck.Y,deck.TX,deck.TY,deck.HalfWidth).Trim(Timber,roots);
+                return;
+            }
             int west=SpanNearY(i),east=SpanFarY(i);
             const int extent=Bank+BridgeHalfWidth;
             var index=Timber;
@@ -128,7 +141,10 @@ namespace Crossing
             }
         }
 
-        private bool Standing((int X,int Y,int Radius) tree)=>!Trimmed.Contains((tree.X,tree.Y));
+        public bool StandingTree(int x,int y)=>HighlandRoot(x,y) && Standing(x,y);
+
+        private bool Standing(int x,int y)=>!CutAt(x,y) && !Trimmed.Contains((x,y));
+        private bool Standing((int X,int Y,int Radius) tree)=>Standing(tree.X,tree.Y);
 
         // Find actual working intervals between adjacent roots, including
         // rotated walls whose midpoint and both ends are obstructed.
@@ -156,47 +172,49 @@ namespace Crossing
 
         // Certify every point of a shortcut box. Independent rounding on
         // both axes can move the corner by more than half a millimetre.
-        internal bool TimberBoxClear(double x,double y,int hx,int hy)
+        internal bool TimberBoxClear(double x,double y,int hx,int hy) =>
+            BoxBodies(Timber,true,x,y,hx,hy);
+
+        private bool BoxBodies(RidgeTileRanges index,bool stems,double x,double y,int hx,int hy)
         {
-            var index=Timber;
             double w=hx+.5,h=hy+.5;
             foreach(int i in new RidgeTileRanges.Candidates(index,(int)Math.Floor(x-w),(int)Math.Floor(y-h),
                     (int)Math.Ceiling(x+w),(int)Math.Ceiling(y+h)))
             {
                 var tree=Stem(index.Boxes[i]);
                 double dx=Math.Max(0,Math.Abs(tree.X-x)-w),dy=Math.Max(0,Math.Abs(tree.Y-y)-h);
-                if(dx*dx+dy*dy<=(tree.Radius+.5)*(tree.Radius+.5) && Standing(tree)) return false;
+                if(dx*dx+dy*dy<=(tree.Radius+.5)*(tree.Radius+.5) && (!stems || Standing(tree))) return false;
             }
             return true;
         }
 
         // Straight oriented transport uses the complete swept rectangle.
-        internal bool TimberClear(in RidgeSite site)
+        internal bool TimberClear(in RidgeSite site) => SiteBodies(Timber,true,site);
+
+        private bool SiteBodies(RidgeTileRanges index,bool stems,in RidgeSite site)
         {
-            var index=Timber;
             foreach(int i in new RidgeTileRanges.Candidates(index,site.X-site.HalfX,site.Y-site.HalfY,
                     site.X+site.HalfX,site.Y+site.HalfY))
             {
                 var tree=Stem(index.Boxes[i]);
-                if(site.Blocks(tree.X,tree.Y,tree.Radius) && Standing(tree)) return false;
+                if(site.Blocks(tree.X,tree.Y,tree.Radius) && (!stems || Standing(tree))) return false;
             }
             return true;
         }
 
-        internal bool TimberClear(double x,double y,double tx,double ty,int halfX,int halfY) =>
-            TimberPass(x,y,tx,ty,halfX,halfY,false,out _);
+        internal bool TimberClear(double x,double y,double tx,double ty,int halfX,int halfY,CutLayer? planned=null) =>
+            ClearBodies(Timber,true,x,y,tx,ty,halfX,halfY,false,out _,planned);
 
         internal bool TimberClear(double x,double y,double tx,double ty,int halfX,int halfY,
             out (int X,int Y,int Radius) obstacle) =>
-            TimberPass(x,y,tx,ty,halfX,halfY,true,out obstacle);
+            ClearBodies(Timber,true,x,y,tx,ty,halfX,halfY,true,out obstacle);
 
         // Closest approach to a circle for turning bodies. For a translating
         // aligned rectangle, sweep its four rounded corners and both strips.
-        private bool TimberPass(double x,double y,double tx,double ty,int halfX,int halfY,
-            bool nearest,out (int X,int Y,int Radius) obstacle)
+        private bool ClearBodies(RidgeTileRanges index,bool stems,double x,double y,double tx,double ty,int halfX,int halfY,
+            bool nearest,out (int X,int Y,int Radius) obstacle,CutLayer? planned=null)
         {
             obstacle=default;
-            var index=Timber;
             double dx=tx-x,dy=ty-y,length=dx*dx+dy*dy;
             int l=(int)Math.Floor(Math.Min(x,tx)-halfX-.5),r=(int)Math.Ceiling(Math.Max(x,tx)+halfX+.5);
             int t=(int)Math.Floor(Math.Min(y,ty)-halfY-.5),b=(int)Math.Ceiling(Math.Max(y,ty)+halfY+.5);
@@ -208,6 +226,9 @@ namespace Crossing
                 var tree=Stem(row);
                 double u=tree.X-x,v=tree.Y-y;
                 bool round=halfX==halfY;
+                // A hull can fall beside an actor already within its turning
+                // margin. Allow a separating stride, never an inward one.
+                if(!stems && round && length>0 && u*dx+v*dy<=0) continue;
                 double radius=tree.Radius+.5+(round ? halfX : 0);
                 double limit=radius*radius,hit=double.PositiveInfinity;
                 void Disc(double a,double c)
@@ -234,7 +255,7 @@ namespace Crossing
                     Disc(u-halfX,v-halfY); Disc(u+halfX,v-halfY);
                     Disc(u-halfX,v+halfY); Disc(u+halfX,v+halfY);
                 }
-                if(hit>=best || !Standing(tree)) continue;
+                if(hit>=best || stems && (!Standing(tree) || planned?.Contains(tree.X,tree.Y,false)==true)) continue;
                 obstacle=tree;
                 if(!nearest) return false;
                 best=hit;

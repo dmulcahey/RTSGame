@@ -29,19 +29,42 @@ namespace Crossing
         {
             foreach(int seat in new[]{0,1})
             {
-                var board=RidgeMap.Generate(68231,seat!=0);
+                var board=BridgeSurvey(seat!=0);
                 int sign=seat==0?-1:1;
-                int lo=board.MainY-RidgeMap.NorthReach+RidgeMap.BridgeHalfWidth,hi=board.BypassY-2*RidgeMap.BridgeHalfWidth;
-                Require(board.CanBridge(RidgeMap.NorthSite,lo) && board.CanBridge(RidgeMap.NorthSite,hi) &&
-                    !board.CanBridge(RidgeMap.NorthSite,lo-1)&&!board.CanBridge(RidgeMap.NorthSite,hi+1),"north band");
-                foreach(int y in new[]{lo,hi})
-                foreach(int s in new[]{-1,1})
-                foreach(int edge in new[]{-3600,3600})
-                    Require(!board.RiverWet(OriginX+s*10001,y+edge) && board.RiverWet(OriginX,y+edge) &&
-                        board.Grade(OriginX+s*10000,y+edge)==0,"upper bank approach");
-                int spanY=seat==0?lo+127:hi-913;
-                int foot=RidgeBridgePermit.StandX(board,RidgeMap.NorthSite,seat,Hull.Worker);
+                var (lo,hi)=board.NorthBand;
+                const int slot=RidgeMap.NorthSite;
+                Require(!board.CanBridge(slot,lo-1) && !board.CanBridge(slot,hi+1) &&
+                    !board.CanBridge(slot,board.SpanY(RidgeMap.Upstream)),"north band");
+                int foot=RidgeBridgePermit.StandX(board,slot,seat,Hull.Worker);
                 var d=FreeStart(board); var quiet=FreeStart(board);
+                // The public envelope can include unsupported land. Select
+                // an off-grid work face by testing the installed steel and
+                // both turning pads on a detached copy, then build it live.
+                bool Fits(int y)
+                {
+                    if(!board.CanBridge(slot,y) || !d.OpenProjectStand(Hull.Worker,foot,y)) return false;
+                    foreach(int side in new[]{-1,1})
+                    foreach(int edge in new[]{-LaneHalfWidth,LaneHalfWidth})
+                        if(board.RiverWet(OriginX+side*Bank,y+edge) ||
+                            board.Grade(OriginX+side*Bank,y+edge)<=RidgeCoast.Water) return false;
+                    var deck=board.WithGround(board.OpenMask|1<<slot,slot,y,0);
+                    int west=OriginX-18000,east=OriginX+18000;
+                    return RidgeConvoy.Fits(deck,Hull.Heavy,west,y) && RidgeConvoy.Fits(deck,Hull.Heavy,east,y) &&
+                        RidgeConvoy.Clear(deck,Hull.Heavy,west,y,east,y) &&
+                        RidgeConvoy.Fits(deck,Hull.Worker,OriginX+sign*12000,y+2900) &&
+                        RidgeConvoy.Fits(deck,Hull.Heavy,OriginX+sign*RidgeMap.ApproachOffset,y-2100);
+                }
+                int step=RidgeMap.ReliefPitch/8;
+                int spanY=Enumerable.Range(0,(hi-lo)/step+1).Select(k=>seat==0?lo+127+k*step:hi-113-k*step)
+                    .First(y=>y>=lo && y<=hi && Fits(y));
+                foreach(int s in new[]{-1,1})
+                foreach(int edge in new[]{-LaneHalfWidth,LaneHalfWidth})
+                    Require(!board.RiverWet(OriginX+s*(RidgeMap.ThirdHalf+1),spanY+edge) &&
+                        board.RiverWet(OriginX+s*RidgeMap.ThirdHalf,spanY+edge) &&
+                        board.RiverWet(OriginX,spanY+edge) &&
+                        board.SupportsTravel(Hull.Worker,OriginX+s*Bank,spanY+edge,
+                            OriginX+s*(Bank+Clearance),spanY+edge),
+                        $"Unsupported upper approach {board.Code} at {spanY+edge} bank {s}");
                 // Survey the actual bank before adding a lookout or
                 // moving the gun clear. A valid deck need not have clear
                 // ground beyond its footings. Preserve the chosen alignment.
@@ -91,15 +114,22 @@ namespace Crossing
                 var seen=ShelterPacket(d,1-seat);
                 Require(seen.Layout.SpanY(RidgeMap.NorthSite)==spanY && seen.Passages[RidgeMap.NorthSite].Seen && seen.Passages[RidgeMap.NorthSite].Built,"unreported crossing");
                 Require(d.Apply(1-seat,faceDeck) && Actor(d,1-seat,remote).FaceY<0,"cannot face scouted deck");
-                d.StageReach(scout,(OriginX-sign*16300,board.MainY-2000));
+                // Leave the whole deck beyond the scout's live sight.
+                // The southern crossing can now be close enough to see it.
+                var away=OpenStrip(board,1-seat,RidgeMap.ReliefPitch,Clearance,
+                    accept:(x,z)=>Math.Abs(z-spanY)>d.Config.Sight(Hull.Scout)+RidgeMap.BridgeHalfWidth &&
+                        d.OpenForStage(scout,x,z));
+                d.StageReach(scout,away);
                 int siege=TerrainStand(d,board,seat,Hull.Heavy,OriginX+sign*RidgeMap.ApproachOffset,spanY-2100);
                 // The T panel aims 1.2 m from the hull, here just inside the deck.
                 var across=new Directive(Maneuver.Face,siege,OriginX+sign*9800,spanY-2100);
                 Require(d.Apply(seat,across),"cannot face onto commissioned deck");
                 Order(d,seat,Maneuver.Breach,siege,RidgeMap.NorthSite);
-                Advance(d,55);
-                Require(!ShelterPacket(d,seat).Layout.Open(RidgeMap.NorthSite) && ShelterPacket(d,1-seat).Layout.Open(RidgeMap.NorthSite) &&
-                    !d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,RidgeMap.NorthSite,board.MainY+13500)),"lost deck, stale visibility or relocation");
+                Until(d,3*d.Config.Period(Hull.Heavy)+d.Config.CollapseTicks,()=>!d.View(seat).Layout.Open(slot),
+                    "Demolition did not breach the northern span");
+                Require(ShelterPacket(d,1-seat).Layout.Open(slot),"Hidden collapse disclosed to the other side");
+                Require(!d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,slot,board.MainY+13500)),
+                    "Relocated a breached crossing");
                 Require(Actor(d,seat,siege).State==Work.Idle && !d.Apply(seat,across) && d.Apply(1-seat,faceDeck),
                     "facing ignored a witnessed collapse or exposed it under fog");
                 int park=Shore(seat,Hull.Heavy,spanY,board.Scale.Gap(Hull.Worker,Hull.Heavy));

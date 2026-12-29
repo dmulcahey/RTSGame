@@ -217,7 +217,7 @@ namespace Crossing
                 else { x+=site.X; y+=site.Y; }
                 if (!v.Layout.Contains(x,y)) return;
                 var p=RidgeField.World(x,y,v.Layout.Station);
-                p.y=v.Layout.Grade(x,y)*.001f;
+                p.y=v.Layout.SupportGrade(x,y)*.001f;
                 if (ui.Project(scene.Lens,p,out var point)) ui.Fill(Center(point,3),ink??Mint);
             }
             const int segments=48;

@@ -100,7 +100,20 @@ namespace Crossing
                     ((row.Sight | row.Control) & (~teammates[i] | (1<<i)))!=0)
                     throw new ArgumentException("Invalid participant permissions.");
             }
-            if(teammates[0]==All) throw new ArgumentException("A contest needs opposing teams.");
+            if(!HasHostilePair(All)) throw new ArgumentException("A contest needs at least one hostile pair.");
+        }
+
+        // Only the authority knows every truce. Hostility is mutual, so
+        // each seat only needs to test the remaining active seats.
+        internal bool HasHostilePair(int active)
+        {
+            uint seats=(uint)active;
+            while(seats!=0)
+            {
+                int seat=RidgeBits.TakeBit(ref seats);
+                if((HostileMask(seat)&(int)seats)!=0) return true;
+            }
+            return false;
         }
 
         public int FriendlyMask(int seat) => teammates[this[seat].Id];
@@ -123,8 +136,8 @@ namespace Crossing
         public readonly RidgeFinish Finish;
         public readonly int Seat, Team;
 
-        // Resolve a simultaneous volley in stable roster order. Empty means
-        // mutual defeat, while two remaining teams must continue to play.
+        // Resolve the public team result in stable roster order. Only the
+        // authority can check for an impasse among multiple surviving teams.
         internal static int Settlement(IRidgeTeams teams,int survivors)
         {
             if(survivors==0) return Draw;
@@ -141,7 +154,8 @@ namespace Crossing
             // cannot distinguish a concession from a simultaneous defeat.
             if(paired) return active==all && (winner==Playing || winner==Draw || (uint)winner<count);
             int result=Settlement(teams,active);
-            // The dead-position check runs only after a contested volley.
+            // An impasse requires multiple teams. A report cannot infer
+            // other seats' private relationships or outstanding shots.
             return dead ? result==Playing : winner==result;
         }
 

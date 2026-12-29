@@ -20,7 +20,7 @@ namespace Crossing
                 var setup = Preset((GridField("aiStyle"), 2), (GridField("startAlloy"), 1000),
                     (GridField("fog"), 1), (GridField("thinkTicks"), 60),
                     (offer, fs ? RidgeConfig.Standard.WorksStock : 0));
-                var map = RidgeMap.Generate(68231, seat != 0);
+                var map = InvestmentGround(seat, faction);
                 foreach (string scenario in new[] { "unchanged", "hidden", "scouted", "fog off" })
                 {
                     string label = $"Seat {seat} {faction} live investment {scenario}";

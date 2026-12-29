@@ -24,6 +24,7 @@ namespace Crossing
                 !DuelWire.ValidToken(args[3]) || args[4] != DuelSession.RidgeArgument) return 2;
             var config = RidgeConfig.Standard;
             if (args.Length >= 6 && !RidgeConfig.TryParse(args[5], out config)) return 2;
+            if (RidgeAdvance.StudySetupIssue(config).Length!=0) return 2;
 
             RidgeMap? board=null;
             if(args.Length>=7)

@@ -15,8 +15,19 @@ namespace Crossing
         {
             System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(file.AsSpan(Header-sizeof(int)),length);
             int end=file.Length-HashLength;
-            ArchiveDigest(file,end).CopyTo(file,end);
+            System.Security.Cryptography.SHA256.HashData(file.AsSpan(0,end),file.AsSpan(end));
         }
+
+        internal static void DamageExpandedLength(byte[] file,long length)
+        {
+            BinaryPrimitives.WriteInt64LittleEndian(file.AsSpan(Header-sizeof(int)-sizeof(long)),length);
+            int end=file.Length-HashLength;
+            System.Security.Cryptography.SHA256.HashData(file.AsSpan(0,end),file.AsSpan(end));
+        }
+
+        internal static long DeclaredBytes(byte[] file) =>
+            BinaryPrimitives.ReadInt64LittleEndian(file.AsSpan(Header-sizeof(int)-sizeof(long)));
+
     }
 
     public sealed partial class Duel
@@ -114,6 +125,10 @@ namespace Crossing
                 if(limit>2*Duel.BlockLimit) Reject(limit,"Incomplete match file.");
             }
             Scenario.Isolated(()=>ShortBody(RecordedMatch.MaximumBytes));
+            RecordedMatch.CheckExpandedSize(RecordedMatch.ExpandedLimit);
+            RejectRecording(()=>RecordedMatch.CheckExpandedSize(RecordedMatch.ExpandedLimit+1),"expanded checkpoint budget");
+            Scenario.Isolated(CheckpointBlocksAndCursors);
+            Scenario.Isolated(PagedGrantHistory);
             void Counts(MatchStream stream)
             {
                 var queue=new Queue<Directive>(Enumerable.Repeat(default(Directive),depth+1));
@@ -143,6 +158,164 @@ namespace Crossing
             Require(data.Position==data.Length,"Unread collection boundary");
             Console.WriteLine($"PASS pending={pending} checkpoint={Duel.StateLimit} body={RecordedMatch.MaximumBytes} " +
                 $"file={RecordedMatch.FileLimit} rejected={depth+1} aggregate={pending+1}");
+        }
+
+        // Exercise reads from a nonzero library offset. Fail if any caller
+        // asks the backing file for the whole archive or assumes full reads.
+        private sealed class ShortArchive : MemoryStream
+        {
+            internal ShortArchive(byte[] data) : base(data,false) { }
+            private static int Requested(int count)
+            {
+                Require(count<=RecordedMatch.ArchiveBuffer.PageSize,"Unbounded recording read");
+                return Math.Min(997,count);
+            }
+            public override int Read(byte[] buffer,int offset,int count) =>
+                base.Read(buffer,offset,Requested(count));
+            public override int Read(Span<byte> buffer) => base.Read(buffer.Slice(0,Requested(buffer.Length)));
+        }
+
+        // Each decoder must reject false lengths before allocating the
+        // claimed payload. A packed checkpoint must recover from the exact
+        // page independently, with or without a cached observation.
+        private static void CheckpointBlocksAndCursors()
+        {
+            var game=CapacityGame();
+            game.StageDecisionSize(RecordedMatch.ArchiveBuffer.PageSize/sizeof(int));
+            game.MarkStagedFixture();
+            using var journal=game.Record(1,1);
+            var opening=game.SaveState();
+            var mark=journal.Capture().Marks[0];
+            Require(mark.StateBytes==opening.Length && mark.Savings>0 &&
+                mark.State!.SequenceEqual(opening) &&
+                mark.Hash.SequenceEqual(System.Security.Cryptography.SHA256.HashData(opening)),
+                "Checkpoint compression changed simulation bytes");
+            var image=CheckedArchive(journal.Capture());
+            const int offset=17;
+            var slot=new byte[image.Length+offset];
+            image.CopyTo(slot,offset);
+            using(var stream=new ShortArchive(slot))
+            {
+                stream.Position=offset;
+                // Only unrestricted test fixtures use Read. Ensure Decode
+                // rejects a valid staged archive on this streaming path too.
+                RejectRecording(()=>RecordedMatch.Decode(stream,game.Scale),"streamed staged match");
+            }
+            var retired=(byte[])image.Clone();
+            BinaryPrimitives.WriteInt32LittleEndian(retired.AsSpan(sizeof(int)),RecordedMatch.FileVersion-1);
+            RecordedMatch.DamageExpandedLength(retired,RecordedMatch.DeclaredBytes(image));
+            var unchanged=(byte[])retired.Clone();
+            RejectRecording(()=>RecordedMatch.Read(retired),"retired archive with valid digest");
+            Require(retired.SequenceEqual(unchanged),"Retired recording rewritten");
+            var restored=RecordedMatch.Read(image);
+            restored.Verify();
+            Require(restored.Fork(0).SaveState().SequenceEqual(opening) &&
+                RecordedMatch.DeclaredBytes(image)==journal.CapturedBytes+RecordedMatch.BodyBytes(journal.SourceSeed) &&
+                journal.CapturedBytes-journal.RetainedBytes==mark.Savings,
+                "Independent checkpoint restore or aggregate changed");
+            foreach(long invalid in new[]{RecordedMatch.DeclaredBytes(image)-1,RecordedMatch.DeclaredBytes(image)+1,
+                (long)int.MaxValue+1,RecordedMatch.ExpandedLimit+1})
+            {
+                var bad=(byte[])image.Clone();
+                RecordedMatch.DamageExpandedLength(bad,invalid);
+                RejectRecording(()=>RecordedMatch.Read(bad),"false canonical checkpoint length");
+            }
+            void Read(int length) => new MatchMark(mark.Tick,mark.Applied,mark.Hash,mark.Block,length).Digest();
+            RejectRecording(()=>Read(mark.StateBytes-1),"extra checkpoint bytes");
+            RejectRecording(()=>Read(mark.StateBytes+1),"short checkpoint");
+            RejectRecording(()=>Read(Duel.StateLimit+1),"oversized checkpoint");
+            Console.WriteLine($"PASS indexed checkpoint {mark.StateBytes} canonical, {mark.StoredBytes} retained, false expansion rejected");
+        }
+
+        // A single staged, production-encoded state is repeated only to
+        // stress lengths and retention. It is not a claim of played time,
+        // active population, or the entropy of a particular match.
+        internal static void WideCheckpointArchive()
+        {
+            var game=CapacityGame(CapacityRules(("queueLimit",RidgeCapacity.Queue)),solo:false);
+            CapacityStart(game);
+            const int sampleWorkers=1024*1024/(DirectiveCodec.QueueLimit*DirectiveCodec.Size);
+            game.CapacityFixture(0,Hull.Worker,Math.Min(sampleWorkers,game.Config.Capacity/2));
+            game.StageCapacityQueues(DirectiveCodec.QueueLimit);
+            game.MarkStagedFixture();
+            using var recording=game.Record();
+            var opening=recording.Capture();
+            var mark=opening.Marks[0];
+            long target=checked(50_000L*430*(1+50*60*Duel.Rate/MatchRecording.DefaultSnapshotEvery));
+            int count=checked((int)(target/mark.StateBytes+1));
+            var marks=Enumerable.Repeat(mark,count).ToArray();
+            var wide=new RecordedMatch(default,marks,opening.SnapshotEvery,opening.FingerprintEvery,
+                opening.Seed,true,game.Scale);
+            long logical=checked((long)count*(RecordedMatch.MarkBytes+mark.StateBytes));
+            long physical=checked((long)count*(RecordedMatch.MarkBytes+mark.StoredBytes));
+            Require(logical>int.MaxValue && logical>target && physical<RecordedMatch.MaximumBytes,
+                $"Invalid wide checkpoint setup {logical}/{physical} in {count} blocks");
+            byte[] image=wide.Encode();
+            Require(RecordedMatch.DeclaredBytes(image)==logical+RecordedMatch.BodyBytes(opening.Seed),
+                "Canonical envelope length wrapped");
+            var replay=RecordedMatch.Read(image,game.Scale);
+            Require(replay.CheckpointCount==count && replay.Timeline.Checkpoints.Span[^1]==count-1 &&
+                replay.Marks[^1].State!.AsSpan().SequenceEqual(game.SaveState()),
+                "Wide archive index or final block changed");
+            recording.Dispose();
+            using var resumed=game.Continue(replay);
+            Require(resumed.CapturedBytes==logical && resumed.RetainedBytes==physical &&
+                resumed.LastCheckpoint==game.Tick && resumed.Error==null,
+                "Resumed wide recording counted compressed and logical bytes together");
+            Console.WriteLine($"PASS staged {count} indexed checkpoints, {logical} canonical, {physical} retained, {image.Length} file");
+        }
+
+        internal static void PagedGrantHistory()
+        {
+            var game=MatchFixtures.Create(4,teamSize:2,sight:true,control:true);
+            using var journal=game.Record(1,1,watch:true);
+            CommitRoster(game);
+            var ally=game.View(1).Units.Single(c=>c.Seat==1 && c.Kind==Hull.Lead);
+            var march=new Directive(Maneuver.March,ally.Id,ally.X,ally.Y);
+            while(journal.InputCount<MatchInputJournal.PageSize-1)
+                Require(!game.Apply(2,march),"Enemy directed an undisclosed unit");
+            Require(game.Apply(0,march),"Missing shared command before withdrawal");
+            int before=journal.InputCount;
+            var packet=SeatPacket(game.WatchReport(0));
+            var firstCut=journal.Freeze();
+            Require(game.Apply(1,new Directive(Maneuver.Concede)) && !game.Apply(0,march),
+                "Command permission remained after concession");
+            int after=journal.InputCount;
+            var withdrawn=SeatPacket(game.WatchReport(0));
+            game.Step();
+            var state=game.SaveState();
+            var packets=Enumerable.Range(0,game.SeatCount).Where(game.InPlay)
+                .ToDictionary(seat=>seat,seat=>SeatPacket(game.WatchReport(seat)));
+            var image=CheckedArchive(journal.Capture());
+            const int offset=17;
+            var slot=new byte[image.Length+offset];
+            image.CopyTo(slot,offset);
+            using var stream=new ShortArchive(slot);
+            stream.Position=offset;
+            var archive=RecordedMatch.Decode(stream,game.Scale);
+            Require(archive.Encode().SequenceEqual(image),"Streamed library slot changed on read");
+            slot[^1]^=1;
+            stream.Position=offset;
+            RejectRecording(()=>RecordedMatch.Decode(stream,game.Scale),"changed streaming slot digest");
+            archive.Verify();
+            var cursor=archive.Open(1,before);
+            Require(cursor.Game.Controls(0,1) && cursor.Game.CanSeeThrough(0,1) &&
+                packet.SequenceEqual(SeatPacket(cursor.Observe(0))) &&
+                packet.SequenceEqual(SeatPacket(firstCut.Open(firstCut.End).Observe(0))),
+                "Published prefix changed grants or private knowledge");
+            cursor.Seek(1,after);
+            Require(!cursor.Game.Controls(0,1) && !cursor.Game.CanSeeThrough(0,1) &&
+                withdrawn.SequenceEqual(SeatPacket(cursor.Observe(0))),"Seek restored a revoked disclosure");
+            cursor.Seek(game.Tick);
+            Require(state.SequenceEqual(cursor.Game.SaveState()) &&
+                packets.All(pair=>pair.Value.SequenceEqual(SeatPacket(cursor.Observe(pair.Key)))),
+                "Restored knowledge drifted after a paged withdrawal");
+            Require(!game.Apply(0,march),"Refused command became legal");
+            var prefix=journal.LastValid();
+            Require(prefix.InputCount==after && prefix.InputCount+1==journal.InputCount &&
+                prefix.FinalFingerprint==archive.FinalFingerprint && prefix.Encode().SequenceEqual(archive.Encode()),
+                "Recovery included an interrupted suffix");
+            Console.WriteLine($"PASS grants at {before}/{after}, {packets.Count} private packets, interrupted suffix rejected");
         }
 
         internal static void MatchCapacityChecks()
@@ -260,7 +433,7 @@ namespace Crossing
             var game = CapacityGame(CapacityRules(("thinkTicks", 60), ("reactionTicks", 15)), solo:false);
             using var recording = Scenario.Record(game, MatchRecording.DefaultSnapshotEvery,
                 MatchRecording.DefaultFingerprintEvery);
-            int opening = recording.CapturedBytes;
+            long opening = recording.CapturedBytes;
             const int minute = 60 * Duel.Rate;
             for (int i = 0; i < minute; ++i) game.WatchTick();
             Require(game.Tick == minute, "AI capacity case failed to advance");

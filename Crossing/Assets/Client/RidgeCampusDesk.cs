@@ -222,7 +222,7 @@ namespace Crossing
                     string reason=moving?CampusReport.AnchorPreview(v,x,y,k.TargetHeading):CampusReport.AnchorPreview(v);
                     string reserve=reason.Length==0?$"{CampusReserve(v,x,y)} ore":"No anchor";
                     Row(231,$"Folded {WorksSize(v)}    ·    Anchored {WorksSize(v,true)}    ·    +{cfg.WorksPower} MW    ·    Anchor in {JobTime(cfg.WorksSeat)}",White);
-                    Row(257,$"{(moving?"Destination":"Here")}    ·    {CampusLocation(v.Layout,x,y)}    ·    {reserve}",White);
+                    Row(257,$"{(moving?"Destination":"Here")}    ·    {SurveyLocation(v.Layout,x,y)}    ·    {reserve}",White);
                     Row(283,reason.Length>0?reason:"Anchor to refine deliveries. Anchoring locks the location.",Amber);
                     if(moving)
                     {
@@ -262,7 +262,7 @@ namespace Crossing
                 if(k.Busy)
                 {
                     Row(238,k.Builder==0?"The site crew needs a surviving producer.":
-                        k.Pending?$"Worker #{k.Builder} en route   ·   {k.Quote} alloy held   ·   {CampusLocation(v.Layout,k.TargetX,k.TargetY)}":
+                        k.Pending?$"Worker #{k.Builder} en route   ·   {k.Quote} alloy held   ·   {SurveyLocation(v.Layout,k.TargetX,k.TargetY)}":
                         free && k.Phase==SitePhase.Seating?$"Worker #{k.Builder} building the plant   ·   {k.Quote} alloy held":
                         $"Worker #{k.Builder}   ·   {k.Quote} alloy held   ·   Work starts on arrival.",White);
                     ui.Fill(new Rect(31,280,543,7),Hair);

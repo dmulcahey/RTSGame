@@ -21,6 +21,10 @@ namespace Crossing
             Solo = solo;
             Config = config ?? RidgeConfig.Standard;
             if (Scale.Profile != RidgeCapacity.Default) Config = Scale.Profile.Settings(Config);
+            // A solo restore can contain intentional live Admin restrictions
+            // and paid work. Competitive settings are immutable from launch.
+            if (!solo && RidgeAdvance.StudySetupIssue(Config) is { Length: >0 } issue)
+                throw new ArgumentException(issue,nameof(config));
             Array.Fill(stock,Config.StartAlloy);
             Array.Fill(rare,Config.StartRare);
         }
@@ -71,7 +75,8 @@ namespace Crossing
 
         private bool RidgeAdmin(int seat, Directive order)
         {
-            if (!Solo || seat != 0 || !BothReady || Tick == 0 || RidgeWillStep) return false;
+            if (!Solo || seat != 0 || !BothReady || Tick == 0 || RidgeWillStep ||
+                DirectiveCodec.Extended(order)) return false;
             switch (order.Action)
             {
                 case Maneuver.Pause:
@@ -145,6 +150,7 @@ namespace Crossing
                     }
                     RefreshSeams();
                     if (reviewFire) { RidgeReviewFire(); ObservePassages(); ObserveBuildings(); }
+                    ObserveSeams();
                     return true;
 
                 default: return false;

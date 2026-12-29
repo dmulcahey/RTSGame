@@ -1,4 +1,5 @@
-"""Exercise active totals and rejection controls without launching a match."""
+"""Check storage and staged opening plans, independently of runtime activity."""
+import argparse
 import json
 from pathlib import Path
 import tempfile
@@ -15,8 +16,8 @@ class IntegratedRoster(unittest.TestCase):
         cls.base = scale.decode(cls.source)
         cls.limits = scale.check(scale.ROOT, cls.base)["limits"]
 
-    def profile(self, maximum=scale.TRIAL_TOTALS[-1]):
-        return active_scale.integrated_profile(self.source, maximum, self.limits)
+    def profile(self, maximum=scale.TRIAL_TOTALS[-1], shares=None):
+        return active_scale.integrated_profile(self.source, maximum, self.limits, shares)
 
     def test_exact_rosters_and_storage(self):
         for maximum in scale.TRIAL_TOTALS:
@@ -30,14 +31,19 @@ class IntegratedRoster(unittest.TestCase):
                 self.assertEqual(graph, scale.limits.trace_graph(
                     (scale.ROOT / scale.limits.GRAPH).read_bytes(), bounds["backlog"]))
                 trials = scale.trial_rosters(maximum, bounds)
-                self.assertEqual([(row["active"], row["participants"]) for row in trials],
-                                 [(n, p) for n in scale.TRIAL_TOTALS if n <= maximum
-                                  for p in (bounds["players"], bounds["participants"])])
+                self.assertEqual([(row["requested"], row["participants"], row["kind"]) for row in trials],
+                                 [(n, p, kind) for n in scale.TRIAL_TOTALS if n <= maximum
+                                  for p in (bounds["players"], bounds["participants"])
+                                  for kind in ("combined-roster", "active-roster")])
                 for row in trials:
                     rosters = row["rosters"]
                     seats, capacity = row["participants"], row["capacity"]
                     self.assertEqual(len(rosters), seats)
                     self.assertEqual(sum(rosters), row["active"])
+                    self.assertEqual(row["shares"], [n + 1 for n in rosters])
+                    self.assertEqual(sum(row["shares"]), row["combined"])
+                    self.assertEqual(row["combined"], row["requested"] +
+                                     (seats if row["kind"] == "active-roster" else 0))
                     self.assertEqual(max(rosters), capacity)
                     self.assertLessEqual(capacity - min(rosters), 1)
                     self.assertEqual(rosters, sorted(rosters, reverse=True))
@@ -55,6 +61,76 @@ class IntegratedRoster(unittest.TestCase):
                     last = trials[-1]
                     self.assertGreater(last["participants"] * (last["capacity"] + 1 + cap["sites"]),
                                        bounds["contacts"])
+
+    def test_combined_openings_and_mobile_controls(self):
+        # These are the specified workloads. Changing storage or tuning the live
+        # host policy must never silently change either denominator.
+        for total, seats, per_seat in ((4000, 2, 2000), (16000, 8, 2000),
+                                       (50000, 2, 25000), (50000, 8, 6250)):
+            with self.subTest(total=total, seats=seats):
+                trials = scale.trial_rosters(total, self.limits)
+                combined, mobile = [t for t in trials if t["participants"] == seats and t["requested"] == total]
+                self.assertEqual(combined["shares"], [per_seat] * seats)
+                self.assertEqual(combined["rosters"], [per_seat - 1] * seats)
+                self.assertEqual(mobile["rosters"], [per_seat] * seats)
+                self.assertEqual(mobile["combined"], total + seats)
+
+    def test_unequal_combined_shares_reserve_largest_seat_and_reject_stale_storage(self):
+        shares = active_scale.seat_counts("24000,26000")
+        total = sum(shares)
+        cap = self.profile(total, shares)["capacity"]
+        _, bounds, _ = scale.inspect_capacity(scale.ROOT, cap)
+        row = scale.trial_rosters(total, bounds, bounds["combinedShares"])[-1]
+        self.assertEqual((row["kind"], row["shares"], row["capacity"]), ("combined-roster", shares, 25999))
+        self.assertEqual(row["rosters"], [23999, 25999])
+        self.assertEqual(cap["mobile"], row["capacity"])
+        self.assertGreaterEqual(bounds["apertures"], len(shares) * row["capacity"])
+        # A split preserving the total can still exceed the per-seat policy.
+        cap["combinedShares"] = [shares[0] - 1, shares[1] + 1]
+        with self.assertRaisesRegex(ValueError, "mobile slots"):
+            scale.inspect_capacity(scale.ROOT, cap)
+        eight = [6000] * 7 + [8000]
+        cap = self.profile(total, eight)["capacity"]
+        _, bounds, _ = scale.inspect_capacity(scale.ROOT, cap)
+        self.assertEqual(bounds["contacts"], len(eight) * (max(eight) - 1 + cap["sites"]))
+        # An excessive skew would overflow shared selection and order encodings.
+        for split in ([10000, 40000], [14999, 35000], [25000, 25000, 0], [True, 49999],
+                      [10000, 30000, 10000], [1, 49999], "25000,25000"):
+            with self.subTest(split=split), self.assertRaises(ValueError):
+                self.profile(total, split)
+        with self.assertRaisesRegex(ValueError, "front patrol"):
+            minimum = self.limits["openingMobiles"] + 1
+            self.profile(total, [minimum, total - minimum])
+        for text in ("2.0,3", "1,,2", "1_000,2", "1, 2", "2,-1"):
+            with self.subTest(text=text), self.assertRaises(argparse.ArgumentTypeError):
+                active_scale.seat_counts(text)
+        with self.assertRaises(ValueError):
+            scale.decode(scale.encode(dict(self.base, capacity=dict(self.base["capacity"], combinedShares=shares))))
+
+    def test_site_readers_cover_live_rows_and_additional_memory(self):
+        # Two full seats cross the old aggregate byte boundary at 128 sites.
+        # Each seat count and the distinct stale count must fit its own byte.
+        last = (1 << 8) - 1
+        for sites in (last // 2, last // 2 + 1, last, last + 1):
+            doc = scale.decode(self.source)
+            cap = doc["capacity"]
+            cap["sites"] = sites
+            readers = ("save", "wire", "render")
+            for channel in readers:
+                cap[channel]["sites"] = sites
+            if sites > last:
+                with self.assertRaisesRegex(ValueError, "simulation profile"):
+                    scale.decode(scale.encode(doc))
+                continue
+            _, bounds, _ = scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(doc))["capacity"])
+            self.assertEqual(bounds["contacts"], bounds["players"] * (cap["mobile"] + sites))
+            for channel in readers:
+                for key in ("sites", "remembered"):
+                    with self.subTest(sites=sites, channel=channel, key=key):
+                        smaller = scale.decode(scale.encode(doc))
+                        smaller["capacity"][channel][key] -= 1
+                        with self.assertRaisesRegex(ValueError, channel):
+                            scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(smaller))["capacity"])
 
     def test_last_slot_and_rejections(self):
         doc = self.profile()

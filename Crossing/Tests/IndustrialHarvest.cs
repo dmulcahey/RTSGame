@@ -13,11 +13,27 @@ namespace Crossing
         internal void HarvestRemainder(int node,int raw)
         {
             using var edit = new Scenario.Edit(this);
-            mined[node]=layout.Deposit(Config,node)-raw;
+            mined[node]=layout.Deposit(Config,node,SeatCount)-raw;
             RefreshSeams();
         }
 
-        internal int HarvestRaid(int id)
+        // Preflight the whole withdrawal on the occupied field before
+        // staging a gun. Recheck the surviving seat's actual knowledge
+        // after the shot, then retreat with an ordinary movement order.
+        internal static System.Collections.Generic.IEnumerable<(int X,int Y,int Range)> HarvestRetreat(
+            RidgeMap roads,int x,int y,int reach)
+        {
+            foreach(int range in new[]{4*reach,3*reach,2*reach})
+            for(int j=0;j<32;j++)
+            {
+                int tx=x+(int)Math.Round(range*Math.Cos(j*Math.PI/16));
+                int ty=y+(int)Math.Round(range*Math.Sin(j*Math.PI/16));
+                if(RidgeConvoy.Fits(roads,Hull.Heavy,tx,ty) &&
+                    RidgeConvoy.Clear(roads,Hull.Heavy,x,y,tx,ty)) yield return (tx,ty,range);
+            }
+        }
+
+        internal int HarvestRaid(int id,int retreat)
         {
             using var edit = new Scenario.Edit(this);
             var target=Find(id)!;
@@ -34,6 +50,7 @@ namespace Crossing
                 }
                 if(!RidgeOpen(gun,x,y) || !Exposed(tx,ty) || target.Returning && !Exposed(target.TargetX,target.TargetY))
                     continue;
+                if(retreat>0 && !HarvestRetreat(CurrentPassages,x,y,retreat).Any()) continue;
                 target.Health=1;
                 return RidgeAdd(rival,Hull.Heavy,(x,y)).Id;
             }
@@ -86,8 +103,22 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,deployments:draw,freePlacement:true);
             int worker=Own(d,0,Hull.Worker).Id,node=Mine(0);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Mine worker readiness");
+            var start=d.View(0);
+            var packet=SeatPacket(start);
+            Require(start.SurveyTick(node)<0 && start.Remaining[node]<0 && start.TryProspect(node,out _) &&
+                !d.Apply(0,new Directive(Maneuver.Gather,worker,node)) && SeatPacket(d.View(0)).SequenceEqual(packet),
+                $"An unmeasured deposit authorized extraction or changed the worker's orders on {map.Code}");
+            // A known location alone does not authorize a load. Walk the
+            // original worker into surveying range from the second basin.
             var origin=Actor(d,0,worker);
-            int stock=d.View(0).Stock;
+            int stock=start.Stock;
+            var receiver=Own(d,0,Hull.Base);
+            Require(start.KnownSeam(node),"Expected a distant sighting from the second basin");
+            March(d,0,worker,map.PickupAt(node,SlotCount/2));
+            Until(d,1800,()=>d.View(0).Observed(node),"No close observation on the walk to the mine");
+            var report=d.View(0);
+            Require(report.SurveyTick(node)==d.Tick && report.Remaining[node]>0 &&
+                RidgeStanding.SupplyReason(report,node).Length==0,"Inland mine never surveyed");
             Order(d,0,Maneuver.Gather,worker,node);
             Until(d,1800,()=>d.HarvestSample(worker).WorkTicks>0,"Worker did not reach the mine");
             var c=Actor(d,0,worker);
@@ -95,19 +126,22 @@ namespace Crossing
                 c.WorkTicks==cfg.GatherTicks-1 && c.Cargo==0 && d.View(0).Stock==stock,"Mine work location or payment");
             Until(d,cfg.GatherTicks,()=>d.HarvestSample(worker).Cargo>0,"Worker could not extract ore");
             int load=Actor(d,0,worker).Cargo;
-            Require(d.View(0).Stock==stock,"Mine pickup paid before delivery");
+            var returnTrip=Actor(d,0,worker);
+            Require(d.View(0).Stock==stock && d.HarvestSample(worker).Receiver==receiver.Id &&
+                SupplyFace(receiver,(returnTrip.TargetX,returnTrip.TargetY)),"Mine pickup paid early or misdirected");
             Until(d,1800,()=>d.HarvestSample(worker).Cargo==0,"Worker could not return from the mine");
             int credit=load*125/100;
-            Require(d.View(0).Delivered==credit && d.View(0).Stock==stock+credit,"Mine delivery amount");
+            var paid=Actor(d,0,worker);
+            Require(SupplyFace(receiver,(paid.X,paid.Y)) && d.View(0).Delivered==credit &&
+                d.View(0).Stock==stock+credit,"Mine delivery location or amount");
             Console.WriteLine($"PASS mine worker {worker} loaded {load} credited {credit} at {d.Tick}");
         }
 
         // A fresh controller chooses from its own view before the final-load
         // fixture below. Competing workers must not deplete that tiny staged
         // remainder before the industrial hull reaches its first work face.
-        private static void CollectorChoice(RecordedMatch cut,int rig)
+        private static void CollectorChoice(Duel ai,int rig)
         {
-            var ai=Scenario.Fork(cut,cut.EndTick);
             Until(ai,ai.Config.ThinkTicks,()=>ai.Config.PlanDue(ai.Tick),"Collector planning");
             var v=ai.View(0);
             var idle=Actor(ai,0,rig);
@@ -129,7 +163,43 @@ namespace Crossing
             var d=Scenario.Fork(cut,cut.EndTick);
             var v=d.View(0);
             var mover=Actor(d,0,rig);
-            int node=Enumerable.Range(0,v.Layout.DrySites).First(v.Layout.CoastNode);
+            // Select by the obstacle itself, independently of Fits and
+            // the collector's planner. A coast row has no guaranteed forest.
+            var map=v.Layout;
+            int radius=map.Scale.Wall(mover.Kind);
+            (int X,int Y) Door(int id,int face)
+            {
+                var ore=map.Site(id);
+                var size=map.Scale.DryOre(ore.Type);
+                var box=new RidgeSite(id,0,Hull.Worker,ore.X,ore.Y,size.HalfX,size.HalfY,scale:map.Scale,bank:0);
+                return RidgeConvoy.Door(box,mover.Kind,face);
+            }
+            int node=-1;
+            (int X,int Y) sight=default;
+            foreach(int id in Enumerable.Range(0,map.DrySites))
+            {
+                if(!map.CoastNode(id) || !map.Active(v.Config,id) || v.KnownSeam(id)) continue;
+                var target=map.Site(id);
+                int reach=v.SeamSurveyRange(id);
+                bool Clear((int X,int Y) p)
+                {
+                    long dx=p.X-target.X,dy=p.Y-target.Y;
+                    return dx*dx+dy*dy<=(long)reach*reach && d.OpenForStage(worker,p.X,p.Y) &&
+                        map.FireLine(p.X,p.Y,target.X,target.Y);
+                }
+                var stand=Enumerable.Range(0,SlotCount).Select(k=>map.PickupAt(id,k)).FirstOrDefault(Clear);
+                if(stand==default) continue;
+                bool Wooded(int face)
+                {
+                    var q=Door(id,face);
+                    return map.SupportsTravel(mover.Kind,q.X,q.Y,q.X,q.Y) &&
+                        !map.TimberBoxClear(q.X,q.Y,radius,radius);
+                }
+                if(!Enumerable.Range(0,RidgeSite.Faces).All(Wooded)) continue;
+                (node,sight)=(id,stand);
+                break;
+            }
+            Require(node>=0,$"{map.Code} missing an observable shore with timber on every collector face");
             void Denied(int id,string reason)
             {
                 var report=d.View(0);
@@ -144,31 +214,39 @@ namespace Crossing
             // cannot learn that from a quote until a worker has seen the seam.
             Require(!v.Observed(node) && v.Remaining[node]==-1,"Unexpected coastal sight");
             Denied(node,"Bring this deposit into sight.");
-            d.StageReach(worker,v.Layout.PickupAt(node,SlotCount/2));
+            d.StageReach(worker,sight);
+            d.Step();
             v=d.View(0);
-            var map=v.Layout;
-            var ore=map.Site(node);
-            var size=map.Scale.DryOre(ore.Type);
-            var box=new RidgeSite(node,0,Hull.Worker,ore.X,ore.Y,size.HalfX,size.HalfY,scale:map.Scale,bank:0);
-            int radius=map.Scale.Wall(mover.Kind);
-            Require(v.Observed(node) && v.Remaining[node]>0,"Worker did not expose the wooded shore");
+            Require(v.Observed(node) && v.Remaining[node]>0,
+                $"Worker did not expose wooded shore {node} from {sight}, remaining {v.Remaining[node]}");
             for(int i=0;i<RidgeSite.Faces;i++)
             {
-                var q=RidgeConvoy.Door(box,mover.Kind,i);
-                Require(map.SupportsTravel(mover.Kind,q.X,q.Y,q.X,q.Y) &&
-                    !map.TimberBoxClear(q.X,q.Y,radius,radius) && !RidgeConvoy.Fits(map,mover.Kind,q.X,q.Y),
+                var q=Door(node,i);
+                Require(!RidgeConvoy.Fits(v.Layout,mover.Kind,q.X,q.Y),
                     $"Missing timber obstruction at face {i} of deposit {node}");
             }
             Denied(node,"No open approach for this collector.");
-            // Deliberate traffic control. Fill only legal, offered stands on
-            // the same inland mine used by the unobstructed production order.
+            // Park a real worker inside each offered turning envelope.
+            // The exact destination can overlap the idle collector itself,
+            // which the collector's own route quote correctly excludes.
+            bool Occupy(int x,int y)
+            {
+                int gap=map.Scale.Gap(mover.Kind,Hull.Worker);
+                foreach(int distance in new[]{0,gap/2,gap-1})
+                for(int angle=0;angle<(distance==0?1:16);angle++)
+                {
+                    int px=x+(int)Math.Round(distance*Math.Cos(Math.PI*angle/8));
+                    int py=y+(int)Math.Round(distance*Math.Sin(Math.PI*angle/8));
+                    if(!d.OpenProjectStand(Hull.Worker,px,py)) continue;
+                    d.StageScaleActor(0,Hull.Worker,(px,py));
+                    return new RidgeHarvestFacts(d.View(0),Mine(0)).Taken(mover,null,x,y);
+                }
+                return false;
+            }
             int occupied=0;
             while(RidgeActions.HarvestQuote(new RidgeHarvestFacts(d.View(0),Mine(0)),mover,Mine(0),out var leg)=="")
-            {
-                Require(++occupied<=RidgeSite.Faces && d.OpenProjectStand(Hull.Worker,leg.X,leg.Y),
-                    "Illegal staged mine occupation");
-                d.StageScaleActor(0,Hull.Worker,(leg.X,leg.Y));
-            }
+                Require(++occupied<=RidgeSite.Faces && Occupy(leg.X,leg.Y),
+                    $"Cannot occupy offered turn {(leg.X,leg.Y)} with collector at {(mover.X,mover.Y)}");
             Require(occupied>0,"Inland mine was already blocked");
             Denied(Mine(0),"No open approach for this collector.");
             Console.WriteLine($"PASS timber {node} and {occupied} occupied mine stands");
@@ -189,15 +267,27 @@ namespace Crossing
             Require(map.Active(cfg,node) && ore.Seat==seat && IsRare(ore.Type)==far &&
                 RidgeConvoy.Fits(d.View(seat).Layout,Hull.Worker,berth.X,berth.Y),
                 $"{map.Code} deposit {node} has no open worker berth at {berth}");
+            // The paired fields can be well outside each other's sight.
+            // Survey both through the opening worker. The AI and each
+            // later order must use the seat's real dated observations.
+            int other=Mine(seat)+(far ? 0 : 1);
+            d.StageReach(worker,map.PickupAt(other,SlotCount/2));
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady &&
+                d.View(seat).Observed(other),$"Collector readiness or survey of {other}");
             d.StageReach(worker,berth);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Collector readiness");
+            d.Step();
+            var sight=d.View(seat);
+            Require(sight.Observed(node) && sight.Remaining[node]>0 &&
+                sight.SurveyTick(other)>=0 && sight.Remaining[other]>0,
+                $"Bank {seat} missing the live or retained survey for {node}/{other}");
             DuelView V()=>d.View(seat);
             Contact A(int id)=>Actor(d,seat,id);
             Contact Packet(int id)=>ShelterPacket(d,seat).Units.Single(c=>c.Id==id);
             bool Refused(Maneuver action,int id,int x,int y=0)=>!d.Apply(seat,new Directive(action,id,x,y));
-            int Raid(int target)
+            int reach=cfg.Range(Hull.Heavy)+FrontierCampus.ReactionSeconds*cfg.Speed(far ? Hull.Thimble : Hull.Sluice,side);
+            int Raid(int target,bool retreat=true)
             {
-                int gun=d.HarvestRaid(target);
+                int gun=d.HarvestRaid(target,retreat ? reach : 0);
                 var exposed=ShelterPacket(d,1-seat).Units.Single(c=>c.Id==target);
                 Require(exposed.Cargo==0 && exposed.Detail.Partner==0 && exposed.Detail.Target==0 &&
                     exposed.Detail.Left==0 && exposed.Detail.Total==0 && exposed.Detail.Charge==0,
@@ -215,18 +305,10 @@ namespace Crossing
             void Withdraw(int gun,bool beforeNext=false)
             {
                 var shooter=Actor(d,1-seat,gun);
-                int reach=cfg.Range(Hull.Heavy)+FrontierCampus.ReactionSeconds*cfg.Speed(far ? Hull.Thimble : Hull.Sluice,side);
                 var roads=d.View(1-seat).Layout;
-                foreach(int range in new[]{4*reach,3*reach,2*reach})
-                for(int j=0;j<16;j++)
+                foreach(var (x,y,range) in Duel.HarvestRetreat(roads,shooter.X,shooter.Y,reach))
                 {
-                    int x=shooter.X+(int)Math.Round(range*Math.Cos(j*Math.PI/8));
-                    int y=shooter.Y+(int)Math.Round(range*Math.Sin(j*Math.PI/8));
-                    // A dry endpoint alone may be a long detour behind the
-                    // district. Stage a straight withdrawal before ordering it.
-                    if(!RidgeConvoy.Fits(roads,Hull.Heavy,x,y) ||
-                       !RidgeConvoy.Clear(roads,Hull.Heavy,shooter.X,shooter.Y,x,y,shooter.Heading) ||
-                       !d.Apply(1-seat,new Directive(Maneuver.March,gun,x,y,flags:OrderFlags.Direct))) continue;
+                    if(!d.Apply(1-seat,new Directive(Maneuver.March,gun,x,y,flags:OrderFlags.Direct))) continue;
                     if(beforeNext)
                         Until(d,Duel.Rate*range*3/shooter.Speed,()=>d.PassageLocation(gun)==(x,y),
                             "Raider did not withdraw before replacement handoff");
@@ -245,9 +327,31 @@ namespace Crossing
                 Until(d,1800,()=>V().Units.Any(Here),$"Depot at {p} never opened");
                 return V().Units.Single(Here).Id;
             }
-            // A legal reservation may still have a visible occupant, no usable
-            // work face, or no exit for the paid industrial hull.
-            (int X,int Y) Yard(int across)
+            // A clear door can still lead into an isolated pocket. Plan
+            // both paid yards on the occupied survey, after adding the
+            // proposed footprint. Require a real swept approach from a
+            // mine face, independently of the collector route planner.
+            (int X,int Y)? Approach(RidgeMap roads,RidgeSite yard,Hull kind,int source)
+            {
+                var mineral=roads.Site(source);
+                var size=roads.Scale.DryOre(mineral.Type);
+                var field=new RidgeSite(source,seat,Hull.Worker,mineral.X,mineral.Y,
+                    size.HalfX,size.HalfY,scale:roads.Scale,bank:yard.Bank);
+                for(int i=0;i<(kind==Hull.Sifter?4:RidgeSite.Faces);i++)
+                {
+                    var q=RidgeConvoy.Door(field,kind,i);
+                    if(!RidgeConvoy.Fits(roads,kind,q.X,q.Y) || !roads.Visible(q.X,q.Y,field.X,field.Y)) continue;
+                    for(int j=0;j<RidgeSite.ExitCount;j++)
+                    {
+                        var p=RidgeConvoy.Door(yard,kind,j);
+                        if(RidgeConvoy.Fits(roads,kind,p.X,p.Y) && roads.Visible(p.X,p.Y,yard.X,yard.Y) &&
+                            RidgeConvoy.Clear(roads,kind,p.X,p.Y,q.X,q.Y)) return q;
+                    }
+                }
+                return null;
+            }
+            bool splitYards=seat==0 && far;
+            (int X,int Y) Yard(int across,bool second=false)
             {
                 var v=V();
                 var crew=A(worker);
@@ -256,19 +360,21 @@ namespace Crossing
                     if(RidgeSiting.Probe(v,worker,Hull.Depot,p.X,p.Y)!="") return false;
                     var yard=RidgeSiting.Site(v.Layout,0,seat,Hull.Depot,p.X,p.Y);
                     if(RidgeSiting.InUse(v,yard,worker)) return false;
-                    bool Doors(RidgeSite site,Hull kind) => Enumerable.Range(0,RidgeSite.ExitCount)
-                        .Select(k=>RidgeConvoy.Door(site,kind,k)).Any(q=>RidgeConvoy.Fits(v.Layout,kind,q.X,q.Y) &&
-                            v.Layout.Visible(q.X,q.Y,site.X,site.Y) && !RidgeConvoy.Blocks(yard,kind,q.X,q.Y));
-                    if(!Doors(yard,far ? Hull.Thimble : Hull.Sluice) || far && !Doors(yard,Hull.Sifter)) return false;
-                    if(across!=0 && !Doors(new RidgeSite(v.Units.Single(c=>c.Kind==Hull.Depot && c.Seat==seat)),
-                        far ? Hull.Sifter : Hull.Sluice)) return false;
+                    var roads=v.Layout.WithSites(v.Layout.Structures.Append(yard).ToArray(),v.Layout.Supports);
+                    var first=second ? new RidgeSite(v.Units.Single(c=>c.Kind==Hull.Depot && c.Seat==seat)) : yard;
+                    var collector=far ? Hull.Sifter : Hull.Sluice;
+                    if(!Approach(roads,first,collector,Mine(seat)).HasValue) return false;
+                    if(second && splitYards && !Approach(roads,yard,collector,node).HasValue) return false;
+                    if((second || far) && !Approach(roads,yard,far ? Hull.Thimble : Hull.Sluice,node).HasValue)
+                        return false;
                     return RidgeSiting.WorkFaces(v.Layout,yard).Any(f=>
                         RidgeConvoy.Plan(v.Layout,Hull.Worker,crew.X,crew.Y,f.X,f.Y)!=null);
                 }
+                foreach(int centre in second ? new[]{across,-across,0} : new[]{0})
                 foreach(int dy in new[]{14500,-14500,17500,-17500,21000,-21000})
                 foreach(int dx in new[]{0,4200,-4200,8800,-8800})
                 {
-                    var p=(X:ore.X+sign*(across+dx),Y:ore.Y+dy);
+                    var p=(X:ore.X+sign*(centre+dx),Y:ore.Y+dy);
                     if(Possible(p)) return p;
                 }
                 // Allow for neighboring full bays where the depot spans the beach.
@@ -286,26 +392,54 @@ namespace Crossing
             int depot=Place(near);
             // The first legal yard can be displaced from the seam. Separate
             // the second approach from the actual paid yard, not its nominal site.
-            var spare=Yard(sign*(near.X-ore.X)+(far ? -16000 : 16000));
+            var spare=Yard(sign*(near.X-ore.X)+(far ? -16000 : 16000),true);
             int backup=Place(spare);
-            int Train(Hull kind)
+            int Train(Duel game,int producer,Hull kind,int source=-1)
             {
-                int previous=V().Stock;
-                Order(d,seat,Maneuver.Train,depot,(int)kind);
-                Require(V().Stock==previous-cfg.Price(kind),$"Unpaid {kind}");
+                DuelView View()=>game.View(seat);
+                if(source>=0)
+                {
+                    var rally=Approach(View().Layout,new RidgeSite(Actor(game,seat,producer)),kind,source)
+                        ?? throw new InvalidOperationException($"No live collector frontage on {map.Code} at {source}");
+                    Order(game,seat,Maneuver.Rally,producer,rally.X,rally.Y);
+                }
+                int previous=View().Stock;
+                Order(game,seat,Maneuver.Train,producer,(int)kind);
+                Require(View().Stock==previous-cfg.Price(kind),$"Unpaid {kind}");
                 bool ReadyCrew(Contact c)=>c.Seat==seat && c.Kind==kind;
-                Until(d,cfg.Duration(kind)+Duel.Rate,()=>V().Units.Any(ReadyCrew),$"No {kind} exit");
-                var u=V().Units.Single(ReadyCrew);
-                Order(d,seat,Maneuver.Stop,u.Id);
-                Require(RidgeConvoy.Fits(V().Layout,kind,u.X,u.Y),$"{kind} spawned inside the depot");
+                Until(game,cfg.Duration(kind)+Duel.Rate,()=>View().Units.Any(ReadyCrew),$"No {kind} exit");
+                var u=View().Units.Single(ReadyCrew);
+                Order(game,seat,Maneuver.Stop,u.Id);
+                Require(RidgeConvoy.Fits(View().Layout,kind,u.X,u.Y),$"{kind} spawned inside the depot");
                 return u.Id;
             }
-            int rig=Train(far ? Hull.Sifter : Hull.Sluice);
-            if(seat==0)
+            if(splitYards)
+            {
+                // Only opposite faces of the two western fields fit the
+                // Sifter. Branch before training so each paid release can
+                // use the connected yard. Check the disconnected approach too.
+                var cut=(d.Recording??Scenario.Record(d)).Capture().Window(d.Tick,d.Tick);
+                var ai=Scenario.Fork(cut,cut.EndTick);
+                int alloyRig=Train(ai,depot,Hull.Sifter,Mine(seat));
+                var v=ai.View(seat);
+                Require(v.SurveyTick(node)>=0 && v.Remaining[node]>0 &&
+                    RidgeActions.HarvestReason(v,Actor(ai,seat,alloyRig),node)=="No open approach for this collector." &&
+                    !ai.Apply(seat,new Directive(Maneuver.Gather,alloyRig,node)),
+                    $"Sifter on {map.Code} expected a disconnected rare face");
+                CollectorChoice(ai,alloyRig);
+                (depot,backup)=(backup,depot);
+                // Release the builder from the new yard before asking
+                // the producer for the one exit facing the rare field.
+                var stand=map.PickupAt(Mine(seat),SlotCount/2);
+                March(d,seat,worker,stand);
+                Until(d,1800,()=>d.PassageLocation(worker)==stand,"Builder did not vacate the Sifter yard");
+            }
+            int rig=Train(d,depot,far ? Hull.Sifter : Hull.Sluice,splitYards ? node : Mine(seat));
+            if(seat==0 && !far)
             {
                 var cut=(d.Recording??Scenario.Record(d)).Capture().Window(d.Tick,d.Tick);
-                if(!far) CollectorRefusals(cut,worker,rig);
-                CollectorChoice(cut,rig);
+                CollectorRefusals(cut,worker,rig);
+                CollectorChoice(Scenario.Fork(cut,cut.EndTick),rig);
             }
             d.HarvestRemainder(node,raw);
             var start=Packet(rig);
@@ -374,7 +508,7 @@ namespace Crossing
             int rider=rig;
             if(far)
             {
-                rider=Train(Hull.Thimble);
+                rider=Train(d,depot,Hull.Thimble);
                 const int transfer=(int)FieldOp.Transfer;
                 Require(Refused(Maneuver.Operate,rig,(int)FieldOp.Unload) &&
                     Refused(Maneuver.Operate,rig,transfer,worker) &&
@@ -403,7 +537,7 @@ namespace Crossing
                     A(rig).Crew.Credits==0 && Refused(Maneuver.Operate,rig,transfer,rider),
                     "Killed Thimble took material or awarded service at handoff");
                 Withdraw(raider,true);
-                rider=Train(Hull.Thimble);
+                rider=Train(d,depot,Hull.Thimble);
                 Order(d,seat,Maneuver.Operate,rig,transfer,rider);
                 Until(d,1800,()=>d.HarvestSample(rider).Cargo!=0,"Replacement Thimble could not collect");
                 Require(A(rig).Cargo==0 && A(rider).Cargo==first && A(rider).CargoKind==1 &&
@@ -483,7 +617,7 @@ namespace Crossing
                 Until(d,4200,()=>d.HarvestSample(rig).Cargo==2 && d.HarvestArrival(rig),
                     "Loaded Sluice never reached the last delivery step");
                 var atDoor=d.HarvestAtDoor(rig);
-                Raid(rig);
+                Raid(rig,retreat:false);
                 Require(atDoor(),"Sluice was killed away from the delivery face");
                 Advance(d,Duel.Rate);
                 Require(V().DeliveredRare==0 && V().Rare==premium,"Lethal arrival credited the cargo");

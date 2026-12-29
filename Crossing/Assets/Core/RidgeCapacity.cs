@@ -8,14 +8,18 @@ namespace Crossing
     // rule. A paid ticket occupies its crew slot until exit or cancellation.
     public static class RidgeCapacity
     {
-        // The public lobby and physical storage profile are paired. The
-        // separate participant bound is checked against each aggregate reader.
+        // The paired physical envelope is shared across the actual seats.
+        // It reserves counts, never a prescribed mix of units and buildings.
         public const int PairedSeats = 2, Participants = 8;
         public const int InitialMobile = RidgeCapacityData.InitialMobile;
         public const int ObserverFloor = RidgeCapacityData.ObserverFloor;
         public const int Mobile = RidgeCapacityData.Mobile, Queue = Mobile, Sites = RidgeCapacityData.Sites;
         public const int Contacts = RidgeCapacity.PairedSeats * (Mobile + Sites);
         public const int Walkers = RidgeCapacity.PairedSeats * Mobile;
+        // Simultaneous volley history retained per owner in paired matches.
+        // Keep these simulation invariants independent of an editable opening
+        // policy. Changing them changes the physical replay contract.
+        internal const int PairedMobileFloor = 128, PairedSiteFloor = 64;
         // One byte counts additional stale reports on the wire. Live sites
         // already travel as contacts and use a separate per-owner allowance.
         public const int Remembered = byte.MaxValue;
@@ -28,15 +32,15 @@ namespace Crossing
             {
                 if(seats<PairedSeats || seats>Participants || paired && seats!=PairedSeats)
                     throw new ArgumentOutOfRangeException(nameof(seats));
-                Live=seats*map.Scale.Profile.Sites;
-                // Paired matches share a combined memory budget. Larger
-                // rosters reserve the live layer plus remembered contacts.
-                Layer=paired ? Remembered : Live+Remembered;
+                // Every live building travels as a contact. The byte count
+                // applies only to additional last-seen rows, even in a duel.
+                Live=checked(seats*map.Scale.Profile.Sites);
+                Layer=checked(Live+Remembered);
             }
 
-            public int WithMemory(int live) => Math.Min(Layer,live+Remembered);
+            public int WithMemory(int live) => checked(Math.Min(live,Live)+Remembered);
             public bool Fits(int live,int stale) =>
-                (uint)live<=Live && (uint)stale<=Remembered && live+stale<=Layer;
+                (uint)live<=Live && (uint)stale<=Remembered;
         }
 
         // Every participant can fill its own site allowance. Reserve enough
@@ -56,7 +60,7 @@ namespace Crossing
             1+config.StartingWorkers+config.StartingGuards;
 
         internal static bool Admits(int count,RidgeConfig config,RidgeCapacityProfile profile) =>
-            config.Capacity>=OpeningMobiles(config) &&
+            config.Capacity>=OpeningMobiles(config) && config.SiteLimit<=profile.Sites &&
             config.Capacity<=MobilePerSeat(count,profile) && count*profile.Sites<=Render.SiteCapacity &&
             count*profile.Sites+Remembered<=Math.Min(Save.SiteLayerCapacity,
                 Math.Min(Wire.SiteLayerCapacity,Render.SiteLayerCapacity));
@@ -158,15 +162,18 @@ namespace Crossing
                 throw new ArgumentOutOfRangeException(nameof(mobile), "Outside the installed storage profile.");
             Mobile = mobile;
             Sites = sites;
-            // Keep the physical key of an ordinary opening stable as storage grows.
-            // The actual match rule travels in RidgeConfig. An explicit fixture
-            // ceiling must remain distinguishable even at the starting allowance.
-            int opening = Math.Min(Mobile, RidgeCapacity.InitialMobile);
+            // Capacity for spare slots must not change the physical survey.
+            // Keep the event floors and every reduced fixture distinct. Host
+            // rules, peer storage widths and actual counts are checked separately.
+            int opening = Math.Min(Mobile, RidgeCapacity.PairedMobileFloor);
+            int openingSites = Math.Min(Sites, RidgeCapacity.PairedSiteFloor);
             Identity = FormattableString.Invariant(
-                $"capacity/{Version}/{RidgeCapacity.InitialMobile}/{RidgeCapacity.Sites}/{opening}/{Sites}");
-            if (Mobile >= RidgeCapacity.InitialMobile &&
+                $"capacity/{Version}/{RidgeCapacity.PairedMobileFloor}/{RidgeCapacity.PairedSiteFloor}/{opening}/{openingSites}");
+            if (Mobile >= RidgeCapacity.PairedMobileFloor &&
                 (Mobile < RidgeCapacity.Mobile || Walkers > RidgeCapacity.Render.Walkers))
                 Identity += FormattableString.Invariant($"/limit/{Mobile}");
+            if (Sites >= RidgeCapacity.PairedSiteFloor && Sites < RidgeCapacity.Sites)
+                Identity += FormattableString.Invariant($"/sites/{Sites}");
         }
 
         // The settings own the legal minimums and steps. Preserve any

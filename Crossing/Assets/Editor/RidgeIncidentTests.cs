@@ -145,7 +145,8 @@ namespace Crossing.Editor
         // Staged timing, locality, disclosure and stale input controls. The
         // struck IDs and anonymous sources are deliberately independent.
         private const int Tick = BattleEvent.PresentationTicks + 1;
-        private const int North = RidgeLayout.NorthY, South = RidgeLayout.SouthY;
+        private static int North => RidgeMap.Reference.SpanY(RidgeMap.Upstream);
+        private static int South => RidgeMap.Reference.MainY;
         private static Contact Body(int id, Hull kind = Hull.Patrol, int seat = 0) =>
             new() { Id = id, Seat = seat, Health = 1, Kind = kind, Sighting = 1 };
 
@@ -323,9 +324,9 @@ namespace Crossing.Editor
         // including the HQ. Neither health nor role proves a damaging hit.
         private static void ZeroHull()
         {
-            BattleEvent Strike(int serial, int target, int tick, bool zero, bool loss = false, int y = North)
+            BattleEvent Strike(int serial, int target, int tick, bool zero, bool loss = false, int? y = null)
             {
-                var row = Hit(serial, target, y, tick, loss);
+                var row = Hit(serial, target, y ?? North, tick, loss);
                 row.Outcome = zero ? RidgeImpactOutcome.ZeroHull : RidgeImpactOutcome.Hull;
                 if (zero) row.Damage = 0;
                 return row;

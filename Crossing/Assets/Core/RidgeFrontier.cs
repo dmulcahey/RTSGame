@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -34,13 +35,16 @@ namespace Crossing
         // A linked alloy and rare deposit per bank form one increment.
         private const int PairSize=4;
         public int Pairs=>(Rich?1:0)+(Expanded?1:0);
-        private int InlandSites=>SiteCount+Pairs*PairSize;
+        // Additional opening seams follow the three paired basins on each
+        // bank. Linked yards start after all surveyed openings, even unused ones.
+        public int FoundingSites=>SiteCount+(SurveyBasins-StartsPerBank)*Banks;
+        private int InlandSites=>FoundingSites+Pairs*PairSize;
         // Each catchment contributes one alloy and one rare seam per
         // bank. Each pair of catchments contributes three shoal pairs.
-        // The observation word and public site ids are shared by all readers.
+        // All readers use the same public site IDs and observation mask.
         public const int MaxShoreSeams=CatchmentBelts*RidgeCoast.SeamCount;
         public const int MaxWaterShoals=CatchmentBelts/2*RidgeCoast.ShoalCount;
-        internal int ResourceSlots=>MaxSites;
+        internal int ResourceSlots=>PairedMaxSites+(FoundingSites-SiteCount);
         private readonly ResourceFields? fieldSurvey;
         internal (int X,int Y)[]? SurveySeams=>Survey.fieldSurvey?.Seams;
         internal (int X,int Y)[]? SurveyShoals=>Survey.fieldSurvey?.Shoals;
@@ -67,12 +71,19 @@ namespace Crossing
         {
             if(access!=null && access.Worksite(x,y,w,d)) return true;
             if(ApproachOccupied(x,y,w,d)) return true;
-            for(int i=0;i<PadCount;i++)
+            for(int i=0;i<ActivePads;i++)
             {
                 var p=Pad(i);
                 var size=Scale.Site(Structure(i));
-                int south=Structure(i)==Hull.Base ? HomeSeam(p).Y-p.Y+Scale.DryOre(0).HalfY : size.HalfY;
-                if(Math.Abs(x-p.X)<=w+size.HalfX && y>=p.Y-d-size.HalfY && y<=p.Y+d+south) return true;
+                if(p==default) continue;
+                if(Math.Abs(x-p.X)<=w+size.HalfX && Math.Abs(y-p.Y)<=d+size.HalfY) return true;
+                if(Structure(i)!=Hull.Base || homeOre[i]==default) continue;
+                var ore=homeOre[i];
+                var body=Scale.DryOre(0);
+                int sx=Math.Min(p.X-size.HalfX,ore.X-body.HalfX);
+                int tx=Math.Max(p.X+size.HalfX,ore.X+body.HalfX);
+                if(x>=sx-w && x<=tx+w && y>=Math.Min(p.Y,ore.Y-body.HalfY)-d &&
+                    y<=Math.Max(p.Y,ore.Y+body.HalfY)+d)return true;
             }
             for(int bank=0;bank<Banks;bank++)
             for(int i=0;i<WorkyardCount;i++)
@@ -96,32 +107,43 @@ namespace Crossing
             private readonly RidgeTileRanges obstacles;
             private readonly int columns,rows;
             private readonly System.Collections.BitArray connected;
-            private System.Collections.BitArray? primary;
-            private System.Collections.BitArray? larger;
-            internal int BanksWithChoices {get;private set;}
-            internal int DistantBanks {get;private set;}
-
-            internal void Choose(int switchBanks,int inland,System.Collections.BitArray?[] interior)
+            // Temporary component labels belong to terrain preparation.
+            // A published survey retains only the selected access bitmap.
+            private readonly int inset;
+            internal enum ShoreAccess : byte { None, SharedFrontage, Separate }
+            internal readonly struct Region
             {
-                if(BanksWithChoices==0) return;
+                internal readonly int Id,Area,East,North,Extent;
+                internal readonly ShoreAccess Port;
+                internal Region(int id,int count,int x,int y,int extent,ShoreAccess port=ShoreAccess.None) =>
+                    (Id,Area,East,North,Extent,Port)=(id,count,x,y,extent,port);
+                // Area contributes as linear working room. An outlet is
+                // an opportunity, not a substitute for space for an army.
+                internal int Reach => (int)Math.Sqrt(Area)*AccessPitch;
+            }
+            private readonly (int[] Cells,System.Collections.Generic.List<Region> Regions)[] banks=
+                new (int[],System.Collections.Generic.List<Region>)[Banks];
+            private readonly int[] selection=new int[Banks];
+            internal void Choose(int bank,int id)
+            {
+                if(selection[bank]==id)return;
                 int count=columns*rows;
-                for(int bank=0;bank<Banks;bank++)
-                    if((BanksWithChoices&(1<<bank))!=0)
-                    {
-                        if((inland&(1<<bank))!=0)
-                        {
-                            var cells=interior[bank]!;
-                            for(int i=0;i<count;i++) connected[bank*count+i]=cells[i];
-                            continue;
-                        }
-                        var source=(switchBanks&(1<<bank))==0 ? primary! : larger!;
-                        for(int i=bank*count;i<(bank+1)*count;i++) connected[i]=source[i];
-                    }
+                var cells=banks[bank].Cells;
+                for(int i=0;i<count;i++)connected[bank*count+i]=cells[i]==id;
+                selection[bank]=id;
+            }
+            internal System.Collections.Generic.List<Region> Regions(int bank)=>banks[bank].Regions;
+
+            internal void Release()
+            {
+                foreach(var b in banks)
+                    if(b.Cells!=null) System.Buffers.ArrayPool<int>.Shared.Return(b.Cells);
+                Array.Clear(banks,0,banks.Length);
             }
             private readonly RidgeSite[] works=new RidgeSite[Banks*CampusSites];
             private bool complete;
             internal void UseWorksites(bool include) { complete=include; }
-            internal void Finish() { primary=null;larger=null;complete=true; }
+            internal void Finish() { complete=true; }
             internal (int X,int Y) Site(int bank,int slot)
             {
                 var body=works[bank*CampusSites+slot];
@@ -148,13 +170,18 @@ namespace Crossing
                 return false;
             }
 
-            // Anchoring the folded shop can displace stems inside its
-            // occupied footprint. Only the surveyed expansion qualifies.
-            // Merely choosing, viewing or reserving it never cuts roots.
+            // Only the occupied surveyed anchor or civic footprint
+            // displaces stems. A preview, reservation or move cuts none.
             internal bool CanExpand(in RidgeSite body)
             {
                 if(!complete || (uint)body.Seat>=Banks) return false;
-                return body.SameOccupancy(works[body.Seat*CampusSites+1]);
+                int first=body.Seat*CampusSites;
+                for(int i=0;i<CampusSites;i++)
+                    if(body.SameOccupancy(works[first+i])) return true;
+                var seat=works[first];
+                return body.SameOccupancy(CampusReport.Proposed(body.Seat,Side.FarShore,seat.X,seat.Y,false,scale:map.Scale)) ||
+                    body.SameOccupancy(CampusReport.Service(body.Seat,map)) ||
+                    body.SameOccupancy(CampusReport.Landed(body.Seat,map));
             }
 
             // An attached strip of bank must support the same physical
@@ -162,6 +189,67 @@ namespace Crossing
             // workers fit but no whole building or ore frontage does.
             internal bool CanSeat(int bank) =>
                 Find(bank,false) || Find(bank,true);
+
+            private long DistrictArea=>(long)map.SurveyBasins*4*RidgeHomestead.Radius*RidgeHomestead.Radius;
+
+            // A supported plate can close the only channel between two
+            // working districts. Start just outside the proposed footprint
+            // and rejoin its neighbours on the same public worker graph.
+            // A small dead end may be lost. A second viable district must
+            // not be sealed off by the automatically placed civic works.
+            private bool DividesDistrict(int bank,RidgeSite plate,RidgeSite? wing)
+            {
+                int sign=BankSign(bank),radius=map.Scale.Wall(Hull.Worker);
+                int cx=sign*(plate.X-OriginX)-inset,cy=plate.Y-map.Top;
+                int w=plate.HalfX+radius,d=plate.HalfY+radius;
+                int left=Math.Max(0,(cx-w-1)/AccessPitch),right=Math.Min(columns-1,(cx+w)/AccessPitch+1);
+                int top=Math.Max(0,(cy-d-1)/AccessPitch),bottom=Math.Min(rows-1,(cy+d)/AccessPitch+1);
+                var margin=new HashSet<int>();
+                for(int j=top;j<=bottom;j++)
+                for(int i=left;i<=right;i++)
+                {
+                    if(i>left && i<right && j>top && j<bottom || !Member(bank,i,j)) continue;
+                    int x=X(sign,i),y=Y(j);
+                    if(!plate.Blocks(x,y,radius) && wing?.Blocks(x,y,radius)!=true) margin.Add(j*columns+i);
+                }
+                if(margin.Count<2) return false;
+                var reached=new HashSet<int>();
+                var queue=new Queue<int>();
+                bool substantial=false;
+                while(margin.Count!=0)
+                {
+                    int first;
+                    using(var start=margin.GetEnumerator()) { start.MoveNext(); first=start.Current; }
+                    margin.Remove(first);
+                    reached.Add(first);
+                    queue.Enqueue(first);
+                    long area=0;
+                    while(queue.Count!=0)
+                    {
+                        if(!substantial && margin.Count==0) return false;
+                        area+=(long)AccessPitch*AccessPitch;
+                        if(substantial && area>=DistrictArea) return true;
+                        int id=queue.Dequeue(),col=id%columns,row=id/columns;
+                        int x=X(sign,col),y=Y(row);
+                        for(int j=row-1;j<=row+1;j++)
+                        for(int i=col-1;i<=col+1;i++)
+                        {
+                            if(!Member(bank,i,j)) continue;
+                            int next=j*columns+i;
+                            if(reached.Contains(next)) continue;
+                            int tx=X(sign,i),ty=Y(j);
+                            if(plate.IntersectsPath(x,y,tx,ty,radius,radius,false) ||
+                                wing?.IntersectsPath(x,y,tx,ty,radius,radius,false)==true ||
+                                !Supports(x,y,tx,ty)) continue;
+                            reached.Add(next);
+                            margin.Remove(next);
+                            queue.Enqueue(next);
+                        }
+                    }
+                    substantial|=area>=DistrictArea;
+                }
+                return false;
+            }
 
             private bool Find(int bank,bool anchor)
             {
@@ -180,7 +268,7 @@ namespace Crossing
                     System.Collections.Generic.IEnumerable<(int X,int Y)> Nearby()
                     {
                         int sign=BankSign(bank);
-                        int cx=sign*(basin.X-OriginX)-ApproachOffset;
+                        int cx=sign*(basin.X-OriginX)-inset;
                         int cy=basin.Y+hy+CampusReport.StandOff-map.Top;
                         long inner=-1;
                         long farX=Math.Max(Math.Abs(cx),Math.Abs((columns-1)*AccessPitch-cx));
@@ -210,14 +298,8 @@ namespace Crossing
                         if(distance>=nearest || Math.Abs(x-OriginX)<=hx || y-hy<map.Top ||
                            Math.Abs(x-OriginX)+hx>map.Margin ||
                            obstacles.Intersects((x-hx,y-hy,x+hx,y+hy))) continue;
-                        bool open=true;
-                        for(int i=0;i<StartsPerBank;i++)
-                        {
-                            var home=map.Pad(Candidate(bank,i));
-                            if(home!=default && Math.Abs(x-home.X)<=hx+RidgeHomestead.Radius &&
-                                Math.Abs(y-home.Y)<=hy+RidgeHomestead.Radius) open=false;
-                        }
-                        if(!open) continue;
+                        // Reserve the actual founding footprints, haul
+                        // faces and occupied work sites in OccupiedSite.
                         var body=new RidgeSite(-1-bank,bank,Hull.Depot,x,y,hx,hy,scale:map.Scale);
                         // A folded shop can occupy only one anchor at a
                         // time. Its alternative still needs a distinct
@@ -230,12 +312,11 @@ namespace Crossing
                         // Check water and roots before tracing the plate
                         // across the survey triangles for cut and fill.
                         if(!map.Contains(x,p.Y,radius) || !map.DryBearing(body)) continue;
-                        // The second plate is only an expansion option.
-                        // Once both locations are secured, favour the
-                        // nearest legal folded site to the current HQ.
-                        // Only actual expansion may remove a stem.
-                        if(!map.TimberClear(body) && (slot!=1 || !anchor && !refine ||
-                            !map.TimberClear(CampusReport.Proposed(bank,Side.FarShore,x,y,false,0,map.Scale)))) continue;
+                        // Keep clear sites first. When those cannot fit,
+                        // allow roots under a final occupied footprint.
+                        // A folded shop always needs a clear approach.
+                        if(!map.TimberClear(body) && (!anchor && !refine ||
+                            slot==1 && !map.TimberClear(CampusReport.Proposed(bank,Side.FarShore,x,y,false,0,map.Scale)))) continue;
                         map.CampusGradeProbe(body,slot);
                         if(!body.Foundation(map).Supported || map.BridgeOverlap(body) ||
                             map.OccupiedSite(x,y,hx,hy) || map.OccupiedSite(x,p.Y,radius,radius)) continue;
@@ -248,6 +329,7 @@ namespace Crossing
                                 !Reached(bank,point.X,point.Y) ||
                                 !Supports(door.X,door.Y,point.X,point.Y)) continue;
                         }
+                        else if(DividesDistrict(bank,body,paired ? prior : null)) continue;
                         works[offset+slot]=body;
                         if(!refine) return true;
                         nearest=distance;
@@ -263,62 +345,61 @@ namespace Crossing
                     Room(2,"CU-District",true) && Room(3,"CU-Service",true);
             }
 
-            internal SurveyAccess(RidgeMap m,RidgeTileRanges obstacles,System.Collections.BitArray?[] interior)
+            internal SurveyAccess(RidgeMap m,RidgeTileRanges obstacles)
             {
                 map=m;
                 this.obstacles=obstacles;
-                columns=(m.Margin-ApproachOffset)/AccessPitch+1;
+                // A meander can carry a whole promontory across the
+                // chart origin. Cover its true extent at survey pitch.
+                int reach=0;
+                foreach(int u in m.course!)reach=Math.Max(reach,Math.Abs(u-OriginX));
+                inset=ApproachOffset-(reach+ApproachOffset+AccessPitch-1)/AccessPitch*AccessPitch;
+                columns=(m.Margin-inset)/AccessPitch+1;
                 rows=(m.Bottom-m.Top)/AccessPitch+1;
                 int count=checked(columns*rows);
                 connected=new System.Collections.BitArray(checked(count*Banks));
                 var pool=System.Buffers.ArrayPool<int>.Shared;
-                // Only the geographic flood is independent. Both workers
-                // read the same frozen slope, forest and water indexes.
-                // Never race on a packed access bit, a workshop or a choice.
                 m.inlandTravel??=new TravelSheet(m,true);
                 m.coastalTravel??=new TravelSheet(m,false);
                 _=m.Timber;
                 _=m.Trimmed;
-                var banks=new (int[] Cells,int Best,System.Collections.Generic.List<(long Near,int NegArea,int Id)> Regions)[Banks];
-                void Release()
-                {
-                    foreach(var b in banks) if(b.Cells!=null) pool.Return(b.Cells);
-                    Array.Clear(banks,0,banks.Length);
-                }
+                // Classify cells by the real wet divide, not the centre
+                // column. Water and complete swept bodies decide links.
                 void Flood(int bank)
                 {
                     int[] queue=pool.Rent(count);
                     try
                     {
                         int[] members=pool.Rent(count);
-                        banks[bank].Cells=members;
+                        var regions=new System.Collections.Generic.List<Region>();
+                        banks[bank]=(members,regions);
                         int sign=BankSign(bank);
                         Array.Clear(members,0,count);
-                        int best=0,size=0;
-                        var regions=new System.Collections.Generic.List<(long Near,int NegArea,int Id)>();
-                        const long range=HomeDepth;
-                        long area=(long)StartsPerBank*4*RidgeHomestead.Radius*RidgeHomestead.Radius;
-                        // Flood from the public channel. Prefer the closest
-                        // viable district, then larger area, then its first cell.
-                        for(int c=0;c<columns;c++)
                         for(int r=0;r<rows;r++)
                         {
-                            int seed=r*columns+c;
+                            int y=Y(r);
+                            int limit=y>=m.MainY-DrainageStart ? ApproachOffset :
+                                sign*(m.MainCourse(y)-OriginX);
+                            int clipped=Math.Clamp((limit-inset+AccessPitch-1)/AccessPitch,0,columns);
+                            members.AsSpan(r*columns,clipped).Fill(-1);
+                        }
+                        long area=DistrictArea;
+                        for(int seed=0;seed<count;seed++)
+                        {
                             if(members[seed]!=0) continue;
-                            int px=X(sign,c),py=Y(r);
+                            int px=X(sign,seed%columns),py=Y(seed/columns);
                             if(!Supports(px,py,px,py)) { members[seed]=-1;continue; }
                             int head=0,tail=1,component=seed+1;
-                            long near=long.MaxValue,far=0;
+                            long east=0,north=0;
+                            int extent=int.MinValue;
                             queue[0]=seed;
                             members[seed]=component;
                             while(head<tail)
                             {
                                 int id=queue[head++],col=id%columns,row=id/columns;
                                 int x=X(sign,col),y=Y(row);
-                                long radial=Math.Abs(x-OriginX),along=Math.Min(Math.Abs(y-m.MainY),Math.Abs(y-m.BypassY));
-                                long approach=radial-ApproachOffset;
-                                near=Math.Min(near,approach*approach+along*along);
-                                far=Math.Max(far,radial*radial+along*along);
+                                east+=x;north+=y;
+                                extent=Math.Max(extent,sign*(x-OriginX));
                                 for(int j=Math.Max(0,row-1);j<=row+1 && j<rows;j++)
                                 for(int i=Math.Max(0,col-1);i<=col+1 && i<columns;i++)
                                 {
@@ -328,153 +409,65 @@ namespace Crossing
                                     queue[tail++]=next;
                                 }
                             }
-                            // Prefer a region touching a real crossing if
-                            // it reaches the opening belt. A cut-off bank still
-                            // needs a viable mainland before engineering access.
-                            bool broad=far>=range*range && (long)tail*AccessPitch*AccessPitch>=area;
-                            if(broad) regions.Add((near,-tail,component));
-                            if(tail>size) { size=tail;best=component; }
+                            if((long)tail*AccessPitch*AccessPitch>=area)
+                                regions.Add(new Region(component,tail,(int)(east/tail),(int)(north/tail),extent));
                         }
-                        regions.Sort();
-                        banks[bank].Best=best;
-                        banks[bank].Regions=regions;
                     }
                     finally { pool.Return(queue); }
                 }
+                RidgePreparation.Run(Banks,Flood,Release,PreparationSite.Survey);
                 try
                 {
-                    RidgePreparation.Run(Banks,Flood,Release,PreparationSite.Survey);
                     for(int bank=0;bank<Banks;bank++)
                     {
-                        var (members,best,regions)=banks[bank];
-                        bool Room(int id)
+                        var proposal=SurveyPorts(bank,true);
+                        if(proposal==null) continue;
+                        // Change only an unserved, dry local tie. Rebuild
+                        // the affected navigation, then repeat the berth
+                        // and inland sweep tests on the finished surface.
+                        // Failure restores both the surface and its labels.
+                        var saved=banks[bank];
+                        var travel=m.coastalTravel;
+                        banks[bank]=default;
+                        try
                         {
-                            for(int i=0;i<count;i++) connected[bank*count+i]=members[i]==id;
-                            return CanSeat(bank);
-                        }
-                        int joined=0;
-                        foreach(var region in regions)
-                        {
-                            if(!Room(region.Id)) continue;
-                            joined=region.Id;
-                            break;
-                        }
-                        // If the closest district is also the largest,
-                        // the other shore need not be the same component.
-                        // Keep the crossing district as the fallback and
-                        // consider a genuine port with enough room inland.
-                        if(joined!=0 && (joined!=best || regions.Count>1))
-                        {
-                            var faces=HarborFaces(bank);
-                            bool Harbor(int id)=>faces.Exists(q=>Reached(bank,q.X,q.Y,members,id));
-                            if(!Harbor(joined))
+                            m.Coast.SetFan(proposal,true);
+                            m.coastalTravel=new TravelSheet(m,false);
+                            Flood(bank);
+                            SurveyPorts(bank,false,proposal);
+                            var a=proposal.Lip.Landing;
+                            var b=proposal.Inland;
+                            int id=District(bank,b.X,b.Y);
+                            if(banks[bank].Regions.Exists(r=>r.Id==id && r.Port==ShoreAccess.Separate) &&
+                               Supports(a.X,a.Y,b.X,b.Y) && Supports(b.X,b.Y,a.X,a.Y))
                             {
-                                foreach(var region in regions)
-                                {
-                                    if(region.Id==joined || !Harbor(region.Id)) continue;
-                                    if(!Room(region.Id)) continue;
-                                    best=joined;
-                                    joined=region.Id;
-                                    break;
-                                }
+                                m.Coast.AcceptFan(proposal);
+                                continue;
                             }
+                            m.Coast.SetFan(proposal,false);
+                            m.coastalTravel=travel;
+                            (saved,banks[bank])=(banks[bank],saved);
                         }
-                        // The nearest workshop and the broadest district
-                        // may be the same short approach. Keep one distinct
-                        // district for a longer trip to the far bank. Rank
-                        // by area times squared distance to the nearer span.
-                        // These estimates never replace live route checks.
-                        bool distant=false;
-                        if(joined!=0 && joined==best && regions.Count>1)
-                        {
-                            regions.Sort((a,b)=>
-                            {
-                                int order=(a.Near*a.NegArea).CompareTo(b.Near*b.NegArea);
-                                return order!=0 ? order : a.CompareTo(b);
-                            });
-                            foreach(var region in regions)
-                            {
-                                if(region.Id==joined || !Room(region.Id)) continue;
-                                best=region.Id;
-                                distant=true;
-                                DistantBanks|=1<<bank;
-                                break;
-                            }
-                        }
-                        // Retain a distinct inland choice for the draw. A
-                        // harbour can itself be the largest district, and
-                        // the nearest remaining bank can be cut off from
-                        // the crossing. In that case use the largest other
-                        // broad district. Equal areas keep surveyed order.
-                        bool choice=joined!=0 && joined!=best;
-                        int spare=banks[bank].Best;
-                        if(distant)
-                        {
-                            // The far pairing can overshoot the other bank.
-                            // Retain the broadest remaining basin that can
-                            // actually seat workshops, with survey tie order.
-                            spare=0;
-                            regions.Sort((a,b)=>a.NegArea!=b.NegArea ?
-                                a.NegArea.CompareTo(b.NegArea) : a.CompareTo(b));
-                            foreach(var region in regions)
-                            {
-                                if(region.Id==joined || region.Id==best || !Room(region.Id)) continue;
-                                spare=region.Id;
-                                break;
-                            }
-                        }
-                        else if(choice && spare!=0 && (spare==best || spare==joined))
-                        {
-                            int area=0;
-                            spare=0;
-                            foreach(var region in regions)
-                            {
-                                if(region.Id==joined || region.Id==best || -region.NegArea<=area) continue;
-                                area=-region.NegArea;
-                                spare=region.Id;
-                            }
-                        }
-                        if(choice && spare!=0)
-                        {
-                            // DistrictPairs still tests the worksites, six
-                            // starts and real routes after prior pairs fail.
-                            var cells=interior[bank]=new System.Collections.BitArray(count);
-                            for(int i=0;i<count;i++) cells[i]=members[i]==spare;
-                        }
-                        if(choice)
-                        {
-                            BanksWithChoices|=1<<bank;
-                            primary??=new System.Collections.BitArray(connected.Length);
-                            larger??=new System.Collections.BitArray(connected.Length);
-                        }
-                        for(int i=0;i<count;i++)
-                        {
-                            int k=bank*count+i;
-                            connected[k]=members[i]==(choice?joined:best) && best!=0;
-                            if(choice)
-                            {
-                                primary![k]=connected[k];
-                                larger![k]=members[i]==best;
-                            }
-                        }
+                        finally { pool.Return(saved.Cells); }
                     }
                 }
-                finally { Release(); }
+                catch { Release(); throw; }
             }
 
-            // Survey projected docks once per bank. A diagonal berth
-            // can clear an outcrop even if its bounding box touches it.
-            // Actual orders still need the live sight, site and route.
-            private System.Collections.Generic.List<(int X,int Y)> HarborFaces(int bank)
+            // Associate dry work faces and ferry landings with the same
+            // pre-existing district, before selecting or grading a crossing.
+            // A launch by itself is not evidence that a crew can board.
+            private RidgeCoast.Fan? SurveyPorts(int bank,bool shape,RidgeCoast.Fan? join=null)
             {
-                var faces=new System.Collections.Generic.List<(int X,int Y)>();
+                var regions=banks[bank].Regions;
+                var piers=new Dictionary<int,List<(ShoreSite Site,RidgeSite Lot)>>();
+                foreach(var r in regions) piers.Add(r.Id,new());
+                int radius=map.Scale.Wall(Hull.Worker);
                 foreach(var pier in map.Coast.Beaches(bank,OriginX,map.ShelfTop,true))
                 {
-                    // As in live siting, only a seated footing displaces
-                    // stems. Reached still checks the standing trees along
-                    // the entire approach to the outside work face.
                     if(!RidgeFleet.CanLaunch(map,pier,bank)) continue;
                     var lot=RidgeSiting.Site(map,0,bank,Hull.Dock,pier.X,pier.Y,pier.Heading,bank);
+                    if(!RidgeSiting.TryShore(map,lot,out var seated) || seated.Exit!=pier.Exit) continue;
                     bool occupied=false;
                     foreach(int i in new RidgeTileRanges.Candidates(obstacles,lot.X-lot.HalfX,lot.Y-lot.HalfY,
                         lot.X+lot.HalfX,lot.Y+lot.HalfY))
@@ -485,12 +478,193 @@ namespace Crossing
                         break;
                     }
                     if(occupied) continue;
-                    faces.AddRange(RidgeSiting.DockFaces(pier,lot.LocalHalfX));
+                    foreach(var face in RidgeSiting.DockFaces(pier,lot.LocalHalfX))
+                    {
+                        int id=District(bank,face.X,face.Y,lot);
+                        if(!piers.TryGetValue(id,out var sites)) continue;
+                        if(sites.Count==0 || !sites[sites.Count-1].Lot.SameOccupancy(lot))
+                            sites.Add((pier,lot));
+                    }
                 }
-                return faces;
+
+                var ramps=new Dictionary<int,List<(ShoreSite Site,(int X,int Y) Turn)>>();
+                foreach(var r in regions) ramps.Add(r.Id,new());
+                int gap=map.Scale.Gap(Hull.Worker,Hull.Worker);
+                var beaches=map.Coast.Beaches(bank,OriginX,map.ShelfTop,false);
+                foreach(var beach in beaches)
+                {
+                    var foot=beach.Landing;
+                    if(!Supports(foot.X,foot.Y,foot.X,foot.Y)) continue;
+                    int id=District(bank,foot.X,foot.Y);
+                    if(join!=null && join.Lip.Landing==foot)
+                    {
+                        // A complete walk can cross the edge of a small
+                        // raster component between two sampling rows.
+                        var end=join.Inland;
+                        if(Supports(foot.X,foot.Y,end.X,end.Y) && Supports(end.X,end.Y,foot.X,foot.Y))
+                            id=District(bank,end.X,end.Y);
+                    }
+                    var berth=beach.LandingBerth;
+                    if(!map.Coast.TryRamp(berth.X,berth.Y,out var back) || back.Region!=bank ||
+                        back.Landing!=foot || (back.X,back.Y)!=(beach.X,beach.Y)) continue;
+                    // As in live disembarkation, clear an inland turn for
+                    // the actual passenger before crediting a landing.
+                    bool Turn(int along,int across)
+                    {
+                        var q=beach.At(-beach.Step-along,across);
+                        if(!Supports(foot.X,foot.Y,q.X,q.Y) || !Supports(q.X,q.Y,foot.X,foot.Y)) return false;
+                        // A lip between flood samples can still release
+                        // directly into a supported inland turn.
+                        if(!ramps.TryGetValue(id,out var options) &&
+                            !ramps.TryGetValue(District(bank,q.X,q.Y),out options)) return false;
+                        options.Add((beach,q));
+                        return true;
+                    }
+                    RidgeGangway.Disperse(gap,0,Turn);
+                }
+
+                // One supported combination suffices. The berth must be
+                // clear of the seated pier and its launch. Never run the
+                // global route planner for every dock and beach pairing.
+                ShoreAccess Frontage(int id)
+                {
+                    foreach(var (pier,lot) in piers[id])
+                    foreach(var (beach,turn) in ramps[id])
+                    {
+                        var p=beach.Landing;
+                        var berth=beach.LandingBerth;
+                        if(RidgeFleet.InApproach(pier,berth.X,berth.Y) ||
+                           lot.Distance(berth.X,berth.Y)<=pier.Marine.HullRadius ||
+                           lot.IntersectsPath(p.X,p.Y,turn.X,turn.Y,radius,radius,false)) continue;
+                        return ShoreAccess.Separate;
+                    }
+                    // The projection covers only the underlying flood.
+                    // A pier and landing on one short frontage can share
+                    // access to another after the crossing is engineered.
+                    // Do not discard their district or credit them as
+                    // independent operations before occupied route checks.
+                    return piers[id].Count>0 && ramps[id].Count>0 ?
+                        ShoreAccess.SharedFrontage : ShoreAccess.None;
+                }
+                int largest=0;
+                for(int i=0;i<regions.Count;i++)
+                {
+                    var r=regions[i];
+                    regions[i]=new Region(r.Id,r.Area,r.East,r.North,r.Extent,Frontage(r.Id));
+                    if(r.Area>regions[largest].Area) largest=i;
+                }
+                if(!shape || regions.Count==0 || regions[largest].Port!=ShoreAccess.None) return null;
+                // Before any draw, keep a natural outlet wherever a real
+                // settlement fits. A detached quay on a sandbar cannot
+                // veto a supported tie on the occupied mainland.
+                var candidates=regions.FindAll(r=>piers[r.Id].Count>0);
+                candidates.Sort((a,b)=>(a.Port!=ShoreAccess.Separate,-a.Area,a.Id)
+                    .CompareTo((b.Port!=ShoreAccess.Separate,-b.Area,b.Id)));
+                try
+                {
+                    foreach(var region in candidates)
+                    {
+                        Choose(bank,region.Id);
+                        if(!CanSeat(bank)) continue;
+                        if(region.Port==ShoreAccess.Separate) return null;
+                        if(region.Port!=ShoreAccess.None) continue;
+                        var trial=FindFan(bank,region.Id,beaches,piers[region.Id],false) ??
+                            FindFan(bank,region.Id,beaches,piers[region.Id],true);
+                        if(trial!=null) return trial;
+                    }
+                    return null;
+                }
+                finally
+                {
+                    // The next flood can replace the cell labels. Do not
+                    // reuse this provisional selection or its work sites.
+                    selection[bank]=0;
+                    connected.SetAll(false);
+                    Array.Clear(works,bank*CampusSites,CampusSites);
+                }
             }
 
-            private static int X(int sign,int col)=>OriginX+sign*(ApproachOffset+col*AccessPitch);
+            // Prefer a reversible beach within one pier length. On a
+            // steep oblique coast, test actual nearby footholds on this
+            // shelf. Respect the shoreline, outcrops, standing timber,
+            // the pier footprint and a clear sailing lane.
+            private RidgeCoast.Fan? FindFan(int bank,int district,List<ShoreSite> beaches,
+                List<(ShoreSite Site,RidgeSite Lot)> piers,bool oblique)
+            {
+                var chart=map.Coast;
+                int wall=map.Scale.Wall(Hull.Worker),rise=map.TurnGrade(Hull.Worker);
+                RidgeCoast.Fan? best=null;
+                bool Independent(ShoreSite beach,(ShoreSite Site,RidgeSite Lot) pier)
+                {
+                    var berth=beach.LandingBerth;
+                    return !RidgeFleet.InApproach(pier.Site,berth.X,berth.Y) &&
+                        pier.Lot.Distance(berth.X,berth.Y)>map.Marine.HullRadius;
+                }
+                foreach(var beach in beaches)
+                {
+                    var a=beach.Landing;
+                    var berth=beach.LandingBerth;
+                    if(!Supports(a.X,a.Y,a.X,a.Y) ||
+                       !chart.TryRamp(berth.X,berth.Y,out var reverse) || reverse.Landing!=a ||
+                       reverse.Region!=bank || (reverse.X,reverse.Y)!=(beach.X,beach.Y) ||
+                       !piers.Exists(p=>Independent(beach,p))) continue;
+                    IEnumerable<(int X,int Y)> Footholds()
+                    {
+                        if(!oblique)
+                        {
+                            int run=beach.Pier.DryLength+beach.Pier.WetLength;
+                            for(int side=-2;side<=2;side++)
+                            for(int depth=AccessPitch;depth<=run;depth+=AccessPitch)
+                            {
+                                var end=beach.At(-beach.Step-depth,side*depth/2);
+                                if(!DrySegment(a.X,a.Y,end.X,end.Y,wall) ||
+                                   !map.TimberClear(a.X,a.Y,end.X,end.Y,wall,wall)) break;
+                                if(District(bank,end.X,end.Y)==district) yield return end;
+                            }
+                            yield break;
+                        }
+                        int sign=BankSign(bank),extent=RidgeCoast.Slope;
+                        int dx=(a.X-OriginX)*sign-inset,dy=a.Y-map.Top;
+                        for(int i=Math.Max(0,(dx-extent)/AccessPitch);i<columns && i*AccessPitch<=dx+extent;i++)
+                        for(int j=Math.Max(0,(dy-extent)/AccessPitch);j<rows && j*AccessPitch<=dy+extent;j++)
+                        {
+                            if(!Member(bank,i,j)) continue;
+                            int x=X(sign,i),y=Y(j);
+                            long u=x-a.X,v=y-a.Y;
+                            if(u*u+v*v>(long)extent*extent ||
+                               !DrySegment(a.X,a.Y,x,y,wall) || !map.TimberClear(a.X,a.Y,x,y,wall,wall) ||
+                               !piers.Exists(p=>Independent(beach,p) &&
+                                   !p.Lot.IntersectsPath(a.X,a.Y,x,y,wall,wall,false))) continue;
+                            yield return (x,y);
+                        }
+                    }
+                    foreach(var b in Footholds())
+                    {
+                        if(Supports(a.X,a.Y,b.X,b.Y) && Supports(b.X,b.Y,a.X,a.Y)) return null;
+                        var trial=chart.ProposeFan(beach,b,wall,rise,best?.Earthwork??long.MaxValue);
+                        if(trial==null) continue;
+                        chart.SetFan(trial,true);
+                        // The old tile maxima can disqualify a trial but
+                        // never approve it. Rebuild before accepting above.
+                        if(Supports(a.X,a.Y,b.X,b.Y) && Supports(b.X,b.Y,a.X,a.Y) &&
+                            District(bank,b.X,b.Y)==district)
+                            best=trial;
+                        chart.SetFan(trial,false);
+                    }
+                }
+                if(best==null) return null;
+                var lip=best.Lip;
+                var goal=lip.LandingBerth;
+                // One water route for the best dry tie, with the actual
+                // pier as an obstacle. Orders recheck against live traffic.
+                var foot=lip.Landing;
+                var source=piers.Find(p=>Independent(lip,p) && (!oblique ||
+                    !p.Lot.IntersectsPath(foot.X,foot.Y,best.Inland.X,best.Inland.Y,wall,wall,false)));
+                var start=source.Site.Exit;
+                return chart.Route(start.X,start.Y,goal.X,goal.Y,piers:new[]{source.Lot})==null ? null : best;
+            }
+
+            private int X(int sign,int col)=>OriginX+sign*(inset+col*AccessPitch);
             private int Y(int row)=>map.Top+row*AccessPitch;
 
             internal bool Supports(int x,int y,int tx,int ty)
@@ -502,17 +676,32 @@ namespace Crossing
 
             // Civil works may replace a slope, never a surveyed waterway,
             // outcrop or harvestable stand. Follow the same swept body.
-            internal bool DrySegment(int x,int y,int tx,int ty,int radius,int timberFrom=int.MaxValue)
+            internal bool DrySegment(int x,int y,int tx,int ty,int radius,
+                int timberFrom=int.MaxValue,int core=0)
             {
                 int cx=(x+tx)>>1,cy=(y+ty)>>1;
                 int hx=((Math.Abs(x-tx)+1)>>1)+radius,hy=((Math.Abs(y-ty)+1)>>1)+radius;
-                if(map.TidalBank(cx,cy,hx,hy) || !map.Coast.Dry(cx,cy,hx,hy)) return false;
+                if(!map.Coast.Dry(cx,cy,hx,hy) ||
+                   map.TidalBank(cx,cy,hx,hy) && !map.DryTidalSweep(x,y,tx,ty,radius,radius)) return false;
+                return ClearApproach(x,y,tx,ty,radius,timberFrom,core);
+            }
+
+            // A dry road and a span over water both need the same physical
+            // corridor through outcrops and the surviving sides of stands.
+            internal bool ClearApproach(int x,int y,int tx,int ty,int radius,int timberFrom,int core)
+            {
+                int cx=(x+tx)>>1,cy=(y+ty)>>1;
+                int hx=((Math.Abs(x-tx)+1)>>1)+radius,hy=((Math.Abs(y-ty)+1)>>1)+radius;
                 foreach(int id in new RidgeTileRanges.Candidates(obstacles,cx-hx,cy-hy,cx+hx,cy+hy))
                 {
                     var w=obstacles.Boxes[id];
-                    // A new road can cut back a harvestable edge, but
-                    // its centre line cannot be laid through the grove.
+                    // Keep the normal body sweep for fixed terrain. The
+                    // final survey alone may enter a grove fringe, inset
+                    // equally on each face so its short axis keeps the
+                    // original root plate plus the full road shoulder.
                     int reach=id>=timberFrom ? 0 : radius;
+                    if(core>0 && id>=timberFrom)
+                        reach=Math.Min(0,core-Math.Min(w.R-w.L,w.B-w.T)/2);
                     double enter=0,leave=1;
                     if(Battlefield.Clip(x,tx-x,w.L-reach,w.R+reach,ref enter,ref leave) &&
                        Battlefield.Clip(y,ty-y,w.T-reach,w.B+reach,ref enter,ref leave)) return false;
@@ -523,17 +712,36 @@ namespace Crossing
                 (uint)bank<Banks && (uint)col<columns && (uint)row<rows &&
                 connected[(bank*rows+row)*columns+col];
 
-            internal bool Reached(int bank,int x,int y)=>Reached(bank,x,y,null,0);
+            internal int District(int bank,int x,int y,RidgeSite? lot=null)
+            {
+                int sign=BankSign(bank),d=(x-OriginX)*sign-inset;
+                if(d<0 || !map.Contains(x,y,Clearance))return 0;
+                var cells=banks[bank].Cells;
+                int col=d/AccessPitch,row=(y-map.Top)/AccessPitch;
+                for(int j=row;j<=row+1 && j<rows;j++)
+                for(int i=col;i<=col+1 && i<columns;i++)
+                {
+                    int id=cells[j*columns+i];
+                    if(id<=0 || !Supports(x,y,X(sign,i),Y(j))) continue;
+                    if(lot.HasValue)
+                    {
+                        int radius=map.Scale.Wall(Hull.Worker);
+                        if(lot.Value.IntersectsPath(x,y,X(sign,i),Y(j),radius,radius,false)) continue;
+                    }
+                    return id;
+                }
+                return 0;
+            }
 
-            private bool Reached(int bank,int x,int y,int[]? members,int region)
+            internal bool Reached(int bank,int x,int y)
             {
                 if((uint)bank>=Banks || !map.Contains(x,y,Clearance)) return false;
-                int sign=BankSign(bank),r=(x-OriginX)*sign-ApproachOffset;
+                int sign=BankSign(bank),r=(x-OriginX)*sign-inset;
                 if(r<0) return false;
                 int col=r/AccessPitch,row=(y-map.Top)/AccessPitch;
                 for(int j=row;j<=row+1 && j<rows;j++)
                 for(int i=col;i<=col+1 && i<columns;i++)
-                    if((members==null ? connected[(bank*rows+j)*columns+i] : members[j*columns+i]==region) &&
+                    if(connected[(bank*rows+j)*columns+i] &&
                         Supports(x,y,X(sign,i),Y(j))) return true;
                 return false;
             }
@@ -600,6 +808,25 @@ namespace Crossing
 
         private SurveyAccess access=null!;
         internal bool MainlandAccess(int bank,int x,int y)=>Survey.access.Reached(bank,x,y);
+
+        // Public district geometry only, before any seat has chosen its
+        // actual position. Keep the outer half of the interval between
+        // opposing suggestions free for exploration. Scale each home
+        // against the entire opposite bank, never a private assignment.
+        public bool InHomeland(int bank,int pad,int x,int y)
+        {
+            if((uint)bank>=Banks || (uint)pad>=ActivePads || Owner(pad)!=bank ||
+               Structure(pad)!=Hull.Base || !Contains(x,y,Clearance))return false;
+            var start=Pad(pad);
+            long dx=x-start.X,dy=y-start.Y,distance=dx*dx+dy*dy;
+            for(int i=0;i<SurveyBasins;i++)
+            {
+                var other=Pad(Candidate(1-bank,i));
+                long u=other.X-start.X,v=other.Y-start.Y;
+                if(distance*16>u*u+v*v)return false;
+            }
+            return MainlandAccess(bank,x,y);
+        }
         internal System.Collections.Generic.IEnumerable<(int X,int Y)> MainlandSites(int bank)=>
             Survey.access.Sites(bank);
 
@@ -612,8 +839,8 @@ namespace Crossing
 
             internal ResourceFields(RidgeMap m)
             {
-                if(m.InlandSites+Seams.Length+Shoals.Length>sizeof(ulong)*8)
-                    throw new InvalidOperationException("Survey exceeds the observed resource mask.");
+                if(m.SiteTotal>m.ResourceSlots || m.ResourceSlots>MaxSites || m.ResourceSlots>SeamMask.Capacity)
+                    throw new InvalidOperationException("Survey exceeds the supported resource slots.");
                 var coast=m.Coast;
                 int width=m.LandMargin/CatchmentBelts;
                 // The width is a coverage target. Adjacent catchments overlap
@@ -647,11 +874,11 @@ namespace Crossing
                 }
                 for(int slot=0;slot<sites.Length;slot++)
                 {
-                    bool local=slot<SiteCount;
+                    bool local=slot<m.FoundingSites;
                     int seam=slot-Inland.Length;
-                    (int bank,int type)=seam<0 ? InlandResource(slot) :
+                    (int bank,int type)=seam<0 ? m.InlandResource(slot) :
                         (seam%Banks,seam%RidgeCoast.SeamCount>=Banks ? 4 : 3);
-                    int district=seam<0 ? Math.Max(0,(slot-SiteCount)/PairSize) : seam/RidgeCoast.SeamCount;
+                    int district=seam<0 ? Math.Max(0,(slot-m.FoundingSites)/PairSize) : seam/RidgeCoast.SeamCount;
                     var anchor=local ? m.PreferredSite(slot) : default;
                     bool rare=IsRare(type);
                     var size=m.Scale.DryOre(type);
@@ -755,9 +982,9 @@ namespace Crossing
                         if(!m.access.Supports(a.X,a.Y,b.X,b.Y) || !m.MainlandAccess(bank,x,a.Y)) continue;
                         location=(x,y);
                         best=score;
-                        if(nearby || local && sample==0) break;
+                        if(nearby) break;
                     }
-                    if(best==int.MinValue) throw new InvalidOperationException($"No exposed ground for deposit {slot}.");
+                    if(best==int.MinValue) throw new UnsupportedOpening($"No exposed ground for deposit {slot}.");
                     if(seam<0) Inland[slot]=location;
                     else Seams[seam]=location;
                     sites[slot]=(location.X,location.Y,w,d);
@@ -808,20 +1035,19 @@ namespace Crossing
                         Shoals[i]=(x,y);
                         best=score;
                     }
-                    if(best==int.MinValue) throw new InvalidOperationException($"No navigable shoal {i}.");
+                    if(best==int.MinValue) throw new UnsupportedOpening($"No navigable shoal {i}.");
                 }
             }
         }
 
         public int GroveCount { get; }
 
-        private static (int Seat,int Type) InlandResource(int id)
+        private (int Seat,int Type) InlandResource(int id)
         {
-            if(id<6) return (id/3,id%3);
-            if(id<10) return ((id-6)/2,3+id%2);
-            if(id<SiteCount) return (id%2,0);
-            int offset=(id-SiteCount)%PairSize;
-            return (offset/2,3+offset%2);
+            int basis=ReserveBase(id);
+            if(basis<6) return (basis/3,basis%3);
+            if(basis<10) return ((basis-6)/2,3+basis%2);
+            return (basis%Banks,0);
         }
 
         private (int X,int Y) ResourcePoint(int id)
@@ -859,21 +1085,38 @@ namespace Crossing
             if((uint)id>=GroveCount)throw new ArgumentOutOfRangeException(nameof(id));
             return woodland[RidgeFeature.Grove(seat,id)];
         }
-        public static int ReserveBase(int id)=>id<SiteCount?id:6+(id-SiteCount)%PairSize;
-        public int Shares(int id)=>!CoastNode(id) && ReserveBase(id)>=6 && ReserveBase(id)<10?Pairs+1:1;
-        public int Deposit(RidgeConfig config,int id)
+        // Only the linked inland pairs divide a yard grant. In particular,
+        // the same ID on a larger survey can be an independent opening.
+        public int ReserveBase(int id)
         {
             if((uint)id>=SiteTotal) throw new ArgumentOutOfRangeException(nameof(id));
-            // Coastal sources have independent budgets. A denser coast
-            // must not take stock from established inland routes.
-            if(WetNode(id)) return config.ShoalAlloy;
-            if(CoastNode(id)) return IsRare(Site(id).Type) ? config.CoastRare : config.CoastAlloy;
-            if(Pairs==0 || id<6 || id>=10 && id<SiteCount) return config.Deposit(id);
-            // Linked parts share active/density settings. Leave any integer
-            // remainder at the old receiver. No new raw stock on a larger map.
+            return id<FoundingSites || id>=InlandSites ? id : Mine(0)+(id-FoundingSites)%PairSize;
+        }
+        public int Shares(int id)
+        {
             int basis=ReserveBase(id);
-            int total=config.Deposit(basis), share=total/(1+Pairs);
-            return id<SiteCount ? total-share*Pairs : share;
+            return basis>=Mine(0) && basis<Mine(0)+PairSize ? Pairs+1 : 1;
+        }
+        internal static int HomeStock(RidgeConfig config,int bank)=>config.Deposit(HomeNode(Candidate(bank,0)));
+        public int Deposit(RidgeConfig config,int id,int seats)
+        {
+            if((uint)id>=SiteTotal) throw new ArgumentOutOfRangeException(nameof(id));
+            if(seats<RidgeCapacity.PairedSeats || seats>RidgeCapacity.Participants)
+                throw new ArgumentOutOfRangeException(nameof(seats));
+            var site=Site(id);
+            // An independent opening receives its bank's whole home grant.
+            // An explicitly shared seam still has a single finite stock.
+            if(site.Type==0) return HomeStock(config,site.Seat);
+            bool rare=IsRare(site.Type);
+            if(WetNode(id)) return config.ExpansionShare(false,config.ShoalAlloy,seats,SiteTotal-DrySites);
+            if(CoastNode(id)) return config.ExpansionShare(rare,rare ? config.CoastRare : config.CoastAlloy,
+                seats,CatchmentBelts*Banks);
+            int basis=ReserveBase(id),parts=Shares(id);
+            int total=config.ExpansionShare(rare,config.Deposit(basis),seats,1);
+            // Linked yards divide their full grant, including the expansion
+            // reserve. Keep the division remainder at the original receiver.
+            int share=total/parts;
+            return id==basis ? total-share*(parts-1) : share;
         }
     }
 }

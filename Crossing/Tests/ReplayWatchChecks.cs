@@ -748,6 +748,11 @@ namespace Crossing
             var expected = baseline.Capture();
             var west = SeatPacket(reference.Observe(0));
             var east = SeatPacket(reference.Observe(1));
+            // Cold-decode each seat once, then use its own ordered wire
+            // receiver. Each held report still has to match all reference
+            // bytes. Rebuilding the survey on every poll can time out Hold.
+            var westStream = new SeatReceiver();
+            var eastStream = new SeatReceiver();
             var retained = live.Observe(0);
             var match = live.WatchFixture;
             using var entered = new ManualResetEventSlim();
@@ -785,8 +790,8 @@ namespace Crossing
                 {
                     Require(live.PollLive(slice) == 0 && live.Tick == tick && live.Applied == applied &&
                         live.Display(RidgeWatch.All).Tick == tick &&
-                        west.SequenceEqual(SeatPacket(live.Observe(0))) &&
-                        east.SequenceEqual(SeatPacket(live.Observe(1))) &&
+                        west.SequenceEqual(westStream.ReadSnapshot(live.Observe(0))) &&
+                        east.SequenceEqual(eastStream.ReadSnapshot(live.Observe(1))) &&
                         live.Display(i % 2).Tick == tick, "Watch exposed an unpublished tick");
                 }
                 Require(live.PauseForIssue(capture), "Watch hold during a live batch");
@@ -898,24 +903,53 @@ namespace Crossing
             finally { temp.Delete(true); }
         }
 
+        // The save and Watch checks need real play, including the first
+        // shot. Use the normal deployment, then march on a surveyed deck.
+        private static Duel VolleyMatch(bool solo)
+        {
+            // Use a legal fast march to bound the recording on full-scale terrain.
+            int speed=GridField("speedPercent");
+            var rules=Preset((GridField("fog"),0),(speed,RidgeConfig.Setting(speed).Max));
+            return new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo,
+                survey:RidgeMap.Reference,deployments:RidgeMap.PairedDrawCount - 1);
+        }
+
+        private static void FirstVolley(Duel game)
+        {
+            var field=game.View(0).Layout;
+            const int span=RidgeMap.Upstream;
+            var goal=(X:field.SpanX(span),Y:field.SpanY(span));
+            Require(field.Open(span),"Volley deck closed");
+            var patrols=new[]{Own(game,0,Hull.Patrol).Id,Own(game,1,Hull.Patrol).Id};
+            for(int seat=0;seat<patrols.Length;seat++)
+            {
+                var p=NetworkChecks.GuardStart(game.View(seat),patrols[seat],goal.X,goal.Y);
+                Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,patrols[seat],p.X,p.Y,flags:OrderFlags.Exact));
+            }
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Volley readiness");
+            int travel=0;
+            for(int seat=0;seat<patrols.Length;seat++)
+            {
+                int id=patrols[seat];
+                travel=Math.Max(travel,NetworkChecks.GuardMarchTicks(game.View(seat),id,goal.X,goal.Y));
+                March(game,seat,id,goal);
+            }
+            // Keep the local traffic allowance independent of the actual
+            // travel needed from the private starting districts.
+            Until(game,travel+3000,()=>game.WatchSerial(RidgeWatch.All)>0,"Guard encounter on "+field.Code);
+            Require(game.WatchReport(RidgeWatch.All).Events.Any(e=>e.Tick==game.Tick &&
+                e.Phase==RidgeEventPhase.Launch && patrols.Contains(e.Source)),
+                "Neither Guard fired on first contact");
+        }
+
         private static void ReplayWatchCues()
         {
-            // Use legal movement orders. The patrols meet at the central bridge.
-            var game = Match(Preset((GridField("fog"), 0)));
-            using var record = game.Record(120, 30, watch:true);
-            for (int seat = 0; seat < 2; seat++)
-                March(game, seat, Own(game, seat, Hull.Patrol).Id, (RidgeLayout.OriginX, RidgeMap.Reference.MainY));
-            int first = 0;
-            long prior = 0;
-            while (game.Tick < 3000 && game.Winner < 0)
-            {
-                game.Step();
-                if (game.WatchSerial(RidgeWatch.All) == prior) continue;
-                if (first != 0) break;
-                first = game.Tick;
-                prior = game.WatchSerial(RidgeWatch.All);
-            }
-            Require(first > 0 && game.WatchSerial(RidgeWatch.All) > prior, $"Missing second volley at {game.Tick}");
+            var game=VolleyMatch(solo:false);
+            using var record=Scenario.Record(game,120,30,watch:true);
+            FirstVolley(game);
+            int first=game.Tick;
+            long prior=game.WatchSerial(RidgeWatch.All);
+            Until(game,Duel.Rate,()=>game.WatchSerial(RidgeWatch.All)>prior,"Missing subsequent combat cue");
             var watch = new RidgeWatch(record.Capture());
             foreach (int pov in new[] { RidgeWatch.All, 0, 1 })
             {

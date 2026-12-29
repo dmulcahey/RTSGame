@@ -995,10 +995,10 @@ namespace Crossing
             int x = RidgeLayout.OriginX + Mathf.RoundToInt(1000*point.x);
             int y = map.MainY - Mathf.RoundToInt(1000*point.z);
             int span = Mathf.Max(1,Mathf.RoundToInt(1000*reach));
-            int centre=map.Grade(x,y);
+            int centre=map.SupportGrade(x,y);
             if (Mathf.Abs(point.y-.001f*centre)>.03f) return Vector3.up;
-            int right=map.Grade(x+span,y),left=map.Grade(x-span,y);
-            int forward=map.Grade(x,y-span),back=map.Grade(x,y+span);
+            int right=map.SupportGrade(x+span,y),left=map.SupportGrade(x-span,y);
+            int forward=map.SupportGrade(x,y-span),back=map.SupportGrade(x,y+span);
             // A dry slope can be steep. Reject an incline only when the
             // tread crosses the waterline or leaves the public grade.
             if (centre==RidgeCoast.Water || right==RidgeCoast.Water ||

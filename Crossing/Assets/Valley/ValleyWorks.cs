@@ -38,10 +38,10 @@ namespace Crossing
         // Fit the complete tower, brackets and lamps between the traffic
         // edge and kick plate. Fixed spans keep all four positions.
         internal const float PierScale = (RidgeMap.BridgeHalfWidth * .001f - .02f) / 6.735f;
-        private static (float scale, float offset) TowerSeat(bool primary, int rail)
+        private static (float scale, float offset) TowerSeat(int rail)
         {
-            // Bounds of the two original inboard kits, in metres.
-            float near = primary ? 5.32f : 5.16f, far = primary ? 7.39f : 6.76f;
+            // Bounds of the inboard jack tower in metres.
+            const float near=5.32f, far=7.39f;
             const float road = RidgeLayout.LaneHalfWidth * .001f + .04f;
             const float guard = 4.745f - .04f;
             float scale = (guard - road) / (far - near);
@@ -50,23 +50,23 @@ namespace Crossing
 
         internal static float WorkLightZ(float original)
         {
-            var fit = TowerSeat(true, -1);
+            var fit = TowerSeat(-1);
             return original * fit.scale + fit.offset;
         }
 
-        public static ValleyMesh Foundations(bool ridge, ValleyMesh? bypass = null, bool free = false)
+        // Only the standalone rescue scene has a second level crossing.
+        internal const int RescueStation=26;
+        private const float CableSeat=5.83f;
+        public static ValleyMesh Foundations(bool ridge, bool free = false)
         {
             var work = new ValleyMesh();
-            // Build the bypass in its own local frame on Ridge. Its entire
-            // footing, lip, bearings, towers and stays travel with the deck.
-            var north = bypass ?? work;
-            int station = bypass == null ? 26 : 0;
+            const int station=RescueStation;
             foreach (int bank in new[] { -1, 1 })
             {
-                for (int lane = 0; lane < 2; lane++)
+                for (int lane = 0; lane < (ridge ? 1 : 2); lane++)
                 {
                     int route = lane * station;
-                    var body = lane == 0 ? work : north;
+                    var body = work;
                     int start = body.BridgeStart;
                     Headwall(body, bank, route, lane == 0);
                     if (free) body.SeatBridgePart(start, PierScale, 0);
@@ -74,10 +74,10 @@ namespace Crossing
                     {
                         start = body.BridgeStart;
                         if (lane == 0) JackTower(body, bank, rail, free || ridge && rail > 0);
-                        else CableTower(body, bank, rail, station, free || ridge && rail < 0);
+                        else CableTower(body, bank, rail, station);
                         if (free)
                         {
-                            var fit = TowerSeat(lane == 0, rail);
+                            var fit = TowerSeat(rail);
                             body.SeatBridgePart(start, fit.scale, fit.offset);
                         }
                         // The Ridge streets narrow after the first kerbstone.
@@ -91,13 +91,14 @@ namespace Crossing
                 if (free) work.SeatBridgePart(drain, 1, 0, 1.35f);
             }
 
-            // The north bypass is a permanent utility crossing, with a pair
-            // of catenaries and hanger rods outside the guardrails.
+            if (ridge) return work;
+
+            // The standalone rescue kit keeps its original cable towers.
+            var north=work;
             foreach (int rail in new[] { -1, 1 })
             {
-                int startIndex = north.BridgeStart;
                 float height = rail > 0 ? 5.76f : 3.88f;
-                float z = station + rail * 5.83f;
+                float z = station + rail * CableSeat;
                 var start = V(-8.74f, height, z);
                 var end = V(8.74f, height, z);
                 float sag = height - 1.94f;
@@ -111,11 +112,6 @@ namespace Crossing
                     north.Pipe(shoe, seat + Y(.2f), .034f, Iron, 5, 1, false);
                     north.Pipe(shoe, Vector3.Lerp(shoe, seat, .21f), .067f, Carbon, 6);
                     north.Box(seat.x, seat.y + .076f, seat.z, .16f, .32f, .198f, Steel);
-                }
-                if (free)
-                {
-                    var fit = TowerSeat(false, rail);
-                    north.SeatBridgePart(startIndex, fit.scale, fit.offset);
                 }
             }
             return work;
@@ -259,13 +255,13 @@ namespace Crossing
             }
         }
 
-        private static void CableTower(ValleyMesh work, int bank, int rail, float station, bool inside)
+        private static void CableTower(ValleyMesh work, int bank, int rail, float station)
         {
             float height = rail > 0 ? 5.76f : 3.88f;
-            float z = station + rail * 5.83f;
+            float z = station + rail * CableSeat;
             Vector3 tower = V(8.74f * bank, height, z);
             Vector3 shoe = V(9.23f * bank, .32f, z);
-            Vector3 back = V(9.43f * bank, .32f, z + (inside ? .45f : 1.92f) * rail);
+            Vector3 back = V(9.43f * bank, .32f, z + 1.92f * rail);
             work.Housing(shoe - Y(.31f), V(1.42f, 1.02f, 1.32f), .16f, .09f, Concrete);
             work.Housing(back - Y(.51f), V(.94f, 1.37f, .94f), .16f, .066f, Steel);
             work.Beam(shoe, tower, .72f, .54f, Alloy);
@@ -328,6 +324,13 @@ namespace Crossing
         public static ValleyMesh Span(int section, bool northern, bool flush=false)
         {
             var span = new ValleyMesh();
+            Bay(span, section, northern, flush);
+            if (northern && flush) DeckCourse(span);
+            return span;
+        }
+
+        private static void Bay(ValleyMesh span, int section, bool northern, bool flush)
+        {
             // Under the road skin, cross members and longitudinal box beams
             // keep their connection plates when a slab turns over in the fall.
             span.Box(0, -.225f, 0, 3.98f, .257f, PanelWidth, Carbon);
@@ -353,7 +356,115 @@ namespace Crossing
                 Bulwark(span, section, sign, northern);
             }
             if (!flush) span.Box(-.64f, .006f, 0, 2.38f, .01f, .077f, Pale);
+        }
+
+        // The underside and edge marks continue from the static arms onto
+        // the five independently seated panels in the central opening.
+        private static void DeckCourse(ValleyMesh span)
+        {
+            const float depth = RidgeMap.TidalSpan.Thickness * .001f;
+            span.Box(0, -depth + .031f, 0, 4, .062f, 2 * SourceLane, Steel);
+            for (int side = -1; side <= 1; side += 2)
+                span.Box(0, .003f, side * (SourceLane + .095f), 3.89f, .006f, .07f, Ochre);
+        }
+
+        // One survey batch per crossing. Keep the tied arch continuous over
+        // the moving leaf and fit whole bays to the two remaining distances.
+        // The model's 4 m panels never stretch to the length of the river.
+        internal static ValleyMesh Tributary(RidgeMap map, RidgeMap.TidalSpan deck)
+        {
+            int run = System.Math.Abs(deck.TX - deck.X) + System.Math.Abs(deck.TY - deck.Y);
+            bool upstream=map.UpstreamSection(deck);
+            const int panel=(int)(ValleyCollapse.HalfSteel*2000)/ValleyCollapse.Sections;
+            int centre=upstream ? ValleyCollapse.Sections : 0;
+            int arm=upstream ? map.SpanHalfLength(RidgeMap.Upstream)-panel*centre/2 : 0;
+            if (upstream && (arm<=0 || deck.X!=map.UpstreamDeck.X || deck.TX!=map.UpstreamDeck.TX))
+                throw new System.ArgumentException("Build the full upstream survey once, without the movable road.");
+            int count=upstream ? System.Math.Max(1,(arm+panel/2)/panel) : 0;
+            int bays=upstream ? count*2+centre : System.Math.Max(1,(run+panel/2)/panel);
+            float Joint(int edge)
+            {
+                if(!upstream) return (float)edge/bays;
+                if(edge<count) return ((float)arm/run)*edge/count;
+                if(edge>count+centre) return 1-((float)arm/run)*(bays-edge)/count;
+                return (arm+(edge-count)*panel)/(float)run;
+            }
+            var span = new ValleyMesh();
+            for (int i = 0; i < bays; i++)
+            {
+                int first = span.BridgeStart;
+                float start=Joint(i), end=Joint(i+1);
+                if (i<count || i>=count+centre)
+                {
+                    int section = i == 0 ? 0 : i == bays - 1 ? 4 : 1 + (i - 1) % 3;
+                    Bay(span, section, true, true);
+                    DeckCourse(span);
+                }
+                if (run > 2 * RidgeLayout.Bank)
+                    for (int side = -1; side <= 1; side += 2)
+                        TiedRib(span,start,end,side,run);
+                if (i == 0) Landing(span, map, deck, -1);
+                if (i == bays - 1) Landing(span, map, deck, 1);
+                span.SeatTributaryBay(first, map, deck, start, end);
+            }
             return span;
+        }
+
+        // Both seats are on land. Sink the toe into the lowest surveyed
+        // shoulder, including the outboard feet. Never flatten the land or
+        // fill the intervening channel to make room for bridge hardware.
+        private static void Landing(ValleyMesh span, RidgeMap map, RidgeMap.TidalSpan deck, int end)
+        {
+            int x = end < 0 ? deck.X : deck.TX, y = end < 0 ? deck.Y : deck.TY;
+            int surface = end < 0 ? deck.StartHeight : deck.EndHeight;
+            int across = (int)((long)deck.HalfWidth * RidgeMap.BridgeHalfWidth / RidgeLayout.LaneHalfWidth);
+            int samples = 1 + across / RidgeMap.ReliefPitch;
+            int toe = surface;
+            for (int i = -samples; i <= samples; i++)
+            {
+                int offset = i * across / samples;
+                toe = System.Math.Min(toe, deck.Y == deck.TY ? map.Grade(x, y + offset) : map.Grade(x + offset, y));
+            }
+            const float bearing = RidgeMap.TidalSpan.Thickness * .001f + .33f;
+            float depth = System.Math.Max(bearing + .84f, (surface - toe) * .001f + .53f);
+            float xSeat = end * 1.52f;
+            const float width = RidgeMap.BridgeHalfWidth * .002f;
+            span.Housing(V(xSeat, -(bearing + depth) * .5f, 0), V(.96f, depth - bearing, width), .13f, .08f, Concrete);
+            span.Box(xSeat, -bearing + .06f, 0, .94f, .16f, width - .24f, Pier);
+            for (int k = -2; k <= 2; k++)
+            {
+                float z = k * 2.16f;
+                span.Box(xSeat, -bearing + .18f, z, .67f, .11f, .77f, Rubber);
+                span.Box(xSeat, -bearing + .28f, z, .83f, .12f, .87f, Iron);
+            }
+        }
+
+        // A longer clear reach needs more than the short passage girders.
+        // A pair of tied steel arches loads the two bearing seats, with
+        // hangers on the bay seams. Keep the channel and road unobstructed.
+        private static void TiedRib(ValleyMesh span, float start, float end, int side, int run)
+        {
+            float rise = run * .00016f;
+            float web = System.Math.Clamp(rise * .043f, .48f, 1.24f);
+            float z = RailOffset * side;
+            Vector3 Joint(float t, float x)
+            {
+                if (t == 0) x = -1.52f;
+                if (t == 1) x = 1.52f;
+                return V(x, .16f + 4 * rise * t * (1 - t), z);
+            }
+            Vector3 a = Joint(start, -2), b = Joint(end, 2);
+            span.Beam(a, b, .49f, web, Steel);
+            Vector3 flange = Y(web * .47f);
+            span.Beam(a + flange, b + flange, .61f, .11f, Alloy);
+            span.Box(a.x, a.y, z, .42f, web + .18f, .64f, Iron);
+            if (end == 1) span.Box(b.x, b.y, z, .42f, web + .18f, .64f, Iron);
+            if (start == 0) return;
+            Vector3 shoe = V(a.x, .14f, z);
+            span.Pipe(shoe, a, .058f, Carbon, 7);
+            span.Pipe(shoe, shoe + Y(.9f), .113f, Steel, 8);
+            span.Box(a.x, .38f, z, .33f, .58f, .49f, Alloy);
+            span.Box(a.x, .82f, z, .26f, .11f, .29f, Ochre);
         }
 
         private static void RoadSkin(ValleyMesh span, int section, int side, bool northern, bool flush)
@@ -487,7 +598,7 @@ namespace Crossing
                 float x = 9.68f * side;
                 for (int bay = -3; bay <= 3; bay++)
                 {
-                    float z = 26 + bay * 1.358f;
+                    float z = RescueStation + bay * 1.358f;
                     gate.Housing(V(x, .16f, z), V(.88f, .33f, 1.299f), .119f, .094f, Steel);
                     gate.Housing(V(x, .716f, z), V(.51f, 1.13f, 1.253f), .114f, .083f, Carbon);
                     gate.Box(x, 1.28f, z, .56f, .094f, 1.19f, Oxide);
@@ -497,8 +608,8 @@ namespace Crossing
             }
             for (int i = 0; i < 2; i++)
             {
-                gate.Box(0, .027f, 26, 6.34f, .018f, .62f, Carbon, i == 0 ? 45 : -45);
-                gate.Box(0, .046f, 26, 5.93f, .022f, .29f, SignalRed, i == 0 ? 45 : -45);
+                gate.Box(0, .027f, RescueStation, 6.34f, .018f, .62f, Carbon, i == 0 ? 45 : -45);
+                gate.Box(0, .046f, RescueStation, 5.93f, .022f, .29f, SignalRed, i == 0 ? 45 : -45);
             }
             return gate;
         }

@@ -22,7 +22,7 @@ namespace Crossing
     [System.Flags]
     public enum OrderFlags : byte
     {
-        None = 0, Append = 1, Direct = 2, Exact = 4, Cautious = 8, AttackMove = 16, Reset = 32
+        None = 0, Append = 1, Direct = 2, Exact = 4, Cautious = 8, AttackMove = 16, Reset = 32, Via = 64
     }
 
     // Map coordinates are metres for the tactical boards and millimetres for Ridge.
@@ -35,7 +35,7 @@ namespace Crossing
         public readonly Maneuver Action;
         public readonly int Unit, X, Y;
         // Clockwise tenths of a degree around world up. The second point
-        // is available to orders with two anchors, such as a span or a drop.
+        // is available to orders with two anchors, such as a span, a drop or a march via a shared point.
         public readonly int Heading, X2, Y2;
         public readonly OrderFlags Flags;
 
@@ -1409,8 +1409,9 @@ namespace Crossing
         // every participant's admitted mobile and site slots, including allies.
         internal static int SeatWindow(RidgeConfig rules, RidgeRoster roster)
         {
-            int mobile = roster.Paired ? Math.Max(RidgeCapacity.InitialMobile, rules.Capacity) : rules.Capacity;
-            return roster.Count * (mobile + RidgeCapacity.Sites);
+            int mobile = roster.Paired ? Math.Max(RidgeCapacity.PairedMobileFloor, rules.Capacity) : rules.Capacity;
+            int sites = roster.Paired ? Math.Max(RidgeCapacity.PairedSiteFloor, rules.SiteLimit) : rules.SiteLimit;
+            return roster.Count * (mobile + sites);
         }
         internal static int ObserverWindow(RidgeConfig rules, RidgeRoster roster) =>
             Math.Max(RidgeCapacity.ObserverFloor, SeatWindow(rules, roster));
@@ -1551,6 +1552,43 @@ namespace Crossing
         }
 
         public bool Lethal;
+    }
+
+    // IDs are zero-based within one survey. A frozen report owns its words
+    // by value. In particular, seam 64 must never inherit seam 0's knowledge.
+    public readonly struct SeamMask : IEquatable<SeamMask>
+    {
+        internal const int WordBits=sizeof(ulong)*8;
+        public const int Capacity=2*WordBits;
+        internal readonly ulong Low,High;
+        internal SeamMask(ulong low,ulong high) { Low=low; High=high; }
+
+        public bool Contains(int id) => (uint)id<Capacity &&
+            (id<WordBits ? (Low&(1UL<<id))!=0 : (High&(1UL<<(id-WordBits)))!=0);
+
+        public SeamMask With(int id,bool seen=true)
+        {
+            if((uint)id>=Capacity) throw new ArgumentOutOfRangeException(nameof(id));
+            if(id<WordBits)
+            {
+                ulong bit=1UL<<id;
+                return new SeamMask(seen ? Low|bit : Low&~bit,High);
+            }
+            ulong upper=1UL<<(id-WordBits);
+            return new SeamMask(Low,seen ? High|upper : High&~upper);
+        }
+
+        // The final partial word must have no unused bits set. Shift by
+        // 0..63 even at exactly one or two full words.
+        internal bool Fits(int count) => count>0 && count<=Capacity &&
+            (count<=WordBits ? High==0 && Low<=ulong.MaxValue>>(WordBits-count)
+                             : High<=ulong.MaxValue>>(Capacity-count));
+
+        public bool Equals(SeamMask other) => Low==other.Low && High==other.High;
+        public override bool Equals(object? obj) => obj is SeamMask other && Equals(other);
+        public override int GetHashCode() => Low.GetHashCode() ^ High.GetHashCode();
+        public static bool operator ==(SeamMask a,SeamMask b) => a.Equals(b);
+        public static bool operator !=(SeamMask a,SeamMask b) => !a.Equals(b);
     }
 
     public sealed partial class DuelView
@@ -1701,6 +1739,13 @@ namespace Crossing
             return this;
         }
 
+        // A decoded or local report contains only the seat's visible salvage.
+        // Drop stale collision geometry when the observer loses sight.
+        internal void BindWrecks()
+        {
+            if(Wrecks.Length!=0 || storedLayout?.HasWrecks==true) Layout=Layout.WithWrecks(Wrecks);
+        }
+
         internal void Publish(ContactRows rows)
         {
             Select(rows);
@@ -1712,7 +1757,9 @@ namespace Crossing
             HonourRoll.Close(true);
             Passages.Close(true);
             Wrecks.Close(true);
+            BindWrecks();
             Remaining.Close(true);
+            SurveyTicks.Close(true);
             Features.Close(true);
             Events.Close(true);
             published=true;
@@ -1724,11 +1771,62 @@ namespace Crossing
             set => Select(value);
         }
 
-        // Known home-bank geology permits a scouting or work order. The
-        // published survey is a site budget, not a live reading outside sight.
-        private ulong storedObservedSeams;
-        public ulong ObservedSeams { get => storedObservedSeams; set { RequireWriter(); storedObservedSeams=value; } }
-        public bool Observed(int id) => (uint)id<Layout.SiteTotal && (ObservedSeams & (1UL<<id))!=0;
+        // Each date labels the most informative lawful observation. With
+        // no amount it records discovery, never an estimated stock reading.
+        // A declared starter may have a budget but no survey date.
+        private ReportRows<int> storedSurveyTicks=Array.Empty<int>();
+        public ReportRows<int> SurveyTicks { get => storedSurveyTicks; set { RequireWriter(); storedSurveyTicks=value; } }
+        public int SurveyTick(int id) => (uint)id>=Remaining.Length || Remaining[id]<0 ? -1 :
+            Observed(id) ? Tick : (uint)id<SurveyTicks.Length ? SurveyTicks[id] : -1;
+
+        // Close detection is measured from the edge of the scaled deposit.
+        // Terrain, visibility and authorized observers still limit the reach.
+        public int SeamSurveyRange(int id) => SeamSurveyRange(Layout,Config,id);
+        internal static int SeamSurveyRange(RidgeMap map,RidgeConfig rules,int id)
+        {
+            var size=map.WetNode(id) ? map.Scale.WetOre : map.Scale.DryOre(map.Site(id).Type);
+            return checked(rules.CloseDetect+Math.Max(size.HalfX,size.HalfY));
+        }
+
+        public bool KnownSeam(int id)
+        {
+            if((uint)id>=Layout.SiteTotal || (uint)id>=Remaining.Length ||
+                !Layout.Active(Config,id)) return false;
+            if(Layout.Site(id).Type!=0)
+                return Observed(id) || (uint)id<SurveyTicks.Length && SurveyTicks[id]>=0;
+            if(Remaining[id]<0) return false;
+            // A surveyed zero could be an unused basin. Only declared homes
+            // or a positive observation identify a real starter deposit.
+            if(Remaining[id]>0 && SurveyTick(id)>=0) return true;
+            foreach(int pad in HomePads)
+                if(pad>=0 && RidgeLayout.HomeNode(pad)==id) return true;
+            return false;
+        }
+
+        // Public geological indications have the precision of one 16 by 16
+        // exploration tile. Never condition an indication on current stock,
+        // private occupancy or the selected home. It is a search area only.
+        public const int ProspectHalfWidth=8*RidgeExploration.Cell;
+        public bool TryProspect(int id,out (int X,int Y) area)
+        {
+            area=default;
+            if((uint)id>=Layout.SiteTotal || !Layout.Active(Config,id)) return false;
+            var p=Layout.Site(id);
+            if(p.Type==0) return false;
+            static int Centre(int value,int start,int last)
+            {
+                int low=start+((value-start)/(2*ProspectHalfWidth))*(2*ProspectHalfWidth);
+                // Keep the last partial cell within the public map.
+                return Math.Min(low+ProspectHalfWidth-1,last);
+            }
+            area=(Centre(p.X,RidgeLayout.OriginX-Layout.Margin,RidgeLayout.OriginX+Layout.Margin),
+                Centre(p.Y,Layout.Top,Layout.Bottom));
+            return true;
+        }
+
+        private SeamMask storedObservedSeams;
+        public SeamMask ObservedSeams { get => storedObservedSeams; set { RequireWriter(); storedObservedSeams=value; } }
+        public bool Observed(int id) => (uint)id<Layout.SiteTotal && ObservedSeams.Contains(id);
         private ReportRows<int> storedRemaining=Array.Empty<int>();
         public ReportRows<int> Remaining { get => storedRemaining; set { RequireWriter(); storedRemaining=value; } }
         private long storedEventSerial;

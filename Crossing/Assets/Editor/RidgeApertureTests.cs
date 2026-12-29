@@ -60,6 +60,18 @@ namespace Crossing.Editor
                 BadCrew(slots.Length-1,slots.Length-1) && BadCrew(slots.Length,0),
                 "The crew aperture bank accepted overflow or an incomplete upload.");
 
+            // A close free-pan patrol covers about 30% of frame height.
+            // The incidental limit cleared its hub but not its shoulders.
+            const float close=.15f,command=.03f,vertical=2;
+            float passing=RidgeCamera.CrewRadius(close,vertical,0,false);
+            float centred=RidgeCamera.CrewRadius(close,vertical,0,true);
+            float edge=RidgeCamera.CrewRadius(close,vertical,.5f*close*close,true);
+            Check(passing<close && centred>=close && edge>passing && edge<centred &&
+                Mathf.Approximately(RidgeCamera.CrewRadius(close,vertical,close*close,true),passing) &&
+                RidgeCamera.CrewRadius(command,vertical,0,true)==RidgeCamera.CrewRadius(command,vertical,0,false) &&
+                RidgeCamera.CrewRadius(1,vertical,0,true)*vertical<=.44f,
+                "Free inspection lost the shoulders, widened an incidental or command view, or exceeded Follow.");
+
             // Decode the actual GPU layout independently. Compare broad
             // rejection with the original linear picking predicate.
             bool Search(Vector3 hit,int end,out int tested)
@@ -472,16 +484,91 @@ namespace Crossing.Editor
             Check(rig.CrewCount==1,"Idle seat lost its worker.");
             camera.Cutaway(lone,new HashSet<int>{actor.Id});
             Check(rig.CrewCount==0 && rig.PlantAperture.w>0,"Selected subject used two slots.");
+            // Free zoom through a foreground fir. Test a shoulder beyond
+            // the incidental core and feather, then the same curtain behind
+            // the walker, the mirror and another seat at the identical pose.
+            var eye=lens.transform.position;
+            int savedInside=inside,savedOutside=outside;
+            float shoulder=.15f*Size;
+            float closeRange=Mathf.Max(motion[actor.Id].Height,motion[actor.Id].Radius)*
+                RidgeSelection.FocalPixels(lens)/shoulder;
+            lens.transform.position=centre-angle*Vector3.forward*closeRange;
+            mirror.transform.position=lens.transform.position;
+            inside=middle+Mathf.FloorToInt(shoulder);
+            outside=Size-2;
+            ProjectCrew(lone);
+            Check(rig.CrewCount==1 && camera.FocusId==0 && rig.PlantAperture.w==0 && !camera.Cuts(lone),
+                "Manual inspection changed focus or picking.");
+            Draw(lens,lone,.5f*closeRange,true,0,false);
+            Draw(lens,lone,closeRange+extent,false,0,false);
+            Draw(mirror,lone,.5f*closeRange,false,0,false);
             ProjectCrew(rival);
             Check(rig.CrewCount==0,"Rival seat inherited another crew.");
+            Draw(lens,rival,.5f*closeRange,false,0,false);
+            lens.transform.position=mirror.transform.position=eye;
+            inside=savedInside;
+            outside=savedOutside;
             ProjectCrew(full);
             Check(rig.CrewCount==ViewRig.CrewLimit,"A crowded view exceeded or undershot its crew budget.");
+            // Fill the angular budget before the selected pair. A passer-by
+            // must yield to the off-centre member only on the player's lens.
+            var crowd=new Contact[ViewRig.CrewLimit+1];
+            for(int i=0;i<crowd.Length;i++) crowd[i]=Worker(i+1,i==crowd.Length-1 ? 2000 : 0);
+            var crowded=new DuelView { Map=Arena.Ridge,Layout=map,Units=crowd }.PairedView();
+            ProjectCrew(crowded);
+            var pair=new HashSet<int>{crowd[0].Id,crowd[crowd.Length-1].Id};
+            bool IncludesFlank()
+            {
+                var body=motion[crowd[crowd.Length-1].Id];
+                var point=lens.worldToCameraMatrix.MultiplyPoint3x4(body.Position+Vector3.up*body.Height);
+                var slots=(Vector4[])typeof(ViewRig).GetField("plantCrew",instance)!.GetValue(rig)!;
+                return Array.Exists(slots,w=>w.w>0 && Mathf.Abs(w.x+point.x/point.z)<.0001f);
+            }
+            Check(!IncludesFlank(),"Crowd control did not fill the crew bank.");
+            camera.Cutaway(crowded,pair);
+            Check(rig.CrewCount==ViewRig.CrewLimit && IncludesFlank() && rig.Apertures==0,
+                "Selected group lost a foreground cut to unselected crew.");
+            camera.Cutaway(crowded,pair,watch:true);
+            Check(!IncludesFlank(),"Watch borrowed another viewer's selection priority.");
             company.Clear();
-            camera.Cutaway(full,null,watch:true);
+            camera.Cutaway(crowded,null,watch:true);
             Check(rig.CrewCount==0,"Missing colour submission kept crew windows.");
             ProjectCrew(lone);
             camera.Cutaway(null,null,watch:true);
             Check(rig.CrewCount==0,"An absent match inherited the prior frame.");
+
+            // A rear service lane is hidden by the founding roof even with
+            // no trees. Reverse only the initial bearing, never the controls,
+            // the inspection zoom, or a view belonging to another seat.
+            lens.fieldOfView=39;
+            lens.aspect=16f/9;
+            var roster=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
+            RidgeCamera.ReturnView Opening(bool audience,int sign,int owner=0)
+            {
+                var house=new Contact { Id=RidgeHomestead.OpeningId(0,0)+RidgeCapacity.PairedSeats,
+                    Kind=Hull.Base,X=x,Y=map.MainY,Health=10 };
+                var hand=Worker(RidgeHomestead.OpeningId(owner,1),0);
+                hand.Y=house.Y+sign*(map.Scale.Site(Hull.Base).HalfY+2*RidgeLayout.Clearance);
+                hand.Seat=owner;
+                var actors=new[]{house,hand};
+                var report=audience ? DuelView.EditorAudience(roster,0,actors) :
+                    new DuelView { Map=Arena.Ridge,Layout=map,Units=actors }.WithRoster(roster);
+                motion.Clear();
+                Observe(report);
+                camera.Start(report,audience,audience ? (house.X,house.Y) : null);
+                return new RidgeCamera.ReturnView(camera);
+            }
+            var frontYard=Opening(true,1);
+            var rearYard=Opening(true,-1);
+            Check(frontYard.Yaw==0 && rearYard.Yaw==180 && frontYard.Range==rearYard.Range &&
+                frontYard.Pitch==rearYard.Pitch && frontYard.Centre==rearYard.Centre,
+                "Watch lost the working face or changed the command framing.");
+            camera.Orbit(-37);
+            camera.SurveyFocus(x,map.MainY,direct:true);
+            Check(new RidgeCamera.ReturnView(camera).Yaw==rearYard.Yaw-37,"Returning to the yard undid a player orbit.");
+            Check(Opening(false,-1).Yaw==180 && Opening(false,1).Yaw==0 &&
+                Opening(false,-1,1).Yaw==0 && Opening(true,-1,1).Yaw==0,
+                "An opening ignored its own workers or followed another seat's workers.");
         }
 
 #if UNITY_INCLUDE_TESTS

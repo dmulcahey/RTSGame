@@ -16,7 +16,7 @@ WORK = ("tick", "stateHash", "winner", "kind", "orders", "events")
 
 
 def fingerprint(case, platform):
-    # Rules already encode think cadence. Legacy workers omitted fields when off.
+    runner.survey_stamp(case)  # INPUTS includes the entire stamped blueprint.
     # A receipt without an observation declaration is never a matched workload for a new run.
     inputs = [platform, case.get("fields", False), case.get("observe"), *(case[k] for k in INPUTS)]
     return hashlib.sha256(json.dumps(inputs, separators=(",", ":")).encode()).hexdigest()
@@ -98,7 +98,7 @@ def compare(record, reference):
 def controls():
     """Challenge the comparison with matched and mismatched synthetic timing evidence."""
     case = {k: 1 for k in INPUTS}
-    case["west"] = "FarShore"
+    case.update(west="FarShore", board="fixture,0123456789ABCDEF", code="88888888")
     work = dict(tick=3000, stateHash="same", orders=10, events=5, winner=-1, kind="window")
     entry = dict(source="control", work=work, tickMs=dict(p95=.2, p99=.5))
     reference = dict(cases={fingerprint(case, "test"): entry})

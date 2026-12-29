@@ -37,8 +37,10 @@ namespace Crossing
         public bool BridgeOverlap(int x,int y,int halfX,int halfY)
         {
             if(FreePlacement) return BridgeOverlap(new RidgeSite(-1,0,Hull.Depot,x,y,halfX,halfY));
+            foreach(ref readonly var span in TidalSpans)
+                if(span.Contains(x,y,halfX,halfY)) return true;
             for (int i=0;i<SpanCount;i++)
-                if ((BuiltMask & (1<<i))!=0 && MeetsLanding(SpanY(i),x,y,halfX,halfY))
+                if (i!=Upstream && (BuiltMask & (1<<i))!=0 && MeetsLanding(SpanY(i),x,y,halfX,halfY))
                     return true;
             return false;
         }

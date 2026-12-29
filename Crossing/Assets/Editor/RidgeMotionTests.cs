@@ -28,6 +28,7 @@ namespace Crossing.Editor
             IncompletePoseCannotSupplyAPickOrRetry(true);
             PicksUseDisplayedWalkerThroughLanding();
             CameraClearsPublicRelief();
+            FollowUsesCurrentSighting();
             InputUsesOnlyTheSubmittedFrame();
             DensePicksPreserveDepthOrderAndRevocation();
             DeployedSweepPicksSurviveRetirement();
@@ -550,6 +551,76 @@ namespace Crossing.Editor
         // sighting alone cannot distinguish a transfer between these owners.
         private static DuelView Report(int tick,params Contact[] actors) =>
             new DuelView { Tick=tick,Map=Arena.Ridge,Layout=Map,Units=actors }.PairedView(Side.Custodians,Side.Custodians);
+
+        private static void FollowUsesCurrentSighting()
+        {
+            var pivot=new Vector3(0,1,0);
+            var foot=new Vector3(0,0,-6);
+            float pitch=RidgeCamera.RoofPitch(pivot,Vector3.back,14,12,foot,0,2,1,6);
+            Check(pitch>44 && pitch<60 &&
+                RidgeCamera.RoofPitch(pivot,Vector3.back,14,pitch,foot,0,2,1,6)==pitch &&
+                RidgeCamera.RoofPitch(pivot,Vector3.forward,14,12,foot,0,2,1,6)==12 &&
+                RidgeCamera.RoofPitch(pivot,Vector3.back,4,12,foot,0,2,1,6)==12 &&
+                RidgeCamera.RoofPitch(pivot,Vector3.back,14,12,foot+Vector3.right*5,0,2,1,6)==12,
+                "Follow rose through a roof or reacted to a clear arm.");
+            float lift=RidgeCamera.EaseClearance(0,pitch-12,.02f);
+            float released=RidgeCamera.EaseClearance(lift,0,.02f);
+            Check(lift==pitch-12 && released>0 && released<lift &&
+                RidgeCamera.EaseClearance(released,0,2)==0,"Follow clearance snapped or stuck.");
+
+            var owner=new GameObject("Follow sighting control");
+            try
+            {
+                using var motion=new RidgeMotion();
+                using var company=new RidgeCompany((_,_,_)=>{},false);
+                var valley=Empty<ValleyScene>();
+                var lens=owner.AddComponent<Camera>();
+                var field=PickField(lens,motion,valley,company);
+                var path=field.CameraPath;
+                var actor=Actor();
+                actor.State=Work.Move;
+                var seat=Report(Tick,actor,Actor(2000,1,sighting:1,id:2));
+                motion.Advance(seat,valley,0,0,true);
+                path.Start(seat);
+                float start=path.Distance;
+                field.Focus(1);
+                field.ApplyFocus(seat);
+                path.Advance(3);
+                Check(path.FocusId==1 && Mathf.Abs(path.Distance-start)<.001f,"Follow forced a descent.");
+                var group=new HashSet<int> { 1 };
+                var before=new RidgeCamera.ReturnView(path);
+                path.Tilt(-24);
+                path.Orbit(83);
+                path.Zoom(15,lens.pixelRect.center+Vector2.right*90);
+                for(int i=0;i<50;i++) path.Advance(.02f);
+                var close=new RidgeCamera.ReturnView(path);
+                Check(close.Pitch<before.Pitch && close.Yaw==before.Yaw+83 &&
+                    close.Range<start*.25f && close.Centre==before.Centre && close.Id==1,
+                    "A tilted off-centre zoom lost the unit.");
+                path.Zoom(-15,lens.pixelRect.center);
+                for(int i=0;i<65;i++) path.Advance(.02f);
+                path.Cutaway(seat,group);
+                Check(path.FocusId==1 && Mathf.Abs(path.Distance-start)<.01f &&
+                    group.Count==1 && group.Contains(1) && actor.State==Work.Move,
+                    "Pullback changed selection, order, or follow.");
+                field.Focus(2);
+                var rival=Report(Tick+1,Actor(),Actor(2500,1,sighting:2,id:2));
+                path.Observe(rival);
+                motion.Advance(rival,valley,0,0,true);
+                field.ApplyFocus(rival);
+                Check(path.FocusId==1,"Queued follow jumped to a replacement contact.");
+                field.Focus(2);
+                field.ApplyFocus(rival);
+                Check(path.FocusId==2,"Visible rival failed to bind.");
+                var lost=Report(Tick+2,Actor());
+                path.Observe(lost);
+                Check(path.FocusId==0,"Lost contact remained followed until the next pose.");
+                motion.Advance(lost,valley,0,0,true);
+                path.Advance(.02f);
+                Check(path.FocusId==0,"An absent actor renewed a tether.");
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
 
         private static void HeldFramesDistinguishReplacementsLateReadersAndRewinds()
         {

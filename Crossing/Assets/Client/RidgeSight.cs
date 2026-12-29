@@ -61,6 +61,13 @@ namespace Crossing
         {
             if(!ReferenceEquals(motion.Frame.Report,report) || !watch && (report.PublicAudience || selection==null))
                 return default;
+            if(TrackingBody)
+            {
+                if(!Reported(report,focusedActor) || !System.Nullable.Equals(focusedActor,motion.Actor(FocusId)))
+                    return default;
+                // The follow key grants a local window, never command rights.
+                return PlantFootprint(report,FocusId,watch,following:true);
+            }
             if(!watch && selection!.Count>0)
             {
                 if(selection.Count==1)
@@ -92,13 +99,16 @@ namespace Crossing
             return best;
         }
 
-        private Vector4 PlantFootprint(DuelView report,int id,bool watch,bool lead=false)
+        // Core diameters as fractions of the frame height, before feathering.
+        private const float InspectionDiameter=.44f,PassingDiameter=.12f,MinimumCrewDiameter=.003f;
+
+        private Vector4 PlantFootprint(DuelView report,int id,bool watch,bool lead=false,bool following=false)
         {
             if(id==0) return default;
             var unit=RidgeSelection.Find(report,id);
             if(unit==null || !RidgeStats.Mobile(unit.Kind) || !motion.Visible(report,unit) ||
                 lead && (unit.Kind!=Hull.Lead || !report.Reports(unit)) ||
-                !watch && !RidgeSelection.CanSelect(report,unit)) return default;
+                !watch && !following && !RidgeSelection.CanSelect(report,unit)) return default;
             ref readonly var pose=ref motion[id];
             var centre=pose.Position+Vector3.up*pose.Height;
             var pixel=lens.WorldToScreenPoint(centre);
@@ -109,7 +119,11 @@ namespace Crossing
             // No minimum screen size that would widen holes at overview.
             float size=Mathf.Max(pose.Radius,pose.Height)/pixel.z;
             var point=lens.transform.InverseTransformPoint(centre);
-            return new Vector4(point.x/point.z,point.y/point.z,point.z,1.25f*size);
+            float radius=1.25f*size;
+            // A large machine can fill the frame at inspection. Bound the
+            // fade to its centre and retain the peripheral canopy.
+            if(following) radius=Mathf.Min(radius,InspectionDiameter/Mathf.Abs(lens.projectionMatrix.m11));
+            return new Vector4(point.x/point.z,point.y/point.z,point.z,radius);
         }
 
         // Ground crews can move behind the same tree while the lead is
@@ -118,6 +132,19 @@ namespace Crossing
         // windows. They never participate in picking or clear a whole tree.
         private readonly Vector4[] crew=new Vector4[ViewRig.CrewLimit];
         private readonly float[] angles=new float[ViewRig.CrewLimit];
+
+        // Free zoom can inspect a walker without selecting or tracking it.
+        // Ease back to a passer-by window as the aim leaves its projected
+        // footprint. No nearest-actor switch, saved target or camera motion.
+        internal static float CrewRadius(float size,float vertical,float aimSquared,bool inspect)
+        {
+            float radius=1.20f*size;
+            float limit=PassingDiameter;
+            if(inspect && radius*vertical>limit)
+                limit=Mathf.SmoothStep(InspectionDiameter,PassingDiameter,aimSquared/(size*size));
+            return Mathf.Min(radius,limit/vertical)*
+                Mathf.SmoothStep(0,1,Mathf.InverseLerp(MinimumCrewDiameter,.008f,size*vertical));
+        }
 
         private void CrewWindows(DuelView report,HashSet<int>? selection,bool watch)
         {
@@ -131,11 +158,14 @@ namespace Crossing
             float vertical=Mathf.Abs(projection.m11);
             int count=0;
             bool single=!watch && selection!.Count==1;
+            bool inspect=FocusId==0 && (watch || selection!.Count==0);
             foreach(var unit in motion.Groups.Company)
             {
-                // Reports is own-seat only, except for all-seats Watch.
-                // Never consult the position of a rival in a seat view.
-                if(!report.Reports(unit) || rig.PlantAperture.w>0 &&
+                // A shared order needs both a current visible contact and a
+                // live grant. A seat's Watch never borrows a selection.
+                bool chosen=!watch && !single && selection!.Contains(unit.Id) &&
+                    RidgeSelection.CanSelect(report,unit);
+                if((!chosen && !report.Reports(unit)) || rig.PlantAperture.w>0 &&
                     (single ? selection!.Contains(unit.Id) : FocusId==unit.Id)) continue;
                 ref readonly var pose=ref motion[unit.Id];
                 var point=camera.MultiplyPoint3x4(pose.Position+Vector3.up*pose.Height);
@@ -146,14 +176,16 @@ namespace Crossing
                 // No holes in a distant canopy for subpixel markers. Fade
                 // from 0.3 to 0.8 percent of screen height in diameter and
                 // limit incidental close passes to a small part of the lens.
-                float diameter=size*vertical;
-                if(diameter<=.003f) continue;
+                if(size*vertical<=MinimumCrewDiameter) continue;
                 float x=point.x/z,y=point.y/z;
-                float score=x*x+y*y;
+                float aimSquared=x*x+y*y;
+                float score=aimSquared;
+                // Selected crew sort before passers-by. Preserve angular
+                // order within each group and the same window budget.
+                if(chosen) score=-1/(1+score);
                 if(count==crew.Length && score>=angles[count-1] ||
                     !motion.Presented(report,unit,company)) continue;
-                float radius=Mathf.Min(1.20f*size,.12f/vertical)*
-                    Mathf.SmoothStep(0,1,Mathf.InverseLerp(.003f,.008f,diameter));
+                float radius=CrewRadius(size,vertical,aimSquared,inspect);
                 int slot=Mathf.Min(count,crew.Length-1);
                 while(slot>0 && angles[slot-1]>score)
                 {
@@ -180,7 +212,7 @@ namespace Crossing
             rig.CrewCount=0;
             if(report==null || !ReferenceEquals(report,view) || report.Seat!=Seat) return;
             rig.PlantAperture=PlantWindow(report,selection,watch);
-            CrewWindows(report,selection,watch);
+            if(!TrackingBody) CrewWindows(report,selection,watch);
             if(selection==null || watch || report.PublicAudience) return;
             coverageReport=report;
             foreach(var c in report.Contacts)

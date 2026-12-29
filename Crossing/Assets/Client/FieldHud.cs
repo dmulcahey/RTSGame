@@ -178,14 +178,12 @@ namespace Crossing
         // Batch and Editor checks exercise the real controls, repaint
         // focus and handler ordering outside an IMGUI drawing context.
         internal bool LayoutOnly { get; set; }
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
         private float layoutHeight;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
         // Only during the native Watch repaint. Screen remains the batch
         // window even while Unity is drawing the offscreen field.
         internal RenderTexture? PaintTarget { get; set; }
         internal bool FontsReady => sans && mono && title;
-#endif
 #endif
         // A layout-only camera can render to a larger surface than the
         // batch window. Its hit areas and projected marks share the exact
@@ -194,24 +192,20 @@ namespace Crossing
         {
             get
             {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 if (PaintTarget is { } target) return SurfaceScale(target.width,target.height);
 #endif
                 if (LayoutOnly && scale>0) return scale;
-#endif
                 return SurfaceScale(Screen.width,Screen.height);
             }
         }
 
         internal Vector2 HudPixel(Vector2 pixel)
         {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             if (PaintTarget is { } target) return new Vector2(pixel.x,target.height-pixel.y);
 #endif
             if (LayoutOnly && scale>0) return new Vector2(pixel.x,layoutHeight-pixel.y);
-#endif
             return new Vector2(pixel.x,Screen.height-pixel.y);
         }
 
@@ -264,9 +258,7 @@ namespace Crossing
         internal void BeginLayout(float width,float height,Vector2 mouse)
         {
             layout++;
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
             layoutHeight=height;
-#endif
             scale = SurfaceScale(width,height);
             W = width / scale;
             H = height / scale;

@@ -29,7 +29,7 @@ namespace Crossing
             const int count = RidgeCapacity.Participants, owner = count-1;
             var live = MatchFixtures.Create(count);
             int seats=BattleEvent.SeatWindow(live.Config,live.Participants);
-            Require(seats==count*(live.Config.Capacity+RidgeCapacity.Sites) && seats<=BattleEvent.Limit &&
+            Require(seats==count*(live.Config.Capacity+live.Config.SiteLimit) && seats<=BattleEvent.Limit &&
                 BattleEvent.ObserverWindow(live.Config,live.Participants)==Math.Max(RidgeCapacity.ObserverFloor,seats),
                 "Event storage did not cover the admitted roster");
             live.OpenAudience();

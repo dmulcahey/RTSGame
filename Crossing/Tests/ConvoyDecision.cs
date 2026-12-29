@@ -7,6 +7,45 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Stage the builder at a real work face. The chosen paid depot
+        // may not consume the endpoint of the lane we are trying to test.
+        private static RidgeSite ReceivingYard(Duel d,int seat,int builder,int y,int near,int? lane=null)
+        {
+            var view=d.View(seat);
+            var m=view.Layout;
+            int sign=view.BankOf(seat)==0 ? -1 : 1;
+            for(int depth=Bank*2;depth<=Bank*4;depth+=RidgeMap.ReliefPitch)
+            foreach(int i in new[]{0,-1,1,-2,2,-3,3,-4,4,-5,5,-6,6})
+            {
+                int ux=OriginX+sign*depth, uy=y+i*RidgeMap.ReliefPitch;
+                var site=RidgeSiting.Site(m,0,seat,Hull.Depot,ux,uy);
+                if(!m.Fits(site) || depth<=Math.Abs(near-OriginX)+site.HalfX+Clearance) continue;
+                bool FaceClear((int X,int Y) stand)
+                {
+                    if(lane is not int slot) return true;
+                    foreach(bool upper in new[]{true,false})
+                    {
+                        var point=site.Delivery(slot,upper);
+                        int gap=m.Scale.Gap(Hull.Worker,Hull.Worker);
+                        if(Math.Abs(point.X-stand.X)+Math.Abs(point.Y-stand.Y)>=gap &&
+                            RidgeConvoy.Fits(m,Hull.Worker,point.X,point.Y) &&
+                            RidgeConvoy.Clear(m,Hull.Worker,OriginX+sign*Math.Abs(near-OriginX),point.Y,
+                                point.X,point.Y)) return true;
+                    }
+                    return false;
+                }
+                foreach(var stand in site.WorkFrontage(m))
+                {
+                    if(!d.OpenForStage(builder,stand.X,stand.Y) || !FaceClear(stand) ||
+                        Math.Abs(stand.Y-y)<m.Scale.Gap(Hull.Worker,Hull.Patrol) &&
+                        Math.Abs(stand.X-OriginX)<=Math.Abs(near-OriginX)) continue;
+                    d.StageReach(builder,stand);
+                    if(RidgeSiting.Probe(d.View(seat),builder,Hull.Depot,ux,uy)=="") return site;
+                }
+            }
+            throw new InvalidOperationException($"No receiving yard on {m.Code} bank {seat}");
+        }
+
         // #280. Stage one inbound load and the people at the two landings.
         // From readiness onwards both sides use the ordinary command path.
         public static void ConvoyDecision()
@@ -17,50 +56,64 @@ namespace Crossing
         // Optional capture stops expose only a pair of decoded player reports.
         internal static void ConvoyDecision(int seat, Action<string, DuelView, DuelView>? capture)
         {
-            var survey = RidgeMap.Generate(68231, false);
+            var survey = RidgeMap.Generate(615, true);
             var cfg = Preset((GridField("startAlloy"), 500));
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, survey);
-            var m = d.View(seat).Layout;
+            var initial=d.View(seat);
+            var m=initial.Layout;
             const int link = 2, load = 7;
             int rival = 1-seat, sign = seat == 0 ? -1 : 1;
-            // Choose an off-grid footing between the two original decks.
-            int y = m.BypassY+2*RidgeMap.BridgeHalfWidth+237;
-            int far = OriginX-sign*16000, near = OriginX+sign*20000;
+            // An off-centre footing in the working reach. The upstream
+            // crossing can be on a different course altogether.
+            (int Y,int Far,int Near,int Ambush,int ScoutX) Footing()
+            {
+                int pitch=RidgeMap.ReliefPitch/4;
+                var band=m.BridgeBand(link);
+                int start=m.SpanY(link)+237;
+                for(int j=0;j<=(band.Max-band.Min)/pitch+2;j++)
+                {
+                    int at=start+(j%2==0 ? -j/2 : (j+1)/2)*pitch;
+                    if(at==m.SpanY(link) || !m.CanBridge(link,at)) continue;
+                    var deck=m.WithGround(m.OpenMask|(1<<link),link,at,m.ClearedMask);
+                    for(int depth=Bank+2*Clearance;depth<=Bank*2;depth+=pitch)
+                    {
+                        int a=OriginX-sign*depth, b=OriginX+sign*20000;
+                        if(!deck.Clear(a,at,b,at) || !RidgeConvoy.Clear(m,Hull.Worker,a,at,a,m.MainY) ||
+                            !RidgeConvoy.Fits(m,Hull.Patrol,a-sign*2800,at) ||
+                            !RidgeConvoy.Clear(deck,Hull.Worker,a,at,b,at) ||
+                            !RidgeConvoy.Clear(deck,Hull.Patrol,a-sign*2800,at,b,at)) continue;
+                        foreach(int offset in new[]{-6000,2800,6000})
+                        {
+                            int lookout=a+sign*offset;
+                            int entry=m.MainY-4800;
+                            if(!RidgeConvoy.Clear(m,Hull.Scout,lookout,at,lookout,entry)) continue;
+                            var forward=new RidgeVision.Source(0,lookout,entry,
+                                RidgeAdvance.Observe(cfg,0,initial.Own,Hull.Scout,0,false));
+                            for(int h=m.MainY+cfg.Sight(Hull.Patrol);h-at>cfg.Sight(Hull.Scout);h-=pitch)
+                                if(m.FireLine(a,h,a,m.MainY) && forward.Covers(initial,a,h) &&
+                                    RidgeConvoy.Clear(m,Hull.Patrol,a,h,a,m.MainY-6300))
+                                    return (at,a,b,h,lookout);
+                        }
+                    }
+                }
+                throw new InvalidOperationException($"No convoy crossing and scout approach on {m.Code}, bank {seat}");
+            }
+            var (y,far,near,ambush,scoutX)=Footing();
+            Require(m.CanBridge(link,y) && !m.CanBridge(link,m.MainY),
+                $"Invalid field footing or overlapping main deck on {m.Code}");
             // A fixed pad can be entirely surrounded by timber. Use the
             // actual placement command at an accessible service face.
             int builder=Own(d,seat,Hull.Worker).Id;
-            RidgeSite ReceivingYard()
-            {
-                var view=d.View(seat);
-                for(int depth=Bank*2;depth<=Bank*4;depth+=RidgeMap.ReliefPitch)
-                foreach(int i in new[]{0,-1,1,-2,2,-3,3,-4,4,-5,5,-6,6})
-                {
-                    int ux=OriginX+sign*depth, uy=y+i*RidgeMap.ReliefPitch;
-                    var site=RidgeSiting.Site(m,0,seat,Hull.Depot,ux,uy);
-                    if(!m.Fits(site) || RidgeSiting.Probe(view,builder,Hull.Depot,ux,uy)!="") continue;
-                    foreach(var stand in site.WorkFrontage(m))
-                    {
-                        if(!d.OpenForStage(builder,stand.X,stand.Y)) continue;
-                        d.StageReach(builder,stand);
-                        return site;
-                    }
-                }
-                throw new InvalidOperationException($"No receiving yard on {m.Code} bank {seat}");
-            }
-            var yard=ReceivingYard();
+            var yard=ReceivingYard(d,seat,builder,y,near);
             int Stage(int team,Hull role,int x,int at,bool load=false)
             {
                 Require(d.OpenProjectStand(role,x,at),$"No {role} stand {(x,at)}");
-                return d.SpanFixture(team,role,link,x-OriginX,at-m.SpanY(link),load);
+                return d.SpanFixture(team,role,link,x-m.SpanX(link),at-m.SpanY(link),load);
             }
             int engineer=Stage(seat,Hull.Worker,RidgeBridgePermit.StandX(m,link,seat,Hull.Worker),y);
             int worker=Stage(seat,Hull.Worker,far,y,true);
             int guard=Stage(seat,Hull.Patrol,far-sign*2800,y);
-            int scout=Stage(seat,Hull.Scout,far-sign*6000,y);
-            int ambush=Enumerable.Range(0,cfg.Sight(Hull.Patrol)/(RidgeMap.ReliefPitch/2))
-                .Select(i=>m.MainY+cfg.Sight(Hull.Patrol)-i*(RidgeMap.ReliefPitch/2))
-                .First(at=>d.OpenProjectStand(Hull.Patrol,far,at) &&
-                    m.FireLine(far,at,far,m.MainY) && at-y>cfg.Sight(Hull.Scout));
+            int scout=Stage(seat,Hull.Scout,scoutX,y);
             int gun=Stage(rival,Hull.Patrol,far,ambush);
             void Mark(string name) => capture?.Invoke(name, ShelterPacket(d,seat), ShelterPacket(d,rival));
             bool Knows(int s,int id) => d.View(s).Units.Any(c=>c.Id==id);
@@ -92,8 +145,15 @@ namespace Crossing
             Require(open.Layout.Open(link) && open.Layout.SpanY(link)==y && open.Layout.Clear(far,y,near,y) &&
                 open.Stock==balance && open.HomeWorks.Online && !d.View(rival).Layout.Open(link) &&
                 open.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Depot && c.X==yard.X && c.Y==yard.Y && c.BuildTicks==0),
-                "Missing receiving works, hidden deck or paid footing");
-            var rest = (OriginX+sign*16000,y+5500);
+                $"Missing receiving works, hidden deck or paid footing {seat} on {m.Code} at {y}, open={open.Layout.Open(link)}, clear={open.Layout.Clear(far,y,near,y)}, rival={d.View(rival).Layout.Open(link)}, stock={open.Stock}/{balance}, works={open.HomeWorks.Online}");
+            var entrance=Actor(d,seat,engineer);
+            var rest=(from depth in Enumerable.Range(0,12)
+                from dir in new[]{1,-1}
+                let x=entrance.X+sign*depth*(RidgeMap.ReliefPitch/4)
+                let dy=dir*(LaneHalfWidth+m.Scale.Gap(Hull.Worker,Hull.Patrol))
+                where d.OpenProjectStand(Hull.Worker,x,y+dy) &&
+                    RidgeConvoy.Clear(open.Layout,Hull.Worker,entrance.X,entrance.Y,x,y+dy)
+                select (x,y+dy)).First();
             March(d,seat,engineer,rest);
             Until(d,Duel.Rate*10,()=>At(Actor(d,seat,engineer),rest),"Clear landing");
             Mark("open");
@@ -138,7 +198,7 @@ namespace Crossing
             }
             // The scout's longer sight warns the convoy on its run to Main.
             March(d,seat,worker,(far,m.MainY));
-            March(d,seat,scout,(OriginX-sign*22000,m.MainY-4800));
+            March(d,seat,scout,(scoutX,m.MainY-4800));
             Travel("recon",()=>Knows(seat,gun));
             var spotted = ShelterPacket(d,seat);
             var foe = spotted.Units.Single(c=>c.Id==gun);
@@ -146,7 +206,7 @@ namespace Crossing
             withoutScout.Units = withoutScout.Units.Where(c=>c.Id!=scout).ToArray();
             Require(foe.Seat==rival && foe.Kind==Hull.Patrol && prev.Y>y && prev.Y<m.MainY &&
                 !Knows(rival,worker) && RidgeVision.Current(spotted,foe.X,foe.Y) &&
-                !RidgeVision.Current(withoutScout,foe.X,foe.Y),"Scout did not reveal the initial danger");
+                !RidgeVision.Current(withoutScout,foe.X,foe.Y),$"Scout did not reveal the initial danger on {m.Code} at {(far,y)}, watch {ambush}, scout={Actor(d,seat,scout).Y}, worker={prev.Y}, seen={Knows(rival,worker)}, private={RidgeVision.Current(withoutScout,foe.X,foe.Y)}");
             Mark("spotted");
             Order(d,seat,Maneuver.Stop,worker);
             int halt = prev.Y;

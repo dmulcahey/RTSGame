@@ -85,9 +85,10 @@ class GraphicsReceipt(unittest.TestCase):
         import watch
         # Keep all camera samples bound to the measured widths.
         # A swapped size would use the wrong plant and receiver budget.
-        for seed, compact, code in ((905595137, False, "5B6A9163"), (615, True, "C4D94BD7"),
-                                    (68231, False, "44F59D67"), (249806689, True, "48CCD3FB")):
+        for seed, compact, code, stamp in ((905595137, False, "ABA4F545", "E81A115E43BEE41B"), (615, True, "0DD8B840", "7BA3A49A767B1CDA"),
+                                    (68231, False, "C50CC609", "1F412888DA4DEE81"), (249806689, True, "9E9B64CA", "76F58C19E86EE8D3")):
             with self.subTest(seed=seed):
+                self.assertEqual(watch.landscape_stamp(seed, compact), stamp)
                 self.assertEqual(watch.landscape_board(seed, compact), (code, 3026 if compact else 3506, 1442))
                 for bad in ((seed, not compact), (seed, int(compact)), (str(seed), compact)):
                     with self.assertRaisesRegex(ValueError, "Unexpected landscape seed or width"):
@@ -134,12 +135,12 @@ class GraphicsReceipt(unittest.TestCase):
         for i in (-1, 37):
             with self.assertRaises(ValueError):
                 watch.arc_camera(i, watch.REVEAL)
-        for z in (1064.0, 1072.0):
-            shot = dict(name="command", seed=615, pose=[-250.0, 0.0, z, 34.992081, 37.112202, -100.144422],
+        for z in (610.0, 618.0):
+            shot = dict(name="command", seed=615, pose=[-583.0, 0.0, z, 34.992081, 37.112202, -10.144422],
                         lift=1.092083)
             self.assertTrue(watch.surveyed_camera(watch.ROOT, 615, digest(shot)))
             self.assertFalse(watch.surveyed_camera(watch.ROOT, 905595137, digest(shot)))
-            if z == 1072.0:
+            if z == 618.0:
                 with self.assertRaisesRegex(ValueError, "expected water reflection"):
                     watch.landscape_receipt("", False, digest(shot))
             shot["pose"][2] += 1
@@ -148,7 +149,7 @@ class GraphicsReceipt(unittest.TestCase):
     def test_compact_cliff_return(self):
         import watch
 
-        start = [-250.0, 0.0, 1064.0, 34.992081, 37.112202, -100.144422]
+        start = [-583.0, 0.0, 610.0, 34.992081, 37.112202, -10.144422]
         entry = dict(name="command", seed=615, pose=start, lift=1.092083, arc="cliff-return-37")
         digest = watch.stops.sha((json.dumps(entry, separators=(",", ":")) + "\n").encode())
         self.assertEqual(digest, watch.CLIFF)
@@ -157,8 +158,8 @@ class GraphicsReceipt(unittest.TestCase):
         self.assertTrue(watch.motion_source(entry, digest, 615, True))
         self.assertFalse(watch.motion_source(entry, digest, 615, False))
         self.assertFalse(watch.motion_source(dict(entry, lift=0), digest, 615, True))
-        for i, y, z in ((0, 22.783083, 1064), (9, 23.867583, 1068),
-                        (18, 24.952083, 1072), (36, 22.783083, 1064)):
+        for i, y, z in ((0, 22.637083, 610), (9, 30.457583, 614),
+                        (18, 38.278083, 618), (36, 22.637083, 610)):
             pose = watch.arc_camera(i, digest)[0]
             self.assertEqual(pose[0], start[0])
             self.assertAlmostEqual(pose[1], y)
@@ -188,6 +189,44 @@ class GraphicsReceipt(unittest.TestCase):
         for evidence,idle in ((mixed,True),(lobby,False)):
             with self.assertRaises(ValueError):
                 watch.live_plant_work(route,evidence,selection,True,idle)
+
+    def test_noncasting_plant_flight_requires_complete_colour_and_independent_evidence(self):
+        import watch
+
+        # Staged far-tier flight. One rejected row, one exclusive to
+        # each lens, the rest shared. Never bind this work to a HUD view.
+        selection="PILOT PLANTS sites=110000 rows=100003 batches=201 indices=300009 casters=0 faces=600012"
+        route=("PILOT PLANT ROUTING mirror=True casterRejects=0 components=100002 directOnly=1 reflectedOnly=1 "
+               "shared=100000 shadowOnly=0 crossShadows=0 rejectedAfterSelection=1 submittedRows=100002 "
+               "draws=202 indices=300006 casterIndices=0 shadowRows=0 fullShadowOnlyIndices=0 reducedRows=0 "
+               "savedIndices=0 shadowOnlyIndices=0 directColorIndices=300003 reflectedColorIndices=300003 "
+               "directCasterIndices=0 reflectedCasterIndices=0 treeScope=selectedInstancedRoots "
+               "directTreeShadowOnly=0 reflectedTreeShadowOnly=0 treesShadowOnly=0")
+        packed=("PILOT PLANTS PACKED rows=100002 batches=202 indices=300006 casters=0 "
+                "allocatedPoseBytes=6400128 catalogueRows=0 indexedMain=0 indexedMirror=0 plan=size")
+        blades="BLADE VIEW cells=0 near=0 pages=0 triangles=0 dry=False outer=0 command=0 tiers=48/48/48"
+        scene="LANDSCAPE STATIC cube=False views=2 meshes=5 caster=24 main=8 punctual=0"
+        def verify(r=route,p=packed,s=selection,flight=(blades,scene)):
+            return watch.live_plant_work(r,p,s,True,False,flight=flight)
+
+        self.assertEqual(verify(),(100002,False,0))
+        for change in (dict(flight=None),dict(flight=(blades.replace("near=0","near=1"),scene)),
+                       dict(flight=(blades,scene.replace("caster=24","caster=0"))),
+                       dict(p=packed.replace("size","direct")),
+                       dict(s=selection.replace("casters=0","casters=3")),
+                       dict(s=selection.replace("faces=600012","faces=300009")),
+                       dict(p=packed.replace("casters=0","casters=3")),
+                       dict(p=packed.replace("rows=100002","rows=100001")),
+                       dict(r=route.replace("casterIndices=0","casterIndices=3").replace(
+                           "directCasterIndices=0","directCasterIndices=3"),p=packed.replace("casters=0","casters=3")),
+                       dict(r=route.replace("shadowOnlyIndices=0 ","")),
+                       dict(r=route+" shadowRows=0")):
+            with self.subTest(change=change),self.assertRaises(ValueError):
+                verify(**change)
+        for field in ("casterRejects","crossShadows","shadowRows","reducedRows","shadowOnlyIndices",
+                      "directCasterIndices","reflectedCasterIndices","treesShadowOnly"):
+            with self.subTest(field=field),self.assertRaises(ValueError):
+                verify(route.replace(field+"=0",field+"=3"))
 
     def test_cliff_mirror_witnesses(self):
         import watch

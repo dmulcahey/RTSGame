@@ -150,7 +150,11 @@ namespace Crossing
                 Detail(ref cold.Detail);
                 s.Field(ref row.Maximum); s.Field(ref row.Damage); s.Field(ref row.Speed); s.Field(ref row.Range); s.Field(ref row.Period);
                 s.Field(ref u.BasisHealth); s.Field(ref u.BasisMax); s.Field(ref u.LastScaledHealth); s.Field(ref u.LastScaledMax);
-                s.Field(ref row.Health); s.Field(ref row.Pending); s.Field(ref row.Cooldown); s.Field(ref row.TargetX); s.Field(ref row.TargetY);
+                s.Field(ref row.Health); s.Field(ref row.Pending); s.Field(ref row.Cooldown);
+                s.Field(ref u.ShotRevealUntil);
+                MatchStream.Check(u.ShotRevealUntil>=0 && (long)u.ShotRevealUntil<=game.Tick+(long)BattleEvent.RetentionTicks,
+                    "Invalid actor firing exposure.");
+                s.Field(ref row.TargetX); s.Field(ref row.TargetY);
                 s.Field(ref row.FiringAt);
                 // A packed Patrol retains damage just like a deployed one.
                 var braces=(GuardBrace)s.Byte((byte)cold.Detail.DamagedBraces);
@@ -167,7 +171,7 @@ namespace Crossing
                     "Invalid actor power or research state.");
                 s.Field(ref u.SalvageBasis); s.Field(ref cold.WreckId); s.Field(ref cold.Scrap);
                 s.Field(ref cold.Rounds); s.Field(ref cold.AmmoPack); s.Field(ref cold.ResupplyId); s.Field(ref row.FaceX); s.Field(ref row.FaceY);
-                s.Field(ref cold.AimSite); s.Field(ref u.AimWorks); s.Field(ref cold.Capturing); u.TransferSignal(s);
+                s.Field(ref cold.AimSite); s.Field(ref u.AimWorks); s.Field(ref cold.Capturing); u.TransferSignal(s,game);
                 MatchStream.Check(game.Participants.Paired || !u.AimWorks, "Invalid fixed works target.");
                 s.Field(ref row.LoadNode); s.Field(ref row.Slot); s.Field(ref row.Receiver); s.Field(ref row.ServiceAt);
                 s.Field(ref row.GatherLoad); s.Field(ref cold.RallyX); s.Field(ref cold.RallyY);
@@ -179,6 +183,13 @@ namespace Crossing
                 s.Field(ref u.Returning); s.Field(ref cold.HasRally); s.Field(ref cold.DropOnly);
                 s.Field(ref cold.Fire); s.Field(ref cold.Duty); s.Field(ref cold.Standby); s.Field(ref cold.Product);
                 s.Field(ref cold.Maintain); s.Field(ref cold.RallyNode); s.Field(ref u.CheckAt);
+                // A global slot can be valid on a larger survey only. Keep
+                // the unassigned sentinel distinct from an inactive site.
+                MatchStream.Check(cold.Pad>=-1 && cold.Pad<game.layout.ActivePads &&
+                    row.NodeId>=-1 && row.NodeId<game.layout.SiteTotal &&
+                    row.LoadNode>=-1 && row.LoadNode<game.layout.SiteTotal &&
+                    cold.RallyNode>=-1 && cold.RallyNode<game.layout.SiteTotal,
+                    "Actor references a site outside the recorded survey.");
                 MatchStream.Check((uint)cold.Maintain<=RidgeCapacity.Mobile,"Invalid training target.");
                 s.Field(ref u.PostX); s.Field(ref u.PostY); s.Field(ref row.EscortId);
                 var stats = s.Rules(cold.Stats);
@@ -217,7 +228,8 @@ namespace Crossing
                 var stats = s.Rules(order?.Stats);
                 bool returning = s.Flag(order?.Returning ?? false);
                 MatchStream.Check(id > 0 && duration >= 0 && alloy >= 0 && rare >= 0 && deploy >= 0 &&
-                    bay <= RidgeSite.ExitCount && (!returning || donor != null), "Invalid training ticket.");
+                    bay == (RidgeDesigns.Landmark(kind) ? RidgeFabrication.Assembly : 0) &&
+                    (!returning || donor != null), "Invalid training ticket.");
                 return s.Reading ? new TrainingOrder(id, kind, duration, alloy, rare, deploy, donor, bay)
                     { Stats = stats, Returning = returning } : order!;
             }

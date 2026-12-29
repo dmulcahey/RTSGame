@@ -316,10 +316,7 @@ namespace Crossing
 
         private void SignAt(Sign symbol,Vector2 center,float side,Color tint)
         {
-            if(Event.current?.type!=EventType.Repaint) return;
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            if(ui.LayoutOnly) return;
-#endif
+            if(ui.LayoutOnly || Event.current?.type!=EventType.Repaint) return;
             if(!signs) signs=MakeSigns();
             var uv=new Rect((int)symbol%SignColumns/(float)SignColumns,
                 1-((int)symbol/SignColumns+1)/(float)SignRows,1f/SignColumns,1f/SignRows);

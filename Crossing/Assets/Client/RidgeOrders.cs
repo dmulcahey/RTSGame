@@ -50,15 +50,21 @@ namespace Crossing
         private static bool Commandable(DuelView v,IReadOnlyCollection<int> ids,Contact c) =>
             RidgeSelection.CanSelect(v,c) && c.BuildTicks==0 && Includes(ids,c.Id);
 
+        // Orders, stale labels and world picks all resolve against the
+        // current public survey and the viewer's own building rights.
+        internal static bool OfferedPad(DuelView v,int pad) =>
+            !v.Layout.FreePlacement && (uint)pad<v.Layout.ActivePads && v.Player(v.Seat) &&
+            RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,pad);
+
         // Placement mode represents a kind. The final click resolves the
         // actual site. A busy forward pad cannot disable an empty inland one.
         internal static int PadFor(DuelView v,Hull kind)
         {
             if (v.Layout.FreePlacement) return -1;
             int fallback=-1,open=-1;
-            for (int pad=0;pad<RidgeLayout.PadCount;pad++)
+            for (int pad=0;pad<v.Layout.ActivePads;pad++)
             {
-                if (!RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,pad) || RidgeLayout.Structure(pad)!=kind) continue;
+                if (!OfferedPad(v,pad) || RidgeLayout.Structure(pad)!=kind) continue;
                 fallback=pad;
                 bool busy=false,resume=false;
                 foreach(var u in v.Units)
@@ -170,7 +176,7 @@ namespace Crossing
         private static bool LandRally(Hull kind) => kind!=Hull.Dock && RidgeEconomy.Trainer(kind);
 
         private static string DryGatherNeed(DuelView v,Contact u,int node) =>
-            u.Kind==Hull.Worker ? (u.Cargo>0 || v.Remaining[node]!=0 ? "" : "Deposit exhausted.") :
+            u.Kind==Hull.Worker ? RidgeStanding.SupplyReason(v,node,u.Cargo>0) :
             RidgeActions.HarvestReason(v,u,node);
 
         private static bool CanAttack(DuelView v,Contact u,Contact target) =>
@@ -239,7 +245,7 @@ namespace Crossing
         internal static Order Build(DuelView v,IReadOnlyCollection<int> ids,int pad,Hull? requested=null)
         {
             if (v.Layout.FreePlacement) return new Order("Choose a building, then click the ground.");
-            if (!Active(v) || (uint)pad>=RidgeLayout.PadCount || !RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,pad))
+            if (!Active(v) || !OfferedPad(v,pad))
                 return new Order("Choose an available pad on your bank.");
             Hull kind=RidgeLayout.Structure(pad);
             if (requested.HasValue && requested!=kind)
@@ -352,9 +358,11 @@ namespace Crossing
                         if (Selected(v,ids,u) && HasLastLoad(v,u,node)) loads++;
                     if (loads>0) return new Order(target,Maneuver.Gather,node,0,loads,
                         "Return carried alloy to a working dock");
-                    return new Order(v.Observed(node) ? "This shoal is empty." : "Scout the shoal before gathering.");
+                    if (v.KnownSeam(node))
+                        return new Order(v.Remaining[node]<0 ? "Move closer to survey this shoal." :
+                            v.Observed(node) ? "This shoal is empty." : "Scout the shoal before gathering.");
                 }
-                if (!RidgeSelection.KnownNode(v,node)) return new Order("Choose a visible deposit.");
+                if (!v.KnownSeam(node)) return new Order("Choose a visible deposit.");
                 string resource=RidgeLayout.IsRare(v.Layout.Site(node).Type) ? "rare" : "alloy";
                 int workers=0;
                 string? refusal=null;
@@ -367,14 +375,14 @@ namespace Crossing
                     if (need.Length==0) workers++;
                     else refusal??=need;
                 }
-                if (v.Layout.CoastNode(node) && !v.Observed(node) && v.Remaining[node]!=0)
-                    return new Order("Scout the resource again before starting a new trip.");
+                if (!wet && workers==0 && RidgeStanding.SupplyReason(v,node) is { Length: >0 } why)
+                    return new Order(why);
                 if (v.Remaining[node]==0)
                     return workers==0 ? new Order(refusal ?? "Deposit exhausted. Choose another source.") :
                         new Order(target,Maneuver.Gather,node,0,workers,"Return the last load to a working depot");
                 if (wet) return workers==0 ? new Order("Select a skimmer to recover alloy here.") :
                     new Order(target,Maneuver.Gather,node,0,workers,$"Recover alloy   ·   {workers} selected   ·   Return to dock");
-                if(workers==0 && (v.Layout.Site(node).Seat==v.BankOf(v.Seat) || v.Layout.FreePlacement && v.Observed(node)))
+                if(workers==0)
                 {
                     int supply=0;
                     foreach(var u in v.Units)
@@ -452,11 +460,13 @@ namespace Crossing
         // A stale enemy ID cannot become a march at its last known position.
         internal static int Issue(DuelView v,IReadOnlyCollection<int> ids,Order order,Func<Directive,bool> send,
             Action<RidgeFormation.Preview>? onFormation=null,Func<IReadOnlyList<Directive>,int>? sendFormation=null,
-            RidgeLocalSettings? preferences=null)
+            RidgeLocalSettings? preferences=null,RidgeFormation.RouteChoice route=RidgeFormation.RouteChoice.Fastest)
         {
-            if (!order.Allowed) return 0;
+            if (!order.Allowed || (order.Flags&OrderFlags.Via)!=0) return 0;
+            if (route!=RidgeFormation.RouteChoice.Fastest && (order.Action!=Maneuver.March ||
+                order.Target.What!=Subject.Ground || (order.Flags&(OrderFlags.Exact|OrderFlags.Append))!=0)) return 0;
             if (!DirectiveCodec.KnownFlags(order.Flags) || !DirectiveCodec.Bearing(order.Heading)) return 0;
-            Directive Intent(Directive d) => new Directive(d.Action,d.Unit,d.X,d.Y,order.Heading,order.Flags,d.X2,d.Y2);
+            Directive Intent(Directive d) => new Directive(d.Action,d.Unit,d.X,d.Y,order.Heading,order.Flags|d.Flags,d.X2,d.Y2);
             bool Emit(Directive d) => send(Intent(d));
             if (RidgeSiting.IsPlacement(order.Action) || order.Action==Maneuver.ResumeSite)
             {
@@ -496,7 +506,7 @@ namespace Crossing
                     return sendFormation!(commands);
                 }
                 return Write(v,ids,current.X,current.Y,Emit,order.Target.What==Subject.Water,
-                    (order.Flags&OrderFlags.Exact)!=0,onFormation,batch ? Submit : null,preferences);
+                    (order.Flags&OrderFlags.Exact)!=0,onFormation,batch ? Submit : null,preferences,route,order.Flags);
             }
             if (current.Action==Maneuver.ClearSite && order.Revision!=v.ConfigRevision) return 0;
             if (current.Action is Maneuver.Build or Maneuver.Repair or Maneuver.ClearSite)
@@ -527,6 +537,18 @@ namespace Crossing
             return count;
         }
 
+        internal static RidgeFormation.MarchReport RoutePreview(DuelView view,IReadOnlyCollection<int> ids,
+            int x,int y,RidgeFormation.RouteChoice route,OrderFlags flags=OrderFlags.None)
+        {
+            if(!Active(view) || ids.Count==0 || !view.Layout.Contains(x,y)) return default;
+            if(ids is not HashSet<int>) ids=new HashSet<int>(ids);
+            var pending=new List<Contact>();
+            foreach(var c in view.Units)
+                if(Commandable(view,ids,c) && !RidgeStats.Marine(c.Kind) &&
+                    RidgeActions.MarchNeed(view,c).Length==0) pending.Add(c);
+            return RidgeFormation.Chart(view,pending,x,y,route,flags);
+        }
+
         // The server enforces physical separation. Keep the diamond for
         // small groups and allocate larger land formations in regions.
         public static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send) =>
@@ -534,9 +556,11 @@ namespace Crossing
 
         private static int Write(DuelView view,IReadOnlyCollection<int> ids,int x,int y,Func<Directive,bool> send,bool water,
             bool exact=false,Action<RidgeFormation.Preview>? onFormation=null,Func<List<Directive>,int>? submit=null,
-            RidgeLocalSettings? preferences=null)
+            RidgeLocalSettings? preferences=null,RidgeFormation.RouteChoice route=RidgeFormation.RouteChoice.Fastest,
+            OrderFlags flags=OrderFlags.None)
         {
             if (!Active(view) || ids.Count==0) return 0;
+            if(ids is not HashSet<int> && ids.Count>=RidgeFormation.RegionalMinimum) ids=new HashSet<int>(ids);
             int owners=MarchOwners(view,x,y,water);
             if (owners==0) return 0;
             // Read once for this gesture. Recorded and queued orders retain
@@ -544,7 +568,7 @@ namespace Crossing
             int pitch=water ? view.Layout.Marine.Separation : preferences?.DefaultPitch ?? RidgeFormation.DefaultPitch;
             int minimum=preferences?.RegionalMinimum ?? RidgeFormation.RegionalMinimum;
             int rings=preferences?.DiamondRings ?? RidgeFormation.DiamondRings;
-            var pending=new List<Contact>(Math.Min(ids.Count,RidgeCapacity.Mobile));
+            var pending=new List<Contact>(Math.Min(ids.Count,RidgeCapacity.Walkers));
             var reserved=new List<(int x,int y,Hull kind)>();
             long sx=0,sy=0;
             foreach (var unit in view.Units)
@@ -562,10 +586,34 @@ namespace Crossing
                 else if (unit.Seat==view.Seat && (!water && !exact && ids.Count>=minimum))
                     reserved.Add((unit.TargetX,unit.TargetY,unit.Kind));
             }
-            if (pending.Count==0) return 0;
-            int eligible=pending.Count;
+            // A grant can include reported crews from several seats. Validate
+            // the actual mobile membership before route and refusal previews.
+            if (pending.Count==0 || pending.Count>RidgeCapacity.Walkers) return 0;
             bool land=!water;
-            if (land && onFormation!=null && eligible>RidgeCapacity.Mobile) return 0;
+            var course=default(RidgeFormation.MarchReport);
+            bool mixed=pending.Exists(c=>c.Kind!=pending[0].Kind);
+            bool together=land && !exact && (flags&OrderFlags.Append)==0 &&
+                (route!=RidgeFormation.RouteChoice.Fastest || pending.Count>1);
+            if(together)
+            {
+                course=RidgeFormation.Chart(view,pending,x,y,route,flags);
+                if(route==RidgeFormation.RouteChoice.ScoutsAhead)
+                {
+                    pending.RemoveAll(c=>c.Kind!=Hull.Scout);
+                    sx=sy=0;
+                    foreach(var scout in pending) { sx+=scout.X; sy+=scout.Y; }
+                }
+                if(!course.Available)
+                {
+                    onFormation?.Invoke(new RidgeFormation.Preview(pending.Count,0,false,
+                        pending.ConvertAll(c=>c.Id),Array.Empty<int>(),Array.Empty<int>(),course));
+                    return 0;
+                }
+            }
+            int eligible=pending.Count;
+            // The diamond has one centre plus four points per ring step.
+            // A lead must not strand a group larger than the search area.
+            int diamond=checked(1+2*rings*(rings+1));
             RidgeFormation.Result? regional=null;
             if (land && !exact && eligible>1)
             {
@@ -573,14 +621,14 @@ namespace Crossing
                 foreach (var u in pending) total+=view.Layout.Scale.Gap(u.Kind,u.Kind);
                 pitch=Math.Max(pitch,(int)(total/eligible));
                 // Preserve the diamond's priority for a designated lead.
-                if (eligible>=minimum && !pending.Exists(u=>u.Kind==Hull.Lead))
+                if (eligible>=minimum && (eligible>diamond || !pending.Exists(u=>u.Kind==Hull.Lead)))
                     regional=RidgeFormation.Prepare(view,pending,x,y,pitch,searchRings:rings);
             }
 
             // A reference comparison must honor the same occupied points.
             // Original small/lead orders retain their own reservation policy.
             if (land && regional==null) reserved.Clear();
-            if (regional==null && (!land || onFormation==null))
+            if (!together && regional==null && (!land || onFormation==null))
                 return Reference(view,pending,reserved,x,y,water,exact,pitch,rings,sx,sy,send);
 
             // Plan before submitting. If the regional footprint loses a legal
@@ -588,7 +636,7 @@ namespace Crossing
             bool batch=regional!=null && submit!=null;
             var commands=new List<Directive>(eligible);
             int[]? selected=onFormation==null ? null : pending.ConvertAll(c=>c.Id).ToArray();
-            if (regional==null || regional.Unassigned.Count!=0 && eligible<=RidgeCapacity.Mobile)
+            if (regional==null || regional.Unassigned.Count!=0 && regional.Assigned.Count<=diamond)
             {
                 Reference(view,pending,reserved,x,y,water,exact,pitch,rings,sx,sy,d=>{ commands.Add(d); return true; });
                 if (regional!=null && commands.Count>=regional.Assigned.Count) regional=null;
@@ -599,9 +647,20 @@ namespace Crossing
                 foreach (var slot in regional.Assigned)
                     commands.Add(new Directive(Maneuver.March,slot.Id,slot.X,slot.Y));
             }
+            if(together && course.Guided)
+            {
+                batch=false;
+                for(int i=0;i<commands.Count;i++) commands[i]=course.Guide(commands[i]);
+            }
             int sent=0;
-            if (batch && commands.Count>=2) sent=submit!(commands);
-            else while (sent<commands.Count && send(commands[sent])) sent++;
+            // Preserve ordinary same-hull slot receipts. Never silently
+            // split a mixed group or an explicit covered/scouting request.
+            if(!together || commands.Count==eligible ||
+                !mixed && route==RidgeFormation.RouteChoice.Fastest && onFormation!=null)
+            {
+                if (batch && commands.Count>=2) sent=submit!(commands);
+                else while (sent<commands.Count && send(commands[sent])) sent++;
+            }
             if (onFormation!=null)
             {
                 var planned=new HashSet<int>();
@@ -611,7 +670,7 @@ namespace Crossing
                 var unsent=new int[commands.Count-sent];
                 for (int i=sent;i<commands.Count;i++) unsent[i-sent]=commands[i].Unit;
                 onFormation(new RidgeFormation.Preview(eligible,sent,regional!=null,missing,unsent,
-                    regional?.Displaced.ToArray() ?? Array.Empty<int>()));
+                    regional?.Displaced.ToArray() ?? Array.Empty<int>(),course));
             }
             return sent;
         }
@@ -662,7 +721,7 @@ namespace Crossing
             // An intact formation can already have this exact footprint, just
             // translated. A clipped diamond's centroid need not be its aim.
             // Keep the usual terrain probes and reservations in either case.
-            bool aligned=!water && reserved.Count==0 && count<=RidgeCapacity.Mobile;
+            bool aligned=!water && reserved.Count==0;
             var first=pending[0];
             for(int i=1;aligned && i<count;i++)
                 aligned=pending[i].Kind==first.Kind && (pending[i].X-first.X)%pitch==0 && (pending[i].Y-first.Y)%pitch==0;

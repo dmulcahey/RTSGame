@@ -21,30 +21,64 @@ namespace Crossing
             d.Step();
             foreach(int s in new[]{seat,rival}) Order(d,s,Maneuver.Stance,Own(d,s,Hull.Patrol).Id,(int)FirePolicy.Hold);
             int home=Own(d,seat,Hull.Base).Id, guard=Own(d,rival,Hull.Patrol).Id;
-            int builder=Own(d,seat,Hull.Worker).Id, forward=seat==0?1:-1;
-            var lot=LotPoint(d,seat,builder,Hull.Depot,forward);
+            int builder=Own(d,seat,Hull.Worker).Id;
+            var headquarters=Own(d,seat,Hull.Base);
+            int reach=cfg.Reach(Hull.Patrol);
+            var lot=LotPoint(d,seat,builder,Hull.Depot,0,suitable:site=>
+                Enumerable.Range(0,RidgeSite.ExitCount).All(i=>
+                {
+                    var door=RidgeConvoy.Door(site,Hull.Worker,i);
+                    return d.OpenProjectStand(Hull.Worker,door.X,door.Y);
+                }));
             Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
-            var flank=(lot.X-4300*forward,lot.Y+5300);
-            March(d,rival,guard,flank);
-            Until(d,15000,()=>
-            {
-                var s=d.CrewStepSample(guard,builder);
-                return (s.X,s.Y)==flank;
-            },"Last post unreachable");
+            var assigned=Actor(d,seat,builder);
+            int travel=OrderedTravelTicks(d,seat,builder,(assigned.TargetX,assigned.TargetY));
+            Until(d,travel+cfg.Duration(Hull.Depot)+10*Rate,
+                ()=>d.View(seat).Units.Any(c=>c.Seat==seat && c.Kind==Hull.Depot && c.BuildTicks==0),
+                "No paid replacement stronghold");
             int post=Own(d,seat,Hull.Depot).Id;
             Order(d,seat,Maneuver.HoldPost,post,1);
             Order(d,seat,Maneuver.Shelter,builder,post);
-            Until(d,300,()=>d.View(seat).Residents.Any(r=>r.Id==builder),"Missing last resident");
+            var resident=Actor(d,seat,builder);
+            int boarding=OrderedTravelTicks(d,seat,builder,(resident.TargetX,resident.TargetY));
+            Until(d,boarding+Rate,()=>d.View(seat).Residents.Any(r=>r.Id==builder),"Missing last resident");
+
+            // Stage only the opening assault. The same raider has to
+            // march between its two firing stands on the surveyed ground.
+            var map=d.View(seat).Layout;
+            var depot=Actor(d,seat,post);
+            (int X,int Y) Stand(Contact target,Contact towards)
+            {
+                var site=new RidgeSite(target);
+                var body=RidgeBody.From(target);
+                int distance=(reach+cfg.Reach(Hull.Base))/2;
+                return Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>site.ExitAt(i,distance))
+                    .Where(p=>d.OpenProjectStand(Hull.Patrol,p.X,p.Y) &&
+                        RidgeBody.Point(p.X,p.Y).To(body).Within(map,reach))
+                    .OrderBy(p=>Math.Abs(p.X-towards.X)+Math.Abs(p.Y-towards.Y)).First();
+            }
+            d.StageReach(guard,Stand(headquarters,depot));
+            d.Step();
             Order(d,rival,Maneuver.Attack,guard,home);
             d.Step();
+            Require(d.View(rival).Events.Any(e=>e.Tick==d.Tick && e.Phase==RidgeEventPhase.Launch &&
+                e.Source==guard) && d.View(seat).Units.Any(c=>c.Id==home),"Missing in-flight assault");
+            Until(d,RidgeFlightPath.LongestLife,()=>d.View(seat).Events.Any(e=>
+                e.Tick==d.Tick && e.Phase==RidgeEventPhase.Impact && e.Target==home && e.Lethal),
+                "Last headquarters survived its raid");
             Require(d.Winner<0 && d.View(seat).Units.All(c=>c.Id!=home),"A completed depot did not hold the bank");
+            map=d.View(seat).Layout;
+            var advance=Stand(depot,Actor(d,rival,guard));
+            Scenario.Order(d,rival,new Directive(Maneuver.March,guard,advance.X,advance.Y,flags:OrderFlags.Exact));
+            Until(d,OrderedTravelTicks(d,rival,guard,advance)+10*Rate,()=>At(Actor(d,rival,guard),advance),
+                "Raider could not approach the last depot");
+            Until(d,cfg.Period(Hull.Patrol),()=>d.GuardCooldownForCheck(guard)==0,"Guard could not reload");
             Order(d,seat,Maneuver.Train,post,(int)Hull.Scout);
             var job=Actor(d,seat,post).Jobs.Single();
-            Advance(d,job.Duration+job.DeployTicks-1);
+            OutpostVolley(d,rival,guard,post,job.Duration+job.DeployTicks);
             var before=d.View(seat);
             var site=Actor(d,seat,post);
             Require(site.QueueTicks+site.DeployTicks==1 && site.Jobs.Single().Id==job.Id,"No last-tick job");
-            Order(d,rival,Maneuver.Attack,guard,post);
             // Even a frame with enough credit for three ticks must stop at
             // the losing volley before deployment or a resident evacuation.
             int ticks=speed==10?1:3;
@@ -73,20 +107,45 @@ namespace Crossing
             DuelView V()=>d.View(seat);
             var hands=V().Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
             int builder=hands[0],other=hands[1],direction=seat==0?1:-1;
-            var lead=Own(d,seat,Hull.Lead);
-            March(d,seat,lead.Id,(lead.X,lead.Y-5700));
-            var lot=LotPoint(d,seat,builder,Hull.Depot,direction);
-            var battery=LotPoint(d,seat,other,Hull.Tower,-direction);
+            // This test exercises all twelve usable release points. Find
+            // physical doors for both hulls, plus a clear onward leg.
+            var ground=V().Layout;
+            bool Walkouts(RidgeSite candidate)
+            {
+                foreach(int door in Enumerable.Range(0,RidgeSite.ExitCount))
+                foreach(var role in new[]{Hull.Worker,Hull.Scout})
+                {
+                    var p=RidgeConvoy.Door(candidate,role,door);
+                    if(ground.Blocked(p.X,p.Y) || !d.OpenProjectStand(role,p.X,p.Y)) return false;
+                }
+                var exit=RidgeConvoy.Door(candidate,Hull.Worker,0);
+                return RidgeConvoy.Clear(ground,Hull.Worker,exit.X,exit.Y,exit.X+direction*6000,exit.Y) &&
+                    RidgeConvoy.Clear(ground,Hull.Scout,exit.X,exit.Y,exit.X+direction*8000,exit.Y-1800);
+            }
+            var lot=LotPoint(d,seat,builder,Hull.Depot,0,suitable:Walkouts);
             Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
+            var battery=LotPoint(d,seat,other,Hull.Tower,0,suitable:candidate=>
+                candidate.Distance(lot.X,lot.Y)>=ground.Scale.Site(Hull.Depot).HalfX+RidgeSite.Access+8000);
             Order(d,seat,Maneuver.PlaceTower,other,battery.X,battery.Y);
-            Until(d,2000,()=>d.Tick%5==0 && V().Units.Count(c=>c.Seat==seat &&
-                (c.Kind is Hull.Depot or Hull.Tower) && c.BuildTicks==0)==2,"Missing depot or tower");
+            int Walk(int worker)
+            {
+                var request=Actor(d,seat,worker);
+                return OrderedTravelTicks(d,seat,worker,(request.TargetX,request.TargetY));
+            }
+            int approach=Math.Max(Walk(builder),Walk(other));
+            bool Both()=>V().Units.Count(c=>c.Seat==seat && (c.Kind is Hull.Depot or Hull.Tower))==2;
+            Until(d,approach+10*Rate,Both,$"Missing yard {lot}/{battery} on {board.Code}");
+            Advance(d,Math.Max(Own(d,seat,Hull.Depot).BuildTicks,Own(d,seat,Hull.Tower).BuildTicks));
+            Require(Own(d,seat,Hull.Depot).BuildTicks==0 && Own(d,seat,Hull.Tower).BuildTicks==0,
+                "Crew did not finish its paid job");
             var post=Own(d,seat,Hull.Depot);
             int id=post.Id;
             Contact Site()=>Actor(d,seat,id);
             Order(d,seat,Maneuver.HoldPost,id,1);
             Order(d,seat,Maneuver.Shelter,builder,id);
-            Until(d,200,()=>V().Residents.Any(r=>r.Id==builder && r.Host==id),"Builder did not shelter");
+            var boarder=Actor(d,seat,builder);
+            Until(d,OrderedTravelTicks(d,seat,builder,(boarder.TargetX,boarder.TargetY))+Rate,
+                ()=>V().Residents.Any(r=>r.Id==builder && r.Host==id),"Builder did not shelter");
             Job Recruit(Hull kind)
             {
                 int wallet=V().Stock;
@@ -128,7 +187,7 @@ namespace Crossing
                 var job=Recruit(Hull.Worker);
                 Advance(d,job.Duration+job.DeployTicks);
                 Require(Site().Queued==0 && V().Units.Any(c=>c.Kind==Hull.Worker && At(c,p)),
-                    $"Missing exit {p} on bank {seat}");
+                    $"Missing exit {p} at {lot} on bank {seat}");
             }
             var blocked=Recruit(Hull.Scout);
             Advance(d,blocked.Duration+blocked.DeployTicks+Rate);
@@ -157,14 +216,14 @@ namespace Crossing
             Order(d,seat,Maneuver.Shelter,builder,id);
             Until(d,5,()=>Site().Queued==0,"Opening failed to release a paid job");
             var scout=Own(d,seat,Hull.Scout);
-            Require(At(scout,door) && scout.State==Work.Move && (scout.TargetX,scout.TargetY)==goal &&
+            Require(At(scout,RidgeConvoy.Door(site,Hull.Scout,0)) && scout.State==Work.Move && (scout.TargetX,scout.TargetY)==goal &&
                 V().Residents.Single().Id==builder && V().Stock==balance,"Recruit moved on birth or paid twice");
             int born=d.Tick;
             int frames=speed==10?3:1;
             for(int i=0;i<frames;i++)
             {
                 watch.Advance((30000000L+frames*speed*Rate-1)/(frames*speed*Rate));
-                Require(!At(Actor(d,seat,scout.Id),door),"Recruit missed its first movement tick");
+                Require(!At(Actor(d,seat,scout.Id),RidgeConvoy.Door(site,Hull.Scout,0)),"Recruit missed its first movement tick");
             }
             Require(d.Tick==born+3 && V().Stock==balance && Site().Queued==0,"Duplicate job or playback drift");
             var packet=SeatPacket(V());

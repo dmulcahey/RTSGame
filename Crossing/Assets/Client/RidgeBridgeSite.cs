@@ -149,6 +149,16 @@ namespace Crossing
             return false;
         }
 
+        // Automatic focus may seek a nearby straight span. An explicit
+        // two-bank proposal always retains its exact endpoints instead.
+        private static int FieldFocus(RidgeMap map,int span,int preferred)
+        {
+            if (map.TryBridgeSite(span,preferred,out int at)) return at;
+            // A skew deck can fit even if every straight span is blocked.
+            var bank=map.BridgeShores[0];
+            return Math.Clamp(preferred,bank.Min,bank.Max);
+        }
+
         private void ViewBridgeSite(DuelView v,int span)
         {
             if (!CanCommand || !crossingsOpen || span!=crossing || (uint)span>=v.Passages.Length) return;
@@ -156,11 +166,14 @@ namespace Crossing
             if (v.Layout.FreePlacement && NewSpan(span))
             {
                 var pair=ReportedSpan(v,span);
-                int at=SpanMiddle(pair.West,pair.East);
-                if (PlacingBridge && SpanPreview(v,out int west,out int east)) at=SpanMiddle(west,east);
+                if (PlacingBridge && SpanPreview(v,out int west,out int east))
+                    pair=(west,east);
                 else if (!p.Built && p.Builder==0 && PlannedEngineer(span)==0)
-                    at=bridgeFocus??Math.Clamp(CameraLatitude(v.Layout),v.Layout.ShelfTop,v.Layout.Bottom);
-                ridge?.CameraPath.InspectSpan(span,at);
+                {
+                    int at=FieldFocus(v.Layout,span,bridgeFocus??CameraLatitude(v.Layout));
+                    pair=(at,at);
+                }
+                ridge?.CameraPath.InspectSpan(span,pair.West,pair.East);
                 return;
             }
             int? proposal=null;
@@ -208,7 +221,7 @@ namespace Crossing
                 if (preview && PanelPermit(v,span).SuggestedLanding(crew,out int proposed)) PinSpan(proposed,proposed);
                 else
                 {
-                    bridgeFocus=focus??Math.Clamp(crew.Y,v.Layout.ShelfTop,v.Layout.Bottom);
+                    bridgeFocus=FieldFocus(v.Layout,span,focus??crew.Y);
                     ridge?.CameraPath.InspectSpan(span,bridgeFocus);
                     if (preview) Notice("Choose the two landings manually. No straight suggestion here.");
                 }
@@ -242,7 +255,8 @@ namespace Crossing
                 var plane=new Plane(Vector3.up,Vector3.up*(map.DeckHeight(reach.Min)*.001f));
                 if (!plane.Raycast(ray,out float depth) || depth>=nearest) continue;
                 var hit=ValleyScene.RayPoint(ray, depth);
-                if (Mathf.Abs(hit.x)*1000>RidgeLayout.Bank+.5f) continue;
+                float dx=hit.x*1000-(map.SpanX(span)-RidgeLayout.OriginX);
+                if (Mathf.Abs(dx)>map.SpanHalfLength(span)+.5f) continue;
                 int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
                 if (at<reach.Min || at>reach.Max || !map.BridgeCoordinate(span,at) || !map.CanBridge(span,at)) continue;
                 nearest=depth;
@@ -276,8 +290,9 @@ namespace Crossing
             {
                 if (!SpanPreview(v,out int west,out int east)) return firstBank.HasValue ?
                     $"First end at Y {firstBank.Value.Y} mm. Choose the opposite bank." : "Aim at the river or either bank.";
-                double length=Math.Sqrt((double)(2*RidgeLayout.Bank)*(2*RidgeLayout.Bank)+(double)(east-west)*(east-west));
-                double heading=90+Math.Atan2(east-west,2*RidgeLayout.Bank)*180/Math.PI;
+                double run=2*v.Layout.SpanHalfLength(crossing);
+                double length=Math.Sqrt(run*run+(double)(east-west)*(east-west));
+                double heading=90+Math.Atan2(east-west,run)*180/Math.PI;
                 return $"West {west}   ·   East {east} mm   ·   {length*.001:0.###} m   ·   {heading:0.0}°";
             }
             if (!BridgePreview(v,out int y)) return bridgeNudge.HasValue ?
@@ -303,7 +318,7 @@ namespace Crossing
             bridgeFocus=bridgeNudge=y;
             if (ridge!=null)
             {
-                var point=RidgeField.SpanPoint(v.Layout,RidgeLayout.OriginX,y);
+                var point=RidgeField.SpanPoint(v.Layout,crossing,v.Layout.SpanX(crossing),y);
                 if (!aimed || !ui.Project(ridge.Lens,point,out var projected) || !BridgeGuideArea.Contains(projected) ||
                     ui.Hit(projected*Scale,false)) ridge.CameraPath.InspectSpan(crossing,y);
             }
@@ -426,14 +441,14 @@ namespace Crossing
             GUI.BeginGroup(ui.Actual(area));
             try
             {
-                Vector3 Project(int x,int at)=>lens.WorldToScreenPoint(RidgeField.SpanPoint(m,x,at));
+                Vector3 Project(int x,int at)=>lens.WorldToScreenPoint(RidgeField.SpanPoint(m,crossing,x,at));
                 Vector2 Point(Vector3 p)=>ui.HudPixel(p)/Scale-area.position;
                 void Stroke(int a,int b,int c,int d,Color color,float width)
                 {
                     // A long bank may begin behind the camera while the
                     // middle is in view. Clip in space before projection.
-                    var p=RidgeField.SpanPoint(m,a,b);
-                    var q=RidgeField.SpanPoint(m,c,d);
+                    var p=RidgeField.SpanPoint(m,crossing,a,b);
+                    var q=RidgeField.SpanPoint(m,crossing,c,d);
                     foreach (var plane in bridgeFrustum)
                     {
                         float start=plane.GetDistanceToPoint(p),end=plane.GetDistanceToPoint(q);
@@ -443,7 +458,7 @@ namespace Crossing
                     }
                     Line(Point(lens.WorldToScreenPoint(p)),Point(lens.WorldToScreenPoint(q)),color,width);
                 }
-                int left=RidgeLayout.OriginX-RidgeLayout.Bank,right=RidgeLayout.OriginX+RidgeLayout.Bank;
+                int left=m.BridgeAnchor(crossing,0).X,right=m.BridgeAnchor(crossing,1).X;
                 void Outline((int Min,int Max) band)
                 {
                     Stroke(left,band.Min,left,band.Max,Mint,4);

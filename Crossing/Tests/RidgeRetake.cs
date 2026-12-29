@@ -13,8 +13,13 @@ namespace Crossing
         private static (int HullId, int Worker, int Rival) RetakeSite(Duel d, int seat, Hull kind)
         {
             int sign = seat == 0 ? -1 : 1;
-            int worker = d.SpanFixture(seat, Hull.Worker, 0, sign * 1800);
-            int rival = d.SpanFixture(1 - seat, Hull.Worker, 0, -sign * 1800);
+            // Both crews begin just outside the neutral chassis, with
+            // sufficient space for the live hull before and after release.
+            var map=d.View(seat).Layout;
+            int stand=Math.Max(map.WreckRadius+map.Scale.Service(Hull.Worker)-1,
+                map.Scale.Gap(Hull.Worker,kind)+1);
+            int worker = d.SpanFixture(seat, Hull.Worker, 0, sign * stand);
+            int rival = d.SpanFixture(1 - seat, Hull.Worker, 0, -sign * stand);
             int gun = d.SpanFixture(seat, Hull.Heavy, 0, sign * 5000);
             int id = d.SpanFixture(1 - seat, kind, 0, 0);
             d.DamagePost(id, 1);
@@ -36,7 +41,19 @@ namespace Crossing
                 var d = Match(settings);
                 int other = 1 - seat;
                 var (id, worker, rival) = RetakeSite(d, seat, Hull.Patrol);
-                var site = ShelterPacket(d, seat).Wrecks.Single();
+                var packet=ShelterPacket(d,seat);
+                var site=packet.Wrecks.Single();
+                var field=packet.Layout;
+                int h=field.Scale.Wall(Hull.Worker), edge=field.WreckRadius+h, x=site.X, y=site.Y;
+                Require(field.HasWrecks && !field.WreckClear(x-edge,y,x+edge,y,h,h) &&
+                    !field.WreckClear(x+edge,y,x-edge,y,h,h) && !field.WreckClear(x+edge,y,x+edge,y,h,h) &&
+                    field.WreckClear(x+edge+1,y,x+edge+1,y,h,h) && field.FireLine(x-edge,y,x+edge,y),
+                    "A low chassis blocks travel at contact but not ground fire across the level deck");
+                byte[] state=d.SaveState();
+                var back=Duel.RestoreState(state);
+                Require(state.SequenceEqual(back.SaveState()) && ShelterPacket(back,seat).Layout.HasWrecks &&
+                    !back.View(other).Layout.WreckClear(x+edge,y,x-edge,y,h,h),
+                    "Reopening the wreck changed the terrain or lost its geometry");
                 var request = new Directive(Maneuver.Recover, worker, id, 1);
                 Require(site.Id == id && site.Kind == Hull.Patrol && site.Reusable && site.Amount == 35 &&
                     ShelterPacket(d, other).Wrecks.Single().Equals(site) && !d.Apply(other, request) &&
@@ -69,6 +86,7 @@ namespace Crossing
                     built.Crew.Honours == 0 && built.Veteran == 0 && built.AttackId == -1 &&
                     loser.Units.Single(u => u.Id == built.Id).Crew.Lineage == 0 &&
                     winner.Stock == settings.StartAlloy - 35 && loser.Stock == settings.StartAlloy &&
+                    !winner.Layout.HasWrecks && !loser.Layout.HasWrecks &&
                     winner.Wrecks.Length + loser.Wrecks.Length == 0 && Actor(d, other, rival).State == Work.Idle &&
                     !d.Apply(seat, request), "Contested recovery duplicated a hull, crew, payment or order");
                 int counter = d.SpanFixture(other, Hull.Heavy, 0, seat == 0 ? 5000 : -5000);
@@ -91,13 +109,12 @@ namespace Crossing
         {
             var d = Match(config);
             var (id, strip, assemble) = RetakeSite(d, 0, Hull.Patrol);
-            var site = d.View(0).Wrecks.Single();
-            d.SetObserverFixture(strip, (site.X - 1290, site.Y));
             Order(d, 1, Maneuver.Recover, assemble, id, 1);
             Order(d, 0, Maneuver.Recover, strip, id);
             Advance(d, 3);
             var left = ShelterPacket(d, 1).Wrecks.Single();
-            Require(!left.Reusable && left.Amount == 27 && Actor(d, 0, strip).Scrap == 8 &&
+            Require(!d.View(0).Layout.HasWrecks && !ShelterPacket(d,1).Layout.HasWrecks &&
+                !left.Reusable && left.Amount == 27 && Actor(d, 0, strip).Scrap == 8 &&
                 d.View(0).Stock == config.StartAlloy && d.View(1).Stock == config.StartAlloy &&
                 Actor(d, 1, assemble).State == Work.Idle &&
                 !d.Apply(1, new Directive(Maneuver.Recover, assemble, id, 1)) &&

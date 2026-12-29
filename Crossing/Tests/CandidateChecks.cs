@@ -10,6 +10,8 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal ForestCue[] ControllerCues(int seat) => ControllerView(seat).Rules.ForestCues.ToArray();
+
         // Scoped to one match. The test borrows a pool thread for a block
         // and joins it before any visibility decision or next phase.
         internal sealed class SensorRun : IDisposable
@@ -3573,6 +3575,111 @@ namespace Crossing
             }
         }
 
+        // Both listeners are 24 m apart with only 10 m of optical reach.
+        // An exposed radio may add one compass sector. Every surrounding
+        // byte, including remembered contacts and order feedback, stays put.
+        private static void ForestSignals()
+        {
+            var rules=CapacityRules(("fog",1),("jamRadius",30000),("scanRadius",26000),
+                ("engineHearing",24000),("cutHearing",30000),("Scout.sightMm",10000));
+            var blind=CapacityGame(rules,false);
+            CapacityStart(blind);
+            blind.StageScaleDuel();
+            blind.StageSensorReserve();
+            Scenario.Audience(blind);
+            int listener=blind.SpanFixture(0,Hull.Scout,0,-12000);
+            int signal=blind.SpanFixture(1,Hull.Scout,0,12000);
+            var quiet=CompareSensors(blind,0);
+            Require(quiet.Units.All(c=>c.Id!=signal) && quiet.ForestCues.Length==0 &&
+                blind.Apply(1,new Directive(Maneuver.Signal,signal,1)),"Unseen signal control failed");
+            var noisy=CompareSensors(blind,0);
+            var old=SeatPacket(quiet,out _,quiet);
+            var bytes=SeatPacket(noisy,out var read,quiet);
+            var cue=read.ForestCues.Single();
+            int at=0;
+            while(at<old.Length && bytes[at]==old[at]) ++at;
+            Require(noisy.Units.Single(c=>c.Id==listener).JammerId==0 && read.ReportedContact(signal)==null &&
+                cue.Observer==listener && cue.Kind==ForestCueKind.Scan && !cue.Focused && cue.Bearing=="E" &&
+                bytes.Length==old.Length+5 && at<old.Length && old[at]==0 && bytes[at]==1 && bytes[at+1]==18 &&
+                System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(bytes.AsSpan(at+2))==listener &&
+                old.AsSpan(at+1).SequenceEqual(bytes.AsSpan(at+6)),"A bearing disclosed more than the listener and sector");
+            void Reject(int offset,byte value)
+            {
+                var bad=(byte[])bytes.Clone();
+                bad[at+offset]=value;
+                using var stream=new System.IO.MemoryStream(bad);
+                using var reader=new System.IO.BinaryReader(stream);
+                Require(reader.ReadByte()==DuelWire.Playing,"Bearing fixture had no seat packet");
+                try { DuelWire.ReadView(reader,quiet,noisy.Layout.Scale); }
+                catch(System.IO.InvalidDataException) { return; }
+                throw new InvalidOperationException("Accepted a malformed or unauthorized bearing");
+            }
+            Reject(0,byte.MaxValue);
+            Reject(1,byte.MaxValue);
+            Reject(1,24); // Private receiver did not emit a scan.
+            Reject(2,(byte)signal);
+            var active=blind.View(1);
+            var focus=active.ForestCues.Single();
+            int guard=active.Units.First(c=>c.Seat==1 && c.Kind==Hull.Patrol).Id;
+            Require(focus.Observer==signal && focus.Focused && focus.Bearing=="W" &&
+                active.ReportedContact(listener)==null && blind.ControllerCues(0).SequenceEqual(read.ForestCues) &&
+                blind.ControllerCues(1).SequenceEqual(active.ForestCues) &&
+                !blind.Apply(1,new Directive(Maneuver.Attack,guard,listener)),
+                "Scan created a precision lock or exposed different controller facts");
+            var live=blind.WatchPublisher();
+            var first=live();
+            Require(first.View(RidgeWatch.All).ForestCues.Length==0 &&
+                first.View(0).ForestCues.SequenceEqual(read.ForestCues) &&
+                first.View(1).ForestCues.SequenceEqual(active.ForestCues),"Audience changed a bearing");
+            Require(blind.Apply(1,new Directive(Maneuver.Signal,signal,0)) &&
+                SeatPacket(blind.View(0),out _,quiet).SequenceEqual(old) &&
+                live().View(0).ForestCues.Length==0 && first.View(0).ForestCues.Length==1,
+                "Stopped signal persisted or rewrote a published bearing");
+            var start=blind.View(1).ReportedContact(signal)!;
+            Require(blind.Apply(1,new Directive(Maneuver.March,signal,start.X-2000,start.Y)) &&
+                blind.View(0).ForestCues.Length==0,"An intent alone made engine noise");
+            blind.Step();
+            var moved=blind.View(0);
+            var motor=moved.ForestCues.Single();
+            Require(motor.Kind==ForestCueKind.Engine && motor.Observer==listener && motor.Bearing=="E" &&
+                moved.ReportedContact(signal)==null && blind.View(1).ReportedContact(signal)!.X<start.X &&
+                SeatPacket(moved,out _,quiet).SequenceEqual(SeatPacket(Duel.RestoreState(blind.SaveState()).View(0),out _,quiet)),
+                "Motion or checkpoint lost the engine bearing");
+            Order(blind,1,Maneuver.Stop,signal);
+            blind.Step();
+            Require(blind.View(0).ForestCues.Length==0,"Quiet tick kept engine noise");
+
+            // Use a real working face and actual worker orders. Stage the
+            // listening scout on open ground within earshot but beyond sight.
+            var survey=quiet.Layout.Survey;
+            int grove=CuttingStand(survey,1);
+            int worker=AtWood(blind,survey,1,grove,RidgeSite.Access);
+            var hand=blind.View(1).ReportedContact(worker)!;
+            int hearer=0;
+            foreach(var (dx,dy) in new (int,int)[]{(24000,0),(-24000,0),(0,24000),(0,-24000),
+                (16000,16000),(-16000,16000),(16000,-16000),(-16000,-16000)})
+            {
+                int x=hand.X+dx,y=hand.Y+dy;
+                if(!RidgeConvoy.Fits(survey,Hull.Scout,x,y) || !blind.OpenProjectStand(Hull.Scout,x,y)) continue;
+                hearer=blind.StageScaleActor(0,Hull.Scout,(x,y));
+                break;
+            }
+            Require(hearer!=0 && blind.View(0).ReportedContact(worker)==null,"Missing blind cutting witness");
+            Order(blind,1,Maneuver.ClearSite,worker,grove);
+            Require(blind.View(0).ForestCues.Length==0,"Intent disclosed future clearing");
+            blind.Step();
+            var cut=blind.View(0);
+            Require(cut.ForestCues.Any(c=>c.Kind==ForestCueKind.Cutting && !c.Focused && c.Observer==hearer) &&
+                cut.ReportedContact(worker)==null && !cut.Layout.Cleared(grove) &&
+                blind.ControllerCues(0).SequenceEqual(cut.ForestCues),"Hidden cut failed to stay directional");
+            Order(blind,1,Maneuver.Stop,worker);
+            Require(blind.View(0).ForestCues.Length==0,"Cancelled cut kept a bearing");
+            int seen=blind.SpanFixture(0,Hull.Worker,0,8000);
+            Require(blind.View(1).ReportedContact(seen)!=null &&
+                blind.Apply(1,new Directive(Maneuver.Attack,guard,seen)),
+                "The same gun could not focus a genuinely seen actor");
+        }
+
         private static void SensorChecks()
         {
             BuildingSensorChecks();
@@ -3645,18 +3752,7 @@ namespace Crossing
             edge.CheckStaleObserver(0,hidden);
             Duel.RestoreState(edge.SaveState()).CheckConcealedFocus(hidden);
 
-            var blind=CapacityGame(CapacityRules(("fog",1),("jamRadius",30000),("Scout.sightMm",10000)),false);
-            CapacityStart(blind);
-            blind.StageScaleDuel();
-            blind.StageSensorReserve();
-            int listener=blind.SpanFixture(0,Hull.Scout,0,-12000);
-            int signal=blind.SpanFixture(1,Hull.Scout,0,12000);
-            var quiet=CompareSensors(blind,0);
-            Require(quiet.Units.All(c=>c.Id!=signal) && blind.Apply(1,new Directive(Maneuver.Signal,signal,1)),
-                "Unseen signal control failed");
-            var noisy=CompareSensors(blind,0);
-            Require(noisy.Units.Single(c=>c.Id==listener).JammerId==0 &&
-                SeatPacket(quiet).SequenceEqual(SeatPacket(noisy)),"Unseen jammer altered the filtered report");
+            ForestSignals();
 
             var slope=CapacityGame(cfg,false);
             CapacityStart(slope);
@@ -3698,10 +3794,10 @@ namespace Crossing
             CapacityStart(game);
             game.StageScaleDuel();
             for (int seat=0;seat<game.SeatCount;++seat)
-                game.CapacityFixture(seat,Hull.Tower,Limit.Sites - Limit.SiteCount(game.View(seat)));
+                game.CapacityFixture(seat,Hull.Tower,game.Config.SiteLimit - Limit.SiteCount(game.View(seat)));
             int crew=game.SeatCount*game.Config.Capacity;
             Require(game.StageMarchingLines(crew,true)==crew,"Incomplete standard volley");
-            int window=crew + game.SeatCount*Limit.Sites;
+            int window=crew + game.SeatCount*game.Config.SiteLimit;
             for (int i=0;i<Duel.Rate+2;i++) game.Step();
             var restored=CapacityReplay(capture,game);
             for(int seat=0;seat<game.SeatCount;++seat)
@@ -3719,8 +3815,8 @@ namespace Crossing
         // history window must still deliver every new serial to the sender.
         private static void ReducedVolleyHistory()
         {
-            int initial=Limit.InitialMobile;
-            int window=Limit.PairedSeats*(initial+Limit.Sites);
+            int initial=Limit.PairedMobileFloor;
+            int window=Limit.PairedSeats*(initial+Math.Max(Limit.PairedSiteFloor,RidgeConfig.Standard.SiteLimit));
             int perSeat=Math.Min(Limit.Mobile,window);
             if (Limit.PairedSeats*perSeat<=window) return;
             var rules=CapacityRules(("fog",0),("capacity",perSeat),("rangePercent",100));

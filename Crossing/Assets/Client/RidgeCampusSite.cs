@@ -29,7 +29,7 @@ namespace Crossing
             return $"{ghost.Width(v.Own)*.001f:g} × {ghost.Depth(v.Own)*.001f:g} m";
         }
 
-        private static string CampusLocation(RidgeMap map,int x,int y) =>
+        private static string SurveyLocation(RidgeMap map,int x,int y) =>
             $"{Math.Abs((long)x-RidgeLayout.OriginX)*.001:0.###} m {(x<RidgeLayout.OriginX?"W":"E")}   "+
             $"{Math.Abs((long)map.MainY-y)*.001:0.###} m {(y<map.MainY?"N":"S")} of Main";
 
@@ -183,7 +183,7 @@ namespace Crossing
                 string anchor=fs && !blocked?CampusReport.AnchorPreview(v,x,y,heading):"";
                 room=anchor.Length==0;
                 campusTint=blocked?Coral:room?Mint:Amber;
-                campusAddress=CampusLocation(v.Layout,x,y);
+                campusAddress=SurveyLocation(v.Layout,x,y);
                 if(fs && !blocked && room) campusAddress+=$"   ·   {CampusReserve(v,x,y)} ore";
                 campusAdvice=blocked?reason:!room?"Move only   ·   "+anchor:
                     fs?"Move here. Anchor separately after arrival.":"Build here. The crew checks again on arrival.";

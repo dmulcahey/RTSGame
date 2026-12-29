@@ -7,6 +7,29 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
+        public readonly partial struct TidalSpan
+        {
+            internal bool Overlap(int l,int t,int r,int b) =>
+                l<=Right && r>=Left && t<=Bottom && b>=Top;
+
+            // Unclamped plane in survey millimetres for clipping oblique rays.
+            // Occupancy and sensor origins use the integer support below.
+            public double Elevation(double x,double y) => StartHeight+(EndHeight-StartHeight)*
+                (X==TX ? (y-Y)/(TY-Y) : (x-X)/(TX-X));
+        }
+
+        // Keep the land survey and the channel floor intact. Only physical
+        // occupants and rays see the public deck above those triangles.
+        public bool TidalSupport(int x,int y,out int height)
+        {
+            foreach(ref readonly var span in TidalSpans)
+                if(span.Contains(x,y)) { height=span.Height(x,y); return true; }
+            height=0;
+            return false;
+        }
+
+        public int SupportGrade(int x,int y)=>TidalSupport(x,y,out int height) ? height : Grade(x,y);
+
         // The public blueprint describes unchanged terrain. These values
         // belong to a match, or to one seat's report of that match.
         public const int SouthSite=PassageCount, NorthSite=SouthSite+1;
@@ -15,7 +38,7 @@ namespace Crossing
         // Keep the top two bits out of all signed masks.
         public const int MaxPassages=30;
         public static bool IsOuter(int span) => span>=SouthSite && span<MaxPassages;
-        private static readonly int[] RiverOrder={NorthSite,1,2,0,SouthSite};
+        private static readonly int[] RiverOrder={NorthSite,2,0,SouthSite};
         private readonly RidgeMap? original;
         public RidgeMap Survey=>original??this;
         public int SpanCount=>MaxPassages;
@@ -30,10 +53,10 @@ namespace Crossing
         public bool Cable(int i) => (uint)i<SpanCount && (CableMask&(1<<i))!=0;
         public int LaneClearance(int i) => Cable(i) ? CableHalfWidth : LaneHalfWidth;
         private readonly int[]? deckSites;
-        public const int SouthReach=24000, NorthReach=53000;
+        public const int SouthReach=24000, NorthReach=DrainageStart-1;
         // Keep every service edge inside the surveyed reach and outside
         // both existing decks. A footing retains its height after a breach.
-        public (int Min,int Max) NorthBand => (MainY-NorthReach+BridgeHalfWidth,BypassY-2*BridgeHalfWidth);
+        public (int Min,int Max) NorthBand => (MainY-NorthReach+BridgeHalfWidth,MainY-4*BridgeHalfWidth);
         public int DeckHeight(int y)=>Grade(OriginX,y);
         // The public survey has fixed reaches. Deployed maps can place
         // every field permit at a physical pair of supported footings.
@@ -41,14 +64,14 @@ namespace Crossing
         internal bool HasBridgeSite(int span) => RidgeBridgePermit.IsField(span) && (FreePlacement || HasBand(span));
         public (int Min,int Max) BridgeBand(int i) => i switch
         {
-            2 => (BypassY+2*BridgeHalfWidth,MainY-2*BridgeHalfWidth),
+            2 => (MainY-3*BridgeHalfWidth,MainY-2*BridgeHalfWidth),
             SouthSite => (MainY+2*BridgeHalfWidth,MainY+SouthReach-BridgeHalfWidth),
             NorthSite => NorthBand,
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
         private int BandCentre(int i)
         {
-            if (!HasBand(i)) return MiddleY;
+            if (!HasBand(i)) return BandCentre(2);
             var band=BridgeBand(i);
             return (band.Min+band.Max)/2;
         }

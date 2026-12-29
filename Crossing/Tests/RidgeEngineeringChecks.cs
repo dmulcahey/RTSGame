@@ -12,7 +12,7 @@ namespace Crossing
         internal int SpanFixture(int seat, Hull kind, int span, int offset, int dy = 0, bool ore = false)
         {
             using var edit = new Scenario.Edit(this);
-            var u = RidgeAdd(seat, kind, (OriginX + offset, layout.SpanY(span) + dy));
+            var u = RidgeAdd(seat, kind, (layout.SpanX(span) + offset, layout.SpanY(span) + dy));
             if (RidgeStanding.Armed(kind)) u.Fire = FirePolicy.Hold;
             if (ore)
             {
@@ -55,8 +55,65 @@ namespace Crossing
             return TerrainStand(d,map,seat,Hull.Worker,x,map.BridgeAnchor(span,bank).Y);
         }
 
+        // A real upstream span can be long enough for both shoes to lie
+        // on the same side of the working reach. Use the surveyed endpoints
+        // as the independent oracle for loss, obstruction and repair.
+        private static void SurveyedDeckWork()
+        {
+            const int i=RidgeMap.Upstream;
+            var d=DeployedMatch(RiverSettings(false));
+            var map=d.View(0).Layout;
+            var deck=map.UpstreamDeck;
+            int x=(deck.X+deck.TX)/2,y=deck.Y;
+            int west=deck.X-map.Scale.Service(Hull.Worker);
+            int east=deck.TX+map.Scale.Service(Hull.Worker);
+            int gap=RidgeMap.GapHalf(i);
+            Require(x!=OriginX && map.SpanX(i)==x && map.BridgeAnchor(i,0)==(deck.X,y) &&
+                map.BridgeAnchor(i,1)==(deck.TX,y),"Need a surveyed off-axis deck");
+            int range=d.Config.Range(Hull.Heavy);
+            int start=x-range-RidgeSite.Access;
+            int gun=TerrainStand(d,map,0,Hull.Heavy,start,y);
+            int lost=TerrainStand(d,map,0,Hull.Worker,x+gap,y);
+            int crew=TerrainStand(d,map,1,Hull.Worker,west-RidgeSite.Access,y);
+            CheckPermit(d,1,new Directive(Maneuver.Engineer,crew,i),false);
+            CheckPermit(d,0,new Directive(Maneuver.Breach,gun,i),true);
+            var moving=Actor(d,0,gun);
+            Require(moving.TargetX>start && moving.TargetX<x-gap && moving.TargetY==y &&
+                x-moving.TargetX<=range,"The firing approach missed the surveyed upstream lane");
+            int walk=RidgeSite.Access*Duel.Rate/moving.Speed+1;
+            Until(d,walk+3*d.Config.Period(Hull.Heavy)+d.Config.CollapseTicks,()=>!d.View(0).Layout.Open(i),
+                "A gun approaching on the surveyed deck failed to breach the span");
+            var cut=PermitView(d,1);
+            Require(cut.Layout.Open(0) && !cut.Layout.TidalSupport(x,y,out _) &&
+                cut.Layout.TidalSupport(x-3*gap,y,out _) && d.View(0).Units.All(u=>u.Id!=lost),
+                "The missing section lost its supporting ramps, spared a casualty or damaged another crossing");
+            foreach(int side in new[]{-1,1})
+            {
+                int fallen=x+side*gap,lip=fallen+side;
+                Require(!cut.Layout.TidalSupport(fallen,y,out _) &&
+                    cut.Layout.TidalSupport(lip,y,out int tread) && tread==deck.Height(lip,y) &&
+                    cut.Layout.SupportGrade(lip,y)==tread && cut.Layout.FireLine(x+side*3*gap,y,lip,y),
+                    $"Upstream ramp {side} lost its exposed running surface");
+            }
+            CheckPermit(d,1,new Directive(Maneuver.Engineer,crew,i),true);
+            Until(d,Duel.Rate*2,()=>Actor(d,1,crew).Standby==Standby.Unsafe,
+                "A real obstruction on the remaining upstream ramp did not pause the repair");
+            var held=PermitView(d,1);
+            int ticks=held.Passages[i].Total;
+            Require(At(Actor(d,1,crew),(west,y)) && held.Passages[i].Left==ticks &&
+                Actor(d,1,crew).PaidAlloy>0,"A contested landing charged the order or moved the work face");
+            d.StrikeSite(gun);
+            Until(d,ticks+Duel.Rate,()=>d.View(1).Layout.Open(i),"The paid crew did not finish after the ramp cleared");
+            var repaired=PermitView(d,1);
+            Require(repaired.Layout.TidalSupport(x,y,out int z) && z==deck.Height(x,y) &&
+                repaired.Layout.Clear(west,y,east,y) && repaired.Stock==held.Stock &&
+                Actor(d,1,crew).PaidAlloy==0 && !cut.Layout.Open(i),
+                "Commissioning lost the original support, charged twice or changed the old report");
+        }
+
         private static void EngineeringChecks()
         {
+            SurveyedDeckWork();
             var cfg = RiverSettings();
             var d = Match(cfg, true);
             int gun = d.SpanFixture(0, Hull.Heavy, 0, -6000);
@@ -114,14 +171,16 @@ namespace Crossing
             Order(d, 0, Maneuver.Breach, hidden, 1);
             Advance(d, 55);
             Advance(intact, 55);
-            Require(!d.View(0).Layout.Open(1) && d.View(1).Layout.Open(1) &&
-                SeatPacket(d.View(1)).SequenceEqual(SeatPacket(intact.View(1))),
+            var witness=d.View(0);
+            Require(witness.Passages[1].Seen && !witness.Layout.Open(1) && witness.Passages[1].Warning==0,
+                "A gun watching the surviving upstream edge missed the collapse");
+            Require(d.View(1).Layout.Open(1) && PermitPacket(d,1,out _).SequenceEqual(PermitPacket(intact,1,out _)),
                 "Unknown collapse or lane masks leaked through the server packet");
             d.SpanFixture(1, Hull.Scout, 1, 6500);
-            var scouted = ShelterPacket(d, 1);
+            var scouted = PermitView(d, 1);
             Require(!scouted.Layout.Open(1) && scouted.Passages[1].Seen &&
                 !scouted.Passages[1].Open && scouted.Passages[1].LastSeen == d.Tick,
-                "Scout did not discover the actual loss of the bypass");
+                "Scout did not discover the actual loss of the upstream deck");
 
             d = Match(RiverSettings(false));
             d.CutBoth();
@@ -140,7 +199,7 @@ namespace Crossing
                 "Uncommitted bridge materials did not return on Stop");
             Order(d, 0, Maneuver.Engineer, west, 0);
             Until(d, 90, () => d.View(0).Passages[0].Left == 59, "Worker never reached the landing");
-            var rival = ShelterPacket(d, 1).Passages[0];
+            var rival = PermitView(d, 1).Passages[0];
             Require(rival.Seen && rival.Side == 0 && rival.Builder == west && rival.Total == 0 &&
                 rival.Left == 0 && Actor(d, 1, west).Span == -1, "Sighted work leaked private timing");
             Order(d, 1, Maneuver.Engineer, east, 1);
@@ -179,7 +238,7 @@ namespace Crossing
             Require(d.View(0).Stock == 880 && d.View(0).Passages[2].Left == 1 &&
                 d.View(0).Layout.OpenMask == 0, "New bridge inherited old progress");
             d.Step();
-            var link = ShelterPacket(d, 1).Layout;
+            var link = PermitView(d, 1).Layout;
             Require(link.OpenMask == 4 && link.SpanY(2) == middle &&
                 link.Clear(link.Approach(2,0).X,middle,link.Approach(2,1).X,middle),
                 "New paid bridge did not create a real route");

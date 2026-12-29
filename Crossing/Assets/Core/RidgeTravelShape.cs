@@ -67,8 +67,22 @@ namespace Crossing
             var size=(scale??RidgeScale.Default).Site(kind);
             ref readonly var axis=ref RidgeHeading.At(heading);
             double dx=tx-x,dy=ty-y;
-            double across=Math.Abs(dx*axis.Cos+dy*axis.Sin);
-            double along=Math.Abs(dy*axis.Cos-dx*axis.Sin);
+            // A mathematical zero in a cardinal projection must remain
+            // zero before the outward ceiling. sin(pi) alone widened a
+            // reversed straight run by one mm. Keep real lateral travel,
+            // the rounding margin and full precision on all other axes.
+            double across,along;
+            if(heading%RidgeHeading.QuarterTurn==0)
+            {
+                bool vertical=heading%RidgeHeading.HalfTurn==0;
+                across=Math.Abs(vertical ? dx : dy);
+                along=Math.Abs(vertical ? dy : dx);
+            }
+            else
+            {
+                across=Math.Abs(dx*axis.Cos+dy*axis.Sin);
+                along=Math.Abs(dy*axis.Cos-dx*axis.Sin);
+            }
             return new RidgeSite(0,0,kind,(int)Math.Round((x+tx)*.5),(int)Math.Round((y+ty)*.5),
                 Half(size.Width)+(int)Math.Ceiling(across*.5),
                 Half(size.Depth)+(int)Math.Ceiling(along*.5),heading,scale);
@@ -89,23 +103,28 @@ namespace Crossing
         private static Stack<(int X,int Y)>? AcrossDeck(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
             int heading,List<(int L,int T,int R,int B)>? traffic)
         {
-            int dir=Math.Sign(tx-x);
-            if(dir==0) return null;
             var portals=map.ConvoyWalls(kind).Portals!;
-            int reach=portals.Reach;
-            if (dir*(x-OriginX)>reach || dir*(tx-OriginX)< -reach) return null;
-            int entry=OriginX-dir*reach,exit=OriginX+dir*reach;
             var narrow=portals.Straight;
             if(narrow.IsEmpty) return null;
+            int half=map.Scale.Site(kind).HalfX;
             var parked=traffic?.ToArray();
             Stack<(int X,int Y)>? best=null;
             double length=double.PositiveInfinity;
             for(int row=0;row<narrow.Length;row++)
             {
                 ref readonly var lane=ref narrow[row];
-                if(lane.Width<map.Scale.Site(kind).HalfX) continue;
+                if(lane.Width<half) continue;
                 int i=lane.Id;
-                bool on=dir*(x-entry)>0,end=dir*(tx-exit)<0;
+                bool on=lane.Covers(map,x,y,half),end=lane.Covers(map,tx,ty,half);
+                // The channel can bend past both endpoints of an order.
+                // Enter from the traveller's bank, even if getting to the
+                // surviving bridge means travelling away from the target.
+                if(on && end) continue; // direct sweep already tested
+                int from=RidgeBridgePermit.BankOf(map,i,x,(int)Math.Round(y));
+                int to=RidgeBridgePermit.BankOf(map,i,tx,ty);
+                if(!on && !end && from==to) continue;
+                int dir=on ? 2*to-1 : 1-2*from;
+                int entry=dir>0 ? lane.WestX : lane.EastX,exit=dir>0 ? lane.EastX : lane.WestX;
                 double offset=on ? y-map.SpanYAt(i,x) : end ? ty-map.SpanYAt(i,tx) : 0;
                 int approachY=(int)Math.Round((dir>0 ? lane.West : lane.East)+offset);
                 int outX=end ? tx : exit,outY=end ? ty : (int)Math.Round((dir>0 ? lane.East : lane.West)+offset);
@@ -117,7 +136,7 @@ namespace Crossing
                 var path=end ? new Stack<(int X,int Y)>() : map.TurnRoute(kind,outX,outY,tx,ty,traffic,game);
                 if (path==null) continue;
                 if (end || outX!=tx || outY!=ty) path.Push((outX,outY));
-                if(approach!=null) Battlefield.Prepend(game,path,approach);
+                if(approach!=null) Battlefield.Prepend(game,path,approach,x,y);
                 double cost=RidgeStanding.RouteLength(x,y,path);
                 if (cost<length) { best=path; length=cost; }
             }
@@ -150,7 +169,8 @@ namespace Crossing
             int r=Scale.Wall(kind);
             var layer=ConvoyWalls(kind);
             return Battlefield.Resolve(x,y,tx,ty,traffic,this,layer.Boxes,sea:null,halfX:r,halfY:r,
-                piers:null,index:layer.Index,game:game,batch:null,prime:null,land:layer);
+                piers:null,index:layer.Index,game:game,batch:null,prime:null,land:layer,
+                convoy:FreePlacement && RidgeConvoy.Large(kind) ? kind : null);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks
@@ -159,7 +179,7 @@ namespace Crossing
         internal bool BodyClear(RidgeSite swept,double x,double y,double tx,double ty)
         {
             if (swept.X<OriginX-Margin+swept.HalfX || swept.X>OriginX+Margin-swept.HalfX ||
-                swept.Y<Top+swept.HalfY || swept.Y>Bottom-swept.HalfY || !SiteObstaclesClear(swept) ||
+                swept.Y<Top+swept.HalfY || swept.Y>Bottom-swept.HalfY || !SiteObstaclesClear(swept,(x,y,tx,ty)) ||
                 !SupportsTravel(swept.Kind,x,y,tx,ty,swept.Heading)) return false;
             var coast=Coast;
             if (swept.Y-swept.HalfY<=coast.Bottom && coast.OverlapsWater(swept)) return false;

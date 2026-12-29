@@ -14,9 +14,7 @@ namespace Crossing
 
         private void Line(Vector2 p, Vector2 q, Color color, float width = 1)
         {
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             if (ui.LayoutOnly) return;
-#endif
             var old = GUI.matrix;
             Vector2 d = q-p;
             GUIUtility.RotateAroundPivot(Mathf.Atan2(d.y,d.x)*Mathf.Rad2Deg, p*Scale);
@@ -188,7 +186,7 @@ namespace Crossing
             var choices=PrepareCrossingsCard(v);
             if(operationsOpen) PrepareOperationsCard(v);
             var t=CountRidge(v);
-            bool targeting=PlacingCampus || PlacingBridge || ChoosingOperationTarget || positioningOperation;
+            bool targeting=TargetingField;
             t.ShowConvoy=t.Convoy && !targeting && !placement.HasValue && (t.Builders==0 ||
                 !CanBuildSelection(v,Hull.Depot) && !CanBuildSelection(v,Hull.Tower) && !CanBuildSelection(v,Hull.Base) &&
                 (!CanBuildSelection(v,Hull.Dock)));
@@ -307,7 +305,8 @@ namespace Crossing
                 return;
             }
             string mode=armed && notice && decision==null ? message : stickyQueue && !armed ? "Queue ON   ·   " : "";
-            if(keyboardAim) mode+=Shortcut(RidgeKey.Pick)+" select   ·   Enter order   ·   ";
+            if(keyboardAim) mode+=ChoosingWoodland ? Shortcut(RidgeKey.Confirm)+" mark   ·   " :
+                Shortcut(RidgeKey.Pick)+" select   ·   Enter order   ·   ";
             if(armed && decision==null)
             {
                 ui.Fit(top,hint,19,Amber,true);
@@ -588,6 +587,7 @@ namespace Crossing
                     Work.Gather => u.WorkTicks>0 ? "Loading" : "To deposit", Work.Return => "Returning", Work.Move => "Moving",
                     Work.Breach => "Attacking a crossing",
                     Work.Engineer => u.WorkTicks>0 ? "Engineering a crossing" : "To the landing",
+                    Work.Fell when u.AimSite<0 => u.WorkTicks>0 ? "Cutting lane   ·   "+JobTime(u.WorkTicks)+" left" : "To lane",
                     Work.Fell => u.WorkTicks>0 ? "Clearing   ·   "+JobTime(u.WorkTicks)+" left" : "To woodlot",
                     Work.Salvage => (u.Capturing?"Rebuilding #":"Stripping #")+u.WreckId,
                     Work.Commission =>$"Terrace works    ·    {Shortcut(RidgeKey.Campus)}",
@@ -1227,6 +1227,18 @@ namespace Crossing
             CommandSurface(palette.Commands,HudSurface.Command,Enamel,true,palette.Split);
             CommandSurface(stop,HudSurface.Command,ChartMetal,palette.Split,true);
             palette.Block(ui);
+            if (ChoosingWoodland)
+            {
+                title=WoodlandInstruction();
+                ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),title,17,White,true);
+                long version=woodlandVersion;
+                CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
+                    "Cancel",Shortcut(RidgeKey.Cancel),()=>
+                    {
+                        if(ChoosingWoodland && version==woodlandVersion) SetWoodlandPlan(null);
+                    },active:true,binding:new HudTarget(version));
+                return null;
+            }
             if (ChoosingOperationTarget)
             {
                 title=OperationHint(v,false);
@@ -1449,13 +1461,13 @@ namespace Crossing
 
         // Tags are world targets, not button panels. The same rendered
         // rectangles are used by the controls owner's hover and click resolver.
-        private readonly List<(Rect Box,int Id)> ridgeNodes=new List<(Rect,int)>(RidgeLayout.SiteCount);
+        private readonly List<(Rect Box,int Id)> ridgeNodes=new List<(Rect,int)>(RidgeLayout.MaxSites);
         private readonly List<(Rect Box,int Id)> ridgePads=new List<(Rect,int)>(RidgeLayout.PadCount);
         private readonly List<(Rect Box,int Id)> ridgeContacts=new List<(Rect,int)>(12);
         private ulong labelSubmission;
         private readonly MarkerLayout ridgePins=new();
         private readonly List<(int Id,Vector2 Point,bool Pad,bool Compact)> ridgeSites=
-            new List<(int,Vector2,bool,bool)>(RidgeLayout.SiteCount+RidgeLayout.PadCount);
+            new List<(int,Vector2,bool,bool)>(RidgeLayout.MaxSites+RidgeLayout.PadCount);
 
         private int RidgeNodeLabel(Vector2 pixel) => RidgeTagAt(ridgeNodes,pixel);
         private int RidgePadLabel(Vector2 pixel) => RidgeTagAt(ridgePads,pixel);
@@ -1470,8 +1482,8 @@ namespace Crossing
                 if (!label.Box.Contains(point)) continue;
                 var current=view==null ? null : ridge!.InputReport(view);
                 if (current==null) return -1;
-                if (labels==ridgeNodes && !RidgeSelection.KnownNode(current,label.Id)) return -1;
-                if (labels==ridgePads && !RidgeLayout.Allowed(current.BankOf(current.Seat),current.HomePad,label.Id)) return -1;
+                if (labels==ridgeNodes && !current.KnownSeam(label.Id)) return -1;
+                if (labels==ridgePads && !RidgeOrders.OfferedPad(current,label.Id)) return -1;
                 if (labels==ridgeContacts && RidgeSelection.Find(current,label.Id)==null) return -1;
                 return label.Id;
             }
@@ -1853,7 +1865,7 @@ namespace Crossing
             bool close=scene.CameraPath.FocusId!=0 && scene.CameraPath.Distance<6;
             for (int i=0;i<v.Layout.SiteTotal;i++)
             {
-                if (!RidgeSelection.KnownNode(v,i)) continue;
+                if (!v.KnownSeam(i)) continue;
                 var node=v.Layout.Site(i);
                 var world=scene.OreBounds(v.Layout,i).center;
                 if (!ui.Project(scene.Lens,world,out var p) || !ridgePins.OnField(Center(p,16))) continue;
@@ -1861,7 +1873,7 @@ namespace Crossing
                 // and the inset still use the same seat-visible deposits.
                 if (close && i!=nodeLabel && (p-pointer).sqrMagnitude>30*30) continue;
                 int left=v.Remaining[i];
-                Color tint=v.Observed(i) && left==0 ? Quiet : RidgeLayout.IsRare(node.Type) ? Amber : White;
+                Color tint=left==0 || !v.Observed(i) ? Quiet : RidgeLayout.IsRare(node.Type) ? Amber : White;
                 // Keep the two stock symbols distinct even without colour.
                 // An unobserved seam has no live balance to advertise.
                 ui.Fill(Center(p,14),Ink);
@@ -1882,9 +1894,9 @@ namespace Crossing
                 ridgeSites.Add((i,p,false,RidgeCompact(scene.Lens,world,focal)));
             }
             if (!builders || v.Layout.FreePlacement) return;
-            for (int i=0;i<RidgeLayout.PadCount;i++)
+            for (int i=0;i<v.Layout.ActivePads;i++)
             {
-                if (!RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,i)) continue;
+                if (!RidgeOrders.OfferedPad(v,i)) continue;
                 Hull kind=RidgeLayout.Structure(i);
                 if (placement.HasValue && placement.Value!=kind || RidgeBuilding(v,i)!=null) continue;
                 var pad=v.Layout.Pad(i);
@@ -1941,12 +1953,12 @@ namespace Crossing
                 int left=v.Remaining[i];
                 bool rare=RidgeLayout.IsRare(v.Layout.Site(i).Type);
                 string name=wet ? "Shoal · alloy" : rare ? "Rare" : "Alloy";
-                string amount=v.Observed(i) ? left.ToString() : "?";
-                bool empty=v.Observed(i) && left==0;
-                var site=v.Layout.Site(i);
-                bool spare=site.Type==0 && RidgeSelection.KnownHome(v,site.Seat,i,out bool disclosed) && !disclosed;
-                string text=empty ? (spare ? "No supply" : name+" depleted") : name+" "+amount;
-                Color tint=empty ? Quiet : rare ? Amber : White;
+                int survey=v.SurveyTick(i);
+                string text=left<0 ? name+" · move closer to survey" :
+                    v.Observed(i) ? (left==0 ? name+" depleted" : name+" "+left) :
+                    survey<0 ? name+" · estimate "+left :
+                    $"{name} · last {left} ({(v.Tick-survey)/Duel.Rate}s ago)";
+                Color tint=left==0 || !v.Observed(i) ? Quiet : rare ? Amber : White;
                 RidgeTag(ridgeNodes,i,p,compact ? 13 : 15,text,16+text.Length*8,tint,true);
             }
         }
@@ -2127,9 +2139,7 @@ namespace Crossing
                     else if(side==v.FactionOf(j)) sign=i<j ? -1 : 1;
                     if(overlaps) { split=true; break; }
                 }
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 if (ui.LayoutOnly) split=false;
-#endif
                 if (split)
                 {
                     var half=body;
@@ -2466,7 +2476,7 @@ namespace Crossing
                     if (ui.Project(scene.Lens,scene.Ground(exit.X,exit.Y),out var mark))
                         DestinationBox(mark,17,Coral,2);
                 }
-            bool gather=u.RallyNode>=0 && RidgeSelection.KnownNode(v,u.RallyNode);
+            bool gather=u.RallyNode>=0 && v.KnownSeam(u.RallyNode);
             var dest=gather ? v.Layout.Site(u.RallyNode) : default;
             if ((gather || u.HasRally) && ui.Project(scene.Lens,gather ? scene.Ground(dest.X,dest.Y) :
                 scene.Ground(u.RallyX,u.RallyY),out var rally))
@@ -2658,9 +2668,7 @@ namespace Crossing
             // Keep the physical machine at scale. Retire oversized selection
             // rings smoothly before they obscure the inspection view.
             float ringAlpha=chosen ? Mathf.InverseLerp(.52f,.32f,2*r/ui.H) : 0;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
             if (ui.LayoutOnly) ringAlpha=0;
-#endif
             if (ringAlpha>0)
             {
                 Rect ring=ui.Actual(Center(p,Mathf.Max(SurveyRing,r*2)));

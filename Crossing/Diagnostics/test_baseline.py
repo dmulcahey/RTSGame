@@ -17,7 +17,7 @@ class BaselineTests(unittest.TestCase):
         self.path = self.root / "cases" / "000001" / "002"
         self.path.mkdir(parents=True)
         inputs = dict(seed=77, compact=0, starts=1, west=1, speed=0, interval=900, ticks=3000, pace=1, audit=1)
-        case = dict(inputs, board="map", rules="default", rulesDigest="xyz", west="FarShore",
+        case = dict(inputs, board="fixture,0123456789ABCDEF", code="88888888", rules="default", rulesDigest="xyz", west="FarShore",
                     fault="none", scenario="live", rate=30, runtime="11", lite=False, observe=False, freePlacement=True)
         report = dict(status="passed", tick=3000, kind="window", stateHash="history", winner=-1)
         result = dict(report, events=10, orders=32, missed=0, tickMs=dict(p95=.02, p99=.1))
@@ -64,8 +64,13 @@ class BaselineTests(unittest.TestCase):
         self.record["result"]["tick"] = 200
         next(iter(reference["cases"].values()))["work"]["tick"] = 200
         self.assertEqual(baseline.compare(self.record, reference), ("insufficient", None))
-        self.record["case"]["board"] = "other"
+        self.record["case"]["board"] = "fixture,0123456689ABCDEE"
         self.assertEqual(baseline.compare(self.record, reference), ("unmatched", None))
+
+    def test_missing_survey_stamp_is_not_a_baseline(self):
+        self.record["case"]["board"] = "fixture"
+        with self.assertRaisesRegex(ValueError, "survey"):
+            baseline.fingerprint(self.record["case"], "platform")
 
     def test_controls(self):
         reference = baseline.load(self.root)

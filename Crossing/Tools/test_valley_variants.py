@@ -1142,6 +1142,32 @@ class ValleyVariants(unittest.TestCase):
             with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'mineral projection'):
                 check(shader.replace(old, bad), wear.replace(old, bad))
 
+    # A broad bare face exposed a tiled second fracture scan at command
+    # distance. Sample registered data and both footprints in each local
+    # frame. Exercise changes here before paying for a Metal shader build.
+    def test_outcrop_sections(self):
+        def check(text):
+            source = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', text, flags=re.S)
+            patch = source.partition('voidRidgePartings(')[2].partition('RidgeRockProfileRidgeWeatheredFace(')[0]
+            if not ('RidgePartings(u,v,sx,sy,origin,split,edge,lode,wash);' in source and
+                    'phase=RainColumn(key+' in patch and
+                    'mul(basis,section*cut)+phase.xy' in patch and
+                    'mul(basis,dx*cut),gy=mul(basis,dy*cut)' in patch and
+                    'mul(slope,basis)' in patch and
+                    all(texture+',sampler_Stone,station,gx,gy' in patch
+                        for texture in ('_StoneHeight', '_StoneBump')) and
+                    all('GroundBed(_Litter,_LitterResponse,_LitterMetres,p.'+plane in source
+                        for plane in ('xz','zy','xy'))):
+                raise ValueError('Unregistered cliff section')
+
+        source = SHADER.with_name('SurfaceWear.hlsl').read_text()
+        check(source)
+        for old, replacement in (('+phase.xy;', ';'), ('mul(basis,dy*cut)', 'dy*cut'),
+                                 ('mul(slope,basis)', 'slope'), ('p.zy,dx.zy,dy.zy,p.zy', 'p.xz,dx.xz,dy.xz,p.xz'),
+                                 ('sx,sy,origin,split', 'dx,dy,origin,split')):
+            with self.subTest(lost=old), self.assertRaisesRegex(ValueError, 'cliff section'):
+                check(source.replace(old, replacement))
+
     # A plate at -1 and its interpolated neighbours must traverse exactly
     # one native scan path. Check both producers of projection normals before
     # import. Revisit if the cut payload or flake triangulation changes.

@@ -35,7 +35,7 @@ namespace Crossing
         internal static MatchKnowledge ReadWindow(byte[] record,MatchMark opening,RidgeScaleSnapshot scale)
         {
             using var input=new BinaryReader(new MemoryStream(record,false));
-            var game=Duel.RestoreState(opening.State!,scale);
+            var game=Duel.RestoreState(opening,scale);
             try { game.WindowFacts(new MatchStream(input),opening); }
             catch(EndOfStreamException e) { throw new InvalidDataException("Incomplete clip knowledge.",e); }
             MatchStream.Check(input.BaseStream.Position==record.Length,"Unexpected clip knowledge.");
@@ -175,8 +175,9 @@ namespace Crossing
         protected abstract void Append(byte[] buffer, int offset, int count, long nextLength);
         public sealed override void Write(byte[] buffer, int offset, int count)
         {
-            Append(buffer, offset, count, length + count);
-            length += count;
+            long next=checked(length+count);
+            Append(buffer,offset,count,next);
+            length=next;
         }
         public override long Length => length;
         public override long Position { get => length; set => throw new NotSupportedException(); }
@@ -191,22 +192,25 @@ namespace Crossing
 
     public sealed partial class RecordedMatch
     {
-        public const int FileVersion = 6;
+        public const int FileVersion = 7;
         public const int GameRevision = 1;
         private const int Magic = 0x314D4352;
         private const int HashLength = 32;
         private const byte StagedFlag=1,WindowFlag=2;
-        // Uncompressed sizes under WriteBody, shared by admission and the
-        // reader. Include the block length even for absent data.
+        // Packed-body sizes under WriteBody. Marks also declare the length of
+        // the canonical checkpoint. Both lengths are zero for a digest alone.
         internal const int InputBytes = 3 * sizeof(int) + 2;
-        internal const int MarkBytes = 3 * sizeof(int) + HashLength;
+        internal const int MarkBytes = 4 * sizeof(int) + HashLength;
         internal static int BodyBytes(int? seed) => 5 * sizeof(int) + 2 + (seed.HasValue ? sizeof(int) : 0);
-        private const int Header = 8 * sizeof(int);
+        private const int Header = 8 * sizeof(int) + sizeof(long);
         internal const int FileLimit = checked(MaximumBytes + 1024 * 1024);
 
         // Check every declared length before allocating its destination.
         internal static void CheckBodySize(long size) =>
             MatchStream.Check(size > 0 && size <= MaximumBytes, "Invalid match content size.");
+
+        internal static void CheckExpandedSize(long size) =>
+            MatchStream.Check(size > 0 && size <= ExpandedLimit, "Invalid expanded match size.");
 
         internal static void CheckFileSize(long size) =>
             MatchStream.Check(size > Header + HashLength && size <= FileLimit, "Invalid match length.");
@@ -257,7 +261,8 @@ namespace Crossing
                 writer.Write(mark.Tick);
                 writer.Write(mark.Applied);
                 writer.Write(mark.Hash);
-                Block(writer, mark.State);
+                writer.Write(mark.StateBytes);
+                Block(writer, mark.Block);
             }
             Timeline.Knowledge.WriteWindow(writer);
         }
@@ -271,12 +276,6 @@ namespace Crossing
                 CheckBodySize(nextLength);
                 compressed.Write(buffer, offset, count);
             }
-        }
-
-        private static byte[] ArchiveDigest(byte[] data, int length)
-        {
-            using var hash = System.Security.Cryptography.SHA256.Create();
-            return hash.ComputeHash(data, 0, length);
         }
 
         // The envelope length precedes its compressed bytes. Retain only
@@ -306,8 +305,13 @@ namespace Crossing
                 }
             }
 
-            internal void SetBodyLength(int bytes) =>
+            internal void SetLengths(int bytes,long expanded)
+            {
+                CheckBodySize(bytes);
+                CheckExpandedSize(expanded);
+                BinaryPrimitives.WriteInt64LittleEndian(pages[0].AsSpan(Header-sizeof(int)-sizeof(long)),expanded);
                 BinaryPrimitives.WriteInt32LittleEndian(pages[0].AsSpan(Header-sizeof(int)),bytes);
+            }
             internal void Drain(BinaryWriter writer)
             {
                 if(closed) throw new ObjectDisposedException(nameof(ArchiveBuffer));
@@ -372,7 +376,8 @@ namespace Crossing
             writer.Write(RidgeConfig.Version);
             writer.Write(RidgeMap.Version);
             writer.Write(Duel.Rate);
-            writer.Write(0); // Backfill the uncompressed length before hashing the envelope.
+            writer.Write(0L); // Canonical byte count, including expanded checkpoints.
+            writer.Write(0);  // Packed body before the outer DEFLATE stream.
             int length;
             using (var compressed = new DeflateStream(output, CompressionLevel.Fastest, true))
             {
@@ -383,7 +388,9 @@ namespace Crossing
                 length = (int)body.Length;
             }
             MatchStream.Check(output.Length <= FileLimit - HashLength, "Compressed match is too large.");
-            output.SetBodyLength(length);
+            long expanded=length;
+            foreach(var mark in Marks) expanded=checked(expanded+mark.Savings);
+            output.SetLengths(length,expanded);
             writer.Write(output.Digest());
         }
 
@@ -391,7 +398,13 @@ namespace Crossing
 
         public static RecordedMatch Decode(byte[] file, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null)
         {
-            var recording = Read(file, scale, expectedRules);
+            using var source=new MemoryStream(file,false);
+            return Decode(source,scale,expectedRules);
+        }
+
+        internal static RecordedMatch Decode(Stream source,RidgeScaleSnapshot scale,RidgeConfig? expectedRules=null)
+        {
+            var recording = Read(source, scale, expectedRules);
             MatchStream.Check(!recording.Staged, "Development fixtures cannot be loaded as player matches.");
             return recording;
         }
@@ -400,67 +413,176 @@ namespace Crossing
 
         internal static RecordedMatch Read(byte[] file, RidgeScaleSnapshot scale, RidgeConfig? expectedRules = null)
         {
+            using var source=new MemoryStream(file,false);
+            return Read(source,scale,expectedRules);
+        }
+
+        // A library slot contains a summary followed by the same envelope
+        // used for stand-alone matches. Borrow the caller's handle, exposing
+        // only the hashed region to DEFLATE. No whole-file copy.
+        private sealed class ArchiveSection : Stream
+        {
+            private readonly Stream source;
+            private readonly long start;
+            public override long Length { get; }
+            internal ArchiveSection(Stream source)
+            {
+                this.source=source;
+                start=source.Position;
+                long length=checked(source.Length-start);
+                CheckFileSize(length);
+                Length=length-HashLength;
+            }
+            public override long Position
+            {
+                get=>source.Position-start;
+                set
+                {
+                    if(value<0 || value>Length) throw new ArgumentOutOfRangeException(nameof(value));
+                    source.Position=checked(start+value);
+                }
+            }
+            public override int Read(byte[] buffer,int offset,int count) =>
+                source.Read(buffer,offset,Math.Min(count,checked((int)(Length-Position))));
+            public override int Read(Span<byte> buffer) =>
+                source.Read(buffer.Slice(0,Math.Min(buffer.Length,checked((int)(Length-Position)))));
+            public override int ReadByte() => Position==Length ? -1 : source.ReadByte();
+            internal void Verify()
+            {
+                long resume=Position;
+                Position=0;
+                byte[] digest=MatchRecording.Fingerprint(this);
+                using var trailer=new BinaryReader(source,System.Text.Encoding.UTF8,true);
+                MatchStream.Check(Position==Length && digest.AsSpan().SequenceEqual(trailer.ReadBytes(HashLength)) &&
+                    source.Position==source.Length,"Damaged match file.");
+                Position=resume;
+            }
+            public override bool CanRead=>true;
+            public override bool CanSeek=>false;
+            public override bool CanWrite=>false;
+            public override void Flush() { }
+            public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+            public override void SetLength(long value)=>throw new NotSupportedException();
+            public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+        }
+
+        private static RecordedMatch Read(Stream source,RidgeScaleSnapshot scale,RidgeConfig? expectedRules)
+        {
             if (scale == null) throw new ArgumentNullException(nameof(scale));
-            using var reader = OpenEnvelope(file);
-            using var input = OpenBody(file, reader);
+            using var section=new ArchiveSection(source);
+            using var reader=new BinaryReader(section);
+            MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
+            using var input = OpenBody(section,reader,out long expanded);
             var io = new MatchStream(input);
             MatchStream.Check(io.Number() == GameRevision, "Incompatible game revision.");
             byte flags=io.Byte();
             MatchStream.Check((flags&~(StagedFlag|WindowFlag))==0,"Invalid match history flags.");
-            return ReadHistory(input,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0);
+            return ReadHistory(input,(flags&StagedFlag)!=0,scale,expectedRules,(flags&WindowFlag)!=0,expanded);
         }
 
-        private static BinaryReader OpenEnvelope(byte[] file)
+        private static BinaryReader OpenBody(ArchiveSection section,BinaryReader reader,out long expanded)
         {
-            CheckFileSize(file.Length);
-            var reader = new BinaryReader(new MemoryStream(file, 0, file.Length - HashLength, false));
-            MatchStream.Check(reader.ReadInt32() == Magic, "Unknown match format.");
-            return reader;
-        }
-
-        private static BinaryReader OpenBody(byte[] file, BinaryReader reader)
-        {
-            int end = file.Length - HashLength;
             MatchStream.Check(reader.ReadInt32() == FileVersion && reader.ReadInt32() == Duel.SimulationVersion &&
                 reader.ReadInt32() == Duel.StateFormat && reader.ReadInt32() == RidgeConfig.Version &&
                 reader.ReadInt32() == RidgeMap.Version && reader.ReadInt32() == Duel.Rate,
                 "Incompatible match recording.");
-            MatchStream.Check(ArchiveDigest(file, end).SequenceEqual(file.Skip(end)), "Damaged match file.");
+            section.Verify();
+            expanded=reader.ReadInt64();
             int length = reader.ReadInt32();
             CheckBodySize(length);
-            // A valid digest does not prove the advertised expansion. Before
-            // allocating more than the original archive budget, prove the
-            // exact body length with one pooled page. Keep small reads single-pass.
+            CheckExpandedSize(expanded);
             var source=reader.BaseStream;
-            if(length>2*Duel.BlockLimit)
-            {
-                long start=source.Position;
-                var page=ArrayPool<byte>.Shared.Rent(ArchiveBuffer.PageSize);
-                try { Inflate(page,true); }
-                finally { ArrayPool<byte>.Shared.Return(page,clearArray:true); }
-                source.Position=start;
-            }
-            byte[] raw = new byte[length];
-            Inflate(raw,false);
-            return new BinaryReader(new MemoryStream(raw, false));
+            if(length>2*Duel.BlockLimit) Probe(source,length);
+            MatchStream.Check(expanded>=length,"Invalid expanded match size.");
+            return new BinaryReader(new InflatedBody(source,length));
+        }
 
-            void Inflate(byte[] buffer,bool probe)
+        // A valid envelope digest is not a promise of a valid expansion.
+        // Establish the exact length before trusting a large claim. The
+        // ordinary reader streams rows, retaining just their indexed blocks.
+        private static void Probe(Stream source,int length)
+        {
+            long start=source.Position;
+            var page=ArrayPool<byte>.Shared.Rent(ArchiveBuffer.PageSize);
+            try
             {
-                using var deflate = new DeflateStream(source, CompressionMode.Decompress,leaveOpen:true);
-                int pos = 0;
-                while (pos < length)
-                {
-                    int offset=probe ? 0 : pos;
-                    int n = deflate.Read(buffer, offset, Math.Min(buffer.Length-offset,length-pos));
-                    MatchStream.Check(n > 0, "Incomplete match file.");
-                    pos += n;
-                }
-                MatchStream.Check(deflate.ReadByte() == -1, "Extra data after match.");
+                using var body=new InflatedBody(source,length);
+                while(body.Read(page,0,page.Length)!=0) { }
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(page,clearArray:true);
+                source.Position=start;
             }
         }
 
+        internal static byte[] ExpandCheckpoint(byte[] block,int length)
+        {
+            Duel.CheckStateSize(length);
+            using var source=new MemoryStream(block,false);
+            using var body=new InflatedBody(source,length);
+            var state=new byte[length];
+            int position=0;
+            while(position<length) position+=body.Read(state,position,length-position);
+            return state;
+        }
+
+        // MatchStream and the codec require a precise remaining length. Never
+        // expose seeking or permit unread output beyond the declared boundary.
+        internal sealed class InflatedBody : Stream
+        {
+            private readonly BufferedStream data;
+            private int position;
+            public override long Length { get; }
+            public override long Position { get=>position; set=>throw new NotSupportedException(); }
+            internal InflatedBody(Stream source,int length)
+            {
+                Length=length;
+                data=new BufferedStream(new DeflateStream(source,CompressionMode.Decompress,true),
+                    ArchiveBuffer.PageSize);
+            }
+            public override int Read(byte[] buffer,int offset,int count)
+            {
+                int requested=Math.Min(count,(int)Length-position);
+                if(requested==0) return 0;
+                return Consume(data.Read(buffer,offset,requested));
+            }
+            public override int Read(Span<byte> buffer)
+            {
+                int requested=Math.Min(buffer.Length,(int)Length-position);
+                if(requested==0) return 0;
+                return Consume(data.Read(buffer.Slice(0,requested)));
+            }
+            public override int ReadByte()
+            {
+                if(position==Length) return -1;
+                int value=data.ReadByte();
+                Consume(value<0 ? 0 : 1);
+                return value;
+            }
+            private int Consume(int count)
+            {
+                MatchStream.Check(count>0,"Incomplete match file.");
+                position=checked(position+count);
+                if(position==Length) MatchStream.Check(data.ReadByte()==-1,"Extra data after match.");
+                return count;
+            }
+            protected override void Dispose(bool disposing)
+            {
+                if(disposing) data.Dispose();
+                base.Dispose(disposing);
+            }
+            public override bool CanRead=>true;
+            public override bool CanSeek=>false;
+            public override bool CanWrite=>false;
+            public override void Flush() { }
+            public override long Seek(long offset,SeekOrigin origin)=>throw new NotSupportedException();
+            public override void SetLength(long value)=>throw new NotSupportedException();
+            public override void Write(byte[] buffer,int offset,int count)=>throw new NotSupportedException();
+        }
+
         private static RecordedMatch ReadHistory(BinaryReader input, bool staged,
-            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window)
+            RidgeScaleSnapshot scale, RidgeConfig? expectedRules,bool window,long expanded)
         {
             int length = (int)input.BaseStream.Length;
             var io = new MatchStream(input);
@@ -468,9 +590,9 @@ namespace Crossing
             MatchStream.Check(snapshot > 0 && frequency > 0, "Invalid recording intervals.");
             int? seed = io.Flag() ? io.Number() : null;
             int count = io.Count(0, Math.Min(MaximumEntries, length / (InputBytes + DirectiveCodec.Size)));
-            var events = new MatchInput[count];
+            var journal=new MatchInputJournal();
             int prior = 0;
-            for (int i = 0; i < events.Length; ++i)
+            for (int i = 0; i < count; ++i)
             {
                 int tick = io.Number();
                 var kind = (InputOrigin)io.Byte();
@@ -479,13 +601,16 @@ namespace Crossing
                 bool ok = io.Flag();
                 var payload = Block(input, kind == InputOrigin.Fixture ? Duel.StateLimit : Duel.BlockLimit);
                 MatchStream.Check(tick >= prior, "Unordered input history.");
-                events[i] = new MatchInput(tick, seat, action, kind, ok, payload);
+                journal.Add(new MatchInput(tick, seat, action, kind, ok, payload));
                 prior = tick;
             }
-            count = io.Count(0, Math.Min(MaximumEntries - count, length / MarkBytes));
+            var events=journal.Prefix;
+            int remaining=checked(length-(int)input.BaseStream.Position-sizeof(int));
+            count = io.Count(0, Math.Min(MaximumEntries - count, remaining / MarkBytes));
             MatchStream.Check(count > 0, "No opening checkpoint.");
             var marks = new MatchMark[count];
             Duel.CheckpointIdentity opening=default;
+            long canonical=length;
             int lastTick = 0, lastPosition = 0;
             for (int i = 0; i < marks.Length; ++i)
             {
@@ -494,15 +619,21 @@ namespace Crossing
                     (applied == 0 || events[applied - 1].Tick <= tick) &&
                     (applied == events.Length || events[applied].Tick >= tick), "Invalid checkpoint index.");
                 var hash = Exact(input, HashLength);
-                var state = Block(input, Duel.StateLimit);
-                MatchStream.Check(i > 0 || state != null && applied == 0, "Incomplete opening checkpoint.");
-                if (state != null) MatchStream.Check(MatchRecording.Fingerprint(state).SequenceEqual(hash) &&
-                    Duel.InspectCheckpoint(state,scale,i==0 ? expectedRules : null,ref opening)==Duel.StateFormat,
-                    "Damaged or incompatible checkpoint.");
-                marks[i] = new MatchMark(tick, applied, hash, state);
+                int stateBytes=io.Number();
+                var block = Block(input, Duel.StateLimit);
+                var mark=new MatchMark(tick,applied,hash,block,stateBytes);
+                canonical=checked(canonical+mark.Savings);
+                MatchStream.Check(canonical<=expanded,"Invalid expanded match size.");
+                MatchStream.Check(i > 0 || mark.HasState && applied == 0, "Incomplete opening checkpoint.");
+                if(mark.HasState)
+                    MatchStream.Check(mark.Digest().SequenceEqual(hash) &&
+                        mark.Inspect(scale,i==0 ? expectedRules : null,ref opening)==Duel.StateFormat,
+                        "Damaged or incompatible checkpoint.");
+                marks[i]=mark;
                 lastTick = tick;
                 lastPosition = applied;
             }
+            MatchStream.Check(canonical==expanded,"Invalid expanded match size.");
             var knowledge=window ? MatchKnowledge.ReadWindow(Exact(input,
                 checked((int)(input.BaseStream.Length-input.BaseStream.Position))),marks[0],scale) : null;
             MatchStream.Check(lastPosition == events.Length &&
@@ -514,7 +645,7 @@ namespace Crossing
             {
                 events[i].Validate(i, seats);
                 if (events[i].Origin == InputOrigin.Controller && events[i].Data != null)
-                    new MarchPlan(events[i].Data).Check(events.AsSpan(i));
+                    new MarchPlan(events[i].Data!).Check(events.Slice(i));
                 if (events[i].Origin == InputOrigin.Fixture)
                     MatchStream.Check(Duel.InspectCheckpoint(events[i].Data!,scale,null,ref opening)==Duel.StateFormat,
                         "Fixture format changed during replay.");

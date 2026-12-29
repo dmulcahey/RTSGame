@@ -819,7 +819,8 @@ namespace Crossing
                     if (view==null) yield return null;
                 }
                 var start=view;
-                if (!start.Solo || start.Seat!=0 || start.Tick<opening.EndTick || start.Paused || !CanCommand)
+                var openedSurvey=start.Layout.Survey;
+                if (openedSurvey.Code!=opening.Board || !start.Solo || start.Seat!=0 || start.Tick<opening.EndTick || start.Paused || !CanCommand)
                     throw new InvalidDataException("The restored input seat cannot issue orders.");
                 void BeginField()
                 {
@@ -1135,6 +1136,8 @@ namespace Crossing
                 if (expected.Count!=submitted) throw new InvalidDataException("Field input count disagrees with submission.");
                 var inputs=result.VerifiedPlayerSuffix(prior,start.Seat,expected);
                 var replay=result.Fork(moved.Tick).View(start.Seat);
+                if (!replay.Layout.SameSurvey(openedSurvey))
+                    throw new InvalidDataException("Field order replay changed the opening survey.");
                 for (int i=0;i<count;i++)
                 {
                     var o=trace.orders[i];
@@ -1158,7 +1161,7 @@ namespace Crossing
                     var input=inputs[0];
                     if (input.Order.X!=target.X || input.Order.Y!=target.Y)
                         throw new InvalidDataException("Replay disagrees with the virtual press.");
-                    Debug.Log(FormattableString.Invariant($"Watch input verified host={binary} id={saved.Id} board={opening.Board} unit={actor.Id} x={target.X} y={target.Y} accepted={input.Tick} moved={moved.Tick} end={saved.EndTick} queueMs={timing.pointerQueueMs:R} acceptedMs={timing.acceptanceMs:R} movedMs={timing.movementMs:R} fingerprint={result.FinalFingerprint}"));
+                    Debug.Log(FormattableString.Invariant($"Watch input verified host={binary} id={saved.Id} board={openedSurvey.Code} stamp={openedSurvey.SurveyStamp:X16} unit={actor.Id} x={target.X} y={target.Y} accepted={input.Tick} moved={moved.Tick} end={saved.EndTick} queueMs={timing.pointerQueueMs:R} acceptedMs={timing.acceptanceMs:R} movedMs={timing.movementMs:R} fingerprint={result.FinalFingerprint}"));
                 }
                 if (measure)
                 {
@@ -1212,6 +1215,8 @@ namespace Crossing
             Debug.Log($"Watch drill verified tick={drill.Tick} checkpoints={link.Verified}");
         }
 
+#endif
+#if !UNITY_EDITOR && (CROSSING_DIAGNOSTICS || (ENABLE_IL2CPP && UNITY_STANDALONE_OSX))
         private (Contact,Vector2,Vector2,RidgeSelection.Target) PickMarch(RidgeField field,DuelView report,
             int[]? crew,List<Directive> expected)
         {
@@ -1219,20 +1224,41 @@ namespace Crossing
             // ground. Never inject an actor id or a model-space destination.
             bool Blocked(Vector2 pixel) => !field.Lens.pixelRect.Contains(pixel) ||
                 ui.Hit(ui.HudPixel(pixel),false);
+            // Screen-space offsets alone can fall on a building or ore
+            // for every worker. Project nearby surface points scaled to
+            // the actual hull. Ray picks and command planning still decide.
+            IEnumerable<Vector2> Destinations(Contact worker,Vector2 from)
+            {
+                foreach(var direction in new[]{Vector2.right,Vector2.left,Vector2.up,Vector2.down})
+                    yield return from+direction*(field.Lens.pixelHeight/12f);
+                var radius=RidgeField.Radius(report,worker);
+                foreach(int multiple in new[]{5,8,12})
+                for(int i=0;i<12;i++)
+                {
+                    float a=i*(Mathf.PI/6);
+                    int x=worker.X+Mathf.RoundToInt(radius*multiple*1000*Mathf.Cos(a));
+                    int y=worker.Y+Mathf.RoundToInt(radius*multiple*1000*Mathf.Sin(a));
+                    var point=field.Lens.WorldToScreenPoint(field.Ground(x,y));
+                    if(point.z>0 && !Blocked(point)) yield return point;
+                }
+            }
+            int workers=0,covered=0,selectable=0,ground=0;
             for (int i=0;i<report.Units.Length;i++)
             {
                 var u=report.Units[i];
                 if (u.Kind!=Hull.Worker || u.Seat!=report.Seat || !RidgeSelection.CanSelect(report,u)) continue;
                 var p=RidgeSelection.Pixel(field,report,i);
                 var pick=RidgeSelection.TargetAt(field,report,p);
-                if (p.z<=0 || pick.What!=RidgeSelection.Subject.Unit || pick.Id!=u.Id || field.CameraPath.Covered(report,u.Id) ||
-                    Blocked(p)) continue;
+                workers++;
+                if (field.CameraPath.Covered(report,u.Id)) { covered++; continue; }
+                if (p.z<=0 || pick.What!=RidgeSelection.Subject.Unit || pick.Id!=u.Id || Blocked(p)) continue;
+                selectable++;
                 var ids=crew ?? new[]{u.Id};
-                foreach (var direction in new[]{Vector2.right,Vector2.left,Vector2.up,Vector2.down})
+                foreach (var pixel in Destinations(u,p))
                 {
-                    var pixel=(Vector2)p+direction*(field.Lens.pixelHeight/12f);
                     var t=RidgeSelection.TargetAt(field,report,pixel);
                     if (t.What!=RidgeSelection.Subject.Ground || Blocked(pixel)) continue;
+                    ground++;
                     var order=RidgeOrders.Resolve(report,ids,t);
                     if (!order.Allowed || order.Action!=Maneuver.March) continue;
                     // Match the unmodified context press used by this trial,
@@ -1251,7 +1277,7 @@ namespace Crossing
                     return (u,p,pixel,t);
                 }
             }
-            throw new InvalidDataException($"No visible worker with a legal ground pick on {report.Layout.Code}.");
+            throw new System.IO.InvalidDataException($"No visible worker with a legal ground pick on {report.Layout.Code} at tick {report.Tick}: workers={workers}, covered={covered}, selectable={selectable}, ground={ground}.");
         }
 #endif
     }

@@ -465,11 +465,57 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS zero-progress stream refused after bounded drain");
     }
 
+    // Stage a legitimate widening on a detached opening. Check the player
+    // packet independently of the save codec and of the row reader itself.
+    private static void WoodlandFrames(DuelView opening)
+    {
+        var view=RoundTrip(opening,previous:opening);
+        int id=RidgeFeature.Grove(view.Seat,0);
+        var wood=RidgeFeature.Woodlot(view.Layout,id);
+        var cut=new RidgeMap.Cut(wood.X,wood.Y,RidgeFelling.MinWidth);
+        var work=new RidgeMap.Cut(cut.X,cut.Y,RidgeFelling.MaxWidth,1);
+        view.Layout=view.Layout.ExtendCuts(new[]{cut});
+        view.LaneWork=new[]{work};
+        var features=view.Features.ToArray();
+        features[id]=new RidgeFeature{Seen=true,Health=RidgeFeature.Strength(view.Config,id),WorkTicks=1};
+        view.Features=features;
+        byte[] bytes=Array.Empty<byte>();
+        var copy=RoundTrip(view,w=>bytes=((MemoryStream)w.BaseStream).ToArray(),opening);
+        Require(copy.Layout.Cuts.Cuts.Length==1 && copy.Layout.Cuts.Cuts[0].Same(cut) &&
+            copy.LaneWork.Length==1 && copy.LaneWork[0].Same(work) && copy.LaneWork[0].Left==1 &&
+            copy.Features[id].WorkTicks==1,"widening or grove progress lost on wire");
+
+        using var payload=new MemoryStream();
+        using var expected=new BinaryWriter(payload);
+        expected.Write((ushort)1); expected.Write(cut.X); expected.Write(cut.Y); expected.Write(cut.Width);
+        int pending=checked((int)payload.Length);
+        expected.Write((ushort)1); expected.Write(work.X); expected.Write(work.Y); expected.Write(work.Width);
+        expected.Write(work.Left);
+        var rows=payload.ToArray();
+        int offset=bytes.AsSpan().IndexOf(rows);
+        const int feature=2*sizeof(ushort)+sizeof(byte);
+        Require(offset>=RidgeFeature.Limit*feature && offset==bytes.AsSpan().LastIndexOf(rows),
+            "missing or ambiguous woodland wire rows");
+        int progress=offset-(RidgeFeature.Limit-id-1)*feature-sizeof(ushort);
+        Require(bytes[progress-1]==1 && bytes[progress]==1 && bytes[progress+1]==0,"grove work width");
+        Invalid(view,"hidden grove work",w=>{w.BaseStream.Position=progress-1; w.Write(false);},copy);
+        Invalid(view,"combined woodland row overflow",w=>{w.BaseStream.Position=offset+pending; w.Write(ushort.MaxValue);},copy);
+        Invalid(view,"work on an already open lane",w=>{w.BaseStream.Position=offset+rows.Length-2*sizeof(int); w.Write(cut.Width);},copy);
+        Invalid(view,"finished work still pending",w=>{w.BaseStream.Position=offset+rows.Length-sizeof(int); w.Write(0);},copy);
+        features[id].WorkTicks=ushort.MaxValue+1;
+        view.Features=features;
+        Invalid(view,"work wrapped to zero before transmission");
+        var fresh=RoundTrip(opening,previous:copy);
+        Require(fresh.LaneWork.Length==0 && fresh.Layout.Cuts.Cuts.Length==0 && fresh.Features[id].WorkTicks==0 &&
+            copy.LaneWork.Length==1 && copy.Features[id].WorkTicks==1,"woodland work escaped its report");
+    }
+
     private static void StateRecovery()
     {
         var game = FrozenGame();
         var start = game.View(0);
         ParticipantFrames(start);
+        WoodlandFrames(start);
         Require(game.Apply(0,new Directive(Maneuver.Reserve,0,20,10)), "same-tick update");
         var middle = game.View(0);
         Require(game.Apply(0,new Directive(Maneuver.Reserve,0,40,10)), "same-tick replacement");
@@ -532,6 +578,16 @@ internal static partial class NetworkChecks
             Require(restart.KeepAlloy==40 && restart.Config.Equals(last.Config), "session did not reset to a full report");
             if (compressed)
             {
+                using var body=new MemoryStream();
+                body.Write(Packet(start,1,false));
+                body.WriteByte(0);
+                using var encoded=new MemoryStream();
+                var trailing=DuelTransport.Pack(body,encoded).ToArray();
+                Require(trailing[0]==DuelTransport.Gzip,"trailing report was not compressed");
+                using var clean=new DuelTransport.Receiver();
+                Reject(()=>Receive(clean,trailing,null),"bytes past the compressed report body");
+                Require(clean.Revision==0 && Receive(clean,first,null).Seat==start.Seat,
+                    "malformed report displaced the opening");
                 BitConverter.GetBytes(DuelTransport.MaxReport+1).CopyTo(current,1);
                 Reject(() => Receive(new DuelTransport.Receiver(),current,null),"oversized output");
             }
@@ -807,6 +863,20 @@ internal static partial class NetworkChecks
         Wait(()=>mismatch.CheckInvite(token)==false,"different physical catalogue admitted");
         Require(other.GetStream().ReadByte()==DuelWire.Denied && mismatch.AdmittedAt==0,"physical mismatch occupied a seat");
 
+        // Same complete offer as the accepted sender below, differing only
+        // in wire version. A short hello could be rejected for the wrong reason.
+        using(var legacy=new TcpClient(AddressFamily.InterNetwork) {NoDelay=true,ReceiveTimeout=1500})
+        {
+            legacy.Connect((IPEndPoint)listener.LocalEndpoint);
+            using var denied=new DuelHost.Peer(listener.AcceptTcpClient());
+            using var old=new BinaryWriter(legacy.GetStream());
+            old.Write(0x36334C44u); old.Write(token); old.Write((byte)Side.Custodians);
+            DuelTransport.WriteCapabilities(old);
+            Wait(()=>denied.CheckInvite(token)==false,"retired woodland packet accepted");
+            Require(denied.AdmittedAt==0 && legacy.GetStream().ReadByte()==DuelWire.Denied,
+                "retired peer occupied a seat");
+        }
+
         using var sender=new TcpClient(AddressFamily.InterNetwork) {NoDelay=true};
         sender.Connect((IPEndPoint)listener.LocalEndpoint);
         using var stalled=new DuelHost.Peer(listener.AcceptTcpClient());
@@ -874,31 +944,36 @@ namespace Crossing
         internal static void SightShot()
         {
             int sight=GridField("sightPercent");
-            var config=Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0));
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config);
+            int speed=GridField("Patrol.speedMm");
+            var config=Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0),
+                (speed,RidgeConfig.Setting(speed).Max),(GridField("speedPercent"),200));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,
+                survey:RidgeMap.Generate(615,true,config.CoverCount));
             var map=d.View(0).Layout;
             int west=Own(d,0,Hull.Patrol).Id, east=Own(d,1,Hull.Patrol).Id;
-            // Use ordinary deployment at the two surveyed approaches.
-            // SouthY is the wire origin and need not be on this deck.
-            var centre=(X:RidgeLayout.OriginX,Y:map.SpanY(0));
+            // Public Watch accepts only recorded play. Both Guards start in
+            // their own territories and reach the actual deck by marching.
+            const int lane=RidgeMap.Upstream;
+            var centre=(X:map.SpanX(lane),Y:map.SpanY(lane));
             int half=(config.Sight(Hull.Patrol)+config.Range(Hull.Patrol))/4;
             var left=(X:centre.X-half,centre.Y);
             var right=(X:centre.X+half,centre.Y);
-            Require(map.Open(0) && map.Clear(left.X,left.Y,right.X,right.Y) &&
+            Require(map.Open(lane) && map.Clear(left.X,left.Y,right.X,right.Y) &&
                 map.FireLine(left.X,left.Y,right.X,right.Y) && map.FireLine(right.X,right.Y,left.X,left.Y) &&
                 2*half>config.Sight(Hull.Patrol) && 2*half<config.Range(Hull.Patrol),
                 $"No open firing lane on {map.Code} at {centre}");
             void Deploy(int seat,int id)
             {
-                var p=map.Approach(0,seat);
+                var p=NetworkChecks.GuardStart(d.View(seat),id,seat==0?left.X:right.X,centre.Y);
                 Scenario.Order(d,seat,new Directive(Maneuver.FoundHome,id,p.X,p.Y,flags:OrderFlags.Exact));
             }
             Deploy(0,west);
             Deploy(1,east);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Guard deployment failed");
+            int budget=Math.Max(NetworkChecks.GuardMarchTicks(d.View(0),west,left.X,left.Y),
+                NetworkChecks.GuardMarchTicks(d.View(1),east,right.X,right.Y));
             March(d,0,west,left);
             March(d,1,east,right);
-            int budget=Math.Max(TravelTicks(d,0,west,left),TravelTicks(d,1,east,right));
             Until(d,budget+Rate,()=>At(Actor(d,0,west),left) && At(Actor(d,1,east),right),"guard approach");
             bool Hidden(DuelView v) => v.Units.All(c=>c.Id!=east);
             Contact Rival(DuelView v) => v.Units.Single(c=>c.Id==east);
@@ -1006,41 +1081,8 @@ namespace Crossing
                 (GridField("speedPercent"),200),(GridField("Scout.speedMm"),3000),
                 (GridField("startingGuards"),0));
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:true);
-            // Deploy both producers beside a surveyed wooded face. The
-            // receiver test needs a legal scan, not a cross-map expedition.
-            var west=d.View(0);
-            var east=d.View(1);
-            var map=west.Layout;
-            int gap=(rules.CloseDetect+rules.ScanRadius)/2;
-            ((int X,int Y) Sensor,(int X,int Y) Lip) Deploy()
-            {
-                for(int bank=0;bank<RidgeMap.Banks;bank++)
-                for(int i=0;i<map.CoverCount;i++)
-                foreach(int side in new[]{-1,1})
-                {
-                    var p=map.Cover(bank,i);
-                    int x=p.X, y=p.Y+side*(p.Depth+rules.EdgeDepth), sy=y+side*gap;
-                    var a=RidgeHomestead.Survey(west,x-RidgeHomestead.Radius,sy);
-                    var b=RidgeHomestead.Survey(east,x+RidgeHomestead.Radius,sy);
-                    if(!a.Allowed || !b.Allowed) continue;
-                    var field=map.Survey.WithSites(new[]{a.Site,b.Site});
-                    var l=RidgeConvoy.Door(a.Site,Hull.Scout,0);
-                    var r=RidgeConvoy.Door(b.Site,Hull.Scout,0);
-                    if(!field.FireLine(x,sy,x,y) ||
-                        RidgeConvoy.Plan(field,Hull.Scout,l.X,l.Y,x,sy)==null ||
-                        RidgeConvoy.Plan(field,Hull.Scout,r.X,r.Y,x,y)==null) continue;
-                    Order(d,0,Maneuver.FoundHome,0,a.Site.X,a.Site.Y);
-                    Order(d,1,Maneuver.FoundHome,0,b.Site.X,b.Site.Y);
-                    return ((x,sy),(x,y));
-                }
-                throw new InvalidOperationException($"No supported scout rendezvous on {map.Code}");
-            }
-            var (sensor,lip)=Deploy();
-            // Keep the opening crews at their own suggested starts.
-            foreach(var opening in new[]{west,east})
-            foreach(var actor in opening.Units)
-                if(actor.Seat==opening.Seat && RidgeStats.Mobile(actor.Kind))
-                    Scenario.Order(d,opening.Seat,new Directive(Maneuver.FoundHome,actor.Id,actor.X,actor.Y,flags:OrderFlags.Exact));
+            // Train on the two home sites. Stage only the later encounter,
+            // after commitment, on an actual covered edge with a clear scan.
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Scout deployment conflict");
             for(int seat=0;seat<2;seat++)
             {
@@ -1050,10 +1092,29 @@ namespace Crossing
             }
             Advance(d,d.Config.Duration(Hull.Scout));
             int eye=Own(d,0,Hull.Scout).Id, rival=Own(d,1,Hull.Scout).Id;
-            int budget=Math.Max(TravelTicks(d,0,eye,sensor),TravelTicks(d,1,rival,lip));
-            March(d,0,eye,sensor);
-            March(d,1,rival,lip);
-            Until(d,budget+Rate,()=>At(Actor(d,0,eye),sensor) && At(Actor(d,1,rival),lip),"scout rendezvous");
+            var map=d.View(0).Layout;
+            int gap=(rules.CloseDetect+rules.ScanRadius)/2;
+            ((int X,int Y) Sensor,(int X,int Y) Lip) Rendezvous()
+            {
+                for(int bank=0;bank<RidgeMap.Banks;bank++)
+                for(int i=0;i<map.CoverCount;i++)
+                foreach(int side in new[]{-1,1})
+                {
+                    var p=map.Cover(bank,i);
+                    int x=p.X,y=p.Y+side*(p.Depth+rules.EdgeDepth),sy=y+side*gap;
+                    // A clear terrain ray can still meet the crown from
+                    // above. Exercise the scanner under the canopy.
+                    int rise=RidgeTactics.Surface(map.SupportGrade(x,sy))-RidgeTactics.Surface(map.SupportGrade(x,y));
+                    if(rise+RidgeTactics.SensorHeight<map.CanopyHeight && d.OpenForStage(eye,x,sy) &&
+                        d.OpenForStage(rival,x,y) && map.FireLine(x,sy,x,y))
+                        return ((x,sy),(x,y));
+                }
+                throw new InvalidOperationException($"No supported scout rendezvous on {map.Code}");
+            }
+            var (sensor,lip)=Rendezvous();
+            d.StageReach(eye,sensor);
+            d.StageReach(rival,lip);
+            d.Step();
             Require(Actor(d,1,rival).Concealed,"Rival scout did not settle in cover");
             Order(d,0,Maneuver.Pause,1);
             var original=Actor(d,0,rival);

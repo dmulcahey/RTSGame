@@ -5,9 +5,11 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        // Independent deterministic draws on the 100 mm survey grid.
-        private int WildRange(int key,int low,int high)
+        // Sample choices directly. A bearing, species or tree index has
+        // no spatial unit and must never be rounded to the survey lattice.
+        internal int WildIndex(int key,int count)
         {
+            if(count<=0) throw new ArgumentOutOfRangeException(nameof(count));
             unchecked
             {
                 uint value=(uint)(Dress(0)+30000)*60001u+(uint)(Dress(1)+30000);
@@ -15,8 +17,15 @@ namespace Crossing
                 value=(value^(value>>16))*0x7feb352du;
                 value=(value^(value>>15))*0x846ca68bu;
                 value^=value>>16;
-                return low+100*(int)(value%(uint)((high-low)/100+1));
+                return (int)(value%(uint)count);
             }
+        }
+
+        // Distances and continuous field samples on a 100-unit grid.
+        private int WildRange(int key,int low,int high)
+        {
+            if(low>high) throw new ArgumentOutOfRangeException(nameof(high));
+            return low+100*WildIndex(key,(high-low)/100+1);
         }
 
         public int WorkyardCount=>Expanded?3:2;

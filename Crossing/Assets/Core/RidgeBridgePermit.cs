@@ -24,6 +24,14 @@ namespace Crossing
         // Restoring a lost field deck still uses field equipment and rates.
         public static bool IsField(int span) => span>=2 && span<RidgeMap.MaxPassages;
         public static int BankOf(double x) => x < OriginX ? 0 : 1;
+        public static int BankOf(RidgeMap map,int span,double x) => x < map.SpanX(span) ? 0 : 1;
+
+        // The river can cross the same meridian repeatedly. Classify a
+        // distant crew at its own latitude. A crew already on the surveyed
+        // span approaches from the nearer half of that deck.
+        public static int BankOf(RidgeMap map,int span,double x,int y) =>
+            span==RidgeMap.Upstream && map.UpstreamDeck.Contains(x,y) ? BankOf(map,span,x) :
+            x<map.MainCourse(y) ? 0 : 1;
 
         // A lost field deck locks its original footing for future repairs.
         // Use the seat's known map except at actual physical handoff.
@@ -144,17 +152,38 @@ namespace Crossing
 
         // Float and reel rigs stay on dry land with the full chassis clear
         // of the water. A survey marks the landing, not the driver's stand.
-        internal static int StandX(RidgeMap map,int span,int bank,Hull kind) =>
-            map.FreePlacement ? OriginX+(bank==0 ? -1 : 1)*(Bank+map.Scale.Service(kind)) :
-            OriginX+(bank==0 ? -1 : 1)*(kind==Hull.Worker
+        internal static int StandX(RidgeMap map,int span,int bank,Hull kind)
+        {
+            int sign=bank==0 ? -1 : 1;
+            if(map.FreePlacement) return map.BridgeAnchor(span,bank).X+sign*map.Scale.Service(kind);
+            if(span==RidgeMap.Upstream) return map.Approach(span,bank).X;
+            int offset=kind==Hull.Worker
                 ? Math.Max(RidgeMap.ApproachOffset,RidgeMap.ThirdHalf+map.Scale.Wall(kind)+Battlefield.CornerPad)
-                : RidgeMap.ApproachOffset+map.Scale.Radius(kind));
+                : RidgeMap.ApproachOffset+map.Scale.Radius(kind);
+            return map.SpanX(span)+sign*offset;
+        }
+
+        // Ground crews and their planners share the same centre and three
+        // pairs of alternate work faces, projected from the actual end plate.
+        internal const int BridgeFaces=7;
+        internal static (int X,int Y) BridgeFace(RidgeMap map,int span,int bank,int west,int east,Hull kind,int face)
+        {
+            if(!map.FreePlacement) return (StandX(map,span,bank,kind),west);
+            int sign=bank==0 ? -1 : 1;
+            double slope=(east-west)/(2d*map.SpanHalfLength(span));
+            double c=1/Math.Sqrt(1+slope*slope),s=c*slope;
+            int service=map.Scale.Service(kind);
+            int width=span==RidgeMap.Upstream ? map.UpstreamDeck.HalfWidth : RidgeMap.BridgeHalfWidth;
+            double offset=((face+1)/2)*(face%2==0 ? 1 : -1)*((double)width/(BridgeFaces/2));
+            return (map.BridgeAnchor(span,bank).X+(int)Math.Round(sign*c*service-s*offset),
+                (bank==0 ? west : east)+(int)Math.Round(sign*s*service+c*offset));
+        }
 
         // A Thimble certifies the bank pair from either end. Test the
         // opposite shoe at its own latitude for a skew span.
         internal static bool SurveyPair<T>(RidgeMap map,int span,int bank,int west,int east,
             T source,Func<T,int,int,bool> surveyed) => map.FreePlacement ?
-            surveyed(source,OriginX-Bank,west) || surveyed(source,OriginX+Bank,east) :
+            surveyed(source,map.BridgeAnchor(span,0).X,west) || surveyed(source,map.BridgeAnchor(span,1).X,east) :
             surveyed(source,map.Approach(span,bank).X,west);
 
         private bool Certified(int bank,int west,int east) => view!=null &&
@@ -173,7 +202,7 @@ namespace Crossing
             if (!known.TryBridgeSite(span,actor.Y,out y)) return false;
             if (actor.Kind!=Hull.Shuttle) return true;
             if (view==null) return false;
-            int bank=BankOf(actor.X);
+            int bank=BankOf(known,span,actor.X,actor.Y);
             if (Certified(bank,y,y)) return true;
             int best=int.MaxValue;
             foreach (var marker in view.Value.OwnContacts)
@@ -203,7 +232,7 @@ namespace Crossing
             if (actor.Kind==Hull.Shuttle && view?.HomeWorks.Online!=true)
                 return "Bring the kiln online before laying cable.";
             if (!westY.HasValue && ChooseSite) return "";
-            int bank=BankOf(actor.X), west=westY??known.SpanNearY(span), east=eastY??known.SpanFarY(span);
+            int bank=BankOf(known,span,actor.X,actor.Y), west=westY??known.SpanNearY(span), east=eastY??known.SpanFarY(span);
             if (actor.Kind==Hull.Shuttle && !Certified(bank,west,east))
                 return "Use a Thimble to survey here with a working kiln.";
             // A blocked approach may reopen while this assignment waits.
@@ -230,10 +259,18 @@ namespace Crossing
         // for an idle worker at a landing belonging to the selected permit.
         public bool UnavailableAtBank(Contact actor)
         {
-            if (actor.Standby != Standby.NoLane || actor.State != Work.Idle || actor.Duty != Duty.Off ||
-                !Eligible(actor) || System.Math.Abs(actor.X - StandX(known,span,BankOf(actor.X),actor.Kind)) > 1) return false;
-            return FieldDeck ? known.BridgeCoordinate(span, actor.Y) :
-                System.Math.Abs(actor.Y - known.SpanY(span)) <= 1;
+            if (actor.Standby!=Standby.NoLane || actor.State!=Work.Idle || actor.Duty!=Duty.Off ||
+                !Eligible(actor)) return false;
+            int bank=BankOf(known,span,actor.X,actor.Y);
+            if (!Built) return FieldDeck && known.BridgeCoordinate(span,actor.Y) &&
+                Math.Abs(actor.X-StandX(known,span,bank,actor.Kind))<=1;
+            int count=known.FreePlacement ? BridgeFaces : 1;
+            for(int i=0;i<count;i++)
+            {
+                var face=BridgeFace(known,span,bank,known.SpanNearY(span),known.SpanFarY(span),actor.Kind,i);
+                if(Math.Abs(actor.X-face.X)<=1 && Math.Abs(actor.Y-face.Y)<=1) return true;
+            }
+            return false;
         }
 
         // Facility preview consults only disclosed bridge work. Replacing a
@@ -288,7 +325,7 @@ namespace Crossing
             if ((uint)span >= view.Passages.Length || (uint)span >= view.Layout.SpanCount) return false;
             var p = view.Passages[span];
             return p.Seen && p.Open && p.Warning == 0 &&
-                RidgeVision.Current(view, OriginX, view.Layout.SpanY(span));
+                RidgeVision.Current(view, view.Layout.SpanX(span), view.Layout.SpanY(span));
         }
 
         // Resolve by ID in the current report. Do not let a stale button or
@@ -335,8 +372,10 @@ namespace Crossing
                     if (target.HasValue && bookings.Overlaps(actor.Id,y,y)) continue;
                 }
                 if ((!ChooseSite || target.HasValue || known.FreePlacement) && Requirement(actor,target).Length!=0) continue;
-                if(known.FreePlacement && !ChooseSite) y=known.BridgeAnchor(span,BankOf(actor.X)).Y;
-                long dx = actor.X - StandX(known,span,BankOf(actor.X),actor.Kind), dy = actor.Y - y;
+                int bank=BankOf(known,span,actor.X,actor.Y);
+                var face=BridgeFace(known,span,bank,ChooseSite ? y : known.SpanNearY(span),
+                    ChooseSite ? y : known.SpanFarY(span),actor.Kind,0);
+                long dx=actor.X-face.X,dy=actor.Y-face.Y;
                 long distance = dx * dx + dy * dy;
                 if (choice != null)
                 {

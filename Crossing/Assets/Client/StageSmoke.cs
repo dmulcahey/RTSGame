@@ -10,6 +10,73 @@ using UnityEngine.Rendering.Universal;
 
 namespace Crossing
 {
+    // Private test cameras use the current public survey, including live cuts.
+    // The ordinary player camera never consults this search.
+    internal static class SurveyShots
+    {
+        // A 24 m square at the centre of the normal 65 m command view.
+        // Count retained crowns and actual water, not habitat predictions.
+        internal const int Step=3*RidgeMap.ReliefPitch;
+        internal static (int Crowns,int Water,int Dry) Footprint(RidgeMap map,int x,int y)
+        {
+            int crowns=0,water=0,dry=0;
+            for(int i=-2;i<=2;i++)
+            for(int j=-2;j<=2;j++)
+            {
+                int u=x+i*Step,v=y+j*Step;
+                if(!map.Contains(u,v)) continue;
+                if(map.Coast.Wet(u,v) || map.TributaryWet(u,v)) { water++; continue; }
+                dry++;
+                if(map.Overhead(u,v)!=RidgeMap.Canopy.Open) crowns++;
+            }
+            return (crowns,water,dry);
+        }
+
+        // Follow a real stand to a nearby two-sided waterline. A point on
+        // the shore must have a dry approach and open water on this draw.
+        internal static ((int X,int Y) Grove,(int X,int Y) Shore) Route(RidgeMap map)
+        {
+            long shortest=long.MaxValue;
+            (int X,int Y) grove=default,shore=default;
+            void Consider(int x,int y)
+            {
+                if(!map.Contains(x,y,2*Step) || map.Coast.Wet(x,y) || map.TributaryWet(x,y) ||
+                    map.Overhead(x,y)==RidgeMap.Canopy.Open) return;
+                var stand=Footprint(map,x,y);
+                if(stand.Crowns<5 || stand.Dry<18) return;
+                foreach(var edge in map.Coast.Shores)
+                {
+                    if((uint)edge.Region>=RidgeMap.Banks) continue;
+                    int along=(y-edge.Y)*edge.DX-(x-edge.X)*edge.DY;
+                    var at=edge.At(Math.Clamp(along,0,edge.Length));
+                    long dx=x-at.X,dy=y-at.Y;
+                    long distance=dx*dx+dy*dy;
+                    if(distance<64L*Step*Step || distance>=shortest) continue;
+                    var front=at.At(Step);
+                    var back=at.At(-Step);
+                    if(!map.Coast.Wet(front.X,front.Y) || !map.Coast.Dry(back.X,back.Y,0,0) ||
+                        map.TributaryWet(back.X,back.Y)) continue;
+                    var beach=Footprint(map,at.X,at.Y);
+                    if(beach.Dry<5 || beach.Water<5) continue;
+                    shortest=distance;
+                    grove=(x,y);
+                    shore=(at.X,at.Y);
+                }
+            }
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int n=0;n<map.GroveCount;n++)
+            foreach(var body in map.GroveBodies(bank,n)) Consider(body.X,body.Y);
+            // Include highland trees beyond the harvestable stands. Sample
+            // in stable survey order with no simulation or renderer RNG.
+            int index=0;
+            foreach(var root in map.HighlandForest())
+                if((index++&127)==0 && map.StandingTree(root.X,root.Y)) Consider(root.X,root.Y);
+            if(shortest==long.MaxValue)
+                throw new InvalidOperationException($"No measured woodland and shore pair on {map.Code}.");
+            return (grove,shore);
+        }
+    }
+
     internal sealed partial class DuelDesk
     {
         internal static bool StageRequested(string[] args) =>
@@ -45,30 +112,45 @@ namespace Crossing
                 RequireStage(!Directory.EnumerateFileSystemEntries(home).Contains(isolated,StringComparer.OrdinalIgnoreCase),"fresh profile");
                 Directory.CreateDirectory(isolated);
                 RequireStage(SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal,"Metal");
-                StartCoroutine(CheckStage(Array.IndexOf(args,"-crossing-stage-menu")>=0 ? isolated : null));
+                bool menu=Array.IndexOf(args,"-crossing-stage-menu")>=0;
+                bool play=Array.IndexOf(args,"-crossing-stage-solo")>=0;
+                RequireStage(!(play && menu),"choose a single Stage route");
+                StartCoroutine(CheckStage(menu || play ? isolated : null,play));
             }
             catch (Exception error) { Debug.LogException(error); Application.Quit(2); throw; }
         }
 
-        private int stageDamage, retiredHosts;
+        private int retiredHosts;
 
-        private IEnumerator CheckStage(string? menu)
+        private IEnumerator CheckStage(string? menu,bool play)
         {
             yield return null; // Let Open initialize the ordinary desk first.
-            var run=menu==null ? StageMatch() : StageMenu(menu);
+            var run=menu==null ? StageMatch() : StageMenu(menu,play);
             using var cleanup=run as IDisposable;
+            // The save and recovery exercise opens two real local servers,
+            // then verifies the private history and late library readers.
+            // Allow additional time only after each successful retirement.
             double deadline=Time.realtimeSinceStartupAsDouble+120;
+            int retired=retiredHosts;
             while (true)
             {
                 bool more;
                 try
                 {
+                    if (menu==null && retiredHosts>retired)
+                    {
+                        retired=retiredHosts;
+                        // Each link retains its own connection deadline.
+                        // This allowance covers the extra save and list work.
+                        const double librarySecondsPerRetirement=30;
+                        deadline+=librarySecondsPerRetirement;
+                        Debug.Log($"Stage host retired {retired} at {Time.realtimeSinceStartupAsDouble:F1}s");
+                    }
                     if (Time.realtimeSinceStartupAsDouble>deadline)
                         throw new TimeoutException($"Stage tick={view?.Tick} orders={decided}/{submitted} "+
-                            $"damage={stageDamage} status={session?.Link?.Status} save={session?.SaveStatus} retired={retiredHosts} "+
+                            $"status={session?.Link?.Status} save={session?.SaveStatus} retired={retiredHosts} "+
                             $"sheet={CurrentSheet()} busy={LibraryBusy} pending={pendingWarning!=null} draining={retiring!=null}");
-                    if (session!=null && view!=null)
-                        foreach (var hit in view.Events) stageDamage=Math.Max(stageDamage,hit.Damage);
+                    if (play && session!=null) RequireStage(PollSession(session),"Solo link "+message);
                     more=run.MoveNext();
                 }
                 catch (Exception error)
@@ -192,20 +274,62 @@ namespace Crossing
             menuDraw++;
         }
 
+        // Check the opening before time advances. A later breach legitimately
+        // leaves two shorter sections on the observing seat's map.
+        private static bool StageCrossing(RidgeMap map,RidgeMap fresh)
+        {
+            const int slot=RidgeMap.Upstream;
+            var deck=map.UpstreamDeck;
+            int x=map.SpanX(slot),y=map.SpanY(slot),half=map.SpanHalfLength(slot);
+            if(!map.Open(slot) || (map.BuiltMask&(1<<slot))==0 || !map.SurveyedDrainage(y) ||
+                half<=RidgeMap.GapHalf(slot) || deck.HalfWidth<=0 || !deck.Equals(fresh.UpstreamDeck) ||
+                x!=fresh.SpanX(slot) || y!=fresh.SpanY(slot) || half!=fresh.SpanHalfLength(slot) ||
+                deck.X!=x-half || deck.TX!=x+half || deck.Y!=y || deck.TY!=y ||
+                !map.TidalSupport(x,y,out int height) || height!=map.SpanDeckHeight(slot,x)) return false;
+            int crossings=0;
+            foreach(ref readonly var part in map.TidalSpans)
+                if(map.UpstreamSection(part))
+                {
+                    if(!part.Equals(deck)) return false;
+                    crossings++;
+                }
+            int channel=map.MainCourse(y);
+            if(crossings!=1 || channel<=deck.X || channel>=deck.TX || !map.TributaryWet(channel,y)) return false;
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                var seat=map.BridgeAnchor(slot,bank);
+                int end=bank==0 ? deck.X : deck.TX;
+                if(seat!=(end,y) || map.Grade(end,y)!=map.SpanDeckHeight(slot,end) ||
+                    map.Grade(end,y)<=RidgeCoast.Water+RidgeMap.TidalSpan.Thickness ||
+                    !map.Coast.Dry(end,y,deck.HalfWidth,deck.HalfWidth) || map.TributaryWet(end,y)) return false;
+            }
+            return true;
+        }
+
         private static (int Left,int Right) StageGeometry(RidgeMap map,int seed,int cover)
         {
             // Roll independently of the menu. Neither the reference nor its
             // geometry enters the match, its settings or its camera choices.
             var fresh=RidgeMap.Generate(seed,false,cover);
             var standard=RidgeMap.SurveyDimensions(false);
+            // Neither of these controls builds terrain. A changed seed must
+            // not authenticate this map, even if both generation calls agree.
+            bool direct=map.MatchesDraw(seed,false,cover) && !map.MatchesDraw(seed^1,false,cover);
+            int invalidCover=RidgeConfig.Setting(RidgeConfig.CoverIndex).Max+1;
+            bool refused=!RidgeMap.TryRollBoard(seed,false,invalidCover,fresh,out var prior) &&
+                ReferenceEquals(prior,fresh);
+            bool playable=map.Playable(RidgeConfig.Standard);
             bool same=map.SameSurvey(fresh) && map.Tributaries.Length==fresh.Tributaries.Length &&
                 map.CliffWalls.Length==fresh.CliffWalls.Length;
             // Public plans can agree while a changed forest moves a
             // founding pad or seam. Compare the unoccupied survey only.
-            bool sameLots=map.SiteTotal==fresh.SiteTotal &&
-                Enumerable.Range(0,RidgeLayout.PadCount).All(i=>map.Pad(i)==fresh.Pad(i)) &&
+            bool sameLots=map.SurveyBasins==RidgeMap.StartsPerBank && map.SurveyBasins==fresh.SurveyBasins &&
+                map.ActivePads==RidgeLayout.PairedPadCount && map.ActivePads==fresh.ActivePads &&
+                map.FoundingSites==fresh.FoundingSites && map.SiteTotal==fresh.SiteTotal &&
+                Enumerable.Range(0,map.ActivePads).All(i=>map.Pad(i)==fresh.Pad(i)) &&
                 Enumerable.Range(0,map.SiteTotal).All(i=>map.Site(i)==fresh.Site(i));
             bool sameRoots=map.HighlandForest().SequenceEqual(fresh.HighlandForest());
+            bool sameCrossing=StageCrossing(map,fresh);
             int main=0,left=0,right=0;
             foreach(var reach in map.Tributaries)
                 if(reach.Group==RidgeMap.MainReach && reach.High>reach.Low) main++;
@@ -219,10 +343,12 @@ namespace Crossing
             }
             int drift=Math.Max(-left,right);
             Debug.Log($"Stage geometry marginMm={map.Margin} topMm={map.Top} bottomMm={map.Bottom} "+
-                $"expectedWidth={standard.Width} expectedHeight={standard.Height} expectedBoard={fresh.Code} "+
-                $"sameSurvey={same} sameLots={sameLots} sameRoots={sameRoots} expanded={map.Expanded} rich={map.Rich} freePlacement={map.FreePlacement} "+
+                $"expectedWidth={standard.Width} expectedHeight={standard.Height} expectedBoard={fresh.Code} expectedStamp={fresh.SurveyStamp:X16} "+
+                $"directDraw={direct} rejectInvalid={refused} playable={playable} "+
+                $"sameSurvey={same} sameLots={sameLots} sameRoots={sameRoots} sameCrossing={sameCrossing} expanded={map.Expanded} rich={map.Rich} freePlacement={map.FreePlacement} "+
                 $"mainReaches={main} channelDriftMm={drift} cliffWalls={map.CliffWalls.Length}");
-            RequireStage(same && sameLots && sameRoots && map.Blueprint().StartsWith(
+            RequireStage(map.FreePlacement && direct && refused && playable && same && sameLots && sameRoots && sameCrossing &&
+                map.Blueprint().StartsWith(
                 RidgeMap.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)+",",StringComparison.Ordinal) &&
                 map.Width==standard.Width && map.Height==standard.Height &&
                 map.Coast.Right-map.Coast.Left==2*map.Margin && map.Coast.Bottom-map.Coast.Top==map.Bottom-map.Top &&
@@ -230,17 +356,40 @@ namespace Crossing
             return (left,right);
         }
 
-        private static (int X,int Y) StageShore(RidgeMap map)
+        // Check the submitted lens, not its requested destination. This
+        // measures terrain sight and framing, never proof of visible pixels.
+        private static void StageSubject(RidgeMap map,Camera lens,string subject,(int X,int Y) at,int frame)
         {
-            // Follow the public shore of this roll, without selecting a map
-            // or assuming a particular dock, unit or occupied start.
-            ShoreEdge edge=default;
-            foreach (var candidate in map.Coast.Shores)
-                if (candidate.Region<RidgeMap.Banks && candidate.DY<0 && candidate.Length>edge.Length)
-                    edge=candidate;
-            RequireStage(edge.Length>0,"mainland shore");
-            var centre=edge.At(edge.Length/2);
-            return (centre.X,centre.Y);
+            int crowns=0,wet=0,dry=0;
+            var eye=lens.transform.position;
+            for(int i=-2;i<=2;i++)
+            for(int j=-2;j<=2;j++)
+            {
+                int x=at.X+i*SurveyShots.Step,y=at.Y+j*SurveyShots.Step;
+                if(!map.Contains(x,y)) continue;
+                bool water=map.Coast.Wet(x,y) || map.TributaryWet(x,y);
+                bool crown=!water && map.Overhead(x,y)!=RidgeMap.Canopy.Open;
+                var point=RidgeField.World(x,y,map.Station);
+                int surface=water ? RidgeCoast.Water : map.Grade(x,y);
+                point.y=(surface+(crown ? map.CanopyHeight/2 : 0))*.001f;
+                var screen=lens.WorldToViewportPoint(point);
+                if(!StageFramed(lens,point) || screen.x<.1f || screen.x>.9f || screen.y<.1f || screen.y>.9f)
+                    continue;
+                int steps=Mathf.CeilToInt(Vector3.Distance(eye,point)*1000/RidgeMap.ReliefPitch);
+                bool blocked=false;
+                for(int k=1;k<steps;k++)
+                {
+                    var p=Vector3.Lerp(eye,point,(float)k/steps);
+                    int u=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000);
+                    int v=map.MainY-Mathf.RoundToInt(p.z*1000);
+                    if(map.Contains(u,v) && map.Grade(u,v)>p.y*1000) { blocked=true; break; }
+                }
+                if(blocked) continue;
+                if(crown) crowns++;
+                if(water) wet++;
+                else dry++;
+            }
+            Debug.Log($"Stage {subject} frame={frame} at={at.X},{at.Y} crowns={crowns} water={wet} dry={dry} pixels=unknown");
         }
 
         // Sample the actual interior on both banks. The pre-relief shelf
@@ -265,25 +414,23 @@ namespace Crossing
                 along=Math.Min(along,dy);
                 across=Math.Min(across,dx);
             }
-            // Look inland from the outer west working shore. Find the
-            // flanking rock on this roll rather than aiming at a saved pose.
-            ShoreEdge edge=default;
-            foreach (var e in coast.Shores)
-                if (e.Region==0 && e.DY<0 && (edge.Length==0 || e.X<edge.X)) edge=e;
-            RequireStage(edge.Length>0,"west shore");
-            var site=edge.At(edge.Length/2);
-            int rise=0,station=0;
-            foreach (var peak in coast.OutcropPeaks)
+            // Use a real dry foreshore crest on this survey. The westernmost
+            // berth can be on another arm of the coast entirely.
+            (int X,int Y) site=default;
+            int rise=0;
+            void Measure((int X,int Y) peak)
             {
-                if (Math.Abs(peak.X-site.X)>2*RidgeCoast.DockHalf || peak.Y<=site.Y) continue;
+                if(!coast.Dry(peak.X,peak.Y,0,0) || map.TributaryWet(peak.X,peak.Y)) return;
                 int h=coast.RockRise(peak.X,peak.Y);
-                if (h>rise) { rise=h; station=peak.Y; }
+                if(h>rise) { rise=h; site=peak; }
             }
-            bool dry=coast.Dry(site.X,station,0,0);
-            Debug.Log($"Stage landform acrossMm={across} alongMm={along} shoreRiseMm={rise} dry={dry} approach={site.X},{station}");
+            foreach(var peak in coast.OutcropPeaks) Measure(peak);
+            for(int bank=0;bank<RidgeMap.Banks;bank++) Measure(coast.SpurPeak(bank));
+            bool dry=rise>0 && coast.Dry(site.X,site.Y,0,0) && !map.TributaryWet(site.X,site.Y);
+            Debug.Log($"Stage landform acrossMm={across} alongMm={along} shoreRiseMm={rise} dry={dry} approach={site.X},{site.Y}");
             relief=across>0 && along>0 && rise>0 && dry;
             RequireStage(relief,"surveyed hills and shore");
-            return (site.X,station);
+            return site;
         }
 
         private static Contact StageGuard(DuelView report)
@@ -413,7 +560,129 @@ namespace Crossing
         // Ordinary signed player. No save, replay, scenario, custom rule,
         // preset or private camera is supplied. Match only the random draws
         // of an earlier run when explicitly repeating a comparison.
-        private IEnumerator StageMenu(string folder)
+        private void StageDefaults(string folder,DuelView report)
+        {
+            bool atDefaults=RidgeLocalSettings.Fields.All(f=>localSettings[f]==f.Default && !localSettings.IsLocked(f.Key));
+            string catalogue=string.Join(",",RidgeLocalSettings.Fields.Select(f=>f.Key+":"+
+                f.Default.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            Debug.Log($"Stage defaults ordinary={localSettings.OrdinarySession} defaults={atDefaults} "+
+                $"standardRules={RidgeConfig.Standard.Digest} guardSpeedMmPerSecond={report.GuardSpeedMmPerSecond} local={catalogue}");
+            RequireStage(localSettings.OrdinarySession && atDefaults,"unchanged menu settings");
+            menuDraws=null;
+            File.WriteAllText(Path.Combine(folder,"settings.txt"),localSettings.EffectiveRows());
+        }
+
+        // Exercise the visible Skirmish and Deploy buttons. The signed batch
+        // supplies no map, placement, saved position, actor or order.
+        private IEnumerable StageSolo(string folder,Action render,Action<string> still)
+        {
+            while (view==null)
+            {
+                RequireStage(session!=null,"Skirmish vs AI hit "+message);
+                yield return null;
+            }
+            var first=view;
+            RequireStage(session?.Link!=null && watch==null && board==null && menuDraw==1 &&
+                first is {Solo:true,Seat:0,Tick:0,Plan:0,PublicAudience:false} &&
+                first.Config.Digest==RidgeConfig.Standard.Digest &&
+                first.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
+                first.Layout.FreePlacement && first.Layout.Capacity==RidgeMap.MaxStarts &&
+                first.Layout.CoverCount==RidgeConfig.Standard.CoverCount,"fresh Solo defaults");
+            int draw=menuDraws![0];
+            var map=first.Layout;
+            StageGeometry(map,draw&int.MaxValue,first.Config.CoverCount);
+            StageDefaults(folder,first);
+            Debug.Log($"Stage solo draw={draw} repeated={repeatDraws} board={map.Code} stamp={map.SurveyStamp:X16} v={RidgeMap.Version} "+
+                $"width={map.Width} height={map.Height} seat={first.Seat} rules={first.Config.Digest}");
+            var field=ridge!;
+            // Present the actual deployment view before committing, as in
+            // ordinary play. The camera must work before any unit is picked.
+            render();
+            yield return null;
+            ui.LayoutOnly=true;
+            ui.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,-Vector2.one);
+            DrawRidge();
+            var deploy=ui.Actual(new Rect(ui.W*.5f+160,ui.H-110,1,1)).center;
+            RequireStage(painted==Sheet.Ready && SheetReady && ui.Hit(deploy,false) && ui.Hit(deploy,true) &&
+                submitted==1,"Solo deploy button");
+            ui.LayoutOnly=false;
+            while (view is {Tick:0,DeploymentConflict:false}) yield return null;
+            RequireStage(view is {Tick:>0,Plan:1,Paused:false} && CanCommand,"Solo in play");
+            var shown=view!;
+            render();
+            RequireStage(field.InputReport(shown)!=null,"submitted Solo view");
+            ui.LayoutOnly=true;
+            ui.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,-Vector2.one);
+            DrawRidge();
+            RequireStage(painted==Sheet.Command && SheetReady,"Solo command desk");
+            still("solo-start");
+            var (worker,pick,press,target)=PickMarch(field,shown,null,new System.Collections.Generic.List<Directive>());
+            RidgeSelection.Apply(field,shown,pick,pick,false,selected,RidgeTarget(shown,pick));
+            long sequence=submitted+1;
+            RequireStage(selected.Count==1 && selected.Contains(worker.Id),"Solo worker selection");
+            // Paint hit areas for the selected worker, as on the next live frame.
+            ui.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,-Vector2.one);
+            DrawRidge();
+            // A right click under the real selection card cannot send an order.
+            var card=SelectionArea.center*Scale;
+            RequireStage(ui.Hit(card,false),"Solo selection card");
+            DispatchRidge(shown,new Vector2(card.x,field.Lens.pixelHeight-card.y));
+            RequireStage(submitted==sequence-1 && marchIntent.Count==0,"Solo HUD blocked command");
+            DispatchRidge(shown,press);
+            RequireStage(submitted==sequence && marchIntent.Count==1,"Solo ground command");
+            ui.LayoutOnly=false;
+            while (decided<sequence) yield return null;
+            var reply=receipts.Single(r=>r.Sequence==sequence);
+            int accepted=reply.Result.Tick;
+            RequireStage(reply.Order.Action==Maneuver.March && reply.Order.Unit==worker.Id &&
+                reply.Order.X==target.X && reply.Order.Y==target.Y && accepted>=shown.Tick &&
+                reply.Result.Stage==RidgeOrderStage.Accepted,"Solo March accepted");
+            long Distance(Contact u)
+            {
+                long dx=u.X-target.X,dy=u.Y-target.Y;
+                return dx*dx+dy*dy;
+            }
+            while (view!.Tick<=accepted || Distance(RidgeSelection.Find(view,worker.Id) ??
+                throw new InvalidDataException("Lost Solo worker."))>=Distance(worker))
+            {
+                RequireStage(CanCommand && !view.Paused,"Solo worker progress");
+                yield return null;
+            }
+            var moved=view!;
+            var end=RidgeSelection.Find(moved,worker.Id)!;
+            render();
+            still("solo-moved");
+            while (view!.Tick<=first.Config.ThinkTicks) yield return null;
+            foreach (var step in StageOrder(new Directive(Maneuver.Pause,1))) yield return step;
+            while (!view!.Paused) yield return null;
+            int tick=view.Tick;
+            RequireStage(CanSaveMatch,"Solo save access");
+            SaveMatch();
+            Leave();
+            var stop=retiring ?? throw new InvalidOperationException("Missing Solo host retirement.");
+            while (!stop.IsCompleted) yield return null;
+            stop.GetAwaiter().GetResult();
+            FinishRetiring();
+            RequireStage(pendingWarning==null && CurrentSheet()==Sheet.Lobby,"Solo return");
+            var entry=library!.List().Single();
+            var recording=library.Read(entry.Id);
+            recording.Verify();
+            var inputs=Enumerable.Range(0,recording.InputCount).Select(recording.Input);
+            var order=inputs.Single(i=>i.Seat==0 && i.Order.Action==Maneuver.March);
+            var replay=recording.Fork(moved.Tick).View(0);
+            var match=RidgeSelection.Find(replay,worker.Id);
+            RequireStage(entry.CanResume && !recording.Staged && recording.StartTick==0 && recording.EndTick==tick &&
+                replay.Solo && replay.Layout.SameSurvey(map) && order.Accepted && order.Origin==InputOrigin.Player &&
+                order.Tick==accepted && order.Order.Unit==worker.Id && order.Order.X==target.X && order.Order.Y==target.Y &&
+                match!=null && end.X==match.X && end.Y==match.Y &&
+                inputs.Any(i=>i.Seat==1 && i.Tick>0 && i.Origin==InputOrigin.Decision && i.Accepted),"Solo replay and AI");
+            File.WriteAllBytes(Path.Combine(folder,"solo.rcm"),recording.Encode());
+            Debug.Log($"Stage solo worker={worker.Id} at={worker.X},{worker.Y} target={target.X},{target.Y} "+
+                $"issued={shown.Tick} accepted={accepted} moved={moved.Tick} to={end.X},{end.Y} "+
+                $"tick={tick} applied={recording.InputCount} replay={recording.FinalFingerprint} blocked=True ai=True lobby=True");
+        }
+
+        private IEnumerator StageMenu(string folder,bool play)
         {
             RequireStage(localSettings.OrdinarySession && library!=null && library.List().Length==0 &&
                 board==null && view==null && watch==null && session==null &&
@@ -422,8 +691,8 @@ namespace Crossing
                 "ordinary fresh lobby");
             var prior=Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS");
             repeatDraws=prior!=null;
-            menuDraws=prior==null ? new int[2] : prior.Split(',').Select(int.Parse).ToArray();
-            RequireStage(menuDraws.Length==2,"random draws");
+            menuDraws=prior==null ? new int[play ? 1 : 2] : prior.Split(',').Select(int.Parse).ToArray();
+            RequireStage(menuDraws.Length==(play ? 1 : 2),"random draws");
             enabled=false; // Advance the production desk once per requested frame.
             const int width=1920, height=1080;
             var lens=ridge!.Lens;
@@ -441,6 +710,30 @@ namespace Crossing
             {
                 if (camera==lens && camera.targetTexture==surface) rendered++;
             }
+            void Render()
+            {
+                int next=rendered+1;
+                LateUpdate();
+                foreach (var c in cameras)
+                {
+                    if (!c.enabled || !c.targetTexture) continue;
+                    request.destination=c.targetTexture;
+                    RenderPipeline.SubmitRenderRequest(c,request);
+                }
+                RequireStage(rendered==next && lens.targetTexture==surface && ridge.AppliedQuality &&
+                    RidgeOutput.Observed && RidgeOutput.Width>0 && RidgeOutput.Height>0,"main camera submission");
+            }
+            void Still(string name)
+            {
+                var display=ViewRig.DisplayCopy(surface);
+                try
+                {
+                    var image=ViewRig.ReadDisplay(display);
+                    try { File.WriteAllBytes(Path.Combine(folder,name+".png"),image.EncodeToPNG()); }
+                    finally { Destroy(image); }
+                }
+                finally { RenderTexture.ReleaseTemporary(display); }
+            }
             RenderPipelineManager.endCameraRendering+=Rendered;
             try
             {
@@ -456,6 +749,13 @@ namespace Crossing
                     var point=ui.Actual(new Rect(x,ui.H*.5f+y,1,1)).center;
                     RequireStage(SheetReady && !FieldPointer && ui.Hit(point,false) && ui.Hit(point,true),name);
                 }
+                if (play)
+                {
+                    Press(ui.W-248,55,"Skirmish vs AI hit");
+                    ui.LayoutOnly=false;
+                    foreach (var step in StageSolo(folder,Render,Still)) yield return step;
+                    yield break;
+                }
                 Press(ui.W-248,225,"Watch AI vs AI hit");
                 ui.LayoutOnly=false;
                 RequireStage(watch!=null && watchPov==RidgeWatch.All && !watch.Playback &&
@@ -470,22 +770,16 @@ namespace Crossing
                 var map=view!.Layout;
                 int rolledSeed=menuDraws[0]&int.MaxValue;
                 string draws=string.Join(",",menuDraws);
+                Debug.Log($"Stage roll entropy={draws} board={map.Code} stamp={map.SurveyStamp:X16}");
                 var reach=StageGeometry(map,rolledSeed,view.Config.CoverCount);
-                bool atDefaults=RidgeLocalSettings.Fields.All(f=>localSettings[f]==f.Default && !localSettings.IsLocked(f.Key));
-                string catalogue=string.Join(",",RidgeLocalSettings.Fields.Select(f=>f.Key+":"+
-                    f.Default.ToString(System.Globalization.CultureInfo.InvariantCulture)));
-                Debug.Log($"Stage defaults ordinary={localSettings.OrdinarySession} defaults={atDefaults} "+
-                    $"standardRules={RidgeConfig.Standard.Digest} guardSpeedMmPerSecond={view.GuardSpeedMmPerSecond} local={catalogue}");
-                RequireStage(localSettings.OrdinarySession && atDefaults,"unchanged menu settings");
-                menuDraws=null;
-                File.WriteAllText(Path.Combine(folder,"settings.txt"),localSettings.EffectiveRows());
+                StageDefaults(folder,view);
                 var approach=StageApproach(map,out bool relief);
-                Debug.Log($"Stage menu draws={draws} repeated={repeatDraws} board={map.Code} v={RidgeMap.Version} "+
+                Debug.Log($"Stage menu draws={draws} repeated={repeatDraws} board={map.Code} stamp={map.SurveyStamp:X16} v={RidgeMap.Version} "+
                     $"width={map.Width} height={map.Height} relief={relief} pov={watchPov} rules={view.Config.Digest} "+
                     $"sky={RidgeTactics.Sky(RidgeTactics.Phase(view.Config,view.Tick))} quality={QualitySettings.names[QualitySettings.GetQualityLevel()]}");
                 var camera=ridge.CameraPath;
-                var grove=map.Grove(0,map.GroveCount-1);
-                var quay=StageShore(map);
+                RequireStage(view.PublicAudience,"public Watch survey for landmark checks");
+                var (grove,quay)=SurveyShots.Route(map);
                 int guardId=0;
                 Time.captureDeltaTime=1f/Duel.Rate;
                 using var log=new StreamWriter(Path.Combine(folder,"frames.csv"));
@@ -546,15 +840,9 @@ namespace Crossing
                     // full maps. Empty local views confer no evidence.
                     var highland=i is 0 or 144 or 204 or 330 or 390 or 462 or 540 ?
                         ridge.Valley.InspectHighland(lens,view!) : null;
-                    LateUpdate();
-                    foreach (var c in cameras)
-                    {
-                        if (!c.enabled || !c.targetTexture) continue;
-                        request.destination=c.targetTexture;
-                        RenderPipeline.SubmitRenderRequest(c,request);
-                    }
-                    RequireStage(rendered==i+1 && lens.targetTexture==surface && ridge.AppliedQuality &&
-                        RidgeOutput.Observed && RidgeOutput.Width>0 && RidgeOutput.Height>0,"main camera submission");
+                    Render();
+                    if (i==144) StageSubject(view.Layout,lens,"woodland",grove,i);
+                    if (i==204) StageSubject(view.Layout,lens,"shore",quay,i);
                     if (i==330 || i==540) StageOverview(lens,map);
                     if(highland!=null)
                     {
@@ -578,17 +866,7 @@ namespace Crossing
                     var p=lens.transform.position;
                     var q=lens.transform.rotation;
                     log.WriteLine(FormattableString.Invariant($"{i},{match.Tick},{match.Applied},{p.x:R},{p.y:R},{p.z:R},{q.x:R},{q.y:R},{q.z:R},{q.w:R},{lens.fieldOfView:R},{camera.Distance:R},{RidgeOutput.Scale:R},{RidgeOutput.Width},{RidgeOutput.Height}"));
-                    if (i%2==0)
-                    {
-                        var display=ViewRig.DisplayCopy(surface);
-                        try
-                        {
-                            var image=ViewRig.ReadDisplay(display);
-                            try { File.WriteAllBytes(Path.Combine(folder,$"menu-{i:D3}.png"),image.EncodeToPNG()); }
-                            finally { Destroy(image); }
-                        }
-                        finally { RenderTexture.ReleaseTemporary(display); }
-                    }
+                    if (i%2==0) Still($"menu-{i:D3}");
                     yield return null;
                 }
                 Debug.Log($"Stage highland sampled={highlandViews} mainCrownViews={highlandHits} overviewCrownViews={highlandOverviews} pixels=unknown");
@@ -600,7 +878,9 @@ namespace Crossing
                     recording.EndTick==match.Tick && recording.InputCount==match.Applied,
                     "live menu recording");
                 File.WriteAllBytes(Path.Combine(folder,"menu.rcm"),recording.Encode());
-                Debug.Log($"Stage menu complete frames={rendered} tick={match.Tick} applied={match.Applied} replay={recording.FinalFingerprint}");
+                Leave();
+                RequireStage(watch==null && audienceCapture==null && CurrentSheet()==Sheet.Lobby,"Watch return");
+                Debug.Log($"Stage menu complete frames={rendered} tick={recording.EndTick} applied={recording.InputCount} replay={recording.FinalFingerprint} lobby=True");
             }
             finally
             {
@@ -609,14 +889,37 @@ namespace Crossing
                 lens.targetTexture=null;
                 surface.Release();
                 Destroy(surface);
-                Leave();
+                ui.LayoutOnly=false;
+                if (watch!=null || session!=null) Leave();
             }
+        }
+
+        // The scripted save/refusal smoke checks a real Guard shot against
+        // observed woodland. Opposing actors start far apart. SIGHT_SHOT
+        // exercises their first contact and IMPACT_PILOT checks actor damage.
+        private static (int Site,int X,int Y) StageGuardSite(DuelView start,int guard)
+        {
+            var map=start.Layout;
+            int offset=start.Config.Reach(Hull.Patrol)/2;
+            for (int id=0;id<RidgeFeature.Fixed;id++)
+            {
+                if (!RidgeFeature.Exists(map,id) || RidgeFeature.Relay(id)) continue;
+                var box=map.Cover(RidgeFeature.Bank(id),id%RidgeFeature.PerBank);
+                for (int sign=1;sign>=-1;sign-=2)
+                    for (int axis=0;axis<2;axis++)
+                    {
+                        int x=box.X+(axis==0 ? sign*(box.Width+offset) : 0);
+                        int y=box.Y+(axis==1 ? sign*(box.Depth+offset) : 0);
+                        if (RidgeHomestead.CanPlaceCrew(start,guard,x,y)) return (id,x,y);
+                    }
+            }
+            throw new InvalidDataException("No legal Guard station beside woodland.");
         }
 
         private IEnumerator StageMatch()
         {
             RequireStage(localSettings.OrdinarySession && library!=null && library.List().Length==0,"clean defaults");
-            const int seed=68231;
+            const int seed=905595137;
             RequireStage(RidgeMap.TryRollBoard(seed,false,adminNext.CoverCount,null,out var survey) && board==null,"board");
             menuDraws=new[]{seed};
             repeatDraws=true;
@@ -633,36 +936,37 @@ namespace Crossing
                 start.Config.Digest==RidgeConfig.Standard.Digest && start.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
                 start.Layout.FreePlacement && start.Layout.Blueprint()==survey.Blueprint(),"ordinary AI match");
             var hq=RidgeHomestead.FoundingHQ(start,0) ?? throw new InvalidDataException("Missing HQ");
-            var lead=start.Units.Single(c=>c.Kind==Hull.Lead);
+            var guard=start.Units.First(c=>c.Kind==Hull.Patrol && c.Seat==start.Seat);
             RequireStage(RidgeHomestead.Survey(start,hq.X,hq.Y,hq.Heading).Allowed &&
                 start.Units.Where(c=>RidgeStats.Mobile(c.Kind)).All(c=>RidgeHomestead.CanPlaceCrew(start,c.Id,c.X,c.Y)),
                 "initial deployment");
-            // The helper must reject overlap before it advances the clock.
-            var invalid=new Directive(Maneuver.FoundHome,lead.Id,hq.X,hq.Y,flags:OrderFlags.Exact);
+            // Deliberate negative host control, isolated from the legal
+            // station search. No orders probe the opposing homeland.
+            var home=start.Layout.Pad(RidgeLayout.Candidate(1,0));
+            RequireStage(!RidgeHomestead.CanPlaceCrew(start,guard.Id,home.X,home.Y) &&
+                !RidgeHomestead.CanPlaceCrew(start,guard.Id,hq.X,hq.Y),"blocked Guard placements");
+            var invalid=new Directive(Maneuver.FoundHome,guard.Id,hq.X,hq.Y,flags:OrderFlags.Exact);
             foreach (var step in StageOrder(invalid,RidgeOrderStage.Refused)) yield return step;
-            RequireStage(view is {Tick:0,Plan:0} && view.Units.Any(c=>c.Id==lead.Id && c.X==lead.X && c.Y==lead.Y),
+            RequireStage(view is {Tick:0,Plan:0} && view.Units.Any(c=>c.Id==guard.Id && c.X==guard.X && c.Y==guard.Y),
                 "invalid deployment advanced");
-            // Post one ordinary guard at each public starting seam. The AI's actual draw stays private.
-            var guards=start.Units.Where(c=>c.Kind==Hull.Patrol).ToArray();
-            for (int i=0;i<RidgeMap.StartsPerBank;i++)
-            {
-                int node=RidgeLayout.HomeNode(RidgeLayout.Candidate(1,i));
-                var p=start.Layout.PickupAt(node,RidgeLayout.SlotCount/2);
-                int x=p.X+start.Config.Reach(Hull.Patrol)/2;
-                RequireStage(RidgeHomestead.CanPlaceCrew(view!,guards[i].Id,x,p.Y),"guard site");
-                var order=new Directive(Maneuver.FoundHome,guards[i].Id,x,p.Y,flags:OrderFlags.Exact);
-                foreach (var step in StageOrder(order)) yield return step;
-            }
+            var post=StageGuardSite(view!,guard.Id);
+            var place=new Directive(Maneuver.FoundHome,guard.Id,post.X,post.Y,flags:OrderFlags.Exact);
+            foreach (var step in StageOrder(place)) yield return step;
             foreach (var step in StageOrder(new Directive(Maneuver.Commit,1))) yield return step;
             while (view is {Tick:0,DeploymentConflict:false}) yield return null;
             RequireStage(view is {Tick:>0,Plan:1},"deployment conflict");
             const int reserve=RidgeStanding.ReserveStep;
             foreach (var step in StageOrder(new Directive(Maneuver.Reserve,0,reserve))) yield return step;
-            while (stageDamage==0 || view!.Tick<=start.Config.ThinkTicks)
-            {
-                if (view==null || view.Winner>=0) throw new InvalidDataException("Match ended before combat");
-                yield return null;
-            }
+            var gun=view!.Units.Single(c=>c.Id==guard.Id);
+            var shot=new Directive(Maneuver.ClearSite,gun.Id,post.Site);
+            RequireStage(gun.X==post.X && gun.Y==post.Y && TacticalValid(view,gun,shot),
+                "Guard does not see or cannot fire on woodland");
+            int before=view.Features[post.Site].Health;
+            foreach (var step in StageOrder(shot)) yield return step;
+            while (view is {Winner:<0} && (view.Tick<=start.Config.ThinkTicks ||
+                !view.Features[post.Site].Seen || view.Features[post.Site].Health>=before)) yield return null;
+            RequireStage(view is {Winner:<0},"match ended before woodland hit");
+            int after=view!.Features[post.Site].Health;
             foreach (var step in StageOrder(new Directive(Maneuver.Pause,1))) yield return step;
             while (view is {Paused:false}) yield return null;
             RequireStage(CanSaveMatch && view?.KeepAlloy==reserve,"accepted command");
@@ -676,6 +980,10 @@ namespace Crossing
             var entry=Highlighted!;
             var archive=library!.Read(entry.Id);
             archive.Verify();
+            var fired=Enumerable.Range(0,archive.InputCount).Select(archive.Input).Single(i=>
+                i.Seat==0 && i.Order.Action==Maneuver.ClearSite && i.Order.Unit==gun.Id);
+            RequireStage(fired.Accepted && fired.Tick>0 && fired.Origin==InputOrigin.Player &&
+                fired.Order.X==post.Site && before>after && after>=0,"recorded Guard shot");
             RequireStage(!archive.Staged && archive.StartTick==0 && archive.EndTick==tick &&
                 Enumerable.Range(0,archive.InputCount).Select(archive.Input).Any(input=>
                     input.Seat==1 && input.Tick>0 && input.Origin==InputOrigin.Decision && input.Accepted),"AI progression");
@@ -685,7 +993,7 @@ namespace Crossing
                 RequireStage(session!=null,"reload "+message);
                 yield return null;
             }
-            RequireStage(view.Paused && view.Tick==tick && view.KeepAlloy==reserve && view.Layout.Code==survey.Code,
+            RequireStage(view.Paused && view.Tick==tick && view.KeepAlloy==reserve && view.Layout.SameSurvey(survey),
                 "saved position");
             // Deliberately invalid. The helper must reject the title.
             // Its response can arrive after the last poll of this session.
@@ -730,12 +1038,17 @@ namespace Crossing
                 "late issue outcome in replacement view");
             writingReplay=Task.FromResult((false,"private replay detail"));
             Leave();
-            while (retiring!=null) yield return null;
+            // This replay write already completed. Retire it on the same
+            // update instead of rebuilding the lobby survey to poll it.
+            RequireStage(retiring is { IsCompletedSuccessfully:true },"immediate replay write retirement");
+            FinishRetiring();
             ShowWriteWarning();
-            RequireStage(session==null && watch==null && !LibraryBusy && ShowingWriteWarning &&
+            RequireStage(retiring==null && CurrentSheet()==Sheet.Lobby &&
+                session==null && watch==null && !LibraryBusy && ShowingWriteWarning &&
                 pendingWarning==null && message==SeveralWrites,"closed replay and capture coalescing");
             Debug.Log($"Stage smoke IL2CPP {SystemInfo.graphicsDeviceType} {SystemInfo.renderingThreadingMode} "+
-                $"seed={seed} board={survey.Code} invalid=refused tick={tick} damage={stageDamage} "+
+                $"seed={seed} board={survey.Code} stamp={survey.SurveyStamp:X16} invalid=refused tick={tick} "+
+                $"guard={gun.Id} woodland={post.Site} health={before}->{after} "+
                 $"inputs={archive.InputCount} replay={archive.FinalFingerprint} retired={retiredHosts} "+
                 "save=confirmed refusal=reported reads=revoked closed=combined");
         }

@@ -55,8 +55,12 @@ namespace Crossing
             var clock = Path.Combine(root, "staged-clock");
             Scenario.Run("staged clock", () =>
             {
-                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:RidgeMap.Reference);
+                var drawn = RidgeMap.Generate(seed);
+                Require(RidgeMap.TryBlueprint(drawn.Blueprint(), out var chart) &&
+                    chart.SameSurvey(drawn) && chart.SourceSeed == null, "Imported survey lost geometry or inferred a seed.");
+                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey:chart);
                 using var capture = Scenario.Record(game, seed:seed);
+                Require(game.SourceSeed == null && capture.SourceSeed == seed, "Recorder relabeled an imported survey.");
                 Ready(game);
                 using (new Scenario.Edit(game))
                 {
@@ -195,8 +199,10 @@ namespace Crossing
 
         private static void Regress(string root)
         {
-            // Exercise actual nested Checks.Suite assertions. Deliberately
-            // obstruct only successful retention, leaving failure evidence writable.
+            // Block only successful retention, leaving failure evidence writable.
+            // This registered test has two distinct histories and a short replay.
+            // Keep the independent map and traffic sweeps in BOARD_LIBRARY.
+            const string suite = "RULE_PREREQUISITES";
             string blocked = DirectoryFor(Path.Combine(root, "blocked"));
             Save(Path.Combine(blocked, "simulator"), Array.Empty<byte>());
             Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", blocked);
@@ -207,8 +213,8 @@ namespace Crossing
             {
                 Console.SetError(errors);
                 Environment.SetEnvironmentVariable("CROSSING_RIDGE_FOCUS", "1");
-                try { Checks.Suite("BOARD_LIBRARY"); throw new Exception("Expected blocked recording."); }
-                catch (AggregateException e) when (e.InnerExceptions[0].Data["ScenarioFolder"] is string folder)
+                try { Checks.Suite(suite); throw new Exception("Expected blocked recording."); }
+                catch (IOException e) when (e.Data["ScenarioFolder"] is string folder)
                 { bundle = folder; }
             }
             finally { Console.SetError(stderr); }
@@ -218,8 +224,9 @@ namespace Crossing
             Require(Environment.GetEnvironmentVariable("CROSSING_RIDGE_FOCUS") == "1" &&
                 !doc.RootElement.GetProperty("controls").GetProperty("flags").EnumerateArray()
                     .Any(f => f.GetString() == "CROSSING_RIDGE_FOCUS"), "Inherited a stale suite selector or lost the caller's flag.");
-            Require(doc.RootElement.GetProperty("suite").GetString() == "BOARD_LIBRARY" &&
-                doc.RootElement.GetProperty("name").GetString() == "BoardLibraryChecks" &&
+            Require(doc.RootElement.GetProperty("suite").GetString() == suite &&
+                doc.RootElement.GetProperty("name").GetString() == suite &&
+                doc.RootElement.GetProperty("matches").GetInt32() == 2 &&
                 doc.RootElement.GetProperty("controls").GetProperty("flags").EnumerateArray().Select(flag => flag.GetString())
                     .Take(2).SequenceEqual(new[] { "CROSSING_FULL_RIDGE", "CROSSING_COAST_SWEEP" }), "Lost suite or launch flags.");
             Environment.SetEnvironmentVariable("CROSSING_RECORD_SNAPSHOT", "7");
@@ -252,9 +259,9 @@ namespace Crossing
             try
             {
                 Console.SetError(errors);
-                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace("BOARD_LIBRARY", "NETWORK")));
-                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace("BOARD_LIBRARY", "BOARD_LIBRARY;false")));
-                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace("BOARD_LIBRARY", "TACTICS")));
+                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace(suite, "NETWORK")));
+                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace(suite, suite + ";false")));
+                Reject("case.json", System.Text.Encoding.UTF8.GetBytes(File.ReadAllText(original).Replace(suite, "TACTICS")));
                 Reject("failure.json", new byte[] { 123, 125 });
                 Reject(Path.Combine("related-1", "history.rcm"), Read(Path.Combine(copy, "history.rcm")));
                 Require(Run(bundle, bundle) == 2 && !Directory.Exists(Path.Combine(bundle, "regressions")), "Wrote into original bundle.");

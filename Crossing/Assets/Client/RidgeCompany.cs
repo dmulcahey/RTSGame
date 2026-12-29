@@ -218,6 +218,7 @@ namespace Crossing
         internal int InspectionFrame { get; set; }
         internal Action? BeforeMirrorSchedule { set => projection.BeforeMirrorSchedule = value; }
         internal int ReusedPoses => projection.ReusedPoses;
+        internal (int Before,int Now) MotionStorage => main.MotionStorage;
         internal Bounds WorldSweep(int index) => projection.WorldBounds(index);
         internal Vector4 PresentedDeck(int index) => instances[index].Deck;
         internal RidgeCompany(Action<RenderParams,Mesh,int> inspect,bool auditRows=true) : this()
@@ -424,6 +425,7 @@ namespace Crossing
                 // across all bodies, including the indirect draws.
                 PrepareMetal();
                 projection.Complete();
+                main.ReserveMotion(projection.Count);
                 trays?.Publish(poses,rows.Current,projection.Count);
                 GroupViews();
                 if (metal != null && metal.Active && !metal.Submit(this))
@@ -841,6 +843,10 @@ namespace Crossing
             internal Camera Lens => lens;
             internal bool Vectors => history != null;
             internal float PreviousTime => history?.PreviousTime ?? 0;
+            internal void ReserveMotion(int count) => history?.Reserve(count);
+#if UNITY_EDITOR
+            internal (int Before,int Now) MotionStorage => history?.Storage ?? default;
+#endif
 
             internal RenderParams Parameters(Material paint,ShadowCastingMode shadows) =>
                 new RenderParams(paint)
@@ -1057,7 +1063,10 @@ namespace Crossing
                     }
                 }
 
-                private Frame[] before = new Frame[Capacity], now = new Frame[Capacity];
+                private Frame[] before = Array.Empty<Frame>(), now = Array.Empty<Frame>();
+#if UNITY_EDITOR
+                internal (int Before,int Now) Storage => (before.Length,now.Length);
+#endif
                 private RidgeMetalHistory.MotionFrames frames;
                 internal float PreviousTime { get; private set; }
                 private bool continuous;
@@ -1069,6 +1078,16 @@ namespace Crossing
                     (before,now) = (now,before);
                     // All primary records share one previous clock, including CPU ramp and fallback draws.
                     PreviousTime = continuous ? time : 0;
+                }
+
+                // Both CPU and Metal write the current slot by source index.
+                // Grow only the destination before either path writes. A survivor
+                // can still refer to the prior tail after the roster contracts.
+                internal void Reserve(int count)
+                {
+                    if ((uint)count > Capacity) throw new ArgumentOutOfRangeException(nameof(count));
+                    if (count > now.Length)
+                        now = new Frame[Math.Min(Capacity,Math.Max(count,checked(now.Length * 2)))];
                 }
 
                 internal Frame Record(int index,in Walker walker,Mesh hull,float weight,Vector4 pads,bool shared)

@@ -210,7 +210,7 @@ namespace Crossing
     {
         // Independent archive and packet oracle. The old fit digest is only
         // an invalid control. A stale payload has the same width as today's.
-        private const int FittedAimRevision=2;
+        private const int FittedAimRevision=3;
         private const string LaunchGeometry="73e907a47130865906b68a7c39a5ae8b9b0f384cd2bc7b09c7f7a3aadbc4ebc4";
         private static int GeometryOffset(ReadOnlySpan<byte> bytes)
         {
@@ -681,8 +681,8 @@ namespace Crossing
             Console.WriteLine("PASS condition save, mismatched geometry refusal, staged same-tick condition, Full and hidden seat");
         }
 
-        // A discarded clearance-only aim must never pass as a fitted shot.
-        private const int ClearanceAimRevision=1;
+        // A shot aimed beyond its 3D lifetime must never pass as a current launch.
+        private const int PreviousAimRevision=FittedAimRevision-1;
 
         // Quiet legal orders expose metadata drift even before any Patrol
         // shoots. Keep this with the archive reader when launch fields change.
@@ -759,9 +759,15 @@ namespace Crossing
             RejectRecording(()=>note.Bind(fast.Window(0,0,0,0),"wrong"),"issue bound to a different speed");
             var window=usual.Window(0,0,0,0);
             int revision=note.aimRevision;
-            note.aimRevision=ClearanceAimRevision;
+            note.aimRevision=PreviousAimRevision;
             RejectRecording(()=>note.Bind(window,"stale"),"stale aim issue with current recording");
             note.aimRevision=revision;
+            // Keep the short code unchanged while altering both halves of
+            // the full generated survey stamp by the same amount.
+            ulong stamp=quiet.CheckpointSurvey.SurveyStamp;
+            note.surveyStamp=(stamp^0x0000000100000001UL).ToString("X16");
+            RejectRecording(()=>note.Bind(window,"stale"),"different issue survey with matching short code");
+            note.surveyStamp=stamp.ToString("X16");
             note.Bind(window,"right");
             Require(note.boardVersion==RidgeMap.Version && note.aimRevision==RidgeMountGeometry.AimRevision &&
                 note.guardSpeedMmPerSecond==speed.Initial && note.patrolGeometry==fit,
@@ -800,7 +806,7 @@ namespace Crossing
             }
             var current=end.SaveState();
             Require(Duel.RestoreState(current).SaveState().SequenceEqual(current),"Current projectile checkpoint changed");
-            foreach(int invalid in new[]{ClearanceAimRevision,RidgeMountGeometry.AimRevision+1})
+            foreach(int invalid in new[]{PreviousAimRevision,RidgeMountGeometry.AimRevision+1})
             {
                 var altered=(byte[])current.Clone();
                 ChangeRevision(altered,invalid);
@@ -819,7 +825,7 @@ namespace Crossing
             Require(last>0,"Missing later projectile checkpoint");
             var old=match.Marks[last];
             var stale=old.State!.ToArray();
-            ChangeRevision(stale,ClearanceAimRevision);
+            ChangeRevision(stale,PreviousAimRevision);
             match.Marks[last]=new MatchMark(old.Tick,old.Applied,MatchRecording.Fingerprint(stale),stale);
             RejectRecording(()=>RecordedMatch.Decode(match.Encode()),"Obsolete aim checkpoint in current history");
             var alternate=coast.Marks.Single(m=>m.Tick==old.Tick && m.Applied==old.Applied && m.State!=null);

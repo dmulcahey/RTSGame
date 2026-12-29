@@ -540,6 +540,33 @@ namespace Crossing
             }
         }
 
+        // The survey is in millimetres, south positive. The local kit is
+        // in metres along X with a level wearing course at Y=0. Shear that
+        // plane onto the crossing grade, keeping thickness vertical and
+        // the rail posts plumb. Transform normals by the inverse transpose.
+        internal void SeatTributaryBay(int first, RidgeMap map, RidgeMap.TidalSpan deck, float start, float end)
+        {
+            int dx = deck.TX - deck.X, dz = deck.Y - deck.TY;
+            int x = System.Math.Sign(dx), z = System.Math.Sign(dz);
+            float run = System.Math.Abs(dx) + System.Math.Abs(dz);
+            float grade = (deck.EndHeight - deck.StartHeight) / run;
+            float width = deck.HalfWidth * .001f / ValleyWorks.SourceLane;
+            float scale = run * .00025f * (end-start);
+            for (int i = first; i < positions.Count; i++)
+            {
+                var p = positions[i];
+                float t = Mathf.LerpUnclamped(start,end,(p.x+2)*.25f);
+                float side = p.z * width;
+                positions[i] = new Vector3(
+                    (deck.X - RidgeLayout.OriginX + dx * t) * .001f - z * side,
+                    (deck.StartHeight + (deck.EndHeight - deck.StartHeight) * t) * .001f + p.y,
+                    (map.MainY - deck.Y + dz * t) * .001f + x * side);
+                var n = normals[i];
+                float along = n.x / scale - grade * n.y, across = n.z / width;
+                normals[i] = new Vector3(x * along - z * across, n.y, z * along + x * across).normalized;
+            }
+        }
+
         // The dipping slabs cross the dry terrace. If the two surfaces
         // quantize to one depth, replacing separate meshes can change the
         // winner even far from a dock. Keep the dry bearing last in one

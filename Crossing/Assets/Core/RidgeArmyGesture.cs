@@ -9,12 +9,12 @@ namespace Crossing
     // The connection owns the seat. No seat or authoritative state is encoded.
     public sealed class RidgeArmyGesture
     {
-        // Epoch, first sequence, group, revision, destination, bearing, spacing,
-        // footprint quarter turns, flags and membership count.
-        private const int Header=4*sizeof(int)+sizeof(long)+3*sizeof(byte)+3*sizeof(ushort);
-        internal const int JournalMembers=(ushort.MaxValue-Header)/sizeof(int);
-        public static int MaximumMembers => Math.Min(JournalMembers,
-            Math.Min(RidgeCapacity.Mobile,Math.Min(RidgeCapacity.Command.Orders,RidgeCapacity.Wire.Orders)));
+        // A negative format tag cannot be confused with a prior epoch or tick.
+        // The session journal prices membership in IDs, framing in bytes.
+        private const int Format=-2;
+        private const int Header=6*sizeof(int)+sizeof(long)+3*sizeof(byte)+2*sizeof(ushort);
+        public static int MaximumMembers => Math.Min(RidgeCapacity.Walkers,
+            Math.Min(RidgeCapacity.Command.Orders,RidgeCapacity.Wire.Orders));
 
         public readonly long FirstSequence;
         public readonly int Epoch,Group,Revision,X,Y,Heading,Spacing,Turns;
@@ -24,6 +24,7 @@ namespace Crossing
 
         private RidgeArmyGesture(BinaryReader reader)
         {
+            if (reader.ReadInt32()!=Format) throw new InvalidDataException("Unknown army gesture format.");
             Epoch=reader.ReadInt32();
             FirstSequence=reader.ReadInt64();
             Group=reader.ReadByte();
@@ -34,8 +35,8 @@ namespace Crossing
             Spacing=reader.ReadUInt16();
             Turns=reader.ReadByte();
             Flags=(OrderFlags)reader.ReadByte();
-            int count=reader.ReadUInt16();
-            if (count>MaximumMembers || reader.BaseStream.Length!=FrameLength(count) ||
+            int count=reader.ReadInt32();
+            if ((uint)count>MaximumMembers || reader.BaseStream.Length!=FrameLength(count) ||
                 Epoch<=0 || FirstSequence<=0 || Group>9 || Revision<=0 || Spacing==0 || Turns>3 ||
                 (Flags&OrderFlags.Exact)!=0 ||
                 !DirectiveCodec.RidgeFrame(new Directive(Maneuver.March,1,X,Y,Heading,Flags),false))
@@ -49,11 +50,10 @@ namespace Crossing
             Members=Array.AsReadOnly(ids);
         }
 
-        // Validate the framing width independently of today's roster cap.
-        internal static ushort FrameLength(int count)
+        internal static int FrameLength(int count)
         {
-            if ((uint)count>JournalMembers) throw new InvalidDataException("Army frame cannot fit the journal.");
-            return checked((ushort)(Header+count*sizeof(int)));
+            if ((uint)count>MaximumMembers) throw new InvalidDataException("Army frame exceeds the roster.");
+            return checked(Header+count*sizeof(int));
         }
 
         public static byte[] Encode(int epoch,long firstSequence,int group,int revision,
@@ -68,6 +68,7 @@ namespace Crossing
             Array.Sort(members);
             using var buffer=new MemoryStream(FrameLength(members.Length));
             using var writer=new BinaryWriter(buffer);
+            writer.Write(Format);
             writer.Write(epoch);
             writer.Write(firstSequence);
             writer.Write((byte)group);
@@ -78,7 +79,7 @@ namespace Crossing
             writer.Write((ushort)spacing);
             writer.Write((byte)turns);
             writer.Write((byte)flags);
-            writer.Write(checked((ushort)members.Length));
+            writer.Write(members.Length);
             foreach (int id in members) writer.Write(id);
             var frame=buffer.ToArray();
             if (!TryDecode(frame,out _)) throw new ArgumentException("Invalid army gesture.");
@@ -99,15 +100,18 @@ namespace Crossing
         public static void WriteJournal(BinaryWriter writer,int tick,byte[] frame)
         {
             if (tick<0 || !TryDecode(frame,out _)) throw new InvalidDataException("Invalid army journal entry.");
+            writer.Write(Format);
             writer.Write(tick);
-            writer.Write(checked((ushort)frame.Length));
+            writer.Write(frame.Length);
             writer.Write(frame);
         }
 
         public static (int Tick,byte[] Frame) ReadJournal(BinaryReader reader)
         {
-            int tick=reader.ReadInt32(),length=reader.ReadUInt16();
-            if (tick<0 || length<Header || length>FrameLength(MaximumMembers)) throw new InvalidDataException();
+            if (reader.ReadInt32()!=Format) throw new InvalidDataException("Unknown army journal format.");
+            int tick=reader.ReadInt32(),length=reader.ReadInt32();
+            if (tick<0 || length<Header || length>FrameLength(MaximumMembers) || (length-Header)%sizeof(int)!=0)
+                throw new InvalidDataException("Invalid army journal length or tick.");
             byte[] frame=reader.ReadBytes(length);
             if (frame.Length!=length || !TryDecode(frame,out _)) throw new InvalidDataException();
             return (tick,frame);
@@ -143,7 +147,7 @@ namespace Crossing
                     if (next<Plan.Assigned.Count && Plan.Assigned[next].Id==id)
                     {
                         var slot=Plan.Assigned[next++];
-                        steps[i]=(id,new Directive(Maneuver.March,id,slot.X,slot.Y,command.Heading,command.Flags),RidgeReason.None);
+                        steps[i]=(id,Plan.Route.Guide(new Directive(Maneuver.March,id,slot.X,slot.Y,command.Heading,command.Flags)),RidgeReason.None);
                     }
                     else steps[i]=(id,default,missing.Contains(id) ? RidgeReason.Position : RidgeReason.Unavailable);
                 }
@@ -199,7 +203,7 @@ namespace Crossing
                 return true;
             }
 
-            public Receipt? Receive(byte[] frame,int budget=RidgeCapacity.Mobile)
+            public Receipt? Receive(byte[] frame,int budget=RidgeCapacity.Walkers)
             {
                 if (budget<=0 || !TryDecode(frame,out var command) || command==null || command.Epoch!=Epoch) return null;
                 if (command.FirstSequence<=Through)
@@ -223,8 +227,8 @@ namespace Crossing
                 return Continue(budget);
             }
 
-            public Receipt? Continue(int budget=RidgeCapacity.Mobile) => Drain(budget,false);
-            public Receipt? Interrupt() => Drain(RidgeCapacity.Mobile,true);
+            public Receipt? Continue(int budget=RidgeCapacity.Walkers) => Drain(budget,false);
+            public Receipt? Interrupt() => Drain(RidgeCapacity.Walkers,true);
 
             private Receipt? Drain(int budget,bool interrupt)
             {

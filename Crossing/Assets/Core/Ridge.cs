@@ -71,7 +71,7 @@ namespace Crossing
                 // into the actor's inline goal. Keep lane composition and
                 // chassis alignment on their existing planning paths.
                 var map=PassagePlan(u,u.X,u.Y);
-                var leg=!RidgeConvoy.Large(u.Kind) && SingleLeg(map,CrossingDirection(u.X,x))
+                var leg=!RidgeConvoy.Large(u.Kind) && CrossingDirection(map,u.X,u.Y,x,y)==0
                     ? map.TurnLeg(u.Kind,u.X,u.Y,x,y,null,this)
                     : new Battlefield.Leg(FieldRoute(u,x,y,map));
                 if(leg.Direct is { } point) u.SetPreparedPath(stackalloc (int,int)[1] { point });
@@ -89,20 +89,7 @@ namespace Crossing
         {
             var kind=actor.Kind;
             if(Phase!=RidgePhase.Command) return RidgeConvoy.Fits(known,kind,x,y);
-            var batch=Navigation.Marches;
-            if(batch.PreparedFit(known,actor.Seat,kind,x,y) is bool prepared)
-            {
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-                batch.Work.PreparedFits++;
-#endif
-                return prepared;
-            }
-            bool clear=batch.Destination.Fits(known,kind,x,y,out bool reused);
-#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
-            if(reused) batch.Work.EndpointHits++;
-            else batch.Work.EndpointTests++;
-#endif
-            return clear;
+            return Navigation.Marches.DestinationFits(known,actor.Seat,kind,x,y);
         }
 
         // Hints can be missing, stale or refused. Only the normal command
@@ -112,10 +99,10 @@ namespace Crossing
         internal readonly ref struct MarchHints
         {
             private readonly ReadOnlySpan<Directive> planned;
-            private readonly ReadOnlySpan<MatchInput> issued;
+            private readonly MatchInputs issued;
             private readonly MarchPlan revised;
             internal MarchHints(ReadOnlySpan<Directive> rows) { planned=rows; issued=default; revised=default; }
-            internal MarchHints(ReadOnlySpan<MatchInput> rows) { issued=rows; planned=default; revised=default; }
+            internal MarchHints(MatchInputs rows) { issued=rows; planned=default; revised=default; }
             internal MarchHints(MarchPlan plan) { revised=plan; planned=default; issued=default; }
             internal int Length => !planned.IsEmpty ? planned.Length : !issued.IsEmpty ? issued.Length : revised.Count;
             internal Directive this[int index] => !planned.IsEmpty ? planned[index] :
@@ -124,7 +111,7 @@ namespace Crossing
 
         internal void BeginPreparedMarch(int seat,ReadOnlySpan<Directive> hints) =>
             Navigation.Marches.Begin(this,seat,new MarchHints(hints));
-        internal void BeginPreparedMarch(int seat,ReadOnlySpan<MatchInput> hints) =>
+        internal void BeginPreparedMarch(int seat,MatchInputs hints) =>
             Navigation.Marches.Begin(this,seat,new MarchHints(hints));
         internal void BeginPreparedMarch(int seat,MarchPlan plan)
         {
@@ -167,7 +154,7 @@ namespace Crossing
         // Only the issuer reads the completed cut, in original command order.
         internal sealed partial class RouteBatch
         {
-            internal RidgeConvoy.Endpoint Destination;
+            private RidgeConvoy.Endpoint destination;
             private enum Plan : byte { Pending, Serial, Joined }
             private struct Request
             {
@@ -760,18 +747,38 @@ namespace Crossing
                     foreach(var p in path) dst[k++]=p;
                 }
                 // A straight route need never have tested the point
-                // independently. In that case leave the answer unknown.
+                // independently. Wait for the first actual command.
                 rows[head].Endpoint=lane.GoalClear switch { true=>(sbyte)1,false=>(sbyte)-1,_=>(sbyte)0 };
             }
 
             // Only the point on this exact authorized layer is shared.
             // Install still validates the entire actor, path and warning cut.
-            internal bool? PreparedFit(RidgeMap known,int owner,Hull kind,int x,int y)
+            internal bool DestinationFits(RidgeMap known,int owner,Hull kind,int x,int y)
             {
-                if(!ready || owner!=seat || known!=layer ||
-                    !groups.TryGetValue((x,y,known.Scale.Wall(kind)),out int head)) return null;
-                int answer=requests[head].Endpoint;
-                return answer==0 ? null : answer>0;
+                int slot=-1;
+                if(ready && owner==seat && known==layer &&
+                    groups.TryGetValue((x,y,known.Scale.Wall(kind)),out int head) && requests[head].GroupSize>1)
+                {
+                    int answer=requests[head].Endpoint;
+                    if(answer!=0)
+                    {
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                        Work.PreparedFits++;
+#endif
+                        return answer>0;
+                    }
+                    slot=head;
+                }
+                // Direct scouts can interleave several destinations. Share the
+                // first real point check even if another command intervenes.
+                // Unused proposals never incur a speculative fit test.
+                bool clear=destination.Fits(known,kind,x,y,out bool reused);
+                if(slot>=0) requests[slot].Endpoint=clear ? (sbyte)1 : (sbyte)-1;
+#if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
+                if(reused) Work.EndpointHits++;
+                else Work.EndpointTests++;
+#endif
+                return clear;
             }
 
             internal void Begin(Duel game,int owner,MarchHints hints)
@@ -796,7 +803,7 @@ namespace Crossing
                     for(int i=0;i<hints.Length;i++)
                     {
                         var order=hints[i];
-                        if(order.Action!=Maneuver.March || (order.Flags&OrderFlags.Append)!=0 ||
+                        if(order.Action!=Maneuver.March || (order.Flags&(OrderFlags.Append|OrderFlags.Via))!=0 ||
                            !map.Contains(order.X,order.Y) || actors.ContainsKey(order.Unit)) continue;
                         var u=game.Find(order.Unit);
                         if(u==null || u.Seat!=owner || u.Health<=0 || u.Speed<=0 || !RidgeStats.Mobile(u.Kind) ||
@@ -804,7 +811,7 @@ namespace Crossing
                         // Keep the directional crossing planner and a worker's
                         // private warning exception on their original paths.
                         double sx=u.X,sy=u.Y;
-                        if(!map.FreePlacement && CrossingDirection(sx,order.X)!=0 ||
+                        if(CrossingDirection(map,sx,sy,order.X,order.Y)!=0 ||
                            (order.Flags&OrderFlags.Direct)==0 && game.PassagePlan(owner,sx,sy)!=map) continue;
                         var key=(order.X,order.Y,map.Scale.Wall(u.Kind));
                         bool found=groups.TryGetValue(key,out int prev);
@@ -880,10 +887,16 @@ namespace Crossing
             }
         }
 
-        private static int CrossingDirection(double sx,int x)
+        // Only the fixed-pad traffic convention reserves opposing lanes.
+        // Compare each endpoint to its own reach, including a meander that
+        // puts both approaches on the same side of the old reference axis.
+        private static int CrossingDirection(RidgeMap map,double sx,double sy,int x,int y)
         {
-            const int centre=RidgeLayout.OriginX,bank=RidgeLayout.Bank;
-            return sx<=centre-bank && x>=centre+bank ? 1 : sx>=centre+bank && x<=centre-bank ? -1 : 0;
+            if(map.FreePlacement) return 0;
+            double start=sx-map.MainCourse(Round(sy));
+            int end=x-map.MainCourse(y);
+            return start<=-RidgeLayout.Bank && end>=RidgeLayout.Bank ? 1 :
+                start>=RidgeLayout.Bank && end<=-RidgeLayout.Bank ? -1 : 0;
         }
 
         // Never direct a new trip into a known collapse warning. A unit already
@@ -911,38 +924,33 @@ namespace Crossing
             RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(this,map,u.Kind,u.X,u.Y,x,y,heading:TravelHeading(u)) :
                 FieldRoute(u.X, u.Y, x, y, map, u.Kind,this);
 
-        private static bool SingleLeg(RidgeMap map,int direction) => direction==0 || map.FreePlacement;
-
         // Price the same directional lanes from an intended pickup or a
         // producer door without moving the actor or replacing its orders.
         internal static Stack<(int X, int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map,
             Hull kind=Hull.Worker,Duel? game=null)
         {
-            const int centre = RidgeLayout.OriginX, bank = RidgeLayout.Bank;
-            const int laneEnd = bank - 3000;
-            int dir = CrossingDirection(sx,x);
-            if (SingleLeg(map,dir) || RidgeConvoy.Clear(map,kind,sx,sy,x,y))
+            int dir=CrossingDirection(map,sx,sy,x,y);
+            if(dir==0 || RidgeConvoy.Clear(map,kind,sx,sy,x,y))
                 return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
-            if (map.OpenMask == 0) return null;
-            int entry = centre - dir * laneEnd, exit = centre + dir * laneEnd;
-            double Cost(int lane)
+            if(map.OpenMask==0) return null;
+            double best=double.PositiveInfinity;
+            int lane=0,entry=0,exit=0;
+            int wall=map.Scale.Wall(kind);
+            uint choices=(uint)map.OpenMask;
+            while(choices!=0)
             {
-                double a = sx - entry, b = sy - lane;
-                double c = x - exit, d = y - lane;
-                return Math.Sqrt(a * a + b * b) + Math.Sqrt(c * c + d * d);
-            }
-            double best = double.PositiveInfinity;
-            int lane = 0;
-            for (int i = 0; i < map.SpanCount; i++)
-            {
-                if (!map.Open(i)) continue;
-                int wall = map.Scale.Wall(kind);
-                int shift = Math.Min(i == 0 ? 2400 : 1800, map.LaneClearance(i) - wall);
-                int candidate = map.SpanY(i) + dir * Math.Max(0,shift);
-                double cost = Cost(candidate);
-                if (cost >= best) continue;
-                best = cost;
-                lane = candidate;
+                int i=RidgeBits.TakeBit(ref choices);
+                int shift=Math.Min(i==0 ? 2400 : 1800,map.LaneClearance(i)-wall);
+                int candidate=map.SpanY(i)+dir*Math.Max(0,shift);
+                int centre=map.SpanX(i);
+                int reach=map.SpanHalfLength(i)-3000;
+                int a=centre-dir*reach,b=centre+dir*reach;
+                double cost=Battlefield.Length(sx-a,sy-candidate)+2*reach+Battlefield.Length(x-b,y-candidate);
+                if(cost>=best) continue;
+                best=cost;
+                lane=candidate;
+                entry=a;
+                exit=b;
             }
             var approach = RidgeConvoy.Plan(game,map,kind,sx,sy,entry,lane);
             var path = RidgeConvoy.Plan(game,map,kind,exit,lane,x,y);
@@ -1350,11 +1358,12 @@ namespace Crossing
             }
         }
 
+        private const int TrafficX=8000, TrafficY=13000;
         private void Parked(Unit u,double sx,double sy,CandidateGrid? grid,List<(int L,int T,int R,int B)> boxes)
         {
             bool sea=RidgeStats.Marine(u.Kind);
-            int dx=sea ? layout.Marine.Separation*2 : 8000;
-            int dy=sea ? dx : 13000;
+            int dx=sea ? layout.Marine.Separation*2 : TrafficX;
+            int dy=sea ? dx : TrafficY;
             Span<uint> rows=grid==null ? default : grid.Selection();
             grid?.Detours(rows,this,u,dx,dy);
             // Detours only use parked field actors. Decode the complete
@@ -1374,6 +1383,49 @@ namespace Crossing
             }
         }
 
+        // Rejoin a known route just beyond parked actors. A route to the far
+        // goal can go around an inlet when a short turn around a neighbour
+        // is all that changed. Retain the original suffix and crossing choice.
+        private bool RejoinPastTraffic(Unit u,RidgeMap map,double x,double y,
+            List<(int L,int T,int R,int B)> boxes)
+        {
+            if (boxes.Count==0 || u.Path is not { Count: >1 } route) return false;
+            bool Free(double ax,double ay,double bx,double by)
+            {
+                foreach (var box in boxes)
+                {
+                    double enter=0,leave=1;
+                    if (Battlefield.Clip(ax,bx-ax,box.L,box.R,ref enter,ref leave) &&
+                        Battlefield.Clip(ay,by-ay,box.T,box.B,ref enter,ref leave)) return false;
+                }
+                return true;
+            }
+            bool Open(double ax,double ay,double bx,double by) =>
+                Free(ax,ay,bx,by) && map.TurnClear(u.Kind,ax,ay,bx,by);
+            var front=route.Peek();
+            if (Free(x,y,front.X,front.Y)) return false;
+            int skip=0;
+            foreach (var p in route)
+            {
+                if (skip!=0 && Free(p.X,p.Y,p.X,p.Y))
+                {
+                    // Include the join for the threat check, then leave it in
+                    // place on the original stack. Never cut a corner on trust.
+                    var leg=new Stack<(int X,int Y)>();
+                    leg.Push(p);
+                    if (!Open(x,y,p.X,p.Y) && !Battlefield.RejoinTrail(map,x,y,p,Open,leg)) return false;
+                    if (!Committed(u) && !SafeTrip(u,leg)) return false;
+                    var steps=leg.ToArray();
+                    for (int j=0;j<skip;j++) route.Pop();
+                    for (int j=steps.Length-2;j>=0;j--) route.Push(steps[j]);
+                    return true;
+                }
+                if (Math.Abs(p.X-x)>TrafficX || Math.Abs(p.Y-y)>TrafficY) break;
+                skip++;
+            }
+            return false;
+        }
+
         private bool Detour(Unit u, Unit? trappedBy = null)
         {
             if (u.Retry > Tick) return false;
@@ -1391,15 +1443,18 @@ namespace Crossing
                 exit = LeaveSquare(u, trappedBy);
             double sx = exit.HasValue ? exit.Value.X : u.X;
             double sy = exit.HasValue ? exit.Value.Y : u.Y;
-            var path=PlanDetour(u,sx,sy);
-            if (path == null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
-            if (exit.HasValue) path.Push(exit.Value);
-            u.SetPath(path);
+            var path=PlanDetour(u,sx,sy,!exit.HasValue,out bool rejoined);
+            if (!rejoined)
+            {
+                if (path==null) return RouteResult(u,RidgeRouteSignal.RetryFailed,false);
+                if (exit.HasValue) path.Push(exit.Value);
+                u.SetPath(path);
+            }
             u.Turn = u.AvoidId = 0;
             return RouteResult(u,RidgeRouteSignal.RetryPlanned,true);
         }
 
-        private Stack<(int X,int Y)>? PlanDetour(Unit u,double sx,double sy)
+        private Stack<(int X,int Y)>? PlanDetour(Unit u,double sx,double sy,bool repair,out bool rejoined)
         {
             var grid=candidates?.Ready(this,RidgePhase.Travel)==true ? candidates : null;
             using var lease=new DetourScratch(this);
@@ -1415,6 +1470,9 @@ namespace Crossing
             }
 #endif
             bool sea=RidgeStats.Marine(u.Kind);
+            rejoined=repair && !sea && !RidgeConvoy.Large(u.Kind) && !NorthernJob(u) &&
+                RejoinPastTraffic(u,PassagePlan(u,sx,sy),sx,sy,boxes);
+            if (rejoined) return null;
             return sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes,this) :
                 u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
                     Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?
@@ -1455,22 +1513,24 @@ namespace Crossing
             {
                 u.AvoidId = other.Id;
                 u.Turn = nx * vy - ny * vx > 0 ? 1 : -1;
-                if (!RidgeStats.Marine(u.Kind) && Waiting(other) && Math.Abs(nx) > .001 &&
-                    Math.Abs(other.X - RidgeLayout.OriginX) < RidgeLayout.Bank)
+                if (!RidgeStats.Marine(u.Kind) && Waiting(other) && Math.Abs(nx) > .001)
                 {
-                    // A parked vehicle next to a rail can only be passed on
-                    // its open side. Decide before turning into the pinch.
-                    var known = TravelFor(u.Seat);
-                    double Centre(int index) => known.FreePlacement ? known.SpanYAt(index,other.X) : known.SpanY(index);
-                    int span = 0;
-                    for (int i = 1; i < layout.SpanCount; i++)
-                        if ((!known.FreePlacement || known.Open(i)) &&
-                            Math.Abs(other.Y - Centre(i)) < Math.Abs(other.Y - Centre(span)))
-                            span = i;
-                    double lane = Centre(span);
-                    int room = known.LaneClearance(span) - Gap(u, other);
-                    if (other.Y - lane < -room) u.Turn = Math.Sign(nx);
-                    else if (other.Y - lane > room) u.Turn = -Math.Sign(nx);
+                    // Choose a rail only when the parked vehicle actually
+                    // occupies one of this seat's known deck corridors.
+                    var known=TravelFor(u.Seat);
+                    uint decks=(uint)known.BuiltMask;
+                    while(decks!=0)
+                    {
+                        int i=RidgeBits.TakeBit(ref decks);
+                        if(Math.Abs(other.X-known.SpanX(i))>=known.SpanHalfLength(i)) continue;
+                        double side=other.Y-known.SpanYAt(i,other.X);
+                        int width=known.LaneClearance(i);
+                        if(Math.Abs(side)>width) continue;
+                        int room=width-Gap(u,other);
+                        if(side < -room) u.Turn=Math.Sign(nx);
+                        else if(side > room) u.Turn=-Math.Sign(nx);
+                        break;
+                    }
                 }
             }
             bool yieldEarly=!Waiting(other) && u.Stalled<Rate/2;
@@ -2152,6 +2212,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                     watchActivity?.Mark(u.Key,Participation.Movement);
 #endif
+                    if(!sea) RecordEngine(u);
                     if(sea && RidgeFleet.Slip(CurrentPassages,mx,my,out var slip))
                     {
                         bool forward=slip.Along(mx,my)>slip.Along(x,y) && slip.Along(slip.X+u.FaceX,slip.Y+u.FaceY)>0;

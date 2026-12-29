@@ -240,7 +240,15 @@ namespace Crossing
             var boxes=new List<(int L,int T,int R,int B)>();
             var edges=new List<ShoreEdge>();
             var stone=new List<(int,int,int,int)>();
-            int Roll(int lane,int min,int max)=>draw(640+lane,min,max);
+            // Bedding ties have a shared address with the render survey.
+            // The other stations follow the actual exposed divide. Long
+            // sections at different elevations break on different joints.
+            var heights=map.ReliefSurface.Headland;
+            int bedWest=heights(-SideStart*3/4,map.NorthEnd/3);
+            int bedEast=heights(SideStart*2/3,map.NorthEnd*2/3);
+            int fracture=1+(bedWest/2900+bedEast/1800)%48;
+            int Roll(int lane,int min,int max)=>
+                draw(640+lane+(lane<4000 ? 0 : fracture*32000000),min,max);
 
             // The land and sea use the same surveyed shoreline chords.
             var contours=new List<ShoreCut>();
@@ -327,7 +335,11 @@ namespace Crossing
                     // Leave the shared corner tie unmodified.
                     bool north=h<0;
                     int shift=Roll(key+54,2600,7400);
-                    int reach=Math.Min(north ? Roll(key+56,5300,36800) : 23800,Math.Max(0,run-22500)/3);
+                    // An oblique cape can carry hundreds of metres of
+                    // shore through a few chart rows. Measure the weathered
+                    // frontage on the actual chord, not its row projection.
+                    int chord=(int)Math.Sqrt((long)run*run+(long)climb*climb);
+                    int reach=Math.Min(Roll(key+56,12400,49300),Math.Max(0,chord-9700)/3);
                     int slip=Roll(key+55,0,100)==0 ? -reach : reach;
                     if(north)
                     {
@@ -381,14 +393,16 @@ namespace Crossing
                     while(s>=next)
                     {
                         begin=next;
-                        int ramp=Roll(keyRock++,9200,26300);
-                        int scarp=Roll(keyRock++,2700,7300);
+                        // One broken outcrop can occupy the length of several
+                        // worn tooth beds. Vary both the wash and wall angles.
+                        int ramp=Roll(keyRock++,8100,48700);
+                        int scarp=Roll(keyRock++,2900,11800);
                         bool lee=Roll(keyRock++,0,100)==0;
                         tip=begin+(lee ? ramp : scarp);
                         lip=tip+Roll(keyRock++,1700,6200);
                         heel=lip+(lee ? scarp : ramp);
-                        next=heel+Roll(keyRock++,3500,19700);
-                        thrust=Roll(keyRock++,4300,11200);
+                        next=heel+Roll(keyRock++,2400,32600);
+                        thrust=Roll(keyRock++,1800,Math.Min(15400,2700+(ramp+scarp)/3));
                     }
                     if(s>=heel)return 0;
                     if(s<tip)return Blend(0,thrust,RollOver(s,begin,tip));
@@ -516,11 +530,11 @@ namespace Crossing
             // survives there. A cross-strike end can die back before the
             // estuary, while a long ridge screens the river on both banks.
             const int inlet=208000;
-            int promontory=Along(shelter,Roll(inlet,1000,3900));
+            int promontory=Math.Max(137000,Along(shelter,Roll(inlet,1200,3960)));
             int leeward=Along(1-shelter,Roll(inlet+1,400,3450));
             int drift=(int)(10000*Math.Abs(map.Geology.East));
             int exposure=Roll(inlet+5,3400,10000);
-            int sweep=RollOver(drift*exposure/10000,500,8600);
+            int sweep=RollOver((drift*exposure/10000+Roll(inlet+6,1200,9800))/2,1100,8000);
             int prow=Blend(promontory*2/3,-leeward,sweep);
             int haven=Roll(inlet+2,67900,125000);
             int neck=haven+Roll(inlet+3,13400,25300);
@@ -582,9 +596,17 @@ namespace Crossing
                     int join=RollOver(f,root,10000);
                     // Keep both envelopes of each chord disjoint. A point
                     // tip shares a dry vertex with its first full section.
-                    int floor=Math.Clamp(back,1100,7350);
-                    int crown=Math.Clamp(rise,floor+1650,10000);
-                    int inner=Blend(Math.Max(Height(floor),tie+pitch),tie,join);
+                    // A constant minimum breadth clipped long beds into
+                    // straight inlets. Erode both envelopes against their
+                    // own strike and curl the protected face around a cove.
+                    int wear=Rib(f,arch,2490,1080);
+                    int bendBack=Rib(f,ravine,1830,3230);
+                    int wash=Blend(350,1600,wear)+Blend(0,1270,bendBack);
+                    int floor=Math.Clamp(back/2+wash+Blend(0,1140,wear)+Roll(sample+3,-350,390),530,6590);
+                    int crown=Math.Clamp((rise*3+6800+body/7)/4+Roll(sample+4,-300,260),
+                        floor+1270,10000-Blend(110,1580,wear));
+                    int scour=Blend(0,13900,bendBack)+Blend(0,12700,wear);
+                    int inner=Blend(Math.Max(Height(floor),tie+pitch+scour),tie,join);
                     int outer=Blend(Height(crown),top,join);
                     if(!last)
                     {
@@ -665,12 +687,15 @@ namespace Crossing
                 int fall=innerScarp ? shoulder : wall;
                 int span=innerScarp ? first : 10000-last;
                 int point=Blend(0,span,shear);
-                int steps=Math.Max(14,(map.WatershedMargin-turn)/40600);
+                int blade=Roll(key+103,1440,3770);
+                int heel=Roll(key+104,6300,8600);
+                int trough=Blend(blade,heel,Roll(key+105,3100,7010));
+                int steps=Math.Max(14,(SideStart-turn)/28300);
                 for(int i=1;i<steps;i++)
                 {
                     int sample=key+200+4*i;
                     int f=(10000*i+Roll(sample,-1750,1750))/steps;
-                    int station=Blend(turn,map.WatershedMargin,f);
+                    int station=Blend(turn,SideStart,f);
                     if(station>SideStart-19000)break;
                     int east=X(station)-OriginX;
                     int near=BedStrength(east,SouthY-ShelfTop+43000);
@@ -694,6 +719,17 @@ namespace Crossing
                     int bias=bed-split+Roll(sample+2,-18500,18500);
                     int end=Math.Min(RollOver(f,0,920),RollOver(SideStart-station,0,147000));
                     int crest=Blend(Blend(outside,datum,RollOver(SideStart-station,0,147000)),coast+bias,end);
+                    // The headland branches at its drowned saddle. A
+                    // resistant bedslope holds one long cape, with a shorter
+                    // oblique finger sheltered on the leeward flank.
+                    int hook=Rib(skew,blade,innerScarp ? 1730 : 3140,2110);
+                    int ridge=Rib(skew,heel,2470,innerScarp ? 3130 : 1430);
+                    int pointHeight=Blend(86000,257000,rock);
+                    int ledges=Math.Max(Blend(0,attached ? pointHeight : 236000,hook),
+                        Blend(0,attached ? 251000 : pointHeight,ridge));
+                    int hollow=Rib(skew,trough,trough-blade,heel-trough);
+                    int shoulderHeight=Blend(38000+ledges,26000+bed/3,hollow);
+                    crest=Blend(crest,shoulderHeight,Blend(0,6800,end));
                     if(crest<beach)crest=beach+(beach-crest)/3;
                     // When the fold meets the deep sounding, the exposed
                     // end turns back along strike. Preserve the varying
@@ -707,7 +743,7 @@ namespace Crossing
 
             // The orientation of the flanking headland follows the dip
             // of the outer range, independently of the estuary current.
-            int returnBank=map.Geology.North<0 ? 0 : 1;
+            int returnBank=bedWest+17000*map.Geology.North<bedEast ? 0 : 1;
             void ReturnProfile(int bank,int start,Action<int,int,int,int,int> strip)
             {
                 int key=182000+bank*5000;
@@ -720,7 +756,9 @@ namespace Crossing
                 // Exposed beds fan out beyond the northern turn. Flood the
                 // lowlands between them. One bank enters the basin obliquely,
                 // while the far one can lose an entire shoulder to the tide.
-                int heel=bank==shelter ? Roll(key+11,138000,259000) : Roll(key+11,445000,569000);
+                // A lee-side spur tapers through the south contact. The
+                // opposite ledge turns inland well before the last row.
+                int heel=bank==shelter ? Roll(key+11,62000,173000) : Roll(key+11,37000,97000);
                 void Ridge(int a,int b,int depth)
                 {
                     int startWidth=line[line.Count-1].Rise-SideStart;
@@ -745,75 +783,50 @@ namespace Crossing
                         }
                         return axis;
                     }
-                    // Only one shore receives the deep sound. The other
-                    // follows a displaced massif out to sea, intersected
-                    // by an oblique inlet on one of its sloping ends.
-                    bool sound=bank==returnBank;
-                    bool leading=bank==shelter;
-                    // Locate opposing saddles in chart space. A calved
-                    // headland can shorten one bank by half. Using that
-                    // shortened length on both sides aligned the cuts.
-                    bool near=sound==(map.Geology.East>0);
-                    int saddleY=Blend(ShelfTop,Bottom,near ? Roll(key+20,1140,3760) : Roll(key+20,6440,8490));
-                    int target=Math.Clamp((int)((long)(saddleY-a)*10000/(b-a)),2010,7990);
-                    int bay=Axis(target-650,target+650,false);
-                    int cape=!sound ? Axis(2740,7170,true) :
-                        bay<5000 ? Axis(6060,7810,true) : Axis(2260,3980,true);
-                    int fold=Roll(key+8,3320,5180);
-                    int tail=Roll(key+9,1710,3630);
-                    int cut=Roll(key+10,1360,2440);
-                    int low=Roll(key+13,62000,151000);
-                    int high=Roll(key+14,499000,567000);
-                    int dip=Roll(key+15,86000,203000);
-                    int basin=Roll(key+16,325000,476000);
-                    int shoulder=Roll(key+17,35000,121000);
-                    int bankEnd=leading ? 10000 : 0;
-                    int slip=Roll(key+18,1100,3300);
-                    int crown=Roll(key+19,490,1090),sill=Roll(key+21,870,1480);
-                    int steps=Math.Max(15,(b-a)/18200);
+                    // Follow tilted inliers across the entire flank.
+                    // Neither the cape nor the bay is tied to a chart edge.
+                    // A long nose flares toward one end of its own axis.
+                    // The second anticline reaches past a drowned valley.
+                    bool north=Strength(2400)+Roll(key+8,-2300,2100)>Strength(7500);
+                    int head=Axis(2230,2980,true);
+                    int tail=Axis(6440,7190,true);
+                    int throat=Math.Min(1940,(tail-head)*43/100);
+                    int low=Axis(head+throat,tail-throat,false);
+                    int crown=Roll(key+9,524000,577000);
+                    int finger=Roll(key+10,215000,449000);
+                    int gulf=Roll(key+13,24500,114000);
+                    // Each projecting massif ends in a broad shoulder
+                    // split by a lower bed. Fit the eroded shelves in the
+                    // local frame so neither long face is a straight ramp.
+                    int strike=Roll(key+14,2900,3850);
+                    int cross=Roll(key+15,4080,5200);
+                    int inlet=Roll(key+16,122000,208000);
+                    int promontory=Roll(key+17,24000,49000);
+                    int steps=Math.Max(20,(b-a)/13300);
                     int Core(int u)
                     {
+                        bool upper=u<low;
+                        int peak=upper ? head : tail;
+                        int summit=upper==north ? crown : finger;
+                        int edge=u<peak ? (upper ? 0 : low) : (upper ? low : 10000);
+                        int bed=edge==0 ? startWidth : edge==10000 ? depth : gulf;
+                        int f=(int)((long)(u-peak)*10000/(edge-peak));
                         int rock=Strength(u);
-                        if(!sound)
-                        {
-                            // No partner notch. The exposed ridge sweeps
-                            // out in two elliptical arcs, each pitched
-                            // from its actual tie to the common summit.
-                            int extent=u<cape ? cape : 10000-cape;
-                            int centre=10000*Math.Abs(u-cape)/extent;
-                            int arc=(int)Math.Sqrt(100000000-centre*centre);
-                            int shore=u<cape ? startWidth : depth;
-                            int summit=high+Blend(-57000,36000,rock);
-                            int face=Blend(shore,summit,arc);
-                            int bite=Blend(0,shoulder,Rib(u,bay,slip,tail));
-                            int slope=Blend(0,dip/3,Rib(u,10000-bay,tail,slip));
-                            return face-bite+slope;
-                        }
-                        int tilted=leading ? u : 10000-u;
-                        int eroded=Blend(basin+dip/2,basin-dip/2,tilted)+Blend(-28000,109000,rock);
-                        int spine=Rib(u,cape,cape<bay ? fold : tail,cape<bay ? tail : fold);
-                        // The end of a spur exposes a shoulder rather than
-                        // one sharp tip. The valley has its own tilted floor.
-                        spine=Math.Max(spine,Rib(u,cape+(leading ? -crown : crown),tail*2/3,tail));
-                        int crest=Blend(eroded,high+Blend(-27000,42000,rock),spine);
-                        int flank=leading ? tail : fold,run=leading ? fold : tail;
-                        int channel=RollOver(u,bay-sill-flank,bay-sill)*
-                            (10000-RollOver(u,bay+sill,bay+sill+run))/10000;
-                        int saddle=low+Blend(-48000,64000,rock)+Blend(-19000,57000,RollOver(u,bay-cut,bay+cut));
-                        int reach=Blend(crest,saddle,channel);
-                        // A subordinate bed returns at the open end of the
-                        // valley. Keep it tilted towards the fault, away
-                        // from the primary cape. Its side spur may survive
-                        // even where the lower face has been inundated.
-                        int point=Blend(bay,bankEnd,6300);
-                        reach+=Blend(0,shoulder,Rib(u,point,slip,slip/2));
-                        if(reach>openFlank)reach=openFlank-(reach-openFlank)/2;
-                        if(reach<19000)reach=19000+(19000-reach)/2;
-                        int entry=Math.Clamp(Math.Min(cape-crown,bay-sill),1250,3010);
-                        int end=Math.Clamp(10000-Math.Max(cape+crown,bay+sill),1380,2900);
-                        int onset=RollOver(u,0,entry);
-                        int off=RollOver(u,10000-end,10000);
-                        return Blend(Blend(startWidth,reach,onset),depth,off);
+                        bool lee=(edge==low)==upper;
+                        int point=lee ? strike : cross;
+                        // The projecting rim is wider than its neck. Round
+                        // the crown across strike and let each shoulder end
+                        // at a different angle along the eroded headwall.
+                        int radius=(int)Math.Sqrt(100000000-f*f);
+                        int flank=RollOver(f,0,10000);
+                        int projection=Blend(bed,summit,(radius+10000-flank)/2);
+                        int split=Rib(f,point,2560,2470);
+                        int arm=Rib(f,point+2260,1940,10000-point-2260);
+                        int bite=Blend(0,upper==north ? inlet : inlet/3,split);
+                        int rib=Blend(0,lee ? promontory/2 : promontory,arm);
+                        int strength=Blend(-27000,39000,rock);
+                        int tie=RollOver(Math.Min(u,10000-u),0,1120);
+                        return projection+Blend(0,strength+rib-bite,tie);
                     }
                     // The projecting ends of alternating beds break the
                     // long arc. Measure each at physical scale along the
@@ -823,7 +836,7 @@ namespace Crossing
                     {
                         int offset=0;
                         int span=b-a;
-                        int count=Math.Max(2,span/119000);
+                        int count=Math.Max(2,span/136000);
                         for(int i=0;i<count;i++)
                         {
                             int id=key+4200+i*5;
@@ -832,7 +845,7 @@ namespace Crossing
                             int rise=Roll(id+1,35800,126000),fall=Roll(id+2,32600,145000);
                             if(y<=x-rise || y>=x+fall)continue;
                             int tilt=Strength(u)+Roll(id+3,-2100,2400);
-                            int amplitude=Blend(-96400,86200,RollOver(tilt,400,7700));
+                            int amplitude=Blend(-78100,69300,RollOver(tilt,400,7700));
                             offset+=Blend(0,amplitude,Rib(y,x,rise,fall));
                         }
                         return Blend(0,offset,RollOver(Math.Min(y-a,b-y),0,103000));
@@ -862,14 +875,14 @@ namespace Crossing
                 // A high cross-strike face breaks straight into the
                 // ocean. A fold running along the return can survive as a
                 // hooked ridge with a recessed, sheltered channel.
-                int length=RollOver((int)(10000*Math.Abs(map.Geology.North)),2100,9300);
+                int length=RollOver(((int)(10000*Math.Abs(map.Geology.North))+Roll(key+25,2800,9900))/2,1300,8430);
                 if(bank!=returnBank || length<1000) Ridge(start,Bottom,heel);
                 else
                 {
                     // Flood a side valley behind the high outer rib.
                     // Let either end of that rib descend into the sound.
                     bool north=Roll(key+12,0,100)==0;
-                    int at=north ? Roll(key+1,1870,3970) : Roll(key+1,6060,7800);
+                    int at=north ? Roll(key+1,1850,4580) : Roll(key+1,5940,7670);
                     int foot=Blend(start,Bottom,at);
                     int far=north ? start : Bottom;
                     int tip=Blend(foot,far,Blend(3870,Roll(key+2,6400,9250),length));
@@ -966,10 +979,10 @@ namespace Crossing
                     for(int part=0;part<2;part++)
                     {
                         bool stack=part!=0;
-                        if(stack && (tip==0 || weather<5000))break;
+                        if(stack && (tip==0 || weather<2300))break;
                         int key=stream+200+part*1500;
                         int width=Snap(stack ? Roll(key,46000,114000) :
-                            bank==shelter ? Roll(key,176000,386000) : Roll(key,104000,281000));
+                            bank==shelter ? Roll(key,215000,445000) : Roll(key,81000,249000));
                         int thickness=stack ? Roll(key+1,33000,78000) : Roll(key+1,93000,197000);
                         int gap=Roll(key+2,passage,61000);
                         int anchor=0,offset=0,depth=0,best=int.MinValue;
@@ -1000,7 +1013,9 @@ namespace Crossing
                         int sections=Math.Clamp((width+9500)/19000,4,15);
                         int fork=Roll(key+90,200,(sections-2)*100)/100;
                         int keel=Roll(key+91,3100,6800);
-                        int tilt=along*Roll(key+92,1200,4900);
+                        int tilt=along*Roll(key+92,1800,5750);
+                        int apex=Roll(key+93,2700,7700);
+                        int arch=Roll(key+94,1320,3260);
                         int erosion=5500-42*weather/100;
                         int Core(int index)
                         {
@@ -1009,7 +1024,9 @@ namespace Crossing
                             // joined to the first substantial dry parcel.
                             index=Math.Clamp(index,1,sections-1);
                             int knot=keel+tilt*(2*index-sections)/(2*(sections-2));
-                            int chip=Roll(key+101+8*index,-800,800);
+                            int bend=Rib(10000*index/sections,apex,apex,10000-apex);
+                            knot+=along*Blend(-arch/2,arch/2,bend);
+                            int chip=Roll(key+101+8*index,-470,470);
                             return Math.Clamp(knot+chip,500,9500);
                         }
                         int bed=Core(0);
@@ -1306,12 +1323,113 @@ namespace Crossing
         private readonly CoastalRelief outer;
         internal int Maximum=>outer.Maximum;
 
+        // During opening selection only. A shallow alluvial gully can
+        // join a dry landing to the same catchment without moving a
+        // shoreline, removing trees or changing any vehicle clearance.
+        internal sealed class Fan
+        {
+            internal readonly ShoreSite Lip;
+            internal readonly (int X,int Y) Inland;
+            internal readonly List<(int Cell,int Before,int After)> Edits=new();
+            internal long Earthwork;
+            internal Fan(ShoreSite lip,(int X,int Y) inland)=>(Lip,Inland)=(lip,inland);
+        }
+        internal ReadOnlySpan<(int X,int Y,int Height)> Fans=>outer.Fans;
+        internal void InheritFans(RidgeCoast prior)=>outer.Inherit(prior.outer);
+        internal Fan? ProposeFan(ShoreSite lip,(int X,int Y) inland,int radius,int rise,long budget)=>
+            outer.Propose(this,lip,inland,radius,rise,budget);
+        internal void SetFan(Fan fan,bool apply)=>outer.SetFan(fan,apply);
+        internal void AcceptFan(Fan fan)=>outer.AcceptFan(fan);
+
         private sealed class CoastalRelief
         {
             private const int Pitch=RidgeMap.ReliefPitch, Range=42000;
             private readonly int left,top,columns,rows;
             private readonly int[] samples;
-            internal int Maximum { get; }
+            internal int Maximum { get; private set; }
+            internal (int X,int Y,int Height)[] Fans { get; private set; }=Array.Empty<(int,int,int)>();
+
+            // The foundation follows the existing fall line, keeping the
+            // original relief within the worker's unused grade margin. Only
+            // the narrow swale has a through grade. Its shoulders widen
+            // towards the sea and blend into the undisturbed deposits.
+            internal Fan? Propose(RidgeCoast chart,ShoreSite lip,(int X,int Y) inland,int radius,int rise,long budget)
+            {
+                var a=lip.Landing;
+                int dx=inland.X-a.X,dy=inland.Y-a.Y;
+                double length=Math.Sqrt((long)dx*dx+(long)dy*dy);
+                int low=At(a.X,a.Y),high=At(inland.X,inland.Y);
+                int slope=(int)Math.Ceiling(Math.Abs((long)high-low)*Pitch/length);
+                if(low<=Water || high<=Water || slope>=rise) return null;
+                // Four residuals bound the two orthogonal differences of
+                // either survey triangle including integer vertex rounding.
+                int noise=(rise-slope)/4;
+                int core=radius+2*Pitch,skirt=lip.Marine.LandingHalf;
+                int extent=core+2*skirt;
+                int l=Math.Max(0,(Math.Min(a.X,inland.X)-extent-left)/Pitch);
+                int r=Math.Min(columns-1,(Math.Max(a.X,inland.X)+extent-left)/Pitch);
+                int t=Math.Max(0,(Math.Min(a.Y,inland.Y)-extent-top)/Pitch);
+                int b=Math.Min(rows-1,(Math.Max(a.Y,inland.Y)+extent-top)/Pitch);
+                var result=new Fan(lip,inland);
+                for(int j=t;j<=b;j++)
+                for(int i=l;i<=r;i++)
+                {
+                    int x=left+i*Pitch,y=top+j*Pitch,cell=j*columns+i;
+                    int u=x-a.X,v=y-a.Y;
+                    double along=((long)u*dx+(long)v*dy)/length;
+                    double turn=Math.Clamp(along,0,length);
+                    double across=((long)u*dy-(long)v*dx)/length;
+                    double dist=Math.Sqrt(across*across+(along-turn)*(along-turn));
+                    double width=core+skirt*(1-turn/length);
+                    if(along>=length || dist>=width+skirt) continue;
+                    // Keep every triangle touching the water, the inland
+                    // tie, the edge of the chart and bedrock unchanged.
+                    if(y>=chart.ShelfTop-Pitch && Math.Abs(x-OriginX)<=chart.SideStart+Pitch ||
+                       !chart.Dry(x,y,Pitch,Pitch) || chart.RockRise(x,y)>0) continue;
+                    int before=samples[cell];
+                    int target=low+(int)Math.Round((high-low)*turn/length);
+                    int delta=Math.Clamp(before,target-noise,target+noise)-before;
+                    double blend=Math.Clamp((width+skirt-dist)/skirt,0,1);
+                    // Taper into the existing inland approach before its
+                    // first turn. Extending a bench beyond the join can
+                    // leave a usable ramp stranded on a detached shelf.
+                    blend*=Math.Min(1,(length-along)/core);
+                    int after=before+(int)Math.Round(delta*blend*blend*(3-2*blend));
+                    if(after==before) continue;
+                    if(after<=Water) return null;
+                    result.Earthwork+=Math.Abs((long)after-before);
+                    if(result.Earthwork>=budget) return null;
+                    result.Edits.Add((cell,before,after));
+                }
+                return result.Edits.Count==0 ? null : result;
+            }
+
+            internal void SetFan(Fan fan,bool apply)
+            {
+                foreach(var (i,before,after) in fan.Edits) samples[i]=apply ? after : before;
+            }
+
+            internal void AcceptFan(Fan fan)
+            {
+                var next=new (int,int,int)[Fans.Length+fan.Edits.Count];
+                Fans.CopyTo(next,0);
+                int count=Fans.Length;
+                foreach(var (i,_,after) in fan.Edits)
+                    next[count++]=(left+i%columns*Pitch,top+i/columns*Pitch,after);
+                Fans=next;
+                int peak=BankHeight;
+                foreach(int height in samples) peak=Math.Max(peak,height);
+                Maximum=peak;
+            }
+
+            internal void Inherit(CoastalRelief prior)
+            {
+                if(prior.Fans.Length==0) return;
+                foreach(var (x,y,height) in prior.Fans)
+                    samples[(y-top)/Pitch*columns+(x-left)/Pitch]=height;
+                Fans=prior.Fans;
+                Maximum=prior.Maximum;
+            }
 
             internal CoastalRelief(RidgeCoast chart,RidgeMap map,Func<int,int,int,int> roll)
             {

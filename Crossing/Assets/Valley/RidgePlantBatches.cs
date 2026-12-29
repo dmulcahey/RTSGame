@@ -158,7 +158,7 @@ namespace Crossing
         {
             VerifyShadows();
             if(!Fits(selected,reflected,limit))
-                throw new InvalidOperationException($"Plant routing refused before dispatch: selected={selected} rows={Work.Rows} batches={Work.Batches} indices={Work.Indices} casters={Work.CasterIndices}.");
+                throw new InvalidOperationException($"Plant routing refused before dispatch: selected={selected} rows={Work.Rows}/{limit.Rows} batches={Work.Batches}/{limit.Batches} indices={Work.Indices}/{limit.Indices} casters={Work.CasterIndices}/{limit.CasterIndices} colour={MainIndices}+{MirrorIndices}/{limit.FaceIndices} peak={limit.PeakIndices} crossShadow={CrossShadow} reflected={reflected}.");
         }
 
         internal string Report() =>
@@ -2269,8 +2269,11 @@ namespace Crossing
             private const long MapCasterTriangles=9L<<20;
             private const long CubeCasterIndices=3L*(2L<<20);
             private const long CommandTriangles=40L<<20;
+            // The confluence pan routes 69,494 poses including split shadows.
+            // Round the peaks up to blocks of 8K rows and 128 draws.
+            // ViewCapacity charges these same maxima against the GPU page budget.
             private static readonly PlantPass.Limit DetailLimit=new(
-                65536,768,3*CommandTriangles,3*CommandCasterTriangles,6*CommandTriangles,
+                72*1024,896,3*CommandTriangles,3*CommandCasterTriangles,6*CommandTriangles,
                 3*CommandTriangles,24*65536);
             private const long MapTriangles=48L<<20;
             private const long CubeTriangles=44L<<20;
@@ -2320,14 +2323,26 @@ namespace Crossing
             internal static bool ProbeBudgetKnown=>CubeLimit.Known && CubeLimit.CasterIndices>0;
             internal static bool BudgetsKnown=>DetailLimit.Known && MapLimit.Known;
 
-            // Ordinary cameras have no study digest. Charge the complete
-            // selection and its routed duplicate draws to the SAME measured
-            // profile. Never combine the map row cap and detail caster cap.
+            // A pan can see distant crowns while near trees cast shadows.
+            // Scale pose storage and draw counts by the caster load. Colour
+            // and shadow draws reuse the same mesh. Charge both against the
+            // full map index limit without shrinking it a second time just
+            // because a caster also needs a separate reflected draw. The
+            // device allocation, caster ceilings and cube budget stay fixed.
             private static PlantPass.Limit LiveCoverage(PlantPass pass,bool reflected)
             {
                 if(DetailLimit.Fits(pass) && pass.Routes.Fits(pass.Total.Rows,reflected,DetailLimit))
                     return DetailLimit;
-                return MapLimit;
+                long casters=Math.Max(pass.Total.CasterIndices,pass.Routes.Work.CasterIndices);
+                if(casters<=MapLimit.CasterIndices || casters>=DetailLimit.CasterIndices)
+                    return MapLimit;
+                long span=DetailLimit.CasterIndices-MapLimit.CasterIndices;
+                long room=DetailLimit.CasterIndices-casters;
+                long Blend(long detail,long map)=>checked(detail+(map-detail)*room/span);
+                return new PlantPass.Limit(
+                    Blend(DetailLimit.Rows,MapLimit.Rows),Blend(DetailLimit.Batches,MapLimit.Batches),
+                    MapLimit.Indices,casters,MapLimit.FaceIndices,MapLimit.PeakIndices,
+                    Math.Min(DetailLimit.Sites,MapLimit.Sites));
             }
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
@@ -2443,13 +2458,29 @@ namespace Crossing
                 pass.Reset(false);
                 pass.Total.Sites=pass.Total.Rows=pass.Routes.Main=DetailLimit.Rows;
                 pass.Routes.Work.Rows=pass.Total.Rows;
+                pass.Total.Batches=pass.Routes.Work.Batches=DetailLimit.Batches;
                 pass.Total.CasterIndices=pass.Routes.Work.CasterIndices=DetailLimit.CasterIndices;
                 pass.Total.Indices=pass.Routes.Work.Indices=DetailLimit.CasterIndices;
                 LiveCoverage(pass,false).Require(pass);
+                pass.Routes.Require(pass.Total.Rows,false,DetailLimit);
+                // A split caster adds a real second draw even when selection fits.
+                // A map profile cannot rescue a detail-only caster load.
+                pass.Routes.Work.Rows++;
+                pass.Routes.ShadowRows=pass.Routes.CrossShadow=1;
+                Reject(LiveCoverage(pass,true));
+                pass.Routes.Work.Rows--;
+                pass.Routes.ShadowRows=pass.Routes.CrossShadow=0;
+                pass.Routes.Work.Batches++;
+                Reject(LiveCoverage(pass,false));
+                pass.Routes.Work.Batches--;
+                pass.Total.Batches++;
+                Reject(DetailLimit);
+                pass.Total.Batches--;
                 pass.Total.Sites=pass.Total.Rows=pass.Routes.Main=DetailLimit.Rows+1;
                 pass.Routes.Work.Rows=pass.Total.Rows;
                 Reject(LiveCoverage(pass,false));
                 pass.Total.CasterIndices=pass.Routes.Work.CasterIndices=MapLimit.CasterIndices;
+                pass.Total.Sites=pass.Total.Rows=pass.Routes.Main=pass.Routes.Work.Rows=MapLimit.Rows;
                 var map=LiveCoverage(pass,false);
                 map.Require(pass);
                 pass.Routes.Require(pass.Total.Rows,false,map);
@@ -2459,6 +2490,49 @@ namespace Crossing
                 catch(InvalidOperationException) { refused=true; }
                 if(!refused || !ProbeBudgetKnown)
                     throw new InvalidOperationException("Mixed plant limits or unknown public budget.");
+                // A real pan on 9489DE7A fell between the two endpoint
+                // budgets. Neither endpoint alone can accept this set.
+                pass.Reset(false);
+                pass.Total.Sites=1198576;
+                pass.Total.Rows=pass.Routes.Main=pass.Routes.Work.Rows=76580;
+                pass.Total.Batches=pass.Routes.Work.Batches=375;
+                pass.Total.Indices=pass.Routes.Work.Indices=86608779;
+                pass.Total.CasterIndices=pass.Routes.Work.CasterIndices=33547110;
+                pass.Faces[0].Indices=pass.Routes.MainIndices=86608779;
+                pass.Faces[1].Indices=pass.Routes.MirrorIndices=85614924;
+                Reject(DetailLimit);
+                Reject(MapLimit);
+                var pan=LiveCoverage(pass,true);
+                pan.Require(pass);
+                pass.Routes.Require(pass.Total.Rows,true,pan);
+                if(pan.Rows<=DetailLimit.Rows || pan.Rows>=MapLimit.Rows ||
+                   pan.Indices>MapLimit.Indices || pan.CasterIndices>=DetailLimit.CasterIndices)
+                    throw new InvalidOperationException("Flyover escaped the combined work envelope.");
+                pass.Total.Sites=pass.Total.Rows=pass.Routes.Main=pass.Routes.Work.Rows=pan.Rows+1;
+                Reject(LiveCoverage(pass,true));
+                // ED7F44D5, command to overview. The pan routed 810 extra
+                // shadow rows. Reproduce the charged totals with a paired
+                // control partition and test the first excess triangle.
+                pass.Reset(false);
+                pass.Total.Sites=pass.Total.Rows=pass.Routes.Main=169704;
+                pass.Routes.Work.Rows=170514;
+                pass.Routes.CrossShadow=pass.Routes.ShadowRows=810;
+                pass.Routes.Work.Batches=1074;
+                pass.Total.Batches=1073;
+                pass.Routes.Work.Indices=145617081;
+                pass.Routes.Work.CasterIndices=50652570;
+                const long split=810L*3*1024;
+                pass.Routes.ShadowIndices=pass.Routes.OriginalShadowIndices=split;
+                pass.Total.Indices=pass.Routes.MainIndices=pass.Faces[0].Indices=pass.Routes.Work.Indices-split;
+                pass.Total.CasterIndices=pass.Routes.Work.CasterIndices-split;
+                var crossing=LiveCoverage(pass,true);
+                crossing.Require(pass);
+                pass.Routes.Require(pass.Total.Rows,true,crossing);
+                pass.Routes.Work.Indices=MapLimit.Indices;
+                pass.Routes.Require(pass.Total.Rows,true,crossing);
+                pass.Routes.Work.Indices+=3;
+                if(pass.Routes.Fits(pass.Total.Rows,true,LiveCoverage(pass,true)))
+                    throw new InvalidOperationException("Over-budget pan reached plant dispatch.");
                 var camera=RidgeField.PublicProbe(0);
                 var pose=new[]{camera.Origin};
                 int mask=RidgeField.SurveyMask;
@@ -2487,6 +2561,7 @@ namespace Crossing
                 // A covered cube may legitimately have empty faces.
                 if(BoundedProbe(pass)) throw new InvalidOperationException("Viewer counted as public faces.");
                 pass.Reset(true);
+                SurveyCrowns.Check();
                 long edge=CubeCasterIndices;
                 var tiers=new long[]{0,0,3,0,12};
                 if(MiddleThrough(tiers,0)!=0 || MiddleThrough(tiers,3)!=2 ||
@@ -2562,15 +2637,37 @@ namespace Crossing
                         level.Source.SurveySavings(level,field.selected,first,count,origins[0],edge,savings);
                 }
                 int through=MiddleThrough(savings,excess);
-                if(through==0) return; // Leave the original refusal intact.
+                SurveyCrowns? joins=null;
+                if(through==0)
+                {
+                    // Only a refused, lower-resolution public probe needs a
+                    // second choice. Never trade away a close branch or fit a
+                    // missing, private or differently posed half of a tree.
+                    if(edge>=RidgeField.PublicProbe(0).Edge) return;
+                    joins=new SurveyCrowns();
+                    long remaining=CubeCasterIndices;
+                    foreach(var (field,_) in pendingSurvey)
+                    {
+                        if(!Included(field,mask) || field.combinedCrowns || field.Loss!=0) continue;
+                        for(int part=0;part<2;part++)
+                        foreach(var (level,_,first,count) in field.batches)
+                            if(level.Source.Trunk==(part==1) &&
+                                !level.Source.OfferCrowns(joins,field,level,first,count,origins[0],edge,ref remaining))
+                                return;
+                    }
+                    joins.Savings(savings);
+                    through=MiddleThrough(savings,excess);
+                    if(through==0) return;
+                }
                 long before=pass.Total.CasterIndices;
                 pass.Reset(true);
                 foreach(var (field,_) in pendingSurvey)
                 {
                     if(!Included(field,mask)) continue;
-                    field.Prepare(origins[0],.5f,planes,1,origins,through);
+                    field.Prepare(origins[0],.5f,planes,1,origins,through,joins);
                     Inventory(pass,field,origins[0],null);
                 }
+                joins?.Verify(through);
                 for(int i=1;i<=through;i++) before-=savings[i];
                 if(before!=pass.Total.CasterIndices)
                     throw new InvalidOperationException("Public tree tier changed the caster set.");

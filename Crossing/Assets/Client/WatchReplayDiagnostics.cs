@@ -126,7 +126,7 @@ namespace Crossing
         private sealed class WatchStop
         {
             public string build = Application.buildGUID, name = "", sourceSha256 = "", finalFingerprint = "";
-            public string board = "", rules = "", camera = "", frameSha256 = "", pixelsSha256 = "";
+            public string board = "", surveyStamp = "", rules = "", camera = "", frameSha256 = "", pixelsSha256 = "";
             public int frame, pov, tick, first, applied, last, rendered, seats, rate = Duel.Rate;
             public bool paired;
             public float seconds, distance, pitch, yaw, fov;
@@ -192,7 +192,8 @@ namespace Crossing
             var lens = ridge.Lens;
             var stop = new WatchStop {
                 name = name, sourceSha256 = WatchDigest(data), finalFingerprint = archive.FinalFingerprint,
-                board = view.Layout.Code, rules = view.Config.Digest, camera = preset, frame = Time.frameCount,
+                board = view.Layout.Code, surveyStamp = view.Layout.SurveyStamp.ToString("X16",CultureInfo.InvariantCulture),
+                rules = view.Config.Digest, camera = preset, frame = Time.frameCount,
                 pov = watchPov, tick = player.Tick, first = player.FirstAtTick, applied = player.Applied,
                 seats = player.SeatCount, paired = player.Paired,
                 last = player.LastAtTick, rendered = rendered() - initial, seconds = ridge.UnitTime,

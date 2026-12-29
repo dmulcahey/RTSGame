@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
@@ -34,11 +35,30 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // One private wire receiver per game and seat. The first survey
+        // decodes cold. Later views send all map fields through the same
+        // decoder and compare the complete snapshot, including old events.
+        // A game leaving its fixture releases the receivers with it.
+        private static readonly ConditionalWeakTable<Duel,Dictionary<int,SeatReceiver>> permitStreams=new();
+
+        private static byte[] PermitPacket(Duel d,int seat,out DuelView decoded)
+        {
+            var seats=permitStreams.GetOrCreateValue(d);
+            if(!seats.TryGetValue(seat,out var receiver)) seats[seat]=receiver=new SeatReceiver();
+            return receiver.ReadSnapshot(d.View(seat),out decoded);
+        }
+
+        private static DuelView PermitView(Duel d,int seat)
+        {
+            PermitPacket(d,seat,out var report);
+            return report;
+        }
+
         // Exercise the panel's query on a decoded seat packet, then send the
         // original directive to the authority. The expected answer is independent.
         private static void CheckPermit(Duel d, int seat, Directive order, bool expected)
         {
-            var report = ShelterPacket(d, seat);
+            var report = PermitView(d, seat);
             bool preview = RidgeBridgePermit.Allows(report, order);
             bool accepted = d.Apply(seat, order);
             Require(preview == expected && accepted == expected,
@@ -65,7 +85,7 @@ namespace Crossing
         {
             foreach(bool compact in new[]{false,true})
             {
-                var survey=RidgeMap.Generate(compact ? 68231 : 615,compact);
+                var survey=RidgeMap.Generate(compact ? 615 : 68231,compact);
                 Require(RidgeMap.TryBlueprint(survey.Blueprint(),out var map) && map.SameSurvey(survey),
                     "Fixed deck survey changed on reload");
                 int cases=0;
@@ -76,23 +96,33 @@ namespace Crossing
                     int second=1-first;
                     var d=FreeStart(map);
                     d.CutBoth();
-                    int Add(int seat)=>d.SpanFixture(seat,Hull.Worker,i,seat==0?-RidgeMap.ApproachOffset:RidgeMap.ApproachOffset);
+                    int Add(int seat)=>StageBridgeWorker(d,seat,i);
                     int win=Add(first),lose=Add(second);
+                    // A far bank need not see the missing centre. No repair
+                    // can be ordered until a scout confirms the damage.
+                    if(i==RidgeMap.Upstream)
+                    foreach(int seat in new[]{first,second})
+                    {
+                        if(d.View(seat).Passages[i].LastSeen<0)
+                            CheckPermit(d,seat,new Directive(Maneuver.Engineer,seat==first?win:lose,i),false);
+                        int dx=(seat==0 ? -1 : 1)*(RidgeMap.GapHalf(i)+map.Scale.Service(Hull.Scout));
+                        TerrainStand(d,map,seat,Hull.Scout,map.SpanX(i)+dx,map.SpanY(i));
+                    }
                     int cost=first==0?60:80;
                     int other=first==0?80:60;
                     int ticks=first==0?60:30;
                     string label=$"{map.Code} span={i} first={first} reverse={reverse}";
                     void Send(int seat)=>CheckPermit(d,seat,new Directive(Maneuver.Engineer,seat==first?win:lose,i),true);
                     Send(reverse?second:first);
-                    var hidden=ShelterPacket(d,reverse?first:second);
+                    var hidden=PermitView(d,reverse?first:second);
                     Require(hidden.Passages[i].Builder==0 && hidden.Passages[i].Total==0 &&
                         hidden.Stock==1000,"Remote intent exposed "+label);
                     Send(reverse?first:second);
                     Require(Actor(d,first,win).PaidAlloy==cost && Actor(d,second,lose).PaidAlloy==other &&
                         d.View(first).Stock==1000-cost && d.View(second).Stock==1000-other,"Escrow "+label);
                     d.Step();
-                    var lead=ShelterPacket(d,first);
-                    var lost=ShelterPacket(d,second);
+                    var lead=PermitView(d,first);
+                    var lost=PermitView(d,second);
                     Require(lead.Passages[i].Builder==win && lead.Passages[i].Left==ticks-1 &&
                         lead.Stock==1000-cost && lost.Stock==1000 && !lost.Layout.Open(i) &&
                         Actor(d,second,lose).Standby==Standby.NoLane && Actor(d,second,lose).PaidAlloy==0,
@@ -105,8 +135,8 @@ namespace Crossing
                     Require(!d.View(first).Layout.Open(i) && d.View(first).Passages[i].Left==1 &&
                         d.View(second).Stock==1000,"Unexpected completion time or duplicate refund "+label);
                     d.Step();
-                    var a=ShelterPacket(d,first);
-                    var b=ShelterPacket(d,second);
+                    var a=PermitView(d,first);
+                    var b=PermitView(d,second);
                     Require(a.Layout.Open(i) && b.Layout.Open(i) && a.Stock==1000-cost && b.Stock==1000 &&
                         a.Passages[i].Builder==0 && b.Passages[i].Builder==0,"Final charge "+label);
                     cases++;
@@ -119,11 +149,22 @@ namespace Crossing
         {
             var map=RidgeMap.Generate(68231,false);
             const int N=RidgeMap.NorthSite,S=RidgeMap.SouthSite;
+            int step=RiverSettings().Speed(Hull.Worker,Side.Custodians)/Duel.Rate;
+            int low=PermitLanding(map,1,S,step);
+            var strip=map.BridgeBand(N);
+            int stand=map.Approach(N,0).X;
+            const int nearCrew=11600,farCrew=17000;
+            // Both timings must approach the same valid footing through
+            // clear terrain. A clear worker stand alone cannot prove this.
+            int y=strip.Min;
+            for(;y<=strip.Max;y+=step)
+                if(y!=map.SpanY(N) && map.CanBridge(N,y) &&
+                    map.TurnClear(Hull.Worker,OriginX-farCrew,y,stand,y)) break;
+            Require(y<=strip.Max,"Need a clear northern approach for both arrival times");
             foreach(bool near in new[]{false,true})
             foreach(bool cancel in new[]{false,true})
             {
-                int y=map.MainY-43347,low=map.MainY+14821;
-                int x=near?-11600:-17000;
+                int x=near?-nearCrew:-farCrew;
                 // Vary which faction would otherwise finish first.
                 var west=near?Side.Custodians:Side.FarShore;
                 var east=near?Side.FarShore:Side.Custodians;
@@ -166,7 +207,7 @@ namespace Crossing
                     Require(Actor(d,0,upper).PaidAlloy==price && d.View(0).Stock==1000-price,
                         "Grandfathered reservation released during travel");
                 Advance(d,260);
-                var old=ShelterPacket(d,0);
+                var old=PermitView(d,0);
                 var recent=d.View(1);
                 Require(old.Layout.Open(N)==!cancel && recent.Layout.Open(S)==cancel &&
                     old.Stock==(cancel?1000:1000-price) && recent.Stock==(cancel?1000-other:1000) &&
@@ -191,7 +232,7 @@ namespace Crossing
                     int enemy=d.SpanFixture(1-seat,Hull.Heavy,0,-sign*RidgeMap.ApproachOffset);
                     CheckPermit(d,seat,new Directive(Maneuver.Breach,gun,0),true);
                     d.StageBeyondBridge(eye,sign);
-                    var report=ShelterPacket(d,seat);
+                    var report=PermitView(d,seat);
                     Require(!RidgeVision.Current(report,OriginX,map.MainY) && !report.Passages[0].Seen &&
                         report.Units.Single(c=>c.Id==gun).Rounds==0 &&
                         report.Units.Single(c=>c.Id==gun).State==Work.Breach,"Expected empty gun outside all sight");
@@ -257,7 +298,7 @@ namespace Crossing
                 if (span == RidgeMap.NorthSite)
                 {
                     if (!map.CanBridge(span,y+SecondOrder) || !Fits(-home,LoadedLane) || !Fits(sign*NorthCrew) ||
-                        !Fits(-sign*NorthEye,0,Hull.Scout) || !Fits(-sign*NorthCrew,WatchLane,Hull.Scout) ||
+                        !Fits(-sign*NorthCrew,WatchLane,Hull.Scout) ||
                         !map.TurnClear(Hull.Worker,OriginX-sign*NorthCrew,y,OriginX-home,y)) continue;
                 }
                 else if (!Fits(-LowerCrew) || !Fits(-sign*SouthSpotter,WatchLane,Hull.Scout) ||
@@ -271,7 +312,7 @@ namespace Crossing
         {
             foreach (int seat in new[] { 0, 1 })
             {
-                var board = RidgeMap.Generate(68231, seat != 0);
+                var board = RidgeMap.Generate(seat==0 ? 68231 : 615, seat != 0);
                 int sign = seat == 0 ? -1 : 1, rival = 1 - seat;
                 int price = seat == 0 ? 120 : 150, ticks = seat == 0 ? 90 : 60;
                 const int outer = RidgeMap.NorthSite, low = RidgeMap.SouthSite;
@@ -287,7 +328,7 @@ namespace Crossing
                 int upper = Place(-NorthCrew, north), lower = Place(RidgeMap.ApproachOffset, south);
                 int loaded = Place(-RidgeMap.ApproachOffset, north + LoadedLane, true);
                 var ids = new HashSet<int> { lower, upper, loaded };
-                var v = ShelterPacket(d, seat);
+                var v = PermitView(d, seat);
                 var permit = RidgeBridgePermit.Preview(v, outer);
                 Require(permit.ChooseSite && permit.Alloy == price && permit.Ticks == ticks &&
                     permit.Select(v.Units, ids, out _)?.Id == upper &&
@@ -303,9 +344,10 @@ namespace Crossing
                 CheckPermit(d, seat, new Directive(Maneuver.SiteBridge, lower, low, south), false);
                 CheckPermit(d, seat, new Directive(Maneuver.SiteBridge, upper, outer, north + 1), false);
                 // Either outer button occupies only that single permit.
-                int middle = d.SpanFixture(seat, Hull.Worker, 2, sign * 14000);
+                var mid=board.Approach(2,seat);
+                int middle=TerrainStand(d,board,seat,Hull.Worker,mid.X,mid.Y);
                 CheckPermit(d, seat, new Directive(Maneuver.SiteBridge, middle, 2, board.SpanY(2)), true);
-                var both = ShelterPacket(d, seat);
+                var both = PermitView(d, seat);
                 Require(both.Passages[outer].Builder == upper && both.Passages[2].Builder == middle &&
                     both.Stock == 1000 - 2 * price, "The middle and outer jobs must remain independent");
                 Order(d, seat, Maneuver.Stop, middle);
@@ -355,7 +397,7 @@ namespace Crossing
                     CheckPermit(game, rival, distant, true);
                     game.Step();
                 }
-                bool EqualReports() => SeatPacket(built.View(rival)).SequenceEqual(SeatPacket(empty.View(rival)));
+                bool EqualReports() => PermitPacket(built,rival,out _).SequenceEqual(PermitPacket(empty,rival,out _));
                 Require(EqualReports(),
                     "Hidden construction affected a distant order or receipt before contact");
                 foreach (var game in new[] { built, empty })
@@ -372,7 +414,7 @@ namespace Crossing
                     "Competing permit disclosed before landing");
                 built.Step();
                 empty.Step();
-                var arrived = ShelterPacket(built, rival);
+                var arrived = PermitView(built, rival);
                 var held = arrived.Units.Single(u => u.Id == other);
                 Require(held.X == approach && held.Y == south && held.State == Work.Idle && held.PaidAlloy == 0 && arrived.Stock == 1000 &&
                     held.Standby == Standby.NoLane && RidgeBridgePermit.Preview(arrived, low).UnavailableAtBank(held) &&
@@ -381,7 +423,7 @@ namespace Crossing
                     empty.View(rival).Passages[low].Builder == other && empty.View(rival).Stock == 1000 - (rival == 0 ? 120 : 150),
                     "At contact only the unavailable job and its released reservation may differ");
                 Advance(built, Duel.Rate + 1);
-                var pending = ShelterPacket(built, rival);
+                var pending = PermitView(built, rival);
                 Require(pending.Stock == 1000 && !pending.Passages[outer].Built &&
                     RidgeBridgePermit.Preview(pending, low).UnavailableAtBank(pending.Units.Single(u => u.Id == other)),
                     "Idle owner lost the shore warning or gained the hidden footing");
@@ -390,7 +432,7 @@ namespace Crossing
                 built.SpanFixture(seat, Hull.Scout, outer, -sign * SouthSpotter, south - board.SpanY(outer) + WatchLane);
                 void NoPrivateReceipt()
                 {
-                    var observer = ShelterPacket(built, seat);
+                    var observer = PermitView(built, seat);
                     var visible = observer.Units.Single(u => u.Id == other);
                     Require(visible.Standby == Standby.Ready && visible.State == Work.Idle &&
                         visible.PaidAlloy == 0 && visible.Span == -1 && observer.Passages[outer].Builder == 0 &&
@@ -405,7 +447,7 @@ namespace Crossing
                     built.View(rival).Stock == 1000 && !built.View(rival).Passages[outer].Built,
                     "A repeat without new sight must reach the same physical check and refund");
                 built.SpanFixture(rival, Hull.Scout, outer, -sign * NorthCrew, north - board.SpanY(outer) + WatchLane);
-                var found = ShelterPacket(built, rival);
+                var found = PermitView(built, rival);
                 Require(found.Passages[outer].Seen && found.Layout.Open(outer) &&
                     found.Layout.SpanY(outer) == north && found.Passages[outer].Total == 0,
                     "Scouting should reveal only the finished obstruction to another build");
@@ -449,15 +491,15 @@ namespace Crossing
             Advance(d, 2);
             // Both real decoders must accept this tick, including the seat
             // that sees the opposing worker and knows a different footing.
-            var winner = ShelterPacket(d, seat);
-            var working = ShelterPacket(d, rival);
+            var winner = PermitView(d, seat);
+            var working = PermitView(d, rival);
             Require(winner.Units.Any(u => u.Id == a) && winner.Passages[outer].Open &&
                 winner.Layout.SpanY(outer) == north && winner.Passages[outer].Builder == 0 &&
                 !working.Passages[outer].Built && working.Passages[low].Builder == 0 &&
                 working.Units.Single(u=>u.Id==a).Standby==Standby.NoLane && working.Stock == 1000,
                 "Physical contention took a second payment or revealed the private proposal");
             d.Step();
-            var lost = ShelterPacket(d, rival);
+            var lost = PermitView(d, rival);
             Require(lost.Stock == 1000 && !lost.Passages[outer].Built && lost.Passages[low].Builder == 0 &&
                 lost.Units.Single(u => u.Id == a).Standby == Standby.NoLane,
                 "Released handoff changed on the next tick or exposed the opposing alignment");
@@ -475,7 +517,7 @@ namespace Crossing
             Advance(r, 55);
             int enRoute = r.SpanFixture(rival, Hull.Worker, outer, -sign * 15000, lower);
             CheckPermit(r, rival, new Directive(Maneuver.SiteBridge, enRoute, low, south), true);
-            var held = ShelterPacket(r, rival);
+            var held = PermitView(r, rival);
             Require(!held.Passages[outer].Built && held.Stock == 1000 - fee, "Hidden breach affected escrow");
             int now = r.Tick;
             if (rival == 0)
@@ -484,7 +526,7 @@ namespace Crossing
                 Order(r, rival, Maneuver.Tune, GridField("fog"), 0, 0);
             }
             else r.SpanFixture(rival, Hull.Scout, outer, -sign * NorthCrew, upper + WatchLane);
-            var revealed = ShelterPacket(r, rival);
+            var revealed = PermitView(r, rival);
             Require(revealed.Tick == now && revealed.Stock == 1000 && revealed.Passages[outer].Built &&
                 !revealed.Passages[outer].Open && revealed.Layout.SpanY(outer) == north &&
                 revealed.Passages[low].Builder == 0 && revealed.Units.Single(u => u.Id == enRoute).PaidAlloy == 0,
@@ -497,18 +539,19 @@ namespace Crossing
             var board = RidgeMap.Generate(68231, false);
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Standard, true, board, freePlacement:false);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Quote fixture readiness");
-            int id = d.SpanFixture(0, Hull.Worker, 2, -14000);
+            var stand=board.Approach(2,0);
+            int id=TerrainStand(d,board,0,Hull.Worker,stand.X,stand.Y);
             var order = new Directive(Maneuver.SiteBridge, id, 2, board.SpanY(2));
             d.Step();
             CheckPermit(d, 0, order, true);
             Order(d, 0, Maneuver.Tune, GridField("fs.newBridge"), 500, 0);
             Order(d, 0, Maneuver.Tune, GridField("fs.newBridgeTicks"), 300, 1);
             CheckPermit(d, 0, order, true);
-            var packet = ShelterPacket(d, 0);
+            var packet = PermitView(d, 0);
             Require(packet.Passages[2].Total == 720 && packet.Stock == 100,
                 "A repeated order must not reprice the reservation after a live edit");
             Order(d, 0, Maneuver.Stop, id);
-            var ready = ShelterPacket(d, 0);
+            var ready = PermitView(d, 0);
             var offer = RidgeBridgePermit.Preview(ready, 2);
             Require(ready.Stock == 220 && offer.Alloy == 500 && offer.Ticks == 300 &&
                 offer.Select(ready.Units, new HashSet<int> { id }, out bool unloaded) == null && unloaded,
@@ -528,7 +571,7 @@ namespace Crossing
         private static void OuterCommitments(int seat, RidgeMap m, int n, int s)
         {
             const int N=RidgeMap.NorthSite, S=RidgeMap.SouthSite;
-            int mid=m.MainY-12453, sign=seat==0?-1:1;
+            int mid=m.SpanY(2), sign=seat==0?-1:1;
             int cost=seat==0?120:150, ticks=seat==0?90:60;
             var d=FreeStart(m);
             var quiet=FreeStart(m);
@@ -545,27 +588,46 @@ namespace Crossing
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,crew.Spare,N,n+SecondOrder),false);
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,crew.South,S,s),true);
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,crew.Middle,2,mid),true);
-            var job=ShelterPacket(d,seat);
+            var job=PermitView(d,seat);
             Require(job.Stock==1000-3*cost && job.Passages[2].Builder==crew.Middle &&
                 job.Passages[N].Builder==crew.North && job.Passages[S].Builder==crew.South &&
                 RidgeBridgePermit.Preview(job,N).OuterCount==2 && job.Layout.OpenMask==3,
                 "Independent dispatch or simultaneous price changed");
             Advance(d,ticks-1); Advance(quiet,ticks-1);
-            var last=ShelterPacket(d,seat);
+            var last=PermitView(d,seat);
             Require(last.Layout.OpenMask==3 && last.Passages[N].Left==1 && last.Passages[S].Left==1 &&
-                SeatPacket(quiet.View(1-seat)).SequenceEqual(SeatPacket(d.View(1-seat))),
+                PermitPacket(quiet,1-seat,out _).SequenceEqual(PermitPacket(d,1-seat,out _)),
                 "Early crossing or private plans exposed");
             d.Step();quiet.Step();
-            var built=ShelterPacket(d,seat);
+            var built=PermitView(d,seat);
             Require(built.Stock==1000-3*cost && built.Layout.OpenMask==31 && built.Layout.BuiltMask==31 &&
                 built.Layout.SpanY(N)==n && built.Layout.SpanY(S)==s && built.Layout.SpanY(2)==mid &&
                 built.Layout.Blueprint()==m.Blueprint() && built.Layout.Code==m.Code &&
-                SeatPacket(quiet.View(1-seat)).SequenceEqual(SeatPacket(d.View(1-seat))),
+                PermitPacket(quiet,1-seat,out _).SequenceEqual(PermitPacket(d,1-seat,out _)),
                 "Sealing one deck shifted, exposed or overcharged another");
             foreach(var y in new[]{n,s,mid})
                 Require(built.Layout.Clear(OriginX-11000,y,OriginX+11000,y),"Missing opening "+y);
-            d.SpanFixture(1-seat,Hull.Scout,N,-sign*NorthEye,n-m.SpanY(N));
-            var seen=ShelterPacket(d,1-seat);
+            // These strips can now be closer than a scout's sight radius.
+            // Approach the upper deck from upstream, outside even elevated
+            // sight of the middle one, with a legal view of the nearer lip.
+            int radius=d.Config.Sight(Hull.Scout);
+            int limit=RidgeTactics.MaximumSight(d.Config,radius);
+            int lip=OriginX-sign*RidgeMap.GapHalf(N);
+            bool Placed()
+            {
+                for(int dy=Math.Max(0,limit-(mid-n)+1);dy<radius;dy+=RidgeMap.ReliefPitch)
+                for(int dx=NorthEye;dx<NorthEye+radius;dx+=RidgeMap.ReliefPitch)
+                {
+                    int x=OriginX-sign*dx,y=n-dy;
+                    if((long)(x-lip)*(x-lip)+(long)dy*dy>(long)radius*radius) break;
+                    if(!d.OpenProjectStand(Hull.Scout,x,y) || !built.Layout.FireLine(x,y,lip,n)) continue;
+                    d.SpanFixture(1-seat,Hull.Scout,N,x-OriginX,y-m.SpanY(N));
+                    return true;
+                }
+                return false;
+            }
+            Require(Placed(),$"No isolated view of the upper deck on {m.Code}");
+            var seen=PermitView(d,1-seat);
             Require(seen.Passages[N].Seen && seen.Layout.SpanY(N)==n &&
                 !seen.Passages[S].Built && !seen.Passages[2].Built && seen.Layout.OpenMask==(3|(1<<N)),
                 "Scouting the upper deck leaked other footings");
@@ -593,33 +655,33 @@ namespace Crossing
             var south=new Directive(Maneuver.SiteBridge,b,S,s);
             d.Step();
             CheckPermit(d,0,north,true);CheckPermit(d,0,south,false);
-            Require(RidgeBridgePermit.Preview(ShelterPacket(d,0),S).LimitReached,"Missing live permit warning");
+            Require(RidgeBridgePermit.Preview(PermitView(d,0),S).LimitReached,"Missing live permit warning");
             Order(d,0,Maneuver.Stop,a);
             CheckPermit(d,0,south,true);
             CheckPermit(d,0,north,false);
             Order(d,0,Maneuver.Tune,limit,2,0);
             CheckPermit(d,0,north,true);
             d.Step();
-            var pending=ShelterPacket(d,0);
+            var pending=PermitView(d,0);
             Require(pending.Stock==1000-2*price && pending.Passages[N].Left==ticks-1 &&
                 pending.Passages[S].Left==ticks && Actor(d,0,b).PaidAlloy==price,"Reservation and work were not distinct");
             Order(d,0,Maneuver.Pause,1);
             Order(d,0,Maneuver.Tune,limit,1,1);
             CheckPermit(d,0,south,true);
-            var edited=ShelterPacket(d,0);
+            var edited=PermitView(d,0);
             Require(edited.Tick==pending.Tick && edited.ConfigRevision==2 && edited.Config.OuterLimit==1 &&
                 edited.Stock==pending.Stock && edited.Passages[N].Left==ticks-1 && edited.Passages[S].Left==ticks &&
                 RidgeBridgePermit.Preview(edited,S).OuterCount==2,
                 "Limit edit changed a contract or rejected an exact retry");
             Order(d,0,Maneuver.Pause,0);
             Advance(d,ticks+25);
-            var both=ShelterPacket(d,0);
+            var both=PermitView(d,0);
             Require(both.Layout.Open(N) && both.Layout.Open(S) && both.Stock==1000-2*price,
                 "A lowering dropped an accepted field project");
             int gun=d.SpanFixture(0,Hull.Heavy,N,-11000,n-m.SpanY(N)+2100);
             Order(d,0,Maneuver.Breach,gun,N);
             Advance(d,55);
-            var cut=ShelterPacket(d,0);
+            var cut=PermitView(d,0);
             Require(!cut.Layout.Open(N) && cut.Layout.Open(S) && cut.Passages[N].Built &&
                 !cut.Layout.Clear(OriginX-11000,n,OriginX+11000,n) && cut.Layout.Clear(OriginX-11000,s,OriginX+11000,s) &&
                 RidgeBridgePermit.Preview(cut,S).OuterCount==2 && !RidgeBridgePermit.Preview(cut,N).LimitReached,
@@ -627,7 +689,7 @@ namespace Crossing
             CheckPermit(d,0,new Directive(Maneuver.SiteBridge,a,N,n+1),false);
             CheckPermit(d,0,new Directive(Maneuver.Engineer,a,N),true);
             Advance(d,ticks);
-            var restored=ShelterPacket(d,0);
+            var restored=PermitView(d,0);
             Require(restored.Layout.Open(N) && restored.Layout.SpanY(N)==n && restored.Layout.SpanY(S)==s &&
                 restored.Stock==1000-3*price && restored.Config.OuterLimit==1,"Repair after demotion failed");
             Console.WriteLine($"PASS {side} cap 1/2/1, released, active and in transit retained, northern gap blocked, repaired at {n}, southern live, stock {restored.Stock}");
@@ -640,11 +702,13 @@ namespace Crossing
             {
                 var d=FreeStart(m);
                 int y=span==RidgeMap.NorthSite ? north : south;
-                int worker=d.SpanFixture(seat,Hull.Worker,span,sign*RidgeMap.ApproachOffset,y-m.SpanY(span));
+                // Survey the hidden loss before the local crew arrives. A
+                // southern work face can have direct sight of the main span.
                 d.CutBoth();
                 d.Step();
-                var unobserved=ShelterPacket(d,seat);
-                Require(unobserved.Layout.OpenMask!=0,"Both lower gaps already observed");
+                var unobserved=PermitView(d,seat);
+                Require(unobserved.Passages[0].LastSeen<0 && unobserved.Layout.Open(0),
+                    "The local break must be unknown before reconnaissance");
                 var before=Duel.TrialOpponent();
                 before(unobserved,(bank,order)=>
                 {
@@ -652,9 +716,10 @@ namespace Crossing
                         "AI read an undiscovered closure");
                     return false;
                 });
+                int worker=TerrainStand(d,m,seat,Hull.Worker,m.Approach(span,seat).X,y);
                 for(int i=0;i<2;i++) d.SpanFixture(seat,Hull.Scout,i,sign*9000);
-                var packet=ShelterPacket(d,seat);
-                Require(packet.Layout.OpenMask==0,"Both lower gaps must be witnessed");
+                var packet=PermitView(d,seat);
+                Require(packet.Layout.OpenMask==0,"Both the local and the upstream gap must be witnessed");
                 int sent=0;
                 Duel.TrialOpponent()(packet,(bank,order)=>
                 {
@@ -666,11 +731,11 @@ namespace Crossing
                     sent++;
                     return true;
                 });
-                var job=ShelterPacket(d,seat).Passages[span];
+                var job=PermitView(d,seat).Passages[span];
                 Require(sent==1 && job.Builder==worker && job.Left==job.Total && job.Total>0,
                     $"AI permit missing or immediately replaced on bank {seat}, span {span}");
                 Advance(d,job.Total);
-                Require(ShelterPacket(d,seat).Layout.Open(span),"AI permit never opened");
+                Require(PermitView(d,seat).Layout.Open(span),"AI permit never opened");
             }
             Console.WriteLine($"PASS AI bank {seat}: unseen cuts ignored, both local alternatives quoted, dispatched and traversable after scouting");
         }
@@ -685,12 +750,12 @@ namespace Crossing
             CheckPermit(d,second,new Directive(Maneuver.SiteBridge,other,high,y),true);
             CheckPermit(d,first,new Directive(Maneuver.SiteBridge,winner,high,y),true);
             d.Step();
-            var loser=ShelterPacket(d,second);
+            var loser=PermitView(d,second);
             Require(loser.Stock==1000 && Actor(d,second,other).Standby==Standby.NoLane &&
                 loser.Passages[high].Builder!=other && d.View(first).Stock==(first==0?880:850),
                 "Same-tick handoff did not leave one charge and one rejected reservation");
             Advance(d,90);
-            var owner=ShelterPacket(d,first);
+            var owner=PermitView(d,first);
             Require(owner.Layout.Open(high) && owner.Layout.SpanY(high)==y && d.View(second).Stock==1000,
                 "Cross-bank contention duplicate or lost deck");
             Console.WriteLine($"PASS simultaneous north handoff {first}, one completed, other refunded once");

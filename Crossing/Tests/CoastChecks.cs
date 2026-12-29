@@ -78,6 +78,24 @@ namespace Crossing
             }
         }
 
+        // A working dock can have its centre stand blocked by timber.
+        // Check the centre independently whenever usable, and require
+        // real worker clearance even at an alternate face.
+        private static IEnumerable<(int X,int Y)> DockStations(RidgeMap map,ShoreSite p,RidgeSite lot)
+        {
+            var center=p.Service;
+            bool clear=!map.Blocked(center.X,center.Y) && map.Visible(center.X,center.Y,p.X,p.Y) &&
+                RidgeConvoy.Fits(map,Hull.Worker,center.X,center.Y);
+            foreach(var q in RidgeSiting.WorkFaces(map,lot))
+            {
+                if(!RidgeConvoy.Fits(map,Hull.Worker,q.X,q.Y)) continue;
+                Require(!clear || q==center,map.Code+" clear central dock stand omitted");
+                clear=false;
+                yield return q;
+            }
+            Require(!clear,map.Code+" no central work face on clear dock");
+        }
+
         private static void CoastBanks(RidgeMap m,RidgeCoast sea,int seat)
         {
             // Exercise actual usable anchors, including the normal, offset,
@@ -98,15 +116,17 @@ namespace Crossing
                     CoastSweep(sea,ship,m.Code);
                     landed=true;
                 }
-                if(docked || !sea.TryDock(p.X,p.Y,out var site) || m.Blocked(site.Service.X,site.Service.Y) ||
-                    !RidgeFleet.CanLaunch(m,site,seat) ||
-                    !m.Fits(RidgeSiting.Site(m,0,seat,Hull.Dock,site.X,site.Y,site.Heading))) continue;
+                if(docked || !sea.TryDock(p.X,p.Y,out var site) || !RidgeFleet.CanLaunch(m,site,seat)) continue;
+                var dock=RidgeSiting.Site(m,9001,seat,Hull.Dock,site.X,site.Y,site.Heading);
+                if(!m.Fits(dock)) continue;
+                var stands=DockStations(m,site,dock).Take(1).ToArray();
+                if(stands.Length==0) continue;
                 var off=site.At(1);
                 int reach=(int)Math.Ceiling(Math.Sqrt((off.X-p.X)*(off.X-p.X)+(off.Y-p.Y)*(off.Y-p.Y)));
                 Require(site.X==p.X && site.Y==p.Y && site.DX==p.DX && site.DY==p.DY &&
                     !sea.TryDock(off.X,off.Y,out _) && sea.TryDock(off.X,off.Y,out var snap,reach) &&
                     sea.TryDock(snap.X,snap.Y,out var exact,heading:snap.Heading) && snap.Service==exact.Service,m.Code+" dock changed a shore point");
-                var crew=site.Service; var berth=site.Berth; var exit=site.Exit;
+                var crew=stands[0]; var berth=site.Berth; var exit=site.Exit;
                 Require(!m.Blocked(crew.X,crew.Y) && !sea.Wet(crew.X,crew.Y) &&
                     sea.Clear(berth.X,berth.Y,exit.X,exit.Y) && m.Blocked(berth.X,berth.Y) &&
                     m.Grade(berth.X,berth.Y)==RidgeCoast.Water &&
@@ -114,7 +134,6 @@ namespace Crossing
                 CoastSweep(sea,berth,m.Code);
                 CoastSweep(sea,exit,m.Code);
                 var pier=site.Pier;
-                var dock=RidgeSiting.Site(m,9001,seat,Hull.Dock,site.X,site.Y,site.Heading);
                 var live=m.WithSites(new[]{dock});
                 var left=site.At(pier.BerthDistance,-pier.DockHalf-Clearance);
                 var right=site.At(pier.BerthDistance,pier.DockHalf+Clearance);

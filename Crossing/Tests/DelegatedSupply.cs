@@ -15,7 +15,7 @@ namespace Crossing
             // Keep the entire short haul witnessed while the unworked river stays
             // outside sight. The later public fog change must expose it to both crews.
             var cfg = Preset((GridField("startAlloy"),500), (GridField("Depot.ticks"),30),
-                (GridField("rareFronts"),1), (region,1), (GridField("rareRecovery"),100),
+                (GridField("rareFronts"),1), (GridField("coastSeams"),1), (region,1), (GridField("rareRecovery"),100),
                 (GridField("gatherTicks"),30), (fog,1),(GridField("worksEnabled"),0),(GridField("sightPercent"),60));
             for (int seat=0;seat<2;seat++)
             {
@@ -50,7 +50,9 @@ namespace Crossing
                     "Automatic worker learned a hidden source");
                 Until(d,20*Duel.Rate,()=>d.View(seat).DeliveredRare==load,"Could not return ore after closure");
                 Adjust(d,fog,0);
-                Until(d,Duel.Rate,()=>C(carrier).NodeId==river && C(spare).NodeId==river,"Visible fallback ignored");
+                Advance(d,Duel.Rate);
+                Require(C(carrier).NodeId==river && C(spare).NodeId==river,
+                    $"Visible fallback {river} seat {seat}: carrier {C(carrier).NodeId}/{C(carrier).Standby}, spare {C(spare).NodeId}/{C(spare).Standby}");
                 Require(d.View(seat).Observed(river) && (C(spare).TargetX,C(spare).TargetY)!=(C(carrier).TargetX,C(carrier).TargetY),
                     "Both workers claimed one loading place");
                 Order(d,seat,Maneuver.Stop,spare);

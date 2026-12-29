@@ -38,8 +38,8 @@ namespace Crossing
 615 ab709e8bce3c2b20fd2c0deaa6cce215cf25ed24785e83496032750baf5dc9ce
 615 22ca9d1bd68e9c97baa707dbdc7db8785af70e0d65983239162c94185c28c938
 615 fdad1203a8cf409a59c385631ad1f7350775fb7e110f05325dac8ce1745472bd
-615 1c68faa28149fa3d539b800228284b55f182d1bb75df669eb2b3feb118471a53
-615 a8c58012cbc747e1bde34eca5fd0f8b8fe559b13caccbef060a7d54876132a41
+615 8cae4aa4567882ecd95e3aa0c8f5f0b5f7e9c403bef8ae3ef1d0edd1a07a9711
+615 f3e5d5356f9fa45283086564581f32c9cb1ecb1c8c813653d6ce5c5bc3a2825a
 615 02df03923b1e74d6024ed3cb7d5798c121a4043e6e6bf56d733b1fce1a8d0e21
 905595137 a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf
 905595137 5b1f2c9dca3703b93ee9c772cb721c0b1a6e12a09698631ece6c3cc006bd9ddf
@@ -197,15 +197,15 @@ namespace Crossing
             internal const int Count = 4;
             internal const string Origin = "a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf";
             private const string Heath = "9d92337e5092aacc4f36983b9ca86c1118c8bfa0208daf5e2208927fbb680348";
-            private const string Bank = "f586eb179a58507b605dc6b5f3ae2c688db2576a0e7aaf5bbac2d688aa027ee9";
+            private const string MapView = "809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16";
             private readonly (Vector3 focus, float range, float pitch, float yaw)[] poses;
             internal static string Digest(int index) => index switch
             {
-                0 or 3 => Origin, 1 => Heath, 2 => Bank, _ => throw new ArgumentOutOfRangeException(nameof(index))
+                0 or 3 => Origin, 1 => Heath, 2 => MapView, _ => throw new ArgumentOutOfRangeException(nameof(index))
             };
             internal static string Label(int index) => index switch
             {
-                0 => "command", 1 => "tideland-heath", 2 => "live-weak-bank-command",
+                0 => "command", 1 => "tideland-heath", 2 => "full-overview",
                 3 => "command-return", _ => throw new ArgumentOutOfRangeException(nameof(index))
             };
             internal (Vector3 focus, float range, float pitch, float yaw) Pose(int index) => poses[index];
@@ -224,7 +224,7 @@ namespace Crossing
                         !StillSurvey.Contains("\n905595137 " + Digest(index) + "\n", StringComparison.Ordinal))
                         throw new InvalidDataException("Changed or unmeasured regional camera.");
                     var lens = JsonUtility.FromJson<LandscapeCamera>(file);
-                    if (lens == null || lens.seed != 905595137 || lens.name != "command" || lens.pose.Length != 6)
+                    if (lens == null || lens.seed != 905595137 || lens.name != (index==2 ? "overview" : "command") || lens.pose.Length != 6)
                         throw new InvalidDataException("Unexpected regional lens.");
                     return lens.Pose(board);
                 }
@@ -239,7 +239,7 @@ namespace Crossing
 
         [Serializable] private sealed class LandscapeStill
         {
-            public string name = "", build = "", input = "", board = "", sky = "", frameSha256 = "", pixelsSha256 = "";
+            public string name = "", build = "", input = "", board = "", surveyStamp = "", sky = "", frameSha256 = "", pixelsSha256 = "";
             public int seed, version, width, height, mapWidth, mapHeight, tick, frame, submissions;
             public bool skyOnly, planar;
             public float pitch, yaw, distance, fov, sun;
@@ -368,7 +368,7 @@ namespace Crossing
             try
             {
                 // Configure before building the landscape. Never replace a live
-                // forest or re-use shadow and reflection data from another look.
+                // forest or reuse shadow and reflection data from another look.
                 RidgeGrove.SetStudy(turns);
                 Shader.SetGlobalVector(regionID, RidgeGrove.StudyField);
                 Shader.SetGlobalVector(foldID, RidgeGrove.StudyFold);
@@ -460,6 +460,7 @@ namespace Crossing
                             materials != null ? "material-" + i.ToString(CultureInfo.InvariantCulture) :
                             cuts != null ? LandscapeCuts.Label(i) : shot.name,
                         build = Application.buildGUID, input = cuts != null ? LandscapeCuts.Digest(i) : input, board = board.Code,
+                        surveyStamp = board.SurveyStamp.ToString("X16",CultureInfo.InvariantCulture),
                         seed = seed, version = RidgeMap.Version, tick = survey.Tick, frame = Time.frameCount,
                         mapWidth = board.Width, mapHeight = board.Height, width = texture.width, height = texture.height,
                         centre = camera.SurveyCentre, eye = lens.transform.position, distance = camera.Distance,

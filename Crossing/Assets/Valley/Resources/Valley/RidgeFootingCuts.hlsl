@@ -90,8 +90,9 @@ float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float drift,float
     float span=bay.x, pitch=bay.y, stop=bay.z;
     float2 q=abs(local);
     float2 beyond=q-halfSize;
-    bool linked=local.y<0 && bay.w>0;
-    float end=linked ? bay.w : stop*1.58;
+    // Ground Y increases opposite to the forward texture axis.
+    bool linked=local.y*bay.w<0;
+    float end=linked ? abs(bay.w) : stop*1.58;
     float turn=smoothstep(-.18,stop,beyond.y);
     float front=smoothstep(-.12,.20,beyond.y)*(1-smoothstep(end-.43*stop,end+stop,beyond.y));
     float spread=lerp(.44*span,span,turn);

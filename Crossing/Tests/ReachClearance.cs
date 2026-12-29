@@ -22,8 +22,7 @@ namespace Crossing
             for(int k=0;k<5;k++)
             {
                 int seed=615+k;
-                int gap=(k&1)==0 ? 25 : 28;
-                var m=RidgeMap.Generate(seed,compact).WithGap(gap);
+                var m=RidgeMap.Generate(seed,compact);
                 Require(m.Top==RidgeMap.LowestY && m.Bottom==MaxY &&
                     (m.Width,m.Height)==RidgeMap.SurveyDimensions(compact) &&
                     m.Width*1000==2*m.Margin && m.Height*1000==m.Bottom-m.Top &&
@@ -38,10 +37,21 @@ namespace Crossing
                     works.Add(m.Campus(seat,0));
                     // Losing a crossing removes physical support even as
                     // the same land on either side remains unchanged.
-                    int dx=seat==0 ? -RidgeMap.ApproachOffset : RidgeMap.ApproachOffset;
-                    Require(!closed.RiverClear(OriginX+dx,m.MainY,OriginX-dx,m.MainY,Clearance,Clearance) &&
-                        field.RiverClear(OriginX+dx,m.MainY,OriginX-dx,m.MainY,Clearance,Clearance),
-                        "Broken/available crossing support "+m.Code);
+                    foreach(int id in new[]{0,RidgeMap.Upstream})
+                    {
+                        var a=field.BridgeAnchor(id,seat);
+                        var b=field.BridgeAnchor(id,1-seat);
+                        // A shoe may extend into the bank (616 compact).
+                        // Check the entire anchored span for steel, then
+                        // sweep the actual body between its two landings.
+                        var from=field.Approach(id,seat);
+                        var to=field.Approach(id,1-seat);
+                        Require(!closed.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
+                            field.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
+                            RidgeConvoy.Clear(field,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
+                            !RidgeConvoy.Clear(closed,Hull.Worker,from.X,from.Y,to.X,to.Y),
+                            $"Broken/available crossing support {m.Code} deck {id} bank {seat}");
+                    }
                     // Same serialized opening when only the remote home changes.
                     var receiver=new SeatReceiver();
                     byte[]? frame=null;
@@ -74,8 +84,8 @@ namespace Crossing
                 var p=map.Campus(seat,i);
                 var size=map.Scale.Get(key);
                 string label=$"{map.Code} {seat} {key} {p}";
-                Require(size.Width>=width && size.Depth>=depth && p==changed.Campus(seat,i) &&
-                    (p.X-OriginX)*(seat==0 ? -1 : 1)>size.HalfX,"Wrong or unstable campus "+label);
+                Require(size.Width>=width && size.Depth>=depth && p==changed.Campus(seat,i),
+                    "Wrong or unstable campus "+label);
                 var body=new RidgeSite(-1-seat,seat,Hull.Depot,p.X,p.Y,size.HalfX,size.HalfY,scale:map.Scale);
                 Require(field.Fits(body) && !field.RiverWet(p.X,p.Y),"Unsupported works "+label);
                 var foundation=body.Foundation(map);
@@ -83,7 +93,10 @@ namespace Crossing
                     foundation.Low==foundation.Floor-foundation.Fill && foundation.High==foundation.Floor+foundation.Cut,
                     "Inconsistent cut or fill "+label);
                 int door=p.Y+size.HalfY+CampusReport.StandOff;
-                Require(RidgeConvoy.Fits(field,Hull.Worker,p.X,door),"Blocked works entrance "+label);
+                // The river winds across the meridian. District access
+                // is a property of the worker entrance on the right bank.
+                Require(field.MainlandAccess(seat,p.X,door) && RidgeConvoy.Fits(field,Hull.Worker,p.X,door),
+                    "Disconnected or blocked works entrance "+label);
                 if(i<2)
                 {
                     var a=CampusReport.DoorAt(field,Side.FarShore,p.X,p.Y,true);
@@ -144,9 +157,10 @@ namespace Crossing
             static int Rounded(int numerator,int denominator) =>
                 (numerator+Math.Sign(numerator)*(denominator/2))/denominator;
             foreach(bool compact in new[]{false,true})
-            foreach(int seed in new[]{68231,615})
+            foreach(int seed in new[]{0,615})
             {
-                var map=RidgeMap.Generate(seed,compact,expanded:seed==68231,rich:true);
+                // Both test surveys must also admit the other width.
+                var map=RidgeMap.Generate(seed,compact,expanded:seed==0,rich:true);
                 ReliefRestore(map);
                 InletClearance(map);
                 var surface=map.ReliefSurface;
@@ -245,7 +259,7 @@ namespace Crossing
                                 throw new Exception($"{map.Code} bank {seat} plate missed grade at {p}, offset {i},{j}");
                         }
                     }
-                    for(int i=0;i<RidgeMap.StartsPerBank;i++)
+                    for(int i=0;i<map.SurveyBasins;i++)
                     {
                         var size=map.Scale.Site(Hull.Base);
                         CheckPlate(map.Pad(Candidate(seat,i)),size.HalfX,size.HalfY);

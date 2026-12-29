@@ -138,6 +138,17 @@ namespace Crossing
 
         private static void HeldVolleys()
         {
+            // Exercise stock gameplay past its admitted audience window. The
+            // same seventy guards die before crossing the installed reserve,
+            // so also exercise that boundary with a legal endurance preset.
+            ObserveVolleys(RidgeConfig.Standard, installed: false);
+            var endurance = CapacityRules(("Patrol.hp", RidgeConfig.Setting(GridField("Patrol.hp")).Max),
+                ("Patrol.periodTicks", RidgeConfig.Setting(GridField("Patrol.periodTicks")).Min));
+            ObserveVolleys(endurance, installed: true);
+        }
+
+        private static void ObserveVolleys(RidgeConfig rules, bool installed)
+        {
             // Same 70-guard simultaneous volley and paid service as the real
             // host transport check. Step without AI so neither fixture can
             // recruit or move an extra defender. Compare each viewer against
@@ -145,12 +156,11 @@ namespace Crossing
             const int delayMs = 50;
             int window = Duel.Rate * RidgeWatch.Maximum * delayMs / (1000 * RidgeWatch.Scale);
             Require(window == 12, "Update the observation window if the clock changes");
-            var frequent = Duel.RidgeVolleyFixture(repair: true);
-            var skipped = Duel.RidgeVolleyFixture(repair: true);
-            // Observe at least sixteen windows, then continue until every
-            // perspective exceeds the full contact count or the guards
-            // exhaust their health. The larger storage reserve includes
-            // in-flight segments and is not a sustained volley threshold.
+            var frequent = Duel.RidgeVolleyFixture(repair: true, config: rules);
+            var skipped = Duel.RidgeVolleyFixture(repair: true, config: rules);
+            int threshold = installed ? BattleEvent.Limit : BattleEvent.ObserverWindow(rules, skipped.Participants);
+            // Require damaging impacts across separate windows as well as
+            // serial pressure. Empty ticks and flight segments alone fail.
             const int minimum=16;
             int volleys=skipped.Config.Hits(Hull.Patrol) / skipped.Config.Damage(Hull.Patrol) + 1;
             int maximum=minimum + volleys * skipped.Config.Period(Hull.Patrol) / window;
@@ -162,9 +172,9 @@ namespace Crossing
             int active = RidgeWatch.All;
             long cut = lens.Read(skipped, active).EventSerial;
             var seen = new long[3];
-            int[] repairs = new int[3], deaths = new int[3];
+            int[] repairs = new int[3], deaths = new int[3], hitWindows = new int[3];
             int frames = 0;
-            for (; frames < minimum || (frames < maximum && seen.Min() <= BattleEvent.Limit); frames++)
+            for (; frames < maximum && (hitWindows.Min() < minimum || seen.Min() <= threshold); frames++)
             {
                 var expected = new[] { new List<BattleEvent>(), new List<BattleEvent>(), new List<BattleEvent>() };
                 for (int i = 0; i < window; i++)
@@ -202,6 +212,7 @@ namespace Crossing
                     var v=views[k];
                     var events = v.Events.Where(e => e.Serial > seen[k]).ToArray();
                     Require(events.SequenceEqual(expected[k]), $"Lost or duplicated event in view {bank} at {v.Tick}");
+                    if (events.Any(e => e.Phase == RidgeEventPhase.Impact && e.Damage > 0)) hitWindows[k]++;
                     foreach (var e in events)
                     {
                         Require(e.Serial == ++seen[k], "Gap in local event stream");
@@ -212,11 +223,11 @@ namespace Crossing
                         "Viewing the same tick reissued an event");
                 }
             }
-            Require(seen.Min() > BattleEvent.Limit && deaths.Min() >= 1,
-                $"No sustained pressure or lethal event, seen {seen.Min()}, lethal {deaths.Min()}");
+            Require(seen.Min() > threshold && deaths.Min() >= 1 && hitWindows.Min() >= minimum,
+                $"No sustained pressure or lethal event, target >{threshold}, seen {seen.Min()}, lethal {deaths.Min()}, damaging windows {hitWindows.Min()}");
             Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
             Console.WriteLine($"PASS {4*frames} held-tick perspective switches, no stale cues, next volleys and private histories intact");
-            Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x{frames}, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}");
+            Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x{frames}, target >{threshold}, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}, damaging windows {string.Join("/", hitWindows)}");
         }
     }
 }

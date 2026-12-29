@@ -226,12 +226,25 @@ namespace Crossing
                     $"Ridge seat {seat} invalid default HQ, roster or private ore view");
                 Require(d.Apply(seat, Ready), "Default HQ failed to commit");
             }
-            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
-                Order(d, seat, Maneuver.Gather, Own(d, seat, Hull.Worker).Id,
-                    RidgeLayout.HomeNode(d.View(seat).HomePad));
-            int delivery = d.Config.StartAlloy + d.Config.Load(false);
-            Until(d, Rate * 60, () => d.View(0).Stock == delivery && d.View(1).Stock == delivery,
-                "Default HQ failed to receive starting alloy");
+            // A Far Shore worker can return with a load before its shop
+            // is online. No credit is due until the player commissions it.
+            int hand = Own(d, 1, Hull.Worker).Id;
+            Order(d, 1, Maneuver.Gather, hand, RidgeLayout.HomeNode(d.View(1).HomePad));
+            Until(d, Rate * 60, () => Actor(d, 1, hand).Cargo == d.Config.Load(false) &&
+                AtFace(Own(d, 1, Hull.Base), (Actor(d, 1, hand).X, Actor(d, 1, hand).Y)),
+                "Loaded worker never arrived at the cold shop");
+            d.Step();
+            Require(d.View(1).Stock == d.Config.StartAlloy && d.View(1).Delivered == 0 &&
+                Actor(d, 1, hand).Cargo == d.Config.Load(false), "Cold shop credited a load");
+            Order(d, 1, Maneuver.Found, 0, (int)WorksAction.Commission);
+            Order(d, 0, Maneuver.Gather, Own(d, 0, Hull.Worker).Id, RidgeLayout.HomeNode(d.View(0).HomePad));
+            foreach (int seat in new[] { 1, 0 })
+            {
+                Until(d, Rate * 60, () => d.View(seat).Delivered > 0, $"Default HQ {seat} received no alloy");
+                var paid = d.View(seat);
+                Require(paid.Stock == d.Config.StartAlloy + d.Config.Load(false) &&
+                    paid.Delivered == d.Config.Load(false), $"Wrong first credit at HQ {seat}");
+            }
             Console.WriteLine("PASS Ridge default home survey, private openings and both first deliveries");
         }
 
@@ -245,6 +258,11 @@ namespace Crossing
             var plan = RidgeHomestead.Survey(v, hq.X, hq.Y);
             int home = RidgeLayout.HomeNode(v.HomePad);
             var ore = v.Layout.Site(home);
+            var deck = (X:v.Layout.SpanX(0),Y:v.Layout.SpanY(0));
+            var channel = (X:v.Layout.SpanX(2),Y:v.Layout.SpanY(2));
+            Require(v.Layout.Open(0) && !v.Layout.Blocked(deck.X,deck.Y) &&
+                !v.Layout.Open(2) && v.Layout.Blocked(channel.X,channel.Y),
+                "Opening needs a usable crossing and an unbuilt channel");
             var west = v.Layout.Cover(0, 0);
             var east = v.Layout.Cover(1, 0);
             Require(v.Own == Side.Custodians && v.FactionOf(1-v.Seat) == Side.FarShore &&
@@ -258,11 +276,11 @@ namespace Crossing
             Require(d.View(0).Units.All(u => u.Health > 0) && d.View(0).Remaining[home] > 0,
                 "A seat view mutated Ridge");
             Require(!d.Apply(-1, Ready) && !d.Apply(2, Ready) && d.Apply(0, Ready) &&
-                !d.Apply(0, Ready) && !Go(d, 0, lead.Id, RidgeLayout.OriginX, v.Layout.MainY), "Ridge early order");
+                !d.Apply(0, Ready) && !Go(d, 0, lead.Id, deck.X, deck.Y), "Ridge early order");
             Advance(d, 60);
             Require(d.Tick == 0 && d.Apply(1, Ready), "Ridge started without both players");
-            Require(!Go(d, 1, lead.Id, RidgeLayout.OriginX, v.Layout.MainY) && !Go(d, 0, hq.Id, RidgeLayout.OriginX, v.Layout.MainY) &&
-                !Go(d, 0, lead.Id, int.MaxValue, 0) && !Go(d, 0, lead.Id, RidgeLayout.OriginX, v.Layout.MiddleY) &&
+            Require(!Go(d, 1, lead.Id, deck.X, deck.Y) && !Go(d, 0, hq.Id, deck.X, deck.Y) &&
+                !Go(d, 0, lead.Id, int.MaxValue, 0) && !Go(d, 0, lead.Id, channel.X, channel.Y) &&
                 !Go(d, 0, lead.Id, west.X, west.Y) && !Go(d, 0, lead.Id, east.X, east.Y) &&
                 !Go(d, 0, lead.Id, ore.X, ore.Y) && !Go(d, 0, lead.Id, hq.X, hq.Y) &&
                 !d.Apply(0, new Directive(Maneuver.Attack, lead.Id, enemy.Id)) &&
@@ -277,7 +295,6 @@ namespace Crossing
             Advance(d, Rate * 60 * 60 - 2701);
             Require(d.Tick == 108000 && d.Winner < 0 && d.View(1).Stock == v.Stock &&
                 d.View(0).Stock == v.Stock && d.View(0).Rare == v.Rare, "Idle hour changed the match");
-            var deck = (RidgeLayout.OriginX, v.Layout.MainY);
             March(d, 0, lead.Id, deck);
             Until(d, OrderedTravelTicks(d, 0, lead.Id, deck) + 4800, () => At(Actor(d, 0, lead.Id), deck),
                 "Lead failed to reach south deck");

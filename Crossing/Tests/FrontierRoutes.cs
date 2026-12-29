@@ -36,22 +36,31 @@ namespace Crossing
         {
             using var edit=new Scenario.Edit(this);
             var map=CurrentPassages;
-            var home=map.Pad(homePads[seat]);
-            int step=map.Scale.Site(Hull.Depot).Width+2*Clearance;
-            for(int distance=step;distance<=RidgeHomestead.Radius*2;distance+=step)
-            foreach(int dx in new[]{-1,0,1})
-            foreach(int dy in new[]{-1,0,1})
+            var home=SiteOf(units.First(u=>u.Seat==seat && u.Kind==Hull.Base && u.Health>0));
+            var receive=home.Delivery(0,false);
+            var k=works[seat];
+            var shop=CampusReport.Proposed(seat,sides[seat],k.X,k.Y,true,k.Heading,map.Scale);
+            // Eight bearings missed every legal foundation on the 615
+            // opening. Search complete rings on the relief grid, preserving
+            // the receiving faces and the room needed to unfold the kiln.
+            const int pitch=RidgeMap.ReliefPitch;
+            for(int ring=1;ring<=2*RidgeHomestead.Radius/pitch;ring++)
+            for(int dx=-ring;dx<=ring;dx++)
+            for(int dy=-ring;dy<=ring;dy++)
             {
-                if(dx==0 && dy==0)continue;
-                int x=home.X+dx*distance,y=home.Y+dy*distance;
-                var site=RidgeSiting.Site(map,0,seat,Hull.Depot,x,y);
+                if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=ring) continue;
+                int x=home.X+dx*pitch,y=home.Y+dy*pitch;
+                var site=RidgeSiting.Site(map,0,seat,Hull.Depot,x,y,bank:home.Bank);
                 var face=site.Delivery(0,false);
-                if(!map.Fits(site) || !WorksClear(site) || map.Blocked(face.X,face.Y)) continue;
+                if(site.Blocks(receive.X,receive.Y) ||
+                    k.Phase==SitePhase.Cold && sides[seat]==Side.FarShore && site.Overlaps(shop) ||
+                    !map.Fits(site) || !WorksClear(site) || map.Blocked(face.X,face.Y) ||
+                    !RidgeSiting.WorkFaces(map,site).Any()) continue;
                 var depot=RidgeAdd(seat,Hull.Depot,(x,y));
                 RefreshBuildings();
                 return SiteOf(depot);
             }
-            throw new InvalidOperationException($"No free depot foundation near {home}");
+            throw new InvalidOperationException($"No free depot foundation on {map.Code} near {(home.X,home.Y)}");
         }
 
         internal bool OpenForStage(int actor,int x,int y)=>RidgeOpen(Find(actor)!,x,y);

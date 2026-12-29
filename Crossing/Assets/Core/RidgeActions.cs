@@ -69,7 +69,7 @@ namespace Crossing
             if(duplicate!=LandmarkStatus.None) return duplicate==LandmarkStatus.Deployed ? "Already in the field." : "Already in production.";
             // Eligibility is independent of the optional automatic search.
             // The exact placement is checked against the caller's position.
-            bay=1;
+            bay=RidgeFabrication.Assembly;
             return "";
         }
 
@@ -307,6 +307,7 @@ namespace Crossing
                     {
                         ObservePassages();
                         ObserveBuildings();
+                        ObserveSeams();
                     }
                 }
                 return true;

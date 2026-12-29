@@ -20,6 +20,140 @@ namespace Crossing
             checked((int)(((long)price * config.CapturePercent + 99) / 100));
     }
 
+    public sealed partial class RidgeMap
+    {
+        // Only an intact recoverable hull has a body. A stripped cable is
+        // portable, and a zero-alloy chassis can still be recommissioned.
+        // Use the common unpainted footprint: no witness, heading or faction
+        // identity is needed to reproduce the same physical contact.
+        internal int WreckRadius
+        {
+            get
+            {
+                var body=Scale.Get("Wreck-Bare");
+                return RidgeConvoy.TurningRadius(body.Width,body.Depth);
+            }
+        }
+
+        internal static bool SolidWreck(Wreck w)=>w.Reusable && w.Kind is Hull.Patrol or Hull.Heavy;
+
+        internal bool WreckContact(Wreck w,int x,int y,int radius)
+        {
+            if(!SolidWreck(w)) return false;
+            long dx=(long)x-w.X,dy=(long)y-w.Y,r=(long)radius+WreckRadius;
+            return Math.Abs(dx)<=r && Math.Abs(dy)<=r && dx*dx+dy*dy<=r*r;
+        }
+
+        // Immutable movement and ray index for the chassis actually present
+        // in this physical or seat layer. Never index a future order, a cable,
+        // or an unseen casualty. No paint or ownership enters the survey.
+        private sealed class WreckLayer
+        {
+            internal readonly (int X,int Y)[] Centres;
+            internal readonly RidgeTileRanges Index;
+            internal WreckLayer(RidgeMap map,(int X,int Y)[] centres)
+            {
+                Centres=centres;
+                int radius=map.WreckRadius;
+                var boxes=new (int L,int T,int R,int B)[centres.Length];
+                int l=int.MaxValue,t=l,r=int.MinValue,b=r;
+                for(int i=0;i<centres.Length;i++)
+                {
+                    var (x,y)=centres[i];
+                    if(!map.Contains(x,y)) throw new System.IO.InvalidDataException("Wreck outside survey.");
+                    boxes[i]=(x-radius,y-radius,x+radius,y+radius);
+                    l=Math.Min(l,x); t=Math.Min(t,y); r=Math.Max(r,x); b=Math.Max(b,y);
+                }
+                Index=new RidgeTileRanges(l-radius,t-radius,r+radius,b+radius,boxes);
+            }
+        }
+
+        private WreckLayer? wreckLayer;
+        private RidgeTileRanges? WreckIndex=>wreckLayer?.Index;
+        private double WreckTop(int x,int y)=>(double)RidgeTactics.Surface(SupportGrade(x,y))+Scale.Get("Wreck-Bare").Height;
+        internal bool HasWrecks=>wreckLayer!=null;
+        internal bool SameWrecks(RidgeMap other)=>ReferenceEquals(wreckLayer,other.wreckLayer);
+        internal ReadOnlySpan<(int L,int T,int R,int B)> WreckBounds=>
+            wreckLayer==null ? default : wreckLayer.Index.Boxes;
+        internal RidgeMap WithWrecks(IReadOnlyList<Wreck> rows,int exclude=-1)
+        {
+            if(rows.Count>RidgeEconomy.WreckLimit) throw new System.IO.InvalidDataException("Too many wrecks.");
+            if(rows.Count==0 && wreckLayer==null) return this;
+            using var points=new RidgeCapacity.Scratch<(int X,int Y)>(rows.Count);
+            var visible=points.Items;
+            int n=0;
+            for(int i=0;i<rows.Count;i++)
+            {
+                var w=rows[i];
+                if(SolidWreck(w) && w.Id!=exclude) visible[n++]=(w.X,w.Y);
+            }
+            return WithWrecks(visible[..n]);
+        }
+        internal RidgeMap WithWrecks(ReadOnlySpan<(int X,int Y)> visible)
+        {
+            if(visible.Length>RidgeEconomy.WreckLimit) throw new System.IO.InvalidDataException("Too many visible wrecks.");
+            if(visible.IsEmpty ? wreckLayer==null : wreckLayer!=null && visible.SequenceEqual(wreckLayer.Centres)) return this;
+            var projection=visible.IsEmpty ? null : new WreckLayer(this,visible.ToArray());
+            return new RidgeMap(this,OpenMask,deckSites,BuiltMask,ClearedMask){wreckLayer=projection};
+        }
+
+        private static WreckLayer? TransferWreckLayer(MatchStream io,RidgeMap survey,RidgeMap? source)
+        {
+            var layer=source?.wreckLayer;
+            int count=io.Count(layer?.Centres.Length??0,RidgeEconomy.WreckLimit);
+            if(count==0) return null;
+            var rows=io.Reading ? new (int X,int Y)[count] : layer!.Centres;
+            for(int i=0;i<rows.Length;i++)
+            {
+                io.Field(ref rows[i].X); io.Field(ref rows[i].Y);
+                MatchStream.Check(survey.Contains(rows[i].X,rows[i].Y),"Invalid wreck centre.");
+            }
+            return io.Reading ? new WreckLayer(survey,rows) : layer;
+        }
+
+        internal bool WreckClear(double x,double y,double tx,double ty,int hx,int hy) =>
+            wreckLayer==null || ClearBodies(wreckLayer.Index,false,x,y,tx,ty,hx,hy,false,out _);
+
+        private bool WreckClear(in RidgeSite site) =>
+            wreckLayer==null || SiteBodies(wreckLayer.Index,false,site);
+
+        // A fallen walker is low. The same-height sensor ray passes above
+        // its neutral shell on level ground. A crest can lift the shell into
+        // a lower ray. Clip the actual sloping segment to the round footprint.
+        private bool WreckSight(int x,int y,int tx,int ty)
+        {
+            if(wreckLayer==null || x==tx && y==ty) return true;
+            var index=wreckLayer.Index;
+            int l=Math.Min(x,tx),t=Math.Min(y,ty),r=Math.Max(x,tx),b=Math.Max(y,ty);
+            double dx=tx-x,dy=ty-y,length=dx*dx+dy*dy;
+            int a=0,z=0;
+            bool sampled=false;
+            foreach(int i in new RidgeTileRanges.Candidates(index,l,t,r,b))
+            {
+                var row=index.Boxes[i];
+                if(!RidgeTileRanges.Meets(row,(l,t,r,b))) continue;
+                var (cx,cy,radius)=Stem(row);
+                // Seeing a chassis is a prerequisite of recovering it.
+                if((cx==tx && cy==ty) || (cx==x && cy==y)) continue;
+                double px=cx-x,py=cy-y,cross=px*dy-py*dx;
+                double square=length*radius*radius-cross*cross;
+                if(square<0) continue;
+                double dot=px*dx+py*dy,band=Math.Sqrt(square);
+                double enter=Math.Max(0,(dot-band)/length),leave=Math.Min(1,(dot+band)/length);
+                if(enter>leave) continue;
+                if(!sampled)
+                {
+                    a=RidgeTactics.Surface(SupportGrade(x,y))+RidgeTactics.SensorHeight;
+                    z=RidgeTactics.Surface(SupportGrade(tx,ty))+RidgeTactics.SensorHeight;
+                    sampled=true;
+                }
+                double roof=WreckTop(cx,cy);
+                if(roof>=a+(z-a)*(z<a ? leave : enter)) return false;
+            }
+            return true;
+        }
+    }
+
     public sealed partial class Duel
     {
         // Only shortages need a per-actor record. Jobs and their quoted terms
@@ -62,6 +196,35 @@ namespace Crossing
         // Each seat sees only the wrecks under its own observation.
         private readonly List<Wreck> wrecks = new List<Wreck>(RidgeEconomy.WreckLimit);
         private RidgeMap? wreckPassages;
+
+        // Publish once outside the simultaneous volley, never between hits.
+        // A stripped chassis also frees its footprint immediately.
+        private bool wreckChanged;
+        private void BindWrecks(bool observationFollows=false)
+        {
+            if(!wreckChanged) return;
+            wreckChanged=false;
+            var next=CurrentPassages.WithWrecks(wrecks);
+            if(next==CurrentPassages) return;
+            physicalSpans=next;
+            if(observationFollows) return;
+            var sensors=PrepareSensors();
+            var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            for(int seat=0;seat<SeatCount;seat++)
+                if(InPlay(seat)) reports[seat]=ObserveWrecks(TravelFor(seat),seat,sight);
+        }
+
+        private RidgeMap ObserveWrecks(RidgeMap map,int seat,MapSight eyes)
+        {
+            if(!Config.Fog) return map.WithWrecks(wrecks);
+            if(wrecks.Count==0 && !map.HasWrecks) return map;
+            using var points=new RidgeCapacity.Scratch<(int X,int Y)>(wrecks.Count);
+            var seen=points.Items;
+            int n=0;
+            foreach(var w in wrecks)
+                if(RidgeMap.SolidWreck(w) && SeesPoint(seat,w.X,w.Y,eyes)) seen[n++]=(w.X,w.Y);
+            return map.WithWrecks(seen[..n]);
+        }
 
         private bool GridOrder(int seat, Directive order)
         {
@@ -110,10 +273,15 @@ namespace Crossing
             if (wreckPassages != CurrentPassages)
             {
                 // A collapsed deck also takes the equipment left on it.
-                wreckPassages = CurrentPassages;
+                // A hull must not sink just because its own footprint is
+                // now occupied. Test only the underlying bed and supports.
+                var bed=CurrentPassages.HasWrecks ? CurrentPassages.WithWrecks(Array.Empty<Wreck>()) : CurrentPassages;
                 for (int i = wrecks.Count - 1; i >= 0; --i)
-                    if (wreckPassages.Blocked(wrecks[i].X, wrecks[i].Y)) wrecks.RemoveAt(i);
+                    if (bed.Blocked(wrecks[i].X, wrecks[i].Y))
+                    { wrecks.RemoveAt(i); wreckChanged=true; }
             }
+            BindWrecks();
+            wreckPassages=CurrentPassages;
             for (int seat = 0; seat < grid.Length; ++seat)
                 GridBudgetFor(seat, grid[seat]);
         }
@@ -243,6 +411,7 @@ namespace Crossing
                 if(oldest==wrecks.Count) return;
                 wrecks.RemoveAt(oldest);
             }
+            wreckChanged=true;
             wrecks.Add(new Wreck
             {
                 Id = target.Id, Kind = target.Kind, X = target.MapX, Y = target.MapY,
@@ -260,15 +429,20 @@ namespace Crossing
             return -1;
         }
 
-        // Leave the original centre free for an assembled walker. A strip
-        // crew can work closer because it never places a second actor.
-        private const int AssemblyStand = WalkerGap + 100;
-        private bool AtWreck(Unit u, Wreck w, bool capture)
+        // Reach is measured from the chassis edge. After the first strip
+        // the coil alone remains, with ordinary point-service access.
+        private static int WreckStand(RidgeMap map,Wreck w,bool capture)
         {
-            double d = Distance2(u, w.X, w.Y);
-            int reach = capture ? AssemblyStand + 1 : RepairStand;
-            return (!capture || d >= WalkerGap * WalkerGap) && d <= reach * reach &&
-                CurrentPassages.Visible(u.MapX, u.MapY, w.X, w.Y);
+            int reach=(w.Reusable ? map.WreckRadius : 0)+map.Scale.Service(Hull.Worker);
+            return capture ? Math.Max(reach,map.Scale.Gap(Hull.Worker,w.Kind)+2) : reach;
+        }
+        private static bool AtWreck(RidgeMap map,Unit u,Wreck w,bool capture)
+        {
+            double d=Distance2(u,w.X,w.Y);
+            int reach=WreckStand(map,w,capture);
+            int clear=capture ? map.Scale.Gap(Hull.Worker,w.Kind) : 0;
+            return d>=(long)clear*clear && d<=(long)reach*reach && map.Visible(u.MapX,u.MapY,w.X,w.Y) &&
+                map.WoodlandSight(u.MapX,u.MapY,w.X,w.Y);
         }
 
         private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms) =>
@@ -285,21 +459,22 @@ namespace Crossing
                 wreck.Amount <= 0) return false;
             foreach (var other in units)
                 if (other != worker && other.Seat == worker.Seat && other.WreckId == id) return false;
-            if (AtWreck(worker, wreck, capture)) RidgeStop(worker);
+            var known=TravelFor(worker.Seat);
+            if (AtWreck(known,worker,wreck,capture)) RidgeStop(worker);
             else
             {
                 // Use the repair stand-off and steering. Only known terrain
                 // and friendly reservations may affect acceptance.
                 double bearing = Math.Atan2(worker.Y - wreck.Y, worker.X - wreck.X);
-                int stand = capture ? AssemblyStand : RepairStand - 1;
+                int stand=WreckStand(known,wreck,capture)-1;
                 bool routed = false;
                 for (int i = 0; i < 16; ++i)
                 {
                     double angle = bearing + (i % 2 == 0 ? i / 2 : -(i + 1) / 2) * Math.PI / 8;
                     int x = wreck.X + Round(stand * Math.Cos(angle));
                     int y = wreck.Y + Round(stand * Math.Sin(angle));
-                    if (Assigned(worker, x, y) || !CurrentPassages.Visible(x, y, wreck.X, wreck.Y) ||
-                        !RidgeRoute(worker, x, y)) continue;
+                    if (Assigned(worker, x, y) || !known.Visible(x, y, wreck.X, wreck.Y) ||
+                        !known.WoodlandSight(x,y,wreck.X,wreck.Y) || !RidgeRoute(worker,x,y)) continue;
                     routed = true;
                     break;
                 }
@@ -343,9 +518,10 @@ namespace Crossing
                 worker.WorkTicks = terms.CaptureTicks;
             }
             if (--worker.WorkTicks > 0) return;
-            // RidgeOpen checks every other unit and the actual span state.
-            // AtWreck separately checked this worker's own clearance.
-            if (!RidgeOpen(worker, wreck.X, wreck.Y))
+            // Only the claimed chassis leaves the ground. Other wrecks,
+            // live traffic and the restored hull's real turning space count.
+            var field=CurrentPassages.WithWrecks(wrecks,wreck.Id);
+            if (!GroundDoorOpen(worker,worker,wreck.Kind,(wreck.X,wreck.Y),false,field))
             {
                 ReleaseTask(worker);
                 worker.Standby = Standby.NoLane;
@@ -356,6 +532,7 @@ namespace Crossing
             stock[seat] -= alloy;
             rare[seat] -= RidgeGrid.CaptureCost(terms.RareCost(wreck.Kind), terms);
             wrecks.RemoveAt(index);
+            wreckChanged=true; BindWrecks();
             CloseClaim(worker, wreck.Id);
             var child = RidgeAdd(seat, wreck.Kind, (wreck.X, wreck.Y), QuoteStats(seat, wreck.Kind));
             child.SalvageBasis = alloy;
@@ -377,7 +554,7 @@ namespace Crossing
             }
             if (worker.Path?.Count > 0) return;
             var wreck = wrecks[index];
-            if (!AtWreck(worker, wreck, worker.Capturing) ||
+            if (!AtWreck(CurrentPassages,worker,wreck,worker.Capturing) ||
                 (worker.Capturing ? !wreck.Reusable : wreck.Amount <= 0))
             {
                 ReleaseTask(worker);
@@ -421,9 +598,11 @@ namespace Crossing
             worker.Slot = slot;
             worker.DropOnly=layout.FreePlacement;
             wreck.Amount -= worker.Scrap;
+            wreckChanged|=wreck.Reusable;
             wreck.Reusable = false;
             if (wreck.Amount == 0) wrecks.RemoveAt(index);
             else wrecks[index] = wreck;
+            BindWrecks();
             CloseClaim(worker, wreck.Id);
             RidgeReturn(worker);
         }

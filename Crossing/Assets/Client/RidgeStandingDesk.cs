@@ -212,14 +212,14 @@ namespace Crossing
                 Acknowledge(desired==0 ? "Cancel requested. Paid work continues." : "Replacement target requested.");
         }
 
-        private void SetPolicy(Maneuver op,int value)
+        private void SetPolicy(Maneuver op,int value,bool woodland=false)
         {
-            if(!ordersOpen || !CanCommand) return;
+            if(!CanCommand || (woodland ? !WoodlandOpen || op!=Maneuver.Stance : !ordersOpen)) return;
             int sent=0;
             var v=view!;
             foreach(var u in v.Units)
             {
-                if(u.Seat!=v.Seat || !selected.Contains(u.Id) || u.BuildTicks!=0) continue;
+                if(u.Seat!=v.Seat || !selected.Contains(u.Id) || u.BuildTicks!=0 || u.Health<=0) continue;
                 if(op==Maneuver.Stance ? !RidgeStanding.Armed(u.Kind) :
                     (u.Kind!=Hull.Worker && u.Kind!=Hull.Scout) || !RidgeStanding.ValidDuty(u.Kind,(Duty)value) ||
                     value==(int)Duty.Service && u.Cargo>0) continue;

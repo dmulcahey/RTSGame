@@ -19,6 +19,8 @@ import watch_stops as stops
 def compare(reference, candidate):
     """Check equal state, command/event history and every filtered report."""
     a, b = (runner.read(d / "case.json") for d in (reference, candidate))
+    if runner.survey_stamp(a) != runner.survey_stamp(b):
+        raise ValueError("Different survey geometry")
     seats, draw = stops.case_roster(a)
     stops.case_roster(b)
     for key in set(a) | set(b):

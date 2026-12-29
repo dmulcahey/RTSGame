@@ -186,7 +186,7 @@ namespace Crossing
 
         internal void CheckThreatRanges(bool shared)
         {
-            const int viewer=2, ally=3, enemy=1;
+            const int viewer=2, ally=3, enemy=1, neutral=0;
             units.Clear();
             int x=RidgeLayout.OriginX,y=layout.MainY,far=x+layout.Margin-1;
             // Distant armed rows precede the only weapon on the bridge.
@@ -215,7 +215,7 @@ namespace Crossing
             grid.ShapeComparisons=0;
             int visits=Check(shared);
             grid.BuildSensors(this,null);
-            if(Check(shared)!=2 || visits!=2 || grid.ShapeComparisons!=0)
+            if(Check(shared)!=1 || visits!=1 || grid.ShapeComparisons!=0)
                 throw new InvalidOperationException("A current threat cut revisited distant rows or rechecked all origins");
             Console.WriteLine($"PASS shared sight {shared}, ordered threat rows {units.Count} to {visits}");
 
@@ -230,15 +230,19 @@ namespace Crossing
             gun.BuildTicks=0;
             Check(shared);
 
-            // A visible ally is a warning under standing-order rules.
-            // Neither the hostile combat mask nor the sight mask applies.
-            units.Remove(gun);
+            // Allied and neutral guns at the same point as a disclosed
+            // hostile must agree with the industrial route check. Physical
+            // projectile interception is exercised separately in GuardLane.
             var allied=RidgeAdd(ally,Hull.Patrol,(x,y));
+            RidgeAdd(neutral,Hull.Patrol,(x,y));
             var own=RidgeAdd(viewer,Hull.Patrol,(x,y));
             var route=new System.Collections.Generic.Stack<(int X,int Y)>();
             route.Push((x+1,y));
             Check(true);
-            if(SafeTrip(own,route)) throw new InvalidOperationException("Route ignored a visible ally's weapon");
+            if(SafeTrip(own,route)) throw new InvalidOperationException("Route ignored a visible hostile weapon");
+            units.Remove(gun);
+            Check(false);
+            if(!SafeTrip(own,route)) throw new InvalidOperationException("An allied or neutral weapon blocked a route");
             allied.Health=0;
             Check(false);
             if(!SafeTrip(own,route)) throw new InvalidOperationException("A dead weapon or the owner's gun blocked a route");
@@ -275,7 +279,14 @@ namespace Crossing
             foreach(bool shared in new[]{false,true})
                 Scenario.Isolated(()=>
                 {
-                    var game=MatchFixtures.Create(4,teamSize:2,sight:shared);
+                    var people=MatchFixtures.People(4,teamSize:2,sight:shared);
+                    foreach(int i in new[]{0,2})
+                    {
+                        var p=people[i];
+                        people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                            neutral:1<<(2-i),sight:p.Sight);
+                    }
+                    var game=MatchFixtures.Open(new RidgeRoster(people));
                     CommitRoster(game);
                     game.CheckThreatRanges(shared);
                     var passage=MatchFixtures.Create(4,teamSize:2,sight:shared);

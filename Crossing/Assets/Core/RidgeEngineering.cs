@@ -47,7 +47,11 @@ namespace Crossing
 
         private static (int X,int Y) SpanPoint(RidgeMap physical,int i,int edge)
         {
-            int x=OriginX+edge*RidgeMap.GapHalf(i);
+            // The failed interval includes its boundary. At the upstream
+            // deck a sight ray to that last lost mm would end on the bed,
+            // behind the intact ramp. Observe the first surviving mm.
+            int lip=i==RidgeMap.Upstream ? RidgeMap.UpstreamLip : RidgeMap.GapHalf(i);
+            int x=physical.SpanX(i)+edge*lip;
             return (x,edge==0 ? physical.SpanY(i) : Round(physical.SpanYAt(i,x)));
         }
 
@@ -121,6 +125,8 @@ namespace Crossing
                 }
                 sawBreak[seat] = 0;
                 var observed = known.WithReportedWorks(mask,sites,built,cleared,cables,farSites);
+                observed=ObserveCuts(observed,seat,sight);
+                observed=ObserveWrecks(observed,seat,sight);
                 reports[seat] = observed;
                 // A newly spotted deck, even a collapsed one, can invalidate
                 // a proposal on the other strip. A paused sight edit can do
@@ -200,22 +206,22 @@ namespace Crossing
         // change. Empty magazines skip the combat loop, but never this
         // check in EngineeringStep. Losing the spotter cancels either way.
         private bool BreachPresent(int seat,int span,int y) =>
-            InPlay(seat) && RidgeVisible(seat,OriginX,y) && CurrentPassages.SpanY(span)==y &&
+            InPlay(seat) && RidgeVisible(seat,layout.SpanX(span),y) && CurrentPassages.SpanY(span)==y &&
             CurrentPassages.Open(span) && fallAt[span]==0;
 
         private bool BridgeSurveyed(int seat,int span,int bank,int west,int east) =>
             RidgeBridgePermit.SurveyPair(layout,span,bank,west,east,(Game:this,Seat:seat),
                 (source,x,y)=>source.Game.Surveyed(source.Seat,x,y));
 
-        private bool BreachInRange(Unit u,int y,RidgeFireRange gun) =>
-            gun.Within(Config,CurrentPassages,u.MapX,u.MapY,new RidgeShotLine(u.MapX,u.MapY,OriginX,y));
+        private bool BreachInRange(Unit u,int span,int y,RidgeFireRange gun) =>
+            gun.Within(Config,CurrentPassages,u.MapX,u.MapY,new RidgeShotLine(u.MapX,u.MapY,layout.SpanX(span),y));
 
         private bool EngineeringOrder(Unit u, Directive o)
         {
             int i = o.X;
             if (!InPlay(u.Seat) || (uint)i>=layout.SpanCount || !RidgeStanding.Valid(o.Action,o.Unit,i,o.Y) ||
                 !RidgeBridgePermit.Shape(layout,o)) return false;
-            int bank = RidgeBridgePermit.BankOf(u.X);
+            int bank = RidgeBridgePermit.BankOf(layout,i,u.X,u.MapY);
             int site,farY;
             if (o.Action == Maneuver.Breach)
             {
@@ -227,23 +233,25 @@ namespace Crossing
                     !BreachPresent(u.Seat,i,site)) return false;
                 if (u.State == Work.Breach && u.Span == i) return true;
                 var gun=LiveFireRange(u);
-                if (BreachInRange(u,site,gun)) RidgeStop(u);
+                if (BreachInRange(u,i,site,gun)) RidgeStop(u);
                 else
                 {
                     int reach=gun.Flat;
                     var known=TravelFor(u.Seat);
-                    int stand=Math.Min(reach-1,Math.Abs(layout.Approach(i,bank).X-OriginX));
+                    int centre=known.SpanX(i);
+                    int stand=Math.Min(reach-1,Math.Abs(known.Approach(i,bank).X-centre));
                     int y=site;
                     if(known.FreePlacement)
                     {
                         // A short-range gun may have to enter the deck.
                         // Project the firing stand along the actual lane.
-                        double slope=(known.SpanFarY(i)-known.SpanNearY(i))/(2d*Bank);
+                        int half=known.SpanHalfLength(i);
+                        double slope=(known.SpanFarY(i)-known.SpanNearY(i))/(2d*half);
                         stand=(int)Math.Floor((reach-2)/Math.Sqrt(1+slope*slope));
-                        stand=Math.Min(stand,Bank);
-                        y=Round(known.SpanYAt(i,OriginX+(bank==0 ? -stand : stand)));
+                        stand=Math.Min(stand,half);
+                        y=Round(known.SpanYAt(i,centre+(bank==0 ? -stand : stand)));
                     }
-                    if (!RidgeRoute(u,OriginX+(bank==0 ? -stand : stand),y)) return false;
+                    if (!RidgeRoute(u,centre+(bank==0 ? -stand : stand),y)) return false;
                 }
                 ReleaseTask(u);
                 u.State = Work.Breach;
@@ -258,7 +266,7 @@ namespace Crossing
                 bool route=ApproachBridge(u,i,bank,site,farY);
                 if(!route && !layout.FreePlacement) return false;
                 ReleaseTask(u);
-                if(!route) HoldEngineering(u,bank,site,farY);
+                if(!route) HoldEngineering(u,i,bank,site,farY);
                 stock[u.Seat] -= permit.Alloy;
                 u.SpanLimit = RidgeBridgePermit.Limit(layout,Config);
                 u.Escrow = permit.Alloy;
@@ -284,7 +292,7 @@ namespace Crossing
                 AbortEngineering(u);
                 return true;
             }
-            if (!BreachInRange(u,y,LiveFireRange(u)))
+            if (!BreachInRange(u,i,y,LiveFireRange(u)))
             {
                 if (!(u.Path?.Count > 0)) AbortEngineering(u);
                 return true;
@@ -323,17 +331,18 @@ namespace Crossing
         // intended destination never reserves an anchorage.
         private bool ContestedLanding(Unit u)
         {
+            int centre=layout.SpanX(u.Span),half=layout.SpanHalfLength(u.Span);
             foreach (var rival in units)
             {
                 if (rival==u || rival.Health<=0 || !RidgeStats.Mobile(rival.Kind) ||
                     RidgeStats.Marine(rival.Kind)) continue;
-                if(Math.Abs(rival.X-OriginX)>Bank+RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind) ||
+                if(Math.Abs(rival.X-centre)>half+RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind) ||
                     Math.Abs(rival.Y-u.SpanSite)>Math.Abs(u.SpanFarY-u.SpanSite)+
                         RidgeMap.BridgeHalfWidth+Scale.Sweep(rival.Kind)) continue;
                 var size=Scale.For(sides[rival.Seat],rival.Kind);
                 var body=new RidgeSite(rival.Id,rival.Seat,rival.Kind,rival.MapX,rival.MapY,
                     size.HalfX,size.HalfY,rival.Heading,Scale,BankOf(rival.Seat));
-                if(RidgeMap.MeetsLanding(u.SpanSite,u.SpanFarY,body)) return true;
+                if(MeetsWorkDeck(u,body)) return true;
             }
             return false;
         }
@@ -411,6 +420,7 @@ namespace Crossing
 
         private void EngineeringStep()
         {
+            BindWrecks(observationFollows:true);
             for (int i = 0; i < layout.SpanCount; i++)
             {
                 if (fallAt[i] != 0)

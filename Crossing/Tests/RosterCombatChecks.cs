@@ -60,9 +60,126 @@ namespace Crossing
             RosterFocus();
             RosterRelations(false);
             RosterRelations(true);
+            RosterCrossfire();
+            RosterTruce();
             RosterElimination();
             RosterMutualDestruction();
             Console.WriteLine("PASS Four-seat combat, private impacts, allied and neutral protection, elimination and simultaneous draw");
+        }
+
+        // Teams and grantees are not interchangeable with opponents. The
+        // full relation graph belongs only to the authority and its save.
+        private static void RosterTruce()
+        {
+            var rows=MatchFixtures.People(4);
+            var controls=MatchFixtures.Open(new RidgeRoster(rows));
+            for(int i=0;i<3;i++)
+            {
+                var p=rows[i];
+                rows[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                    neutral:i==0 ? (1<<1)|(1<<2) : 1<<0);
+            }
+            var neutral=rows[..2];
+            var first=neutral[0];
+            neutral[0]=new RidgeParticipant(0,first.Team,first.Faction,first.Controller,first.Bank,neutral:1<<1);
+            bool refused=false;
+            try { _=new RidgeRoster(neutral); }
+            catch(ArgumentException e) when(e.Message.Contains("hostile pair")) { refused=true; }
+            Require(refused,"Two neutral teams entered a competitive match");
+
+            // Reuse host-authorized sites. Only the relationships among the
+            // first three seats change. The fourth seat's packet must not.
+            var sites=Enumerable.Range(0,rows.Length).Select(i=>controls.Deployment![i]).ToArray();
+            var game=new Duel(RidgeDeployment.Restore(new RidgeRoster(rows),RidgeMap.Reference,controls.Config,sites));
+            Require(SeatPacket(game.View(3)).SequenceEqual(SeatPacket(controls.View(3))),
+                "A private truce altered another seat's opening packet");
+            using var history=Scenario.Record(game,1,1,watch:true);
+            CommitRoster(game);
+            var concede=new Directive(Maneuver.Concede);
+            Require(game.Apply(3,concede),"Fourth participant could not surrender");
+            game.Step();
+            Require(game.Winner==RidgeOutcome.Playing && game.HostileMask(0)==0 && game.Hostile(1,2),
+                "A seat with no enemies ended another pair's contest");
+            int before=history.InputCount;
+            var prior=game.SaveState();
+            Require(game.Apply(2,concede) && game.ActiveMask==3 && game.Winner==RidgeOutcome.Draw &&
+                game.View(0).DeadPosition && game.View(1).Units.Any(u=>u.Seat==1 && RidgeStats.Mobile(u.Kind)) &&
+                !game.Apply(0,concede),"Surviving neutral forces did not settle exactly once");
+            CheckResult(game);
+            RejectRecording(()=>Duel.RestoreState(game.CorruptResult(RidgeOutcome.Playing,dead:false)),
+                "unopposed match continuing without a pending impact");
+            var replay=RecordedMatch.Read(history.Capture().Encode());
+            replay.Verify();
+            Require(prior.SequenceEqual(replay.Fork(game.Tick,before).SaveState()) &&
+                game.SaveState().SequenceEqual(replay.Fork(game.Tick).SaveState()),
+                "Seeking across the last hostile withdrawal changed the result");
+
+            // Destroy the last hostile HQ. Its defenders can launch on
+            // the casualty tick. Those rounds must resolve before a draw.
+            var fallen=MatchFixtures.Open(new RidgeRoster(rows[..3]));
+            CommitRoster(fallen);
+            var siege=fallen.StageRosterSiege(1,2,Hull.Heavy);
+            Order(fallen,1,Maneuver.Attack,siege.Gun,siege.Base);
+            fallen.Step();
+            int returning=fallen.GuardRoundsForCheck();
+            Require(fallen.ActiveMask==3 && fallen.View(1).Events.Any(e=>e.Target==siege.Base && e.Lethal),
+                $"Last hostile HQ survived the staged siege, active mask {fallen.ActiveMask}");
+            if(returning>0)
+            {
+                Require(fallen.Winner==RidgeOutcome.Playing,"The HQ fell before its defenders' shots resolved");
+                FinishGuard(fallen,returning);
+            }
+            Require(fallen.ActiveMask==3 && fallen.Winner==RidgeOutcome.Draw && fallen.View(0).DeadPosition,
+                "Destroying the last hostile HQ left the neutral survivors playing");
+            CheckResult(fallen);
+
+            // Deliberately stage a Guard in range. The last enemy withdraws
+            // while its round is still live. The hit must precede settlement.
+            var pending=MatchFixtures.Open(new RidgeRoster(rows[..3]));
+            CommitRoster(pending);
+            int gun=pending.StageRosterGun(2,0);
+            int victim=pending.StageRosterGun(1,pending.Config.Reach(Hull.Patrol)/2);
+            int hp=Actor(pending,1,victim).Health;
+            Order(pending,2,Maneuver.Attack,gun,victim);
+            pending.Step();
+            Require(pending.Apply(2,concede) && pending.Winner==RidgeOutcome.Playing &&
+                pending.GuardRoundsForCheck()==1,"A withdrawal cancelled an outstanding shot");
+            CheckResult(pending);
+            RejectRecording(()=>Duel.RestoreState(pending.CorruptResult(RidgeOutcome.Draw,dead:true)),
+                "impasse before final impact");
+            var restored=Duel.RestoreState(pending.SaveState());
+            FinishGuard(pending,1);
+            FinishGuard(restored,1);
+            Require(pending.Winner==RidgeOutcome.Draw && pending.View(1).DeadPosition &&
+                Actor(pending,1,victim).Health<hp && pending.SaveState().SequenceEqual(restored.SaveState()),
+                "The final shot or the subsequent draw changed across restore");
+            CheckResult(pending);
+            Console.WriteLine($"PASS private truce, last hostile pair, {returning} defending shots, draw, packets and replay seek");
+        }
+
+        private static void RosterCrossfire()
+        {
+            // Preserve the GuardLane friendly obstruction geometry. This
+            // time the intervening worker belongs to another participant.
+            var rows=MatchFixtures.People(3,teamSize:2);
+            var p=rows[0];
+            rows[0]=new RidgeParticipant(p.Id,p.Team,Side.FarShore,p.Controller,p.Bank);
+            var game=MatchFixtures.Open(new RidgeRoster(rows));
+            CommitRoster(game);
+            const int half=3500;
+            int gun=game.SpanFixture(0,Hull.Patrol,0,-half);
+            int ally=game.SpanFixture(1,Hull.Worker,0,0);
+            int target=game.SpanFixture(2,Hull.Patrol,0,half);
+            int before=Actor(game,1,ally).Health,behind=Actor(game,2,target).Health;
+            Require(game.View(0).ReportedContact(ally)!=null && !game.Apply(0,new Directive(Maneuver.Attack,gun,ally)),
+                "A visible ally became a legal target");
+            Order(game,0,Maneuver.Attack,gun,target);
+            game.Step();
+            FinishGuard(game,1);
+            var hit=GuardTrace(game.View(0),gun,ally);
+            Require(hit.Damage>0 && Actor(game,1,ally).Health==before-hit.Damage &&
+                Actor(game,2,target).Health==behind && Actor(game,0,gun).Crew.Credits==0,
+                "A friendly interception changed the wrong hull or earned a kill");
         }
 
         private static void RosterFocus()

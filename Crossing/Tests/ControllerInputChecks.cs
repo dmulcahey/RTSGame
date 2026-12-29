@@ -276,6 +276,7 @@ namespace Crossing
                 v.HomePad==full.HomePad && v.HomeWorks.Equals(full.HomeWorks) &&
                 v.Campuses.SequenceEqual(full.Campuses) && v.HomePads.SequenceEqual(full.HomePads) &&
                 v.ObservedSeams==full.ObservedSeams && v.Remaining.SequenceEqual(full.Remaining) &&
+                v.SurveyTicks.SequenceEqual(full.SurveyTicks) &&
                 v.Features.SequenceEqual(full.Features) && v.Passages.SequenceEqual(full.Passages) &&
                 v.Residents.SequenceEqual(full.Residents) && v.Wrecks.SequenceEqual(full.Wrecks);
         }
@@ -624,15 +625,64 @@ namespace Crossing
                 new MarchPlan(a.Data).Attempts>0 && b.Data==null ||
                 (a.Data??Array.Empty<byte>()).SequenceEqual(b.Data??Array.Empty<byte>()));
 
+        // A deliberately staged mixed batch exercises page boundaries even
+        // if this survey's live scout planner does not revise any proposals.
+        internal static void PagedScoutInputs()
+        {
+            var orders=new[]
+            {
+                new Directive(Maneuver.March,1,RidgeLayout.OriginX,RidgeLayout.SouthY),
+                new Directive(Maneuver.March,2,RidgeLayout.OriginX,RidgeLayout.SouthY)
+            };
+            var journal=new MatchInputJournal();
+            journal.Add(new MatchInput(1,0,new Directive(Maneuver.Stop,orders[0].Unit),InputOrigin.Controller,
+                true,MarchPlan.Encode(orders.Length,orders)));
+            journal.Add(new MatchInput(1,0,orders[1],InputOrigin.Controller,true));
+            CheckPagedMarch(journal.Prefix);
+        }
+
+        // Stage one real controller run across a page edge. Its annotation
+        // arrives after the first submission. A paused prefix cannot reveal
+        // that later plan, even when the second page subsequently changes.
+        private static void CheckPagedMarch(MatchInputs run)
+        {
+            var first=run[0];
+            var lead=new MatchInput(first.Tick,first.Seat,first.Order,first.Origin,first.Accepted);
+            var journal=new MatchInputJournal();
+            int start=MatchInputJournal.PageSize-1;
+            for(int i=0;i<=start;i++) journal.Add(lead);
+            var early=journal.Prefix;
+            for(int i=1;i<run.Count;i++) journal.Add(run[i]);
+            journal.Amend(start,first);
+            var complete=journal.Prefix.Slice(start);
+            var plan=new MarchPlan(first.Data);
+            plan.Check(complete);
+            Require(early.Count==start+1 && early[start].Data==null &&
+                complete.Zip(run,(a,b)=>SameReceipt(a,b)).All(same=>same) && complete.Count==run.Count,
+                "Split scout plan changed the published cursor or a command");
+
+            static void Reject(MatchInputs cut)
+            {
+                try { new MarchPlan(cut[0].Data).Check(cut); }
+                catch(InvalidDataException) { return; }
+                throw new InvalidOperationException("Accepted a partial or interrupted scout plan across pages");
+            }
+            Reject(complete.Slice(0,run.Count-1));
+            journal.Amend(start+1,new MatchInput(first.Tick,-1,default,InputOrigin.IdleStep,false));
+            Reject(journal.Prefix.Slice(start));
+            plan.Check(complete);
+        }
+
         private static void CheckRevisedMarch(RecordedMatch history,int foreign,int worker)
         {
-            int first=Array.FindIndex(history.Inputs,row=>row.Origin==InputOrigin.Controller &&
+            int first=history.Inputs.FindIndex(row=>row.Origin==InputOrigin.Controller &&
                 row.Data!=null && new MarchPlan(row.Data).Attempts>1);
             Require(first>=0,"Missing mixed scout plan");
             var row=history.Input(first);
             int tick=row.Tick;
             var plan=new MarchPlan(row.Data);
-            plan.Check(history.Inputs.AsSpan(first));
+            plan.Check(history.Inputs.Slice(first));
+            CheckPagedMarch(history.Inputs.Slice(first,plan.Attempts));
             int end=first+plan.Attempts;
             var clip=history.Window(tick,tick,first,first+1);
             Require(clip.InputCount==1 && clip.Input(0).Data==null,"Cut leaked future proposals");
@@ -690,8 +740,47 @@ namespace Crossing
             Reject(2*sizeof(int),worker,"non-scout");
         }
 
-        // Exercise a packed, moving roster. The first scout has a real
-        // crossing duty, so an unconditionally issued preview would be wrong.
+        // Two scouts on supported ground share a direct order. Stage a
+        // newly observed obstacle between submissions to displace the
+        // adjacent cache and challenge the prepared answer on another cut.
+        private static void ScoutDirectClearance(Duel game,Directive[] scouts,(int X,int Y) target)
+        {
+            var open=game.View(0).Layout;
+            var (x,y)=target;
+            const Hull kind=Hull.Scout;
+            var tower=new RidgeSite(0,0,Hull.Tower,x,y,scale:open.Scale);
+            var blocked=open.WithSites(open.Structures.Append(tower).ToArray(),open.Supports);
+            Require(RidgeConvoy.Fits(open,kind,x,y) && !RidgeConvoy.Fits(blocked,kind,x,y),
+                "Staged tower did not change scout clearance");
+            var orders=scouts.Select(r=>new Directive(Maneuver.March,r.Unit,x,y)).ToArray();
+            var prior=game.PreparedMarchWork;
+            game.BeginPreparedMarch(0,orders);
+            try
+            {
+                var batch=game.Navigation.Marches;
+                Require(game.PreparedMarchWork.GoalTests==prior.GoalTests &&
+                    game.PreparedMarchWork.EndpointTests==prior.EndpointTests &&
+                    game.Apply(0,orders[0]),"Direct scout required a detour or speculative destination test");
+                var first=game.PreparedMarchWork;
+                Require(first.EndpointTests==prior.EndpointTests+1 && first.PreparedFits==prior.PreparedFits &&
+                    batch.DestinationFits(open,1,kind,x,y) && game.PreparedMarchWork.PreparedFits==first.PreparedFits,
+                    "First scout bypassed clearance or shared its prepared answer with another seat");
+                game.StageRouteCutReport(0,blocked);
+                Require(!game.Apply(0,orders[1]) && game.PreparedMarchWork.PreparedFits==first.PreparedFits &&
+                    game.PreparedMarchWork.EndpointTests==first.EndpointTests+1 &&
+                    game.PreparedMarchWork.Used==first.Used,"Changed report reused a clear scout destination");
+                game.StageRouteCutReport(0,open);
+                var intervening=game.PreparedMarchWork;
+                Require(game.Apply(0,orders[1]) && game.PreparedMarchWork.PreparedFits==first.PreparedFits+1 &&
+                    game.PreparedMarchWork.EndpointTests==intervening.EndpointTests &&
+                    game.PreparedMarchWork.Used-prior.Used==orders.Length &&
+                    orders.All(o=>game.DeliveredTurns(o.Unit).SequenceEqual(new[]{target})),
+                    "Interrupted direct scout commands failed to share point clearance or changed turns");
+            }
+            finally { game.StageRouteCutReport(0,open); game.EndPreparedMarch(); }
+            foreach(var order in orders) Order(game,0,Maneuver.Stop,order.Unit);
+        }
+
         // Physical trails can solve a whole fresh scouting sweep without
         // reaching a building corner. Stage a short file behind a real
         // headquarters so sharing the final turn has an independent witness.
@@ -714,14 +803,18 @@ namespace Crossing
             {
                 int reach=sign*(home.LocalHalfX+gap);
                 var file=new[]{home.ToWorld(-reach,y),home.ToWorld(-reach-sign*gap,y)};
+                var middle=home.ToWorld(-reach-sign*(gap/2),y);
                 var approach=home.ToWorld(reach,y+gap);
                 var end=home.ToWorld(reach,y);
                 if(!Vacant(end) || !Vacant(approach) || file.Any(p=>!Vacant(p) ||
+                    !RidgeConvoy.Clear(map,kind,p.X,p.Y,middle.X,middle.Y) ||
                     !map.GroundPassage(p.X,p.Y,end.X,end.Y,wall,wall) ||
                     RidgeConvoy.Clear(map,kind,p.X,p.Y,end.X,end.Y) ||
                     RidgeConvoy.Plan(map,kind,p.X,p.Y,end.X,end.Y)==null)) continue;
                 var orders=file.Select(p=>new Directive(Maneuver.March,
                     game.StageScaleActor(0,kind,p),end.X,end.Y)).ToArray();
+                ScoutDirectClearance(game,orders,middle);
+                var prior=game.PreparedMarchWork;
                 using var log=Scenario.Record(game,watch:true);
                 // Prime the current district through normal player orders.
                 // Different goals prevent reusing a complete earlier path.
@@ -738,7 +831,8 @@ namespace Crossing
                 }
                 finally { game.EndPreparedMarch(); }
                 var work=game.PreparedMarchWork;
-                Require(work.Used==orders.Length && work.PreparedFits>0 && work.GoalHits>0 && work.ApproachHits>0,
+                Require(work.Used-prior.Used==orders.Length && work.PreparedFits-prior.PreparedFits==orders.Length &&
+                    work.GoalHits>prior.GoalHits && work.ApproachHits>prior.ApproachHits,
                     $"Missing scout corner reuse {work.Used}/{work.PreparedFits}/{work.GoalHits}/"+
                     $"{work.ApproachTests}/{work.ApproachHits} guided={work.Guided}");
                 game.Step();
@@ -746,8 +840,9 @@ namespace Crossing
                 var cursor=history.Open(history.StartTick,0);
                 cursor.Advance(history.EndTick,history.InputCount);
                 var replay=cursor.Game.PreparedMarchWork;
-                Console.WriteLine($"Scout turn uses={work.Used} directed={work.ApproachTests}/{work.ApproachHits}");
-                Require((work.Used,work.PreparedFits,work.GoalHits,work.ApproachHits)==
+                Console.WriteLine($"Scout turn uses={work.Used-prior.Used} directed={work.ApproachTests}/{work.ApproachHits}");
+                Require((work.Used-prior.Used,work.PreparedFits-prior.PreparedFits,
+                    work.GoalHits-prior.GoalHits,work.ApproachHits-prior.ApproachHits)==
                     (replay.Used,replay.PreparedFits,replay.GoalHits,replay.ApproachHits) &&
                     game.SaveState().SequenceEqual(cursor.Game.SaveState()),"Scout detour replay changed work or outcome");
                 return;
@@ -755,6 +850,8 @@ namespace Crossing
             throw new InvalidOperationException("No supported scout approach around the headquarters");
         }
 
+        // Exercise a packed, moving roster. The first scout has a real
+        // crossing duty, so an unconditionally issued preview would be wrong.
         private static void ScoutCommandBatches()
         {
             int sight=GridField("Scout.sightMm");
@@ -762,7 +859,8 @@ namespace Crossing
             int speed=GridField("Worker.speedMm");
             var haul=RidgeConfig.Setting(speed);
             int interval=RidgeConfig.Setting(GridField("thinkTicks")).Min;
-            var rules=CapacityRules(("thinkTicks",interval),("capacity",2*RidgeCapacity.InitialMobile));
+            // Keep four indexed cohorts per seat for the serial/planner comparison.
+            var rules=CapacityRules(("thinkTicks",interval),("capacity",4*Duel.IndexedRoster));
             var map=RidgeMap.Generate(ScenarioRules.DefaultSeed,false);
             ScoutCornerClearance(map);
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,true,map);
@@ -774,6 +872,29 @@ namespace Crossing
             Order(game,0,Maneuver.Stop,eye);
             Order(game,0,Maneuver.Operate,eye,(int)FieldOp.Service);
             var serial=game.CaptureCheckpoint().Restore();
+            // The state fingerprint excludes each observer's acquisition
+            // history. Begin both route planners at the same private cut.
+            void CheckReports(string point,bool stateOnly=false)
+            {
+                for(int seat=0;seat<game.SeatCount;seat++)
+                {
+                    var live=game.View(seat);
+                    var restored=serial.View(seat);
+                    var actual=ObservationBytes(live);
+                    var expected=ObservationBytes(restored);
+                    if(actual.AsSpan().SequenceEqual(expected)) continue;
+                    int at=0;
+                    while(at<Math.Min(actual.Length,expected.Length) && actual[at]==expected[at]) ++at;
+                    int sightings=live.Units.Count(row=>!row.SameSighting(restored.ReportedContact(row.Id)));
+                    string difference=$"{point} at tick {game.Tick}, seat {seat}, byte {at}, "+
+                        $"lengths {actual.Length}/{expected.Length}, differing sightings {sightings}";
+                    if(stateOnly) Console.WriteLine("State-only disclosure difference "+difference);
+                    else throw new InvalidOperationException("Prepared route changed private disclosure "+difference);
+                }
+            }
+            CheckReports("before restoring knowledge",stateOnly:true);
+            serial.RestoreKnowledge(game.CaptureKnowledge());
+            CheckReports("before planning");
             Require(game.StagedSource && serial.StagedSource && serial.SourceSeed==game.SourceSeed,
                 "Serial planning lost its staged roster origin");
             serial.CheckScoutScratch(true);
@@ -783,6 +904,8 @@ namespace Crossing
             using(var reference=Scenario.Record(serial,watch:true))
             {
                 game.CheckPlanningStorage();
+                var beforeRoutes=game.PreparedMarchWork;
+                var beforeSerial=serial.PreparedMarchWork;
                 int compared=0,first=0,firstSupplies=0;
                 byte[]? moved=null;
                 // The starting speed can equal the upper limit. Plan at
@@ -830,9 +953,7 @@ namespace Crossing
                     for(int i=compared;i<log.InputCount;i++)
                         Require(SameReceipt(log.Input(i),reference.Input(i),serial:true),$"Scout order or refusal changed at {i}");
                     // A solo bot is a private observer, never a network player.
-                    for(int seat=0;seat<game.SeatCount;seat++)
-                        Require(ObservationBytes(game.View(seat)).SequenceEqual(ObservationBytes(serial.View(seat))),
-                            "Prepared route changed private disclosure");
+                    CheckReports("after planning");
                     if(compared==0)
                     {
                         moved=game.SaveState();
@@ -853,8 +974,15 @@ namespace Crossing
                 Require(work.Batches>0 && work.Hints>work.Batches && work.Revisions>0 && routes.Used>0 &&
                     serial.CheckScoutScratch(true).Batches==0 && serial.PreparedMarchWork.Used==0,
                     "Missing scout batch, route consumption, revision or serial control");
-                Require(routes.PreparedFits>0 && routes.GoalHits>0,
-                    "Live scout orders did not consume shared destination clearance");
+                // SurveyLeg can choose exclusively straight approaches. In
+                // that case the first *command* tests the goal. The corner
+                // control above independently requires the solver's goal hits.
+                var single=serial.PreparedMarchWork;
+                static long Checks(Duel.MarchWork w) => w.PreparedFits+w.EndpointTests+w.EndpointHits;
+                Require(routes.PreparedFits>beforeRoutes.PreparedFits &&
+                    Checks(routes)-Checks(beforeRoutes)==Checks(single)-Checks(beforeSerial),
+                    $"Scout checks differed from serial demand or never shared clearance "+
+                    $"({routes.PreparedFits} prepared, {single.EndpointTests}/{single.EndpointHits} serial)");
                 var history=log.Capture();
                 history.Verify();
                 reference.Capture().Verify();
@@ -881,6 +1009,7 @@ namespace Crossing
 
         internal static void ControllerInputs()
         {
+            PagedScoutInputs();
             static void Compare(Duel source,bool reverse,int workers,bool invert,bool fail=false)
             {
                 var origin=source.CaptureCheckpoint();

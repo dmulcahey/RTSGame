@@ -159,7 +159,7 @@ namespace Crossing
             internal static void CheckGradeEnvelope(Duel game)
             {
                 var rules=game.Config;
-                var map=game.layout;
+                var map=game.CurrentPassages;
                 int toe=RidgeLayout.OriginX+RidgeLayout.InnerToe;
                 int crest=RidgeLayout.OriginX+RidgeLayout.InnerCrest;
                 int range=crest-toe;
@@ -169,7 +169,7 @@ namespace Crossing
                 foreach(int x in new[]{toe,crest})
                 {
                     EyeGroup group=default;
-                    group.Prepend(group.Head,x,y,range,map.Grade(x,y),outer);
+                    group.Prepend(group.Head,x,y,range,map.SupportGrade(x,y),outer);
                     foreach(int offset in new[]{range-1,range,range+1,outer,outer+1})
                     foreach(int sign in new[]{-1,1})
                     {
@@ -197,10 +197,10 @@ namespace Crossing
                         // The shortest eye is also enlarged downhill. Check
                         // both actual target stations, clamping submerged
                         // samples to the free surface used for eye height.
-                        int level=Math.Max(RidgeCoast.Water,map.Grade(crest,row));
+                        int level=Math.Max(RidgeCoast.Water,map.SupportGrade(crest,row));
                         int shortAt=crest-RidgeTactics.MaximumSight(rules,shorter);
-                        if(level-Math.Max(RidgeCoast.Water,map.Grade(shortAt,row))>=RidgeLayout.FirstRise &&
-                            level-Math.Max(RidgeCoast.Water,map.Grade(crest-outer,row))>=RidgeLayout.FirstRise) break;
+                        if(level-Math.Max(RidgeCoast.Water,map.SupportGrade(shortAt,row))>=RidgeLayout.FirstRise &&
+                            level-Math.Max(RidgeCoast.Water,map.SupportGrade(crest-outer,row))>=RidgeLayout.FirstRise) break;
                     }
                     if(crest>=edge) throw new InvalidOperationException("Missing full-rise relief control.");
                 }
@@ -210,7 +210,7 @@ namespace Crossing
                 {
                     EyeGroup group=default;
                     void Add(int x,int radius) => group.Prepend(group.Head,x,row,radius,
-                        map.Grade(x,row),RidgeTactics.MaximumSight(rules,radius));
+                        map.SupportGrade(x,row),RidgeTactics.MaximumSight(rules,radius));
                     int lowRange=split ? range : shorter, highRange=split ? shorter : range;
                     int downhill=RidgeTactics.MaximumSight(rules,highRange);
                     if(reverse) Add(eye,lowRange);
@@ -256,8 +256,7 @@ namespace Crossing
                 // the two radii, with and without a stricter cap.
                 var sensor=RidgeAdvance.Observe(game.Config,game.Tick,Side.Custodians,Hull.Patrol,0,false);
                 int radius=sensor.Radius,outer=sensor.Range.Limit;
-                var map=game.layout;
-                var line=game.CurrentPassages;
+                var map=game.CurrentPassages;
                 foreach(int row in new[]{y,RidgeLayout.MinY,map.ShelfTop,map.Top})
                 foreach(int origin in new[]{toe,crest})
                 foreach(int sign in new[]{-1,1})
@@ -267,18 +266,76 @@ namespace Crossing
                     int tx=origin+sign*span;
                     var source=new SensorOrigin(origin,row,sensor);
                     int actual=RidgeTactics.Elevated(game.Config,map,origin,row,tx,row,radius);
-                    bool expected=span<=cap && span<=actual && line.FireLine(origin,row,tx,row);
+                    bool expected=span<=cap && span<=actual && map.FireLine(origin,row,tx,row);
                     long square=(long)span*span;
-                    bool simple=GroundLine(map,line,source,tx,row,cap,out bool first);
-                    bool reused=GroundLine(map,line,source,tx,row,cap,square,out bool second);
+                    bool simple=GroundLine(map,source,tx,row,cap,out bool first);
+                    bool reused=GroundLine(map,source,tx,row,cap,square,out bool second);
                     if(simple!=expected || reused!=expected || first!=second ||
                         second!=(span<=cap && span>radius && span<=outer))
                         throw new InvalidOperationException("Cached distance changed live sight or terrain sampling.");
                 }
                 var observer=new SensorOrigin(crest,y,sensor);
-                try { GroundLine(map,line,observer,toe,y,int.MaxValue,(long)length*length+1,out _); }
+                try { GroundLine(map,observer,toe,y,int.MaxValue,(long)length*length+1,out _); }
                 catch(InvalidOperationException e) when(e.Message=="Sight distance does not match its endpoints.") { return; }
                 throw new InvalidOperationException("Accepted a stale squared distance.");
+            }
+
+            // Stage a real collapse before the viewer learns of it. Look
+            // in the optical annulus for an unobstructed gap point visible
+            // downhill only after the deck falls. No fixed survey position.
+            internal static bool CheckBreachRange(Duel game)
+            {
+                const int deck=RidgeMap.Upstream,step=RidgeExploration.Cell/2;
+                var intact=game.TravelFor(0);
+                int x0=intact.SpanX(deck),y0=intact.SpanY(deck);
+                int gap=RidgeMap.GapHalf(deck),width=intact.UpstreamDeck.HalfWidth;
+                const Hull kind=Hull.Patrol;
+                var sensor=RidgeAdvance.Observe(game.Config,game.Tick,Side.Custodians,kind,0,false);
+                game.ChangeSpan(deck,false);
+                var broken=game.CurrentPassages;
+                try
+                {
+                    // Reverse the height change for segment coverage. Hold
+                    // the observer coordinate and the receiving water level
+                    // fixed to isolate range from the separate fan sweep.
+                    var origin=new SensorOrigin(x0,y0,sensor);
+                    int water=broken.FanHeight(x0,y0,x0+1,y0).High;
+                    int raised=RidgeTactics.GradedSight(game.Config,intact.UpstreamDeck.Height(x0,y0),water,sensor.Radius);
+                    if(raised<=sensor.Radius || game.TravelSight(intact,origin,water)!=raised ||
+                        game.TravelSight(broken,origin,water)!=sensor.Radius)
+                        throw new InvalidOperationException("A breached span retained the flight observer's elevation.");
+                    for(int x=x0-gap+step;x<x0+gap;x+=step)
+                    for(int y=y0-width+step;y<y0+width;y+=step)
+                    {
+                        if(intact.SupportGrade(x,y)==broken.SupportGrade(x,y)) continue;
+                        // Sample a ring every five degrees, half a step radially.
+                        for(int angle=0;angle<360;angle+=5)
+                        for(int r=sensor.Radius+1;r<=sensor.Range.Limit;r+=step/2)
+                        {
+                            int a=x+(int)Math.Round(r*Math.Cos(Math.PI*angle/180));
+                            int b=y+(int)Math.Round(r*Math.Sin(Math.PI*angle/180));
+                            long square=RidgeSpan(a,b,x,y);
+                            int old=RidgeTactics.Elevated(game.Config,intact,a,b,x,y,sensor.Radius);
+                            int live=RidgeTactics.Elevated(game.Config,broken,a,b,x,y,sensor.Radius);
+                            if(square<=(long)old*old || square>(long)live*live ||
+                                !RidgeConvoy.Fits(broken,kind,a,b) || !broken.FireLine(a,b,x,y)) continue;
+                            var eye=new SensorOrigin(a,b,sensor);
+                            EyeGroup group=default;
+                            group.Prepend(0,a,b,sensor.Radius,broken.SupportGrade(a,b),sensor.Range.Limit);
+                            int grade=int.MinValue;
+                            if(!game.GroundSight(eye,x,y) || !game.GroundSight(eye,x,y,square) ||
+                                group.ReachSquared(game,x,y,ref grade)!=(long)live*live ||
+                                game.GroundSight(eye,x,y,proposal:game.TravelFor(0)))
+                                throw new InvalidOperationException("Physical and remembered bridge sight were conflated.");
+                            game.ChangeSpan(deck,true);
+                            if(game.GroundSight(eye,x,y) || !game.GroundSight(eye,x,y,proposal:broken))
+                                throw new InvalidOperationException("Repaired deck changed retained breach sight.");
+                            return true;
+                        }
+                    }
+                    return false;
+                }
+                finally { game.ChangeSpan(deck,true); }
             }
 
             // Use the real window planner and physical roster. Poison both
@@ -522,6 +579,8 @@ namespace Crossing
             }
         }
 
+        internal bool CheckBreachRange() => CandidateGrid.CheckBreachRange(this);
+
         internal void CheckGradeEnvelope(RidgeMap? prior=null)
         {
             CandidateGrid.CheckGradeEnvelope(this);
@@ -540,8 +599,10 @@ namespace Crossing
             var other=prior??AlternateSurvey(map);
             int width=RidgeExploration.Columns(map),height=RidgeExploration.Rows(map);
             int count=checked(width*height);
+            var breached=map.WithPassages(map.OpenMask&~(1<<RidgeMap.Upstream));
             terrain.Prepare(map);
             terrain.Credit(other,count);
+            terrain.Credit(breached,count);
             terrain.Credit(map,count-1);
             terrain.Prepare(map);
             if(!terrain.For(map).IsEmpty)
@@ -552,6 +613,15 @@ namespace Crossing
             if(held.Length!=count || !terrain.For(other).IsEmpty)
                 throw new InvalidOperationException("Prepared grades crossed survey bounds.");
             var values=held.Span;
+            // The survey stores the bed under each road. Derive the support
+            // independently from the active span bounds and surveyed plane.
+            int Support(int x,int y)
+            {
+                foreach(ref readonly var span in map.TidalSpans)
+                    if(x>=span.Left && x<=span.Right && y>=span.Top && y<=span.Bottom)
+                        return span.Height(x,y);
+                return map.Grade(x,y);
+            }
             bool rejected=false;
             try { _=values[count]; }
             catch(IndexOutOfRangeException) { rejected=true; }
@@ -567,7 +637,7 @@ namespace Crossing
             {
                 int x=RidgeLayout.OriginX-map.Margin+spot%width*cell+cell/2;
                 int y=map.Bottom-spot/width*cell-cell/2;
-                if(values[spot]!=map.Grade(x,y))
+                if(values[spot]!=Support(x,y))
                     throw new InvalidOperationException($"Mismatched survey grade at {spot}.");
                 // Supply the exact squared tie and its two neighbours to
                 // both branches. Direct elevation does not read the plane.
@@ -580,13 +650,27 @@ namespace Crossing
             }
             if((range.Limit>range.Radius)!=(grade!=int.MinValue))
                 throw new InvalidOperationException("Survey sampled an unambiguous range or missed an annulus.");
+
+            // On a single public survey a viewer can learn that the deck
+            // broke and later see the repair. Another seat can still have
+            // the intact deck. Never share its samples across that change.
+            var restored=breached.WithPassages(map.OpenMask);
+            int left=RidgeLayout.OriginX-map.Margin;
+            int col=(map.SpanX(RidgeMap.Upstream)-left)/cell;
+            int row=(map.Bottom-map.SpanY(RidgeMap.Upstream))/cell;
+            int px=left+col*cell+cell/2,py=map.Bottom-row*cell-cell/2;
+            terrain.Prepare(breached);
+            if(values[row*width+col]==breached.SupportGrade(px,py) ||
+                !map.SameSurvey(breached) || !terrain.For(breached).IsEmpty ||
+                !terrain.For(map).Equals(held) || !terrain.For(restored).Equals(held))
+                throw new InvalidOperationException("Survey grade plane ignored a breach or discarded the intact view.");
             terrain.Prepare(other);
             if(!terrain.For(map).IsEmpty || !terrain.For(other).IsEmpty)
                 throw new InvalidOperationException("A changed survey retained prepared endpoints.");
             terrain.Credit(other,checked(RidgeExploration.Columns(other)*RidgeExploration.Rows(other)));
             terrain.Prepare(other);
             if(terrain.For(other).IsEmpty || terrain.For(other).Equals(held) ||
-                held.Span[count-1]!=map.Grade(RidgeLayout.OriginX-map.Margin+(width-1)*cell+cell/2,
+                held.Span[count-1]!=Support(RidgeLayout.OriginX-map.Margin+(width-1)*cell+cell/2,
                     map.Bottom-(height-1)*cell-cell/2))
                 throw new InvalidOperationException("A changed survey overwrote retained grades.");
         }
@@ -996,24 +1080,41 @@ namespace Crossing
             var kinds=new[]{Hull.Worker,Hull.Patrol};
             int gap=kinds.Max(a=>kinds.Max(b=>Scale.Gap(a,b)))+DensityMoves;
             int pitch=sparse ? 2*gap : gap;
-            var lanes=new List<(Hull,int,int,int)>();
-            int active=CandidateGrid.MinRoster*RidgeMap.Banks;
-            // One complete mirrored column fills a candidate word.
-            for(int offset=RidgeLayout.Bank+gap;offset<RidgeLayout.InnerToe && lanes.Count<active;offset+=pitch)
-            for(int row=0;row<RidgeCandidateKernel.Width/RidgeMap.Banks && lanes.Count<active;row++)
+            var lanes=new (Hull Kind,int X,int Y,int Sight)[CandidateGrid.MinRoster*RidgeMap.Banks];
+            // Keep the same swept lanes for all rosters. Find each bank's
+            // openings independently: its trees and outcrops need not mirror
+            // the opposite bank. Interleave the two columns as before.
+            const int field=2;
+            int half=layout.SpanHalfLength(field);
+            // Measure one shared point cut per moving hull. A covered
+            // target instead needs a separate canopy decision per viewer,
+            // so find open ground for both cold and warm displacements.
+            bool Open(int x,int y)
             {
-                int y=layout.MiddleY+(row%2==0 ? row/2 : -(row+1)/2)*pitch;
-                var kind=kinds[lanes.Count/RidgeMap.Banks%kinds.Length];
-                int left=RidgeLayout.OriginX-offset,right=RidgeLayout.OriginX+offset;
-                if(!layout.Contains(left,y) || !layout.Contains(right+DensityMoves,y) ||
-                    !ClearWatchLane(0,kind,left,y,left+DensityMoves,y) ||
-                    !ClearWatchLane(0,kind,right,y,right+DensityMoves,y)) continue;
-                int radius=RidgeTactics.Ambient(Config,Tick,Config.Sight(kind));
-                lanes.Add((kind,left,y,radius));
-                lanes.Add((kind,right,y,radius));
+                for(int i=0;i<=DensityMoves;i++)
+                    if(CurrentPassages.Overhead(x+i,y)!=RidgeMap.Canopy.Open) return false;
+                return true;
             }
-            if(lanes.Count!=active) throw new InvalidOperationException("No matched sight lanes.");
-            return lanes.ToArray();
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                int rank=0;
+                var start=layout.BridgeAnchor(field,bank);
+                for(int offset=gap;offset+half<layout.LandMargin && rank<CandidateGrid.MinRoster;offset+=pitch)
+                for(int row=0;row<RidgeCandidateKernel.Width && rank<CandidateGrid.MinRoster;row++)
+                {
+                    int x=start.X+(bank==0 ? -offset : offset);
+                    int y=start.Y+(row%2==0 ? row/2 : -(row+1)/2)*pitch;
+                    var kind=kinds[rank%kinds.Length];
+                    if(!layout.Contains(x,y) || !layout.Contains(x+DensityMoves,y) || !Open(x,y) ||
+                        !ClearWatchLane(0,kind,x,y,x+DensityMoves,y)) continue;
+                    int radius=RidgeTactics.Ambient(Config,Tick,Config.Sight(kind));
+                    lanes[rank*RidgeMap.Banks+bank]=(kind,x,y,radius);
+                    rank++;
+                }
+                if(rank!=CandidateGrid.MinRoster)
+                    throw new InvalidOperationException($"Only {rank} matched sight lanes on bank {bank}, sparse={sparse}.");
+            }
+            return lanes;
         }
 
         internal (int Target,int Eye) StageDensity((Hull Kind,int X,int Y,int Sight)[] lanes,int owners,bool spread)
@@ -1574,6 +1675,11 @@ namespace Crossing
             Console.WriteLine("PASS recorded identical replacement, adjacent edit, cue fence and rewind");
         }
 
+        // Cold-decode each seat once per independent stream. Every later
+        // cut still checks the public survey and all private packet bytes.
+        private static SeatReceiver[] SightReaders(Duel game) =>
+            Enumerable.Range(0,game.SeatCount).Select(_=>new SeatReceiver()).ToArray();
+
         private static void IndependentKnowledge()
         {
             var cfg=CapacityRules(("fog",1),("weatherTicks",0));
@@ -1589,8 +1695,9 @@ namespace Crossing
             var silent=Setup();
             var state=game.SaveState();
             var old=game.KnowledgeWork;
+            var readers=SightReaders(game);
             for(int i=0;i<8;i++)
-                for(int viewer=0;viewer<game.SeatCount;viewer++) SeatPacket(game.View(viewer));
+                for(int viewer=0;viewer<game.SeatCount;viewer++) readers[viewer].ReadSnapshot(game.View(viewer));
             Require(game.KnowledgeWork==old && game.SaveState().SequenceEqual(state),
                 "Diagnostics changed knowledge or history");
             game.Step(); silent.Step();
@@ -1800,6 +1907,8 @@ namespace Crossing
                 var prefix=game.KnowledgePageVersion(0,0);
                 var shifted=game.KnowledgePageVersion(0,1);
                 long local=0,full=0;
+                var readers=SightReaders(game);
+                var checks=SightReaders(oracle);
                 void Compare(Action<Duel> edit)
                 {
                     var before=game.KnowledgeWork;
@@ -1823,7 +1932,7 @@ namespace Crossing
                     {
                         var actual=cut.View(seat);
                         var expected=oracle.WatchReport(seat);
-                        Require(SeatPacket(actual).SequenceEqual(SeatPacket(expected)) &&
+                        Require(readers[seat].ReadSnapshot(actual).SequenceEqual(checks[seat].ReadSnapshot(expected)) &&
                             actual.Exploration!.SameCoverage(expected.Exploration) &&
                             actual.Units.Zip(expected.Units,(x,y)=>x.SameSighting(y)).All(s=>s),
                             $"Remapped disclosure or cue differs for {seat}.");
@@ -1927,7 +2036,11 @@ namespace Crossing
                         frozen.SequenceEqual(SeatPacket(held)),"Reacquisition revived borrowed history.");
                 }
                 if(!sparse) dense=baseline;
-                else Require(baseline>dense,$"Sparse and dense coverage did not separate {baseline} vs {dense}.");
+                else
+                {
+                    Require(baseline>dense,$"Sparse and dense coverage did not separate {baseline} vs {dense}.");
+                    Console.WriteLine($"PASS shared sight cut, {lanes.Length} open lanes, dense {dense} cells, sparse {baseline}.");
+                }
             }
         }
 
@@ -1964,6 +2077,9 @@ namespace Crossing
             var (reference,other)=Setup();
             var (retry,failed)=Setup();
             var prior=live.KnownSighting(1,target);
+            var readers=SightReaders(live);
+            var checks=SightReaders(reference);
+            var restored=SightReaders(retry);
             var allocator=new Duel.SightAllocator();
             using(live.OwnActorColumns(allocator))
             {
@@ -1996,11 +2112,12 @@ namespace Crossing
                         var actual=live.View(seat);
                         var expected=reference.View(seat);
                         var recovered=retry.View(seat);
-                        Require(SeatPacket(recovered).SequenceEqual(SeatPacket(expected)) &&
+                        var packet=checks[seat].ReadSnapshot(expected);
+                        Require(restored[seat].ReadSnapshot(recovered).SequenceEqual(packet) &&
                             recovered.Exploration!.SameCoverage(expected.Exploration) &&
                             recovered.Units.Zip(expected.Units,(row,otherRow)=>row.SameSighting(otherRow)).All(s=>s),
                             $"Partial point cut survived worker retry at {x} for seat {seat}.");
-                        Require(SeatPacket(actual).SequenceEqual(SeatPacket(expected)) &&
+                        Require(readers[seat].ReadSnapshot(actual).SequenceEqual(packet) &&
                             actual.Exploration!.SameCoverage(expected.Exploration) &&
                             actual.Units.Zip(expected.Units,(row,otherRow)=>row.SameSighting(otherRow)).All(s=>s),
                             $"Shared point search changed disclosure at {x} for seat {seat}.");
@@ -2195,7 +2312,7 @@ namespace Crossing
             if(reserve) game.StageSensorReserve();
             long totalTests=0,totalVisits=0,totalSources=0;
             int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
-            var lot=ScaleLot(game,Hull.Depot,gap);
+            var lot=SurveyDepot(game,gap);
             var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
             var b=lot.ToWorld(lot.LocalHalfX+gap,0);
             game.StageScaleActor(0,Hull.Scout,a);
@@ -2275,13 +2392,38 @@ namespace Crossing
             return (totalTests,totalVisits,totalSources);
         }
 
+        // Stage the worker on a survey sample. A visible actor near the
+        // corner of a cell does not imply an unobstructed ray to its centre.
+        // Check the plate, approaches and grazing ray before any wall edit.
+        private static RidgeSite SurveyDepot(Duel game,int gap)
+        {
+            var map=game.View(1).Layout;
+            var shape=game.Scale.Site(Hull.Depot);
+            int reach=shape.HalfX+gap;
+            const int cell=RidgeExploration.Cell;
+            int left=RidgeLayout.OriginX-map.Margin;
+            RidgeSite Plate(int x,int y) => new RidgeSite(0,1,Hull.Depot,
+                left+(x+reach-left)/cell*cell+cell/2-reach,
+                map.Bottom-(map.Bottom-y)/cell*cell-cell/2,scale:game.Scale,bank:game.BankOf(1));
+            var p=OpenStrip(map,1,shape.HalfY+cell/2,reach+cell/2,accept:(x,y)=>
+            {
+                var lot=Plate(x,y);
+                int a=lot.X-reach,b=lot.X+reach,row=lot.Y,lip=row+lot.LocalHalfY+1;
+                return map.Fits(lot) && map.TimberClear(lot) &&
+                    game.OpenProjectStand(Hull.Scout,a,row) && game.OpenProjectStand(Hull.Worker,b,row) &&
+                    map.Overhead(b,row)==RidgeMap.Canopy.Open && map.FireLine(a,row,b,row) &&
+                    map.FireLine(a,lip,b,lip);
+            });
+            return Plate(p.X,p.Y);
+        }
+
         // Moving a depot keeps the roster intact. A positive line between
         // stationary endpoints is valid only until a wall crosses it.
         private static void SurveyRelocation()
         {
             var game=ScaleBattle(CapacityRules(("fog",1)));
             int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
-            var lot=ScaleLot(game,Hull.Depot,gap);
+            var lot=SurveyDepot(game,gap);
             // The other bank has its own relief, water and woodland.
             // Use the public survey for the second clear depot location.
             var map=game.View(1).Layout;
@@ -2487,8 +2629,20 @@ namespace Crossing
             int dx=tx-x,dy=ty-y;
             // A sensor over submerged terrain is carried at water level,
             // while the intervening surveyed triangles retain their depths.
-            int Eye(int east,int south)=>Math.Max(RidgeCoast.Water,map.Grade(east,south))+RidgeTactics.SensorHeight;
+            int Eye(int east,int south)=>Math.Max(RidgeCoast.Water,map.SupportGrade(east,south))+RidgeTactics.SensorHeight;
             int a=Eye(x,y),b=Eye(tx,ty);
+            diagonal=false;
+            // Isolate relief from other obstructions. Test where the ray
+            // enters and leaves each span independently of the shot sweep.
+            if(!map.WoodlandSight(x,y,tx,ty)) return false;
+            foreach(var span in map.TidalSpans)
+            {
+                double enter=0,leave=1;
+                if(!span.Clip(x,y,tx,ty,0,0,ref enter,ref leave)) continue;
+                double Above(double t)=>a+(b-a)*t-span.Elevation(x+dx*t,y+dy*t);
+                double start=Above(enter),end=Above(leave);
+                if(Math.Min(start,end)<=0 && Math.Max(start,end)>=-RidgeMap.TidalSpan.Thickness) return false;
+            }
             bool slope=false,axis=false;
             for(int j=y0;j<=y1;j++)
             for(int i=x0;i<=x1;i++)
@@ -2514,6 +2668,7 @@ namespace Crossing
         private static void ReliefRays()
         {
             int clear=0,blocked=0,vertical=0,diagonals=0;
+            bool breach=false;
             var rays=new RidgeMap.SurveyRays();
             void Check(RidgeMap map,int x,int y,int tx,int ty,bool expected)
             {
@@ -2624,35 +2779,48 @@ namespace Crossing
                 Require(FlatFacing(),"Missing clear waterline tangent control.");
                 foreach(int sign in new[]{-1,1})
                 {
-                    // The former straight throat no longer stands above
-                    // sea level. On an exact dry corner of the flared inlet,
-                    // solve the tangent for the actual sloping receiver.
-                    // Advancing the water end one millimetre clears the edge.
-                    bool tested=false;
-                    foreach(var cut in sea.Cuts)
+                    // Find the nearest elevated, inlet-facing mainland
+                    // corner on each bank. A low alluvial mouth need not
+                    // have a raised shoulder inside a fixed apron radius.
+                    const int eye=RidgeTactics.SensorHeight;
+                    long closest=long.MaxValue;
+                    (int Wet,int Dry,int Row) tangent=default;
+                    void Corner(int x,int y)
                     {
-                        int x=sign<0 ? cut.X : cut.EndX;
-                        int y=sign<0 ? cut.Y : cut.EndY;
-                        int radius=sign*(x-centre);
-                        if(radius<RidgeCoast.MouthHalf || radius>RidgeCoast.Apron+RidgeCoast.Slope ||
-                            y>=sea.ShelfTop || y<sea.ShelfTop-2*RidgeCoast.Slope ||
-                            !sea.Wet(x-sign,y))continue;
-                        const int eye=RidgeTactics.SensorHeight;
+                        long dx=x-centre,dy=y-sea.ShelfTop,distance=dx*dx+dy*dy;
+                        if(distance>=closest || Math.Sign(dx)!=sign || dy>=0 ||
+                            sea.Island(x,y) || !sea.Wet(x-sign,y)) return;
                         int dry=x+sign*eye;
                         int lip=map.Grade(x,y);
                         int rise=map.Grade(dry,y)+eye-lip;
-                        if(lip<=RidgeCoast.BankHeight || rise<=0 || sea.Wet(dry,y))continue;
+                        if(lip<=RidgeCoast.BankHeight || rise<=0 || rise==eye || sea.Wet(dry,y)) return;
                         int gap=(int)((long)eye*(lip-RidgeCoast.Water-eye)/rise);
                         int wet=x-sign*gap;
-                        if(!sea.Wet(wet,y) || !sea.Wet(wet-sign,y) || !map.Visible(wet,y,dry,y))continue;
-                        Check(map,wet,y,dry,y,false);
-                        Check(map,wet-sign,y,dry,y,true);
-                        tested=true;
-                        break;
+                        if(!sea.Wet(wet,y) || !sea.Wet(wet-sign,y) ||
+                            sea.IntersectsDry(wet-sign,y,x-sign,y) ||
+                            !map.Visible(wet-sign,y,dry,y) || !map.WoodlandSight(wet-sign,y,dry,y)) return;
+                        // The ray that clears the lip by moving one mm
+                        // seaward must clear every inland sample as well.
+                        // Check the near half-mm of each rounded interval.
+                        int span=eye+gap+1,baseHeight=RidgeCoast.Water+eye;
+                        for(int k=1;k<=eye;k++)
+                            if(2L*span*(sea.DryGrade(x+sign*k,y)-baseHeight)>=
+                                (2L*(gap+k)+1)*(lip+rise-baseHeight)) return;
+                        tangent=(wet,dry,y);
+                        closest=distance;
                     }
-                    Require(tested,"Missing elevated inlet lip.");
+                    foreach(var cut in sea.Cuts)
+                    {
+                        Corner(cut.X,cut.Y);
+                        Corner(cut.EndX,cut.EndY);
+                    }
+                    Require(closest!=long.MaxValue,$"Missing elevated inlet lip on {map.Code} side {sign}.");
+                    Check(map,tangent.Wet,tangent.Row,tangent.Dry,tangent.Row,false);
+                    Check(map,tangent.Wet-sign,tangent.Row,tangent.Dry,tangent.Row,true);
                 }
+                if(!breach) breach=game.CheckBreachRange();
             }
+            Require(breach,"No downhill sight control across a failed span.");
             rays.Clear();
             Console.WriteLine($"Relief rays clear={clear}, blocked={blocked}, vertical={vertical}, diagonal only={diagonals}");
             Require(clear>0 && blocked>0 && vertical>0 && diagonals>0,"Unexercised relief obstruction.");
@@ -2664,18 +2832,22 @@ namespace Crossing
         {
             var game=ScaleBattle(CapacityRules(("fog",1)));
             int gap=game.Scale.Gap(Hull.Heavy,Hull.Scout);
-            var lot=ScaleLot(game,Hull.Depot,gap);
-            var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
-            int id=game.StageScaleActor(0,Hull.Heavy,a,hold:true);
-            int scout=game.StageScaleActor(1,Hull.Scout,(lot.X,lot.Y));
+            // An empty depot plate can still contain obstructing timber.
+            // Validate each mobile footprint before staging the sight cuts.
+            var map=game.View(1).Layout;
+            var near=OpenStrip(map,1,gap,2*gap,accept:(x,y)=>
+                game.OpenProjectStand(Hull.Scout,x,y) && game.OpenProjectStand(Hull.Heavy,x-2*gap,y) &&
+                map.Overhead(x-2*gap,y)==RidgeMap.Canopy.Open && map.FireLine(x,y,x-2*gap,y) &&
+                RidgeTactics.CanFace(map,x-2*gap,y,x,y+gap));
+            int id=game.StageScaleActor(0,Hull.Heavy,(near.X-2*gap,near.Y),hold:true);
+            int scout=game.StageScaleActor(1,Hull.Scout,near);
             var prior=Actor(game,1,id);
             var direct=game.CaptureCheckpoint().Restore();
             direct.RestoreKnowledge(game.CaptureKnowledge());
             direct.PrepareKnowledge();
             var start=game.Detection;
             var work=game.KnowledgeWork;
-            var target=lot.ToWorld(0,lot.LocalHalfY/2);
-            foreach(var d in new[]{game,direct}) Order(d,0,Maneuver.Face,id,target.X,target.Y);
+            foreach(var d in new[]{game,direct}) Order(d,0,Maneuver.Face,id,near.X,near.Y+gap);
             game.PrepareKnowledge();
             direct.CheckUnpublished(scan:true);
             game.CheckKnowledgeRows();
@@ -2697,8 +2869,9 @@ namespace Crossing
 
             // Withdraw the only observer and then return. Using just the
             // new range for loss or just the old range for gain fails here.
-            var map=game.View(1).Layout;
-            var away=OpenStrip(map,0,gap,gap,accept:(x,y)=>RidgeConvoy.Fits(map,Hull.Scout,x,y));
+            int limit=RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Scout));
+            var away=OpenStrip(map,0,gap,gap,accept:(x,y)=>
+                near.X-2*gap-x>limit && game.OpenForStage(scout,x,y));
             void Move((int X,int Y) p,bool visible)
             {
                 var cost=game.Detection;
@@ -2713,7 +2886,7 @@ namespace Crossing
                     Require(SameSurveyCut(game.View(seat),direct.View(seat)),"Withdrawal changed private survey");
             }
             Move(away,false);
-            Move((lot.X,lot.Y),true);
+            Move(near,true);
             Require(!Actor(game,1,id).SameSighting(prior),"A stationary target retained a broken sighting");
         }
 
@@ -2726,8 +2899,11 @@ namespace Crossing
             {
                 var game=ScaleBattle(CapacityRules(("fog",1)));
                 game.StageSensorReserve();
-                var lot=ScaleLot(game,Hull.Depot,game.Scale.Gap(Hull.Heavy,Hull.Scout));
-                game.CheckSensorReuse(game.StageScaleActor(0,Hull.Scout,(lot.X,lot.Y)));
+                int gap=game.Scale.Gap(Hull.Scout,Hull.Scout);
+                var stand=OpenStrip(game.View(0).Layout,1,gap,gap,accept:(x,y)=>
+                    game.OpenProjectStand(Hull.Scout,x,y) && game.OpenProjectStand(Hull.Scout,x+1,y) &&
+                    game.OpenProjectStand(Hull.Scout,x+2,y));
+                game.CheckSensorReuse(game.StageScaleActor(0,Hull.Scout,stand));
             });
             Scenario.Isolated(() =>
             {

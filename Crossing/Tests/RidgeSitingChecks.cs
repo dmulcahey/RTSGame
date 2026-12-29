@@ -32,6 +32,22 @@ namespace Crossing
             }
         }
 
+        // Exercise a real personal move. The proposed site must leave a
+        // supported HQ, room for this crew and access to the assigned ore.
+        private static (int X,int Y) PersonalHome(DuelView view)
+        {
+            var pad=view.Layout.Pad(view.HomePad);
+            var ore=view.Layout.Site(HomeNode(view.HomePad));
+            foreach(int scale in new[]{1,2,3})
+            foreach(int dx in new[]{931,-931})
+            foreach(int dy in new[]{-327,327})
+            {
+                int x=pad.X+scale*dx,y=pad.Y+scale*dy;
+                if(x!=ore.X && RidgeHomestead.Survey(view,x,y).Allowed) return (x,y);
+            }
+            throw new InvalidOperationException($"No personal HQ on {view.Layout.Code}, pad {view.HomePad}");
+        }
+
         private static void FreeDeployment()
         {
             int reports=0;
@@ -40,37 +56,60 @@ namespace Crossing
                 foreach(bool expanded in new[]{false,true})
                 foreach(bool rich in new[]{false,true})
                 {
-                    var chart=RidgeMap.Generate(615,compact,expanded:expanded,rich:rich);
+                    var chart=RidgeMap.Generate(compact?615:0,compact,expanded:expanded,rich:rich);
                     string save=chart.Blueprint();
                     Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Expanded==expanded && restored.Rich==rich,
                         "Saved layout refused or changed resource settings");
+                    // Paired surveys stop at the last real post, even when
+                    // the storage envelope can accommodate a larger roster.
+                    int last=HomePost(Candidate(RidgeMap.Banks-1,restored.SurveyBasins-1));
+                    Require(restored.ActivePads==PairedPadCount && last+1==restored.ActivePads &&
+                        restored.Pad(last)==chart.Pad(last),"Invalid paired pad boundary after reopening");
+                    try
+                    {
+                        restored.Pad(restored.ActivePads);
+                        throw new InvalidOperationException("Paired survey exposed an unallocated pad");
+                    }
+                    catch(ArgumentOutOfRangeException e) when(e.ParamName=="id") { }
+                    // Remove only the reserved structures. Deposits,
+                    // service yards and steep or wooded ground still exist.
+                    var neutral=restored.WithSites(Array.Empty<RidgeSite>());
+                    foreach(int margin in new[]{0,Clearance})
+                    {
+                        var lots=restored.Footprints(margin);
+                        var free=neutral.Footprints(margin);
+                        Require(lots.Length-free.Length==restored.ActivePads &&
+                            lots.Skip(restored.ActivePads).SequenceEqual(free),
+                            $"Vacating lots on {restored.Code} changed non-building footprints at margin {margin}");
+                    }
                     for(int start=0;start<RidgeMap.PairedDrawCount;start++)
                     {
                         var game=Scenario.Open(Arena.Ridge,start%2==0?Side.FarShore:Side.Custodians,Side.Custodians,
                             null,false,restored,start);
+                        var streams=new[]{new SeatReceiver(),new SeatReceiver()};
                         for(int seat=0;seat<2;seat++)
                         {
-                            var v=ShelterPacket(game,seat);
+                            streams[seat].Read(game.View(seat),out var v);
                             var home=Own(game,seat,Hull.Base);
                             Require(v.Layout.FreePlacement && v.Layout.Blueprint()==save && home.Pad==-1 &&
                                 v.Layout.Structures.Length==1 && v.Layout.Structures[0].Id==home.Id &&
                                 v.Layout.Blocked(home.X,home.Y) && v.Units.All(c=>c.Seat==seat &&
                                     (c.Kind==Hull.Base || !v.Layout.Blocked(c.X,c.Y))),"A generated start became inoperable");
-                            var neutral=restored.WithSites(Array.Empty<RidgeSite>());
-                            Require(!neutral.Blocked(home.X,home.Y) && neutral.Structures.Length==0 &&
-                                Enumerable.Range(0,PadCount).Count(i=>!neutral.Blocked(restored.Pad(i).X,restored.Pad(i).Y))>=15,
+                            Require(!neutral.Blocked(home.X,home.Y) && neutral.Structures.Length==0,
                                 "Unoccupied pad rectangles still blocked movement");
-                            var hidden=SeatPacket(game.View(1-seat));
-                            int x=home.X+(seat==0?931:-931), y=home.Y-327;
+                            var hidden=streams[1-seat].Read(game.View(1-seat));
+                            var (x,y)=PersonalHome(v);
                             var choose=new Directive(Maneuver.FoundHome,0,x,y);
-                            Require(!game.Apply(seat,new Directive(Maneuver.FoundHome,0,OriginX,SouthY)) &&
+                            var other=restored.Pad(Candidate(1-seat,0));
+                            Require(!RidgeHomestead.Survey(v,other.X,other.Y).Allowed &&
+                                !game.Apply(seat,new Directive(Maneuver.FoundHome,0,other.X,other.Y)) &&
                                 !game.Apply(seat,new Directive(Maneuver.FoundHome,home.Id,x,y)) &&
                                 game.Apply(seat,choose),$"No exact personal HQ change board={chart.Code} start={start} bank={seat} {x}/{y}");
-                            var fresh=ShelterPacket(game,seat);
+                            streams[seat].Read(game.View(seat),out var fresh);
                             var changed=fresh.Units.Single(c=>c.Id==home.Id);
                             Require(changed.X==x && changed.Y==y && fresh.Layout.Structures.Single().X==x &&
                                 fresh.Stock==v.Stock && fresh.Tick==0 && v.Layout.Structures.Single().X==home.X &&
-                                SeatPacket(game.View(1-seat)).SequenceEqual(hidden),"Hidden choice, history or starting stock changed");
+                                streams[1-seat].Read(game.View(1-seat)).SequenceEqual(hidden),"Hidden choice, history or starting stock changed");
                             Require(game.Apply(seat,Ready) && !game.Apply(seat,choose),"Commit did not lock this HQ");
                             reports++;
                         }
@@ -84,44 +123,59 @@ namespace Crossing
         {
             foreach(bool compact in new[]{false,true})
             {
-                var chart=RidgeMap.Generate(615,compact).WithGap(RidgeMap.DefaultGapMetres);
-                foreach(int gap in new[]{RidgeMap.MinGapMetres,RidgeMap.DefaultGapMetres,RidgeMap.MaxGapMetres})
+                foreach(int seed in compact ? new[]{0,615,119} : new[]{0,68231,905595137})
                 {
-                    var survey=chart.WithGap(gap);
+                    var survey=RidgeMap.Generate(seed,compact);
                     string save=survey.Blueprint();
                     Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Blueprint()==save &&
-                        restored.Code==survey.Code && restored.GapMetres==gap,"Survey identity changed");
+                        restored.Code==survey.Code && restored.SameSurvey(survey) &&
+                        restored.BridgeAnchor(RidgeMap.Upstream,0)==survey.BridgeAnchor(RidgeMap.Upstream,0) &&
+                        restored.BridgeAnchor(RidgeMap.Upstream,1)==survey.BridgeAnchor(RidgeMap.Upstream,1),"Survey identity changed");
                     var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                         Preset((GridField("startAlloy"),1800)),false,restored);
+                    var streams=new[]{new SeatReceiver(),new SeatReceiver()};
                     foreach(int seat in new[]{0,1})
                     {
-                        var home=Own(game,seat,Hull.Base);
-                        var hidden=SeatPacket(game.View(1-seat));
-                        int x=home.X+(seat==0?931:-931),y=home.Y-327;
+                        var hidden=streams[1-seat].Read(game.View(1-seat));
+                        var (x,y)=PersonalHome(game.View(seat));
                         Require(game.Apply(seat,new Directive(Maneuver.FoundHome,0,x,y)) &&
-                            SeatPacket(game.View(1-seat)).SequenceEqual(hidden) && game.Apply(seat,Ready),
-                            $"{gap}m private deployment {seat}");
+                            streams[1-seat].Read(game.View(1-seat)).SequenceEqual(hidden) && game.Apply(seat,Ready),
+                            $"seed {seed} private deployment {seat}");
                     }
                     game.Step();
+                    int journey=0;
                     foreach(int seat in new[]{0,1})
                     {
-                        var hand=Own(game,seat,Hull.Worker);
-                        var p=LotPoint(game,seat,hand.Id,Hull.Depot,seat==0?1:-1);
+                        var view=game.View(seat);
+                        var workers=view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker).Select(u=>u.Id).ToArray();
+                        var p=LotPoint(game,seat,workers.First(),Hull.Depot,0);
+                        var hand=RidgeSiting.SelectBuilder(view,workers,Hull.Depot,p.X,p.Y,out var reason) ??
+                            throw new InvalidOperationException($"No builder on {survey.Code} seat {seat}: {reason}");
                         int cash=game.View(seat).Stock;
                         Require(game.Apply(seat,new Directive(Maneuver.PlaceDepot,hand.Id,p.X,p.Y)),
-                            $"{gap}m seat {seat} unmarked site {p}");
-                        var report=ShelterPacket(game,seat);
+                            $"seed {seed} seat {seat} unmarked site {p}");
+                        streams[seat].ReadSnapshot(game.View(seat),out var report);
                         var builder=report.Units.Single(c=>c.Id==hand.Id);
+                        int walk=OrderedTravelTicks(game,seat,hand.Id,(builder.TargetX,builder.TargetY));
+                        journey=Math.Max(journey,walk);
                         Require(report.Stock==cash-report.Config.Price(Hull.Depot) && builder.Placement &&
                             builder.PlannedX==p.X && builder.PlannedY==p.Y && report.Layout.FreePlacement &&
                             report.Layout.Structures.All(s=>s.Id>0),"Paid ground order");
                     }
-                    Until(game,1800,()=>new[]{0,1}.All(seat=>game.View(seat).Units.Any(c=>
-                        c.Seat==seat && c.Kind==Hull.Depot && c.BuildTicks==0 && c.Pad==-1)),
-                        "Depot completion, gap "+gap);
+                    // Time the approach from the actual ordered turns.
+                    // Once both builders arrive, require the exact remaining
+                    // paid work, even when one bank reached the site first.
+                    var seats=new[]{0,1};
+                    Until(game,journey+10*Duel.Rate,()=>seats.All(seat=>game.View(seat).Units.Any(c=>
+                        c.Seat==seat && c.Kind==Hull.Depot && c.Pad==-1)),"Depot foundations on "+survey.Code);
+                    Advance(game,seats.Max(seat=>Own(game,seat,Hull.Depot).BuildTicks));
                     foreach(int seat in new[]{0,1})
-                        Require(ShelterPacket(game,seat).Layout.Structures.Length==2,"Walls must match built sites");
-                    Console.WriteLine($"PASS {gap}m {survey.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each bank");
+                    {
+                        streams[seat].ReadSnapshot(game.View(seat),out var built);
+                        Require(built.Layout.Structures.Length==2 && built.Units.Any(c=>c.Seat==seat &&
+                            c.Kind==Hull.Depot && c.BuildTicks==0 && c.Pad==-1),"Completed walls must match built sites");
+                    }
+                    Console.WriteLine($"PASS seed {seed} {survey.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each bank");
                 }
             }
         }
@@ -130,26 +184,40 @@ namespace Crossing
         {
             foreach(bool compact in new[]{true,false})
             {
-                var board=RidgeMap.Generate(68231,compact);
+                var board=RidgeMap.Generate(compact?615:68231,compact);
                 var game=Scenario.Open(Arena.Ridge,compact?Side.FarShore:Side.Custodians,
                     compact?Side.Custodians:Side.FarShore,Preset((GridField("startAlloy"),1500)),false,board);
                 var starts=new int[2];var reached=new int[2];
-                // Allow the longest funded opening to travel about 100 m at actual worker speed, then assemble.
-                for(int n=0;n<Duel.Rate*90;n++)
+                // A paid harbor expedition is a different job. Each
+                // bank must dispatch its own land builder promptly. Measure
+                // its ordered approach and the quoted construction separately.
+                const int openingWindow=Duel.Rate*90;
+                var deadline=new[]{openingWindow,openingWindow};
+                int cadence=game.Config.ThinkTicks;
+                for(int n=0;n<Math.Max(deadline[0],deadline[1]);n++)
                 {
                     game.Think(0);game.Think(1);game.Step();
-                    if(n%6!=0)continue;
+                    if(n%cadence!=0)continue;
                     for(int seat=0;seat<2;seat++)
                     {
                         var v=game.View(seat);
-                        if(starts[seat]==0 && v.Units.Any(c=>c.Seat==seat&&c.Placement))starts[seat]=game.Tick;
                         if(reached[seat]!=0)continue;
+                        Require(game.Tick<=deadline[seat],$"No land structure on {board.Code} seat {seat} by {deadline[seat]}");
+                        if(starts[seat]==0 && v.Units.FirstOrDefault(c=>c.Seat==seat && c.Placement &&
+                            (c.PlannedKind is Hull.Depot or Hull.Tower)) is Contact builder)
+                        {
+                            starts[seat]=game.Tick;
+                            int travel=OrderedTravelTicks(game,seat,builder.Id,(builder.TargetX,builder.TargetY));
+                            deadline[seat]=Math.Max(openingWindow,game.Tick+travel+
+                                v.Config.Duration(builder.PlannedKind)+cadence+Duel.Rate);
+                        }
                         var post=v.Units.FirstOrDefault(c=>c.Seat==seat && (c.Kind is Hull.Depot or Hull.Tower) && c.BuildTicks==0);
                         if(post==null) continue;
-                        Require(post.Pad==-1 && !Enumerable.Range(0,PadCount).Any(i=>v.Layout.Pad(i)==(post.X,post.Y)) &&
+                        Require(post.Pad==-1 && !Enumerable.Range(0,v.Layout.ActivePads).Any(i=>v.Layout.Pad(i)==(post.X,post.Y)) &&
                             ShelterPacket(game,seat).Layout.Structures.Any(s=>s.Id==post.Id),"CPU built on a historical pad");
+                        Require(v.Delivered>0,$"Funded {board.Code} bank {seat} completed {post.Kind} without delivering any alloy by {v.Tick}");
                         reached[seat]=game.Tick;
-                        Console.WriteLine($"AI {board.Code} {v.Own} bank {seat} actual {post.Kind} #{post.Id} at {post.X},{post.Y} ordered by {starts[seat]} completed by {reached[seat]}");
+                        Console.WriteLine($"AI {board.Code} {v.Own} bank {seat} actual {post.Kind} #{post.Id} at {post.X},{post.Y} ordered by {starts[seat]} completed by {reached[seat]}, freight {v.Delivered}");
                     }
                     if(reached.All(t=>t>0))break;
                 }
@@ -170,10 +238,11 @@ namespace Crossing
             return d;
         }
 
-        private static (int X,int Y) LotPoint(Duel d,int seat,int worker,Hull type,int direction)
+        private static (int X,int Y) LotPoint(Duel d,int seat,int worker,Hull type,int direction,Contact? priorHQ=null,
+            Func<RidgeSite,bool>? suitable=null)
         {
             var v=d.View(seat);
-            var centre=Own(d,seat,Hull.Base);
+            var centre=priorHQ??Own(d,seat,Hull.Base);
             const int radius=36000; // local worker-site tests, millimetres
             string reason=RidgeSiting.Ready(v,worker,type);
             if(reason.Length!=0) throw new InvalidOperationException($"Unavailable lot {seat} {worker} {type}: {reason}");
@@ -181,14 +250,15 @@ namespace Crossing
             bool Open(int x,int y)
             {
                 var site=RidgeSiting.Site(v.Layout,0,seat,type,x,y,bank:v.BankOf(seat));
-                return !v.Units.Any(c=>site.Blocks(c.X,c.Y)||site.Blocks(c.TargetX,c.TargetY)) &&
-                    !Enumerable.Range(0,PadCount).Any(i=>v.Layout.Pad(i)==(x,y)) &&
-                    RidgeSiting.Probe(v,worker,type,x,y).Length==0;
+                return !v.Units.Any(c=>site.Blocks(c.X,c.Y) || site.Blocks(c.TargetX,c.TargetY) ||
+                        c.Seat==seat && Duel.BlocksFoundation(site,v.Own,c.Kind,c.X,c.Y,c.Heading)) &&
+                    !Enumerable.Range(0,v.Layout.ActivePads).Any(i=>v.Layout.Pad(i)==(x,y)) &&
+                    RidgeSiting.Probe(v,worker,type,x,y).Length==0 && (suitable==null || suitable(site));
             }
 
             // Prefer the dispersed off-grid sites tested by the placement
             // cases. All can miss usable ground on the requested flank.
-            for(int offset=14383;offset<=radius;offset+=2997)
+            for(int offset=14383;offset<=radius && (direction!=0 || offset==14383);offset+=2997)
             foreach(int shift in new[]{0,-6231,5991,-12201,13851})
             {
                 int x=centre.X+direction*offset, y=centre.Y+shift-847;
@@ -198,11 +268,11 @@ namespace Crossing
             // samples. Search the same flank at survey pitch, near first.
             const int pitch=RidgeMap.ReliefPitch;
             for(int ring=1;ring<=radius/pitch;ring++)
-            for(int dx=1;dx<=ring;dx++)
+            for(int dx=direction==0 ? -ring : 1;dx<=ring;dx++)
             for(int dy=-ring;dy<=ring;dy++)
             {
-                if(Math.Max(dx,Math.Abs(dy))!=ring) continue;
-                int x=centre.X+direction*dx*pitch,y=centre.Y+dy*pitch;
+                if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=ring) continue;
+                int x=centre.X+(direction==0 ? dx : direction*dx)*pitch,y=centre.Y+dy*pitch;
                 if(Open(x,y)) return (x,y);
             }
             throw new InvalidOperationException($"Missing local lot {seat} {worker} {type} {direction}");
@@ -231,11 +301,18 @@ namespace Crossing
             }
             var visible=RivalReport();
             Require(!d.Apply(1-seat,paid) && !d.Apply(seat,new Directive(Maneuver.Build,a,Yard(seat),(int)Hull.Depot)) &&
-                !d.Apply(seat,new Directive(Maneuver.PlaceTower,a,OriginX,SouthY)) &&
+                !d.Apply(seat,new Directive(Maneuver.PlaceTower,a,before.Layout.SpanX(0),before.Layout.SpanY(0))) &&
                 d.Apply(seat,paid) && d.Apply(seat,paid) && d.Apply(seat,other) &&
                 !d.Apply(seat,new Directive(Maneuver.PlaceTower,c,first.X,first.Y)) &&
                 RivalReport().SequenceEqual(visible),"Denied or duplicated dispatch changed the rival report");
-            DuelView Read()=>seat==0?ShelterPacket(d,seat):d.View(seat);
+            var stream=new SeatReceiver();
+            DuelView Read()
+            {
+                var current=d.View(seat);
+                if(seat!=0) return current;
+                stream.ReadSnapshot(current,out var wire);
+                return wire;
+            }
             var promised=Read();
             int wallet=before.Stock-price*2;
             Require(RidgeSiting.Count(promised,Hull.Depot)==2 && promised.Stock==wallet &&
@@ -272,24 +349,11 @@ namespace Crossing
             var oldHQ=Own(d,seat,Hull.Base);
             d.StrikeSite(oldHQ.Id);
             d.Step();
-            var newHome=LotPointFrom(d,seat,c,oldHQ);
+            var newHome=LotPoint(d,seat,c,Hull.Base,seat==0 ? 1 : -1,oldHQ);
             Order(d,seat,Maneuver.PlaceBase,c,newHome.X,newHome.Y);
             Until(d,1600,()=>Read().Units.Any(u=>u.Kind==Hull.Base && At(u,newHome) && u.BuildTicks==0),
                 "Headquarters did not rebuild at the new point");
             Console.WriteLine($"PASS bank {seat} exact {first}/{second}, paid reserves and foundations survive live 6→1, re-quote, stop, resume and rally, replacement HQ {newHome}");
-
-            static (int X,int Y) LotPointFrom(Duel game,int bank,int id,Contact old)
-            {
-                var v=game.View(bank);
-                foreach(int x in new[]{old.X+719,old.X-1317,old.X+2361})
-                {
-                    int y=old.Y-1241;
-                    var site=new RidgeSite(0,bank,Hull.Base,x,y);
-                    if(!v.Units.Any(u=>site.Blocks(u.X,u.Y)) && RidgeSiting.Probe(v,id,Hull.Base,x,y).Length==0)
-                        return (x,y);
-                }
-                throw new InvalidOperationException("No HQ reconstruction choice");
-            }
         }
 
         private static void FreeMemory(int seat)

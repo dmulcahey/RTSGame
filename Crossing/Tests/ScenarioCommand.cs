@@ -29,6 +29,8 @@ namespace Crossing
                     Show the Guard launch speed range in mm/s. Set it separately from the live preset.
                   record --output FILE [--seed N] [--ticks N] [--starts N] --stage-unit KEY[,NEIGHBOUR]
                   record --output FILE --active-roster TOTAL --participants N --ticks N [--crossfire 1 | --shuttle 1 | --maneuvers 1]
+                  record --output FILE --combined-roster TOTAL --participants N --ticks N [--shares C1,C2,...] [--crossfire 1 | --shuttle 1 | --maneuvers 1]
+                  verify MATCH --combined-roster TOTAL [--shares C1,C2,...] [--fresh-ai 1]
                   record --output FILE --movement-roster TOTAL --participants N
                   record --output FILE --renewal-roster TOTAL --participants N --ticks N
                   verify MATCH --renewal-roster TOTAL [--fresh-ai 1]
@@ -36,9 +38,11 @@ namespace Crossing
 orders for the final 80 steps on completed worker lanes. Verification replays the archive. --fresh-ai 1 also regenerates decisions.
 --movement-roster stages two or eight human seats for two worker round trips. Keep FILE.json beside FILE.
 Repeat --movement-roster TOTAL on verify to check every stride, queued turn, player command and reference.
---active-roster is a private staged workload. It requires an admitted population, two or eight AI seats and positive ticks.
-Plain verify replays the recorded inputs. For a short --active-roster control use verify MATCH --fresh-ai 1
-to check its version 3 reference and run current controllers over the entire interval without changing either file.
+--active-roster counts opening mobiles and keeps the founding HQs on top. --combined-roster includes those HQs.
+Both are private staged workloads with two or eight AI seats and positive ticks. They do not establish economic reachability.
+--shares supplies combined counts including each seat's HQ in seat order. The default divides evenly with any remainder first.
+Plain verify replays inputs. Repeat --combined-roster to check the reference and opening count, optionally each share.
+For either AI control, verify MATCH --fresh-ai 1 checks the reference and runs current controllers over the entire interval.
 --crossfire 1 stages damaged Heavies among opposing patrols. It requires at least three ticks for launch, swept impact and automatic reacquisition.
 --shuttle 1 queues marches on staged worker lanes before AI takes over. At least one worker must complete a return within the order queue limit.
 --maneuvers 1 spreads ranks across the survey and orders founding workers to gather. It requires a queued worker return, harvest travel on every seat and AI-directed non-worker travel.
@@ -84,6 +88,17 @@ All artifacts are private. Exports require new files. Each regression gets a new
                 if (!int.TryParse(input, NumberStyles.None, CultureInfo.InvariantCulture, out int n) || n > max)
                     throw new ArgumentException("Invalid --" + key);
                 return n;
+            }
+            internal int[]? Shares()
+            {
+                string? input=Flag("shares");
+                if(input==null) return null;
+                var parts=input.Split(',',RidgeCapacity.Participants+1);
+                var counts=new int[parts.Length];
+                for(int i=0;i<parts.Length;i++)
+                    if(!int.TryParse(parts[i],NumberStyles.None,CultureInfo.InvariantCulture,out counts[i]) || counts[i]==0)
+                        throw new ArgumentException("Use --shares with positive combined counts in seat order.");
+                return counts;
             }
             internal void End()
             {
@@ -157,7 +172,10 @@ All artifacts are private. Exports require new files. Each regression gets a new
                         int movement=a.Number("movement-roster",-1);
                         int active=a.Number("active-roster",-1);
                         int renewal=a.Number("renewal-roster",-1);
-                        if(movement>=0 || active>=0 || renewal>=0)
+                        int combined=a.Number("combined-roster",-1);
+                        int controls=new[]{movement,active,renewal,combined}.Count(n=>n>=0);
+                        if(controls>1) throw new ArgumentException("Choose one roster control.");
+                        if(controls==1)
                         {
                             int participants=a.Number("participants",-1);
                             string reference=destination+".json";
@@ -168,14 +186,12 @@ All artifacts are private. Exports require new files. Each regression gets a new
                             object evidence;
                             if(renewal>=0)
                             {
-                                if(movement>=0 || active>=0) throw new ArgumentException("Choose one roster control.");
                                 int duration=a.Number("ticks",-1,1_000_000);
                                 a.End();
                                 match=DuelChecks.RenewalRoster(renewal,participants,duration,out bytes,out evidence);
                             }
                             else if(movement>=0)
                             {
-                                if(active>=0) throw new ArgumentException("Choose one roster control.");
                                 a.End();
                                 match=DuelChecks.MovementRoster(movement,participants,out bytes,out evidence);
                             }
@@ -185,10 +201,14 @@ All artifacts are private. Exports require new files. Each regression gets a new
                                 bool crossfire=a.Number("crossfire",0,1)==1;
                                 bool shuttle=a.Number("shuttle",0,1)==1;
                                 bool maneuvers=a.Number("maneuvers",0,1)==1;
+                                int[]? shares=combined>=0 ? DuelChecks.CombinedShares(combined,participants,a.Shares()) : null;
                                 a.End();
-                                match=DuelChecks.ActiveRoster(active,participants,steps,crossfire,shuttle,maneuvers);
+                                if(shares!=null) active=shares.Sum();
+                                match=DuelChecks.ActiveRoster(active,participants,steps,crossfire,shuttle,maneuvers,shares:shares);
                                 bytes=match.Encode();
-                                var workload=new RidgeWatchWorkload(bytes,active,participants,steps,out var end);
+                                var workload=new RidgeWatchWorkload(bytes,active,participants,steps,out var end,shares:shares);
+                                if(shares!=null && workload.Population.Opening!=combined)
+                                    throw new InvalidDataException("The recorded opening differs from the requested combined count.");
                                 evidence=DuelChecks.WorkloadReference(workload,end);
                             }
                             Save(destination,bytes);
@@ -253,7 +273,8 @@ All artifacts are private. Exports require new files. Each regression gets a new
                             byte[] reference=Read(file+".json",Limit);
                             using var document=System.Text.Json.JsonDocument.Parse(reference);
                             var row=document.RootElement;
-                            if(row.GetProperty("version").GetInt32()!=1 || row.GetProperty("kind").GetString()!="renewal" ||
+                            if(row.GetProperty("version").GetInt32()!=DuelChecks.RenewalReferenceVersion ||
+                                row.GetProperty("kind").GetString()!="renewal" ||
                                 row.GetProperty("active").GetInt32()!=renewal ||
                                 row.GetProperty("sourceSha256").GetString()!=Hash(bytes).ToLowerInvariant())
                                 throw new InvalidDataException("Expected this mixed renewal reference.");
@@ -265,12 +286,15 @@ All artifacts are private. Exports require new files. Each regression gets a new
                                 sourceSha256=Hash(bytes).ToLowerInvariant(),referenceSha256=Hash(reference).ToLowerInvariant()}));
                             break;
                         }
-                        if(command=="verify" && a.Flag("fresh-ai") is string fresh)
+                        int combined=command=="verify" ? a.Number("combined-roster",-1) : -1;
+                        string? fresh=command=="verify" ? a.Flag("fresh-ai") : null;
+                        if(combined>=0 || fresh!=null)
                         {
+                            int[]? shares=combined>=0 ? a.Shares() : null;
                             a.End();
-                            if(fresh!="1" || movement>=0)
+                            if((fresh!=null && fresh!="1") || movement>=0)
                                 throw new ArgumentException("Use --fresh-ai 1 only on a staged AI roster.");
-                            Console.Write(VerifyFreshAI(bytes,Read(file+".json",Limit)));
+                            Console.Write(VerifyRosterAI(bytes,Read(file+".json",Limit),fresh!=null,combined,shares));
                             break;
                         }
                         if(movement>=0)
@@ -514,20 +538,34 @@ All artifacts are private. Exports require new files. Each regression gets a new
             finally { foreach (var pair in previous) Environment.SetEnvironmentVariable(pair.Key, pair.Value); }
         }
 
-        internal static string VerifyFreshAI(byte[] bytes,byte[] reference)
+        internal static string VerifyRosterAI(byte[] bytes,byte[] reference,bool fresh,int combined=-1,int[]? requested=null)
         {
             using var doc=System.Text.Json.JsonDocument.Parse(reference);
             var row=doc.RootElement;
-            if(row.GetProperty("version").GetInt32()!=3 || row.GetProperty("sourceSha256").GetString()!=Hash(bytes).ToLowerInvariant())
-                throw new InvalidDataException("Expected this staged AI recording's version 3 reference.");
+            if(row.GetProperty("version").GetInt32()!=DuelChecks.AIReferenceVersion ||
+                row.GetProperty("sourceSha256").GetString()!=Hash(bytes).ToLowerInvariant())
+                throw new InvalidDataException($"Expected this staged AI recording's version {DuelChecks.AIReferenceVersion} reference.");
+            int seats=row.GetProperty("seats").GetInt32();
+            var population=row.GetProperty("population");
+            int opening=population.GetProperty("opening").GetInt32();
+            var counts=population.GetProperty("seats");
+            if((combined>=0 && combined!=opening) || counts.GetArrayLength()!=seats || seats>RidgeCapacity.Participants)
+                throw new InvalidDataException("Wrong combined opening count or seat count.");
+            var expected=counts.EnumerateArray().Select(s=>s.GetProperty("opening").GetInt32()).ToArray();
+            if(requested!=null && !requested.SequenceEqual(expected))
+                throw new InvalidDataException("Wrong combined shares for this recording.");
+            // The reference is untrusted. Require its seat counts to match
+            // actual deployment, policy, grants and the entire replay below.
+            var shares=DuelChecks.CombinedShares(opening,seats,expected);
             int ticks=row.GetProperty("activity").GetProperty("steps").GetInt32();
             var workload=new RidgeWatchWorkload(bytes,row.GetProperty("active").GetInt32(),
-                row.GetProperty("seats").GetInt32(),ticks,out var replay);
+                seats,ticks,out var replay,shares:shares);
             string projection=Json(DuelChecks.WorkloadReference(workload,replay));
             if(!reference.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(projection)))
                 throw new InvalidDataException("Recorded AI workload and reference differ.");
-            DuelChecks.CheckFreshRoster(workload,replay);
-            return Json(new { verification="fresh-ai", sourceSha256=workload.SourceSha256,
+            if(fresh) DuelChecks.CheckFreshRoster(workload,replay);
+            return Json(new { verification=fresh ? "fresh-ai" : "combined-roster",sourceSha256=workload.SourceSha256,
+                opening=workload.Population.Opening,live=workload.Population.Live,
                 referenceSha256=Hash(reference).ToLowerInvariant(), canonicalHash=workload.CanonicalHash,
                 active=workload.Active, seats=workload.SeatCount, startTick=workload.StartTick, endTick=workload.EndTick,
                 applied=workload.InputCount, winner=workload.Winner, finalFingerprint=workload.FinalFingerprint });

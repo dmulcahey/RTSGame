@@ -47,16 +47,23 @@ namespace Crossing
             var lot=LotPoint(built,rival,worker.Id,Hull.Depot,rival==0?1:-1);
             Require(built.Apply(rival,new Directive(Maneuver.PlaceDepot,worker.Id,lot.X,lot.Y)),
                 "Hidden depot dispatch");
+            // Cold-decode each independent seat stream once. Compare every
+            // full snapshot, including retained events, throughout construction.
+            var emptyStream=new SeatReceiver();
+            var builtStream=new SeatReceiver();
             int completed=-1;
             while(built.Tick<=1800)
             {
-                Require(SeatPacket(empty.View(seat)).SequenceEqual(SeatPacket(built.View(seat))),
+                Require(emptyStream.ReadSnapshot(empty.View(seat)).SequenceEqual(builtStream.ReadSnapshot(built.View(seat))),
                     $"Seat {seat} learned of hidden order at {built.Tick}");
                 if(completed<0 && built.View(rival).Units.Any(c=>c.Seat==rival && c.Kind==Hull.Depot && c.BuildTicks==0))
                     completed=built.Tick;
                 if(completed>=0 && built.Tick>=completed+10) break;
+                int tick=built.Tick;
                 empty.Step();
                 built.Step();
+                Require(built.Tick==tick+1 && empty.Tick==built.Tick,
+                    $"Seat {seat} twins stalled after {tick}, empty {empty.Tick}, built {built.Tick}, lot {lot}");
             }
             var crew=Actor(built,rival,worker.Id);
             Require(completed>0,$"No hidden depot by {built.Tick}, crew {worker.Id} {crew.State} at {crew.X},{crew.Y}, goal {crew.TargetX},{crew.TargetY}, lot {lot}");

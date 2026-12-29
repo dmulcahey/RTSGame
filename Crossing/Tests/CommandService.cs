@@ -30,7 +30,8 @@ namespace Crossing
                         "Default solo economy stalled");
                     var cfg=Preset((GridField("worksHP"),50),(GridField("worksSeat"),30),
                         (GridField("Heavy.damage"),48),(GridField("siege"),200),
-                        (GridField("startAlloy"),100),(GridField("startingWorkers"),1));
+                        (GridField("startAlloy"),100),(GridField("startingWorkers"),1),
+                        (GridField("Worker.alloy"),30),(GridField("worksRecovery"),65));
                     var d=Fresh(faction,cfg);
                     int actor=Own(d,seat,Hull.Worker).Id;
                     Order(d,seat,Maneuver.Found,0,1);
@@ -43,7 +44,21 @@ namespace Crossing
                     var original=Actor(d,rival,gun);
                     Order(d,rival,Maneuver.Stance,gun,(int)FirePolicy.Free);
                     Require(d.View(rival).WorksFor(seat).Phase==SitePhase.None,"Hidden support visible");
-                    d.StageReach(gun,door);
+                    // A service door is sized for a worker. Put the Heavy
+                    // on clear ground that covers the door and the works.
+                    var lot=site.Footprint(seat,faction);
+                    var attack=Enumerable.Range(0,RidgeSite.ExitCount)
+                        .Select(i=>lot.ExitAt(i,board.Scale.Wall(Hull.Heavy)+CampusReport.StandOff))
+                        .OrderBy(p=>Battlefield.Length(p.X-door.X,p.Y-door.Y))
+                        .First(p=>
+                        {
+                            var face=site.Face(board,seat,faction,p.X,p.Y);
+                            return d.OpenForStage(gun,p.X,p.Y) &&
+                                Battlefield.Length(p.X-door.X,p.Y-door.Y)<=cfg.Reach(Hull.Heavy) &&
+                                board.FireLine(p.X,p.Y,door.X,door.Y) &&
+                                board.FireLine(p.X,p.Y,face.X,face.Y);
+                        });
+                    d.StageReach(gun,attack);
                     var report=ShelterPacket(d,rival);
                     Require(report.WorksFor(seat).Online,"Attacker never observed the works");
                     d.AskToFound(rival);
@@ -56,12 +71,14 @@ namespace Crossing
                     int gap=board.Scale.Gap(Hull.Worker,Hull.Heavy);
                     var witness=(from radius in new[]{gap,2*gap,3*gap}
                         from direction in new[]{(1,0),(-1,0),(0,1),(0,-1)}
-                        let x=door.X+direction.Item1*radius
-                        let y=door.Y+direction.Item2*radius
-                        where d.OpenForStage(actor,x,y) && board.FireLine(x,y,door.X,door.Y)
+                        let x=attack.X+direction.Item1*radius
+                        let y=attack.Y+direction.Item2*radius
+                        where d.OpenForStage(actor,x,y) && board.FireLine(x,y,attack.X,attack.Y)
                         select (x,y)).First();
                     d.StageReach(actor,witness);
-                    Require(d.View(seat).Units.Any(u=>u.Id==gun),"Threat was outside sight");
+                    Require(d.View(seat).Units.Any(u=>u.Id==gun &&
+                        RidgeTargeting.Within(board,u,door.X,door.Y,cfg.Reach(u.Kind))),
+                        "Service door was not under fire from a visible gun");
                     // Far Shore may also release its free founding
                     // surveyor. Exactly one paid job may consume alloy.
                     d.AskToFound(seat);
@@ -93,6 +110,7 @@ namespace Crossing
                 }
                 // A ten-unit deposit pays 8 + 2 only after two traversals.
                 var empty=Preset((GridField("worksStock"),10),(GridField("worksSeat"),30),
+                    (GridField("alloyLoad"),8),
                     (GridField("startAlloy"),0),(GridField("startingWorkers"),1));
                 var ore=Fresh(Side.FarShore,empty);
                 int worker=Own(ore,seat,Hull.Worker).Id;

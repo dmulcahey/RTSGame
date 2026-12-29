@@ -45,19 +45,34 @@ namespace Crossing
 
         private readonly RiverLayer? lanes;
 
+        // The surveyed approaches are already on the graded seats. A full
+        // radius behind the steel can put the turn beyond the dry cut.
+        // The wake instead needs the body to clear its two water walls.
+        private int PortalX(int id,int sign,int radius) =>
+            id==Upstream ? Approach(id,sign<0 ? 0 : 1).X : OriginX+sign*(ThirdHalf+radius+Battlefield.CornerPad);
+
         // Do not round a sloping entrance before adding the offset of an
         // actor already on the deck. Reversing a journey swaps these ends.
         internal readonly struct StraightPassage
         {
-            internal readonly int Id,Width;
+            internal readonly int Id,Width,WestX,EastX;
             internal readonly double West,East;
-            internal StraightPassage(RidgeMap map,int id,int reach)
+            private readonly double cos;
+            internal StraightPassage(RidgeMap map,int id,int radius)
             {
                 Id=id;
                 Width=map.LaneClearance(id);
-                West=map.SpanYAt(id,OriginX-reach);
-                East=map.SpanYAt(id,OriginX+reach);
+                WestX=map.PortalX(id,-1,radius);
+                EastX=map.PortalX(id,1,radius);
+                West=map.SpanYAt(id,WestX);
+                East=map.SpanYAt(id,EastX);
+                cos=new BridgeBody(map.SpanNearY(id),map.SpanFarY(id)).Cos;
             }
+
+            // A traveller midway along this approach must keep its own
+            // line until the exit. Distant ground can share the same X.
+            internal bool Covers(RidgeMap map,double x,double y,int half) =>
+                x>WestX && x<EastX && Math.Abs(y-map.SpanYAt(Id,x))*cos<=Width-half;
         }
 
         internal sealed class BridgePortals
@@ -65,8 +80,9 @@ namespace Crossing
             private readonly RiverLayer source;
             private readonly (int X,int Y)[] corners;
             private readonly StraightPassage[] straight;
-            internal readonly int Radius,Reach;
-            internal readonly bool Through;
+            internal readonly int Radius;
+            internal readonly uint ThroughMask;
+            internal bool Through=>ThroughMask!=0;
             internal ReadOnlySpan<(int X,int Y)> Corners=>corners;
             internal ReadOnlySpan<StraightPassage> Straight=>straight;
 
@@ -74,7 +90,6 @@ namespace Crossing
             {
                 source=map.lanes!;
                 Radius=radius;
-                Reach=ThirdHalf+radius+Battlefield.CornerPad;
                 // Retain broken fixed approaches and the exact forward
                 // insertion order, including any coincident endpoints.
                 corners=new List<(int,int)>(map.RiverCorners(radius,radius)).ToArray();
@@ -82,14 +97,14 @@ namespace Crossing
                 foreach(var lane in source.Rows)
                 {
                     if(lane.Broken) continue;
-                    if(lane.Width>=radius) Through=true;
+                    if(lane.Width>=radius) ThroughMask|=1u<<lane.Id;
                     else count++;
                 }
                 straight=count==0 ? Array.Empty<StraightPassage>() : new StraightPassage[count];
                 int n=0;
                 foreach(var lane in source.Rows)
                     if(!lane.Broken && lane.Width<radius)
-                        straight[n++]=new StraightPassage(map,lane.Id,Reach);
+                        straight[n++]=new StraightPassage(map,lane.Id,radius);
             }
 
             internal bool Matches(RidgeMap? map,int hx,int hy) =>
@@ -140,15 +155,16 @@ namespace Crossing
         // for a long chassis in line, or an actor backing out of a warning.
         internal bool AffectedPassage(int lost,int wall,double x,double y,double tx,double ty)
         {
-            if (Math.Min(x,tx)>OriginX+ThirdHalf+wall || Math.Max(x,tx)<OriginX-ThirdHalf-wall) return false;
-            for(int i=0;i<SpanCount;i++)
+            uint pending=(uint)lost&((1u<<SpanCount)-1);
+            while(pending!=0)
             {
-                if((lost&(1<<i))==0) continue;
+                int i=RidgeBits.TakeBit(ref pending);
                 int half=GapHalf(i)+wall;
+                double dx=x-SpanX(i);
                 double a=0,b=1;
-                if(!WaterClip(x-OriginX,tx-x,-half,half,ref a,ref b)) continue;
+                if(!WaterClip(dx,tx-x,-half,half,ref a,ref b)) continue;
                 var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
-                double lateral=(y-deck.Centre)*deck.Cos-(x-OriginX)*deck.Sin;
+                double lateral=(y-deck.Centre)*deck.Cos-dx*deck.Sin;
                 double width=LaneClearance(i)+wall*(deck.Cos+Math.Abs(deck.Sin));
                 if(WaterClip(lateral,(ty-y)*deck.Cos-(tx-x)*deck.Sin,-width,width,ref a,ref b)) return true;
             }
@@ -158,6 +174,20 @@ namespace Crossing
         private bool BeyondRiver(double x,double tx,double extent) =>
             x<OriginX-ThirdHalf-extent && tx<OriginX-ThirdHalf-extent ||
             x>OriginX+ThirdHalf+extent && tx>OriginX+ThirdHalf+extent;
+
+        // A dry patch beneath the missing road is not an escape ramp.
+        // The centre section is withdrawn on this report only. Elsewhere
+        // the tidal sweep tests water against the actual surviving spans.
+        private bool UpstreamGap(double x,double y,double tx,double ty,double ex,double ey)
+        {
+            if(Open(Upstream)) return false;
+            var deck=UpstreamDeck;
+            double width=deck.HalfWidth+ey;
+            if(Math.Min(y,ty)>deck.Y+width || Math.Max(y,ty)<deck.Y-width) return false;
+            double half=GapHalf(Upstream)+ex,a=0,b=1;
+            return WaterClip(x-SpanX(Upstream),tx-x,-half,half,ref a,ref b) &&
+                WaterClip(y-deck.Y,ty-y,-width,width,ref a,ref b);
+        }
 
         // Certify only rectangles wholly outside the river and separated
         // from every closed wall, including the half-millimetre margin.
@@ -185,7 +215,6 @@ namespace Crossing
 
         public bool RiverClear(double x,double y,double tx,double ty,int halfX=0,int halfY=0,int heading=-1)
         {
-            if(lanes==null) return true;
             if(halfX<0 || halfY<0 || heading< -1 || heading>=RidgeHeading.Turn) return false;
             bool turning=heading<0 && halfX==halfY;
             double c=1,s=0;
@@ -197,7 +226,8 @@ namespace Crossing
             }
             double ex=Math.Abs(c)*halfX+Math.Abs(s)*halfY;
             double ey=Math.Abs(c)*halfY+Math.Abs(s)*halfX;
-            if(BeyondRiver(x,tx,ex)) return true;
+            if(UpstreamGap(x,y,tx,ty,ex,ey)) return false;
+            if(lanes==null || BeyondRiver(x,tx,ex)) return true;
             double a=0,b=1,dx=tx-x,dy=ty-y;
             if(!WaterClip(x-OriginX,dx,-ThirdHalf-ex,ThirdHalf+ex,ref a,ref b) ||
                 !WaterClip(y,dy,MainY-DrainageStart-ey,Bottom+ey,ref a,ref b)) return true;
@@ -205,6 +235,9 @@ namespace Crossing
             double y0=y+dy*a,y1=y+dy*b;
             foreach(var lane in lanes.Rows)
             {
+                // The surveyed upstream crossing never cuts an additional
+                // opening in the southern wake, even for a large hull.
+                if(lane.Id==Upstream) continue;
                 if(lane.Broken && Math.Min(x0,x1)<=BreakHalf+ex && Math.Max(x0,x1)>=-BreakHalf-ex)
                     continue;
                 var deck=lane.Deck;
@@ -230,7 +263,7 @@ namespace Crossing
                 int shift=(int)Math.Floor(allowance/deck.Cos)-Battlefield.CornerPad;
                 for(int sign=-1;sign<=1;sign+=2)
                 {
-                    int x=OriginX+sign*(ThirdHalf+halfX+Battlefield.CornerPad);
+                    int x=PortalX(i,sign,halfX);
                     int centre=(int)Math.Round(SpanYAt(i,x));
                     yield return (x,centre);
                     if(shift<=0) continue;
@@ -244,8 +277,8 @@ namespace Crossing
         // lane boundaries used for travel. The abutments remain on dry land.
         internal bool OnFailedSection(int i,int x,int y)
         {
-            if(Math.Abs((long)x-OriginX)>GapHalf(i)) return false;
-            if(!FreePlacement) return Math.Abs((long)y-SpanY(i))<=LaneClearance(i);
+            if(Math.Abs((long)x-SpanX(i))>GapHalf(i)) return false;
+            if(i==Upstream || !FreePlacement) return Math.Abs((long)y-SpanY(i))<=LaneClearance(i);
             var deck=new BridgeBody(SpanNearY(i),SpanFarY(i));
             return Math.Abs((y-deck.Centre)*deck.Cos-(x-OriginX)*deck.Sin)<=LaneClearance(i)+.00001;
         }

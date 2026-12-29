@@ -17,7 +17,9 @@ namespace Crossing
         // Every nonempty private plan uses the current marked directive layout.
         internal const int LibraryPipeVersion = 5;
         internal const string SurveyBlocked="SURVEY_BLOCKED", AddressBlocked="ADDRESS_BLOCKED";
-        internal const int StartupTimeoutMs = 10 * 1000;
+        // READY includes rebuilding and admitting the public survey in the
+        // local helper. The peer does not have an open socket at this point.
+        internal const int StartupTimeoutMs = 30 * 1000;
         // Reading and writing the same private archive share one slow-storage
         // allowance. On retirement this is one elapsed deadline for all jobs.
         internal const int StorageTimeoutMs = 60 * 1000;
@@ -45,7 +47,8 @@ namespace Crossing
         private readonly Side side;
         private readonly ServerProcess? host;
         private readonly Task<string?>? ready;
-        private readonly Stopwatch startup = Stopwatch.StartNew();
+        private readonly Stopwatch startup = new Stopwatch();
+        private RidgeMap? preparedSurvey;
         private readonly string address, token;
         private readonly bool solo;
         public DuelLink? Link { get; private set; }
@@ -109,6 +112,8 @@ namespace Crossing
                 (practiceTick >= 0 && !restoring) || (restoring && (!solo || !localLibrary || string.IsNullOrEmpty(resumeId))))
                 throw new ArgumentException("Choose a saved Ridge match for solo play.");
             if (restoring) { config = null; board = null; }
+            if (config!=null && RidgeAdvance.StudySetupIssue(config) is { Length: >0 } issue)
+                throw new ArgumentException(issue+". Adjust Admin rules or turn off progression.");
             string mode = solo ? "--bot" : "--duel";
             // Only the process owner supplies a versioned list of validated integers.
             // An invitation contains neither settings nor administrative privileges.
@@ -147,6 +152,8 @@ namespace Crossing
                     else if (line==CaptureUnavailable) capture = WriteState.Failed;
                 }
             }
+            preparedSurvey=board?.Survey;
+            startup.Start();
             host=new ServerProcess(path,args.ToArray(),monitor ? Status : null);
             ready = Task.Run(() =>
             {
@@ -321,7 +328,8 @@ namespace Crossing
                 return;
             }
             int port=ReadyPort(ready.GetAwaiter().GetResult(),restoring);
-            Link = new DuelLink(address, port, token, side, solo, restoring, reports);
+            Link = new DuelLink(address, port, token, side, solo, restoring, reports, preparedSurvey);
+            preparedSurvey=null;
             if (!solo) Invite = $"crossing://{address}/{port}/{token}";
         }
 

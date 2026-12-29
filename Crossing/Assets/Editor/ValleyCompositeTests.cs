@@ -95,6 +95,47 @@ namespace Crossing.Editor
             }
         }
 
+        // A failed crossing has two usable arms but no road through the
+        // gap. Exercise the same survey as the tile seam check before any
+        // upload, including a raised replacement leaf from either bank.
+        private static void CheckUpstream(RidgeMap map)
+        {
+            const int slot=RidgeMap.Upstream;
+            var full=map.UpstreamDeck;
+            int x=map.SpanX(slot), y=full.Y;
+            var cut=map.WithPassages(map.OpenMask & ~(1<<slot));
+            var deck=ValleyFall.Deck.Survey(map,slot,default,map.LaneClearance(slot));
+            Check(map.TidalSupport(x,y,out int height) && !cut.TidalSupport(x,y,out _) &&
+                  Mathf.Abs(deck.Origin.y-height*.001f)<.0011f,"Lost the upstream opening or retained phantom support.");
+            int arms=0;
+            foreach(var arm in cut.TidalSpans)
+            {
+                if(!cut.UpstreamSection(arm)) continue;
+                arms++;
+                // Staging a second mesh for a surviving arm would draw
+                // duplicate panels and fight the animated repair.
+                try { ValleyWorks.Tributary(cut,arm); }
+                catch(ArgumentException) { continue; }
+                throw new InvalidOperationException("A partial deck was accepted as an independent bridge.");
+            }
+            Check(arms==2,"A breach should leave both approach decks.");
+            foreach(int bank in new[]{-1,1})
+            {
+                float hinge=bank*RidgeMap.GapHalf(slot)*.001f;
+                var turn=new Quaternion(0,0,-bank*.5f,Mathf.Sqrt(.75f));
+                var raised=deck.Seat(Vector3.zero,turn,hinge);
+                var pivot=raised.position+raised.rotation*(Vector3.right*(hinge*deck.Length));
+                var fixedEdge=deck.Place(new Pose(Vector3.right*hinge,Quaternion.identity)).position;
+                Check((pivot-fixedEdge).sqrMagnitude<.000001f,"Replacement is detached from the surviving span.");
+                int end=bank<0 ? full.X : full.TX;
+                var p=deck.Place(new Pose(Vector3.right*(bank*(ValleyCollapse.HalfSteel+deck.Extension)),
+                    Quaternion.identity)).position;
+                var expected=RidgeField.SpanPoint(map,slot,end,y);
+                Check((p-expected).sqrMagnitude<.000002f && cut.TidalSupport(end,y,out _),
+                    "Approach missed its surveyed bearing or disappeared on failure.");
+            }
+        }
+
         private static IEnumerable<Mesh> Shelf(RidgeMap map,List<Object> owned)
         {
             foreach (var tile in ValleyTerrain.Hinterland(map).Skip(1).Take(2))
@@ -116,6 +157,7 @@ namespace Crossing.Editor
                 var owned=new List<Object>();
                 try
                 {
+                    CheckUpstream(map);
                     var tiles=Shelf(map,owned).ToArray();
                     (Vector3,Vector3,Vector4)[] Edge(Mesh mesh)
                     {
@@ -253,7 +295,6 @@ namespace Crossing.Editor
                     stone.SetVector("_RouteExtent",Extent(map));
                     stone.SetVector("_LandscapeRim",new Vector4(ValleyTerrain.FlankLimit(map)*.001f,-ValleyTerrain.DivideReach,
                         map.LandMargin*.001f,(map.MainY-map.ShelfTop)*.001f));
-                    stone.SetFloat("_BypassZ",map.BypassZ);
                     foreach (var (slot,scan) in new[]{("Stone","rock_face_03"),("Soil","rocky_terrain_02"),("Asphalt","worn_asphalt")})
                         foreach (var (channel,suffix) in new[]{("","Diffuse"),("Bump","nor_gl"),("Rough","Rough")})
                         {

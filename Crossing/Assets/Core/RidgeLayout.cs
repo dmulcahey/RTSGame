@@ -10,7 +10,7 @@ namespace Crossing
     // Bank geometry is independent of participant IDs and factions.
     public static class RidgeLayout
     {
-        public const int OriginX = 6000, SouthY = 4000, NorthY = SouthY - 26000;
+        public const int OriginX = 6000, SouthY = 4000;
         public const int LaneHalfWidth = 3600, Bank = 12500;
         public const int HomeDepth = 215000, YardDepth = 112000;
         public const int FieldHalfWidth = HomeDepth + 24000;
@@ -18,9 +18,12 @@ namespace Crossing
         private const int MaxMargin = RidgeMap.WidestLand + RidgeCoast.ReturnWidth;
         public const int MinX = OriginX - MaxMargin, MaxX = OriginX + MaxMargin;
         public const int MinY = SouthY - 67000, MaxY = SouthY + 41000;
-        public const int SiteCount = 14, MaxInlandSites = SiteCount+8;
+        public const int SiteCount = 14, PairedInlandSites = SiteCount+8;
+        public const int PairedMaxSites = PairedInlandSites+RidgeMap.MaxShoreSeams+RidgeMap.MaxWaterShoals;
+        public const int MaxInlandSites = PairedInlandSites+RidgeMap.Banks*(RidgeCapacity.Participants-RidgeMap.StartsPerBank);
         public const int MaxSites = MaxInlandSites+RidgeMap.MaxShoreSeams+RidgeMap.MaxWaterShoals;
-        public const int PadCount = 20, SlotCount = 5, BerthCount = 50;
+        public const int PairedPadCount = 20, SlotCount = 5, BerthCount = 50;
+        public const int PadCount = PairedPadCount+2*(MaxInlandSites-PairedInlandSites);
         public const int Clearance = 1150;
         // Both terraces are level at every building and loading lane. The
         // approaches rise 1:12 and 1:10. Powers and speed remain horizontal.
@@ -39,12 +42,13 @@ namespace Crossing
         public static int Mine(int seat) => 6 + seat * 2;
         public static int Candidate(int seat, int i) => i switch
         {
-            0 => seat * 3, 1 => 12 + seat * 2, 2 => 16 + seat * 2,
+            0 => seat * 3,
+            >0 and <RidgeCapacity.Participants => 12+2*((i-1)*RidgeMap.Banks+seat),
             _ => throw new ArgumentOutOfRangeException(nameof(i))
         };
         internal static int CandidateSlot(int bank,int pad)
         {
-            for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+            for(int slot=0;slot<RidgeCapacity.Participants;slot++)
                 if(Candidate(bank,slot)==pad) return slot;
             throw new ArgumentOutOfRangeException(nameof(pad));
         }
@@ -74,18 +78,15 @@ namespace Crossing
 
         // A change to the physical survey for identical public fields is
         // incompatible with every saved board, checkpoint and peer.
-        public const int Version = 32, LandFields = 64;
-        // Land parameters are followed by capacity, channel spacing and the resource survey.
-        private const int GapIndex=LandFields+1;
-        private const int Extension=GapIndex+1;
+        public const int Version = 34, LandFields = 64;
+        // Public terrain and capacity determine the engineering survey.
+        private const int Extension=LandFields+1;
         public const int Fields=Extension+1;
         public const int CompactInset=40000, StationStep=2000, MaxStation=12000;
         public const int StationSteps=MaxStation/StationStep;
         public const int HeightMetres=(BasinDepth+RidgeCoast.Reach)/1000;
-        public const int CrossingInterval=SouthY-NorthY;
-        public const int DefaultGapMetres=CrossingInterval/1000, MinGapMetres=25, MaxGapMetres=28;
         public const int PassageCount=3, OriginalPassages=0b011;
-        public const int BreakHalf=2000, ThirdHalf=10000;
+        public const int BreakHalf=2000, UpstreamLip=BreakHalf+1, ThirdHalf=10000;
         // Keep the public approach clear of the closed channel even before
         // steel is installed. Scale-specific work stands resolve the hull too.
         public const int ApproachOffset=ThirdHalf+Clearance+Battlefield.CornerPad;
@@ -96,7 +97,7 @@ namespace Crossing
             if (deckSites!=null) return SpanCentre(i);
             return i switch
             {
-                0 => MainY, 1 => BypassY, 2 => MiddleY,
+                0 => MainY, Upstream => UpstreamDeck.Y,
                 // Public midpoints describe only a survey. A footing locks
                 // the position for this match without changing the map code.
                 _ => BandCentre(i)
@@ -109,7 +110,8 @@ namespace Crossing
         };
         public bool Open(int i) => (uint)i<SpanCount && (OpenMask & (1<<i))!=0;
         public (int X,int Y) Approach(int i,int bank) =>
-            (OriginX+BankSign(bank)*ApproachOffset, bank==0 ? SpanNearY(i) : SpanFarY(i));
+            (SpanX(i)+BankSign(bank)*(i==Upstream ? SpanHalfLength(i)+Scale.Wall(Hull.Worker) : ApproachOffset),
+                bank==0 ? SpanNearY(i) : SpanFarY(i));
         public RidgeMap WithPassages(int mask)
         {
             if ((uint)mask >= (1<<SpanCount)) throw new ArgumentOutOfRangeException(nameof(mask));
@@ -130,12 +132,7 @@ namespace Crossing
         // Geographic stations are wire millimetres. Unity anchors the local
         // origin at the main truss. The generated banks use absolute positions.
         public int Station => plan[63]*StationStep;
-        public int GapMetres => DefaultGapMetres+plan[GapIndex];
-        public float BypassZ => GapMetres;
-        public float MiddleZ => GapMetres*.5f;
         public int MainY => SouthY-Station;
-        public int BypassY => MainY-GapMetres*1000;
-        public int MiddleY => (MainY+BypassY)/2;
         public int Span => plan[0];
         // The drainage divide and the chart edge are independent of the
         // inland mesh seam. Continue the outer basins into the tidal belt
@@ -177,7 +174,7 @@ namespace Crossing
             bool inland=desired==0 ? (rare ? plan[1]>=0 : (D(0,11)&4)==0) : desired==1;
             return (site.Type>=3)==inland;
         }
-        private static int Limit(int i) => i == 0 ? 0 : i == LandFields ? MaxStarts - Banks : i == 63 ? StationSteps : i == 62 ? 2 : i == 1 ? 1 : ((i-2)%30) switch
+        private static int Limit(int i) => i == 0 ? 0 : i == LandFields ? Banks*RidgeCapacity.Participants : i == 63 ? StationSteps : i == 62 ? 2 : i == 1 ? 1 : ((i-2)%30) switch
         {
             0 => 6, 1 => 5, 2 => 1, 3 or 4 or 5 => 3, 6 => 1, 7 => 2,
             8 => 5, 9 => 5, 10 => 6, 11 => 30000, _ => 100
@@ -212,8 +209,7 @@ namespace Crossing
             for(int i=1;i<62;i++) parameters[i]=rng.Next(-Limit(i),Limit(i)+1);
             parameters[62]=Breaks-coverCount;
             parameters[63]=rng.Next(-StationSteps,StationSteps+1);
-            parameters[LandFields]=MaxStarts-capacity;
-            parameters[GapIndex]=rng.Next(MinGapMetres,MaxGapMetres+1)-DefaultGapMetres;
+            parameters[LandFields]=capacity==MaxStarts ? 0 : capacity;
             parameters[Extension]=CurrentExtension(seed,expanded,rich);
             return parameters;
         }
@@ -225,7 +221,7 @@ namespace Crossing
         {
             var survey=Survey;
             if(survey!=this) return survey.Playable(rules);
-            if(rules!=null && rules.CoverCount!=CoverCount) return false;
+            if(!AcceptsRoster(1,true) || rules!=null && rules.CoverCount!=CoverCount) return false;
             foreach(var point in Coast.Shoals)
                 if(!Coast.Navigable(point.X,point.Y)) return false;
             var field=ForDeployment();
@@ -250,17 +246,27 @@ namespace Crossing
         // Compare the actual survey if a detached copy reaches a renderer.
         // Site occupancy, passages and clearings are separate seat layers.
         public bool SameSurvey(RidgeMap? other) => other!=null && (Survey==other.Survey ||
-            Fingerprint==other.Fingerprint &&
+            SurveyStamp==other.SurveyStamp &&
             Scale.PhysicalRevision==other.Scale.PhysicalRevision && plan.AsSpan().SequenceEqual(other.plan));
+
+        // Validate an ordinary fresh draw against its wire fields without
+        // building another terrain. A received blueprint carries no source seed.
+        public bool MatchesDraw(int seed,bool compact,int cover)
+        {
+            seed&=int.MaxValue;
+            if (!RidgeConfig.Setting(RidgeConfig.CoverIndex).Accepts(cover) ||
+                (SourceSeed.HasValue && SourceSeed.Value!=seed) || Capacity!=MaxStarts ||
+                Span!=(compact ? CompactInset : 0) || CoverCount!=cover ||
+                plan[Extension]!=CurrentExtension(seed,true,true)) return false;
+            return plan.AsSpan().SequenceEqual(DrawSurvey(seed,compact,cover,true,true,MaxStarts));
+        }
 
         internal static void ValidatePlan(int[] parameters)
         {
-            if (parameters.Length != Fields || !AssignedExtension(parameters[Extension]) || parameters[LandFields]<0 || parameters[62]<0 ||
-                parameters[GapIndex]<MinGapMetres-DefaultGapMetres ||
-                parameters[GapIndex]>MaxGapMetres-DefaultGapMetres ||
+            if (parameters.Length != Fields || !AssignedExtension(parameters[Extension]) || !DistrictCount(parameters[LandFields]) || parameters[62]<0 ||
                 (parameters[0]!=0 && parameters[0]!=CompactInset))
                 throw new ArgumentException(nameof(parameters));
-            for (int i=1;i<GapIndex;i++) if (Math.Abs((long)parameters[i]) > Limit(i))
+            for (int i=1;i<Extension;i++) if (Math.Abs((long)parameters[i]) > Limit(i))
                 throw new ArgumentException(nameof(parameters));
         }
 
@@ -271,11 +277,11 @@ namespace Crossing
             ValidatePlan(parameters);
             Scale=scale;
             plan = (int[])parameters.Clone();
-            Fingerprint=FieldHash(Version*31);
-            if(!SameSurvey(prior)) prior=null;
+            if(prior!=null && (Scale.PhysicalRevision!=prior.Scale.PhysicalRevision ||
+               !plan.AsSpan().SequenceEqual(prior.plan))) prior=null;
             // Drainage, relief and woodland precede any opening choices.
             woodland=new (int,int,int,int)[RidgeFeature.Limit];
-            causeways=PermanentLinks();
+            SurveyTides();
             GroveCount=SurveyWoods(out woodShapes);
             woodOrder=WoodOrder();
             woodIndex=Battlefield.WallIndex.Build(Array.ConvertAll(woodOrder,id=>
@@ -283,15 +289,20 @@ namespace Crossing
                 var p=woodland[id];
                 return (p.X-p.Width,p.Y-p.Depth,p.X+p.Width,p.Y+p.Depth);
             }));
+            OpenMask=OriginalPassages;
+            causeways=PermanentLinks();
             if(prior!=null)
             {
                 pads=prior.pads;
+                homeOre=prior.homeOre;
                 access=prior.access;
+                Coast.InheritFans(prior.Coast);
                 InheritCrossingApproaches(prior);
             }
             else
             {
-                pads=new (int,int)[PadCount];
+                pads=new (int,int)[ActivePads];
+                homeOre=new (int,int)[ActivePads];
                 for(int bank=0;bank<Banks;bank++)
                 {
                     pads[Candidate(bank,0)+1]=Expansion(bank);
@@ -311,49 +322,59 @@ namespace Crossing
                 ground=shareGround && prior!=null ? prior.ground : new SurveyGround(this);
                 terrain=ground.Boxes;
                 footprints = Footprints(0);
-                OpenMask = OriginalPassages;
                 walls = MovementWalls();
                 terrainIndex=ground.Index;
                 footprintIndex=Battlefield.WallIndex.Build(footprints);
                 movementIndex=Battlefield.WallIndex.Build(walls);
-            } while(openings!=null && !FairApproaches());
+            } while(openings!=null && !WorkingHomelands());
             openings?.Current.Finish();
+            SurveyStamp=StampSurvey();
         }
         private RidgeMap(RidgeMap survey,int mask,int[]? sites,int built,ulong cleared,
-            Rows<RidgeSite>? structures=null,Rows<RidgeSite>? supports=null,int? cables=null)
+            Rows<RidgeSite>? structures=null,Rows<RidgeSite>? supports=null,int? cables=null,CutLayer? cuts=null)
         {
             original=survey.Survey;
+            cutLayer=cuts??survey.cutLayer;
+            wreckLayer=survey.wreckLayer;
+            bool sameCuts=SameCuts(survey);
+            if(sameCuts) woodCut=System.Threading.Volatile.Read(ref survey.woodCut);
             Scale=survey.Scale;
             plan=survey.plan;
             pads=survey.pads;
+            homeOre=survey.homeOre;
             resources=survey.resources;
             woodland=survey.woodland;
             woodShapes=survey.woodShapes;
             GroveCount=survey.GroveCount;
             woodOrder=survey.woodOrder;
             woodIndex=survey.woodIndex;
-            Fingerprint=survey.Fingerprint;
+            SurveyStamp=survey.SurveyStamp;
             deckSites=sites;
             BuiltMask=built; ClearedMask=cleared;
             CableMask=cables??(survey.CableMask&built);
             OpenMask=mask;
             FreePlacement=survey.FreePlacement || structures!=null;
-            if(FreePlacement)
-                lanes=survey.FreePlacement && ReferenceEquals(deckSites,survey.deckSites) &&
-                    OpenMask==survey.OpenMask && BuiltMask==survey.BuiltMask && CableMask==survey.CableMask
-                    ? survey.lanes : new RiverLayer(this);
+            bool sameRiver=FreePlacement==survey.FreePlacement && ReferenceEquals(deckSites,survey.deckSites) &&
+                OpenMask==survey.OpenMask && BuiltMask==survey.BuiltMask && CableMask==survey.CableMask;
+            if(FreePlacement) lanes=sameRiver ? survey.lanes : new RiverLayer(this);
             Structures=structures??survey.Structures;
             Supports=supports??survey.Supports;
-            // Occupants and clearings change, the actual terrain does not.
+            // The public tile index remains immutable. Only this map's
+            // known cuts affect its ordered sight and movement walls.
             ground=survey.ground;
-            terrain=survey.ClearedMask==cleared ? survey.terrain : ground.Resolve(cleared);
+            terrain=sameCuts && survey.ClearedMask==cleared ? survey.terrain : ground.Resolve(this);
+            if(!sameCuts && terrain.AsSpan().SequenceEqual(survey.terrain)) terrain=survey.terrain;
             footprints=FreePlacement==survey.FreePlacement && Structures.SameStorage(survey.Structures)
                 ? survey.footprints : Footprints(0);
-            walls=MovementWalls();
+            // A cut through individual stems may leave every wall intact.
+            // Only the immutable rectangle index can then carry across.
+            bool sameWalls=sameRiver && ReferenceEquals(terrain,survey.terrain) &&
+                ReferenceEquals(footprints,survey.footprints) && Supports.SameStorage(survey.Supports);
+            walls=sameWalls ? survey.walls : MovementWalls();
             terrainIndex=ReferenceEquals(terrain,survey.terrain) ? survey.terrainIndex :
-                cleared==0 ? ground.Index : Battlefield.WallIndex.Build(terrain);
+                ReferenceEquals(terrain,ground.Boxes) ? ground.Index : Battlefield.WallIndex.Build(terrain);
             footprintIndex=ReferenceEquals(footprints,survey.footprints) ? survey.footprintIndex : Battlefield.WallIndex.Build(footprints);
-            movementIndex=Battlefield.WallIndex.Build(walls);
+            movementIndex=sameWalls ? survey.movementIndex : Battlefield.WallIndex.Build(walls);
         }
         private (int L,int T,int R,int B)[] MovementWalls()=>RiverWalls(Footprints(Clearance));
 
@@ -425,7 +446,7 @@ namespace Crossing
         public (int X,int Y) Alloy(int seat) => ResourcePoint(seat*3);
         public (int X,int Y) Reserve(int seat) => ResourcePoint(seat*3+1);
         public (int X,int Y) Rare(int seat) => ResourcePoint(seat*3+2);
-        private readonly (int X,int Y)[] pads;
+        private readonly (int X,int Y)[] pads,homeOre;
         public (int X,int Y) Pad(int id)
         {
             if ((uint)id >= pads.Length) throw new ArgumentOutOfRangeException(nameof(id));
@@ -435,12 +456,8 @@ namespace Crossing
         {
             int seat = id < 6 ? id/3 : id<10 ? (id-6)/2 : id%2;
             if (id >= 10 || id == seat * 3)
-                return HomeSeam(Pad(Candidate(seat,id<6 ? 0 : id<12 ? 1 : 2)));
-            // Base reserves and the second working pair belong to the
-            // surveyed settlement belt, independent of the actual draw.
-            var p=Pad(Candidate(seat,id<6 ? 0 : 1));
-            int flank=IsRare(id<6 ? id%3 : 3+id%2) ? 1 : -1;
-            return (p.X+flank*BankSign(seat)*RidgeHomestead.Radius,p.Y-RidgeHomestead.Radius);
+                return homeOre[Candidate(seat,id<6 ? 0 : 1+(id-10)/Banks)];
+            return Pad(Candidate(seat,id<6 ? 0 : 1));
         }
         internal bool Outer(int id)
         {
@@ -515,7 +532,17 @@ namespace Crossing
             var size=Scale.DryOre(type);
             int depth=size.HalfY+Scale.Service(Hull.Worker);
             lateral=(int)Math.Round(lateral*Math.Max(1.0,(double)size.Width/size.SourceWidth));
-            return (p.X+lateral,p.Y+(type==0 ? -depth : depth));
+            if(type==0)
+            {
+                for(int slotId=0;slotId<SurveyBasins;slotId++)
+                {
+                    int pad=Candidate(seat,slotId);
+                    if(homeOre[pad]==(p.X,p.Y))
+                        return (p.X+lateral,p.Y+(p.Y>pads[pad].Y ? -depth : depth));
+                }
+                throw new InvalidOperationException("Unassigned opening load.");
+            }
+            return (p.X+lateral,p.Y+depth);
         }
 
         private RidgeSite PadSite(int pad)
@@ -525,6 +552,8 @@ namespace Crossing
         }
 
         // The receiving lanes must clear the same scaled plate that blocks travel.
+        public bool NorthFace(int pad,int node)=>Site(node).Y<Pad(pad).Y;
+
         public (int X, int Y) DeliveryAt(int pad, int slot, bool north) =>
             PadSite(pad).Delivery(slot, north);
 
@@ -564,7 +593,7 @@ namespace Crossing
             if (index >= 1 && index <= SlotCount)
             {
                 var load = PickupAt(HomeNode(homePad), index - 1);
-                var unload = DeliveryAt(homePad, index - 1, false);
+                var unload = DeliveryAt(homePad,index-1,NorthFace(homePad,HomeNode(homePad)));
                 return (load.X, (load.Y + unload.Y) / 2);
             }
             if(index==0) return (home.X - BankSign(seat)*12000, home.Y + 3500);
@@ -605,40 +634,50 @@ namespace Crossing
             internal readonly (int L,int T,int R,int B)[] Boxes;
             internal readonly Battlefield.WallIndex? Index;
             internal readonly RidgeTileRanges Tiles;
-            private readonly ulong[] removedBy;
+            // An owner below zero is permanent substrate. Every raw
+            // woodland rectangle has one feature, even when they overlap.
+            private readonly int[] wood;
             internal SurveyGround(RidgeMap map)
             {
-                Boxes=map.Terrain(includeCleared:true);
+                var ids=new List<int>();
+                Boxes=map.Terrain(true,ids);
+                wood=ids.ToArray();
                 Index=Battlefield.WallIndex.Build(Boxes);
                 Tiles=new RidgeTileRanges(OriginX-map.Margin,map.Top,OriginX+map.Margin,map.Bottom,Boxes);
-                removedBy=new ulong[Boxes.Length];
-                int row=Boxes.Length;
-                for(int seat=Banks-1;seat>=0;seat--)
-                for(int i=map.GroveCount-1;i>=0;i--)
-                {
-                    ulong bit=1UL<<RidgeFeature.Grove(seat,i);
-                    int count=map.GroveBodies(seat,i).Length;
-                    while(count-->0) removedBy[--row]=bit;
-                }
             }
 
-            internal bool Present(int row,ulong cleared)=>cleared==0 || (removedBy[row]&cleared)==0;
+            internal int Wood(int row)=>wood[row];
 
-            internal (int L,int T,int R,int B)[] Resolve(ulong cleared)
+            internal (int L,int T,int R,int B)[] Resolve(RidgeMap map)
             {
-                if(cleared==0) return Boxes;
-                // Preserve the original order of surviving rows and corners.
-                int count=Boxes.Length;
-                foreach(ulong mask in removedBy) if((mask&cleared)!=0) count--;
+                if(map.ClearedMask==0 && map.CutPatches.IsEmpty) return Boxes;
+                // Keep every fixed row and emit each affected feature
+                // once, in survey order. The public tiles stay shared.
+                int count=0;
+                for(int i=0;i<wood.Length;i++)
+                {
+                    int id=wood[i];
+                    if(id<0) count++;
+                    else if(i==0 || id!=wood[i-1]) count=checked(count+map.StandingWood(id).Length);
+                }
                 var result=new (int,int,int,int)[count];
                 int next=0;
-                for(int i=0;i<Boxes.Length;i++)
-                    if(Present(i,cleared)) result[next++]=Boxes[i];
+                for(int i=0;i<wood.Length;i++)
+                {
+                    int id=wood[i];
+                    if(id<0) result[next++]=Boxes[i];
+                    else if(i==0 || id!=wood[i-1])
+                    {
+                        var pieces=map.StandingWood(id);
+                        pieces.CopyTo(result.AsSpan(next));
+                        next+=pieces.Length;
+                    }
+                }
                 return result;
             }
         }
 
-        private List<(int L,int T,int R,int B)> FixedTerrain()
+        private List<(int L,int T,int R,int B)> FixedTerrain(bool cut=false,List<int>? ids=null)
         {
             var obstacles=new List<(int,int,int,int)>
             {
@@ -646,31 +685,49 @@ namespace Crossing
                 (OriginX-66500,-16150-Station,-37850,-850-Station),
                 (51850,-16150-Station,OriginX+66500,1150-Station)
             };
-            (int,int,int,int) Cut(int seat,int index)
+            if(ids!=null) while(ids.Count<obstacles.Count) ids.Add(-1);
+            for(int seat=0;seat<Banks;seat++) for(int i=0;i<CoverCount;i++)
             {
-                var p=Cover(seat,index);
-                return (p.X-p.Width,p.Y-p.Depth,p.X+p.Width,p.Y+p.Depth);
+                int id=seat*RidgeFeature.PerBank+i;
+                if(cut)
+                    foreach(var box in WoodAfterCuts(id)) obstacles.Add(box);
+                else
+                {
+                    var p=Cover(seat,i);
+                    obstacles.Add((p.X-p.Width,p.Y-p.Depth,p.X+p.Width,p.Y+p.Depth));
+                    ids?.Add(id);
+                }
             }
-            for(int seat=0;seat<2;seat++) for(int i=0;i<CoverCount;i++) obstacles.Add(Cut(seat,i));
             Coast.AddRocks(obstacles);
+            if(ids!=null) while(ids.Count<obstacles.Count) ids.Add(-1);
             return obstacles;
         }
 
-        internal (int L, int T, int R, int B)[] Terrain(bool includeCleared=false)
+        internal (int L, int T, int R, int B)[] Terrain(bool includeCleared=false)=>Terrain(includeCleared,null);
+
+        private (int L,int T,int R,int B)[] Terrain(bool includeCleared,List<int>? ids)
         {
-            var obstacles=FixedTerrain();
+            bool cut=!includeCleared && !CutPatches.IsEmpty;
+            var obstacles=FixedTerrain(cut,ids);
             for(int seat=0;seat<Banks;seat++) for(int i=0;i<GroveCount;i++)
             {
-                if(!includeCleared && Cleared(RidgeFeature.Grove(seat,i))) continue;
-                foreach(var g in GroveBodies(seat,i))
-                    obstacles.Add((g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth));
+                int id=RidgeFeature.Grove(seat,i);
+                if(!includeCleared && Cleared(id)) continue;
+                if(cut)
+                    foreach(var box in WoodAfterCuts(id)) obstacles.Add(box);
+                else
+                    foreach(var g in GroveBodies(seat,i))
+                    {
+                        obstacles.Add((g.X-g.Width,g.Y-g.Depth,g.X+g.Width,g.Y+g.Depth));
+                        ids?.Add(id);
+                    }
             }
             return obstacles.ToArray();
         }
 
         internal (int L, int T, int R, int B)[] Footprints(int clearance)
         {
-            int buildings=FreePlacement ? Structures.Length : PadCount;
+            int buildings=FreePlacement ? Structures.Length : ActivePads;
             int equipment=clearance>0 && FreePlacement ? Supports.Length : 0;
             var walls = new (int L, int T, int R, int B)[buildings + DrySites + Banks*WorkyardCount + equipment];
             (int, int, int, int) Box(int x, int y, int halfX, int halfZ) =>

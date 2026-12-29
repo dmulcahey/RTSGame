@@ -397,10 +397,12 @@ namespace Crossing
             {
                 var f = RidgeConfig.Setting(i);
                 string max = f.Max.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (f.Key is "capacity" or "queueLimit")
+                bool site = f.Key=="siteLimit" || f.Stat==RidgeStat.BuildingLimit;
+                if (site || f.Key is "capacity" or "queueLimit")
                 {
-                    var limit = f.Key == "capacity" ? RidgeCapacity.Mobile : RidgeCapacity.Queue;
-                    Require(f.Max == limit && f.Initial == RidgeCapacity.InitialMobile,
+                    var limit = site ? RidgeCapacity.Sites :
+                        f.Key == "capacity" ? RidgeCapacity.Mobile : RidgeCapacity.Queue;
+                    Require(f.Max == limit && f.Initial == (site ? RidgeConfig.InitialSites : RidgeCapacity.InitialMobile),
                         $"Wrong installed limit for {f.Key}");
                     string start = $"# {f.Label} [{f.Min}..";
                     current = current.Replace(start + max + "]", start + "*]");
@@ -409,12 +411,12 @@ namespace Crossing
                 table.Append(FormattableString.Invariant(
                     $"{i}\t{f.Group}\t{f.Key}\t{f.Label}\t{f.Initial}\t{f.Min}\t{max}\t{f.Step}\t{f.Live}\t{f.Suffix}\n"));
             }
-            current = current.Replace($"The maximum is {RidgeCapacity.Mobile}.", "The maximum is *.");
-            Require(Sha(table.ToString()) == "0EBCD241846CD480DE518C80D4111F36F304CCF7136C6179A666AF435BAF3D74",
-                "Ridge setting order, groups, keys, labels, units, limits or setup locks changed");
-            Require(RidgeConfig.Standard.Digest == "E0F67B30" &&
-                Sha(current) == "532CAF9007B0F75F09E8E2A4CED72FBA877ABFA7FC1A0098C5BF22376F1ADB49",
-                "Standard fingerprint or editable rules changed");
+            current = current.Replace($"The maximum is {RidgeCapacity.Mobile}.", "The maximum is *.")
+                .Replace($"siteLimit allows up to {RidgeCapacity.Sites} sites", "siteLimit allows up to * sites");
+            var receipt=(Sha(table.ToString()),RidgeConfig.Standard.Digest,Sha(current));
+            Require(receipt == ("EAB83E63379CD56E49EC13D64222590BCE99F9E762CEB33D3F5CC6E9A731DB17",
+                    "DB03B006","6E660474163DDB79F9088AE75454EDE3A76D2F4D8C342D2F64F00A44B840EAA0"),
+                $"Catalog, Standard or exported rules changed {receipt}");
         }
     }
 }

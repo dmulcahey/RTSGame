@@ -96,9 +96,9 @@ namespace Crossing
         internal static int DockCant(int owner)=>owner==0 ? 73 : RidgeHeading.Turn-73;
 
         // Search the surveyed shoreline used by player placement, including
-        // oblique faces. The cant is relative to each face's own normal.
+        // oblique faces. The angle is relative to each face's own normal.
         internal static (ShoreSite Dock,(int X,int Y) Gun,(int X,int Y) Crew) FlightPier(
-            RidgeMap map,int owner,int cant,bool approach)
+            RidgeMap map,int owner,int yawOffset,bool approach)
         {
             var sea=map.Coast;
             var home=map.Home(owner);
@@ -110,8 +110,8 @@ namespace Crossing
             for(int rear=row;rear>0;rear-=approach ? RidgeMap.ReliefPitch : row)
             foreach(var p in banks)
             {
-                int bearing=(p.Heading+cant)%RidgeHeading.Turn;
-                if(cant!=0 && bearing%RidgeHeading.QuarterTurn==0) continue;
+                int bearing=(p.Heading+yawOffset)%RidgeHeading.Turn;
+                if(yawOffset!=0 && bearing%RidgeHeading.QuarterTurn==0) continue;
                 if(!sea.TryDock(p.X,p.Y,out var s,heading:bearing) || s.Region!=owner ||
                     !map.Fits(RidgeSiting.Site(map,0,owner,Hull.Dock,s.X,s.Y,s.Heading)) ||
                     !RidgeFleet.CanLaunch(map,s,owner)) continue;
@@ -128,7 +128,7 @@ namespace Crossing
                 }
                 if(!Exposed(row) || rear!=row && !Exposed(rear)) continue;
                 if(approach && !RidgeConvoy.Clear(map,Hull.Patrol,start.X,start.Y,stand.X,stand.Y)) continue;
-                if(owner==0 && cant==0)
+                if(owner==0 && yawOffset==0)
                 {
                     var lip=s.At(0,-16500);
                     if(!sea.Wet(lip.X,lip.Y)) continue;
@@ -144,7 +144,7 @@ namespace Crossing
                         !Duel.BlocksFoundation(lot,faction,Hull.Worker,q.X,q.Y,0) &&
                         Battlefield.Length(start.X-q.X,start.Y-q.Y)>=gap) return (s,start,q);
             }
-            throw new InvalidOperationException($"No legal Dock contact on bank {owner}/{cant}, approach {approach}");
+            throw new InvalidOperationException($"No legal Dock contact on bank {owner}/{yawOffset}, approach {approach}");
         }
 
         // Survey zero has exposed low apron plates on the Custodian bank.

@@ -300,10 +300,10 @@ namespace Crossing.Editor
         // The public load alone must not mark an unseen receiver. Reuse
         // the opening's own five lanes on each bank. A lateral move or
         // reversed building may not leave a false trail to that stockpile.
-        private static void CheckLoadingRun(int bank,Material paint,Transform root)
+        private static void CheckLoadingRun(int bank,int slot,Material paint,Transform root)
         {
             var survey=RidgeMap.Reference;
-            int pad=RidgeLayout.Candidate(bank,0);
+            int pad=RidgeLayout.Candidate(bank,slot);
             var p=survey.Pad(pad);
             var contact=new Contact{Id=1,Seat=bank,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y};
             var site=new RidgeSite(contact);
@@ -345,29 +345,43 @@ namespace Crossing.Editor
                     receiver.Write(rows);
                     int table=2*receiver.PadCount;
                     var row=rows[table];
-                    Check((row.a>0)==joined && row.b>0,"Loading run ignored orientation or moved HQ.");
+                    int sign=load.Y<p.Y ? -1 : 1;
+                    Check((joined ? row.a*sign>0 : row.a==0) && row.b>0,
+                        "Loading run ignored its actual working face or a moved HQ.");
                     if(joined)
                     {
                         var source=survey.Site(node);
                         var tray=RidgeField.World(source.X,source.Y,survey.Station);
                         var size=site.Scale.DryOre(source.Type);
-                        Check(row.a>=row.b && row.a<=1.4f*row.b && rows[table+1].a==0,
+                        Check(Mathf.Abs(row.a)>=row.b && Mathf.Abs(row.a)<=1.4f*row.b && rows[table+1].a==0,
                             "Door wear ran through the work yard.");
                         Check(rows[2].r==tray.x && rows[2].g==tray.z && rows[3].r==size.HalfX*.001f &&
-                            rows[3].g==size.HalfY*.001f && rows[4].a*rows[6].a<0 &&
-                            rows[4].r<tray.x && rows[6].r>tray.x,"Missing pickup or parallel transfer shoulders.");
-                        Check(rows[5].r+rows[7].r>rows[6].r-rows[4].r && rows[5].r<row.r && rows[7].r<row.r,
-                            "Missing compaction at the centre or excessive clearance at the verge.");
+                            rows[3].g==size.HalfY*.001f,"Pickup bed moved off its observed load.");
+                        var give=site.Delivery(RidgeLayout.SlotCount/2,sign<0);
+                        var door=RidgeField.World(give.X,give.Y,survey.Station);
+                        float Outer(int i)
+                        {
+                            float t=(rows[i].g-door.z)/(worker.z-door.z);
+                            Check(t>0 && t<1,"Transfer shoulder lies beyond a real stop.");
+                            return rows[i].r-Mathf.Lerp(door.x,worker.x,t);
+                        }
+                        float left=Outer(4),right=Outer(6);
+                        Check(left<0 && right>0 && rows[5].r+rows[7].r>right-left &&
+                            rows[5].r<row.r && rows[7].r<row.r && rows[5].a<0 && rows[7].a<0,
+                            "Transfer shoulders missed the haul bearing or cleared the verge.");
                         for(int k=1;k<receiver.PadCount;k++)
                             Check(!receiver.Opening(k,out _),"Transfer cut the ground.");
                     }
                     for(int j=0;joined && j<RidgeLayout.SlotCount;j++)
                     {
                         var take=survey.PickupAt(node,j);
-                        var give=site.Delivery(j,false);
+                        var give=site.Delivery(j,sign<0);
+                        var apron=new RidgeFootingCuts.Receiver(survey,site);
                         Check(Math.Abs(1000*Mathf.Abs(row.r-row.g*j)-Math.Abs(give.X-p.X))<1 &&
-                            Math.Abs(1000*row.b-(give.Y-p.Y-site.LocalHalfY))<1 &&
-                            Math.Abs(1000*(rows[2].g+rows[3].g+row.b)-(survey.MainY-take.Y))<1 && give.X==take.X,
+                            Math.Abs(1000*row.b-(sign*(give.Y-p.Y)-site.LocalHalfY))<1 &&
+                            Math.Abs(1000*(rows[2].g+sign*(rows[3].g+row.b))-(survey.MainY-take.Y))<1 &&
+                            apron.Verge((take.X-p.X)*.001f,apron.Run)<.001f &&
+                            apron.Verge((give.X-p.X)*.001f,row.b)<.001f,
                             "Baked work bay missed a real pickup or drop.");
                     }
                 }
@@ -406,7 +420,8 @@ namespace Crossing.Editor
             {
                 foreach(int bank in new[]{0,1})
                 {
-                    CheckLoadingRun(bank,paint,root.transform);
+                    for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+                        CheckLoadingRun(bank,slot,paint,root.transform);
                     var p=RidgeMap.Reference.Home(bank);
                     var unit=new Contact{Id=1,Seat=bank,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y,Heading=bank==0 ? 417 : 2572};
                     var site=new RidgeSite(unit);

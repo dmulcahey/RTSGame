@@ -15,9 +15,9 @@ namespace Crossing
         {
             public readonly int Span,X,Y,TX,TY,HalfWidth;
             internal readonly bool Natural;
-            internal CrossingApproach(int span,int x,int y,int tx,int ty,int width=LaneHalfWidth,bool natural=false)
-            { Span=span;X=x;Y=y;TX=tx;TY=ty;HalfWidth=width;Natural=natural; }
-            internal int Bank=>RidgeBridgePermit.BankOf(TX);
+            internal CrossingApproach(int span,int bank,int x,int y,int tx,int ty,int width=LaneHalfWidth,bool natural=false)
+            { Span=span;Bank=bank;X=x;Y=y;TX=tx;TY=ty;HalfWidth=width;Natural=natural; }
+            internal readonly int Bank;
             internal int GradingExtent=>HalfWidth+ReliefPitch+ReliefPitch/2;
             internal int Centre(int x)=>Y+(int)((long)(TY-Y)*(x-X)/(TX-X));
 
@@ -54,11 +54,21 @@ namespace Crossing
         }
         public ReadOnlySpan<CrossingApproach> CrossingApproaches=>Survey.surfaces;
         internal ReadOnlySpan<CrossingApproach> TravelApproaches=>Survey.hints;
+        private TidalSpan[] tidalSpans=Array.Empty<TidalSpan>();
+        private TidalSpan[] breached=Array.Empty<TidalSpan>();
+        // Only intact sections provide support or occlude a ray. Permanent
+        // switchback decks have no public passage id.
+        public ReadOnlySpan<TidalSpan> TidalSpans=>Open(Upstream) ? Survey.tidalSpans : Survey.breached;
+        public bool UpstreamSection(in TidalSpan span)=>span.Y==UpstreamDeck.Y &&
+            span.TY==span.Y && span.X>=UpstreamDeck.X && span.TX<=UpstreamDeck.TX && span.X<span.TX;
 
         private void InheritCrossingApproaches(RidgeMap prior)
         {
             if(prior.causeways.Length==0) return;
             causeways=prior.causeways;
+            tidalSpans=prior.tidalSpans;
+            upstream=prior.upstream;
+            breached=prior.breached;
             Array.Copy(prior.woodShapes,woodShapes,woodShapes.Length);
             Array.Copy(prior.woodland,woodland,woodland.Length);
             reliefSurface=prior.ReliefSurface;
@@ -75,6 +85,8 @@ namespace Crossing
 
         internal bool ApproachOccupied(int x,int y,int hx,int hy)
         {
+            foreach(ref readonly var span in TidalSpans)
+                if(span.Contains(x,y,hx,hy)) return true;
             foreach(var road in CrossingApproaches)
             {
                 double enter=0,leave=1;
@@ -87,16 +99,13 @@ namespace Crossing
         private CrossingApproach[] PermanentLinks()
         {
             var roads=new List<CrossingApproach>();
-            // A public service track joins the permanent abutments. Give
-            // the rolling chassis one turning apron immediately past the
-            // end of the steel, with the same outer width as the assembly.
+            // Seat the steel ends, leaving the space between actual
+            // crossings to the river, tributaries and woodland.
             for(int bank=0;bank<Banks;bank++)
             {
-                int side=BankSign(bank),link=OriginX+side*ServiceLine;
-                roads.Add(new CrossingApproach(0,link,MainY,link,BypassY,BridgeHalfWidth));
-                for(int i=0;i<2;i++)
-                    roads.Add(new CrossingApproach(i,OriginX+side*Bank,SpanY(i),
-                        link,SpanY(i),BridgeHalfWidth));
+                int side=BankSign(bank);
+                roads.Add(new CrossingApproach(0,bank,OriginX+side*Bank,MainY,
+                    OriginX+side*ServiceLine,MainY,BridgeHalfWidth));
             }
             return roads.ToArray();
         }
@@ -106,9 +115,30 @@ namespace Crossing
         // The engineered centre line may end on an isolated pad. Rewalk
         // the local survey lattice after grading until the whole swept
         // body is past the landing cut and back on its original district.
-        private bool Outlet(CrossingApproach join,int bank)
+        private bool ThroughLanding(int bank,int source,int x,int y)
         {
-            int radius=Scale.Wall(Hull.Worker);
+            // An existing road may already cross the tributary separating
+            // this bend from the settlements. Join the same-bank branch on
+            // dry land, before the public deck. Never assume that the
+            // opposite bank or the river can be used as a junction.
+            int radius=Scale.Wall(Hull.Thimble);
+            foreach(var road in causeways)
+            {
+                if(road.Span==source || road.Bank!=bank) continue;
+                if(road.Span==0 && road.Y==MainY && road.TY==MainY &&
+                    Math.Abs(road.TX-OriginX)==ServiceLine) continue;
+                int ox=road.TX,oy=road.TY;
+                if(Math.Abs(ox-x)>AccessPitch || Math.Abs(oy-y)>AccessPitch ||
+                   !access.DrySegment(x,y,ox,oy,radius)) continue;
+                if(GroundPassage(x,y,ox,oy,radius,radius,TurnGrade(Hull.Thimble)))return true;
+            }
+            return false;
+        }
+
+        private bool Outlet(CrossingApproach join,int bank,Hull kind=Hull.Worker)
+        {
+            int radius=Scale.Wall(kind),turn=TurnGrade(kind);
+            int sign=BankSign(bank);
             int edge=join.GradingExtent+ReliefPitch+radius;
             var seen=new HashSet<(int,int)>();
             var next=new Queue<(int X,int Y)>();
@@ -119,13 +149,14 @@ namespace Crossing
                 var p=next.Dequeue();
                 if(Math.Max(Math.Abs(p.X-join.TX),Math.Abs(p.Y-join.TY))>edge)
                 {
-                    if(MainlandAccess(bank,p.X,p.Y)) return true;
+                    if((kind==Hull.Worker || (p.X-join.TX)*sign>=0) && MainlandAccess(bank,p.X,p.Y)) return true;
                     continue;
                 }
                 for(int y=p.Y-AccessPitch;y<=p.Y+AccessPitch;y+=AccessPitch)
                 for(int x=p.X-AccessPitch;x<=p.X+AccessPitch;x+=AccessPitch)
                 {
-                    if(seen.Contains((x,y)) || !access.Supports(p.X,p.Y,x,y)) continue;
+                    if(seen.Contains((x,y)) || !access.DrySegment(p.X,p.Y,x,y,radius) ||
+                        !GroundPassage(p.X,p.Y,x,y,radius,radius,turn)) continue;
                     seen.Add((x,y));
                     next.Enqueue((x,y));
                 }
@@ -133,21 +164,75 @@ namespace Crossing
             return false;
         }
 
-        private bool TrySeatCrossingApproaches()
+        private bool SeatUpstream(in CrossingSite site)
+        {
+            if(!site.West.Exit || !site.East.Exit || site.West.Area==0 || site.East.Area==0)
+                return false;
+            var deck=site.Span;
+            foreach(var other in tidalSpans)
+                if(deck.ConflictsWith(other)) return false;
+            var previous=(tidalSpans,reliefSurface,inlandTravel);
+            var seated=new TidalSpan[tidalSpans.Length+1];
+            tidalSpans.CopyTo(seated,0);
+            seated[seated.Length-1]=deck;
+            tidalSpans=seated;
+            var none=new List<CrossingApproach>();
+            reliefSurface=new ReliefGrid(this,none,none,new Landing[Banks],0);
+            inlandTravel=null;
+            deck=deck.Surveyed(this);
+            seated[seated.Length-1]=deck;
+            if(!deck.ClearDeck(this) ||
+                !SupportsTravel(Hull.Thimble,deck.X,deck.Y,deck.TX,deck.TY))
+            {
+                (tidalSpans,reliefSurface,inlandTravel)=previous;
+                return false;
+            }
+            PublishUpstream(seated.Length-1,deck);
+            trimmed=null;
+            SurveyCliffs();
+            return true;
+        }
+
+        private void PublishUpstream(int index,TidalSpan deck)
+        {
+            var seated=tidalSpans;
+            upstream=deck;
+            int mid=SpanX(Upstream),gap=UpstreamLip;
+            breached=new TidalSpan[seated.Length+1];
+            Array.Copy(seated,breached,seated.Length);
+            breached[index]=new TidalSpan(deck,deck.X,mid-gap);
+            breached[seated.Length]=new TidalSpan(deck,mid+gap,deck.TX);
+        }
+
+        private bool TrySeatCrossingApproaches(int source,int bendsOnly=0,int banks=(1<<Banks)-1,
+            CrossingApproach? missed=null)
         {
             var roads=new List<CrossingApproach>(causeways);
             var joins=new List<CrossingApproach>();
             var cut=new List<CrossingApproach>();
             var bends=new List<CrossingApproach>();
+            var decks=new List<TidalSpan>(tidalSpans);
+            // An earlier switchback may already have its own viaducts.
+            // The public span is the installed crossing, never a slot guess.
+            int publicDeck=source==Upstream ? decks.Count-1 : -1;
             for(int bank=0;bank<Banks;bank++)
             {
+                if((banks&(1<<bank))==0) continue;
                 bool connected=false;
-                for(int span=0;span<2;span++)
+                int span=source;
+                if(source==Upstream)
+                {
+                    var lip=BridgeAnchor(source,bank);
+                    if(MainlandAccess(bank,lip.X,lip.Y))continue;
+                }
+                if(source==0 && (bendsOnly&(1<<bank))==0)
                 {
                   int sign=BankSign(bank),x=OriginX+sign*ServiceLine,y=SpanY(span);
                   int lip=OriginX+sign*Bank;
                   if(MainlandAccess(bank,lip,y) && access.Supports(OriginX+sign*ApproachOffset,y,lip,y))
-                  { connected=true;continue; }
+                  connected=true;
+                  if(!connected)
+                  {
                   long best=long.MaxValue;
                   CrossingApproach road=default;
                   foreach(var end in MainlandSites(bank))
@@ -158,14 +243,8 @@ namespace Crossing
                       long score=(long)run*run+(long)dy*dy;
                       if(score>=best ||
                           (long)Math.Abs(Grade(end.X,end.Y)-Grade(lip,y))*ReliefPitch>(long)RoadRise*(run+ServiceLine-Bank)) continue;
-                      var trial=new CrossingApproach(span,x,y,end.X,end.Y);
+                      var trial=new CrossingApproach(span,bank,x,y,end.X,end.Y);
                       if(!DryApproach(trial)) continue;
-                      if(span==1 && cut.Count>0 && cut[cut.Count-1].X==x)
-                      {
-                          var other=cut[cut.Count-1];
-                          int last=sign>0 ? Math.Min(end.X,other.TX) : Math.Max(end.X,other.TX);
-                          if(other.Centre(last)-trial.Centre(last)<2*(LaneHalfWidth+3*ReliefPitch)) continue;
-                      }
                       best=score;
                       road=trial;
                   }
@@ -177,9 +256,14 @@ namespace Crossing
                       connected=true;
                   }
                 }
+                }
                 int first=bends.Count;
-                if(!connected && !SurveySwitchback(bank,bends,2*ReliefPitch) &&
-                    !SurveySwitchback(bank,bends,ReliefPitch,FixedTerrain().Count)) return false;
+                if(!connected && !SurveySwitchback(source,bank,bends,2*ReliefPitch,missed))
+                {
+                    int timberFrom=FixedTerrain().Count;
+                    if(!SurveySwitchback(source,bank,bends,ReliefPitch,missed,timberFrom) &&
+                        !SurveySwitchback(source,bank,bends,ReliefPitch,missed,timberFrom,fringe:true,decks:decks)) return false;
+                }
                 if(bends.Count>first) joins.Add(bends[first]);
             }
             roads.AddRange(bends);
@@ -195,24 +279,71 @@ namespace Crossing
             foreach(var link in causeways)
                 if(!SupportsTravel(Hull.Heavy,link.X,link.Y,link.TX,link.TY)) works|=1<<link.Bank;
             if(works==0) return true;
-            var cuts=roads.FindAll(road=>(works&(1<<road.Bank))!=0);
+            // Keep the crossing in the costed chain but leave its bed
+            // completely out of the earthworks.
+            bool OnDeck(CrossingApproach leg)
+            {
+                foreach(var span in decks)
+                    if(leg.X==span.X && leg.Y==span.Y && leg.TX==span.TX && leg.TY==span.TY) return true;
+                return false;
+            }
+            var cuts=roads.FindAll(road=>(works&(1<<road.Bank))!=0 && !OnDeck(road));
             // A dry bank alone can conceal a cliff at a landing. Check
             // real worker support on the finished road before cutting
             // grove edges or committing the surveyed district.
-            var before=(causeways,trimmed,reliefSurface,inlandTravel);
+            var before=(causeways,trimmed,reliefSurface,inlandTravel,tidalSpans);
             int radius=Scale.Wall(Hull.Worker);
             var candidate=roads.ToArray();
             var ties=new Landing[Banks];
+            bool tied=false;
             while(true)
             {
+                tidalSpans=decks.Count==0 ? Array.Empty<TidalSpan>() : decks.ToArray();
                 reliefSurface=new ReliefGrid(this,cuts,joins,ties,service);
+                for(int i=0;i<tidalSpans.Length;i++)
+                {
+                    tidalSpans[i]=tidalSpans[i].Surveyed(this);
+                    if(tidalSpans[i].ClearDeck(this)) continue;
+                    (causeways,trimmed,reliefSurface,inlandTravel,tidalSpans)=before;
+                    return false;
+                }
                 inlandTravel=null;
                 causeways=candidate;
                 trimmed=null;
+                // A diagonal spanning the transition from earthwork to
+                // natural ground can combine one new grade with a much
+                // steeper original cross-slope. Fit just those disturbed
+                // shoulders once, before releasing any pinned landing.
+                if(!tied)
+                {
+                    tied=true;
+                    int start=cuts.Count;
+                    for(int i=0;i<start;i++)
+                    {
+                        var leg=cuts[i];
+                        if(!leg.Natural || SupportsTravel(Hull.Thimble,leg.X,leg.Y,leg.TX,leg.TY)) continue;
+                        int dx=leg.TX-leg.X,dy=leg.TY-leg.Y;
+                        int n=(Math.Max(Math.Abs(dx),Math.Abs(dy))+ReliefPitch-1)/ReliefPitch;
+                        int x=leg.X,y=leg.Y;
+                        for(int k=1;k<=n;k++)
+                        {
+                            int tx=leg.X+(int)((long)dx*k/n),ty=leg.Y+(int)((long)dy*k/n);
+                            if(!SupportsTravel(Hull.Thimble,x,y,tx,ty))
+                                cuts.Add(new CrossingApproach(leg.Span,leg.Bank,x,y,tx,ty,leg.HalfWidth));
+                            x=tx;y=ty;
+                        }
+                    }
+                    if(cuts.Count>start)
+                    {
+                        (causeways,trimmed,reliefSurface,inlandTravel,tidalSpans)=before;
+                        continue;
+                    }
+                }
                 int failed=-1;
                 foreach(var route in roads)
                 {
-                    if(GroundPassage(route.X,route.Y,route.TX,route.TY,radius,radius,TurnGrade(Hull.Worker))) continue;
+                    if(GroundPassage(route.X,route.Y,route.TX,route.TY,radius,radius,TurnGrade(Hull.Worker)) &&
+                        ((service&(1<<route.Bank))==0 || SupportsTravel(Hull.Thimble,route.X,route.Y,route.TX,route.TY))) continue;
                     failed=route.Bank;
                     break;
                 }
@@ -221,19 +352,39 @@ namespace Crossing
                     foreach(var join in joins)
                     {
                         int bank=join.Bank;
-                        if(Outlet(join,bank)) continue;
+                        if(Outlet(join,bank) || source==Upstream &&
+                            ThroughLanding(bank,source,join.TX,join.TY)) continue;
                         failed=bank;
                         break;
                     }
                 }
                 if(failed<0) break;
-                (causeways,trimmed,reliefSurface,inlandTravel)=before;
+                (causeways,trimmed,reliefSurface,inlandTravel,tidalSpans)=before;
                 // Keep the natural exit while releasing only as much of
                 // the road side as its final triangle and body sweep need.
-                if(ties[failed]==Landing.Free || !joins.Exists(p=>p.Bank==failed)) return false;
+                if(!joins.Exists(p=>p.Bank==failed)) return false;
+                if(ties[failed]==Landing.Free)
+                {
+                    // Every grade at this outlet failed the occupied sweep.
+                    // Try the next inland landing outside the same earthwork
+                    // before rejecting the whole crossing and its district.
+                    if(missed.HasValue || source!=Upstream) return false;
+                    return TrySeatCrossingApproaches(source,bendsOnly,banks,joins.Find(p=>p.Bank==failed));
+                }
+                // A straight cut sometimes reaches a dry but isolated
+                // toe. Try a switchback before releasing the last natural
+                // footing. Each bank can request one such detour.
+                if(ties[failed]==Landing.Footing && cut.Exists(p=>p.Bank==failed) &&
+                    TrySeatCrossingApproaches(source,bendsOnly|(1<<failed),banks)) return true;
                 ties[failed]++;
             }
-            if(bends.Count!=0) SeatShoulders(bends.FindAll(static r=>!r.Natural));
+            if(source==Upstream)
+            {
+                // Rebind the surviving sections to the actual plane after
+                // an engineered route alters a landing or adds a viaduct.
+                PublishUpstream(publicDeck,tidalSpans[publicDeck]);
+            }
+            if(bends.Count!=0) SeatShoulders(bends.FindAll(r=>!r.Natural || OnDeck(r)));
             SurveyCliffs();
             return true;
         }
@@ -241,11 +392,16 @@ namespace Crossing
         // When an outcrop or a grove closes both straight approaches,
         // search the surveyed, dry side of the river. Grade may change,
         // water and the land occupied by genuine obstacles may not.
-        private bool SurveySwitchback(int bank,List<CrossingApproach> bends,int step,int timberFrom=int.MaxValue)
+        private bool SurveySwitchback(int source,int bank,List<CrossingApproach> bends,int step,
+            CrossingApproach? missed,int timberFrom=int.MaxValue,bool fringe=false,List<TidalSpan>? decks=null)
         {
-            int side=BankSign(bank),cols=(LandMargin-ApproachOffset)/step+1;
+            int limit=fringe ? LandMargin+RidgeCoast.FlankReach : LandMargin;
+            var abutment=BridgeAnchor(source,bank);
+            int side=BankSign(bank);
+            int first=source==0 ? ApproachOffset : (abutment.X-OriginX)*side-step;
+            int cols=(limit-first)/step+1;
             int rows=(Bottom-ShelfTop)/step+1,slots=checked(cols*rows);
-            int X(int i)=>OriginX+side*(ApproachOffset+i%cols*step);
+            int X(int i)=>OriginX+side*(first+i%cols*step);
             int Y(int i)=>ShelfTop+i/cols*step;
             // An industrial collector is narrower but taller than the
             // Heavy. Include its turn grade and a supported landing.
@@ -257,31 +413,95 @@ namespace Crossing
             double Weight(int from,int to)
             {
                 int x=X(from),y=Y(from),tx=X(to),ty=Y(to);
-                if(!DrySegment(x,y,tx,ty,timberFrom)) return double.PositiveInfinity;
+                // The outer half cell belongs to the coastal mesh. Leave
+                // the full triangle stencil inside the editable grid.
+                if(Math.Max(Math.Abs(x-OriginX),Math.Abs(tx-OriginX))>LandMargin)
+                    return Existing(x,y,tx,ty) ? Length(x,y,tx,ty) : double.PositiveInfinity;
+                // Trapped between a flood arm and a grove, a road can
+                // pare one face of a stand. Keep the full root plate and
+                // shoulder inside the dry bank. A diagonal would sweep
+                // two faces when SeatShoulders merges straight segments.
+                bool trim=!DrySegment(x,y,tx,ty,timberFrom);
+                if(trim && (!fringe || (x!=tx && y!=ty) || !DrySegment(x,y,tx,ty,timberFrom,width+RootPlate)))
+                    return double.PositiveInfinity;
                 double run=Length(x,y,tx,ty);
                 if(Existing(x,y,tx,ty)) return run;
+                // The first triangle beside the permanent crossing uses
+                // a bank edge that cannot take another cut. Carry a loaded turn
+                // on its original footing or cut farther inland.
+                int near=Math.Min(Math.Abs(x-OriginX),Math.Abs(tx-OriginX));
+                if(near<Bank+width+ReliefPitch && !SupportsTravel(Hull.Thimble,x,y,tx,ty))
+                    return double.PositiveInfinity;
+                if(!CanCut(x,y,tx,ty)) return double.PositiveInfinity;
                 // Prefer a pass over a ridge. Price earthwork by how much
                 // rise exceeds the construction grade, in metres of run.
                 double rise=Math.Abs(Grade(x,y)-Grade(tx,ty));
                 double cut=Math.Max(0,rise*ReliefPitch/RoadRise-run);
-                return run+2*LaneHalfWidth+cut+cut*cut/ReliefPitch;
+                return run+2*LaneHalfWidth+cut+cut*cut/ReliefPitch+(trim ? 2*width : 0);
             }
             var parent=ArrayPool<int>.Shared.Rent(slots);
             try
             {
-                int current=Battlefield.SurveyPass(cols,rows,parent,Weight,
-                    i=>Y(i)>=BypassY && Y(i)<=MainY,
+                int approach=-1,exit=-1;
+                TidalSpan span=default;
+                bool Exit(int i)
+                {
+                    int x=X(i),y=Y(i);
+                    if(missed is CrossingApproach prior && bank==prior.Bank &&
+                        Math.Max(Math.Abs(x-prior.TX),Math.Abs(y-prior.TY))<=prior.GradingExtent) return false;
+                    if(!Existing(x,y,x,y)) return false;
+                    if(!MainlandAccess(bank,x,y))
+                        return source==Upstream && ThroughLanding(bank,source,x,y);
+                    // The worker's access component can cross a shelf too
+                    // steep for a loaded chassis. Keep extending the cut
+                    // until the hauler can leave the landing on this bank.
+                    var landing=new CrossingApproach(source,bank,x,y,x,y,width,true);
+                    if(!Outlet(landing,bank,Hull.Thimble))return false;
+                    // A walkable terrace may be a cliff above the dry
+                    // abutment. Carry the road inland until it can meet
+                    // the district at the actual grade of the exit.
+                    return exit<0 || Math.Abs(Grade(x,y)-span.EndHeight)*(double)ReliefPitch<=
+                        Length(x,y,span.TX,span.TY)*Math.Min(RoadRise,2*turn/3);
+                }
+                int Walk()=>Battlefield.SurveyPass(cols,rows,parent,Weight,
+                    i=>Math.Abs(Y(i)-abutment.Y)<=LaneHalfWidth &&
+                        (source==0 || Existing(abutment.X,abutment.Y,X(i),Y(i))),
                     i=>Y(i)>ShelfTop+LaneHalfWidth && Y(i)<Bottom-LaneHalfWidth,
-                    i=>MainlandAccess(bank,X(i),Y(i)) && Existing(X(i),Y(i),X(i),Y(i)));
+                    Exit,
+                    approach,exit,Length(span.X,span.Y,span.TX,span.TY));
+                int current=Walk();
+                if(current<0 && decks!=null && TryTidalSpan(bank,first,width,cols,rows,parent,Weight,Exit,decks,out span))
+                {
+                    int Node(int x,int y)
+                    {
+                        int col=((x-OriginX)*side-first)/step,row=(y-ShelfTop)/step;
+                        int id=row*cols+col;
+                        if(col<1 || col>=cols || (uint)row>=rows || X(id)!=x || Y(id)!=y)
+                            throw new InvalidOperationException("Tidal landing outside the approach survey.");
+                        return id;
+                    }
+                    approach=Node(span.X,span.Y);
+                    exit=Node(span.TX,span.TY);
+                    current=Walk();
+                }
                 if(current<0) return false;
                 while(parent[current]>=0)
                 {
                     int last=current,prev=parent[current],offset=current-prev;
+                    if(prev==approach && current==exit)
+                    {
+                        // The physical deck has its own surface. The route
+                        // hint preserves continuous travel in either direction.
+                        decks!.Add(span);
+                        bends.Add(new CrossingApproach(source,bank,span.X,span.Y,span.TX,span.TY,span.HalfWidth,true));
+                        current=prev;
+                        continue;
+                    }
                     bool natural=Existing(X(prev),Y(prev),X(current),Y(current));
-                    while(parent[prev]>=0 && prev-parent[prev]==offset &&
+                    while(parent[prev]>=0 && !(parent[prev]==approach && prev==exit) && prev-parent[prev]==offset &&
                         natural==Existing(X(parent[prev]),Y(parent[prev]),X(prev),Y(prev)))
                         prev=parent[prev];
-                    bends.Add(new CrossingApproach(0,X(prev),Y(prev),X(last),Y(last),width,natural));
+                    bends.Add(new CrossingApproach(source,bank,X(prev),Y(prev),X(last),Y(last),width,natural));
                     current=prev;
                 }
                 return true;
@@ -289,11 +509,20 @@ namespace Crossing
             finally { ArrayPool<int>.Shared.Return(parent); }
         }
 
-        private bool DrySegment(int x,int y,int tx,int ty,int timberFrom=int.MaxValue)
+        private bool DrySegment(int x,int y,int tx,int ty,int timberFrom=int.MaxValue,int core=0)
         {
             int radius=Scale.Wall(Hull.Worker),cx=(x+tx)>>1,cy=(y+ty)>>1;
             int hx=((Math.Abs(tx-x)+1)>>1)+radius,hy=((Math.Abs(ty-y)+1)>>1)+radius;
-            return access.DrySegment(x,y,tx,ty,radius,timberFrom) && !MeetsWorkyard(cx,cy,hx,hy);
+            return access.DrySegment(x,y,tx,ty,radius,timberFrom,core) && !MeetsWorkyard(cx,cy,hx,hy);
+        }
+
+        // The submerged grid and its interpolated neighbours are fixed.
+        // An unsupported path across them cannot be repaired by grading.
+        private bool CanCut(int x,int y,int tx,int ty)
+        {
+            int r=Scale.Wall(Hull.Worker)+2*ReliefPitch;
+            return !TidalBank((x+tx)>>1,(y+ty)>>1,(Math.Abs(tx-x)+1)/2+r,(Math.Abs(ty-y)+1)/2+r) ||
+                DryTidalSweep(x,y,tx,ty,r,r) || SupportsTravel(Hull.Worker,x,y,tx,ty);
         }
 
         private bool DryApproach(CrossingApproach road)
@@ -302,7 +531,7 @@ namespace Crossing
             while(x!=road.TX)
             {
                 int tx=x+direction*Math.Min(ReliefPitch,Math.Abs(road.TX-x)),ty=road.Centre(tx);
-                if(!DrySegment(x,y,tx,ty)) return false;
+                if(!DrySegment(x,y,tx,ty) || !CanCut(x,y,tx,ty)) return false;
                 x=tx;y=ty;
             }
             return true;
@@ -327,7 +556,7 @@ namespace Crossing
             {
                 var source=map.ReliefSurface;
                 Left=source.Left;Right=source.Right;Top=source.Top;Bottom=source.Bottom;
-                Rock=source.Rock;Headland=source.Headland;south=source.south;
+                Rock=source.Rock;range=source.range;Headland=source.Headland;south=source.south;
                 drainageY=source.drainageY;columns=source.columns;
                 samples=(int[])source.samples.Clone();
                 GradeRoads(map,roads,joins,ties,service);
@@ -336,7 +565,8 @@ namespace Crossing
 
             // Bound both orthogonal components of a triangle. Even on
             // a diagonal sqrt(2) * RoadRise is below the cliff threshold.
-            // Use only cells swept by this road, including its end joins.
+            // Constrain only the swept road and joins. Blend any actual cut or
+            // fill back into the relief after fixing the travelled surface.
             private void GradeRoads(RidgeMap map,List<CrossingApproach> roads,List<CrossingApproach> joins,Landing[] ties,int service)
             {
                 int trackRise=Math.Min(RoadRise,2*map.TurnGrade(Hull.Thimble)/3);
@@ -354,14 +584,53 @@ namespace Crossing
                         int x=road.X+(int)((long)k*dx/n),y=road.Y+(int)((long)k*dy/n);
                         for(int j=Math.Max(1,(y-Top-extent+Pitch-1)/Pitch);
                             j<=(y-Top+extent)/Pitch && Top+(j+1)*Pitch<=Bottom;j++)
-                        for(int i=Math.Max(1,(x-Left-extent+Pitch-1)/Pitch);
-                            i<=(x-Left+extent)/Pitch && i+1<columns;i++)
+                        // The seam's guard samples remain immutable. Carry
+                        // their grade into the constraint solve because the
+                        // outermost half triangle supports real travel.
+                        for(int i=Math.Max(0,(x-Left-extent+Pitch-1)/Pitch);
+                            i<=(x-Left+extent)/Pitch && i<columns;i++)
                         {
                             int cell=j*columns+i;
                             if(!road.Natural) engineered.Add(cell);
                             if(cells.TryAdd(cell,order.Count)) order.Add(cell);
                         }
                     }
+                }
+                // Extend the surveyed running plane through each dry
+                // abutment. Cover the triangles under both rails and slope
+                // the surrounding shoulder back into the natural ground.
+                foreach(var span in map.tidalSpans)
+                {
+                    void Seat(int x,int y)
+                    {
+                        int extent=span.HalfWidth+Pitch;
+                        int apron=2*extent;
+                        for(int j=Math.Max(1,(y-Top-apron+Pitch-1)/Pitch);
+                            j<=(y-Top+apron)/Pitch && Top+(j+1)*Pitch<=Bottom;j++)
+                        for(int i=Math.Max(1,(x-Left-apron+Pitch-1)/Pitch);
+                            i<=(x-Left+apron)/Pitch && i+1<columns;i++)
+                        {
+                            int p=j*columns+i;
+                            int ax=Left+i*Pitch,ay=Top+j*Pitch;
+                            engineered.Add(p);
+                            if(cells.TryAdd(p,order.Count)) order.Add(p);
+                            if(FixedBank(source,p)) continue;
+                            int h=span.Plane(ax,ay);
+                            if(!span.Contains(ax,ay,Pitch,Pitch))
+                            {
+                                if(Math.Abs(ax-x)<=extent && Math.Abs(ay-y)<=extent)
+                                    samples[p]=span.Height(ax,ay);
+                                continue;
+                            }
+                            // The first row carries the full steel width.
+                            // Toward the water, cut any protruding rock
+                            // without filling the hollow under the girder.
+                            int dist=span.X==span.TX ? Math.Abs(ay-y) : Math.Abs(ax-x);
+                            if(h>RidgeCoast.Water) samples[p]=dist<=extent ? h : Math.Min(h,source[p]);
+                        }
+                    }
+                    Seat(span.X,span.Y);
+                    Seat(span.TX,span.TY);
                 }
                 int count=order.Count;
                 var lower=new int[count];
@@ -401,11 +670,7 @@ namespace Crossing
                     lower[i]=upper[i]=samples[p];
                     // Do not alter a bridge shoe, a water vertex or even
                     // the dry end of an interpolated shoreline triangle.
-                    bool locked=Math.Abs(Left+(p%columns)*Pitch-OriginX)<=Bank;
-                    for(int row=-1;row<=1 && !locked;row++)
-                    for(int col=-1;col<=1;col++)
-                        if(samples[p+row*columns+col]<=RidgeCoast.Water) locked=true;
-                    fixedGrade[i]|=locked;
+                    fixedGrade[i]|=RoadLock(source,p,map.tidalSpans);
                     queue.Enqueue(i);
                 }
 
@@ -420,21 +685,23 @@ namespace Crossing
                         void Link(int v)
                         {
                             if(!cells.TryGetValue(v,out int k)) return;
-                            // Off the actual cuts preserve the original
-                            // terrain. A neighbour can influence this
-                            // edge only to join an engineered landing.
-                            int rise=RoadRise;
+                            // A cut can change a dry, previously passable
+                            // triangle several cells beyond its shoulder.
+                            // Keep natural relief, but bound any *new* slope
+                            // there by the same hauler grade as the cut.
+                            int bank=RidgeBridgePermit.BankOf(Left+(p%columns)*Pitch);
+                            int rise=(service&(1<<bank))!=0 ? trackRise : RoadRise;
                             if(!engineered.Contains(p) && !engineered.Contains(v))
                                 rise=Math.Max(rise,Math.Abs(source[p]-source[v]));
-                            else if((service&(1<<RidgeBridgePermit.BankOf(Left+(p%columns)*Pitch)))!=0)
-                                rise=trackRise;
                             int high=upper[id]+rise,low=lower[id]-rise;
                             if(upper[k]<=high && lower[k]>=low) return;
                             upper[k]=Math.Min(upper[k],high);
                             lower[k]=Math.Max(lower[k],low);
                             queue.Enqueue(k);
                         }
-                        Link(p+1);Link(p-1);Link(p+columns);Link(p-columns);
+                        if(p%columns+1<columns) Link(p+1);
+                        if(p%columns>0) Link(p-1);
+                        Link(p+columns);Link(p-columns);
                     }
                 }
                 Relax();
@@ -454,19 +721,133 @@ namespace Crossing
                 }
                 // Blend back to the exact unchanged channel and shoreline.
                 Relax();
+                // Pins on steep shorelines can disagree. Keep every
+                // wet contact and both bridge shoes fixed, but continue
+                // the upper bank's falling slope across the dry road.
+                // The lower envelope is continuous along its neighbours.
                 for(int i=0;i<count;i++)
-                    if(!fixedGrade[i] && lower[i]<=upper[i])
-                        samples[order[i]]=Math.Clamp(samples[order[i]],lower[i],upper[i]);
+                    if(!fixedGrade[i])
+                        samples[order[i]]=Math.Clamp(samples[order[i]],lower[i],Math.Max(lower[i],upper[i]));
+                GradeShoulders(source,cells,order,map.tidalSpans);
+            }
+
+            // Carry a cut or fill out to the hillside rather than stopping
+            // at the lane's rectangular sampling limit. Leave the grade
+            // itself, bridge seats and interpolated water edges untouched.
+            private void GradeShoulders(int[] source,Dictionary<int,int> cells,List<int> order,TidalSpan[] spans)
+            {
+                var apron=new Dictionary<int,(int cut,int fill)>();
+                int rows=source.Length/columns;
+                foreach(int p in order)
+                {
+                    int shift=samples[p]-source[p];
+                    if(shift==0 || (cells.ContainsKey(p-1) && cells.ContainsKey(p+1) &&
+                        cells.ContainsKey(p-columns) && cells.ContainsKey(p+columns))) continue;
+                    int depth=Math.Abs(shift),x=p%columns,y=p/columns;
+                    // Rock can rise by a surveyed cliff step over each
+                    // pitch. Give loose fill the gentler road slope.
+                    int slope=shift<0 ? CliffRise : RoadRise;
+                    int radius=Pitch+(int)((long)depth*Pitch/slope);
+                    int reach=radius/Pitch;
+                    for(int j=Math.Max(1,y-reach);j<=Math.Min(rows-2,y+reach);j++)
+                    for(int i=Math.Max(1,x-reach);i<=Math.Min(columns-2,x+reach);i++)
+                    {
+                        int q=j*columns+i;
+                        if(cells.ContainsKey(q)) continue;
+                        int dx=(i-x)*Pitch,dy=(j-y)*Pitch;
+                        long square=(long)dx*dx+(long)dy*dy;
+                        if(square>=(long)radius*radius) continue;
+                        int run=(int)Math.Sqrt(square);
+                        int bank=shift<0 ? source[q]-samples[p] : samples[p]-source[q];
+                        int excess=bank-(int)((long)run*RoadRise/Pitch);
+                        if(excess<=0) continue;
+                        // Round the crest and toe. An intervening hollow
+                        // or spur that already meets the batter needs no work.
+                        int weight=Landform.Ramp(radius-run,0,radius);
+                        int work=Math.Min(excess,Landform.Blend(0,Math.Min(bank,depth+run),weight));
+                        if(work<=0) continue;
+                        apron.TryGetValue(q,out var edge);
+                        if(work<=(shift<0?edge.cut:edge.fill)) continue;
+                        // A second road or a tidal gap separates two shoulders.
+                        int steps=Math.Max(Math.Abs(i-x),Math.Abs(j-y));
+                        int step=1;
+                        for(;step<steps;step++)
+                        {
+                            int r=((y*(steps-step)+j*step+steps/2)/steps)*columns+
+                                (x*(steps-step)+i*step+steps/2)/steps;
+                            if(cells.ContainsKey(r) || RoadLock(source,r,spans)) break;
+                            if(shift<0 ? source[r]<=samples[p] : source[r]>=samples[p]) break;
+                        }
+                        if(step!=steps) continue;
+                        if(shift<0) edge.cut=work;
+                        else edge.fill=work;
+                        apron[q]=edge;
+                    }
+                }
+                // Round the scallops where neighbouring batter fans meet.
+                // Keep the road and the natural toe fixed while diffusing
+                // the intervening crease over a lane half-width.
+                var skirt=new List<(int cell,bool cut)>(apron.Count);
+                foreach(var item in apron)
+                {
+                    int q=item.Key;
+                    int shift=item.Value.fill-item.Value.cut;
+                    if(shift==0 || RoadLock(source,q,spans)) continue;
+                    samples[q]=source[q]+shift;
+                    skirt.Add((q,shift<0));
+                }
+                var next=new int[skirt.Count];
+                for(int span=0;span<LaneHalfWidth;span+=Pitch/2)
+                {
+                    for(int k=0;k<skirt.Count;k++)
+                    {
+                        var (q,cut)=skirt[k];
+                        int Axis(int row)=>samples[row-1]+2*samples[row]+samples[row+1];
+                        int h=(Axis(q-columns)+2*Axis(q)+Axis(q+columns)+8)>>4;
+                        next[k]=cut ? Math.Min(source[q],h) : Math.Max(source[q],h);
+                    }
+                    for(int k=0;k<skirt.Count;k++)samples[skirt[k].cell]=next[k];
+                }
+            }
+
+            private bool RoadLock(int[] source,int p,TidalSpan[] spans)
+            {
+                // A shoulder below the steel must not push a triangle
+                // through a rail. Freeze its complete support stencil.
+                foreach(ref readonly var span in spans.AsSpan())
+                {
+                    int x=Left+p%columns*Pitch,y=Top+p/columns*Pitch,r=span.HalfWidth+Pitch;
+                    if(span.Contains(x,y,Pitch,Pitch) ||
+                        Math.Abs(span.X-x)<=r && Math.Abs(span.Y-y)<=r ||
+                        Math.Abs(span.TX-x)<=r && Math.Abs(span.TY-y)<=r) return true;
+                }
+                return FixedBank(source,p);
+            }
+
+            private bool FixedBank(int[] source,int p)
+            {
+                if(p%columns==0 || p%columns==columns-1 ||
+                    Math.Abs(Left+(p%columns)*Pitch-OriginX)<=Bank) return true;
+                for(int row=-1;row<=1;row++)
+                for(int col=-1;col<=1;col++)
+                    if(source[p+row*columns+col]<=RidgeCoast.Water) return true;
+                return false;
             }
         }
     }
 
     public static partial class Battlefield
     {
+        private struct ApproachNode : IFrontierEntry
+        {
+            public int Heap { get; set; }
+            public int Position { get; set; }
+        }
+
         // One bounded survey-lattice frontier. Resolve equal costs by
         // cell id, with a single mutable heap entry per discovered cell.
         internal static int SurveyPass(int columns,int rows,int[] parent,Func<int,int,double> weight,
-            Func<int,bool> source,Func<int,bool> inside,Func<int,bool> exit)
+            Func<int,bool> source,Func<int,bool> inside,Func<int,bool> exit,int from,int to,double length)
         {
             int count=checked(columns*rows);
             var nodes=ArrayPool<ApproachNode>.Shared.Rent(count);
@@ -474,6 +855,7 @@ namespace Crossing
             try
             {
                 Array.Clear(nodes,0,count);
+                parent.AsSpan(0,count).Fill(-2);
                 costs.AsSpan(0,count).Fill(double.PositiveInfinity);
                 var frontier=new Frontier<ApproachNode>(nodes.AsSpan(0,count),costs.AsSpan(0,count));
                 for(int i=1;i<count;i+=columns)
@@ -486,6 +868,14 @@ namespace Crossing
                 for(int id=frontier.Take();id>=0;id=frontier.Take())
                 {
                     if(exit(id)) return id;
+                    // Both dry approaches still use the ordinary surveyed
+                    // edges. Only this measured span can cross the water.
+                    if(id==from && inside(to) && costs[to]>costs[id]+length)
+                    {
+                        costs[to]=costs[id]+length;
+                        parent[to]=id;
+                        frontier.Decrease(to);
+                    }
                     int row=id/columns,col=id%columns;
                     for(int j=Math.Max(0,row-1);j<=row+1 && j<rows;j++)
                     for(int i=Math.Max(1,col-1);i<=col+1 && i<columns;i++)

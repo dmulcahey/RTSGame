@@ -104,33 +104,30 @@ namespace Crossing
             return null;
         }
 
-        // Centre of the public river face and each rear station must still
-        // admit a real dock, launch and reachable worker with no tree cut.
-        // The previous west mouth on 68231 lost the deck as well as its
-        // door. The entire west return disappeared on the menu draw.
+        // With crossings closed and the forest intact, reach an actual
+        // launchable dock from the home pickup on each bank. An eroded
+        // shore need not have any due-north face or straight rear edge.
         private static void WoodlandDocks(RidgeMap map,int bank)
         {
-            var sea=map.Coast!;
             var start=map.PickupAt(HomeNode(Candidate(bank,0)),SlotCount/2);
-            void Check(ShoreSite p)
+            Require(map.ClearedMask==0 && map.GroveCount>0,"Woodland dock needs intact stands");
+            var ports=map.Coast.Beaches(bank,start.X,start.Y,true)
+                .Where(p=>RidgeFleet.CanLaunch(map,p,bank))
+                .Select(p=>(p,lot:RidgeSiting.Site(map,0,bank,Hull.Dock,p.X,p.Y,p.Heading,bank)))
+                .Where(c=>RidgeSiting.FitsDock(map,c.lot))
+                .OrderBy(c=>Battlefield.Length(c.p.X-start.X,c.p.Y-start.Y));
+            foreach(var (pier,lot) in ports)
+            foreach(var face in DockStations(map,pier,lot))
             {
-                var dock=RidgeSiting.Site(map,0,bank,Hull.Dock,p.X,p.Y,p.Heading);
-                var face=p.Service;
-                Require(RidgeSiting.FitsDock(map,dock) && RidgeFleet.CanLaunch(map,p,bank) &&
-                    RidgeSiting.WorkFaces(map,dock).Contains(face) &&
-                    map.Route(start.X,start.Y,face.X,face.Y)!=null,
-                    $"Woodland sealed dock {map.Code} bank {bank} at {p.X}/{p.Y} service {face}");
+                if(!map.MainlandAccess(bank,face.X,face.Y) ||
+                    RidgeConvoy.Plan(map,Hull.Worker,start.X,start.Y,face.X,face.Y)==null) continue;
+                Require(RidgeSiting.TryShore(map,lot,out var shore) && shore.Berth==pier.Berth &&
+                    map.Visible(face.X,face.Y,pier.X,pier.Y) &&
+                    !map.Coast.Wet(face.X,face.Y) && map.Coast.Wet(pier.Berth.X,pier.Berth.Y),
+                    $"Bad woodland dock {map.Code} bank {bank} at {pier.X}/{pier.Y} face {face}");
+                return;
             }
-            var edges=sea.Shores.ToArray().Where(e=>e.Region==bank).ToArray();
-            var mouth=edges.Where(e=>e.Y<map.ShelfTop && e.DY<0 && e.Length>=2*map.Marine.LandingHalf)
-                .Select(e=>e.At(e.Length/2)).OrderBy(p=>Math.Abs(p.X-OriginX)).First();
-            Check(mouth);
-            for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
-            {
-                int y=map.RearStation(bank,slot);
-                var rear=edges.Single(e=>e.DX==(bank==0?-1:1) && (uint)((y-e.Y)*e.DX)<e.Length);
-                Check(rear.At((y-rear.Y)*rear.DX));
-            }
+            throw new InvalidOperationException($"No reachable woodland dock {map.Code} bank {bank} from {start}");
         }
 
         private static void ForestAccess(RidgeMap survey,int seat)

@@ -2459,6 +2459,7 @@ namespace Crossing
             RequireReadOnly(()=>lens.Seat=recipient);
             RequireReadOnly(()=>lens.HomePads[0]=-1);
             RequireReadOnly(()=>lens.Remaining[0]=-1);
+            RequireReadOnly(()=>lens.SurveyTicks[0]=-1);
             RequireReadOnly(()=>lens.Participants[0]=default);
             RequireReadOnly(()=>lens.Events=Array.Empty<BattleEvent>());
             var history=new[]{new BattleEvent { Source=worker.Id }};

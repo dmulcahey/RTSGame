@@ -519,20 +519,33 @@ internal static partial class NetworkChecks
         Require(!end.Solo && end.Winner == 0 && practice.Solo && practice.Winner < 0 &&
             Headquarters(practice.View(0)).Queued == 1, "Practice changed the original or lost the paid ticket");
 
-        separate.Seek(copy.EndTick);
-        var opening = copy.Timeline.Marks[0].State!;
+        var mark=copy.Marks[0];
+        var opening=(byte[])mark.State!.Clone();
         using var fields = new MemoryStream();
         using var writer = new BinaryWriter(fields);
         for (int i = 0; i < RidgeMap.Fields; i++) writer.Write(original.CheckpointSurvey[i]);
         int at = opening.AsSpan().IndexOf(fields.ToArray());
         Require(at > 0, "Missing checkpoint survey for invalid control");
-        opening[at + (RidgeMap.Fields - 1) * sizeof(int)] ^= 1;
-        try
+        int stamp=at+RidgeMap.Fields*sizeof(int);
+        Require(System.Buffers.Binary.BinaryPrimitives.ReadUInt64LittleEndian(opening.AsSpan(stamp))==
+            original.CheckpointSurvey.SurveyStamp,"Missing generated survey stamp");
+        void RefuseSeek(int offset,string reason)
         {
-            separate.Seek(copy.StartTick, 0);
-            throw new InvalidOperationException("Reused changed checkpoint terrain");
+            separate.Seek(copy.EndTick);
+            opening[offset]^=1;
+            // A packed opening expands into temporary bytes. Install the
+            // actual changed block in this private cursor's verification index.
+            copy.Marks[0]=new MatchMark(mark.Tick,mark.Applied,mark.Hash,opening);
+            try
+            {
+                separate.Seek(copy.StartTick,0);
+                throw new InvalidOperationException("Reused changed checkpoint terrain");
+            }
+            catch (InvalidDataException error) when (error.Message==reason) { }
+            finally { copy.Marks[0]=mark; opening[offset]^=1; }
         }
-        catch (InvalidDataException error) when (error.Message == "Deployment survey changed during replay.") { }
+        RefuseSeek(stamp,"Generated survey changed during replay.");
+        RefuseSeek(stamp-sizeof(int),"Deployment survey changed during replay.");
     }
 
     internal static void SavedVolley(string exe, MatchLibrary library)
@@ -557,13 +570,10 @@ namespace Crossing
     {
         internal static MatchEntry PendingVolley(MatchLibrary library)
         {
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians,
-                Preset((GridField("fog"), 0)), solo:true, freePlacement:false);
+            var game = VolleyMatch(solo:true);
             using var record = Scenario.Record(game, 120, 30, watch:true);
-            Require(game.Apply(0, Ready) && game.Apply(1, Ready) && game.BothReady, "Saved volley readiness");
-            for (int seat = 0; seat < 2; seat++)
-                March(game, seat, Own(game, seat, Hull.Patrol).Id, (RidgeLayout.OriginX, RidgeMap.Reference.MainY));
-            Until(game, 3000, () => game.View(0).EventSerial > 0, "Saved volley");
+            FirstVolley(game);
+            Require(game.View(0).EventSerial > 0, "Saved volley missing from the player view");
             Require(game.Apply(0, new Directive(Maneuver.Pause, 1)) && game.Apply(0, new Directive(Maneuver.Step)),
                 "Save a pending step");
             return library.Store("Pending volley", record.Capture());

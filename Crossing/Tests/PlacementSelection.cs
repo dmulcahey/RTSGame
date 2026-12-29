@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Linq;
-using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
@@ -17,14 +16,15 @@ namespace Crossing
             foreach(bool compact in new[]{false,true})
             foreach(int seat in new[]{0,1})
             {
-                var map=RidgeMap.Generate(68231,compact);
+                // This survey has two mainland ports at each width. The
+                // detached eastern district on 68231 is a refusal control
+                // in CoastOpening, unsuitable for the two positive orders.
+                var map=RidgeMap.Generate(615,compact);
                 var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
-                Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Placement selection readiness");
-                game.Step();
                 var sea=map.Coast ?? throw new InvalidOperationException("Missing coast");
                 var ids=game.View(seat).Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker)
                     .Select(c=>c.Id).ToArray();
-                var v=ShelterPacket(game,seat);
+                var v=game.View(seat);
                 var home=Own(game,seat,Hull.Base);
                 var mainland=v.Units.Single(c=>c.Id==ids[1]);
                 static long Distance(int x,int y,int tx,int ty)
@@ -32,9 +32,6 @@ namespace Crossing
                     long dx=(long)x-tx,dy=(long)y-ty;
                     return dx*dx+dy*dy;
                 }
-                // Survey a real dock with a supported inland depot. An
-                // angled bank need not have level ground a fixed distance
-                // behind its apron, even when the apron itself is clear.
                 int bank=v.BankOf(seat);
                 var layout=v.Layout;
                 // Place the observer on a supported work face with an
@@ -44,9 +41,9 @@ namespace Crossing
                 {
                     int gap=layout.Scale.Gap(Hull.Worker,Hull.Worker);
                     int sight=RidgeAdvance.Sight(v,Hull.Worker);
-                    foreach(var face in RidgeSiting.WorkFaces(layout,site))
+                    foreach(var face in DockStations(layout,p,site))
                     {
-                        if(!RidgeConvoy.Fits(layout,Hull.Worker,face.X,face.Y)) continue;
+                        if(!layout.MainlandAccess(bank,face.X,face.Y)) continue;
                         foreach(var q in ApronStands(v,p,site))
                         {
                             long d=Distance(face.X,face.Y,q.X,q.Y);
@@ -59,52 +56,57 @@ namespace Crossing
                     walk=plug=default;
                     return false;
                 }
-                (ShoreSite Dock,(int X,int Y) Lot,(int X,int Y) Walk,(int X,int Y) Plug) Choices()
+                // Select the contest together: a connected face, buildable
+                // land and an isolated worker closer to both than the mainland
+                // hand. A good berth by the home need not admit that contest.
+                var land=layout.MainlandSites(bank).ToArray();
+                var islands=sea.Islands.ToArray()
+                    .Select(a=>(X:(a.L+a.R)/2,Y:(a.T+a.B)/2))
+                    .Where(q=>sea.Disconnected(q.X,q.Y,mainland.X,mainland.Y) &&
+                        RidgeConvoy.Fits(layout,Hull.Worker,q.X,q.Y)).ToArray();
+                Require(islands.Length>0,$"No supported isolated worker on {map.Code} seat {seat}");
+                (ShoreSite Dock,(int X,int Y) Lot,(int X,int Y) Walk,(int X,int Y) Plug,
+                    (int X,int Y) Island,(int X,int Y) Far) Choices()
                 {
-                    var shape=map.Scale.For(v.Own,Hull.Depot);
-                    int stride=2*shape.HalfX+Clearance;
-                    foreach(var p in DockCandidates(v,mainland))
+                    long Nearest(ShoreSite p)=>islands.Min(q=>Distance(q.X,q.Y,p.X,p.Y));
+                    foreach(var p in DockCandidates(v,mainland).OrderBy(Nearest))
                     {
-                        if(!layout.MainlandAccess(bank,p.Service.X,p.Service.Y)) continue;
                         var dockSite=RidgeSiting.Site(layout,0,seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
                         if(!Apron(p,dockSite,out var walk,out var plug)) continue;
-                        for(int back=p.Pier.DryLength+shape.HalfY+Clearance;back<=RidgeCoast.Apron;back+=stride)
-                        foreach(int side in new[]{0,-1,1,-2,2})
+                        var near=islands.OrderBy(q=>Distance(q.X,q.Y,p.X,p.Y)).First();
+                        long gap=Distance(near.X,near.Y,p.X,p.Y);
+                        var stand=(mainland.X,mainland.Y);
+                        if(Distance(stand.X,stand.Y,p.X,p.Y)<=gap)
                         {
-                            var q=p.At(-back,stride*side);
-                            if(!layout.MainlandAccess(bank,q.X,q.Y) ||
-                                RidgeSiting.Probe(v,mainland.Id,Hull.Depot,q.X,q.Y)!="") continue;
+                            // The open bridges can put a farther worker on
+                            // the same mainland beyond the local catchment.
+                            stand=land.Concat(layout.MainlandSites(1-bank))
+                                .Where(q=>Distance(q.X,q.Y,p.X,p.Y)>gap)
+                                .OrderBy(q=>Distance(q.X,q.Y,mainland.X,mainland.Y))
+                                .FirstOrDefault(q=>RidgeHomestead.CanPlaceCrew(v,ids[1],q.X,q.Y));
+                            if(stand==default) continue;
+                        }
+                        foreach(var q in land.OrderBy(q=>Distance(q.X,q.Y,p.X,p.Y)))
+                        {
+                            if(Distance(near.X,near.Y,q.X,q.Y)>=Distance(stand.X,stand.Y,q.X,q.Y))continue;
                             var site=RidgeSiting.Site(layout,0,seat,Hull.Depot,q.X,q.Y,bank:bank);
-                            if(RidgeSiting.WorkFaces(layout,site).Any(face=>layout.MainlandAccess(bank,face.X,face.Y)))
-                                return (p,q,walk,plug);
+                            if(!site.Overlaps(dockSite) && RidgeSiting.Probe(v,mainland.Id,Hull.Depot,q.X,q.Y)=="" &&
+                                RidgeSiting.WorkFaces(layout,site).Any(face=>layout.MainlandAccess(bank,face.X,face.Y)))
+                                return (p,q,walk,plug,near,stand);
                         }
                     }
                     throw new InvalidOperationException($"No supported mainland projects on {map.Code} seat {seat}");
                 }
-                var (dock,lot,walk,plug)=Choices();
-                // Stage the selection contest only. The closer isolated
-                // worker must still need a ferry. When home is closer than
-                // every island, put the other worker farther down its same
-                // surveyed mainland. Both actual dispatches check travel.
-                var islandStand=sea.Islands.ToArray()
-                    .Select(a=>(X:(a.L+a.R)/2,Y:(a.T+a.B)/2))
-                    .Where(q=>sea.Disconnected(q.X,q.Y,mainland.X,mainland.Y) &&
-                        RidgeConvoy.Fits(layout,Hull.Worker,q.X,q.Y))
-                    .OrderBy(q=>Distance(q.X,q.Y,dock.X,dock.Y)).FirstOrDefault();
-                Require(islandStand!=default,$"No supported isolated worker on {map.Code} seat {seat}");
-                bool Farther(int x,int y)=>
-                    Distance(x,y,dock.X,dock.Y)>Distance(islandStand.X,islandStand.Y,dock.X,dock.Y) &&
-                    Distance(x,y,lot.X,lot.Y)>Distance(islandStand.X,islandStand.Y,lot.X,lot.Y);
-                if(!Farther(mainland.X,mainland.Y))
+                var (dock,lot,walk,plug,islandStand,far)=Choices();
+                if(far!=(mainland.X,mainland.Y))
                 {
-                    var far=layout.MainlandSites(bank).Where(q=>Farther(q.X,q.Y))
-                        .OrderBy(q=>Distance(q.X,q.Y,mainland.X,mainland.Y))
-                        .FirstOrDefault(q=>RidgeConvoy.Fits(layout,Hull.Worker,q.X,q.Y));
-                    Require(far!=default && RidgeConvoy.Plan(layout,Hull.Worker,mainland.X,mainland.Y,far.X,far.Y)!=null,
+                    Require(RidgeConvoy.Plan(layout,Hull.Worker,mainland.X,mainland.Y,far.X,far.Y)!=null,
                         $"Unreachable mainland stand {map.Code} seat {seat} {far}");
-                    game.StageReach(ids[1],far);
+                    PlaceBridgeCrew(game,seat,ids[1],far.X,far.Y);
                 }
-                game.StageReach(ids[0],islandStand);
+                PlaceBridgeCrew(game,seat,ids[0],islandStand.X,islandStand.Y);
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Placement selection readiness");
+                game.Step();
                 v=ShelterPacket(game,seat);
                 mainland=v.Units.Single(c=>c.Id==ids[1]);
                 Require(RidgeSiting.SelectBuilder(v,ids,Hull.Depot,home.X,home.Y,out var reason)==null &&
@@ -172,6 +174,8 @@ namespace Crossing
                         gap=!contact;
                     }
                 }
+                // Stage only the obstruction and its observation. The paid
+                // placements above started from legal opening deployments.
                 int other=Own(game,1-seat,Hull.Worker).Id;
                 var quiet=SeatPacket(game.View(seat));
                 game.StageReach(other,plug);

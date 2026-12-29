@@ -61,6 +61,30 @@ namespace Crossing
             (kind==Hull.Worker && (job==Duty.Alloy || job==Duty.Rare || job==Duty.Service)) ||
             (kind==Hull.Scout && job==Duty.ReturnOnContact);
 
+        // The same seat cut authorizes a worker, a rally or an industrial
+        // collector. A dated survey may guide inland work on our own bank.
+        // Neither geology nor another participant's starter bay grants it.
+        public static string SupplyReason(DuelView view,int id,bool loaded=false)
+        {
+            if(!view.Player(view.Seat) || !view.KnownSeam(id)) return "Bring this deposit into sight.";
+            return SupplyReason(view.Layout,view.BankOf(view.Seat),view.HomePad,id,
+                view.Remaining[id],view.Observed(id),loaded);
+        }
+
+        internal static string SupplyReason(RidgeMap map,int bank,int pad,int id,int amount,bool observed,bool loaded=false)
+        {
+            if((uint)id>=map.DrySites) return "Bring this deposit into sight.";
+            if(amount<0) return "Move closer to survey this deposit.";
+            var seam=map.Site(id);
+            if(seam.Seat==bank && seam.Type==0 && id!=RidgeLayout.HomeNode(pad))
+                return "Choose your own starting deposit.";
+            if((seam.Seat!=bank || map.CoastNode(id)) && !observed)
+                return "Bring this deposit into sight.";
+            if(amount==0 && (!loaded || seam.Type==0 && id!=RidgeLayout.HomeNode(pad)))
+                return observed ? "Deposit exhausted." : "Last survey was empty. Scout again.";
+            return "";
+        }
+
         // Preserve the route for the actor. A graph corner can make the
         // closest point on paper the longest trip on this seat's survey.
         internal static double RouteLength(double x,double y,Stack<(int X,int Y)> path)
@@ -228,14 +252,16 @@ namespace Crossing
             return status;
         }
 
-        private bool SupplyKnown(int seat,int id)
+        // Settling a load must not disclose that somebody else took the
+        // last unit while this hauler was away. Skip sight work on full seams.
+        private bool SeamExhausted(int seat,int node) => remaining[node]==0 &&
+            ReportedSeam(seat,node,false,false,out bool measured)==0 && measured;
+
+        private bool SupplyKnown(int seat,int id,bool loaded=false)
         {
             if((uint)id>=layout.DrySites || !layout.Active(Config,id)) return false;
-            var site=layout.Site(id);
-            if(site.Seat!=seat || layout.CoastNode(id))
-                return layout.FreePlacement && RidgeVisible(seat,site.X,site.Y) && remaining[id]>0;
-            if(site.Type==0 && id!=RidgeLayout.HomeNode(homePads[seat])) return false;
-            return !RidgeVisible(seat,site.X,site.Y) || remaining[id]>0;
+            int amount=ReportedSeam(seat,id,layout.FreePlacement && !BothReady,false,out bool observed);
+            return RidgeStanding.SupplyReason(layout,BankOf(seat),homePads[seat],id,amount,observed,loaded).Length==0;
         }
 
         // Final observation usually left this exact cut for standing orders.
@@ -292,16 +318,16 @@ namespace Crossing
             {
                 var rows=index.Selection();
                 index.Targets(rows,x,y,ThreatRadius());
-                scan=new CandidateRows(rows,units.Count,index.ExcludeOwner(seat));
+                scan=new CandidateRows(rows,units.Count,index.ExcludeNonHostile(seat));
             }
             for(int i=scan.Next();i>=0;i=scan.Next())
             {
                 CountThreatCandidate();
                 var enemy=units[i];
-                if(enemy.Seat==seat || enemy.BuildTicks!=0 || enemy.Health<=0) continue;
-                // A route warning must not disclose an enemy's private
-                // weapon tuning or a wall missing from this seat's survey.
-                if(Config.Damage(enemy.Kind)<=0) continue;
+                // Share industrial routes' eligibility for hostile weapons.
+                // A stray shot can still strike an ally in the flight sweep.
+                // Never consult private tuning, aim or undisclosed shots here.
+                if(!WeaponEligible(seat,enemy)) continue;
                 int reach=Config.Reach(enemy.Kind);
                 int bound=reach+RidgeBody.Bound(enemy.Kind,Scale);
                 if(Math.Abs(enemy.MapX-x)>bound || Math.Abs(enemy.MapY-y)>bound ||
@@ -396,7 +422,7 @@ namespace Crossing
                 foreach(var home in units)
                 {
                     if(home.Seat!=worker.Seat || home.BuildTicks>0 || !RidgeStanding.Producer(home.Kind)) continue;
-                    var dest=layout.DeliveryAt(home.Pad,slot,p.Type!=0);
+                    var dest=layout.DeliveryAt(home.Pad,slot,layout.NorthFace(home.Pad,id));
                     if(SafeTripFrom(worker,point,dest)) { receiver=true; break; }
                 }
                 if(!receiver) { held=Standby.NoReceiver; continue; }

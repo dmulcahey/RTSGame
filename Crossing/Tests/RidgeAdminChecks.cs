@@ -69,7 +69,9 @@ namespace Crossing
                 Require(!RidgeConfig.TryParse($"{unsupported},{values}", out _) &&
                     !RidgeConfig.TryImportText(named.Replace(version, $"version={unsupported}"), out _, out error) &&
                     error.Length != 0, $"Unsupported rules version {unsupported} accepted");
+            string shortValues = string.Join(",", minima.Take(GridField("shotRevealTicks")));
             foreach (var invalid in new[] { compact.Substring(0, compact.LastIndexOf(',')), compact + ",1",
+                $"{RidgeConfig.Version-1},{shortValues}", $"{RidgeConfig.Version},{shortValues}",
                 "0" + compact, "1,300,20,100,100,100,100,100,100,100,100",
                 $"{RidgeConfig.Version-2}," + string.Join(",", minima.SkipLast(1)) })
                 Require(!RidgeConfig.TryParse(invalid, out _), "Invalid compact preset accepted");
@@ -117,9 +119,11 @@ namespace Crossing
                     local.TrySave("Trial", boot, out int second, out error) && second == 3 &&
                     local.TrySetDefault(read, out error), $"Named rules save failed ({error})");
                 var reopened = new RidgePresets(path);
-                var large=RidgeMap.Generate(615,false,4).WithGap(26);
-                var small=RidgeMap.Generate(973,true,3).WithCapacity(4).WithGap(28);
-                Require(large.Width>small.Width && small.Width>0 && large.Code!=small.Code &&
+                var large=RidgeMap.Generate(0,false,4);
+                var small=RidgeMap.Generate(615,true,3).WithCapacity(4);
+                Require((large.Width,large.Height)==RidgeMap.SurveyDimensions(false) &&
+                    (small.Width,small.Height)==RidgeMap.SurveyDimensions(true) &&
+                    large.Width>small.Width && !large.UpstreamDeck.Equals(small.UpstreamDeck) && large.Code!=small.Code &&
                     local.TrySaveBoard("Large",large,custom,out int l,out _) && l==1 &&
                     local.TrySaveBoard("Small",small,null,out int s,out _) && s==2 &&
                     reopened.TryOpenBoard(1,boot,out int total,out var same,out _) && total==2 &&
@@ -129,17 +133,26 @@ namespace Crossing
                     nextBoard.Title=="Small" && nextBoard.Slot==2 && !nextBoard.HasDeposits &&
                     nextBoard.Setup.CoastAlloy==boot.CoastAlloy && nextBoard.Setup.CoverCount==small.CoverCount &&
                     same.Map.Blueprint()==large.Blueprint() && nextBoard.Map.Blueprint()==small.Blueprint() &&
-                    same.Map.GapMetres==26 && same.Map.Code==large.Code &&
-                    nextBoard.Map.GapMetres==28 && nextBoard.Map.Code==small.Code &&
+                    same.Map.UpstreamDeck.Equals(large.UpstreamDeck) && same.Map.Code==large.Code &&
+                    nextBoard.Map.UpstreamDeck.Equals(small.UpstreamDeck) && nextBoard.Map.Code==small.Code &&
                     !other.TryOpenBoard(1,boot,out _,out _,out _),"Named board identity, settings or profile isolation");
                 var content=large.Blueprint().Split(',');
                 string previousBoard = (RidgeMap.Version-1) + "," + string.Join(",", content.Skip(1));
-                Require(!RidgeMap.TryBlueprint(previousBoard,out _), "Retired board version accepted");
+                // An extra scalar and a missing stamp can leave the column count unchanged.
+                string untagged = string.Join(",", content[..^1]);
+                string extra = string.Join(",", content[..^2]) + ",0," + content[^2];
+                // Mismatched full identity with the same short high/low fold.
+                string changed = untagged + "," + (large.SurveyStamp ^ 0x0000000100000001UL).ToString("X16");
+                Require(content.Length == RidgeMap.Fields + 2 && content[^1] == large.SurveyStamp.ToString("X16") &&
+                    !RidgeMap.TryBlueprint(previousBoard,out _) && !RidgeMap.TryBlueprint(untagged,out _) &&
+                    !RidgeMap.TryBlueprint(extra,out _) && !RidgeMap.TryBlueprint(changed,out _),
+                    "Retired board version, shifted fields or changed survey identity accepted");
                 var approvals=new System.Collections.Generic.HashSet<int>();
                 for(int count=RidgeMap.Banks;count<=RidgeMap.MaxStarts;count++)
                 {
                     var rated=large.WithCapacity(count);
                     Require(RidgeMap.TryBlueprint(rated.Blueprint(),out var checkedBoard) && checkedBoard.Capacity==count &&
+                        checkedBoard.SurveyStamp==rated.SurveyStamp &&
                         checkedBoard.Slots(0)+checkedBoard.Slots(1)==count && approvals.Add(checkedBoard.Agreement(RidgeConfig.Standard)),
                         "capacity agreement");
                     for(int bank=0;bank<RidgeMap.Banks;bank++)
@@ -162,7 +175,7 @@ namespace Crossing
                     }
                 }
                 Console.WriteLine("PASS paired participants at every supported starting capacity, distinct reservations, unused starts, private draws, agreement, prior version refused");
-                foreach(int n in new[]{0,1,2,RidgeMap.LandFields,RidgeMap.LandFields+1})
+                foreach(int n in new[]{0,1,2,RidgeMap.LandFields,RidgeMap.LandFields+1,RidgeMap.Fields})
                 {
                     string[] invalid=(string[])content.Clone();
                     invalid[n]=n==1?"1":"99999";
@@ -244,7 +257,7 @@ namespace Crossing
 
         private static void RidgePaidWork()
         {
-            var setup = Preset((0, 800), (1, 80), (10, 0), (12, 700), (13, 600), (14, 80),
+            var setup = Preset((GridField("frontierReserve"), 0), (0, 800), (1, 80), (10, 0), (12, 700), (13, 600), (14, 80),
                 (15, 500), (16, 400), (17, 60), (18, 12), (19, 2),
                 (49, 60), (50, 300), (51, 90), (53, 19), (73, 1200), (74, 340), (75, 1400), (76, 480), (80, 0), (97, 0));
             var d = Match(setup, solo: true);
@@ -405,29 +418,58 @@ namespace Crossing
 
         private static void RidgeSightAndFire()
         {
-            var d = Match(Preset((11, 50)), solo: true);
+            // The obsolete fixed pads can lie outside the crossing district.
+            // March both opening Guards from real settlements onto the surveyed
+            // deck. Hold the sky fixed so only the Admin edits change sight.
+            var d = OpenUpstream(Preset((11, 50), (GridField("weatherTicks"), 0)), solo: true);
             int west = Own(d, 0, Hull.Patrol).Id, east = Own(d, 1, Hull.Patrol).Id;
             var layout = d.View(0).Layout;
-            (int X, int Y) Station(int x) => (x, (int)Math.Round(layout.SpanYAt(0, x)));
-            var a = Station(RidgeLayout.OriginX - 6000);
-            var b = Station(RidgeLayout.OriginX + 6000);
-            int approach = Math.Max(TravelTicks(d, 0, west, a), TravelTicks(d, 1, east, b));
+            const int span = RidgeMap.Upstream;
+            // A 12 m separation lies beyond short sight and normal range,
+            // inside full sight and extended range. Keep the volleys symmetric.
+            (int X, int Y) Station(int offset)
+            {
+                int x = layout.SpanX(span) + offset;
+                int y = (int)Math.Round(layout.SpanYAt(span, x));
+                Require(layout.Open(span) && layout.TidalSupport(x, y, out int height) &&
+                    height == layout.SpanDeckHeight(span, x) && height > RidgeCoast.Water &&
+                    RidgeConvoy.Fits(layout, Hull.Patrol, x, y), $"No Guard deck on {layout.Code} at {(x, y)}");
+                return (x, y);
+            }
+            var a = Station(-6000);
+            var b = Station(6000);
+            Require(layout.FireLine(a.X, a.Y, b.X, b.Y) && layout.FireLine(b.X, b.Y, a.X, a.Y),
+                $"Obstructed Guard exchange on {layout.Code} at {a} and {b}");
             March(d, 0, west, a);
             March(d, 1, east, b);
+            int approach = Math.Max(OrderedTravelTicks(d, 0, west, a), OrderedTravelTicks(d, 1, east, b));
             Until(d, approach + 3300, () => At(Actor(d, 0, west), a) && At(Actor(d, 1, east), b), "Guard approach");
             Order(d, 0, Maneuver.Pause, 1);
             var attack = new Directive(Maneuver.Attack, west, east);
             Require(!d.Apply(0, attack) && d.View(0).Units.All(c => c.Seat == 0),
                 "Guard discovered a target beyond short sight");
-            Adjust(d, 10, 0);
-            Require(d.View(0).Units.Any(c => c.Seat == 1 && c.Kind == Hull.Base) &&
-                d.View(1).Remaining.All(n => n >= 0), "Fog override failed to reveal both banks");
-            Adjust(d, 10, 1);
+            // Test discovery before the override. Disabling fog surveys active
+            // deposits, and turning fog back on preserves that dated reading.
+            int rival = RidgeLayout.HomeNode(d.View(1).HomePad);
             Adjust(d, 11, 100);
-            Require(Actor(d, 0, east).X == b.Item1 && d.View(0).Remaining[3] < 0,
-                "Sight failed to reveal the guard alone");
+            var seen = d.View(0);
+            Require(At(Actor(d, 0, east), b) && At(Actor(d, 1, west), a) &&
+                seen.Units.All(c => c.Seat == 0 || c.Id == east) &&
+                !seen.KnownSeam(rival) && seen.Remaining[rival] == -1, "Sight failed to reveal the guard alone");
+            Adjust(d, 10, 0);
+            var survey = d.View(0);
+            Require(survey.Units.Any(c => c.Seat == 1 && c.Kind == Hull.Base) &&
+                d.View(1).Remaining.All(n => n >= 0) && survey.Observed(rival) &&
+                survey.SurveyTick(rival) == d.Tick && survey.Remaining[rival] > 0,
+                "Fog override failed to reveal both banks");
+            Adjust(d, 10, 1);
             Order(d, 0, Maneuver.Step, 0);
             d.Step();
+            var covered = d.View(0);
+            Require(!covered.Observed(rival) && covered.SurveyTick(rival) == d.Tick - 1 &&
+                covered.Remaining[rival] == survey.Remaining[rival] &&
+                covered.Units.All(c => c.Seat == 0 || c.Id == east),
+                "Restoring fog lost the dated survey or exposed current rival information");
             Require(d.View(0).Events.Length == 0, "Guards fired beyond standard weapon range");
             Adjust(d, 21, 150);
             Require(d.Apply(0, attack), "Visible guard could not be targeted");
@@ -481,58 +523,30 @@ namespace Crossing
             Console.WriteLine("PASS Ridge sight, fog, retained events, targeted range, HP and live cooldowns");
         }
 
-        // Keep both headquarters in the same fight, using a legal personal
-        // deployment on each side of the actual northern crossing. The default
-        // starting crews can be kilometres apart on a large survey.
-        private static Duel OpenNearBypass(RidgeConfig cfg, bool solo)
+        // Use the real starting positions on this compact survey. Neither
+        // command post may claim a forward site inside the opposing basin.
+        private static Duel OpenUpstream(RidgeConfig cfg, bool solo)
         {
-            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo);
-            for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
-            {
-                var view = d.View(seat);
-                var map = view.Layout;
-                var entry = map.Approach(1, seat);
-                int direction = seat == 0 ? -1 : 1;
-                var home = BypassSites(entry, direction, (seat == 0 ? 4 : 8) * RidgeLayout.Bank, RidgeLayout.HomeDepth)
-                    .FirstOrDefault(p => map.Fits(new RidgeSite(0, seat, Hull.Base, p.X, p.Y)) &&
-                        RidgeHomestead.Survey(view, p.X, p.Y).Allowed);
-                Require(home != default, $"No supported bypass headquarters on {map.Code}, seat {seat}");
-                Order(d, seat, Maneuver.FoundHome, 0, home.X, home.Y);
-            }
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Bypass deployment conflict");
+            var map = RidgeMap.Generate(615, true, cfg.CoverCount);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo, map, deployments: 7);
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Upstream deployment");
             return d;
         }
 
-        private static System.Collections.Generic.IEnumerable<(int X, int Y)> BypassSites(
-            (int X, int Y) entry, int direction, int from, int to)
-        {
-            const int step = RidgeMap.ReliefPitch;
-            for (int dx = from; dx <= to; dx += step)
-            for (int dy = 0; dy <= 4 * RidgeLayout.Bank; dy += step)
-            {
-                int x = entry.X + direction * dx;
-                yield return (x, entry.Y - dy);
-                if (dy > 0) yield return (x, entry.Y + dy);
-            }
-        }
-
-        // An unfinished depot on the east bank must admit an actual worker
-        // and have a clear western firing lane outside the HQ perimeter.
-        private static (int X, int Y) BypassDepot(Duel d, int worker)
+        // Survey 615 has a reachable shelf 34.5 m east and 12 m north of
+        // the landing. Keep the same target as sight and weapon settings vary.
+        private static (int X, int Y) UpstreamDepot(Duel d, int worker)
         {
             var view = d.View(1);
             var map = view.Layout;
-            var landing = map.Approach(1, 1);
-            int offset = view.Config.Sight(Hull.Heavy);
-            int far = Own(d, 1, Hull.Base).X - landing.X - RidgeHomestead.Radius;
-            foreach (var p in BypassSites(landing, 1, RidgeLayout.Bank, far))
-            {
-                if (RidgeSiting.Probe(view, worker, Hull.Depot, p.X, p.Y).Length != 0) continue;
-                var lot = new RidgeSite(0, 1, Hull.Depot, p.X, p.Y);
-                if (!RidgeSiting.InUse(view, lot, worker) && RidgeConvoy.Fits(map, Hull.Heavy, p.X - offset, p.Y) &&
-                    map.FireLine(p.X - offset, p.Y, p.X, p.Y)) return p;
-            }
-            throw new InvalidOperationException($"No supported bypass depot on {map.Code}");
+            var entry = map.Approach(RidgeMap.Upstream, 1);
+            var lot = new RidgeSite(0, 1, Hull.Depot, entry.X + 34500, entry.Y - 12000);
+            int gun = lot.X - view.Config.Sight(Hull.Heavy);
+            Require(map.MainlandAccess(1, lot.X, lot.Y) &&
+                RidgeSiting.Probe(view, worker, Hull.Depot, lot.X, lot.Y).Length == 0 &&
+                !RidgeSiting.InUse(view, lot, worker) && RidgeConvoy.Fits(map, Hull.Heavy, gun, lot.Y) &&
+                map.FireLine(gun, lot.Y, lot.X, lot.Y), $"Inaccessible upstream depot on {map.Code}");
+            return (lot.X, lot.Y);
         }
 
         // Measure the issued path. A point survey can miss whole bends of
@@ -554,11 +568,13 @@ namespace Crossing
             // approach so a passing shot or a second target cannot satisfy the check.
             var cfg = CapacityRules(("startAlloy", 300), ("startRare", 40), ("sightPercent", 50),
                 ("heavyYard", 0), ("progression", 0), ("weatherTicks", 0));
-            var d = OpenNearBypass(cfg, solo: true);
+            var d = OpenUpstream(cfg, solo: true);
             var builder = Own(d, 1, Hull.Worker);
-            var lot = BypassDepot(d, builder.Id);
+            var lot = UpstreamDepot(d, builder.Id);
             Order(d, 1, Maneuver.PlaceDepot, builder.Id, lot.X, lot.Y);
-            Until(d, 7500, () => Actor(d, 1, builder.Id).FoundationId > 0, "No exposed foundation");
+            var claim = Actor(d, 1, builder.Id);
+            Until(d, OrderedTravelTicks(d, 1, builder.Id, (claim.TargetX, claim.TargetY)) + 1000,
+                () => Actor(d, 1, builder.Id).FoundationId > 0, "No exposed foundation");
             int target = Actor(d, 1, builder.Id).FoundationId;
             var site = Actor(d, 1, target);
             int paid = cfg.StartAlloy - cfg.Price(Hull.Depot);
@@ -568,8 +584,8 @@ namespace Crossing
             March(d, 1, builder.Id, (builder.X, builder.Y));
 
             int hq = Own(d, 0, Hull.Base).Id;
-            var approach = d.View(0).Layout.Approach(1, 0);
-            Order(d, 0, Maneuver.Rally, hq, approach.X, approach.Y);
+            var approach = d.View(0).Layout.Approach(RidgeMap.Upstream, 0);
+            Scenario.Order(d, 0, new Directive(Maneuver.Rally, hq, approach.X, approach.Y, flags: OrderFlags.Exact));
             Order(d, 0, Maneuver.Train, hq, (int)Hull.Heavy);
             Advance(d, cfg.Duration(Hull.Heavy));
             int heavy = Own(d, 0, Hull.Heavy).Id;

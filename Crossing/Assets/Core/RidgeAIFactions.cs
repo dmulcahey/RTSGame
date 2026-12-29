@@ -171,9 +171,9 @@ namespace Crossing
 
                     void Offer(int x,int y)
                     {
-                        if ((cx<OriginX)!=(x<OriginX)) return;
+                        if ((cx<map.MainCourse(cy))!=(x<map.MainCourse(y))) return;
                         if (lifting && !RidgeActions.LiftReach(cx,cy,x,y)) return;
-                        if (prior!=null && Distance(prior,x,y)<Squared(RidgeActions.CraneReach*2)) return;
+                        if (kind==Hull.Crane && prior!=null && Distance(prior,x,y)<Squared(RidgeActions.CraneReach*2)) return;
                         if (forward && FrontDistance(x,y)>=rear) return;
                         var lot=new RidgeSite(0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
                         if (!map.Fits(lot) || overrun(x,y) || RidgeFabrication.Reserved(view,lot)) return;
@@ -209,6 +209,8 @@ namespace Crossing
                         foreach (var hand in hands.Take(3))
                         {
                             if (RidgeSiting.Probe(view,hand.Id,kind,p.X,p.Y).Length!=0) continue;
+                            if (kind==Hull.Depot && !Reaches(hand,new RidgeSite(0,view.Seat,kind,p.X,p.Y,
+                                scale:map.Scale,bank:view.BankOf(view.Seat)))) continue;
                             if (apply(view.Seat,new Directive(RidgeSiting.Action(kind),hand.Id,p.X,p.Y))) return hand;
                         }
                     }
@@ -309,7 +311,7 @@ namespace Crossing
                     if(plan.UnderFire(lot.X,lot.Y)) continue;
                     foreach(var actor in ours)
                     {
-                        if(!TargetOverlap(lot.Kind,lot.X,lot.Y,actor.Kind,actor.X,actor.Y,view.Layout.Scale) ||
+                        if(!Duel.IndustryOverlap(lot,view,actor) ||
                             actor.Speed<=0 || actor.Duty!=Duty.Off || actor.Fire!=FirePolicy.Free ||
                             actor.Detail.Mode!=FieldOp.None || actor.Detail.Deployed || actor.Detail.Load!=0 ||
                             actor.EscortId!=0 || actor.BoardingId!=0 || actor.WorkTicks!=0 || actor.NodeId>=0 ||
@@ -359,7 +361,7 @@ namespace Crossing
                     if(c.Seat!=view.Seat) continue;
                     if(TargetOverlap(actor.Kind,x,y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale) ||
                         c.Placement && c.FoundationId==0 && RidgeConvoy.Blocks(
-                            RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,bank:view.BankOf(c.Seat)),
+                            RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,view.BankOf(c.Seat)),
                             actor.Kind,x,y)) return false;
                 }
                 return true;

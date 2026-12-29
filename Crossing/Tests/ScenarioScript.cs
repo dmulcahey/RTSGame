@@ -112,7 +112,7 @@ namespace Crossing
                 if (flag == OrderFlags.None || (flags & flag) != 0) throw Invalid("invalid or duplicate order flag.");
                 flags |= flag;
             }
-            if (!DirectiveCodec.KnownFlags(flags)) throw Invalid("conflicting order flags.");
+            if (!DirectiveCodec.RequestFlags(flags)) throw Invalid("conflicting order flags.");
             return flags;
         }
 
@@ -196,7 +196,8 @@ namespace Crossing
             internal int Assertions;
             private readonly HashSet<string> actors = new();
             private readonly Dictionary<string, Type> saved = new();
-            private int remaining = RecordedMatch.MaximumEntries;
+            // Script execution work is independent of the history storage profile.
+            private int remaining = 1_000_000;
             private int highestSeat;
 
             internal Script(JsonElement root)

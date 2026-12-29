@@ -14,7 +14,7 @@ namespace Crossing
             foreach (bool compact in new[] { false, true })
             foreach (int seat in new[] { 0, 1 })
             {
-                var m = RidgeMap.Generate(68231, compact);
+                var m = BridgeSurvey(compact);
                 var cfg = RiverSettings();
                 var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, m, freePlacement:false);
                 Require(d.Apply(0, Ready) && d.Apply(1, Ready), "North readiness");
@@ -23,14 +23,14 @@ namespace Crossing
                 // Preserve the full 40 m run at every tested landing. A
                 // supported deck does not imply symmetric dry approaches.
                 const int run=40000;
-                (int From,int To,int Y) SurveyLane(int slot)
+                (int From,int To,int Y) SurveyLane(int slot,int? beside=null)
                 {
                     var band=m.BridgeBand(slot);
                     // Include the exact edge and sample below terrain pitch.
                     int step=RidgeMap.ReliefPitch/8;
                     for(int at=band.Min;at<=band.Max;at+=step)
                     {
-                        if(!m.CanBridge(slot,at)) continue;
+                        if(!m.CanBridge(slot,at) || beside.HasValue && RidgeMap.DecksOverlap(at,beside.Value)) continue;
                         int stand=RidgeBridgePermit.StandX(m,slot,seat,Hull.Worker);
                         if(!d.OpenProjectStand(Hull.Worker,stand,at)) continue;
                         // The as-built deck trims ramp vegetation. Preview the
@@ -59,13 +59,13 @@ namespace Crossing
                 int stock = d.View(seat).Stock, cost = cfg.BridgePrice(side, true);
                 Require(!m.Clear(here, y, there, y) && !m.RiverWet(here,y) &&
                     !m.RiverWet(there,y) && m.RiverWet(OriginX,y) && m.CanBridge(link, y) &&
-                    m.CanBridge(link, m.MainY - RidgeMap.NorthReach + RidgeMap.BridgeHalfWidth) && m.CanBridge(link, m.BypassY - 2*RidgeMap.BridgeHalfWidth) &&
-                    !m.CanBridge(link, m.MainY - RidgeMap.NorthReach + RidgeMap.BridgeHalfWidth-1) && !m.CanBridge(link, m.BypassY - 2*RidgeMap.BridgeHalfWidth+1),
+                    !m.CanBridge(link,m.NorthBand.Min-1) && !m.CanBridge(link,m.NorthBand.Max+1) &&
+                    !m.CanBridge(link,m.SpanY(RidgeMap.Upstream)),
                     "Upper shore boundaries or datum");
                 // Keep every other route available. Neither path choice nor
                 // handoff may silently snap this order to a southern opening.
                 var lower=SurveyLane(RidgeMap.SouthSite);
-                var field=SurveyLane(2);
+                var field=SurveyLane(2,y);
                 int south=lower.Y, middle=field.Y;
                 int second=d.SpanFixture(seat,Hull.Worker,RidgeMap.SouthSite,sign*RidgeMap.ApproachOffset,south-m.SpanY(RidgeMap.SouthSite));
                 int third=d.SpanFixture(seat,Hull.Worker,2,sign*RidgeMap.ApproachOffset,middle-m.SpanY(2));

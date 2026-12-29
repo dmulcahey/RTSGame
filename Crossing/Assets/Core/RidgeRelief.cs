@@ -13,7 +13,11 @@ namespace Crossing
         public const int ReliefPitch=StationStep, ReliefShoe=22000, ReliefCollar=3000;
         // The tide mesh covers the southern survey up to two full
         // cells before the separate drainage sheet, at every station.
-        public const int TidalReach=MaxY-SouthY+MaxStation+DrainageStart-2*ReliefPitch;
+        public const int TidalJoin=DrainageStart-2*ReliefPitch;
+        public const int TidalReach=MaxY-SouthY+MaxStation+TidalJoin;
+        // North of this line the last drowned valley has merged back
+        // into the watershed. Use the same extent for the sparse surface.
+        public const int TidalHead=DrainageStart+110*ReliefPitch;
         public const int TidalSkirt=160000;
         private ReliefGrid? reliefSurface;
         internal ReliefGrid ReliefSurface=>Volatile.Read(ref Survey.reliefSurface) ??
@@ -57,11 +61,14 @@ namespace Crossing
             private const int Guard=Pitch/2;
             internal readonly int Left,Top,Right,Bottom;
             internal readonly Bedrock Rock;
+            private readonly RangeSurvey range;
+            internal int ValleyEast(int north)=>range.ValleyEast(north);
             internal int Maximum { get; private set; }
             private readonly int columns, drainageY;
             // Wire millimetres. Keep summits, signed tidal beds and all
             // intermediate survey transforms in the same integer range.
             private readonly int[] samples;
+            internal ReadOnlySpan<int> Elevations=>samples;
             // The coast samples the same immutable divides, knots and bedding.
             // Retain the small source, never another world-size heightfield.
             internal readonly Func<int,int,int> Headland;
@@ -72,6 +79,7 @@ namespace Crossing
                 // claims their outer ends. Odd metre extents land halfway
                 // through the outside cells on this two-metre lattice.
                 Rock=new Bedrock(map);
+                range=new RangeSurvey(map);
                 Left=OriginX-map.WatershedMargin-Guard;
                 Right=OriginX+map.WatershedMargin+Guard;
                 Top=map.ShelfTop-Guard;
@@ -93,6 +101,7 @@ namespace Crossing
                 Left=OriginX-margin-Guard;
                 Right=OriginX+margin+Guard;
                 Rock=catchment.Rock;
+                range=catchment.range;
                 Headland=catchment.Headland;
                 drainageY=catchment.drainageY;
                 Top=catchment.Top;
@@ -111,14 +120,12 @@ namespace Crossing
             private readonly struct Crest
             {
                 internal readonly int X,Z,Height,Width;
-                internal readonly bool Mantled;
-                internal Crest(int x,int z,int height,int width,bool mantled=false)
+                internal Crest(int x,int z,int height,int width)
                 {
                     X=x;
                     Z=z;
                     Height=height;
                     Width=width;
-                    Mantled=mantled;
                 }
             }
 
@@ -127,7 +134,6 @@ namespace Crossing
                 private readonly Crest a,b;
                 private readonly int dx,dz,length,face,bow,left,right,south,north;
                 private readonly bool escarpment;
-                internal bool Mantled=>a.Mantled || b.Mantled;
                 internal Massif(Crest start,Crest end,int dip,int curve,bool scarp)
                 {
                     a=start;
@@ -279,175 +285,76 @@ namespace Crossing
 
             private Func<int,int,int> CarveHeights(RidgeMap map)
             {
-                int rows=samples.Length/columns,margin=map.WatershedMargin;
+                int rows=samples.Length/columns;
                 int Draw(int id,int lo,int hi)=>map.WildRange(980000+id,lo,hi);
-                int side=Draw(0,0,100)==0 ? -1 : 1;
-                int polar=Draw(1,0,100)==0 ? -1 : 1;
-                int facing=Draw(2,0,100)==0 ? -1 : 1;
-                // Lateral bands are percentages of a bank. Latitudes, summit
-                // relief and slope lengths are in metres. Rotate the two
-                // systems independently and vary their strikes and divides.
-                // A single long hinge can pitch the inland range toward
-                // the coast or turn it back over a foothill. All spurs share
-                // the displaced watershed before the collectors are cut.
-                int angle=Draw(740,-294000,253000);
-                int hinge=Draw(741,335000,723000);
-                int bow=Draw(742,-161000,137000);
-                Crest Knot(int id,int west,int east,int low,int high,int minRise,int maxRise,int span)
-                {
-                    int key=10+id*4;
-                    int x=(int)((long)margin*Draw(key,west*100,east*100)/10000);
-                    int z=Draw(key+1,low*1000,high*1000);
-                    if(x>0)
-                    {
-                        int run=(int)((long)(x-margin/2)*angle/margin);
-                        int back=Landform.Lobe(z-hinge,389000,Math.Abs(bow));
-                        x+=Landform.Blend(0,Math.Sign(bow)*back,
-                            Landform.Ramp(Math.Min(x,margin-x),0,margin/3));
-                        z+=Landform.Blend(0,run,Landform.Ramp(Math.Min(z,map.NorthEnd-z),0,235000));
-                    }
-                    if((x<0 ? facing : polar)<0)z=map.NorthEnd-z;
-                    return new Crest(side*x,z,Draw(key+2,minRise*1000,maxRise*1000),
-                        Draw(key+3,span*800,span*1200));
-                }
                 var folds=new System.Collections.Generic.List<Massif>();
-                int bendKey=300;
-                void Divide(int front,bool scarp,params Crest[] line)
+                // A range is a chain of shared crest stations, eroded at
+                // drainage divides. Each side of the catchment has its own
+                // summit, structure, breach and subordinate spurs. No site
+                // or crossing decides where a mountain ends.
+                int inlet=map.Station+DrainageStart;
+                int run=map.NorthEnd-inlet;
+                int axisSign=BankSign(map.WildIndex(649951,2));
+                void Chain(int side,int key,bool windward)
                 {
-                    for(int i=1;i<line.Length;i++)
+                    int Sample(int tag,int min,int max)=>Draw(key+tag,min,max);
+                    int Pick(int tag,int min,int max)=>Sample(tag,min*100,max*100)/100;
+                    int count=Pick(1,5,8);
+                    int horn=Pick(2,1,count-1);
+                    int pass=1+(horn-1+Pick(3,1,count-2))%(count-1);
+                    int origin=Pick(4,290,865);
+                    int distal=Pick(5,200,894);
+                    int height=windward ? Sample(6,79000,103000) : Sample(6,47000,90000);
+                    int depth=Sample(7,151000,314000);
+                    int bow=Sample(8,-246000,269000);
+                    int breakAt=Sample(9,run/4,run*3/4);
+                    int shoreReach=Sample(10,12000,184000);
+                    int start=Sample(11,-178000,107000);
+                    int end=run+shoreReach;
+                    int length=end-start;
+                    int dip=side*(Pick(12,0,1)==0 ? -1 : 1);
+                    int first=Pick(13,1,2);
+                    var previous=default(Crest);
+                    for(int i=0;i<=count;i++)
                     {
-                        var a=line[i-1];
-                        var b=line[i];
-                        int bend=Math.Min(a.Width,b.Width)/3;
-                        folds.Add(new Massif(a,b,front,Draw(bendKey++,-bend,bend),scarp));
+                        int k=20+i*24;
+                        int step=length/count;
+                        int along=start+length*i/count;
+                        if(i>0 && i<count)along+=Sample(k,-step/4,step/4);
+                        int radial=Landform.Blend(origin,distal,Landform.Ramp(along,0,run));
+                        int z=inlet+along;
+                        int valley=range.ValleyEast(z);
+                        int arc=Landform.Lobe(along-breakAt,run*5/8,bow);
+                        int x=side*(int)((long)radial*map.LandMargin/1000)+valley*2/3+
+                              arc+Sample(k+1,-81000,81000);
+                        int relief=i==horn ? height : i==pass ? Sample(k+2,7100,24500) :
+                            i==0 || i==count ? Sample(k+3,11300,47000) :
+                            (int)((long)height*Pick(k+4,480,935)/1000);
+                        int spread=(int)((long)depth*Pick(k+5,i==pass ? 360 : 580,1140)/1000);
+                        var peak=new Crest(x,z,relief,spread);
+                        if(i>0)
+                        {
+                            int shift=Math.Min(previous.Width,peak.Width)/3;
+                            folds.Add(new Massif(previous,peak,dip,Sample(k+6,-shift,shift),
+                                i==horn || Pick(k+7,0,99)<35));
+                        }
+                        previous=peak;
+                        if(i==0 || i==count || i==pass || (i!=horn && i!=first && Pick(k+8,0,99)<47))continue;
+                        // Spurs can die against the inhabited floodplain or
+                        // extend through the coastal contact as headlands.
+                        int face=i==horn || Pick(k+9,0,99)<50 ? -side : side;
+                        int reach=Sample(k+10,158000,472000);
+                        int rise=Sample(k+11,-259000,277000);
+                        int stem=(int)((long)relief*Pick(k+12,490,890)/1000);
+                        var heel=new Crest(x+face*reach*5/9,z+rise/2+Sample(k+13,-52000,52000),
+                            stem,Sample(k+14,83000,171000));
+                        var toe=new Crest(x+face*reach,z+rise,Sample(k+15,2400,15900),Sample(k+16,72000,183000));
+                        folds.Add(new Massif(peak,heel,-dip,Sample(k+17,-46000,61000),true));
+                        folds.Add(new Massif(heel,toe,-dip,Sample(k+18,-49000,46000),false));
                     }
                 }
-
-                // A high folded range with a deep col and a pair of hanging
-                // valleys. Spurs follow the same watershed down into the
-                // lowlands instead of growing separate cones on a flat base.
-                var tooth=Knot(0,21,31,295,481,46,64,105);
-                var col=Knot(1,36,45,405,558,16,29,122);
-                var crest=Knot(2,52,63,556,717,75,86,183);
-                var horn=Knot(3,70,80,733,922,47,72,113);
-                int wind=side*polar;
-                Divide(wind,false,Knot(4,4,12,115,343,6,15,89),tooth,col,crest,horn,
-                    Knot(5,92,102,635,882,12,39,124));
-                // A hanging valley can share the lower saddle instead of
-                // every secondary ridge radiating from one star-shaped peak.
-                var upper=Draw(743,0,100)==0 ? crest : col;
-                var lower=Draw(744,0,100)==0 ? crest : horn;
-                Divide(-wind,false,upper,Knot(6,37,48,741,877,42,63,96),
-                    Knot(7,13,32,938,1086,8,28,107));
-                Divide(wind,false,lower,Knot(8,61,72,367,463,41,62,101),
-                    Knot(9,56,68,127,242,6,22,93));
-                Divide(wind,true,horn,Knot(10,79,92,391,581,25,44,81),
-                    Knot(11,93,101,272,386,5,14,65));
-                Divide(-wind,false,tooth,Knot(12,9,21,522,644,10,26,69));
-                // Split coastal exposures, with low wooded saddles between.
-                Divide(-wind,true,Knot(13,25,39,73,140,10,18,91),
-                    Knot(14,41,55,5,99,27,43,104),Knot(15,63,81,-2,92,4,15,78));
-                Divide(wind,false,Knot(16,37,53,930,1000,15,32,86),
-                    Knot(17,56,64,969,1081,38,61,111));
-
-                // On the far bank, run a second divide along the local
-                // bedding. A low col separates two crests. Subsidiary
-                // spurs open the ravines between them instead of cutting
-                // the same circular bowl into every watershed.
-                var brow=Knot(19,-81,-49,182,414,61,79,263);
-                var downs=Knot(20,-46,-31,418,574,28,43,226);
-                int dip=side*facing;
-                int ux=(int)(Rock.East*4096),uz=(int)(Rock.North*4096);
-                if((long)(downs.X-brow.X)*ux+(long)(downs.Z-brow.Z)*uz<0)
-                {
-                    ux=-ux;
-                    uz=-uz;
-                }
-                // Along-strike distances describe the broken backbone.
-                // Across strike the shorter, steeper fronts change hands
-                // at the saddle or a fault. Express the spans in metres.
-                Crest Limb(Crest root,int id,int lo,int hi,int near,int far,int low,int high,int width)
-                {
-                    int key=600+4*id;
-                    int run=Draw(key,lo*1000,hi*1000);
-                    int offset=Draw(key+1,near*1000,far*1000);
-                    int x=root.X+(int)(((long)run*ux-(long)offset*uz)/4096);
-                    int z=root.Z+(int)(((long)run*uz+(long)offset*ux)/4096);
-                    return new Crest(x,z,Draw(key+2,low*1000,high*1000),
-                        Draw(key+3,width*730,width*1270),mantled:true);
-                }
-                bendKey=700;
-                var flank=Limb(brow,0,-249,-131,-120,93,32,59,172);
-                var pass=Limb(brow,1,127,249,-112,87,13,27,135);
-                var crag=Limb(brow,2,306,464,-124,152,35,63,151);
-                Divide(-dip,false,Limb(brow,3,-473,-334,-145,143,5,19,143),flank,brow,pass);
-                Divide(dip,true,pass,crag,Limb(brow,4,552,714,-216,166,6,21,121));
-                int arms=Draw(690,200,400)/100;
-                int lee=Draw(691,0,100)==0 ? 1 : -1;
-                for(int a=0;a<arms;a++)
-                {
-                    var root=a==0 || a==3 ? brow : a==1 ? crag : flank;
-                    int key=5+2*a;
-                    int sign=a==0 || a==2 ? lee : -lee;
-                    int bend=sign*Draw(692+a,71000,177000)/1000;
-                    var rib=Limb(root,key,-130,117,bend-24,bend+24,21,44,102);
-                    var end=Limb(rib,key+1,-86,163,sign*164-73,sign*164+73,4,14,72);
-                    Divide(sign*dip,a==1,root,rib,end);
-                }
-                // Longer backslope and open grass saddles beneath the
-                // harder transverse ribs. Meet the valley on either bank.
-                Divide(dip,false,Limb(downs,13,-361,-207,-158,151,8,19,118),downs,
-                    Limb(downs,14,199,361,-148,147,5,16,91));
-                // Keep the bedrock and coastal draws independent of the
-                // number of inland spurs.
-                bendKey=323;
-                var tor=Knot(27,-88,-72,738,911,59,78,141);
-                Divide(-dip,false,Knot(28,-103,-94,597,746,12,31,101),tor,
-                    Knot(29,-68,-55,911,1062,22,42,124));
-                Divide(dip,false,tor,Knot(30,-74,-56,648,731,15,24,94));
-                Divide(-dip,true,Knot(31,-17,-9,795,886,9,24,123),
-                    Knot(32,-22,-8,962,1079,35,57,91));
-                Divide(-dip,false,Knot(33,-97,-85,26,116,20,36,98),
-                    Knot(34,-76,-59,-20,52,4,15,79));
-
-                // One broken spine crosses the north of the basin obliquely.
-                // On the far flank a much lower shoulder falls towards the
-                // sound. Neither follows the rectangular extent of the grid.
-                Crest Cape(int id,int fraction,int z,int h,int halfWidth)
-                {
-                    int x=(int)((long)margin*side*fraction/100);
-                    return new Crest(x+Draw(id,-41000,41000),map.NorthEnd+z+Draw(id+1,-33000,33000),
-                        h+Draw(id+2,-3900,3900),halfWidth);
-                }
-                bendKey=328;
-                Divide(-side,false,Cape(510,26,-186000,7200,78000),
-                    Cape(513,43,-44000,31300,107000),Cape(516,59,61000,44500,101000),
-                    Cape(519,76,198000,14100,83000));
-                Divide(side,true,Cape(522,-37,198000,24900,97000),
-                    Cape(525,-51,114000,29500,143000),Cape(528,-82,-113000,9700,152000));
-                // An oblique return into the western or eastern promontory.
-                // Break the long exposed slope with a saddle before the sea.
-                int spurZ=Draw(531,294000,751000);
-                Divide(wind,false,new Crest(side*(margin-191000),spurZ-103000,10300,113000),
-                    new Crest(side*(margin-53000),spurZ,Draw(532,26400,39700),88000),
-                    new Crest(side*(margin+87000),spurZ+151000,15500,72000));
-
-                // A lower cuesta turns into the back of the rolling basin.
-                // The asymmetric ridge, col and eroded ends define two distinct
-                // valley heads rather than one long, featureless grass slope.
-                // These are connected to the existing watershed before incision.
-                bendKey=352;
-                var sill=Knot(36,-43,-31,642,793,31,48,146);
-                var nose=Knot(37,-51,-40,511,599,18,31,86);
-                Divide(-dip,true,Knot(38,-69,-56,861,959,8,16,72),sill,nose,
-                    Knot(39,-27,-15,308,417,11,24,82));
-                Divide(dip,false,sill,Knot(40,-25,-17,700,780,10,17,106),
-                    Knot(41,-12,-4,654,722,5,13,71));
-                // A lone spur in the lee ends in a wooded shoulder, leaving
-                // open soil below. Its long axis follows a different fault.
-                Divide(dip,false,Knot(42,-96,-82,390,505,3,13,94),
-                    Knot(43,-85,-72,531,663,29,49,114),
-                    Knot(44,-72,-65,598,687,18,26,69));
+                Chain(axisSign,2200,true);
+                Chain(-axisSign,2700,false);
 
                 // Cache one sample per knot and bound the set of segments
                 // per column by all four east-west displacement terms.
@@ -466,10 +373,6 @@ namespace Crossing
                 var warp=Belt(274000,sweepWidth);
                 var bedding=Belt(119000,33400);
                 var localFolds=new Massif[folds.Count];
-                int hollow=Draw(400,526000,661000);
-                if(facing<0)hollow=map.NorthEnd-hollow;
-                int rake=Draw(401,-200,200);
-
                 // Rounded talus joins without a straight intersection line.
                 static int Join(int a,int b)
                 {
@@ -478,7 +381,7 @@ namespace Crossing
                     return Math.Max(a,b)+(overlap<=0 ? 0 : overlap*overlap/(4*width));
                 }
 
-                int Height(int east,int n,int centre,int width,Massif[] active,int ridges,out int throat)
+                int Height(int east,int n,Massif[] active,int ridges,out int throat)
                 {
                     int sweep=foldsEast.Sample(east,n);
                     int tilt=foldsNorth.Sample(east,n);
@@ -487,58 +390,19 @@ namespace Crossing
                     int crack=flakes.Sample(east,n);
                     throat=36800-sweep/2+breakage;
                     int strike=warp.Sample(east,n)/3,driftNorth=basinAxis.Sample(east,n)/3;
-                    int x=east+strike+sweep+rib+crack;
-                    int z=n+driftNorth+tilt+breakage-crack/2;
-                    // Deep colluvium carries the longer folds but rounds
-                    // over the shortest cracks. The older downs expose
-                    // fresh ledges only where a resistant bed breaks through.
-                    int soilX=east+strike+sweep*3/5+rib/3;
-                    int soilZ=n+driftNorth+tilt*3/5+breakage/3;
-                    int rock=0,downslope=0;
-                    for(int q=0;q<ridges;q++)
-                    {
-                        ref readonly var ridge=ref active[q];
-                        if(ridge.Mantled)downslope=Join(downslope,ridge.Lift(soilX,soilZ));
-                        else rock=Join(rock,ridge.Lift(x,z));
-                    }
-                    int deep=Landform.Ramp(downslope-rock,0,9100);
-                    rock=Join(rock,downslope);
-
-                    // Deep soil drapes the low relief. Let round grassy
-                    // folds roll into the basin, with only the harder
-                    // remnants of the dipping bed emerging through them.
-                    int basin=floodplain.Sample(east,n);
-                    int shoulder=foot.Sample(east,n);
-                    int swell=shoulder/4+basin/2+tilt/4-sweep/9;
-                    int roll=Landform.Blend(0,14100,Landform.Ramp(swell,-8200,9800));
-                    int apron=Landform.Blend(0,4300,Landform.Ramp(rock,0,12700));
+                    int mass=0;
+                    int sx=east+strike+sweep+rib+crack;
+                    int sz=n+driftNorth+tilt+breakage-crack/2;
+                    for(int i=0;i<ridges;i++)mass=Join(mass,active[i].Lift(sx,sz));
                     int seam=bedding.Sample(east,n);
-                    int ledge=seam+sweep/2+rib;
-                    int remnant=Landform.Blend(0,13400,Landform.Ramp(ledge,16200,37400));
-                    int meadow=2020+basin/6+sweep/52-tilt/49+rib/43+breakage/54;
-                    int floor=roll+apron;
-                    rock=Join(rock,remnant);
-                    int offset=Math.Abs(n-centre+tilt+rib);
-                    int plain=4096-Landform.Ramp(offset,width/3,width+84000+seam/2);
-                    // Widen bends on the outside of the open trough. Incision
-                    // and the channel solver consume the same relief field.
-                    int flood=4096-Landform.Ramp(Math.Abs(n-centre+strike+seam+basin),width/5,width+36000);
-                    plain=Math.Max(plain,Landform.Blend(0,flood,Landform.Ramp(basin,-3800,5100)));
-                    int wash=plain*(4096-Landform.Ramp(rock,4100,30700))/4096;
-                    int stone=Landform.Blend(0,rock,Landform.Ramp(rock,0,13900));
-                    int upland=Outcrop(east,n-map.Station,stone,sweep,tilt,rib,breakage,
-                        crack,seam);
-                    int ribbed=Landform.Ramp(seam+tilt/2+sweep/3,4300,27700);
-                    int mantle=Landform.Blend(3200,1340,ribbed)*deep/4096;
-                    upland=Landform.Blend(upland,stone+sweep/11+rib/7+breakage/8,mantle);
-                    return meadow+Landform.Blend(Join(floor,upland),roll/7,wash);
+                    // Expose the local beds on the new divide too. Leave
+                    // glacial sediment and the newly scoured valley floor
+                    // continuous where erosion never reaches the bedrock.
+                    int cut=Outcrop(east,n-map.Station,mass,sweep,tilt,rib,breakage,crack,seam);
+                    int stone=Landform.Blend(mass,cut,Landform.Ramp(mass,5700,35500));
+                    return range.Elevation(east,n,strike,driftNorth,sweep,tilt,rib,breakage,
+                        crack,seam,floodplain.Sample(east,n),foot.Sample(east,n),stone);
                 }
-
-                int Valley(int east)=>hollow+basinAxis.Sample(east,0)+(side*east+margin/2)*rake/1000;
-                // Let the low country pinch at the ribs and open out into
-                // flood meadows. Keep the meadow transitions off a single
-                // straight contour even where a weak spur enters the plain.
-                int Shoulder(int east)=>94000+foot.Sample(east,0)+bedding.Sample(east,0)/2;
 
                 var drainage=new int[samples.Length];
                 // Continue the relief through the ghost vertices. The
@@ -550,8 +414,6 @@ namespace Crossing
                     int ridges=0;
                     foreach(var m in folds)
                         if(m.Near(east,drift+flute+fracture+sweepWidth/3))localFolds[ridges++]=m;
-                    int centre=Valley(east);
-                    int width=Shoulder(east);
                     for(int j=0;j<rows;j++)
                     {
                         int n=SouthY-(Top+j*Pitch),k=j*columns+i;
@@ -561,7 +423,7 @@ namespace Crossing
                             samples[k]=lip;
                             continue;
                         }
-                        int h=Height(east,n,centre,width,localFolds,ridges,out int throat);
+                        int h=Height(east,n,localFolds,ridges,out int throat);
                         int interior=Landform.Ramp(r,ThirdHalf,throat);
                         // Only the southern wake still needs a fixed throat. Unfold
                         // the same beds, ridges and runoff through the old divide.
@@ -575,7 +437,7 @@ namespace Crossing
                 Incise(drainage);
                 RefreshMaximum();
                 var all=folds.ToArray();
-                return (east,n)=>Height(east,n,Valley(east),Shoulder(east),all,all.Length,out _);
+                return (east,n)=>Height(east,n,all,all.Length,out _);
             }
 
             // Distribute runoff among every lower neighbouring cell in
@@ -813,6 +675,11 @@ namespace Crossing
                     // keep their exposed face, even below the main summits.
                     int stoneFace=Landform.Ramp(h-bed,5100,14700);
                     int weight=Landform.Blend(0,cover,4096-Math.Max(stoneFace,Landform.Ramp(h,12500,33000)));
+                    // Preserve the glacial and fluvial floors beneath
+                    // their sediment. Thin wash over an exposed shoulder
+                    // cannot build a new range across the valley mouth.
+                    int mantleDepth=Landform.Blend(330,820,stoneFace);
+                    weight=Landform.Blend(0,weight,mantleDepth);
                     samples[k]=Landform.Blend(h,apron,weight);
                 }
             }
@@ -916,6 +783,9 @@ namespace Crossing
                     int relief=Math.Max(0,h-coast);
                     int tall=Landform.Ramp(relief,9800,35500);
                     int run=30500+Math.Min(21000,relief*9/20)+sediment*2/3-rib;
+                    // Inside migrating shallows, sediment grades out over
+                    // a wide fan. At the toe of a cliff, cut close to rock.
+                    run+=Landform.Blend(17100,-4100,tall);
                     // Ease into the uncut divide before the distance field
                     // saturates, even where two alluvial fans overlap.
                     int fall=Math.Min(reach-2*Pitch,run);
@@ -997,14 +867,14 @@ namespace Crossing
                 }
 
                 // Round a narrow joint without softening the whole cape.
-                private static int Merge(int a,int b)
+                internal static int Merge(int a,int b)
                 {
                     const int radius=11700;
                     int overlap=Math.Max(0,radius-Math.Abs(a-b));
                     return Math.Max(a,b)+overlap*overlap/(4*radius);
                 }
                 internal int Distance(int radial,int depth,int fold,int cross,int ledge,int step,
-                    int shard,int inland,out int exposure,out int rock)
+                    int shard,out int exposure,out int rock)
                 {
                     int u=radial+cross/2+ledge+step;
                     int v=depth-fold/4-cross/3-ledge/2-step*2/3-shard;
@@ -1023,19 +893,7 @@ namespace Crossing
                     int channel=radial-cut+depth*rake/2300+cross/3+ledge/2+step;
                     int endwall=-depth-reach+fold/7-cross/5-ledge/2;
                     int fault=Merge(Math.Abs(channel)-opening,endwall);
-                    // Retreat follows the rock inland. Keep the true wet
-                    // toe inside the mesh by at least six survey cells and
-                    // avoid flattening the back of every bay on one row.
-                    // An inlet can run up to the head of the tide, but
-                    // rises early over tilted ribs. Vary both the reach
-                    // of the wall and its obliquity across the inner bay.
-                    int wear=Landform.Ramp(fold/2+cross-ledge+step,-76000,79000);
-                    int bed=Landform.Lobe(joint-divide,block,29000)
-                        +Landform.Lobe(back-point,breach,17400);
-                    int jointing=Landform.Blend(9*Pitch,28*Pitch,wear)+bed+
-                        cross/5+ledge/3+step+shard;
-                    int backwall=-depth-inland+Math.Clamp(jointing,6*Pitch,inland-12*Pitch);
-                    int Bay(int bank)=>Merge(backwall,-Merge(-bank,-fault));
+                    int Bay(int bank)=>-Merge(-bank,-fault);
                     v+=bay+slit-ridge-toe;
                     int inner=Landform.Ramp(u,heel,point);
                     int outer=Landform.Ramp(u,point,end);
@@ -1074,7 +932,10 @@ namespace Crossing
             internal void CarveSound(RidgeMap map,System.Collections.Generic.List<(int L,int T,int R,int B)> banks)
             {
                 const int sea=RidgeCoast.Water;
-                int inland=Math.Min(TidalReach,map.Bottom-drainageY-2*Pitch);
+                // The inlet can rise beyond the mouth sheet. RiverBanks
+                // owns its inland cells on the drainage grid and therefore
+                // renders a confluence only once.
+                int inland=map.Bottom-map.MainY+TidalHead;
                 int margin=map.LandMargin;
                 int lithic=32100000;
                 var faults=new Strata(map,ref lithic,274000,119000);
@@ -1091,17 +952,29 @@ namespace Crossing
                 // Shear the erosion field on the same local bedding as the
                 // inland rock. The offset keeps both flanks on the lattice.
                 int strike=(int)(Rock.North*1000);
+                // A coastal watershed that rises inland carries a longer
+                // spur. A neighbouring lowland can be drowned much further
+                // back. Use several sections, never the height of one outcrop.
+                int Backbone(int side)
+                {
+                    int h=Headland(side*margin/3,105000)+Headland(side*margin/2,218000)
+                        +Headland(side*margin*4/5,165000);
+                    return Landform.Ramp(h/3,3100,39800);
+                }
+                int highLeft=Backbone(-1),highRight=Backbone(1);
                 int rows=samples.Length/columns;
                 int apron=TidalSkirt/Pitch;
                 south=new int[(apron+1)*columns];
                 int start=rows-1-inland/Pitch;
+                // Extend only dry terrain grading behind the tidal patch.
+                // The signed bluff has fully regained the inland grade
+                // before the additional 90 m of falloff ends.
+                int backSlope=start-90000/Pitch;
                 // Work landward. Every skirt sample then blends from the
                 // uncut last row, including along the two tapering edges.
-                for(int j=rows+apron-1;j>=start;j--)
+                for(int j=rows+apron-1;j>=backSlope;j--)
                 {
                     int depth=Top+j*Pitch-map.Bottom;
-                    // Keep both vertices of the interpolated inland edge.
-                    int belt=Landform.Ramp(depth,-inland+Guard,-inland+13*Pitch);
                     for(int i=0;i<columns;i++)
                     {
                         int x=Left+i*Pitch-OriginX;
@@ -1118,9 +991,11 @@ namespace Crossing
                             (int)Math.Sqrt((long)side*side+(long)depth*depth);
                         int lateral=Landform.Ramp(turn,3*Pitch+Guard,47000);
                         const int spine=2*ReliefShoe+Guard;
-                        if(r>spine && lateral>0 && belt>0)
+                        if(r>spine && lateral>0)
                         {
-                            int profile=depth+TidalReach+map.WatershedMargin/6+(int)((long)x*strike/6000);
+                            // Offset the full eroded zone into the precompiled
+                            // lattice, including the angled inland backslope.
+                            int profile=depth+inland+90000+margin/6+(int)((long)x*strike/6000);
                             int folds=faults.Sample(x,profile+181000);
                             int cross=shelves.Sample(x,profile);
                             int shelf=ledges.Sample(x,profile);
@@ -1129,8 +1004,19 @@ namespace Crossing
                             // both banks into its natural alluvial fan.
                             int toe=Math.Max(spine+12*Pitch,124000+folds/4+cross/3+shelf/2-depth/6);
                             lateral=Math.Min(lateral,Landform.Ramp(r,spine,toe));
-                            int sd=(x<0 ? west : east).Distance(r,depth,folds,cross,shelf,step,shard,inland,
+                            int sd=(x<0 ? west : east).Distance(r,depth,folds,cross,shelf,step,shard,
                                 out int exposure,out int inlandRock);
+                            int shaped=range.Shore(x,depth,sd,folds,cross,shelf,step,original,
+                                x<0 ? highLeft : highRight,ref exposure,ref inlandRock);
+                            // An oblique, locally variable headwall goes dry
+                            // before the upper edge of the sound. Its shoulder
+                            // blends into uncut ground, including tributaries.
+                            int wear=folds/3+cross+shelf/2-step*2+shard;
+                            int apronWidth=Landform.Blend(24600,91000,Landform.Ramp(wear,-51000,62000));
+                            int rear=-depth-inland+apronWidth;
+                            int shape=SoundBank.Merge(shaped,rear);
+                            int fade=Landform.Ramp(TidalSkirt-depth,6*Pitch,24*Pitch);
+                            sd+=(int)((long)(shape-sd)*fade/4096);
                             // Drowned sills soften into gravel bars. A joint
                             // on the harder headlands exposes a second step.
                             int shoulder=Landform.Ramp(sd,1600,39000+shelf/2);
@@ -1147,12 +1033,16 @@ namespace Crossing
                             int sand=Landform.Blend(0,6600+cross/14+shelf/8,Landform.Ramp(sd,0,82000));
                             int beach=sea+Math.Clamp(sd,-47000,18600)/5+
                                 Landform.Blend(sand,rock,inlandRock);
-                            // Retain the relief of a dry spur as it descends
-                            // to sea, rather than replacing the whole rim
-                            // with a bench at the height of the beach.
-                            int rise=Math.Min(Landform.Ramp(sd,25000,91000),
-                                Landform.Ramp(-depth,0,75000));
-                            value=Landform.Blend(original,beach,Math.Min(Math.Min(belt,lateral),4096-rise));
+                            // Keep the inland ridge profile behind the wet
+                            // face. Let the bay swallow a creek, never lift
+                            // a surveyed creek out of its own channel.
+                            int upper=Landform.Ramp(sd,13000+step,82700+shelf+cross/4);
+                            int tip=Landform.Ramp(depth+cross/3+folds/6,-7300,85600);
+                            int coast=4096-Landform.Blend(upper,0,tip);
+                            int dry=Landform.Ramp(original-sea,0,6900);
+                            int retain=beach<original ? 4096 : dry;
+                            int weight=Landform.Blend(0,coast,Math.Min(retain,lateral));
+                            if(weight!=0)value=Landform.Blend(original,beach,weight);
                         }
                         if(j<rows)samples[index]=value;
                         if(j>=rows-1)south[(j-rows+1)*columns+i]=value;
@@ -1241,7 +1131,7 @@ namespace Crossing
             internal static int Lobe(int displacement,int width,int depth)
             {
                 if(Math.Abs(displacement)>=width) return 0;
-                int u=displacement*One/width,w=One-u*u/One;
+                int u=(int)((long)displacement*One/width),w=One-u*u/One;
                 return (int)((long)depth*w*w/(One*One));
             }
         }

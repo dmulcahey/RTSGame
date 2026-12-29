@@ -19,7 +19,7 @@ namespace Crossing
                 (GridField("Depot.hp"),30),(GridField("Patrol.damage"),48),(GridField("guardVsBuilding"),100));
             for(int seat=0;seat<RidgeMap.Banks;seat++)
             {
-                int remote=Enumerable.Range(SiteCount,MaxInlandSites-SiteCount)
+                int remote=Enumerable.Range(map.FoundingSites,map.DrySites-RidgeMap.MaxShoreSeams-map.FoundingSites)
                     .Last(i=>map.Site(i).Seat==seat && !IsRare(map.Site(i).Type));
                 FreeSupplyBank(map,cfg,seat,remote);
             }
@@ -32,7 +32,8 @@ namespace Crossing
             var m=d.View(seat).Layout;
             var ore=m.Site(node);
             Require(m.FreePlacement && ore==survey.Site(node) && ore.Seat==seat && !IsRare(ore.Type) &&
-                m.Active(cfg,node) && m.Deposit(cfg,node)==cfg.Deposit(Mine(seat))/(m.Pairs+1),
+                m.Active(cfg,node) && m.Deposit(cfg,node,d.SeatCount)==
+                ExpectedExpansion(cfg,false,cfg.Deposit(Mine(seat)),d.SeatCount)/(m.Pairs+1),
                 "Remote inland alloy share was lost or reassigned");
             int worker=Own(d,seat,Hull.Worker).Id, lead=Own(d,seat,Hull.Lead).Id;
             int enemy=Own(d,rival,Hull.Worker).Id, gun=Own(d,rival,Hull.Patrol).Id;
@@ -61,7 +62,7 @@ namespace Crossing
             {
                 var before=d.View(owner);
                 string reason=RidgeSiting.Probe(before,id,Hull.Depot,p.X,p.Y);
-                Require(reason.Length==0 && Enumerable.Range(0,PadCount).All(i=>survey.Pad(i)!=p),
+                Require(reason.Length==0 && Enumerable.Range(0,survey.ActivePads).All(i=>survey.Pad(i)!=p),
                     $"Supply bank {seat}, owner {owner}, refused or fixed site {p} {reason}");
                 Order(d,owner,Maneuver.PlaceDepot,id,p.X,p.Y);
                 int balance=before.Stock-cfg.Price(Hull.Depot);
@@ -93,7 +94,7 @@ namespace Crossing
                 var v=d.View(seat);
                 var w=v.Units.Single(c=>c.Id==worker);
                 Require(At(w,pickup) && w.State==Work.Return && w.Cargo==raw &&
-                    v.Observed(node) && v.Remaining[node]==m.Deposit(cfg,node)-number*raw,
+                    v.Observed(node) && v.Remaining[node]==m.Deposit(cfg,node,d.SeatCount)-number*raw,
                     "Wrong pickup lane, cargo or depletion");
             }
             static bool Face(Contact building,int x,int y)

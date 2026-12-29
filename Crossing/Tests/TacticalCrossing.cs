@@ -12,8 +12,9 @@ namespace Crossing
             for(int bank=0;bank<2;bank++) TacticalCrossing(bank);
         }
 
-        // Stage an inbound load, the crews and their starting positions. From
-        // Ready onwards the duel uses the player order path and ordinary ticks.
+        // Commit both legal openings first. An ambush in firing range is
+        // intentionally invalid as an opening. Stage only the encounter,
+        // then use the ordinary player orders and simulation ticks.
         private static void TacticalCrossing(int bank)
         {
             var settings=RiverSettings().ToArray();
@@ -25,50 +26,103 @@ namespace Crossing
             settings[GridField("heavyVsGuard")]=200;
             settings[GridField("repairAmount")]=96;
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Crossing settings");
-            const int seed=68231;
-            var map=RidgeMap.Generate(seed);
-            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map,freePlacement:true);
+            // The same generated survey has a passable detour and room
+            // for a working forward HQ on each of its two banks.
+            const int seed=615;
+            var survey=RidgeMap.Generate(seed);
+            var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true);
             // The rain checkpoint precedes the rejected attack and the detour.
             // The staged crossing also supplies offscreen inspection of the
             // breach, collapse and repair. Enroll its audience before staging.
             using var recording=Scenario.Record(d,snapshotEvery:cfg.WeatherTicks,watch:true);
-            const int link=2, goods=7;
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Crossing deployment");
+            var live=d.View(bank);
+            var map=live.Layout;
+            const int goods=7;
+            int link=RidgeBridgePermit.NextSpan(live);
             int sign=bank*2-1, rival=1-bank, y=map.MainY-12437;
+            Require(link>=2 && map.CanBridge(link,y) && !map.CanBridge(link,map.MainY),
+                $"No independent field crossing on {map.Code} bank {bank}");
+            var stand=RidgeBridgePermit.BridgeFace(map,0,bank,map.MainY,map.MainY,Hull.Worker,0);
+            var exit=(X:OriginX+sign*16000,Y:y);
+            Require(d.OpenProjectStand(Hull.Worker,exit.X,exit.Y) &&
+                d.OpenProjectStand(Hull.Patrol,exit.X,exit.Y),$"Blocked landing on {map.Code} bank {bank}");
             int builder, other, gun, enemy, guard, load, exposed;
+            int founder=Own(d,bank,Hull.Worker).Id;
+            int Place(int seat,Hull kind,(int X,int Y) p,bool ore=false)
+            {
+                Require(d.OpenProjectStand(kind,p.X,p.Y),$"No open {kind} stand at {p} on {map.Code}");
+                return d.SpanFixture(seat,kind,0,p.X-map.SpanX(0),p.Y-map.MainY,ore);
+            }
+            // The founding HQ can be kilometres away. Build a forward HQ
+            // beside the route, on a real foundation with a fitted work face.
+            RidgeSite Receiver()
+            {
+                for(int depth=2*Bank;depth<=4*Bank;depth+=RidgeMap.ReliefPitch)
+                {
+                    int x=OriginX+sign*depth;
+                    var hq=RidgeSiting.Site(map,0,bank,Hull.Base,x,y,bank:bank);
+                    if(!map.Fits(hq) || depth<=Math.Abs(exit.X-OriginX)+hq.HalfX+Clearance) continue;
+                    foreach(var face in hq.WorkFrontage(map))
+                    {
+                        if(!d.OpenForStage(founder,face.X,face.Y) ||
+                            Math.Abs(face.X-OriginX)<depth || Math.Abs(face.Y-y)<Clearance) continue;
+                        d.StageReach(founder,face);
+                        if(RidgeSiting.Probe(d.View(bank),founder,Hull.Base,x,y)=="") return hq;
+                    }
+                }
+                throw new InvalidOperationException($"No forward HQ on {map.Code} bank {bank}");
+            }
+            RidgeSite receiver;
             using (new Scenario.Edit(d))
             {
-                builder=d.SpanFixture(bank,Hull.Worker,0,sign*RidgeMap.ApproachOffset,y-map.MainY);
-                other=d.SpanFixture(rival,Hull.Worker,0,-sign*RidgeMap.ApproachOffset);
-                gun=d.SpanFixture(bank,Hull.Heavy,0,sign*6000);
-                enemy=d.SpanFixture(rival,Hull.Heavy,0,-sign*6000);
-                guard=d.SpanFixture(bank,Hull.Patrol,0,-sign*18000);
-                load=d.SpanFixture(bank,Hull.Worker,0,-sign*20500,0,true);
-                exposed=d.SpanFixture(rival,Hull.Worker,0,-sign*18000,2200);
+                builder=Place(bank,Hull.Worker,RidgeBridgePermit.BridgeFace(map,link,bank,y,y,Hull.Worker,0));
+                other=Place(rival,Hull.Worker,RidgeBridgePermit.BridgeFace(map,0,rival,map.MainY,map.MainY,Hull.Worker,0));
+                gun=Place(bank,Hull.Heavy,(OriginX+sign*6000,map.MainY));
+                enemy=Place(rival,Hull.Heavy,(OriginX-sign*6000,map.MainY));
+                guard=Place(bank,Hull.Patrol,(OriginX-sign*18000,map.MainY));
+                load=Place(bank,Hull.Worker,(OriginX-sign*20500,map.MainY),true);
+                exposed=Place(rival,Hull.Worker,(OriginX-sign*18000,map.MainY+2200));
+                receiver=Receiver();
             }
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Crossing readiness");
 
             static bool Private(DuelView v)=>v.Units.All(c=>c.Seat==v.Seat ||
                 c.Crew.Lineage==0 && c.EscortId==0 && c.Cargo==0 && !c.RouteHeld &&
                 c.TargetX==c.X && c.TargetY==c.Y);
-            (DuelView Home,DuelView Away) Pair()
+            // Decode each seat's wire stream with its own survey. Preserve
+            // the complete snapshot bytes for the delivery comparison.
+            (DuelView Home,DuelView Away,byte[] HomeBytes,byte[] AwayBytes) Pair()
             {
-                var a=ShelterPacket(d,bank);
-                var b=ShelterPacket(d,rival);
+                var left=PermitPacket(d,bank,out var a);
+                var right=PermitPacket(d,rival,out var b);
                 Require(a.Tick==d.Tick && b.Tick==d.Tick && a.Seat==bank && b.Seat==rival &&
                     Private(a) && Private(b),
                     $"Crossing {bank} mismatched tick or private crew leak at {d.Tick}");
-                return (a,b);
+                return (a,b,left,right);
+            }
+
+            // The opening duel outlasts the retained event tail. Read each
+            // seat before any launch or impact drops out of its stream.
+            void FightUntil(int tick)
+            {
+                while(tick-d.Tick>BattleEvent.RetentionTicks)
+                {
+                    Advance(d,BattleEvent.RetentionTicks);
+                    Pair();
+                }
+                Advance(d,tick-d.Tick);
             }
 
             var start=Pair();
             int price=cfg.BridgePrice(start.Home.Own,true), duration=cfg.BridgeTicks(start.Home.Own,true);
-            int balance=cfg.StartAlloy-price;
+            int balance=cfg.StartAlloy-price-cfg.Price(Hull.Base);
             Require(start.Home.Layout.FreePlacement &&
                 y!=map.SpanY(link) && !start.Home.Layout.Open(link),"Expected an unbuilt free crossing");
             Order(d,bank,Maneuver.Found,0,(int)WorksAction.Commission);
+            Order(d,bank,Maneuver.PlaceBase,founder,receiver.X,receiver.Y);
             CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,builder,link,y),true);
             Order(d,bank,Maneuver.Attack,guard,exposed);
-            Advance(d,duration-1);
+            FightUntil(duration-1);
             var work=Pair();
             Require(!work.Home.Layout.Open(link) && work.Home.Passages[link].Builder==builder &&
                 work.Home.Passages[link].Left==1 && work.Home.Stock==balance &&
@@ -79,18 +133,19 @@ namespace Crossing
             Require(open.Home.Layout.Open(link) && open.Home.Layout.SpanY(link)==y &&
                 open.Away.Layout.Open(link) && open.Away.Layout.SpanY(link)==y && open.Home.Stock==balance,
                 "Wrong free bridge alignment, discovery or charge");
-            var stand=map.Approach(0,bank);
             March(d,bank,builder,stand);
 
             // Start one attack and three regular breach volleys so the span
             // closes to new routes exactly one tick before rainfall.
             int period=cfg.Period(Hull.Heavy);
-            Advance(d,cfg.WeatherTicks-2-3*period-d.Tick);
+            FightUntil(cfg.WeatherTicks-2-3*period);
             var ready=Pair();
             int rack=ready.Home.Own==Side.Custodians ? Math.Min(cfg.WorksRelease,ready.Home.HomeWorks.Rack) : 0;
             int total=goods+rack;
             var veteran=ready.Home.Units.Single(c=>c.Id==guard).Crew;
-            Require(ready.Home.HomeWorks.Online,"Commissioning incomplete before the return");
+            Require(ready.Home.HomeWorks.Online && ready.Home.Units.Any(c=>c.Seat==bank &&
+                c.Kind==Hull.Base && c.BuildTicks==0 && c.X==receiver.X && c.Y==receiver.Y),
+                "Commissioning incomplete before the return");
             Require(veteran.Rank>0 && veteran.Lineage==guard &&
                 veteran.Originals==CrewInfo.Size && veteran.Credits==1 && ready.Home.HonourRoll.Length==0 &&
                 ready.Away.HonourRoll.Count(c=>c.Lineage==exposed && c.Members==0)==1 &&
@@ -137,7 +192,6 @@ namespace Crossing
 
             // One replacement March for the carrier only. Leave the escort
             // assignment on the wounded veteran from the hit to the receipt.
-            var exit=(OriginX+sign*16000,y);
             March(d,bank,load,exit);
             var redirect=Pair().Home.Units.Single(c=>c.Id==load);
             Require(!redirect.RouteHeld && redirect.State==Work.Move && (redirect.TargetX,redirect.TargetY)==exit,
@@ -184,7 +238,8 @@ namespace Crossing
             Require(delivery>0,$"No delivery bank={bank} t={d.Tick} {d.CrewStepSample(load,guard)} " +
                 $"{carrier.State}/{carrier.Standby} to ({carrier.TargetX},{carrier.TargetY}) " +
                 $"online={paid.Home.HomeWorks.Online}");
-            var home=paid.Home.Units.Single(c=>c.Seat==bank && c.Kind==Hull.Base);
+            var home=paid.Home.Units.Single(c=>c.Seat==bank && c.Kind==Hull.Base && c.BuildTicks==0 &&
+                c.X==receiver.X && c.Y==receiver.Y);
             Require(AtFace(home,(carrier.X,carrier.Y)),"Credit away from a receiving face");
             Require(paid.Home.HomeWorks.Rack==ready.Home.HomeWorks.Rack-rack && paid.Home.Delivered==total &&
                 paid.Home.Units.Single(c=>c.Id==guard).Crew.Equals(hurt.Crew) &&
@@ -207,15 +262,41 @@ namespace Crossing
                     e.Repaired==hurt.Maximum-hurt.Health)==1 &&
                 recovery.Away.Events.All(e=>e.Source!=load && e.Target!=guard),"Paid crew replacement or hidden service");
 
-            // Opposite crews submit orders before the same work tick.
-            // Only the successful crew receives the remaining work time.
-            CheckPermit(d,bank,new Directive(Maneuver.Engineer,builder,0),true);
-            CheckPermit(d,rival,new Directive(Maneuver.Engineer,other,0),true);
-            var booked=Pair();
+            // The two guns still occupy the damaged deck. Both orders
+            // reserve alloy but neither side can start work through a gun.
             int cost=cfg.BridgePrice(start.Home.Own,false);
-            Require(booked.Home.Passages[0].Builder==builder && booked.Away.Passages[0].Builder==other &&
-                booked.Home.Stock==recovery.Home.Stock-cost &&
-                booked.Away.Stock==cfg.StartAlloy-cfg.BridgePrice(start.Away.Own,false),"Two private escrows");
+            int rivalCost=cfg.BridgePrice(start.Away.Own,false);
+            void Bid()
+            {
+                CheckPermit(d,bank,new Directive(Maneuver.Engineer,builder,0),true);
+                CheckPermit(d,rival,new Directive(Maneuver.Engineer,other,0),true);
+                var quote=Pair();
+                Require(quote.Home.Passages[0].Builder==builder && quote.Away.Passages[0].Builder==other &&
+                    quote.Home.Stock==recovery.Home.Stock-cost && quote.Away.Stock==cfg.StartAlloy-rivalCost,
+                    "Two private escrows");
+            }
+            Bid();
+            d.Step();
+            var blocked=Pair();
+            Require(Actor(d,bank,builder).Standby==Standby.Unsafe && Actor(d,rival,other).Standby==Standby.Unsafe &&
+                blocked.Home.Passages[0].Left==cfg.BridgeTicks(start.Home.Own,false) &&
+                blocked.Away.Passages[0].Left==cfg.BridgeTicks(start.Away.Own,false),"Worked through occupied steel");
+            Order(d,bank,Maneuver.Stop,builder);
+            Order(d,rival,Maneuver.Stop,other);
+            var refund=Pair();
+            Require(refund.Home.Stock==recovery.Home.Stock && refund.Away.Stock==cfg.StartAlloy,
+                "Blocked repair lost a reservation");
+
+            // Withdraw on orders. Observe the winning crew from the field
+            // crossing so the losing side sees the job, never its duration.
+            var park=(exit.X,Y:map.MainY+LaneHalfWidth);
+            var observe=(X:(OriginX+exit.X)/2,Y:y);
+            March(d,bank,gun,park);
+            March(d,rival,enemy,observe);
+            Until(d,90*Duel.Rate,()=>At(Actor(d,bank,gun),park) && At(Actor(d,rival,enemy),observe),
+                "Guns did not clear the damaged deck");
+            Require(Pair().Away.Units.Any(c=>c.Id==builder),"No witness to contested repair");
+            Bid();
             d.Step();
             var handoff=Pair();
             Require(handoff.Home.Passages[0].Builder==builder && handoff.Away.Stock==cfg.StartAlloy &&
@@ -225,7 +306,7 @@ namespace Crossing
             Advance(d,cfg.BridgeTicks(start.Home.Own,false)-1);
             var end=Pair();
             Require(end.Home.Layout.Open(0) && end.Away.Layout.Open(0) && end.Home.Layout.Open(link) &&
-                end.Home.Delivered==total && end.Home.Stock==booked.Home.Stock && end.Away.Stock==cfg.StartAlloy,
+                end.Home.Delivered==total && end.Home.Stock==recovery.Home.Stock-cost && end.Away.Stock==cfg.StartAlloy,
                 "Missing reopening or duplicate payment");
             // Reuse the live crossing, including the rejected rain order. Rewind
             // from the repaired deck to a point between checkpoints, then stop
@@ -233,6 +314,9 @@ namespace Crossing
             var bytes=recording.Capture().Encode();
             var archive=RecordedMatch.Read(bytes);
             archive.Verify();
+            Require(archive.Inputs.TakeWhile(i=>i.Origin!=InputOrigin.Fixture)
+                .Where(i=>i.Accepted && i.Order.Action==Maneuver.Commit).Select(i=>i.Seat).SequenceEqual(new[]{0,1}),
+                "Crossing ambush preceded a legal two-seat deployment");
             Require(archive.Staged && archive.Seed==seed && archive.Inputs.Count(i=>i.Origin==InputOrigin.Fixture)==1 &&
                 archive.Inputs.Any(i=>i.Tick==rain.Home.Tick && i.Order.Action==Maneuver.Attack && !i.Accepted),
                 $"Crossing {bank} lost staging, seed or rejected rain order");
@@ -259,8 +343,8 @@ namespace Crossing
             // Continue this restored convoy without loading a later checkpoint.
             original.Advance(delivery,archive.Position(delivery,beforeOrders:true));
             Require(original.Game.SaveState().SequenceEqual(receipt) &&
-                SeatPacket(original.Game.View(bank)).SequenceEqual(SeatPacket(paid.Home)) &&
-                SeatPacket(original.Game.View(rival)).SequenceEqual(SeatPacket(paid.Away)),
+                SeatPacket(original.Game.View(bank)).SequenceEqual(paid.HomeBytes) &&
+                SeatPacket(original.Game.View(rival)).SequenceEqual(paid.AwayBytes),
                 $"Crossing {bank} original delivery or fog changed after branching at {loadTick}");
             Console.WriteLine($"PASS recorded crossing bank={bank} checkpoint={checkpoint} fork={loadTick} " +
                 $"stopped/delivered=0/{total}@{delivery} inputs={archive.InputCount} bytes={bytes.Length} " +

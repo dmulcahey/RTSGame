@@ -1,8 +1,10 @@
 #nullable enable
 using System;
+using System.Buffers;
 using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Security.Cryptography;
 
 namespace Crossing
@@ -60,7 +62,7 @@ namespace Crossing
             }
         }
 
-        internal void Check(ReadOnlySpan<MatchInput> run)
+        internal void Check(MatchInputs run)
         {
             MatchStream.Check(Attempts<=run.Length,"Incomplete scout plan.");
             for(int i=0;i<Attempts;i++)
@@ -142,11 +144,47 @@ namespace Crossing
     {
         internal readonly int Tick, Applied;
         internal readonly byte[] Hash;
-        internal readonly byte[]? State;
+        // Each index entry owns a self-contained block. Only the requested
+        // checkpoint expands. No predecessor chain, shared scratch or seat
+        // knowledge is needed to decode its canonical simulation state.
+        internal readonly byte[]? Block;
+        internal readonly int StateBytes;
+        internal int StoredBytes => Block?.Length ?? 0;
+        internal int Savings => StateBytes - StoredBytes;
+        internal bool HasState => Block != null;
+        internal byte[]? State => Savings == 0 ? Block : RecordedMatch.ExpandCheckpoint(Block!,StateBytes);
+
         internal MatchMark(int tick, int applied, byte[] hash, byte[]? state)
+            : this(tick,applied,hash,state,state?.Length??0) { }
+
+        internal MatchMark(int tick,int applied,byte[] hash,byte[]? block,int expanded)
         {
-            Tick = tick; Applied = applied; Hash = hash; State = state;
+            Duel.CheckStateSize(expanded);
+            MatchStream.Check(block==null ? expanded==0 : block.Length>0 && block.Length<=expanded,
+                "Invalid checkpoint block size.");
+            Tick=tick; Applied=applied; Hash=hash; Block=block; StateBytes=expanded;
         }
+
+        internal BinaryReader Open()
+        {
+            if(Block==null) throw new InvalidDataException("Missing checkpoint.");
+            var source=new MemoryStream(Block,false);
+            return new BinaryReader(Savings==0 ? (Stream)source : new RecordedMatch.InflatedBody(source,StateBytes));
+        }
+
+        internal int Inspect(RidgeScaleSnapshot scale,RidgeConfig? expectedRules,ref Duel.CheckpointIdentity opening)
+        {
+            using var reader=Open();
+            return Duel.InspectCheckpoint(reader,scale,expectedRules,ref opening);
+        }
+
+        internal byte[] Digest()
+        {
+            using var reader=Open();
+            return MatchRecording.Fingerprint(reader.BaseStream);
+        }
+
+        internal MatchMark Rebase(int first) => new MatchMark(Tick,checked(Applied-first),Hash,Block,StateBytes);
     }
 
     public sealed partial class Duel
@@ -257,20 +295,13 @@ namespace Crossing
                     Array.Resize(ref rows,Math.Min(RecordedMatch.MaximumEntries,Math.Max(4,2*Count)));
                 rows[Count++]=value;
             }
-            internal void Amend(int index,T value,int published)
-            {
-                // A diagnostic may already own an earlier prefix. No caller
-                // can observe an annotation added after its publication.
-                if(index<published) rows=(T[])rows.Clone();
-                rows[index]=value;
-            }
         }
-        private readonly Journal<MatchInput> inputs = new();
+        private readonly MatchInputJournal inputs = new();
         private readonly Journal<MatchMark> marks = new();
         private readonly Journal<int> checkpoints = new();
         private readonly MatchKnowledge knowledge=new();
         private readonly object identity=new();
-        private int size;
+        private long size,expanded;
         private bool closed;
         public string? Error { get; private set; }
         internal bool Records(Duel? match) => game == match;
@@ -278,16 +309,21 @@ namespace Crossing
         public MatchInput Input(int index)
         {
             var item = inputs[index];
-            return item.Origin == InputOrigin.Decision ? WithState(item, Expand(inputs.Prefix,index)) : item;
+            return item.Origin == InputOrigin.Decision ? WithState(item, Expand(inputs.Current,index)) : item;
         }
         public int StartTick => marks[0].Tick;
         public int LastCheckpoint => marks[checkpoints[CheckpointCount-1]].Tick;
         public int CheckpointCount => checkpoints.Count;
-        public int CapturedBytes => size;
+        // Logical bytes include every full checkpoint. Admission separately
+        // protects retained storage and cumulative decode work.
+        public long CapturedBytes => expanded;
+        internal long RetainedBytes => size;
         public int LastSealedTick => marks[marks.Count - 1].Tick;
         public int LastSealedInput => marks[marks.Count - 1].Applied;
-        public int RemainingBytes => Math.Max(0, RecordedMatch.MaximumBytes - RecordedMatch.BodyBytes(seed)
+        public long RemainingBytes => Math.Max(0, RecordedMatch.MaximumBytes - RecordedMatch.BodyBytes(seed)
             - RecordedMatch.MarkBytes - size);
+        private long RemainingExpanded => Math.Max(0,RecordedMatch.ExpandedLimit - RecordedMatch.BodyBytes(seed)
+            - RecordedMatch.MarkBytes - expanded);
         public int RemainingEntries => Math.Max(0, RecordedMatch.MaximumEntries - 1 - inputs.Count - marks.Count);
 
         // Exclude the opening checkpoint. Divide measured consumption by
@@ -297,17 +333,23 @@ namespace Crossing
         {
             get
             {
-                if (Error != null || RemainingBytes == 0 || RemainingEntries == 0) return 0;
+                if (Error != null || RemainingBytes == 0 || RemainingExpanded == 0 || RemainingEntries == 0) return 0;
                 long ticks = game.Tick - StartTick;
-                int growth = size - knowledge.WindowBytes - RecordedMatch.MarkBytes - marks[0].State!.Length;
+                long growth = size - knowledge.WindowBytes - RecordedMatch.MarkBytes - marks[0].StoredBytes;
+                long work = expanded - knowledge.WindowBytes - RecordedMatch.MarkBytes - marks[0].StateBytes;
                 int entries = inputs.Count + marks.Count - 1;
                 if (ticks <= 0 || growth <= 0 || entries <= 0) return null;
-                return Math.Min(ticks * RemainingBytes / growth, ticks * RemainingEntries / entries);
+                long estimate=Math.Min(checked(ticks*RemainingBytes)/growth,checked(ticks*RemainingEntries)/entries);
+                // ticks * expanded bytes can exceed Int64 for a long pause or a
+                // very late first input. Decimal is exact for this bounded product.
+                decimal workEstimate=decimal.Floor((decimal)ticks*RemainingExpanded/work);
+                return workEstimate>=estimate ? estimate : (long)workEstimate;
             }
         }
 
         internal bool NearLimit => RemainingEntries <= RidgeCapacity.Command.Orders || RemainingBytes < RecordedMatch.MarkBytes +
-            marks[0].State!.Length || ProjectedTicks <= 2L * interval;
+            marks[0].StoredBytes || RemainingExpanded < RecordedMatch.MarkBytes + marks[0].StateBytes ||
+            ProjectedTicks <= 2L * interval;
 
         internal MatchRecording(Duel match, int snapshotEvery, int fingerprintEvery, int? sourceSeed)
         {
@@ -327,11 +369,11 @@ namespace Crossing
             seed = prior.Seed;
             stagedAtStart = prior.StagedAtStart;
             knowledge=prior.Timeline.Knowledge.Fork();
-            size=knowledge.WindowBytes;
+            expanded=size=knowledge.WindowBytes;
             foreach (var item in prior.Inputs) Append(item, true);
             foreach (var mark in prior.Marks)
             {
-                if (!Reserve(RecordedMatch.MarkBytes + (mark.State?.Length ?? 0), true)) break;
+                if (!Reserve(RecordedMatch.MarkBytes + mark.StoredBytes, true, savings:mark.Savings)) break;
                 AppendMark(mark);
             }
             if (Error != null) throw new InvalidDataException(Error);
@@ -400,6 +442,12 @@ namespace Crossing
             return hash.ComputeHash(state);
         }
 
+        internal static byte[] Fingerprint(Stream state)
+        {
+            using var hash=CreateDigest();
+            return hash.ComputeHash(state);
+        }
+
         internal static byte[] Fingerprint(Duel game)
         {
             using var hash = CreateDigest();
@@ -409,18 +457,78 @@ namespace Crossing
             return hash.Hash!;
         }
 
+        // Stream full states through the canonical digest and a bounded
+        // checkpoint sink together. Small states use one page directly.
+        internal static MatchMark Checkpoint(Duel source,int applied)
+        {
+            using var hash=CreateDigest();
+            using var pages=new RecordedMatch.ArchiveBuffer();
+            using var output=new StateDigest(hash,pages);
+            source.WriteState(output);
+            hash.TransformFinalBlock(Array.Empty<byte>(),0,0);
+            var block=output.Complete();
+            if(block==null)
+            {
+                // A valid incompressible state still has an exact raw slot.
+                block=source.SaveState();
+                MatchStream.Check(Fingerprint(block).AsSpan().SequenceEqual(hash.Hash),
+                    "Checkpoint changed during capture.");
+            }
+            return new MatchMark(source.Tick,applied,hash.Hash!,block,checked((int)output.Length));
+        }
+
         private sealed class StateDigest : MatchOutput
         {
             private readonly SHA256 hash;
-            internal StateDigest(SHA256 hash) => this.hash = hash;
+            private readonly RecordedMatch.ArchiveBuffer? pages;
+            private byte[]? first;
+            private DeflateStream? encoder;
+            internal StateDigest(SHA256 hash,RecordedMatch.ArchiveBuffer? pages=null)
+            {
+                this.hash=hash;
+                this.pages=pages;
+                if(pages!=null) first=ArrayPool<byte>.Shared.Rent(RecordedMatch.ArchiveBuffer.PageSize);
+            }
             protected override void Append(byte[] buffer, int offset, int count, long nextLength)
             {
                 Duel.CheckStateSize(nextLength);
                 hash.TransformBlock(buffer, offset, count, buffer, offset);
+                if(pages==null) return;
+                if(nextLength<RecordedMatch.ArchiveBuffer.PageSize)
+                {
+                    buffer.AsSpan(offset,count).CopyTo(first.AsSpan((int)Length));
+                    return;
+                }
+                if(encoder==null)
+                {
+                    encoder=new DeflateStream(pages,CompressionLevel.Fastest,leaveOpen:true);
+                    if(Length>0) encoder.Write(first!,0,(int)Length);
+                }
+                encoder.Write(buffer,offset,count);
+            }
+            internal byte[]? Complete()
+            {
+                if(encoder==null) return first.AsSpan(0,(int)Length).ToArray();
+                encoder.Dispose();
+                encoder=null;
+                return pages!.Length<Length ? pages.Own() : null;
+            }
+            protected override void Dispose(bool disposing)
+            {
+                if(disposing)
+                {
+                    try { encoder?.Dispose(); }
+                    finally
+                    {
+                        if(first!=null) ArrayPool<byte>.Shared.Return(first,clearArray:true);
+                        first=null;
+                    }
+                }
+                base.Dispose(disposing);
             }
         }
 
-        private bool Reserve(int bytes, bool prior = false, bool entry = true)
+        private bool Reserve(int bytes, bool prior = false, int entries = 1, int savings = 0)
         {
             if (closed) return false;
             // Already sealed histories may use the last entry. Playing
@@ -428,14 +536,18 @@ namespace Crossing
             int spare = prior ? 0 : 1;
             bool payload = bytes > RecordedMatch.MaximumBytes - RecordedMatch.BodyBytes(seed)
                 - spare * RecordedMatch.MarkBytes - size;
-            if (payload || entry && inputs.Count + marks.Count >= RecordedMatch.MaximumEntries - spare)
+            long work=checked((long)bytes+savings);
+            payload |= work > RecordedMatch.ExpandedLimit - RecordedMatch.BodyBytes(seed)
+                - spare * RecordedMatch.MarkBytes - expanded;
+            if (payload || entries > RecordedMatch.MaximumEntries - spare - inputs.Count - marks.Count)
             {
                 string label = payload ? "byte" : "entry";
                 Error = $"Recording reached the archive {label} limit. Last sealed tick {LastSealedTick}, input {LastSealedInput}.";
                 Dispose();
                 return false;
             }
-            size += bytes;
+            expanded=checked(expanded+work);
+            size=checked(size+bytes);
             return true;
         }
 
@@ -500,7 +612,7 @@ namespace Crossing
             internal readonly ReadOnlyMemory<byte> Prefix,Middle,Suffix;
             internal int Length => Prefix.Length+Middle.Length+Suffix.Length;
 
-            internal DecisionParts(ArraySegment<MatchInput> source,int index,bool packed)
+            internal DecisionParts(MatchInputs source,int index,bool packed)
             {
                 var item=source[index];
                 var data=item.Data!;
@@ -553,7 +665,7 @@ namespace Crossing
             }
         }
 
-        private static byte[] Expand(ArraySegment<MatchInput> inputs,int index)
+        private static byte[] Expand(MatchInputs inputs,int index)
         {
             var parts=new DecisionParts(inputs,index,true);
             var state=new byte[parts.Length];
@@ -569,7 +681,7 @@ namespace Crossing
             private DecisionParts parts;
             private int position;
             internal DecisionReader() => record=new MatchStream(new BinaryReader(this));
-            internal void Load(Duel game,ArraySegment<MatchInput> inputs,int index,bool packed)
+            internal void Load(Duel game,MatchInputs inputs,int index,bool packed)
             {
                 record.ResetRecord();
                 parts=new DecisionParts(inputs,index,packed);
@@ -599,12 +711,15 @@ namespace Crossing
             public override void Write(byte[] bytes,int offset,int count) => throw new NotSupportedException();
         }
 
-        internal static MatchInput[] Snapshot(ArraySegment<MatchInput> source)
+        internal static MatchInputs Snapshot(MatchInputs source)
         {
-            var result=source.ToArray();
-            for(int i=0;i<result.Length;i++)
-                if(result[i].Origin==InputOrigin.Decision) result[i]=WithState(result[i],Expand(source,i));
-            return result;
+            var result=new MatchInputJournal();
+            for(int i=0;i<source.Length;i++)
+            {
+                var item=source[i];
+                result.Add(item.Origin==InputOrigin.Decision ? WithState(item,Expand(source,i)) : item);
+            }
+            return result.Prefix;
         }
 
         private void Append(MatchInput item,bool prior=false,ReadOnlySpan<byte> decision=default)
@@ -619,7 +734,6 @@ namespace Crossing
         internal void Order(int tick, int seat, Directive order, InputOrigin origin, bool accepted) =>
             Append(new MatchInput(tick, seat, order, origin, accepted));
 
-        private int published;
         internal void CompleteMarch(int start,ReadOnlySpan<Directive> planned)
         {
             if(closed || start==inputs.Count) return;
@@ -632,7 +746,7 @@ namespace Crossing
                 identical=actual.Action==Maneuver.March && actual.Unit==hint.Unit &&
                     actual.X==hint.X && actual.Y==hint.Y && !DirectiveCodec.Extended(actual);
             }
-            if(identical || !Reserve(MarchPlan.Size(planned.Length),entry:false)) return;
+            if(identical || !Reserve(MarchPlan.Size(planned.Length),entries:0)) return;
             AttachMarch(start,MarchPlan.Encode(count,planned));
         }
 
@@ -641,14 +755,14 @@ namespace Crossing
         internal void CompleteMarch(int start,byte[] bytes)
         {
             if(closed || inputs.Count-start!=new MarchPlan(bytes).Attempts ||
-               !Reserve(bytes.Length,entry:false)) return;
+               !Reserve(bytes.Length,entries:0)) return;
             AttachMarch(start,(byte[])bytes.Clone());
         }
 
         private void AttachMarch(int start,byte[] bytes)
         {
-            new MarchPlan(bytes).Check(inputs.Prefix.AsSpan(start));
-            inputs.Amend(start,WithState(inputs[start],bytes),published);
+            new MarchPlan(bytes).Check(inputs.Current.Slice(start));
+            inputs.Amend(start,WithState(inputs[start],bytes));
         }
 
         private bool CannotRecord(Exception error)
@@ -738,7 +852,7 @@ namespace Crossing
 
         private void AppendMark(MatchMark mark)
         {
-            if(mark.State!=null) checkpoints.Add(marks.Count);
+            if(mark.HasState) checkpoints.Add(marks.Count);
             marks.Add(mark);
         }
 
@@ -748,16 +862,16 @@ namespace Crossing
         {
             var index=new Journal<int>();
             for(int i=0;i<source.Length;++i)
-                if(source[i].State!=null) index.Add(i);
+                if(source[i].HasState) index.Add(i);
             return index.Prefix;
         }
 
         private void Mark(bool checkpoint)
         {
-            var state = checkpoint ? game.SaveState() : null;
-            var hash = state == null ? Fingerprint(game) : Fingerprint(state);
-            if (!Reserve(RecordedMatch.MarkBytes + (state?.Length ?? 0))) return;
-            AppendMark(new MatchMark(game.Tick, inputs.Count, hash, state));
+            var mark=checkpoint ? Checkpoint(game,inputs.Count) :
+                new MatchMark(game.Tick,inputs.Count,Fingerprint(game),null);
+            if (!Reserve(RecordedMatch.MarkBytes + mark.StoredBytes,savings:mark.Savings)) return;
+            AppendMark(mark);
             if(checkpoint) knowledge.Remember(marks.Count-1,game);
         }
 
@@ -772,7 +886,6 @@ namespace Crossing
 
         private MatchTimeline Prefix(int tick,int count,byte[]? hash=null)
         {
-            published=Math.Max(published,count);
             return new MatchTimeline(identity,inputs.Prefix.Slice(0,count),marks.Prefix,checkpoints.Prefix,
                 tick,game.StagedSource,
                 seed,game.Scale,knowledge,interval,frequency,packed:true,openingStaged:stagedAtStart,finalHash:hash);

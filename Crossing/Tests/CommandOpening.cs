@@ -7,6 +7,12 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Exercise actual alternatives. The moving shop needs a swept
+        // approach to public alloy on its bank. The paid civic plant needs
+        // room for a separate foundation. Neither is universal.
+        private static RidgeMap InvestmentGround(int seat,Side faction) =>
+            faction==Side.FarShore ? RidgeMap.Generate(seat==0 ? 25619 : 4) : RidgeMap.Generate(119,true);
+
         // Compare accepted commands and visible inputs. Only the rival's
         // private home assignment varies between each pair of fresh games.
         internal static void CommandOpening()
@@ -16,16 +22,18 @@ namespace Crossing
             {
                 bool fs = faction == Side.FarShore;
                 Side west = seat == 0 ? faction : fs ? Side.Custodians : Side.FarShore;
-                var board = RidgeMap.Generate(68231, seat == 1);
+                var ground = InvestmentGround(seat, faction);
                 int pairs = 0;
-                void Pair(int style, int funds, int expected, string? field = null, int value = 0)
+                void Pair(int style, int funds, int expected, string? field = null, int value = 0, RidgeMap? closed = null)
                 {
+                    var board = closed ?? ground;
                     var options = new List<(int, int)> {
                         (GridField("aiStyle"), style), (GridField("startAlloy"), funds)
                     };
                     if (field != null) options.Add((GridField(field), value));
                     var cfg = Preset(options.ToArray());
-                    string label = $"Seat {seat} {faction}, style {style}, {funds} alloy, {field} {value}";
+                    string label = $"Seat {seat} {faction}, {board.Code}, style {style}, {funds} alloy" +
+                        (field == null ? "" : $", {field} {value}");
                     (byte[] Input, Directive[] Orders) Decide(int deployment)
                     {
                         var d = Scenario.Open(Arena.Ridge, west, Side.FarShore, cfg, false, board, deployment);
@@ -34,6 +42,15 @@ namespace Crossing
                         Require(view.Own == faction && view.WorksFor(1-view.Seat).Phase == SitePhase.None &&
                             !view.Units.Any(c => c.Seat != seat), label + " leaked start");
                         var before = SeatPacket(view);
+                        if (closed != null)
+                        {
+                            // A fully funded shop without a usable premium berth
+                            // must refuse travel and still commission in place.
+                            Require(!CampusReport.TryDestination(view, 0, true, out _, out _) &&
+                                CampusReport.AnchorPreview(view).Length == 0, label + " expected only local anchoring");
+                            Require(!d.Apply(seat, new Directive(Maneuver.Found, 0, (int)WorksAction.TravelOrBuild)) &&
+                                before.SequenceEqual(SeatPacket(d.View(seat))), label + " unavailable move changed the opening");
+                        }
                         var sent = new List<Directive>();
                         var brain = Duel.TrialOpponent();
                         static bool Founding(Directive order) =>
@@ -109,7 +126,7 @@ namespace Crossing
                             var game = d.View(seat);
                             var hand = game.Units.First(c => c.Seat == seat && c.Kind == Hull.Worker);
                             int reach = board.Scale.Get("FS-Anchored").Width;
-                            var nearby = Enumerable.Range(RidgeLayout.SiteCount,board.DrySites-RidgeLayout.SiteCount)
+                            var nearby = Enumerable.Range(board.FoundingSites,board.DrySites-board.FoundingSites)
                                 .Where(i => {
                                     var p = board.Site(i);
                                     long u = goal.X-p.X, v = goal.Y-p.Y;
@@ -137,6 +154,7 @@ namespace Crossing
                 if (fs)
                 {
                     Pair(0, 500, 1);
+                    Pair(2, 500, 1, closed: RidgeMap.Generate(68231, seat == 1));
                     Pair(2, 500, 1, "worksPrime", RidgeConfig.Standard.WorksStock);
                 }
                 else Pair(2, 500, 1, "worksBuildPrice", 600);

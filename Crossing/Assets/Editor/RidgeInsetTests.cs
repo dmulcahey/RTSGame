@@ -16,6 +16,7 @@ namespace Crossing.Editor
 
         public static void Verify()
         {
+            SearchAreas();
             SurveyReading();
             TidalArms();
             var hud=new FieldHud { LayoutOnly=true };
@@ -93,6 +94,59 @@ namespace Crossing.Editor
             Check(old.Overlaps(DuelDesk.OrdersCard) && candidate.width>0 &&
                 !candidate.Overlaps(DuelDesk.OrdersCard) && !candidate.Overlaps(actionsBar) &&
                 !candidate.Overlaps(projects),"expanded map obscured orders or research");
+        }
+
+        // Public geological hints must survive a small chart without becoming
+        // resource pins. Revisit with TryProspect or the compact symbol.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void SearchAreas()
+        {
+            var map=RidgeMap.Reference;
+            var chart=new Rect(20,80,205,84);
+            var left=new DuelView { Layout=map,Seat=0,Config=RidgeConfig.Standard }.PairedView();
+            var right=new DuelView { Layout=map,Seat=1,Config=RidgeConfig.Standard }.PairedView();
+            var dates=new int[map.SiteTotal];
+            Array.Fill(dates,-1);
+            var empty=new int[map.SiteTotal];
+            var unknown=new int[map.SiteTotal];
+            Array.Fill(unknown,-1);
+            left.Remaining=empty;
+            right.Remaining=unknown;
+            int count=0;
+            for(int i=0;i<map.SiteTotal;i++)
+            {
+                if(!left.TryProspect(i,out var area))
+                {
+                    Check(!DuelDesk.InsetProspect(left,i,chart,out _),"private home or inactive search mark");
+                    continue;
+                }
+                var point=DuelDesk.InsetPoint(map,chart,area.X,area.Y);
+                Check(DuelDesk.InsetProspect(left,i,chart,out var a) && a==point &&
+                    DuelDesk.InsetProspect(right,i,chart,out var b) && b==point,
+                    "undiscovered quantity or exact deposit displaced a search area");
+                dates[i]=0;
+                left.SurveyTicks=dates;
+                Check(!DuelDesk.InsetProspect(left,i,chart,out _) &&
+                    DuelDesk.InsetProspect(right,i,chart,out _),"discovery leaked or left a stale prospect");
+                count++;
+            }
+            Check(count>0 && !DuelDesk.InsetProspect(right,-1,chart,out _) &&
+                !DuelDesk.InsetProspect(right,map.SiteTotal,chart,out _),"missing or invalid prospect");
+            foreach(float scale in new[]{.6f,1f,1.2f,2.4f})
+            {
+                var pixels=new Rect(chart.min*scale,chart.size*scale);
+                foreach(var point in new[]{chart.min,chart.center,chart.max})
+                {
+                    var dot=DuelDesk.ProspectDots(pixels,point,scale);
+                    Check(dot.height>=1 && dot.width==5*dot.height && dot.height<=2*scale &&
+                        dot.x>=pixels.x && dot.xMax<=pixels.xMax && dot.y>=pixels.y && dot.yMax<=pixels.yMax,
+                        "compact dots merged, obscured the chart or escaped a clipped edge");
+                }
+            }
+            Check(DuelDesk.ProspectDots(new Rect(0,0,4,1),chart.center,1)==default,
+                "painted a mark outside a collapsed chart");
         }
 
         // One ordinary roll and its production chart. A road stroke across

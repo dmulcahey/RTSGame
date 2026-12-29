@@ -142,8 +142,9 @@ namespace Crossing
                 catch (InvalidDataException) { return; }
                 throw new InvalidOperationException("Malformed patrol rules admitted");
             }
-            Reject(version, 15);
-            Reject(count, 295);
+            Reject(version, RidgeConfig.Version - 1);
+            Reject(count, GridField("shotRevealTicks")); // Complete prior width, even under the current header.
+            Reject(count, RidgeConfig.Count - 1);
             Reject(count + (reaction + 1) * sizeof(int), 16);
             Order(d, 0, Maneuver.Step, 0);
             d.Think(1);

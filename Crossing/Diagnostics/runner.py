@@ -14,6 +14,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
 import isolation
+sys.path.append(str(Path(__file__).resolve().parents[1] / "Tools"))
+import watch_stops as stops
+
+
+def survey_stamp(case):
+    """Probe records the full production blueprint. The folded label alone can collide."""
+    board = case.get("board")
+    prefix, _, stamp = board.rpartition(",") if isinstance(board, str) else ("", "", "")
+    if not prefix:
+        raise ValueError("Missing stamped survey blueprint")
+    if stops.survey_code(stamp) != case.get("code"):
+        raise ValueError("Inconsistent survey blueprint and label")
+    return stamp
 
 
 def identity(worker):

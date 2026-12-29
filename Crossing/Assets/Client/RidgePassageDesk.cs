@@ -15,7 +15,7 @@ namespace Crossing
         private static string PassageName(RidgeMap map,int span) => map.FreePlacement && span>=2 ?
             $"Field {span-1}" : span switch
         {
-            0=>"Main", 1=>"Bypass", 2=>"Middle",
+            0=>"Main", RidgeMap.Upstream=>"Upstream", 2=>"Middle",
             RidgeMap.SouthSite=>"South",
             RidgeMap.NorthSite=>"North", _=>"Crossing"
         };
@@ -176,13 +176,13 @@ namespace Crossing
                 int i=(crossing+j)%v.Passages.Length;
                 if ((PlacingBridge && i==crossing) || ((RidgeMap.IsOuter(i) || v.Layout.FreePlacement && NewSpan(i)) && !v.Passages[i].Built &&
                     v.Passages[i].Builder==0 && PlannedEngineer(i)==0)) continue;
-                var anchor=RidgeField.SpanPoint(v.Layout,RidgeLayout.OriginX,GuideBridgeY(v,i));
+                var anchor=RidgeField.SpanPoint(v.Layout,i,v.Layout.SpanX(i),GuideBridgeY(v,i));
                 if (!ui.Project(scene.Lens,anchor,out var point)) continue;
                 var p=v.Passages[i];
                 Color tint=!p.Seen ? Quiet : p.Warning>0 ? Coral : p.Open ? Mint : Amber;
                 string status=PlannedEngineer(i)!=0 ? " plan" : p.Builder>0 ? " work" : !p.Seen ? " ?" :
                     p.Warning>0 ? " !" : !p.Open ? " gap" : "";
-                int width=v.Layout.FreePlacement && RidgeMap.IsOuter(i) ? 108 : 86;
+                int width=i==RidgeMap.Upstream || v.Layout.FreePlacement && RidgeMap.IsOuter(i) ? 108 : 86;
                 RidgeTag(spanTags,i,point,6,PassageName(v.Layout,i)+status,width,tint,true,i==crossing);
             }
         }
@@ -218,7 +218,7 @@ namespace Crossing
                 damaged ? "Bridge damaged" : "";
             CommandTab(CommandTool.Crossings,Shortcut(RidgeKey.Crossings),"Crossings",ToggleCrossings,crossingsOpen,title,title.Length>0);
             if (choices==null) return;
-            int span=crossing,centre=RidgeLayout.OriginX,y=ReportedBridgeY(v,span);
+            int span=crossing,centre=v.Layout.SpanX(span),y=ReportedBridgeY(v,span);
             var p=v.Passages[span];
             var permit=PanelPermit(v,span);
             bool fresh=permit.FieldDeck,target=RidgeBridgePermit.Target(v,span);
@@ -295,6 +295,7 @@ namespace Crossing
             else RosterLine(top+27,p.Builder>0 ? "Opposing crew building at the crossing." :
                 planned!=0 ? $"{BridgeBuilderName(v,planned)} assigned in your plan." :
                 p.Warning>0 ? "Direct orders may enter this failing span." :
+                span==RidgeMap.Upstream && p.Warning==0 && !p.Open ? UpstreamSurvey(v.Layout) :
                 p.Open ? $"At zero HP the evacuation window is {JobTime(v.Config.CollapseTicks)}." :
                 limited ? "Check the other permits for a repair or another site." :
                 "Alloy is reserved on dispatch and spent when work begins.",Quiet);

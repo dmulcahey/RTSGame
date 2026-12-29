@@ -156,7 +156,8 @@ namespace Crossing
             int dir=bank==0?1:-1, other=1-bank;
             int scout=d.SpanFixture(bank,Hull.Scout,0,-dir*6000);
             int rival=d.SpanFixture(other,Hull.Worker,0,dir*7001);
-            int row=d.View(bank).Layout.MainY;
+            var map=d.View(bank).Layout;
+            int row=map.SpanY(0),centre=map.SpanX(0);
             void Check(bool active,int expected,bool seen)
             {
                 var report=ShelterPacket(d,bank);
@@ -173,7 +174,7 @@ namespace Crossing
                 "Foreign scout report accepted");
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.Service);
             Check(true,13000,false);
-            d.SetObserverFixture(rival,(OriginX+dir*7000,row));
+            d.SetObserverFixture(rival,(centre+dir*7000,row));
             Check(true,13000,true);
             var peer=ShelterPacket(d,other);
             Require(RidgeAdvance.Sight(peer,peer.Units.Single(c=>c.Id==scout))==0 &&
@@ -182,7 +183,7 @@ namespace Crossing
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.StandDown);
             Check(false,10000,false);
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.Service);
-            March(d,bank,scout,(OriginX-dir*8000,row));
+            March(d,bank,scout,(centre-dir*8000,row));
             Check(false,10000,false);
             Order(d,bank,Maneuver.Stop,scout);
             Order(d,bank,Maneuver.Operate,scout,(int)FieldOp.Service);
@@ -328,7 +329,8 @@ namespace Crossing
             int enemy=d.SpanFixture(1-bank,Hull.Heavy,0,direction*6000);
             int fitter=d.SpanFixture(bank,Hull.Worker,0,-direction*RidgeMap.ApproachOffset);
             int load=d.SpanFixture(bank,Hull.Worker,0,-direction*17000,0,true);
-            var goal=(OriginX+direction*20000,map.MainY);
+            var home=map.BridgeAnchor(0,bank);
+            var goal=(home.X+direction*7500,home.Y);
             Order(d,bank,Maneuver.Escort,guard,load);
             March(d,bank,load,goal);
             Order(d,bank,Maneuver.Attack,gun,enemy);
@@ -349,17 +351,31 @@ namespace Crossing
             Advance(d,warning.Passages[0].Warning-1);
             Order(d,bank,Maneuver.Gather,load,HomeNode(warning.HomePad));
             int guardCross=0,loadCross=0,arrival=0,stalls=0;
-            int budget=400000*Duel.Rate/cfg.Speed(Hull.Worker,warning.Own);
-            for(int tick=0;tick<budget;tick++)
+            const int remote=RidgeMap.Upstream;
+            bool OnDeck(int x,int y,int span) => Math.Abs(x-map.SpanX(span))<1000 &&
+                Math.Abs(y-map.SpanY(span))<=(span==remote ? map.UpstreamDeck.HalfWidth : map.LaneClearance(span));
+            int Approach(int side)
+            {
+                var far=map.BridgeAnchor(remote,side);
+                var near=map.BridgeAnchor(0,side);
+                return Math.Abs(far.X-near.X)+Math.Abs(far.Y-near.Y);
+            }
+            // Keep the original local work allowance. Add travel to the
+            // surveyed crossing and back only for the closed-span leg.
+            int speed=cfg.Speed(Hull.Worker,warning.Own);
+            int budget=400000*Duel.Rate/speed;
+            long detour=Approach(0)+Approach(1)+2L*map.SpanHalfLength(remote);
+            long outbound=budget+detour*Duel.Rate/speed;
+            for(int tick=0;tick<outbound;tick++)
             {
                 d.Step();
                 var p=d.CrewStepSample(load,guard);
                 Require((p.Cargo==7 ? p.Stock==cfg.StartAlloy : p.Cargo==0 && p.Stock==cfg.StartAlloy+7)
                     && p.Escort==load && p.Free && p.InSight,$"Load or screen lost {d.Tick} {p}");
                 if(p.Status==Standby.Stalled) stalls++;
-                if(loadCross==0 && Math.Abs(p.X-OriginX)<1000 && Math.Abs(p.Y-map.BypassY)<=LaneHalfWidth)
+                if(loadCross==0 && OnDeck(p.X,p.Y,remote))
                     loadCross=d.Tick;
-                if(guardCross==0 && Math.Abs(p.GX-OriginX)<1000 && Math.Abs(p.GY-map.BypassY)<=LaneHalfWidth)
+                if(guardCross==0 && OnDeck(p.GX,p.GY,remote))
                     guardCross=d.Tick;
                 long dx=p.GX-p.X,dy=p.GY-p.Y;
                 if(p.Cargo==0 && dx*dx+dy*dy<=(long)cfg.EscortGap*cfg.EscortGap)
@@ -400,9 +416,9 @@ namespace Crossing
             {
                 d.Step();
                 var carrier=d.PassageLocation(load);
-                if(!main && Math.Abs(carrier.X-OriginX)<1000)
+                if(!main && Math.Abs(carrier.X-map.SpanX(0))<1000)
                 {
-                    Require(Math.Abs(carrier.Y-map.MainY)<=LaneHalfWidth &&
+                    Require(OnDeck(carrier.X,carrier.Y,0) &&
                         Actor(d,bank,load).AmmoPack==cfg.Magazine,"No pack over the repaired bridge");
                     main=true;
                 }
@@ -443,7 +459,7 @@ namespace Crossing
                 guns[seat]=d.SpanFixture(seat,Hull.Heavy,0,sign*4000);
                 hands[seat]=d.SpanFixture(seat,Hull.Worker,0,sign*5800);
                 d.StageRain(guns[seat],survive?shot+1:shot);
-                Order(d,seat,Maneuver.Face,guns[seat],OriginX,board.MainY);
+                Order(d,seat,Maneuver.Face,guns[seat],board.SpanX(0),board.SpanY(0));
                 Order(d,seat,Maneuver.Stance,guns[seat],(int)FirePolicy.ArmedOnly);
                 Order(d,seat,Maneuver.Repair,hands[seat],guns[seat]);
             }

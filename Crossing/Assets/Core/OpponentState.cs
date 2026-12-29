@@ -44,16 +44,18 @@ namespace Crossing
                 return;
             }
             if (stream.Reading) opponent = new RidgeOpponent();
-            opponent!.Transfer(stream,layout.ResourceSlots);
+            opponent!.Transfer(stream,layout.ResourceSlots,layout.ActivePads);
             if (stream.Reading) opponents[seat] = opponent;
         }
 
         private sealed partial class RidgeOpponent
         {
-            internal void Transfer(MatchStream stream,int resourceSlots)
+            internal void Transfer(MatchStream stream,int resourceSlots,int activePads)
             {
-                stream.Fixed(inspected);
-                stream.Fixed(lastOccupied);
+                // A larger storage ceiling must not change the recorded
+                // scout memory or replay identity of a smaller survey.
+                for(int i=0;i<activePads;i++) stream.Field(ref inspected[i]);
+                for(int i=0;i<activePads;i++) stream.Field(ref lastOccupied[i]);
                 for(int i=0;i<resourceSlots;i++) stream.Field(ref exhausted[i]);
                 stream.Field(ref advancing);
                 stream.Field(ref bayMarch.Host);

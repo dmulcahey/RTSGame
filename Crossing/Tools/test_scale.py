@@ -112,6 +112,17 @@ class RosterStorage(unittest.TestCase):
         # Resolve the count at the namespace root. An unqualified type
         # name can bind to a member, parameter or alias at the use site.
         surface_size = 'global::Crossing.RidgeSurfaceSearch.Spokes'
+        sector_count = 'global::Crossing.ForestCue.Sectors'
+
+        def fixed_sectors(source, caller):
+            # Three eight-way passive roses and one sixteen-way active
+            # return. Revisit the 40-int stack row if the encoding changes.
+            return (caller == 'RidgeRules.cs' and
+                    len(re.findall(r'\b(?:class|struct|interface|enum|record)\s+@?ForestCue\b', source)) == 1 and
+                    re.search(r'\benum\s+ForestCueKind\s*:\s*byte\s*\{\s*Engine\s*,\s*Cutting\s*,\s*Scan\s*,\s*Return\s*\}'
+                              r'\s*public\s+readonly\s+struct\s+ForestCue\s*\{', source) and
+                    'privateconstintCoarse=8,Fine=Coarse*2,Focus=(int)ForestCueKind.Return*Coarse;'
+                    'internalconstintSectors=Focus+Fine;' in ''.join(source.split()))
 
         def fixed_surface(source, start, caller):
             if caller != 'RidgeFiring.cs':
@@ -120,7 +131,10 @@ class RosterStorage(unittest.TestCase):
             owners = re.findall(r'\b(?:class|struct|interface|enum|record)\s+@?RidgeSurfaceSearch\b', source)
             field = re.search(r'\binternal\s+ref\s+struct\s+RidgeSurfaceSearch\s*\{\s*'
                               r'internal\s+const\s+int\s+Spokes\s*=\s*([0-9]+)\s*;', source)
-            block = re.search(r'\bprivate\s+void\s+ApproachSurface\s*\([^{};]*\)\s*\{([^{}#]*)\Z', source[:start])
+            # A completed path guard can precede the allocation. An open
+            # nested scope, a loop or a second stack allocation cannot.
+            block = re.search(r'\bprivate\s+void\s+ApproachSurface\s*\([^{};]*\)\s*\{'
+                              r'((?:[^{}#]|\{[^{}#]*\})*)\Z', source[:start])
             return (len(owners) == 1 and field and 0 < int(field[1]) <= 16 and block and
                     not re.search(r'\b(?:for|foreach|while|do|stackalloc)\b', block[1]))
 
@@ -154,8 +168,15 @@ class RosterStorage(unittest.TestCase):
                         'const int Width=PublicationWidth;' in source and
                         'const int PublicationWidth=sizeof(ulong)*8;' in source):
                     continue
+                # One fixed entry per participant or layout pad. Neither
+                # bound depends on a match's live actors or site allowance.
+                if (kind, count) in {('long', 'RidgeCapacity.Participants'),
+                                      ('bool', 'RidgeLayout.PadCount')}:
+                    continue
                 # All possible byte keys, one byte per entry.
                 if kind in {'bool', 'byte'} and count == 'byte.MaxValue+1':
+                    continue
+                if kind == 'int' and count == sector_count and fixed_sectors(source, caller):
                     continue
                 if kind == 'int' and count == 'Battlefield.SharedDestination.Recent' and fixed_starts(owner):
                     continue
@@ -173,6 +194,9 @@ class RosterStorage(unittest.TestCase):
                        'int[seats]', 'int[v.SeatCount]', 'int[game.SeatCount*hulls*2]', 'int[game.SeatCount*units.Count*2]', 'GridLoad[Math.Min(units.Count,RidgeCapacity.Sites)]'):
             self.assertTrue(list(unsafe('stackalloc ' + sample)))
         self.assertEqual([],list(unsafe('stackalloc int[RidgeCapacity.Participants]')))
+        for kind, count in [('long', 'RidgeCapacity.Participants'), ('bool', 'RidgeLayout.PadCount')]:
+            self.assertEqual([], list(unsafe(f'stackalloc {kind}[{count}]')))
+            self.assertTrue(list(unsafe(f'stackalloc {kind}[{count}*actors.Length]')))
         for kind in ('byte', 'bool'):
             self.assertEqual([], list(unsafe(f'stackalloc {kind}[byte.MaxValue + 1]')))
             self.assertTrue(list(unsafe(f'stackalloc {kind}[byte.MaxValue + count]')))
@@ -192,6 +216,16 @@ class RosterStorage(unittest.TestCase):
             self.assertEqual([], list(unsafe(field + method + valid)), valid)
         # Exercise the real allocation, including both ways to redirect
         # its original unqualified count to a roster-sized expression.
+        cue = (core/'RidgeRules.cs').read_text()
+        self.assertEqual(1, code(cue).count(sector_count))
+        self.assertFalse(list(unsafe(cue, caller='RidgeRules.cs')))
+        for malformed in (cue.replace('Coarse=8', 'Coarse=80'), cue.replace('Scan, Return', 'Scan, Other, Return'),
+                          cue.replace(sector_count, 'ForestCue.Sectors'), cue.replace(sector_count, 'units.Count')):
+            self.assertNotEqual(cue, malformed)
+            self.assertTrue(list(unsafe(malformed, caller='RidgeRules.cs')))
+        self.assertTrue(list(unsafe(cue, caller='Other.cs')))
+        self.assertFalse(list(unsafe(field + method + 'if(test){return;}' + ray)))
+        self.assertTrue(list(unsafe(field + method + 'while(more){step();}' + ray)))
         actual = (core/'RidgeFiring.cs').read_text()
         self.assertEqual(1, code(actual).count(surface_size))
         decoy = 'namespace Auxiliary { ' + field + ' }\n'
@@ -467,10 +501,9 @@ class ScaleEdits(unittest.TestCase):
 
     def test_opening_and_direct_capacity_bindings(self):
         current = self.doc["capacity"]
-        # A founding leader, five workers and three guards fit exactly.
         # The smallest complete profile must not inherit a larger order floor.
-        opening = 1 + 5 + 3
         _, bounds, _ = limits.inspect(self.root, current)
+        opening = bounds["openingMobiles"]
         budget = opening * bounds["ordersPerActor"]
         small = dict(current, mobile=opening, initialMobile=opening, command=dict(orders=budget))
         limits.inspect(self.root, small)
@@ -493,6 +526,16 @@ class ScaleEdits(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "wreck count"):
                         limits.inspect(self.root, current)
         rules.write_text(source)
+        grid = self.root / "Crossing/Assets/Core/RidgeGrid.cs"
+        source = grid.read_text()
+        for read in ("rows.Count>RidgeEconomy.WreckLimit", "visible.Length>RidgeEconomy.WreckLimit",
+                     "io.Count(layer?.Centres.Length??0,RidgeEconomy.WreckLimit)"):
+            with self.subTest(wreck_projection=read):
+                self.assertEqual(source.count(read), 1)
+                grid.write_text(source.replace(read, read.replace("WreckLimit", "WreckLimit - 1")))
+                with self.assertRaisesRegex(ValueError, "RidgeGrid"):
+                    limits.inspect(self.root, current)
+        grid.write_text(source)
         path = self.root / "Crossing/Assets/Core/RidgeCapacity.cs"
         original = path.read_text()
         for field in ("Mobile", "RenderApertures", "SaveOrders", "WireMobile"):
@@ -591,14 +634,18 @@ class ScaleEdits(unittest.TestCase):
 
     def test_active_scale_overlay(self):
         out = self.root / "profile"
-        active_scale.overlay(out, 2000, 4000)
+        _, bounds, _ = limits.inspect(self.root, self.doc["capacity"])
+        installed = max(self.doc["capacity"]["mobile"], self.doc["capacity"]["render"]["mobile"])
+        mobile = installed + 1
+        orders = mobile * bounds["ordersPerActor"]
+        active_scale.overlay(out, mobile, orders)
         rows = json.loads((out / "overlay.json").read_bytes())
         name = str(self.path.relative_to(self.root))
         self.assertEqual(set(rows), {name, scale.STORAGE})
         doc = scale.decode((out / name).read_bytes())
         cap = doc["capacity"]
         self.assertEqual((cap["mobile"], cap["command"]["orders"], cap["save"]["orders"],
-                          cap["wire"]["orders"]), (2000, 4000, 4000, 4001))
+                          cap["wire"]["orders"]), (mobile, orders, orders, orders + 1))
         self.assertTrue(cap["headlessTrial"])
         self.assertEqual(cap["initialMobile"], self.doc["capacity"]["initialMobile"])
         self.assertEqual(cap["render"], self.doc["capacity"]["render"])
@@ -610,28 +657,29 @@ class ScaleEdits(unittest.TestCase):
             self.assertEqual(row, dict(file=key, before=scale.digest(self.before[self.root / key]),
                                        after=scale.digest(expected[key])))
             self.assertEqual((out / key).read_bytes(), expected[key])
-        for mobile, orders in ((500, 1000), (2000, 3999), (2000, 65535)):
+        for count, budget in ((installed, orders), (mobile, orders - 1), (mobile, 65535)):
             with self.assertRaises(ValueError):
-                active_scale.qualification(self.before[self.path], mobile, orders)
+                active_scale.qualification(self.before[self.path], count, budget)
         with self.assertRaises(ValueError):
-            active_scale.qualification(scale.encode(doc), 5000, 10000)
+            active_scale.qualification(scale.encode(doc), mobile + 1, orders + bounds["ordersPerActor"])
         del cap["headlessTrial"]
         with self.assertRaises(ValueError):
             scale.decode(scale.encode(doc))
         with self.assertRaises(ValueError):
-            active_scale.overlay(out, 2000, 4000)
+            active_scale.overlay(out, mobile, orders)
         self.assertEqual(self.before, self.contents())
 
     def test_incompatible_capacity_rejected_before_publication(self):
         roster = self.doc["capacity"]["mobile"]
+        sites = self.doc["capacity"]["sites"]
         budget = self.doc["capacity"]["command"]["orders"]
         for group, key, value in (("command", "orders", budget-1), ("command", "orders", budget+1),
                                   ("save", "orders", budget-1), ("save", "orders", 65536), ("save", "mobile", roster-1),
-                                  ("save", "sites", 63), ("save", "remembered", 254),
+                                  ("save", "sites", sites-1), ("save", "remembered", 254),
                                   ("wire", "orders", budget), ("wire", "orders", 65536), ("wire", "mobile", roster-1),
-                                  ("wire", "sites", 63), ("wire", "remembered", 254),
+                                  ("wire", "sites", sites-1), ("wire", "remembered", 254),
                                   ("wire", "remembered", 256), ("render", "mobile", roster-1),
-                                  ("render", "sites", 63), ("render", "remembered", 254),
+                                  ("render", "sites", sites-1), ("render", "remembered", 254),
                                   ("render", "apertures", roster-1), ("render", "apertures", self.doc["capacity"]["render"]["apertures"]-1),
                                   ("render", "apertures", 65536), ("render", "drawBatch", 0),
                                   ("render", "drawBatch", True)):
@@ -643,22 +691,33 @@ class ScaleEdits(unittest.TestCase):
 
     def test_constrained_capacity_with_distinct_reader_limits(self):
         cap = self.doc["capacity"]
-        cap.update(initialMobile=80, mobile=80, sites=45)
-        cap["command"].update(orders=160)
-        cap["save"].update(mobile=110, sites=50, orders=180)
-        cap["wire"].update(mobile=120, sites=60, orders=200)
-        cap["render"].update(mobile=90, sites=48, apertures=161, drawBatch=32)
+        _, bounds, _ = limits.inspect(self.root, cap)
+        # The compiled catalogue must admit the standard site rule before
+        # Resolve can select a smaller match. Fill the default eight-seat
+        # contact budget exactly, with independent room in each reader.
+        sites, initial = bounds["initialSites"], 80
+        paired, seats = bounds["players"], bounds["participants"]
+        mobile = (seats * (initial + sites) + paired - 1) // paired - sites
+        orders = mobile * bounds["ordersPerActor"]
+        apertures = paired * mobile + 1
+        cap.update(initialMobile=initial, mobile=mobile, sites=sites)
+        cap["command"].update(orders=orders)
+        cap["save"].update(mobile=mobile+30, sites=sites+5, orders=orders+20)
+        cap["wire"].update(mobile=mobile+40, sites=sites+15, orders=orders+40)
+        cap["render"].update(mobile=mobile+10, sites=sites+3, apertures=apertures, drawBatch=32)
+        with self.assertRaisesRegex(ValueError, "site limit"):
+            limits.inspect(self.root, dict(cap, sites=sites-1))
         self.path.write_bytes(scale.encode(self.doc))
         self.invoke("generate", "--apply")
         self.invoke("check")
         stored = (self.root / scale.STORAGE).read_text()
-        for field, value in (("Mobile", 80), ("Sites", 45), ("CommandOrders", 160),
-                             ("SaveMobile", 110), ("SaveSites", 50), ("SaveOrders", 180),
-                             ("WireMobile", 120), ("WireSites", 60), ("WireOrders", 200),
-                             ("RenderMobile", 90), ("RenderSites", 48),
-                             ("RenderApertures", 161), ("RenderDrawBatch", 32)):
+        for field, value in (("Mobile", mobile), ("Sites", sites), ("CommandOrders", orders),
+                             ("SaveMobile", mobile+30), ("SaveSites", sites+5), ("SaveOrders", orders+20),
+                             ("WireMobile", mobile+40), ("WireSites", sites+15), ("WireOrders", orders+40),
+                             ("RenderMobile", mobile+10), ("RenderSites", sites+3),
+                             ("RenderApertures", apertures), ("RenderDrawBatch", 32)):
             self.assertIn(f"int {field} = {value};", stored)
-        self.assertIn("RIDGE_APERTURES 161\n", (self.root / scale.APERTURES).read_text())
+        self.assertIn(f"RIDGE_APERTURES {apertures}\n", (self.root / scale.APERTURES).read_text())
 
     def test_local_station_is_sparse_and_cosmetic(self):
         original = json.loads(self.invoke("atlas"))

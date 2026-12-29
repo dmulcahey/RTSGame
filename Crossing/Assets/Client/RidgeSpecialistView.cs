@@ -251,7 +251,7 @@ namespace Crossing
         internal static float Heading(Contact u) => u.Heading * .1f;
 
         private static Hull Product(Contact u) =>
-            u.Health > 0 && u.BuildTicks == 0 && u.Bay <= RidgeSite.ExitCount && RidgeFabrication.Started(u) &&
+            u.Health > 0 && u.BuildTicks == 0 && RidgeFabrication.Started(u) &&
             u.Fabricated <= RidgeFabrication.Complete ? RidgeFabrication.Product(u.Kind) : default;
 
         // The shroud and pointer share the same fitted envelopes. Never

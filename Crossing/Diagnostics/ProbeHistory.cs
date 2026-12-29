@@ -153,7 +153,7 @@ namespace Crossing
                 byte[] state = item.Data!;
                 packed.Writer.Write(state);
                 packed.Entries.Add((scanned, state.Length));
-                inputs[scanned] = new MatchInput(item.Tick, item.Seat, item.Order, item.Origin, item.Accepted);
+                inputs.Amend(scanned,new MatchInput(item.Tick,item.Seat,item.Order,item.Origin,item.Accepted));
             }
         }
 
@@ -171,7 +171,7 @@ namespace Crossing
                 var item = inputs[index];
                 var state = new byte[length];
                 reader.ReadExactly(state);
-                inputs[index] = new MatchInput(item.Tick, item.Seat, item.Order, item.Origin, item.Accepted, state);
+                inputs.Amend(index,new MatchInput(item.Tick,item.Seat,item.Order,item.Origin,item.Accepted,state));
             }
             if (reader.ReadByte() != -1) throw new InvalidDataException("Unexpected diagnostic fixture data.");
             packed.Bytes.Dispose();
@@ -182,10 +182,10 @@ namespace Crossing
         // earlier fixture payloads and any edits later in the same tick.
         internal RecordedMatch ProbeCheckpoint()
         {
-            var mark = marks.Prefix.Last(m => m.State != null);
-            var opening = new MatchMark(mark.Tick, 0, mark.Hash, mark.State);
-            return new RecordedMatch(Array.Empty<MatchInput>(), new[] { opening }, interval, frequency, seed,
-                stagedAtStart || inputs.Prefix.Slice(0,mark.Applied).Any(i => i.Origin == InputOrigin.Fixture),
+            var mark = marks.Prefix.Last(m => m.HasState);
+            var opening = mark.Rebase(mark.Applied);
+            return new RecordedMatch(default(MatchInputs), new[] { opening }, interval, frequency, seed,
+                stagedAtStart || inputs.Current.Slice(0,mark.Applied).Any(i => i.Origin == InputOrigin.Fixture),
                 scale:game.Scale);
         }
 
@@ -199,7 +199,7 @@ namespace Crossing
             // Step has already emitted any scheduled hash/snapshot of the
             // injected post-state. Check it immediately AFTER the fixture.
             if (last.Tick == game.Tick && Error == null)
-                marks[marks.Count - 1] = new MatchMark(last.Tick, InputCount, last.Hash, last.State);
+                marks[marks.Count - 1] = new MatchMark(last.Tick,InputCount,last.Hash,last.Block,last.StateBytes);
         }
     }
 }

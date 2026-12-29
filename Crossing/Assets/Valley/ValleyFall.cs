@@ -34,10 +34,14 @@ namespace Crossing
             internal readonly Quaternion Rotation;
             internal readonly float Width, Length, Duration;
             internal readonly bool FieldShoes;
-            private readonly float drop, time, cosine, sine;
+            private readonly float drop, time, cosine, sine, cart;
+            // The sloping centre retains the original five independently
+            // movable panels. Fixed approaches start at their outside edges.
+            internal readonly float Extension;
             internal Vector3 Scale => new(Length, 1, Width);
 
-            private Deck(Vector3 origin, float width, bool fieldShoes, int delta)
+            private Deck(Vector3 origin, float width, bool fieldShoes, int delta,
+                float rise=0, float extension=0)
             {
                 Origin = origin;
                 Width = width;
@@ -47,10 +51,22 @@ namespace Crossing
                 cosine = 1 / stretch;
                 sine = slope * cosine;
                 Length = fieldShoes ? stretch * (RidgeMap.ThirdHalf * .001f / ValleyCollapse.HalfSteel) : 1;
+                Extension = extension;
+                cart = fieldShoes ? ValleyWorks.SillCentre :
+                    (RidgeMap.ThirdHalf + RidgeLayout.Bank - RidgeLayout.Clearance) * .0005f;
                 // Ground Y increases southward. A positive yaw carries
                 // local +X towards Unity -Z, the same direction.
                 float half = .5f * Mathf.Atan(slope);
                 Rotation = new Quaternion(0, Mathf.Sin(half), 0, Mathf.Cos(half));
+                if (extension>0)
+                {
+                    // Only the centre panels tilt. Their projected run stays
+                    // exactly four metres, including the missing middle leaf.
+                    half = .5f * Mathf.Atan(rise);
+                    Rotation = new Quaternion(0, 0, Mathf.Sin(half), Mathf.Cos(half));
+                    Length = Mathf.Sqrt(1 + rise * rise);
+                    cart = extension + ValleyCollapse.HalfSteel - RidgeLayout.Clearance * .001f;
+                }
                 // Stretch time by the square root of the drop ratio so
                 // an upper shelf does not increase apparent gravity.
                 drop = (origin.y - Water) / -Water;
@@ -69,7 +85,17 @@ namespace Crossing
                 bool field = map.FreePlacement && span >= 2;
                 int west = proposal ? site.Y : map.SpanNearY(span);
                 int east = !field ? west : proposal ? site.FarY : map.SpanFarY(span);
-                Vector3 origin = RidgeField.SpanPoint(map, RidgeLayout.OriginX, west);
+                int x = map.SpanX(span);
+                Vector3 origin = RidgeField.SpanPoint(map,span,x,west);
+                if (span == RidgeMap.Upstream)
+                {
+                    var bridge = map.UpstreamDeck;
+                    float overhang = map.SpanHalfLength(span)*.001f - ValleyCollapse.HalfSteel;
+                    if (overhang<=0 || bridge.Y!=bridge.TY || bridge.TX<=bridge.X || bridge.HalfWidth<=0)
+                        throw new System.InvalidOperationException("Invalid upstream bridge seats.");
+                    float rise = (bridge.EndHeight-bridge.StartHeight)/(float)(bridge.TX-bridge.X);
+                    return new Deck(origin,bridge.HalfWidth*.001f/ValleyWorks.SourceLane,false,0,rise,overhang);
+                }
                 // Odd-millimetre end pairs have a half-millimetre midpoint.
                 origin.z -= (east - west) * .0005f;
                 if (field) origin.y += ValleyWorks.SillRise;
@@ -79,23 +105,33 @@ namespace Crossing
 
             internal static Deck Straight => new(Vector3.zero, 1, false, 0);
             internal float Along(float projected) => projected / cosine;
-            internal float ServiceOffset(RidgeMap map, int span, int lane) =>
+            internal float ServiceOffset(int lane) =>
                 FieldShoes ? (lane + RidgeMap.BridgeHalfWidth) * .0005f :
-                map.FreePlacement || span >= 2 ? (lane + RidgeLayout.Clearance) * .001f : map.MiddleZ * .5f;
+                (lane + RidgeLayout.Clearance) * .001f;
 
-            internal Vector3 ServicePoint(int bank, float lateral)
-            {
-                float x = FieldShoes ? ValleyWorks.SillCentre :
-                    (RidgeMap.ThirdHalf + RidgeLayout.Bank - RidgeLayout.Clearance) * .0005f;
-                return Origin + Rotation * new Vector3(bank * Along(x), 0, lateral);
-            }
+            internal Vector3 ServicePoint(int bank, float lateral) =>
+                Origin + Rotation * new Vector3(bank*(Extension>0 ? cart*Length : Along(cart)),0,lateral);
 
             internal bool Supports(float x, float z, float halfWidth)
             {
+                x -= Origin.x;
                 float dz = z - Origin.z;
                 float half = FieldShoes ? RidgeLayout.Bank * .001f : RidgeMap.ThirdHalf * .001f;
                 return Mathf.Abs(x * cosine - dz * sine) <= Along(half) + .001f &&
                     Mathf.Abs(x * sine + dz * cosine) <= halfWidth + .001f;
+            }
+
+            // Turn the replacement leaf about the installed hinge at its
+            // true grade. Water-entry scaling applies only to falling steel.
+            internal Pose Seat(Vector3 centre, Quaternion turn, float hinge)
+            {
+                var seated=Place(new Pose(centre,turn));
+                if (hinge!=0)
+                {
+                    var pivot=Vector3.right*(hinge*Length);
+                    seated.position+=Rotation*(pivot-turn*pivot);
+                }
+                return seated;
             }
 
             internal float Seconds(float age) => age * time;
@@ -103,9 +139,13 @@ namespace Crossing
             internal Pose Place(Pose pose)
             {
                 pose.position.x *= Length;
-                pose.position.y *= drop;
                 pose.position.z *= Width;
+                // Gravity remains vertical even when the bearings sit on
+                // different contours. Only the seated steel follows grade.
+                float fall=pose.position.y*drop;
+                pose.position.y=0;
                 pose.position = Origin + Rotation * pose.position;
+                pose.position.y+=fall;
                 pose.rotation = Rotation * pose.rotation;
                 return pose;
             }

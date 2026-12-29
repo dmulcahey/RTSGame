@@ -52,11 +52,16 @@ namespace Crossing
         private void FlightState(MatchStream io)
         {
             int count=io.Count(flights?.count??0,FlightLimit);
+            // The clock alone cannot tell whether a truce is waiting on a
+            // final impact. Check this before allocating the flight table.
             if(count==0)
             {
+                MatchStream.Check(Winner!=RidgeOutcome.Playing || Participants.HasHostilePair(ActiveMask),
+                    "Ongoing match has no hostile pair or outstanding shot.");
                 if(io.Reading) flights=null;
                 return;
             }
+            MatchStream.Check(!deadPosition,"Match declared an impasse with outstanding shots.");
             var rows=io.Reading ? new GuardRound[count] : flights!.rounds;
             MatchStream.Check(count<=rows.Length,"Missing live rounds.");
             FlightLinks prior=default;

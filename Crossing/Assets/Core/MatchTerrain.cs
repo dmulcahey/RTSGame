@@ -35,27 +35,35 @@ namespace Crossing
                 try { maps.Add(source?.Survey ?? new RidgeMap(values, scale)); }
                 catch (ArgumentException error) when (io.Reading)
                 { throw new System.IO.InvalidDataException("Invalid saved survey.",error); }
+                // The same public parameters can produce different terrain.
+                // Verify the generated survey before restoring any occupancy.
+                SurveyIdentity(io,Survey.SurveyStamp);
             }
 
+            private static void SurveyIdentity(MatchStream io,ulong stamp) =>
+                MatchStream.Check(io.Bits(stamp)==stamp,"Generated survey changed during replay.");
+
             // Reading a journal header must not materialize a whole landscape.
-            // The first plan uses the constructor's own admission check. A
-            // later plan must match exactly, including any skipped positions.
-            internal static int[] ReadPlan(MatchStream io)
+            // Retain both identities for skipped marks and fixtures. Cold
+            // restoration compares that stamp with real regenerated content.
+            internal static (int[] Plan,ulong Stamp) ReadPlan(MatchStream io)
             {
                 var values=new int[Fields];
                 io.Fixed(values);
                 try { ValidatePlan(values); }
                 catch (ArgumentException error)
                 { throw new System.IO.InvalidDataException("Invalid saved survey.",error); }
-                return values;
+                return (values,io.Bits());
             }
 
-            internal static void CheckSurvey(MatchStream io, RidgeMap survey) => CheckSurvey(io,survey.plan);
+            internal static void CheckSurvey(MatchStream io, RidgeMap survey) =>
+                CheckSurvey(io,survey.plan,survey.SurveyStamp);
 
-            internal static void CheckSurvey(MatchStream io, int[] plan)
+            internal static void CheckSurvey(MatchStream io,int[] plan,ulong stamp)
             {
                 foreach (int value in plan)
                     MatchStream.Check(io.Number() == value, "Deployment survey changed during replay.");
+                SurveyIdentity(io,stamp);
             }
 
             // A roster's immutable starting layout is derived by RidgeDeployment.
@@ -82,6 +90,8 @@ namespace Crossing
                 int built = io.Number(layer?.BuiltMask ?? 0);
                 int cable = io.Number(layer?.CableMask ?? 0);
                 ulong cleared = io.Bits(layer?.ClearedMask ?? 0);
+                var cuts=TransferCuts(io,survey,layer?.Cuts.Cuts,false);
+                var wrecks=TransferWreckLayer(io,survey,layer);
                 int[]? deck = layer?.deckSites;
                 if (io.Flag(deck != null))
                 {
@@ -93,7 +103,8 @@ namespace Crossing
                 var limits = new RidgeCapacity.SiteLimits(survey,roster.Count,roster.Paired);
                 int maximum = Math.Min(RidgeCapacity.Save.SiteLayerCapacity,observed ? limits.Layer : limits.Live);
                 Rows<RidgeSite>? structures = free ? Sites(layer?.Structures,maximum) : null;
-                Rows<RidgeSite>? supports = free ? Sites(layer?.Supports,roster.Paired ? limits.Layer : 0) : null;
+                Rows<RidgeSite>? supports = free ? Sites(layer?.Supports,
+                    roster.Paired ? roster.Count*RidgeSiting.EquipmentPerSeat : 0,equipment:true) : null;
                 if (io.Reading)
                 {
                     int valid = (1 << survey.SpanCount) - 1;
@@ -118,25 +129,25 @@ namespace Crossing
                             throw new System.IO.InvalidDataException("Invalid saved bridge geometry.",e);
                         }
                     }
-                    layer = new RidgeMap(survey, open, deck, built, cleared, structures, supports, cable);
+                    layer = new RidgeMap(survey, open, deck, built, cleared, structures, supports, cable, ReadCuts(cuts)){wreckLayer=wrecks};
                 }
                 maps.Add(layer!);
                 return layer;
             }
 
-            private Rows<RidgeSite> Sites(Rows<RidgeSite>? source,int maximum)
+            private Rows<RidgeSite> Sites(Rows<RidgeSite>? source,int maximum,bool equipment=false)
             {
                 int n = io.Count(source?.Length ?? 0, maximum);
                 // Snapshot uses identity to avoid publishing a change and
                 // replanning paths when the reported sites are still empty.
                 if (n == 0) return default;
                 var items = io.Reading ? new RidgeSite[n] : null;
-                var ids = roster.Paired ? null : new HashSet<int>();
+                var ids = new HashSet<int>(n);
                 for (int i = 0; i < n; ++i)
                 {
                     var site = source?[i] ?? default;
                     int id = io.Number(site.Id), seat = io.Number(site.Seat);
-                    MatchStream.Check(roster.Contains(seat) && (ids==null || id>0 && ids.Add(id)),
+                    MatchStream.Check(roster.Contains(seat) && (equipment ? id<0 : id>0) && ids.Add(id),
                         "Invalid site owner or duplicate structure.");
                     Hull kind = site.Kind;
                     io.Field(ref kind);

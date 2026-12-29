@@ -125,7 +125,8 @@ Shader "Crossing/RidgeShroud"
                 float2 axes = -1.;
                 UNITY_BRANCH if(closeBank)
                 {
-                    float raised = smoothstep(.04,.18,surfaceY-max(grade,_WaterLevel));
+                    float above = surfaceY-max(grade,_WaterLevel);
+                    float raised = smoothstep(.04,.18,above);
                     // A thin blind row can all but disappear in the wide mip,
                     // leaving just the abrupt mandatory edge. On visible land
                     // feather toward it from the four nearest diagonal taps.
@@ -185,7 +186,7 @@ Shader "Crossing/RidgeShroud"
                         }
                         float bare = (1.-smoothstep(allowance,.04,rise))
                                    * smoothstep(0.,.18,surfaceY-_WaterLevel);
-                        UNITY_BRANCH if(bare>0. || face>0.)
+                        UNITY_BRANCH if(bare>0. || dry>0.)
                         {
                             float tapTotal = a.r+b.r+c.r+d.r;
                             axes = SightAxes(tile,r,tapTotal);
@@ -218,14 +219,17 @@ Shader "Crossing/RidgeShroud"
                             float excess = nearby - (1.-wide.x);
                             float opening = smoothstep(.5*ShoulderLimit,.5,wide.x)
                                           * smoothstep(.25,fullShoulder,excess);
-                            // Ease the optional shoulder only where the
-                            // local footprint is clearer than the wide mip.
-                            // Reach full slope response at the same two-tap
-                            // gain that admits the narrow-opening correction.
-                            // Keep it continuous up to the raised silhouette.
+                            // A partly open stand often has five or six clear
+                            // neighbours but sits inside an opaque broad mip.
+                            // Give roots and the low plants beneath them the
+                            // same support as their ground. Restore only the
+                            // surplus over the near footprint. The mandatory
+                            // cell and all remembered ground remain intact.
+                            float roots = smoothstep(.5,.94,nearby)*smoothstep(.04,.30,excess);
                             float relief = max(interior*overlap,opening);
                             float exposed = face*smoothstep(0.,.25,excess);
-                            contact = land*dry*max(bare*relief,exposed)*min(shoulder.x,shoulder.y);
+                            float support = max(max(bare*relief,exposed),.82*roots);
+                            contact = land*dry*support*min(shoulder.x,shoulder.y);
                         }
                         // Restore only surplus shoulder, equally on both
                         // channels. The mandatory floor stays in place even
@@ -242,18 +246,14 @@ Shader "Crossing/RidgeShroud"
                         float seaLift = localView*(1.-required.x)*(1.-shoulder.x)*shoulder.y*seaBank;
                         fringe = max(fringe,seaLift);
                     }
-                    // The air does not stop 18 cm off the ground. Keep a
-                    // little of the same bank on distant raised edges, or
-                    // the canopy floats above a nearly invisible trunk.
-                    // Only add veil on the surveyed side. At inspection
-                    // distance preserve the complete silhouette cutout.
-                    // A single-cell shoulder can be narrow in the broad mip.
-                    // Hold the same suspension at a local edge, fading only
-                    // into the clear side. Keep light through known crowns.
-                    float bankEdge = max(smoothstep(.09,.45,wide.y),
-                                         .70*smoothstep(.01,.17,cell.y));
-                    float suspended = commandView*smoothstep(18.,48.,depth)*bankEdge;
-                    shoulder *= 1.-localView*raised*(1.-required.x)*(1.-.75*suspended);
+                    // Carry low vapour up the foot of a trunk, then release
+                    // the crown. At the very lip, follow the local unknown
+                    // footprint even if the broad mip missed a thin bank.
+                    // Keep the complete silhouette at inspection distance.
+                    float bankEdge = max(smoothstep(.14,.44,wide.y),smoothstep(.0,.115,cell.y));
+                    float suspended = commandView*smoothstep(18.,36.,depth)*bankEdge;
+                    float veil = lerp(.96,.72,smoothstep(.12,1.65,above))*suspended;
+                    shoulder *= 1.-localView*raised*(1.-required.x)*(1.-veil);
                 }
                 else if (!surveyWater && cell.x>.75 && required.y<1.)
                 {
@@ -307,63 +307,57 @@ Shader "Crossing/RidgeShroud"
                 return result;
             }
 
-            // A bank seen almost edge-on scatters the same sky as the valley.
-            // Keep it conspicuous from above. Neither the horizon nor the
-            // low-detail fallback uses the silhouette depth.
-            half3 MistColour(half4 volume, half3 shade, half3 air, half level)
-            {
-                half3 cloud=lerp(shade,volume.rgb/max(volume.a,.001h),saturate(volume.a*4));
-                return lerp(cloud,air,level*(.91h-.32h*volume.a));
-            }
-
-            // Three wind layers at different heights over the fixed water
-            // datum. Their projected spacing closes continuously as the
-            // camera descends into the mist. No scene surface, contact,
-            // shadow caster or other viewer supplies the light or form.
-            half3 ClosedBank(float3 eye, float3 ray, float2 wind, half3 shade,
-                             half3 light, half3 air, half level, half forward)
+            // A still lower basin of mist and two wind-sheared strata. Use
+            // only the public datum and a fixed-depth eye ray even inside a
+            // thin opening. A change to an unseen slope, roof or caster must
+            // never print that silhouette in the bank. Return light and the
+            // position of the leading wisp, never visibility.
+            half4 ClosedBank(float3 eye, float3 ray, float2 wind, half3 shade,
+                             half3 light, half forward)
             {
                 float altitude = max(0.,eye.y-_WaterLevel);
                 float down = max(.12,-ray.y);
-                float3 path = altitude*altitude/((altitude+float3(5.,13.,21.))*down);
-                float2 back = eye.xz+path.x*ray.xz+.58*wind;
-                float2 middle = eye.xz+path.y*ray.xz+wind;
-                float2 front = eye.xz+path.z*ray.xz+1.32*wind;
-                // CurrentDetail has eight main folds per tile. Keep the low
-                // swell, crosswind roll and fine leading edge in metres.
-                // Filter from the public ray footprint, never derivatives
-                // across partially hidden depth or a diverging branch.
+                // Above each layer its projection stays fixed when zooming.
+                // Inside it, join to the eye with continuous depth and slope.
+                float3 height = float3(5.,11.,18.);
+                float3 entry = saturate(altitude/(2.*height));
+                float3 path = (altitude-height*entry*(2.-entry))/down;
+                float2 basin = eye.xz+path.x*ray.xz;
+                float2 middle = eye.xz+path.y*ray.xz+.68*wind;
+                float2 front = eye.xz+path.z*ray.xz+1.23*wind;
+                // CurrentDetail has eight broad folds. Keep the large cold
+                // pools anchored while the long crosswind banks roll over
+                // them. Turn and shear the two scales independently so the
+                // repeated fine field never sets the overall silhouette.
                 float footprint = path.x / (_ScaledScreenParams.y*down);
-                float lod = log2(max(1.,footprint*11.));
+                float lod = log2(max(1.,footprint*18.));
+                float2 land = float2(.8*basin.x+.6*basin.y,.8*basin.y-.6*basin.x);
                 half3 swell = SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,
-                    back/232.,max(2.,lod-2.3)).rgb;
-                float2 crosswind = float2(.8*middle.x+.6*middle.y,.8*middle.y-.6*middle.x);
+                    land/float2(472.,296.),max(2.,lod-3.5)).rgb;
+                float2 along = float2(.914*middle.x-.406*middle.y,.406*middle.x+.914*middle.y);
                 half3 roll = SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,
-                    crosswind/109.+.039*(swell.rg-.5),max(1.5,lod-1.25)).rgb;
+                    along/float2(237.,97.)+.105*(swell.rg-.5),max(1.5,lod-1.8)).rgb;
+                float2 streak = float2(.816*front.x-.578*front.y,.578*front.x+.816*front.y);
                 half3 wisp = SAMPLE_TEXTURE2D_LOD(_Eddies,sampler_Eddies,
-                    front.yx/46.+.022*(roll.rg-.5),max(1.5,lod)).rgb;
+                    streak/float2(89.,29.)+.079*(roll.gr-.5),max(1.,lod)).rgb;
 
-                // RG is the density gradient. Turn the key into each
-                // layer's axes, so the bright shoulder follows the sun
-                // during an orbit and the lee side receives the cool sky.
+                // Keep small-scale backscatter on the leading edge of the
+                // rolls. In the interior diffuse sky and bank return dominate.
+                // Use the public key in each gradient's own frame.
                 half2 key = _ValleySun.xz;
-                half2 turned = half2(.8h*key.x+.6h*key.y,.8h*key.y-.6h*key.x);
-                half rise = dot(half3(swell.b,roll.b,wisp.b)-.475h,half3(.60h,.32h,.08h));
-                half slope = .60h*dot(swell.rg-.5h,key)+.29h*dot(roll.rg-.5h,turned)
-                           + .11h*dot(wisp.rg-.5h,key.yx);
-                half top = smoothstep(-.14h,.15h,rise);
-                half clear = RidgeClearAir();
-                half beam = exp2(-max(.22h,1.25h-1.65h*rise+.96h*slope));
-                half rim = (4.*top*(1.-top))*smoothstep(-.18h,.24h,-slope);
-                half low = 1.-smoothstep(.18,.87,-ray.y);
-                // Overcast softens relief. Its dome still illuminates the
-                // folds. Night attenuates both terms through shade and light.
-                half3 lee = shade*half3(.86h,.96h,1.12h);
-                half3 lit = light*half3(1.24h,1.42h,1.63h)+shade*half3(1.36h,1.10h,.90h);
-                half scatter = .05h+.38h*top+.37h*beam+.09h*low;
-                half3 body = lerp(lee,lit,lerp(.45h,scatter,.68h+.32h*clear));
-                body += half3(.063h,.060h,.049h)*rim*clear*(.62h+.38h*forward);
-                return lerp(body,air,.82h*level);
+                half2 lowKey = half2(.8h*key.x+.6h*key.y,.8h*key.y-.6h*key.x);
+                half2 highKey = half2(.914h*key.x-.406h*key.y,.406h*key.x+.914h*key.y);
+                half3 density = half3(swell.b,roll.b,wisp.b)-.475h;
+                half mass = smoothstep(-.16h,.17h,.83h*density.x+.31h*density.y);
+                half fold = smoothstep(-.12h,.15h,.73h*density.y+.45h*density.x);
+                half tongue = smoothstep(-.08h,.16h,density.z+.36h*density.y);
+                half slope = .62h*dot(swell.rg-.5h,lowKey)+.38h*dot(roll.rg-.5h,highKey);
+                half sunward = saturate(.5h-2.8h*slope*RidgeClearAir());
+                half rim = 4.0h*fold*(1.0h-fold)*tongue;
+                half scatter = (.08h+.28h*mass+.09h*fold)*(.58h+.58h*sunward)
+                             + rim*(.045h+.105h*sunward+.06h*forward);
+                half3 lee = shade*lerp(half3(.55h,.60h,.61h),half3(1.18h,1.14h,1.08h),mass);
+                return half4(lerp(lee,light,scatter),rim);
             }
 
             half4 Fragment(float4 pixel : SV_POSITION) : SV_Target
@@ -432,15 +426,17 @@ Shader "Crossing/RidgeShroud"
                 half forward=grazing*grazing;
                 half3 crown=lerp(half3(.166,.211,.252),half3(.235,.224,.196),
                                  clearAir*(.36h+.64h*forward));
-                half3 shade=half3(.066,.092,.121)*daylight;
+                // Both sides of the skyline approach the very same sky ray.
+                // Separate blends on opaque banks and on distant terrain used
+                // to trace the far silhouettes through the mist at low pitch.
+                half3 shade=half3(.052,.074,.088)*daylight;
+                half3 earth=shade*half3(.75h,.79h,.78h);
+                half skyline=smoothstep(-.24,-.012,ray.y);
                 half3 air=shade;
-                UNITY_BRANCH if(level>0 && _ValleySun.w>.5)
-                {
-                    half3 horizon=min(ValleySky(ray),1.);
-                    air=lerp(horizon,horizon.ggg,.22h);
-                }
-                half3 cloud=lerp(shade,air,.91h*level);
-                UNITY_BRANCH if (unknown>0. && fade<1. && steps>0)
+                UNITY_BRANCH if (skyline>0. && _ValleySun.w>.5)
+                    air=min(ValleySky(ray),1.);
+                half3 cloud=shade;
+                UNITY_BRANCH if (unknown>0. && fade<1. && steps>0 && skyline<1.)
                 {
                     half3 light=crown*daylight;
                     // Filter the public panorama just as the ground does.
@@ -451,8 +447,15 @@ Shader "Crossing/RidgeShroud"
                         half energy=dot(dome,half3(.2126h,.7152h,.0722h));
                         light=lerp(light,dome*(.55h/(.31h+energy)),.44h);
                     }
-                    cloud=ClosedBank(eye,ray,wind,shade,light,air,level,forward);
+                    half4 bank=ClosedBank(eye,ray,wind,shade,light,forward);
+                    // The leading wisp rolls onto the authorized shoulder.
+                    // Only its light varies. At both ends the ground and
+                    // the full bank have a common tangent across the join.
+                    half shoulder=smoothstep(0.0h,1.0h,unknown);
+                    half lift=shoulder*(1.0h-shoulder)*(2.0h*bank.a-1.0h);
+                    cloud=lerp(earth,bank.rgb,shoulder+lift);
                 }
+                cloud=lerp(cloud,air,skyline);
                 // Closed cells and steep direct-to-unknown edges require
                 // no surface integral. Only known terrain, distant views
                 // and the exterior backdrop receive a clipped volume.
@@ -519,12 +522,15 @@ Shader "Crossing/RidgeShroud"
                     }
                     clipped+=half4(tone,1)*((1.-clipped.a)*alpha);
                 }
-                half3 physical=MistColour(clipped,shade,air,level);
+                half3 column=lerp(shade,clipped.rgb/max(clipped.a,.001h),saturate(clipped.a*4));
+                half3 physical=lerp(column,air,skyline);
                 if(backdrop) return half4(physical,clipped.a);
 
                 // Keep unknown, memory and the visible fraction separate.
                 // Only the latter two may be influenced by the surface.
-                half3 memory=half3(.022,.054,.089)+physical*.24h;
+                // Carry the same low, cool light across explored ground.
+                // Preserve transmitted terrain contrast and every mask weight.
+                half3 memory=lerp(earth,physical,.24h);
                 half recalled=(cover.x-unknown)*(.43h+.16h*clipped.a);
                 // Never let the aerial veil exceed the existing shoulder
                 // cap or dim a clear opening as much as remembered ground.

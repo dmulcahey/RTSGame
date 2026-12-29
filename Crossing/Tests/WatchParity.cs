@@ -199,6 +199,7 @@ namespace Crossing
         private static void OrdinaryRecording()
         {
             const int seed=76039;
+            long listening=0;
             int last=RidgeMap.PairedDrawCount-1;
             foreach (int invalid in new[] { -1, RidgeMap.PairedDrawCount })
             {
@@ -243,9 +244,15 @@ namespace Crossing
                 var displayed=live.Display(RidgeWatch.All,out var left,out var right);
                 CheckLedger(displayed,left);
                 var work=live.DisplayedWorld.Workload;
-                Require(right.HasValue && work.Surveys==1 && work.Lenses==1 && work.Reports==1 &&
-                    work.Deferred==0 && work.ObserverCandidates==0,
-                    "Paired ledger requested private ground or a second report");
+                listening+=work.Projection.ListeningRows;
+                Require(right.HasValue && displayed.ForestCues.Length==0 &&
+                    work.Surveys==1 && work.Lenses==1 && work.Reports==1 && work.Deferred==0 &&
+                    work.ObserverCandidates==0 && work.ObserverProbes==0 &&
+                    work.ActorVisits>=work.Projection.ListeningRows,
+                    $"Unexpected full ledger lobby={lobby} tick={live.Tick} second={right.HasValue} "+
+                    $"cues={displayed.ForestCues.Length} surveys={work.Surveys} lenses={work.Lenses} "+
+                    $"reports={work.Reports} deferred={work.Deferred} candidates={work.ObserverCandidates} "+
+                    $"probes={work.ObserverProbes} listening={work.Projection.ListeningRows} visits={work.ActorVisits}");
                 CheckLedger(live.Observe(1),right.GetValueOrDefault());
                 Require(live.DisplayedWorld.Workload.Deferred==1 && live.DisplayedWorld.Materialized==2,
                     "First private observer was not prepared on demand");
@@ -254,9 +261,27 @@ namespace Crossing
                 var replay=live.VerifyOrdinary(saved,board,west,starts,out int decisions,out string full);
                 Require(decisions>=live.SeatCount && full==RidgeWatchWorkload.ObservationHash(replay.AudienceView()),
                     "Unverified Watch endpoint.");
+                // Independent field counts from the live display. The timed
+                // Watch must never pay for a replay's activity measurements.
+                bool measuring=true;
+                try { _=live.WatchFixture.WatchPopulation; }
+                catch(InvalidOperationException) { measuring=false; }
+                var population=replay.WatchPopulation;
+                Require(!measuring && replay.WatchActivity.Steps==live.Tick &&
+                    population.Seats.Count==live.SeatCount && population.Live==displayed.Units.Count(c=>c.Health>0),
+                    "Ordinary Watch must measure the same occupied world after the clock.");
                 for(int seat=0;seat<live.SeatCount;seat++)
+                {
+                    var row=population.Seats[seat];
+                    var bodies=displayed.Units.Where(c=>c.Seat==seat && c.Health>0);
+                    Require(row.OpeningMobile>0 && row.Opening>row.OpeningMobile &&
+                        row.Mobile==bodies.Count(c=>RidgeStats.Mobile(c.Kind)) &&
+                        row.Buildings==bodies.Count(c=>!RidgeStats.Mobile(c.Kind) && c.BuildTicks==0) &&
+                        row.Foundations==bodies.Count(c=>!RidgeStats.Mobile(c.Kind) && c.BuildTicks>0),
+                        $"Ordinary replay population differs at seat={seat} tick={live.Tick}.");
                     Require(SeatPacket(live.WatchFixture.View(seat)).SequenceEqual(SeatPacket(replay.View(seat))),
                         "Replay changed a private packet.");
+                }
                 void Refuse(RecordedMatch candidate,string label) =>
                     RejectRecording(()=>live.VerifyOrdinary(candidate,board,west,starts,out _,out _),label);
                 RejectRecording(()=>live.VerifyOrdinary(saved,board,west,last-starts,out _,out _),"wrong starting draw");
@@ -272,15 +297,17 @@ namespace Crossing
                 Refuse(saved.Window(1,saved.EndTick),"shifted Watch opening");
                 var human=RecordedMatch.Decode(bytes);
                 var first=human.Inputs[0];
-                human.Inputs[0]=new MatchInput(first.Tick,first.Seat,first.Order,InputOrigin.Player,first.Accepted);
+                human.Inputs.SetForTest(0,new MatchInput(first.Tick,first.Seat,first.Order,InputOrigin.Player,first.Accepted));
                 Refuse(human,"player-driven Watch command");
                 bool refused=false;
                 try { live.Observe(RidgeWatch.All).Units=Array.Empty<Contact>(); }
                 catch(InvalidOperationException) { refused=true; }
                 Require(refused,"A reader replaced the published Full roster.");
-                live.VerifyOrdinary(saved,board,west,starts,out _,out string retained);
-                Require(retained==full,"A rejected edit changed the Watch publication.");
+                var again=live.VerifyOrdinary(saved,board,west,starts,out _,out string retained);
+                Require(retained==full && again.WatchPopulation.Row()==population.Row(),
+                    "A rejected edit changed the Watch publication or its measured activity.");
             }
+            Require(listening>0,"Ordinary Watch never exercised the sound ledger alongside Full.");
         }
     }
 }

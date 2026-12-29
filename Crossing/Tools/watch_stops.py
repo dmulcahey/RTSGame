@@ -14,7 +14,7 @@ import feature_evidence
 SIZE = (1440, 900)
 INSPECTION = Path(__file__).resolve().parent / 'Atlas/inspection'
 CAMERA = ('camera', 'eye', 'rotation', 'centre', 'distance', 'fov', 'near', 'far', 'projection', 'worldToCamera')
-POSITION = ('sourceSha256', 'tick', 'first', 'applied', 'last', 'pov', 'seats', 'paired', 'authority', 'board', 'rules', 'paused')
+POSITION = ('sourceSha256', 'tick', 'first', 'applied', 'last', 'pov', 'seats', 'paired', 'authority', 'board', 'surveyStamp', 'rules', 'paused')
 PRIVATE = ('packet', 'serial', 'through', 'contacts', 'owners', 'sight', 'events')
 LIGHT = ('sky', 'sun', 'key', 'channel', 'environment')
 SUBJECT = ('actor', 'kind', 'seat', 'x', 'y', 'heading', 'subject')
@@ -38,6 +38,18 @@ def sha(data):
 def read(path):
     require(path.is_file() and not path.is_symlink(), f'Missing regular input {path}')
     return path.read_bytes()
+
+
+def survey_code(stamp):
+    """The display label folds two halves. Match the full stamp for geometry."""
+    require(isinstance(stamp, str) and re.fullmatch('[0-9A-F]{16}', stamp), 'Malformed survey stamp')
+    return f'{int(stamp[:8], 16) ^ int(stamp[8:], 16):08X}'
+
+
+def survey_key(receipt):
+    code, stamp = receipt.get('BoardCode'), receipt.get('SurveyStamp')
+    require(code == survey_code(stamp), 'Inconsistent survey label and stamp')
+    return code, stamp
 
 
 def valid_hash(s):
@@ -228,7 +240,13 @@ def prepare(request, source, size=SIZE, *, lod=False):
     _, maximum = participant_limits()
     roster = None
     audience = None
+    survey = None
     for item in request['shots']:
+        for key in ('original', 'observations'):
+            if key in item['cursor']:
+                declared = survey_key(item['cursor'][key])
+                require(survey is None or survey == declared, 'Inconsistent replay survey')
+                survey = declared
         original = item['cursor'].get('original', {})
         if 'SeatCount' in original or 'paired' in original or 'participants' in original:
             declared = (declared_roster(original), original['paired'])
@@ -242,7 +260,7 @@ def prepare(request, source, size=SIZE, *, lod=False):
     prev = None
     staged = None
     for item in request['shots']:
-        require(not set(item)-{'name','action','cursor','actor','camera','pose','isolate','region','guard','inspect','fit'},
+        require(not set(item)-{'name','action','cursor','actor','camera','pose','isolate','region','guard','inspect','fit','navigate','under'},
                 'Unknown capture option')
         name, action, result = item['name'], item['action'], item['cursor']
         require(re.fullmatch('[a-z0-9][a-z0-9_-]{0,63}', name) and '-inspect-' not in name,
@@ -283,8 +301,8 @@ def prepare(request, source, size=SIZE, *, lod=False):
             shot['owner'] = unit['seat']
         camera = item['camera']
         pose = item.get('pose', [])
-        require(camera in ('home','overview','pose','focus','subject') and
-                (actor or camera not in ('subject','focus')), f'{name} unknown camera or missing subject')
+        require(camera in ('home','overview','pose','focus','subject','follow','lost') and
+                (actor or camera not in ('subject','focus','follow')), f'{name} unknown camera or missing subject')
         if camera in ('pose','subject'):
             require(numbers(pose,6) and 0 < pose[3] < 5000 and 0 < pose[4] < 90 and abs(pose[5]) <= 360,
                     f'{name} invalid pose')
@@ -293,6 +311,28 @@ def prepare(request, source, size=SIZE, *, lod=False):
         isolate, inspect = item.get('isolate',''), item.get('inspect',False)
         require(type(inspect) is bool and isinstance(isolate,str), f'{name} invalid isolation options')
         shot.update(camera=camera, pose=pose, actor=unit['id'] if actor else 0, isolate=isolate, inspect=inspect)
+        if camera in ('follow','lost'):
+            require(shot['pov'] >= 0 and not inspect and 'session' not in request,
+                    f'{name} Follow requires a private seat and ordinary camera')
+        if camera == 'follow':
+            # Wheel ticks, tilt and orbit degrees. Send input deltas to the
+            # existing lens, never an absolute pose or a replacement target.
+            move = item.get('navigate', [0,0,0])
+            require(isinstance(move,list) and numbers(move,3) and
+                    all(abs(d) <= limit for d,limit in zip(move,(32,60,180))) and
+                    type(item.get('under',False)) is bool, f'{name} invalid Follow controls')
+            if action in ('seek','switch'):
+                require(not any(move) and not item.get('under'), f'{name} enter Follow at command range')
+            else:
+                require(prev['camera']=='follow' and prev['actor']==shot['actor'] and
+                        prev['owner']==shot['owner'], f'{name} Follow changed subject')
+            shot.update(navigate=move, under=item.get('under',False))
+        else:
+            require(not {'navigate','under'}.intersection(item), f'{name} navigation requires Follow')
+        if camera == 'lost':
+            require(action=='step' and not actor and prev['camera'] in ('follow','focus') and
+                    prev['actor'] > 0, f'{name} loss requires a tracked contact on the prior tick')
+            shot['lost'] = prev['actor']
         if 'session' in request:
             import scale_session
             scale_session.attach(request, item, shot, len(shots))
@@ -343,6 +383,8 @@ def prepare(request, source, size=SIZE, *, lod=False):
     # remaining lifetime of the renderer. Choose once for the entire process.
     required = lod or 'session' in request or any(s['isolate'] for s in shots)
     draws = request.get('draws', required)
+    require(not draws or not any(s['camera'] in ('follow','lost') for s in shots),
+            'Follow needs callback-free images')
     require(draws or not required, 'Isolation, LOD and scale sessions require draw witnesses')
     require(not draws or any(s['actor'] for s in shots), 'Draw witnesses require a named actor')
     plan = dict(sourceSha256=source, shots=shots, requestSha256=sha(canonical(request)), resolution=list(size),
@@ -502,6 +544,22 @@ def check_camera(row, shot, size):
                 np.max(abs(forward-expected)) < .0001, f'{name} shifted camera', Inconclusive)
     if shot['camera'] == 'focus':
         require(row['focus'] == shot['actor'], f'{name} wrong focus', Inconclusive)
+    if shot['camera'] in ('follow','lost'):
+        aperture = vec(row['aperture'],'xyzw')
+        require(numbers(aperture,4) and integers(row,('picked','focus')) and
+                (row['picked']==-1 or row['picked'] in row['contacts']),
+                f'{name} unauthorized pick or invalid foliage window')
+        if shot['camera'] == 'lost':
+            require(shot['lost'] not in row['contacts'] and not row['focus'] and not any(aperture),
+                    f'{name} lost contact retained')
+        else:
+            require(row['focus']==row['picked']==shot['actor'] and
+                    max(abs(v) for v in aperture[:2]) < .001 and abs(aperture[2]-row['distance']) < .003 and
+                    0 < aperture[3]*projection[1,1] <= .4401, f'{name} Follow pick or foliage window')
+            if shot['under']:
+                require(row['roof']=='Continuous' and row['eyeRoof']!='Open' and
+                        integers(row,('eyeHeightMm','canopyHeightMm')) and
+                        0 < row['eyeHeightMm'] < row['canopyHeightMm'], f'{name} lens outside canopy')
 
 
 def check_row(row, shot, item, plan_hash, source, size=SIZE):
@@ -517,6 +575,11 @@ def check_row(row, shot, item, plan_hash, source, size=SIZE):
             isclose(row['seconds'], row['tick']/row['rate'], rel_tol=1e-6, abs_tol=1e-6),
             f'{name} early completion, stale readback or wrong clock')
     receipt = item['cursor']
+    stamp = row.get('surveyStamp')
+    require(row.get('board') == survey_code(stamp), f'{name} inconsistent survey label')
+    for key in ('original', 'observations'):
+        if key in receipt:
+            require((row['board'], stamp) == survey_key(receipt[key]), f'{name} replay survey changed')
     cursor = receipt.get('cursor',receipt)
     if 'rules' in cursor:
         require(cursor['rules'] == row['rules'], f'{name} current rule digest changed')
@@ -799,7 +862,7 @@ def verify(folder, source, plan=None):
             # Suppression, restoration and channel controls share the same
             # assembly. A lost root cannot stand in for an omitted draw.
             match(rows[name],r,DRAW)
-            match(records[0],r,('build','unity','gpu','quality','board','seats','paired'))
+            match(records[0],r,('build','unity','gpu','quality','board','surveyStamp','seats','paired'))
             if 'seats' in expected:
                 require((r['seats'], r['paired']) == (expected['seats'], expected['paired']),
                         f'{label} replay roster differs from player')

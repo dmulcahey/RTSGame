@@ -37,12 +37,20 @@ internal static partial class NetworkChecks
     {
         var frame=RoundTrip(source);
         int last=frame.Remaining.Length-1;
-        Require(last==RidgeLayout.MaxSites-1 && last==sizeof(ulong)*8-1 && frame.Layout.WetNode(last),"missing upper shoal");
+        Require(last==RidgeLayout.PairedMaxSites-1 && frame.Layout.WetNode(last),"missing upper shoal");
         frame.Remaining[last]=7;
         Invalid(frame,"hidden shoal reported stock");
-        frame.ObservedSeams|=1UL<<last;
+        frame.ObservedSeams=frame.ObservedSeams.With(last);
         var visible=RoundTrip(frame);
-        Require(visible.Observed(last) && visible.Remaining[last]==7,"upper shoal lost");
+        Require(visible.Observed(last) && visible.Remaining[last]==7 && visible.SurveyTick(last)==visible.Tick,
+            "upper shoal lost");
+        visible.ObservedSeams=visible.ObservedSeams.With(last,false);
+        visible.Tick++;
+        var remembered=RoundTrip(visible);
+        Require(!remembered.Observed(last) && remembered.SurveyTick(last)==visible.Tick-1 &&
+            remembered.Remaining[last]==7,"Dated shoal reading lost or reported live");
+        remembered.SurveyTicks[last]=remembered.Tick+1;
+        Invalid(remembered,"shoal sight from a future tick");
 
         // A worker may still be approaching a grove after losing sight.
         // Once stopped it must no longer carry that target.
@@ -179,19 +187,19 @@ internal static partial class NetworkChecks
         for(int i=0;i<values.Length;i++)
             if(RidgeConfig.Setting(i).Key is "startAlloy" or "startRare") values[i]=RidgeConfig.Setting(i).Max;
         Require(RidgeConfig.TryCreate(values,out var config),"coastal funding");
-        // A full catchment fills the observation word. On a lean survey the
+        // Only this survey can define the observation range. The
         // first unused bit is still representable and must be refused.
         var lean=RidgeMap.Generate(68231,false,config.CoverCount,expanded:false,rich:false);
         var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:lean);
         var frame=RoundTrip(control.View(0));
-        Require(frame.Layout.SiteTotal<RidgeLayout.MaxSites,"expected a reduced resource survey");
-        frame.ObservedSeams|=1UL<<frame.Layout.SiteTotal;
+        Require(frame.Layout.SiteTotal<RidgeLayout.PairedMaxSites,"expected a reduced resource survey");
+        frame.ObservedSeams=frame.ObservedSeams.With(frame.Layout.SiteTotal);
         Invalid(frame,"out-of-survey observation bit");
         foreach(bool compact in new[]{false,true})
         {
             var map=RidgeMap.Generate(68231,compact,config.CoverCount);
             Require(RidgeMap.TryBlueprint(map.Blueprint(),out var loaded) &&
-                loaded.SameSurvey(map) && loaded.SiteTotal==RidgeLayout.MaxSites,"coastal save and load");
+                loaded.SameSurvey(map) && loaded.SiteTotal==RidgeLayout.PairedMaxSites,"coastal save and load");
             using var host=new DuelSession(exe,Side.FarShore,Arena.Ridge,false,"127.0.0.1",config,loaded);
             WaitForLobby(host, "coastal host");
             using var guest=DuelSession.Join(Side.Custodians,host.Invite);

@@ -6,8 +6,129 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Independent reserve oracle. Reconstruct the catalogue from
+        // published prices rather than the production role slots, and the
+        // physical regions from map IDs rather than the internal weights.
+        private static int ExpectedExpansion(RidgeConfig c,bool rare,int raw,int seats,int sites=1)
+        {
+            var hulls=Enum.GetValues<Hull>().Where(h=>h!=Hull.Lead).ToArray();
+            var buildings=hulls.Where(RidgeDesigns.Building).ToArray();
+            var recruits=hulls.Where(h=>RidgeStats.Mobile(h)).ToArray();
+            long Cost(Hull k)=>rare ? c.RareCost(k) : c.Price(k);
+            long expected=checked((recruits.Sum(Cost)*c.Capacity*buildings.Length+
+                buildings.Sum(Cost)*c.SiteLimit*recruits.Length)*c.FrontierReserve/
+                (100L*recruits.Length*buildings.Length));
+            int weight=rare ? c.CoastRare : c.ShoalAlloy+c.CoastAlloy;
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+                weight+=c.Deposit(bank*3+(rare ? 2 : 1))+c.Deposit(RidgeLayout.Mine(bank)+(rare ? 1 : 0));
+            return checked((int)(raw+expected*seats*raw/weight/sites));
+        }
+
+        private static int ExpectedShore(RidgeConfig c,bool rare) =>
+            ExpectedExpansion(c,rare,rare ? c.CoastRare : c.CoastAlloy,
+                RidgeCapacity.PairedSeats,RidgeMap.MaxShoreSeams/2);
+        private static int ExpectedShoal(RidgeConfig c) =>
+            ExpectedExpansion(c,false,c.ShoalAlloy,RidgeCapacity.PairedSeats,RidgeMap.MaxWaterShoals);
+
+        // Refine serves both a physical cargo and an AI quote for the
+        // entire remaining deposit. Failed quotes must not consume carry.
+        private static void CheckReserveArithmetic()
+        {
+            foreach(bool rare in new[]{false,true})
+            {
+                var rules=CapacityRules((rare ? "rareRecovery" : "alloyRecovery",300));
+                int carry=99;
+                foreach(int raw in new[]{int.MaxValue/300,int.MaxValue/300+1,int.MaxValue/3})
+                {
+                    int amount=rules.Refine(rare,raw,ref carry);
+                    Require(amount==3L*raw && carry==99,"Full-seam quote or hundredths carry overflow");
+                }
+                bool rejected=false;
+                try { rules.Refine(rare,int.MaxValue/3+1,ref carry); }
+                catch(OverflowException) { rejected=true; }
+                Require(rejected && carry==99,"Unrepresentable quote accepted or consumed carry");
+                var odd=CapacityRules((rare ? "rareRecovery" : "alloyRecovery",295));
+                rejected=false;
+                try { odd.Refine(rare,int.MaxValue,ref carry); }
+                catch(OverflowException) { rejected=true; }
+                Require(rejected && carry==99,"Failed fractional quote mutated carry");
+                foreach(var bad in new[]{(raw:-1,carry:0),(raw:1,carry:-1),(raw:1,carry:100)})
+                {
+                    carry=bad.carry;
+                    rejected=false;
+                    try { odd.Refine(rare,bad.raw,ref carry); }
+                    catch(ArgumentOutOfRangeException) { rejected=true; }
+                    Require(rejected && carry==bad.carry,"Invalid raw amount or carry accepted");
+                }
+            }
+        }
+
+        // New profiles and balance edits must keep an entire legal roster's
+        // finite deposits and whole-seam quotes encodable. Reuse the matched
+        // survey, and separate this budget check from physical haul tests.
+        private static void CheckReserveEnvelope(RidgeMap map)
+        {
+            var baseline=CapacityRules(("frontierReserve",0));
+            foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
+            {
+                var draft=RidgeConfig.Standard.ToArray();
+                for(int i=0;i<draft.Length;i++)
+                {
+                    var field=RidgeConfig.Setting(i);
+                    if(field.Stat is RidgeStat.Alloy or RidgeStat.Rare ||
+                        field.Key is "siteLimit" or "frontierReserve" or "costPercent" or
+                            "alloyRecovery" or "rareRecovery" or "west.reserve")
+                        draft[i]=field.Max;
+                }
+                draft[GridField("capacity")]=RidgeCapacity.MobilePerSeat(seats,RidgeCapacity.Default);
+                Require(RidgeConfig.TryCreate(draft,out var high) &&
+                    RidgeCapacity.Admits(seats,high,RidgeCapacity.Default),"Reserve stress rules rejected");
+                foreach(bool rare in new[]{false,true})
+                {
+                    long expansion=0;
+                    int slots=0;
+                    for(int id=0;id<map.SiteTotal;id++)
+                    {
+                        var site=map.Site(id);
+                        if(RidgeLayout.IsRare(site.Type)!=rare) continue;
+                        int raw=map.Deposit(high,id,seats), carry=99;
+                        Require(raw>0 && raw<=RidgeConfig.MaxDeposit &&
+                            high.Refine(rare,raw,ref carry)==((long)raw*high.RecoveryRate(rare)+99)/100,
+                            $"Full reserve quote for {seats} seats at {id}");
+                        if(site.Type==0)
+                        {
+                            Require(raw==map.Deposit(baseline,id,seats),"Scaled opening bypassed expansion");
+                            continue;
+                        }
+                        int baseRaw=map.WetNode(id) ? high.ShoalAlloy : map.CoastNode(id) ?
+                            (rare ? high.CoastRare : high.CoastAlloy) : high.Deposit(map.ReserveBase(id));
+                        int locations=map.WetNode(id) ? RidgeMap.MaxWaterShoals :
+                            map.CoastNode(id) ? RidgeMap.MaxShoreSeams/2 : 1;
+                        int full=ExpectedExpansion(high,rare,baseRaw,seats,locations);
+                        int parts=map.Shares(id);
+                        Require(raw==full/parts+(id==map.ReserveBase(id) ? full%parts : 0),
+                            $"Wrong regional share for {seats} seats at {id}");
+                        expansion+=raw;
+                        if(map.CoastNode(id) || id==map.ReserveBase(id)) expansion-=baseRaw;
+                        slots++;
+                    }
+                    long target=high.FrontierBudget(rare,seats);
+                    Require(target>0 && expansion<=target && target-expansion<slots,
+                        "Lost or duplicated reserve beyond per-site division remainders");
+                }
+            }
+            foreach(int seats in new[]{RidgeCapacity.PairedSeats-1,RidgeCapacity.Participants+1})
+            {
+                bool refused=false;
+                try { map.Deposit(baseline,0,seats); }
+                catch(ArgumentOutOfRangeException) { refused=true; }
+                Require(refused,"Unrepresentable reserve participant count");
+            }
+        }
+
         private static void RidgeHarvest()
         {
+            CheckReserveArithmetic();
             // Both banks use all five home lanes. Choose a legal yield which
             // does not divide the finite deposit, so the last load is partial.
             // Isolate raw delivery and spending from the separate industrial commissioning cases.
@@ -15,6 +136,7 @@ namespace Crossing
                 ("speedPercent", 200), ("west.home", 2200), ("east.home", 2200),
                 ("progression", 0), ("worksEnabled", 0));
             var d = DeployedMatch(config);
+            CheckReserveEnvelope(d.View(0).Layout);
             var homes = new[] { new RidgeSite(Own(d, 0, Hull.Base)), new RidgeSite(Own(d, 1, Hull.Base)) };
             var nodes = new[] { RidgeLayout.HomeNode(d.View(0).HomePad), RidgeLayout.HomeNode(d.View(1).HomePad) };
             int amount = config.Deposit(nodes[0]), load = config.Load(false);
@@ -83,7 +205,7 @@ namespace Crossing
             Until(rare, 4 * journey + rare.Config.GatherTicks, () => Actor(rare, 0, carrier.Id).Cargo > 0, "Rare mine unreachable");
             var laden = Actor(rare, 0, carrier.Id);
             Require(laden.CargoKind == 1 && laden.Cargo == rare.Config.Load(true) &&
-                rare.View(0).Rare == 0 && rare.View(0).Remaining[mine] == rare.View(0).Layout.Deposit(rare.Config, mine) - laden.Cargo,
+                rare.View(0).Rare == 0 && rare.View(0).Remaining[mine] == rare.View(0).Layout.Deposit(rare.Config, mine, rare.SeatCount) - laden.Cargo,
                 "Rare load was spent at pickup");
             int price = rare.Config.RareCost(Hull.Heavy);
             int trips = (price + laden.Cargo - 1) / laden.Cargo;

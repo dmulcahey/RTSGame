@@ -43,7 +43,7 @@ namespace Crossing
             throw new InvalidOperationException($"No guard stand at gun {recipient} on {layout.Code}.");
         }
 
-        internal int EmptyGun(int seat)
+        internal int EmptyGun(int seat,int otherCourier=0)
         {
             // Preserve the northbound delivery distance and interruption
             // order, but find a lane on this survey before mutating the roster.
@@ -53,17 +53,44 @@ namespace Crossing
             int distance=site.HalfY+site.ServiceOffset+leg;
             int y=hq.MapY-distance;
             var probe=new Unit(0,seat,Hull.Heavy,hq.MapX,y,sides[seat]);
+            int Stage(int x,int z)
+            {
+                using var edit=new Scenario.Edit(this);
+                var u=RidgeAdd(seat,Hull.Heavy,(x,z));
+                u.Fire=FirePolicy.Hold;
+                u.Rounds=0;
+                return u.Id;
+            }
+            // A parallel delivery needs its own open pickup and approach.
+            // The interruption case below alone requires a northward retreat.
+            if(otherCourier!=0)
+            {
+                var worker=Find(otherCourier)!;
+                int clearance=Gap(worker,probe);
+                foreach(var p in site.WorkFrontage(CurrentPassages).OrderByDescending(p=>p.Y))
+                {
+                    if(!RidgeOpen(worker,p.X,p.Y) ||
+                        !CurrentPassages.Visible(p.X,p.Y,hq.MapX,hq.MapY)) continue;
+                    for(int run=clearance+leg;run>clearance;run-=stride)
+                    foreach(var (dx,dy) in new[]{(0,1),(-1,0),(1,0),(0,-1),(-1,1),(1,1),(-1,-1),(1,-1)})
+                    {
+                        int tx=p.X+dx*run,ty=p.Y+dy*run;
+                        if(!RidgeOpen(probe,tx,ty) ||
+                            !RidgeConvoy.Clear(CurrentPassages,Hull.Worker,p.X,p.Y,tx,ty)) continue;
+                        SetObserverFixture(otherCourier,p);
+                        if(!RepairReach(worker,hq)) throw new InvalidOperationException("Second courier beyond pickup reach");
+                        return Stage(tx,ty);
+                    }
+                }
+                throw new InvalidOperationException($"No parallel delivery lane on {layout.Code} seat {seat}.");
+            }
             for(int i=0;i<=2*(distance/stride);++i)
             {
                 int x=hq.MapX+((i+1)/2)*(i%2==0 ? -stride : stride);
                 if(!RidgeOpen(probe,x,y) || !RidgeConvoy.Clear(CurrentPassages,Hull.Heavy,x,y,x,y-retreat))continue;
                 if(!site.WorkFrontage(CurrentPassages).Any(p=>p.Y<hq.MapY &&
                     RidgeConvoy.Clear(CurrentPassages,Hull.Worker,p.X,p.Y,x,y)))continue;
-                using var edit=new Scenario.Edit(this);
-                var u=RidgeAdd(seat,Hull.Heavy,(x,y));
-                u.Fire=FirePolicy.Hold;
-                u.Rounds=0;
-                return u.Id;
+                return Stage(x,y);
             }
             throw new InvalidOperationException($"No clear Heavy lane north of {hq.MapX},{hq.MapY} for seat {seat} on {layout.Code}.");
         }
@@ -121,6 +148,7 @@ namespace Crossing
                 CourierTerms(seat);
                 CourierInterruption(seat);
                 CourierDuty(seat);
+                ConcurrentAmmunition(seat);
             }
             Console.WriteLine("PASS Heavy magazines: simultaneous last shots, bridge, physical paid pickup, return, changed terms, service duty and interruption on both banks");
         }
@@ -225,6 +253,36 @@ namespace Crossing
             d.Step();
             Require(Actor(d,seat,replacement).Rounds == 0 && d.View(seat).Stock == 92,
                 "Killed courier delivered or refunded");
+        }
+
+        // Stage two depleted magazines in reach of the same producer.
+        // The normal controller and command path must keep both reservations
+        // through a second decision and finish without double billing.
+        private static void ConcurrentAmmunition(int seat)
+        {
+            var d=CourierBoard(seat,out int first,out int gun,20);
+            int hand=d.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=first).Id;
+            int second=d.EmptyGun(seat,hand);
+            var brain=Duel.TrialOpponent();
+            int accepted=0;
+            void Decide()=>brain(d.View(seat),(owner,order)=>
+            {
+                if(!d.Apply(owner,order)) return false;
+                if(order.Action==Maneuver.Resupply) accepted++;
+                return true;
+            });
+            Decide();
+            var claimed=d.View(seat).Units.Where(c=>c.Seat==seat && c.State==Work.Resupply)
+                .OrderBy(c=>c.ResupplyId).ToArray();
+            Require(accepted==2 && claimed.Length==2 && claimed[0].ResupplyId==gun &&
+                claimed[1].ResupplyId==second && d.View(seat).Stock==d.Config.StartAlloy-2*d.Config.PackCost,
+                $"seat {seat} did not reserve both ammunition deliveries, sent {accepted}");
+            Decide();
+            Require(accepted==2 && claimed.All(c=>Actor(d,seat,c.Id).ResupplyId==c.ResupplyId),
+                "A second decision interrupted a paid crew or reserved a magazine twice");
+            Until(d,25*Duel.Rate,()=>Actor(d,seat,gun).Rounds==d.Config.Magazine &&
+                Actor(d,seat,second).Rounds==d.Config.Magazine,"Parallel couriers never delivered");
+            Console.WriteLine($"PASS seat={seat} parallel paid packs={accepted} delivered tick={d.Tick}");
         }
 
         private static void CourierDuty(int seat)

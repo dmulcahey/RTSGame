@@ -2,6 +2,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using static Crossing.MatchStream;
@@ -29,10 +30,84 @@ namespace Crossing
             Minimum==other.Minimum && Maximum==other.Maximum && Steps==other.Steps && ActorTicks==other.ActorTicks;
     }
 
+    // Private diagnostics. Live counts only on-map bodies. Foundations are
+    // separate from completed sites. Queued training and reserved build sites
+    // do not create an actor. A refit donor occupies one of the queued slots.
+    public class RidgeWatchSeat
+    {
+        public int Opening { get; internal set; }
+        public int OpeningMobile { get; internal set; }
+        public int Live { get; internal set; }
+        public int Mobile { get; internal set; }
+        public int Buildings { get; internal set; }
+        public int Foundations { get; internal set; }
+        public int Complete => checked(Mobile+Buildings);
+        public int Housed { get; internal set; }
+        public int Transit { get; internal set; }
+        public int Queued { get; internal set; }
+        public int Refitting { get; internal set; }
+        public int Reserved { get; internal set; }
+        public int Sensing { get; internal set; }
+        // Replacements are a subset of arrivals using a vacated handle.
+        // Returns reattach a known ID. Withdrawals include embarkation,
+        // shelter, refit and ownership transfer, distinct from deaths.
+        public long Arrivals { get; internal set; }
+        public long Replacements { get; internal set; }
+        public long Returns { get; internal set; }
+        public long Withdrawals { get; internal set; }
+        public long Casualties { get; internal set; }
+        public int Minimum { get; internal set; }=int.MaxValue;
+        public int Maximum { get; internal set; }
+        public long LiveTicks { get; internal set; }
+        // Post-step live counts and actors doing work during the step
+        // have different cuts. A shooter may die in its final volley.
+        // Each ID earns at most one actor-tick. Action roles may overlap.
+        public int ActiveMinimum { get; internal set; }=int.MaxValue;
+        public int ActiveMaximum { get; internal set; }
+        public long ActorTicks => checked(MobileTicks+BuildingTicks);
+        public long MobileTicks { get; internal set; }
+        public long BuildingTicks { get; internal set; }
+        public long MovementTicks { get; internal set; }
+        public long CombatTicks { get; internal set; }
+        public long EconomyTicks { get; internal set; }
+        public long ProductionTicks { get; internal set; }
+
+        internal int Working;
+        internal void Finish()
+        {
+            Minimum=Math.Min(Minimum,Live);
+            Maximum=Math.Max(Maximum,Live);
+            LiveTicks=checked(LiveTicks+Live);
+            ActiveMinimum=Math.Min(ActiveMinimum,Working);
+            ActiveMaximum=Math.Max(ActiveMaximum,Working);
+            Working=0;
+        }
+
+        internal RidgeWatchSeat Copy() => (RidgeWatchSeat)MemberwiseClone();
+
+        // Canonical row shared by the player receipt and admission control.
+        internal string Counts() => FormattableString.Invariant(
+            $"{Opening}:{OpeningMobile}:{Live}:{Mobile}:{Buildings}:{Foundations}:{Complete}:{Housed}:{Transit}:{Queued}:{Refitting}:{Reserved}:{Sensing}:{Arrivals}:{Replacements}:{Returns}:{Withdrawals}:{Casualties}:{Minimum}:{Maximum}:{LiveTicks}:{ActiveMinimum}:{ActiveMaximum}:{ActorTicks}:{MobileTicks}:{BuildingTicks}:{MovementTicks}:{CombatTicks}:{EconomyTicks}:{ProductionTicks}");
+    }
+
+    public sealed class RidgeWatchPopulation : RidgeWatchSeat
+    {
+        public IReadOnlyList<RidgeWatchSeat> Seats { get; }
+        internal RidgeWatchPopulation(RidgeWatchSeat[] seats) => Seats=Array.AsReadOnly(seats);
+
+        public string Row()
+        {
+            var rows=new string[Seats.Count+1];
+            rows[0]=Counts();
+            for(int i=0;i<Seats.Count;i++) rows[i+1]=Seats[i].Counts();
+            return string.Join("|",rows);
+        }
+    }
+
     public sealed partial class Duel
     {
         private ActivityWindow? watchActivity;
-        private enum Participation : byte { Movement=1, Combat=2, Economy=4, Directed=8 }
+        private enum Participation : byte { Movement=1, Combat=2, Economy=4, Directed=8, Production=16 }
 
         // Only the ordered writer records committed work. No per-step roster
         // scan, post-hoc reconstruction from a truncated event ring, or state
@@ -44,21 +119,98 @@ namespace Crossing
                 internal ulong Life;
                 internal int Last;
                 internal byte Roles;
+                // Opening Life and Roles survive a slot replacement. Current
+                // tracks the new owner, including buildings and late births.
+                internal ulong Current;
+                internal int Id, Seat, Worked;
+                internal Participation Work;
+                internal bool Mobile;
             }
             private readonly ActorColumns owner;
-            private readonly Entry[] cohort;
+            private Entry[] cohort;
+            private readonly Duel world;
+            private readonly RidgeWatchSeat[] seats;
+            private readonly RidgeWatchSeat total=new();
+            private readonly Dictionary<int,Participation> departed=new();
             private int movement,combat,economy,directed,actors,now,minimum=int.MaxValue,maximum,steps;
             private long actorTicks;
 
             internal ActivityWindow(Duel game)
             {
+                world=game;
                 owner=game.units.Hot;
+                seats=new RidgeWatchSeat[game.SeatCount];
+                for(int i=0;i<seats.Length;i++) seats[i]=new RidgeWatchSeat();
                 int extent=0;
                 foreach(var u in game.units)
-                    if(RidgeStats.Mobile(u.Kind)) extent=Math.Max(extent,checked(u.Key.Slot+1));
+                    extent=Math.Max(extent,checked(u.Key.Slot+1));
                 cohort=new Entry[extent];
-                foreach(var u in game.units)
-                    if(RidgeStats.Mobile(u.Kind)) cohort[u.Key.Slot].Life=u.Generation;
+                foreach(var u in game.units) Enter(u,true);
+            }
+
+            internal void Enter(Unit u,bool opening=false)
+            {
+                int slot=u.Key.Slot;
+                if(slot>=cohort.Length) Array.Resize(ref cohort,checked(Math.Max(slot+1,2*cohort.Length)));
+                ref var e=ref cohort[slot];
+                var seat=seats[u.Seat];
+                bool mobile=RidgeStats.Mobile(u.Kind);
+                if(opening)
+                {
+                    seat.Opening++;
+                    if(mobile) { seat.OpeningMobile++; e.Life=u.Generation; }
+                }
+                // RidgeAdd attaches before committing the monotone ID.
+                // A disembarking actor keeps its earlier ID and earns no birth.
+                else if(u.Id==world.nextId[world.Participants.Paired ? u.Seat : 0])
+                {
+                    seat.Arrivals++;
+                    if(e.Id!=0 && e.Id!=u.Id) seat.Replacements++;
+                }
+                else seat.Returns++;
+                e.Current=u.Generation;
+                e.Mobile=mobile;
+                e.Id=u.Id;
+                e.Seat=u.Seat;
+                e.Worked=departed.TryGetValue(u.Id,out e.Work) ? steps+1 : 0;
+                seat.Live++;
+            }
+
+            internal void Leave(Unit u)
+            {
+                ref var e=ref cohort[u.Key.Slot];
+                Check(e.Current==u.Generation,"Stale population removal.");
+                if(e.Worked==steps+1) departed[u.Id]=e.Work;
+                e.Current=0;
+                var seat=seats[e.Seat];
+                seat.Live--;
+                if(u.Health<=0) seat.Casualties++;
+                else seat.Withdrawals++;
+            }
+
+            // A command (including an accepted no-op) and sensing alone
+            // cannot establish active work. Preserve the older opening
+            // cohort control independently, including its directed counter.
+            private void Work(ref Entry e,Participation role)
+            {
+                var seat=seats[e.Seat];
+                if(e.Worked!=steps+1)
+                {
+                    e.Worked=steps+1;
+                    e.Work=0;
+                    seat.Working++;
+                    if(e.Mobile) seat.MobileTicks++;
+                    else seat.BuildingTicks++;
+                }
+                if((e.Work&role)!=0) return;
+                e.Work|=role;
+                switch(role)
+                {
+                    case Participation.Movement:seat.MovementTicks++; break;
+                    case Participation.Combat:seat.CombatTicks++; break;
+                    case Participation.Economy:seat.EconomyTicks++; break;
+                    case Participation.Production:seat.ProductionTicks++; break;
+                }
             }
 
             private bool Member(in ActorKey key) => key.Owner==owner && key.Generation!=0 &&
@@ -66,8 +218,10 @@ namespace Crossing
 
             internal void Mark(in ActorKey key,Participation role)
             {
-                if(!Member(key)) return;
+                if(key.Owner!=owner || key.Generation==0 || (uint)key.Slot>=(uint)cohort.Length) return;
                 ref var entry=ref cohort[key.Slot];
+                if(entry.Current==key.Generation && role!=Participation.Directed) Work(ref entry,role);
+                if(entry.Life!=key.Generation || role==Participation.Production) return;
                 if(entry.Last!=steps+1) { entry.Last=steps+1; now++; }
                 if((entry.Roles&(byte)role)!=0) return;
                 if(entry.Roles==0) actors++;
@@ -85,9 +239,77 @@ namespace Crossing
             {
                 minimum=Math.Min(minimum,now);
                 maximum=Math.Max(maximum,now);
-                actorTicks+=now;
+                actorTicks=checked(actorTicks+now);
+                total.Live=0;
+                foreach(var seat in seats)
+                {
+                    total.Live=checked(total.Live+seat.Live);
+                    total.Working=checked(total.Working+seat.Working);
+                    seat.Finish();
+                }
+                total.Finish();
+                departed.Clear();
                 steps++;
                 now=0;
+            }
+
+            // Called after the measured interval, never in the simulation
+            // loop. Recount live bodies from authoritative rows independently
+            // of handle transitions. Neither fog memory nor grants add bodies.
+            internal RidgeWatchPopulation Population(Duel game)
+            {
+                Check(game==world && steps>0 && now==0,"Incomplete or foreign population window.");
+                var rows=new RidgeWatchSeat[seats.Length];
+                for(int i=0;i<rows.Length;i++) rows[i]=seats[i].Copy();
+                var eyes=(game.dependencies.Knowledge ??
+                    throw new InvalidDataException("No committed observer cut.")).Origins;
+                for(int i=0;i<game.units.Count;i++)
+                {
+                    var u=game.units[i];
+                    var eye=eyes[i];
+                    Check(eye.Life==u.Generation && eye.Id==u.Id,"Stale population observer.");
+                    if(u.Health<=0) continue;
+                    var seat=rows[u.Seat];
+                    if(eye.Alive && eye.SensorKey>=0) seat.Sensing++;
+                    if(RidgeStats.Mobile(u.Kind)) seat.Mobile++;
+                    else if(u.BuildTicks>0) seat.Foundations++;
+                    else seat.Buildings++;
+                    if(game.layout.FreePlacement && u.Kind==Hull.Worker &&
+                        u.State==Crossing.Work.Build && u.Foundation<=0) seat.Reserved++;
+                    if(u.Kind==Hull.Mover && u.Detail.Load>0) seat.Transit++;
+                    seat.Queued=checked(seat.Queued+u.Training.Count);
+                    foreach(var job in u.Training) if(job.Donor!=null) seat.Refitting++;
+                }
+                foreach(var room in game.quarters)
+                    if(room.Host.Health>0)
+                        foreach(var guest in room.Guests)
+                            if(room.Host.Kind==Hull.Ferry) rows[guest.Crew.Seat].Transit++;
+                            else rows[guest.Crew.Seat].Housed++;
+
+                var p=new RidgeWatchPopulation(rows) {
+                    Minimum=total.Minimum, Maximum=total.Maximum, LiveTicks=total.LiveTicks,
+                    ActiveMinimum=total.ActiveMinimum, ActiveMaximum=total.ActiveMaximum
+                };
+                checked
+                {
+                    foreach(var seat in rows)
+                    {
+                        Check(seat.Live==seat.Complete+seat.Foundations &&
+                            seat.Live==seat.Opening+seat.Arrivals+seat.Returns-seat.Withdrawals-seat.Casualties,
+                            "Live actor and roster transition counts differ.");
+                        p.Opening+=seat.Opening; p.OpeningMobile+=seat.OpeningMobile;
+                        p.Live+=seat.Live; p.Mobile+=seat.Mobile; p.Buildings+=seat.Buildings;
+                        p.Foundations+=seat.Foundations; p.Housed+=seat.Housed; p.Transit+=seat.Transit;
+                        p.Queued+=seat.Queued; p.Refitting+=seat.Refitting; p.Reserved+=seat.Reserved;
+                        p.Sensing+=seat.Sensing; p.Arrivals+=seat.Arrivals; p.Replacements+=seat.Replacements;
+                        p.Returns+=seat.Returns; p.Withdrawals+=seat.Withdrawals; p.Casualties+=seat.Casualties;
+                        p.MobileTicks+=seat.MobileTicks; p.BuildingTicks+=seat.BuildingTicks;
+                        p.MovementTicks+=seat.MovementTicks; p.CombatTicks+=seat.CombatTicks;
+                        p.EconomyTicks+=seat.EconomyTicks; p.ProductionTicks+=seat.ProductionTicks;
+                    }
+                }
+                Check(p.Live==total.Live,"Population changed after the last committed step.");
+                return p;
             }
 
             internal RidgeWatchActivity Read(Duel game)
@@ -110,7 +332,9 @@ namespace Crossing
             }
         }
 
-        internal void StartWatchActivity() => watchActivity=new ActivityWindow(this);
+        internal void StartWatchActivity() => units.Hot.Activity=watchActivity=new ActivityWindow(this);
+        public RidgeWatchPopulation WatchPopulation => watchActivity?.Population(this) ??
+            throw new InvalidOperationException("No population window.");
         internal RidgeWatchActivity WatchActivity => watchActivity?.Read(this) ??
             throw new InvalidOperationException("No staged activity window.");
 
@@ -121,10 +345,12 @@ namespace Crossing
         // Restoring the survey validates its recorded starts. A generic
         // fixture edit can still move the actual actors away from them.
         // Check the authoritative bodies before advancing the first workload tick.
-        internal void CheckWatchOpening(int active,RidgeController controller=RidgeController.Computer)
+        internal void CheckWatchOpening(int active,RidgeController controller=RidgeController.Computer,int[]? shares=null)
         {
             Check(controller is RidgeController.Human or RidgeController.Computer,
                 "Unknown staged workload controller.");
+            Check(Config.Capacity>=RidgeWatchWorkload.RequiredCapacity(active,SeatCount,shares),
+                "Opening shares exceed configured capacity.");
             var deployment=Deployment ?? throw new InvalidDataException("Expected a roster deployment.");
             var counts=new int[SeatCount];
             for(int seat=0;seat<SeatCount;seat++)
@@ -153,7 +379,7 @@ namespace Crossing
             }
             for(int seat=0;seat<SeatCount;seat++)
                 Check(InPlay(seat) && Participants[seat].Controller==controller &&
-                    counts[seat]==RidgeWatchWorkload.MobileAt(active,SeatCount,seat),
+                    counts[seat]==RidgeWatchWorkload.MobileAt(active,SeatCount,seat,shares),
                     $"Invalid controller or opening population for seat {seat}.");
         }
 
@@ -236,6 +462,8 @@ namespace Crossing
 
         public long WorkloadDamage => !Playback && advancing==null ? game.WatchDamage :
             throw new InvalidOperationException("Wait for the final live Watch publication.");
+        public RidgeWatchPopulation WorkloadPopulation => !Playback && advancing==null ? game.WatchPopulation :
+            throw new InvalidOperationException("Wait for the final live Watch publication.");
         public RidgeWatchActivity WorkloadActivity => !Playback && advancing==null ? game.WatchActivity :
             throw new InvalidOperationException("Wait for the final live Watch publication.");
 
@@ -253,6 +481,7 @@ namespace Crossing
             var replay=cursor.Game;
             Check(replay.Participants.Paired && !replay.Solo && replay.CanWatch && replay.West==west &&
                 replay.StartDraw==starts && replay.BoardCode==board.Code && replay.BoardVersion==RidgeMap.Version &&
+                replay.CheckpointSurvey.SurveyStamp==board.SurveyStamp &&
                 replay.Config.Digest==game.Config.Digest &&
                 replay.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond,
                 "Wrong recorded Watch deployment.");
@@ -277,11 +506,15 @@ namespace Crossing
                 "Missing opening Watch controller decisions.");
             // Same traversal as RecordedMatch.Verify. Keep the result for the
             // independent Full and private packet comparisons, without a seek.
+            // Ordinary Watch remains free of profiling. Count the occupied
+            // world on its already required verification replay, post-clock.
+            cursor.Advance(0,saved.Position(0));
+            replay.StartWatchActivity();
             cursor.Advance(Tick,Applied);
             var full=Observe(All);
             fullHash=RidgeWatchWorkload.ObservationHash(full);
             Check(replay.Winner==Winner && replay.WatchDamage==WorkloadDamage &&
-                full.Paired && full.Layout.Code==board.Code &&
+                full.Paired && full.Layout.Code==board.Code && full.Layout.Survey.SurveyStamp==board.SurveyStamp &&
                 full.Config.Digest==game.Config.Digest &&
                 full.GuardSpeedMmPerSecond==game.GuardSpeedMmPerSecond &&
                 fullHash==RidgeWatchWorkload.ObservationHash(replay.WatchReport(All)),
@@ -304,10 +537,26 @@ namespace Crossing
         private readonly RecordedMatch source;
         private readonly Dictionary<int,(int X,int Y)> opening = new();
         private readonly long openingSerial;
-        // Lower seat IDs receive the remainder. Seat zero determines
-        // the required per-seat capacity even for unequal populations.
-        internal static int MobileAt(int active,int participants,int seat) =>
-            active/participants+(seat<active%participants ? 1 : 0);
+        // The stress control splits the remainder by seat order. A declared
+        // uneven workload must match every seat, its sum and its largest share.
+        internal static int MobileAt(int active,int participants,int seat,int[]? shares=null) =>
+            shares!=null ? shares[seat] : active/participants+(seat<active%participants ? 1 : 0);
+
+        internal static int RequiredCapacity(int active,int participants,int[]? shares)
+        {
+            if(shares==null) return MobileAt(active,participants,0);
+            Check(shares.Length==participants,"Expected one mobile share per seat.");
+            long sum=0;
+            int maximum=0;
+            foreach(int count in shares)
+            {
+                Check(count>0,"Each deployed seat needs a positive mobile share.");
+                sum+=count;
+                maximum=Math.Max(maximum,count);
+            }
+            Check(sum==active,"Mobile shares differ from declared count.");
+            return maximum;
+        }
 
         public int Active => opening.Count;
         public int SeatCount { get; }
@@ -316,6 +565,7 @@ namespace Crossing
         public int InputCount => source.InputCount;
         public long Damage { get; }
         public RidgeWatchActivity Activity { get; }
+        public RidgeWatchPopulation Population { get; }
         public int Decisions { get; }
         public int Controllers => InputCount-Decisions-Players;
         public int Players { get; }
@@ -337,6 +587,7 @@ namespace Crossing
         public int Survey { get; }
         public int Winner { get; }
         public string Board { get; }
+        public string SurveyStamp { get; }
         public string Rules { get; }
         public bool Staged => source.StagedAtStart;
         public bool Paired { get; }
@@ -346,10 +597,10 @@ namespace Crossing
         public string OpeningFingerprint => RecordedMatch.Hex(source.Marks[0].Hash);
         public string FinalFingerprint => source.FinalFingerprint;
 
-        public static RidgeWatchWorkload Read(string path,int active,int participants,int ticks,bool movement=false)
+        public static RidgeWatchWorkload Read(string path,int active,int participants,int ticks,bool movement=false,int[]? shares=null)
         {
             var bytes=ReadBytes(path);
-            return movement ? Movement(bytes,active,participants,ticks,out _) : Read(bytes,active,participants,ticks);
+            return new RidgeWatchWorkload(bytes,active,participants,ticks,out _,movement,shares:shares);
         }
 
         private static byte[] ReadBytes(string path)
@@ -362,8 +613,8 @@ namespace Crossing
             return bytes;
         }
 
-        public static RidgeWatchWorkload Read(byte[] source,int active,int participants,int ticks) =>
-            new RidgeWatchWorkload(source,active,participants,ticks,out _);
+        public static RidgeWatchWorkload Read(byte[] source,int active,int participants,int ticks,int[]? shares=null) =>
+            new RidgeWatchWorkload(source,active,participants,ticks,out _,shares:shares);
 
         internal static RidgeWatchWorkload Movement(byte[] bytes,int active,int participants,int ticks,
             out Duel end,Action<Duel,int>? observe=null) =>
@@ -371,7 +622,7 @@ namespace Crossing
 
         // The reference writer can consume the fully verified cursor directly.
         internal RidgeWatchWorkload(byte[] bytes,int active,int participants,int ticks,out Duel end,
-            bool movement=false,Action<Duel,int>? observe=null)
+            bool movement=false,Action<Duel,int>? observe=null,int[]? shares=null)
         {
             Check(active>0 && (participants==RidgeCapacity.PairedSeats || participants==RidgeCapacity.Participants)
                 && ticks>0,"Missing or invalid workload counts.");
@@ -387,10 +638,14 @@ namespace Crossing
             Paired=game.Participants.Paired;
             Check(SeatCount==participants && !Paired && game.CanWatch && game.BothReady &&
                 game.Map==Arena.Ridge && !game.Solo && game.Winner==RidgeOutcome.Playing &&
-                game.Config.Capacity==MobileAt(active,participants,0),
+                game.Config.Capacity==RequiredCapacity(active,participants,shares),
                 "Wrong deployment, capacity or Watch audience.");
-            game.CheckWatchOpening(active,movement ? RidgeController.Human : RidgeController.Computer);
+            if(movement && shares!=null)
+                for(int i=0;i<SeatCount;i++)
+                    Check(shares[i]==MobileAt(active,participants,i),"Movement requires the balanced worker control.");
+            game.CheckWatchOpening(active,movement ? RidgeController.Human : RidgeController.Computer,shares);
             Board=game.BoardCode;
+            SurveyStamp=game.CheckpointSurvey.SurveyStamp.ToString("X16",CultureInfo.InvariantCulture);
             Rules=game.Config.Digest;
             Controller=game.Participants[0].Controller.ToString();
             var initial=game.WatchReport(RidgeWatch.All);
@@ -446,6 +701,8 @@ namespace Crossing
             }
             end=cursor.Game;
             Activity=end.WatchActivity;
+            Population=end.WatchPopulation;
+            Check(Population.OpeningMobile==active,"Opening mobile census differs from staged control.");
             Check(Activity.Steps==ticks,"Incomplete staged activity interval.");
             Winner=end.Winner;
             var last=end.WatchReport(RidgeWatch.All);
@@ -483,6 +740,7 @@ namespace Crossing
                 live.Applied!=InputCount || live.Winner!=Winner) throw Mismatch("Publication or input position.");
             var result=live.CaptureAfterBatch(journal);
             activity=live.WorkloadActivity;
+            if(Population.Row()!=live.WorkloadPopulation.Row()) throw Mismatch("Live population or participation differs.");
             if(!Activity.Same(activity)) throw Mismatch($"Actor activity differs. Actor steps {activity.ActorTicks}, expected {Activity.ActorTicks}.");
             if(live.WorkloadDamage!=Damage) throw Mismatch($"Damage {live.WorkloadDamage}, expected {Damage}.");
             if(result.FinalFingerprint!=FinalFingerprint)
@@ -524,6 +782,7 @@ namespace Crossing
         {
             Check(full.PublicAudience && full.Tick==EndTick && full.SeatCount==SeatCount &&
                 full.Winner==Winner && full.Paired==Paired && full.Layout.Code==Board &&
+                full.Layout.Survey.SurveyStamp.ToString("X16",CultureInfo.InvariantCulture)==SurveyStamp &&
                 RidgeMap.Version==Survey && full.Config.Digest==Rules &&
                 full.GuardSpeedMmPerSecond==source.GuardSpeedMmPerSecond,
                 "Expected the final Full observation for this workload.");
@@ -584,7 +843,8 @@ namespace Crossing
                 w.Write(RidgeMountGeometry.Identity());
                 w.Write(full.GuardSpeedMmPerSecond);
                 w.Write(full.Tick); w.Write(full.Winner); w.Write(full.ActiveMask);
-                w.Write(full.Layout.Code); w.Write(full.Config.Digest); w.Write(full.SeatCount);
+                w.Write(full.Layout.Code); w.Write(full.Layout.Survey.SurveyStamp);
+                w.Write(full.Config.Digest); w.Write(full.SeatCount);
                 foreach(var p in full.Participants)
                 {
                     w.Write(p.Team); w.Write(p.Bank); w.Write((int)p.Faction); w.Write((int)p.Controller);

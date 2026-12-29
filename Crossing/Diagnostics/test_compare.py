@@ -32,7 +32,8 @@ class ParityTests(unittest.TestCase):
             for row in self.rows:
                 row["fieldHashes"] = {"units[0].Health": "full"}
         for folder, speed in zip(self.paths, (1, 10)):
-            runner.save(folder / "case.json", dict(speed=speed, interval=30, ticks=budget, fields=fields, **roster))
+            runner.save(folder / "case.json", dict(speed=speed, interval=30, ticks=budget, fields=fields,
+                        board="fixture,0123456789ABCDEF", code="88888888", **roster))
             runner.save(folder / "result.json", dict(self.rows[-1], status="passed", stateHash="xyz",
                                                     kind="window" if winner == -1 else "terminal"))
             self.trace(folder)
@@ -44,12 +45,12 @@ class ParityTests(unittest.TestCase):
         self.write([30, 60, 85], roster=roster, winner=winner)
         core, player = self.paths
         settings = dict(seed=68231, compact=False, lobby=True, west="FarShore", starts=0, ticks=85)
-        case = dict(runner.read(core / "case.json"), **settings, code="B", scenario="live", fault="none")
+        case = dict(runner.read(core / "case.json"), **settings, scenario="live", fault="none")
         runner.save(core / "case.json", dict(case, rulesDigest="ABCD1234"))
         settings.update(graphics="native", metal_walkers="production", replay=None)
         runner.save(player / "case.json", dict(settings, view=view, cycles=1, warmup_ticks=85))
         # Follow WatchDiagnostics.cs. Roster and ordinary lobby inputs are distinct lines.
-        metadata = (f"board=B pov={stops.viewpoint(view, True)} rules=ABCD1234 "
+        metadata = (f"board=88888888 stamp=0123456789ABCDEF pov={stops.viewpoint(view, True)} rules=ABCD1234 "
                     f"seats={roster['seats']} paired={roster['paired']} draw={roster['draw']}\n"
                     "lobby=True speedTenths=10 rate=30 warmupTicks=85 survey=13 west=FarShore starts=0 "
                     "seed=68231 compact=0\ngraphics=NativeGraphicsJobs workers=3")
@@ -66,6 +67,21 @@ class ParityTests(unittest.TestCase):
                     files={name:stops.sha(stops.read(player / name))
                            for name in ("seats.csv", "unity.log", "case.json", "player.txt")}))
         return case, settings, metadata, seats
+
+    def test_survey_stamp_survives_a_label_collision(self):
+        _, _, metadata, _ = self.live(pairs.fixture_roster())
+        core, player = self.paths
+        self.assertEqual(rendered(core, player), 1)
+        for replacement in ("", "stamp=0123456689ABCDEE"):
+            (player / "player.txt").write_text(metadata.replace("stamp=0123456789ABCDEF", replacement))
+            with self.assertRaisesRegex(ValueError, "survey"):
+                rendered(core, player)
+        self.write([30, 60, 85])
+        other = runner.read(player / "case.json")
+        for board in ("fixture", "fixture,0123456689ABCDEE", "fixture,0123456789ABCDE0"):
+            runner.save(player / "case.json", dict(other, board=board))
+            with self.assertRaisesRegex(ValueError, "survey"):
+                compare(core, player)
 
     def test_rendered_match_rechecks_feature_claims_with_raw_evidence(self):
         self.live(pairs.fixture_roster())
@@ -105,7 +121,7 @@ class ParityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "faction"):
                 rendered(core, player)
         for malformed in (metadata.replace("lobby=", "other="), metadata + "\nlobby=True",
-                          metadata.replace("board=B", "board=B west=FarShore")):
+                          metadata.replace("board=88888888", "board=88888888 west=FarShore")):
             (player / "player.txt").write_text(malformed)
             with self.assertRaises(ValueError):
                 rendered(core, player)

@@ -22,20 +22,31 @@ namespace Crossing
                 var second=CampusReport.Proposed(bank,Side.FarShore,b.X,b.Y,true,scale:field.Scale);
                 var folded=CampusReport.Proposed(bank,Side.FarShore,b.X,b.Y,false,scale:field.Scale);
                 Require(!first.Overlaps(second) && field.Fits(first) && field.Fits(second) &&
-                    field.TimberClear(first) && field.Fits(folded) && field.TimberClear(folded),
+                    field.Fits(folded) && field.TimberClear(folded),
                     $"Unusable physical anchors {field.Code} bank {bank} at {a} and {b}");
-                if(field.TimberClear(second)) continue;
-
-                var wrong=CampusReport.Proposed(bank,Side.FarShore,b.X+1,b.Y,true,scale:field.Scale);
-                Require(!field.TimberClear(wrong) && !field.Fits(wrong),
-                    $"Moved anchor displaced standing timber {field.Code} bank {bank}");
-                var empty=Array.Empty<RidgeSite>();
-                var occupied=field.WithSites(empty,new[]{second});
-                var released=occupied.WithSites(empty);
-                Require(occupied.TimberClear(second) && !released.TimberClear(second) &&
-                    !field.TimberClear(second) && second.Foundation(occupied)==second.Foundation(field),
-                    $"Anchor occupation leaked outside its own footprint or changed terrain {field.Code} bank {bank}");
-                witnessed=true;
+                bool Check(RidgeSite support)
+                {
+                    Require(field.Fits(support),$"Unusable footprint {field.Code} bank {bank} {support.Id}");
+                    if(field.TimberClear(support)) return false;
+                    // Shift by one wire unit towards the overlapping stem.
+                    RidgeSite Shift(int dx)=>new RidgeSite(support.Id,bank,support.Kind,
+                        support.X+dx,support.Y,support.LocalHalfX,support.LocalHalfY,scale:field.Scale);
+                    var wrong=Shift(1);
+                    if(field.TimberClear(wrong)) wrong=Shift(-1);
+                    Require(!field.TimberClear(wrong) && !field.Fits(wrong),
+                        $"Moved footprint displaced standing timber {field.Code} bank {bank}");
+                    var empty=Array.Empty<RidgeSite>();
+                    var occupied=field.WithSites(empty,new[]{support});
+                    var released=occupied.WithSites(empty);
+                    Require(occupied.TimberClear(support) && !released.TimberClear(support) &&
+                        !field.TimberClear(support) && support.Foundation(occupied)==support.Foundation(field),
+                        $"Footprint clearance leaked or changed terrain {field.Code} bank {bank}");
+                    return true;
+                }
+                Check(first);
+                witnessed|=Check(second);
+                Check(CampusReport.Landed(bank,field));
+                Check(CampusReport.Service(bank,field));
             }
             return witnessed;
         }
@@ -65,12 +76,57 @@ namespace Crossing
             {
                 var worker=Own(game,seat,Hull.Worker);
                 int node=reserve ? seat*3+1 : 19+2*seat;
+                var start=game.View(seat);
+                Require(start.Layout.SameSurvey(map) && start.Layout.Site(node).Seat==start.BankOf(seat) &&
+                    start.Layout.Active(start.Config,node),$"{map.Code} missing claim site {node}");
+                if(start.Remaining[node]<0)
+                {
+                    // Deliberately stage a second worker on an open berth.
+                    // Only real sight may authorize the original claimant.
+                    Require(!game.Apply(seat,new Directive(Maneuver.Gather,worker.Id,node)),
+                        $"{map.Code} allowed an unsurveyed claim on {node}");
+                    var eye=start.Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=worker.Id);
+                    var berth=map.PickupAt(node,SlotCount/2);
+                    game.StageReach(eye.Id,berth);
+                    game.Step();
+                    var seen=game.View(seat);
+                    Require(seen.Observed(node) && seen.SurveyTick(node)==game.Tick && seen.Remaining[node]>0,
+                        $"{map.Code} worker did not survey {node} at {berth}");
+                    game.StageReach(eye.Id,(eye.X,eye.Y));
+                    var known=game.View(seat);
+                    Require(known.SurveyTick(node)==seen.SurveyTick(node) && known.Remaining[node]==seen.Remaining[node] &&
+                        At(Actor(game,seat,worker.Id),(worker.X,worker.Y)),
+                        $"{map.Code} lost dated survey {node} or moved claimant {worker.Id}");
+                }
                 Order(game,seat,Maneuver.Gather,worker.Id,node);
                 var issued=Actor(game,seat,worker.Id);
                 Require(issued.NodeId==node && issued.State==Work.Gather && !issued.RouteHeld,
                     $"{map.Code} lost claim {node} by worker {worker.Id}");
-                SurveyTrip(game.View(seat).Layout,(issued.X,issued.Y),(issued.TargetX,issued.TargetY),
-                    game.OrderedNorth(worker.Id),$"{map.Code} claim {node}");
+                var view=game.View(seat);
+                var occupied=view.Layout;
+                // The seated district on compact 68231 severed the only
+                // worker corridor to 21. A bare survey hides that failure.
+                if(view.Own==Side.Custodians)
+                {
+                    var hall=view.HomeWorks.Footprint(seat,view.Own);
+                    var service=CampusReport.Service(seat,map);
+                    Require(occupied.Supports.Any(s=>s.SameOccupancy(hall)) &&
+                        occupied.Supports.Any(s=>s.SameOccupancy(service)),
+                        $"{map.Code} claim {node} missing occupied civic works");
+                }
+                var from=(issued.X,issued.Y);
+                var to=(issued.TargetX,issued.TargetY);
+                var path=game.OrderedNorth(worker.Id);
+                Require(Enumerable.Range(0,SlotCount).Any(slot=>map.PickupAt(node,slot)==to),
+                    $"{map.Code} claim {node} did not target a berth at {to}");
+                SurveyTrip(occupied,from,to,path,$"{map.Code} claim {node}");
+                foreach(var p in path)
+                {
+                    Require(RidgeConvoy.Clear(occupied,Hull.Worker,from.X,from.Y,p.X,p.Y) &&
+                        RidgeConvoy.Clear(occupied,Hull.Worker,p.X,p.Y,from.X,from.Y),
+                        $"{map.Code} claim {node} worker passage blocked between {from} and {p}");
+                    from=p;
+                }
             }
         }
 
@@ -102,7 +158,7 @@ namespace Crossing
                     for(int k=0;k<4;k++)
                     {
                         var total=ids.Where(id=>m.Site(id).Seat==k/2 && IsRare(m.Site(id).Type)==(k%2!=0))
-                            .Sum(id=>m.Deposit(cfg,id));
+                            .Sum(id=>m.Deposit(cfg,id,RidgeCapacity.PairedSeats));
                         if(i==0) stock[k]=total;
                         Require(total==stock[k],"Resource split changed starting supply");
                     }

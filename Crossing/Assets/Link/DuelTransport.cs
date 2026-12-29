@@ -72,7 +72,7 @@ namespace Crossing
         // Neither the tag nor its packed fields reach the simulation or replay.
         private const byte MarchPair = 254;
         internal static bool FormationMember(Directive d) =>
-            d.Action == Maneuver.March && d.Heading == 0 && (d.Flags & (OrderFlags.Append | OrderFlags.Exact)) == 0 &&
+            d.Action == Maneuver.March && d.Heading == 0 && (d.Flags & (OrderFlags.Append | OrderFlags.Exact | OrderFlags.Via)) == 0 &&
             DirectiveCodec.RidgeFrame(d, false);
 
         private static void ValidatePair(int epoch, long sequence, Directive first, Directive second)
@@ -465,8 +465,10 @@ namespace Crossing
             private readonly bool updates;
 
             private readonly ArrayPool<byte> payloads;
-            internal Receiver(ReportPolicy? policy = null,ArrayPool<byte>? payloads=null)
+            private RidgeMap? openingSurvey;
+            internal Receiver(ReportPolicy? policy = null,ArrayPool<byte>? payloads=null,RidgeMap? preparedSurvey=null)
             {
+                openingSurvey=preparedSurvey?.Survey;
                 this.payloads=payloads??ArrayPool<byte>.Shared;
                 history = new ReportHistory(policy);
                 updates = (policy ?? ReportPolicy.Standard).Percent != 0;
@@ -481,7 +483,11 @@ namespace Crossing
                 previous != null && ReferenceEquals(previous, published) &&
                 previous.Seat == viewer && !audience.Changed(previous);
             internal long Acknowledge => history.Find(Revision) == null ? 0 : Revision;
-            public void Dispose() => history.Clear();
+            public void Dispose()
+            {
+                openingSurvey=null;
+                history.Clear();
+            }
 
             internal DuelView? Update(BinaryReader r, DuelView? previous)
             {
@@ -565,7 +571,7 @@ namespace Crossing
                     (uint)count > DuelOrders.OutcomeLimit || through < count || through - count != received)
                     throw new InvalidDataException();
                 if (r.ReadByte() != DuelWire.Playing) throw new InvalidDataException();
-                DuelView view = DuelWire.ReadView(r, previous);
+                DuelView view = DuelWire.ReadView(r,previous,preparedSurvey:openingSurvey);
                 foreach (var actor in view.Units)
                     if (!view.Reports(actor))
                     {
@@ -604,6 +610,7 @@ namespace Crossing
                 viewer = view.Seat;
                 audience = new Audience(view);
                 published = view;
+                openingSurvey=null;
                 Epoch = epoch;
                 Revision = revision;
                 received = through;

@@ -82,7 +82,14 @@ namespace Crossing
                 columns.DirtyKnowledge(Row);
             }
             // Archive rows are restored before joining the active roster.
-            internal void TransferSignal(MatchStream stream) => stream.Field(ref Jamming);
+            internal int EngineTick;
+            internal void TransferSignal(MatchStream stream,Duel game)
+            {
+                stream.Field(ref Jamming);
+                bool shifted=stream.Flag(game.Tick>0 && EngineTick==game.Tick);
+                MatchStream.Check(!shifted || game.Tick>0 && RidgeStats.Mobile(Kind) && !RidgeStats.Marine(Kind),"Invalid engine activity.");
+                if(stream.Reading && shifted) game.RecordEngine(this);
+            }
             internal void SetJamming(ActorRoster roster,bool on)
             {
                 if(Jamming==on) return;
@@ -538,6 +545,8 @@ namespace Crossing
                 Participants=RidgeRoster.Pair(first,RidgeSeats.OtherFaction(first),solo);
                 layout=survey ?? (config!=null && config.CoverCount!=RidgeMap.Breaks ?
                     RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
+                if(!layout.AcceptsRoster(1,true))
+                    throw new ArgumentException("This survey requires a different roster.",nameof(survey));
                 if(freePlacement) layout=layout.Survey.ForDeployment();
                 if((uint)deployments>=RidgeMap.PairedDrawCount)
                     throw new ArgumentOutOfRangeException(nameof(deployments));
@@ -608,6 +617,9 @@ namespace Crossing
                 recentShots[seat]=new BattleHistory();
             }
             remaining=new int[layout.SiteTotal];
+            seamHistory=new SeamReading[SeatCount,layout.SiteTotal];
+            for(int seat=0;seat<SeatCount;seat++)
+                for(int id=0;id<layout.SiteTotal;id++) seamHistory[seat,id]=new SeamReading(-1,-1);
             mined=new int[layout.SiteTotal];
             RidgeConfigure(config,solo);
             RidgeSetup();

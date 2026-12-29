@@ -172,7 +172,21 @@ namespace Crossing
                 RejectRecording(()=>Duel.CheckpointFormat(invalidPlan,physical),"invalid survey in header");
                 RejectRecording(()=>Duel.RestoreState(invalidPlan,physical),"invalid survey in restore");
             }
-            foreach (int offset in new[]{sizeof(int), profileStart, rulesHash,planOffset})
+            int stampOffset=extension+sizeof(int);
+            Require(BinaryPrimitives.ReadUInt64LittleEndian(state.AsSpan(stampOffset))==
+                game.CheckpointSurvey.SurveyStamp,"Wrong generated survey stamp or field order");
+            // Keep every plan field and both format versions intact. A cold
+            // restore checks reconstructed content, and a reader skipping
+            // a later checkpoint compares the stored opening identity.
+            var different=state.ToArray();
+            different[stampOffset]^=1;
+            RejectRecording(()=>Duel.RestoreState(different,physical),"changed generation with unchanged plan");
+            Duel.CheckpointIdentity identity=default;
+            Duel.InspectCheckpoint(state,physical,null,ref identity);
+            Duel.InspectCheckpoint(state,cosmetic,null,ref identity);
+            RejectRecording(()=>Duel.InspectCheckpoint(different,physical,null,ref identity),
+                "changed generation in a skipped checkpoint");
+            foreach (int offset in new[]{sizeof(int), profileStart, rulesHash,planOffset,stampOffset})
             {
                 var fault = RecordedMatch.Decode(bytes,physical);
                 int index = Array.FindLastIndex(fault.Marks,m=>m.State != null);

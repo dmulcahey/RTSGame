@@ -186,11 +186,16 @@ namespace Crossing.Editor
             const int tick = 2;
             int[] shooters = { 1, 2, 3, 4 };
             int[] victims = { 2, 1, 6, 5 };
-            Contact Body(int id) => new() { Id=id, Kind=Hull.Heavy, Seat=(id-1)%2,
-                X=RidgeLayout.OriginX+(id%2==1 ? -3700 : 3700),
-                Y=id<=2 ? RidgeLayout.NorthY : RidgeLayout.SouthY, Health=id>4 ? 1 : 2, Maximum=2 };
+            var map=RidgeMap.Reference;
+            Contact Body(int id)
+            {
+                int front=id<=2 ? RidgeMap.Upstream : 0;
+                return new Contact { Id=id, Kind=Hull.Heavy, Seat=(id-1)%2,
+                    X=map.SpanX(front)+(id%2==1 ? -3700 : 3700),
+                    Y=map.SpanY(front), Health=id>4 ? 1 : 2, Maximum=2 };
+            }
             var bodies=Enumerable.Range(1,6).Select(Body).ToArray();
-            var before=new DuelView { Tick=tick-1, Map=Arena.Ridge, Layout=RidgeMap.Reference, Units=bodies }.PairedView();
+            var before=new DuelView { Tick=tick-1, Map=Arena.Ridge, Layout=map, Units=bodies }.PairedView();
             var shots=shooters.Select((id,i)=>
             {
                 var source=bodies[id-1];
@@ -225,8 +230,8 @@ namespace Crossing.Editor
                       shot.Serial == before.EventSerial + count && shot.Lethal == loss &&
                       shot.Equals(shots[i]), "Wrong staged shot.");
                 var cue = ListenerEvent.Hit(view, cursor.Previous, row);
-                var origin = RidgeField.World(shot.X, shot.Y);
-                var impact = RidgeField.World(shot.TX, shot.TY);
+                var origin = RidgeField.World(shot.X, shot.Y,map.Station);
+                var impact = RidgeField.World(shot.TX, shot.TY,map.Station);
                 if (loss)
                 {
                     Check(bank.Reserve(view, foreign, impact) == null && bank.Reserve(view, foreign, origin, true) == null,

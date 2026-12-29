@@ -37,7 +37,7 @@ namespace Crossing
             {
                 var match = trial.Match;
                 // Resume both before and after the pending step is serialized.
-                int index = Array.FindIndex(match.Inputs, i => i.Order.Action == Maneuver.Step);
+                int index = match.Inputs.FindIndex(i => i.Order.Action == Maneuver.Step);
                 Require(index >= 0, $"Missing paused operation, seed {trial.Seed}");
                 int tick = match.Input(index).Tick;
                 var live = match.Fork(tick, index);
@@ -142,8 +142,8 @@ namespace Crossing
             int node = best.Input(0).Order.X;
             // Mutate redundant pause/resume pairs, preserving the final
             // pause, pending step and resume that the original case exercises.
-            int first = Array.FindIndex(best.Inputs, i => i.Order.Action == Maneuver.Pause);
-            int pairs = (Array.FindIndex(best.Inputs, i => i.Order.Action == Maneuver.Step) - 1 - first) / 2;
+            int first = best.Inputs.FindIndex(i => i.Order.Action == Maneuver.Pause);
+            int pairs = (best.Inputs.FindIndex(i => i.Order.Action == Maneuver.Step) - 1 - first) / 2;
             Require(first >= 0 && pairs > 0 && workers.Length >= 2 && best.Input(0).Order.Action == Maneuver.Gather,
                 "Missing evolutionary starting position");
             int baseline = WorkerTransitions(best), score = baseline;
@@ -207,7 +207,7 @@ namespace Crossing
                 if (drop) restored.InjectLostStep();
                 restored.Step();
                 if (restored.Tick == match.EndTick) return null;
-                int related = Array.FindIndex(match.Inputs, i => i.Order.Action == Maneuver.Step);
+                int related = match.Inputs.FindIndex(i => i.Order.Action == Maneuver.Step);
                 Require(related >= 0, "Clock changed on a branch without a pending step");
                 return new Finding(new Signature("pending step", match.EndTick, RidgePhase.Clock,
                     new ReplayDivergence.Field(null, "Tick", match.EndTick, restored.Tick), match.Input(related)),

@@ -67,7 +67,7 @@ namespace Crossing
         internal int EnqueueFormation(IReadOnlyList<Directive> orders, out long first)
         {
             first = 0;
-            if (orders == null || orders.Count < 2 || orders.Count > RidgeCapacity.Mobile || !Fits(1)) return 0;
+            if (orders == null || orders.Count < 2 || orders.Count > RidgeCapacity.Walkers || !Fits(1)) return 0;
             formation.Clear();
             for (int i = 0; i < orders.Count; i++)
                 if (!DuelTransport.FormationMember(orders[i]) || orders[i].Flags != orders[0].Flags ||

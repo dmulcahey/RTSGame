@@ -187,15 +187,35 @@ namespace Crossing
             Require(Actor(d, 0, donor).Veteran == 1 && Actor(d, 0, home).Queued == 0 && d.View(0).Stock == 0,
                 "Restored donor changed veteran or payment");
 
-            var (road, mover, _, _, lot) = ProjectRoad(0, Hull.Mover);
+            var (road, mover, near, far, lot) = ProjectRoad(0, Hull.Mover);
             var before = Actor(road, 0, lot).Detail;
             ProjectOp(road, 0, mover, FieldOp.MoveShop, lot);
             Advance(road, 22);
             Require(Actor(road, 0, lot).Detail.Offline && road.ReplaceActors(), "Lost shared lot during packing");
             Until(road, 600, () => Actor(road, 0, mover).Detail.Load == lot, "Actor snapshot freight pickup");
             Require(road.ReplaceActors(), "Packed shop was still deployed");
-            Until(road, 1800, () => Actor(road, 0, mover).Detail.Load == 0, "Actor snapshot freight release");
-            Require(Actor(road, 0, lot).Detail.Equals(before), "Packing overwrote the original shop detail");
+            // A rejected detour through the solid origin crane must preserve
+            // the loaded route. Budget travel and actual lowering separately.
+            var origin = Actor(road, 0, near);
+            Require(!Go(road, 0, mover, origin.X, origin.Y), "Loaded mover entered the origin crane");
+            var cargo = Actor(road, 0, mover).Detail;
+            Require(cargo.Mode == FieldOp.Relocate && cargo.Destination == far && cargo.Load == lot,
+                "Restored mover lost its load or receiver");
+            int travel = HaulTicks(road, 0, mover);
+            Until(road, travel, () => Actor(road, 0, mover).Detail.Mode == FieldOp.Unload,
+                "Restored mover failed to reach the receiving crane");
+            var landing = Actor(road, 0, mover).Detail;
+            Require(landing.Load == lot && landing.Left == road.Config.Duration(cargo.Payload) &&
+                !road.View(0).Units.Any(u => u.Id == lot), "Packed shop released before unloading");
+            Advance(road, landing.Left - 1);
+            Require(Actor(road, 0, mover).Detail.Load == lot, "Restored mover released its shop early");
+            road.Step();
+            var shop = Actor(road, 0, lot);
+            var crane = Actor(road, 0, far);
+            Require(Actor(road, 0, mover).Detail.Load == 0 && shop.Detail.Equals(before) &&
+                RidgeActions.LiftReach(crane.X, crane.Y, shop.X, shop.Y) &&
+                road.View(0).Layout.Structures.Count(s => s.Id == lot) == 1,
+                "Restored freight lost the original shop detail, destination or single release");
 
             Scenario.Probe(SnapshotFields);
             Scenario.Isolated(()=>Match().CheckRoomLifetime());

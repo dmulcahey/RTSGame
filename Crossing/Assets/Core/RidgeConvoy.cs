@@ -257,9 +257,10 @@ namespace Crossing
     {
         // A paid child may have no Unit yet. Its host and any donor have
         // different bodies. Only the child determines the required space.
-        private bool GroundDoorOpen(Unit host,Unit occupant,Hull kind,(int X,int Y) door,bool protect)
+        private bool GroundDoorOpen(Unit host,Unit occupant,Hull kind,(int X,int Y) door,bool protect,
+            RidgeMap? placement=null)
         {
-            if (!RidgeConvoy.Fits(CurrentPassages,kind,door.X,door.Y) || RampOccupied(kind,door.X,door.Y) ||
+            if (!RidgeConvoy.Fits(placement??CurrentPassages,kind,door.X,door.Y) || RampOccupied(kind,door.X,door.Y) ||
                 protect && Threat(host.Seat,door.X,door.Y)) return false;
             // Check present bodies only. A future target is not occupied.
             var grid=PositionCandidates();
@@ -284,7 +285,7 @@ namespace Crossing
 
         // A new order still belongs to the producer until release. Use the
         // child's envelope even when the waiting ticket has no donor actor.
-        private bool ConvoyDoor(Unit host, Unit occupant, Hull kind, bool protect, out (int X,int Y) exit,byte bay=0)
+        private bool ConvoyDoor(Unit host, Unit occupant, Hull kind, bool protect, out (int X,int Y) exit)
         {
             exit = default;
             var site = SiteOf(host);
@@ -292,11 +293,10 @@ namespace Crossing
             double best = double.PositiveInfinity;
             for (int i=0; i<RidgeSite.ExitCount; ++i)
             {
-                if (bay!=0 && i!=bay-1) continue;
                 var door = RidgeConvoy.Door(site,kind,i);
                 if (!GroundDoorOpen(host,occupant,kind,door,protect)) continue;
                 if (!free) { exit = door; free = true; }
-                if (bay!=0 || !host.HasRally || RidgeConvoy.Large(host.Kind)) return true;
+                if (!host.HasRally || RidgeConvoy.Large(host.Kind)) return true;
                 double dx = host.RallyX - door.X, dy = host.RallyY - door.Y;
                 if (dx * dx + dy * dy >= best * best) continue;
                 var map = PassagePlan(host.Seat,door.X,door.Y);

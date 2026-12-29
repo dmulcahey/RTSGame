@@ -127,9 +127,66 @@ namespace Crossing
             }
         }
 
+        // Reuse a paid opening so the known site layer, occupied support,
+        // starter pickup and hull are those of an ordinary freight order.
+        // A search miss here used to deny a real same-bank approach. The
+        // workers' routes alone cannot certify a Thimble or its turns.
+        private static void FreightPassage(int seed,int span)
+        {
+            const int bank=1;
+            const Hull kind=Hull.Thimble;
+            var survey=RidgeMap.Generate(seed,false);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,
+                deployments:RidgeMap.StartsPerBank);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Freight readiness");
+            Advance(game,1);
+            Order(game,bank,Maneuver.Train,Own(game,bank,Hull.Base).Id,(int)kind);
+            Until(game,game.Config.Duration(kind)+Duel.Rate,
+                ()=>game.View(bank).Units.Any(c=>c.Seat==bank && c.Kind==kind),"Thimble was not trained");
+            int id=Own(game,bank,kind).Id;
+            var view=game.View(bank);
+            int ore=HomeNode(view.HomePad);
+            Order(game,bank,Maneuver.Gather,id,ore);
+            Until(game,Duel.Rate*60,()=>Actor(game,bank,id).Cargo>0,"Freight pickup stalled");
+            Order(game,bank,Maneuver.Stop,id);
+            var truck=Actor(game,bank,id);
+            var known=game.View(bank);
+            var m=known.Layout;
+            var source=(truck.X,truck.Y);
+            var end=m.Approach(span,bank);
+            var other=m.Approach(span,1-bank);
+            Require(truck.Cargo>0 && truck.Cargo==view.Remaining[ore]-known.Remaining[ore] &&
+                RidgeConvoy.Clear(m,kind,end.X,end.Y,other.X,other.Y) &&
+                !RidgeConvoy.Clear(m.WithPassages(m.OpenMask&~(1<<span)),kind,end.X,end.Y,other.X,other.Y) &&
+                !RidgeConvoy.Clear(m,Hull.Procession,end.X,end.Y,other.X,other.Y),
+                $"Wrong load, lost bridge or oversized passage {m.Code}");
+            foreach(var (a,b) in new[]{(source,end),(end,source)})
+            {
+                var route=RidgeConvoy.Plan(m,kind,a.X,a.Y,b.X,b.Y) ??
+                    throw new InvalidOperationException($"Freight route missed {m.Code} {a} to {b}");
+                int heading=-1;
+                var at=a;
+                foreach(var p in route)
+                {
+                    Require(RidgeConvoy.Fits(m,kind,p.X,p.Y) &&
+                        RidgeConvoy.Clear(m,kind,at.X,at.Y,p.X,p.Y,heading) &&
+                        RidgeConvoy.Clear(m,kind,p.X,p.Y,at.X,at.Y),$"Unsafe freight turn {m.Code} {at} to {p}");
+                    heading=RidgeConvoy.Bearing(p.X-at.X,p.Y-at.Y);
+                    at=p;
+                }
+                Require(at==b,$"Wrong freight destination {m.Code} {at} expected {b}");
+            }
+            March(game,bank,id,end);
+        }
+
         internal static void TraversalChecks(int seed,bool compact)
         {
-            if(!compact) LongWorkerPassage();
+            if(!compact)
+            {
+                LongWorkerPassage();
+                FreightPassage(68231,RidgeMap.Upstream);
+                FreightPassage(4,0);
+            }
             const int pitch=RidgeMap.ReliefPitch;
             const Hull walker=Hull.Worker;
             Require(RidgeMap.TryRollBoard(seed,compact,RidgeMap.Breaks,null,out var survey),"Fresh travel map");
