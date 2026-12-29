@@ -117,6 +117,19 @@ namespace Crossing
             out (int X,int Y) dest,out Stack<(int X,int Y)>? path,out double length,
             bool skipTerminal=false)
         {
+            if(!skipTerminal) return ChooseReceiver(worker,node,slot,x,y,null,out id,out dest,out path,out length);
+            // A loaded carrier can alternate between two open doors behind
+            // the same parked crew. On a real retry price the approach around
+            // currently disclosed bodies. Never cache a temporary traffic miss.
+            using var lease=new DetourScratch(this);
+            Parked(worker,x,y,PositionCandidates(),lease.Boxes);
+            return ChooseReceiver(worker,node,slot,x,y,lease.Boxes,out id,out dest,out path,out length);
+        }
+
+        private bool ChooseReceiver(Unit worker,int node,int slot,int x,int y,
+            List<(int L,int T,int R,int B)>? traffic,out int id,out (int X,int Y) dest,
+            out Stack<(int X,int Y)>? path,out double length)
+        {
             id=-1;
             dest=default;
             path=null;
@@ -157,7 +170,7 @@ namespace Crossing
                 var access=AccessFor(map,footprint);
                 void Consider((int X,int Y) p,int index)
                 {
-                    if(skipTerminal && p.X==worker.DeliveryX && p.Y==worker.DeliveryY) return;
+                    if(traffic!=null && p.X==worker.DeliveryX && p.Y==worker.DeliveryY) return;
                     if(!StandClear(access,map,footprint,index,p.X,p.Y) || Assigned(worker,p.X,p.Y)) return;
                     double dx=p.X-x,dy=p.Y-y;
                     choices.Add((p.X,p.Y,dx*dx+dy*dy));
@@ -186,7 +199,9 @@ namespace Crossing
                     foreach(var p in choices)
                     {
                         if(usable && p.Bound>length*length) break;
-                        var route=DeliveryRoute(access,map,x,y,p.X,p.Y,survey:false);
+                        var route=traffic is {Count:>0} && CrossingDirection(map,x,y,p.X,p.Y)==0 ?
+                            RidgeConvoy.Plan(this,map,worker.Kind,x,y,p.X,p.Y,traffic) :
+                            DeliveryRoute(access,map,x,y,p.X,p.Y,survey:false);
                         if(!direct && !automatic && FrontierCampus.Applies(BankOf(worker.Seat),x,y,p.X,p.Y))
                         {
                             if(route!=null)

@@ -224,6 +224,14 @@ internal static partial class NetworkChecks
         int retired = Array.FindLastIndex(roles, p => p.Controller == RidgeController.Computer);
         Require(game.Submit(retired, new Directive(Maneuver.Concede), InputOrigin.Host) && !game.InPlay(retired),
             "lost controller still active");
+        // Independent homelands need not see one another. Stage one recorded
+        // encounter on the open span after the real private opening and retry.
+        int guard, rival;
+        using (new Scenario.Edit(game))
+        {
+            guard = game.StageRosterGun(0, 0, automatic:true);
+            rival = game.StageRosterGun(1, game.Scale.Gap(Hull.Patrol, Hull.Patrol));
+        }
         int start = log.InputCount;
         int beforeTick = game.Tick;
         var before = game.SaveState();
@@ -238,11 +246,12 @@ internal static partial class NetworkChecks
             issued.Where(i => i.Origin == InputOrigin.Decision).Select(i => i.Seat).SequenceEqual(expected) &&
             issued.Where(i => i.Origin == InputOrigin.Controller && i.Accepted && i.Order.Action != Maneuver.Commit)
                 .Select(i => i.Seat).Distinct().SequenceEqual(expected), "mixed host lost ordered controller work");
-        Require(inputs.SelectMany(v => v.Units).Any(c =>
-            inputs.Any(v => v.Seat != c.Seat && v.ReportedContact(c.Id) != null) &&
-            inputs.Any(v => v.ReportedContact(c.Id) == null)), "mixed AI lacked selective disclosure");
+        Require(inputs.Single(v => v.Seat == 0).ReportedContact(rival)?.Seat == 1 &&
+            inputs.Any(v => v.Seat != 1 && v.ReportedContact(rival) == null),
+            "mixed AI lacked selective disclosure of the staged guard");
         var attacks = issued.Where(i => i.Origin == InputOrigin.Controller && i.Order.Action == Maneuver.Attack).ToArray();
-        Require(attacks.Any(i => i.Accepted), "mixed AI failed to engage a visible enemy");
+        Require(attacks.Any(i => i.Accepted && i.Seat == 0 && i.Order.Unit == guard && i.Order.X == rival),
+            "mixed AI failed to engage the visible guard");
         foreach (var item in attacks)
         {
             var input = inputs.Single(v => v.Seat == item.Seat);
@@ -945,8 +954,10 @@ namespace Crossing
         {
             int sight=GridField("sightPercent");
             int speed=GridField("Patrol.speedMm");
+            // The surveyed deck can slope. Neutralize the downhill sight bonus
+            // for this simultaneous first-contact control, keeping real terrain.
             var config=Preset((sight,50),(GridField("rangePercent"),150),(GridField("weatherTicks"),0),
-                (speed,RidgeConfig.Setting(speed).Max),(GridField("speedPercent"),200));
+                (GridField("highSight"),0),(speed,RidgeConfig.Setting(speed).Max),(GridField("speedPercent"),200));
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,
                 survey:RidgeMap.Generate(615,true,config.CoverCount));
             var map=d.View(0).Layout;
@@ -979,8 +990,11 @@ namespace Crossing
             Contact Rival(DuelView v) => v.Units.Single(c=>c.Id==east);
             Require(Hidden(d.View(0)),"guards started in sight");
             March(d,0,west,centre);
+            int approach=d.Tick;
             Until(d,360,()=>!Hidden(d.View(0)),"first sight");
             var first=d.View(0);
+            Require(d.View(1).ReportedContact(west)!=null,
+                $"Guard first sight was one-way at tick {first.Tick} on {map.Code}");
             var shot=first.Events.Single(e=>e.Tick==first.Tick && e.Phase==RidgeEventPhase.Launch && e.Source==east && e.Target==-1);
             d.Step();
             var host=d.View(0);
@@ -1017,6 +1031,44 @@ namespace Crossing
                     $"{path} shot {hit.Tick}/{hit.Serial}, host {expected.SeenFrom}/{expected.SeenAfter}, " +
                     $"Watch {actual.SeenFrom}/{actual.SeenAfter}");
             }
+            // Replay the same legal approach with normal downhill vision.
+            // The higher Guard shoots first. Withdraw before the round lands
+            // so neither seat can use the impact to track a hidden opponent.
+            var slope=history.Practice(approach);
+            using(var hillside=Scenario.Record(slope))
+            {
+                Order(slope,0,Maneuver.Tune,GridField("highSight"),RidgeConfig.Standard.HighSight,slope.ConfigRevision);
+                Require(Hidden(slope.View(0)) && slope.View(1).ReportedContact(west)==null,"Guards already in sight at approach");
+                Until(slope,shot.Tick-approach,()=>!Hidden(slope.View(0)),"downhill sight");
+                var high=slope.View(0);
+                var low=slope.View(1);
+                var gun=Actor(slope,0,west);
+                var victim=Actor(slope,1,east);
+                var launch=high.Events.Single(e=>e.Tick==high.Tick && e.Phase==RidgeEventPhase.Launch);
+                Require(high.Tick<shot.Tick && map.SupportGrade(gun.X,gun.Y)>map.SupportGrade(victim.X,victim.Y) &&
+                    victim.X-gun.X>slope.Config.Sight(Hull.Patrol) && launch.Source==west && launch.Target==-1 &&
+                    Rival(high).InSighting(launch) && low.ReportedContact(west)==null && low.Events.Length==0,
+                    "Downhill first shot lost its asymmetric sight or leaked to the defender");
+                March(slope,0,west,left);
+                FinishGuard(slope,1,()=>
+                {
+                    slope.Step();
+                    Require(Hidden(slope.View(0)) && slope.View(1).ReportedContact(west)==null,
+                        "Retreat did not break contact before impact");
+                });
+                var defender=slope.View(1);
+                var impact=defender.Events.Single();
+                Require(impact.Phase==RidgeEventPhase.Impact && impact.Tick>launch.Tick &&
+                    impact.Source==-1 && impact.LaunchSerial==0 && impact.Target==east && impact.Damage>0 &&
+                    Actor(slope,1,east).Health==victim.Health-impact.Damage &&
+                    (impact.X,impact.Y,impact.Z)==(victim.X,victim.Y,map.SupportGrade(victim.X,victim.Y)) &&
+                    (impact.X,impact.Y,impact.Z)==(impact.TX,impact.TY,impact.TZ) &&
+                    slope.View(0).Events.All(e=>e.Tick<=launch.Tick ||
+                        e.Phase==RidgeEventPhase.Segment && e.LaunchSerial==launch.Serial && e.Target==-1),
+                    "Hidden Guard impact lost damage, identified the shooter or exposed the victim");
+                Console.WriteLine($"PASS downhill shot {launch.Tick}, contact lost, private impact {impact.Tick} damage {impact.Damage}");
+            }
+
             Check(history,host,shot,true,"single steps",true);
             Check(history,host,shot,true,"8x march");
             Check(history,host,shot,true,"8x before first display",deferred:true);

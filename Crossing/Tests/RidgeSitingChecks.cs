@@ -13,11 +13,111 @@ namespace Crossing
             // Reuse its legal orders and endpoint checks, including the rival.
             var crossing=RidgeMap.Generate(615,true);
             OpportunityJourney(crossing,RidgeMap.StartsPerBank,true,"compact crossing",crossing:true);
+            HaulFrontage();
+            DisplacedPickup();
             FreeSites();
             FreeSupply();
             FreeBankChecks();
             FreeCampus();
             TerrainOccupancy();
+        }
+
+        // A busy tower approach used to send the builder around the
+        // same parked crew forever. Keep the original legal order even
+        // when the general opening check picks a different opportunity.
+        private static void HaulFrontage()
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
+                survey:RidgeMap.Generate(615,false),deployments:1);
+            for(int seat=0;seat<2;seat++) Scenario.Order(game,seat,Ready);
+            for(int seat=0;seat<2;seat++) Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            var initial=game.View(0);
+            var hq=RidgeHomestead.FoundingHQ(initial,0)!;
+            int hauler=RidgeHomestead.OpeningId(0,1),builder=RidgeHomestead.OpeningId(0,SlotCount);
+            int mine=HomeNode(initial.HomePad);
+            Order(game,0,Maneuver.Gather,hauler,mine);
+            Until(game,OpeningLimit,()=>game.View(0).Delivered>0,"Tower traffic never started");
+            var paid=game.View(0);
+            int first=paid.Delivered;
+            // The recorded 615W pad is 12 metres from the HQ on each axis.
+            var lot=(X:hq.X+12000,Y:hq.Y-12000);
+            Require(!game.Apply(0,new Directive(Maneuver.PlaceTower,builder,hq.X,hq.Y)) &&
+                game.View(0).Stock==paid.Stock,"An overlapping tower took payment");
+            Order(game,0,Maneuver.PlaceTower,builder,lot.X,lot.Y);
+            var crew=Actor(game,0,builder);
+            int walk=OrderedTravelTicks(game,0,builder,(crew.TargetX,crew.TargetY));
+            Require(crew.Placement && game.View(0).Stock==paid.Stock-paid.Config.Price(Hull.Tower),
+                "Tower reservation or fee missing");
+            Until(game,2*walk+OpeningLimit+paid.Config.Duration(Hull.Tower),
+                ()=>game.View(0).Units.Any(u=>u.Seat==0 && u.Kind==Hull.Tower && At(u,lot) && u.BuildTicks==0),
+                "Builder circled instead of finishing beside the haul route");
+            var finished=game.View(0);
+            Require(finished.Delivered>first,"Construction starved the earlier hauler");
+            Until(game,OpeningLimit,()=>game.View(0).Delivered>finished.Delivered,
+                "No delivery after tower completion");
+            var active=Actor(game,0,hauler);
+            Require(active.NodeId==mine && active.State==Work.Gather,"Builder displaced the haul order");
+        }
+
+        // Replay the observed 68231C case. A foundation deliberately
+        // closes the working pickup while leaving the seam accessible.
+        // A legal alternate must lead to a real loaded return.
+        private static void DisplacedPickup()
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
+                survey:RidgeMap.Generate(68231,true),deployments:1);
+            for(int seat=0;seat<2;seat++) Scenario.Order(game,seat,Ready);
+            for(int seat=0;seat<2;seat++) Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            var initial=game.View(0);
+            var hq=RidgeHomestead.FoundingHQ(initial,0)!;
+            int hauler=RidgeHomestead.OpeningId(0,1),builder=RidgeHomestead.OpeningId(0,SlotCount);
+            int mine=HomeNode(initial.HomePad);
+            Order(game,0,Maneuver.Gather,hauler,mine);
+            var inbound=Actor(game,0,hauler);
+            var first=(X:inbound.TargetX,Y:inbound.TargetY);
+            var patrol=initial.Units.Where(u=>u.Seat==0 && u.Kind==Hull.Patrol).OrderBy(u=>u.Id).ToArray();
+            var map=initial.Layout;
+            var bench=Enumerable.Range(SiteCount,map.DrySites-SiteCount)
+                .Where(i=>map.Site(i).Seat==0 && map.Site(i).Type==3)
+                .Select(i=>map.PickupAt(i,SlotCount/2)).OrderByDescending(p=>map.Grade(p.X,p.Y)).First();
+            var goals=new[]{map.Approach(0,0),map.Approach(RidgeMap.Upstream,0),bench};
+            for(int i=0;i<goals.Length;i++)
+                Scenario.Order(game,0,new Directive(Maneuver.March,patrol[i].Id,goals[i].X,goals[i].Y,
+                    flags:OrderFlags.Direct|OrderFlags.Exact));
+            Until(game,OpeningLimit,()=>game.View(0).Delivered>0,"No first load before deliberate obstruction");
+            var lot=(X:hq.X+6000,Y:hq.Y+16000);
+            Order(game,0,Maneuver.PlaceTower,builder,lot.X,lot.Y);
+            var crew=Actor(game,0,builder);
+            int walk=OrderedTravelTicks(game,0,builder,(crew.TargetX,crew.TargetY));
+            // Wait for both the crossing patrol and a loaded carrier to leave.
+            Until(game,2*walk+2*OpeningLimit,
+                ()=>game.View(0).Units.Any(u=>u.Seat==0 && u.Kind==Hull.Tower && At(u,lot)),
+                "Builder never seated the obstruction");
+            var occupied=game.View(0);
+            Require(!RidgeConvoy.Fits(occupied.Layout,Hull.Worker,first.X,first.Y),
+                "Tower did not close the original pickup");
+            Until(game,OpeningLimit,()=>
+            {
+                var hand=Actor(game,0,hauler);
+                return hand.NodeId==mine && hand.State==Work.Gather &&
+                    (hand.TargetX,hand.TargetY)!=first && Enumerable.Range(0,SlotCount)
+                    .Any(i=>map.PickupAt(mine,i)==(hand.TargetX,hand.TargetY));
+            },"Hauler lost its job despite an open berth");
+            var alternate=Actor(game,0,hauler);
+            var target=(X:alternate.TargetX,Y:alternate.TargetY);
+            Require(RidgeConvoy.Fits(occupied.Layout,Hull.Worker,target.X,target.Y) &&
+                !occupied.Units.Any(u=>u.Seat==0 && u.Id!=hauler && RidgeStats.Mobile(u.Kind) &&
+                    Duel.TargetOverlap(Hull.Worker,target.X,target.Y,u.Kind,u.TargetX,u.TargetY,map.Scale)),
+                "Alternate pickup was physically blocked or already reserved");
+            int paid=game.View(0).Delivered;
+            // The occupied row can force a full trip around the new tower.
+            // Budget one clearance perimeter per leg, once, including traffic.
+            var block=new RidgeSite(occupied.Units.Single(u=>u.Seat==0 && u.Kind==Hull.Tower && At(u,lot)));
+            int around=4*(block.HalfX+block.HalfY+2*map.Scale.Wall(Hull.Worker))*Duel.Rate/alternate.Speed;
+            Until(game,OpeningLimit+around,()=>Actor(game,0,hauler).Cargo>0,
+                "Hauler never loaded at the alternate berth");
+            Until(game,OpeningLimit+around,()=>game.View(0).Delivered>paid,"Alternate berth produced no delivery");
+            Console.WriteLine($"PASS 68231C occupied pickup {first} at {occupied.Tick}, loaded return via {target} at {game.Tick}");
         }
 
         internal static void FreeSites()
@@ -344,8 +444,14 @@ namespace Crossing
             var rally=LotPoint(d,seat,c,Hull.Tower,seat==0?1:-1);
             Order(d,seat,Maneuver.Rally,wall.Id,rally.X,rally.Y);
             Order(d,seat,Maneuver.Train,wall.Id,(int)Hull.Patrol);
-            Until(d,1200,()=>Read().Units.Any(u=>u.Kind==Hull.Patrol && At(u,rally)),
-                "A purchased guard failed to exit or reach its exact rally");
+            // A free lot on the opposite flank can require a long bend
+            // around both depots. Separate the paid exit from that walk.
+            Until(d,d.Config.Duration(Hull.Patrol)+d.Config.DeployTicks,
+                ()=>Read().Units.Any(u=>u.Seat==seat && u.Kind==Hull.Patrol),"A purchased guard failed to exit");
+            int guard=Read().Units.Single(u=>u.Seat==seat && u.Kind==Hull.Patrol).Id;
+            int road=OrderedTravelTicks(d,seat,guard,rally);
+            Until(d,road+10*Duel.Rate,()=>Read().Units.Any(u=>u.Id==guard && At(u,rally)),
+                "The purchased guard failed to reach its exact rally");
             var oldHQ=Own(d,seat,Hull.Base);
             d.StrikeSite(oldHQ.Id);
             d.Step();

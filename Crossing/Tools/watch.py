@@ -128,14 +128,13 @@ def poll_span(group):
                 actorPolls=sum(n > 0 for n in contacts), contactRows=sum(contacts))
 
 
-def live_windows(group, rate, speed):
+def live_windows(group, rate, speed, *, first=TRANSITION_POLLS):
     """Assign each whole update to its starting game minute. Include the last crossing frame."""
     windows = []
-    first = TRANSITION_POLLS
     allocation_coverage(group[:first + 1])
     # Keep the last publication across minute boundaries. Count complete
     # intervals inside the steady sample only, even when a poll repeats.
-    last_publication = (float(group[first]["wallSeconds"]) if first < len(group) and
+    last_publication = (float(group[first]["wallSeconds"]) if 0 < first < len(group) and
                         int(group[first]["tick"]) > int(group[first-1]["tick"]) else None)
     while first < len(group) - 1:
         start = group[first]
@@ -196,7 +195,7 @@ def live_windows(group, rate, speed):
 
 
 def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency, functional=False, desk=None,
-            allocation=None):
+            allocation=None, desk_interval=False):
     memory = values(folder / "memory.csv")
     frames = values(folder / "frames.csv")
     if [(int(r["cycle"]), r["stage"]) for r in memory] != [
@@ -206,6 +205,8 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
                                   idle=0)[r["stage"]] for r in memory):
         raise ValueError("Match stopped at a different tick")
     require(rate > 0 and speed > 0, "Invalid live Watch rate")
+    require(not desk_interval or functional and desk is not None and
+            (cycles,ticks,warmup_ticks,speed)==(1,60,60,10), "Invalid guarded desk interval")
     require(allocation is None or functional and desk is None and cycles == 1,
             "Allocation evidence requires a separate functional lobby control")
     allocation_coverage(row for row in frames if int(row["cycle"]) == 0)
@@ -230,7 +231,13 @@ def analyze(folder, cycles, ticks, warmup_ticks=None, *, rate, speed, frequency,
                         notes=["Pinned lobby terrain allocation and camera completion only. "
                                "No menu, HUD, timing, presentation or performance claim."])
         if desk is not None:
-            return dict(functional=True, liveCoverage=live_desk_receipt(*desk,frames,fresh=cycles==0),
+            pairs = []
+            coverage = live_desk_receipt(*desk,frames,fresh=cycles==0,interval_pairs=pairs if desk_interval else None)
+            if desk_interval:
+                return dict(liveCoverage=coverage, deskInterval=desk_clock(desk[0], frames, pairs, rate, speed),
+                            notes=["Exclusive 1× offscreen west desk. Includes opening, all viewer waits and terminal HUD readback.",
+                                   "The first tick precedes the clock. Poll windows exclude final drain. No display, per-engine-frame or GPU timing."])
+            return dict(functional=True, liveCoverage=coverage,
                         notes=["Live seat, real HUD and fresh AI. Preview only, no timing or performance claim."])
         return dict(functional=True, notes=["Short staged control. No timing or performance claim."])
     idle = memory[5::3]  # exclude cycle zero
@@ -1031,6 +1038,11 @@ def check_capture_session(label, args, environment):
             expected == {k:v for k,v in environment.items() if k.startswith("CROSSING_WATCH_")},
             "Mismatched live desk session")
     isolation.check_live_desk(label, environment)
+    if getattr(args,"desk_interval",False):
+        # Functional desks tolerate these sessions. Timed work must also
+        # pass the normal measurement-only exclusions at both boundaries.
+        busy = isolation.measurement_sessions()
+        require(not busy, f"{label} measurement blocked by {', '.join(busy)}")
 
 
 def live_plant_work(route, packed, selection, reflected, idle, *, flight=None):
@@ -1119,7 +1131,7 @@ def terrain_uploads(log, *, live):
     require(seen, "Missing terrain upload or viewer")
 
 
-def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only=False):
+def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only=False, interval_pairs=None):
     # WatchDiagnostics records every active poll then renders 30 camera
     # pairs on the lobby after Leave(), including after the second cycle.
     terrain_uploads(log, live=True)
@@ -1206,6 +1218,10 @@ def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only
                        take("PUBLIC BIND "))
     require(end and end[2]!=stamp and end[1]==survey_code(end[2]) and next(events,None) is None, "Missing distinct final lobby or extra presentation")
     pairs = viewer_markers(log, mirrors)
+    if interval_pairs is not None:
+        interval_pairs.extend(pairs)
+    else:
+        require(not any(s.startswith("HUD INTERVAL") for s in log.splitlines()), "Unrequested desk interval")
     # A published endpoint may await instance readers after both viewer
     # markers complete. Require each positive wait and zero on the first
     # lobby submission itself. Ordinary gaps still need viewer evidence.
@@ -1271,6 +1287,74 @@ def live_desk_receipt(log, board, stamp, frames, fresh=False, *, allocation_only
                 publicStamps=[s[1] for s in surveys],
                 livePairs=len(frames),lobbyPairs=len(pairs)-len(frames),lobbyReflectedOnly=reflected_only,
                 directRows=submitted-indexed,indexedRows=indexed,probeRows=probe_rows)
+
+
+def desk_native(device):
+    """The observed internal surface, including every transition, must stay native."""
+    require(not device["overrides"] and device["backend"]=="IL2CPP" and
+            device["start"]["high"]=="True" and device["scenes"] and
+            all((s["width"],s["height"],s["scale"],s["requested"])==(1920,1080,1,1)
+                for s in device["scenes"]), "Unverified native desk workload")
+
+
+def desk_clock(log, frames, pairs, rate, speed):
+    """Actual measured desk cycle. A drain is elapsed time, never an extra game frame."""
+    group = [row for row in frames if int(row["cycle"]) == 1]
+    records = [s for s in log.splitlines() if s.startswith("HUD INTERVAL")]
+    require(len(records)==len(group)>=2, "Incomplete HUD interval coverage")
+    first = previous = None
+    last_stamp = gaps = 0
+    intervals, waits, submissions, completions = [], [], [], []
+    for row, line in zip(group, records, strict=True):
+        event = re.fullmatch(r"HUD INTERVAL frame=(\d+) tick=(\d+) stamp=(\d+) begin=(\S+) "
+                             r"submitted=(\S+) ready=(\S+) resumed=(\d+)", line)
+        require(event, "Malformed desk interval")
+        frame,tick,stamp = map(int,event.group(1,2,3))
+        begin,submitted,ready = map(float,event.group(4,5,6))
+        resumed = int(event[7])
+        i = int(row["rendered"])-1
+        require(0<=i<len(pairs) and pairs[i][0]==frame==int(row["pollFrame"]) and
+                tick==int(row["tick"]) and int(row["contacts"])>0 and stamp>last_stamp and
+                resumed>=max(frame+1,pairs[i][1]), "Wrong HUD view or premature camera retirement")
+        if previous is None:
+            first = previous = begin
+        else:
+            require(frame==last_frame, "Unaccounted live desk gap")
+        phases = [float(row[key]) for key in ("updateMs","presentMs","submitMs")]
+        require(isfinite(ready) and 0<=previous<=begin<submitted<=float(row["wallSeconds"])<=ready and
+                all(v>=0 for v in phases) and isclose(1000*(submitted-begin), sum(phases),
+                        rel_tol=0, abs_tol=.000016), "Inconsistent live desk clock or CPU phases")
+        intervals.append((ready-previous)*1000)
+        completions.append(ready)
+        waits.append((ready-submitted)*1000)
+        submissions.append((submitted-begin)*1000)
+        previous,last_stamp,last_frame = ready,stamp,resumed
+        gaps += resumed-frame-1
+    handoff = re.search(r"^LIVE WALKERS cycle=1 frame=(\d+) pending=\d+$",log,re.M)
+    require(handoff and int(handoff[1])==last_frame and
+            re.findall(r"^LIVE DESK cycle=1 .*? stamp=(\d+) ",log,re.M)==[str(last_stamp)],
+            "Missing terminal HUD stamp or walker handoff")
+    span = poll_span(group)
+    elapsed = previous-first
+    require(span["fromTick"]==1 and span["throughTick"]==60, "Incomplete desk tick span")
+    # Separate cold first view and the final PNG pair without omitting
+    # any intervening hold or replacing the inclusive clock above.
+    steady = None
+    if len(intervals)>2:
+        seconds = completions[-2]-completions[0]
+        steps = int(group[-2]["tick"])-span["fromTick"]
+        steady = dict(seconds=seconds, fromTick=span["fromTick"], throughTick=int(group[-2]["tick"]),
+                      measuredViews=len(intervals)-2, completedViewsPerSecond=(len(intervals)-2)/seconds,
+                      simulationTicksPerSecond=steps/seconds, completionIntervalMs=summary(intervals[1:-1]),
+                      mainThreadElapsedMs=summary(submissions[1:-1]), postSubmitWaitMs=summary(waits[1:-1]))
+    return dict(cycle=1, fromTick=span["fromTick"], throughTick=span["throughTick"],
+                seconds=elapsed, simulationTicksPerSecond=span["ticks"]/elapsed,
+                requestedX=speed/10, achievedX=span["ticks"]/(elapsed*rate), measuredViews=len(intervals),
+                completedViewsPerSecond=len(intervals)/elapsed, repeatedViews=len(intervals)-1-span["publications"],
+                waitFrames=gaps, completionIntervalMs=summary(intervals), postSubmitWaitMs=summary(waits),
+                mainThreadElapsedMs=summary(submissions), firstIntervalMs=intervals[0],
+                endpointIncludingReadbackMs=intervals[-1], betweenFirstAndPenultimate=steady, pollSpan=span,
+                pollWindows=live_windows(group,rate,speed,first=0))
 
 
 def live_viewer_waits(log, pairs, allocation_only):
@@ -1933,7 +2017,7 @@ def live_result(folder, args, player):
     result = analyze(folder, args.cycles, ticks, warmup, rate=int(fields["rate"]), speed=args.speed,
                      frequency=int(fields["cpuTimerFrequency"]),
                      functional=short_workload(args) or desk is not None or allocation is not None,
-                     desk=desk, allocation=allocation)
+                     desk=desk, allocation=allocation, desk_interval=getattr(args,"desk_interval",False))
     seats = stops.seat_rows(folder / "seats.csv", stops.live_roster(fields), args.cycles, ticks, warmup, fresh_menu=fresh)
     raw = ["case.json", "invocation.json", "player.txt", "seats.csv", "memory.csv", "frames.csv", "unity.log"]
     result["device"], result["configurationComparison"], result["features"] = watch_defaults.observe(folder, args, fields)
@@ -1993,6 +2077,8 @@ def live_result(folder, args, player):
         import watch_desk
         result["liveMemory"] = live_memory(stops.read(folder/"player-memory.jsonl"))
         result["liveDesk"] = watch_desk.verify_live_desk(folder,args.cycles,warmup,ticks,fresh=fresh)
+        if "deskInterval" in result:
+            desk_native(result["device"])
         if fresh:
             row=result["ordinary"][0]
             report=dict(result=dict(**menu,localDefaults=contract["localDefaults"],tick=ticks,
@@ -2167,6 +2253,8 @@ def parse_case(argv=None):
                         help="Click Watch AI vs AI in a fresh profile. Requires --live-desk and no deployment controls.")
     parser.add_argument("--live-desk",default=argparse.SUPPRESS,metavar="current<N>a.unitylog",
                         help="Supervised ordinary HUD. Requires matching census<N>.json and census<N>-completed.json")
+    parser.add_argument("--desk-interval",action="store_true",default=argparse.SUPPRESS,
+                        help="Measure the exclusive west desk through camera completion with HUD on every measured view")
     parser.add_argument("--landscape-study", default=argparse.SUPPRESS, metavar="INPUT.json",
                         help="Private bounded materials, lighting or regional study")
     parser.add_argument("--river-queue", action="store_const", const="queue-v1", default=argparse.SUPPRESS,
@@ -2201,6 +2289,9 @@ def parse_case(argv=None):
     camera.add_argument("--camera", choices=["overview", "home"])
     camera.add_argument("--pose", type=float, nargs=6, metavar=("X", "Y", "Z", "RANGE", "PITCH", "YAW"))
     args = parser.parse_args(argv)
+    if hasattr(args,"desk_interval") and (not hasattr(args,"live_desk") or hasattr(args,"fresh_menu") or
+                                           watch_defaults.EXTRA.intersection(os.environ)):
+        parser.error("--desk-interval requires an exclusive pinned --live-desk without overrides")
     if hasattr(args, "allocation_only") and (args.seed is None or args.starts is None):
         parser.error("Pin --seed and --starts for --allocation-only")
     if getattr(args,"fresh_menu",False):

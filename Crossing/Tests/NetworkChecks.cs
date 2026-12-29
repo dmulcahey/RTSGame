@@ -346,14 +346,25 @@ internal static partial class NetworkChecks
             while (key<RidgeConfig.Count && RidgeConfig.Setting(key).Key!="outerLimit") key++;
             Require(funded.TrySet(key,2,out config),"Set two outer bridge permits");
         }
-        using var host=new DuelSession(exe,Side.FarShore,Arena.Ridge,false,"127.0.0.1",config,loaded);
+        // The linked yards can lie far beyond every legal opening district.
+        // Pair a blind refusal with the same two northern orders on an open
+        // survey. Neither match can lift fog for the other's crossing orders.
+        FrontierPair(exe,loaded,config,free);
+        Require(config.TrySet(RidgeConfig.FogIndex,0,out var clear),"Open northern survey");
+        FrontierPair(exe,loaded,clear,false);
+    }
+
+    private static void FrontierPair(string exe,RidgeMap survey,RidgeConfig config,bool free)
+    {
+        using var host=new DuelSession(exe,Side.FarShore,Arena.Ridge,false,"127.0.0.1",config,survey);
         WaitForLobby(host, "Frontier host");
         using var guest=DuelSession.Join(Side.Custodians,host.Invite);
         var a=host.Link!;var b=guest.Link!;
         Wait(()=>a.Latest!=null && b.Latest!=null,"Frontier lobby");
         RidgePair(a.Latest!,b.Latest!);
         foreach(var v in new[]{a.Latest!,b.Latest!})
-            Require(v.Layout.Blueprint()==survey.Blueprint() && v.Remaining.Length==survey.SiteTotal &&
+            Require(v.Config.Equals(config) && v.Layout.Blueprint()==survey.Blueprint() &&
+                v.Layout.SurveyStamp==survey.SurveyStamp && v.Remaining.Length==survey.SiteTotal &&
                 v.Remaining[v.BankOf(v.Seat)==0?21:19]==-1 && v.HomeFor(PairedOpponent(v))==-1,"Frontier private opening");
         Require(a.Send(new Directive(Maneuver.Commit,1)) && b.Send(new Directive(Maneuver.Commit,1)),"Frontier commit");
         Wait(()=>a.Latest!.Tick>0 && b.Latest!.Tick>0,"Frontier start");
@@ -361,9 +372,37 @@ internal static partial class NetworkChecks
         {
             var v=link.Latest!;
             var carrier=v.Units.Find(c=>c.Kind==Hull.Worker && c.Seat==v.Seat)!;
-            int node=v.Seat==0?19:21;
-            Require(link.Send(new Directive(Maneuver.Gather,carrier.Id,node)),"Frontier dispatch");
-            Wait(()=>Actor(link.Latest!,carrier.Id).NodeId==node,"Frontier northern claim "+node);
+            int bank=v.BankOf(v.Seat),node=bank==0?19:21;
+            Require(v.Layout.Site(node).Seat==bank && v.Layout.Active(config,node) && v.TryProspect(node,out _),
+                "Missing northern prospect "+node);
+            if(config.Fog)
+            {
+                Require(!v.Observed(node) && v.Remaining[node]<0 && v.SurveyTick(node)<0,"Expected a blind prospect "+node);
+                Refused(link,new Directive(Maneuver.Gather,carrier.Id,node));
+                Require(Actor(link.Latest!,carrier.Id).NodeId<0,"Blind claim retained an assignment");
+                node=RidgeLayout.HomeNode(v.HomePad);
+            }
+            Require(v.KnownSeam(node) && v.Remaining[node]>0 &&
+                (config.Fog || v.Observed(node) && v.SurveyTick(node)==v.Tick),
+                "Missing authorized stock "+node);
+            var claim=new Directive(Maneuver.Gather,carrier.Id,node);
+            Require(link.Send(claim,out long sent),"Frontier dispatch");
+            Wait(()=>
+            {
+                while(link.TryReadReceipt(out var ack))
+                {
+                    if(ack.Sequence<sent) continue;
+                    Require(ack.Sequence==sent && ack.Order.Equals(claim) && ack.Result.Stage==RidgeOrderStage.Accepted,
+                        $"Frontier claim {node}, pad {v.HomePad}: {ack.Result.Stage} {ack.Result.Reason}");
+                    return true;
+                }
+                return false;
+            },"Missing claim decision "+node);
+            Wait(()=>Actor(link.Latest!,carrier.Id).NodeId==node,"Frontier claim "+node);
+            var assigned=Actor(link.Latest!,carrier.Id);
+            Require(assigned.State==Work.Gather && Enumerable.Range(0,RidgeLayout.SlotCount)
+                .Any(slot=>v.Layout.PickupAt(node,slot)==(assigned.TargetX,assigned.TargetY)),
+                "Worker did not claim a real berth at "+node);
             PrivateView(link.Latest!);
         }
         if(free)
@@ -371,8 +410,10 @@ internal static partial class NetworkChecks
             foreach(var pair in new[]{(owner:a,peer:b),(owner:b,peer:a)})
             {
                 var own=pair.owner.Latest!;
-                int seat=own.Seat, lower=Crossing.DuelChecks.SkewWest(own.Layout), y=own.Layout.MainY+12000, opposite=lower+10501;
-                var crew=own.Units.FindAll(c=>c.Seat==seat && c.Kind==Hull.Worker && c.NodeId<0 && c.Cargo==0);
+                int lower=Crossing.DuelChecks.SkewWest(own.Layout), opposite=lower+10501;
+                Require(own.Layout.TryBridgeSite(RidgeMap.NorthSite,own.Layout.Bottom,out int y) &&
+                    !RidgeMap.DecksOverlap(y,y,lower,opposite),"Separate straight and skew landings");
+                var crew=own.Units.FindAll(c=>c.Seat==own.Seat && c.Kind==Hull.Worker && c.NodeId<0 && c.Cargo==0);
                 int id=crew[0].Id, other=crew[1].Id;
                 Require(own.Config.Equals(config) && own.Config.OuterLimit==2 && own.Stock==500 &&
                     own.Layout.FreePlacement && own.Passages.Length==RidgeMap.MaxPassages,
@@ -410,7 +451,8 @@ internal static partial class NetworkChecks
             Console.WriteLine($"PASS {WireLabel} survey {survey.Code} native pair, two private outer coordinates and payments, independent refunds on both banks");
             return;
         }
-        Console.WriteLine($"PASS {WireLabel} native pair, {survey.SiteTotal} seams and both northern claims, private reports");
+        Console.WriteLine($"PASS {WireLabel} native pair, {survey.SiteTotal} seams, private reports, "+
+            (config.Fog ? "both blind claims refused and home berths assigned" : "both surveyed northern claims"));
     }
 
     private static (int X,int Y) NetworkLot(DuelView view,int worker)

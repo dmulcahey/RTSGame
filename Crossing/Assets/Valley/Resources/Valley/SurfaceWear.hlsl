@@ -88,21 +88,51 @@ float Colony(float2 p)
     return ColonySlope(p).x;
 }
 
-// The tuft, its root cushion and the wash below it share one metric field.
-// Carry the derivative through the two warped beds as well as the local
-// hummock. Treat the filtered survey inputs as constant within one tuft.
-float3 MeadowRuns(float2 p,float2 station,float hollow,float lens,out float2 runs)
+// Public survey only. On a low bank the rooted reeds keep their existing
+// hummocks. Inland the open floor breaks into broad stands with shorter
+// growth at their edges. Let the same field drive blades and their soil.
+float MeadowReach(float above,float roots,float steep)
+{
+    return smoothstep(2,4.6,above)*(1-smoothstep(.08,.70,roots))*(1-steep);
+}
+
+// Carry the derivative through all three scales, treating the filtered
+// survey as locally constant. Bend the small runs across the broad fold
+// and move their phase with it. Avoid the metre lattice dominating every
+// open slope while retaining the same three noise evaluations.
+float3 MeadowRuns(float2 p,float2 station,float hollow,float lens,float reach,out float2 runs)
 {
     float3 bend=ColonySlope(station*float2(.033,.087)+float2(.73*hollow,.52*lens));
-    float3 saddle=ColonySlope(station*float2(.088,.244)+float2(.73*hollow,2.23*bend.x));
+    float2 bank=float2(.088,.244);
+    float3 saddle=ColonySlope(station*bank+float2(.73*hollow,2.23*bend.x));
     runs=float2(bend.x,saddle.x);
-    float2 bedSlope=saddle.yz*float2(.088,.244)+2.23*saddle.z*bend.yz*float2(.033,.087);
     float2 along=_BedrockFrame.xy;
-    float2 warp=along*bedSlope.x+float2(along.y,-along.x)*bedSlope.y;
-    float3 tuft=ColonySlope(float2(.89*p.x+.48*p.y,1.13*p.y-.51*p.x)+float2(1.17,-.83)*saddle.x);
-    float2 slope=float2(.89*tuft.y-.51*tuft.z,.48*tuft.y+1.13*tuft.z);
-    slope+=warp*(1.17*tuft.y-.83*tuft.z);
-    return float3(tuft.x,slope);
+    float2 across=float2(along.y,-along.x);
+    float2 basinSlope=along*(.033*bend.y)+across*(.087*bend.z);
+    float2 bedSlope=along*(bank.x*saddle.y)+across*(bank.y*saddle.z)+2.23*saddle.z*basinSlope;
+    float2 fold=float2(1.17,-.83), lateral=float2(1.38,1.97)*reach;
+    float3 tuft=ColonySlope(float2(.89*p.x+.48*p.y,1.13*p.y-.51*p.x)
+                           +fold*saddle.x+lateral*bend.x);
+    float2 slope=float2(.89*tuft.y-.51*tuft.z,.48*tuft.y+1.13*tuft.z)
+                +bedSlope*dot(fold,tuft.yz)+basinSlope*dot(lateral,tuft.yz);
+    float3 broad=float3(.44*bend.x+.56*saddle.x,.44*basinSlope+.56*bedSlope);
+    float3 bed=lerp(float3(tuft.x,slope),broad,reach*(.39+.29*bend.x));
+    bed.yz+=(broad.x-tuft.x)*.29*reach*basinSlope;
+    return bed;
+}
+
+// Short, open ground, new green growth and mature seed heads. A dry
+// shoulder can ripen or thin independently. Local moisture, accumulated
+// fines and the eroded mineral seam decide which side of the run survives.
+float3 MeadowGrowth(float2 runs,float pocket,float water,float mineral,float turf,float reach)
+{
+    float vigour=.56*runs.y+.44*runs.x+.32*(pocket-.5)
+                +.23*(water-.48)+.14*(turf-.5)-.19*mineral;
+    float gap=1-smoothstep(.17,.44,vigour);
+    float stand=smoothstep(.31,.72,vigour);
+    float ripe=smoothstep(.27,.71,.47*runs.y+.34*(1-runs.x)+.53*(.49-water)
+                          +.15*mineral+.13*(.5-turf));
+    return float3(gap,stand*(1-ripe),stand*ripe)*reach;
 }
 
 // A depleted run exposes soil between surviving clumps. Scour reaches

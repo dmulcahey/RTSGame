@@ -751,6 +751,9 @@ namespace Crossing
             int width = int.Parse(Setting("WIDTH")), height = int.Parse(Setting("HEIGHT"));
             var preview=Environment.GetEnvironmentVariable("CROSSING_WATCH_LIVE_DESK");
             liveDesk=preview=="1";
+            var interval=Environment.GetEnvironmentVariable("CROSSING_WATCH_DESK_INTERVAL");
+            if(interval!=null && (interval!="1" || !liveDesk || freshMenu))
+                throw new InvalidDataException("Camera intervals require the isolated west desk.");
             if(preview!=null && (!liveDesk || !lobby || landscape!=null || workload!=null || starts!=0 ||
                 Setting("WEST")!="FarShore" || int.Parse(Setting("PAIRED_DRAWS"))!=RidgeMap.PairedDrawCount ||
                 !freshMenu && (Setting("SEED")!="905595137" || Setting("VIEW")!="west" ||
@@ -888,6 +891,10 @@ namespace Crossing
                     {
                         int used = 0;
                         int target = workload?.EndTick ?? (cycle == 0 ? warmup : ticks);
+                        // The first tick is already published by LiveControl setup.
+                        // Observe the actual player clock. Never supply elapsed time to the simulation.
+                        var measured=interval!=null && cycle==1 ?
+                            new (double Begin,double Submitted,double Ready,int Frame,ulong Stamp)[samples.Length] : null;
                         int nextProgress = Duel.Rate * 60;
                         lastFrame = 0;
                         long restoreStart = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -956,6 +963,7 @@ namespace Crossing
                                 ridge!.Valley.InspectHighland(lens,view!) : null;
                             WatchPresent(true);
                             double prepared = Time.realtimeSinceStartupAsDouble;
+                            ulong deskStamp=0;
                             if(liveDesk)
                             {
                                 // A decorated recording or a pending sky fallback cannot qualify
@@ -984,11 +992,13 @@ namespace Crossing
                                 {
                                     if(ridge.SurveyPending)
                                         throw new InvalidOperationException("Live desk reflection survey not yet published.");
-                                    RenderLiveDesk(cycle,used,pov,texture,folder,Submit);
+                                    deskStamp=RenderLiveDesk(cycle,used,pov,texture,folder,Submit);
                                     if(freshMenu)
                                         Debug.Log($"LIVE HIGHLAND pov={pov} tick={watch.Tick} mainCrown={highland!.Read()} pixels=unknown");
                                     observedViews++;
                                 }
+                                else if(measured!=null)
+                                    deskStamp=RenderLiveDesk(cycle,used,pov,texture,folder,Submit,endpoint:false);
                                 else Submit();
                             }
                             else SubmitCameras(clock);
@@ -1016,6 +1026,14 @@ namespace Crossing
                             if (used == samples.Length && watch.Tick < target && watch.Winner < 0)
                                 throw new InvalidDataException("Watch exceeded its frame budget. Check the target frame rate.");
                             yield return null;
+                            // CheckedWatch resumes only when the paired markers and any
+                            // probe have drained, including the last view before Leave().
+                            if(measured!=null)
+                            {
+                                if(viewerWindow.Pending || deskStamp==0)
+                                    throw new InvalidOperationException("Incomplete painted Watch interval.");
+                                measured[used-1]=(begin,submittedAt,Time.realtimeSinceStartupAsDouble,Time.frameCount,deskStamp);
+                            }
                             clock?.CheckFrame();
                         }
                         if(freshMenu && (observedViews!=3 || watch.Tick!=target || pov!=1))
@@ -1051,6 +1069,14 @@ namespace Crossing
                         MemoryPoint(memory, cycle, "idle", 0);
                         for (int i = 0; i < used; i++) samples[i].Write(frames, cycle, frequency);
                         frames.Flush();
+                        if(measured!=null)
+                        {
+                            for(int i=0;i<used;i++)
+                            {
+                                var span=measured[i];
+                                Debug.Log(FormattableString.Invariant($"HUD INTERVAL frame={samples[i].Frame} tick={samples[i].Tick} stamp={span.Stamp} begin={span.Begin:R} submitted={span.Submitted:R} ready={span.Ready:R} resumed={span.Frame}"));
+                            }
+                        }
                     }
                 }
                 if (clock != null)

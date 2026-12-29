@@ -7,6 +7,37 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Same surveyed courses as ReachOrders. The free-placement case
+        // needs a separate ordinary berth and a real sweep to the ore seam.
+        private static RidgeMap ShopSurvey(int seat) => RidgeMap.Generate(seat==0 ? 25619 : 4);
+
+        private static int DriveTicks(RidgeConfig cfg,(int X,int Y) from,(int X,int Y) to) =>
+            (int)Math.Ceiling(Battlefield.Length(to.X-from.X,to.Y-from.Y)*Duel.Rate/cfg.WorksSpeed);
+
+        private static (int X,int Y) FreeBerth(Duel game,int seat)
+        {
+            var v=game.View(seat);
+            var m=v.Layout;
+            var rig=v.HomeWorks.Footprint(seat,v.Own);
+            int pitch=RidgeMap.ReliefPitch;
+            // Keep an off-grid destination. Require a free drive, a full
+            // foundation and a usable face for the real attack and repair.
+            for(int r=1;r*pitch<=m.Scale.Get("FS-Anchored").Width;r++)
+            for(int dx=-r;dx<=r;dx++)
+            for(int dy=-r;dy<=r;dy++)
+            {
+                if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=r) continue;
+                int x=rig.X+dx*pitch+1,y=rig.Y+dy*pitch-1;
+                var sweep=Duel.ShopSweep(rig,x,y);
+                if(CampusReport.PrimeAt(m,x,y) || CampusReport.AnchorPreview(v,x,y)!="" ||
+                    !m.Survey.TimberClear(sweep) || !m.Fits(sweep) || !game.IndustrialFootprintClear(sweep)) continue;
+                var door=CampusReport.DoorAt(m,v.Own,x,y);
+                if(game.OpenProjectStand(Hull.Heavy,door.X,door.Y) &&
+                    game.OpenProjectStand(Hull.Worker,door.X,door.Y)) return (x,y);
+            }
+            throw new InvalidOperationException($"No plain workshop berth on {m.Code} bank {seat}");
+        }
+
         // Use off-grid destinations away from the opening campus. Actor
         // staging shortens the walks; all orders and settlement are public.
         internal static void FreeCampus()
@@ -18,11 +49,12 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 int rival=1-seat;
-                var board=RidgeMap.Generate(68231,seat!=0);
+                var board=ShopSurvey(seat);
                 Duel Start(Side faction)
                 {
                     var west=seat==0?faction:faction==Side.FarShore?Side.Custodians:Side.FarShore;
-                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,board,0,freePlacement:true);
+                    var map=faction==Side.FarShore ? board : RidgeMap.Generate(ProjectSeed,seat!=0);
+                    var d=Scenario.Open(Arena.Ridge,west,Side.FarShore,cfg,false,map,0,freePlacement:true);
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Free works readiness");
                     return d;
                 }
@@ -32,17 +64,19 @@ namespace Crossing
                 var source=first.HomeWorks.Point(first.Layout,seat);
                 int sign=seat==0?-1:1;
                 // Probe the outermost source so another seam cannot cover the rejected millimetre.
-                var seam=Enumerable.Range(SiteCount,board.DrySites-SiteCount).Select(i=>board.Site(i))
+                var seam=Enumerable.Range(board.FoundingSites,board.DrySites-board.FoundingSites).Select(i=>board.Site(i))
                     .Where(p=>p.Seat==seat && !IsRare(p.Type)).OrderByDescending(p=>sign*p.X).First();
                 int edge=seam.X+sign*board.Scale.Get("FS-Anchored").Width;
                 Require(CampusReport.PrimeAt(board,edge,seam.Y) &&
                     !CampusReport.PrimeAt(board,edge+sign,seam.Y),"Geology radius");
-                var p=board.SurveyPoint(seat,149137,198743);
+                var p=FreeBerth(shop,seat);
                 var drive=new Directive(Maneuver.SiteWorks,0,p.X,p.Y);
                 var unseen=SeatPacket(shop.View(rival));
-                Require(first.Layout.FreePlacement && first.HomeWorks.Width(Side.FarShore)==26000 &&
+                var folded=board.Scale.Get("FS-Travelling");
+                Require(first.Layout.FreePlacement && first.HomeWorks.Width(Side.FarShore)==folded.Width &&
+                    first.HomeWorks.Depth(Side.FarShore)==folded.Depth &&
                     CampusReport.Preview(first,0,p.X,p.Y)=="" && CampusReport.AnchorPreview(first,p.X,p.Y)=="" &&
-                    !shop.Apply(rival,drive) && !shop.Apply(seat,new Directive(Maneuver.SiteWorks,0,OriginX,p.Y)) &&
+                    !shop.Apply(rival,drive) && !shop.Apply(seat,new Directive(Maneuver.SiteWorks,0,OriginX,board.MainY)) &&
                     !shop.Apply(seat,new Directive(Maneuver.SiteWorks,0,int.MinValue,int.MaxValue)) &&
                     shop.Apply(seat,drive) && !shop.Apply(seat,drive),"Free shop destinations");
                 var travel=ShelterPacket(shop,seat).HomeWorks;
@@ -57,46 +91,64 @@ namespace Crossing
                 Advance(shop,8);
                 Require(shop.View(seat).HomeWorks.Point(first.Layout,seat)==source,"Free shop reversal");
                 Order(shop,seat,Maneuver.SiteWorks,0,p.X,p.Y);
-                Until(shop,185,()=>shop.View(seat).HomeWorks.Phase==SitePhase.Cold,"Free shop travel");
+                Until(shop,DriveTicks(cfg,source,p),()=>shop.View(seat).HomeWorks.Phase==SitePhase.Cold,"Free shop travel");
                 Require(shop.View(seat).HomeWorks.Point(first.Layout,seat)==p,"Shop missed the requested coordinates");
                 Order(shop,seat,Maneuver.Found,0,1);
-                Advance(shop,30);
+                Advance(shop,cfg.WorksSeat);
                 var active=ShelterPacket(shop,seat).HomeWorks;
-                Require(active.Committed && active.Rack==cfg.WorksStock && active.Width(Side.FarShore)==35000 &&
+                Require(active.Committed && active.Rack==cfg.WorksStock &&
+                    active.Width(Side.FarShore)==board.Scale.Get("FS-Anchored").Width &&
                     active.Point(first.Layout,seat)==p && !shop.Apply(seat,drive),"Free shop ring or reserve");
                 var door=active.Door(first.Layout,seat);
-                int heavy=shop.SpanFixture(rival,Hull.Heavy,0,door.X-OriginX,door.Y-board.MainY);
+                int heavy=shop.CivicFixture(rival,Hull.Heavy,door.X,door.Y);
                 var spotted=ShelterPacket(shop,rival).WorksFor(seat);
                 Require((spotted.X,spotted.Y)==p && spotted.TargetX==0 && spotted.TargetY==0 &&
                     spotted.Rack==0 && spotted.Builder==0,"Observed shop reports private fields");
                 Order(shop,rival,Maneuver.Found,heavy,5);
                 shop.Step();
                 Require(shop.View(seat).HomeWorks.Phase==SitePhase.Disabled,"Off-bay attack");
-                shop.StageReach(heavy,board.SurveyPoint(rival,170000,150000));
+                shop.StageFarDeparture(heavy);
                 int repair=Own(shop,seat,Hull.Worker).Id;
                 shop.StageReach(repair,door);
                 Order(shop,seat,Maneuver.Found,repair,4);
-                Advance(shop,30);
+                Advance(shop,cfg.WorksSeat);
                 var restored=shop.View(seat);
                 Require(restored.HomeWorks.Online && restored.HomeWorks.Point(restored.Layout,seat)==p &&
-                    restored.HomeWorks.Rack==active.Rack && restored.Stock==435,"Off-bay recovery changed site or paid twice");
+                    restored.HomeWorks.Rack==active.Rack && restored.Stock==cfg.StartAlloy-cfg.WorksRecovery,
+                    "Off-bay recovery changed site or paid twice");
 
                 // An unseen blocker along the journey must stop the folded
                 // hull at contact without refusing the remote destination.
                 var blocked=Start(Side.FarShore);
-                var obstacle=board.SurveyPoint(seat,140833,198743);
-                var far=board.SurveyPoint(seat,107621,198743);
-                blocked.SpanFixture(rival,Hull.Worker,0,obstacle.X-OriginX,obstacle.Y-board.MainY);
+                Require(CampusReport.TryDestination(first,0,true,out int tx,out int ty),"No through drive to the seam");
+                var far=(X:tx,Y:ty);
+                int obstacle=blocked.CivicFixture(rival,Hull.Worker,tx,ty);
+                Require(blocked.View(seat).Units.All(c=>c.Id!=obstacle),"Parked worker already visible");
                 Order(blocked,seat,Maneuver.SiteWorks,0,far.X,far.Y);
-                Advance(blocked,170);
+                int trip=DriveTicks(cfg,source,far);
+                Advance(blocked,trip);
                 var held=blocked.View(seat).HomeWorks;
-                Require(held.Phase==SitePhase.Cold && Math.Abs(held.X-obstacle.X)>14150 &&
-                    Math.Abs(held.X-obstacle.X)<=14300 && held.TargetX==0,"Folded shop crossed a worker or stopped remotely");
+                double gap=held.Footprint(seat,first.Own).Distance(tx,ty);
+                int wall=board.Scale.Wall(Hull.Worker);
+                Require(held.Phase==SitePhase.Moving && held.Point(board,seat)!=source &&
+                    (held.TargetX,held.TargetY)==far && gap>wall && gap<=wall+cfg.WorksSpeed/Duel.Rate+2,
+                    $"Folded shop lost the order or missed physical contact, gap {gap}");
+                blocked.StageFarDeparture(obstacle);
+                Until(blocked,trip,()=>blocked.View(seat).HomeWorks.Phase==SitePhase.Cold,"Drive did not resume");
+                Require(blocked.View(seat).HomeWorks.Point(board,seat)==far,"Released drive missed the seam");
 
                 var cu=Start(Side.Custodians);
                 var original=cu.View(seat);
                 int worker=Own(cu,seat,Hull.Worker).Id;
-                var target=board.SurveyPoint(seat,166483,196729);
+                var ground=original.Layout;
+                var plant=ground.Scale.Get("CU-Plant");
+                var target=OpenStrip(ground,seat,plant.HalfY+CampusReport.StandOff,plant.HalfX,accept:(x,y)=>
+                {
+                    var lot=CampusReport.Proposed(seat,original.Own,x,y,false,scale:ground.Scale);
+                    var face=CampusReport.DoorAt(ground,original.Own,x,y);
+                    return ground.Fits(lot) && cu.IndustrialFootprintClear(lot) &&
+                        cu.OpenProjectStand(Hull.Worker,x,y) && cu.OpenForStage(worker,face.X,face.Y);
+                });
                 var buy=new Directive(Maneuver.SiteWorks,worker,target.X,target.Y);
                 var clear=SeatPacket(cu.View(rival));
                 Require(CampusReport.Preview(original,worker,target.X,target.Y)=="" &&
@@ -105,27 +157,33 @@ namespace Crossing
                 Require(pending.HomeWorks.Pending && !pending.HomeWorks.Independent &&
                     (pending.HomeWorks.TargetX,pending.HomeWorks.TargetY)==target &&
                     pending.HomeWorks.Point(pending.Layout,seat)==original.HomeWorks.Point(original.Layout,seat) &&
-                    pending.Stock==240 && SeatPacket(cu.View(rival)).SequenceEqual(clear),"Plant escrow, preclaim or target leak");
+                    pending.Stock==cfg.StartAlloy-cfg.WorksBuildPrice && SeatPacket(cu.View(rival)).SequenceEqual(clear),
+                    "Plant escrow, preclaim or target leak");
                 Order(cu,seat,Maneuver.Found,0,3);
-                Require(cu.View(seat).Stock==500 && !cu.Apply(seat,new Directive(Maneuver.Found,0,3)),
+                Require(cu.View(seat).Stock==cfg.StartAlloy && !cu.Apply(seat,new Directive(Maneuver.Found,0,3)),
                     "Cancelled plant paid twice");
                 var work=pending.HomeWorks.Door(pending.Layout,seat);
                 cu.StageReach(worker,work);
                 Require(cu.Apply(seat,buy),"Plant second attempt");
-                int blocker=cu.SpanFixture(rival,Hull.Worker,0,target.X-OriginX,target.Y-board.MainY);
+                int blocker=cu.CivicFixture(rival,Hull.Worker,target.X,target.Y);
                 cu.Step();
-                Require(cu.View(seat).Stock==500 && cu.View(seat).HomeWorks.Phase==SitePhase.Cold &&
-                    !cu.View(seat).HomeWorks.Pending,"Occupied plant consumed escrow or retained its worker");
-                cu.StageReach(blocker,board.SurveyPoint(rival,170000,150000));
+                var waiting=cu.View(seat);
+                Require(waiting.Stock==pending.Stock && waiting.HomeWorks.Pending && waiting.HomeWorks.Builder==worker &&
+                    waiting.HomeWorks.Left==cfg.WorksBuild && Actor(cu,seat,worker).RouteHeld,
+                    "Occupied plant lost its paid order or advanced through a blocker");
+                Order(cu,seat,Maneuver.Found,0,(int)WorksAction.Cancel);
+                Require(cu.View(seat).Stock==cfg.StartAlloy && !cu.View(seat).HomeWorks.Pending &&
+                    !cu.Apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Cancel)),"Occupied escrow refund");
+                cu.StageFarDeparture(blocker);
                 Require(cu.Apply(seat,buy),"Plant clearance retry");
-                Advance(cu,30);
+                Advance(cu,cfg.WorksBuild);
                 var built=ShelterPacket(cu,seat);
-                Require(built.HomeWorks.Phase==SitePhase.Isolated && built.Stock==240 && built.HomeWorks.Independent &&
+                Require(built.HomeWorks.Phase==SitePhase.Isolated && built.Stock==pending.Stock && built.HomeWorks.Independent &&
                     built.HomeWorks.Point(built.Layout,seat)==target && built.HomeWorks.TargetX==0 && !built.HomeWorks.Pending &&
-                    built.HomeWorks.Width(Side.Custodians)==32000 && built.HomeWorks.Depth(Side.Custodians)==24000,
+                    built.HomeWorks.Width(Side.Custodians)==plant.Width && built.HomeWorks.Depth(Side.Custodians)==plant.Depth,
                     "Plant centre, dimensions or one-time settlement");
 
-                Console.WriteLine($"PASS free works bank {seat} independent XY, hidden orders, real swept stop, 35 m ring, attack, rebuild and plant escrow");
+                Console.WriteLine($"PASS free works bank {seat} independent XY, hidden orders, real swept stop, resume, attack, rebuild and plant escrow");
             }
         }
     }

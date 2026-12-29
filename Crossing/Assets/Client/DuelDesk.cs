@@ -435,9 +435,9 @@ namespace Crossing
             public int[] inset=Array.Empty<int>(),blocks=Array.Empty<int>();
         }
 
-        // The live endpoint is a functional observation. A synchronous pair
-        // cannot establish GPU, presentation or host throughput.
-        private void RenderLiveDesk(int cycle,int poll,int pov,RenderTexture target,string folder,Action submit)
+        // The endpoint retains both surfaces. Intervening measured views paint
+        // the same HUD without a texture copy, file writes or synchronous readback.
+        private ulong RenderLiveDesk(int cycle,int poll,int pov,RenderTexture target,string folder,Action submit,bool endpoint=true)
         {
             var relay=GetComponent<WatchDeskRepaint>();
             var live=watch ?? throw new InvalidDataException("No live Watch.");
@@ -450,7 +450,8 @@ namespace Crossing
             bool audience=freshMenu && pov==RidgeWatch.All;
             int shot=freshMenu ? pov+1 : cycle;
             bool Authorized() => !enabled && Application.isBatchMode && Time.frameCount==frame &&
-                watch==live && !live.Playback && !live.Reviewing && live.Tick==tick && tick==live.LiveStop &&
+                watch==live && !live.Playback && !live.Reviewing && live.Tick==tick &&
+                (endpoint ? tick==live.LiveStop : !freshMenu && cycle==1 && pov==0 && tick>0 && tick<live.LiveStop) &&
                 live.Applied==applied && !live.Finished && session==null && !CanCommand &&
                 view==shown && watchPov==pov && shown.PublicAudience==audience && shown.Tick==tick &&
                 (audience ? activeLedger.Seat==0 && secondLedger?.Seat==1 :
@@ -465,10 +466,10 @@ namespace Crossing
                 target.antiAliasing!=1 || target.dimension!=TextureDimension.Tex2D || target.volumeDepth!=1)
                 throw new InvalidDataException("Unbound private live Watch HUD.");
             string Identity()=>audience ? live.DisplayFingerprint : PacketHash(shown);
-            var packet=Identity();
+            var packet=endpoint ? Identity() : "";
             var desc=target.descriptor;
             desc.depthStencilFormat=UnityEngine.Experimental.Rendering.GraphicsFormat.None;
-            var scene=new RenderTexture(desc);
+            var scene=endpoint ? new RenderTexture(desc) : null;
             void Repaint()
             {
                 var span=GUIUtility.GUIToScreenPoint(new Vector2(target.width,target.height))-
@@ -497,7 +498,7 @@ namespace Crossing
                 {
                     // Same exposed FP16 pixels, copied before repaint. Both
                     // operations precede the existing viewer completion marker.
-                    cmd.CopyTexture(target,scene);
+                    if(scene!=null) cmd.CopyTexture(target,scene);
                     cmd.SetRenderTarget(target);
                     cmd.DrawRendererList(context.CreateUIOverlayRendererList(lens,UISubset.LowLevel));
                     context.ExecuteCommandBuffer(cmd);
@@ -507,15 +508,17 @@ namespace Crossing
             }
             try
             {
-                if (!scene.Create() || scene.width!=target.width || scene.height!=target.height ||
-                    scene.graphicsFormat!=target.graphicsFormat || scene.sRGB)
+                if (scene!=null && (!scene.Create() || scene.width!=target.width || scene.height!=target.height ||
+                    scene.graphicsFormat!=target.graphicsFormat || scene.sRGB))
                     throw new InvalidDataException("Unexpected live desk control texture.");
                 RenderPipelineManager.endCameraRendering+=Native;
                 try { submit(); }
                 finally { RenderPipelineManager.endCameraRendering-=Native; }
                 if (!paintedDesk || calls!=1 || repaints!=1 || !Authorized() || fieldView.InputReport(shown)!=shown ||
-                    fieldView.SubmittedSequence!=stamp || Identity()!=packet)
+                    fieldView.SubmittedSequence!=stamp || stamp==0 || endpoint && Identity()!=packet)
                     throw new InvalidDataException($"Live desk mismatch cycle={cycle} frame={frame} tick={tick} calls={calls} repaints={repaints} painted={paintedDesk} stamp={stamp}.");
+                if(!endpoint) return stamp;
+                if(scene==null) throw new InvalidDataException("Lost live desk control texture.");
                 var controls=new List<FieldHud.HitKey>();
                 ui.SaveHits(controls);
                 var boxes=new List<int>(controls.Count*4);
@@ -547,8 +550,9 @@ namespace Crossing
                 Save($"desk-{shot}.png",desk);
                 Save($"desk-{shot}.json",System.Text.Encoding.UTF8.GetBytes(JsonUtility.ToJson(row)));
                 Debug.Log($"LIVE DESK cycle={cycle} frame={frame} tick={tick} pov={pov} stamp={stamp} packet={packet} scene={row.sceneSha256} desk={row.frameSha256}");
+                return stamp;
             }
-            finally { PlantPass.RetireSurface(scene); }
+            finally { if(scene!=null) PlantPass.RetireSurface(scene); }
 
             static int[] Pixels(Rect r) => new[] {(int)r.x,(int)r.y,(int)r.width,(int)r.height};
             void Save(string name,byte[] bytes)

@@ -750,9 +750,11 @@ namespace Crossing
                         float rank=outside ? .37f+.39f*heart : -.22f-.38f*heart;
                         var bedOrigin=seedling ? knee : pivot+runner;
                         float reachM=snag ? .88f*spanM : spanM*(.63f+.23f*rock+.24f*heath);
-                        // Keep the ends of the runners, but gather the
-                        // inner sockets into overlapping, unequal rosettes.
-                        // Leave old wood and its attached roots in place.
+                        // Retain the stem, root and mineral sockets. In a
+                        // sunny opening the same number of low fans spreads
+                        // outwards from a crown instead of two planted ranks.
+                        // Moist ground supports broad islands. A mature dry
+                        // run narrows and breaks out into satellite tufts.
                         float bunch=snag || seedling ? 0 : pasture;
                         if (bunch>0)
                         {
@@ -765,6 +767,19 @@ namespace Crossing
                         float colonyMass=snag || seedling ? 1 :
                             Mathf.Clamp01(.48f+.54f*retention+.23f*mantle-.19f*split);
                         var shoot=Vector2.Lerp(runner,arc-delta,colonyMass);
+                        if (bunch>0 && (j!=parent || i!=lip && i!=count/2))
+                        {
+                            // Golden-angle spacing in metres around the
+                            // surviving heart. The seed is stable under
+                            // repaint. No new draws from the woody population.
+                            float angleRad=phase+6.2831853f*seed+2.3999632f*i+.69f*scatter;
+                            float radiusM=Mathf.Sqrt(Mathf.Abs(u))*(.73f+.58f*wet+.51f*seed);
+                            float spreadM=radiusM*Mathf.Cos(angleRad)+.48f*hay*u;
+                            float curlM=radiusM*Mathf.Sin(angleRad)*(1-.43f*hay);
+                            float spur=hay*(outside ? .83f : -.32f)*(1-heart);
+                            var island=bedOrigin+spine*spreadM+flank*(curlM+sunward*spur);
+                            shoot=Vector2.Lerp(shoot,island-delta,bunch);
+                        }
                         int sx=Mathf.RoundToInt(shoot.x*1000),sy=-Mathf.RoundToInt(shoot.y*1000);
                         if ((sx!=0 || sy!=0) && Bed(dx+sx,dy+sy))
                         {

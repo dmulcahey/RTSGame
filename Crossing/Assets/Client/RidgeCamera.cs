@@ -21,6 +21,8 @@ namespace Crossing
         private readonly System.Collections.Generic.List<(Transform Root,bool Small)> leads=new();
         internal void RegisterLead(Transform root,bool small) => leads.Add((root,small));
         private readonly RidgeMotion motion;
+        private RidgeCampusScene? campuses;
+        internal void BindCampuses(RidgeCampusScene value)=>campuses=value;
 
         private RidgeIndustry.PickKit? VisibleKit(DuelView report,Contact target) =>
             industry!=null && ReferenceEquals(report,view) && motion.Visible(report,target) &&
@@ -536,6 +538,17 @@ namespace Crossing
             if(direct) FinishMove();
         }
 
+        // An explicit Base request can follow a cut from the opposite yard.
+        // A seat switch, free pan or ordinary survey jump never reframes it.
+        internal void SurveyHome(int seat,int x,int y)
+        {
+            if(!active || view==null || !view.Player(seat) || !(view.PublicAudience || view.Seat==seat)) return;
+            SurveyFocus(x,y);
+            var home=RidgeHomestead.FoundingHQ(view,seat);
+            if(home==null || home.X!=x || home.Y!=y) return;
+            targetYaw=YardPose(view,home,commandAim,targetDistance,yaw).Yaw;
+        }
+
         private void FlyTo(float range, float angle, float heading)
         {
             obstructionLift=0;
@@ -666,45 +679,85 @@ namespace Crossing
             if (FocusId!=0 || progress<1) Detach();
         }
 
-        // The receiving face can be on either side. Compare the two
-        // bearings once, before input. Only the reported yard's own crew
-        // can influence the lens. A tie keeps the normal north-up view.
-        private bool ReverseYard(DuelView entry,Contact home)
+        // Choose once, before input. Keep the requested view if clear, then
+        // try the opposite receiving face and the ordinary inspection bearings.
+        // Only the requested home's own reported crew, HQ and works participate.
+        private static readonly float[] YardOffsets={0,180,45,-45,90,-90,135,-135};
+        private (Vector3 Centre,float Range,float Yaw) YardPose(DuelView entry,Contact home,
+            Vector3 pivot,float range,float preferred,float window=0)
         {
+            // The initial fit is asymmetric. Test the eye we will actually
+            // use at each bearing. Explicit jumps keep their range and aim.
+            (Vector3 Centre,float Range,float Yaw) Candidate(float bearing) => window>0
+                ? FrameYard(entry,home,window,range,bearing) : (pivot,range,bearing);
+            var best=Candidate(preferred);
             if(!ReferenceEquals(motion.Frame.Report,entry) || !entry.Reports(home) ||
-                !motion.Visible(entry,home) || home.BuildTicks!=0) return false;
+               !motion.Visible(entry,home) || home.BuildTicks!=0) return best;
+            var subjects=new System.Collections.Generic.List<Vector3>(RidgeLayout.SlotCount+1);
+            bool Nearby(int x,int y)=>Mathf.Abs(x-home.X)<=RidgeHomestead.Radius &&
+                Mathf.Abs(y-home.Y)<=RidgeHomestead.Radius;
+            foreach(var unit in motion.Groups.Company)
+            {
+                if(unit.Seat!=home.Seat || unit.Kind!=Hull.Worker || !motion.Visible(entry,unit) ||
+                   !Nearby(unit.X,unit.Y)) continue;
+                ref readonly var pose=ref motion[unit.Id];
+                subjects.Add(pose.Position+Vector3.up*pose.Height);
+            }
+            if(subjects.Count==0) return best;
+            int pad=entry.HomeFor(home.Seat);
+            if(pad>=0 && entry.KnownSeam(RidgeLayout.HomeNode(pad)))
+            {
+                int node=RidgeLayout.HomeNode(pad);
+                var seam=entry.Layout.Site(node);
+                if(Nearby(seam.X,seam.Y))
+                    subjects.Add(RidgeIndustry.AssayBounds(RidgeIndustry.AssayBed(entry.Layout,node).Floor,
+                        entry.Layout.Scale.DryOre(seam.Type)).center);
+            }
+            var hq=VisibleKit(entry,home);
             var basePoint=motion[home.Id].Position;
             var size=entry.Layout.Scale.For(entry.FactionOf(home.Seat),home.Kind);
             var roof=new Bounds(Vector3.up*(.5f*size.HeightM),new Vector3(size.WidthM,size.HeightM,size.DepthM));
             var local=Quaternion.Euler(0,-home.Heading*.1f,0);
-            Vector3 Eye(float bearing) => local*(centre-basePoint+Quaternion.Euler(pitch,bearing,0)*Vector3.back*distance);
-            var front=Eye(0);
-            var rear=Eye(180);
-            bool Blocks(Vector3 target,Vector3 eye)
+            float focal=QualitySettings.lodBias*.5f*Mathf.Abs(lens.projectionMatrix.m11);
+            int misses=int.MaxValue;
+            foreach(float turn in YardOffsets)
             {
-                var arm=eye-target;
-                return roof.IntersectRay(new Ray(target,arm),out float hit) && hit*hit<arm.sqrMagnitude;
+                var trial=turn==0 ? best : Candidate(preferred+turn);
+                float tilt=TerrainPitch(entry.Layout,trial.Centre,trial.Range,CommandPitch,trial.Yaw,
+                    boardHeight,lens.fieldOfView,lens.aspect);
+                var eye=trial.Centre+Quaternion.Euler(tilt,trial.Yaw,0)*Vector3.back*trial.Range;
+                int blocked=0;
+                foreach(var subject in subjects)
+                {
+                    var delta=subject-eye;
+                    var ray=new Ray(eye,delta);
+                    float length=delta.magnitude;
+                    // The first HQ frame precedes its renderers. Retain the
+                    // oriented foundation test until the live kit is available.
+                    bool behind=hq!=null ? hq.Obstructs(ray,length,focal) :
+                        roof.IntersectRay(new Ray(local*(eye-basePoint),local*delta),out float at) && at<length;
+                    if(behind || campuses!=null && campuses.Obstructs(entry,home.Seat,ray,length,focal)) blocked++;
+                    if(blocked>=misses) break;
+                }
+                if(blocked>=misses) continue;
+                best=trial;
+                misses=blocked;
+                if(misses==0) break;
             }
-            int advantage=0;
-            foreach(var unit in motion.Groups.Company)
-            {
-                if(unit.Seat!=home.Seat || unit.Kind!=Hull.Worker || !motion.Visible(entry,unit) ||
-                    Mathf.Abs(unit.X-home.X)>RidgeHomestead.Radius || Mathf.Abs(unit.Y-home.Y)>RidgeHomestead.Radius)
-                    continue;
-                ref readonly var pose=ref motion[unit.Id];
-                var target=local*(pose.Position-basePoint+Vector3.up*pose.Height);
-                if(Blocks(target,front)) advantage++;
-                if(Blocks(target,rear)) advantage--;
-            }
-            return advantage>0;
+            return best;
         }
 
-        private void FrameYard(DuelView entry,Contact home,float window,ref float opening,float axis=1)
+        private (Vector3 Centre,float Range,float Yaw) FrameYard(DuelView entry,Contact home,
+            float window,float opening,float bearing)
         {
             var map=entry.Layout;
             float hudHeight=1/FieldHud.LayoutScale(lens.aspect,1f);
             var frame=new RidgeLensFit.Yard(CommandPitch,lens.fieldOfView,lens.aspect,(float)(1d-2d*166/hudHeight));
-            Vector3 yard=centre;
+            var yard=RidgeField.World(home.X,home.Y,map.Station);
+            var turn=Quaternion.Euler(0,bearing,0);
+            var inverse=Quaternion.Inverse(turn);
+            var axis=turn*Vector3.right;
+            float c=Mathf.Abs(axis.x),s=Mathf.Abs(axis.z);
             void Include(int x,int y,RidgeSize size,int halfX,int halfY)
             {
                 var point=RidgeField.World(x,y,map.Station);
@@ -712,7 +765,9 @@ namespace Crossing
                 // Keep the camera on the HQ when that happens.
                 if((point-yard).sqrMagnitude>window*window) return;
                 // Solve the same asymmetric HUD fit in the chosen bearing.
-                frame.Include(axis*point.x,.001f*map.SupportGrade(x,y),axis*point.z,.001f*halfX,size.HeightM,.001f*halfY);
+                var local=inverse*point;
+                frame.Include(local.x,.001f*map.SupportGrade(x,y),local.z,.001f*(c*halfX+s*halfY),
+                    size.HeightM,.001f*(c*halfY+s*halfX));
             }
             int last=entry.SeatCount==RidgeCapacity.PairedSeats ?
                 RidgeHomestead.OpeningId(Seat,RidgeLayout.SlotCount+RidgeMap.GuardStartCount) : int.MaxValue;
@@ -728,10 +783,9 @@ namespace Crossing
             Include(seam.X,seam.Y,ore,ore.HalfX,ore.HalfY);
             float floor=.001f*map.Grade(home.X,home.Y);
             var pose=frame.Fit(floor);
-            floor=LocalGrade(new Vector3(axis*pose.X,floor,axis*pose.Z),floor);
+            floor=LocalGrade(turn*new Vector3(pose.X,floor,pose.Z),floor);
             pose=frame.Fit(floor);
-            centre=new Vector3(axis*pose.X,floor,axis*pose.Z);
-            opening=Mathf.Clamp(pose.Distance,opening,MaximumDistance);
+            return (turn*new Vector3(pose.X,floor,pose.Z),Mathf.Clamp(pose.Distance,opening,MaximumDistance),bearing);
         }
 
         public void Start(DuelView entry,bool whole=false,(int X,int Y)? watchYard=null)
@@ -756,8 +810,10 @@ namespace Crossing
             centre=RidgeField.World(x,y,entry.Layout.Station);
             float opening=38f*AspectScale;
             float window=opening*Mathf.Tan(.5f*lens.fieldOfView*Mathf.Deg2Rad)*lens.aspect;
+            float bearing=0;
             if(!whole && home!=null)
-                FrameYard(entry,home,window,ref opening);
+                (centre,opening,bearing)=entry.PublicAudience ? FrameYard(entry,home,window,opening,0) :
+                    YardPose(entry,home,centre,opening,0,window);
             else
             {
                 if(lead!=0 && ((motion[lead].Position-centre).sqrMagnitude<window*window))
@@ -768,28 +824,14 @@ namespace Crossing
             offset = centre - Span;
             if (whole) { centre=Span; offset=Vector3.zero; }
             targetDistance = distance = whole ? Overview : opening;
-            targetYaw = yaw = 0;
+            targetYaw = yaw = bearing;
             targetPitch = pitch = CommandPitch;
             progress = 1;
             wheel = 0;
-            if(whole)
-            {
-                if(watchYard is not { } yard) return;
-                SurveyFocus(yard.X,yard.Y,direct:true);
-                if(!entry.PublicAudience || home==null || home.X!=yard.X || home.Y!=yard.Y) return;
-            }
-            // The first presented command frame can arrive after the host
-            // starts ticking. Only a new lens session fits the allied yard.
-            else if(entry.PublicAudience) return;
-            if(home==null || !ReverseYard(entry,home)) return;
-            targetYaw=yaw=180;
-            if(!whole)
-            {
-                centre=RidgeField.World(home.X,home.Y,entry.Layout.Station);
-                FrameYard(entry,home,window,ref opening,-1);
-                offset=centre-Span;
-                targetDistance=distance=opening;
-            }
+            if(!whole || watchYard is not { } yard) return;
+            SurveyFocus(yard.X,yard.Y,direct:true);
+            if(!entry.PublicAudience || home==null || home.X!=yard.X || home.Y!=yard.Y) return;
+            targetYaw=yaw=YardPose(entry,home,centre,distance,yaw).Yaw;
         }
 
         public void Present(bool playing, Side own, float dt, float time)

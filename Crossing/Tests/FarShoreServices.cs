@@ -125,6 +125,10 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static (int X,int Y) KilnGround(DuelView v) => CivicGround(v,22000,18000,
+            (Hull.Workshop,-12500,0),(Hull.Workshop,12500,0),(Hull.Depot,-10000,21000),
+            (Hull.Radiator,10000,21000),(Hull.Workshop,0,0));
+
         public static void FarShoreServices()
         {
             foreach(int fog in new[]{0,1})
@@ -143,9 +147,7 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 int rival=1-seat;
-                var board=RidgeMap.Generate(68231,seat!=0);
-                (int X,int Y) Point(int radial,int north=198743) => board.SurveyPoint(seat,radial,north);
-                var ring=Point(149137);
+                var board=ShopSurvey(seat);
                 Duel Start(RidgeConfig? rules=null,bool free=true)
                 {
                     var d=Scenario.Open(Arena.Ridge,seat==0 ? Side.FarShore : Side.Custodians,
@@ -153,23 +155,33 @@ namespace Crossing
                     Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Far Shore readiness");
                     return d;
                 }
+                var cold=Start();
+                var opening=cold.View(seat);
+                var folded=opening.HomeWorks.Point(board,seat);
+                var ring=FreeBerth(cold,seat);
                 void Anchor(Duel d,bool late=false)
                 {
+                    var from=d.View(seat).HomeWorks.Point(board,seat);
                     Order(d,seat,Maneuver.SiteWorks,0,ring.X,ring.Y);
-                    Until(d,185,()=>d.View(seat).HomeWorks.Phase==SitePhase.Cold,"Folded shop travel");
+                    Until(d,DriveTicks(cfg,from,ring),()=>d.View(seat).HomeWorks.Phase==SitePhase.Cold,"Folded shop travel");
+                    Require(d.View(seat).HomeWorks.Point(board,seat)==ring,"Shop missed its requested berth");
                     Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
                     if(late)
                     {
                         Advance(d,cfg.WorksSeat-1);
-                        int obstruction=d.StageFar(rival,Hull.Worker,(ring.X,ring.Y+16000));
+                        // Deliberate overlap in the last tick. Only the
+                        // enlarged support plate touches this intruder.
+                        int obstruction=d.StageFar(rival,Hull.Worker,(ring.X,ring.Y+board.Scale.Get("FS-Anchored").HalfY-Clearance));
                         d.Step();
-                        var cancelled=d.View(seat).HomeWorks;
-                        Require(!cancelled.Committed && cancelled.Phase==SitePhase.Cold && cancelled.Rack==0 &&
-                            cancelled.Point(board,seat)==ring,"Late encroachment consumed the founding kit");
+                        var held=d.View(seat).HomeWorks;
+                        Require(!held.Committed && held.Phase==SitePhase.Seating && held.Left==0 && held.Rack==0 &&
+                            held.Point(board,seat)==ring &&
+                            !d.Apply(seat,new Directive(Maneuver.Found,0,(int)WorksAction.Commission)),
+                            "Late encroachment consumed or duplicated the founding kit");
                         d.StageFarDeparture(obstruction);
-                        Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                        d.Step();
                     }
-                    Advance(d,cfg.WorksSeat);
+                    else Advance(d,cfg.WorksSeat);
                     Require(d.View(seat).HomeWorks.Online && RidgeActions.FarCooling(d.View(seat))==1,
                         "The committed kiln needs exactly one fixed radiator");
                 }
@@ -188,17 +200,16 @@ namespace Crossing
                 var fixedMap=Start(free:false);
                 Require(!fixedMap.Apply(seat,Action(Own(fixedMap,seat,Hull.Base).Id,FieldOp.Recover)),
                     "The reserve bypassed the free-placement roster");
-                var cold=Start();
                 var hq=Own(cold,seat,Hull.Base);
                 // Keep the capacity guard valid if a later carrier can house
                 // a Thimble. Today's transports cannot accept this chassis.
                 var occupied=cold.View(seat);
                 occupied.Residents=new[]{new Resident { Kind=Hull.Thimble, Host=hq.Id }};
                 Require(RidgeActions.FarNeed(occupied,hq,FieldOp.Recover,0)!="","A housed surveyor was ignored");
-                var folded=cold.View(seat).HomeWorks.Point(board,seat);
-                int eye=cold.StageFar(rival,Hull.Worker,(folded.X,folded.Y+19500));
+                var eyePoint=opening.HomeWorks.Door(board,seat);
+                int eye=cold.CivicFixture(rival,Hull.Worker,eyePoint.X,eyePoint.Y);
                 Require(cold.View(seat).Units.Any(c=>c.Id==eye) &&
-                    RidgeVision.Current(cold.View(seat),folded.X,folded.Y+19500),"Folded shop failed to scout its actual position");
+                    RidgeVision.Current(cold.View(seat),eyePoint.X,eyePoint.Y),"Folded shop failed to scout its actual position");
                 cold.StageFarDeparture(eye);
                 Do(cold,hq.Id,FieldOp.Recover);
                 Require(!cold.Apply(seat,Action(hq.Id,FieldOp.Recover)) && Packet(cold,seat,hq.Id).Jobs.Single().Alloy==0,
@@ -213,7 +224,14 @@ namespace Crossing
                 cold.StageFarDeparture(reserve);
                 Require(!cold.Apply(seat,Action(hq.Id,FieldOp.Recover)) && cold.View(seat).Stock==cfg.StartAlloy,
                     "Repeat reserve after loss");
-                int hurt=cold.StageFar(seat,Hull.Thimble,(folded.X,folded.Y+15500),4);
+                // Work alongside the travelling body. Its depth differs
+                // from the seated foundation, and the truck must stay in reach.
+                var shell=opening.HomeWorks.Footprint(seat,opening.Own);
+                int gap=board.Scale.Service(Hull.Thimble);
+                var stand=Math.Abs(ring.X-folded.X)>Math.Abs(ring.Y-folded.Y)
+                    ? shell.ToWorld(0,(ring.Y>=folded.Y?1:-1)*(shell.HalfY+gap))
+                    : shell.ToWorld((ring.X>=folded.X?1:-1)*(shell.HalfX+gap),0);
+                int hurt=cold.StageFar(seat,Hull.Thimble,stand,4);
                 Order(cold,seat,Maneuver.SiteWorks,0,ring.X,ring.Y);
                 Do(cold,hurt,FieldOp.Repair);
                 Advance(cold,cfg.RepairTicks);
@@ -225,7 +243,7 @@ namespace Crossing
                 Anchor(cold,true);
                 var active=cold.View(seat).HomeWorks;
                 var door=active.Door(board,seat);
-                int gun=cold.StageFar(rival,Hull.Heavy,door);
+                int gun=cold.CivicFixture(rival,Hull.Heavy,door.X,door.Y);
                 Order(cold,rival,Maneuver.Found,gun,(int)WorksAction.Attack);
                 cold.Step();
                 Require(cold.View(seat).HomeWorks.Phase==SitePhase.Disabled && RidgeActions.FarCooling(cold.View(seat))==0,
@@ -235,13 +253,22 @@ namespace Crossing
                 Until(cold,cfg.Duration(Hull.Thimble)+10,()=>Actor(cold,hq.Id).Queued==0,"Paid Thimble in cold workshop");
                 int hauler=Own(cold,seat,Hull.Thimble).Id;
                 int node=HomeNode(cold.View(seat).HomePad);
-                int raw=cold.View(seat).Remaining[node];
+                var mine=cold.View(seat);
+                int raw=mine.Remaining[node];
+                // A nearby seam can require a long drive around the deployed
+                // kiln. Measure each issued route and allow turns and loading.
+                int Travel((int X,int Y) goal) => OrderedTravelTicks(cold,seat,hauler,goal)+
+                    (cold.OrderedNorth(hauler).Length+1)*2*Duel.Rate;
+                Require(RidgeActions.HarvestQuote(new RidgeHarvestFacts(mine,node),Actor(cold,hauler),node,
+                    out var pickup)=="","No working face for the paid Thimble");
                 Order(cold,seat,Maneuver.Gather,hauler,node);
-                Until(cold,1200,()=>Actor(cold,hauler).Cargo>=cfg.Load(false),"No ore for the disabled kiln");
+                Until(cold,Travel((pickup.X,pickup.Y))+cfg.GatherTicks,
+                    ()=>cold.HarvestSample(hauler).Cargo>=cfg.Load(false),"No ore for the disabled kiln");
                 Require(cold.View(seat).Remaining[node]==raw-cfg.Load(false) &&
                     !cold.Apply(seat,Action(hauler,FieldOp.Recover)),"Restart used undebited or remote ore");
                 Order(cold,seat,Maneuver.March,hauler,door.X,door.Y);
-                Until(cold,6000,()=>Actor(cold,hauler).State==Work.Idle,"No physical path back to the disabled kiln");
+                Until(cold,Travel(door),()=>Actor(cold,hauler).State==Work.Idle &&
+                    At(Actor(cold,hauler),door),"No physical path back to the disabled kiln");
                 Require(!cold.Apply(seat,Action(hauler,FieldOp.Survey)) && !cold.Apply(seat,Action(hauler,FieldOp.Unload)),
                     "Loaded Thimble surveyed or refined at the broken drum");
                 Do(cold,hauler,FieldOp.Recover);
@@ -266,15 +293,16 @@ namespace Crossing
                     "Restart changed ore, site or reserve provenance");
 
                 var near=board.Approach(0,seat);
-                var marker=(X:OriginX+(seat==0 ? -20000 : 20000),Y:near.Y);
+                var other=board.Approach(0,rival);
+                var marker=(X:near.X+Math.Sign(near.X-OriginX)*cfg.ScanRadius/2,Y:near.Y);
                 cold.StageReach(hauler,marker);
                 Do(cold,hauler,FieldOp.Survey);
                 int claim=cold.StageFar(rival,Hull.Worker,(marker.X+3000,marker.Y));
-                Advance(cold,cfg.RepairTicks);
+                Advance(cold,Actor(cold,hauler).Detail.Total);
                 Require(!RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y),"Contested survey took effect");
                 cold.StageFarDeparture(claim);
                 Do(cold,hauler,FieldOp.Survey);
-                Advance(cold,cfg.RepairTicks);
+                Advance(cold,Actor(cold,hauler).Detail.Total);
                 var signed=Packet(cold,seat,hauler);
                 int watcher=cold.StageFar(rival,Hull.Worker,(marker.X+3000,marker.Y));
                 var observed=Packet(cold,rival,hauler);
@@ -283,11 +311,13 @@ namespace Crossing
                 cold.StageFarDeparture(watcher);
                 cold.StageReach(hauler,door);
                 Require(RidgeActions.Surveyed(cold.View(seat),near.X,near.Y) &&
-                    RidgeActions.Surveyed(cold.View(seat),2*OriginX-near.X,near.Y) &&
+                    RidgeActions.Surveyed(cold.View(seat),other.X,other.Y) &&
                     !RidgeActions.Surveyed(cold.View(seat),2*OriginX-marker.X,marker.Y) &&
                     !RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y+cfg.ScanRadius+1),
                     "The marker followed its carrier or certified distant ground");
-                var slope=(X:OriginX+(seat==0 ? -84000 : 84000),Y:board.MainY);
+                int probe=board.Scale.Radius(Hull.Thimble);
+                var slope=OpenStrip(cold.View(seat).Layout,seat,probe,probe,accept:(x,y)=>
+                    cold.OpenForStage(hauler,x,y) && board.Grade(x-probe,y)!=board.Grade(x+probe,y));
                 cold.StageReach(hauler,slope);
                 Do(cold,hauler,FieldOp.Survey);
                 Require(Actor(cold,hauler).Veteran>0 && Actor(cold,hauler).Detail.Total==cfg.RepairTicks,
@@ -301,8 +331,14 @@ namespace Crossing
 
                 var heat=Start();
                 Anchor(heat);
-                int first=heat.StageFar(seat,Hull.Workshop,Point(60000));
-                int second=heat.StageFar(seat,Hull.Workshop,Point(94000));
+                // Use a real, clear service block. A radiator can cool
+                // remotely, a deployed comb must touch the working kiln.
+                var (x,y)=KilnGround(heat.View(seat));
+                int Workshop(Duel game,int sign) => game.CivicFixture(seat,Hull.Workshop,x+sign*12500,y);
+                int Yard(Duel game) => game.CivicFixture(seat,Hull.Radiator,x+10000,y+21000);
+                int Lab(Duel game) => game.CivicFixture(seat,Hull.Depot,x-10000,y+21000);
+                int first=Workshop(heat,-1);
+                int second=Workshop(heat,1);
                 Require(!heat.Apply(seat,new Directive(Maneuver.Train,first,(int)Hull.Eccentric)),
                     "An Eccentric skipped its radiator yard");
                 Order(heat,seat,Maneuver.Train,first,(int)Hull.Sifter);
@@ -312,7 +348,7 @@ namespace Crossing
                 Require(Actor(heat,first).QueueTicks==duration-1 && Actor(heat,second).QueueTicks==duration &&
                     Actor(heat,first).Detail.Charge==1 && Actor(heat,second).Detail.Charge==0,
                     "The folding radiator ran two simultaneous hot batches");
-                int yard=heat.StageFar(seat,Hull.Radiator,Point(115000));
+                int yard=Yard(heat);
                 heat.Step();
                 Require(Actor(heat,first).QueueTicks==duration-2 && Actor(heat,second).QueueTicks==duration-1 &&
                     RidgeActions.FarCooling(heat.View(seat))==2 && RidgeDesigns.Need(heat.View(seat),Hull.Eccentric)=="",
@@ -324,7 +360,7 @@ namespace Crossing
                 heat.Step();
                 Require(Actor(heat,first).QueueTicks==duration-cfg.KilnDuty && Actor(heat,second).Detail.Returning,
                     "Hot production bypassed its cooling interval");
-                int lab=heat.StageFar(seat,Hull.Depot,Point(78000));
+                int lab=Lab(heat);
                 Order(heat,seat,Maneuver.Research,lab,2);
                 Advance(heat,cfg.ProjectTicks(2));
                 Require(RidgeActions.FarDuty(heat.View(seat))>cfg.KilnDuty &&
@@ -333,12 +369,14 @@ namespace Crossing
                 Until(heat,2*cfg.KilnDuty,()=>Actor(heat,first).Detail.Charge>cfg.KilnDuty,
                     "Production did not sustain the longer duty after depot loss");
                 var light=Start();
-                int frameLab=light.StageFar(seat,Hull.Depot,Point(78000));
+                int frameLab=Lab(light);
                 Order(light,seat,Maneuver.Research,frameLab,1);
                 Advance(light,cfg.ProjectTicks(1));
                 Require(light.View(seat).Doctrine==1 && RidgeActions.FarDuty(light.View(seat))==cfg.KilnDuty,
                     "Light frames improved fixed duty");
-                int parasol=heat.StageFar(seat,Hull.Parasol,Point(115000,191743));
+                var yardSite=new RidgeSite(Actor(heat,yard));
+                var service=yardSite.ExitAt(0,board.Scale.Service(Hull.Parasol));
+                int parasol=heat.CivicFixture(seat,Hull.Parasol,service.X,service.Y);
                 Do(heat,parasol,FieldOp.Cooling,yard);
                 Require(!heat.Apply(seat,Action(parasol,FieldOp.Deploy)),"Deployed mid-refit");
                 Do(heat,parasol,FieldOp.StandDown);
@@ -350,22 +388,34 @@ namespace Crossing
                 Advance(heat,cfg.RepairTicks);
                 Require(RidgeActions.FarCooling(heat.View(seat))==2,"Remote cooling reached the kiln");
                 Do(heat,parasol,FieldOp.Pack);
-                heat.StageReach(parasol,(ring.X,ring.Y+21200));
+                var heating=heat.View(seat);
+                var kiln=heating.HomeWorks.Footprint(seat,Side.FarShore);
+                // The yard may be in a different district. Walk one stand
+                // from the kiln to isolate packing from cross-country travel.
+                int offset=board.Scale.Service(Hull.Parasol);
+                var (local,away)=Enumerable.Range(0,RidgeSite.ExitCount)
+                    .Select(i=>(Here:kiln.ExitAt(i,offset),Next:kiln.ExitAt(i,offset+RidgeSite.StandPitch)))
+                    .First(p=>heat.OpenForStage(parasol,p.Here.X,p.Here.Y) &&
+                        heat.OpenForStage(parasol,p.Next.X,p.Next.Y) &&
+                        RidgeConvoy.Clear(heating.Layout,Hull.Parasol,p.Here.X,p.Here.Y,p.Next.X,p.Next.Y) &&
+                        RidgeActions.AtFarShop(heating.Layout,seat,heating.HomeWorks,p.Here.X,p.Here.Y,cfg.CanopyRadius));
+                heat.StageReach(parasol,local);
                 Do(heat,parasol,FieldOp.Deploy);
                 Advance(heat,cfg.RepairTicks);
                 Require(RidgeActions.FarCooling(heat.View(seat))==3 &&
                     !heat.Apply(seat,Action(parasol,FieldOp.Cover,yard)),"Deployed comb refitted or gave no local cooling");
                 heat.StageFarDeparture(yard);
                 Require(RidgeActions.FarCooling(heat.View(seat))==2,"Destroyed yard retained cooling");
-                Order(heat,seat,Maneuver.March,parasol,ring.X,ring.Y+23500);
-                Require(RidgeActions.FarCooling(heat.View(seat))==1,"March left the cooling comb deployed");
+                March(heat,seat,parasol,away);
+                Require(Actor(heat,parasol).State==Work.Move && !Actor(heat,parasol).Detail.Deployed &&
+                    RidgeActions.FarCooling(heat.View(seat))==1,"March left the cooling comb deployed");
 
                 Require(cfg.TrySet(GridField("baseCompute"),1,out var shortGrid),"Grid fixture");
                 var limited=Start(shortGrid);
                 Anchor(limited);
-                int running=limited.StageFar(seat,Hull.Workshop,Point(60000));
-                int held=limited.StageFar(seat,Hull.Workshop,Point(94000));
-                limited.StageFar(seat,Hull.Radiator,Point(115000));
+                int running=Workshop(limited,-1);
+                int held=Workshop(limited,1);
+                Yard(limited);
                 Order(limited,seat,Maneuver.Train,running,(int)Hull.Sifter);
                 Order(limited,seat,Maneuver.Train,held,(int)Hull.Sifter);
                 limited.Step();
@@ -380,9 +430,10 @@ namespace Crossing
                     "An empty queue consumed a cooling or grid slot");
 
                 var aid=Start();
-                int shop=aid.StageFar(seat,Hull.Workshop,Point(100000));
-                int patient=aid.StageFar(seat,Hull.Thimble,Point(100000,192743),5);
-                int intact=aid.StageFar(seat,Hull.Worker,Point(100000,204743));
+                int shop=aid.CivicFixture(seat,Hull.Workshop,x,y);
+                var serviceLot=new RidgeSite(Actor(aid,shop));
+                int patient=aid.StageFar(seat,Hull.Thimble,serviceLot.ExitAt(0,board.Scale.Service(Hull.Thimble)),5);
+                int intact=aid.StageFar(seat,Hull.Worker,serviceLot.ExitAt(3,board.Scale.Service(Hull.Worker)));
                 Require(!aid.Apply(seat,Action(shop,FieldOp.Service,intact)),"Repair accepted intact target");
                 Do(aid,shop,FieldOp.Service,patient);
                 Advance(aid,cfg.RepairTicks-1);
@@ -397,7 +448,7 @@ namespace Crossing
                 int Incoming(bool deploy,bool moving,Hull kind=Hull.Worker,bool hold=false)
                 {
                     var screen=Start();
-                    var p=Point(100000);
+                    var p=(X:x,Y:y);
                     int fan=screen.StageFar(seat,Hull.Parasol,(p.X,p.Y-4000));
                     int crew=screen.StageFar(seat,kind,p);
                     if(deploy) Do(screen,fan,FieldOp.Deploy);
@@ -424,7 +475,7 @@ namespace Crossing
                 }
 
                 var pass=Start();
-                var origin=Point(100000);
+                var origin=(X:x,Y:y);
                 int rim=pass.StageFar(seat,Hull.Eccentric,origin,5);
                 int a=pass.StageFar(rival,Hull.Worker,(origin.X,origin.Y+6000));
                 int b=pass.StageFar(rival,Hull.Worker,(origin.X+2300,origin.Y+6000));

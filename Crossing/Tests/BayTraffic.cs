@@ -202,6 +202,42 @@ namespace Crossing
             return match;
         }
 
+        // Millimetres for the tied, nearer and out-of-reach firing controls.
+        private const int BayFace=7000, BayNudge=2000, BayRetreat=12000;
+
+        // The launch yard guarantees one host, not a foundation on its
+        // inland flank. Find a pair on the same bank before staging either.
+        private static (RidgeSite Lot,int Offset) BayPair(Duel d,int seat,Hull kind,RidgeSite first)
+        {
+            var map=d.View(seat).Layout;
+            int bank=d.BankOf(seat);
+            int preferred=bank==0 ? 1 : -1;
+            var directions=new[]{preferred,-preferred};
+            RidgeSite Site(int x,int y)=>new RidgeSite(0,seat,first.Kind,x,y,scale:d.Scale,bank:bank);
+            bool Clear(RidgeSite lot)=>map.Fits(lot) && d.IndustrialFootprintClear(lot);
+            foreach(var p in map.MainlandSites(bank).Prepend((X:first.X,Y:first.Y)))
+            {
+                var host=Site(p.X,p.Y);
+                if(!Clear(host)) continue;
+                var door=RidgeConvoy.Door(host,kind,2);
+                if(!d.OpenProjectStand(kind,door.X,door.Y)) continue;
+                foreach(int sign in directions)
+                {
+                    int offset=sign*(host.HalfX+BayFace), gun=p.X+offset;
+                    var peer=Site(p.X+2*offset,p.Y);
+                    if(!Clear(peer)) continue;
+                    var yard=map.WithSites(map.Structures.Append(host).Append(peer).ToArray(),map.Supports);
+                    bool Aim(int x,int y)=>RidgeConvoy.Fits(yard,Hull.Heavy,x,y) &&
+                        d.OpenProjectStand(Hull.Heavy,x,y) &&
+                        map.FireLine(x,y,host.X,host.Y) && map.FireLine(x,y,peer.X,peer.Y);
+                    if(RidgeConvoy.Fits(yard,kind,door.X,door.Y,host.Heading) &&
+                        Aim(gun,p.Y) && Aim(gun+sign*BayNudge,p.Y) && Aim(gun,p.Y+host.HalfY+BayRetreat))
+                        return (host,offset);
+                }
+            }
+            throw new InvalidOperationException($"{kind} bank {bank} lacks a legal equal-range pair");
+        }
+
         private static void BayFire(Duel d,int seat,Hull kind,int host)
         {
             // Both support faces are 7 m away. The paid host has the
@@ -213,18 +249,14 @@ namespace Crossing
             d.DamagePost(host,0);
             d.Step();
             int tick=d.Tick, cut=recording.InputCount;
-            int gap=(seat==0 ? 2 : -2)*(first.HalfX+7000);
-            d.StageLandmarkActor(seat,first.Kind,first.X+gap,first.Y);
-            int active=d.StageLandmarkActor(seat,first.Kind,first.X,first.Y);
+            var (site,offset)=BayPair(d,seat,kind,first);
+            int idle=d.StageLandmarkActor(seat,site.Kind,site.X+2*offset,site.Y);
+            int active=d.StageLandmarkActor(seat,site.Kind,site.X,site.Y);
             var door=BayOrder(d,seat,kind,active);
             // Opponents can observe actual work, never an unstarted ticket.
             Until(d,Duel.Rate,()=>RidgeFabrication.Started(Actor(d,seat,active)),
                 $"{kind} bank {seat} assembly never started");
             int shooter=1-seat;
-            var site=new RidgeSite(Actor(d,seat,active));
-            int idle=d.View(seat).Units.Single(c=>c.Seat==seat && c.Kind==site.Kind && c.Id!=active).Id;
-            int sign=seat==0 ? 1 : -1;
-            int offset=sign*(site.HalfX+7000);
             int gun=d.StageLandmarkActor(shooter,Hull.Heavy,site.X+offset,site.Y);
             var bot=Duel.TrialOpponent();
             var receiver=new SeatReceiver();
@@ -232,8 +264,18 @@ namespace Crossing
             {
                 receiver.ReadSnapshot(d.View(shooter),out var v);
                 var target=v.Units.Single(c=>c.Id==active);
-                Require((target.Bay!=0)==visible && target.Jobs.Length==0 &&
-                    v.Units.Any(c=>c.Id==idle && c.Bay==0),$"{kind} bank {seat} wrong bay disclosure");
+                var peer=v.Units.Single(c=>c.Id==idle);
+                var heavy=v.Units.Single(c=>c.Id==gun);
+                Require((target.Bay!=0)==visible && target.Jobs.Length==0 && peer.Bay==0,
+                    $"{kind} bank {seat} wrong bay disclosure");
+                var shot=RidgeTargeting.FireLine(v,heavy,target);
+                var other=RidgeTargeting.FireLine(v,heavy,peer);
+                bool midpoint=heavy.X==site.X+offset;
+                bool close=heavy.Y==site.Y;
+                Require((midpoint ? shot.Square==other.Square : shot.Square>other.Square) &&
+                    RidgeTargeting.Shot(v,heavy,target).InReach==close &&
+                    RidgeTargeting.Shot(v,heavy,peer).InReach==close,
+                    $"{kind} bank {seat} invalid firing comparison at {heavy.X},{heavy.Y}");
                 bot(v,(owner,order)=>owner==shooter && order.Unit==gun && d.Apply(owner,order));
                 int actual=Actor(d,shooter,gun).AttackId;
                 Require(actual==expected,$"{kind} bank {seat} visible {visible} expected {expected}, attacked {actual}");
@@ -246,10 +288,10 @@ namespace Crossing
                 d.SetObserverFixture(gun,(x,y));
                 Check(true,target);
             }
-            Aim(site.X+offset+sign*2000,site.Y,idle);
+            Aim(site.X+offset+Math.Sign(offset)*BayNudge,site.Y,idle);
             Aim(site.X+offset,site.Y,active);
             // Both faces remain visible here, but neither is within reach.
-            Aim(site.X+offset,site.Y+site.HalfY+12000,idle);
+            Aim(site.X+offset,site.Y+site.HalfY+BayRetreat,idle);
             Aim(site.X+offset,site.Y,active);
             var observed=BeforeFixture(d,recording);
             d.DamagePost(eye,0);

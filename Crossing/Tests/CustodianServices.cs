@@ -70,57 +70,75 @@ namespace Crossing
                 (GridField("doctrine.requiredRare"), 0), (GridField("deployTicks"), 0),
                 (GridField("Clinic.ticks"), 30), (GridField("Hall.ticks"), 30),
                 (GridField("Cradle.ticks"), 30), (GridField("Ward.ticks"), 30), (GridField("Bailiff.ticks"), 30));
+            // As in ReachOrders, both banks here offer an independent
+            // plant through the automatic placement command.
+            var district = RidgeMap.Generate(119, true);
             foreach (int seat in new[] { 0, 1 })
             {
-                var board = RidgeMap.Generate(68231, seat != 0);
-                Duel Start()
+                var board = RidgeMap.Generate(ProjectSeed, seat != 0);
+                Duel Start(RidgeMap? map = null)
                 {
                     var d = Scenario.Open(Arena.Ridge, seat == 0 ? Side.Custodians : Side.FarShore,
-                        Side.FarShore, cfg, false, board);
+                        Side.FarShore, cfg, false, map ?? board);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Civic readiness");
                     return d;
                 }
-                var opening = Start();
-                var p = CivicGround(opening.View(seat));
+                var opening = Start(district);
+                var p = CivicGround(opening.View(seat), 25000, 27000, (Hull.Hall, 14000, 0), (Hull.Clinic, -16000, 0));
                 CivicBuilders(opening, seat, p.X, p.Y, false);
-                CivicBuilders(Start(), seat, p.X, p.Y, true);
-                CivicPriority(board, seat, p.X, p.Y);
-                CivicPower(Start(), seat, p.X, p.Y, 1);
+                CivicBuilders(Start(district), seat, p.X, p.Y, true);
+                // Only sites used together must fit together, including
+                // replacement lots. Preserve both original grid surveys.
+                var clinic = Start();
+                var field = clinic.View(seat);
+                var reserve = CivicGround(field, 28000, 18000, (Hull.Depot, 0, 21000), (Hull.Clinic, 0, 0));
+                CivicPriority(board, seat, reserve.X, reserve.Y);
+                p = CivicGround(field, 28000, 18000, (Hull.Clinic, -12500, 0), (Hull.Clinic, 12500, 0),
+                    (Hull.Depot, 0, 21000), (Hull.Tower, 15000, 0));
+                CivicPower(clinic, seat, p.X, p.Y, 1);
                 CivicPower(Start(), seat, p.X, p.Y, 2);
-                CivicSharing(Start(), seat, p.X, p.Y);
-                CivicReserve(Start(), seat, p.X, p.Y, Hull.Clinic);
-                CivicReserve(Start(), seat, p.X, p.Y, Hull.Ward);
+                // Three clinics and two substations need a broad terrace.
+                var sharing = Start(ShopSurvey(seat));
+                p = CivicGround(sharing.View(seat), 32000, 18000, (Hull.Clinic, -24000, 0), (Hull.Clinic, 0, 0),
+                    (Hull.Clinic, 24000, 0), (Hull.Depot, -10000, 21000), (Hull.Depot, 10000, 21000));
+                CivicSharing(sharing, seat, p.X, p.Y);
+                CivicReserve(Start(), seat, reserve.X, reserve.Y, Hull.Clinic);
+                CivicReserve(Start(), seat, reserve.X, reserve.Y, Hull.Ward);
+                p = CivicGround(field, 32000, 18000, (Hull.Ward, 0, 0), (Hull.Ward, 14000, 0),
+                    (Hull.Heavy, 0, -6500), (Hull.Worker, -28500, 0));
                 CivicWard(Start(), seat, p.X, p.Y);
+                p = CivicGround(field, 29000, 22000, (Hull.Hall, 0, -18000),
+                    (Hull.Depot, 0, CivicBerth(board)), (Hull.Tower, 24500, 0));
                 CivicCradle(Start(), seat, p.X, p.Y);
+                p = CivicGround(field, 22000, 18000, (Hull.Hall, 0, 0), (Hull.Depot, 0, 0));
                 CivicBailiff(Start(), seat, p.X, p.Y);
                 CivicHallExit(Start(), seat, p.X, p.Y);
                 Console.WriteLine($"PASS Custodians bank {seat} — sites, household supply, charters, shifts, triage, recovery and transfer");
             }
         }
 
-        private static (int X, int Y) CivicGround(DuelView v)
+        private static (int X, int Y) CivicGround(DuelView v) =>
+            CivicGround(v, 38000, 32000, (Hull.Depot, 0, 0));
+
+        // Check mobile clearance on the actual operating area. Test each
+        // intended building separately against the surveyed foundations.
+        private static (int X, int Y) CivicGround(DuelView v, int halfX, int halfY,
+            params (Hull Kind, int DX, int DY)[] sites)
         {
-            for (int y = v.Layout.ShelfTop + 34000; y < v.Layout.Bottom - 33000; y += 4000)
-            for (int radius = 54000; radius < v.Layout.Margin - 44000; radius += 4000)
+            var m = v.Layout;
+            for (int y = m.ShelfTop + 34000; y < m.Bottom - 33000; y += 4000)
+            for (int radius = 54000; radius < m.Margin - 44000; radius += 4000)
             {
-                int x = RidgeLayout.OriginX + (v.Seat == 0 ? -radius : radius);
-                // The working area spans multiple lots. Require open ground
-                // for the crew, then seat each real building on its own base.
-                var m = v.Layout;
-                var work = new RidgeSite(-999, v.Seat, Hull.Worker, x, y, 38000, 32000);
+                int x = RidgeLayout.OriginX + (v.BankOf(v.Seat) == 0 ? -radius : radius);
+                var work = new RidgeSite(-999, v.Seat, Hull.Worker, x, y, halfX, halfY);
                 if (!m.SiteObstaclesClear(work) ||
-                    !m.GroundBox(x, y, work.HalfX, work.HalfY, m.TurnGrade(Hull.Worker))) continue;
-                bool Fits(Hull kind, int dx, int dy) =>
-                    m.Fits(new RidgeSite(0, v.Seat, kind, x + dx, y + dy, scale:m.Scale));
-                if (Fits(Hull.Hall, 0, 0) && Fits(Hull.Hall, 14000, 0) && Fits(Hull.Hall, 0, -18000) &&
-                    Fits(Hull.Clinic, -16000, 0) && Fits(Hull.Clinic, -24000, 0) && Fits(Hull.Clinic, 24000, 0) &&
-                    Fits(Hull.Clinic, 0, 0) && Fits(Hull.Clinic, -12500, 0) && Fits(Hull.Clinic, 12500, 0) &&
-                    Fits(Hull.Depot, 0, 0) && Fits(Hull.Depot, 0, 21000) && Fits(Hull.Depot, -10000, 21000) &&
-                    Fits(Hull.Depot, 0, CivicBerth(m)) && Fits(Hull.Depot, 10000, 21000) &&
-                    Fits(Hull.Tower, 24500, 0) && Fits(Hull.Tower, 15000, 0))
+                    !m.GroundBox(x, y, halfX, halfY, m.TurnGrade(Hull.Worker))) continue;
+                if (sites.All(p => RidgeStats.Mobile(p.Kind)
+                    ? RidgeConvoy.Fits(m, p.Kind, x + p.DX, y + p.DY)
+                    : m.Fits(new RidgeSite(0, v.Seat, p.Kind, x + p.DX, y + p.DY, scale:m.Scale))))
                     return (x, y);
             }
-            throw new Exception("No open service block on survey");
+            throw new Exception($"No open service block on {m.Code} seat {v.Seat} for {string.Join(", ", sites)}");
         }
 
         private static void CivicAction(Duel d, int seat, int id, FieldOp action, int target = 0, bool accept = true)

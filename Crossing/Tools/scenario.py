@@ -1,6 +1,6 @@
 """Prepare one Checks build and run bounded, independent scenario commands."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import fcntl
 import hashlib
@@ -137,7 +137,7 @@ def host_for(args, names):
 
 
 def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, project=None, timing=None,
-           paired_scale=False, **options):
+           paired_scale=False, menu_digest=None, **options):
     args = list(args)
     cwd = Path.cwd()
     if project is not None:
@@ -158,9 +158,39 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
             else:
                 args[i] = str(Path(args[i]).absolute())
                 i += 1
+    # The managed calibration already exercises Checks + plain verify. Limit
+    # this route to a single fresh opening pinned by the menu verifier. Keep
+    # batches, host work and inherited measurement and trial owners unchanged.
+    opening = menu_digest is not None and not isolation._inherited()
+    if opening:
+        if (dll is not None or native or paired_scale or project is not None or len(args) != 2 or args[0] != "verify"
+                or Path(args[1]).suffix != ".rcm"):
+            raise ValueError("Expected standalone menu replay")
+        isolation.require_counter_access("native")
     lease = {}
     try:
-        with isolation.slot("native", wait, project=project) as lease:
+        with ExitStack() as stack:
+            if opening:
+                # Keep the project's managed slot and Checks build lock until
+                # verify exits. Capture its actual receipt, never a caller's lease.
+                rows = stack.enter_context(preparation_receipts())
+                dll, build = stack.enter_context(prepare(wait=wait))
+                lease, = rows
+                if isolation.owned("managed") != "managed" or (lease.get("pressure") or {}).get("degraded") is not False:
+                    raise SystemExit("Menu replay requires full host counters")
+                # Preparation may have rebuilt Checks. Recheck live pressure
+                # without taking another place in the queue while holding one.
+                latest = isolation._observe({}, full=True)
+                if not latest or latest["degraded"]:
+                    raise SystemExit("Menu replay requires full host counters")
+                if reason := isolation._pressure(latest, "managed", ()):
+                    raise SystemExit(f"Menu replay refused: {reason}")
+                recording = Path(args[1])
+                if not recording.is_file() or recording.resolve() != recording or digest(recording) != menu_digest:
+                    raise ValueError("Changed menu recording before replay")
+                lease.update(builds=build["builds"], setup_s=time.monotonic() - lease["started_s"])
+            else:
+                lease = stack.enter_context(isolation.slot("native", wait, project=project))
             if lease:
                 # Group comparable completions without logging private paths.
                 # The batch receipt separately checks all input bytes.
@@ -764,6 +794,7 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule):
 
 def main(argv):
     os.umask(0o077)
+    menu_digest = os.environ.pop("CROSSING_MENU_REPLAY_SHA256", None)
     if argv[:1] == ["batch"]:
         return batch(argv[1:])
     # Derive commands from the executable's help before reserving a build.
@@ -781,9 +812,12 @@ def main(argv):
     with isolation.producer("scenario", PROJECT) as owner:
         if argv[0] == "suite":
             isolation.require_counter_access("native")
-        with prepare() as (dll, _):
-            names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
-        code = invoke(dll, argv, host_for(argv, names))
+        if menu_digest is not None and not isolation._inherited():
+            code = invoke(None, argv, host_for(argv, {}), menu_digest=menu_digest)
+        else:
+            with prepare() as (dll, _):
+                names = discovery.suites(dll)[0] if argv[:1] == ["suite"] else {}
+            code = invoke(dll, argv, host_for(argv, names))
         owner["result"] = code if code >= 0 else 128-code
         return owner["result"]
 

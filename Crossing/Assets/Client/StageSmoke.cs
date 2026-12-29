@@ -114,18 +114,19 @@ namespace Crossing
                 RequireStage(SystemInfo.graphicsDeviceType==GraphicsDeviceType.Metal,"Metal");
                 bool menu=Array.IndexOf(args,"-crossing-stage-menu")>=0;
                 bool play=Array.IndexOf(args,"-crossing-stage-solo")>=0;
-                RequireStage(!(play && menu),"choose a single Stage route");
-                StartCoroutine(CheckStage(menu || play ? isolated : null,play));
+                bool hosting=Array.IndexOf(args,"-crossing-stage-host")>=0;
+                RequireStage(!(play && menu) && (!hosting || (!play && !menu)),"choose a single Stage route");
+                StartCoroutine(CheckStage(menu || play || hosting ? isolated : null,play,hosting));
             }
             catch (Exception error) { Debug.LogException(error); Application.Quit(2); throw; }
         }
 
         private int retiredHosts;
 
-        private IEnumerator CheckStage(string? menu,bool play)
+        private IEnumerator CheckStage(string? menu,bool play,bool hosting)
         {
             yield return null; // Let Open initialize the ordinary desk first.
-            var run=menu==null ? StageMatch() : StageMenu(menu,play);
+            var run=menu==null ? StageMatch() : StageMenu(menu,play,hosting);
             using var cleanup=run as IDisposable;
             // The save and recovery exercise opens two real local servers,
             // then verifies the private history and late library readers.
@@ -150,7 +151,7 @@ namespace Crossing
                         throw new TimeoutException($"Stage tick={view?.Tick} orders={decided}/{submitted} "+
                             $"status={session?.Link?.Status} save={session?.SaveStatus} retired={retiredHosts} "+
                             $"sheet={CurrentSheet()} busy={LibraryBusy} pending={pendingWarning!=null} draining={retiring!=null}");
-                    if (play && session!=null) RequireStage(PollSession(session),"Solo link "+message);
+                    if ((play || hosting) && session!=null) RequireStage(PollSession(session),"player link "+message);
                     more=run.MoveNext();
                 }
                 catch (Exception error)
@@ -616,7 +617,8 @@ namespace Crossing
             DrawRidge();
             RequireStage(painted==Sheet.Command && SheetReady,"Solo command desk");
             still("solo-start");
-            var (worker,pick,press,target)=PickMarch(field,shown,null,new System.Collections.Generic.List<Directive>());
+            var planned=new System.Collections.Generic.List<Directive>();
+            var (worker,pick,firstPress,_)=PickMarch(field,shown,null,planned);
             RidgeSelection.Apply(field,shown,pick,pick,false,selected,RidgeTarget(shown,pick));
             long sequence=submitted+1;
             RequireStage(selected.Count==1 && selected.Contains(worker.Id),"Solo worker selection");
@@ -628,8 +630,19 @@ namespace Crossing
             RequireStage(ui.Hit(card,false),"Solo selection card");
             DispatchRidge(shown,new Vector2(card.x,field.Lens.pixelHeight-card.y));
             RequireStage(submitted==sequence-1 && marchIntent.Count==0,"Solo HUD blocked command");
+            // The selection opens its own controls and repaints world labels.
+            // Pick the destination against this frame, retaining the selected
+            // worker. Never retry a submitted command or bypass a refusal.
+            var (_,_,press,target)=PickMarch(field,shown,null,planned,worker.Id);
+            var plan=ResolveRidge(shown,press);
+            bool cardBlocked=ui.Hit(ui.HudPixel(firstPress),false);
+            RequireStage(plan.Allowed && plan.Action==Maneuver.March &&
+                plan.Target.What==RidgeSelection.Subject.Ground && plan.Target.X==target.X && plan.Target.Y==target.Y,
+                $"Solo ground pick {shown.Layout.Code} {plan.Action} {plan.Target.What} {plan.Hint}");
+            Debug.Log($"Stage Solo pick worker={worker.Id} cardBlocked={cardBlocked} changed={press!=firstPress} target={target.X},{target.Y}");
             DispatchRidge(shown,press);
-            RequireStage(submitted==sequence && marchIntent.Count==1,"Solo ground command");
+            RequireStage(submitted==sequence && marchIntent.Count==1,
+                $"Solo ground command {shown.Layout.Code} sequence={submitted}/{sequence} intent={marchIntent.Count}");
             ui.LayoutOnly=false;
             while (decided<sequence) yield return null;
             var reply=receipts.Single(r=>r.Sequence==sequence);
@@ -682,7 +695,116 @@ namespace Crossing
                 $"tick={tick} applied={recording.InputCount} replay={recording.FinalFingerprint} blocked=True ai=True lobby=True");
         }
 
-        private IEnumerator StageMenu(string folder,bool play)
+        // Use the real host button and authenticated peer. Never copy the
+        // invite to the clipboard, a process argument, an artifact or a log.
+        private IEnumerable StageHost(string folder,Action render,Action<string> still,Action<float,float,string> press)
+        {
+            RequireStage(address==0 && addresses[address]=="127.0.0.1","This Mac only");
+            press(ui.W-342,172,"Host 1v1");
+            ui.LayoutOnly=false;
+            var host=session ?? throw new InvalidOperationException("Host 1v1 failed: "+message);
+            // Seats are assigned in authentication order. Wait until the
+            // ordinary lobby would offer its private invitation to the host.
+            while (host.Link?.Status!="Waiting for opponent") yield return null;
+            RequireStage(!solo && view==null && watch==null && board==null && menuDraw==1 &&
+                host.Invite.StartsWith("crossing://127.0.0.1/",StringComparison.Ordinal),"loopback invitation");
+            using var guest=CreateSession(false,host.Invite);
+            var peer=guest.Link ?? throw new InvalidOperationException("Missing guest link");
+            while (view==null || peer.Latest==null)
+            {
+                RequireStage(!peer.Closed,"guest handshake "+peer.Status);
+                yield return null;
+            }
+            var first=view;
+            var second=peer.Latest;
+            var map=first.Layout;
+            static bool Private(DuelView v,int seat) =>
+                v.Seat==seat && RidgeRoster.PairedLobby(v,v.Own,false) && v.Tick==0 && v.Plan==0 &&
+                v.ConfigRevision==0 && v.Config.Fog && v.Config.Equals(RidgeConfig.Standard) &&
+                v.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
+                v.ControlMask==(1<<seat) && v.SightMask==(1<<seat) &&
+                v.Remaining[RidgeLayout.HomeNode(v.HomePad)]>0 && v.Units.All(c=>c.Seat==seat) &&
+                RidgeHomestead.FoundingHQ(v,seat)!=null;
+            RequireStage(Private(first,0) && Private(second,1) && first.Own==second.FactionOf(0) &&
+                first.HomeFor(second.Seat)<0 && second.HomeFor(first.Seat)<0 &&
+                first.Remaining[RidgeLayout.HomeNode(second.HomePad)]<0 &&
+                second.Remaining[RidgeLayout.HomeNode(first.HomePad)]<0 &&
+                map.SameSurvey(second.Layout) && map.SurveyStamp==second.Layout.SurveyStamp &&
+                map.Capacity==RidgeMap.MaxStarts && map.CoverCount==first.Config.CoverCount,"private host openings");
+            int draw=menuDraws![0];
+            StageGeometry(map,draw&int.MaxValue,first.Config.CoverCount);
+            StageDefaults(folder,first);
+            Debug.Log($"Stage host draw={draw} repeated={repeatDraws} board={map.Code} stamp={map.SurveyStamp:X16} v={RidgeMap.Version} "+
+                $"width={map.Width} height={map.Height} seat={first.Seat} rules={first.Config.Digest}");
+            // The first paired snapshot opens the locked rule review itself.
+            RequireStage(CurrentSheet()==Sheet.Admin && submitted==0,"host rules");
+            ui.LayoutOnly=true;
+            press(ui.W-191,271,"Accept rules & ready");
+            ui.LayoutOnly=false;
+            RequireStage(!adminOpen && submitted==1 && peer.Send(new Directive(Maneuver.Commit,1)),"both ready");
+            while (view!.Tick==0 || peer.Latest!.Tick==0)
+            {
+                RequireStage(!peer.Closed && !view.DeploymentConflict,"paired deployment");
+                yield return null;
+            }
+            RequireStage(CanCommand && view.Plan==1 && peer.Latest.Plan==1 && !host.CanSave && !guest.CanSave &&
+                !peer.Send(new Directive(Maneuver.Pause,1)) && !host.Link!.Send(new Directive(Maneuver.Pause,1)),
+                "paired command privileges");
+            int issued=view.Tick;
+            int hq=RidgeHomestead.FoundingHQ(first,0)!.Id;
+            var train=new Directive(Maneuver.Train,hq,(int)Hull.Patrol);
+            foreach (var step in StageOrder(train,RidgeOrderStage.Reserved)) yield return step;
+            var paid=receipts.Single(r=>r.Sequence==submitted).Result;
+            var reserve=new Directive(Maneuver.Reserve,0,RidgeStanding.ReserveStep);
+            RequireStage(paid.Unit==hq && paid.Seat==0 && paid.Tick>=issued && paid.Ticket>0 &&
+                paid.Alloy==first.Config.Price(Hull.Patrol) && paid.Alloy>0 && peer.Send(reserve),"host payment");
+            while (peer.Latest!.KeepAlloy!=reserve.X || view!.Tick<=paid.Tick || peer.Latest.Tick<=paid.Tick)
+            {
+                RequireStage(!peer.Closed && CanCommand,"paired progress");
+                yield return null;
+            }
+            var other=peer.Latest;
+            RequireStage(view!.Stock==first.Stock-paid.Alloy && view.KeepAlloy==first.KeepAlloy &&
+                other.Stock==second.Stock && other.KeepAlloy!=second.KeepAlloy &&
+                view.HomeFor(1)<0 && other.HomeFor(0)<0 && library!.List().Length==0,"private orders");
+            render();
+            still("host-start");
+            RequireStage(peer.Send(new Directive(Maneuver.Concede)),"guest concession");
+            while (view!.Winner<0 || peer.Latest!.Winner<0)
+            {
+                RequireStage(!peer.Closed || peer.Latest.Winner>=0,"guest result");
+                yield return null;
+            }
+            int tick=view.Tick;
+            RequireStage(view.Winner==0 && peer.Latest!.Winner==0 && peer.Latest.Tick==tick,"paired result");
+            guest.Dispose();
+            Leave();
+            var stop=retiring ?? throw new InvalidOperationException("Missing paired host retirement");
+            while (!stop.IsCompleted) yield return null;
+            stop.GetAwaiter().GetResult();
+            FinishRetiring();
+            RequireStage(host.Link!.Closed && peer.Closed && pendingWarning==null && CurrentSheet()==Sheet.Lobby,
+                "host return");
+            var entry=library!.List().Single();
+            var recording=library.Read(entry.Id);
+            recording.Verify();
+            var inputs=Enumerable.Range(0,recording.InputCount).Select(recording.Input).ToArray();
+            RequireStage(!entry.Solo && !entry.CanResume && entry.Winner==0 && !recording.Staged &&
+                recording.StartTick==0 && recording.EndTick==tick && recording.Seed==null &&
+                inputs.Length==5 && inputs.All(i=>i.Accepted) &&
+                inputs.Take(2).All(i=>i.Tick==0 && i.Origin==InputOrigin.Host && i.Order.Action==Maneuver.Commit) &&
+                inputs[0].Seat!=inputs[1].Seat && inputs.Skip(2).All(i=>i.Origin==InputOrigin.Player) &&
+                inputs[2].Seat==0 && inputs[2].Tick==paid.Tick && inputs[2].Order.Equals(train) &&
+                inputs[3].Seat==1 && inputs[3].Order.Equals(reserve) &&
+                inputs[4].Seat==1 && inputs[4].Order.Action==Maneuver.Concede,"paired replay");
+            File.WriteAllBytes(Path.Combine(folder,"host.rcm"),recording.Encode());
+            Debug.Log($"Stage host guest={second.Seat} stamp={second.Layout.SurveyStamp:X16} rules={second.Config.Digest} "+
+                $"loopback=True private=True ready=True pause=refused issued={issued} paid={paid.Tick} alloy={paid.Alloy} "+
+                $"reserved={other.KeepAlloy} guestTick={other.Tick} tick={tick} applied={inputs.Length} "+
+                $"replay={recording.FinalFingerprint} retired=1 lobby=True");
+        }
+
+        private IEnumerator StageMenu(string folder,bool play,bool hosting)
         {
             RequireStage(localSettings.OrdinarySession && library!=null && library.List().Length==0 &&
                 board==null && view==null && watch==null && session==null &&
@@ -691,8 +813,9 @@ namespace Crossing
                 "ordinary fresh lobby");
             var prior=Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS");
             repeatDraws=prior!=null;
-            menuDraws=prior==null ? new int[play ? 1 : 2] : prior.Split(',').Select(int.Parse).ToArray();
-            RequireStage(menuDraws.Length==(play ? 1 : 2),"random draws");
+            int drawCount=play || hosting ? 1 : 2;
+            menuDraws=prior==null ? new int[drawCount] : prior.Split(',').Select(int.Parse).ToArray();
+            RequireStage(menuDraws.Length==drawCount && !(hosting && repeatDraws),"random draws");
             enabled=false; // Advance the production desk once per requested frame.
             const int width=1920, height=1080;
             var lens=ridge!.Lens;
@@ -748,6 +871,11 @@ namespace Crossing
                     DrawRidge();
                     var point=ui.Actual(new Rect(x,ui.H*.5f+y,1,1)).center;
                     RequireStage(SheetReady && !FieldPointer && ui.Hit(point,false) && ui.Hit(point,true),name);
+                }
+                if (hosting)
+                {
+                    foreach (var step in StageHost(folder,Render,Still,Press)) yield return step;
+                    yield break;
                 }
                 if (play)
                 {

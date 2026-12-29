@@ -1218,7 +1218,7 @@ namespace Crossing
 #endif
 #if !UNITY_EDITOR && (CROSSING_DIAGNOSTICS || (ENABLE_IL2CPP && UNITY_STANDALONE_OSX))
         private (Contact,Vector2,Vector2,RidgeSelection.Target) PickMarch(RidgeField field,DuelView report,
-            int[]? crew,List<Directive> expected)
+            int[]? crew,List<Directive> expected,int selectedWorker=0)
         {
             // Pick from the real mounted geometry, then find nearby permitted
             // ground. Never inject an actor id or a model-space destination.
@@ -1246,9 +1246,10 @@ namespace Crossing
             for (int i=0;i<report.Units.Length;i++)
             {
                 var u=report.Units[i];
+                if (selectedWorker!=0 && u.Id!=selectedWorker) continue;
                 if (u.Kind!=Hull.Worker || u.Seat!=report.Seat || !RidgeSelection.CanSelect(report,u)) continue;
                 var p=RidgeSelection.Pixel(field,report,i);
-                var pick=RidgeSelection.TargetAt(field,report,p);
+                var pick=RidgeTarget(report,p);
                 workers++;
                 if (field.CameraPath.Covered(report,u.Id)) { covered++; continue; }
                 if (p.z<=0 || pick.What!=RidgeSelection.Subject.Unit || pick.Id!=u.Id || Blocked(p)) continue;
@@ -1256,7 +1257,8 @@ namespace Crossing
                 var ids=crew ?? new[]{u.Id};
                 foreach (var pixel in Destinations(u,p))
                 {
-                    var t=RidgeSelection.TargetAt(field,report,pixel);
+                    // Use the same label and mesh ownership as a real context press.
+                    var t=RidgeTarget(report,pixel);
                     if (t.What!=RidgeSelection.Subject.Ground || Blocked(pixel)) continue;
                     ground++;
                     var order=RidgeOrders.Resolve(report,ids,t);

@@ -228,6 +228,23 @@ namespace Crossing
                 return new LastSurface(this);
             }
 
+            // A proposed home view has its own eye and LOD. Never replace the
+            // published picking cache or let an empty bay count as a roof.
+            internal bool Obstructs(Ray ray,float range,float focal)
+            {
+                float depth=range;
+                foreach(var part in parts)
+                {
+                    if(!part.Visible(ray.origin,focal,false)) continue;
+                    var box=part.Body.bounds;
+                    if(!box.Contains(ray.origin) && (!box.IntersectRay(ray,out var near) || near>=range)) continue;
+                    if(!part.Solid) continue;
+                    Intersect(ray,part.Body.worldToLocalMatrix,Surface(part.Mesh,meshes),default,ref depth);
+                    if(depth<range) return true;
+                }
+                return false;
+            }
+
             internal bool Hit(Camera lens,int frame,Ray ray,out float depth,bool solidOnly=false,
                 RidgeSelection.History? save=null)
             {

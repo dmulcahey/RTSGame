@@ -4111,7 +4111,12 @@ Shader "Crossing/ValleySurface"
                     float found = max(1.15*contact.y,.12*contact.x+.53*scatter+.30*contact.z);
                     float bank = saturate(court.y*(.52+.96*coarse));
                     float wheel=foundation.court.z;
-                    float layer = saturate(max(found,front)+.47*bank+.18*wheel);
+                    // Gate the loose shoulder by the reported loading face.
+                    // Traffic binds the wheel line. Chips on the unpressed
+                    // flank leave a broken, partly grassed lip.
+                    float shoulder = saturate(foundation.court.w-wheel);
+                    float layer = saturate(max(found,front)+.47*bank+.18*wheel
+                                          +shoulder*.48*(coarse-.54));
                     float packed = layer*smoothstep(.68,.94,i.normal.y)
                         *(1-smoothstep(.16,.70,wetness))*saturate(contact.x*7);
                     float damp = saturate(.31+.48*_RidgeClimate.y+.45*front-.72*coarse);
@@ -4189,7 +4194,8 @@ Shader "Crossing/ValleySurface"
                         float edge = max(1-interior,1-smoothstep(.54,4.15,freeboard));
                         float hollow = lerp(rootSoil.g,roots.a,edge);
                         float2 runs;
-                        float3 patchSlope = MeadowRuns(p,strikeStation,hollow,bed.x,runs);
+                        float lowland = MeadowReach(freeboard,roots.g,bed.w);
+                        float3 patchSlope = MeadowRuns(p,strikeStation,hollow,bed.x,lowland,runs);
                         float pocket = patchSlope.x;
                         float2 breaks = MeadowBreaks(runs,pocket,roots.r,lerp(rootSoil.b,bed.z,edge),bed.y);
                         float4 stand = MeadowStand(runs,pocket,breaks,roots.r,roots.g,bed.y,floorChoice);
@@ -4198,6 +4204,8 @@ Shader "Crossing/ValleySurface"
                         float sedimentLift = roots.a-.5;
                         float opening = saturate(meadowLight*(1-.74*woods));
                         float shade = saturate(.66*woods+.43*roots.b+.2*(1-opening));
+                        float3 growthBed = MeadowGrowth(runs,pocket,roots.r,lerp(rootSoil.b,bed.z,edge),
+                                                      bed.y,lowland)*(1-woods);
                         // Read the same hard and soft courses in pasture,
                         // bare stone and cliff. Erosion opens narrow gravel
                         // runs across a slope. Sediment stays in its hollows.
@@ -4218,7 +4226,11 @@ Shader "Crossing/ValleySurface"
                         // Dry tips stand above the root mat. Sheltered cups
                         // catch humus and moss, exposed shoulders shed it.
                         float4 litter, skin;
-                        GroundBed(_Litter,_LitterResponse,_LitterMetres,p,dx,dy,p,litter,skin);
+                        // Warp the handoff between rigid scans with the stand
+                        // rather than letting every patch turn on one grid.
+                        // Relief registration and physical scan size stay put.
+                        float2 mulchGrid = p+lowland*(runs-.5)*float2(2.71,1.44);
+                        GroundBed(_Litter,_LitterResponse,_LitterMetres,p,dx,dy,mulchGrid,litter,skin);
                         float ridge = litter.a-.416;
                         float cavity = .608-skin.z;
                         float spine = ridge-.38*cavity;
@@ -4241,10 +4253,18 @@ Shader "Crossing/ValleySurface"
                         // downed needles in lee pockets between exposed roots.
                         nurse += .65*(stand.x-.47)-.26*stand.w-.26*woods-.17*stand.z
                                 +.32*(trap-.5)-.31*crust-.18*marginWear;
+                        nurse += .35*growthBed.y+.21*growthBed.z-.54*growthBed.x;
                         float basal = smoothstep(.04,.67,nurse+.67*spine-.19*copper);
                         float flag = smoothstep(-.064,.22,spine+.48*(litter.g-.156)+.073*bed.y-.09*copper);
                         float nap = clamp(.62+1.17*spine+1.38*litter.g,.38,1.39);
                         float3 living = GrassMat(hold,.15+.41*flag+.24*bed.y,straw*flag)*nap;
+                        // From command height read the mass of cool fans and
+                        // the higher straw tips. Let the original ground show
+                        // between groups, especially in the drained hollows.
+                        float3 fans = MeadowTips(.64,0,.22+.56*flag);
+                        float3 hay = MeadowTips(.04,1,.18+.64*flag);
+                        living = lerp(living,fans*nap,.81*growthBed.y);
+                        living = lerp(living,hay*nap,.85*growthBed.z);
                         living *= 1-.24*_RidgeClimate.y;
                         float3 loam = lerp(float3(.159,.106,.063),float3(.068,.045,.026),soak);
                         float3 fibre = litter.rgb*float3(.77,.82,.92)*(1-.37*soak);
@@ -4263,7 +4283,7 @@ Shader "Crossing/ValleySurface"
                         float3 growth = lerp(cushion,float3(.111,.159,.049)*(1-.29*_RidgeClimate.y),
                             budTop*(.37+.46*stand.y));
                         growth *= clamp(.64+1.64*spine+1.28*litter.g,.45,1.38);
-                        cover = lerp(cover,growth,mossBed);
+                        cover = lerp(cover,growth,mossBed*(1-.74*growthBed.x-.61*growthBed.z));
                         float retention = (.19+.67*stand.z+.14*copper)*(1-.36*basal)*(1-.31*stand.w);
                         float needles = retention*smoothstep(-.073,.12,spine+.12*(copper-.44)+.06*cavity);
                         fibre *= lerp(float3(.70,.65,.54),float3(1.21,1.06,.78),leaf);
@@ -4300,11 +4320,12 @@ Shader "Crossing/ValleySurface"
                                       +.29*trap+.19*breaks.x-.29*crust);
                         float catchment = saturate(.086+.32*breaks.x+.27*stand.z+.68*rootMat
                                         +.12*marginWear)*(1-.37*stand.x)*(1-.29*mossBed)*(1-.26*stand.w);
+                        catchment = lerp(catchment,.91,growthBed.x*(1-.68*crust));
                         float duff = weight*catchment*(1-.62*needles);
                         UNITY_BRANCH if (duff>.001 && _LoamMetres>0)
                         {
                             float4 peat, fibreBed;
-                            GroundBed(_Loam,_LoamResponse,_LoamMetres,p,dx,dy,p,peat,fibreBed);
+                            GroundBed(_Loam,_LoamResponse,_LoamMetres,p,dx,dy,mulchGrid,peat,fibreBed);
                             float tip = smoothstep(.25,.57,peat.a+.18*(fibreBed.z-.8));
                             float rootTip = smoothstep(.32,.67,peat.a+.28*(peat.r-peat.g)+.19*(fibreBed.z-.8));
                             // Ground024 relief is linear. Use a local height
@@ -4326,9 +4347,11 @@ Shader "Crossing/ValleySurface"
                         // Compaction flattens the root relief underneath a path.
                         float2 lean = -patchSlope.yz*rsqrt(1+dot(patchSlope.yz,patchSlope.yz));
                         float3 hill = float3(lean.x,0,lean.y);
-                        float rise = weight*(.13+.24*stand.x+.19*mossBed)*(1-.64*stand.w);
+                        float rise = weight*(.13+.24*stand.x+.19*mossBed)*(1-.64*stand.w)
+                                    *(1-.38*lowland-.48*growthBed.x);
                         n = normalize(n+rise*(hill-grade*dot(grade,hill)));
-                        albedo *= 1+weight*(.42*(pocket-.5)+.19*(runs.y-.5))*(1-.72*stand.w);
+                        albedo *= 1+weight*(.42*(pocket-.5)+.19*(runs.y-.5))*(1-.72*stand.w)
+                                      *(1-.66*lowland);
                         // Only marked traffic supplies the continuous binder.
                         // Broken shoulders take proud chips from the same scan.
                         workedSoil = max(workedSoil,soil*traffic);
@@ -4367,8 +4390,11 @@ Shader "Crossing/ValleySurface"
                         // here so it cannot erase the measured loading runs.
                         float press=foundation.court.z*(1-.38*chip);
                         float lip=foundation.court.y*foundation.court.w;
-                        float gravel=saturate(.52*lip+.38*foundation.court.w*chip);
-                        dirt=lerp(dirt,shingle*(.73+.56*crest),gravel)*(1-press*(.46+.16*waterFilm));
+                        float gravel=saturate(.52*lip+.38*foundation.court.w*chip)*(1-.84*press);
+                        float3 fines=stones.rgb*float3(.75,.61,.49)*(.49+.62*compacted.z)
+                                    *(1-.43*waterFilm)*(1-.49*contact.y);
+                        dirt=lerp(dirt,shingle*(.73+.56*crest),gravel);
+                        dirt=lerp(dirt,fines,press)*(1-press*(.46+.16*waterFilm));
                         albedo = lerp(albedo,dirt,inset);
                         float3 grain = float3(compacted.x,0,compacted.y);
                         n = normalize(lerp(n,grade+(.56+.27*lip-.27*press)*(grain-grade*dot(grade,grain)),inset));

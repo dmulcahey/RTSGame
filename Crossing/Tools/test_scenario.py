@@ -1,6 +1,8 @@
 """Batch controls. The integration check exercises the real compiled selectors."""
 from argparse import Namespace
-from contextlib import nullcontext
+from contextlib import nullcontext, redirect_stderr
+import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -501,6 +503,119 @@ class Batches(unittest.TestCase):
         self.assertEqual(issue(replay), issue(replay))
         self.assertNotEqual(issue(replay), issue(replay[:-1] + ["19"]))
         self.assertNotEqual(issue(["suite", "M"]), issue(["suite", "N"]))
+
+    def menu_fixture(self):
+        # Private scheduler, actual build stamp, no compiler or game. Exercise
+        # the CLI reservation and file lock together if either owner changes.
+        import test_workspace
+        import workspace
+        self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.root/"registry")))
+        for name in ("MERIDIAN_OWNER", "MERIDIAN_TICKET", "MERIDIAN_JOB_WORKERS"):
+            os.environ.pop(name, None)
+        self.enterContext(patch.object(workspace, "ROOT", self.root))
+        isolation = scenario.isolation
+        self.enterContext(patch.object(isolation, "ROOT", self.root))
+        self.enterContext(patch.object(isolation, "LOCK", self.root/"lock"))
+        self.enterContext(patch.object(isolation, "hardware", return_value=test_workspace.Isolation.host))
+        self.quiet = test_workspace.Isolation.quiet
+        self.sensor = self.enterContext(patch.object(isolation, "sample", return_value=self.quiet))
+        tests = self.root/"Tests"
+        self.dll = tests/"bin/Checks.dll"
+        self.dll.parent.mkdir(parents=True)
+        (tests/"obj").mkdir()
+        (tests/"ScenarioCommand.cs").write_bytes((scenario.TESTS/"ScenarioCommand.cs").read_bytes())
+        for ext in (".dll", ".deps.json", ".runtimeconfig.json"):
+            self.dll.with_suffix(ext).write_bytes(b"fixture")
+        self.enterContext(patch.object(scenario, "TESTS", tests))
+        self.enterContext(patch.object(scenario, "PROJECT", self.root))
+        source = dict(profile=dict(TargetPath=str(self.dll)))
+        self.enterContext(patch.object(scenario, "inputs", return_value=source))
+        runner.save(tests/"obj/scenario-build.json", dict(source=source, outputs=scenario.siblings(self.dll)))
+        self.recording = self.root/"private.rcm"
+        self.recording.write_bytes(b"recording")
+        self.args = ["verify", str(self.recording)]
+        self.digest = scenario.digest(self.recording)
+        self.log = self.enterContext(redirect_stderr(io.StringIO()))
+        self.run = self.enterContext(patch.object(scenario.runner, "command"))
+
+    def test_menu_replay_holds_one_project_and_build_lock_through_verify(self):
+        # A stamped opening spent minutes in the same managed queue twice.
+        self.menu_fixture()
+        lock = self.root/"Tests/obj/scenario-build.lock"
+        def verify(command, *, cwd, timeout):
+            self.assertEqual(command, ["dotnet", self.dll, "scenario", *self.args])
+            self.assertEqual((cwd, timeout), (Path.cwd(), 3600))
+            self.assertEqual(scenario.isolation.owned("managed", self.root), "managed")
+            with self.assertRaisesRegex(SystemExit, "Incompatible inherited isolation project"):
+                scenario.isolation.owned("managed", self.root.parent)
+            with lock.open("a+") as other, self.assertRaises(BlockingIOError):
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertNotIn("CROSSING_MENU_REPLAY_SHA256", os.environ)
+            return subprocess.CompletedProcess(command, 0)
+        self.run.side_effect = verify
+        with patch.dict(os.environ, CROSSING_MENU_REPLAY_SHA256=self.digest):
+            self.assertEqual(scenario.main(self.args), 0)
+        self.run.assert_called_once()
+        with lock.open("a+") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        jobs = [json.loads(s.split(" ", 1)[1]) for s in self.log.getvalue().splitlines() if s.startswith("MERIDIAN_JOB ")]
+        job, = jobs
+        self.assertEqual((job["resource"], job["builds"], job["result"]), ("managed", 0, 0))
+        self.assertEqual(job["scenario"], scenario.fingerprint(self.args))
+        self.assertNotIn("private", json.dumps(job))
+        self.assertGreaterEqual(job["queue_s"], 0)
+        self.assertLessEqual(job["setup_s"], job["run_s"] + .0001)
+        self.assertAlmostEqual(job["ended_s"] - job["started_s"], job["run_s"], places=4)
+        self.assertFalse(scenario.isolation._inherited())
+
+    def test_menu_replay_refuses_changed_inputs_and_incomplete_or_unsafe_sensors(self):
+        self.menu_fixture()
+        def verify():
+            return scenario.invoke(None, self.args, False, wait=9, menu_digest=self.digest)
+        for changed, host, extra in ((self.args, True, {}), (self.args, False, dict(project=self.root)),
+                                     (self.args, False, dict(paired_scale=True)), (["suite", "M"], False, {}),
+                                     (self.args + ["--fresh-ai", "1"], False, {}),
+                                     (self.args + ["--combined-roster", "50000"], False, {})):
+            with self.assertRaisesRegex(ValueError, "standalone menu replay"):
+                scenario.invoke(None, changed, host, menu_digest=self.digest, **extra)
+        with self.assertRaisesRegex(ValueError, "standalone menu replay"):
+            scenario.invoke("other.dll", self.args, False, menu_digest=self.digest)
+        self.sensor.assert_not_called()
+        partial = dict(self.quiet, degraded=True)
+        for samples, message in (([partial], "full host counters"),
+                                 ([self.quiet, partial], "full host counters"),
+                                 ([self.quiet, self.quiet, partial], "full host counters"),
+                                 ([self.quiet, self.quiet, dict(self.quiet, pressure_level=2)], "memory pressure")):
+            # Reset only the private fixture's sample between trials.
+            with scenario.isolation._registry() as state:
+                state.pop("sampled", None)
+            self.sensor.side_effect = samples
+            with self.subTest(message=message), self.assertRaisesRegex(SystemExit, message):
+                verify()
+        self.sensor.side_effect = None
+        self.recording.write_bytes(b"changed while queued")
+        with self.assertRaisesRegex(ValueError, "Changed menu recording"):
+            verify()
+        self.run.assert_not_called()
+        self.assertFalse(scenario.isolation._inherited())
+
+    def test_menu_replay_keeps_timing_result_and_other_admissions(self):
+        self.menu_fixture()
+        self.run.return_value = subprocess.CompletedProcess([], 7)
+        timing = {}
+        with patch.object(scenario.isolation, "slot", wraps=scenario.isolation.slot) as slot:
+            self.assertEqual(scenario.invoke(None, self.args, False, wait=9, menu_digest=self.digest, timing=timing), 7)
+            slot.assert_called_once_with("managed", 9)
+        job = json.loads(self.log.getvalue().rsplit("MERIDIAN_JOB ", 1)[1])
+        self.assertEqual(job["result"], 7)
+        self.assertEqual(timing, {key: job[key] for key in ("queue_s", "started_s", "ended_s", "run_s")})
+        with patch.object(scenario.isolation, "slot", return_value=nullcontext({})) as slot:
+            for plain in (self.args, self.args + ["--fresh-ai", "1"], ["suite", "SCALE_OPENING"]):
+                scenario.invoke(self.dll, plain, False)
+                slot.assert_called_with("native", scenario.submissions.DEFAULT_WAIT, project=None)
+            with patch.object(scenario.isolation, "_inherited", return_value=True):
+                scenario.invoke(self.dll, self.args, False, wait=3, menu_digest=self.digest)
+                slot.assert_called_with("native", 3, project=None)
 
     def test_inherited_measurement_has_one_queue_and_nested_execution_window(self):
         for args, wait in (({}, 600), (dict(wait=2700), 2700)):

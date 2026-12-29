@@ -89,7 +89,9 @@ namespace Crossing
                     var setup = Start(far: false);
                     using var source = RecordProject(setup);
                     Require(setup.Apply(0, Ready) && setup.Apply(1, Ready), "Clinic readiness");
-                    var (x, y) = CivicGround(setup.View(seat));
+                    var (x, y) = CivicGround(setup.View(seat), 28000, 18000,
+                        (Hull.Clinic, -12500, 0), (Hull.Clinic, 12500, 0),
+                        (Hull.Depot, -10000, 21000), (Hull.Depot, 10000, 21000));
                     int clinic = setup.CivicFixture(seat, Hull.Clinic, x - 12500, y);
                     int lab = setup.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
                     Compare(setup, source, Shift);
@@ -171,23 +173,26 @@ namespace Crossing
                     var setup = Start(far: true);
                     using var source = RecordProject(setup);
                     Require(setup.Apply(0, Ready) && setup.Apply(1, Ready), "Kiln readiness");
-                    var board = setup.View(seat).Layout;
-                    (int X, int Y) Point(int r) => board.SurveyPoint(seat, r, 198743);
-                    var ring = Point(149137);
-                    Order(setup, seat, Maneuver.SiteWorks, 0, ring.X, ring.Y);
-                    Until(setup, 185, () => setup.View(seat).HomeWorks.Phase == SitePhase.Cold, "Folded shop travel");
+                    // Use the surveyed home footprint for the fixed cooling slot.
+                    // ReachOrders covers travel to a separate prime berth.
+                    var opening = setup.View(seat);
+                    Require(CampusReport.AnchorPreview(opening) == "", "No supported kiln at home");
                     Order(setup, seat, Maneuver.Found, 0, (int)WorksAction.Commission);
                     Advance(setup, setup.Config.WorksSeat);
-                    int lab = setup.StageFar(seat, Hull.Depot, Point(78000));
+                    var live = setup.View(seat);
+                    Require(live.HomeWorks.Online && live.HomeWorks.Committed && RidgeActions.FarCooling(live) == 1,
+                        "Commissioned kiln needs one fixed cooling slot");
+                    var (x, y) = KilnGround(live);
+                    int lab = setup.CivicFixture(seat, Hull.Depot, x - 10000, y + 21000);
                     Compare(setup, source, Kiln);
 
                     RecordedMatch Kiln(Duel d, MatchRecording recording, int branch)
                     {
                         var cfg = d.Config;
                         Research(d, lab, branch);
-                        int a = d.StageFar(seat, Hull.Workshop, Point(60000));
-                        int b = d.StageFar(seat, Hull.Workshop, Point(94000));
-                        int yard = d.StageFar(seat, Hull.Radiator, Point(115000));
+                        int a = d.CivicFixture(seat, Hull.Workshop, x - 12500, y);
+                        int b = d.CivicFixture(seat, Hull.Workshop, x + 12500, y);
+                        int yard = d.CivicFixture(seat, Hull.Radiator, x + 10000, y + 21000);
                         Contact Shop(int id) => Actor(d, seat, id);
                         var before = d.View(seat);
                         int stock = before.Stock - 2 * cfg.Price(Hull.Sifter);
@@ -215,7 +220,7 @@ namespace Crossing
                         Require(Shop(a).QueueTicks == left - cfg.KilnDuty + (deep ? 0 : 1) &&
                             Shop(b).QueueTicks == left - (deep ? 0 : 1), "Wrong job got the last slot");
                         var outage = BeforeFixture(d, recording);
-                        d.StageFar(seat, Hull.Radiator, Point(115000));
+                        d.CivicFixture(seat, Hull.Radiator, x + 10000, y + 21000);
                         Advance(d, cfg.RepairTicks);
                         int one = Shop(a).QueueTicks, two = Shop(b).QueueTicks;
                         d.Step();

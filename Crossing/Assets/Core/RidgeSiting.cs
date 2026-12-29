@@ -394,7 +394,7 @@ namespace Crossing
                     else if(u.Returning && RidgeDesigns.Industrial(u.Kind)) HarvestReturn(u,true);
                     else if(u.Returning && u.NodeId>=0)
                         RidgeReturn(u,true);
-                    else HoldRoute(u);
+                    else if(u.State!=Work.Gather || !AlternatePickup(u)) HoldRoute(u);
                     break;
                 }
             }
@@ -561,7 +561,15 @@ namespace Crossing
             var structure=RidgeSiting.TryShore(map,site,out var pier)
                 ? RidgeBody.From(Hull.Dock,pier.X,pier.Y,site.Heading,pier.DX,pier.DY,null,map.Scale)
                 : new RidgeBody(site);
-            return ship.To(structure).Square==0;
+            // A firing line rounds both impact points. They can coincide
+            // across a real gap. Sweep the keel at its installed heading
+            // and beam radius against each solid part of the foundation.
+            ref readonly var axis=ref RidgeHeading.At(ship.Core.Heading);
+            double dx=axis.SiteSin*ship.Core.LocalHalfY,dy=-axis.SiteCos*ship.Core.LocalHalfY;
+            for(int i=0;i<structure.Parts;i++)
+                if(structure.Part(i).Core.IntersectsPath(x-dx,y-dy,x+dx,y+dy,ship.Radius,ship.Radius,false))
+                    return true;
+            return false;
         }
 
         private bool CanCommitSite(Unit worker)

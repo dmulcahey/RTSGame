@@ -136,6 +136,7 @@ namespace Crossing
                 x=ore.X; y=ore.Y;
             }
             if(opening) ridge.OpenAt(x,y);
+            else if(report.HasHome) ridge.CameraPath.SurveyHome(bank,x,y);
             else ridge.CameraPath.SurveyFocus(x,y);
         }
 

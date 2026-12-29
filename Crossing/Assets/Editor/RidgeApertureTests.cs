@@ -34,6 +34,7 @@ namespace Crossing.Editor
 #endif
         public static void VerifyIndex()
         {
+            VerifyHomeRoof();
             const int capacity=RidgeCapacity.Render.Apertures;
             var areas=new Vector4[capacity];
             int storage=ViewRig.ApertureIndex.Storage(capacity);
@@ -123,6 +124,32 @@ namespace Crossing.Editor
                 bool expected=Array.Exists(reference,a=>RidgeSelection.InAperture(hit,a));
                 Check(Search(hit,used,out _)==expected,"Spatial rejection changed the exact pick at "+hit);
             }
+        }
+
+        // Measured in metres local to the unscaled CU-K02 terrace, from the
+        // occupied east opening. Both rays cross the catalogue bounding box.
+        // Only the middle worker is behind a solid part of the curved roof.
+        private static void VerifyHomeRoof()
+        {
+            var host=new GameObject("Home roof");
+            try
+            {
+                var terrace=RidgeKit.Place(host.transform,"CampusTerrace",Vector3.zero,Resources.Load<Material>("RiverLit"));
+                var kit=new RidgeIndustry.PickKit(terrace,new Dictionary<Mesh,RidgeIndustry.PickMesh>());
+                var eye=new Vector3(29.339f,45.147f,26.484f);
+                var centre=new Vector3(29.7f,.776f,-13.4f);
+                var edge=new Vector3(31.5f,.756f,-13.4f);
+                float focal=.5f/Mathf.Tan(39*.5f*Mathf.Deg2Rad);
+                bool Hidden(Vector3 from,Vector3 target)=>
+                    kit.Obstructs(new Ray(from,target-from),Vector3.Distance(from,target),focal);
+                Check(Hidden(eye,centre) && !Hidden(eye,edge) && !Hidden(eye,Vector3.Lerp(eye,centre,.25f)),
+                    "A solid working roof, its open edge and a short sightline were indistinguishable.");
+                var clear=new Vector3(30,.229f,-25.05f)+Quaternion.Euler(41,225,0)*Vector3.back*65;
+                Check(!Hidden(clear,centre),"The open side of the yard was rejected.");
+                host.SetActive(false);
+                Check(!Hidden(eye,centre),"An inactive district still moved the lens.");
+            }
+            finally { Object.DestroyImmediate(host); }
         }
 
         private static void Exercise(Camera lens,Camera mirror,RenderTexture target,Material surface,Mesh quad)
@@ -566,6 +593,11 @@ namespace Crossing.Editor
             camera.Orbit(-37);
             camera.SurveyFocus(x,map.MainY,direct:true);
             Check(new RidgeCamera.ReturnView(camera).Yaw==rearYard.Yaw-37,"Returning to the yard undid a player orbit.");
+            camera.Orbit(-143);
+            camera.SurveyHome(0,x,map.MainY);
+            camera.Advance(2);
+            Check(new RidgeCamera.ReturnView(camera).Yaw==rearYard.Yaw,
+                "The explicit Base action inherited a bearing blocked by the HQ.");
             Check(Opening(false,-1).Yaw==180 && Opening(false,1).Yaw==0 &&
                 Opening(false,-1,1).Yaw==0 && Opening(true,-1,1).Yaw==0,
                 "An opening ignored its own workers or followed another seat's workers.");

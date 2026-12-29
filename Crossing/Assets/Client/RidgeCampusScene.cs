@@ -13,6 +13,8 @@ namespace Crossing
         private readonly Material works;
         private readonly Renderer[,][] parts=new Renderer[RidgeCapacity.PairedSeats,5][];
         private readonly Transform?[,] shapes=new Transform?[RidgeCapacity.PairedSeats,5];
+        private readonly RidgeIndustry.PickKit?[,] roofs=new RidgeIndustry.PickKit?[RidgeCapacity.PairedSeats,5];
+        private readonly System.Collections.Generic.Dictionary<Mesh,RidgeIndustry.PickMesh> surfaces=new();
         private readonly RidgeCampusArt.RunningGear[] gear=new RidgeCampusArt.RunningGear[RidgeCapacity.PairedSeats];
         private readonly Transform?[] ore=new Transform?[RidgeCapacity.PairedSeats],load=new Transform?[RidgeCapacity.PairedSeats],scar=new Transform?[RidgeCapacity.PairedSeats];
         private readonly (int survey,string revision,int part,int x,int y,int heading,bool mine)?[] poses=
@@ -119,6 +121,8 @@ namespace Crossing
             var map=view.Layout;
             if (scale.PhysicalRevision != map.Scale.PhysicalRevision)
             {
+                Array.Clear(roofs,0,roofs.Length);
+                surfaces.Clear();
                 // Car and shaft share an authored sill. Retire the hierarchy
                 // as a unit so an absolute fit cannot compound its old scale.
                 for (int seat=0;seat<view.SeatCount;seat++)
@@ -188,6 +192,30 @@ namespace Crossing
             }
             fog=view.Config.Fog;
         }
+
+        internal void Drawing(bool active)=>Show(root,active);
+
+        // Only test the working yard of the requested home. Neither a pending
+        // destination nor a stale shape from the other perspective can steer it.
+        internal bool Obstructs(DuelView view,int seat,Ray ray,float range,float focal)
+        {
+            if(!Reported(view) || !root.gameObject.activeInHierarchy ||
+               !(view.PublicAudience || seat==view.Seat)) return false;
+            var k=view.WorksFor(seat);
+            if(k.Phase==SitePhase.None || poses[seat] is not { } pose ||
+               pose.survey!=view.Layout.Fingerprint || pose.revision!=view.Layout.Scale.PhysicalRevision ||
+               pose.part!=Part(k,view.FactionOf(seat)==Side.FarShore) ||
+               (pose.x,pose.y,pose.heading)!=(k.X,k.Y,k.Heading)) return false;
+            return Hit(pose.part) || pose.part==2 && Hit(3);
+
+            bool Hit(int part)
+            {
+                if(shapes[seat,part] is not Transform site || !site.gameObject.activeInHierarchy) return false;
+                var kit=roofs[seat,part]??=new RidgeIndustry.PickKit(site,surfaces);
+                return kit.Obstructs(ray,range,focal);
+            }
+        }
+
         // A mouse-up checks published, active renderer bounds only. This uses
         // the same transformed meshes at both LODs, with no simulation collider.
         internal bool Pick(DuelView view,Ray ray,RidgeSelection.History? save=null)

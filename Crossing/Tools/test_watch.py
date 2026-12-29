@@ -187,6 +187,42 @@ class FreshMenuAdmission(unittest.TestCase):
         self.desk = ["--live-desk", str(census)]
         self.fresh = self.base + self.desk + ["--fresh-menu"]
 
+    def test_measured_desk_requires_guarded_exclusive_west(self):
+        west = self.base + self.desk + ["--view","west","--seed","905595137","--desk-interval"]
+        args = watch.parse_case(west)
+        self.assertEqual(watch.resource_for(args), "measure")
+        self.assertEqual(watch_defaults.controls(vars(args))["CROSSING_WATCH_DESK_INTERVAL"],"1")
+        for request in (self.fresh+["--desk-interval"], self.base+["--desk-interval"],
+                        west+["--timing"], west+["--no-record"], west+["--speed","2"],
+                        west+["--resolution","1440","900"], west+["--view","east"]):
+            with self.subTest(request=request), redirect_stderr(io.StringIO()), self.assertRaises((ValueError,SystemExit)):
+                watch.parse_case(request)
+        with patch.dict(os.environ, CROSSING_GPU_TAGS="1"), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            watch.parse_case(west)
+        self.seal.write_bytes(b"changed source")
+        with self.assertRaisesRegex(ValueError, "does not qualify"):
+            watch.parse_case(west)
+
+    def test_measured_desk_rechecks_user_sessions_and_internal_scale(self):
+        args = watch.parse_case(self.base+self.desk+["--view","west","--seed","905595137","--desk-interval"])
+        env = watch_defaults.controls({k:v for k,v in vars(args).items() if k not in ("gpu","timing")})
+        with patch.object(watch.isolation,"check_live_desk") as verified, \
+             patch.object(watch.isolation,"measurement_sessions") as blocked:
+            for label in ("watch-start","watch-exit"):
+                blocked.return_value = []
+                watch.check_capture_session(label,args,env)
+                verified.assert_called_with(label,env)
+                for process in ("EpicWebHelper","EpicGamesLauncher"):
+                    blocked.return_value = [process]
+                    with self.assertRaisesRegex(ValueError,process):
+                        watch.check_capture_session(label,args,env)
+        _, scenes = watch_defaults.scene_targets(scene_log((1920,1080)),(1920,1080))
+        device = dict(start=dict(high="True"),backend="IL2CPP",overrides={},scenes=scenes)
+        watch.desk_native(device)
+        for change in (dict(width=1440,height=810,scale=.75,requested=.75),dict(requested=.75),dict(height=1079)):
+            with self.assertRaisesRegex(ValueError,"native desk"):
+                watch.desk_native(dict(device,scenes=scenes+[dict(scenes[0],**change)]+scenes))
+
     def test_only_qualified_untimed_click(self):
         args = watch.parse_case(self.fresh)
         self.assertEqual(watch.resource_for(args), "player")
@@ -2210,6 +2246,37 @@ class WatchTests(unittest.TestCase):
             "".join(f"{c},{n},{n+1},{n/30},{n},{100*c+n},11,5,4,{7 if n == 12 else 0},0,1,2,4,2,3,90,2,.4,.6,3,.2,1.8,2.5,{100*c+n+7},{100*c+n},{'Consistent' if n == 12 else 'Missing'},"
                     + ("100,300,0,20" if n else "-1,-1,-1,-1") + "\n"
                     for c in range(4) for n in range(59)))
+
+    def test_desk_interval_includes_holds_waits_and_final_readback(self):
+        # Replay the diagnostic's explicit marker contract cheaply without a GPU.
+        # Keep this with the reader while polls may span several player-loop frames.
+        rows = [row for row in watch.values(self.frames) if row["cycle"]=="1"][:4]
+        pairs = [(10,13),(13,17),(17,22),(22,25)]
+        events = []
+        for i,(row,(frame,done),tick) in enumerate(zip(rows,pairs,[1,1,29,60],strict=True)):
+            row.update(rendered=i+1,pollFrame=frame,tick=tick,wallSeconds=i+.01)
+            if i<2:
+                row.update(dict.fromkeys(watch.ALLOCATION_FIELDS,-1))
+                row.update(workerStepMs=0,workerReportMs=0,publishMs=0,workerQueueMs=0,readyToPollMs=0)
+            events.append(f"HUD INTERVAL frame={frame} tick={tick} stamp={i+1} begin={i} "
+                          f"submitted={i+.009} ready={i+1} resumed={done}")
+        events.extend(["LIVE DESK cycle=1 frame=22 tick=60 pov=0 stamp=4 packet=fixture",
+                       "LIVE WALKERS cycle=1 frame=25 pending=0"])
+        log = "\n".join(events)
+        result = watch.desk_clock(log,rows,pairs,30,10)
+        self.assertEqual((result["seconds"],result["measuredViews"],result["waitFrames"]),(4,4,11))
+        self.assertEqual((result["completedViewsPerSecond"],result["simulationTicksPerSecond"]),(1,59/4))
+        self.assertEqual((result["repeatedViews"],result["pollSpan"]["multiStepPublications"]),(1,2))
+        self.assertEqual(result["endpointIncludingReadbackMs"],1000)
+        steady = result["betweenFirstAndPenultimate"]
+        self.assertEqual((steady["seconds"],steady["measuredViews"],steady["simulationTicksPerSecond"]),(2,2,14))
+        for bad in (log.replace(events[1],""), log+"\n"+events[0], log.replace("stamp=2","stamp=1"),
+                    log.replace("tick=29","tick=30"),log.replace("ready=4","ready=nan"),
+                    log.replace("resumed=17","resumed=16"),log.replace("resumed=17","resumed=18"),
+                    log.replace("submitted=0.009","submitted=0.001"),log.replace("ready=4","ready=3"),
+                    log.replace("frame=25 pending","frame=26 pending"),log.replace("stamp=4 packet","stamp=5 packet")):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                watch.desk_clock(bad,rows,pairs,30,10)
 
     def test_live_summary_retains_every_seat_and_validates_warmup(self):
         args = watch.parse_case(["--output", str(self.folder), "--no-record"])

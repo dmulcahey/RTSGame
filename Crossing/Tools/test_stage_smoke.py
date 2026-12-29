@@ -159,6 +159,49 @@ class StageSmoke(unittest.TestCase):
                     verify.return_value = json.dumps({**replay, field: bad})
                     smoke.verify_menu_recording(smoke.ROOT, path, report)
 
+    def test_host_needs_two_private_seats_and_completed_orders(self):
+        # A Solo helper or the public Watch game can report the same map
+        # label. Exercise rejection here without launching either client.
+        survey = smoke.fresh_survey(smoke.ROOT)
+        log = self.menu_log(survey)
+        text = (log.split("Stage menu draws=", 1)[0]+
+                "Stage host draw=-7 repeated=False board=A0001111 stamp=10000000B0001111 "
+                f"v={survey['version']} width={survey['width']} height={survey['height']} seat=0 rules=DEF01234\n"
+                "Stage host guest=1 stamp=10000000B0001111 rules=DEF01234 "
+                "loopback=True private=True ready=True pause=refused issued=2 paid=3 alloy=40 "
+                "reserved=10 guestTick=5 tick=8 applied=5 replay="+"A"*64+" retired=1 lobby=True\n"
+                "Input System module state changed to: Shutdown.\n")
+        result = smoke.menu_result(text, host=True)
+        self.assertEqual((result["seats"], result["guestTick"], result["tick"]), ([0, 1], 5, 8))
+        for old, bad in (("seat=0", "seat=1"), ("guest=1", "guest=0"),
+                         ("guest=1 stamp=10000000B0001111", "guest=1 stamp=2000000080001111"),
+                         ("rules=DEF01234 loopback", "rules=DEF01235 loopback"),
+                         ("repeated=False", "repeated=True"), ("loopback=True", "loopback=False"),
+                         ("private=True", "private=False"), ("ready=True", "ready=False"),
+                         ("pause=refused", "pause=accepted"), ("issued=2", "issued=0"), ("paid=3", "paid=1"),
+                         ("alloy=40", "alloy=0"), ("reserved=10", "reserved=0"), ("applied=5", "applied=4"),
+                         ("guestTick=5", "guestTick=3"), ("guestTick=5", "guestTick=9"),
+                         ("retired=1", "retired=0"), ("lobby=True", "lobby=False"), ("Shutdown.", "")):
+            with self.subTest(change=bad), self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(old, bad), host=True)
+        for raw, flags in ((log, dict(host=True)), (text, {}), (text, dict(solo=True)),
+                           (text, dict(host=True, solo=True)), (text, dict(host=True, draws=[-7]))):
+            with self.subTest(flags=flags), self.assertRaises(ValueError):
+                smoke.menu_result(raw, **flags)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(smoke.subprocess, "check_output") as verify:
+            path = Path(tmp).resolve() / "host.rcm"
+            path.write_bytes(b"controlled Host recording")
+            report = dict(result=result, evidence={path.name: smoke.sha(path)})
+            replay = dict(self.recorded_menu(survey), SeatCount=2, Seed=None, EndTick=8, InputCount=5)
+            verify.return_value = json.dumps(replay)
+            smoke.verify_menu_recording(smoke.ROOT, path, report)
+            for field, bad in (("SeatCount", 3), ("SeatCount", 2.0), ("Solo", True), ("paired", False),
+                               ("Staged", True), ("Seed", 99), ("rules", "DEF01235"), ("EndTick", 7),
+                               ("SurveyStamp", "2000000080001111"), ("FinalFingerprint", "B"*64)):
+                with self.subTest(field=field), self.assertRaises(ValueError):
+                    verify.return_value = json.dumps({**replay, field: bad})
+                    smoke.verify_menu_recording(smoke.ROOT, path, report)
+
     def test_ordinary_menu_needs_real_bank_materials(self):
         # A valid signed build can ship the assets but skip the floor or
         # a scan on a default roll. Keep this independent of Watch.
@@ -448,7 +491,15 @@ class StageSmoke(unittest.TestCase):
             with patch.object(smoke.subprocess, "check_output", return_value=json.dumps(summary)) as verify:
                 self.assertEqual(smoke.verify_menu_recording(project, path, report),
                                  dict(**survey, verifiedRecordingSHA256=digest))
-                verify.assert_called_once_with([project / "Crossing/Tools/scenario.sh", "verify", path], cwd=project)
+                verify.assert_called_once_with([project / "Crossing/Tools/scenario.sh", "verify", path], cwd=project,
+                                               env=dict(os.environ, CROSSING_MENU_REPLAY_SHA256=digest))
+                # A longer live recording keeps the normal native class even
+                # if the caller inherited a previous opening's digest.
+                longer = smoke.MENU_TICKS + 1
+                verify.return_value = json.dumps(dict(summary, EndTick=longer))
+                with patch.dict(os.environ, CROSSING_MENU_REPLAY_SHA256=digest):
+                    smoke.verify_menu_recording(project, path, dict(report, result=dict(result, tick=longer)))
+                self.assertNotIn("CROSSING_MENU_REPLAY_SHA256", verify.call_args.kwargs["env"])
                 geometry = survey["patrolGeometry"]
                 stale = ("0" if geometry[0] != "0" else "1") + geometry[1:]
                 for key, bad in dict(BoardVersion=version-1, layoutVersion=version-1, BoardCode="B0001111",
@@ -551,6 +602,23 @@ class StageSmoke(unittest.TestCase):
                 with self.assertRaises(TimeoutError):
                     smoke.run_player(repeat_solo, stamp, 0, False, [-7], root, False, solo=True)
                 self.assertEqual(run.call_args.kwargs["env"]["CROSSING_STAGE_DRAWS"], "-7")
+
+                with self.assertRaisesRegex(ValueError, "requested smoke entry"):
+                    smoke.run_player(root, stamp, 0, False, None, root, False, host=True)
+                metadata.write_bytes(b"\0StageHost\0")
+                for menu, solo, draws, installed in ((True, False, None, False), (False, True, None, False),
+                                                       (False, False, [4], False), (False, False, None, True)):
+                    with self.assertRaisesRegex(ValueError, "fresh Stage profile"):
+                        smoke.run_player(root, stamp, 0, menu, draws, root, installed, solo=solo, host=True)
+                hosted = root / "hosted"
+                hosted.mkdir()
+                with patch.dict(os.environ, CROSSING_STAGE_DRAWS="9", CROSSING_WATCH_REPLAY="/unused"), \
+                        self.assertRaises(TimeoutError):
+                    smoke.run_player(hosted, stamp, 0, False, None, root, False, host=True)
+                command, launch = run.call_args.args[0], run.call_args.kwargs["env"]
+                self.assertEqual([arg for arg in command if str(arg).startswith("-crossing-")],
+                                 ["-crossing-stage-smoke", "-crossing-stage-host"])
+                self.assertEqual({k for k in launch if k.startswith("CROSSING_")}, {"CROSSING_WATCH_DEFAULTS"})
 
                 # A repeat supplies only the map and start draws. The signed
                 # live menu must never inherit a Watch scenario or saved profile.

@@ -361,6 +361,7 @@ namespace Crossing
             specialists = new RidgeSpecialistView(root,industry,valley,shroud.ExposureQueue);
             fleet = new RidgeFleetView(root,settings);
             campuses=new RidgeCampusScene(root,valley.CampusMaterial);
+            CameraPath.BindCampuses(campuses);
             roles = new RidgeRoles(root);
             effects = new RidgeEffects(root,this);
             // Each public survey owns the local volumes sampled by glass and paving.
@@ -1681,6 +1682,7 @@ namespace Crossing
             valley.BindSurvey(match);
             valley.PresentPassages(match);
             float poseDelta = dt;
+            bool framedWorks=false;
             if (match == null)
             {
                 motion.Clear();
@@ -1705,7 +1707,15 @@ namespace Crossing
                 {
                     Company.Clear();
                     if(preserveLens) CameraPath.SwitchObserver(match);
-                    else CameraPath.Start(match,fullMap,opening);
+                    else
+                    {
+                        // The initial home lens needs the actual roofs before
+                        // the first image. Keep them out of public cube capture.
+                        framedWorks=(!fullMap || opening.HasValue) && RidgeCampusScene.Reported(match);
+                        if(framedWorks) campuses.Present(match);
+                        try { CameraPath.Start(match,fullMap,opening); }
+                        finally { if(framedWorks) campuses.Drawing(false); }
+                    }
                     preserveLens=false;
                     ResetLeads(match.SeatCount);
                 }
@@ -1813,7 +1823,8 @@ namespace Crossing
             if(match!=null && RidgeShroud.Required(match,fullMap)!=(shroud.Coverage(match)!=null))
                 throw new InvalidOperationException("Watch shroud disagrees with the authorized view.");
 #endif
-            campuses.Present(match);
+            if(framedWorks) campuses.Drawing(true);
+            else campuses.Present(match);
             fleet.Present(match,motion);
             scenery.Present(UnitTime);
             weather.Present(lighting.Conditions,Lens,workload.Rain,EffectsDetail);

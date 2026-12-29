@@ -173,9 +173,9 @@ namespace Crossing
         }
 
         // Use the same occupied building footprints and crew positions as a fresh game.
-        private static Duel DeployedMatch(RidgeConfig? config = null)
+        private static Duel DeployedMatch(RidgeConfig? config = null, bool solo = false)
         {
-            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo);
             Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Deployment readiness");
             return d;
         }
@@ -330,7 +330,7 @@ namespace Crossing
                     $"Ridge config accepted a value outside setting {i}");
             }
 
-            var pvp = Match(decoded);
+            var pvp = DeployedMatch(decoded);
             pvp.Step();
             var pause = new Directive(Maneuver.Pause, 1);
             var step = new Directive(Maneuver.Step);
@@ -348,7 +348,7 @@ namespace Crossing
             pvp.Step();
             Require(Actor(pvp, 0, scout.Id).X == scout.X + 2 * RidgeStats.Speed(Hull.Patrol) / Rate,
                 "Configured march speed not applied");
-            var solo = Match(solo: true);
+            var solo = DeployedMatch(solo: true);
             solo.Step();
             Require(!solo.Apply(1, pause) && !solo.Apply(1, edit) && !solo.Apply(0, step) &&
                 solo.Apply(0, pause), "Solo pause authority or live edit guard");
@@ -365,7 +365,7 @@ namespace Crossing
             Require(solo.Tick == tick + 1 && revised.Paused && revised.ConfigRevision == 1 &&
                 revised.Config[8] == 150 && revised.Units.All(u => u.Health == u.Maximum) &&
                 Own(solo, 1, Hull.Base).Maximum == RidgeStats.Hits(Hull.Base) * 3 / 2 &&
-                pvp.View(0).Config.Encode() == encoded && Match().View(0).Config.Encode() == defaults.Encode(),
+                pvp.View(0).Config.Encode() == encoded && DeployedMatch().View(0).Config.Encode() == defaults.Encode(),
                 "Solo edit did not propagate exactly once or changed another session");
             Order(solo, 0, Maneuver.Pause, 0);
             solo.Step();

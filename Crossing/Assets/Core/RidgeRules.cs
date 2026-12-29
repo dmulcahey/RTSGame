@@ -782,7 +782,7 @@ namespace Crossing
         // Home lanes run straight across the short yard. Both northern
         // deposits use the same receiving face, so their five return lanes
         // must be reserved together. Keep inner ore berths apart as well.
-        private int RidgeLane(Unit worker, int node)
+        private int RidgeLane(Unit worker, int node,ReadOnlySpan<bool> tried=default)
         {
             var site = layout.Site(node);
             bool Blocks(Unit other,int slot,(int X,int Y) point)
@@ -820,7 +820,7 @@ namespace Crossing
             double score = double.PositiveInfinity;
             for (int i = 0; i < RidgeLayout.SlotCount; i++)
             {
-                if (worker.NodeId == node && i == worker.Slot) continue;
+                if (worker.NodeId == node && i == worker.Slot || !tried.IsEmpty && tried[i]) continue;
                 var point = layout.PickupAt(node, i);
                 if(lanes!=null && lanes.Hint(hints[i]) is Unit hint && Blocks(hint,i,point))
                 {
@@ -856,6 +856,33 @@ namespace Crossing
                 score = cost;
             }
             return best;
+        }
+
+        private bool ReachPickup(Unit worker,int slot)
+        {
+            var p=layout.PickupAt(worker.NodeId,slot);
+            if(worker.Duty!=Duty.Off && !SafeTrip(worker,FieldRoute(worker,p.X,p.Y)) ||
+                !NorthRoute(worker,p.X,p.Y)) return false;
+            worker.Slot=slot;
+            return true;
+        }
+
+        // Construction can close a reserved pickup after the carrier has
+        // left it. Retain the same deposit and owner. Try available berths
+        // in normal order using only this seat's traffic and terrain.
+        private bool AlternatePickup(Unit worker)
+        {
+            if(!layout.FreePlacement || worker.Kind!=Hull.Worker || worker.NodeId<0 ||
+                worker.Slot<0 || worker.Cargo!=0) return false;
+            Span<bool> tried=stackalloc bool[RidgeLayout.SlotCount];
+            tried.Clear();
+            while(true)
+            {
+                int slot=RidgeLane(worker,worker.NodeId,tried);
+                if(slot<0) return false;
+                if(ReachPickup(worker,slot)) return true;
+                tried[slot]=true;
+            }
         }
 
         private void RidgeReturn(Unit worker,bool skipTerminal=false)
@@ -978,12 +1005,7 @@ namespace Crossing
                     worker.Slot = alternate;
                     RidgeReturn(worker);
                 }
-                else
-                {
-                    var p = layout.PickupAt(worker.NodeId, alternate);
-                    if ((worker.Duty==Duty.Off || SafeTrip(worker,FieldRoute(worker,p.X,p.Y))) &&
-                        NorthRoute(worker, p.X, p.Y)) worker.Slot = alternate;
-                }
+                else ReachPickup(worker,alternate);
                 return;
             }
             if (worker.Returning)
@@ -1001,11 +1023,9 @@ namespace Crossing
                 if(ColdShop(worker.Seat)) return;
                 DeliverSeam(worker);
                 if(worker.DropOnly) { ReleaseTask(worker); return; }
-                var next = layout.PickupAt(worker.NodeId, worker.Slot);
                 if (!layout.Active(Config,worker.NodeId) || SeamExhausted(worker.Seat,worker.NodeId) ||
-                    (worker.Duty!=Duty.Off && (RidgeLayout.IsRare(site.Type)!=(worker.Duty==Duty.Rare) ||
-                     !SafeTrip(worker,FieldRoute(worker,next.X,next.Y)))) ||
-                    !NorthRoute(worker, next.X, next.Y)) ReleaseTask(worker);
+                    worker.Duty!=Duty.Off && RidgeLayout.IsRare(site.Type)!=(worker.Duty==Duty.Rare) ||
+                    !ReachPickup(worker,worker.Slot) && !AlternatePickup(worker)) ReleaseTask(worker);
                 else worker.State = Work.Gather;
                 return;
             }

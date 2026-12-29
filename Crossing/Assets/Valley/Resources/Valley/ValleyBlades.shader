@@ -340,7 +340,8 @@ Shader "Crossing/ValleyBlades"
                 float lens=heather.x;
                 float4 look=MeadowHabit(supply,lerp(soil.b,heather.z,edge),_RidgeHeathLook);
                 float2 runs;
-                float3 patchSlope=MeadowRuns(p,bed,hollow,lens,runs);
+                float lowland=MeadowReach(above,bank.g,heather.w);
+                float3 patchSlope=MeadowRuns(p,bed,hollow,lens,lowland,runs);
                 float bend=runs.x, saddle=runs.y;
                 float pocket=patchSlope.x;
                 float2 spread=-patchSlope.yz;
@@ -448,6 +449,8 @@ Shader "Crossing/ValleyBlades"
                 float2 breaks=MeadowBreaks(runs,pocket,bank.r,lerp(soil.b,heather.z,edge),heather.y);
                 float region=RidgeStudyAt(p,1);
                 float4 tuftBed=MeadowStand(runs,pocket,breaks,bank.r,bank.g,heather.y,region);
+                float3 growthBed=MeadowGrowth(runs,pocket,bank.r,lerp(soil.b,heather.z,edge),
+                                              heather.y,lowland)*(1-coppice);
                 // A tussock keeps an upright heart in a dry opening. The
                 // dripline carries ferns along its lee, with last year's
                 // leaves behind them. Grit thins a stand from below.
@@ -466,13 +469,27 @@ Shader "Crossing/ValleyBlades"
                 float wetRim=saturate(.67*rootEdge+.59*stoneToe+.37*margin+.26*bank.b);
                 float breakLine=smoothstep(.31,.78,.51*breaks.x+.44*breaks.y
                     +.28*(1-saddle)+.24*thinSoil-.18*wetRim);
-                float fernRun=smoothstep(.35,.84,.51*wetRim+.36*wet+.23*tuftBed.y+
-                    .32*pocket-.20*duff-.26*exposed-.08)*(1-seep)*(1-breakLine);
+                // Damp ground sustains a run, but only part of the run
+                // carries a mature crown. The finer, metre-scale pockets
+                // split the dripline into colonies. Sheltered stone toes
+                // trap runners while stems leave a collar of old leaves.
+                float rhizome=smoothstep(.39,.70,.60*pocket+.20*saddle+.20*bend+
+                    .12*(wet-.5)+.17*stoneToe+.08*rootEdge-.19*collarLitter-.11*thinSoil);
+                float fernRun=smoothstep(.32,.76,.45*wetRim+.39*wet+.21*tuftBed.y+
+                    .13*wood-.19*duff-.26*exposed-.045)*rhizome*(1-seep)*(1-breakLine);
                 float mulch=smoothstep(.34,.83,.61*bank.g+.42*wood+.24*tuftBed.z-
-                    .31*pocket-.18*driftSeat)*(1-seep)*(1-bare);
+                    .31*pocket-.18*driftSeat);
+                float catchment=saturate(.69*wood+.26*bank.g+.22*stoneToe);
+                mulch=max(mulch,catchment*(1-.94*fernRun))*(1-seep)*(1-bare);
                 float rimMat=saturate(fernRun+.46*mulch+.31*stoneToe);
                 float colonyCover=max(lerp(grassBed,forestBed,coppice),rimMat);
                 colonyCover*=1-.77*breakLine*(1-.71*mulch);
+                colonyCover*=1-(.56+.18*collarLitter)*coppice*(1-fernRun);
+                // Hold a connected heart in the green runs. On their
+                // washed sides lose complete roots, leaving a few strays
+                // among the low stones. No change to the submitted prefix.
+                colonyCover=lerp(colonyCover,.91,.58*growthBed.y+.32*growthBed.z);
+                colonyCover*=1-.86*growthBed.x*(1-rimMat);
                 cover*=lerp(colonyCover,1,seep);
                 // Remove whole shoots from washed gravel. Keep a few
                 // strays beside the main fan and leave uphill roots alone.
@@ -538,7 +555,9 @@ Shader "Crossing/ValleyBlades"
                      +.23*drift+.15*duff-.15*collarLitter-.18*thinSoil-.16*exposure);
                 float sorrelBank=saturate(coppice+.38*refuge)*(1-seep)*(1-reed);
                 float matting=carpet*sorrelBank*(1-bare)*(1-.63*cold);
-                float sorrelPatch=saturate(matting*(.87+.51*region))*(1-.79*fernRun);
+                // A stand of sorrel catches the dappled light in the
+                // openings between the much larger arching fronds.
+                float sorrelPatch=saturate(matting*(.87+.51*region))*(1-.91*fernRun);
                 UNITY_BRANCH if(bud && !flower && cohort.z<sorrelPatch)
                 {
                     float flutter=sin(dot(p,float2(.66,.43))+1.76*_ValleySeconds);
@@ -556,7 +575,16 @@ Shader "Crossing/ValleyBlades"
                 // the flowering slots on their shared stem, even in wind.
                 float earBed=smoothstep(.25,.75,.23*drift+.31*dry+.27*age+.25*tuftCore
                              +.16*opening+.22*reed-.32*wood-.14*seep+.23*study.z-.20*lodge);
-                bool head=!flower && !raceme && member==0u &&
+                // Choose one crown for all three members before assigning
+                // seed heads. A seeded clump keeps its central spear. The
+                // inspection prefix fills the gaps with small new shoots,
+                // without growing another mature canopy over the first.
+                bool newLeaf=(float)id>=_BladeProjection.w;
+                bool fieldFan=(float)id<_BladeFieldBand.x;
+                float bracken=max(fernRun,(.10+.55*rhizome)*brake+.19*stoneToe*rootstock);
+                bracken*=1-reed;
+                bool fernCrown=bud && !flower && cohort.y<(newLeaf ? .26 : .87)*bracken;
+                bool head=!flower && !raceme && !fernCrown && member==0u &&
                     cohort.y<(.055+.45*earBed+.38*reed)*(.48+.39*stand+.13*swale);
                 bool spray=raceme || head;
                 bool stalk=spray || flower;
@@ -564,21 +592,13 @@ Shader "Crossing/ValleyBlades"
                 // The long leaves use a folded strip. Short companion
                 // leaves share a heel on plants at the base of a tussock.
                 uint leafId=corner/3u, vtx=corner%3u;
-                // Reuse the three stems on an unflowered crown as one
-                // radial fern in dappled, moist pockets. The taller native
-                // ferns still stand above them. Keep isolated pioneers at
-                // the margin, with open duff around the old tree sockets.
-                float bracken=smoothstep(.42,.94,.38*wet+.39*shade+.18*seam+.27*drift
-                    +.15*margin+.22*rootstock-.19*duff)*(1-reed)*(1-spike);
-                bracken=max(bracken*understory,brake*(1-spike));
-                bracken=max(bracken,fernRun*(1-spike));
-                bool fernCrown=bud && !flower && cohort.y<(.48+.45*brake)*bracken;
-                bool frond=fernCrown || stem.z<(.036+.25*brake+.23*fernRun)*bracken*(1-.18*wood-.42*thinSoil);
+                // Keep pioneers on the damp margins. Use the permanent
+                // rank of the shoot, never the camera's current tier.
+                float pioneer=fieldFan ? .36 : newLeaf ? .015 : .094;
+                bool frond=fernCrown || (!bud && !stalk && stem.z<pioneer*bracken*(1-.42*thinSoil));
                 float fern=frond ? 1 : 0;
                 // Height, opening and fall belong to the same rooted shoot.
                 float unfurled=saturate(.62*stem.w+.48*age+.20*nurse);
-                // The inspection tier fills in beneath the command crown.
-                bool newLeaf=(float)id>=_BladeProjection.w;
                 float cushion=saturate(.33*mat+.34*nurse+.28*stand+.21*pocket-.39*exposed);
                 // Long moist runs break into hummocks. A deep heart carries
                 // tall, overlapping leaves. Keep the drier seams low and
@@ -601,7 +621,6 @@ Shader "Crossing/ValleyBlades"
                 // curved leaves on neighbouring roots and shared buds,
                 // never a repeated three-point stamp on every root.
                 bool grass=!stalk && !frond && !rosette;
-                bool fieldFan=(float)id<_BladeFieldBand.x;
                 float tillerChance=newLeaf ? .31+.43*cushion : .22+.38*rootstock+.21*cushion-.25*reed;
                 bool tiller=grass && !fieldFan && stem.x<tillerChance;
                 bool paired=tiller && stem.w>.29;
@@ -625,6 +644,7 @@ Shader "Crossing/ValleyBlades"
                 // Curl away from the centre of each clump. The three
                 // members of a shared crown mature at different angles.
                 float reachOut=saturate(.54*unfurled+.35*stem.y+.31*(1-tuftCore));
+                if(fernCrown) reachOut=member==0u ? .07+.32*stem.w : .58+.37*stem.y;
                 if(rosette || fernCrown) angle=yaw+.87*(stem.w-.5)+.43*(pocket-.5);
                 float2 axis=float2(cos(angle),sin(angle));
                 float arch=(.32+.45*stem.z+.15*sedge+.21*age)*(1-(.31+.29*spear)*reed)
@@ -680,8 +700,8 @@ Shader "Crossing/ValleyBlades"
                 float folded=1-reachOut;
                 if(rosette) lengthM=(.18+.10*cohort.z+.16*vane.y+.19*heart+.10*verge)
                     *(1-.33*young)*(1-.38*nest);
-                if(frond) lengthM=(.20+.23*unfurled+.14*rootstock+.13*stem.y)
-                    *(1-.40*nest)*(.80+.38*heart+.27*brake);
+                if(frond) lengthM=(.24+.24*unfurled+.16*rootstock+.11*cohort.x)
+                    *(.64+.32*rhizome+.17*brake)*(1-.34*nest)*(newLeaf ? .54+.31*stem.y : 1);
                 // Use the same root key through every prefix. Smooth edge
                 // weights leave the wet toe, native herbs and ferns alone.
                 // Use the measured leaf arc throughout the ordinary meadow.
@@ -693,6 +713,7 @@ Shader "Crossing/ValleyBlades"
                 float ageFlag=saturate(.48*dry+.46*paper+.33*age+.26*exposure-.29*wet);
                 float shortGrass=saturate(.31+.35*dry+.23*exposure+.27*thinSoil+.26*tuftBed.w
                     +.17*ageFlag-.28*wet-.46*crownSeat-.18*tuftBed.y);
+                shortGrass=lerp(shortGrass,1,growthBed.x);
                 float sunTussock=smoothstep(.22,.77,.46*skirtSeat+.42*stand+.35*straw+
                     .19*wetRim-.34*shade-.21*breakLine)*(1-seep);
                 shelter=lerp(shelter,1,sunTussock);
@@ -737,8 +758,8 @@ Shader "Crossing/ValleyBlades"
                 }
                 if(frond)
                 {
-                    lean=axis*(.43+.65*reachOut+.15*stem.x)+.34*spread+.26*downhill;
-                    wind*=.43;
+                    lean=axis*(.25+1.04*reachOut+.12*stem.x)+.17*spread+.25*downhill;
+                    wind*=.31+.19*reachOut;
                 }
                 // Older stems bow out over the water. Keep shoots in the
                 // protected crown upright, while the edge fans downhill.
@@ -773,7 +794,7 @@ Shader "Crossing/ValleyBlades"
                 // footprint used to be capped below that of a single blade.
                 // All organs stay inside the existing 96 mm page allowance.
                 if(paired) bladeWidth=min(.088,bladeWidth*(1.81+.33*tuftCore));
-                if(frond) bladeWidth=.046+.020*unfurled+.018*stem.y+.012*heart;
+                if(frond) bladeWidth=min(.096,lengthM*(.090+.038*stem.y+.019*unfurled));
                 // A broad dock leaf opens over dark litter, thinner
                 // leaves stand at its fringe. Fade distant packets of
                 // grass into the meadow without widening every blade.
@@ -912,17 +933,17 @@ Shader "Crossing/ValleyBlades"
                 float dryMix=lerp(saturate(.49*sunCure+.48*dryEdge),
                     saturate(.23+.74*sunCure+.21*rimGrowth),rideMix);
                 dryMix+=.39*(1-dryMix)*t*t*ageFlag;
+                dryMix=lerp(dryMix*(1-.83*growthBed.y),.89,growthBed.z*(.31+.69*t));
                 float3 measured=GrassTint(t,dryMix);
                 color=lerp(color,measured*(.47+.42*t+.13*opening+.15*crownSeat),tuftMix);
                 // Allow standing fern blades to weather along the same
                 // fringe. Keep the native fern fans as the taller, brighter
                 // layer, with dark bronze and green beneath.
-                float3 fernColor=lerp(float3(.045,.086,.023),float3(.166,.236,.048),.66*t+.34*growth);
-                fernColor=lerp(fernColor,float3(.029,.068,.028)+float3(.073,.114,.012)*t,unfurled);
+                float3 fernColor=lerp(float3(.029,.069,.022),float3(.088,.158,.043),t);
                 float curlLight=saturate(.53*tuftCore+.43*cohort.z+.38*growth-.18*shade);
-                fernColor=lerp(fernColor,float3(.25,.36,.058),
-                    brake*t*curlLight*(1-.71*paper));
-                color=lerp(color,lerp(fernColor,spent*.62,dryLeaf),fern*.93);
+                fernColor=lerp(fernColor,float3(.19,.29,.059),folded*t*curlLight);
+                float bronze=smoothstep(.54,.87,.43*reachOut+.33*oldStand+.39*cohort.x-.28*wet);
+                color=lerp(color,lerp(fernColor,spent*.62,max(dryLeaf,bronze*t)),fern);
                 if(rosette)
                 {
                     float tip=saturate(.05+.65*t+.15*folded+.19*vane.w);
@@ -974,20 +995,22 @@ Shader "Crossing/ValleyBlades"
                 // surface and lie still in the lee, independent of gusts.
                 UNITY_BRANCH if(fallen)
                 {
-                    float spanM=.10+.15*stem.y;
+                    float spanM=.073+.119*stem.y+.042*drift;
                     float curl=4*t*(1-t);
                     float2 wing=float2(-axis.y,axis.x);
                     bladeWidth=spanM*(.18+.14*stem.z);
                     float2 leaf=spanM*t*axis+wing*(side*mantle*bladeWidth+
                         spanM*.13*curl*(stem.x-.5));
-                    float riseM=dot(leaf,rise)/stepM+.012+.003*t+
-                        curl*(.018+.015*stem.x)+.009*side*mantle*(stem.z-.5);
+                    // Include the same heel inset as the live stems. Rest
+                    // the far tip on the slope and lift only the fold.
+                    float riseM=dot(leaf,rise)/stepM+.012-.002*t+
+                        curl*(.012+.012*stem.x)+.009*side*mantle*(stem.z-.5);
                     delta=float3(leaf.x,riseM,leaf.y);
                     lengthM=spanM;
                     n=normalize(ground+float3(wing.x,0,wing.y)*(.26*side)
                             +float3(axis.x,0,axis.y)*(.31*(2*t-1)));
-                    color=lerp(float3(.056,.036,.017),float3(.235,.138,.048),
-                        saturate(.49*stem.y+.42*drift+.32*t-.32*wet));
+                    color=lerp(float3(.044,.028,.016),float3(.244,.135,.039),
+                        saturate(.57*cohort.x+.36*drift+.32*t-.35*wet));
                     color*=.64+.36*curl;
                 }
                 float organ=rosette ? 4 : spray ? 3 : (paired ? 2 : fern);
@@ -1037,9 +1060,9 @@ Shader "Crossing/ValleyBlades"
             {
                 float u=abs(across);
                 float side=step(0,across);
-                float pairs=clamp(11+8*lengthM+3*phase,13,24);
-                float arc=u*(.23+.32*phase+.43*t+.44*u);
-                float row=t*(pairs-4.6*(1-t))-arc+side*(.29+.15*phase);
+                float pairs=clamp(9+14*lengthM+4*phase,11,24);
+                float arc=u*(.10+.24*phase+.29*t+.32*u);
+                float row=t*(pairs-3.1*(1-t))-arc+side*(.24+.23*phase);
                 float pin=frac(row+.5)-.5;
                 float lobe=frac(floor(row+.5)*(.618+.095*phase)+phase+.43*side);
                 float opening=smoothstep(.092+.064*phase,.31+.12*phase,t);
@@ -1047,12 +1070,14 @@ Shader "Crossing/ValleyBlades"
                 float along=min(1.16,u/max(.018,reach));
                 // Curl the fine teeth toward each pinna's tip. Merge them
                 // before the teeth or the row spacing approach one pixel.
-                float spacing=(pairs-4.6+9.2*t)*alongPx;
+                float spacing=(pairs-3.1+6.2*t)*alongPx;
                 float teeth=5+2.8*lobe;
                 float fine=1-smoothstep(.16,.43,max(teeth*acrossPx,2*spacing));
                 float saw=abs(2*frac(teeth*along-.74*abs(pin)+.27*step(0,pin)) - 1);
                 float sinus=smoothstep(.22,.94,saw)*fine*saturate(6*along);
-                float span=(.38+.073*lobe)*(.56+.44*saturate(6*along))*(1-along*along);
+                // Keep light between overlapping leaves and a rounded
+                // shoulder on each pinna. Vary the spacing on each rank.
+                float span=(.26+.14*lobe)*(.69+.31*saturate(5*along))*(1-along*along*along);
                 float vein=1-smoothstep(.012,.059,abs(pin));
                 float edge=span*(1-.53*sinus)-abs(pin);
                 // At command distance several pairs share a pixel. Keep
@@ -1073,7 +1098,7 @@ Shader "Crossing/ValleyBlades"
                 float spine=1-smoothstep(.31*stalk,stalk,u);
                 float tissueEdge=(1-smoothstep(.012,.15,edge))*(1-spine)*resolved;
                 float leaf=.79+.33*lobe+.18*along+.13*vein-.18*sinus;
-                float tone=lerp(lerp(1.08-.24*trim,leaf,resolved),1.34,spine);
+                float tone=lerp(lerp(1.02-.24*trim,leaf,resolved),1.24,spine);
                 float fold=saturate(4*along)*clamp(pin*4,-1,1)*(.35+.21*lobe);
                 return float4(mask,tone,lerp(.37*trim,fold,resolved),tissueEdge);
             }

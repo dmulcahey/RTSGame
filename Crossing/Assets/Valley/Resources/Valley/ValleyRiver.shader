@@ -395,7 +395,8 @@ Shader "Crossing/ValleyRiver"
 
             float3 Refracted(float2 uv, float3 world, float depth, float pixel, float3 n, float3 v, float shadow, float daylight,
                              float light, float caustic, float sky, float3 sea, float2 inland, float2 basin, float3 banks,
-                             out float path, out float shorePath, out float shelfDepth, out float washPath, out float lee)
+                             out float path, out float shorePath, out float shelfDepth, out float washPath, out float lee,
+                             out float2 bedPoint)
             {
                 float bottom = LinearEyeDepth(SampleSceneDepth(uv), _ZBufferParams);
                 float thickness = max(0, bottom-depth);
@@ -409,9 +410,9 @@ Shader "Crossing/ValleyRiver"
                 float2 query;
                 float inclination = 1;
                 float3 bent = 0;
+                float projected = 0;
                 float wallDrop = 0;
                 float optical = 0;
-                float2 bedPlane = 0;
                 if (_Sheltered > .5)
                 {
                     // Project the air-to-water ray to the first bed estimate.
@@ -443,22 +444,17 @@ Shader "Crossing/ValleyRiver"
                     lee = wallWeight * downwind * (1-smoothstep(.28,1.42,washPath));
                     float weight = smoothstep(0,.10,entering) * smoothstep(.025,.25,shorePath);
                     float travel = shorePath * min(1.5,abs(incoming)/max(.10,entering));
-                    wallDrop = steep * weight * max(0,travel*inclination-drop);
+                    // A steep *bed* triangle is not a wall above the sounding.
+                    // Give extra path length only to a protruding receiver.
+                    // Adjacent triangles of the same shoal have different
+                    // derivatives even at an identical depth on their join.
+                    wallDrop = lerp(steep,wall,sea.x) * weight * max(0,travel*inclination-drop);
                     // The straight eye ray can clear a submerged bar and
                     // hit the deep channel behind it. Bound both the bend
                     // and absorption by the local sea sounding in that case.
                     // Keep closer hulls, steep faces and river paths intact.
                     float bedDrop = lerp(drop,min(drop,sea.z),sea.x);
                     optical = (bedDrop+wallDrop)/inclination;
-                    // On a grade the shorter vertical drop underestimates
-                    // extinction. Reuse the ray/plane hit for the return leg
-                    // only where the visible plane reaches the charted floor.
-                    // Allow centimetres of heave, then lose confidence over a
-                    // broken face, a hull or a neighbouring bed triangle.
-                    float miss = abs(shorePath*abs(incoming) - sea.z*abs(face.y));
-                    float bedFit = weight * (1-steep) * smoothstep(.06,.20,abs(incoming))
-                                  * smoothstep(.5,1.1,min(drop,sea.z)) * (1-smoothstep(.06,.24,miss));
-                    bedPlane = float2(min(travel,max(drop,sea.z)/inclination),bedFit);
                     float3 target = world + bent * min(6,optical);
                     float2 shift = ComputeNormalizedDeviceCoordinates(target, UNITY_MATRIX_VP) - uv;
                     float2 edge = min(uv,1-uv);
@@ -466,7 +462,8 @@ Shader "Crossing/ValleyRiver"
                     // consume most of the edge margin drags the last few
                     // rows of the bed into long vertical streaks.
                     float limit = min(_RefractionLimit,.20*min(edge.x,edge.y));
-                    query = uv + shift * (limit * rsqrt(dot(shift,shift)+limit*limit+1e-8));
+                    projected = limit * rsqrt(dot(shift,shift)+limit*limit+1e-8);
+                    query = uv + shift * projected;
                 }
                 else
                 {
@@ -498,15 +495,13 @@ Shader "Crossing/ValleyRiver"
                 {
                     query = uv;
                     through = bottom;
-                    bedPlane.y = 0;
-                }
-                else if (resolved < 1)
-                {
-                    offsetWeight = resolved;
-                    through = lerp(bottom,through,offsetWeight);
+                    projected = 0;
                 }
                 else if (_Sheltered > .5 && sea.x > 0 && through <= depth + 2*front)
                 {
+                    // An offset reaching a ledge must lose support before
+                    // the hard veto, even when the next texel remains wet.
+                    offsetWeight = resolved*lerp(1.0,smoothstep(front,1.63*front,through-depth),sea.x);
                     // Keep the foreground veto. Just inside its valid side,
                     // see whether the next opaque texel along the bend hits
                     // a nearer ledge. Never fetch colour from that next tap.
@@ -520,20 +515,22 @@ Shader "Crossing/ValleyRiver"
                             // cutoff. Blend only the two valid endpoints so
                             // an intermediate sample cannot cross a pile.
                             float support = (through - (depth + front)) / (through - nextDepth);
-                            offsetWeight = lerp(1,smoothstep(0,1,support),sea.x);
-                            through = lerp(bottom,through,offsetWeight);
+                            offsetWeight *= lerp(1.0,smoothstep(0.0,1.0,support),sea.x);
                         }
                     }
                 }
+                else offsetWeight = resolved;
+                through = lerp(bottom,through,offsetWeight);
                 path = clamp(through-depth,0,12);
                 if (_Sheltered > .5)
                 {
                     float reach = max(0,through-depth)*rayScale;
-                    // A bent ray can miss the keel and land on the seabed.
-                    // Do not light that remote sample with the centimetres
-                    // of water over the hull. Leave the actual contact and
-                    // foreground rejection at their measured depths.
-                    float behind = smoothstep(.12,.62,reach-shorePath);
+                    // The displaced receiver gives the return path on a
+                    // slope. Do not project the camera-facing bed triangle
+                    // across a ridge into the next one. Fade in the extra
+                    // distance only as the valid ray reaches deeper ground,
+                    // never beyond the sounded column or a closer hull.
+                    float behind = smoothstep(.035,.42,reach-shorePath);
                     float bedPath = min(sea.z/inclination,reach);
                     optical += sea.x * behind * max(0,bedPath-optical);
                     path = min(12,min(optical,reach));
@@ -545,6 +542,9 @@ Shader "Crossing/ValleyRiver"
                 // Blend to the public sounding over the same reach as the
                 // sea material so neither silt colour nor surf follows it.
                 shelfDepth = lerp(drop,sea.z,sea.x);
+                // Anchor the drowned bedding to the same bounded ray. An
+                // occlusion or viewport limit returns it to the direct bed.
+                bedPoint = world.xz + lerp(-v.xz*shorePath,bent.xz*min(path,6.0),projected*offsetWeight);
                 float3 bed = SampleSceneColor(query);
                 UNITY_BRANCH
                 if (offsetWeight < 1)
@@ -578,13 +578,9 @@ Shader "Crossing/ValleyRiver"
                     UNITY_BRANCH
                     if (sea.x > 0)
                     {
-                        // Keep the displaced receiver as an upper bound. A
-                        // foreground fallback retains its original path.
-                        float extra = max(0,min(12,min(bedPlane.x,(through-depth)*rayScale)) - path);
-                        float returnPath = path + bedPlane.y*offsetWeight*extra;
                         // Keep inland identity through the shallow apron.
                         // SeaBed clears the short optical path independently.
-                        float3 estuary = SeaBed(world, bent.xz, pixel, bed, returnPath, inclination,
+                        float3 estuary = SeaBed(world, bent.xz, pixel, bed, path, inclination,
                                                 min(sea.z,shelfDepth), sea.y, inland, basin, banks, shadow, daylight, caustic, light, sky);
                         result = lerp(result,estuary,sea.x);
                     }
@@ -621,7 +617,14 @@ Shader "Crossing/ValleyRiver"
                 float2 p = i.world.xz;
                 float2 uv = GetNormalizedScreenSpaceUV(i.clip);
                 float2 inland = InlandWater(i.channel.w);
-                float tidal = i.channel.w < 0 ? max(SeaMix(p),inland.x) : 0;
+                // The last river row shares the sea vertex tag. Carry its
+                // current and silt across that row, then disperse them with
+                // the same public mixing reach as ValleySea.EstuaryFlow.
+                // The southern outlet and closed pools retain their own flow.
+                float seaMix = SeaMix(p);
+                float inlet = i.channel.w < 0 ? smoothstep(-.38,-.06,(p.y-_Estuary.x)*_Estuary.y) : 0;
+                inland.x = max(inland.x,inlet*(1-seaMix));
+                float tidal = i.channel.w < 0 ? max(max(seaMix,inlet),inland.x) : 0;
                 float exposure = lerp(saturate(-1-i.channel.w),.14*(1-inland.y),inland.x);
                 float3 sea = float3(tidal,exposure,max(0,i.channel.x));
                 float4 bank = Waterline(i.uv);
@@ -665,14 +668,24 @@ Shader "Crossing/ValleyRiver"
                 float determinantXZ = dx.x*dz.y-dx.y*dz.x;
                 float area = abs(determinantXZ);
                 float2 deepening = float2(change.y,-change.x)*sign(determinantXZ)/max(area,1e-7);
+                // The public sounding is continuous, its per-face slope is
+                // not. Resolve a tidal facet only in the film where it sets
+                // the run-up. Beyond the toe the measured upwind fetch
+                // carries shelter across the triangulated chart. Keep the
+                // stream gradient for directional flow and bank impacts.
+                float gradeWeight = lerp(1-smoothstep(.12,.72,sea.z),1.0,inland.x);
                 float bankGrade = length(deepening);
                 float2 swellSlope = i.gradient;
                 float angularVariance = 0;
                 // Preserve the exact near-field grade, river waves and pools.
                 // A grazing ray through a narrow pixel still resolves the bank.
-                UNITY_BRANCH if (_Sheltered > .5 && i.channel.w < 0 && inland.x < .5 &&
+                UNITY_BRANCH if (_Sheltered > .5 && i.channel.w < 0 && inland.x < 1 &&
                                  sea.x > 0 && _Still < .5 && area > SeaNearSpan*SeaNearSpan)
-                    swellSlope = SeaViewSwell(p,i.gradient,sea,sqrt(area),pixel,angularVariance);
+                {
+                    float2 ocean = SeaViewSwell(p,i.gradient,sea,sqrt(area),pixel,angularVariance);
+                    swellSlope = lerp(ocean,i.gradient,inland.x);
+                    angularVariance *= 1-inland.x;
+                }
                 float2 slope = swellSlope + wake.gb;
                 float2 facets = 0;
                 float2 windWave = 0;
@@ -682,11 +695,19 @@ Shader "Crossing/ValleyRiver"
                 // water. Exposed facets and opposing flows keep moving.
                 // Reeds and mud occupy the slack side of a measured shelf.
                 float2 outflow = deepening * rsqrt(.016+dot(deepening,deepening));
-                float exposureWind = dot(outflow,_Estuary.zw);
-                float slack = smoothstep(.04,.69,.58*i.silt-.24*exposureWind
+                float exposureWind = lerp(2*sea.y-1,dot(outflow,_Estuary.zw),gradeWeight);
+                // At command scale interpolate the fine sediment by its
+                // shared world coordinates instead of the coarse mesh
+                // diagonals. Distant water keeps the vertex approximation.
+                float silt = i.silt;
+                float localBed = sea.x*(1-_Still)*(1-smoothstep(2.75,4.72,sea.z))
+                               * (1-smoothstep(.13,.42,pixel));
+                UNITY_BRANCH if (localBed > 0 && _Sheltered > .5)
+                    silt = lerp(silt,SiltTongue(p),localBed);
+                float slack = smoothstep(.04,.69,.58*silt-.24*exposureWind
                               +.25-.13*windBias-.23*basin.y);
                 float shallow = sea.x*(1-_Still)*(1-smoothstep(.46,2.65,sea.z))
-                              * (1-smoothstep(.28,.81,bankGrade))*(1-smoothstep(.23,.71,pixel));
+                              * (1-gradeWeight*smoothstep(.28,.81,bankGrade))*(1-smoothstep(.23,.71,pixel));
                 // Use the real sounding to localize the exposed face,
                 // clear chute and backwater. Pools have no current, but a
                 // wind can cross their surface and meet the opposite bank.
@@ -694,12 +715,12 @@ Shader "Crossing/ValleyRiver"
                 float nearBed = sea.x*(1-_Still)*(1-smoothstep(1.63,3.07,sea.z))
                               * (1-smoothstep(.17,.58,pixel));
                 UNITY_BRANCH if (nearBed>0 && _Sheltered>.5)
-                    banks = nearBed*MarshSorting(p,i.silt,windBias);
+                    banks = nearBed*MarshSorting(p,silt,windBias);
                 // A sheltered patch extends beyond its emergent stems.
                 // Let the lee follow the public sounding and the broad
                 // deposited lobe through the mouth. A cross-current or
                 // exposed gravel tongue breaks the slick back into waves.
-                float shelter = smoothstep(.13,.83,.53+.51*i.silt-.37*basin.y-.31*sea.y
+                float shelter = smoothstep(.13,.83,.53+.51*silt-.37*basin.y-.31*sea.y
                                           +.16*inland.y-.13*windBias);
                 float slick = shelter*sea.x*(1-_Still)*(1-smoothstep(.57,3.45,sea.z));
                 float calm = max(slick*(1-.56*banks.y),
@@ -860,8 +881,15 @@ Shader "Crossing/ValleyRiver"
                                            + dot(n.xz,sun.direction.xz)*.89);
                 float path, shorePath, shelfDepth, washPath, lee;
                 float daylight = lerp(1, saturate(dot(sun.color,float3(.25,.50,.25))), _Sheltered);
-                float3 water = Refracted(uv,i.world,i.depth,pixel,n,v,shadow*daylight,daylight,irradiance,caustic,
-                                         DeckLight(i.world,n),sea,inland,basin,banks,path,shorePath,shelfDepth,washPath,lee);
+                // A shelf is seen through the same wind packets as its
+                // reflection. Resolve their bend over a clear shallow bed.
+                // The contact, foreground veto and viewport bound are shared.
+                float lens = sea.x*(1-_Still)*smoothstep(.08,.87,sea.z)*(1-smoothstep(3.1,6.2,sea.z));
+                float2 tiltBed = lens*(.47*windWave+.31*facets);
+                float3 throughFilm = normalize(n - n.y*float3(tiltBed.x,0,tiltBed.y));
+                float2 bedPoint;
+                float3 water = Refracted(uv,i.world,i.depth,pixel,throughFilm,v,shadow*daylight,daylight,irradiance,caustic,
+                                         DeckLight(i.world,n),sea,inland,basin,banks,path,shorePath,shelfDepth,washPath,lee,bedPoint);
                 float channel = smoothstep(.28,.72,swirl.b*.58 + rafts.b*.42);
                 float trail = pow(saturate(wake.a),.71);
                 // Separate floating bubbles from submerged milkiness.
@@ -958,9 +986,9 @@ Shader "Crossing/ValleyRiver"
                         float depthHere = min(sea.z,shorePath*vertical);
                         float face = smoothstep(.036,.53,sea.z-washPath*vertical);
                         float wet = sea.x*(1-_Still);
-                        float head = smoothstep(.06,.81,exposureWind)*smoothstep(.035,.32,bankGrade);
+                        float head = smoothstep(.06,.81,exposureWind)*lerp(1.0,smoothstep(.035,.32,bankGrade),gradeWeight);
                         float surgePower = saturate(.16+.49*head+.51*face+.23*sea.y);
-                        float bankRun = min(washPath,sea.z/clamp(bankGrade,.16,1));
+                        float bankRun = min(washPath,sea.z/lerp(1.0,clamp(bankGrade,.16,1.0),gradeWeight));
                         float contactFade = 1-smoothstep(.16,.64,pixel);
 
                         // Sort the apron into long, washed tongues of
@@ -972,10 +1000,16 @@ Shader "Crossing/ValleyRiver"
                         float scour = .5;
                         float gravel = .5;
                         float grooves = 0;
+                        float cleft = 0;
+                        float ledge = 0;
+                        // Continue the surveyed strike below the wash. An
+                        // intervening hull shortens the column but does not
+                        // carry the submerged joints up onto its sides.
+                        float slab = localBed*smoothstep(.13,.52,column)*(1-smoothstep(.14,.71,sea.z-depthHere));
                         float marsh = wet*contactFade*(1-smoothstep(.72,2.76,sea.z))
-                                    * (1-smoothstep(.48,.86,bankGrade));
+                                    * (1-gradeWeight*smoothstep(.48,.86,bankGrade));
                         float2 bar = _BedrockFrame.xy, cut = float2(-bar.y,bar.x);
-                        UNITY_BRANCH if (depthHere < 3.64 && contactFade > 0 && wet > 0)
+                        UNITY_BRANCH if ((depthHere < 3.64 || slab > 0) && contactFade > 0 && wet > 0)
                         {
                             const float2 scale = float2(.013,.057);
                             float3 grit = SAMPLE_TEXTURE2D_GRAD(_Detail,sampler_Detail,
@@ -985,17 +1019,31 @@ Shader "Crossing/ValleyRiver"
                             // Fractures in the public bed divert the inner
                             // arm of the fan back towards the main current.
                             float exposed = smoothstep(.29,.72,grit.b+.29*(grit.r-.5)-.17*(grit.g-.5)
-                                                     -.19*i.silt+.09*exposureWind+.13*banks.x);
+                                                     -.19*silt+.09*exposureWind+.13*banks.x);
                             scour = lerp(.5,exposed,contactFade*(1-smoothstep(2.4,3.64,depthHere)));
+                            UNITY_BRANCH if (slab > 0)
+                            {
+                                // Drowned courses about 1.1 m along strike
+                                // and 44 cm across it. Long seams split into
+                                // plates only on the scoured side of each bar.
+                                const float2 course = float2(.016,.041);
+                                float2 frame = float2(dot(bedPoint,bar),-dot(bedPoint,cut)) + _BedrockFrame.zw;
+                                float4 slate = SAMPLE_TEXTURE2D_GRAD(_Detail,sampler_Detail,
+                                    (frame+.36*(grit.rg-.5))*course,
+                                    float2(dot(dx,bar),-dot(dx,cut))*course,
+                                    float2(dot(dz,bar),-dot(dz,cut))*course);
+                                float raised = .58*slate.b+.42*grit.b+.29*(slate.r-slate.g);
+                                ledge = smoothstep(.38,.61,raised+.11*exposed-.065*silt);
+                                cleft = slate.a*(1-smoothstep(.037,.20,pixel));
+                            }
                             UNITY_BRANCH if (marsh > 0)
                             {
                                 // The 56-cell seam channel gives submerged
                                 // cobbles 14–27 cm across. Fade the small
                                 // shadow slits before they alias in motion.
                                 const float2 grain = float2(.067,.126);
-                                float2 toe = p-v.xz*(AirToWater*min(path,1.19*column));
                                 float4 fleck = SAMPLE_TEXTURE2D_GRAD(_Detail,sampler_Detail,
-                                    float2(dot(toe,cut),dot(toe,bar))*grain+.069*(grit.rg-.5),
+                                    float2(dot(bedPoint,cut),dot(bedPoint,bar))*grain+.069*(grit.rg-.5),
                                     float2(dot(dx,cut),dot(dx,bar))*grain,
                                     float2(dot(dz,cut),dot(dz,bar))*grain);
                                 gravel = smoothstep(.31,.69,.71*fleck.b+.29*grit.b+.21*(fleck.r-fleck.g));
@@ -1020,13 +1068,21 @@ Shader "Crossing/ValleyRiver"
                         float3 vein = lerp(float3(.017,.097,.111),float3(.043,.234,.196),scour);
                         float3 pocket = lerp(float3(.021,.078,.065),float3(.109,.126,.069),gravel);
                         float3 tint = lerp(vein,pocket,fines);
-                        float suspended = wet*contactFade*shoalBand*suspension*(1-.87*face);
+                        float suspended = wet*contactFade*shoalBand*suspension*(1-.87*face)*(1-.66*slab*ledge);
                         water = lerp(water,tint*beam,suspended);
                         float deep = smoothstep(.79,3.45,column);
-                        float cutWater = smoothstep(.18,.83,.5-.28*i.silt+.25*scour-.14*basin.x);
+                        float cutWater = smoothstep(.18,.83,.5-.28*silt+.25*scour-.14*basin.x);
                         float3 trough = lerp(float3(.008,.048,.057),float3(.004,.059,.099),cutWater);
                         float loss = wet*deep*(.24+.40*cutWater)*(.73+.27*inland.x)*(1-.52*banks.x);
                         water = lerp(water,trough*daylight*(.49+.51*shadow),loss);
+                        // The flooded fissures lose light between the
+                        // green slate faces. The rock keeps its actual
+                        // shading. A moving caustic lights the raised lip.
+                        float crowns = ledge*(1-.91*cleft);
+                        float3 deposit = lerp(float3(.34,.56,.57),float3(1.46,1.29,.89),crowns);
+                        water *= lerp(float3(1,1,1),deposit*(1-.44*cleft),slab);
+                        water += float3(.081,.092,.044)*slab*crowns*caustic*shadow*daylight
+                               * RidgeClearAir()*(1-.77*fines);
 
                         // Run-up and the broken returning curl use the same
                         // moving packet as the short waves. At a vertical
@@ -1062,7 +1118,17 @@ Shader "Crossing/ValleyRiver"
                         float drift = smoothstep(.37,.65,.26*rafts.b+.35*silk.b+.39*swirl.b);
                         float beads = drift*(.54*rolled+.43*lip*laceTip)*(.24+.76*flash);
                         float wavelet = windFroth*beads*(.46+.54*(1-inland.y));
-                        foam += (1-foam)*saturate(washBack+wavelet);
+                        // A short returning sheet fans out beyond the
+                        // attached wash. Resolve its broken rim on exposed
+                        // shelves only. No rolling swell on the inland pool.
+                        float sprayRun = (.44+.78*front+.52*scour)*(.58+.65*surgePower);
+                        float returnTip = abs(bankRun-sprayRun*(.63+.58*meander.b));
+                        float rimWidth = .09+.23*patches;
+                        float sheet = (1-smoothstep(.02,rimWidth,returnTip))
+                                    * smoothstep(.11,.35,bankRun)*release;
+                        float storm = thrown*(1-inland.x)*(1-.84*calm)*front;
+                        float recede = sheet*storm*smoothstep(.25,.69,.39*rafts.b+.31*fine.w+.30*silk.a);
+                        foam += (1-foam)*saturate(washBack+wavelet+.87*recede);
                         // A thin meniscus on visible stone and culms, broken
                         // by the finer ripples. No surf line around a still pond.
                         float seam = 1-smoothstep(.012,.076+.137*gravel,bankRun);
@@ -1074,9 +1140,10 @@ Shader "Crossing/ValleyRiver"
                         float rim = wet*contactFade*(1-smoothstep(.018,.17+.19*gravel,bankRun));
                         float poolFoot = rim*saturate(.24*face+.28*slick+.18*fines);
                         water *= 1-wet*contactFade*lip*(.14+.29*face+.13*(1-scour));
-                        water *= (1-.34*skin)*(1-poolFoot);
+                        float foot = wet*contactFade*(1-smoothstep(.031,.29+.31*scour,bankRun));
+                        water *= (1-.34*skin)*(1-poolFoot)*(1-foot*(.23+.31*face));
                         water += float3(.194,.236,.188)*skin*returnLight*daylight*(.26+.74*shadow);
-                        water += float3(.038,.121,.117)*washBack*daylight*(.19+.81*shadow);
+                        water += float3(.038,.121,.117)*(washBack+recede)*daylight*(.19+.81*shadow);
                         // Only the short wind field dies in the lee. Keep
                         // the measured current, wakes and rain independent.
                         float2 ripple = 1.67*facets*sea.x*(1-smoothstep(.32,.8,footprint))
@@ -1093,7 +1160,7 @@ Shader "Crossing/ValleyRiver"
                         float rippleBand = marsh*stillGap*(1-.92*calm)*(1+.72*banks.y);
                         ripple *= lerp(1,.24+stillGap*(.57+trains*(1.17+.42*windBias)),marsh);
                         ripple *= (1-.84*calm)*(1+.52*banks.y);
-                        ripple += rippleBand*(.18+.33*trains)*rill;
+                        ripple += gradeWeight*rippleBand*(.18+.33*trains)*rill;
                         ripple *= (1-.8*lee)*(1-_Still);
                         ripple *= rsqrt(1+3.45*dot(ripple,ripple));
                         // Wind steers the narrow solar return. Short rings

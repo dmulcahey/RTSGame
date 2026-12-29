@@ -81,10 +81,15 @@ namespace Crossing
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 // Keep the home apron visible without revealing a second job.
-                int fog=GridField("fog");
+                int fog=GridField("fog"),phase=GridField("weatherTicks"),night=GridField("nightSight");
+                int interval=RidgeConfig.Setting(phase).Step;
                 var cfg=Preset((GridField("Worker.ticks"),30),(GridField("startingWorkers"),SlotCount),
-                    (GridField("startingGuards"),0),(GridField("alloyFronts"),2),(GridField("sightPercent"),50),(fog,1));
+                    (GridField("startingGuards"),0),(GridField("alloyFronts"),2),(GridField("sightPercent"),50),(fog,1),
+                    (night,RidgeConfig.Setting(night).Min));
                 var d=SupplyMatch(cfg,RidgeMap.Reference);
+                // Keep clear daylight through the opening, then use a legal
+                // phase edit to reach night without any new orders or units.
+                Advance(d,2*interval);
                 var initial=d.View(seat);
                 int home=Own(d,seat,Hull.Base).Id, node=HomeNode(initial.HomePad);
                 var starters=initial.Units.Where(a=>a.Seat==seat && a.Kind==Hull.Worker).Select(a=>a.Id).ToArray();
@@ -135,9 +140,27 @@ namespace Crossing
                 Order(d,seat,Maneuver.Duty,left,(int)Duty.Alloy);
                 d.Step();
                 Require(Get(left).NodeId==closer,$"Seat {seat} ignored nearer seam {closer} in favor of {Get(left).NodeId}");
+                // A dated survey can outlive sight of the deposit. The work
+                // face is nearer than the seam centre and can still be lit.
+                // Prove the actual destination goes dark before requiring a stop.
+                var hand=Get(left);
+                int tx=hand.TargetX,ty=hand.TargetY;
+                var exposed=d.View(seat);
+                Require(exposed.Observed(closer) && RidgeVision.Current(exposed,tx,ty),
+                    "Dispatch lacked current sight of the supply route");
                 Adjust(d,fog,1);
+                var day=d.View(seat);
+                bool daySight=RidgeVision.Current(day,tx,ty);
+                Adjust(d,phase,interval);
+                var hidden=d.View(seat);
+                Require(RidgeTactics.Light(hidden.Config,d.Tick)==hidden.Config.NightSight,"Expected night");
+                Require(hidden.KnownSeam(closer) && !hidden.Observed(closer) &&
+                    hidden.Remaining[closer]==exposed.Remaining[closer] &&
+                    hidden.SurveyTick(closer)==exposed.SurveyTick(closer) && !RidgeVision.Current(hidden,tx,ty),
+                    "A dated survey must not supply live sight of the pickup");
                 Until(d,Duel.Rate,()=>Get(left).NodeId<0 && Get(left).Standby==Standby.Unsafe,
                     "Lost visibility of a queued trip but kept following it");
+                Console.WriteLine($"PASS seat {seat} survey {hidden.SurveyTick(closer)}, pickup sight by day {daySight}, hidden by night, stopped at {d.Tick}");
                 foreach(int id in starters.Append(reserve)) Order(d,seat,Maneuver.Stop,id);
                 Adjust(d,fog,0);
                 Advance(d,2*Duel.Rate);

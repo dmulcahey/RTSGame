@@ -41,6 +41,7 @@ DEFAULTS = {"ReportPolicy": "Crossing/Assets/Link/ReportChanges.cs",
             "RidgeFormation": "Crossing/Assets/Core/RidgeFormation.cs"}
 STAGE = "Crossing/Assets/Client/StageSmoke.cs"
 SCENARIO = "Crossing/Tools/scenario.sh"
+MENU_TICKS = 541
 MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Core/RidgeShelf.cs", "Crossing/Assets/Core/RidgeConfig.cs",
                "Crossing/Assets/Core/RidgeBridgeAnchors.cs", "Crossing/Assets/Core/RidgeCauseways.cs",
@@ -52,6 +53,9 @@ MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Client/DuelDesk.cs", "Crossing/Assets/Client/RidgeDesk.cs",
                "Crossing/Assets/Client/RidgeIssue.cs", "Crossing/Assets/Client/RidgeSelection.cs",
                "Crossing/Assets/Client/RidgeOrders.cs", "Crossing/Assets/Client/RidgeLibrary.cs",
+               "Crossing/Assets/Client/RidgeAdmin.cs", "Crossing/Assets/Client/RidgeReceipts.cs",
+               "Crossing/Assets/Core/RidgeParticipants.cs", "Crossing/Assets/Core/RidgeTraining.cs",
+               "Crossing/Assets/Link/DuelLink.cs", "Crossing/Assets/Link/DuelOrders.cs", "Crossing/Server/HostLibrary.cs",
                "Crossing/Assets/Link/DuelSession.cs", "Crossing/Server/DuelHost.cs", "Crossing/Server/HostRecordings.cs",
                "Crossing/Assets/Client/RidgeBoardMenu.cs", "Crossing/Assets/Client/RidgeSpectator.cs",
                "Crossing/Tests/ScenarioFiles.cs", "Crossing/Tests/ScenarioCommand.cs",
@@ -230,7 +234,8 @@ def fresh_survey(project):
                 patrolGeometry=geometry, localDefaults=defaults, **survey_bounds(layout, source(FRONTIER), source(COAST)))
 
 
-def menu_result(text, draws=None, *, project=None, solo=False):
+def menu_result(text, draws=None, *, project=None, solo=False, host=False):
+    require(not host or (not solo and draws is None), "Host needs a fresh roll")
     mode = graphics(text)
     def one(pattern):
         prefix = pattern.partition("=")[0] + "="
@@ -240,14 +245,15 @@ def menu_result(text, draws=None, *, project=None, solo=False):
         return match.groups()
     lines = [line for line in text.splitlines() if line.startswith("Stage ")]
     expected = fresh_survey(project or ROOT)
-    if solo:
+    if solo or host:
+        route = "host" if host else "solo"
         entropy, repeat, board, stamp, survey, width, height, rules = one(
-            r"Stage solo draw=(-?\d+) repeated=(True|False) board=([A-F0-9]{8}) stamp=([A-F0-9]{16}) v=(\d+) "
+            "Stage " + route + r" draw=(-?\d+) repeated=(True|False) board=([A-F0-9]{8}) stamp=([A-F0-9]{16}) v=(\d+) "
             r"width=(\d+) height=(\d+) seat=0 rules=([A-F0-9]{8})")
         require((repeat == "True") == (draws is not None) and
                 (draws is None or list(draws) == [int(entropy)]) and -(2**31) <= int(entropy) < 2**31 and
                 (int(survey), int(width), int(height)) == (expected["version"], expected["width"], expected["height"]),
-                "Unexpected Solo roll or dimensions")
+                f"Unexpected {route} roll or dimensions")
     else:
         entropy, repeat, board, stamp, survey, width, height, relief, rules, sky, quality = one(
             r"Stage menu draws=(-?\d+,-?\d+) repeated=(True|False) board=([A-F0-9]{8}) stamp=([A-F0-9]{16}) v=(\d+) "
@@ -273,6 +279,22 @@ def menu_result(text, draws=None, *, project=None, solo=False):
     defaults = settings_map(catalogue)
     require(standard == rules and int(speed) == expected["guardSpeedMmPerSecond"] and defaults == expected["localDefaults"],
             "Wrong menu rules, speed or defaults")
+    if host:
+        guest_stamp, guest_rules, issued, paid, alloy, reserved, guest_tick, tick, applied, digest = one(
+            r"Stage host guest=1 stamp=([A-F0-9]{16}) rules=([A-F0-9]{8}) "
+            r"loopback=True private=True ready=True pause=refused issued=(\d+) paid=(\d+) alloy=([1-9]\d*) "
+            r"reserved=([1-9]\d*) guestTick=(\d+) tick=(\d+) applied=(\d+) "
+            r"replay=([A-F0-9]{64}) retired=1 lobby=True")
+        require((guest_stamp, guest_rules) == (stamp, rules) and
+                0 < int(issued) <= int(paid) < int(guest_tick) <= int(tick) and int(applied) == 5 and
+                "Input System module state changed to: Shutdown." in text.split("Stage host guest=", 1)[1],
+                "Missing paired agreement, orders, progress or shutdown")
+        return dict(host=True, draws=[int(entropy)], repeated=False, board=board, surveyStamp=stamp,
+                    survey=int(survey), width=int(width), height=int(height), rules=rules, localDefaults=defaults,
+                    loopback=True, seats=[0, 1], private=True, ready=True, pause="refused",
+                    issued=int(issued), paid=int(paid), alloy=int(alloy), reserved=int(reserved), guestTick=int(guest_tick),
+                    tick=int(tick), applied=int(applied), replay=digest, lobby=True, graphics=mode,
+                    display=feature_evidence.display(text, scope="offscreen"))
     if solo:
         worker, x, y, tx, ty, issued, accepted, moved, mx, my, tick, applied, digest = one(
             r"Stage solo worker=([1-9]\d*) at=(-?\d+),(-?\d+) target=(-?\d+),(-?\d+) "
@@ -332,7 +354,7 @@ def menu_result(text, draws=None, *, project=None, solo=False):
     frames, tick, applied, digest = one(
         r"Stage menu complete frames=(\d+) tick=(\d+) applied=(\d+) replay=([A-F0-9]{64}) lobby=True")
     require("Input System module state changed to: Shutdown." in text.split("Stage menu complete", 1)[1]
-            and int(frames) == int(tick) == 541 and int(applied)>0, "Incomplete live menu sequence")
+            and int(frames) == int(tick) == MENU_TICKS and int(applied)>0, "Incomplete live menu sequence")
     require(floor == litter == ballast == loam == track == "True",
             f"Ordinary presentation fallback: floor={floor} litter={litter} ballast={ballast} loam={loam} track={track}")
     return dict(draws=list(map(int, entropy.split(","))), repeated=draws is not None, board=board, surveyStamp=stamp,
@@ -388,7 +410,9 @@ def menu_settings(path, result):
 def menu_files(folder, result):
     from PIL import Image
     settings = menu_settings(folder / "settings.txt", result)
-    if result.get("solo"):
+    if result.get("host"):
+        names, files = ("host-start.png",), ("host.rcm",)
+    elif result.get("solo"):
         names, files = ("solo-start.png", "solo-moved.png"), ("solo.rcm",)
     else:
         with (folder / "frames.csv").open() as rows:
@@ -404,7 +428,7 @@ def menu_files(folder, result):
             require(image.size == (1920, 1080) and image.mode == "RGB" and
                     any(b>a for a, b in image.getextrema()), f"Invalid frame {path.name}")
         images[path.name] = sha(path)
-    require(len(set(images.values())) > 1, "Static menu sequence")
+    require(result.get("host") or len(set(images.values())) > 1, "Static menu sequence")
     return {**images, "settings.txt": settings, **{name: sha(folder/name) for name in files}}
 
 
@@ -413,9 +437,16 @@ def verify_menu_recording(project, path, report):
     # relabelled menu log or inherited terrain flag cannot establish identity.
     require(path.is_file() and path.resolve() == path, "Missing or linked menu recording")
     solo = report["result"].get("solo", False)
-    digest = report["evidence"]["solo.rcm" if solo else "menu.rcm"]
+    host = report["result"].get("host", False)
+    digest = report["evidence"]["host.rcm" if host else "solo.rcm" if solo else "menu.rcm"]
     require(sha(path) == digest, "Changed menu recording")
-    raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project)
+    # Only a bounded opening can share the managed verification class. The
+    # decoder below must still prove its actual length and final fingerprint.
+    env = os.environ.copy()
+    env.pop("CROSSING_MENU_REPLAY_SHA256", None)
+    if 0 < report["result"]["tick"] <= MENU_TICKS:
+        env["CROSSING_MENU_REPLAY_SHA256"] = digest
+    raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project, env=env)
     replay = json.loads(raw, object_pairs_hook=unique)
     require(sha(path) == digest and isinstance(replay, dict), "Invalid or changed menu recording")
     result = report["result"]
@@ -423,9 +454,12 @@ def verify_menu_recording(project, path, report):
     require(result["survey"] == expected["version"] and
             all(result.get(key) == expected[key] for key in ("width", "height", "localDefaults")),
             "Changed fresh survey contract")
-    # Solo transports the validated blueprint to its host. The authored
-    # draw belongs to the client. Bind the host replay by full survey identity.
-    seed = None if solo else result["draws"][0] & 0x7fffffff
+    # Solo and Host transport the validated blueprint to the helper. The
+    # draw belongs to the client. Bind their replays by full survey identity.
+    seed = None if solo or host else result["draws"][0] & 0x7fffffff
+    if host:
+        require(not solo and type(replay.get("SeatCount")) is int and replay["SeatCount"] == 2,
+                "Wrong hosted roster")
     for key, value in dict(BoardVersion=expected["version"], layoutVersion=expected["version"],
                            BoardCode=result["board"], SurveyStamp=result["surveyStamp"], Seed=seed,
                            guardSpeedMmPerSecond=expected["guardSpeedMmPerSecond"],
@@ -438,12 +472,12 @@ def verify_menu_recording(project, path, report):
     return dict(**expected, verifiedRecordingSHA256=digest)
 
 
-def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False, solo=False):
+def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False, solo=False, host=False):
     project = release.private(project or ROOT)
-    if not (menu or solo):
+    if not (menu or solo or host):
         return run_player(out, expected, wait, menu, draws, project, installed)
     # Retain the workspace through both admissions. Release the player
-    # before the scenario launcher reserves its own managed and native slots.
+    # before the scenario launcher prepares and verifies the recording.
     with isolation.producer("stage-menu", project) as owner, workspace.lease(project, None, read_only=True) as seal:
         source = sha(project / workspace.SEAL)
         def verify_inputs():
@@ -455,10 +489,11 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
                         f"Changed sealed menu input: {key}")
         verify_inputs()
         fresh_survey(project)  # Refuse an obsolete roll or profile before player admission.
-        report = run_player(out, expected, wait, menu, draws, project, installed, solo=solo)
+        report = run_player(out, expected, wait, menu, draws, project, installed, solo=solo, host=host)
         verify_inputs()
-        require(report["result"].get("solo", False) is solo, "Wrong Stage route")
-        name = "solo" if solo else "menu"
+        require(report["result"].get("solo", False) is solo and report["result"].get("host", False) is host,
+                "Wrong Stage route")
+        name = "host" if host else "solo" if solo else "menu"
         report["freshSurvey"] = verify_menu_recording(project, out/name/(name+".rcm"), report)
         verify_inputs()
         report["freshSurvey"]["sourceSealSHA256"] = source
@@ -466,7 +501,8 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
         return report
 
 
-def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False):
+def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False, host=False):
+    require(not host or (not menu and not solo and draws is None and not installed), "Host needs a fresh Stage profile")
     require(not solo or (not menu and (draws is None or len(draws) == 1) and not installed), "Solo needs a fresh Stage profile")
     app = (Path.home() / "Library/Application Support/The Crossing/Current" if installed else
            project / "Crossing/Builds/Stage") / release.APP
@@ -483,7 +519,7 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         controls(data, root, bindings)
         # Refuse pre-smoke builds before running their unrelated batch entry point.
         metadata = data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
-        entry = b"\0StageSolo\0" if solo else b"\0StageMenu\0" if menu else b"\0StageMatch\0"
+        entry = b"\0StageHost\0" if host else b"\0StageSolo\0" if solo else b"\0StageMenu\0" if menu else b"\0StageMatch\0"
         require(entry in metadata.read_bytes(), "Rebuild Stage with the requested smoke entry point")
         home = root / "home"
         home.mkdir(mode=0o700)
@@ -495,7 +531,9 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         command = [data / release.PLAYER, "-batchmode", "-force-metal", *MODES["native"][0],
                    "-noaudio", "-crossing-stage-smoke",
                    "-logFile", log, "-job-worker-count", os.environ["MERIDIAN_JOB_WORKERS"]]
-        if solo:
+        if host:
+            command.append("-crossing-stage-host")
+        elif solo:
             command.append("-crossing-stage-solo")
         elif menu:
             command.append("-crossing-stage-menu")
@@ -503,14 +541,14 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
             env["CROSSING_STAGE_DRAWS"] = ",".join(map(str, draws))
         try:
             with (out / "process.log").open("xb") as output:
-                isolation.command(command, cwd=root, env=env, timeout=180 if menu or solo else 240, stdout=output, stderr=subprocess.STDOUT, check=True)
+                isolation.command(command, cwd=root, env=env, timeout=180 if menu or solo or host else 240, stdout=output, stderr=subprocess.STDOUT, check=True)
         finally:
-            folder = out / ("solo" if solo else "menu")
-            if (menu or solo) and (home / "Stage").is_dir():
+            folder = out / ("host" if host else "solo" if solo else "menu")
+            if (menu or solo or host) and (home / "Stage").is_dir():
                 shutil.copytree(home / "Stage", folder, symlinks=True, ignore=shutil.ignore_patterns("RidgeMatches"))
-        if menu or solo:
+        if menu or solo or host:
             verify()
-            result = menu_result(log.read_text(errors="replace"), draws, project=project, solo=solo)
+            result = menu_result(log.read_text(errors="replace"), draws, project=project, solo=solo, host=host)
             return dict(version=1, signed=expected, result=result, installed=installed,
                         evidence=menu_files(folder, result), logSHA256=sha(log), harnessSHA256=sha(Path(__file__)))
         result = results(log.read_text(errors="replace"))
@@ -527,6 +565,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--wait", type=int, default=600)
     route = parser.add_mutually_exclusive_group()
+    route.add_argument("--host", action="store_true", help="Host a fresh 1v1 on This Mac only with a private loopback guest")
     route.add_argument("--solo", action="store_true", help="Deploy in a fresh Skirmish and verify a worker command")
     route.add_argument("--menu", action="store_true", help="Exercise the ordinary Watch AI vs AI lobby action")
     parser.add_argument("--draws", nargs="+", type=int, help="Repeat a prior Solo map roll or both Watch draws")
@@ -543,7 +582,7 @@ def main():
     release.private(args.out.parent)
     args.out.mkdir(mode=0o700)
     report = exercise(release.private(args.out), expected, args.wait, menu=args.menu, draws=args.draws,
-                      project=args.project, installed=args.installed, solo=args.solo)
+                      project=args.project, installed=args.installed, solo=args.solo, host=args.host)
     with (args.out / "receipt.json").open("x") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     print("PASS ordinary signed Stage", args.out / "receipt.json")

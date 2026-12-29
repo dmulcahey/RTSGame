@@ -1497,6 +1497,19 @@ namespace Crossing
             int edge = Gap(u, v) + 3;
             if (Math.Max(Math.Abs(u.X - v.X), Math.Abs(u.Y - v.Y)) <= edge ||
                 Math.Max(Math.Abs(u.TargetX - v.X), Math.Abs(u.TargetY - v.Y)) <= edge) return false;
+            // A hauler service stop is shorter than many corner previews.
+            // Replanning for each end of the shuttle can send the same
+            // builder around a parked row indefinitely. Use only our own
+            // active job and defer until contact is possible. Live sweeps
+            // and stalled-route recovery still enforce the physical gap.
+            if (v.Seat==u.Seat && v.Kind==Hull.Worker && v.NodeId>=0 &&
+                !v.RouteHeld && !(v.Path?.Count>0))
+            {
+                int dwell=v.State==Work.Gather ? (v.WorkTicks>0 ? v.WorkTicks : Config.GatherTicks) :
+                    v.State==Work.Return && v.Receiver>0 && !ColdShop(v.Seat) ? 1 : 0;
+                double reach=edge+(double)u.Speed*dwell/Rate;
+                if (dwell>0 && Distance2(u,v.MapX,v.MapY)>reach*reach) return false;
+            }
             return Detour(u);
         }
 

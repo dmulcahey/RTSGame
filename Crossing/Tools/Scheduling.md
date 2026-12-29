@@ -10,6 +10,7 @@ Use the normal entry point. The launcher reserves capacity only during the relev
 | --- | --- |
 | Lightweight checks | `check.sh` controls |
 | Managed compilation | `check.sh preflight` or `host.sh` |
+| Short menu replay | A bounded opening replay holds one managed reservation and its build lock through preparation and plain `verify`. The launcher rechecks the digest, full host counters and pressure before playback. Other scenario runs keep their native reservation. |
 | Headless simulation | `scenario.sh` or the native suite |
 | Unity Editor | `editor.sh` in a disposable project |
 | Functional player | `run-comparison.sh --watch --replay` or a [staged workload](Watch.md#live-cycles) shorter than 60 ticks without timing or GPU clock tracing |

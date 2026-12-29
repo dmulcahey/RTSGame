@@ -1321,7 +1321,7 @@ namespace Crossing
                 // survey axis and NW-SE triangle diagonal before submission.
                 // The two charts use opposite half-pitch origins. Both lie
                 // on this half-pitch lattice in world metres.
-                private void SeatReturn(ref Vector3 a,ref Vector3 b)
+                internal static void SeatReturn(RidgeMap map,ref Vector3 a,ref Vector3 b)
                 {
                     if(a.y<=Water && b.y<=Water)return;
                     const float pitch=RidgeMap.ReliefPitch*.0005f;
@@ -1350,15 +1350,15 @@ namespace Crossing
                         for(;at<high;at+=pitch)
                         {
                             var q=a+ray*((at-x)/(y-x));
-                            float support=ground(q);
+                            float support=SurveyGrade(map,q);
                             // At a chart seam the two interpolation grids
                             // can land on different half pitches. A sample
                             // on the line belongs to just one side. Test the
                             // next survey millimetre on the other side too.
                             if(axis==1 && Mathf.RoundToInt(at*1000)==map.MainY-map.ShelfTop)
-                                support=Mathf.Min(support,ground(q+Vector3.forward*.001f));
+                                support=Mathf.Min(support,SurveyGrade(map,q+Vector3.forward*.001f));
                             if(axis==0 && Mathf.RoundToInt(Mathf.Abs(at)*1000)==map.LandMargin)
-                                support=Mathf.Min(support,ground(q+Vector3.right*(at<0 ? -.001f : .001f)));
+                                support=Mathf.Min(support,SurveyGrade(map,q+Vector3.right*(at<0 ? -.001f : .001f)));
                             float gap=q.y-Mathf.Max(support,Water);
                             drop=Mathf.Max(drop,gap+.056f);
                         }
@@ -1481,13 +1481,13 @@ namespace Crossing
                         for(int j=1;j<rows;j++)
                         {
                             int left=toeRow+j*width,right=left+width-1;
-                            SeatReturn(ref strip[left-width],ref strip[left]);
-                            SeatReturn(ref strip[right-width],ref strip[right]);
+                            SeatReturn(map,ref strip[left-width],ref strip[left]);
+                            SeatReturn(map,ref strip[right-width],ref strip[right]);
                         }
                         for(int i=1;i<width;i++)
                         {
-                            if(top)SeatReturn(ref strip[toeRow+i-1],ref strip[toeRow+i]);
-                            SeatReturn(ref strip[heelRow+i-1],ref strip[heelRow+i]);
+                            if(top)SeatReturn(map,ref strip[toeRow+i-1],ref strip[toeRow+i]);
+                            SeatReturn(map,ref strip[heelRow+i-1],ref strip[heelRow+i]);
                         }
                     }
                     for(int band=0;band<count;band++)
@@ -2034,14 +2034,14 @@ namespace Crossing
                             for(int i=1;i<columns;i++)
                             {
                                 int k=(rows-1)*columns+i;
-                                SeatReturn(ref bed[i-1],ref bed[i]);
-                                SeatReturn(ref bed[k-1],ref bed[k]);
+                                SeatReturn(map,ref bed[i-1],ref bed[i]);
+                                SeatReturn(map,ref bed[k-1],ref bed[k]);
                             }
                             for(int j=1;j<rows;j++)
                             {
                                 int a=j*columns,b=a+columns-1;
-                                SeatReturn(ref bed[a-columns],ref bed[a]);
-                                SeatReturn(ref bed[b-columns],ref bed[b]);
+                                SeatReturn(map,ref bed[a-columns],ref bed[a]);
+                                SeatReturn(map,ref bed[b-columns],ref bed[b]);
                             }
                             for(int j=1;j<rows && fit;j++)
                             for(int i=1;i<columns;i++)
