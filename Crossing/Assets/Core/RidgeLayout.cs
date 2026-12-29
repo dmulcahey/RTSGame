@@ -266,15 +266,8 @@ namespace Crossing
 
         public RidgeMap(int[] parameters) : this(parameters,RidgeScale.Default) { }
         private RidgeMap(int[] parameters,RidgeScaleSnapshot scale,
-            RidgeMap? prior=null,bool shareGround=false
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            ,Func<int,int,int>? canopy=null
-#endif
-            )
+            RidgeMap? prior=null,bool shareGround=false)
         {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            landscapeCanopy=canopy;
-#endif
             ValidatePlan(parameters);
             Scale=scale;
             plan = (int[])parameters.Clone();

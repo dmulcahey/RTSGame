@@ -327,7 +327,6 @@ namespace Crossing
                 !Shader.GetGlobalVector(heathID).Equals(Vector4.zero) ||
                 !Shader.GetGlobalVector(groveID).Equals(Vector4.zero) || RidgeGrove.CrownSuccession != 0)
                 throw new InvalidOperationException("Tracked study inputs already active.");
-            board = RidgeGrove.StudyMap(board, turns);
             var survey = DuelView.LandscapeOnly(board, seed, look.sky);
             var first = shot.Pose(board);
             LandscapeCuts? cuts = null;

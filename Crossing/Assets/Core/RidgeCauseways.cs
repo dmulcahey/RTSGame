@@ -62,12 +62,7 @@ namespace Crossing
             Array.Copy(prior.woodShapes,woodShapes,woodShapes.Length);
             Array.Copy(prior.woodland,woodland,woodland.Length);
             reliefSurface=prior.ReliefSurface;
-            // A regional study keeps the same public grade and approaches.
-            // Its roots and their spatial index must come from its own recipe.
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            if(landscapeCanopy==null)
-#endif
-                forestStems=prior.Forest;
+            forestStems=prior.Forest;
             cliffs=prior.cliffs;
             inlandTravel=null;
             trimmed=null;

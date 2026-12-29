@@ -2262,14 +2262,24 @@ namespace Crossing
             // Color, caster and mirror partitions require more draws than the
             // old shared set. Whole-map coverage uses distant non-casting
             // crowns, more matrices and a substantially smaller caster allowance.
+            // Caster indices count draws including split shadow passes. They
+            // share the geometry and pose storage bounds below. Limit repeated
+            // work separately for a detail lens, map lens and six cube faces.
+            private const long CommandCasterTriangles=32L<<20;
+            private const long MapCasterTriangles=9L<<20;
+            private const long CubeCasterIndices=3L*(2L<<20);
             private const long CommandTriangles=40L<<20;
             private static readonly PlantPass.Limit DetailLimit=new(
-                65536,768,3*CommandTriangles,3L*(24<<20),6*CommandTriangles,
+                65536,768,3*CommandTriangles,3*CommandCasterTriangles,6*CommandTriangles,
                 3*CommandTriangles,24*65536);
-            private const long MapTriangles=44L<<20;
-            private static readonly PlantPass.Limit MapLimit=new(
-                22*65536,4096,3*MapTriangles,3L*(6<<20),6*MapTriangles,
-                3*MapTriangles,24*65536);
+            private const long MapTriangles=48L<<20;
+            private const long CubeTriangles=44L<<20;
+            private static PlantPass.Limit BroadLimit(long triangles,long casterIndices)=>
+                new(22*65536,4096,3*triangles,casterIndices,6*triangles,
+                    3*triangles,24*65536);
+            private static readonly PlantPass.Limit MapLimit=BroadLimit(MapTriangles,3*MapCasterTriangles);
+            // A six-face public probe has a separate sum and per-face budget.
+            private static readonly PlantPass.Limit CubeLimit=BroadLimit(CubeTriangles,CubeCasterIndices);
             // Only the authored single public mount, target and mask were
             // measured. A known budget alone never authorizes capture.
             private static bool MeasuredProjection(int mask,ReadOnlySpan<Vector3> origins,int edge)
@@ -2283,7 +2293,7 @@ namespace Crossing
             internal static bool BoundedProbe(PlantPass pass)
             {
                 var t=pass.Total;
-                if(pass.FaceCount!=6 || !MapLimit.Fits(pass) ||
+                if(pass.FaceCount!=6 || !CubeLimit.Fits(pass) ||
                    t.Owners<=0 || t.Rows<=0 || t.Batches<=0 || t.Batches>t.Rows ||
                    t.Indices<=0 || t.Indices%3!=0 || t.CasterIndices%3!=0 ||
                    t.CasterIndices<0 || t.CasterIndices>t.Indices ||
@@ -2301,13 +2311,13 @@ namespace Crossing
                     batches+=f.Batches;
                     casters+=f.CasterIndices;
                 }
-                return rows>=t.Rows && rows<=2*MapLimit.Rows &&
-                    batches>=t.Batches && batches<=2*MapLimit.Batches &&
+                return rows>=t.Rows && rows<=2*CubeLimit.Rows &&
+                    batches>=t.Batches && batches<=2*CubeLimit.Batches &&
                     casters>=t.CasterIndices;
             }
 
             private PlantPass.Limit ViewerLimit=DetailLimit;
-            internal static bool ProbeBudgetKnown=>MapLimit.Known && MapLimit.CasterIndices>0;
+            internal static bool ProbeBudgetKnown=>CubeLimit.Known && CubeLimit.CasterIndices>0;
             internal static bool BudgetsKnown=>DetailLimit.Known && MapLimit.Known;
 
             // Ordinary cameras have no study digest. Charge the complete
@@ -2373,6 +2383,12 @@ namespace Crossing
             internal static void CheckCoverage()
             {
                 CheckSlices();
+                // Protect the public cube when either viewer budget changes.
+                // A private camera can submit at most one complete envelope.
+                if(CubeLimit.Indices!=3L*(44L<<20) || CubeLimit.CasterIndices!=3L*(2L<<20) ||
+                   CubeLimit.CasterIndices>=MapLimit.CasterIndices ||
+                   MapLimit.CasterIndices>MapLimit.Indices || DetailLimit.CasterIndices>DetailLimit.Indices)
+                    throw new InvalidOperationException("Invalid independent shadow limits.");
                 var pass=new PlantPass();
                 pass.Reset(false);
                 pass.Total.Sites=1470831;
@@ -2391,6 +2407,11 @@ namespace Crossing
                     catch(InvalidOperationException) { return; }
                     throw new InvalidOperationException("Oversized landscape was admitted.");
                 }
+                // Dense range and overview submissions taken from surveyed
+                // geometry. No work is divided by the number of cameras.
+                pass.Total.Indices=3L*47212373;
+                pass.Total.CasterIndices=3L*7620415;
+                whole.Require(pass);
                 Reject(Coverage("wrong"));
                 Reject(Coverage("004e7d7061c014c029f13fe980f1c92b42098d3129f714a57fbaf1541241f3e0"));
                 pass.Total.Rows=whole.Rows+1;
@@ -2402,11 +2423,23 @@ namespace Crossing
                 pass.Total.Indices=whole.Indices+3;
                 Reject(whole);
                 pass.Total.Indices=whole.Indices;
+                pass.Total.CasterIndices=whole.CasterIndices;
+                whole.Require(pass);
                 pass.Total.CasterIndices=whole.CasterIndices+3;
                 Reject(whole);
 
                 // Real cameras must fit a complete envelope. Exercise both
                 // selection and actual routing before allocating any poses.
+                pass.Reset(false);
+                pass.Total.Sites=1226978;
+                pass.Total.Rows=7746; pass.Total.Batches=312;
+                pass.Total.Indices=3L*30787352; pass.Total.CasterIndices=3L*29199070;
+                DetailLimit.Require(pass);
+                pass.Total.Indices=DetailLimit.Indices;
+                pass.Total.CasterIndices=DetailLimit.CasterIndices;
+                DetailLimit.Require(pass);
+                pass.Total.CasterIndices+=3;
+                Reject(DetailLimit);
                 pass.Reset(false);
                 pass.Total.Sites=pass.Total.Rows=pass.Routes.Main=DetailLimit.Rows;
                 pass.Routes.Work.Rows=pass.Total.Rows;
@@ -2473,28 +2506,28 @@ namespace Crossing
                 pass.Total.CasterIndices=0;
                 // Divide triangles, not indices. The six-face limit is not
                 // necessarily divisible by six complete triangles.
-                long triangles=MapLimit.FaceIndices/3;
+                long triangles=CubeLimit.FaceIndices/3;
                 pass.Total.Indices=3*((triangles+5)/6);
                 for(int i=0;i<6;i++)
                 {
                     pass.Faces[i]=pass.Total;
                     pass.Faces[i].Indices=3*(triangles/6+(i<triangles%6 ? 1 : 0));
                 }
-                if(pass.FaceIndices!=MapLimit.FaceIndices || !BoundedProbe(pass))
+                if(pass.FaceIndices!=CubeLimit.FaceIndices || !BoundedProbe(pass))
                     throw new InvalidOperationException("Six face boundary rejected.");
                 pass.Total.Indices+=3;
                 pass.Faces[5].Indices+=3;
                 if(BoundedProbe(pass)) throw new InvalidOperationException("Aggregate face cost exceeded.");
                 // A batch spanning a triple corner can be cheap in triangles
                 // yet saturate a face. Charge row and draw repeats too.
-                pass.Total.Rows=pass.Total.Sites=pass.Total.Batches=MapLimit.Batches;
+                pass.Total.Rows=pass.Total.Sites=pass.Total.Batches=CubeLimit.Batches;
                 pass.Total.Indices=pass.Total.Rows*3;
                 for(int i=0;i<6;i++) pass.Faces[i]=i<2 ? pass.Total : default;
                 if(!BoundedProbe(pass)) throw new InvalidOperationException("Exact face draws refused.");
                 pass.Faces[2]=pass.Total;
                 if(BoundedProbe(pass)) throw new InvalidOperationException("Overlapping face draws exceeded.");
                 pass.Total.Batches=1;
-                pass.Total.Rows=pass.Total.Sites=MapLimit.Rows;
+                pass.Total.Rows=pass.Total.Sites=CubeLimit.Rows;
                 pass.Total.Indices=pass.Total.Rows*3;
                 for(int i=0;i<3;i++) pass.Faces[i]=pass.Total;
                 if(BoundedProbe(pass)) throw new InvalidOperationException("Overlapping face rows exceeded.");
@@ -2504,7 +2537,6 @@ namespace Crossing
             // Keep every physical caster. Only a cube that would otherwise
             // be refused may spend its smallest projected crowns on their
             // next authored casting tier. Decide before any pose upload.
-            private static long CubeCasterIndices=>2*MapLimit.CasterIndices/6;
             private static int MiddleThrough(ReadOnlySpan<long> savings,long excess)
             {
                 if(excess<=0) return 0;

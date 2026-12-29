@@ -15,24 +15,60 @@ namespace Crossing.Editor
             if (!valid) throw new InvalidOperationException(message);
         }
 
-        private static void LandscapeReplantsOnlyItsOwnSurvey()
+        // Compare complete fresh surveys of one width. A different seed or
+        // changed crown alone cannot prove that timber follows the new bed.
+        private static void FreshForestsFollowTheirOwnGround()
         {
-            // A production opening precomputes timber for approach selection.
-            // Comparing only crowns misses a copied stem index on the new ground.
-            var source=RidgeMap.Generate(615,true);
-            var roots=source.HighlandForest().ToArray();
-            var fresh=source.LandscapeCanopy(static (_,_)=>-1000);
-            var changed=fresh.HighlandForest().ToArray();
-            Check(fresh.SameSurvey(source) && roots.Length>0 && changed.Length>0 &&
-                !changed.SequenceEqual(roots),"Forest retained its original sockets.");
-            var occupied=fresh.WithSites(Array.Empty<RidgeSite>());
-            var point=changed.First(t=>!source.HighlandRoot(t.X,t.Y));
-            Check(occupied.HighlandRoot(point.X,point.Y) &&
-                roots.SequenceEqual(source.HighlandForest()),"Shared timber escaped its layout.");
-            bool refused=false;
-            try { _=fresh.LandscapeCanopy(static (_,_)=>1000); }
-            catch(InvalidOperationException) { refused=true; }
-            Check(refused,"Accepted nested population study.");
+            static RidgeMap Roll(int seed)
+            {
+                Check(RidgeMap.TryRollBoard(seed,true,RidgeConfig.Standard.CoverCount,null,out var map) &&
+                    !map.TidalWalls.IsEmpty,$"Missing compact watershed for seed {seed}.");
+                return map;
+            }
+            static int[] Relief(RidgeMap map)
+            {
+                // Sample the whole inland surface independently of tree placement.
+                const int stride=16*RidgeMap.ReliefPitch;
+                var heights=new List<int>();
+                for(int y=map.ShelfTop+RidgeMap.ReliefPitch;y<map.Bottom;y+=stride)
+                for(int x=-map.LandMargin;x<=map.LandMargin;x+=stride)
+                    heights.Add(map.Grade(RidgeLayout.OriginX+x,y));
+                return heights.ToArray();
+            }
+            static void CheckRoots(RidgeMap map,RidgeMap other)
+            {
+                var field=map.WithSites(Array.Empty<RidgeSite>());
+                bool crossedWater=false;
+                foreach(var (x,y,_,_) in map.HighlandForest())
+                {
+                    if(!field.HighlandRoot(x,y) || field.Grade(x,y)<=RidgeCoast.Water || field.RiverWet(x,y))
+                        throw new InvalidOperationException($"Missing or submerged root at {x},{y} on {map.Code}.");
+                    // Negative control in each direction. A root copied to
+                    // the other survey would stand in an actual watercourse.
+                    if(crossedWater || !other.SurveyedDrainage(y) || !other.RiverWet(x,y)) continue;
+                    Check(!other.HighlandRoot(x,y),$"Root leaked from {map.Code} into {other.Code}.");
+                    crossedWater=true;
+                }
+                Check(crossedWater,$"No distinguishing wet-bed control for {map.Code} against {other.Code}.");
+            }
+
+            const int seed=615;
+            var first=Roll(seed);
+            var heights=Relief(first);
+            var water=first.TidalWalls.ToArray();
+            var roots=first.HighlandForest().ToArray();
+            var second=Roll(68231);
+            Check(!first.SameSurvey(second) && !heights.SequenceEqual(Relief(second)) &&
+                !second.TidalWalls.SequenceEqual(water) && !roots.SequenceEqual(second.HighlandForest()),
+                "Distinct rolls reused terrain, drainage or highland timber.");
+            CheckRoots(first,second);
+            CheckRoots(second,first);
+            var repeat=Roll(seed);
+            foreach(var map in new[]{first,repeat})
+                Check(first.SameSurvey(map) && heights.SequenceEqual(Relief(map)) &&
+                    map.TidalWalls.SequenceEqual(water) && roots.SequenceEqual(map.HighlandForest()),
+                    $"Changing surveys contaminated the original or its reroll on {map.Code}.");
+            CheckRoots(repeat,second);
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -1092,7 +1128,7 @@ namespace Crossing.Editor
 #endif
         public static void SurveyWoodlotsKeepTheirGroundAndCover()
         {
-            LandscapeReplantsOnlyItsOwnSurvey();
+            FreshForestsFollowTheirOwnGround();
             var map=RidgeMap.Generate(68231).WithSites(Array.Empty<RidgeSite>());
             var root=new GameObject("Woodlot inspection");
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));

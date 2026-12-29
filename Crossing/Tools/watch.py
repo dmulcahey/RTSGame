@@ -795,7 +795,7 @@ def live_census(raw, seed):
                 evidence[2]==origin and int(totals[1])==slot, "Unmeasured, stale or reordered probe")
         count, rows, batches, tri, casts, proxy, green, sedge = map(int,totals.group(2,3,4,5,6,7,8,9))
         faces = tuple(map(int,totals[10].split(",")))
-        # RidgePlanting.Capacity, Submissions.MapLimit and BoundedProbe.
+        # RidgePlanting.Capacity, Submissions.CubeLimit and BoundedProbe.
         require((sites is None or count==sites) and 0<batches<=min(rows,4096) and
                 rows<=min(count,22*65536,batches*511,tri) and count<=24*65536 and
                 proxy<=rows and green+sedge<=count and 0<=casts<=tri<=44<<20 and

@@ -51,48 +51,6 @@ namespace Crossing
 #endif
 
 #if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-        internal static RidgeMap StudyMap(RidgeMap board,Vector4 order)
-        {
-            if(order.Equals(Vector4.zero)) return board;
-            int north=board.MainY;
-            // Each bed changes establishment, local spacing and competition
-            // before the root index is built. Keep the neutral pair identical
-            // to ordinary planting. Profiles share the same regional edges.
-            int season=board.Dress(0);
-            return board.LandscapeCanopy((x,y)=>
-            {
-                var p=new Vector3((x-RidgeLayout.OriginX)*.001f,0,(north-y)*.001f);
-                float forest=Region(p,order.x), bed=Region(p,order.y);
-                int native=board.WoodlandExposure(x,y);
-                if (forest==0 && bed==0) return native;
-                // Bent runs span several crown diameters. Hollow margins
-                // trace contour fingers. Wind breaks them into islands.
-                float shelter=native*.001f;
-                float phase=(season%131)*.071f;
-                float bend=Mathf.Sin(.068f*p.x+.042f*p.z+phase)+.92f*shelter;
-                float run=Mathf.Sin(.174f*p.x-.103f*p.z+1.67f*bend+phase);
-                float rib=Mathf.Cos(.091f*p.x+.213f*p.z+1.24f*run-.7f*phase);
-                float toe=Mathf.Sin(.326f*p.x+.114f*p.z-.78f*rib+1.61f*bend);
-                float fold=run+.46f*rib+.19f*toe;
-                float seam=rib+.42f*toe-.18f*run;
-                // Negative weight admits successive tight cohorts. Positive
-                // weight leaves broken grass lanes and wind-pruned survivors.
-                float Bed(float seep,float middle,float stone) =>
-                    Mathf.Lerp(middle,bed<0 ? seep : stone,Mathf.Abs(bed));
-                // Wetter pockets recruit across a full hollow. On its
-                // stony shoulders old stands survive between two cuts.
-                // Keep the windward population in narrow, ragged drifts.
-                float deep=Bed(-.81f+.47f*seam,-.63f+.97f*fold,
-                    -.37f+.78f*toe+.48f*Mathf.Abs(seam));
-                float mixed=Bed(-.26f-1.23f*fold+.57f*toe,shelter,
-                    .32f-1.54f*seam+.44f*run);
-                float open=Bed(.31f+1.41f*toe-.54f*run,.61f+1.48f*seam+.42f*fold,
-                    .83f-1.61f*fold+.68f*toe);
-                float weight=Mathf.Lerp(mixed,forest<0 ? deep : open,Mathf.Abs(forest));
-                return Mathf.RoundToInt(Mathf.Clamp(weight,-1,1)*1000);
-            });
-        }
-
         private static float Region(Vector3 world,float turn)
         {
             Vector4 u=Projection, v=Warp;

@@ -299,15 +299,6 @@ namespace Crossing
 
         private int ExposureAt(int x,int y,int light,int cover)
         {
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            if(landscapeCanopy!=null)
-            {
-                int value=landscapeCanopy(x,y);
-                if(value < -1000 || value>1000)
-                    throw new InvalidOperationException("Invalid forest weight.");
-                return value;
-            }
-#endif
             int wind=ForestField(5960000,x+(y-HabitatTop)/3,y,57000,870);
             int opening=ForestField(6060000,x,y+wind*6,23000,320);
             // A run follows a slope through several adjacent crowns. The
@@ -412,24 +403,6 @@ namespace Crossing
             }
             return Landform.Blend(Edge(row),Edge(row+1),Landform.Ramp(v%span,0,span));
         }
-
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-        // One fresh, privately owned public survey. Never edit a published or
-        // occupied match. This population drives the real timber index, seating,
-        // shade, rendering and surface maps through the usual lazy construction.
-        private readonly Func<int,int,int>? landscapeCanopy;
-        public RidgeMap LandscapeCanopy(Func<int,int,int> milliweight)
-        {
-            if(milliweight==null || Survey.landscapeCanopy!=null)
-                throw new InvalidOperationException("Expected a fresh forest survey.");
-            var fresh=new RidgeMap(Survey.plan,Survey.Scale,Survey,shareGround:true,canopy:milliweight)
-                { sourceSeed=SourceSeed };
-            if(fresh.forestStems!=null || fresh.trimmed!=null || !fresh.SameSurvey(Survey) ||
-                !ReferenceEquals(fresh.ground,Survey.ground))
-                throw new InvalidOperationException("Study must precede highland occupancy.");
-            return fresh;
-        }
-#endif
 
         // Competition between individual trees continues beyond the
         // harvestable stands. Sample physical contact at the stem.

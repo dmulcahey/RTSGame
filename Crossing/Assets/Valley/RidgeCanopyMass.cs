@@ -11,8 +11,8 @@ namespace Crossing
         // A distant stand retains the actual depths of each connected
         // shoulder. Reuse the native two-root ridge where forms overlap,
         // and individual silhouettes wherever a break survives.
-        // Colour proxies never replace a caster. A genuinely detached soft
-        // shadow may borrow the single-root mesh without changing its pose.
+        // Only a single-root silhouette can carry both distant colour and
+        // shade. Detached shadow draws keep their separate receiver proof.
         private const float SprayPixels=4*MaxSpanPixels;
         // The folded nursery sprays retain the authored stems and seed
         // heads in the measured four-to-ten pixel band. Only noncasting
@@ -99,6 +99,11 @@ namespace Crossing
 
             internal bool Fits(Bounds area,int mask,float span) =>
                 planes.Crown.FitsStand(area,main,water,mask,span);
+
+            // A joint LOD must be small and present in every admitted lens.
+            // If another lens sees only a shadow, protect its landing instead.
+            internal bool FitsCaster(Bounds area) =>
+                Fits(area,cameras,SprayPixels) && Mask(area)==cameras;
 
             internal bool Accept(in CrownPatch patch,int mask) =>
                 mask==Mask(patch.Shape) && mask==Mask(patch.Bounds) &&
@@ -424,15 +429,17 @@ namespace Crossing
                 profile=null;
             }
 
-            // Reuse the directional single-root silhouette for remote soft
-            // shadows only. It has the final native kit's exact bounds, wind
-            // channels and root. Never substitute the paired or survey mesh.
+            // The single-root silhouette has the final native kit's exact
+            // bounds, wind channels and root. Never cast a paired or survey mesh.
             internal bool CrownCaster(Level source,RidgePlanting owner) =>
                 !low && source.RetainOffscreen && levels.Length==3 &&
                 (source==levels[1] || source==levels[2]) &&
                 ShadowPair(proxySpecies,false,levels[1].RetainOffscreen) &&
                 Shed==0 && owner.Loss==0 && opaqueShader && plantMaterial.shader==opaqueShader &&
                 plantMaterial.renderQueue==(int)RenderQueue.Geometry;
+
+            internal bool CombinedCaster(Level source,RidgePlanting owner) =>
+                owner.combinedCrowns && source==levels[levels.Length-1] && CrownCaster(source,owner);
 
             internal Level? DetachedCrown(Level source,RidgePlanting owner,int site,Views views,
                 Bounds union,int receivers)
@@ -565,7 +572,11 @@ namespace Crossing
 
             internal Level MassLevel(RidgePlanting owner,string species,bool pair)
             {
-                if(RetainOffscreen || settings.shadowCastingMode!=ShadowCastingMode.Off) return this;
+                if(RetainOffscreen || settings.shadowCastingMode!=ShadowCastingMode.Off)
+                {
+                    if(pair || settings.shadowCastingMode!=ShadowCastingMode.On ||
+                        !Source.CombinedCaster(this,owner)) return this;
+                }
                 var mesh=CrownMesh(species,pair);
                 if(mesh==null) return this;
                 if(!pair) return new Level(this,mesh,owner.sprayBuffer??=new int[Capacity]);
@@ -664,6 +675,10 @@ namespace Crossing
             Need(groups.Read(0).State.Joined==0,"disjoint audiences");
             var clipped=new CrownView(lens,outside,3,54,54);
             Need(clipped.Mask(boxes[0])==1 && both.Mask(boxes[0])==3,"mirror clip");
+            Need(far.FitsCaster(boxes[0]) && both.FitsCaster(boxes[0]) && !clipped.FitsCaster(boxes[0]) &&
+                !new CrownView(lens,null,3,54,1800).FitsCaster(boxes[0]) &&
+                !new CrownView(lens,null,1,1800,0).FitsCaster(boxes[0]) &&
+                !new CrownView(lens,null,1,0,0).FitsCaster(boxes[0]),"joint crown colour and shade");
             Present(new CrownView(lens,null,2,0,54),2,0,1,2,3);
             Need(groups.Read(0).State.Joined==5,"mirror alone");
             Present(new CrownView(lens,null,1,1800,0),1,0,1,2,3);

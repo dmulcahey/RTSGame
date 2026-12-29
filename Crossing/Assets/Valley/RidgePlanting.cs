@@ -1851,6 +1851,9 @@ namespace Crossing
                     plantMaterial.renderQueue==(int)RenderQueue.Geometry ? owner.mirrorSprays : null;
                 spraysInWater?.Begin();
                 bool pair=canopy && !owner.combinedCrowns && Shed==0 && owner.Loss==0;
+                bool joint=canopy && CombinedCaster(levels[levels.Length-1],owner);
+                var jointView=joint ? new CrownView(planes!,clip,owner.viewerCameras,
+                    owner.directPixels,owner.reflectionPixels) : default;
                 if(!survey) BeginCrowns(pair,owner.viewerCameras);
                 bool checkRoots=rooted && roots.Active;
                 bool spans=!checkRoots && planes?.Terrain==null && !reducedViewer && sheet==null && foliage>=1 && planes!=null && Shed==0 &&
@@ -1966,7 +1969,14 @@ namespace Crossing
                                     if(!last.RetainOffscreen && image*image<level.threshold*(eye-root).sqrMagnitude &&
                                        owner.ReflectionOnly(planes!,last.Box(i))) draw=last;
                                 }
-                                if((survey || reducedViewer) && proxySpecies!=null &&
+                                // The final leaf includes the trunk. Keep one actual tree
+                                // at the same root, with its original casting state.
+                                if(joint && draw==levels[levels.Length-1] && jointView.FitsCaster(draw.Box(i)))
+                                {
+                                    draw=sprays??=draw.MassLevel(owner,proxySpecies!,false);
+                                    if(draw.Reduced) owner.SprayCrowns++;
+                                }
+                                else if((survey || reducedViewer) && proxySpecies!=null &&
                                     draw==levels[levels.Length-1] && !draw.RetainOffscreen)
                                 {
                                     if(clipping!=null && !owner.Contributes(clipping,draw.Box(i),false)) break;
