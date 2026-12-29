@@ -38,7 +38,7 @@ namespace Crossing
                     var span=m.Spans[id];
                     int y=span.Y+displacement;
                     if(span.Y!=span.TY || !m.CanBridge(id,y,y)) return false;
-                    var deck=m.WithGround(m.OpenMask|1<<id,id,y,m.ClearedMask,farY:y);
+                    var deck=m.WithGround(m.OpenMask.With(id),id,y,m.ClearedMask,farY:y);
                     var a=CrewStand(deck,id,0,Hull.Heavy);
                     var b=CrewStand(deck,id,1,Hull.Heavy);
                     var face=CrewStand(deck,id,seat);
@@ -54,7 +54,7 @@ namespace Crossing
                 Require(!board.CanBridge(slot,lo-1,lo-1) && !board.CanBridge(slot,hi+1,hi+1),
                     "Unbounded field landing");
                 var d=FreeStart(board); var quiet=FreeStart(board);
-                var proposed=board.WithGround(board.OpenMask|1<<slot,slot,spanY,board.ClearedMask,farY:spanY);
+                var proposed=board.WithGround(board.OpenMask.With(slot),slot,spanY,board.ClearedMask,farY:spanY);
                 var foot=CrewStand(proposed,slot,seat);
                 var start=CrewStand(proposed,slot,seat,Hull.Heavy);
                 var target=CrewStand(proposed,slot,1-seat,Hull.Heavy);
@@ -101,7 +101,7 @@ namespace Crossing
                 }
                 Require(used && budget>0,"heavy failed surveyed crossing");
                 d.StageReach(tank,Park(tank,1-seat));
-                var away=OpenStrip(board,1-seat,RidgeMap.ReliefPitch,Clearance,
+                var away=OpenStrip(board,RidgeMap.ReliefPitch,Clearance,anchor:board.Pad(d.View(1-seat).HomePad),
                     accept:(x,z)=>Math.Abs(z-spanY)>d.Config.Sight(Hull.Heavy)+board.FullHalfWidth(slot) &&
                         d.OpenProjectStand(Hull.Heavy,x,z));
                 int remote=TerrainStand(d,board,1-seat,Hull.Heavy,away.X,away.Y);
@@ -114,7 +114,8 @@ namespace Crossing
                     seen.Passages[slot].Built,"unreported crossing");
                 Require(d.Apply(1-seat,faceDeck) && Math.Sign(Actor(d,1-seat,remote).FaceY)==Math.Sign(spanY-away.Y),
                     "cannot face scouted deck");
-                d.StageReach(scout,OpenStrip(board,1-seat,RidgeMap.ReliefPitch,Clearance,
+                d.StageReach(scout,OpenStrip(board,RidgeMap.ReliefPitch,Clearance,
+                    anchor:board.Pad(d.View(1-seat).HomePad),
                     accept:(x,z)=>Math.Abs(z-spanY)>d.Config.Sight(Hull.Scout)+board.FullHalfWidth(slot) &&
                         d.OpenForStage(scout,x,z)));
                 int siegeX=cx+sign*(gap+board.Scale.Wall(Hull.Heavy)+1);
@@ -167,7 +168,7 @@ namespace Crossing
             var scouted=ShelterPacket(d,1-seat).Layout;
             Require(scouted.Cleared(id) && scouted.SiteObstaclesClear(probe) &&
                 !unseen.SiteObstaclesClear(probe),"Scouting failed to refresh the observing seat alone");
-            d.StageReach(door,OpenStrip(board,1-seat,RidgeMap.ReliefPitch,Clearance,
+            d.StageReach(door,OpenStrip(board,RidgeMap.ReliefPitch,Clearance,anchor:board.Pad(d.View(1-seat).HomePad),
                 accept:(x,y)=>Math.Abs(x-g.X)>d.Config.Sight(Hull.Scout)+g.Depth && d.OpenForStage(door,x,y)));
             Require(ShelterPacket(d,1-seat).Layout.Cleared(id),"forgot lawful clearing");
             for(int tick=0;tick<700 && !At(Actor(d,seat,fighter),(g.X,b));tick++)d.Step();
@@ -187,7 +188,7 @@ namespace Crossing
             bool Leg(int x0,int y0,int x1,int y1)=>
                 RidgeConvoy.Clear(map,Hull.Worker,x0,y0,x1,y1) &&
                 RidgeConvoy.Clear(map,Hull.Worker,x1,y1,x0,y0);
-            var (x,y)=OpenStrip(map,seat,run,offset+RidgeMap.ReliefPitch,accept:(px,py)=>
+            var (x,y)=OpenStrip(map,run,offset+RidgeMap.ReliefPitch,anchor:map.Pad(map.PairedHome(0,seat)),accept:(px,py)=>
             {
                 foreach(int side in new[]{-1,1})
                 {

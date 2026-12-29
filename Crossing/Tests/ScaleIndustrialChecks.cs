@@ -177,7 +177,7 @@ namespace Crossing
             const int heading=ShopBearing;
             RidgeSite Plant(int x,int y)=>CampusReport.Proposed(seat,start.Own,x,y,false,heading,m.Scale);
             var size=Plant(0,0);
-            var target=OpenStrip(m,seat,size.HalfY+CampusReport.StandOff,size.HalfX,accept:(x,y)=>
+            var target=OpenStrip(m,size.HalfY+CampusReport.StandOff,size.HalfX,anchor:m.Pad(start.HomePad),accept:(x,y)=>
             {
                 var lot=Plant(x,y);
                 var face=CampusReport.DoorAt(m,start.Own,x,y,heading:heading);
@@ -339,7 +339,7 @@ namespace Crossing
                     RidgeConvoy.Fits(lane,Hull.Heavy,gun,b) &&
                     lane.TurnClear(Hull.Mover,a,b-start,hook.X,hook.Y);
             }
-            var centre=OpenStrip(ground,seat,separation/2,d.Scale.Wall(Hull.Mover),
+            var centre=OpenStrip(ground,separation/2,d.Scale.Wall(Hull.Mover),anchor:ground.Pad(d.View(seat).HomePad),
                 accept:(a,b)=>Supported(a,b+separation/2));
             int x=centre.X,y=centre.Y+separation/2;
             int near=d.StageLandmarkActor(seat,Hull.Crane,x,y);
@@ -355,7 +355,9 @@ namespace Crossing
                 d.Apply(seat,new Directive(Maneuver.Operate,mover,(int)FieldOp.MoveShop,source,0,OrderFlags.Direct)),
                 "Risk posture at an exposed crane");
             int wall=d.Scale.Wall(Hull.Heavy);
-            d.StageReach(guard,OpenStrip(ground,1-seat,wall,wall,accept:(a,b)=>d.OpenForStage(guard,a,b)));
+            var retreat=d.View(1-seat);
+            d.StageReach(guard,OpenStrip(retreat.Layout,wall,wall,anchor:retreat.Layout.Pad(retreat.HomePad),
+                accept:(a,b)=>d.OpenForStage(guard,a,b)));
             Until(d,2*d.Config.Duration(Hull.Workshop),()=>Actor(d,seat,mover).Detail.Load==source,"Pack workshop");
             var vehicle=Actor(d,seat,mover);
             Require(vehicle.Detail.Destination==near && vehicle.Detail.Mode==FieldOp.None &&

@@ -27,7 +27,7 @@ namespace Crossing
         // public crossings cuts one approach, independently of section.
         private static void SharedBerth(RidgeMap map)
         {
-            Require(map.PublicMask!=0,map.Code+" missing public crossing control");
+            Require(!map.PublicMask.IsEmpty,map.Code+" missing public crossing control");
             for(int draw=0;draw<map.PairedDrawCount;draw++)
             {
                 var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map,deployments:draw);
@@ -35,7 +35,7 @@ namespace Crossing
                 Scenario.Order(game,1,Ready);
                 var views=new[]{game.View(0),game.View(1)};
                 var hands=new[]{Own(game,0,Hull.Worker),Own(game,1,Hull.Worker)};
-                var closed=views.Select(v=>v.Layout.WithPassages(0)).ToArray();
+                var closed=views.Select(v=>v.Layout.WithPassages(default)).ToArray();
                 bool Reach(int seat,RidgeMap field,(int X,int Y) point)
                 {
                     var hand=hands[seat];

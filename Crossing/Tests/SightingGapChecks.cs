@@ -621,7 +621,7 @@ namespace Crossing
                 int col=(map.SpanX(id)-left)/cell;
                 int row=(map.Bottom-map.SpanY(id))/cell;
                 int px=left+col*cell+cell/2,py=map.Bottom-row*cell-cell/2;
-                var broken=map.WithPassages(map.OpenMask&~(1<<id));
+                var broken=map.WithPassages(map.OpenMask.Without(id));
                 if(map.SupportGrade(px,py)==broken.SupportGrade(px,py)) continue;
                 changed=row*width+col;
                 breached=broken;
@@ -2441,7 +2441,7 @@ namespace Crossing
             RidgeSite Plate(int x,int y) => new RidgeSite(0,1,Hull.Depot,
                 left+(x+reach-left)/cell*cell+cell/2-reach,
                 map.Bottom-(map.Bottom-y)/cell*cell-cell/2,scale:game.Scale);
-            var p=OpenStrip(map,1,shape.HalfY+cell/2,reach+cell/2,accept:(x,y)=>
+            var p=OpenStrip(map,shape.HalfY+cell/2,reach+cell/2,accept:(x,y)=>
             {
                 var lot=Plate(x,y);
                 int a=lot.X-reach,b=lot.X+reach,row=lot.Y,lip=row+lot.LocalHalfY+1;
@@ -2463,8 +2463,8 @@ namespace Crossing
             // The other bank has its own relief, water and woodland.
             // Use the public survey for the second clear depot location.
             var map=game.View(1).Layout;
-            var p=OpenStrip(map,0,lot.LocalHalfY,lot.LocalHalfX,
-                accept:(x,y)=>map.Fits(new RidgeSite(0,1,Hull.Depot,x,y)));
+            var p=OpenStrip(map,lot.LocalHalfY,lot.LocalHalfX,anchor:map.Pad(game.View(1).HomePad),
+                accept:(x,y)=>Math.Abs(y-lot.Y)>2*lot.LocalHalfY+gap && map.Fits(new RidgeSite(0,1,Hull.Depot,x,y)));
             var away=new RidgeSite(0,1,Hull.Depot,p.X,p.Y);
             int wall=game.StageScaleActor(1,Hull.Depot,(away.X,away.Y));
             var a=lot.ToWorld(-lot.LocalHalfX-gap,0);
@@ -2881,7 +2881,7 @@ namespace Crossing
             // An empty depot plate can still contain obstructing timber.
             // Validate each mobile footprint before staging the sight cuts.
             var map=game.View(1).Layout;
-            var near=OpenStrip(map,1,gap,2*gap,accept:(x,y)=>
+            var near=OpenStrip(map,gap,2*gap,accept:(x,y)=>
                 game.OpenProjectStand(Hull.Scout,x,y) && game.OpenProjectStand(Hull.Heavy,x-2*gap,y) &&
                 map.Overhead(x-2*gap,y)==RidgeMap.Canopy.Open && map.FireLine(x,y,x-2*gap,y) &&
                 RidgeTactics.CanFace(map,x-2*gap,y,x,y+gap));
@@ -2916,7 +2916,7 @@ namespace Crossing
             // Withdraw the only observer and then return. Using just the
             // new range for loss or just the old range for gain fails here.
             int limit=RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Scout));
-            var away=OpenStrip(map,0,gap,gap,accept:(x,y)=>
+            var away=OpenStrip(map,gap,gap,anchor:near,accept:(x,y)=>
                 near.X-2*gap-x>limit && game.OpenForStage(scout,x,y));
             void Move((int X,int Y) p,bool visible)
             {
@@ -2946,7 +2946,7 @@ namespace Crossing
                 var game=ScaleBattle(CapacityRules(("fog",1)));
                 game.StageSensorReserve();
                 int gap=game.Scale.Gap(Hull.Scout,Hull.Scout);
-                var stand=OpenStrip(game.View(0).Layout,1,gap,gap,accept:(x,y)=>
+                var stand=OpenStrip(game.View(0).Layout,gap,gap,accept:(x,y)=>
                     game.OpenProjectStand(Hull.Scout,x,y) && game.OpenProjectStand(Hull.Scout,x+1,y) &&
                     game.OpenProjectStand(Hull.Scout,x+2,y));
                 game.CheckSensorReuse(game.StageScaleActor(0,Hull.Scout,stand));

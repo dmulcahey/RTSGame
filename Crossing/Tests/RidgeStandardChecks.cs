@@ -453,12 +453,12 @@ namespace Crossing
                 // of both decks. Prove every leg still has physical support
                 // with both sections missing before accepting a bypass.
                 if(!crossed)
-                    CheckSurveySegments(land.WithPassages(0),route,door,target,Hull.Scout,label+" bypass ");
+                    CheckSurveySegments(land.WithPassages(default),route,door,target,Hull.Scout,label+" bypass ");
                 // Seed 7 exposed a fitting exit with no route. The same
                 // endpoints must remain legal when both spans are lost.
                 if(seed==7)
                 {
-                    var closed=land.WithPassages(0);
+                    var closed=land.WithPassages(default);
                     for(int lane=0;lane<land.SpanCount;lane++)
                         if(land.Open(lane))
                             Require(!RidgeConvoy.Fits(closed,Hull.Scout,land.SpanX(lane),land.SpanY(lane)),
@@ -668,7 +668,7 @@ namespace Crossing
             double metres=0;
             var prev=Actor(d,seat,scout);
             var position=d.ScoutPosition(scout);
-            var breached=d.View(seat).Layout.WithPassages(0);
+            var breached=d.View(seat).Layout.WithPassages(default);
             bool supported=true;
             while(!At(prev,target))
             {

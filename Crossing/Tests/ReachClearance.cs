@@ -82,9 +82,9 @@ namespace Crossing
                     m.Width*1000==2*m.Margin && m.Height*1000==m.Bottom-m.Top &&
                     RidgeMap.TryBlueprint(m.Blueprint(),out var copy) &&
                     copy.Code==m.Code && copy.Blueprint()==m.Blueprint() &&
-                    copy.WithPassages(0).Blueprint()==m.Blueprint(),"Survey bounds or persistent identity");
+                    copy.WithPassages(default).Blueprint()==m.Blueprint(),"Survey bounds or persistent identity");
                 var field=m.ForDeployment();
-                var closed=field.WithPassages(0);
+                var closed=field.WithPassages(default);
                 foreach(int pad in m.Homelands)
                 {
                     CheckWorksites(m,pad);
@@ -139,7 +139,7 @@ namespace Crossing
         internal static void CheckWorksites(RidgeMap map,int pad)
         {
             var field=map.ForDeployment();
-            var changed=field.WithPassages(0).WithClearings(1UL<<RidgeFeature.Grove(0,0));
+            var changed=field.WithPassages(default).WithClearings(1UL<<RidgeFeature.Grove(0,0));
             RidgeSite Check(int i,string key,int width,int depth)
             {
                 var p=map.CampusForHome(pad,i);
@@ -186,7 +186,7 @@ namespace Crossing
                 $"{map.Code} cannot reload the public survey");
             int id=RidgeFeature.Grove(0,0);
             var cleared=map.WithClearings(1UL<<id);
-            var closed=map.WithPassages(0);
+            var closed=map.WithPassages(default);
             var placed=map.WithSites(Array.Empty<RidgeSite>());
             var grid=cleared.ReliefSurface; // Publish via a derived layer first.
             Require(!map.Cleared(id) && cleared.Cleared(id) && closed.OpenMask!=map.OpenMask &&

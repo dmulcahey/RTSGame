@@ -24,7 +24,7 @@ namespace Crossing
                     var b=RidgeBridgePermit.BridgeFace(m,i,rival,y,far,Hull.Worker,0);
                     if(!RidgeConvoy.Fits(m,Hull.Worker,a.X,a.Y) || !RidgeConvoy.Fits(m,Hull.Worker,b.X,b.Y) ||
                         RidgeConvoy.Clear(m,Hull.Worker,a.X,a.Y,b.X,b.Y))return false;
-                    var test=m.WithGround(m.OpenMask|(1<<i),i,y,m.ClearedMask,farY:far);
+                    var test=m.WithGround(m.OpenMask.With(i),i,y,m.ClearedMask,farY:far);
                     return RidgeConvoy.Clear(test,Hull.Worker,a.X,a.Y,b.X,b.Y);
                 }
                 var map=PassageBoard(m=>FieldSlot(m,k=>Usable(m,k))>=0,"player-selected bridge",compact);

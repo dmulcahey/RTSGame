@@ -292,7 +292,7 @@ namespace Crossing
                     battle.Think(seat);
                 }
                 var report=both.View(seat);
-                Require(report.Layout.OpenMask==(map.PublicMask&~(1<<primary)) && report.Passages[primary].Seen &&
+                Require(report.Layout.OpenMask==map.PublicMask.Without(primary) && report.Passages[primary].Seen &&
                     !report.Passages[hidden].Seen &&
                     report.Units.All(c=>c.State!=Work.Engineer || c.Span==primary) &&
                     SeatPacket(report).SequenceEqual(SeatPacket(one.View(seat))),"Bot acted on a hidden closure");
@@ -304,7 +304,7 @@ namespace Crossing
                 int worker=TerrainStand(d,map,seat,Hull.Worker,start.X,start.Y);
                 d.CutPublicSpans();
                 d.Step();
-                Require(d.View(seat).Layout.OpenMask==0,"Not all public losses observed");
+                Require(d.View(seat).Layout.OpenMask.IsEmpty,"Not all public losses observed");
                 d.Think(seat);
                 var pending=d.View(seat);
                 var actor=Actor(d,seat,worker);
@@ -324,7 +324,7 @@ namespace Crossing
                         d.View(seat).Units.Count(c=>c.State==Work.Engineer)==1,
                         "AI interrupted or duplicated paid restoration");
                 }
-                Require(d.View(seat).Layout.OpenMask==(1<<primary) && At(Actor(d,seat,worker),approach) &&
+                Require(d.View(seat).Layout.OpenMask==PassageSet.Only(primary) && At(Actor(d,seat,worker),approach) &&
                     Actor(d,seat,worker).State!=Work.Engineer && steps>pending.Passages[primary].Total,
                     "AI did not physically complete restoration");
             }

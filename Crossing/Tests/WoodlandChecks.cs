@@ -144,7 +144,7 @@ namespace Crossing
         private static void ForestAccess(RidgeMap survey,int seat)
         {
             var game=CutBoard(survey);
-            var closed=game.ResourceFixtureMap.WithSites(Array.Empty<RidgeSite>()).WithPassages(0);
+            var closed=game.ResourceFixtureMap.WithSites(Array.Empty<RidgeSite>()).WithPassages(default);
             Require(!closed.TidalWalls.IsEmpty,"No active tributary on "+closed.Code);
             for(int owner=0;owner<game.SeatCount;owner++)
                 WoodlandDocks(closed,owner,game.View(owner).HomePad);
@@ -432,7 +432,7 @@ namespace Crossing
                 direct.SourceSeed==(pocket&int.MaxValue) && rolled.SourceSeed==direct.SourceSeed &&
                 direct.SameSurvey(rolled) && !direct.SameSurvey(RidgeMap.Generate(pocket,false)),
                 "Signed seed must resolve to the same compact forest in the lobby and the direct generator");
-            var inlet=direct.WithSites(Array.Empty<RidgeSite>()).WithPassages(0);
+            var inlet=direct.WithSites(Array.Empty<RidgeSite>()).WithPassages(default);
             Require(!inlet.TidalWalls.IsEmpty && ReachedStand(inlet,RidgeFeature.Grove(1,6)),
                 "Tidal arms enclosed the surveyed stand "+inlet.Code);
             var wide=RidgeMap.Generate(68231);

@@ -137,7 +137,7 @@ namespace Crossing
                     Known(at,slot,game.Tick+1,game.CurrentPassages,line)!=null)
                     throw new Exception("Invalid pursuit ray survived a slot, move or tick change.");
                 var terrain=game.CurrentPassages;
-                var changed=terrain.WithPassages(terrain.OpenMask^1);
+                var changed=terrain.WithPassages(terrain.Open(0) ? terrain.OpenMask.Without(0) : terrain.OpenMask.With(0));
                 if(changed==terrain || Known(at,slot,game.Tick,changed,line)!=null)
                     throw new Exception("Pursuit reused a ray from a different map.");
                 var target=game.units[rank];

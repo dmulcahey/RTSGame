@@ -828,7 +828,7 @@ namespace Crossing
 
             var cosmetic=full.WithScale(full.Scale.WithFits(
                 new RidgeScaleFit("CU-Base/gun","Elevation","Muzzle",RidgeFitPolicy.Battery,null,null,null)));
-            var deployed=cosmetic.ForDeployment().WithPassages(0);
+            var deployed=cosmetic.ForDeployment().WithPassages(default);
             Require(full.SharesResources(cosmetic) && full.SharesResources(deployed) &&
                 full.PickupRows==null,"Cold public geometry changed on presentation or deployment");
             var edge=deployed.PickupAt(0,SlotCount-1);

@@ -41,7 +41,10 @@ namespace Crossing
             int worker=Own(d,seat,Hull.Worker).Id, lead=Own(d,seat,Hull.Lead).Id;
             int enemy=Own(d,rival,Hull.Worker).Id, gun=Own(d,rival,Hull.Patrol).Id;
             var home=Own(d,seat,Hull.Base);
-            int sign=Math.Sign(m.PickupAt(node,m.Outer(node)?SlotCount-1:0).X-ore.X);
+            // Orient the off-grid works from the real slot furthest from this HQ.
+            var edge=Enumerable.Range(0,SlotCount).Select(i=>m.PickupAt(node,i))
+                .OrderByDescending(p=>Math.Abs((long)p.X-home.X)).First();
+            int sign=Math.Sign(edge.X-ore.X);
             // The centre slot sits within the worker's close survey range
             // even when the scaled outside slot is beyond it.
             var pickup=m.PickupAt(node,SlotCount/2);

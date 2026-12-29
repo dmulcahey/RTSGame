@@ -129,7 +129,7 @@ namespace Crossing
             int enemy=opposition==0 ? -1 :
                 d.StageCrossingActor(rival,Hull.Patrol,challenge.X,challenge.Y);
             var report=ShelterPacket(d,seat);
-            Require((report.Layout.OpenMask&map.PublicMask)==map.PublicMask && !report.Layout.Open(chosen) &&
+            Require(map.PublicMask.IsSubsetOf(report.Layout.OpenMask) && !report.Layout.Open(chosen) &&
                 report.Units.Any(u=>u.Id==enemy)==defended && clear.SequenceEqual(SeatPacket(report))!=defended,
                 $"Seat {seat} incorrect landing report, defended {defended}");
             d.Think(seat);

@@ -531,7 +531,7 @@ namespace Crossing
         private static void CoastRoutes(RidgeMap map)
         {
             var sea=map.Coast;
-            var closed=map.WithPassages(0);
+            var closed=map.WithPassages(default);
             var opened=closed.WithPassages(map.OpenMask);
             const Hull kind=Hull.Worker;
             int r=map.Scale.Wall(kind);
@@ -683,7 +683,7 @@ namespace Crossing
             ReliefRetreat(map);
             ReliefTurns(map);
             var sea=map.Coast;
-            Require(!sea.Cuts.IsEmpty && map.WithPassages(0).Coast==sea,
+            Require(!sea.Cuts.IsEmpty && map.WithPassages(default).Coast==sea,
                 "Movement chart changed across a passage edit");
             foreach(var kind in new[]{Hull.Lead,Hull.Shuttle})
             {
@@ -767,7 +767,7 @@ namespace Crossing
                     copy.Coast.Seams.SequenceEqual(sea.Seams) &&
                     copy.Coast.Cuts.ToArray().SequenceEqual(sea.Cuts.ToArray()),
                     survey.Code+" changed shore on reopen");
-                Require(ReferenceEquals(survey.WithPassages(0).Coast,sea),survey.Code+" private shore drift");
+                Require(ReferenceEquals(survey.WithPassages(default).Coast,sea),survey.Code+" private shore drift");
                 ShoreIndexChecks(sea,previous);
                 CoastConnectivity(survey);
                 OutletContact(survey);

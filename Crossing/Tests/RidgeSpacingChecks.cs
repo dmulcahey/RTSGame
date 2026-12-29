@@ -80,7 +80,7 @@ namespace Crossing
                     $"Surveyed channel, station or readiness digest drifted on {map.Code}");
                 offsets.Add((x-OriginX,y-map.MainY));
                 lengths.Add(deck.TX-deck.X);
-                var closed=map.ForDeployment().WithPassages(0);
+                var closed=map.ForDeployment().WithPassages(default);
                 int field=FieldSlot(closed,i=>closed.SpanNearY(i)==closed.SpanFarY(i) &&
                     new[]{0,1}.All(end=>
                     {
@@ -113,8 +113,8 @@ namespace Crossing
                 Require(closed.Route(a.X,a.Y,b.X,b.Y)==null,"The isolated river remains connected after all breaches");
                 foreach(int id in new[]{other,up,field})
                 {
-                    var one=id==field ? closed.WithGround(1<<id,id,closed.SpanNearY(id),closed.ClearedMask) :
-                        closed.WithPassages(1<<id);
+                    var one=id==field ? closed.WithGround(PassageSet.Only(id),id,closed.SpanNearY(id),closed.ClearedMask) :
+                        closed.WithPassages(PassageSet.Only(id));
                     var west=one.BridgeAnchor(id,0);
                     var east=one.BridgeAnchor(id,1);
                     int cy=one.SpanY(id),cx=one.SpanX(id);

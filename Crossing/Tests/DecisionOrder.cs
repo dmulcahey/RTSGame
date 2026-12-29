@@ -44,8 +44,8 @@ namespace Crossing
             foreach(int i in Enumerable.Range(0,map.PublicCount))
             {
                 if(open.Passages[i].Seen || d.View(1-seat).Passages[i].Seen) continue;
-                var cut=map.WithPassages(map.OpenMask&~(1<<i));
-                if(cut.OpenMask==0) continue;
+                var cut=map.WithPassages(map.OpenMask.Without(i));
+                if(cut.OpenMask.IsEmpty) continue;
                 int end=RidgeBridgePermit.EndOf(map,i,hq.X,hq.Y);
                 near=map.Approach(i,end);
                 far=map.Approach(i,1-end);
@@ -81,7 +81,7 @@ namespace Crossing
             int hand=TerrainStand(d,map,seat,Hull.Worker,stand.X,stand.Y);
             var v=d.View(seat);
             var remote=d.View(1-seat);
-            Require(v.Passages[span].Seen && !v.Layout.Open(span) && v.Layout.OpenMask!=0 &&
+            Require(v.Passages[span].Seen && !v.Layout.Open(span) && !v.Layout.OpenMask.IsEmpty &&
                 !remote.Passages[span].Seen && remote.Layout.Open(span),"Breach leaked or no open alternative remained");
             Duel.TrialOpponent()(remote,(_,order)=>{
                 Require(order.Action!=Maneuver.Engineer && order.Action!=Maneuver.SiteBridge,"Repair leaked an unseen loss");

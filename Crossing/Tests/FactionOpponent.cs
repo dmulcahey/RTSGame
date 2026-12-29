@@ -268,13 +268,13 @@ namespace Crossing
             if(speed!=10) return bytes; // All other rates must match this entire archive byte for byte.
             var archive=RecordedMatch.Read(bytes);
             archive.Verify();
-            var live=archive.Inputs.Skip(first).ToArray();
-            var attacks=live.Where(i=>i.Order.Action==Maneuver.Breach).ToArray();
+            var issued=archive.Inputs.Skip(first).ToArray();
+            var attacks=issued.Where(i=>i.Order.Action==Maneuver.Breach).ToArray();
             var due=Enumerable.Range(before.Tick,ticks).Where(cfg.AIDue).ToArray();
             for(int side=0;side<RidgeCapacity.PairedSeats;side++)
-                Require(live.Where(i=>i.Origin==InputOrigin.Decision && i.Seat==side).Select(i=>i.Tick).SequenceEqual(due),
+                Require(issued.Where(i=>i.Origin==InputOrigin.Decision && i.Seat==side).Select(i=>i.Tick).SequenceEqual(due),
                     $"Denial {label} controller {side} missed its decision clock");
-            Require(archive.Staged && live.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
+            Require(archive.Staged && issued.All(i=>i.Origin is InputOrigin.Controller or InputOrigin.Decision) &&
                 attacks.Length==(friend?0:1) && attacks.All(i=>i.Accepted && i.Seat==seat && i.Tick==before.Tick &&
                     i.Order.Unit==gun && i.Order.X==span),$"Wrong autonomous breach orders {label}");
 

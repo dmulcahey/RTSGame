@@ -217,7 +217,7 @@ namespace Crossing
             int radius=3*gap;
             // The full worker grid needs contiguous ground and a clear
             // line to the central scout. The observer starts out of sight.
-            var target=OpenStrip(map,1,radius,radius,accept:(x,y)=>
+            var target=OpenStrip(map,radius,radius,accept:(x,y)=>
             {
                 if(!RidgeConvoy.Fits(map,Hull.Scout,x,y)) return false;
                 for(int dx=-radius;dx<=radius;dx+=gap)
@@ -226,7 +226,7 @@ namespace Crossing
                         !map.Visible(x,y,x+dx,y+dy)) return false;
                 return true;
             });
-            var source=OpenStrip(map,0,gap,gap,accept:(x,y)=>
+            var source=OpenStrip(map,gap,gap,anchor:map.Pad(d.View(0).HomePad),accept:(x,y)=>
                 Math.Abs(x-target.X)>d.Config.Sight(Hull.Scout)+radius && RidgeConvoy.Fits(map,Hull.Scout,x,y));
             var scout=d.StageScaleActor(0,Hull.Scout,source);
             var hidden=new HashSet<int>();

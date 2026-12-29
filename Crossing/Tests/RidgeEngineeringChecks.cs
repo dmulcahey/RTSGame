@@ -137,7 +137,7 @@ namespace Crossing
             Until(d,walk+3*d.Config.Period(Hull.Heavy)+d.Config.CollapseTicks,()=>!d.View(0).Layout.Open(i),
                 "A gun approaching on the surveyed deck failed to breach the span");
             var cut=PermitView(d,1);
-            Require(cut.Layout.OpenMask==(map.OpenMask&~(1<<i)) && !cut.Layout.TidalSupport(x,y,out _) &&
+            Require(cut.Layout.OpenMask==map.OpenMask.Without(i) && !cut.Layout.TidalSupport(x,y,out _) &&
                 cut.Layout.TidalSupport(x-3*gap,y,out _) && d.View(0).Units.All(u=>u.Id!=lost),
                 "The missing section lost its supporting ramps, spared a casualty or damaged another crossing");
             foreach(int side in new[]{-1,1})
@@ -267,7 +267,7 @@ namespace Crossing
                 "Occupied span failed before warning elapsed");
             d.Step();
             var after = d.View(0);
-            Require(!after.Layout.Open(deckId) && after.Layout.OpenMask==(survey.PublicMask&~(1<<deckId)) && !after.Passages[deckId].Open &&
+            Require(!after.Layout.Open(deckId) && after.Layout.OpenMask==survey.PublicMask.Without(deckId) && !after.Passages[deckId].Open &&
                 !after.Layout.TidalSupport(cx+gap,cy,out _) &&
                 after.Layout.TidalSupport(cx+gap+1,cy,out _) &&
                 after.Units.All(a => a.Id != lost) && after.HonourRoll.Count(c => c.Lineage == lost) == 1 &&
@@ -309,7 +309,7 @@ namespace Crossing
             d.CutPublicSpans();
             int west = d.StageCrossingActor(0,Hull.Worker,stand.X-RidgeSite.Access,stand.Y);
             int east = StageBridgeWorker(d,1,two);
-            Require(d.View(0).Layout.OpenMask == 0, "Fixture expected complete severance");
+            Require(d.View(0).Layout.OpenMask.IsEmpty, "Fixture expected complete severance");
             Order(d, 0, Maneuver.Engineer, west, one);
             Order(d, 0, Maneuver.Engineer, west, one);
             Advance(d, 5);
@@ -332,12 +332,12 @@ namespace Crossing
                 "Second repair did not start at its quoted landing");
             Advance(d, 29);
             Require(d.View(1).Stock == 920 && d.View(1).Passages[two].Left == 1 &&
-                d.View(1).Layout.OpenMask == 0, "Wrong second repair terms or premature route");
+                d.View(1).Layout.OpenMask.IsEmpty, "Wrong second repair terms or premature route");
             d.Step();
-            Require(d.View(1).Layout.OpenMask == (1<<two) && d.View(0).Passages[one].Left == 29,
+            Require(d.View(1).Layout.OpenMask == PassageSet.Only(two) && d.View(0).Passages[one].Left == 29,
                 "Independent repairs shared a timer");
             Advance(d, 29);
-            Require(d.View(0).Layout.OpenMask == ((1<<two)|(1<<one)) && d.View(0).Passages[one].Health == 100 &&
+            Require(d.View(0).Layout.OpenMask == PassageSet.Only(two).With(one) && d.View(0).Passages[one].Health == 100 &&
                 d.View(0).Stock == 940 && !d.Apply(0, new Directive(Maneuver.Engineer, west, one)),
                 "Original deck did not reopen cleanly after a paid repair");
 
@@ -353,20 +353,20 @@ namespace Crossing
             CheckPermit(d,1,new Directive(Maneuver.Engineer,east,field),false);
             CheckPermit(d,1,Place(east),true);
             Advance(d, 59);
-            Require(d.View(1).Passages[field].Left == 1 && d.View(1).Layout.OpenMask == 0,
+            Require(d.View(1).Passages[field].Left == 1 && d.View(1).Layout.OpenMask.IsEmpty,
                 "New bridge was not one tick short of opening at interruption");
             d.StrikeSite(east);
             d.Step();
             Require(d.View(1).Stock == 850 && d.View(1).Passages[field].Builder == 0 &&
-                d.View(1).Layout.OpenMask == 0, "Dead engineer opened the crossing or refunded spent materials");
+                d.View(1).Layout.OpenMask.IsEmpty, "Dead engineer opened the crossing or refunded spent materials");
             west = StageBridgeWorker(d,0,field);
             CheckPermit(d,0,Place(west),true);
             Advance(d, 89);
             Require(d.View(0).Stock == 880 && d.View(0).Passages[field].Left == 1 &&
-                d.View(0).Layout.OpenMask == 0, "New bridge inherited old progress");
+                d.View(0).Layout.OpenMask.IsEmpty, "New bridge inherited old progress");
             d.Step();
             var link = PermitView(d, 1).Layout;
-            Require(link.OpenMask == (1<<field) && link.SpanNearY(field)==first && link.SpanFarY(field)==last &&
+            Require(link.OpenMask == PassageSet.Only(field) && link.SpanNearY(field)==first && link.SpanFarY(field)==last &&
                 link.Clear(link.BridgeAnchor(field,0).X,first,link.BridgeAnchor(field,1).X,last),
                 "New paid bridge did not create a real route");
             int firingX=link.SpanX(field)-link.GapHalf(field)-link.Scale.Wall(Hull.Heavy);
@@ -374,12 +374,12 @@ namespace Crossing
             int deck = d.SpanFixture(0,Hull.Scout,field,0);
             Order(d, 0, Maneuver.Breach, gun, field);
             Until(d,Rate*30,()=>!d.View(0).Layout.Open(field),"Field demolition never finished");
-            Require(d.View(0).Layout.OpenMask == 0 && d.View(0).Units.All(c => c.Id != deck) &&
+            Require(d.View(0).Layout.OpenMask.IsEmpty && d.View(0).Units.All(c => c.Id != deck) &&
                 Actor(d, 0, west).Health > 0, "Fresh alignment used the original short gap");
             if(d.View(0).Units.Any(c=>c.Id==gun)) d.StrikeSite(gun);
             Order(d, 0, Maneuver.Engineer, west, field);
             Advance(d, 90);
-            Require(d.View(0).Layout.OpenMask == (1<<field) && d.View(0).Stock == 760,
+            Require(d.View(0).Layout.OpenMask == PassageSet.Only(field) && d.View(0).Stock == 760,
                 "Rebuilding the new alignment skipped material cost or stayed sealed");
             Console.WriteLine("PASS engineering: firing, warning, cut boundary, fog, two repairs, paid field link, interruption and rebuild.");
         }

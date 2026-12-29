@@ -18,14 +18,14 @@ namespace Crossing
         {
             for(int i=field.PublicCount;i<field.SpanCount;i++)
             {
-                if(permit>=0 && i!=permit || (field.BuiltMask&(1<<i))!=0) continue;
+                if(permit>=0 && i!=permit || field.BuiltMask.Contains(i)) continue;
                 int west=field.SpanNearY(i),east=field.SpanFarY(i);
                 if(west!=east && field.CanBridge(i,west,east)) return (i,west,east);
             }
             // A nominally horizontal reach can still accept a legal skew.
             for(int i=field.PublicCount;i<field.SpanCount;i++)
             {
-                if(permit>=0 && i!=permit || (field.BuiltMask&(1<<i))!=0) continue;
+                if(permit>=0 && i!=permit || field.BuiltMask.Contains(i)) continue;
                 foreach(var row in field.BridgeRanges(i))
                 foreach(int dy in new[]{RidgeMap.ReliefPitch+1,1,-1,-RidgeMap.ReliefPitch-1})
                     if(field.CanBridge(i,row.Min,row.Min+dy)) return (i,row.Min,row.Min+dy);
@@ -37,7 +37,7 @@ namespace Crossing
         {
             for(int i=field.PublicCount;i<field.SpanCount;i++)
             {
-                if((field.BuiltMask&(1<<i))!=0) continue;
+                if(field.BuiltMask.Contains(i)) continue;
                 foreach(var row in field.BridgeRanges(i))
                     if(field.CanBridge(i,row.Min)) yield return (i,row.Min);
             }
@@ -126,10 +126,10 @@ namespace Crossing
             var busy=survey.WithSites(new[]{tower});
             var equipment=survey.WithSites(Array.Empty<RidgeSite>(),new[]{support});
             Require(!busy.CanBridge(slot,y) && !equipment.CanBridge(slot,y) &&
-                !busy.WithPassages(0).CanBridge(slot,y) && free.CanBridge(slot,y) &&
+                !busy.WithPassages(default).CanBridge(slot,y) && free.CanBridge(slot,y) &&
                 (!busy.TryBridgeSite(slot,y,out int alternate) || alternate!=y && busy.CanBridge(slot,alternate)),
                 "A disclosed occupied shoe survived, or an older map was mutated");
-            int mask=free.PublicMask|(1<<slot);
+            var mask=free.PublicMask.With(slot);
             int[] ys=Enumerable.Range(0,free.SpanCount).Select(free.SpanNearY).ToArray();
             int[] ends=Enumerable.Range(0,free.SpanCount).Select(free.SpanFarY).ToArray();
             ys[slot]=ends[slot]=y;
@@ -198,13 +198,13 @@ namespace Crossing
                 Advance(d,ticks-1);
                 int debit=cost*(single ? 1 : 2);
                 var held=ShelterPacket(d,seat);
-                int first=opening.Layout.OpenMask|(1<<slot);
+                var first=opening.Layout.OpenMask.With(slot);
                 Require(held.Stock==opening.Stock-debit && held.Layout.OpenMask==first &&
                     held.Passages[slot].Left==0 && held.Passages[extra].Left==(single ? 0 : 1),
                     "Quote, cap or premature completion");
                 d.Step();
                 var v=ShelterPacket(d,seat);
-                int mask=single ? first : first|(1<<extra);
+                var mask=single ? first : first.With(extra);
                 Require(v.Layout.OpenMask==mask && v.Layout.BuiltMask==mask &&
                     v.Layout.SpanNearY(slot)==y && v.Layout.SpanFarY(slot)==y &&
                     v.Stock==opening.Stock-debit && v.Layout.SameSurvey(map) && !opening.Layout.Open(slot),
@@ -229,7 +229,7 @@ namespace Crossing
                 int gun=TerrainStand(d,map,seat,Hull.Heavy,map.SpanX(slot),y);
                 CheckPermit(d,seat,new Directive(Maneuver.Breach,gun,slot),true);
                 Until(d,360,()=>d.View(seat).Passages[slot].Warning>0,"No collapse warning");
-                var park=OpenStrip(map,seat,RidgeMap.ReliefPitch,Clearance,
+                var park=OpenStrip(map,RidgeMap.ReliefPitch,Clearance,anchor:face,
                     accept:(x,z)=>Math.Abs(z-y)>map.FullHalfWidth(slot)+map.Scale.Wall(Hull.Heavy) &&
                         d.OpenForStage(gun,x,z));
                 d.StageReach(gun,park);

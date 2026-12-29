@@ -139,8 +139,8 @@ namespace Crossing
             if(Rated(map)<0) map=PassageBoard(m=>Rated(m.ForDeployment())>=0,
                 "steel and cable clearance").ForDeployment();
             int span=Rated(map),y=map.SpanY(span),centre=map.SpanX(span);
-            var steel=map.WithGround(1<<span,span,y,map.ClearedMask);
-            var cable=map.WithGround(1<<span,span,y,map.ClearedMask,cable:true);
+            var steel=map.WithGround(PassageSet.Only(span),span,y,map.ClearedMask);
+            var cable=map.WithGround(PassageSet.Only(span),span,y,map.ClearedMask,cable:true);
             ConvoyClearance(steel,span);
             foreach (int direction in new[]{1,-1})
             foreach (var kind in new[]{Hull.Thimble,Hull.Shuttle,Hull.Bailiff,Hull.Cradle,Hull.Mover})
@@ -192,8 +192,8 @@ namespace Crossing
             int slot=FieldSlot(changed,i=>changed.Spans[i].X==west && changed.Spans[i].TX==east &&
                 changed.CanBridge(i,y));
             Require(slot>=0,"The scale control must exercise the same surveyed landing pair");
-            var resized=changed.WithGround(1<<slot,slot,y,steel.ClearedMask);
-            var lost=steel.WithPassages(0);
+            var resized=changed.WithGround(PassageSet.Only(slot),slot,y,steel.ClearedMask);
+            var lost=steel.WithPassages(default);
             var reopened=lost.WithPassages(steel.OpenMask);
             var endpoint=new RidgeConvoy.Endpoint();
             int candidates=0,total=0;
@@ -257,7 +257,7 @@ namespace Crossing
             RidgeSite[] Sites(int x,int y)=>new[]{
                 new RidgeSite(1,bank,Hull.Tower,x-wall-tower.HalfX,y,scale:map.Scale),
                 new RidgeSite(2,bank,Hull.Tower,x+wall+tower.HalfX,y,scale:map.Scale)};
-            var p=OpenStrip(map,bank,run,wall,accept:(x,y)=>
+            var p=OpenStrip(map,run,wall,anchor:FleetOrigin(map,bank),accept:(x,y)=>
                 map.TurnClear(kind,x,y-run,x,y+run) && Sites(x,y).All(site=>map.Fits(site)));
             return (p.X,p.Y,run,Sites(p.X,p.Y));
         }
@@ -347,7 +347,7 @@ namespace Crossing
             // Check both sweeps, the retreat and the control destinations
             // on occupied ground before staging the original bumper gap.
             const int west=27000,east=14100,rise=8800;
-            var (x,y)=OpenStrip(map,0,west,rise,across:true,accept:(a,b)=>
+            var (x,y)=OpenStrip(map,west,rise,across:true,accept:(a,b)=>
                 d.OpenProjectStand(Hull.Eccentric,a,b) && d.OpenProjectStand(Hull.Worker,a+offset,b+150) &&
                 map.TurnClear(Hull.Worker,a+offset,b+150,a-west,b+1450) &&
                 map.TurnClear(Hull.Eccentric,a,b,a+east,b-rise) &&
@@ -399,7 +399,7 @@ namespace Crossing
             int shift=field.Scale.Site(Hull.Tower).HalfY+field.Scale.Wall(Hull.Eccentric)+step/2;
             // Only the tower should remove the turning circle. Prove the
             // whole lane supports it before installing the obstruction.
-            var (x,y)=OpenStrip(field,0,2*gap,shift+step,across:true,accept:(a,b)=>
+            var (x,y)=OpenStrip(field,2*gap,shift+step,across:true,accept:(a,b)=>
                 field.Fits(new RidgeSite(0,0,Hull.Tower,a,b)) &&
                 d.OpenProjectStand(Hull.Worker,a+gap,b+shift) &&
                 d.OpenProjectStand(Hull.Eccentric,a,b+shift) &&
@@ -435,7 +435,7 @@ namespace Crossing
             var field=d.View(seat).Layout;
             const int run=22000;
             int flank=field.Scale.Gap(Hull.Mover,Hull.Worker)+RidgeMap.ReliefPitch;
-            var (x,y)=OpenStrip(field,seat,run,flank,accept:(a,b)=>
+            var (x,y)=OpenStrip(field,run,flank,accept:(a,b)=>
                 field.TurnClear(Hull.Mover,a,b-run,a,b+run) &&
                 field.TurnClear(Hull.Mover,a-flank,b-run,a-flank,b+run) &&
                 field.TurnClear(Hull.Mover,a+flank,b-run,a+flank,b+run));

@@ -6,7 +6,7 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        internal int PhysicalSpanMask=>CurrentPassages.OpenMask;
+        internal PassageSet PhysicalSpanMask=>CurrentPassages.OpenMask;
 
         internal static (int Id,int X,int Y)[] CoastalGoals(DuelView view)=>RidgeOpponent.ChartedShoals(view);
 
@@ -71,7 +71,7 @@ namespace Crossing
             {
                 var map=v.Layout;
                 int pad=v.HomePad;
-                foreach(var p in ShoreOffers(map.Coast,crew.X,crew.Y,true))
+                foreach(var p in map.Coast.Beaches(crew.X,crew.Y,dock:true))
                 {
                     var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
                     if(!map.Fits(lot) || !RidgeFleet.CanLaunch(map,p,v.Seat)) continue;
@@ -672,7 +672,7 @@ namespace Crossing
                 // The real decks differ. Orders, route and private report must agree.
                 var intact=Scenario.Fork(game.Recording!.Capture(),game.Tick);
                 game.CutPublicSpans();
-                Require(map.PublicMask!=0 && game.PhysicalSpanMask==0 && intact.PhysicalSpanMask==map.PublicMask,
+                Require(!map.PublicMask.IsEmpty && game.PhysicalSpanMask.IsEmpty && intact.PhysicalSpanMask==map.PublicMask,
                     "Missing real bridge contrast for the ferry");
                 int passenger=Board(game);
                 Require(Board(intact)==passenger && game.View(seat).Layout.OpenMask==map.PublicMask &&

@@ -469,7 +469,7 @@ namespace Crossing
             var created = d.View(0).Units.Single(u => u.Seat == 0 && u.Kind == Hull.Worker &&
                 !before.Units.Any(old => old.Id == u.Id));
             Require(created.RouteHeld && created.Standby == Standby.NoLane && created.TargetX == x &&
-                created.TargetY == y && created.Flags == (Direct | Exact) && d.View(0).Layout.OpenMask == 0,
+                created.TargetY == y && created.Flags == (Direct | Exact) && d.View(0).Layout.OpenMask.IsEmpty,
                 $"Lost rally while isolated, target ({created.TargetX},{created.TargetY}), {created.State}, {created.Flags}");
             Order(d, 0, Maneuver.Stop, home);
             Advance(d, Rate);
@@ -516,7 +516,7 @@ namespace Crossing
             var held = Actor(d, 0, id);
             Require(held.RouteHeld && held.Standby == Standby.NoLane && held.TargetX == x && held.TargetY == y &&
                 held.Orders.SequenceEqual(new[] { last }) && held.Flags == activePolicy && held.Cargo == 7 &&
-                d.View(0).Layout.OpenMask == 0,
+                d.View(0).Layout.OpenMask.IsEmpty,
                 $"Cut between legs={between}, target ({held.TargetX},{held.TargetY}), {held.State}, {held.Orders.Length} queued");
             if(delegated) d.CheckMarchOffers(0,0,id);
             var own = ShelterPacket(d, 0).Units.Single(c => c.Id == id);

@@ -82,7 +82,7 @@ namespace Crossing
         // and obstacles. Never select by the result of a route search.
         private const int ScalePadRadius=13000;
         private static (int X,int Y) ScaleContactPad(RidgeMap field,Func<int,int,bool>? accepts=null) =>
-            OpenStrip(field,0,ScalePadRadius,ScalePadRadius,accept:(x,y)=>
+            OpenStrip(field,ScalePadRadius,ScalePadRadius,accept:(x,y)=>
                 field.OpenTravel(Hull.Heavy,x-ScalePadRadius,y-ScalePadRadius,x+ScalePadRadius,y+ScalePadRadius) &&
                 (accepts==null || accepts(x,y)));
 
@@ -131,7 +131,7 @@ namespace Crossing
             var empty=survey.ForDeployment();
             var (slot,west,east)=SkewLanding(empty);
             var (padX,padY)=ScaleContactPad(empty,(u,v)=>empty.OpenTravel(Hull.Procession,u,v,u,v));
-            int opened=empty.OpenMask|(1<<slot);
+            var opened=empty.OpenMask.With(slot);
             var steel=empty.WithGround(opened,slot,west,0,farY:east);
             var cable=empty.WithGround(opened,slot,west,0,true,east);
             var deck=steel.Deck(slot);
@@ -196,7 +196,7 @@ namespace Crossing
             }
             int next=FieldSlot(steel,i=>i!=slot);
             Require(next>=0,"Missing independent cable for the alternate-route control");
-            var twoDecks=steel.WithGround(opened|(1<<next),next,steel.SpanNearY(next),0,true,steel.SpanFarY(next));
+            var twoDecks=steel.WithGround(opened.With(next),next,steel.SpanNearY(next),0,true,steel.SpanFarY(next));
             double ShuttleCost(RidgeMap map)
             {
                 var from=Stand(Hull.Shuttle,0);
@@ -235,7 +235,7 @@ namespace Crossing
                 var field=game.View(0).Layout;
                 const int half=6000;
                 int flank=field.Scale.Gap(Hull.Heavy,Hull.Heavy)+RidgeMap.ReliefPitch;
-                var (x,y)=OpenStrip(field,0,half,flank,across:true,accept:(u,v)=>
+                var (x,y)=OpenStrip(field,half,flank,across:true,accept:(u,v)=>
                     field.OpenTravel(Hull.Heavy,u-half,v-flank,u+half,v+flank));
                 var p=(X:x-half,Y:y);
                 var q=(X:x+half,Y:y);
@@ -264,7 +264,7 @@ namespace Crossing
             var game=ScaleDoorMatch();
             var field=game.View(1).Layout;
             int offset=field.Scale.Site(Hull.Tower).HalfX+2600;
-            var (x,y)=OpenStrip(field,1,17000,15000,accept:(u,v)=>
+            var (x,y)=OpenStrip(field,17000,15000,accept:(u,v)=>
                 field.OpenTravel(Hull.Sifter,u-offset,v,u+15000,v+16000) &&
                 field.Fits(new RidgeSite(-1,1,Hull.Tower,u-offset,v)) &&
                 field.Fits(new RidgeSite(-2,1,Hull.Tower,u+offset,v)));

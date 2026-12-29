@@ -45,7 +45,7 @@ namespace Crossing
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Specialist river readiness");
             int Add(int owner,Hull type,int x,int dy=0,bool load=false) =>
                 d.StageCrossingActor(owner,type,x,y+dy,load);
-            (int X,int Y) Park(int id)=>OpenStrip(survey,rival,RidgeMap.ReliefPitch,Clearance,
+            (int X,int Y) Park(int id)=>OpenStrip(survey,RidgeMap.ReliefPitch,Clearance,anchor:(farX,y),
                 accept:(x,z)=>Math.Abs(z-y)>2*survey.FullHalfWidth(slot)+cfg.Sight(Hull.Thimble) &&
                     d.OpenForStage(id,x,z));
             int start=CrewStand(survey,slot,seat,kind).X+sign*survey.Scale.Wall(kind);
@@ -133,7 +133,7 @@ namespace Crossing
                 open.Layout.LaneClearance(slot)==rating && open.Layout.SpanY(slot)==y &&
                 open.Stock==opening.Stock-cost && Actor(d,seat,rig).State==Work.Idle,
                 "Physical and reported decks diverged on resumption");
-            var only=open.Layout.WithPassages(1<<slot);
+            var only=open.Layout.WithPassages(PassageSet.Only(slot));
             int a=shoeX+sign*only.Scale.Service(Hull.Thimble),b=farX-sign*only.Scale.Service(Hull.Thimble);
             // Test the actual running lane. A different bridge or a dry
             // overland detour may also exist outside this straight sweep.

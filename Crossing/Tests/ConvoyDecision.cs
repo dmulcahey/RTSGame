@@ -83,7 +83,7 @@ namespace Crossing
                     {
                         int at=start+(j%2==0 ? -j/2 : (j+1)/2)*pitch;
                         if(at==m.SpanY(slot) || !m.CanBridge(slot,at)) continue;
-                        var deck=m.WithGround(m.OpenMask|(1<<slot),slot,at,m.ClearedMask);
+                        var deck=m.WithGround(m.OpenMask.With(slot),slot,at,m.ClearedMask);
                         foreach(int main in Enumerable.Range(0,m.PublicCount).Where(m.Open)
                             .OrderBy(i=>Math.Abs((long)m.SpanY(i)-at)))
                         {

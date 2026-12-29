@@ -253,14 +253,9 @@ namespace Crossing
             Advance(d, 2 * d.Config.RepairTicks);
             Require(d.View(0).Stock == stock, "Stop did not end repair spending");
 
-            var strike = OpenUpstream(Preset((1, 40), (9, 200), (70, 0), (80, 0), (97, 0)), solo: true);
-            var chart = strike.View(0).Layout;
-            int reach = Duel.OtherReach(chart);
-            var baseUnit = Own(strike, 0, Hull.Base);
-            int entry = RidgeBridgePermit.EndOf(chart, reach, baseUnit.X, baseUnit.Y);
-            var rally = chart.Approach(reach, entry);
-            var destination = chart.Approach(reach, 1 - entry);
-            int heavy = RecruitHeavy(strike, 0), hq = Own(strike, 1, Hull.Base).Id;
+            var strike = OpenCrossingSettlement(Preset((1, 40), (9, 200), (70, 0), (80, 0), (97, 0)), solo: true);
+            var (rally, destination) = SiegeCrossing(strike);
+            int heavy = RecruitHeavy(strike, 0, rally), hq = Own(strike, 1, Hull.Base).Id;
             Until(strike, OrderedTravelTicks(strike, 0, heavy, rally) + 1000, () => At(Actor(strike, 0, heavy), rally), "Repair attacker rally");
             March(strike, 0, heavy, destination);
             Until(strike, OrderedTravelTicks(strike, 0, heavy, destination) + 1000, () => At(Actor(strike, 0, heavy), destination), "Repair attacker approach");

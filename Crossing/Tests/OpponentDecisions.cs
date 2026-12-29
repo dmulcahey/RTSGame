@@ -80,7 +80,7 @@ namespace Crossing
                 (int X,int Y) ReserveGround(RidgeMap map)
                 {
                     const int length=30000,width=15000;
-                    return OpenStrip(map,seat,length,width,across:true,accept:(x,y)=>
+                    return OpenStrip(map,length,width,across:true,anchor:FleetOrigin(map,seat),accept:(x,y)=>
                     {
                         var strip=new RidgeSite(-1,seat,Hull.Patrol,x,y,length,width);
                         bool Fits(int px)=>map.Fits(new RidgeSite(0,seat,Hull.Depot,px,y,scale:map.Scale));

@@ -226,11 +226,11 @@ namespace Crossing
                 case "bridge-loss":
                     CapacityStart(game);
                     var publicDecks = game.View(0).Layout.PublicMask;
-                    Require(publicDecks != 0 && (game.View(0).Layout.OpenMask & publicDecks) == publicDecks,
+                    Require(!publicDecks.IsEmpty && publicDecks.IsSubsetOf(game.View(0).Layout.OpenMask),
                         "Expected intact public bridges before staging the breach");
                     game.CutPublicSpans();
                     var breached = game.View(0).Layout;
-                    Require(breached.PublicMask == publicDecks && (breached.OpenMask & publicDecks) == 0,
+                    Require(breached.PublicMask == publicDecks && !breached.OpenMask.Overlaps(publicDecks),
                         "Failed to cut all public bridges");
                     break;
                 case "reinforcements":

@@ -36,7 +36,7 @@ namespace Crossing
                     foreach(int i in slots)
                     {
                         var p=map.Spans[i];
-                        var preview=map.WithGround(map.OpenMask|(1<<i),i,p.Y,map.ClearedMask,farY:p.TY);
+                        var preview=map.WithGround(map.OpenMask.With(i),i,p.Y,map.ClearedMask,farY:p.TY);
                         var foot=map.BridgeAnchor(i,seat);
                         var far=map.BridgeAnchor(i,1-seat);
                         var stand=CrewStand(map,i,seat);
@@ -65,7 +65,8 @@ namespace Crossing
                 int worker=d.StageCrossingActor(seat,Hull.Worker,here.X,here.Y,true);
                 int guard=d.StageCrossingActor(seat,Hull.Patrol,escort.X,escort.Y);
                 var chosen=slots.Where(i=>i!=link).Take(permits-1).Append(link).ToArray();
-                int expected=map.OpenMask,engineer=-1;
+                var expected=map.OpenMask;
+                int engineer=-1;
                 foreach(int slot in chosen)
                 {
                     var pair=map.Spans[slot];
@@ -79,7 +80,7 @@ namespace Crossing
                     int crew=d.StageCrossingActor(seat,Hull.Worker,face.X,face.Y);
                     if(slot==link) engineer=crew;
                     CheckPermit(d,seat,RidgeBridgePermit.Place(map,crew,slot,pair.Y,pair.TY),true);
-                    expected|=1<<slot;
+                    expected=expected.With(slot);
                 }
                 int paid=permits*cfg.BridgePrice(view.Own,true);
                 Advance(d,cfg.BridgeTicks(view.Own,true));

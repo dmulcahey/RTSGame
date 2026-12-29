@@ -384,7 +384,7 @@ namespace Crossing
             if(field<0) return false;
             var deck=map.Spans[field];
             int y=deck.Y,far=deck.TY;
-            var joined=map.WithGround(map.OpenMask|(1<<field),field,y,map.ClearedMask,farY:far);
+            var joined=map.WithGround(map.OpenMask.With(field),field,y,map.ClearedMask,farY:far);
             var lost=joined.WithPassages(map.OpenMask);
             bool Crosses(RidgeMap land)=>RidgeConvoy.Clear(land,Hull.Worker,deck.X,y,deck.TX,far);
             var passage=(Bare:Crosses(map),Built:Crosses(joined),Broken:Crosses(lost),

@@ -46,7 +46,7 @@ namespace Crossing
                 if(!map.Open(id) || map.SpanNearY(id)!=map.SpanFarY(id)) continue;
                 var a=map.Approach(id,0);
                 var b=map.Approach(id,1);
-                var cut=map.WithPassages(map.OpenMask&~(1<<id));
+                var cut=map.WithPassages(map.OpenMask.Without(id));
                 var outwards=RidgeConvoy.Plan(cut,Hull.Patrol,a.X,a.Y,b.X,b.Y);
                 if(outwards==null) continue;
                 var back=RidgeConvoy.Plan(cut,Hull.Patrol,b.X,b.Y,a.X,a.Y);
@@ -543,7 +543,7 @@ namespace Crossing
             var blocked=new List<(int,int,int,int)>{(x-100,y-100,x+100,y+100)};
             Require(RidgeConvoy.Plan(game,map,Hull.Worker,x,y,tx,ty,blocked)==null,
                 "Occupied start bypassed clearance");
-            foreach(var terrain in new[]{map,map.WithPassages(1)})
+            foreach(var terrain in new[]{map,map.WithPassages(PassageSet.Only(0))})
             {
                 var path=RidgeConvoy.Plan(game,terrain,Hull.Worker,x,y,tx,ty);
                 Require(path!=null && path.SequenceEqual(expected),
@@ -801,7 +801,7 @@ namespace Crossing
             var tiny=new[] { (OriginX-8,y-3,OriginX-1,y+7), (OriginX+12,y-11,OriginX+31,y+7) };
             const double far=OriginX-(double)(1L<<55);
             Require(!map.Blocked(OriginX+4,y-19) && !map.Blocked(OriginX+100,y) &&
-                Battlefield.Route(far,y,OriginX+100,y,null,map.WithPassages(0),tiny)==null,
+                Battlefield.Route(far,y,OriginX+100,y,null,map.WithPassages(default),tiny)==null,
                 "The precision control needs a supported open deck and a blocked closed one");
             var distant=Battlefield.Route(far,y,OriginX+100,y,null,map,tiny);
             Require(distant!=null && distant.SequenceEqual(new[] { (OriginX+4,y-19),(OriginX+100,y) }),
@@ -872,7 +872,7 @@ namespace Crossing
                 lane.From,lane.Row,lane.To,lane.Row,null,ground,barrier,halfX:0,halfY:0);
             var first=Across(open);
             Require(first!=null && Across(open)?.SequenceEqual(first)==true &&
-                Across(open.WithPassages(0))==null && Across(open)?.SequenceEqual(first)==true,
+                Across(open.WithPassages(default))==null && Across(open)?.SequenceEqual(first)==true,
                 "A blocked crossing reused another map's route");
             Console.WriteLine("PASS exact corner ties, traffic, clearance and immutable site replacements");
         }
@@ -884,8 +884,9 @@ namespace Crossing
                 m.SpanNearY(i)==m.SpanFarY(i)),"straight and oblique withdrawal",true).ForDeployment();
             int field=Skew(ground),fixedId=SurveyedTrip.Straight(ground,Hull.Worker);
             var pair=ground.Spans[field];
-            int paid=1<<field,existing=1<<fixedId;
-            var map=ground.WithGround(ground.OpenMask|paid,field,pair.Y,0,farY:pair.TY);
+            var paid=PassageSet.Only(field);
+            var existing=PassageSet.Only(fixedId);
+            var map=ground.WithGround(ground.OpenMask.Union(paid),field,pair.Y,0,farY:pair.TY);
             int worker=map.Scale.Wall(Hull.Worker);
             int heavy=map.Scale.Wall(Hull.Heavy);
             int row=map.SpanY(fixedId),end=map.SpanX(fixedId)-map.GapHalf(fixedId)-heavy;
@@ -994,7 +995,7 @@ namespace Crossing
             var map=d.View(seat).Layout;
             int gap=map.Scale.Gap(Hull.Thimble,Hull.Worker);
             int wall=map.Scale.Wall(Hull.Worker);
-            var (x,y)=OpenStrip(map,seat,3*gap,dx,accept:(a,b)=>
+            var (x,y)=OpenStrip(map,3*gap,dx,anchor:map.Pad(d.View(seat).HomePad),accept:(a,b)=>
                 map.OpenTravel(Hull.Thimble,a-gap,b-3*gap,a+dx,b+3*gap));
             Duel.RestoreState(d.SaveState()).CheckDeliveryYield(seat,x,y);
             var nose=RidgeConvoy.SweepBody(Hull.Thimble,x,y,x,y,RidgeConvoy.Bearing(dx,dy),map.Scale);

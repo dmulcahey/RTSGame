@@ -188,9 +188,9 @@ namespace Crossing
                 cleared.TerrainTiles==free.TerrainTiles && free.TerrainTiles==chart.TerrainTiles &&
                 free.TerrainRows==chart.TerrainRows && free.LotRows.SequenceEqual(chart.LotRows.Slice(chart.ActivePads)) &&
                 !cleared.WithClearings(0).SiteObstaclesClear(point),"First reader published its private grove mask");
-            var closed=free.WithPassages(0);
+            var closed=free.WithPassages(default);
             Require(closed.TerrainTiles==free.TerrainTiles && closed.WithPassages(free.OpenMask).TerrainTiles==free.TerrainTiles &&
-                closed.OpenMask==0 && free.OpenMask==chart.PublicMask,"Passage state replaced public terrain");
+                closed.OpenMask.IsEmpty && free.OpenMask==chart.PublicMask,"Passage state replaced public terrain");
             var visual=cosmetic.WithSites(Array.Empty<RidgeSite>());
             var warm=chart.WithScale(fitted).WithSites(Array.Empty<RidgeSite>());
             var ship=fitted.Get("CU-Ferry");

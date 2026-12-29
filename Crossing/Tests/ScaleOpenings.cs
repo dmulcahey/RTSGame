@@ -473,9 +473,9 @@ namespace Crossing
                     // potential garrisons. Use ordinary orders between them.
                     moves=path.Where(p=>p==point || NearOutpost(p)).ToArray();
                 }
-                if(built.OpenMask!=0 && !field.MainlandAccess(home,point.X,point.Y))
+                if(!built.OpenMask.IsEmpty && !field.MainlandAccess(home,point.X,point.Y))
                 {
-                    var cut=built.WithGround(0,-1,0,built.ClearedMask);
+                    var cut=built.WithGround(default,-1,0,built.ClearedMask);
                     bool route=Duel.FieldRoute(unit.X,unit.Y,point.X,point.Y,cut,unit.Kind)!=null;
                     Console.WriteLine($"SLIP DETOUR {at} home={home} coast={dock.Region} decks={built.OpenMask} routeAfterLoss={route}");
                 }

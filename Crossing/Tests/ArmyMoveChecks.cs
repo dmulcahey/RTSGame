@@ -117,7 +117,7 @@ namespace Crossing
                 var east=map.BridgeAnchor(span,1);
                 var deck=(X:map.SpanX(span),Y:map.SpanY(span));
                 Require(RidgeConvoy.Fits(map,Hull.Scout,deck.X,deck.Y) &&
-                    !RidgeConvoy.Fits(map.WithPassages(map.OpenMask&~(1<<span)),Hull.Scout,deck.X,deck.Y),
+                    !RidgeConvoy.Fits(map.WithPassages(map.OpenMask.Without(span)),Hull.Scout,deck.X,deck.Y),
                     $"Missing live or denied crossing {span} on {map.Code} at {deck}.");
                 long Distance((int X,int Y) p)=>Math.Min(D2(west,p),D2(east,p));
                 // The head of the graded road can be bare. Require an actual

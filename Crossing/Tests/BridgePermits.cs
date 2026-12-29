@@ -92,7 +92,7 @@ namespace Crossing
         private static int ReportLoss(Duel d,RidgeMap m,int seat,int slot,int end)
         {
             int sign=end==0 ? -1 : 1;
-            var cut=m.WithPassages(m.OpenMask&~(1<<slot));
+            var cut=m.WithPassages(m.OpenMask.Without(slot));
             int lip=m.SpanX(slot)+sign*(m.GapHalf(slot)+1);
             int edge=(int)Math.Round(m.SpanYAt(slot,lip));
             for(int run=m.Scale.Sweep(Hull.Scout)+1;run<d.Config.Sight(Hull.Scout);run+=RidgeMap.ReliefPitch)
@@ -371,7 +371,7 @@ namespace Crossing
                     var site=new PermitSite(m,i,shift);
                     if(!m.CanBridge(i,site.Y,site.Far) || !m.CanBridge(i,site.Y+1,site.Far+1) ||
                         !site.TimedWalk(0) || !site.TimedWalk(1))continue;
-                    var deck=m.WithGround(m.OpenMask|1<<i,i,site.Y,m.ClearedMask,farY:site.Far);
+                    var deck=m.WithGround(m.OpenMask.With(i),i,site.Y,m.ClearedMask,farY:site.Far);
                     if(site.Across(m) || !site.Across(deck))continue;
                     sites.Add(site);
                     break;
@@ -710,7 +710,7 @@ namespace Crossing
                 "Early crossing or private plans exposed");
             d.Step();quiet.Step();
             var built=PermitView(d,seat);
-            int expected=m.PublicMask|(1<<a)|(1<<b)|(1<<third);
+            var expected=m.PublicMask.With(a).With(b).With(third);
             Require(built.Stock==1000-limit*cost && built.Layout.OpenMask==expected && built.Layout.BuiltMask==expected &&
                 first.Matches(built.Layout) && second.Matches(built.Layout) && extra.Matches(built.Layout) &&
                 built.Layout.Blueprint()==m.Blueprint() && built.Layout.Code==m.Code &&
@@ -724,7 +724,7 @@ namespace Crossing
             first.Nearby(d,1-seat,1-seat);
             var seen=PermitView(d,1-seat);
             Require(seen.Passages[a].Seen && first.Matches(seen.Layout) &&
-                !seen.Passages[b].Built && !seen.Passages[third].Built && seen.Layout.OpenMask==(m.PublicMask|(1<<a)),
+                !seen.Passages[b].Built && !seen.Passages[third].Built && seen.Layout.OpenMask==m.PublicMask.With(a),
                 "Scouting one deck leaked other footings");
             Require(RidgeMap.TryBlueprint(built.Layout.Blueprint(),out var reload) &&
                 reload.OpenMask==m.PublicMask && reload.BuiltMask==m.PublicMask && reload.SpanCount==m.SpanCount &&
@@ -815,7 +815,7 @@ namespace Crossing
                     d.StageBeyondBridge(observer,i,seat);
                 }
                 var packet=PermitView(d,seat);
-                Require(packet.Layout.OpenMask==0,"Public losses were not all discovered");
+                Require(packet.Layout.OpenMask.IsEmpty,"Public losses were not all discovered");
                 var hand=packet.Units.Single(c=>c.Id==worker);
                 var proposal=RidgeBridgePermit.Preview(packet,span);
                 Require(proposal.SuggestedLanding(hand,out int y,out int far),"No accessible local field option");

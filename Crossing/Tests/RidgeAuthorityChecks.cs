@@ -99,7 +99,7 @@ namespace Crossing
         internal static (int X,int Y) AuthorityGunPad(RidgeMap field,int spacing)
         {
             var size=field.Scale.Site(Hull.Base);
-            var point=OpenStrip(field,0,size.HalfX+spacing/2,size.HalfY,accept:(u,v)=>
+            var point=OpenStrip(field,size.HalfX+spacing/2,size.HalfY,across:true,accept:(u,v)=>
             {
                 int x=u-spacing/2;
                 return field.Fits(new RidgeSite(0,0,Hull.Base,x,v,scale:field.Scale)) &&
@@ -305,7 +305,7 @@ namespace Crossing
                 Enumerable.Range(0,RidgeMap.Fields).All(i=>first[i]==changed[i]) &&
                 first.SurveyStamp!=changed.SurveyStamp && !first.SameSurvey(changed) &&
                 first.SameSurvey(reset) && changed.SameSurvey(fresh) &&
-                changed.WithPassages(0).Scale==b && changed.Survey.ForDeployment().Scale==b,
+                changed.WithPassages(default).Scale==b && changed.Survey.ForDeployment().Scale==b,
                 "Map layer lost dimensions");
             // Reuse one legal anchor and one bearing on both surveys. A ferry
             // socket moves with the pier, leaving the original channel intact.

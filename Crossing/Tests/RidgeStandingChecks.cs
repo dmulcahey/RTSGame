@@ -347,7 +347,7 @@ namespace Crossing
                 Math.Max(field.Scale.Gap(Hull.Worker,Hull.Patrol),field.Scale.Gap(Hull.Patrol,Hull.Patrol)));
             // Stage combat on surveyed ground. Choose by fit, line of
             // sight and retreat clearance before testing threat or duty.
-            var (x,y)=OpenStrip(field,0,2*gap,gap,across:true,accept:(a,b)=>
+            var (x,y)=OpenStrip(field,2*gap,gap,across:true,accept:(a,b)=>
                 d.OpenProjectStand(Hull.Patrol,a-gap,b) && d.OpenProjectStand(Hull.Patrol,a,b) &&
                 d.OpenProjectStand(Hull.Worker,a-gap,b+gap) && d.OpenProjectStand(Hull.Scout,a+gap,b) &&
                 d.OpenProjectStand(Hull.Scout,a+2*gap,b) && field.FireLine(a-gap,b,a-gap,b+gap) &&

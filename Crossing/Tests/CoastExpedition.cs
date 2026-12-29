@@ -47,8 +47,8 @@ namespace Crossing
                 for(int i=0;i<map.SpanCount;i++)
                 {
                     if(!map.PublicSpan(i) || !map.Open(i) || game.View(rival).Passages[i].Seen) continue;
-                    var denied=map.WithPassages(map.OpenMask&~(1<<i));
-                    if((denied.OpenMask&map.PublicMask)==0) continue;
+                    var denied=map.WithPassages(map.OpenMask.Without(i));
+                    if(!denied.OpenMask.Overlaps(map.PublicMask)) continue;
                     for(int end=0;end<2;end++)
                     {
                         var a=map.Approach(i,end);
@@ -80,7 +80,7 @@ namespace Crossing
             var cut=Report();
             var blind=game.View(rival);
             Require(cut.Passages[span].Seen && !cut.Layout.Open(span) &&
-                cut.Layout.OpenMask==(map.OpenMask&~(1<<span)) && (cut.Layout.OpenMask&map.PublicMask)!=0 &&
+                cut.Layout.OpenMask==map.OpenMask.Without(span) && cut.Layout.OpenMask.Overlaps(map.PublicMask) &&
                 !Reaches(cut.Layout,home) && blind.Layout.Open(span) && blind.Passages[span].Open &&
                 !blind.Passages[span].Seen && blind.Passages[span].Warning==0,"Wrong road or private closure report");
 

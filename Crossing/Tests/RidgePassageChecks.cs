@@ -171,7 +171,7 @@ namespace Crossing
                 var a=m.Approach(slot,0);
                 var b=m.Approach(slot,1);
                 return RidgeConvoy.Plan(m,Hull.Worker,a.X,a.Y,b.X,b.Y)!=null &&
-                    RidgeConvoy.Plan(m.WithPassages(0),Hull.Worker,a.X,a.Y,b.X,b.Y)==null;
+                    RidgeConvoy.Plan(m.WithPassages(default),Hull.Worker,a.X,a.Y,b.X,b.Y)==null;
             }
             var survey=PassageBoard(m=>FieldSlot(m,i=>Island(m,i))>=0,"paid return",true,615);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,clear,false,survey);
@@ -230,14 +230,14 @@ namespace Crossing
                     bool field=survey.IsField(i);
                     var s=survey.Spans[i];
                     if(field && !survey.CanBridge(i,s.Y,s.TY)) continue;
-                    var fitted=field ? survey.WithGround(survey.OpenMask|1<<i,i,s.Y,survey.ClearedMask,farY:s.TY) :
+                    var fitted=field ? survey.WithGround(survey.OpenMask.With(i),i,s.Y,survey.ClearedMask,farY:s.TY) :
                         survey;
                     int cx=s.X+(s.TX-s.X)/2;
                     int half=field ? Math.Max(RidgeMap.BreakHalf,(s.TX-s.X)/2-Math.Max(s.HalfWidth,RidgeMap.BridgeHalfWidth)) :
                         RidgeMap.BreakHalf;
                     foreach(bool open in new[]{true,false})
                     {
-                        var map=fitted.WithPassages(open ? fitted.OpenMask : fitted.OpenMask&~(1<<i));
+                        var map=fitted.WithPassages(open ? fitted.OpenMask : fitted.OpenMask.Without(i));
                         Require(survey.OpenMask==survey.PublicMask && map.Fingerprint==survey.Fingerprint &&
                             map.Open(i)==open && map.SpanX(i)==cx && map.BridgeAnchor(i,0)==(s.X,s.Y) &&
                             map.BridgeAnchor(i,1)==(s.TX,s.TY),"Changing one reach mutated the survey");
@@ -321,7 +321,7 @@ namespace Crossing
                 threat.PassageThreat(seat,publicIds.First(),publicIds.Last(),hazard);
                 // The opposing-lane policy belongs only to fixed pads.
                 int field=FieldSlot(survey);
-                var only=survey.WithGround(1<<field,field,survey.SpanNearY(field),survey.ClearedMask,
+                var only=survey.WithGround(PassageSet.Only(field),field,survey.SpanNearY(field),survey.ClearedMask,
                     farY:survey.SpanFarY(field));
                 var from=only.Approach(field,seat);
                 var to=only.Approach(field,1-seat);

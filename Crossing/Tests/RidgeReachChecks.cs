@@ -115,7 +115,7 @@ namespace Crossing
                 var east=RidgeHomestead.Opening(field,1,field.PairedHomes(0).Second,RidgeConfig.Standard);
                 Require(west.Allowed && east.Allowed,$"Missing opening {field.Code}");
                 var map=field.WithSites(new[]{west.Site,east.Site});
-                var closed=map.WithPassages(0);
+                var closed=map.WithPassages(default);
                 foreach(var home in new[]{west,east})
                 {
                     bool Reach(Hull kind,(int X,int Y) from)

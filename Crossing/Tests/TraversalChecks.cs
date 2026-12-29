@@ -173,7 +173,7 @@ namespace Crossing
             var (span,end,other)=choices.First();
             Require(truck.Cargo>0 && truck.Cargo==view.Remaining[ore]-known.Remaining[ore] &&
                 RidgeConvoy.Clear(m,kind,end.X,end.Y,other.X,other.Y) &&
-                !RidgeConvoy.Clear(m.WithPassages(m.OpenMask&~(1<<span)),kind,end.X,end.Y,other.X,other.Y) &&
+                !RidgeConvoy.Clear(m.WithPassages(m.OpenMask.Without(span)),kind,end.X,end.Y,other.X,other.Y) &&
                 !RidgeConvoy.Clear(m,Hull.Procession,end.X,end.Y,other.X,other.Y),
                 $"Wrong load, lost bridge or oversized passage {m.Code}");
             foreach(var (a,b) in new[]{(source,end),(end,source)})

@@ -45,7 +45,7 @@ namespace Crossing
                 {
                     int first=m.SpanNearY(j)+move,far=m.SpanFarY(j)+move;
                     if(!m.CanBridge(j,first,far)) continue;
-                    var paid=m.WithGround((m.OpenMask&~(1<<i))|(1<<j),j,first,m.ClearedMask,farY:far);
+                    var paid=m.WithGround(m.OpenMask.Without(i).With(j),j,first,m.ClearedMask,farY:far);
                     var exit=paid.Approach(j,end);
                     var path=RidgeConvoy.Plan(paid,Hull.Worker,c.X,c.Y,exit.X,exit.Y);
                     if(path!=null && Duel.CrossesDeck(paid,j,c.X,c.Y,path) &&
@@ -68,7 +68,7 @@ namespace Crossing
                 throw new InvalidOperationException($"Occupied tactical bypass unavailable on {map.Code}");
             int sign=bank*2-1,rival=1-bank,cx=map.SpanX(entry),rowY=map.SpanY(entry);
             var stand=CrewStand(map,entry,bank);
-            var preview=map.WithGround(map.OpenMask|(1<<link),link,first,map.ClearedMask,farY:far);
+            var preview=map.WithGround(map.OpenMask.With(link),link,first,map.ClearedMask,farY:far);
             var exit=preview.Approach(link,linkEnd);
             int y=exit.Y;
             Require(d.OpenProjectStand(Hull.Worker,exit.X,exit.Y) &&

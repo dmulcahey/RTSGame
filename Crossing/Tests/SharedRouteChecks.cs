@@ -481,10 +481,14 @@ namespace Crossing
             int home=Own(game,0,Hull.Base).Id;
             // Scouts reserve different sites until the first sweep is full.
             // Field a second sweep so shared destinations are actually used.
-            var layout=game.View(0).Layout;
+            var viewer=game.View(0);
+            var layout=viewer.Layout;
+            // Budget a sweep of public districts and dry prospects, including
+            // coincident indications. A fixed lot is skipped only for our own building.
             int goals=layout.FreePlacement
-                ? Enumerable.Range(0,layout.SiteTotal).Count(i=>!layout.WetNode(i) && layout.Site(i).Seat!=0)
-                : Enumerable.Range(0,layout.ActivePads).Count(i=>Owner(i)!=0);
+                ? layout.Homelands.Length+Enumerable.Range(0,layout.DrySites).Count(i=>viewer.TryProspect(i,out _))
+                : Enumerable.Range(0,layout.ActivePads).Count(i=>!viewer.Units.Any(c=>
+                    c.Seat==viewer.Seat && c.Pad==i && !RidgeStats.Mobile(c.Kind)));
             int scouts=2*goals;
             for(int i=0;i<scouts;i++)
             {
@@ -1402,7 +1406,7 @@ namespace Crossing
             var commit=new Directive(Maneuver.Commit,1);
             Require(game.Apply(0,commit) && game.Apply(1,commit),"Closed march admission");
             const int core=OriginX-92000,y=0,start=core-13000,local=core+13000;
-            var map=game.StageRouteCut(1,core,y).WithPassages(0);
+            var map=game.StageRouteCut(1,core,y).WithPassages(default);
             game.reports[1]=map;
             // An organic inlet can leave an unbridged mainland crossing.
             // Use a surveyed detached island, verified independently by
@@ -1497,7 +1501,7 @@ namespace Crossing
         {
             var saved=reports[0];
             var open=TravelFor(0);
-            var closed=open.WithPassages(0);
+            var closed=open.WithPassages(default);
             var endpoint=new RidgeConvoy.Endpoint();
             foreach(var map in new[]{open,closed,open})
                 Require(endpoint.Fits(map,Hull.Worker,OriginX,y,out bool warm)==(map==open) && !warm,
@@ -2201,7 +2205,7 @@ internal static class SharedRouteChecks
         int uses=Battlefield.SectorUses;
         var parked=new List<Box>{(X-20,35000,X+20,35020)};
         Require(Go(9,map,traffic:parked)!=null && Go(9,map,1)!=null &&
-            Go(9,map.WithPassages(0))!=null && Battlefield.SectorUses==uses,
+            Go(9,map.WithPassages(default))!=null && Battlefield.SectorUses==uses,
             "Traffic, larger clearance or another report inherited the old corridor");
         Array.Fill(boxes,(X-8,-20,X+8,20));
         Require(Go(10,map)?.Peek().Y==-28 && Battlefield.SectorUses==uses,
@@ -3332,7 +3336,7 @@ internal static class SharedRouteChecks
                 copy.SequenceEqual(price) && next.SequenceEqual(exits),"Price or direction changed during handoff");
             var foreign=points.ToArray();
             foreign[n-1]=new Battlefield.Turn(tx,ty,-1);
-            var other=board.WithPassages(board.OpenMask^1);
+            var other=board.WithPassages(board.Open(0) ? board.OpenMask.Without(0) : board.OpenMask.With(0));
             Require(!fields.Transfer(last,0,board,layer,tx,ty,points,copy,next,false) &&
                 !fields.Transfer(last,1,other,layer,tx,ty,points,copy,next,false) &&
                 !fields.Transfer(last,1,board,board.ConvoyWalls(Hull.Thimble),tx,ty,points,copy,next,false) &&
@@ -4064,7 +4068,7 @@ internal static class SharedRouteChecks
         Battlefield.ColdRoutes();
         var initial=Across(open);
         Require(initial!=null && Across(open)?.SequenceEqual(initial)==true && Across(open)?.SequenceEqual(initial)==true &&
-            Battlefield.RouteCopies>0 && Across(open.WithPassages(0))==null &&
+            Battlefield.RouteCopies>0 && Across(open.WithPassages(default))==null &&
             Across(open)?.SequenceEqual(initial)==true,"Closed deck reused an open passage or changed another report");
     }
 }
