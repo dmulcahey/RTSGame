@@ -103,15 +103,18 @@ namespace Crossing
             internal Unit? Next() => actors==null ? claims.Next() : cursor<actors.Count ? actors[cursor++] : null;
         }
 
-        // A returning hull reserves the berth even while far from it.
-        private bool BerthClaimed(Unit owner,int dock)
+        // Other collectors respect a reservation for the entire trip.
+        // A paid launch yields only while our incoming skimmer is close
+        // enough to need the slip before the new hull can clear it.
+        private bool BerthClaimed(Unit owner,int dock,ShoreSite? launch=null)
         {
             var plans=new VesselPlans(this,owner.Seat);
             for(var u=plans.Next();u!=null;u=plans.Next())
             {
                 BerthPlanVisited();
                 if(u==owner || u.Health<=0 || !u.Returning || u.Receiver!=dock) continue;
-                if(RidgeStats.Marine(u.Kind)) return true;
+                if(launch is { } site ? u.Kind==Hull.Skimmer && NearMouth(u,site) : RidgeStats.Marine(u.Kind))
+                    return true;
             }
             return false;
         }

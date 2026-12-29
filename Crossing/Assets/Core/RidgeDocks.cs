@@ -92,7 +92,7 @@ namespace Crossing
         {
             exit=default;
             if(!layout.Coast.TryDock(dock.MapX,dock.MapY,out var shore,heading:dock.Heading) ||
-                !SeaLaunch(dock,shore) ||
+                BerthClaimed(dock,dock.Id,shore) || !SeaLaunch(dock,shore) ||
                 !Departure(dock,shore,out _)) return false;
             exit=shore.Berth;
             return true;

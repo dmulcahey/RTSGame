@@ -8,41 +8,70 @@ namespace Crossing
     {
         // Start a short trip beside an almost exhausted shoal. Launch,
         // construction and dock denial have separate paid-order checks.
-        internal (int Id, ShoreSite Shore) HarvestBoat(int seat,int node)
+        internal int HarvestBoat(int seat,int node,ShoreSite site)
         {
             using var edit = new Scenario.Edit(this);
-            var sea=layout.Coast;
             var p=layout.Site(node);
-            foreach(var edge in sea.Shores)
-            {
-                if(edge.Region!=seat || edge.Length<2*sea.Pier.DockHalf) continue;
-                // The closest point on this beach may put the dry corner in
-                // a grove. Search the same lateral window for a real opening.
-                int low=sea.Pier.DockHalf, high=edge.Length-low;
-                int lateral=(p.Y-edge.Y)*edge.DX-(p.X-edge.X)*edge.DY;
-                int nearest=Math.Clamp(lateral,low,high);
-                for(int probe=0;probe<=144;probe++)
-                {
-                    int along=nearest+(probe%2==0?probe/2:-(probe+1)/2)*250;
-                    if(along<low || along>high) continue;
-                    var at=edge.At(along);
-                    if(Math.Abs(along-lateral)>18000 || !sea.TryDock(at.X,at.Y,out var site) ||
-                       !sea.Clear(p.X,p.Y,site.Exit.X,site.Exit.Y) ||
-                       !RidgeSiting.FitsDock(layout,RidgeSiting.Site(layout,0,seat,Hull.Dock,site.X,site.Y,site.Heading))) continue;
-                    Console.WriteLine($"Harvest berth {seat}: shore {site.X},{site.Y} lateral {along-lateral}mm");
-                    RidgeAdd(seat,Hull.Dock,(site.X,site.Y),heading:site.Heading);
-                    RefreshBuildings();
-                    mined[node]=453;
-                    RefreshSeams();
-                    return (RidgeAdd(seat,Hull.Skimmer,(p.X,p.Y)).Id,site);
-                }
-            }
-            throw new InvalidOperationException("No clear outer mainland workboat berth");
+            RidgeAdd(seat,Hull.Dock,(site.X,site.Y),heading:site.Heading);
+            RefreshBuildings();
+            mined[node]=453;
+            RefreshSeams();
+            return RidgeAdd(seat,Hull.Skimmer,(p.X,p.Y)).Id;
         }
     }
 
     public static partial class DuelChecks
     {
+        private const int HarvestTripSeconds=90, OffshoreRangeMm=40000, OffshoreTicks=2, FerryRangeMm=27000;
+
+        // The pair switch must remove the source. HullPriority also needs
+        // space for a two-leg return still over 40 m out after two ticks.
+        private static (int Node,ShoreSite Shore) HarvestLane(DuelView start)
+        {
+            int seat=start.Seat;
+            var m=start.Layout;
+            var sea=m.Coast;
+            var reduced=Preset((GridField("shoalPairs"),1));
+            int speed=start.Config.Speed(Hull.Skimmer,start.Own);
+            // The second receipt must include the round trip and reload.
+            double roundTrip=(HarvestTripSeconds-(double)start.Config.SkimmerTicks/Duel.Rate)*speed;
+            for(int node=m.DrySites;node<m.SiteTotal;node++)
+            {
+                var p=m.Site(node);
+                if(p.Seat!=seat || !m.Active(start.Config,node) || m.Active(reduced,node) ||
+                   start.Observed(node) || !sea.Navigable(p.X,p.Y)) continue;
+                // A coarse beach sample can leave the apron behind a
+                // cliff. Probe adjacent lip stations with the same public
+                // snap, then require exact fit for the returned heading.
+                const int step=RidgeMap.ReliefPitch/2;
+                int radius=sea.DockFrontHalf/step;
+                var beaches=sea.Beaches(seat,p.X,p.Y,true)
+                    .Where(q=>Battlefield.Length(p.X-q.X,p.Y-q.Y)<=
+                        roundTrip/2+q.Pier.BerthDistance+sea.DockFrontHalf+step)
+                    .OrderBy(q=>Battlefield.Length(p.X-q.Exit.X,p.Y-q.Exit.Y)).ToArray();
+                foreach(int shift in Enumerable.Range(-radius,2*radius+1).OrderBy(i=>Math.Abs(i)))
+                foreach(var lip in beaches)
+                {
+                    var at=lip.At(0,shift*step);
+                    if(!sea.TryDock(at.X,at.Y,out var site,shift==0 ? 0 : step) || site.Region!=seat) continue;
+                    // Keep the inbound leg outside the slip. The near
+                    // claim alone must delay the launch, not a collision.
+                    double distance=Battlefield.Length(p.X-site.Exit.X,p.Y-site.Exit.Y);
+                    if(distance<=OffshoreRangeMm+(double)OffshoreTicks*speed/Duel.Rate ||
+                       2*(distance+site.Pier.ExitDistance-site.Pier.BerthDistance)>=roundTrip ||
+                       site.Along(p.X,p.Y)<=site.Pier.ExitDistance || Math.Abs(site.Across(p.X,p.Y))<=1) continue;
+                    var lot=RidgeSiting.Site(m,0,seat,Hull.Dock,site.X,site.Y,site.Heading);
+                    if(!m.Fits(lot) || !RidgeSiting.WorkFaces(m,lot).Any()) continue;
+                    var built=m.WithSites(m.Structures.Append(lot).ToArray(),m.Supports);
+                    if(!RidgeFleet.CanLaunch(built,site,seat) ||
+                       !RidgeFleet.Clear(built,seat,p.X,p.Y,site.Exit.X,site.Exit.Y)) continue;
+                    Console.WriteLine($"Harvest berth {seat} node {node} shore {site.X},{site.Y} heading {site.Heading} approach {distance:F0} mm");
+                    return (node,site);
+                }
+            }
+            throw new InvalidOperationException($"No clear returning workboat berth on {m.Code} bank {seat}");
+        }
+
         internal static void EstuaryHarvest()
         {
             foreach(int seat in new[]{0,1})
@@ -77,13 +106,13 @@ namespace Crossing
                 int worker=Own(d,seat,Hull.Worker).Id;
                 int rare=Enumerable.Range(RidgeLayout.MaxInlandSites,RidgeMap.MaxShoreSeams)
                     .First(i=>m.Site(i).Seat==seat && RidgeLayout.IsRare(m.Site(i).Type) && !start.Observed(i));
-                int wet=m.DrySites+RidgeMap.Banks+seat;
+                var (wet,shore)=HarvestLane(start);
                 Require(!start.Observed(rare) && !start.Observed(wet) &&
                     start.Remaining[rare]==-1 && start.Remaining[wet]==-1 &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,worker,rare)),
                     "An unobserved coast became a private seam");
                 d.StageReach(worker,m.PickupAt(rare,2));
-                var (boat,shore)=d.HarvestBoat(seat,wet);
+                int boat=d.HarvestBoat(seat,wet,shore);
                 Contact Ship()=>Actor(d,seat,boat);
                 int Cargo()=>d.CrewStepSample(boat,worker).Cargo;
                 int hidden=Enumerable.Range(m.DrySites,RidgeMap.MaxWaterShoals)
@@ -131,12 +160,12 @@ namespace Crossing
                 Order(d,seat,Maneuver.Gather,boat,wet);
                 void Receipt(int sum)
                 {
-                    Until(d,90*Duel.Rate,()=>Cargo()==0,"Skimmer did not return");
+                    Until(d,HarvestTripSeconds*Duel.Rate,()=>Cargo()==0,"Skimmer did not return");
                     Require(At(Ship(),shore.Berth) && d.View(seat).Stock==start.Stock+sum &&
                         d.View(seat).Delivered==sum,"Off-berth credit or wrong delivery total");
                 }
                 Receipt(40);
-                Until(d,90*Duel.Rate,()=>
+                Until(d,HarvestTripSeconds*Duel.Rate,()=>
                 {
                     var p=d.CrewStepSample(boat,worker);
                     return (p.X,p.Y)==(m.Site(wet).X,m.Site(wet).Y);
