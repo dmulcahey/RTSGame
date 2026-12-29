@@ -179,8 +179,8 @@ namespace Crossing
         // focus and handler ordering outside an IMGUI drawing context.
         internal bool LayoutOnly { get; set; }
         private float layoutHeight;
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-        // Only during the native Watch repaint. Screen remains the batch
+#if (CROSSING_DIAGNOSTICS || (ENABLE_IL2CPP && UNITY_STANDALONE_OSX)) && !UNITY_EDITOR
+        // Only during an offscreen desk repaint. Screen remains the batch
         // window even while Unity is drawing the offscreen field.
         internal RenderTexture? PaintTarget { get; set; }
         internal bool FontsReady => sans && mono && title;
@@ -192,7 +192,7 @@ namespace Crossing
         {
             get
             {
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#if (CROSSING_DIAGNOSTICS || (ENABLE_IL2CPP && UNITY_STANDALONE_OSX)) && !UNITY_EDITOR
                 if (PaintTarget is { } target) return SurfaceScale(target.width,target.height);
 #endif
                 if (LayoutOnly && scale>0) return scale;
@@ -202,7 +202,7 @@ namespace Crossing
 
         internal Vector2 HudPixel(Vector2 pixel)
         {
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#if (CROSSING_DIAGNOSTICS || (ENABLE_IL2CPP && UNITY_STANDALONE_OSX)) && !UNITY_EDITOR
             if (PaintTarget is { } target) return new Vector2(pixel.x,target.height-pixel.y);
 #endif
             if (LayoutOnly && scale>0) return new Vector2(pixel.x,layoutHeight-pixel.y);
@@ -249,7 +249,7 @@ namespace Crossing
                 mono = Font.CreateDynamicFontFromOSFont(new[] { "Menlo", "Courier New" }, 14);
                 title = Font.CreateDynamicFontFromOSFont(new[] { "Avenir Next", "Helvetica Neue", "Arial" }, 24);
             }
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#if (CROSSING_DIAGNOSTICS || (ENABLE_IL2CPP && UNITY_STANDALONE_OSX)) && !UNITY_EDITOR
             if (PaintTarget is { } target) { BeginLayout(target.width,target.height,mouse); return; }
 #endif
             BeginLayout(Screen.width,Screen.height,mouse);

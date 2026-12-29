@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.IO;
 
 namespace Crossing
@@ -91,69 +92,71 @@ namespace Crossing
         {
             SaveRuleReference();
             Scenario.Probe(RuleCatalogue);
-            RidgeSystems();
+            foreach (var probe in RidgeSystems()) Scenario.Probe(probe);
             Scenario.Probe(RidgeRepairs);
             Scenario.Probe(CheckAllDoctrines);
         }
 
-        private static void RidgeSystems()
+        private static IEnumerable<Action> RidgeSystems()
         {
-            Scenario.Probe(RidgeAdmin);
-            Scenario.Probe(RidgeAdminV2);
-            Scenario.Probe(StandingChecks);
-            Scenario.Probe(ShelterChecks);
-            Scenario.Probe(GridChecks);
-            Scenario.Probe(RecoveryEdges);
-            Scenario.Probe(TerminalVolley);
-            Scenario.Probe(PassageChecks);
-            Scenario.Probe(EngineeringChecks);
-            Scenario.Probe(AIEngineeringChecks);
-            Scenario.Probe(EscortChecks);
-            Scenario.Probe(GuardScreen);
-            Scenario.Probe(CombinedOrders);
-            Scenario.Probe(FieldProjectChecks);
-            Scenario.Probe(LiveCommitments);
-            Scenario.Probe(LiveScopes);
-            Scenario.Probe(ScopeEffects);
-            Scenario.Probe(SpacingChecks);
-            Scenario.Probe(MixedPassage);
-            Scenario.Probe(JobClaims);
-            Scenario.Probe(TrainingChecks);
-            Scenario.Probe(CrewChecks);
-            Scenario.Probe(SupplyProof);
-            Scenario.Probe(FieldDecisions);
-            Scenario.Probe(StandingInteractions);
-            Scenario.Probe(DelegatedSupply);
-            Scenario.Probe(WorkLanes);
-            Scenario.Probe(FieldAngles);
-            Scenario.Probe(LastWatch);
-            Scenario.Probe(MagazineChecks);
-            Scenario.Probe(RetakeChecks);
-            Scenario.Probe(LastRefit);
-            Scenario.Probe(OpponentDecisions);
-            Scenario.Probe(DetectorService);
-            Scenario.Probe(Woodland);
-            Scenario.Probe(BrokenSupply);
-            Scenario.Probe(HiddenOre);
-            Scenario.Probe(PlayOrders);
-            Scenario.Probe(RidgeHarvest);
-            Scenario.Probe(RidgeProduction);
+            yield return RidgeAdmin;
+            yield return RidgeAdminV2;
+            yield return StandingChecks;
+            yield return ShelterChecks;
+            yield return GridChecks;
+            yield return RecoveryEdges;
+            yield return TerminalVolley;
+            yield return PassageChecks;
+            yield return EngineeringChecks;
+            yield return AIEngineeringChecks;
+            yield return EscortChecks;
+            yield return GuardScreen;
+            yield return CombinedOrders;
+            yield return FieldProjectChecks;
+            yield return LiveCommitments;
+            yield return LiveScopes;
+            yield return ScopeEffects;
+            yield return SpacingChecks;
+            yield return MixedPassage;
+            yield return JobClaims;
+            yield return TrainingChecks;
+            yield return CrewChecks;
+            yield return SupplyProof;
+            yield return FieldDecisions;
+            yield return StandingInteractions;
+            yield return DelegatedSupply;
+            yield return WorkLanes;
+            yield return FieldAngles;
+            yield return LastWatch;
+            yield return MagazineChecks;
+            yield return RetakeChecks;
+            yield return LastRefit;
+            yield return OpponentDecisions;
+            yield return DetectorService;
+            yield return Woodland;
+            yield return BrokenSupply;
+            yield return HiddenOre;
+            yield return PlayOrders;
+            yield return RidgeHarvest;
+            yield return RidgeProduction;
         }
 
-        private static void RidgeMatch()
+        private static void RidgeMatch() => Checks.RunFamilies("DUEL_MANAGED");
+
+        internal static IEnumerable<Checks.Family> MatchFamilies()
         {
-            Scenario.Probe(DefaultOpening);
-            Scenario.Probe(RidgeOpening);
-            RidgeSystems();
-            Scenario.Probe(RidgeTraffic);
-            Scenario.Probe(RidgeExtremes);
-            Scenario.Probe(CheckRidgeCapacity, recordedName: "RidgeCapacity");
-            Scenario.Probe(RidgeRetraining);
-            Scenario.Probe(RidgeRepairs);
-            RidgeSiege(false);
-            RidgeSiege(true);
-            Scenario.Probe(RidgeTrade);
-            Scenario.Probe(RidgeOpponent);
+            yield return Checks.Family.Probe(DefaultOpening);
+            yield return Checks.Family.Probe(RidgeOpening);
+            foreach (var probe in RidgeSystems()) yield return Checks.Family.Probe(probe);
+            yield return Checks.Family.Probe(RidgeTraffic);
+            yield return Checks.Family.Probe(RidgeExtremes);
+            yield return Checks.Family.Probe(CheckRidgeCapacity, "RidgeCapacity");
+            yield return Checks.Family.Probe(RidgeRetraining);
+            yield return Checks.Family.Probe(RidgeRepairs);
+            foreach (bool finish in new[] { false, true })
+                yield return Checks.Family.Siege(RidgeSiege, finish);
+            yield return Checks.Family.Probe(RidgeTrade);
+            yield return Checks.Family.Probe(RidgeOpponent);
         }
 
         private static RidgeConfig Preset(params (int Index, int Value)[] changes)

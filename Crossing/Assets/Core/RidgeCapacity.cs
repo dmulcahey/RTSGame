@@ -20,27 +20,37 @@ namespace Crossing
         // Keep these simulation invariants independent of an editable opening
         // policy. Changing them changes the physical replay contract.
         internal const int PairedMobileFloor = 128, PairedSiteFloor = 64;
-        // One byte counts additional stale reports on the wire. Live sites
-        // already travel as contacts and use a separate per-owner allowance.
-        public const int Remembered = byte.MaxValue;
+        // Actor IDs are monotone within a match, interleaved by creator only
+        // in a paired game. An issued ID never returns to the pool on death,
+        // relocation, capture or reuse of the dense actor slot. Its ordinal
+        // is the persistent lifetime, not the allocator's private slot epoch.
+        internal static int LastId(int streams) => streams is 1 or PairedSeats ?
+            int.MaxValue-streams : throw new ArgumentOutOfRangeException(nameof(streams));
+        internal static bool Issued(int id,ReadOnlySpan<int> next) =>
+            id>0 && id<=LastId(next.Length) && id<next[(id-1)%next.Length];
         public const int Outer = RidgeMap.MaxPassages - RidgeMap.PassageCount;
 
         public readonly struct SiteLimits
         {
-            public readonly int Live, Layer;
+            public readonly int Live, IdLimit;
             public SiteLimits(RidgeMap map,int seats,bool paired)
             {
                 if(seats<PairedSeats || seats>Participants || paired && seats!=PairedSeats)
                     throw new ArgumentOutOfRangeException(nameof(seats));
-                // Every live building travels as a contact. The byte count
-                // applies only to additional last-seen rows, even in a duel.
+                // One row per unresolved lifetime, in addition to the live
+                // roster. No authority or reader may evict an observation to
+                // fit a presentation buffer or reveal a hidden casualty.
                 Live=checked(seats*map.Scale.Profile.Sites);
-                Layer=checked(Live+Remembered);
+                IdLimit=LastId(paired ? PairedSeats : 1);
             }
 
-            public int WithMemory(int live) => checked(Math.Min(live,Live)+Remembered);
             public bool Fits(int live,int stale) =>
-                (uint)live<=Live && (uint)stale<=Remembered;
+                (uint)live<=Live && stale>=0 && checked((long)live+stale)<=IdLimit;
+
+            // Available bytes are local to the reader. An advertised count
+            // is never permission to allocate, disclose or retire a record.
+            public bool FitsReader(int live,int stale,long available,int rowBytes) =>
+                Fits(live,stale) && rowBytes>0 && checked((long)stale*rowBytes)<=available;
         }
 
         // Every participant can fill its own site allowance. Reserve enough
@@ -61,9 +71,8 @@ namespace Crossing
 
         internal static bool Admits(int count,RidgeConfig config,RidgeCapacityProfile profile) =>
             config.Capacity>=OpeningMobiles(config) && config.SiteLimit<=profile.Sites &&
-            config.Capacity<=MobilePerSeat(count,profile) && count*profile.Sites<=Render.SiteCapacity &&
-            count*profile.Sites+Remembered<=Math.Min(Save.SiteLayerCapacity,
-                Math.Min(Wire.SiteLayerCapacity,Render.SiteLayerCapacity));
+            config.Capacity<=MobilePerSeat(count,profile) && checked(count*profile.Sites)<=Render.SiteCapacity &&
+            profile.Sites<=Math.Min(Save.Sites,Wire.Sites);
 
         // Roster limits can be much larger than a worker thread's stack.
         // Fill the requested slice before reading. Keep the sole lease local
@@ -93,25 +102,27 @@ namespace Crossing
         {
             public const int Mobile = RidgeCapacityData.SaveMobile, Sites = RidgeCapacityData.SaveSites;
             public const int Contacts = RidgeCapacity.PairedSeats * (Mobile + Sites), Queue = Mobile;
-            public const int Orders = RidgeCapacityData.SaveOrders, Remembered = RidgeCapacityData.SaveRemembered;
-            public const int SiteLayerCapacity = Participants * Sites + Remembered;
+            public const int Orders = RidgeCapacityData.SaveOrders;
+            // The actual remaining archive payload and collection budget
+            // further constrain these per-block maxima before allocation.
+            public const int SiteBytes = 8*sizeof(int), MarkBytes = 6*sizeof(int)+sizeof(byte);
+            public const int SiteRows = Duel.BlockLimit/SiteBytes, MarkRows = Duel.BlockLimit/MarkBytes;
         }
 
         public static class Wire
         {
             public const int Mobile = RidgeCapacityData.WireMobile, Sites = RidgeCapacityData.WireSites;
             public const int Contacts = RidgeCapacity.PairedSeats * (Mobile + Sites);
-            public const int Orders = RidgeCapacityData.WireOrders, Remembered = RidgeCapacityData.WireRemembered;
-            public const int SiteLayerCapacity = Participants * Sites + Remembered;
+            public const int Orders = RidgeCapacityData.WireOrders;
+            public const int SiteBytes = 6*sizeof(int)+sizeof(ushort)+2*sizeof(byte);
         }
 
         public static class Render
         {
-            public const int Sites = RidgeCapacityData.RenderSites, Remembered = RidgeCapacityData.RenderRemembered;
+            public const int Sites = RidgeCapacityData.RenderSites;
             public const int Walkers = RidgeCapacity.PairedSeats * RidgeCapacityData.RenderMobile;
             public const int Contacts = Walkers + RidgeCapacity.PairedSeats * Sites;
             public const int SiteCapacity = Participants * Sites;
-            public const int SiteLayerCapacity = SiteCapacity + Remembered;
             // Selection may include allies with explicit control grants.
             public const int Apertures = RidgeCapacityData.RenderApertures;
             public const int DrawBatch = RidgeCapacityData.RenderDrawBatch;

@@ -72,6 +72,7 @@ namespace Crossing
     internal struct PlantRoutes
     {
         internal SurveyPlantCount Work;
+        internal long PoseBytes=>checked(Work.Rows*RidgePlantSubmission.MatrixBytes);
         internal long Main,Mirror,Both,ShadowOnly,Rejected,CrossShadow,ShadowIndices;
         internal long MainIndices,MirrorIndices,MainShadow,MirrorShadow;
         internal long ShadowRows,OriginalShadowIndices,ReducedRows,SavedIndices;
@@ -119,18 +120,31 @@ namespace Crossing
             if(cameras==0 || (uint)kind>=8 || (only && !casts))
                 throw new InvalidOperationException("Invalid scoped plant batch.");
             Work.Batch(checked((int)Work.Rows),count,int.MaxValue,RidgePlanting.Capacity,indices,casts);
-            long cost=checked((long)count*indices);
-            if(only) ShadowIndices+=cost;
-            if((cameras&1)!=0)
+            checked
             {
-                if(!only) MainIndices+=cost;
-                if(casts) MainShadow+=cost;
+                long cost=(long)count*indices;
+                if(only) ShadowIndices+=cost;
+                if((cameras&1)!=0)
+                {
+                    if(!only) MainIndices+=cost;
+                    if(casts) MainShadow+=cost;
+                }
+                if((cameras&2)!=0)
+                {
+                    if(!only) MirrorIndices+=cost;
+                    if(casts) MirrorShadow+=cost;
+                }
             }
-            if((cameras&2)!=0)
-            {
-                if(!only) MirrorIndices+=cost;
-                if(casts) MirrorShadow+=cost;
-            }
+        }
+
+        // The independently packed plan and the issued draw stream must
+        // each account for every routed slice, including opposite-eye shade.
+        internal void RequireWork(in PlantRoutes actual)
+        {
+            if(!actual.Work.Equals(Work) || actual.MainIndices!=MainIndices ||
+               actual.MirrorIndices!=MirrorIndices || actual.MainShadow!=MainShadow ||
+               actual.MirrorShadow!=MirrorShadow || actual.ShadowIndices!=ShadowIndices)
+                throw new InvalidOperationException("Plant draw stream differs from its admitted routes.");
         }
 
         // This witnesses routed colour work, never visible pixels. The cove
@@ -146,12 +160,17 @@ namespace Crossing
 
         internal bool Fits(long selected,bool reflected,PlantPass.Limit limit)
         {
-            long rows=Main+Mirror+Both+ShadowOnly;
-            return selected==rows+Rejected && Work.Rows==rows+CrossShadow &&
-                Work.Rows<=limit.Rows && Work.Batches<=limit.Batches && Work.Indices<=limit.Indices &&
-                Work.CasterIndices<=limit.CasterIndices && MainIndices+MirrorIndices<=limit.FaceIndices &&
-                Math.Max(MainIndices,MirrorIndices)<=limit.PeakIndices &&
-                (reflected || (MirrorIndices==0 && MirrorShadow==0)) && limit.Known;
+            checked
+            {
+                long rows=Main+Mirror+Both+ShadowOnly;
+                return selected==rows+Rejected && Work.Rows==rows+CrossShadow &&
+                    Work.Rows<=limit.Rows && Work.Batches<=limit.Batches && Work.Indices<=limit.Indices &&
+                    Work.CasterIndices<=limit.CasterIndices && MainIndices+MirrorIndices<=limit.FaceIndices &&
+                    Math.Max(MainIndices,MirrorIndices)<=limit.PeakIndices &&
+                    Math.Max(MainShadow,MirrorShadow)<=limit.CasterIndices &&
+                    PoseBytes<=limit.Rows*RidgePlantSubmission.MatrixBytes &&
+                    (reflected || (MirrorIndices==0 && MirrorShadow==0)) && limit.Known;
+            }
         }
 
         internal void Require(long selected,bool reflected,PlantPass.Limit limit)
@@ -431,6 +450,16 @@ namespace Crossing
 
             internal bool Known=>Rows>0 && Batches>0 && Indices>0 && CasterIndices>=0 &&
                 FaceIndices>0 && PeakIndices>0 && Sites>0;
+
+            // Source rows occupy selection storage. The row's union box may
+            // intersect both eyes even when neither sees the mesh. Only the
+            // routed submeshes, below, become indexed work for a live lens.
+            internal bool HoldsSelection(in SurveyPlantCount t)=>Known &&
+                t.Sites>=t.Rows && t.Sites<=Sites && t.Rows>=0 && t.Rows<=Rows &&
+                t.Batches>=0 && t.Batches<=Batches && t.Batches<=t.Rows &&
+                (t.Rows==0)==(t.Batches==0) && (t.Rows==0)==(t.Indices==0) &&
+                t.Indices>=0 && t.Indices%3==0 && t.CasterIndices>=0 &&
+                t.CasterIndices%3==0 && t.CasterIndices<=t.Indices;
 
             internal bool Fits(PlantPass pass)
             {
@@ -915,19 +944,29 @@ namespace Crossing
             {
                 footprint=default;
                 if(!Active || !(span>0)) return false;
-                var box=Reflected(world);
+                double projected=Measure(Reflected(world),out var rect);
+                if(!(projected<=span)) return false;
+                footprint=rect;
+                return true;
+            }
+
+            // Full width of the larger screen axis, with the exact same
+            // projection guard for a native eye and an oblique river eye.
+            internal double Measure(Bounds box,out Vector4 footprint)
+            {
+                footprint=default;
+                if(!Active) return double.PositiveInfinity;
                 var c=box.center;
                 var e=box.extents;
                 double z=Dot(forward,c);
                 double closest=z-Support(forward,default,0,e);
-                if(!(closest>near && double.IsFinite(z))) return false;
+                if(!(closest>near && double.IsFinite(z))) return double.PositiveInfinity;
                 double x=Dot(right,c)/z,y=Dot(up,c)/z;
                 double width=Support(right,forward,x,e)*focal*1.0001/closest;
                 double height=Support(up,forward,y,e)*focal*1.0001/closest;
-                if(!(width<=span*.5 && height<=span*.5)) return false;
                 footprint=new Vector4((float)(x*focal-width),(float)(y*focal-height),
                     (float)(x*focal+width),(float)(y*focal+height));
-                return true;
+                return 2*Math.Max(width,height);
             }
         }
 
@@ -1741,6 +1780,42 @@ namespace Crossing
                 (reflectionPixels==0 || Fits(Reflected(area).center,reflectionPixels));
         }
 
+        private sealed partial class Stand
+        {
+            // Only the existing single-root transitions are available here.
+            // Both meshes share the original wind envelope and vertex
+            // channels. Never reinterpret a separate trunk, paired crown,
+            // harvested stand, mutable shadow shape or a receiver-only draw.
+            internal Level? ProjectedTier(RidgePlanting field,Level level,out float span)
+            {
+                span=0;
+                if(level.RetainOffscreen || level.ShadowGeometry || level.patches!=null ||
+                   Trunk || Shed!=0 || field.Loss!=0 || proxySpecies==null ||
+                   !opaqueShader || plantMaterial.shader!=opaqueShader ||
+                   plantMaterial.renderQueue!=(int)RenderQueue.Geometry ||
+                   (low && proxySpecies is not ("NurseryGreen" or "StrandSedge"))) return null;
+                var native=levels[levels.Length-1];
+                if(native.RetainOffscreen) return null;
+                if(level==native)
+                {
+                    span=low ? FrondPixels : SprayPixels;
+                    var next=sprays??=native.MassLevel(field,proxySpecies,false);
+                    return next.Reduced ? next : null;
+                }
+                if(level==sprays && level.Reduced)
+                {
+                    span=MaxSpanPixels;
+                    var next=proxy??=native.DistantPlant(field,proxySpecies);
+                    return next.Reduced && next.Mesh.GetIndexCount(0)<level.Mesh.GetIndexCount(0) ? next : null;
+                }
+                return null;
+            }
+
+            internal bool Carries(Level source,Level actual) =>
+                source==actual || (actual.Reduced && ((source==levels[levels.Length-1] && actual==sprays) ||
+                    (source==sprays && actual==proxy)));
+        }
+
         // One admitted instancing plan for the viewer, separate from the
         // public probe faces. Editor storage controls never choose a player path.
         internal sealed class Submissions
@@ -1793,6 +1868,9 @@ namespace Crossing
             private RidgeMotion? motion;
             private RidgePlantSubmission.Viewer? device;
             internal bool Deferred { get; private set; }
+            // Consumed by the field's frame receipt. A plan, a public cube
+            // or a draw prefix cannot mark a private view complete.
+            internal bool ViewerComplete { get; private set; }
             private bool reported;
             internal bool Combining=>combineViewer && !capture;
             private Vector3 eye;
@@ -1843,7 +1921,8 @@ namespace Crossing
             private readonly Plane[] mirrorClip=new Plane[6];
             private float mainScale,mirrorScale;
             private bool clippedMirror;
-            private MirrorDetail detail;
+            private MirrorDetail detail,primary;
+            private int mainHeight;
             private readonly SprayFootprint sprays=new();
             private ReceiverTerrain? terrain;
             private int targetWidth,targetHeight;
@@ -1870,20 +1949,24 @@ namespace Crossing
 
             private void ReadOptics(Camera lens,int width,int height,int reflectedWidth,int reflectedHeight)
             {
-                detail=default;
+                primary=detail=default;
+                mainHeight=height;
                 targetWidth=reflectedWidth;
                 targetHeight=reflectedHeight;
                 mainScale=ProjectionPixels(lens,width,height);
                 mirrorScale=0;
-                if(mirrorLayers==0 || !(mainScale>0)) return;
+                if(!(mainScale>0)) return;
+                var p=lens.projectionMatrix;
+                float directFocal=.5f*Mathf.Max(width*p.m00,height*p.m11);
+                if(!lens.stereoEnabled && !lens.usePhysicalProperties && lens.nearClipPlane>0)
+                    primary=new MirrorDetail(lens.worldToCameraMatrix,lens.nearClipPlane,directFocal,directFocal);
+                if(mirrorLayers==0) return;
                 if(lens.stereoEnabled || lens.usePhysicalProperties || lens.transform.position.y<ValleyFall.Water ||
                    !(lens.nearClipPlane>0 && lens.aspect>0) || reflectedWidth<=0 || reflectedHeight<=0)
                 {
                     mainScale=0;
                     return;
                 }
-                var p=lens.projectionMatrix;
-                float directFocal=.5f*Mathf.Max(width*p.m00,height*p.m11);
                 float y=Mathf.Tan(.5f*Mathf.Deg2Rad*RiverMirror.WideFieldOfView(lens.fieldOfView));
                 float x=y*lens.aspect;
                 float reflectedFocal=.5f*Mathf.Max(reflectedWidth/x,reflectedHeight/y);
@@ -1944,6 +2027,7 @@ namespace Crossing
             internal void Begin(Camera lens,bool reclaim,bool staticProbes,Camera? mirror=null,
                 RidgeMotion? reportMotion=null)
             {
+                ViewerComplete=false;
                 viewerOpen=false;
                 RequireDevice();
                 SurveyStarted=false;
@@ -1996,6 +2080,7 @@ namespace Crossing
             // uses the real probe origins and the fixed cube projection.
             internal void BeginCensus(bool staticProbes)
             {
+                ViewerComplete=false;
                 viewerOpen=false;
                 SurveyStarted=false;
                 Deferred=true;
@@ -2023,6 +2108,9 @@ namespace Crossing
             // command presentation. Clear the whole plan, including batched
             // flags, so an unchanged camera rebuilds when completion arrives.
             private void Defer(RidgePlantSubmission.StorageUnavailable error)
+                =>Defer("Plant viewer refused: "+error.Message,false);
+
+            private void Defer(string reason,bool refused)
             {
                 Deferred=true;
                 Clear();
@@ -2030,9 +2118,10 @@ namespace Crossing
                 reported=true;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 // CheckedWatch rejects the incomplete recording.
-                Debug.LogError(error.Message);
+                Debug.LogError(reason);
 #else
-                Debug.LogWarning(error.Message);
+                if(refused) Debug.LogError(reason);
+                else Debug.LogWarning(reason);
 #endif
             }
 
@@ -2409,6 +2498,7 @@ namespace Crossing
             internal static void CheckCoverage()
             {
                 CheckSlices();
+                CheckRouteBoundary();
                 // Protect the public cube when either viewer budget changes.
                 // A private camera can submit at most one complete envelope.
                 if(CubeLimit.Indices!=3L*(44L<<20) || CubeLimit.CasterIndices!=3L*(2L<<20) ||
@@ -2619,6 +2709,123 @@ namespace Crossing
                 if(BoundedProbe(pass)) throw new InvalidOperationException("Overlapping face rows exceeded.");
             }
 
+            private static void CheckRouteBoundary()
+            {
+                // The live log had 47 split overflows following a successful
+                // source census. Keep both legs and the final triangle live.
+                var limit=new PlantPass.Limit(2,2,12,12,18,9,2);
+                var source=new SurveyPlantCount { Sites=2 };
+                source.Batch(0,1,1,Capacity,9,true);
+                var route=new PlantRoutes();
+                route.Add(1,2);
+                route.ReferenceShadow(9);
+                route.Charge(1,1,9,true);
+                var prefix=route;
+                route.Charge(6,1,9,true);
+                if(!limit.HoldsSelection(source) || route.Fits(1,true,limit))
+                    throw new InvalidOperationException("A split caster escaped the routed work check.");
+                Reject(()=>route.RequireWork(prefix));
+                var full=prefix;
+                full.Charge(6,1,3,true);
+                full.Filtered(1,9,3);
+                full.Require(1,true,limit);
+                full.RequireWork(full);
+                if(full.PoseBytes!=2L*RidgePlantSubmission.MatrixBytes)
+                    throw new InvalidOperationException("Uncharged cross-eye pose.");
+                var wrongEye=prefix;
+                wrongEye.Charge(5,1,3,true);
+                Reject(()=>full.RequireWork(wrongEye));
+                Reject(()=>full.Require(1,true,new PlantPass.Limit(2,2,12,9,18,9,2)));
+                Reject(()=>full.Require(1,true,new PlantPass.Limit(2,2,12,12,18,6,2)));
+                Reject(()=>full.Require(1,true,new PlantPass.Limit(2,1,12,12,18,9,2)));
+                var shared=new PlantRoutes();
+                shared.Add(3,0);
+                shared.Charge(3,1,9,false);
+                shared.Require(1,true,limit);
+                Reject(()=>shared.Require(1,true,new PlantPass.Limit(2,2,12,12,15,9,2)));
+                Reject(()=>shared.Require(1,false,limit));
+                var empty=new PlantRoutes();
+                Reject(()=>empty.Require(1,false,limit));
+                empty.Add(0,0);
+                empty.Require(1,false,limit);
+                // Unavailable optics, excessive density, a near crown and
+                // the greater of two real projections protect native detail.
+                int far=Rank(2*SprayPixels,2*ReferenceLines,0,0,SprayPixels,3072);
+                if(far!=SpanSteps || Rank(2*SprayPixels+.01,2*ReferenceLines,0,0,SprayPixels,3072)!=0 ||
+                   Rank(2*SprayPixels,2*ReferenceLines,0,0,SprayPixels,3069)!=0 ||
+                   Rank(SprayPixels,ReferenceLines,SprayPixels+.01,ReferenceLines,SprayPixels,3072)!=0 ||
+                   Rank(1,0,0,0,SprayPixels,3072)!=0 || Rank(double.NaN,ReferenceLines,0,0,1,3)!=0)
+                    throw new InvalidOperationException("Projected single-root tier escaped its closer lens.");
+            }
+
+            // Real native meshes and the real partition / pose packer. Two
+            // ranks straddle a single draw. No graphics submission, render
+            // target, alternate player or permanently enlarged allowance.
+            internal static void CheckProjectedViewer(Camera lens,Material material,Transform root)
+            {
+                var prefab=RidgeKit.RequirePrefab("Fir");
+                var group=prefab.GetComponent<LODGroup>();
+                var levels=group.GetLODs();
+                var mesh=levels[levels.Length-1].renderers[0].GetComponent<MeshFilter>().sharedMesh;
+                var lower=Resources.Load<Mesh>("Valley/CanopyFir");
+                uint indices=mesh.GetIndexCount(0),saving=indices-lower.GetIndexCount(0);
+                int count=checked((int)(MapLimit.Indices/indices+1));
+                long excess=(long)count*indices-MapLimit.Indices;
+                int distant=checked((int)((excess+saving-1)/saving));
+                var factor=PlantFactor("Fir",prefab.transform.localScale);
+                float size=8/group.size;
+                var scale=new Vector3(size/factor.x,size/factor.y,size/factor.z);
+                var tile=new ValleyMesh();
+                for(int i=0;i<count;i++)
+                    tile.AddStand("Fir",Matrix4x4.TRS(new Vector3(1+i*.001f,0,i<distant ? 950 : 250),
+                        Quaternion.identity,scale));
+                var field=new RidgePlanting(material,8,false);
+                field.Add(tile,root);
+                var live=new Submissions(material,material,false);
+                live.directCamera=lens;
+                live.directLayers=lens.cullingMask;
+                live.scale=.5f/Mathf.Tan(lens.fieldOfView*.5f*Mathf.Deg2Rad);
+                var planes=GeometryUtility.CalculateFrustumPlanes(lens);
+                live.planes.Set(planes,planes);
+                live.ReadOptics(lens,4128,2586,0,0);
+                live.PrepareViewer(field,1);
+                var pass=live.inventory;
+                pass.Reset(false);
+                live.BeginRoutes(MapLimit);
+                live.Inventory(pass,field,default,null);
+                live.EndRoutes(ref pass.Routes);
+                if(pass.Total.Rows!=count || pass.Routes.Work.Indices!=MapLimit.Indices+excess ||
+                   pass.Routes.Fits(count,false,MapLimit) || !MapLimit.HoldsSelection(pass.Total))
+                    throw new InvalidOperationException("Real plant over-budget control did not exercise the native tier.");
+                // A near-only or unbound lens cannot fit this work. Keep
+                // the refusal and the unsent plan intact for the valid lens.
+                var measured=live.primary;
+                live.primary=default;
+                live.FitRoutes(excess);
+                Reject(()=>pass.Routes.Require(count,false,MapLimit));
+                Reject(()=>{ _=live.SubmittedRoutes; });
+                live.primary=measured;
+                if(!live.AdmitLiveViewer() || live.FittedRows!=distant ||
+                   live.FittedIndices!=distant*(long)saving || pass.Routes.Work.Rows!=count ||
+                   pass.Routes.Work.Indices!=count*(long)indices-distant*(long)saving ||
+                   pass.Routes.MainIndices!=pass.Routes.Work.Indices || pass.Routes.MirrorIndices!=0)
+                    throw new InvalidOperationException("A budgeted viewer lost an eye or a physical tree.");
+                live.PackViewer(pass.Routes);
+                int found=0;
+                foreach(var d in live.draws)
+                for(int i=0;i<d.Count;i++)
+                {
+                    bool far=live.direct[d.Start+i].m23>500;
+                    if(d.Mesh!=(far ? lower : mesh))
+                        throw new InvalidOperationException("A near fir lost its native silhouette.");
+                    if(far) found++;
+                }
+                if(found!=distant || live.ViewerComplete)
+                    throw new InvalidOperationException("Unissued viewer marked complete or a distant fir was dropped.");
+                live.Clear();
+                Reject(()=>{ _=live.SubmittedRoutes; });
+            }
+
 #endif
             // Keep every physical caster. Only a cube that would otherwise
             // be refused may spend its smallest projected crowns on their
@@ -2782,6 +2989,7 @@ namespace Crossing
             {
                 // A failed public pass can still have outstanding reads. End
                 // ownership without dispatching any viewer or resetting the ticket.
+                ViewerComplete=false;
                 Deferred=true;
                 viewerOpen=capture=combineViewer=false;
                 try { foreach(var (field,_) in pendingSurvey) field.cover?.EndSurvey(); }
@@ -3120,6 +3328,185 @@ namespace Crossing
 
             private readonly Slices<Level> slices=new();
 
+            // Reference angular sizes of the existing single-root tiers at
+            // the measured 1080-line command lens. A native display can see
+            // more detail. Spend it until an actual route would be refused,
+            // then change only the smallest qualifying single-root images.
+            // No render target, FOV, site, motion or casting rule is changed.
+            private const int ReferenceLines=1080;
+            private const int SpanSteps=(int)(SprayPixels/CrownBand);
+            private readonly Dictionary<Level,(Level? Next,float Span,uint Original,uint Replacement)> tiers=new();
+            private readonly List<(Level Source,int Draw,int Count)> sourceParts=new();
+            private readonly List<Draw> sourceDraws=new();
+            private byte[] ranks=Array.Empty<byte>();
+            private int lastSpan,lastSeat;
+            private ulong lastSession,lastSequence;
+            internal long FittedRows { get; private set; }
+            internal long FittedIndices { get; private set; }
+            internal PlantRoutes SubmittedRoutes=>ViewerComplete ? inventory.Routes :
+                throw new InvalidOperationException("Incomplete plant viewer has no submission receipt.");
+
+            // Charge the larger projected extent in each contributing lens.
+            // The bounding square must also be smaller than one physical
+            // pixel per source triangle, even on a denser future display.
+            private static int Rank(double direct,int height,double mirror,int waterHeight,
+                float span,uint indices)
+            {
+                if(!(direct>=0 && mirror>=0 && span>0) || indices==0 || indices%3!=0 ||
+                   (direct>0 && height<=0) || (mirror>0 && waterHeight<=0)) return 0;
+                double native=Math.Max(direct,mirror);
+                if(!(native>0 && native*native<=indices/3)) return 0;
+                double projected=Math.Max(direct*ReferenceLines/Math.Max(height,ReferenceLines),
+                    mirror*ReferenceLines/Math.Max(waterHeight,ReferenceLines));
+                return projected<=span ? (int)Math.Ceiling(SpanSteps*projected/span) : 0;
+            }
+
+            private int Rank(Bounds box,int cameras,float span,uint indices) =>
+                Rank((cameras&1)!=0 ? primary.Measure(box,out _) : 0,mainHeight,
+                    (cameras&2)!=0 ? detail.Measure(Reflected(box),out _) : 0,targetHeight,span,indices);
+
+            private int ProjectedCut(long excess)
+            {
+                // Reserve one byte per staged row, never per planted site.
+                int rows=checked((int)inventory.Routes.Work.Rows);
+                slices.Require(rows);
+                if(ranks.Length<rows) ranks=new byte[ViewerPoseCapacity(ranks.Length,rows)];
+                for(int i=0;i<seen;i++)
+                {
+                    var field=owners[i];
+                    foreach(var (level,_,_,_) in field.batches)
+                    {
+                        if(tiers.ContainsKey(level)) continue;
+                        var next=level.Source.ProjectedTier(field,level,out float span);
+                        uint original=level.Mesh.GetIndexCount(0);
+                        uint replacement=next==null ? 0 : next.Mesh.GetIndexCount(0);
+                        if(next!=null && (replacement==0 || replacement%3!=0 || replacement>=original ||
+                            !level.Mesh.bounds.Equals(next.Mesh.bounds) || next.RetainOffscreen ||
+                            !ReferenceEquals(level.Source,next.Source)))
+                            throw new InvalidOperationException("Invalid single-root plant tier.");
+                        tiers.Add(level,(next,span,original,replacement));
+                    }
+                }
+                Span<long> savings=stackalloc long[SpanSteps+1];
+                savings.Clear();
+                int offset=0;
+                foreach(var (source,index,count) in slices.Parts)
+                {
+                    var d=draws[index];
+                    var tier=tiers[source];
+                    if(tier.Next!=null && d.ViewKind<=3 && d.Mesh==source.Mesh &&
+                        d.Settings.shadowCastingMode==ShadowCastingMode.Off && d.Settings.matProps==null)
+                    {
+                        for(int i=offset;i<offset+count;i++)
+                        {
+                            int site=slices.Rows[i];
+                            int rank=Rank(source.Box(site),d.ViewKind,tier.Span,tier.Original);
+                            ranks[i]=(byte)rank;
+                            if(rank>0) savings[rank]=checked(savings[rank]+tier.Original-tier.Replacement);
+                        }
+                    }
+                    else Array.Clear(ranks,offset,count);
+                    offset+=count;
+                }
+                if(offset!=rows) throw new InvalidOperationException("Incomplete projected source plan.");
+                int through=MiddleThrough(savings,excess);
+                if(through==0) return 0;
+                // Inward hysteresis on a contiguous view only. Never apply
+                // another viewer's decision or cross the geometric bound.
+                if(grant.Report!=null && grant.Session==lastSession && grant.Report.Seat==lastSeat &&
+                   grant.Sequence==lastSequence+1 && lastSpan==through+1) through=lastSpan;
+                return through;
+            }
+
+            private void FitRoutes(long excess)
+            {
+                FittedRows=FittedIndices=0;
+                if(excess<=0) { lastSpan=0; return; }
+                try
+                {
+                    int through=ProjectedCut(excess);
+                    if(through==0) return;
+                    var before=inventory.Routes;
+                    sourceDraws.AddRange(draws);
+                    sourceParts.AddRange(slices.Parts);
+                    // Read and replace one slice in place. Each partition
+                    // consumes exactly its old span of row numbers. Neither
+                    // the visibility pass nor its private roots are replayed.
+                    BeginRoutes(MapLimit);
+                    int offset=0;
+                    long savedMain=0,savedMirror=0;
+                    Span<int> counts=stackalloc int[2];
+                    Span<Bounds> areas=stackalloc Bounds[2];
+                    foreach(var (source,index,count) in sourceParts)
+                    {
+                        var d=sourceDraws[index];
+                        var tier=tiers[source];
+                        if(tier.Next==null || d.ViewKind>3 ||
+                            d.Settings.shadowCastingMode!=ShadowCastingMode.Off)
+                        {
+                            // A split shadow can have a larger union box
+                            // than its source. Preserve that draw verbatim.
+                            int prior=ReserveRoute(d.ViewKind,d.Mesh,d.Settings,count);
+                            slices.Add(source,prior,slices.Rows,offset,count);
+                            offset+=count;
+                            continue;
+                        }
+                        counts.Clear();
+                        for(int i=offset;i<offset+count;i++)
+                        {
+                            int site=slices.Rows[i];
+                            int part=ranks[i]>0 && ranks[i]<=through ? 1 : 0;
+                            Record(part,site,source.Box(site),counts,areas);
+                        }
+                        for(int part=0;part<2;part++)
+                        {
+                            int n=counts[part];
+                            if(n==0) continue;
+                            Mesh mesh=d.Mesh;
+                            var level=source;
+                            if(part==1)
+                            {
+                                level=tier.Next??throw new InvalidOperationException("Missing plant tier.");
+                                mesh=level.Mesh;
+                                long saved=checked((long)n*(tier.Original-tier.Replacement));
+                                FittedRows+=n;
+                                FittedIndices+=saved;
+                                if((d.ViewKind&1)!=0) savedMain+=saved;
+                                if((d.ViewKind&2)!=0) savedMirror+=saved;
+                            }
+                            var settings=d.Settings;
+                            settings.worldBounds=areas[part];
+                            int draw=ReserveRoute(d.ViewKind,mesh,settings,n);
+                            slices.Add(level,draw,routed,part*Capacity,n);
+                        }
+                        offset+=count;
+                    }
+                    ref var next=ref inventory.Routes;
+                    next.Work=default;
+                    next.ShadowIndices=next.MainShadow=next.MirrorShadow=next.MainIndices=next.MirrorIndices=0;
+                    EndRoutes(ref next);
+                    if(FittedIndices<excess || next.Work.Rows!=before.Work.Rows ||
+                       next.Work.Indices!=before.Work.Indices-FittedIndices ||
+                       next.MainIndices!=before.MainIndices-savedMain ||
+                       next.MirrorIndices!=before.MirrorIndices-savedMirror ||
+                       next.Work.CasterIndices!=before.Work.CasterIndices ||
+                       next.MainShadow!=before.MainShadow || next.MirrorShadow!=before.MirrorShadow ||
+                       next.ShadowIndices!=before.ShadowIndices)
+                        throw new InvalidOperationException("Projected plant plan changed its routed coverage.");
+                    slices.Require(next.Work.Rows);
+                    lastSpan=through;
+                    lastSession=grant.Session;
+                    lastSequence=grant.Sequence;
+                    lastSeat=grant.Report?.Seat ?? -1;
+                }
+                finally
+                {
+                    sourceParts.Clear();
+                    sourceDraws.Clear();
+                    tiers.Clear();
+                }
+            }
+
             private void BeginRoutes(PlantPass.Limit staging)
             {
                 open.Clear();
@@ -3358,15 +3745,43 @@ namespace Crossing
                     actual.Charge(d.ViewKind,d.Written,d.Mesh.GetIndexCount(0),
                         d.Settings.shadowCastingMode!=ShadowCastingMode.Off);
                 }
-                if(offset!=directCount || !actual.Work.Equals(expected.Work) ||
-                    actual.MainIndices!=expected.MainIndices || actual.MirrorIndices!=expected.MirrorIndices ||
-                    actual.MainShadow!=expected.MainShadow || actual.MirrorShadow!=expected.MirrorShadow ||
-                    actual.ShadowIndices!=expected.ShadowIndices)
-                    throw new InvalidOperationException("Routed draws changed the admitted plant selection.");
+                if(offset!=directCount) throw new InvalidOperationException("Incomplete plant pose buffer.");
+                expected.RequireWork(actual);
+            }
+
+            private bool AdmitLiveViewer()
+            {
+                ViewerLimit=LiveCoverage(inventory,clippedMirror);
+                var selection=inventory.Total;
+                ref var routes=ref inventory.Routes;
+                routes.VerifyShadows();
+                if(selection.Owners!=seen || (grant.Report!=null && seen==0))
+                    throw new InvalidOperationException("Missing plant viewer inventory.");
+                bool storage=ViewerLimit.HoldsSelection(selection) && routes.Work.Rows<=ViewerLimit.Rows &&
+                    routes.Work.Batches<=ViewerLimit.Batches && routes.Work.CasterIndices<=ViewerLimit.CasterIndices;
+                if(storage)
+                {
+                    // For all three viewer profiles the aggregate cap is
+                    // one full eye. A shared draw spends indices once but
+                    // is charged to each actual eye, checked again below.
+                    FitRoutes(routes.Work.Indices-ViewerLimit.Indices);
+                    if(routes.Fits(selection.Rows,clippedMirror,ViewerLimit)) return true;
+                }
+                Defer($"Plant routing refused before dispatch: sourceSites={selection.Sites} "+
+                    $"sourceRows={selection.Rows} sourceIndices={selection.Indices} "+
+                    $"rows={routes.Work.Rows}/{ViewerLimit.Rows} poseBytes={routes.PoseBytes} "+
+                    $"batches={routes.Work.Batches}/{ViewerLimit.Batches} "+
+                    $"indices={routes.Work.Indices}/{ViewerLimit.Indices} "+
+                    $"casters={routes.Work.CasterIndices}/{ViewerLimit.CasterIndices} "+
+                    $"colour={routes.MainIndices}+{routes.MirrorIndices}/{ViewerLimit.FaceIndices} "+
+                    $"peak={ViewerLimit.PeakIndices} reflected={clippedMirror}.",true);
+                return false;
             }
 
             internal void Submit()
             {
+                ViewerComplete=false;
+                FittedRows=FittedIndices=0;
                 if(Deferred) return;
                 if(CensusOnly) throw new InvalidOperationException("Viewer closed during plant census.");
                 if(capture) throw new InvalidOperationException("Viewer submission before the static survey finished.");
@@ -3379,10 +3794,10 @@ namespace Crossing
                     for(int i=0;i<seen;i++) Inventory(inventory,owners[i],default,null);
                     EndRoutes(ref inventory.Routes);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    if(!LandscapeEnvelope.Active)
+                    if(LandscapeEnvelope.Active) ViewerLimit.Require(inventory);
+                    else
 #endif
-                        ViewerLimit=LiveCoverage(inventory,clippedMirror);
-                    ViewerLimit.Require(inventory);
+                    if(!AdmitLiveViewer()) return;
                     var selection=inventory.Total;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                     // The measured study promises a particular subject.
@@ -3403,6 +3818,7 @@ namespace Crossing
                     Debug.Log($"PILOT PLANT ROUTING mirror={clippedMirror} casterRejects={planes.Shadows?.Rejected} {inventory.Routes.Report()} {inventory.Trees.Report()}");
 #endif
                     SubmitViewer();
+                    ViewerComplete=true;
                     reported=false;
                 }
                 catch(RidgePlantSubmission.StorageUnavailable error) { Defer(error); }
@@ -3418,6 +3834,12 @@ namespace Crossing
             private Plan PrepareIndexed(out int main,out int reflected)
             {
                 main=reflected=0;
+                // A cut disposes the old audience's device before its final
+                // reader can retire. Use only this freshly packed direct stream
+                // for that bounded interval, including the return to the lobby.
+                int cost=RidgePlantSubmission.Viewer.DirectCost(inventory.Routes,ViewerLimit);
+                if(RidgePlantSubmission.Viewer.DirectWhileRetiring(grant,motion?.Frame ?? default,cost))
+                    return Plan.busy;
                 if(grant.Report==null) return Plan.lobby;
                 if(motion==null || !RidgePlantSubmission.Viewer.Current(grant,motion.Frame))
                     throw new InvalidOperationException("Viewer grant changed before plant dispatch.");
@@ -3464,7 +3886,7 @@ namespace Crossing
                         }
                     offset+=count;
                 }
-                return device.Prepare(grant,planes.Direct,mirrorClip) ? Plan.indexed : Plan.busy;
+                return device.Prepare(grant,planes.Direct,mirrorClip,cost) ? Plan.indexed : Plan.busy;
             }
 
             // Functional menu samples only. Use the post-occupation,
@@ -3521,8 +3943,8 @@ namespace Crossing
                             var draw=draws[index];
                             // Only reflection-only rows may merge across
                             // slices. Main and shared draws keep exact order.
-                            if(source==level && draw.ViewKind is 1 or 3 &&
-                               draw.Mesh==level.Mesh && draw.Settings.material==leaves &&
+                            if(level.Source.Carries(level,source) && draw.ViewKind is 1 or 3 &&
+                               draw.Mesh==source.Mesh && draw.Settings.material==leaves &&
                                draw.Settings.shadowCastingMode!=ShadowCastingMode.ShadowsOnly &&
                                draw.Settings.camera==(draw.ViewKind==1 ? directCamera : null) &&
                                draw.Written==rows && leaves.enableInstancing && leaves.shader.isSupported)
@@ -3548,6 +3970,7 @@ namespace Crossing
                     Highland=null;
                     int expected=sample==null ? -1 : HighlandDraw(sample);
                     bool issued=false;
+                    var consumed=new PlantRoutes();
                     for(int i=0;i<seen;i++) owners[i].cover?.Publish(false,eye);
                     foreach(var draw in draws)
                     {
@@ -3555,8 +3978,8 @@ namespace Crossing
                         {
                             device!.Draw(grant,draw.Device-1,draw.Settings,draw.Mesh);
                             if(expected==draw.Start) issued=true;
-                            continue;
                         }
+                        else
 #if UNITY_EDITOR
                         if(InspectSubmission!=null)
                             InspectSubmission(draw.Settings,draw.Mesh,direct,draw.Start,draw.Count);
@@ -3566,8 +3989,15 @@ namespace Crossing
                             Graphics.RenderMeshInstanced(draw.Settings,draw.Mesh,0,direct,draw.Count,draw.Start);
                             if(expected==draw.Start) issued=true;
                         }
+                        if(draw.Start!=consumed.Work.Rows)
+                            throw new InvalidOperationException("Reordered or omitted plant draw.");
+                        consumed.Charge(draw.ViewKind,draw.Count,draw.Mesh.GetIndexCount(0),
+                            draw.Settings.shadowCastingMode!=ShadowCastingMode.Off);
                     }
                     if(indexed) device!.Verify();
+                    inventory.Routes.RequireWork(consumed);
+                    if(grant.Report!=null && (motion==null || !RidgePlantSubmission.Viewer.Current(grant,motion.Frame)))
+                        throw new InvalidOperationException("Plant viewer changed during dispatch.");
                     sample?.Commit(expected,issued);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                     var packed=inventory.Routes.Work;
@@ -3581,6 +4011,9 @@ namespace Crossing
 
             internal void Clear()
             {
+                ViewerComplete=false;
+                lastSpan=0;
+                ranks=Array.Empty<byte>();
                 viewerOpen=false;
                 grant=default;
                 motion=null;

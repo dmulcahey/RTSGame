@@ -32,9 +32,9 @@ FIELDS = ("key", "width_mm", "depth_mm", "height_mm")
 AXES = ("width", "depth", "height")
 CAPACITY_GROUPS = {
     "command": ("orders",),
-    "save": ("mobile", "sites", "orders", "remembered"),
-    "wire": ("mobile", "sites", "orders", "remembered"),
-    "render": ("mobile", "sites", "remembered", "apertures", "drawBatch"),
+    "save": ("mobile", "sites", "orders"),
+    "wire": ("mobile", "sites", "orders"),
+    "render": ("mobile", "sites", "apertures", "drawBatch"),
 }
 # Diagnostic workloads, independent of the live host's balance settings.
 TRIAL_TOTALS = (100, 256, 1000, 4000, 10000, 16000, 25000, 50000)

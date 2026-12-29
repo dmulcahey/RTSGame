@@ -798,9 +798,7 @@ namespace Crossing
 
         private bool RidgeGather(Unit worker, int node)
         {
-            if(worker.AmmoPack>0) return false;
-            if ((uint)node >= remaining.Length || !layout.Active(Config,node) || layout.WetNode(node)) return false;
-            if (!SupplyKnown(worker.Seat,node,worker.Cargo>0)) return false;
+            if (!SupplyKnown(worker.Seat,node,worker)) return false;
             if (worker.NodeId == node) return true;
             int slot = RidgeLane(worker, node);
             if(slot<0 && layout.FreePlacement && worker.Cargo>0)

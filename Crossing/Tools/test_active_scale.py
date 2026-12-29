@@ -107,9 +107,10 @@ class IntegratedRoster(unittest.TestCase):
         with self.assertRaises(ValueError):
             scale.decode(scale.encode(dict(self.base, capacity=dict(self.base["capacity"], combinedShares=shares))))
 
-    def test_site_readers_cover_live_rows_and_additional_memory(self):
+    def test_site_readers_cover_live_rows(self):
         # Two full seats cross the old aggregate byte boundary at 128 sites.
-        # Each seat count and the distinct stale count must fit its own byte.
+        # Live placement still uses a per-seat byte. ROSTER_WIRE covers
+        # independently growing observations and the packed reader bounds.
         last = (1 << 8) - 1
         for sites in (last // 2, last // 2 + 1, last, last + 1):
             doc = scale.decode(self.source)
@@ -125,12 +126,11 @@ class IntegratedRoster(unittest.TestCase):
             _, bounds, _ = scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(doc))["capacity"])
             self.assertEqual(bounds["contacts"], bounds["players"] * (cap["mobile"] + sites))
             for channel in readers:
-                for key in ("sites", "remembered"):
-                    with self.subTest(sites=sites, channel=channel, key=key):
-                        smaller = scale.decode(scale.encode(doc))
-                        smaller["capacity"][channel][key] -= 1
-                        with self.assertRaisesRegex(ValueError, channel):
-                            scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(smaller))["capacity"])
+                with self.subTest(sites=sites, channel=channel):
+                    smaller = scale.decode(scale.encode(doc))
+                    smaller["capacity"][channel]["sites"] -= 1
+                    with self.assertRaisesRegex(ValueError, channel):
+                        scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(smaller))["capacity"])
 
     def test_last_slot_and_rejections(self):
         doc = self.profile()

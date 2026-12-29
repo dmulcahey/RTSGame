@@ -1282,7 +1282,6 @@ namespace Crossing
                 internal readonly SurveySight Sight=new();
                 internal readonly PhaseColumn<SupplyRank> Supply=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<GuardRank> Guards=new(ColumnUse.Planning);
-                internal (RidgeScaleSnapshot? Scale,int Gap) BerthGap;
                 internal readonly PhaseColumn<Pick> Picks=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<byte> Tags=new(ColumnUse.Planning);
                 internal readonly PhaseColumn<uint> Areas=new(ColumnUse.Planning,bits:true);
@@ -2009,7 +2008,7 @@ namespace Crossing
                     bool Assign(int node, int limit)
                     {
                         if (assigned[node]>=limit || exhausted[node] ||
-                            RidgeStanding.SupplyReason(view,node,worker.Cargo>0).Length!=0) return false;
+                            RidgeStanding.WorkerGatherEligibility(view,worker,node).Length!=0) return false;
                         // A loaded worker can always request a delivery-only trip.
                         if (logistics!=null && worker.Cargo == 0 && !logistics.HasPickup(this,worker,node,assigned[node]))
                             return false;
@@ -2391,7 +2390,7 @@ namespace Crossing
                     bool blocked=false;
                     if(defend && free)
                     {
-                        berths??=new GuardBerths(view,priorSurvey,scratch);
+                        berths??=new GuardBerths(view,priorSurvey);
                         berths.Assign(unit,guard ? baseWorks ?? wave.Site : wave.Site,i,apply);
                         continue;
                     }

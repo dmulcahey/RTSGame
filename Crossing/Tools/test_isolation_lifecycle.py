@@ -101,15 +101,15 @@ class PlayerMemory(unittest.TestCase):
             # 48 GiB, less a rounded-up 15% host reserve and the entire
             # player allowance. The observed idle launcher case must fit.
             room = dict(degraded=False, pressure_level=1, used_mib=26520)
-            self.assertFalse(isolation._landscape_room(room, host))
+            self.assertFalse(isolation._player_room(room, host))
             for available in (None, 0, 12, 101):
-                self.assertFalse(isolation._landscape_room(dict(room, memory_free_pct=available), host))
+                self.assertFalse(isolation._player_room(dict(room, memory_free_pct=available), host))
             room['memory_free_pct'] = 13
-            self.assertTrue(isolation._landscape_room(room, host))
-            self.assertTrue(isolation._landscape_room(dict(room, used_mib=23316), host))
-            self.assertFalse(isolation._landscape_room(dict(room, used_mib=26521), host))
-            self.assertFalse(isolation._landscape_room(dict(room, degraded=True), host))
-            self.assertFalse(isolation._landscape_room(dict(room, pressure_level=2), host))
+            self.assertTrue(isolation._player_room(room, host))
+            self.assertTrue(isolation._player_room(dict(room, used_mib=23316), host))
+            self.assertFalse(isolation._player_room(dict(room, used_mib=26521), host))
+            self.assertFalse(isolation._player_room(dict(room, degraded=True), host))
+            self.assertFalse(isolation._player_room(dict(room, pressure_level=2), host))
             with patch.dict(isolation.COST, player=(1.5, 2560, .125)):
                 self.assertEqual(isolation._player_limit(['editor'],declared=True), 2560 << 20)
                 with self.assertRaises(RuntimeError):
@@ -140,15 +140,14 @@ class PlayerMemory(unittest.TestCase):
 
         def check(samples, *, launch=False, desk=False, owner=job):
             env = {'CROSSING_WATCH_LANDSCAPE':'1'}
-            # The inherited landscape guard checks for a fresh menu lease
-            # before authenticating the job and any headroom retry.
+            # The launch and any headroom retry each authenticate their lease.
             first = job
             if desk:
                 first = dict(resource='measure', active=True, pid=os.getpid())
                 env = {'CROSSING_WATCH_LIVE_DESK':'1'}
             with patch.object(isolation, 'player_memory', return_value=self.healthy), \
                     patch.object(isolation, '_inherited', return_value=True), \
-                    patch.object(isolation, '_authenticate', side_effect=([first] if not desk else []) + [first, owner]), \
+                    patch.object(isolation, '_authenticate', side_effect=[first, owner]), \
                     patch.object(isolation, 'sample', side_effect=samples) as read, \
                     patch.object(isolation.subprocess, 'Popen', side_effect=Spawn) as start:
                 with self.assertRaises(Spawn if launch else (RuntimeError, OSError)):
@@ -170,6 +169,9 @@ class PlayerMemory(unittest.TestCase):
 
     def test_actual_game_stop_on_either_ledger(self):
         # Only counters are simulated. Never allocate gigabytes in a safety test.
+        self.enterContext(patch.object(isolation, '_authenticate', return_value=dict(
+            active=True, resource='player', cost=[1.5, 15259, .125])))
+        self.enterContext(patch.object(isolation, 'sample', return_value=test_workspace.Isolation.quiet))
         cap = 16_000_000_000
         for ledger in ('footprint', 'resident'):
             for value in (cap-1, cap):
@@ -190,6 +192,7 @@ class PlayerMemory(unittest.TestCase):
 
     def test_guard_stops_only_owned_child_and_rejects_missing_samples(self):
         for change in (dict(footprint=1024), dict(resident=1024), dict(pressure=2),
+                       dict(available_pct=float('nan')), dict(available_pct=101),
                        dict(available_pct=isolation.MIN_AVAILABLE_PCT), OSError('missing sensor')):
             def read(pid):
                 self.assertNotEqual(pid, os.getpid())
@@ -348,6 +351,19 @@ class PlayerMemory(unittest.TestCase):
             self.assertEqual(len(receipt['high_water']), 1)
             self.assertNotIn('failure', receipt)
 
+    def test_status_zero_without_monitor_coverage_is_not_success(self):
+        # A vanished process cannot establish either ledger. Preserve the
+        # failure receipt without signalling a child that already exited.
+        child = Mock(returncode=0)
+        child.poll.return_value = 0
+        with redirect_stderr(io.StringIO()) as log, self.assertRaisesRegex(
+                RuntimeError, 'no live memory sample'), isolation._player_guard(child, 1024):
+            pass
+        child.kill.assert_not_called()
+        receipt = json.loads(log.getvalue().split(' ', 1)[1])
+        self.assertEqual(receipt['coverage'], 'no-valid-samples')
+        self.assertIn('failure', receipt)
+
     def test_declared_atlas_child_needs_the_lease_and_the_guard(self):
         args = ['owned-player', sys.executable, '-IB', '-c', 'import time; time.sleep(2)']
         with patch.object(isolation, 'owned', side_effect=SystemExit('lease')), \
@@ -355,14 +371,17 @@ class PlayerMemory(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, 'lease'):
                 isolation.main(args)
             launch.assert_not_called()
-        with patch.object(isolation, 'owned') as lease, \
+        with patch.object(isolation, 'owned', return_value='player') as lease, \
+                patch.object(isolation, '_authenticate', return_value=dict(
+                    active=True, resource='player', cost=[1.5, 15259, .125])), \
+                patch.object(isolation, 'sample', return_value=test_workspace.Isolation.quiet), \
                 patch.object(isolation, 'hardware', return_value={'memory_mib': 49152}), \
                 patch.object(isolation, 'player_memory',
                              return_value=dict(self.healthy, footprint=16_000_000_000)), \
                 redirect_stderr(io.StringIO()):
             with self.assertRaisesRegex(RuntimeError, 'Player memory stop'):
                 isolation.main(args)
-            lease.assert_called_once_with('player', Path.cwd())
+            lease.assert_called_once_with(project=Path.cwd())
 
     def test_watch_flushes_growth_during_capture_and_never_overwrites(self):
         with tempfile.TemporaryDirectory() as root, \
@@ -496,6 +515,68 @@ esac
         self.hooks.attach.assert_called_once_with(self.project, 'managed')
         self.hooks.release.assert_called_once_with(self.token, 7)
         self.assertEqual(self.log.getvalue().count('MERIDIAN_JOB '), 1)
+
+    def test_game_reservation_at_admission_and_spawn(self):
+        # Stage, Watch and isolated measurements share the player monitor.
+        # Exercise the actual queue and lease with a fabricated host. A stale
+        # owner or changing headroom must fail before any player starts.
+        self.enterContext(patch.object(isolation, 'player_memory', return_value=PlayerMemory.healthy))
+        spawn = self.enterContext(patch.object(isolation.subprocess, 'Popen', side_effect=AssertionError('spawn')))
+        with self.assertRaisesRegex(SystemExit, 'isolation owner'):
+            isolation.command([PlayerMemory.bundle])
+        with self.assertRaisesRegex(ValueError, 'directly'):
+            isolation.command(['alias'], executable=PlayerMemory.bundle)
+        with self.assertRaisesRegex(ValueError, 'directly'):
+            isolation.command([PlayerMemory.bundle], shell=True)
+        with isolation.slot('native', project=self.project), self.assertRaisesRegex(RuntimeError, 'reservation'):
+            isolation.command([PlayerMemory.bundle])
+        for resource in ('player', 'gpu', 'measure'):
+            busy = dict(test_workspace.Isolation.quiet, used_mib=26520.125)
+            if resource != 'measure':
+                with patch.object(isolation, 'sample', return_value=busy), self.assertRaisesRegex(
+                        SystemExit, 'headroom'), isolation.slot(resource, project=self.project):
+                    self.fail('admitted a game without sufficient headroom')
+                self.outside()
+            with isolation.slot(resource, project=self.project):
+                for bad in (busy, dict(busy, degraded=True), dict(busy, pressure_level=2)):
+                    with patch.object(isolation, 'sample', return_value=bad), self.assertRaises(RuntimeError):
+                        isolation.command([PlayerMemory.bundle])
+                if resource != 'measure':
+                    with patch.object(isolation, '_authenticate', return_value=dict(
+                            isolation._authenticate(), cost=[2, 15258, .125])), self.assertRaisesRegex(
+                                RuntimeError, 'reservation'):
+                        isolation.command([PlayerMemory.bundle])
+            self.outside()
+        spawn.assert_not_called()
+
+    def test_signed_game_memory_stop_releases_for_recovery(self):
+        # Same direct executable shape and private environment as Stage.
+        # A tiny stand-in isolates the game process from all user sessions.
+        player = self.project / 'The Crossing.app/Contents/MacOS/The Crossing'
+        player.parent.mkdir(parents=True)
+        player.write_text('#!/bin/sh\nexec /bin/sleep 0.2\n')
+        player.chmod(0o700)
+        cap = 16_000_000_000
+        for fault in (dict(footprint=cap), dict(resident=cap), dict(pressure=2),
+                      dict(available_pct=12), OSError('missing monitor'), None):
+            def read(pid):
+                if pid == os.getpid():
+                    return PlayerMemory.healthy
+                if isinstance(fault, OSError):
+                    raise fault
+                return dict(PlayerMemory.healthy, **(fault or dict(footprint=cap - 1)))
+
+            result = self.assertRaisesRegex(RuntimeError, 'Player memory stop') if fault else nullcontext()
+            with self.subTest(fault=fault), patch.object(isolation, 'player_memory', side_effect=read), \
+                    result, isolation.slot('player', project=self.project) as lease:
+                isolation.command([player], env={'HOME':str(self.project)}, timeout=3, check=True)
+            self.assertEqual(lease['result'], int(bool(fault)))
+            self.outside()
+        receipts = [json.loads(row.split(' ', 1)[1]) for row in self.log.getvalue().splitlines()
+                    if row.startswith('MERIDIAN_PLAYER_MEMORY ')]
+        self.assertEqual([r['limit_bytes'] for r in receipts], [cap] * 6)
+        self.assertEqual(['failure' in r for r in receipts], [True]*5 + [False])
+        self.assertEqual(receipts[-1]['peak_footprint'], cap - 1)
 
     def test_guard_does_not_keep_the_helpers_stdin_open(self):
         # Like --verify-history, the helper reads through EOF before replying.
@@ -689,7 +770,8 @@ esac
                 blocked()
                 yield dest / 'Checks.dll', {}
             blocked()
-        def invoke(*_):
+        def invoke(*_, purpose):
+            self.assertEqual(purpose, 'local')
             blocked()
             admit = isolation._admit
             def queue(*args):

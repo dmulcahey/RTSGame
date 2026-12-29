@@ -133,7 +133,7 @@ namespace Crossing
             // A deployed layer owns its remembered lots. On raw terrain a
             // fixed site can persist outside current sight after a loss.
             var current=land.Buildings;
-            int count=io.Count(current.Length,RidgeCapacity.Save.SiteLayerCapacity);
+            int count=io.FixedRows(current.Length,RidgeCapacity.Save.MarkRows,RidgeCapacity.Save.MarkBytes);
             var places=io.Reading ? new RidgeExploration.Building[count] : null;
             var expected=io.Reading ? current.ToArray().ToDictionary(b=>b.Id) : null;
             var ids=io.Reading ? new HashSet<int>() : null;
@@ -155,7 +155,7 @@ namespace Crossing
                         "Clip changed a reported site.");
                     expected.Remove(id);
                 }
-                else MatchStream.Check(!layout.FreePlacement && !live && tick>=0 && id<nextId.Max() &&
+                else MatchStream.Check(!layout.FreePlacement && !live && tick>=0 && RidgeCapacity.Issued(id,nextId) &&
                     RidgeDesigns.Supports(sides[owner],kind) && !SeesPoint(seat,x,y,default) &&
                     !viewer.Current.TryGetValue(id,out _),"Clip introduced an unauthorized site.");
                 places![i]=new RidgeExploration.Building(id,owner,kind,x,y,live,tick);

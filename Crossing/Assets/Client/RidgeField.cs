@@ -1411,6 +1411,9 @@ namespace Crossing
         internal RidgeOutput.InputPass InputPass;
         internal InputSurface Surface { get; private set; }
         private ulong preparedSequence;
+        private ulong sceneSequence;
+        private int sceneFrame;
+        private bool sceneFog;
         internal RidgeInputAcquisition.Submission Submitted { get; private set; }
         internal ulong SubmittedSequence => Submitted.Sequence;
         // A pause, display loss or cancelled submission can revoke a drag
@@ -1482,6 +1485,43 @@ namespace Crossing
             InputSession++;
             ReleaseCurrent();
             history?.Clear();
+        }
+
+        // A render-graph marker alone cannot certify a view. Couple the
+        // actual terrain, fog, actor and vegetation consumers to the same
+        // authorized report before arming any pointer for its camera.
+        private bool SceneReady(DuelView current,int frame)
+        {
+            var sample=motion.Frame;
+            return sceneSequence!=0 && sceneFrame==frame && sceneSequence==sample.Sequence &&
+                ReferenceEquals(sample.Report,current) && plants.ViewerComplete && !plants.Deferred &&
+                (shroud.Coverage(current)!=null)==sceneFog &&
+                Company.Completed(sample,motion.Groups.Company.Count);
+        }
+
+        internal bool PrepareView(DuelView current,int frame)
+        {
+            if(!SceneReady(current,frame))
+            {
+                RevokeInput();
+                return false;
+            }
+            PrepareInput(frame);
+            return true;
+        }
+
+        internal bool CompletedView(DuelView current,int frame) =>
+            SceneReady(current,frame) && preparedFrame==frame &&
+            SubmittedSequence==sceneSequence && ReferenceEquals(InputReport(current),current);
+
+        internal (long indices,long main,long mirror,long saved,long fitted) Routing
+        {
+            get
+            {
+                var routes=plants.SubmittedRoutes;
+                return (routes.Work.Indices,routes.MainIndices,routes.MirrorIndices,
+                    plants.FittedIndices,plants.FittedRows);
+            }
         }
 
         internal void PrepareInput(int frame)
@@ -1663,6 +1703,7 @@ namespace Crossing
         public void Present(DuelView? match, Side chosen, bool fullMap=false, int speed=RidgeWatch.Minimum,
             bool playbackPaused=false)
         {
+            sceneSequence=0;
             if(match==null) RevokeInput();
             else ReleaseCurrent();
             float dt = Mathf.Min(.1f,PresentationDelta);
@@ -1862,6 +1903,12 @@ namespace Crossing
             }
             // Authorized exposures now sample this frame's mounted sockets.
             effects.Present(match,motion,speed,playbackPaused);
+            if(match!=null)
+            {
+                sceneFog=RidgeShroud.Required(match,fullMap);
+                sceneFrame=Time.frameCount;
+                sceneSequence=motion.Frame.Sequence;
+            }
         }
 
         public void Dispose()

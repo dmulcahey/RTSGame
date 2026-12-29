@@ -10,6 +10,7 @@ namespace Crossing
         // take the actual order path. Failed requests must leave it untouched.
         internal static void ActionQueryChecks()
         {
+            GatherWhileCarrying();
             void CheckOrder(Duel d,int seat,int actor,FieldOp op,int target,bool allowed)
             {
                 byte[] before=d.SaveState();
@@ -70,6 +71,88 @@ namespace Crossing
                 receipt.Outcomes.Count(o=>o.Reason==RidgeReason.Unavailable && (o.Unit==hq || o.Unit==rivalId))==2,
                 "Army query leaked a member or dropped a reservation");
             Console.WriteLine("PASS live field actions, grid, felling and formation agree with private previews");
+        }
+
+        // The courier fixture stages a gun and a clear work face only. Buy
+        // the pack through service and challenge both command entry points
+        // while the courier is still travelling, so Append would really queue.
+        private static void GatherWhileCarrying()
+        {
+            foreach(int seat in new[]{0,1})
+            {
+                // Both seats must be legitimate player-packet recipients.
+                var game=CourierBoard(seat,out int courier,out int gun,solo:false);
+                var start=game.View(seat);
+                var empty=start.ReportedContact(courier)!;
+                int node=RidgeLayout.HomeNode(start.HomePad);
+                Require(RidgeStanding.WorkerGatherEligibility(start,empty,node)=="","Ordinary worker refused");
+                Order(game,seat,Maneuver.Resupply,courier,gun);
+                Advance(game,game.Config.PackTicks);
+                var paid=game.CaptureCheckpoint();
+                game=paid.Restore();
+                using var recording=Scenario.Record(game,1,1);
+                var report=game.View(seat);
+                var loaded=report.ReportedContact(courier)!;
+                var other=report.Units.First(c=>c.Seat==seat && c.Id!=courier && c.Kind==Hull.Worker);
+                Require(loaded.ResupplyId==gun && loaded.AmmoPack==game.Config.Magazine &&
+                    other.AmmoPack==0 && report.Remaining[node]>0,"Missing live courier or worker control");
+                var prior=SeatPacket(report,out var wire);
+                void CheckCut(DuelView cut)
+                {
+                    var carrier=cut.ReportedContact(courier)!;
+                    var hand=cut.ReportedContact(other.Id)!;
+                    Require(RidgeStanding.WorkerGatherEligibility(cut,carrier,node).Contains("ammunition") &&
+                        RidgeStanding.WorkerGatherEligibility(cut,hand,node)=="" &&
+                        RidgeStanding.WorkerGatherEligibility(cut,hand,-1)!="" &&
+                        RidgeStanding.WorkerGatherEligibility(cut,hand,cut.Layout.SiteTotal)!="" &&
+                        RidgeStanding.WorkerGatherEligibility(cut,empty,node)!="" &&
+                        RidgeStanding.WorkerGatherEligibility(start,empty,node)=="",
+                        "Worker eligibility lost current cargo, authorized membership or a held reader");
+                }
+                CheckCut(report);
+                CheckCut(wire);
+                foreach(var flags in new[]{OrderFlags.None,OrderFlags.Append})
+                    Require(!game.Apply(seat,new Directive(Maneuver.Gather,courier,node,flags:flags)) &&
+                        !game.Apply(1-seat,new Directive(Maneuver.Gather,other.Id,node,flags:flags)) &&
+                        prior.SequenceEqual(SeatPacket(game.View(seat))),
+                        $"Gather {flags} accepted an ammunition carrier or changed the paid assignment");
+                Order(game,seat,Maneuver.Gather,other.Id,node);
+                Require(game.Apply(seat,new Directive(Maneuver.Gather,other.Id,node,flags:OrderFlags.Append)) &&
+                    Actor(game,seat,other.Id).OrderInputs.Length==1 && Actor(game,seat,courier).AmmoPack==loaded.AmmoPack,
+                    "Compatible gatherer lost direct work, the queued follow-up or the courier's pack");
+                game.Step();
+                var playback=RecordedMatch.Read(recording.Capture().Encode()).Open(game.Tick);
+                playback.Seek(report.Tick);
+                CheckCut(playback.Game.View(seat));
+                playback.Seek(game.Tick);
+                Require(game.SaveState().SequenceEqual(playback.Game.SaveState()),
+                    "Gather replay lost a refusal, a queued order or the paid pack");
+
+                // A stopped courier retains the paid pack. Give the standing
+                // controller and a fresh planner the very same work choices.
+                var duty=paid.Restore();
+                using var duties=Scenario.Record(duty);
+                Order(duty,seat,Maneuver.Stop,courier);
+                var stopped=SeatPacket(duty.View(seat));
+                Require(!duty.Apply(seat,new Directive(Maneuver.Duty,courier,(int)Duty.Alloy)) &&
+                    !duty.Apply(seat,new Directive(Maneuver.Duty,courier,(int)Duty.Rare)) &&
+                    stopped.SequenceEqual(SeatPacket(duty.View(seat))),"Standing duty took a paid pack");
+                Order(duty,seat,Maneuver.Duty,other.Id,(int)Duty.Alloy);
+                Until(duty,Duel.Rate,()=>Actor(duty,seat,other.Id).NodeId>=0,"Standing duty lost the eligible worker");
+                Require(Actor(duty,seat,courier).AmmoPack==loaded.AmmoPack,"Duty discarded the courier's ammunition");
+
+                var bot=paid.Restore();
+                using var plan=Scenario.Record(bot);
+                Order(bot,seat,Maneuver.Stop,courier);
+                Until(bot,bot.Config.ThinkTicks,()=>bot.Config.PlanDue(bot.Tick),"No fresh planning cut");
+                Require(Actor(bot,seat,courier).AmmoPack==loaded.AmmoPack,"Planner control lost the paid pack");
+                bot.Think(seat);
+                var orders=plan.Capture().Inputs.Where(i=>i.Origin==InputOrigin.Controller &&
+                    i.Order.Action==Maneuver.Gather).ToArray();
+                Require(orders.Any(i=>i.Accepted && i.Order.Unit!=courier) && orders.All(i=>i.Order.Unit!=courier),
+                    $"Seat {seat} lost eligible work or proposed a courier Gather");
+            }
+            Console.WriteLine("PASS paid courier refused direct and queued Gather while another worker gathered, restored and replayed");
         }
     }
 }

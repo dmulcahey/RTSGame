@@ -2231,6 +2231,37 @@ class RetryTests(unittest.TestCase):
 
 
 class WatchTests(unittest.TestCase):
+    def test_long_watch_needs_official_purpose_before_any_reservation(self):
+        import scenario
+        import sys
+        from contextlib import nullcontext
+        # Charge warmup and all cycles, including in a request with a
+        # short per-cycle window. Intercept real dispatch before any player.
+        base = ["watch.py", "--lobby", "--output", "/private/tmp/unused"]
+        timing = ["--speed", "8", "--warmup-ticks", "300", "--cycles", "1", "--ticks", "27000"]
+        with tempfile.TemporaryDirectory() as temp, \
+                patch.object(scenario, "PROJECT", Path(temp) / "Crossing"), \
+                patch.object(watch.isolation, "output_producer", return_value=nullcontext()) as entered, \
+                patch.object(watch, "_single") as run:
+            for flags in (timing, ["--cycles", "3", "--ticks", "4200"],
+                          ["--purpose", "local", *timing], ["--purpose", "official", "--purpose", "local"]):
+                with self.subTest(flags=flags), patch.object(sys, "argv", base + flags), \
+                        self.assertRaisesRegex(ValueError, "purpose"):
+                    watch.main()
+            official = base + ["--purpose", "official"] + timing
+            with patch.object(sys, "argv", official), self.assertRaisesRegex(ValueError, "sealed"):
+                watch.main()
+            entered.assert_not_called()
+            run.assert_not_called()
+            with patch.object(sys, "argv", base + ["--ticks", str(scenario.FOCUSED_TICKS//2), "--cycles", "1"]):
+                watch.main()
+            run.assert_called_once()
+            with patch.object(sys, "argv", official), \
+                    patch.object(scenario, "release_source", return_value=nullcontext("a"*64)) as source:
+                watch.main()
+                source.assert_called_once_with("official", after_import=True)
+            self.assertEqual(run.call_count, 2)
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)

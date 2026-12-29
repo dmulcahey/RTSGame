@@ -176,7 +176,7 @@ namespace Crossing
         private static bool LandRally(Hull kind) => kind!=Hull.Dock && RidgeEconomy.Trainer(kind);
 
         private static string DryGatherNeed(DuelView v,Contact u,int node) =>
-            u.Kind==Hull.Worker ? RidgeStanding.SupplyReason(v,node,u.Cargo>0) :
+            u.Kind==Hull.Worker ? RidgeStanding.WorkerGatherEligibility(v,u,node) :
             RidgeActions.HarvestReason(v,u,node);
 
         private static bool CanAttack(DuelView v,Contact u,Contact target) =>
@@ -185,6 +185,8 @@ namespace Crossing
         internal static bool CanAppend(DuelView v,Contact actor,Directive order) =>
             actor.Id==order.Unit && RidgeSelection.CanSelect(v,actor) && actor.BuildTicks==0 &&
             RidgeStats.Mobile(actor.Kind) && RidgeStanding.Queueable(order.Action) &&
+            (order.Action!=Maneuver.Gather || actor.Kind!=Hull.Worker ||
+                RidgeStanding.WorkerGatherEligibility(v,actor,order.X).Length==0) &&
             (actor.Seat==v.Seat || RidgeActions.Delegable(order.Action) && (order.Action!=Maneuver.Attack ||
                 RidgeSelection.Find(v,order.X) is Contact target && CanAttack(v,actor,target)));
 
@@ -364,7 +366,7 @@ namespace Crossing
                 }
                 if (!v.KnownSeam(node)) return new Order("Choose a visible deposit.");
                 string resource=RidgeLayout.IsRare(v.Layout.Site(node).Type) ? "rare" : "alloy";
-                int workers=0;
+                int workers=0,blocked=0;
                 string? refusal=null;
                 foreach (var u in v.Units)
                 {
@@ -373,16 +375,17 @@ namespace Crossing
                     if (u.Kind!=Hull.Worker && !RidgeDesigns.Industrial(u.Kind)) continue;
                     string need=DryGatherNeed(v,u,node);
                     if (need.Length==0) workers++;
-                    else refusal??=need;
+                    else { blocked++; refusal??=need; }
                 }
+                string Partial() => blocked==0 ? "" : $"   ·   {blocked} skipped   ·   {refusal}";
                 if (!wet && workers==0 && RidgeStanding.SupplyReason(v,node) is { Length: >0 } why)
                     return new Order(why);
                 if (v.Remaining[node]==0)
                     return workers==0 ? new Order(refusal ?? "Deposit exhausted. Choose another source.") :
-                        new Order(target,Maneuver.Gather,node,0,workers,"Return the last load to a working depot");
+                        new Order(target,Maneuver.Gather,node,0,workers,"Return the last load to a working depot"+Partial());
                 if (wet) return workers==0 ? new Order("Select a skimmer to recover alloy here.") :
                     new Order(target,Maneuver.Gather,node,0,workers,$"Recover alloy   ·   {workers} selected   ·   Return to dock");
-                if(workers==0)
+                if(workers==0 && refusal==null)
                 {
                     int supply=0;
                     foreach(var u in v.Units)
@@ -390,7 +393,7 @@ namespace Crossing
                     if(supply>0) return new Order(target,Maneuver.RallyNode,node,0,supply,$"New workers gather {resource} from here");
                 }
                 if (workers==0) return new Order(refusal ?? $"Select workers or collectors to gather {resource}.");
-                return new Order(target,Maneuver.Gather,node,0,workers,$"Gather {resource}   ·   {workers} selected");
+                return new Order(target,Maneuver.Gather,node,0,workers,$"Gather {resource}   ·   {workers} ready"+Partial());
             }
             if (picked!=null)
             {

@@ -54,6 +54,40 @@ internal static partial class NetworkChecks
         });
     }
 
+    internal static void CheckRememberedFrame(DuelView view,RidgeSite first,int count)
+    {
+        using var marker=new MemoryStream();
+        using var fields=new BinaryWriter(marker);
+        fields.Write(first.Id); fields.Write((byte)first.Seat); fields.Write((byte)first.Kind);
+        fields.Write(first.X); fields.Write(first.Y);
+        var row=marker.ToArray();
+        void Corrupt(int offset,int value,string label)
+        {
+            try
+            {
+                RoundTrip(view,w=>
+                {
+                    var frame=((MemoryStream)w.BaseStream).ToArray().AsSpan();
+                    int at=frame.IndexOf(row);
+                    Require(at>=sizeof(int) && frame.LastIndexOf(row)==at &&
+                        System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(frame.Slice(at-sizeof(int)))==count,
+                        "Missing independent remembered count");
+                    w.BaseStream.Position=at+offset;
+                    w.Write(value);
+                },preparedSurvey:view.Layout.Survey);
+            }
+            catch(InvalidDataException) { return; }
+            throw new InvalidOperationException(label);
+        }
+        RoundTrip(view,preparedSurvey:view.Layout.Survey);
+        Corrupt(-sizeof(int),-1,"negative building memory count");
+        Corrupt(-sizeof(int),DuelTransport.MaxSiteRows+1,"oversized building memory count");
+        Corrupt(-sizeof(int),DuelTransport.MaxSiteRows,"insufficient bytes for remembered row declaration");
+        Corrupt(0,int.MaxValue,"reserved terminal identity");
+        Corrupt(RidgeCapacity.Wire.SiteBytes,first.Id,"duplicate remembered identity");
+        Corrupt(RidgeCapacity.Wire.SiteBytes-sizeof(int),checked(view.Tick+1),"future building report");
+    }
+
     // Use the same frame offsets as the paired corruption probes. Alter the
     // final declaration, beyond the original lobby, after successful encoding.
     internal static void RejectRosterFields(DuelView view,int opponent)
@@ -182,16 +216,74 @@ namespace Crossing
             using var edit=new Scenario.Edit(this);
             ObserveBuildings();
         }
+
+        // Staged identity exhaustion, independent of the population and
+        // elapsed match duration. Never materialize the intervening roster.
+        internal void CheckSiteSequence()
+        {
+            using var edit=new Scenario.Edit(this);
+            for(int i=0;i<nextId.Length;i++)
+            {
+                int limit=int.MaxValue-nextId.Length;
+                int last=limit-(limit-1-i)%nextId.Length;
+                nextId[i]=last;
+                if(RidgeCapacity.Issued(last,nextId) || AllocateId(i)!=last ||
+                    !RidgeCapacity.Issued(last,nextId) || RidgeCapacity.Issued(nextId[i],nextId))
+                    throw new InvalidOperationException("Last actor lifetime changed.");
+                try { _=AllocateId(i); }
+                catch(InvalidOperationException e) when(e.Message=="Actor identity exhausted.") { continue; }
+                throw new InvalidOperationException("Reused terminal actor lifetime.");
+            }
+        }
     }
 
     public static partial class DuelChecks
     {
+        // The production parser must validate the byte span before any
+        // allocation. Only the count exists here. No simulated actors or
+        // hundreds of MB of fake payload are needed for boundary admission.
+        private sealed class SiteRowDeclaration : MemoryStream
+        {
+            private readonly long payload;
+            internal SiteRowDeclaration(int count,long payload) : base(BitConverter.GetBytes(count),false)
+                => this.payload=payload;
+            public override long Length => sizeof(int)+payload;
+            public override bool CanSeek => false;
+        }
+
+        private static void SiteReaderBounds()
+        {
+            const int now=120*Duel.Rate;
+            Require(RidgeExploration.Building.LastSeen(now,-1)=="Last seen · age unknown" &&
+                RidgeExploration.Building.LastSeen(now,now+1)=="Last seen · age unknown" &&
+                RidgeExploration.Building.LastSeen(now,now)=="Last seen just now" &&
+                RidgeExploration.Building.LastSeen(now,now-Duel.Rate)=="Last seen 1s ago" &&
+                RidgeExploration.Building.LastSeen(now,0)=="Last seen 2m ago",
+                "HUD confused unknown, future or dated building sightings");
+            void Check(int limit,int width)
+            {
+                int Read(int count,long bytes)
+                {
+                    using var data=new BinaryReader(new SiteRowDeclaration(count,bytes));
+                    return new MatchStream(data).FixedRows(0,limit,width);
+                }
+                long last=checked((long)width*limit);
+                Require(last<=Duel.BlockLimit && last+width>Duel.BlockLimit && Read(limit,last)==limit,
+                    "Last archive site row was not admitted");
+                RejectRecording(()=>Read(limit,last-1),"one byte short in saved observation data");
+                RejectRecording(()=>Read(limit+1,last+width),"first excess observation count");
+                RejectRecording(()=>Read(-1,last),"negative observation count");
+            }
+            Check(RidgeCapacity.Save.SiteRows,8*sizeof(int));
+            Check(RidgeCapacity.Save.MarkRows,6*sizeof(int)+sizeof(byte));
+        }
+
         // A paired lobby is not an explicit two-seat roster. The first
         // paired profile over one byte used to fail both readers even with
         // fog off. Stage real disjoint sites at that boundary and the ceiling.
         private static void PairedSiteRows(RidgeMap map,RidgeConfig rules,RidgeConfig clear)
         {
-            int stale=RidgeCapacity.Remembered, seats=RidgeCapacity.PairedSeats;
+            int seats=RidgeCapacity.PairedSeats;
             int lastByte=byte.MaxValue/seats, maximum=map.Scale.Profile.Sites;
             foreach(int n in new[]{lastByte,lastByte+1,maximum}.Where(n=>n<=maximum).Distinct())
             {
@@ -207,8 +299,8 @@ namespace Crossing
                 var limits=new RidgeCapacity.SiteLimits(board,seats,true);
                 Require(view.Paired && !view.Config.Fog && occupied.Length==live &&
                     Enumerable.Range(0,seats).All(i=>occupied.Count(s=>s.Seat==i)==n) &&
-                    limits.Layer==live+stale && limits.Fits(live,stale) &&
-                    !limits.Fits(live+1,0) && !limits.Fits(0,stale+1) &&
+                    limits.Live==live && limits.Fits(live,limits.IdLimit-live) &&
+                    !limits.Fits(live+1,0) && !limits.Fits(live,limits.IdLimit-live+1) &&
                     !limits.Fits(-1,0) && !limits.Fits(0,-1),
                     "Paired live and additional site limits are not independent");
                 var packet=SeatPacket(view,out var copy);
@@ -223,27 +315,127 @@ namespace Crossing
                 Console.WriteLine($"PASS paired {n} sites per seat, {live} live and first excess rejected");
             }
 
-            // The opponent observes no part of this private history. There
-            // are spare live slots, but only one byte of extra rows per seat.
+            // Reuse a single occupied position. Public issued IDs remain
+            // distinct even after their dense generations have retired.
             var fog=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:map);
             CommitRoster(fog);
-            var visible=fog.View(0).Layout.Structures;
-            var history=fog.StageHiddenRows(0,stale+1);
-            RejectRecording(()=>fog.SaveState(),"spare paired slots borrowed for memories in a checkpoint");
-            RejectRecording(()=>SeatPacket(fog.View(0)),"spare paired slots borrowed for memories on the wire");
-            fog.RefreshSiteRows();
-            var expected=visible.Concat(history.Take(stale)).ToArray();
-            var allowed=fog.View(0);
-            var mixed=SeatPacket(allowed,out var decoded);
-            var saved=fog.SaveState();
-            var replay=Duel.RestoreState(saved);
-            Require(allowed.Layout.Structures.SequenceEqual(expected) &&
-                decoded.Layout.Structures.SequenceEqual(expected) &&
-                !fog.View(1).Layout.Structures.Any(site=>history.Any(row=>row.Id==site.Id)) &&
-                saved.SequenceEqual(replay.SaveState()) && mixed.SequenceEqual(SeatPacket(replay.View(0))),
-                "Paired site eviction, ownership or private restoration changed");
-            NetworkChecks.RejectRememberedOwner(allowed,history[0]);
-            Console.WriteLine($"PASS paired {visible.Length} observed + {stale} private stale, ordered eviction");
+            var held=fog.View(0);
+            var first=new SeatReceiver();
+            var second=new SeatReceiver();
+            var original=first.ReadSnapshot(held);
+            var foreign=second.ReadSnapshot(fog.View(1));
+            var visible=held.Layout.Structures;
+            var history=Array.Empty<RidgeSite>();
+            var readers=new RidgeCapacity.SiteLimits(map,seats,true);
+            foreach(int count in new[]{254,255,256,Math.Max(257,readers.Live+1)}.Distinct())
+            {
+                history=history.Concat(fog.StageHiddenRows(0,count-history.Length)).ToArray();
+                fog.RefreshSiteRows();
+                var expected=visible.Concat(history).ToArray();
+                var allowed=fog.View(0);
+                var mixed=first.ReadSnapshot(allowed,out var decoded);
+                var saved=fog.SaveState();
+                var replay=Duel.RestoreState(saved);
+                Require(allowed.Layout.Structures.SequenceEqual(expected) &&
+                    decoded.Layout.Structures.SequenceEqual(expected) &&
+                    decoded.KnownBuildings.Length==count &&
+                    decoded.KnownBuildings.ToArray().Select(x=>x.Id).SequenceEqual(history.Select(x=>x.Id)) &&
+                    allowed.Units.Length==held.Units.Length && history.All(row=>allowed.ReportedContact(row.Id)==null) &&
+                    original.SequenceEqual(first.ReadSnapshot(held)) && foreign.SequenceEqual(second.ReadSnapshot(fog.View(1))) &&
+                    saved.SequenceEqual(replay.SaveState()) && mixed.SequenceEqual(first.ReadSnapshot(replay.View(0))),
+                    $"Lost, disclosed or rewrote an authorized remembered generation at {count}");
+                if(count==256)
+                {
+                    NetworkChecks.RejectRememberedOwner(allowed,history[0]);
+                    NetworkChecks.CheckRememberedFrame(allowed,history[0],count);
+                }
+                Console.WriteLine($"PASS paired {visible.Length} live + {count} distinct unresolved, held cut and restore");
+            }
+            long bytes=checked((long)DuelTransport.MaxSiteRows*RidgeCapacity.Wire.SiteBytes);
+            Require(readers.FitsReader(readers.Live,DuelTransport.MaxSiteRows,bytes,RidgeCapacity.Wire.SiteBytes) &&
+                !readers.FitsReader(readers.Live,DuelTransport.MaxSiteRows,bytes-1,RidgeCapacity.Wire.SiteBytes) &&
+                !readers.FitsReader(readers.Live,DuelTransport.MaxSiteRows+1,bytes,RidgeCapacity.Wire.SiteBytes),
+                "History bytes or deliberately short reader admitted an invalid declaration");
+            fog.CheckSiteSequence();
+        }
+
+        // Loss of a real allied witness leaves a dated, unselectable memory.
+        // A secret demolition and an unchanged building have identical
+        // reports until the viewer actually sees the lot again.
+        private static void LostSiteWitness(Duel game,int owner,RidgeSite[] history)
+        {
+            const int viewer=0,donor=1;
+            var lot=ScaleLot(game,Hull.Depot,5700,137,owner);
+            var near=lot.ToWorld(-lot.LocalHalfX-5700,0);
+            int id=game.StageScaleActor(owner,Hull.Depot,(lot.X,lot.Y),lot.Heading);
+            var scout=Own(game,donor,Hull.Worker);
+            var eye=Own(game,viewer,Hull.Worker);
+            Require(game.View(viewer).ReportedContact(id)==null,"Shared sight control is already exposed");
+            game.StageReach(scout.Id,near);
+            game.Step();
+            var prior=game.View(viewer);
+            byte[] held=SeatPacket(prior,out var joined);
+            var storedIds=history.Select(row=>row.Id).ToHashSet();
+            Require(game.CanSeeThrough(viewer,donor) && joined.ReportedContact(id)!=null &&
+                storedIds.SetEquals(joined.KnownBuildings.ToArray().Where(row=>!row.Live).Select(row=>row.Id)) &&
+                joined.KnownBuildings.ToArray().ToHashSet().SetEquals(prior.KnownBuildings.ToArray()) &&
+                !game.View(donor).Layout.Structures.Any(row=>storedIds.Contains(row.Id)),
+                "Shared sight omitted a live witness or published another seat's private history");
+            using var capture=Scenario.Record(game,watch:true);
+            int before=capture.InputCount;
+            Scenario.Order(game,donor,new Directive(Maneuver.Concede));
+            var lost=game.View(viewer);
+            var updated=SeatPacket(lost,out var fresh);
+            var mark=fresh.KnownBuildings.ToArray().Single(b=>b.Id==id);
+            var recording=capture.Capture();
+            recording.Verify();
+            var earlier=recording.Fork(game.Tick,before);
+            var end=recording.Fork(game.Tick);
+            Require(!game.CanSeeThrough(viewer,donor) && !mark.Live && fresh.ReportedContact(id)==null,
+                "Revoked observer still reports a live target");
+            Require(mark.Tick==prior.Tick && mark.Owner==owner && mark.X==lot.X && mark.Y==lot.Y,
+                $"Sighting changed from {prior.Tick} @ {owner} ({lot.X},{lot.Y}) to {mark.Tick} @ {mark.Owner} ({mark.X},{mark.Y})");
+            Require(fresh.KnownBuildings.ToArray().ToHashSet().SetEquals(lost.KnownBuildings.ToArray()) &&
+                storedIds.IsSubsetOf(lost.Layout.Structures.Select(s=>s.Id)),
+                $"Lost private reports at observer revocation. Received {fresh.KnownBuildings.Length} of {lost.KnownBuildings.Length}");
+            void Same(byte[] expected,DuelView report,string cut)
+            {
+                var actual=SeatPacket(report);
+                int offset=0;
+                while(offset<expected.Length && offset<actual.Length && actual[offset]==expected[offset]) offset++;
+                Require(offset==actual.Length && offset==expected.Length,
+                    $"{cut} diverged at byte {offset} of {expected.Length} vs {actual.Length}");
+            }
+            Same(held,prior,"Held report");
+            Same(held,earlier.View(viewer),"Seek before revocation");
+            Same(updated,end.View(viewer),"Seek after revocation");
+            Same(updated,fresh,"Forwarded revocation");
+            // A new hostile at the departed donor's last position is a
+            // positive contact for its owner only, including after seek.
+            var unseen=recording.Fork(game.Tick);
+            var arrival=Own(unseen,owner,Hull.Worker);
+            unseen.StageReach(arrival.Id,near);
+            unseen.Step();
+            var after=unseen.View(viewer);
+            Require(unseen.View(owner).ReportedContact(arrival.Id)!=null &&
+                after.ReportedContact(arrival.Id)==null && after.ReportedContact(id)==null &&
+                after.KnownBuildings.ToArray().Single(b=>b.Id==id).Tick==prior.Tick,
+                "Departed donor revealed a new arrival or refreshed its older report");
+            end.StrikeSite(id);
+            game.Step();
+            end.Step();
+            Require(end.View(owner).ReportedContact(id)==null && game.View(owner).ReportedContact(id)!=null &&
+                SeatPacket(game.View(viewer)).SequenceEqual(SeatPacket(end.View(viewer))),
+                "Secret demolition changed a private packet");
+            game.StageReach(eye.Id,near);
+            end.StageReach(eye.Id,near);
+            game.Step();
+            end.Step();
+            Require(game.View(viewer).ReportedContact(id)!=null &&
+                !end.View(viewer).Layout.Structures.Any(row=>row.Id==id) &&
+                held.SequenceEqual(SeatPacket(prior)) && updated.SequenceEqual(SeatPacket(lost)),
+                "Lawful rescout failed to disprove a report or rewrote an earlier cut");
+            Console.WriteLine($"PASS allied witness {id}, private date, revocation, seek, hidden demolition and rescout");
         }
 
         private static void SiteRows()
@@ -253,6 +445,16 @@ namespace Crossing
             var rules=MatchFixtures.Rules(count);
             Require(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var clear),"Cannot stage open survey");
             Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map),"Missing extended survey");
+            const int opponents=2;
+            int remembered=checked(count*map.Scale.Profile.Sites+1);
+            var teams=new RidgeRoster(MatchFixtures.People(count,teamSize:count-opponents,sight:true));
+            var deployment=new RidgeDeployment(teams,map,rules);
+            var small=new Duel(deployment);
+            CommitRoster(small);
+            var rememberedOnly=small.StageHiddenRows(0,remembered);
+            small.RefreshSiteRows();
+            LostSiteWitness(small,count-opponents,rememberedOnly);
+            small.CheckSiteSequence();
             PairedSiteRows(map,rules,clear);
             var game=new Duel(new RidgeDeployment(roster,map,clear));
             CommitRoster(game);
@@ -274,15 +476,6 @@ namespace Crossing
             RejectRecording(()=>game.SaveState(),"first excess live site in a checkpoint");
             RejectRecording(()=>SeatPacket(game.View(viewer)),"first excess live site in a private packet");
 
-            const int opponents=2;
-            int remembered=RidgeCapacity.Remembered;
-            var teams=new RidgeRoster(MatchFixtures.People(count,teamSize:count-opponents,sight:true));
-            var deployment=new RidgeDeployment(teams,map,rules);
-            var small=new Duel(deployment);
-            CommitRoster(small);
-            small.StageHiddenRows(0,remembered+1);
-            RejectRecording(()=>small.SaveState(),"empty live slots used for stale checkpoint rows");
-            RejectRecording(()=>SeatPacket(small.View(0)),"empty live slots used for stale packet rows");
             var fog=new Duel(deployment);
             CommitRoster(fog);
             fog.StageSiteRows();
@@ -292,13 +485,11 @@ namespace Crossing
             Require(live==count*sites && current.Config.Fog && (current.SightMask&current.HostileMask)==0 &&
                 current.Layout.Structures.SequenceEqual(physical),$"Shared sites under fog: {live} of {count*sites}.");
             fog.CheckViewerRows(current);
-            var history=fog.StageHiddenRows(0,remembered+1);
-            RejectRecording(()=>fog.SaveState(),"excess stale checkpoint rows");
-            RejectRecording(()=>SeatPacket(fog.View(0)),"wrapped stale byte count");
+            var history=fog.StageHiddenRows(0,remembered);
             fog.RefreshSiteRows();
             var allowed=fog.View(0);
-            var expected=current.Layout.Structures.Concat(history.Take(remembered)).ToArray();
-            Require(allowed.Layout.Structures.SequenceEqual(expected),"Lost live sites or changed stale eviction order");
+            var expected=current.Layout.Structures.Concat(history).ToArray();
+            Require(allowed.Layout.Structures.SequenceEqual(expected),"Lost live sites or older building reports");
             var mixed=SeatPacket(allowed,out var observed);
             var snapshot=fog.SaveState();
             var replay=Duel.RestoreState(snapshot);
@@ -381,6 +572,7 @@ namespace Crossing
 
         internal static void RosterWire()
         {
+            SiteReaderBounds();
             SiteRows();
             var game=MatchFixtures.Create(RidgeCapacity.Participants);
             CommitRoster(game);

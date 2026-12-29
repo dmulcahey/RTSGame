@@ -1,4 +1,5 @@
 """Negative controls for the package gate and offscreen completion. Never start a player."""
+import csv
 import json
 import os
 import re
@@ -258,6 +259,219 @@ class StageSmoke(unittest.TestCase):
                     key.replace("mainCrownViews=2", "mainCrownViews=1"), key.replace("mainCrownViews=2", "mainCrownViews=8")):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 smoke.menu_result(text.replace(key, bad))
+
+    # StageRealtime exercises a live desk between submissions. These small
+    # CPU fixtures protect the trace contract without idle timing targets or
+    # a second player. Revise with the producer if publication semantics change.
+    def realtime_case(self, size="3472x2266", *, solo=False):
+        survey = smoke.fresh_survey(smoke.ROOT)
+        base = self.menu_log(survey)
+        if solo:
+            phases = "deploy deploy start start order moved".split()
+            text = (base.split("Stage menu draws=", 1)[0] +
+                    "Stage solo draw=-7 repeated=False board=A0001111 stamp=10000000B0001111 "
+                    f"v={survey['version']} width={survey['width']} height={survey['height']} seat=0 rules=DEF01234\n"
+                    "Stage Solo pick worker=3 cardBlocked=True changed=True target=-124000,4000\n"
+                    "Stage Solo projected worker=3 start=220,540 moved=221,541 frame=5\n"
+                    "Stage solo worker=3 at=-120000,4000 target=-124000,4000 issued=3 accepted=4 moved=6 "
+                    "to=-120250,4000 tick=22 applied=8 replay=" + "A"*64 + " blocked=True ai=True lobby=True\n")
+        else:
+            phases = "opening opening woodland pan pan shore reverse reverse return zoom zoom west west east east".split()
+            text = ("Stage roll entropy=-7,1 board=A0001111 stamp=10000000B0001111\n" +
+                    base.split("Stage inspection", 1)[0].replace("frame=144", "frame=2").replace("frame=204", "frame=5")
+                    .replace("at=-225000,-382000", "at=-206000,-326000") +
+                    "Stage Watch activity start=1 tick=6 moved=2\n"
+                    "Stage Watch clock polls=15 elapsedMicros=1210000 clippedMicros=50000 maxGap=250000\n"
+                    "Stage Watch displayed tick=8 applied=2 pov=1\n"
+                    "Stage menu complete frames=15 tick=10 applied=3 replay=" + "A"*64 + " lobby=True\n")
+        text += (f"Stage routing frames={len(phases)} indices=300 main=240 mirror=120 saved=60 fitted=20 errors=0\n"
+                 f"Stage realtime route={'Solo' if solo else 'Watch'} size={size} workers=12 audioRate=48000 "
+                 f"dsp=1.350000 frames={len(phases)}\nInput System module state changed to: Shutdown.\n")
+        width, height = map(int, size.split("x"))
+        rows = []
+        for i, phase in enumerate(phases):
+            rows.append(dict(frame=i, unity=31+i, phase=phase,
+                             pov=0 if solo else {"west": 0, "east": 1}.get(phase, -1),
+                             tick=[0,0,2,3,4,6][i] if solo else i//2+1,
+                             applied=-1 if solo else 1+int(i>=6), sent=[0,1,1,1,2,2][i] if solo else 0,
+                             decided=[0,0,1,1,1,2][i] if solo else 0, submission=i+9, time=4.0+i*.07,
+                             x=-120 if solo else [0,0,10,18,26,34,26,18,10,10,10,10,0,0,30][i],
+                             y=40, z=30, qx=0, qy=0, qz=0, qw=1, fov=39, range=35 if phase=="zoom" else 65,
+                             scale=1, width=width, height=height, actors=18, fog=1, complete=1, hud=1,
+                             pollMicros=0 if solo or not i else 300000 if i==4 else 70000))
+        return text, rows
+
+    @staticmethod
+    def trace(path, rows):
+        with path.open("w", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=rows[0])
+            writer.writeheader()
+            writer.writerows(rows)
+        return path
+
+    def test_realtime_failures_survive_clean_quit(self):
+        size = "3472x2266"
+        text, rows = self.realtime_case(size)
+        result = smoke.menu_result(text, realtime=size)
+        self.assertEqual(result["realtime"]["workers"], 12)
+        self.assertEqual(result["realtime"]["routing"]["fittedRows"], 20)
+        self.assertIsNone(result["realtime"]["routing"]["pixels"])
+        smoke.menu_result(text.replace("mirror=120 saved=60 fitted=20", "mirror=0 saved=0 fitted=0"), realtime=size)
+        self.assertEqual(result["realtime"]["audioOutput"], "unverified")
+        self.assertIsNone(result["subjects"]["woodland"]["pixels"])
+        self.assertNotIn("highland", result)
+        self.assertNotIn("inspection", result)
+        for old, bad in (("route=Watch", "route=Solo"), ("size="+size,"size=4128x2586"),
+                         ("routing frames=15","routing frames=14"), ("main=240","main=0"),
+                         ("mirror=120","mirror=303"), ("saved=60","saved=0"), ("saved=60","saved=59"),
+                         ("fitted=20","fitted=21"), ("errors=0","errors=1"),
+                         ("workers=12","workers=0"), ("dsp=1.350000","dsp=nan"), ("dsp=1.350000","dsp=0"),
+                         ("audioRate=48000","audioRate=0"), ("frames=15","frames=601"),
+                         ("activity start=1","activity start=6"), ("moved=2","moved=0"),
+                         ("polls=15", "polls=14"), ("clippedMicros=50000", "clippedMicros=1210000"),
+                         ("pov=1","pov=-1"), ("entropy=-7,1","entropy=7,1"),
+                         ("Stage menu complete frames=15", "Stage menu complete frames=14"),
+                         ("Stage Watch displayed","Stage old"), ("Shutdown.", "Closing.")):
+            with self.subTest(change=old), self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(old, bad), realtime=size)
+        for bad in ("Plant pass refused before dispatch: sites=1023 indices=277584663",
+                    "Plant routing refused before dispatch: selected=1010 indices=154000000/150994944",
+                    "Plant viewer awaiting GPU retirement.",
+                    "Plant retirement blocked. Keeping unconfirmed buffers through graphics shutdown.",
+                    "Plant cleanup retained a failed disposer.", "GPU completion failed twice.",
+                    "Plant viewer storage is quarantined.", "Plant storage retained after disposal failed.",
+                    "Reflection completion unavailable. Cube quarantined.",
+                    "Plant viewer refused: Plant GPU queue stopped advancing.",
+                    "Plant viewer refused: Rejected stale plant viewer during GPU retirement.",
+                    "Combined public reflection envelope exceeded.", "InvalidOperationException: broken",
+                    "[Error] omitted frame", "Render Graph Execution error", "Stage smoke failed at overlay"):
+            with self.subTest(error=bad), self.assertRaises(ValueError):
+                smoke.menu_result(text+bad+"\n", realtime=size)
+        # A completed 541-tick controlled movie isn't the real-time path.
+        with self.assertRaises(ValueError):
+            smoke.menu_result(self.menu_log(smoke.fresh_survey(smoke.ROOT)), realtime=size)
+        with self.assertRaises(ValueError):
+            smoke.menu_result(text)
+
+    def test_realtime_watch_requires_each_submission_and_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "realtime.csv"
+            for size in ("3472x2266","4128x2586"):
+                text, rows = self.realtime_case(size)
+                result = smoke.menu_result(text, realtime=size)
+                self.assertEqual(smoke.REALTIME_SIZES[size], tuple(map(int,size.split("x"))))
+                observed = smoke.realtime_poses(self.trace(path, rows), result)
+                self.assertEqual((observed["lastTick"], observed["recordingTailTicks"]), (8, 2))
+                self.assertEqual(observed["submissionIntervalMs"]["p95"], 70)
+                self.assertEqual(observed["repeatedTicks"], 7)
+                self.assertEqual(observed["stills"]["return"], 8)
+                # Normal adaptive output can have a smaller internal scene.
+                w, h = smoke.REALTIME_SIZES[size]
+                poses = rows.copy()
+                poses[5] = {**poses[5], "scale":.75, "width":int(.75*w), "height":int(.75*h)}
+                self.assertEqual(len(smoke.realtime_poses(self.trace(path, poses), result)["internalSizes"]), 2)
+                for i,key,bad in ((0,"frame",3), (2,"unity",32), (4,"time",0), (4,"time",float("inf")),
+                                  (5,"phase","pan"), (5,"complete",0), (5,"actors",0), (5,"fog",0),
+                                  (5,"hud",0), (5,"submission",13), (6,"tick",1), (6,"sent",1),
+                                  (0,"pollMicros",1000), (4,"pollMicros",250000), (7,"pollMicros",0),
+                                  (6,"width",1920), (6,"height",1080), (7,"scale",.5), (2,"qw",0),
+                                  (8,"x",20), (10,"range",65), (10,"tick",5), (12,"pov",1),
+                                  (14,"pov",-1), (14,"tick",9), (14,"applied",3)):
+                    poses = rows.copy()
+                    poses[i] = {**poses[i], key:bad}
+                    with self.subTest(i=i, key=key, size=size), self.assertRaises(ValueError):
+                        smoke.realtime_poses(self.trace(path, poses), result)
+                for poses in (rows[:-1], rows[1:], rows+[rows[-1]],
+                              [dict(p, x=20) if p["phase"]=="pan" else p for p in rows],
+                              [dict(p, x=10) if p["phase"]=="reverse" else p for p in rows]):
+                    with self.assertRaises(ValueError):
+                        smoke.realtime_poses(self.trace(path, poses), result)
+                path.write_text(path.read_text().replace("actors,fog", "actors,actors"))
+                with self.assertRaisesRegex(ValueError, "columns"):
+                    smoke.realtime_poses(path, result)
+
+    def test_each_pan_step_follows_the_survey_even_as_the_camera_lifts(self):
+        text, rows = self.realtime_case()
+        result = smoke.menu_result(text, realtime="3472x2266")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "realtime.csv"
+            # A 60-degree terrain pitch moves the eye by 32.5 m in Z while
+            # leaving its target fixed. Near a stop, allow real easing.
+            poses = rows.copy()
+            poses[3] = dict(rows[3], qx=.5, qw=.75**.5, z=62.5)
+            poses[5] = dict(rows[5], x=33.7)
+            poses[8] = dict(rows[8], x=10.4)
+            smoke.realtime_poses(self.trace(path, poses), result)
+            for frame, key, value in ((3,"x",-1300), (7,"x",1300), (3,"z",35), (6,"z",10),
+                                      (4,"x",15), (7,"x",27), (3,"x",21), (6,"x",23),
+                                      (5,"x",31), (8,"x",13), (4,"range",39)):
+                changed = rows.copy()
+                changed[frame] = dict(rows[frame], **{key:value})
+                with self.subTest(frame=frame,key=key,value=value), self.assertRaises(ValueError):
+                    smoke.realtime_poses(self.trace(path, changed), result)
+
+    def test_realtime_solo_requires_a_submitted_moving_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "realtime.csv"
+            for size in ("3472x2266", "4128x2586"):
+                text, rows = self.realtime_case(size, solo=True)
+                result = smoke.menu_result(text, solo=True, realtime=size)
+                self.assertEqual(smoke.realtime_poses(self.trace(path, rows), result)["stills"],
+                                 {"solo-start":2, "solo-moved":5})
+                for i,key,bad in ((0,"pov",-1), (0,"sent",1), (1,"tick",1), (2,"sent",2),
+                                  (3,"tick",2), (4,"sent",1), (4,"applied",1),
+                                  (5,"tick",5), (5,"decided",1), (5,"hud",0)):
+                    poses = rows.copy()
+                    poses[i] = {**poses[i], key:bad}
+                    with self.subTest(i=i,key=key), self.assertRaises(ValueError):
+                        smoke.realtime_poses(self.trace(path, poses), result)
+                for old, bad in (("pick worker=3","pick worker=4"), ("changed=True target=-124000","changed=True target=-124005"),
+                                 ("projected worker=3","projected worker=4"), ("frame=5","frame=3"),
+                                 ("moved=221,541","moved=220,540"), ("start=220,540","start=5000,540"),
+                                 ("to=-120250","to=-120000"), ("moved=6","moved=4"), ("blocked=True","blocked=False")):
+                    with self.subTest(change=old), self.assertRaises(ValueError):
+                        smoke.menu_result(text.replace(old,bad), solo=True, realtime=size)
+
+    def test_realtime_stills_and_replay_are_bound_to_the_trace(self):
+        from PIL import Image
+        size = "3472x2266"
+        survey = smoke.fresh_survey(smoke.ROOT)
+        text, rows = self.realtime_case(size)
+        result = smoke.menu_result(text, realtime=size)
+        # Tiny synthetic RGB controls keep this in signing preflight.
+        # The separate unpatched trace tests exercise both exact sizes.
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(smoke.REALTIME_SIZES, {size:(16, 9)}):
+            root = Path(tmp).resolve()
+            (root / "settings.txt").write_text("".join(f"{k}={v}\n" for k,v in result["localDefaults"].items()))
+            trace = self.trace(root / "realtime.csv", [dict(row, width=16, height=9) for row in rows])
+            recording = root / "menu.rcm"
+            recording.write_bytes(b"temporary Watch control")
+            for i, name in enumerate(("opening","woodland","shore","return","zoom","west","east")):
+                image = Image.new("RGB", (16, 9))
+                image.putpixel((i,0), (255,0,0))
+                image.save(root / (name+".png"))
+            evidence = smoke.menu_files(root, result)
+            self.assertEqual(evidence["realtime.csv"], smoke.sha(trace))
+            report = dict(result=result, evidence=evidence)
+            with patch.object(smoke.subprocess, "check_output") as verify:
+                # A worker can have a committed, unsubmitted tail. Verify
+                # the complete recording in addition to the published row.
+                replay = dict(self.recorded_menu(survey), EndTick=10, InputCount=3)
+                verify.return_value = json.dumps(replay)
+                smoke.verify_menu_recording(smoke.ROOT, recording, report)
+                verify.return_value = json.dumps(dict(replay, EndTick=8, InputCount=2))
+                with self.assertRaisesRegex(ValueError, "EndTick"):
+                    smoke.verify_menu_recording(smoke.ROOT, recording, report)
+            shore = root / "shore.png"
+            shore.write_bytes((root / "woodland.png").read_bytes())
+            with self.assertRaisesRegex(ValueError, "Repeated woodland"):
+                smoke.menu_files(root, result)
+            Image.new("RGB", (15, 9)).save(shore)
+            with self.assertRaisesRegex(ValueError, "Invalid frame"):
+                smoke.menu_files(root, result)
+            shore.rename(root / "different.png")
+            with self.assertRaisesRegex(ValueError, "Wrong set"):
+                smoke.menu_files(root, result)
 
     def test_current_label_needs_standard_extents_and_live_geometry(self):
         # No player launch. Even a consistent fake width in both runtime
@@ -638,3 +852,36 @@ class StageSmoke(unittest.TestCase):
                             allowed.add("CROSSING_STAGE_DRAWS")
                         self.assertEqual({k for k in launch if k.startswith("CROSSING_")}, allowed)
                         self.assertNotIn("/unused", command)
+
+                # Old signed products must be refused before they can
+                # interpret an unknown switch as a deterministic menu run.
+                run.reset_mock()
+                with self.assertRaisesRegex(ValueError, "requested smoke entry"):
+                    smoke.run_player(root, stamp, 0, True, None, root, False, realtime="3472x2266")
+                metadata.write_bytes(b"\0StageMenu\0StageSolo\0StageRealtime\0")
+                for menu,solo,host,draws,installed,size in (
+                        (True,False,False,None,False,"1920x1080"), (False,False,False,None,False,"3472x2266"),
+                        (True,False,False,[1,2],False,"3472x2266"), (True,False,False,None,True,"3472x2266"),
+                        (False,True,False,[3],False,"3472x2266"), (True,False,True,None,False,"3472x2266")):
+                    with self.assertRaisesRegex(ValueError, "Real-time checks"):
+                        smoke.run_player(root, stamp, 0, menu, draws, root, installed,
+                                         solo=solo, host=host, realtime=size)
+                run.assert_not_called()
+                for size in ("3472x2266", "4128x2586"):
+                    for route in ("menu","solo"):
+                        out = root / (route+"-"+size)
+                        out.mkdir()
+                        with self.assertRaises(TimeoutError):
+                            smoke.run_player(out, stamp, 0, route=="menu", None, root, False,
+                                             solo=route=="solo", realtime=size)
+                        command, launch = run.call_args.args[0], run.call_args.kwargs["env"]
+                        self.assertEqual(command[0], data / smoke.release.PLAYER)
+                        self.assertEqual(run.call_args.kwargs["memory_trace"], out / "player-memory.jsonl")
+                        self.assertEqual(run.call_args.kwargs["timeout"], 180)
+                        self.assertTrue({"-batchmode","-crossing-stage-"+route,"-crossing-stage-realtime"} <= set(command))
+                        self.assertFalse({"-noaudio","-disable-audio","-job-worker-count","-nographics"} & set(command))
+                        self.assertEqual([command[command.index("-screen-"+key)+1] for key in ("width","height")],
+                                         size.split("x"))
+                        self.assertEqual({k for k in launch if k.startswith("CROSSING_")}, {"CROSSING_WATCH_DEFAULTS"})
+                        self.assertNotIn("MERIDIAN_JOB_WORKERS", launch)
+                        self.assertFalse(Path(launch["HOME"]).exists())

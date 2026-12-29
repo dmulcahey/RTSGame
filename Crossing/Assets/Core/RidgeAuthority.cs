@@ -2458,7 +2458,7 @@ namespace Crossing
             private int pageCount;
             private ulong cueMembership,hintMembership;
 
-            internal void Reset()
+            internal void Reset(bool retainSurvey=false)
             {
                 origins=default;
                 Serial=Updates=0;
@@ -2467,7 +2467,7 @@ namespace Crossing
                 layer=null;
                 Current.Clear();
                 next.Clear();
-                Survey=new SurveyMemory();
+                if(!retainSurvey) Survey=new SurveyMemory();
             }
 
             internal void Enroll(Duel game)
@@ -3360,6 +3360,21 @@ namespace Crossing
         }
     }
 
+    public sealed partial class DuelView
+    {
+        // A peer receives only authorized marks for this report. Share
+        // no mutable cache across seats, seek, grants or report generations.
+        private RidgeExploration.Building[]? rememberedBuildings;
+        internal void SetRememberedBuildings(RidgeExploration.Building[] rows)
+        {
+            RequireWriter();
+            rememberedBuildings=rows;
+        }
+
+        public ReadOnlySpan<RidgeExploration.Building> KnownBuildings =>
+            Exploration is RidgeExploration cut ? cut.Buildings : rememberedBuildings;
+    }
+
     // A frozen, viewer-specific exploration plane, independent of the
     // renderer's current sight, mobile silhouettes and presentation cuts.
     public sealed class RidgeExploration
@@ -3367,12 +3382,22 @@ namespace Crossing
         public const int Cell=2000; // millimetres per survey sample
         public readonly struct Building
         {
-            internal readonly int Id;
-            public readonly int Owner,X,Y,Tick;
+            // The ordinal ID is match-local and never reused. It identifies
+            // the observed generation without leaking dense slot reuse.
+            public readonly int Id,Owner,X,Y,Tick;
             public readonly Hull Kind;
             public readonly bool Live;
             internal Building(int id,int owner,Hull kind,int x,int y,bool live,int tick)
             { Id=id; Owner=owner; Kind=kind; X=x; Y=y; Live=live; Tick=tick; }
+
+            // A current clock alone is never evidence of a recent sighting.
+            public static string LastSeen(int now,int observed)
+            {
+                if(observed<0 || observed>now) return "Last seen · age unknown";
+                int seconds=(now-observed)/Duel.Rate;
+                if(seconds==0) return "Last seen just now";
+                return seconds<60 ? $"Last seen {seconds}s ago" : $"Last seen {seconds/60}m ago";
+            }
         }
         private readonly Building[] buildings;
         public ReadOnlySpan<Building> Buildings => buildings;

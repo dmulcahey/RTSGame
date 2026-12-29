@@ -1,12 +1,12 @@
 # Investigate performance, economy, maps and balance
 
-Use [discovery](discovery.md) to prepare the worker and output paths. Start with an existing summary when available. Use the batch wrapper for these screens. Single-case worker output contains measurements and the ordinary audit. The batch performs interpretation and ranking.
+Use existing summaries for diagnosis. The long surveys below require an explicitly commissioned official release. Run the launcher from the unmodified sealed release copy with the matching worker. Use [focused cases](cases.md#reproduce-a-symptom) for a local repair. Use [discovery](discovery.md) to prepare the worker and output paths. Use the batch wrapper for these screens. Single-case worker output contains measurements and the ordinary audit. The batch performs interpretation and ranking.
 
 ## Run an ordinary survey
 
 ```sh
 batch="$cases/survey"
-benchmark/run-comparison.sh --batch --worker "$worker" --out "$batch" --count 20 --ticks 126000 --interval 900 --replay-top 5 --keep compact
+benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$batch" --count 20 --ticks 126000 --interval 900 --replay-top 5 --keep compact
 ```
 
 This creates ten boards with two faction assignments each. Speed 0 runs without sleeps. Use the same speed for both sides of a comparison. A count of 20 can populate the opening comparisons. It cannot guarantee enough finished games or decisive outcomes for balance. Read progress.json before trusting summaries. Look for failures, incomplete cases, withheld metrics and omitted advisory details. Replays never contribute independent votes.
@@ -16,7 +16,7 @@ This creates ten boards with two faction assignments each. Speed 0 runs without 
 Preserve the original worker and its neighboring files separately before a rebuild. Use a completed natural batch with no failed attempts as the baseline. Keep machine, thermal conditions, competing work, runtime, rules, starts, pacing, interval and tracing comparable. From the new checkout, substitute absolute paths for the original batch and new worker. Use the same count and seed as the baseline to maximize matches.
 
 ```sh
-benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/candidate" --baseline "$batch" --count 20 --ticks 126000 --interval 900 --replay-top 5
+benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$cases/candidate" --baseline "$batch" --count 20 --ticks 126000 --interval 900 --replay-top 5
 ```
 
 The baseline snapshot is pinned in plan.json. Resume with the worker and output directory plus `--resume` only. Compare the supplied fingerprints against each build. Older references lack checksums for timing files. Use only trusted local evidence.

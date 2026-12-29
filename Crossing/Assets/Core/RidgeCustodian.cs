@@ -43,7 +43,7 @@ namespace Crossing
                 Hull.Clinic => !active ? hire : actor.Detail.Mode == FieldOp.Treat ? repairs : treatment,
                 Hull.Ward => active ? closeWard : openWard,
                 Hull.Cradle => active ? cancelCivic : actor.Detail.Fitted ? cradleFloats : cradleRamps,
-                Hull.Bailiff => active ? cancelCivic : bailiff,
+                Hull.Bailiff when v.CanOrderSpecialist(actor) => active ? cancelCivic : bailiff,
                 _ => Array.Empty<FieldOp>()
             };
         }
@@ -92,6 +92,9 @@ namespace Crossing
 
         internal const int RampReach = 2 * RidgeSite.Access;
 
+        internal static bool DislodgeTarget(bool hostile, Hull kind, int health, int buildTicks) =>
+            hostile && health > 0 && buildTicks == 0 && kind is Hull.Worker or Hull.Scout or Hull.Patrol;
+
         public static string CivicNeed(DuelView v, Contact actor, FieldOp op, int target) =>
             CivicNeed(new RuleQuery(v),actor,op,target);
 
@@ -107,7 +110,7 @@ namespace Crossing
                 return "Select a completed target";
             if (op == FieldOp.Dislodge)
             {
-                if (other.Seat == v.Seat || other.Kind is not (Hull.Worker or Hull.Scout or Hull.Patrol))
+                if (!DislodgeTarget(v.Hostile(other.Seat), other.Kind, other.Health, other.BuildTicks))
                     return "Select an enemy light machine";
                 bool obstructed = false;
                 foreach (var c in v.OwnSites)
@@ -598,10 +601,9 @@ namespace Crossing
             return null;
         }
 
-        private void BailiffComplete(Unit u, Unit other)
+        private void BailiffComplete(Unit u, Unit other, Unit exit)
         {
-            var exit = BlockedBy(u.Seat, other);
-            if (exit == null || !Stationary(other)) return;
+            if (!Stationary(other)) return;
             var terms = u.RepairTerms ?? Config;
             // Only an abandoned, empty light chassis can change hands. A fit
             // machine (or a full roster) gets moved away from the exit.
@@ -629,13 +631,19 @@ namespace Crossing
         private void PlantedStep(Unit u)
         {
             var other = Find(u.Detail.Target);
+            // Recheck the current owner and sight even on the last tick. A
+            // target can lose hostility while the ramp is already planted.
+            Unit? exit = null;
+            if (u.Kind == Hull.Bailiff && u.Detail.Mode == FieldOp.Dislodge && other != null &&
+                RidgeActions.DislodgeTarget(Hostile(u.Seat, other.Seat), other.Kind, other.Health, other.BuildTicks) &&
+                RidgeVisible(u.Seat, other)) exit = BlockedBy(u.Seat, other);
             if (other != null && other.Health > 0 &&
                 other.MapX == u.Detail.OriginX && other.MapY == u.Detail.OriginY &&
                 CivicClose(u, other, RidgeActions.RampReach) &&
-                (u.Detail.Mode != FieldOp.Dislodge || RidgeVisible(u.Seat, other) && BlockedBy(u.Seat, other) != null))
+                (exit != null || u.Kind == Hull.Cradle && u.Detail.Mode != FieldOp.Dislodge))
             {
                 if (u.Detail.Left > 0 && --u.FieldLeft > 0) return;
-                if (u.Kind == Hull.Bailiff) BailiffComplete(u, other);
+                if (exit != null) BailiffComplete(u, other, exit);
                 else if (!CradleComplete(u, other))
                 {
                     u.FieldOffline = u.Detail.Left == 0;

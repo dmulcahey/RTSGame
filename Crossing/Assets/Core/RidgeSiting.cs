@@ -281,7 +281,7 @@ namespace Crossing
 
         // Physical and remembered walls are immutable map layers. Do not
         // mutate the survey or attach the opponent’s plans to a travel map.
-        private readonly List<RidgeSite> siteBuffer=new List<RidgeSite>(RidgeCapacity.Remembered);
+        private readonly List<RidgeSite> siteBuffer=new();
         private readonly List<RidgeSite> supportBuffer=new();
         private readonly HashSet<int> observedIds=new();
 
@@ -359,12 +359,10 @@ namespace Crossing
                     // Only this seat's currently observed sites count as live.
                     // Keep them all, then retain earlier reports in order. No
                     // unseen change on the physical map may force an eviction.
-                    int limit=new RidgeCapacity.SiteLimits(layout,SeatCount,Participants.Paired).WithMemory(siteBuffer.Count);
                     observedIds.Clear();
                     bool indexed=false;
                     foreach(var prior in known.Structures)
                     {
-                        if(siteBuffer.Count>=limit) break;
                         if(prior.Seat==seat) continue;
                         if(!indexed)
                         {

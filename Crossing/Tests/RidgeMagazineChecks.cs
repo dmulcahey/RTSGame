@@ -180,10 +180,10 @@ namespace Crossing
             Console.WriteLine("PASS Heavy magazines: simultaneous last shots, bridge, physical paid pickup, return, changed terms, service duty and interruption on both banks");
         }
 
-        private static Duel CourierBoard(int seat, out int worker, out int gun, int stock = 10)
+        private static Duel CourierBoard(int seat, out int worker, out int gun, int stock = 10,bool solo=true)
         {
             var d = Match(Preset((GridField("startAlloy"),stock),(GridField("packCost"),8),
-                (GridField("packTicks"),6),(GridField("magazine"),4)),solo:true);
+                (GridField("packTicks"),6),(GridField("magazine"),4)),solo:solo);
             worker = Own(d,seat,Hull.Worker).Id;
             gun = d.EmptyGun(seat);
             d.StageCourier(worker,gun);

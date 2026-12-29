@@ -74,6 +74,60 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void ViewerCutUsesOneBoundedDirectTurnWithoutReusingTheOldGrant()
+        {
+            static void Reject(Action run)
+            {
+                try { run(); }
+                catch(RidgePlantSubmission.StorageUnavailable) { return; }
+                throw new InvalidOperationException("An unsafe cut received a plant draw.");
+            }
+            var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            var west=DuelView.EditorAudience(roster,0,Array.Empty<Contact>());
+            var east=DuelView.EditorAudience(roster,1,Array.Empty<Contact>());
+            var first=new RidgePresentationFrame(west,1,1,0,0);
+            var other=new RidgePresentationFrame(east,1,1,0,0);
+            var unsealed=new RidgePresentationFrame(new DuelView(),1,1,0,0);
+            // A public reader still owns its allocation throughout the cut.
+            // No CPU checks, new audience or elapsed frame can release it.
+            var budget=new RidgePlantSubmission.StorageBudget("cut");
+            var markers=new RidgePlantSubmission.Markers();
+            var held=budget.Reserve(sizeof(uint),sizeof(uint));
+            markers.Submit();
+            markers.Close(held.Dispose);
+            for(int depth=2;depth<=RidgePlantSubmission.Viewer.MaxPages;depth++)
+            {
+                var cut=new RidgePlantSubmission.Viewer.Admission();
+                Reject(()=>cut.DirectCut(0,depth,0,first,other,RidgePlantSubmission.Viewer.FullPacket));
+                Reject(()=>cut.DirectCut(0,depth,0,unsealed,unsealed,RidgePlantSubmission.Viewer.FullPacket));
+                Reject(()=>cut.DirectCut(0,depth,0,first,default,RidgePlantSubmission.Viewer.FullPacket));
+                Reject(()=>cut.DirectCut(0,depth,1,first,first,RidgePlantSubmission.Viewer.FullPacket));
+                cut.DirectCut(0,depth,0,first,first,RidgePlantSubmission.Viewer.FullPacket);
+                Reject(()=>cut.DirectCut(0,depth,0,other,other,RidgePlantSubmission.Viewer.FullPacket));
+                Reject(()=>cut.DirectCut(1,depth,0,first,first,RidgePlantSubmission.Viewer.FullPacket));
+                for(int i=1;i<depth;i++)
+                {
+                    var next=new RidgePresentationFrame(east,(ulong)i,2,0,0);
+                    cut.DirectCut(i,depth,0,next,next,RidgePlantSubmission.Viewer.FullPacket);
+                }
+                Check(!cut.Stalled && budget.Count==1 && budget.Bytes==sizeof(uint),
+                    "An ordinary audience change lost its direct turn or freed an old page.");
+                Reject(()=>cut.DirectCut(depth,depth,0,default,default,RidgePlantSubmission.Viewer.FullPacket));
+                Check(cut.Stalled,"A retiring viewer bypassed the queue bound.");
+
+                var busy=new RidgePlantSubmission.Viewer.Admission();
+                Check(!busy.Accept(false,0,1,depth,0,RidgePlantSubmission.Viewer.FullPacket),"A busy device granted a page.");
+                for(int i=1;i<depth;i++) busy.DirectCut(i,depth,0,default,default,RidgePlantSubmission.Viewer.FullPacket);
+                Reject(()=>busy.DirectCut(depth,depth,0,first,first,RidgePlantSubmission.Viewer.FullPacket));
+                Check(busy.Stalled,"A cut restarted an exhausted queue turn.");
+            }
+            markers.Resolve(false);
+            Check(budget.Count==0 && budget.Bytes==0,"Terminal marker did not release the old owner.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void PlantWorkBoundsAndDelayedCompletion()
         {
             RidgePlanting.CheckSubmissionBudget();
@@ -81,6 +135,21 @@ namespace Crossing.Editor
             // Exercise the same projected limits and resident grants without a GPU.
             RidgePlanting.CheckHorizonScale();
             RidgePlanting.CheckCanopyMass();
+            var lens=new GameObject("Plant projection boundary").AddComponent<Camera>();
+            lens.enabled=false;
+            lens.aspect=4128f/2586;
+            lens.fieldOfView=60;
+            lens.farClipPlane=2000;
+            var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
+            try
+            {
+                RidgePlanting.Submissions.CheckProjectedViewer(lens,surface,lens.transform);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(surface);
+                UnityEngine.Object.DestroyImmediate(lens.gameObject);
+            }
         }
 
 #if UNITY_INCLUDE_TESTS

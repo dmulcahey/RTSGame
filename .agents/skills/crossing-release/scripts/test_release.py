@@ -1,10 +1,12 @@
 """Run without user applications or network dependencies. Supply --browser for a real copied guide."""
 import fcntl
 import gzip
+import io
 import json
 import os
 from pathlib import Path
 import plistlib
+import re
 import shutil
 import struct
 import sys
@@ -15,6 +17,118 @@ from unittest.mock import patch
 import check_guide
 import check_inputs
 import release as rel
+
+
+class HelperPurpose(unittest.TestCase):
+    """Keep the packaged suite opt-in and sealed. Never sign or launch a host in these controls."""
+
+    def test_helper_only_with_explicit_purpose(self):
+        args = ["release.py", "helper", "/copy", "--helper-sha256", "host", "--checks-sha256", "dll"]
+        with patch.object(rel, "exercise", return_value={}) as invoke, patch("sys.stderr", io.StringIO()), \
+                patch("sys.stdout", io.StringIO()):
+            for flags in ([], ["--purpose", "local"], ["--purpose", "typo"], ["--pur", "official"],
+                          ["--purpose", "official"]*2):
+                with self.subTest(flags=flags), patch("sys.argv", args+flags), self.assertRaises((SystemExit, ValueError)):
+                    rel.main()
+            invoke.assert_not_called()
+            with patch("sys.argv", args+["--purpose", "official"]):
+                rel.main()
+            invoke.assert_called_once_with(Path("/copy"), "host", "dll", purpose="official")
+            with patch("sys.argv", ["release.py", "signed", "/copy", "/peer"]), \
+                    patch.object(rel, "signed", return_value={}) as signed:
+                rel.main()
+            signed.assert_called_once_with(Path("/copy"), Path("/peer"))
+            invoke.assert_called_once()
+
+    def fixture(self):
+        import scenario
+        import workspace
+        from contextlib import nullcontext
+
+        parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.object(tempfile, "tempdir", str(parent)))
+        self.enterContext(patch("sys.stderr", io.StringIO()))
+        self.root = parent / "sealed"
+        self.root.mkdir(mode=0o700)
+        project = self.root / "Crossing"
+        host = project / "Builds/Stage" / rel.APP / "Contents" / rel.HOST
+        host.parent.mkdir(parents=True)
+        host.write_bytes(b"signed helper")
+        self.host = rel.sha(host)
+        dll = project / "Tests/bin/Release/net/Checks.dll"
+        dll.parent.mkdir(parents=True)
+        for ext in (".dll", ".deps.json", ".runtimeconfig.json"):
+            dll.with_suffix(ext).write_text(ext)
+        self.checks = rel.sha(dll)
+        self.csproj = project / "Tests/Checks.csproj"
+        self.csproj.write_text("<Project><TargetFramework>net</TargetFramework></Project>")
+        info = self.root.stat()
+        self.seal = self.root / workspace.SEAL
+        self.seal.write_text(json.dumps(dict(version=1, device=info.st_dev, inode=info.st_ino,
+            path=str(self.root), revision="a"*40, changes=[], files=workspace.files(self.root), executables=[])))
+        for key in ("preflight", "require_counter_access", "_inherited"):
+            self.enterContext(patch.object(scenario.isolation, key, return_value=False))
+        self.enterContext(patch.object(scenario.isolation, "producer", return_value=nullcontext()))
+        self.slot = self.enterContext(patch.object(scenario.isolation, "slot",
+            side_effect=lambda *a, **kw: nullcontext({"pressure": {"degraded": False}})))
+        self.enterContext(patch.object(scenario.submissions, "width", return_value=1))
+        self.enterContext(patch.object(rel.toolchain, "resolve", return_value=dict(paths=dict(
+            dotnet="dotnet", dotnet_root="/fake", codesign="codesign"))))
+        self.enterContext(patch.object(rel.toolchain, "run"))
+        self.enterContext(patch.object(rel.player_native, "Bindings"))
+        self.enterContext(patch.object(rel, "inspect",
+            return_value=({"Contents/" + rel.HOST: ["file", 0, self.host]}, "signature")))
+        self.command = self.enterContext(patch.object(scenario.runner, "command"))
+        return scenario
+
+    def test_reject_before_queue(self):
+        self.fixture()
+        args = self.root, self.host, self.checks
+        with self.assertRaisesRegex(ValueError, "official"):
+            rel.exercise(*args, purpose="local")
+        for host, dll in (("wrong", self.checks), (self.host, "wrong")):
+            with self.assertRaisesRegex(ValueError, "Wrong"):
+                rel.exercise(self.root, host, dll, purpose="official")
+        self.csproj.write_text("<Project/>")
+        with self.assertRaisesRegex(ValueError, "Staged input changed"):
+            rel.exercise(*args, purpose="official")
+        self.seal.unlink()
+        with self.assertRaises(FileNotFoundError):
+            rel.exercise(*args, purpose="official")
+        self.slot.assert_not_called()
+        self.command.assert_not_called()
+
+    def test_jobs_isolated_and_bound_to_seal(self):
+        self.fixture()
+        launched = {}
+        def run(argv, *, cwd, env, stdout, **kwargs):
+            self.assertEqual(argv[2:-1], ["--purpose", "official", "scenario", "suite"])
+            self.assertEqual(Path(env["HOME"]), cwd)
+            self.assertEqual(rel.sha(cwd / "Builds/Host/CrossingServer"), self.host)
+            self.assertEqual(rel.sha(argv[1]), self.checks)
+            launched[argv[-1]] = (cwd, env["HOME"], env["CROSSING_RECORD_DIR"])
+            stdout.write(b"PASS control\n")
+            return rel.subprocess.CompletedProcess(argv, 0)
+        self.command.side_effect = run
+        result = rel.exercise(self.root, self.host, self.checks, purpose="official")
+        self.assertEqual(set(result["passed"]), {"ROLE_HOST", "RECORDED_PAIR", "SAVE_HOST", "RIDGE_FOCUS"})
+        self.assertEqual(set(result["passed"]), set(launched))
+        self.assertEqual(result["source"], rel.sha(self.seal))
+        self.assertFalse(Path(result["evidence"]).is_relative_to(self.root))
+        for paths in zip(*launched.values()):
+            self.assertEqual(len(set(paths)), 4)
+        self.assertTrue(all(not cwd.exists() for cwd, _, _ in launched.values()))
+
+    def test_missing_failed_or_substituted_case_blocks_verdict(self):
+        scenario = self.fixture()
+        self.command.return_value = rel.subprocess.CompletedProcess([], 0)  # no PASS
+        with self.assertRaisesRegex(ValueError, "Failed or missing"):
+            rel.exercise(self.root, self.host, self.checks, purpose="official")
+        self.command.assert_called_once()
+        for reports in ([], [(0, dict(ticket="other", status=0))],
+                        [(0, dict(ticket="RIDGE_FOCUS", status=0))]*2):
+            with patch.object(scenario.submissions, "completed", return_value=reports), self.assertRaises(ValueError):
+                rel.exercise(self.root, self.host, self.checks, purpose="official")
 
 
 class StagePlayer(unittest.TestCase):
@@ -101,6 +215,7 @@ class StagePlayer(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "CrossingPrivatePublish"):
                 rel.inspect(self.app, tools, bindings=self.bindings)
             signature.assert_called_once_with(self.app, tools)
+        self.check_private_sources(tools)
         for bad in (valid + "gfx-threading-mode=0\n", valid.replace("native-gfx-jobs=1", "native-gfx-jobs=0"),
                     valid.replace("gfx-threading-mode=4", "gfx-threading-mode=0")):
             boot.write_text(bad)
@@ -116,6 +231,46 @@ class StagePlayer(unittest.TestCase):
         self.native.write_bytes(binary(6, 0x01000007) + self.code)
         with self.assertRaisesRegex(ValueError, "arm64"):
             rel.inspect(self.app, tools, bindings=self.bindings)
+
+    def check_private_sources(self, tools):
+        # An unchanged ordinary Stage must be inspected on every call. Use a
+        # valid native fixture and modify only what the source guard observes.
+        from KitTransfer.test_source_rights import Example, compressed, png
+        folder = self.app.parent / "Quixel"
+        with patch.object(rel.source_rights, "PRIVATE", folder), \
+                patch.object(rel, "signature", return_value="fixture"), \
+                patch.object(self.bindings, "check_exports"):
+            def inspect():
+                return rel.inspect(self.app, tools, bindings=self.bindings)
+
+            original = inspect()
+            path = self.data / "Resources/Data/resources.assets"
+            path.write_bytes(b"#usda 1.0\ndef Mesh")
+            with self.assertRaisesRegex(ValueError, "Raw authoring"):
+                inspect()
+            folder.mkdir(mode=0o700)
+            item = Example(folder)
+            # An incorporated texture with the same header is still legal.
+            allowed = b"native payload\0" + png(b"xyz") + bytes(8192)
+            path.write_bytes(allowed)
+            self.assertEqual(inspect()[1], "fixture")
+            path.write_bytes(allowed + compressed(item.mesh.read_bytes()))
+            with self.assertRaisesRegex(ValueError, "archive"):
+                inspect()
+            path.unlink()
+            for source in (item.mesh, item.image, item.entitlement, item.license, item.rights):
+                data = source.read_bytes()
+                for name, payload in ((source.name, data), (path.name, data),
+                                      (path.name, allowed + data + b"other bytes")):
+                    with self.subTest(source=source.name, destination=name, size=len(payload)):
+                        probe = path.with_name(name)
+                        probe.write_bytes(payload)
+                        try:
+                            with self.assertRaisesRegex(ValueError, "Private source|Extractable"):
+                                inspect()
+                        finally:
+                            probe.unlink()
+            self.assertEqual(inspect(), original)
 
 
 class Fixtures(unittest.TestCase):
@@ -252,7 +407,10 @@ class Fixtures(unittest.TestCase):
         rules = self.root / "rules.txt"
         good = ("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit\n"
                 "0\tCrossings\touterLimit\tOuter bridge limit\t4\t1\t9\t1\tTrue\t\n")
-        rules.write_text("version=17\n# Outer bridge limit [1..9] step 1 live\nouterLimit=4\n")
+        source = (rel.ROOT / "Crossing/Assets/Core/RidgeConfig.cs").read_text()
+        version, = re.findall(r"public\s+const\s+int\s+[^;{}]*?\bVersion\s*=\s*(\d+)", source)
+        rows = "# Outer bridge limit [1..9] step 1 live\nouterLimit=4\n"
+        rules.write_text(f"version={version}\n" + rows)
         catalogue.write_text(good)
         self.assertEqual(check_guide.reference(self.root)[1][0][4], "4")
         for invalid in (good.replace("4", "10"), good.replace("4", "3"), good.replace("True", "False"),
@@ -261,9 +419,10 @@ class Fixtures(unittest.TestCase):
             with self.assertRaises(ValueError):
                 check_guide.reference(self.root)
         catalogue.write_text(good)
-        rules.write_text(rules.read_text().replace("17", "999"))
-        with self.assertRaisesRegex(ValueError, "version"):
-            check_guide.reference(self.root)
+        for wrong in ("0", str(int(version) + 1), "unknown"):
+            rules.write_text(f"version={wrong}\n" + rows)
+            with self.assertRaisesRegex(ValueError, "version"):
+                check_guide.reference(self.root)
 
     def test_missing_browser(self):
         with patch.dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=str(self.root / "absent")):

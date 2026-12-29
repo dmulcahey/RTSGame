@@ -1190,7 +1190,7 @@ esac
 
 class Isolation(unittest.TestCase):
     host = dict(cpu_count=18, memory_mib=49152, model='fixture')
-    quiet = dict(ready=True, degraded=False, cpu_busy_pct=10, memory_free_pct=70,
+    quiet = dict(ready=True, degraded=False, cpu_busy_pct=10, memory_free_pct=70, used_mib=20000,
                  compressed_growth_mib_s=0, swap_growth_mib_s=0, disk_busy_pct=4,
                  gpu_busy_pct=10, pressure_level=1)
 

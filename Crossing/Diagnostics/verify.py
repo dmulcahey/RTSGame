@@ -1,7 +1,6 @@
 """Exercise the actual worker, including the watchdog. One exclusive run."""
 import argparse
 import json
-import os
 from pathlib import Path
 import sys
 
@@ -10,9 +9,6 @@ import scorecard
 import batch
 import coverage_registry
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
-import isolation
-sys.path.append(str(Path(__file__).resolve().parents[1] / "Tools"))
 import watch_stops as stops
 
 
@@ -118,12 +114,12 @@ def exception_batch(worker, root):
         raise ValueError("Wrong gameplay exception evidence")
 
 
-def verify(worker, root, ticks):
+def verify(worker, root, ticks, *, purpose):
     root.mkdir(parents=True, exist_ok=False)
 
     def run(name, *args, expected=0):
         folder = root / name
-        code = runner.main(["--worker", str(worker), "--out", str(folder), *map(str, args)])
+        code = runner.main(["--purpose", purpose, "--worker", str(worker), "--out", str(folder), *map(str, args)])
         if code != expected:
             raise ValueError(f"Unexpected outcome for {name}. Inspect {folder}/worker.log")
         return folder
@@ -182,17 +178,22 @@ def verify(worker, root, ticks):
     runner.save(root / "verified.json", results)
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, mode=None):
+    import scenario
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    scenario.purpose_options(parser)
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--ticks", type=int, default=900)
-    options = parser.parse_args()
-    if not os.getenv("MERIDIAN_OWNER"):
-        parser.error("Use benchmark/run-comparison.sh --verify-diagnostics")
-    isolation.owned("measure")
-    isolation.check("verify-start")
-    try:
-        verify(options.worker, options.out, options.ticks)
-    finally:
-        isolation.check("verify-exit")
+    options = parser.parse_args(argv)
+    scenario.parse_purpose(options)
+    if not 1 <= options.ticks <= 216000:
+        parser.error("Choose 1–216000 ticks")
+    # Even its smallest matrix includes the full lobby project wait and
+    # four independent scenarios at four speeds, plus detector controls.
+    with runner.admission(mode, options.purpose, 12600 + 16*options.ticks):
+        verify(options.worker, options.out, options.ticks, purpose=options.purpose)
+
+
+if __name__ == "__main__":
+    sys.exit(runner.launch("verify-diagnostics", main))

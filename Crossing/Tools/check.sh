@@ -18,14 +18,22 @@ case "${1:-}" in
     exit 0;;
   preflight) shift; exec ./Tools/python.sh -B Tools/compile.py "$@";;
   quick|targeted|integration|full) exec ./Tools/python.sh -B Tools/checks.py "$@";;
-  --openings)
-    [[ $# == 2 && "$2" == /* ]] || { echo "Expected an absolute opening batch receipt" >&2; exit 2; };;
-  "") [[ $# == 0 ]] || { echo "Unexpected empty check command" >&2; exit 2; };;
+  --purpose)
+    case "${3:-}" in
+      quick|targeted|integration|full) exec ./Tools/python.sh -B Tools/checks.py "$@";;
+    esac
+    if [[ "${2:-}" != official || ( $# != 2 && ( $# != 4 || "${3:-}" != --openings || "${4:-}" != /* ) ) ]]; then
+      echo "Stage checks require --purpose official [--openings /absolute/path/to/suites/receipt.json]" >&2
+      exit 2
+    fi
+    shift 2;;
   -h|--help)
     cat <<'EOF'
-Usage: Tools/check.sh [preflight|quick|targeted|integration|full|spelling] [options]
-       Tools/check.sh --openings /absolute/path/to/suites/receipt.json
+Usage: Tools/check.sh preflight|quick|targeted|integration|full|spelling [options]
+       Tools/check.sh --purpose official [--openings /absolute/path/to/suites/receipt.json]
 Run from the project folder. Use absolute evidence paths for all profiles.
+Stage, integration, full and long suites require --purpose official on a sealed release workspace.
+Use --plan to inspect a profile without running it.
   Tools/check.sh quick --plan               Show the selected checks
   Tools/check.sh targeted --help            Discover selection and output flags
   Tools/scenario.sh list --json              List suite keys and providers
@@ -38,19 +46,9 @@ See README.md under Project checks for the offline workflow.
 EOF
     [[ "$#" == 1 ]] && exit 0
     exit 2;;
-  *) echo "Usage: Tools/check.sh [preflight|quick|targeted|integration|full|spelling] [options]" >&2
+  *) echo "Select a focused check or request Stage with --purpose official. See Tools/check.sh --help." >&2
      exit 2;;
 esac
-if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
-  ./Tools/python.sh -B ../benchmark/isolation.py preflight native
-  ./Tools/python.sh -B Tools/toolchain.py check >/dev/null
-  ./Tools/python.sh -B Tools/managed.py verify-host
-else
-  ./Tools/python.sh ../benchmark/isolation.py owned native
-fi
-sdk="$(./Tools/python.sh -B Tools/toolchain.py check --path dotnet)"
-export DOTNET_ROOT="$(dirname "$sdk")"
-export PATH="$DOTNET_ROOT:$PATH"
 # A command string keeps the multiprocessing spawn entry importable. Every
 # child owns one scheduler reservation, a frozen runtime and its own scratch.
 stage_checks="$(cat <<'PY'
@@ -70,7 +68,7 @@ os.umask(0o077)
 # Full Stage shards can legitimately queue behind another long default.
 # Match the Editor admission window without changing any resource limit.
 wait = 5400
-defaults = "--stage-defaults"
+defaults = ["--purpose", "official", "--stage-defaults"]
 
 worker = f"wait = {wait}\n" + """
 import json, os, signal, subprocess, sys
@@ -91,6 +89,7 @@ with isolation.slot(resource, wait, project=case) as lease:
     if not intact():
         raise SystemExit("Changed Stage inputs before execution")
     env = dict(os.environ, TMPDIR=root, TMP=root, TEMP=root, HOME=root, DOTNET_CLI_HOME=root,
+               XDG_CACHE_HOME=root, XDG_CONFIG_HOME=root, XDG_DATA_HOME=root,
                CROSSING_RECORD_DIR=records)
     with (case/"output.log").open("xb") as log:
         code = isolation.command(command, cwd=case, env=env, stdout=log, stderr=subprocess.STDOUT).returncode
@@ -115,14 +114,7 @@ def inputs():
     return scenario.hashes(files)
 
 def prepare_defaults(root, dll, outputs, controls, runtime):
-    jobs = json.loads(isolation.command(["dotnet", dll, defaults], cwd=PROJECT,
-                      stdout=subprocess.PIPE, check=True, timeout=30).stdout)
-    keys = [job["key"] for job in jobs]
-    if (not keys or len(keys) != len(set(keys)) or "SCALE" not in keys
-            or any(not re.fullmatch("[A-Z_]+", k) for k in keys)
-            or any(j["resource"] not in ("managed", "native") or
-                   not re.fullmatch("[A-F0-9]{64}", j["ticket"]) for j in jobs)):
-        raise ValueError("Invalid compiled Stage defaults")
+    jobs = scenario.interleave(scenario.discover_jobs(dll, defaults), lambda job: job)
     # The checks use current-directory-relative resources, including the
     # optional caption check. Keep diagnostic records outside disposable copies.
     parent = os.environ.get("CROSSING_RECORD_DIR")
@@ -138,6 +130,7 @@ def prepare_defaults(root, dll, outputs, controls, runtime):
     commands = []
     for row in jobs:
         key = row["key"]
+        print("Stage due", key, row["ticket"], flush=True)
         case = root/key
         files = {**outputs, **runtime}
         if row["resource"] == "managed":
@@ -145,8 +138,8 @@ def prepare_defaults(root, dll, outputs, controls, runtime):
         for name, expected in files.items():
             source = PROJECT/name
             scenario.freeze(source, case/name, expected, source == scenario.HOST)
-        command = ["dotnet", str(case/dll.relative_to(PROJECT)), defaults, row["ticket"]]
-        if key == "SCALE" and controls:
+        command = ["dotnet", str(case/dll.relative_to(PROJECT)), *defaults, row["ticket"]]
+        if row["openings"] and controls:
             command.append(controls)
         commands.append([sys.executable, "-B", "-c", worker, str(case), row["resource"],
                          row["ticket"], json.dumps(files), str(records/key), *command])
@@ -191,17 +184,28 @@ def run_defaults(root, jobs, commands):
             print("Stage check failed or incomplete: " + key, file=sys.stderr, flush=True)
             failed.append(key)
     if failed:
+        for row in jobs[sent:]:
+            print("Stage cancelled", row["key"], row["ticket"], flush=True)
         raise SystemExit("Stage checks failed: " + ", ".join(failed))
     if len(reports) != len(keys):
         raise SystemExit("Missing Stage checks")
 
-with isolation.producer("stage-checks", PROJECT) as owner, tempfile.TemporaryDirectory(prefix="crossing-defaults-") as scratch:
+with isolation.producer("stage-checks", PROJECT) as owner, scenario.release_source("official"), \
+        tempfile.TemporaryDirectory(prefix="crossing-defaults-") as scratch:
     root = Path(scratch).resolve()
-    inherited = bool(isolation._inherited())
-    with isolation.slot("native" if inherited else "managed", wait) as lease:
-        if not inherited and (lease.get("pressure") or {}).get("degraded") is not False:
+    if isolation._inherited():
+        raise SystemExit("Stage checks require independent worker reservations")
+    isolation.preflight("native", descendants=True)
+    isolation.require_counter_access("native")
+    scenario.toolchain.resolve("check", PROJECT)
+    managed.sdk(PROJECT)
+    with isolation.slot("managed", wait) as lease:
+        if (lease.get("pressure") or {}).get("degraded") is not False:
             raise SystemExit("Stage checks require full host counters")
         isolation.command(["./Tools/check.sh", "spelling"], check=True)
+        # A late source guard previously lost two hours of completed work.
+        for test in ("test_scale", "test_measure", "check_figures", "test_figures"):
+            isolation.command(["./Tools/python.sh", "-B", "Tools/" + test + ".py"], check=True)
         managed.require_host(PROJECT)
         controls = None
         if len(sys.argv) == 3:
@@ -213,26 +217,17 @@ with isolation.producer("stage-checks", PROJECT) as owner, tempfile.TemporaryDir
             if not re.fullmatch("[A-F0-9]{64}", controls):
                 raise ValueError("Missing verified opening controls")
             outputs = scenario.siblings(dll)
-        elif inherited:
-            isolation.command(["dotnet", "run", "-c", "Release", "--project", scenario.CHECKS], check=True)
         else:
             with scenario.prepare(wait=wait) as (dll, build):
                 source, outputs = build["source"], build["outputs"]
-        if inherited:
-            if controls:
-                isolation.command(["dotnet", dll, "--stage-openings", controls], check=True)
-        else:
-            runtime = inputs()
-            jobs, commands = prepare_defaults(root, dll, outputs, controls, runtime)
-    if not inherited:
-        run_defaults(root, jobs, commands)
+        runtime = inputs()
+        jobs, commands = prepare_defaults(root, dll, outputs, controls, runtime)
+    print("Stage inputs frozen", flush=True)
+    run_defaults(root, jobs, commands)
     with isolation.slot("native", wait):
-        if not inherited:
-            managed.require_host(PROJECT)
-            if source != scenario.inputs() or outputs != scenario.siblings(dll) or runtime != inputs():
-                raise ValueError("Stage inputs or runtime changed during checks")
-        for test in ("test_measure", "test_scale", "check_figures", "test_figures"):
-            isolation.command(["./Tools/python.sh", "-B", "Tools/" + test + ".py"], check=True)
+        managed.require_host(PROJECT)
+        if source != scenario.inputs() or outputs != scenario.siblings(dll) or runtime != inputs():
+            raise ValueError("Stage inputs or runtime changed during checks")
     owner["result"] = 0
 PY
 )"

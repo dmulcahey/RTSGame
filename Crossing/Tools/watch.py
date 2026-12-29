@@ -2236,7 +2236,10 @@ def parse_case(argv=None):
         if not 0 < args.timeout <= 86400:
             parser.error("Invalid timeout")
         return args
-    parser = argparse.ArgumentParser(description=__doc__, epilog="For batch options use --batch PLAN --help.")
+    import scenario
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False,
+                                     epilog="For batch options use --batch PLAN --help.")
+    scenario.purpose_options(parser)
     parser.add_argument("--cycles", type=int, default=3)
     parser.add_argument("--configuration", choices=("fixed", "defaults"), default="fixed",
                         help="Live Watch reference or clean ordinary settings and offline audio")
@@ -2380,6 +2383,12 @@ def parse_case(argv=None):
     if not (1 <= args.cycles <= 100 and minimum <= args.warmup_ticks <= args.ticks <= 108000 and
             0 < args.timeout <= 86400 and (args.workload or 0 <= args.seed <= 2147483647)):
         parser.error("Invalid cycle count, tick window, timeout or seed")
+    scenario.parse_purpose(args)
+    del args.release_source
+    if not args.replay and not args.dry_run:
+        scenario.require_duration(args.purpose, args.warmup_ticks + args.cycles * args.ticks)
+    if args.purpose == "local":
+        del args.purpose
     if not args.sequence and (args.dry_run and not args.workload or args.compare and not args.verify_sequence):
         parser.error("--compare needs a sequence, --dry-run needs a sequence or workload")
     if args.verify_sequence and args.sequence:
@@ -3069,7 +3078,10 @@ def main():
     args = parse_case()
     if hasattr(args, "batch"):
         return batch(args)
-    with isolation.output_producer("watch", args.verify_sequence or args.output):
+    import scenario
+    purpose = vars(args).pop("purpose", "local")
+    with scenario.release_source(purpose, after_import=True), \
+            isolation.output_producer("watch", args.verify_sequence or args.output):
         return _single(args)
 
 

@@ -7,9 +7,9 @@
     "mobile": 8576,
     "sites": 128,
     "command": {"orders": 17152},
-    "save": {"mobile": 8576, "sites": 128, "orders": 17152, "remembered": 255},
-    "wire": {"mobile": 8576, "sites": 128, "orders": 17153, "remembered": 255},
-    "render": {"mobile": 8576, "sites": 128, "remembered": 255, "apertures": 17152, "drawBatch": 128}
+    "save": {"mobile": 8576, "sites": 128, "orders": 17152},
+    "wire": {"mobile": 8576, "sites": 128, "orders": 17153},
+    "render": {"mobile": 8576, "sites": 128, "apertures": 17152, "drawBatch": 128}
   },
   "foundations": {"Tower": [12000, 12000], "Base": [16000, 12000], "Depot": [11000, 8000], "Dock": [24000, 30000]},
   "designs": [

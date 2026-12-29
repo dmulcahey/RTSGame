@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "Crossing/Tools"))
 import player_native
 import toolchain
+from KitTransfer import source_rights
 from workspace import input_path, relative, require, require_stage_library, sha, unique
 
 APP = "The Crossing.app"
@@ -196,6 +197,8 @@ def player_markers(native, metadata, bindings):
 def inspect(app, tools, *, bindings=None):
     data = app / "Contents"
     files = inventory(app)
+    source_rights.check_exports(((key, row[2], app/key) for key, row in files.items() if row[0] == "file"),
+                                package=True)
     info = plistlib.loads((data / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleName"] == APP[:-4] and
             info["CFBundleExecutable"] == APP[:-4], "Wrong application identity")
@@ -303,50 +306,95 @@ class Rehearsal:
                 self.verify(self.before, self.after)
 
 
-def exercise(root, helper, checks):
-    """Only run trusted helper tests against a copy of the signed bytes."""
-    import xml.etree.ElementTree as ET
-    sys.path[:0] = [str(ROOT / "Crossing/Diagnostics"), str(ROOT / "benchmark")]
-    import isolation
-    import runner
+def _helper_case(item):
+    """Each native connection sequence owns its admission, home, recorder and host."""
+    import scenario
 
-    project = private(root) / "Crossing"
-    app = project / "Builds/Stage" / APP
-    require(sha(input_path(app / "Contents", HOST)) == helper, "Wrong signed helper")
-    tf = ET.parse(input_path(project, "Tests/Checks.csproj")).findtext(".//TargetFramework")
-    dll = input_path(project, f"Tests/bin/Release/{tf}/Checks.dll")
-    require(sha(dll) == checks, "Wrong test assembly")
-    dotnet = toolchain.resolve("scenario", project)["paths"]
-    report = {"checks": checks, "helper": helper, "passed": []}
-    with isolation.slot("native", wait=300, project=project.parent):
-        tools = toolchain.resolve("sign")["paths"]
-        files, report["cdhash"] = inspect(app, tools, bindings=player_native.Bindings(project))
-        require(files["Contents/" + HOST][2] == helper, "Wrong signed helper")
-        evidence = Path(tempfile.mkdtemp(dir=root, prefix="helper-"))
-        print(f"Private helper evidence: {evidence}", file=sys.stderr)
-        host = evidence / "Builds/Host/CrossingServer"
-        host.parent.mkdir(parents=True)
-        shutil.copy2(app / "Contents" / HOST, host)
-        toolchain.run(tools["codesign"], "--verify", "--strict", host)
-        for suite in ("ROLE_HOST", "RECORDED_PAIR", "SAVE_HOST", "RIDGE_FOCUS"):
-            work = evidence / suite
-            work.mkdir(mode=0o700)
-            env = dict(HOME=str(work), TMPDIR=str(work) + "/", CFFIXED_USER_HOME=str(work),
-                       PATH=os.defpath, DOTNET_CLI_HOME=str(work), DOTNET_ROOT=dotnet["dotnet_root"],
-                       DOTNET_CLI_TELEMETRY_OPTOUT="1", CROSSING_RECORD_DIR=str(work / "evidence"))
-            if suite == "RIDGE_FOCUS":
-                (evidence / "export").mkdir(mode=0o700)
-                env["CROSSING_RULE_REFERENCE"] = str(evidence / "export")
-            require(sha(host) == helper and sha(dll) == checks, "Helper or checks changed")
-            with (work / "test.log").open("xb") as log:
-                proc = runner.command([dotnet["dotnet"], dll, "scenario", "suite", suite], timeout=600,
-                                      cwd=evidence, env=env, stdout=log, stderr=subprocess.STDOUT)
-            require(proc.returncode == 0 and any(line.startswith("PASS") for line in
-                    (work / "test.log").read_text().splitlines()), f"Failed signed helper {suite}")
-            report["passed"].append(suite)
+    suite, evidence, runtime, dotnet, helper, checks = item
+    work = evidence / suite
+    work.mkdir(mode=0o700)
+    cwd = runtime / suite
+    host = cwd / "Builds/Host/CrossingServer"
+    dll = runtime / "checks/Checks.dll"
+    with scenario.isolation.slot("native", wait=300, project=work) as lease:
+        require((lease.get("pressure") or {}).get("degraded") is False, "Missing helper safety counters")
+        scenario.freeze(runtime / "CrossingServer", host, helper, executable=True)
+        env = dict(HOME=str(cwd), TMPDIR=str(cwd) + "/", CFFIXED_USER_HOME=str(cwd),
+                   PATH=os.defpath, DOTNET_CLI_HOME=str(cwd), DOTNET_ROOT=dotnet["dotnet_root"],
+                   DOTNET_CLI_TELEMETRY_OPTOUT="1", CROSSING_RECORD_DIR=str(work / "evidence"))
+        if suite == "RIDGE_FOCUS":
+            (evidence / "export").mkdir(mode=0o700)
+            env["CROSSING_RULE_REFERENCE"] = str(evidence / "export")
+        require(sha(dll) == checks, "Changed helper checks")
+        with (work / "test.log").open("xb") as log:
+            proc = scenario.runner.command([dotnet["dotnet"], dll, "--purpose", "official",
+                                            "scenario", "suite", suite], timeout=600, cwd=cwd,
+                                           env=env, stdout=log, stderr=subprocess.STDOUT)
         require(sha(host) == helper and sha(dll) == checks, "Helper or checks changed")
-        report["evidence"] = str(evidence)
-    return report
+        status = proc.returncode or int(not any(line.startswith("PASS ") for line in
+                                              (work / "test.log").read_text().splitlines()))
+        lease["result"] = status if status >= 0 else 128-status
+    return dict(ticket=suite, status=status)
+
+
+def exercise(root, helper, checks, *, purpose):
+    """Only an explicit official request can schedule packaged helper suites."""
+    require(purpose == "official", "Packaged helper suites require --purpose official")
+    import xml.etree.ElementTree as ET
+    import scenario
+    import workspace
+
+    root = private(root)
+    project = root / "Crossing"
+    app = project / "Builds/Stage" / APP
+    host = input_path(app / "Contents", HOST)
+    isolation = scenario.isolation
+    require(not isolation._inherited(), "Packaged helper tests require independent reservations")
+    with isolation.producer("signed-helper", root), workspace.lease(root, None, read_only=True) as seal:
+        source = sha(root / workspace.SEAL)
+        require(not seal["changes"], "Expected unmodified release inputs")
+        require_stage_library(project)
+        workspace.verify_stage_import(root, seal, source)
+        require(sha(host) == helper, "Wrong signed helper")
+        tf = ET.parse(input_path(project, "Tests/Checks.csproj")).findtext(".//TargetFramework")
+        dll = input_path(project, f"Tests/bin/Release/{tf}/Checks.dll")
+        require(sha(dll) == checks, "Wrong test assembly")
+        isolation.preflight("native", descendants=True)
+        isolation.require_counter_access("native")
+        suites = ("RIDGE_FOCUS", "SAVE_HOST", "RECORDED_PAIR", "ROLE_HOST")
+        with tempfile.TemporaryDirectory(prefix="helper-runtime-") as scratch:
+            runtime = Path(scratch).resolve()
+            with isolation.slot("native", wait=300, project=root):
+                tools = toolchain.resolve("sign")["paths"]
+                dotnet = toolchain.resolve("scenario", project)["paths"]
+                files, code = inspect(app, tools, bindings=player_native.Bindings(project))
+                require(files["Contents/" + HOST][2] == helper, "Wrong signed helper")
+                scenario.freeze(host, runtime / "CrossingServer", helper, executable=True)
+                toolchain.run(tools["codesign"], "--verify", "--strict", runtime / "CrossingServer")
+                outputs = scenario.siblings(dll)
+                for key, digest in outputs.items():
+                    path = (scenario.PROJECT / key).resolve()
+                    scenario.freeze(path, runtime / "checks" / path.relative_to(dll.parent), digest)
+                require(sha(runtime / "checks/Checks.dll") == checks, "Changed test assembly")
+            evidence = private(Path(tempfile.mkdtemp(prefix="crossing-helper-")).resolve())
+            print(f"Private helper evidence: {evidence}", file=sys.stderr)
+            items = iter((suite, evidence, runtime, dotnet, helper, checks) for suite in suites)
+            results = {}
+            stopped = False
+            def take():
+                return None if stopped else next(items, None)
+            width = scenario.submissions.width(None, "native")
+            for index, result in scenario.submissions.completed(_helper_case, take, width):
+                require(type(index) is int and 0 <= index < len(suites) and index not in results and
+                        result["ticket"] == suites[index] and type(result["status"]) is int, "Wrong helper result")
+                results[index] = result["status"]
+                stopped = scenario.stop_submissions(result) or stopped
+            unresolved = [suite for i, suite in enumerate(suites) if results.get(i) != 0]
+            require(not unresolved, f"Failed or missing signed helper checks {unresolved}")
+            require(sha(host) == helper and scenario.siblings(dll) == outputs, "Helper or checks changed")
+            workspace.verify_stage_import(root, seal, source)
+        return dict(purpose=purpose, source=source, helper=helper, checks=checks,
+                    cdhash=code, evidence=str(evidence), passed=list(suites))
 
 
 def rehearse(old, new, old_manifest, new_manifest):
@@ -389,8 +437,10 @@ def main():
     verify = actions.add_parser("signed", help="Check a disposable build against the signed scratch directory")
     verify.add_argument("root", type=Path)
     verify.add_argument("peer", type=Path)
-    native = actions.add_parser("helper", help="Run trusted signed helper suites in fresh private homes")
+    native = actions.add_parser("helper", help="Official signed helper suites in fresh private homes",
+                                allow_abbrev=False)
     native.add_argument("root", type=Path)
+    native.add_argument("--purpose", action="append", choices=("official",), required=True)
     native.add_argument("--helper-sha256", required=True)
     native.add_argument("--checks-sha256", required=True)
     swap = actions.add_parser("rehearse", help="Copy two approved fixtures and restore both after interruption")
@@ -400,7 +450,8 @@ def main():
     if args.action == "history":
         result = history(args.folder, args.commit, args.build, args.staged)
     elif args.action == "helper":
-        result = exercise(args.root, args.helper_sha256, args.checks_sha256)
+        require(len(args.purpose) == 1, "Choose one helper purpose")
+        result = exercise(args.root, args.helper_sha256, args.checks_sha256, purpose=args.purpose[0])
     elif args.action == "rehearse":
         result = rehearse(args.old, args.new, args.old_manifest, args.new_manifest)
     else:

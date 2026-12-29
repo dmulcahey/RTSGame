@@ -109,15 +109,50 @@ namespace Crossing.Editor
 
         private static void CheckViewDenials()
         {
+            // A fast camera can produce more callbacks than Metal pages
+            // before a readback arrives. Exercise the original fourth refusal
+            // with small packets, then exhaust the unchanged total grant.
+            var envelope=new PlantPass.Limit(64,16,960,480,1920,960,128);
+            var small=new PlantRoutes { Work=new SurveyPlantCount {
+                Rows=16,Batches=4,Indices=240,CasterIndices=120 }, MainIndices=240,MirrorIndices=240 };
+            int cost=Stream.Viewer.DirectCost(small,envelope);
+            Check(cost==1,"A quarter packet consumed a whole device page.");
+            var projected=new Stream.Viewer.Admission();
+            for(int i=0;i<4*Stream.Depth;i++)
+                Check(!projected.Accept(false,i,i+1,Stream.Depth,0,cost),"A busy reader granted indexed storage.");
+            ExpectStorageRefusal(()=>projected.DirectCut(1,Stream.Depth,0,default,default,cost));
+            Check(projected.Stalled,"Small cameras escaped the collective ceiling by changing audience.");
+            var split=small;
+            split.Work.CasterIndices+=3;
+            Check(Stream.Viewer.DirectCost(split,envelope)==2,"Split casters escaped the busy charge.");
+            split=small;
+            split.MirrorIndices+=3;
+            Check(Stream.Viewer.DirectCost(split,envelope)==2,"Reflected work escaped the busy charge.");
+            split=small;
+            split.Work.Batches++;
+            Check(Stream.Viewer.DirectCost(split,envelope)==2,"Command count escaped the busy charge.");
+            split=small;
+            split.Work.Rows++;
+            Check(Stream.Viewer.DirectCost(split,envelope)==2,"Pose bytes escaped the busy charge.");
+            split.Work.Rows=envelope.Rows+1;
+            ExpectStorageRefusal(()=>Stream.Viewer.DirectCost(split,envelope));
+            ExpectStorageRefusal(()=>Stream.Viewer.DirectCost(small,default));
+            var mixed=new Stream.Viewer.Admission();
+            ExpectStorageRefusal(()=>mixed.Accept(false,0,1,Stream.Depth,0,0));
+            for(int i=0;i<Stream.Depth-1;i++)
+                mixed.DirectCut(i,Stream.Depth,0,default,default,Stream.Viewer.FullPacket);
+            Check(!mixed.Accept(false,0,1,Stream.Depth,0,cost),"An outstanding observer released a page.");
+            ExpectStorageRefusal(()=>mixed.Accept(false,1,2,Stream.Depth,0,Stream.Viewer.FullPacket));
+            Check(mixed.Stalled,"A partial busy charge let a full draw exceed the bound.");
             var gate=new Stream.Viewer.Admission();
-            ExpectStorageRefusal(()=>gate.Accept(false,1,1,Stream.Depth,0));
-            ExpectStorageRefusal(()=>gate.Accept(true,1,1,Stream.Depth,1));
-            Check(!gate.Accept(false,0,1,Stream.Depth,0) &&
-                gate.Accept(true,1,1,Stream.Depth,0),"A busy viewer could not resume.");
+            ExpectStorageRefusal(()=>gate.Accept(false,1,1,Stream.Depth,0,RidgePlantSubmission.Viewer.FullPacket));
+            ExpectStorageRefusal(()=>gate.Accept(true,1,1,Stream.Depth,1,RidgePlantSubmission.Viewer.FullPacket));
+            Check(!gate.Accept(false,0,1,Stream.Depth,0,RidgePlantSubmission.Viewer.FullPacket) &&
+                gate.Accept(true,1,1,Stream.Depth,0,RidgePlantSubmission.Viewer.FullPacket),"A busy viewer could not resume.");
             for(int n=0;n<Stream.Depth;n++)
-                Check(!gate.Accept(false,n,n+1,Stream.Depth,0),"Busy reader was mistaken for an open page.");
-            ExpectStorageRefusal(()=>gate.Accept(false,Stream.Depth,Stream.Depth+1,Stream.Depth,0));
-            ExpectStorageRefusal(()=>gate.Accept(true,0,0,Stream.Depth,0));
+                Check(!gate.Accept(false,n,n+1,Stream.Depth,0,RidgePlantSubmission.Viewer.FullPacket),"Busy reader was mistaken for an open page.");
+            ExpectStorageRefusal(()=>gate.Accept(false,Stream.Depth,Stream.Depth+1,Stream.Depth,0,RidgePlantSubmission.Viewer.FullPacket));
+            ExpectStorageRefusal(()=>gate.Accept(true,0,0,Stream.Depth,0,RidgePlantSubmission.Viewer.FullPacket));
             Check(gate.Stalled,"An unresolved GPU queue escaped quarantine.");
 
             var cut=new Stream.Viewer.Admission();

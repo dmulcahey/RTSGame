@@ -130,17 +130,32 @@ namespace Crossing
                 bool play=Array.IndexOf(args,"-crossing-stage-solo")>=0;
                 bool hosting=Array.IndexOf(args,"-crossing-stage-host")>=0;
                 RequireStage(!(play && menu) && (!hosting || (!play && !menu)),"choose a single Stage route");
-                StartCoroutine(CheckStage(menu || play || hosting ? isolated : null,play,hosting));
+                Vector2Int live=default;
+                if (Array.IndexOf(args,"-crossing-stage-realtime")>=0)
+                {
+                    int Size(string flag)
+                    {
+                        int index=Array.IndexOf(args,flag);
+                        return index>=0 && index==Array.LastIndexOf(args,flag) && index+1<args.Length &&
+                            int.TryParse(args[index+1],out int value) ? value : 0;
+                    }
+                    live=new Vector2Int(Size("-screen-width"),Size("-screen-height"));
+                    RequireStage((menu || play) && Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS")==null &&
+                        (live==new Vector2Int(3472,2266) || live==new Vector2Int(4128,2586)) &&
+                        !args.Any(a=>a is "-noaudio" or "-disable-audio" or "-job-worker-count"),
+                        "fresh real-time route, workers, audio and bounded display");
+                }
+                StartCoroutine(CheckStage(menu || play || hosting ? isolated : null,play,hosting,live));
             }
             catch (Exception error) { Debug.LogException(error); Application.Quit(2); throw; }
         }
 
         private int retiredHosts;
 
-        private IEnumerator CheckStage(string? menu,bool play,bool hosting)
+        private IEnumerator CheckStage(string? menu,bool play,bool hosting,Vector2Int live)
         {
             yield return null; // Let Open initialize the ordinary desk first.
-            var run=menu==null ? StageMatch() : StageMenu(menu,play,hosting);
+            var run=menu==null ? StageMatch() : StageMenu(menu,play,hosting,live);
             using var cleanup=run as IDisposable;
             // The save and recovery exercise opens two real local servers,
             // then verifies the private history and late library readers.
@@ -587,9 +602,27 @@ namespace Crossing
             File.WriteAllText(Path.Combine(folder,"settings.txt"),localSettings.EffectiveRows());
         }
 
+        // Isolated signed batch only. Bind an edge to the actual submitted
+        // surface, including a refusal over HUD. No OS input or host command
+        // is synthesized. These endpoints do not establish display latency.
+        private void StageClick(DuelView shown,Vector2 pixel,RidgeInputAcquisition.Button button)
+        {
+            var field=ridge!;
+            var edges=new RidgeInputAcquisition { Submitted=field.Submitted };
+            double now=Time.realtimeSinceStartupAsDouble;
+            void Edge(RidgeInputAcquisition.Button value) =>
+                edges.Capture(1,now,pixel,field.Lens.targetDisplay,1,value,RidgeInputAcquisition.Chord.None);
+            Edge(button);
+            Edge(RidgeInputAcquisition.Button.None);
+            RequireStage(FieldPointer && FieldPressed(edges) && field.InputReport(shown)==shown,
+                "Solo submitted input binding");
+            DrainFieldPointer(shown,field,edges);
+            RequireStage(edges.Count==0 && !dragging,"Solo pointer consumption");
+        }
+
         // Exercise the visible Skirmish and Deploy buttons. The signed batch
         // supplies no map, placement, saved position, actor or order.
-        private IEnumerable StageSolo(string folder,Action render,Action<string> still)
+        private IEnumerable StageSolo(string folder,Action render,Action<string> still,StageRealtime? live)
         {
             while (view==null)
             {
@@ -614,9 +647,13 @@ namespace Crossing
             // ordinary play. The camera must work before any unit is picked.
             render();
             yield return null;
-            ui.LayoutOnly=true;
-            ui.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,-Vector2.one);
-            DrawRidge();
+            void Layout()
+            {
+                ui.LayoutOnly=true;
+                ui.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,-Vector2.one);
+                DrawRidge();
+            }
+            if (live==null) Layout();
             var deploy=ui.Actual(new Rect(ui.W*.5f+160,ui.H-110,1,1)).center;
             RequireStage(painted==Sheet.Ready && SheetReady && ui.Hit(deploy,false) && ui.Hit(deploy,true) &&
                 submitted==1,"Solo deploy button");
@@ -624,25 +661,44 @@ namespace Crossing
             while (view is {Tick:0,DeploymentConflict:false}) yield return null;
             RequireStage(view is {Tick:>0,Plan:1,Paused:false} && CanCommand,"Solo in play");
             var shown=view!;
+            if (live!=null) live.Phase="start";
             render();
             RequireStage(field.InputReport(shown)!=null,"submitted Solo view");
-            ui.LayoutOnly=true;
-            ui.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,-Vector2.one);
-            DrawRidge();
+            if (live==null) Layout();
             RequireStage(painted==Sheet.Command && SheetReady,"Solo command desk");
             still("solo-start");
             var planned=new System.Collections.Generic.List<Directive>();
             var (worker,pick,firstPress,_)=PickMarch(field,shown,null,planned);
-            RidgeSelection.Apply(field,shown,pick,pick,false,selected,RidgeTarget(shown,pick));
+            Vector2Int Project(DuelView report,Contact actor)
+            {
+                RequireStage(field.TryPose(report,actor,out var pose) && StageFramed(field.Lens,pose),
+                    "Solo worker submitted in view");
+                return Vector2Int.RoundToInt(field.Lens.WorldToScreenPoint(pose));
+            }
+            var startPixel=live==null ? default : Project(shown,worker);
+            if (live==null) RidgeSelection.Apply(field,shown,pick,pick,false,selected,RidgeTarget(shown,pick));
+            else StageClick(shown,pick,RidgeInputAcquisition.Button.Left);
             long sequence=submitted+1;
             RequireStage(selected.Count==1 && selected.Contains(worker.Id),"Solo worker selection");
             // Paint hit areas for the selected worker, as on the next live frame.
-            ui.BeginLayout(field.Lens.pixelWidth,field.Lens.pixelHeight,-Vector2.one);
-            DrawRidge();
+            if (live==null) Layout();
+            else
+            {
+                yield return null;
+                shown=view!;
+                render();
+                worker=RidgeSelection.Find(shown,worker.Id) ?? throw new InvalidDataException("Lost selection.");
+                RequireStage(selected.Count==1 && selected.Contains(worker.Id),"Solo selection remained current");
+            }
+            void Right(Vector2 pixel)
+            {
+                if(live==null) DispatchRidge(shown,pixel);
+                else StageClick(shown,pixel,RidgeInputAcquisition.Button.Right);
+            }
             // A right click under the real selection card cannot send an order.
             var card=SelectionArea.center*Scale;
             RequireStage(ui.Hit(card,false),"Solo selection card");
-            DispatchRidge(shown,new Vector2(card.x,field.Lens.pixelHeight-card.y));
+            Right(new Vector2(card.x,field.Lens.pixelHeight-card.y));
             RequireStage(submitted==sequence-1 && marchIntent.Count==0,"Solo HUD blocked command");
             // The selection opens its own controls and repaints world labels.
             // Pick the destination against this frame, retaining the selected
@@ -654,10 +710,17 @@ namespace Crossing
                 plan.Target.What==RidgeSelection.Subject.Ground && plan.Target.X==target.X && plan.Target.Y==target.Y,
                 $"Solo ground pick {shown.Layout.Code} {plan.Action} {plan.Target.What} {plan.Hint}");
             Debug.Log($"Stage Solo pick worker={worker.Id} cardBlocked={cardBlocked} changed={press!=firstPress} target={target.X},{target.Y}");
-            DispatchRidge(shown,press);
+            Right(press);
             RequireStage(submitted==sequence && marchIntent.Count==1,
                 $"Solo ground command {shown.Layout.Code} sequence={submitted}/{sequence} intent={marchIntent.Count}");
             ui.LayoutOnly=false;
+            if (live!=null)
+            {
+                live.Phase="order";
+                yield return null;
+                render();
+                yield return null;
+            }
             while (decided<sequence) yield return null;
             var reply=receipts.Single(r=>r.Sequence==sequence);
             int accepted=reply.Result.Tick;
@@ -675,10 +738,30 @@ namespace Crossing
                 RequireStage(CanCommand && !view.Paused,"Solo worker progress");
                 yield return null;
             }
+            if (live!=null)
+            {
+                // Authoritative motion can lead interpolation. Keep the
+                // ordinary lens and wait for this worker's submitted pose.
+                bool advanced;
+                do
+                {
+                    render();
+                    var actor=RidgeSelection.Find(view!,worker.Id) ?? throw new InvalidDataException("Lost moving worker.");
+                    advanced=Project(view!,actor)!=startPixel;
+                    yield return null;
+                } while (!advanced);
+                live.Phase="moved";
+            }
             var moved=view!;
             var end=RidgeSelection.Find(moved,worker.Id)!;
             render();
             still("solo-moved");
+            if (live!=null)
+            {
+                var pixel=Project(moved,end);
+                RequireStage(pixel!=startPixel && Distance(end)<Distance(worker),"Solo submitted movement");
+                Debug.Log($"Stage Solo projected worker={worker.Id} start={startPixel.x},{startPixel.y} moved={pixel.x},{pixel.y} frame={live.Count-1}");
+            }
             while (view!.Tick<=first.Config.ThinkTicks) yield return null;
             foreach (var step in StageOrder(new Directive(Maneuver.Pause,1))) yield return step;
             while (!view!.Paused) yield return null;
@@ -731,6 +814,12 @@ namespace Crossing
             }
             var first=view;
             var second=peer.Latest;
+            var owner=host.Link!;
+            string Review() => $"sheet={CurrentSheet()} submitted={submitted} decided={decided} "+
+                $"hostWinner={view?.Winner} guestWinner={peer.Latest?.Winner} closed={owner.Closed}/{peer.Closed} "+
+                $"surveyMs={owner.OpeningSurveyMs}/{peer.OpeningSurveyMs}";
+            RequireStage(!owner.Closed && !peer.Closed && first.Winner==RidgeOutcome.Playing &&
+                second.Winner==RidgeOutcome.Playing && first.InPlay(0) && second.InPlay(1),"live paired opening "+Review());
             var map=first.Layout;
             static bool Private(DuelView v,int seat) =>
                 v.Seat==seat && RidgeRoster.PairedLobby(v,v.Own,false) && v.Tick==0 && v.Plan==0 &&
@@ -751,11 +840,27 @@ namespace Crossing
             Debug.Log($"Stage host draw={draw} repeated={repeatDraws} board={map.Code} stamp={map.SurveyStamp:X16} v={RidgeMap.Version} "+
                 $"width={map.Width} height={map.Height} seat={first.Seat} rules={first.Config.Digest}");
             // The first paired snapshot opens the locked rule review itself.
-            RequireStage(CurrentSheet()==Sheet.Admin && submitted==0,"host rules");
+            RequireStage(CurrentSheet()==Sheet.Admin && !SoloAdmin(first) && !localPanel && !homePending,
+                "locked host review "+Review());
+            RequireStage(submitted==0 && decided==0 && !peer.Closed && !owner.Closed,
+                "no orders before paired consent "+Review());
+            Debug.Log("Stage paired review "+Review());
             ui.LayoutOnly=true;
             press(ui.W-191,271,"Accept rules & ready");
             ui.LayoutOnly=false;
-            RequireStage(!adminOpen && submitted==1 && peer.Send(new Directive(Maneuver.Commit,1)),"both ready");
+            RequireStage(!adminOpen && submitted==1,"host ready control "+Review());
+            while(decided<1 || view!.Plan==0)
+            {
+                RequireStage(!owner.Closed && !peer.Closed && view!.Tick==0 && peer.Latest!.Tick==0 &&
+                    (decided<1 || receipts.Any(r=>r.Sequence==1 && r.Result.Stage==RidgeOrderStage.Accepted)),
+                    "await host consent "+Review());
+                yield return null;
+            }
+            var ready=receipts.Single(r=>r.Sequence==1);
+            RequireStage(ready.Order.Action==Maneuver.Commit && ready.Result.Stage==RidgeOrderStage.Accepted &&
+                ready.Result.Seat==0 && ready.Result.Tick==0 && view!.Tick==0 && view.Plan==1 &&
+                peer.Latest!.Tick==0 && peer.Latest.Plan==0 && !CanCommand,"one-sided readiness "+Review());
+            RequireStage(peer.Send(new Directive(Maneuver.Commit,1)),"guest ready "+Review());
             while (view!.Tick==0 || peer.Latest!.Tick==0)
             {
                 RequireStage(!peer.Closed && !view.DeploymentConflict,"paired deployment");
@@ -818,7 +923,294 @@ namespace Crossing
                 $"replay={recording.FinalFingerprint} retired=1 lobby=True");
         }
 
-        private IEnumerator StageMenu(string folder,bool play,bool hosting)
+        // One camera submission and one ordinary IMGUI repaint per sampled
+        // Unity frame. Only the last image at each stop incurs a PNG readback.
+        // The callback is a CPU endpoint. It cannot certify physical display.
+        private sealed class StageRealtime : IDisposable
+        {
+            private readonly DuelDesk desk;
+            private readonly RenderTexture target;
+            private readonly WatchDeskRepaint relay;
+            private readonly StreamWriter rows;
+            private double startAudio,endAudio;
+            private long allIndices,mainIndices,mirrorIndices,savedIndices,fittedCount;
+            private int errors;
+            private int repaints;
+            private bool painted;
+            private double at;
+            private ulong previous;
+            internal int Count { get; private set; }
+            internal int Last { get; private set; }=-1;
+            internal string Phase="deploy";
+            internal long PollMicros;
+
+            private int busyDirect,cutDirect,beyondDepth,maxPackets,peakCharge;
+            private void ObserveBusy(bool cut,int packets,int charged,int depth)
+            {
+                if(cut) cutDirect++; else busyDirect++;
+                if(packets>depth) beyondDepth++;
+                maxPackets=Math.Max(maxPackets,packets);
+                peakCharge=Math.Max(peakCharge,charged);
+            }
+
+            internal StageRealtime(DuelDesk desk,string folder,RenderTexture target)
+            {
+                this.desk=desk;
+                this.target=target;
+                relay=desk.gameObject.AddComponent<WatchDeskRepaint>();
+                rows=new StreamWriter(Path.Combine(folder,"realtime.csv")) { AutoFlush=true };
+                rows.WriteLine("frame,unity,phase,pov,tick,applied,sent,decided,submission,time,x,y,z,qx,qy,qz,qw,fov,range,scale,width,height,actors,fog,complete,hud,pollMicros");
+                Application.logMessageReceivedThreaded+=Observe;
+                RidgePlantSubmission.Viewer.InspectBusy=ObserveBusy;
+            }
+
+            // A clean exit or a callback cannot excuse an earlier error.
+            // IL2CPP can omit its prefix and call stack from the text log.
+            private void Observe(string _,string __,LogType type)
+            {
+                if (type is LogType.Error or LogType.Exception or LogType.Assert)
+                    System.Threading.Interlocked.Increment(ref errors);
+            }
+
+            private void Repaint()
+            {
+                if (++repaints!=1 || RenderTexture.active!=target || !GUI.matrix.Equals(Matrix4x4.identity)) return;
+                var span=GUIUtility.GUIToScreenPoint(new Vector2(target.width,target.height))-
+                    GUIUtility.GUIToScreenPoint(Vector2.zero);
+                if (!span.Equals(new Vector2(target.width,target.height))) return;
+                desk.OnGUI();
+                var hud=desk.ui;
+                painted=desk.SheetReady && !desk.clean && !hud.LayoutOnly && hud.FontsReady &&
+                    Mathf.RoundToInt(hud.W*desk.Scale)==target.width &&
+                    Mathf.RoundToInt(hud.H*desk.Scale)==target.height;
+            }
+
+            internal void Overlay(ScriptableRenderContext context,Camera lens)
+            {
+                at=Time.realtimeSinceStartupAsDouble;
+                painted=false;
+                repaints=0;
+                var cmd=CommandBufferPool.Get("Stage desk");
+                relay.Paint=Repaint;
+                try
+                {
+                    cmd.SetRenderTarget(target);
+                    cmd.DrawRendererList(context.CreateUIOverlayRendererList(lens,UISubset.LowLevel));
+                    context.ExecuteCommandBuffer(cmd);
+                    context.Submit();
+                }
+                finally { relay.Paint=null; CommandBufferPool.Release(cmd); }
+            }
+
+            internal void Submitted()
+            {
+                var current=desk.view ?? throw new InvalidDataException("Stage report lost.");
+                var field=desk.ridge!;
+                var lens=field.Lens;
+                var watch=desk.watch;
+                endAudio=AudioSettings.dspTime;
+                if (Count==0) startAudio=endAudio;
+                int pov=watch==null ? current.Seat : desk.watchPov;
+                int frame=Time.frameCount;
+                ulong sequence=field.SubmittedSequence;
+                bool complete=field.CompletedView(current,frame) && field.InputReport(current)==current;
+                bool hud=painted && repaints==1;
+                var (indices,main,mirror,saved,fitted)=field.Routing;
+                // Both color lenses may use the same indices. A view can
+                // also submit independent shadow work or no vegetation.
+                RequireStage(main>=0 && main<=indices && mirror>=0 && mirror<=indices &&
+                    saved>=0 && fitted>=0 && (saved==0)==(fitted==0),"routed vegetation accounting");
+                checked
+                {
+                    allIndices+=indices;
+                    mainIndices+=main;
+                    mirrorIndices+=mirror;
+                    savedIndices+=saved;
+                    fittedCount+=fitted;
+                }
+                var p=lens.transform.position;
+                var q=lens.transform.rotation;
+                int actors=0;
+                foreach (var unit in current.Contacts) if (unit.Health>0) actors++;
+                rows.WriteLine(FormattableString.Invariant($"{Count},{frame},{Phase},{pov},{current.Tick},{watch?.Applied ?? -1},{desk.submitted},{desk.decided},{sequence},{at:R},{p.x:R},{p.y:R},{p.z:R},{q.x:R},{q.y:R},{q.z:R},{q.w:R},{lens.fieldOfView:R},{field.CameraPath.Distance:R},{RidgeOutput.Scale:R},{RidgeOutput.Width},{RidgeOutput.Height},{actors},{(current.Config.Fog ? 1 : 0)},{(complete ? 1 : 0)},{(hud ? 1 : 0)},{PollMicros}"));
+                RequireStage(complete && hud && actors>0 && current.Config.Fog && sequence!=0 &&
+                    (Last<0 || frame==Last+1 && sequence==previous+1) &&
+                    Time.captureDeltaTime==0 && Time.timeScale==1 &&
+                    (watch==null ? current.Solo && !current.PublicAudience && current.Seat==0 :
+                     current.Tick==watch.Tick && !watch.Playback && !watch.Reviewing &&
+                     watch.SpeedTenths==RidgeWatch.Scale && desk.audienceCapture!=null &&
+                     (pov==RidgeWatch.All ? current.PublicAudience && desk.secondLedger!=null :
+                      !current.PublicAudience && current.Seat==pov && current.SightMask==(1<<pov) &&
+                      desk.activeLedger.Seat==pov && desk.secondLedger==null)),
+                    $"real-time {Phase} frame={frame} tick={current.Tick} input={sequence} complete={complete} HUD={hud}");
+                Last=frame;
+                previous=sequence;
+                Count++;
+            }
+
+            internal void Finish(string route)
+            {
+                int workers=Unity.Jobs.LowLevel.Unsafe.JobsUtility.JobWorkerCount;
+                int rate=AudioSettings.outputSampleRate;
+                double dsp=endAudio-startAudio;
+                int failures=System.Threading.Volatile.Read(ref errors);
+                Debug.Log($"Stage busy direct={busyDirect} retiring={cutDirect} beyondDepth={beyondDepth} packets={maxPackets} quarterGrants={peakCharge}");
+                Debug.Log($"Stage routing frames={Count} indices={allIndices} main={mainIndices} mirror={mirrorIndices} saved={savedIndices} fitted={fittedCount} errors={failures}");
+                RequireStage(failures==0 && allIndices>0 && mainIndices>0,"error-free real-time vegetation route");
+                Debug.Log(FormattableString.Invariant($"Stage realtime route={route} size={target.width}x{target.height} workers={workers} audioRate={rate} dsp={dsp:F6} frames={Count}"));
+                RequireStage(workers>0 && rate>0 && dsp>0 && desk.audioBus && desk.audioBus.enabled && !desk.audioBus.mute &&
+                    !AudioListener.pause,"ordinary Unity workers and advancing audio clock");
+            }
+
+            public void Dispose()
+            {
+                RidgePlantSubmission.Viewer.InspectBusy=null;
+                Application.logMessageReceivedThreaded-=Observe;
+                relay.Paint=null;
+                UnityEngine.Object.Destroy(relay);
+                desk.ui.PaintTarget=null;
+                rows.Dispose();
+            }
+        }
+
+        // Match the live desk clock. A delayed poll may collect an older
+        // publication or the same tick. Never grant steps to force a result.
+        private IEnumerable StageTraverse(StageRealtime live,Action render,Action<string> still,
+            (int X,int Y) grove,(int X,int Y) shore,(int Left,int Right) reach)
+        {
+            var opening=view!;
+            var map=opening.Layout;
+            var field=ridge!;
+            var camera=field.CameraPath;
+            var lens=field.Lens;
+            long elapsed=0,clipped=0;
+            Vector3 Centre((int X,int Y) site) => RidgeField.World(site.X,site.Y,map.Station);
+            Vector2 Offset((int X,int Y) site)
+            {
+                var pose=new RidgeCamera.ReturnView(camera);
+                var d=Quaternion.Euler(0,-pose.Yaw,0)*(Centre(site)-pose.Centre);
+                return new Vector2(d.x,d.z);
+            }
+            void Step(string phase,Vector2 direction=default)
+            {
+                live.Phase=phase;
+                long prior=lastFrame;
+                double start=Time.realtimeSinceStartupAsDouble;
+                WatchUpdate();
+                double polled=Time.realtimeSinceStartupAsDouble;
+                RequireStage(view!=null && watch!=null && !watch.Finished,"live Watch poll "+message);
+                if (prior!=0)
+                {
+                    live.PollMicros=lastFrame-prior;
+                    RequireStage(live.PollMicros>0,"advancing Watch wall clock");
+                    elapsed+=live.PollMicros;
+                    clipped+=Math.Max(0,live.PollMicros-RidgeWatch.MaxGap);
+                }
+                if (direction!=Vector2.zero)
+                    camera.Pan(direction,Mathf.Min(.1f,Time.unscaledDeltaTime),false);
+                render();
+                double rendered=Time.realtimeSinceStartupAsDouble;
+                if (prior==0 || (rendered-start)*1e6>RidgeWatch.MaxGap)
+                    Debug.Log(FormattableString.Invariant($"Stage desk frame={live.Count-1} pollMs={(polled-start)*1000:F2} submitMs={(rendered-polled)*1000:F2}"));
+            }
+            for (int n=0;n<2;n++)
+            {
+                Step("opening");
+                if (n==0)
+                {
+                    double start=Time.realtimeSinceStartupAsDouble;
+                    StageTerrain(map,lens,reach);
+                    Debug.Log(FormattableString.Invariant($"Stage inspection frame=0 terrainMs={(Time.realtimeSinceStartupAsDouble-start)*1000:F2}"));
+                }
+                if (n==1) still("opening");
+                yield return null;
+            }
+
+            // Only the public viewer chooses the route, on this occupied
+            // survey. Use the ordinary fly-to, held pan and wheel controls.
+            camera.SurveyFocus(grove.X,grove.Y);
+            do
+            {
+                Step("woodland");
+                if (Offset(grove).sqrMagnitude<.0001f)
+                {
+                    StageSubject(view!.Layout,lens,"woodland",grove,live.Count-1);
+                    still("woodland");
+                    break;
+                }
+                yield return null;
+            } while (true);
+            yield return null;
+            foreach (bool back in new[]{false,true})
+            {
+                var destination=back ? grove : shore;
+                int start=live.Count;
+                while (live.Count-start<2 || Offset(destination).sqrMagnitude>.25f)
+                {
+                    Step(back ? "reverse" : "pan",Offset(destination)*(4f/camera.Distance));
+                    yield return null;
+                }
+                Step(back ? "return" : "shore");
+                RequireStage(Offset(destination).sqrMagnitude<4,"pan reached approved survey stop");
+                if(!back) StageSubject(view!.Layout,lens,"shore",shore,live.Count-1);
+                still(live.Phase);
+                yield return null;
+            }
+            float range=camera.Distance;
+            camera.Zoom(7,lens.pixelRect.center);
+            for (int n=0;;n++)
+            {
+                Step("zoom");
+                if(n>0 && camera.Distance<.6f*range)
+                {
+                    still("zoom");
+                    break;
+                }
+                yield return null;
+            }
+            int moved=0;
+            foreach (var actor in opening.Contacts)
+                if (view!.ReportedContact(actor.Id) is { } next &&
+                    actor.Seat==next.Seat && actor.Kind==next.Kind && (actor.X!=next.X || actor.Y!=next.Y))
+                    moved++;
+            RequireStage(moved>0 && view!.Tick>opening.Tick,"active Watch units and ticks");
+            Debug.Log($"Stage Watch activity start={opening.Tick} tick={view!.Tick} moved={moved}");
+            yield return null;
+            // Hit each seat and its own Base on the freshly repainted HUD.
+            // A cut revokes the previous viewer before the next frame.
+            void Click(float x,float y)
+            {
+                var pixel=ui.Actual(new Rect(x,y,1,1)).center;
+                RequireStage(painted==Sheet.Watch && SheetReady && ui.Hit(pixel,false) && ui.Hit(pixel,true),
+                    "live Watch HUD control");
+            }
+            RequireStage(opening.Paired && opening.SeatCount==RidgeCapacity.PairedSeats,"ordinary paired Watch");
+            for(int seat=0;seat<opening.SeatCount;seat++)
+            {
+                Click(WatchLeft+211+110*seat,ui.H-48);
+                RequireStage(watchPov==seat && activeLedger.Seat==seat && activeLedger.HasHome,
+                    "Watch private seat and Base");
+                string phase=seat==0 ? "west" : "east";
+                Step(phase);
+                yield return null;
+                Click(220+474+108-26,HeaderY+HeaderHeight*.5f);
+                var home=(activeLedger.HomeX,activeLedger.HomeY);
+                do
+                {
+                    Step(phase);
+                    if (Offset(home).sqrMagnitude<.01f)
+                    {
+                        still(phase);
+                        break;
+                    }
+                    yield return null;
+                } while (true);
+                if (seat+1<opening.SeatCount) yield return null;
+            }
+            Debug.Log($"Stage Watch clock polls={live.Count} elapsedMicros={elapsed} clippedMicros={clipped} maxGap={RidgeWatch.MaxGap}");
+        }
+
+        private IEnumerator StageMenu(string folder,bool play,bool hosting,Vector2Int size)
         {
             RequireStage(localSettings.OrdinarySession && library!=null && library.List().Length==0 &&
                 board==null && view==null && watch==null && session==null &&
@@ -831,7 +1223,7 @@ namespace Crossing
             menuDraws=prior==null ? new int[drawCount] : prior.Split(',').Select(int.Parse).ToArray();
             RequireStage(menuDraws.Length==drawCount && !(hosting && repeatDraws),"random draws");
             enabled=false; // Advance the production desk once per requested frame.
-            const int width=1920, height=1080;
+            int width=size==default ? 1920 : size.x,height=size==default ? 1080 : size.y;
             var lens=ridge!.Lens;
             var surface=new RenderTexture(width,height,24,ViewRig.SceneFormat);
             RequireStage(lens.allowHDR && QualitySettings.activeColorSpace==ColorSpace.Linear &&
@@ -842,13 +1234,21 @@ namespace Crossing
             lens.aspect=(float)width/height;
             var cameras=GetComponentsInChildren<Camera>(true).OrderBy(c=>c.depth).ToArray();
             var request=new RenderPipeline.StandardRequest();
+            using var live=size==default ? null : new StageRealtime(this,folder,surface);
             int rendered=0,highlandViews=0,highlandHits=0,highlandOverviews=0;
             void Rendered(ScriptableRenderContext context,Camera camera)
             {
-                if (camera==lens && camera.targetTexture==surface) rendered++;
+                if (camera!=lens || camera.targetTexture!=surface) return;
+                rendered++;
+                live?.Overlay(context,lens);
             }
             void Render()
             {
+                if (live!=null)
+                {
+                    RequireStage(live.Count<600 && live.Last!=Time.frameCount,"bounded real-time frame");
+                    ui.PaintTarget=surface;
+                }
                 int next=rendered+1;
                 LateUpdate();
                 foreach (var c in cameras)
@@ -859,9 +1259,11 @@ namespace Crossing
                 }
                 RequireStage(rendered==next && lens.targetTexture==surface && ridge.AppliedQuality &&
                     RidgeOutput.Observed && RidgeOutput.Width>0 && RidgeOutput.Height>0,"main camera submission");
+                live?.Submitted();
             }
             void Still(string name)
             {
+                double start=Time.realtimeSinceStartupAsDouble;
                 var display=ViewRig.DisplayCopy(surface);
                 try
                 {
@@ -870,6 +1272,8 @@ namespace Crossing
                     finally { Destroy(image); }
                 }
                 finally { RenderTexture.ReleaseTemporary(display); }
+                if(live!=null)
+                    Debug.Log(FormattableString.Invariant($"Stage inspection frame={live.Count-1} still={name} captureMs={(Time.realtimeSinceStartupAsDouble-start)*1000:F2}"));
             }
             RenderPipelineManager.endCameraRendering+=Rendered;
             try
@@ -895,7 +1299,12 @@ namespace Crossing
                 {
                     Press(ui.W-248,55,"Skirmish vs AI hit");
                     ui.LayoutOnly=false;
-                    foreach (var step in StageSolo(folder,Render,Still)) yield return step;
+                    foreach (var step in StageSolo(folder,Render,Still,live))
+                    {
+                        if (live!=null && view!=null && live.Phase!="moved" && live.Last!=Time.frameCount) Render();
+                        yield return step;
+                    }
+                    live?.Finish("Solo");
                     yield break;
                 }
                 Press(ui.W-248,225,"Watch AI vs AI hit");
@@ -922,106 +1331,128 @@ namespace Crossing
                 var camera=ridge.CameraPath;
                 RequireStage(view.PublicAudience,"public Watch survey for landmark checks");
                 var (grove,quay)=SurveyShots.Route(map);
-                int guardId=0;
-                Time.captureDeltaTime=1f/Duel.Rate;
-                using var log=new StreamWriter(Path.Combine(folder,"frames.csv"));
-                log.WriteLine("frame,tick,applied,x,y,z,qx,qy,qz,qw,fov,range,scale,width,height");
-                for (int i=0;i<=18*Duel.Rate;i++)
+                if (live!=null)
                 {
-                    if (i!=0)
-                    {
-                        // Publish one live tick. A small positive second poll
-                        // collects the completed grant without issuing another.
-                        int tick=match.Tick;
-                        RequireStage(AdvanceWatch(1000000/Duel.Rate+1),"live grant");
-                        match.DrainLive();
-                        RequireStage(AdvanceWatch(1) && match.Tick==tick+1 && view.Tick==match.Tick,"live publication");
-                    }
-                    if (i==Duel.Rate) WatchBase(0);
-                    if (i==3*Duel.Rate) camera.SurveyFocus(grove.X,grove.Y);
-                    if (i==5*Duel.Rate) camera.SurveyFocus(quay.X,quay.Y);
-                    if (i==7*Duel.Rate) WatchBase(1);
-                    if (i==9*Duel.Rate) ridge.SetMode(0);
-                    // Keep the first eleven seconds comparable. Use the game
-                    // lens and real pan, orbit and wheel gestures for the
-                    // ~35 m approach and ~5.9 m inspection at the same FOV.
-                    if (i==331) camera.SurveyFocus(approach.X,approach.Y+RidgeMap.ReliefCollar);
-                    if (i>=331 && i<376) camera.Orbit(-2);
-                    if (i==370)
-                    {
-                        camera.Tilt(-4);
-                        camera.Zoom(5.4f,lens.pixelRect.center);
-                    }
-                    if (i>=380 && i<401) camera.Pan(Vector2.right*.20f,1f/Duel.Rate,false);
-                    if (i==401)
-                    {
-                        var target=StageGuard(view);
-                        guardId=target.Id;
-                        camera.SurveyFocus(target.X,target.Y);
-                    }
-                    if (i>=401 && i<446) camera.Orbit(1);
-                    if (i==440)
-                    {
-                        camera.Tilt(-9);
-                        camera.Zoom(15.46f,lens.pixelRect.center);
-                    }
-                    if (i>=440 && i<480)
-                    {
-                        var actor=view.ReportedContact(guardId) ?? throw new InvalidOperationException("Lost patrol");
-                        var aim=RidgeField.World(actor.X,actor.Y,map.Station);
-                        var pose=new RidgeCamera.ReturnView(camera);
-                        var delta=Quaternion.Euler(0,-pose.Yaw,0)*(aim-pose.Centre);
-                        camera.Pan(new Vector2(delta.x,delta.z)*(8f/camera.Distance),1f/Duel.Rate,true);
-                    }
-                    if (i==480)
-                    {
-                        camera.Tilt(13);
-                        ridge.SetMode(0);
-                    }
-                    // Opening, grove, coast, approach, patrol and both
-                    // full maps. Empty local views confer no evidence.
-                    var highland=i is 0 or 144 or 204 or 330 or 390 or 462 or 540 ?
-                        ridge.Valley.InspectHighland(lens,view!) : null;
-                    Render();
-                    if (i==144) StageSubject(view.Layout,lens,"woodland",grove,i);
-                    if (i==204) StageSubject(view.Layout,lens,"shore",quay,i);
-                    if (i==330 || i==540) StageOverview(lens,map);
-                    if(highland!=null)
-                    {
-                        highlandViews++;
-                        if(highland.Read())
-                        {
-                            highlandHits++;
-                            if(i==330 || i==540) highlandOverviews++;
-                        }
-                    }
-                    if (i==462)
-                    {
-                        var actor=view.ReportedContact(guardId)!;
-                        RequireStage(ridge.TryPose(view,actor,out var aim),"submitted patrol pose");
-                        aim.y+=map.Scale.For(view.FactionOf(actor.Seat),actor.Kind).HeightM*.5f;
-                        RequireStage(actor.Kind==Hull.Patrol && actor.Health>0 && StageFramed(lens,aim),
-                            "live patrol in view");
-                        Debug.Log($"Stage inspection patrol={actor.Id} seat={actor.Seat} at={actor.X},{actor.Y}");
-                    }
-                    if (i==0) StageTerrain(map,lens,reach);
-                    var p=lens.transform.position;
-                    var q=lens.transform.rotation;
-                    log.WriteLine(FormattableString.Invariant($"{i},{match.Tick},{match.Applied},{p.x:R},{p.y:R},{p.z:R},{q.x:R},{q.y:R},{q.z:R},{q.w:R},{lens.fieldOfView:R},{camera.Distance:R},{RidgeOutput.Scale:R},{RidgeOutput.Width},{RidgeOutput.Height}"));
-                    if (i%2==0) Still($"menu-{i:D3}");
-                    yield return null;
+                    foreach (var step in StageTraverse(live,Render,Still,grove,quay,reach)) yield return step;
                 }
-                Debug.Log($"Stage highland sampled={highlandViews} mainCrownViews={highlandHits} overviewCrownViews={highlandOverviews} pixels=unknown");
-                RequireStage(highlandOverviews>0,"missing surveyed crown submission on the full map");
+                else
+                {
+                    int guardId=0;
+                    Time.captureDeltaTime=1f/Duel.Rate;
+                    using var log=new StreamWriter(Path.Combine(folder,"frames.csv"));
+                    log.WriteLine("frame,tick,applied,x,y,z,qx,qy,qz,qw,fov,range,scale,width,height");
+                    for (int i=0;i<=18*Duel.Rate;i++)
+                    {
+                        if (i!=0)
+                        {
+                            // Publish one live tick. A small positive second poll
+                            // collects the completed grant without issuing another.
+                            int tick=match.Tick;
+                            RequireStage(AdvanceWatch(1000000/Duel.Rate+1),"live grant");
+                            match.DrainLive();
+                            RequireStage(AdvanceWatch(1) && match.Tick==tick+1 && view.Tick==match.Tick,"live publication");
+                        }
+                        if (i==Duel.Rate) WatchBase(0);
+                        if (i==3*Duel.Rate) camera.SurveyFocus(grove.X,grove.Y);
+                        if (i==5*Duel.Rate) camera.SurveyFocus(quay.X,quay.Y);
+                        if (i==7*Duel.Rate) WatchBase(1);
+                        if (i==9*Duel.Rate) ridge.SetMode(0);
+                        // Keep the first eleven seconds comparable. Use the game
+                        // lens and real pan, orbit and wheel gestures for the
+                        // ~35 m approach and ~5.9 m inspection at the same FOV.
+                        if (i==331) camera.SurveyFocus(approach.X,approach.Y+RidgeMap.ReliefCollar);
+                        if (i>=331 && i<376) camera.Orbit(-2);
+                        if (i==370)
+                        {
+                            camera.Tilt(-4);
+                            camera.Zoom(5.4f,lens.pixelRect.center);
+                        }
+                        if (i>=380 && i<401) camera.Pan(Vector2.right*.20f,1f/Duel.Rate,false);
+                        if (i==401)
+                        {
+                            var target=StageGuard(view);
+                            guardId=target.Id;
+                            camera.SurveyFocus(target.X,target.Y);
+                        }
+                        if (i>=401 && i<446) camera.Orbit(1);
+                        if (i==440)
+                        {
+                            camera.Tilt(-9);
+                            camera.Zoom(15.46f,lens.pixelRect.center);
+                        }
+                        if (i>=440 && i<480)
+                        {
+                            var actor=view.ReportedContact(guardId) ?? throw new InvalidOperationException("Lost patrol");
+                            var aim=RidgeField.World(actor.X,actor.Y,map.Station);
+                            var pose=new RidgeCamera.ReturnView(camera);
+                            var delta=Quaternion.Euler(0,-pose.Yaw,0)*(aim-pose.Centre);
+                            camera.Pan(new Vector2(delta.x,delta.z)*(8f/camera.Distance),1f/Duel.Rate,true);
+                        }
+                        if (i==480)
+                        {
+                            camera.Tilt(13);
+                            ridge.SetMode(0);
+                        }
+                        // Opening, grove, coast, approach, patrol and both
+                        // full maps. Empty local views confer no evidence.
+                        var highland=i is 0 or 144 or 204 or 330 or 390 or 462 or 540 ?
+                            ridge.Valley.InspectHighland(lens,view!) : null;
+                        Render();
+                        if (i==144) StageSubject(view.Layout,lens,"woodland",grove,i);
+                        if (i==204) StageSubject(view.Layout,lens,"shore",quay,i);
+                        if (i==330 || i==540) StageOverview(lens,map);
+                        if(highland!=null)
+                        {
+                            highlandViews++;
+                            if(highland.Read())
+                            {
+                                highlandHits++;
+                                if(i==330 || i==540) highlandOverviews++;
+                            }
+                        }
+                        if (i==462)
+                        {
+                            var actor=view.ReportedContact(guardId)!;
+                            RequireStage(ridge.TryPose(view,actor,out var aim),"submitted patrol pose");
+                            aim.y+=map.Scale.For(view.FactionOf(actor.Seat),actor.Kind).HeightM*.5f;
+                            RequireStage(actor.Kind==Hull.Patrol && actor.Health>0 && StageFramed(lens,aim),
+                                "live patrol in view");
+                            Debug.Log($"Stage inspection patrol={actor.Id} seat={actor.Seat} at={actor.X},{actor.Y}");
+                        }
+                        if (i==0) StageTerrain(map,lens,reach);
+                        var p=lens.transform.position;
+                        var q=lens.transform.rotation;
+                        log.WriteLine(FormattableString.Invariant($"{i},{match.Tick},{match.Applied},{p.x:R},{p.y:R},{p.z:R},{q.x:R},{q.y:R},{q.z:R},{q.w:R},{lens.fieldOfView:R},{camera.Distance:R},{RidgeOutput.Scale:R},{RidgeOutput.Width},{RidgeOutput.Height}"));
+                        if (i%2==0) Still($"menu-{i:D3}");
+                        yield return null;
+                    }
+                    Debug.Log($"Stage highland sampled={highlandViews} mainCrownViews={highlandHits} overviewCrownViews={highlandOverviews} pixels=unknown");
+                    RequireStage(highlandOverviews>0,"missing surveyed crown submission on the full map");
+                }
                 var recording=match.CaptureAfterBatch(audienceCapture!);
                 recording.Verify();
                 RequireStage(!recording.Staged && recording.Seed==rolledSeed &&
-                    recording.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
-                    recording.EndTick==match.Tick && recording.InputCount==match.Applied,
+                    recording.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial,
                     "live menu recording");
+                if (live==null)
+                    RequireStage(recording.EndTick==match.Tick && recording.InputCount==match.Applied,
+                        "fixed menu recording at final submission");
+                else
+                {
+                    // The normal worker may have a granted, unshown tail.
+                    // Check this exact published seat before leaving Watch.
+                    var replay=recording.Fork(match.Tick,match.Applied).View(watchPov);
+                    RequireStage(replay.Layout.SameSurvey(view.Layout) && replay.Tick==view.Tick &&
+                        replay.Contacts.Length==view.Contacts.Length && match.Applied>0,"Watch display cursor");
+                    foreach (var c in view.Contacts)
+                        RequireStage(replay.ReportedContact(c.Id) is { } other && c.Seat==other.Seat &&
+                            c.Kind==other.Kind && c.X==other.X && c.Y==other.Y,"Watch displayed actor replay");
+                    Debug.Log($"Stage Watch displayed tick={match.Tick} applied={match.Applied} pov={watchPov}");
+                }
                 File.WriteAllBytes(Path.Combine(folder,"menu.rcm"),recording.Encode());
                 Leave();
                 RequireStage(watch==null && audienceCapture==null && CurrentSheet()==Sheet.Lobby,"Watch return");
+                live?.Finish("Watch");
                 Debug.Log($"Stage menu complete frames={rendered} tick={recording.EndTick} applied={recording.InputCount} replay={recording.FinalFingerprint} lobby=True");
             }
             finally

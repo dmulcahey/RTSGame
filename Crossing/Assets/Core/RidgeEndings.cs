@@ -57,7 +57,13 @@ namespace Crossing
                     reports[i]=null;
                 }
                 if((Participants.SightMask(i) & lost)==0) continue;
-                if(sightings!=null) sightings[i]=null;
+                // Revoke live intelligence immediately. An ally leaving cannot
+                // erase a survivor's own observations or date an unseen loss.
+                if(sightings!=null)
+                {
+                    if((lost & (1<<i))!=0) sightings[i]=null;
+                    else sightings[i]?.Reset(retainSurvey:true);
+                }
                 retiredEffects[i]=shotSerial[i];
                 if(flights!=null) flights.Revoke(i);
                 recentShots[i].Clear();

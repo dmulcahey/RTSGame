@@ -65,7 +65,7 @@ The `recorded` fork retains the original decisions inside a recorded interval. F
 
 In a replay case that needs only a perspective, omit the optional `actors` field. An empty object is invalid.
 
-For private multiplayer checks, start with the [active roster instructions](../Tools/Scale.md#use-a-private-active-roster). A staged recording includes all perspectives and stays outside player libraries. Compare the roster and every authorized projection after restore. A Full observation and a private seat on the same team have different access. Use the recorded result and participant directory to interpret the winner. Seat 2 can win.
+For private multiplayer checks, start with a production match and use [staged rosters](../Tools/Scale.md#use-a-private-active-roster) for explicit controls. A staged recording includes all perspectives and stays outside player libraries. Compare the roster and every authorized projection after restore. A Full observation and a private seat on the same team have different access. Use the recorded result and participant directory to interpret the winner. Seat 2 can win.
 
 To continue locally from a live test match, call `game.CaptureCheckpoint()` and restore with `checkpoint.Restore()`. This carries the scale, seed and staging label with the state. Start a new recording on the restored match. Raw state bytes alone cannot establish the origin and cannot be recorded. To keep earlier inputs or request an exact tick and applied count, fork a verified recording.
 
@@ -120,7 +120,9 @@ A matched functional result with missing performance measurements confirms repla
 
 ## Run a verified batch
 
-Use the [project Python environment](../Tools/dependencies/README.md). Pick canonical keys and check host requirements with `Tools/scenario.sh list --json`. For example, run `Tools/scenario.sh suite SCALE_OPENING`. Keys are case-sensitive. Use the same key for direct runs, batches and targeted checks. Use the registered key directly.
+Use the [project Python environment](../Tools/dependencies/README.md). Pick canonical keys and check host requirements with `Tools/scenario.sh list --json`. For a local control run `Tools/scenario.sh suite BOARD_LIBRARY`. Use the same case-sensitive key for direct runs, batches and targeted checks.
+
+Local is the default. The [official suite list](Checks.cs) includes `SCALE`, `SCALE_OPENING`, `DUEL_MANAGED`, `NETWORK` and `STANDARD`. Running these requires a commissioned official release, sealed inputs and `--purpose official` after `Tools/scenario.sh`. This also applies to batch plans, retries and automatic regression bundles that would start those suites. Local builds and installations use focused cases and never wait for them.
 
 Only `suite RIDGE_FOCUS` selects the abbreviated network coverage on a fresh run. An inherited `CROSSING_RIDGE_FOCUS` cannot shorten `suite NETWORK`. Reproducing a recorded failure restores its original switches.
 
@@ -140,11 +142,11 @@ When independent work exceeds the available slots, concurrent comparisons start 
 
 Compare only a sealed current batch with the same `workload` hash, ordered commands and input hashes. Check status, pass counts and recorded outcomes. Each isolated case uses the full recording allowance. A mismatch between the declared and retained history counts fails verification. Suite receipts compare all simulator and managed Drill histories by content and preserve duplicate counts. Live network boards and native Drill timing vary, so use a fixed recording for exact replay comparisons. Review the dependencies in `build.json` and the relevant script, recording, scenario, seed and configuration before reusing evidence.
 
-When a batch selects both `SCALE_OPENING` and `SCALE`, `SCALE_OPENING` runs [OpeningDeliveries](ScaleOpenings.cs), including the survey journeys on both widths. The `SCALE` row links that evidence under `openings` and still runs `ScaleOpenings` and its other probes. Verify `openingPair` lists the `SCALE_OPENING` case key first and the `SCALE` key second, regardless of dispatch order. Require identical controls and both successful results. A failed owner also fails `SCALE`. The seed 615 blocked patrol remains a separate `SiteTrial` control.
+In a commissioned official batch, `Tools/scenario.sh --purpose official batch --out "$new" SCALE_OPENING SCALE` shares [OpeningDeliveries](ScaleOpenings.cs) across the two suites, including the survey journeys on both widths. The `SCALE` row links that evidence under `openings` and still runs `ScaleOpenings` and its other probes. Verify `openingPair` lists the `SCALE_OPENING` case key first and the `SCALE` key second, regardless of dispatch order. Require identical controls and both successful results. A failed owner also fails `SCALE`. The seed 615 blocked patrol remains a separate `SiteTrial` control.
 
 A direct suite or single-case retry runs that selector in full. Retrying both failed selectors together shares `OpeningDeliveries` again. For a comparison, retain the exact pair and workload. A missing dependency invalidates the comparison.
 
-For Stage qualification after a passing batch, use `Tools/build.sh --openings /absolute/path/to/suites/receipt.json` with the matching private receipt and retained records. The build verifies the compiled inputs, runtime files, harness, recording controls and outcomes before sharing just those opening journeys. A mismatch stops the build. Omit the option to run the opening checks again. Landscape previews need neither a Stage build nor a survey sweep.
+For official Stage qualification after a passing batch with exactly one `SCALE_OPENING`, use `Tools/build.sh --purpose official --openings /absolute/path/to/suites/receipt.json` with the matching private receipt and retained records. The build verifies the compiled inputs, runtime files, harness, recording controls and outcomes before sharing just those opening journeys. A mismatch stops the build. Omit `--openings` to run the official opening checks afresh. Local Stage rejects this option and skips the sweep. Landscape previews need neither a Stage build nor a survey sweep.
 
 `--no-build` refuses stale managed inputs or outputs. Omit it to rebuild. A native selector also needs a matching helper built with `Tools/host.sh`. Review the local binary and inputs and pass `--allow-native 1` explicitly on each trusted batch. Set `--wait SECONDS` to bound [each queue request](../Tools/Scheduling.md#run-and-diagnose) for preparation and individual cases. Set `--timeout SECONDS` to limit each case after admission. For an interrupted ticket, see [Reproduce a paid order](#reproduce-a-paid-order).
 
@@ -152,7 +154,7 @@ For an exact paused boundary in `replay` or `fork`, supply `--at T` and either `
 
 ## Compare surveys and combat rules
 
-Use `record` for a fresh match. Match the seed, starting draw, rules digest and controllers. Record the actual `BoardVersion` and `BoardCode` from the summary. For a terrain change, compare the same requested setup on each build and record any difference in orders, movement or visibility. A matching seed alone cannot prove identical terrain or decisions. Never relabel a saved state for a new survey.
+Use `record` for a fresh match. Match the seed, starting draw, rules digest and controllers. Record `BoardVersion`, `BoardCode` and `SurveyStamp` with the source, build and effective dimensions. For a terrain change, compare the same requested setup on each build and record any difference in orders, movement or visibility. Matching seeds or map codes alone cannot prove identical terrain or decisions. Never relabel a saved state for a new survey.
 
 Use `Tools/scenario.sh rules --key guardProjectileSpeed` for the launch range and step in millimetres per second. On a fresh Solo or AI Watch recording, pass `--guard-projectile-speed N` to `record`. Omit it for the standard speed. Check `guardSpeedMmPerSecond`, `aimRevision` and `patrolGeometry` in the verified recording. For a player’s next Solo match, **Admin → Solo Guard speed** offers **Standard** or **Custom**. Saved games restore their recorded speed. This setting has no live Tune index.
 
@@ -164,11 +166,11 @@ Use the same accepted player orders through the comparison point. Compare tick, 
 
 ## Test field scale
 
-For staged active population checks use [ACTIVE_SCALE](../Tools/Scale.md#use-a-private-active-roster). Keep active counts separate from rendering loads.
+Keep bounded capacity and safety controls separate from tuning and population ramps. Begin those experiments only after independent functional acceptance of the joined signed default (Step 6). Address measured ordinary costs before increasing load. Sustained qualification belongs to official release. For staged active population checks use [ACTIVE_SCALE](../Tools/Scale.md#use-a-private-active-roster). Distinguish opening mobiles, active units and buildings combined, and rendering loads.
 
 For a mixed rehearsal with follow-on worker orders, use the [private renewal recording](../Tools/Scale.md#check-mixed-worker-renewals). Run `Tools/scenario.sh suite ACTIVE_ROSTER` for the opening, ownership and return checks. Keep the `.rcm` and adjacent `.rcm.json` together. Repeat `--renewal-roster TOTAL` on `verify` to check the staged workload. Add `--fresh-ai 1` to regenerate every planner decision and owner order from that opening.
 
-Use `Tools/scenario.sh suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the [current directive format](../Assets/Link/DuelLink.cs). For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it.
+For a size edit, follow [Resizing a Ridge design](../Tools/Scale.md) and repeat the dependent player checks. Use the native host and two peers to verify a live rematch. A staged order round trip alone cannot establish how another seat sees it. Only for a commissioned official release, use `Tools/scenario.sh --purpose official suite SCALE` to exercise both banks, rotated foundations, deliberate obstruction, contact, transport, field bridges and the [current directive format](../Assets/Link/DuelLink.cs).
 
 Record on the current geometry. Verify [field orders and private views](SCENARIO-STEPS.md#field-orders) on the matching build before accepting the result.
 
@@ -216,7 +218,7 @@ Live and replayed orders use the same submission path, including refused attempt
 
 Run `Tools/scenario.sh suite SCENARIOS` for the [payment, release and cancellation checks](ScenarioScriptChecks.cs). The recorded setup begins after both commitments. At tick 1 with **one input applied**, the pause has taken effect and the recorded resume is still pending. The recorded control consumes that resume. The scripted branch steps once, resumes and trains one Worker. At tick 2 with **three inputs applied in that branch**, check the price, stock and ticket. The release control requires exactly one new Worker without another debit. A separate fork cancels that ticket at tick 2 for one refund. These positions belong to this control only.
 
-Run `Tools/scenario.sh suite SCALE` for [BlockedCircuit](PowerSettlementChecks.cs). The staged setup deliberately fills the exits. Check the same paid ticket through a power interruption and an exit blockage. Move one occupant and verify a single departure, unchanged stock and refusal of a late refund.
+The official `SCALE` suite includes [BlockedCircuit](PowerSettlementChecks.cs). The staged setup deliberately fills the exits. Check the same paid ticket through a power interruption and an exit blockage. Move one occupant and verify a single departure, unchanged stock and refusal of a late refund.
 
 For a current game capture, read the actual tick and applied count from its receipt or `issue.json`. Use `Tools/scenario.sh replay MATCH --at T --applied N` to confirm `cursor.tick`, `cursor.applied` and the authorized observation. In a [script](SCENARIO-STEPS.md#example), remember the producer’s `job.Id` and the seat’s `view.Stock`, then follow that ticket to release or cancellation. For a Watch stop use `cursor.inputs`, the count within that tick. Keep the two counts distinct.
 
@@ -273,5 +275,9 @@ Managed checks attach histories automatically. Set `CROSSING_RECORD_DIR` to an a
 ## Verify in the player or compare runs
 
 Use [offscreen Watch](../Tools/Watch.md) for a recorded camera stop. Its `--inputs` argument is local to the selected tick. Record the archive fingerprint, tick and command position, viewpoint, pose, build, resolution and frame result. The player-facing [Saves & replays](../README.md#save-and-replay-a-match) menu works with private player entries.
+
+For Step 6, record one continuous fresh [signed menu](../../.agents/skills/crossing-release/SKILL.md#check-the-live-menu) Solo 1v1 through a genuine win or loss. Set a bounded observation window before play. A timeout leaves the result open. Verify a player order and its visible effect, fresh opposing decisions, income, paid advancement, combat, losses, salvage and recovery. Independently restore and replay the recording, checking state, authorized observations and outcome. No staging, stitched checkpoints or forced result. Check AI spending of rare resources separately on the agreed natural opportunity. The short Solo control proves only the opening. This functional journey never gates a local build or installation.
+
+Follow the [functional clock and equivalence checks](../Tools/Scheduling.md#account-for-the-whole-run) when accelerating gameplay. Retain every event and tick.
 
 For timing, run sequentially via `benchmark/run-comparison.sh`. Compare the same history, range, decisions, views, capture settings, build options and measurement windows. Check matching fingerprints first. A fresh AI branch is a separate experiment. Keep evidence for the actual exercise, including the scenario and seed, source and dependencies, rules and map digests, runner and platform, settings and outcome. Reuse a result only when the inputs and exercised dependencies still agree. A simulation match alone cannot certify rendering or multiplayer behavior.

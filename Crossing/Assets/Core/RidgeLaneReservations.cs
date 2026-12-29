@@ -44,9 +44,7 @@ namespace Crossing
                 if(service) return;
                 // Every blocking pair lies in the queried cell or a neighbour.
                 // Use the matching physical clearance for every pair of hulls.
-                for(Hull a=0;a<=RidgeDesigns.Last;a++)
-                for(Hull b=0;b<=a;b++)
-                    pitch=Math.Max(pitch,game.Scale.Gap(a,b));
+                pitch=game.Scale.MaximumHullGap;
             }
 
             // Called on attachment, just before release and on changes to

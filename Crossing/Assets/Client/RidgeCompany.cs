@@ -264,6 +264,13 @@ namespace Crossing
         private bool mayRetain,retained;
         private RidgePresentationFrame frame;
 
+        // A retained command stream still needs a fresh lens classification.
+        // The projection may also include authorized riders appended by the fleet.
+        internal bool Completed(in RidgePresentationFrame sample,int expected)
+            => !collecting && !disposed && sample.Sequence!=0 && sample.Sequence==frame.Sequence &&
+               sample.Session==frame.Session && ReferenceEquals(sample.Report,frame.Report) &&
+               expected>=0 && projection.Count>=expected && Close+Medium+Far+Culled==projection.Count;
+
         // The primary lens's completed projection drives both submission
         // paths. A shadow, reflection or retained LOD is not a color hit.
         internal bool PrimaryColor(in RidgePresentationFrame sample,int index,in RidgeActorKey actor)

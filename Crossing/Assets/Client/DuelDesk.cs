@@ -261,7 +261,19 @@ namespace Crossing
             RefreshMonitor();
             ObserveIssue();
             if(dragging && !dragSurface.Matches(ridge.Lens)) dragging=false;
-            if(view!=null) ridge.PrepareInput(Time.frameCount);
+            if(view!=null)
+            {
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+                // A diagnostic setup cut can postpone plant submission until
+                // its offscreen owner has validated the final camera.
+                if(watchViewer!=null) { ridge.PrepareInput(Time.frameCount); return; }
+#endif
+                if(!ridge.PrepareView(view,Time.frameCount))
+                {
+                    dragging=false;
+                    Notice("View incomplete. Move the camera or wait before giving an order.");
+                }
+            }
         }
 
         // URP's camera callback seals a CPU submission. GPU completion
@@ -408,7 +420,7 @@ namespace Crossing
         }
     }
 
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
+#if (CROSSING_DIAGNOSTICS || (ENABLE_IL2CPP && UNITY_STANDALONE_OSX)) && !UNITY_EDITOR
     // The desk stays disabled in batch mode. Relay only Unity's actual
     // low-level repaint on its submitted camera. No second input loop.
     internal sealed class WatchDeskRepaint : MonoBehaviour
@@ -420,6 +432,8 @@ namespace Crossing
         }
     }
 
+#endif
+#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
     internal sealed partial class DuelDesk
     {
         [Serializable] private sealed class LiveDeskReceipt

@@ -127,12 +127,11 @@ namespace Crossing
                         RidgeSpan(p.X,p.Y,t.X,t.Y)>=Squared(view.Layout.Scale.Gap(guard.Kind,guard.Kind)));
                 var other=site.Muster(preferred+1);
                 var second=Patrol(view.Seat,other,other);
-                var scratch=new Columns();
                 bool priorSurvey=false;
                 GuardBerths Plan(params Contact[] blockers)
                 {
                     view.Units=new[]{producer,guard,second}.Concat(blockers).ToArray();
-                    return new GuardBerths(view,priorSurvey,scratch);
+                    return new GuardBerths(view,priorSurvey);
                 }
                 void Check(GuardBerths seats,Contact unit,(int X,int Y)? expected,bool accept=true,int? start=null)
                 {
@@ -147,7 +146,6 @@ namespace Crossing
                     });
                     if(count!=(expected.HasValue ? 1 : 0)) throw new Exception("Missing or repeated guard order");
                 }
-                // Reuse the same scratch across physical scale changes.
                 // Exhaust the ground pairs independently, including both
                 // orders, to reject a stale clearance in either direction.
                 var map=view.Layout;
@@ -156,11 +154,11 @@ namespace Crossing
                 int Width(RidgeMap m) => hulls.Max(a=>hulls.Max(b=>m.Scale.Gap(a,b)));
                 var wider=map.Survey.WithScale(map.Scale.With(new RidgeScaleEdit("CU-Procession",width:2*map.Scale.Get("CU-Procession").Width)));
                 if(Width(wider)<=Width(map)) throw new Exception("Missing expanded ground clearance control");
+                var held=Plan();
                 foreach(var survey in new[]{map,wider,map})
                 {
                     view.Layout=survey;
-                    _=Plan();
-                    if(scratch.BerthGap.Gap!=Width(survey))
+                    if(Plan().Clearance!=Width(survey) || held.Clearance!=Width(map))
                         throw new Exception("Stale station clearance after physical scale change");
                 }
                 var shared=Plan();

@@ -259,7 +259,7 @@ namespace Crossing
             }
             internal bool Hits(RidgeMap map,Wreck wreck)=>map.WreckContact(wreck,X,Y,Radius);
             internal bool Valid(RidgeMap map,bool pending)=>
-                Width>=RidgeFelling.MinWidth && Width<=RidgeFelling.MaxWidth &&
+                Width>=RidgeFelling.MinWidth && Width<=map.Scale.MaximumLaneWidth &&
                 DirectiveCodec.Point(X,Y) && map.Contains(X,Y) &&
                 (pending ? Left>0 && Left<=Quote(RidgeFelling.MaxTicks) : Left==0);
         }
@@ -429,20 +429,13 @@ namespace Crossing
 
     public static partial class RidgeFelling
     {
-        // Lane widths are survey millimetres. The installed footprint
-        // catalogue is shared by both peers and bound to the recording.
-        // A player may request turning room for the largest land profile.
+        // Structural wire limit only. No turning box can be wider than
+        // the shorter axis of the entire legal coordinate envelope. Frames
+        // carry signed int32 millimetres and may precede the match profile.
+        // Never use this bound to allocate a cut or admit an order.
         public const int MinWidth=2*(Clearance+1);
-        public static readonly int MaxWidth=LargestTurn();
-        private static int LargestTurn()
-        {
-            int width=MinWidth;
-            var scale=RidgeScale.Default;
-            foreach(var row in scale.All)
-                if(row.Kind is Hull kind && RidgeStats.Mobile(kind) && !RidgeStats.Marine(kind))
-                    width=Math.Max(width,GroupWidth(scale,kind));
-            return width;
-        }
+        private static readonly int MaximumWall=Math.Min(MaxX-MinX,MaxY-RidgeMap.LowestY)/2;
+        internal static readonly int MaximumFrameWidth=TurningWidth(MaximumWall);
         internal static bool Exposes(int width)=>width>=2*LaneHalfWidth;
         internal static readonly int MaxTicks=RidgeConfig.Setting(RidgeConfig.IndexOf("fellTicks")).Max;
 
@@ -450,10 +443,13 @@ namespace Crossing
         // straight lane uses the same quantized bearing and rounded rectangle
         // as motion. Ordinary movers retain their axis-aligned clearance box.
         private static int WidthFor(double half)=>checked(2*((int)Math.Ceiling(half)+RidgeMap.MaxFlare+1));
+        private static int TurningWidth(int wall)=>WidthFor(Math.Sqrt(2L*wall*wall));
         public static int GroupWidth(RidgeScaleSnapshot scale,Hull kind)
         {
+            if(!RidgeConvoy.LandMobile(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
             int wall=scale.Wall(kind);
-            return WidthFor(Math.Sqrt(2L*wall*wall));
+            if(wall>MaximumWall) throw new ArgumentOutOfRangeException(nameof(scale),"Land hull exceeds survey bounds.");
+            return TurningWidth(wall);
         }
         internal static int AlignedWidth(RidgeScaleSnapshot scale,Hull kind,int dx,int dy)
         {
@@ -462,6 +458,10 @@ namespace Crossing
                 WidthFor(RidgeConvoy.Half(scale.Site(kind).Width)) : GroupWidth(scale,kind);
             if(!RidgeConvoy.Large(kind))
                 return WidthFor(scale.Wall(kind)*((double)Math.Abs(dx)+Math.Abs(dy))/length);
+            // SweepBody keeps the lateral component of a cardinal run
+            // exactly zero. Projecting sin(pi) here instead can add 2 mm
+            // after outward rounding when the same line is reversed.
+            if(dx==0 || dy==0) return WidthFor(RidgeConvoy.Half(scale.Site(kind).Width));
             int bearing=RidgeConvoy.Bearing(dx,dy);
             var sweep=RidgeConvoy.SweepBody(kind,0,0,dx,dy,bearing,scale);
             ref readonly var axis=ref RidgeHeading.At(bearing);
@@ -470,7 +470,7 @@ namespace Crossing
             return WidthFor(across*sweep.LocalHalfX+along*sweep.LocalHalfY);
         }
         private static bool GroundMember(DuelView v,Contact u)=>RidgeActions.CanDirect(v,u) &&
-            u.BoardingId==0 && u.BuildTicks==0 && RidgeStats.Mobile(u.Kind) && !RidgeStats.Marine(u.Kind);
+            u.BoardingId==0 && u.BuildTicks==0 && RidgeConvoy.LandMobile(u.Kind);
 
         public static int GroupWidth(DuelView v,IReadOnlyCollection<int> ids,int dx=0,int dy=0)
         {
@@ -493,8 +493,10 @@ namespace Crossing
         public static int Width(Directive d)=>d.Heading;
         public static bool LaneFrame(Directive d)=>
             d.Action==Maneuver.ClearSite && d.Flags==OrderFlags.Exact && d.Unit>0 &&
-            Width(d)>=MinWidth && Width(d)<=MaxWidth && DirectiveCodec.Point(d.X,d.Y) &&
+            Width(d)>=MinWidth && Width(d)<=MaximumFrameWidth && DirectiveCodec.Point(d.X,d.Y) &&
             DirectiveCodec.Point(d.X2,d.Y2) && (d.X!=d.X2 || d.Y!=d.Y2);
+        internal static bool ValidLane(Directive d,RidgeScaleSnapshot scale)=>
+            LaneFrame(d) && Width(d)<=scale.MaximumLaneWidth;
 
         public static RidgeLaneOffer PreviewLane(DuelView view,int workerId,int x,int y,int x2,int y2,int widthMm,
             IReadOnlyCollection<int>? ids=null) =>
@@ -567,19 +569,19 @@ namespace Crossing
             int dx=d.X2-d.X,dy=d.Y2-d.Y;
             if(Width(d)<AlignedWidth(after.Scale,kind,dx,dy))
                 return "Too narrow. Widen the cut or change the group.";
-            if(!RidgeConvoy.Fits(after,kind,d.X,d.Y))
-                return "No turning room at the start. Extend the line.";
-            if(!RidgeConvoy.Fits(after,kind,d.X2,d.Y2))
-                return "No turning room at the exit. Extend the line.";
-            if(!RidgeConvoy.Clear(after,kind,d.X,d.Y,d.X2,d.Y2,RidgeConvoy.Bearing(dx,dy)))
-                return "The hull cannot pass. Move the line.";
-            return "";
+            return after.CheckLandPassage(kind,d.X,d.Y,d.X2,d.Y2) switch
+            {
+                RidgeMap.LandPassage.Clear => "",
+                RidgeMap.LandPassage.StartBlocked => "No turning room at the start. Extend the line.",
+                RidgeMap.LandPassage.ExitBlocked => "No turning room at the exit. Extend the line.",
+                _ => "The hull cannot pass. Move the line."
+            };
         }
 
         internal static RidgeLaneOffer PreviewLane(RuleQuery view,Directive d,
             (DuelView View,IReadOnlyCollection<int> Ids)? group=null)
         {
-            if(!LaneFrame(d)) return new RidgeLaneOffer("Draw a start, an end and a valid lane width.");
+            if(!ValidLane(d,view.Layout.Scale)) return new RidgeLaneOffer("Draw a start, an end and a valid lane width.");
             var worker=view.Contact(d.Unit);
             if(worker==null || worker.Seat!=view.Seat || worker.Kind!=Hull.Worker || !Ready(worker))
                 return new RidgeLaneOffer("Select an empty working crew.");
@@ -702,7 +704,7 @@ namespace Crossing
 
         private bool LaneOrder(Unit u,Directive d)
         {
-            if(!RidgeFelling.LaneFrame(d) || u.Kind!=Hull.Worker) return false;
+            if(!RidgeFelling.ValidLane(d,layout.Scale) || u.Kind!=Hull.Worker) return false;
             if(u.State==Work.Fell && laneJobs.TryGetValue(u.Id,out var active) && active.Lane.Order.Same(d)) return true;
             var offer=RidgeFelling.PreviewLane(new RuleQuery(this,u.Seat),d);
             if(!offer.Allowed || !RidgeRoute(u,offer.X,offer.Y)) return false;
@@ -837,7 +839,7 @@ namespace Crossing
                 var order=io.Order(task?.Lane.Order??default);
                 int at=io.Number(task?.At??0);
                 bool advance=io.Flag(task?.Advance??false);
-                MatchStream.Check(RidgeFelling.LaneFrame(order) && layout.Contains(order.X,order.Y) &&
+                MatchStream.Check(RidgeFelling.ValidLane(order,layout.Scale) && layout.Contains(order.X,order.Y) &&
                     layout.Contains(order.X2,order.Y2) && Find(order.Unit) is Unit u && u.Kind==Hull.Worker &&
                     u.State==Work.Fell && u.AimSite==-1 && u.Health>0 &&
                     at>=0 && at<=new RidgeFelling.Lane(order).Steps,"Invalid active clearing order.");

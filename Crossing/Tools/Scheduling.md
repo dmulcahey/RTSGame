@@ -4,11 +4,14 @@ Start in the Git root with the [pinned tools](dependencies/README.md). The proje
 
 ## Choose the operation
 
-Use the normal entry point. The launcher reserves capacity only during the relevant phase. Preparation, verification of a previous receipt and report analysis can run separately.
+Choose the [purpose](../README.md#project-checks) before queuing. Local builds and authorized installations use bounded checks and never launch or wait for official jobs. Full regression, long benchmarks, whole-match certification and sustained scale runs require an explicit official release commission and sealed inputs. Never queue these in the background for local delivery. The launcher reserves capacity only during the relevant phase. Preparation, verification of a previous receipt and report analysis can run separately.
+
+Use bounded diagnosis and safety checks until independent functional acceptance on the joined signed default (Step 6). Defer performance experiments, worker-count trials and population ramps until that decision. Then address measured ordinary costs before scaling. Stop the affected work for regressions, repair and repeat invalidated checks.
 
 | Work | Entry point |
 | --- | --- |
-| Lightweight checks | `check.sh` controls |
+| Lightweight checks | `check.sh targeted` with explicit bounded selectors |
+| [Signed Stage](../../.agents/skills/crossing-release/SKILL.md#build-stage) | `build.sh --purpose local` in a sealed copy, including offscreen lifecycle and fresh Watch. The workspace lock protects mutable inputs. Signing takes the shared destination lock. |
 | Managed compilation | `check.sh preflight` or `host.sh` |
 | Short menu replay | A bounded opening replay holds one managed reservation and its build lock through preparation and plain `verify`. The launcher rechecks the digest, full host counters and pressure before playback. Other scenario runs keep their native reservation. |
 | Headless simulation | `scenario.sh` or the native suite |
@@ -40,7 +43,7 @@ Batch and pipeline runs check for remaining Editor processes before releasing th
 
 The scheduler samples CPU activity, free memory, compression, swap growth, disk activity and GPU load on demand. A busy host or a sustained decline in completed work reduces new admissions while active jobs finish. It restores capacity after recovery. Missing GPU telemetry limits sharing. Keep the Editor licence and offline package cache available.
 
-For a [diagnostic build](Watch.md#build-the-diagnostic-player) already needed in a disposable workspace, `Crossing/Tools/editor.sh diagnostics 6` requests six Editor job workers for that build only. Compare 3, 6, 9 or 12 under equivalent load. Omit the count for the normal profile. A trial requires a fresh admission and charges the requested CPUs against the shared budget. Verify `workers` and `editor_workers_active` in the `MERIDIAN_JOB` receipt. Compare shader variants compiled and reused, queue time, execution and other jobs delayed through the first useful view. Editor worker count alone cannot establish compiler concurrency or a speedup. Keep measurements isolated.
+Use the normal worker profile for [diagnostic builds](Watch.md#build-the-diagnostic-player). For a worker trial after Step 6, `Crossing/Tools/editor.sh diagnostics 6` requests six Editor job workers for that build only. A trial requires a fresh admission and charges the requested CPUs against the shared budget. Verify `workers` and `editor_workers_active` in the `MERIDIAN_JOB` receipt. Compare equivalent load, shader variants compiled and reused, queue time, execution and other jobs delayed through the first useful view. Editor worker count alone cannot establish compiler concurrency or a speedup. Keep measurements isolated.
 
 ### Player memory safety
 
@@ -76,13 +79,19 @@ If a managed suite needs to run and you omitted `ROSTER_SCHEMA`, the dispatcher 
 
 For managed suites, `--reuse` reevaluates the SDK build inputs even in the same sealed workspace. An unchanged build can reuse results without recompiling. Changed compiler settings or runtime outputs require fresh suite results. A rejected build configuration blocks reuse.
 
-If dispatch stops before completion, read `blocker` and `missing` in the private `summary.json`. Check `dispatch.log` in the same directory for the worker traceback when available. Keep that file private.
+On ordinary failure block dependents, stop new submissions for that run and drain safe work already running. On unsafe conditions or monitor loss halt unsafe work immediately. Keep leases until the final reader exits. Reconcile due cases, results, cancellations and cleanup before retrying invalidated or unfinished work. For a partial profile read `blocker` and `missing` in the private `summary.json`. Check `dispatch.log` for the worker traceback when available.
 
 Each outer reservation prints one `MERIDIAN_JOB` JSON record on stderr. Keep it with the run log. `queue_s` is admission time, `run_s` is execution time, and `per_min` counts that workload's recent successful completions. The record also identifies the limit, thread budget, pressure observation and result. A queue expiry reports the last blocking reason. The process-group timeout starts after admission. Retry a failed stage in its own fresh output directory. A cancelled or dead owner releases capacity. Never delete a live lock or another job's files.
 
 ### Account for the whole run
 
-Run lightweight independent checks during other work. Share one frozen build across compatible suites. Schedule large recording sweeps and the full suite in separate windows when they would compete for native slots. Keep Editor imports clear of memory-intensive preparation. Preserve measurement isolation and full milestone coverage. Reuse evidence only with matched source, dependencies, toolchain, configuration, workload, audience and verification method.
+Run independent checks within and across selected suites. Share one frozen build across compatible cases. Keep stateful connections, rematches and replays ordered. Reserve room for short compiles and avoid memory-intensive preparation during Editor imports. Preserve measurement isolation. Reuse evidence only with matched source, dependencies, toolchain, configuration, workload, audience and verification method.
+
+For eligible functional gameplay aim for at least 8× (240 ticks per wall second) while preserving every 30 Hz step, decision and observation. Verify histories, seat reports and failure detection against 1× controls. Keep real clocks for networking deadlines, races, pacing, input, audiovisual, thermal and performance claims. Freeze due cases before dispatch. Report unique cases achieving the rate over eligible and over all due, with exclusions, failures, misses and verified reuse separate. Count no retry or partition twice. Claim most only above half of all due gameplay cases.
+
+Measure elapsed time from the request to usable improvement and to independently verified correct outcome. Include preparation, waits, rework, approvals and delivery. Count overlapping intervals once. Record eligible caches and actual reuse separately for warm, cold and mixed runs. Preserve user caches. Report preflight, signature, signed checks and any authorized installation through parity separately.
+
+Aim for decisive preflight within two minutes on ready inputs. From a sealed candidate aim for a checked signed local copy within 10 minutes warm or 20 cold. For commissioned incremental qualification with reusable evidence aim for 30 minutes warm or 60 cold. Report the actual total and any misses. A timing miss waives no check, vetoes no otherwise correct result and never triggers official work.
 
 Read `timing.elapsed_s` in `summary.json` for time from dispatcher entry through dispatch completion. It includes preparation, handoffs and dispatch. Shell startup, final reporting and cleanup are outside that interval. `timing.inventory` and `timing.admission` distinguish managed discovery and the frozen runtime check. `timing.leases` includes these reservations and any recorded child jobs for self-scheduled providers. Top-level `queue_s` and `run_s` still sum timed selectors alone. Reused results add no new execution. Check `unobserved` and `unplaced` for missing evidence.
 
@@ -102,6 +111,8 @@ Scope each job to the project it uses. A checkout-wide reservation also covers n
 
 ## Compare a complete runner
 
+Use this comparison and the calibration below for authorized tuning after Step 6. Reading existing receipts for diagnosis requires no trial.
+
 [Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
 
 Choose [workspace retention](dependencies/README.md#use-a-disposable-workspace) before submitting work. Keep the source and any separate output workspace available through final analysis and retries. Use held copies for independent commands that need the same input later.
@@ -113,9 +124,9 @@ For a controlled comparison use the existing calibration entry point. Give it ab
 ```sh
 run=$(mktemp -d /private/tmp/crossing-window.XXXXXXXX)
 benchmark/run-comparison.sh --calibrate --wait 900 --timeout 600 --out "$run/one" \
-  --exercise scenario batch --jobs 1 --out "$run/serial" BOARD_LIBRARY SCALE_OPENING
+  --exercise scenario batch --jobs 1 --out "$run/serial" BOARD_LIBRARY ROSTER_SCHEMA
 benchmark/run-comparison.sh --calibrate --wait 900 --timeout 600 --out "$run/together" \
-  --exercise scenario batch --compare "$run/serial/receipt.json" --out "$run/parallel" BOARD_LIBRARY SCALE_OPENING
+  --exercise scenario batch --compare "$run/serial/receipt.json" --out "$run/parallel" BOARD_LIBRARY ROSTER_SCHEMA
 ```
 
 The window excludes outside jobs. Its own functional jobs retain class, project and pressure checks. Timing steps within the window wait for all siblings. The alternatives to `scenario` are `check`, `watch` and `atlas`. For example, use `check preflight --target checks --target diagnostics --output "$run/assemblies"` to compile into independent target folders. Each compiler gets a private SDK home and a processor budget. A project import still waits for those compilers.
@@ -153,7 +164,7 @@ Long builds can share the Mac with unrelated functional work. An inherited job m
 
 Increase levels from one. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
 
-Review a qualified candidate before explicitly installing it. These commands reject missing, changed or insufficient evidence. Promotion merges one class into the private host profile. An unsuccessful trial leaves the active profile unchanged.
+Review a qualified candidate first. Run the second command only when authorized to change the scheduler profile. These commands reject missing, changed or insufficient evidence. Promotion merges one class into the private host profile. An unsuccessful trial leaves the active profile unchanged.
 
 ```sh
 benchmark/run-comparison.sh --calibrate --adapter "$adapter" --review "$report"

@@ -956,14 +956,20 @@ namespace Crossing
                     CompactStrip(hud,shortcuts))
                 {
                     bool first=buildColumn==0;
-                    const float heading=35,sites=38,stamp=25,latch=15;
+                    const float heading=35,minimumSites=38,stamp=25,latch=15;
+                    // Reserve the full counter before the first site is built.
+                    // A wider count needs room below the emblem, but the name
+                    // above the fee only has to clear the emblem itself.
+                    float sites=Mathf.Max(minimumSites,Minimum(used<maximum ? $"{maximum}/{maximum}" : quantity,13)+1);
                     float column=left+(first ? heading+2 : 10);
-                    float text=column+sites+(first ? 3 : 10);
+                    float gutter=first ? 3 : 10;
+                    float text=column+sites+gutter;
                     var top=Rect.MinMaxRect(left,area.y+2,right,split);
                     var lower=Rect.MinMaxRect(left,split,right,area.yMax-3);
-                    var role=Rect.MinMaxRect(text,top.y,right-latch-2,split);
-                    var fee=Rect.MinMaxRect(text+21,split,right,lower.yMax);
                     var slots=new Rect(column,split,sites,lower.height);
+                    float name=Mathf.Max(column+minimumSites+gutter,slots.center.x+stamp*.5f+3);
+                    var role=Rect.MinMaxRect(name,top.y,right-latch-2,split);
+                    var fee=Rect.MinMaxRect(text+21,split,right,lower.yMax);
                     var action=new Rect(left,top.y,heading,top.height);
                     var sitesKey=new Rect(left,split,heading,lower.height);
                     bool Fits(Rect rect,string word,int size,bool bold=false)=>

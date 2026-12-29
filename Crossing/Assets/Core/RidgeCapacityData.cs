@@ -13,14 +13,11 @@ namespace Crossing
         internal const int SaveMobile = 8576;
         internal const int SaveSites = 128;
         internal const int SaveOrders = 17152;
-        internal const int SaveRemembered = 255;
         internal const int WireMobile = 8576;
         internal const int WireSites = 128;
         internal const int WireOrders = 17153;
-        internal const int WireRemembered = 255;
         internal const int RenderMobile = 8576;
         internal const int RenderSites = 128;
-        internal const int RenderRemembered = 255;
         internal const int RenderApertures = 17152;
         internal const int RenderDrawBatch = 128;
     }

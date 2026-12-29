@@ -17,6 +17,8 @@ namespace Crossing
             (int)Math.Ceiling(Math.Sqrt((long)width * width + (long)depth * depth) / 2) + Rounding;
 
         public static bool Large(Hull kind) => RidgeDesigns.Added(kind) && RidgeStats.Mobile(kind);
+        internal static bool LandMobile(Hull kind) =>
+            kind<=RidgeDesigns.Last && RidgeStats.Mobile(kind) && !RidgeStats.Marine(kind);
         public static int Radius(Hull kind) => RidgeScale.Default.Radius(kind);
 
         // Keep the usual site allowance on the worker, and test the exposed
@@ -179,6 +181,23 @@ namespace Crossing
 
     public sealed partial class RidgeMap
     {
+        internal enum LandPassage : byte { Invalid, StartBlocked, ExitBlocked, Obstructed, Clear }
+
+        // A directed, straight transit with room to turn at both ends. Use
+        // the calling seat's current geometry (or the host's physical layer)
+        // and this survey's scale. No future infrastructure or traffic is
+        // inferred. A site, cut, passage or scale replacement needs a new
+        // query. Held readers retain the old immutable map and its walls.
+        internal LandPassage CheckLandPassage(Hull kind,int x,int y,int tx,int ty)
+        {
+            if(!RidgeConvoy.LandMobile(kind) || !Contains(x,y) || !Contains(tx,ty) || x==tx && y==ty)
+                return LandPassage.Invalid;
+            if(!RidgeConvoy.Fits(this,kind,x,y)) return LandPassage.StartBlocked;
+            if(!RidgeConvoy.Fits(this,kind,tx,ty)) return LandPassage.ExitBlocked;
+            return RidgeConvoy.Clear(this,kind,x,y,tx,ty,RidgeConvoy.Bearing(tx-x,ty-y)) ?
+                LandPassage.Clear : LandPassage.Obstructed;
+        }
+
         // The map snapshot is immutable. Never share the geometry cache
         // across a clearance change, sight change or new bridge alignment.
         internal sealed class ClearanceLayer

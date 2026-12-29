@@ -101,7 +101,7 @@ namespace Crossing
                 }
                 bool free = io.Flag(layer?.FreePlacement ?? false);
                 var limits = new RidgeCapacity.SiteLimits(survey,roster.Count,roster.Paired);
-                int maximum = Math.Min(RidgeCapacity.Save.SiteLayerCapacity,observed ? limits.Layer : limits.Live);
+                int maximum = observed ? RidgeCapacity.Save.SiteRows : limits.Live;
                 Rows<RidgeSite>? structures = free ? Sites(layer?.Structures,maximum) : null;
                 Rows<RidgeSite>? supports = free ? Sites(layer?.Supports,
                     roster.Paired ? roster.Count*RidgeSiting.EquipmentPerSeat : 0,equipment:true) : null;
@@ -137,7 +137,7 @@ namespace Crossing
 
             private Rows<RidgeSite> Sites(Rows<RidgeSite>? source,int maximum,bool equipment=false)
             {
-                int n = io.Count(source?.Length ?? 0, maximum);
+                int n = io.FixedRows(source?.Length ?? 0, maximum, RidgeCapacity.Save.SiteBytes);
                 // Snapshot uses identity to avoid publishing a change and
                 // replanning paths when the reported sites are still empty.
                 if (n == 0) return default;

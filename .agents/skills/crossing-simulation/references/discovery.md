@@ -14,7 +14,7 @@ Read `scorecard.md` and `scorecard.json`. Apply the [certification gates](certif
 | --- | --- |
 | freeze | External watchdog sees no progress. Compare its wall time and last completed tick. |
 | crash | Watchdog records an abnormal exit. Check exit code and tick. |
-| exception | Check the last completed tick, exception type, throw site and stack. The full suite must prioritize and replay this case. |
+| exception | Check the last completed tick, exception type, throw site and stack. The official diagnostics matrix must prioritize and replay this case. |
 | blocked | Same powered training job stays unchanged for a game second. |
 | hold | Require a `denied` sample for the specific seat, producer and job with a positive countdown unchanged through a full second. The powered stall detector stays quiet. |
 | diverge | An actor exceeds maximum health. |
@@ -35,9 +35,11 @@ benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/after
 
 ## Run N ordinary simulations
 
+Use the long survey below only for an explicitly commissioned official release. Run from the unmodified sealed release copy. An interrupted long survey needs a fresh explicit request with the same sealed inputs. A completed resume checks retained results without launching a worker. For a local fault use the [smallest matching case](cases.md#reproduce-a-symptom) and its control.
+
 ```sh
 batch="$cases/search"
-benchmark/run-comparison.sh --batch --worker "$worker" --out "$batch" --count 8 --seed 68231 --ticks 126000 --speed 0 --replay-top 3 --keep compact
+benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$batch" --count 8 --seed 68231 --ticks 126000 --speed 0 --replay-top 3 --keep compact
 ```
 
 - Choose `--count` from 1 to 10000. Each pair shares a survey and starts, swapping factions on the west bank. An odd final case is unpaired. Check actual inputs in `plan.json` and the resolved board in each `case.json`. Do not count automatic replays as independent matches.
@@ -46,7 +48,7 @@ benchmark/run-comparison.sh --batch --worker "$worker" --out "$batch" --count 8 
 - Check `progress.json` for phase and completion. On interruption preserve the entire tree. Resume only a trusted plan with the original worker. Omit every override. Sealed attempts are reused and interrupted attempts remain in place. Follow each slot's `complete.json` to the chosen attempt. To change a budget or build, start a new batch.
 
 ```sh
-benchmark/run-comparison.sh --batch --worker "$worker" --out "$batch" --resume
+benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$batch" --resume
 ```
 
 Use the [survey and baseline workflow](trends.md) for measured signals, comparison statuses, population leads and evidence limits. The optional `--baseline` takes a completed batch directory on a new run.

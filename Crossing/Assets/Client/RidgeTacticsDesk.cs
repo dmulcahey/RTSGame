@@ -312,11 +312,12 @@ namespace Crossing
                     painted=Sheet.None;
                 }
                 const int metre=1000;
-                bool valid=fit>=RidgeFelling.MinWidth && fit<=RidgeFelling.MaxWidth;
+                int maximum=v.Layout.Scale.MaximumLaneWidth;
+                bool valid=fit>=RidgeFelling.MinWidth && fit<=maximum;
                 string label=!valid ? "Needed" : p.Marked ? "Fit group" : "Auto fit ~";
                 Button(31,381,251,$"{label} {fit*.001f:0.###} m",()=>Resize(0),valid,p.AutoFit && !p.CrewOnly && valid);
                 int smaller=Math.Max(RidgeFelling.MinWidth,p.Width-metre);
-                int larger=Math.Min(RidgeFelling.MaxWidth,p.Width+metre);
+                int larger=Math.Min(maximum,p.Width+metre);
                 Button(289,381,133,smaller==p.Width-metre ? "−1 m" : "Minimum",()=>Resize(smaller),smaller<p.Width);
                 Button(429,381,135,larger==p.Width+metre ? "+1 m" : "Maximum",()=>Resize(larger),larger>p.Width);
                 Row(416,LaneScope(v,p),p.Marked && (!p.Allowed || p.CrewOnly) ? Amber : White);

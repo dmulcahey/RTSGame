@@ -30,7 +30,7 @@ class Dispatch(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
-        self.root = Path(scratch.name)
+        self.root = Path(scratch.name).resolve()
         self.items = {"A": {"provider": "managed"}, "B": {"provider": "native"},
                       "Tools/test_fixture.py": {"provider": "python"}}
 
@@ -293,8 +293,12 @@ class Cases(unittest.TestCase):
             with self.subTest(profile=profile, args=args), \
                     patch.object(checks.isolation, "producer", return_value=nullcontext({})) as producer, \
                     patch.object(checks.isolation, "require_counter_access"), \
+                    patch.object(checks.scenario, "release_source", side_effect=lambda purpose: nullcontext()), \
                     patch.object(checks.scenario, "prepare", side_effect=InterruptedError) as prepare:
-                argv = [profile, "--timeout", "11", *args]
+                # The in-process mock is intentionally not a child process.
+                argv = [profile, "--jobs", "1", "--timeout", "11", *args]
+                if profile == "full":
+                    argv.extend(["--purpose", "official"])
                 with self.assertRaises(InterruptedError):
                     checks.main(argv)
                 producer.assert_called_once_with("checks", checks.PROJECT)
@@ -429,6 +433,25 @@ while not (Path(root) / other).is_file():
         with patch.object(checks.submissions, "width", return_value=3), \
                 patch.object(checks.submissions, "completed", overlap):
             self.assertEqual([job for job, _ in checks.mixed(3, jobs, [], 0)], [jobs[1], jobs[0], jobs[2]])
+
+    def test_official_mixed_failure_drains_started_work_only(self):
+        # Include an unpartitioned check. A failure there or in a provider
+        # must not feed additional gameplay to the dispatcher.
+        provider = checks.Check("guard", [], "light", self.root, self.root, 60, 0)
+        fragment = (*range(7), {"resource": "managed"})
+        cases = [(0, "native"), (1, fragment)]
+        def complete(fn, take, width):
+            self.assertEqual((take(), take()), ("native", provider))
+            first = [(0, dict(status=int(source == 0))), (1, [(provider.name, int(source == 1), None, {}, None)])]
+            yield first[source]
+            self.assertIsNone(take())
+            yield first[1-source]
+        for source in (0, 1):
+            with patch.object(checks.submissions, "width", return_value=2) as width, \
+                    patch.object(checks.submissions, "completed", complete):
+                results = list(checks.mixed(2, [provider], cases, 2, official=True))
+                self.assertCountEqual([key for key, row in results], [0, provider])
+                self.assertEqual(set(width.call_args.args[1:]), {"native", "managed", "light"})
 
     def test_missing_guard_result_blocks_admission(self):
         out = self.root / "missing"
@@ -1022,6 +1045,37 @@ class StageDefaults(unittest.TestCase):
     Keep these cheap in-process controls beside dispatcher tests. Revisit with
     the compiled default set, recording paths or the scheduler contract.
     """
+    def test_release_scope_precedes_admission(self):
+        # A full suite used to start from a bare invocation or an expanded tag.
+        # Keep these scope controls at the entry point when adding launchers.
+        with patch.object(checks.isolation, "producer", side_effect=AssertionError("queued")):
+            for argv in (["full"], ["integration"], ["targeted", "SCALE"],
+                         ["targeted", "NETWORK", "--purpose", "local"],
+                         ["--purpose", "local", "targeted", "SCALE_OPENING", "--purpose", "official"]):
+                with self.subTest(argv=argv), self.assertRaisesRegex(ValueError, "purpose"):
+                    checks.main(argv)
+        with patch.object(checks.isolation, "producer", return_value=nullcontext({})), \
+                patch.object(checks, "_dispatch", return_value=0):
+            for profile in ("integration", "full"):
+                self.assertEqual(checks.main([profile, "--plan"]), 0)
+
+    def test_expanded_local_selection_cannot_start_a_release(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        dll = Path(directory) / "Checks.dll"
+        dll.write_bytes(b"fixture")
+        build = dict(source={}, outputs={}, builds=0)
+        inventory = {"NETWORK": dict(provider="native"), "A": dict(provider="managed")}
+        with patch.object(checks, "inventory", return_value=inventory), \
+                patch.object(checks.isolation, "producer", return_value=nullcontext({})), \
+                patch.object(checks.isolation, "require_counter_access"), \
+                patch.object(checks.affected, "workspace_id", return_value=None), \
+                patch.object(checks.scenario, "prepare", side_effect=lambda **kw: nullcontext((dll, build))), \
+                patch.object(checks.discovery, "suites", return_value=({}, {"network": ["NETWORK"]})), \
+                patch.object(checks, "dispatch", side_effect=AssertionError("queued")):
+            for selectors in (["cap:network"], ["--changed", "Crossing/Assets/Core/Unclassified.cs"]):
+                with self.subTest(selectors=selectors), self.assertRaisesRegex(ValueError, "purpose"):
+                    checks.main(["targeted", *selectors, "--allow-native", "1"])
+
     def test_default_dispatch(self):
         import io
         import os
@@ -1042,11 +1096,15 @@ class StageDefaults(unittest.TestCase):
         stub = tools/"python.sh"
         stub.write_text('#!/bin/bash\nif [[ "$2" == "-c" ]]; then printf "%s" "$3"; fi\n')
         stub.chmod(0o700)
-        script = subprocess.check_output(["/bin/bash", launcher], text=True)
+        script = subprocess.check_output(["/bin/bash", launcher, "--purpose", "official"], text=True)
         self.assertTrue(script)
-        for selector in ("SCALE", "--stage-defaults", "--stage-openings", "--openings"):
-            refused = subprocess.run(["/bin/bash", launcher, selector, "unverified"], capture_output=True)
+        for args in ([], ["SCALE"], ["--stage-defaults"], ["--stage-openings", "old"],
+                     ["--openings", "/absolute"], ["--purpose", "local"], ["--purpose", "typo"],
+                     ["--purpose", "official", "--openings", "relative"],
+                     ["--purpose", "local", "--purpose", "official"]):
+            refused = subprocess.run(["/bin/bash", launcher, *args], capture_output=True)
             self.assertEqual(refused.returncode, 2)
+            self.assertFalse(refused.stdout)
         host = project/"Builds/Host/CrossingServer"
         rules = project/scenario.FIELD_RULES
         caption = project/"Assets/StreamingAssets/Film/dialogue.vtt"
@@ -1056,17 +1114,22 @@ class StageDefaults(unittest.TestCase):
             path.write_text(path.name)
         for key, value in (("PROJECT", project), ("TESTS", project/"Tests"), ("HOST", host)):
             self.enterContext(patch.object(scenario, key, value))
-        plan = [dict(key=key, resource="native" if key in ("NETWORK", "DRILL") else "managed", ticket=str(i)*64)
+        plan = [dict(key=key, suite=key, openings=key == "SCALE",
+                     resource="native" if key in ("NETWORK", "DRILL") else "managed", ticket=str(i)*64)
                 for i, key in enumerate(("SCALE", "DUEL_MANAGED", "NETWORK", "LAYOUT", "DRILL"))]
         source = dict(profile=dict(TargetPath=str(dll)))
         build = dict(source=source, outputs=scenario.siblings(dll))
         self.enterContext(patch.dict(os.environ, CROSSING_RECORD_DIR=str(project/"record"), RIDGE_SEEDS="53"))
         self.enterContext(patch.object(scenario.managed, "require_host"))
+        self.enterContext(patch.object(scenario.managed, "sdk"))
+        self.enterContext(patch.object(scenario.toolchain, "resolve"))
+        self.enterContext(patch.object(scenario, "release_source", side_effect=lambda purpose: nullcontext()))
         self.enterContext(patch.object(scenario, "inputs", return_value=source))
         self.enterContext(patch.object(scenario, "stage_openings", return_value="A"*64))
         self.enterContext(patch.object(scenario.isolation, "producer", return_value=nullcontext({})))
         self.enterContext(patch.object(scenario.isolation, "_inherited", return_value=False))
         self.enterContext(patch.object(scenario.isolation, "require_counter_access"))
+        self.enterContext(patch.object(scenario.isolation, "preflight"))
         self.enterContext(patch.object(scenario.submissions, "width", return_value=3))
 
         def slot(resource, wait, project=None):
@@ -1079,7 +1142,12 @@ class StageDefaults(unittest.TestCase):
         def command(argv, **opts):
             if opts.get("stdout") in (None, subprocess.PIPE):
                 if argv[-1] == "--stage-defaults":
+                    self.assertEqual(argv[2:], ["--purpose", "official", "--stage-defaults"])
+                    self.assertIn("Tools/test_scale.py", preflight)
                     return SimpleNamespace(stdout=json.dumps(plan))
+                preflight.append(argv[-1])
+                if argv[-1] == "Tools/test_scale.py" and fault == "stack":
+                    raise subprocess.CalledProcessError(1, argv)
                 return
             case, env = opts["cwd"], opts["env"]
             self.assertEqual((case/scenario.FIELD_RULES).read_text(), rules.name)
@@ -1089,13 +1157,14 @@ class StageDefaults(unittest.TestCase):
             self.assertEqual(env["RIDGE_SEEDS"], "53")
             self.assertEqual((env["HOME"], env["TMPDIR"]), (str(case), str(case)))
             self.assertEqual(Path(env["CROSSING_RECORD_DIR"]).name, case.name)
-            self.assertEqual(argv[4:], ["A"*64] if openings and case.name == "SCALE" else [])
+            self.assertEqual(argv[2:5], ["--purpose", "official", "--stage-defaults"])
+            self.assertEqual(argv[6:], ["A"*64] if openings and case.name == "SCALE" else [])
             seen.append(case.name)
             failure = fault if case.name == "NETWORK" else None
             if failure == "changed":
                 replace_input(case)
             if failure != "marker":
-                ticket = argv[3] if failure != "wrong" else plan[0]["ticket"]
+                ticket = argv[5] if failure != "wrong" else plan[0]["ticket"]
                 opts["stdout"].write(f"STAGE verified {case.name} {ticket}\n".encode())
             return SimpleNamespace(returncode={"exit": 1, "abort": -signal.SIGABRT,
                                                "killed": -signal.SIGKILL}.get(failure, 0))
@@ -1141,14 +1210,21 @@ class StageDefaults(unittest.TestCase):
         self.enterContext(patch.object(scenario.submissions, "completed", side_effect=submit))
         drained = ("exit", "abort", "marker", "wrong")
         stopped = ("bytes", "sensor", "changed", "killed", "receipt")
-        for openings, fault in [(False, f) for f in (*drained, *stopped, "missing", "duplicate", None)] + [(True, None)]:
-            seen = []
+        for openings, fault in [(False, f) for f in (*drained, *stopped, "missing", "duplicate", "stack", None)] + [(True, None)]:
+            seen, preflight = [], []
             argv = ["-c", "--openings", "/valid"] if openings else ["-c"]
             with self.subTest(openings=openings, fault=fault), patch.object(sys, "argv", argv), \
                     patch.object(scenario, "prepare", return_value=nullcontext((dll, build))) as prepare, \
                     patch("sys.stdout") as output, patch("sys.stderr", new_callable=io.StringIO) as errors:
+                if fault == "stack":
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        exec(script, {})
+                    prepare.assert_not_called()
+                    self.assertEqual(seen, [])
+                    continue
                 with self.assertRaises(SystemExit) if fault else nullcontext() as raised:
                     exec(script, {})
+                self.assertEqual(sum(c.args == ("Stage inputs frozen",) for c in output.write.call_args_list), 1)
                 self.assertEqual(prepare.call_count, int(not openings))
                 if not openings:
                     # Checks preparation shares the same managed queue as

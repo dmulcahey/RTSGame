@@ -21,6 +21,8 @@ namespace Crossing
             Maneuver.Gather or Maneuver.Repair or Maneuver.Escort or Maneuver.Resupply;
         public static bool Producer(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.WorkerProducer);
         public static bool Armed(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.Armed);
+        internal static bool ArmedThreat(bool hostile,RidgeConfig config,Hull kind,int health,int buildTicks) =>
+            hostile && health>0 && buildTicks==0 && config.Damage(kind)>0;
         public static bool Recruit(Hull h) => RidgeDesigns.Roles.Has(h, RidgeDesigns.Role.Recruit);
         public static bool Valid(Maneuver op,int id,int x,int y) => op switch
         {
@@ -64,12 +66,29 @@ namespace Crossing
         // The same seat cut authorizes a worker, a rally or an industrial
         // collector. A dated survey may guide inland work on our own bank.
         // Neither geology nor another participant's starter bay grants it.
-        public static string SupplyReason(DuelView view,int id,bool loaded=false)
+        public static string SupplyReason(DuelView view,int id)
         {
-            if(!view.Player(view.Seat) || !view.KnownSeam(id)) return "Bring this deposit into sight.";
+            if(view.PublicAudience || !view.InPlay(view.Seat) || !view.KnownSeam(id)) return "Bring this deposit into sight.";
             return SupplyReason(view.Layout,view.BankOf(view.Seat),view.HomePad,id,
-                view.Remaining[id],view.Observed(id),loaded);
+                view.Remaining[id],view.Observed(id));
         }
+
+        // Read the actor and the deposit from one immutable seat cut. A
+        // later report (including a new command in the same tick) can
+        // replace either. A preview never holds a work face or ore.
+        public static string WorkerGatherEligibility(DuelView view,Contact worker,int id)
+        {
+            if(view.PublicAudience || !view.InPlay(view.Seat) || worker.Seat!=view.Seat ||
+                worker.Kind!=Hull.Worker || worker.Health<=0 || worker.BuildTicks!=0 ||
+                !ReferenceEquals(view.ReportedContact(worker.Id),worker)) return "Select your worker.";
+            if(!view.KnownSeam(id)) return "Bring this deposit into sight.";
+            return WorkerGatherEligibility(view.Layout,view.BankOf(view.Seat),view.HomePad,id,
+                view.Remaining[id],view.Observed(id),worker.Cargo,worker.AmmoPack);
+        }
+
+        internal static string WorkerGatherEligibility(RidgeMap map,int bank,int pad,int id,int amount,
+            bool observed,int cargo,int ammunition) => ammunition>0 ? "Deliver or return ammunition first." :
+            SupplyReason(map,bank,pad,id,amount,observed,cargo>0);
 
         internal static string SupplyReason(RidgeMap map,int bank,int pad,int id,int amount,bool observed,bool loaded=false)
         {
@@ -161,7 +180,7 @@ namespace Crossing
             bool nearby=false;
             foreach(var enemy in view.Units)
             {
-                if(enemy.Seat==view.Seat || enemy.Health<=0 || enemy.BuildTicks!=0 || !Armed(enemy.Kind)) continue;
+                if(!ArmedThreat(view.Hostile(enemy.Seat),view.Config,enemy.Kind,enemy.Health,enemy.BuildTicks)) continue;
                 if(enemy.FiringAt==u.Id || enemy.FiringAt==ally.Id)
                     return (name+" · enemy aiming","Check fire orders or cover.\nA move order ends Escort.");
                 // The public range is only a proximity cue. It cannot prove
@@ -257,11 +276,15 @@ namespace Crossing
         private bool SeamExhausted(int seat,int node) => remaining[node]==0 &&
             ReportedSeam(seat,node,false,false,out bool measured)==0 && measured;
 
-        private bool SupplyKnown(int seat,int id,bool loaded=false)
+        private bool SupplyKnown(int seat,int id,Unit? worker=null)
         {
-            if((uint)id>=layout.DrySites || !layout.Active(Config,id)) return false;
+            if(!InPlay(seat) || (uint)id>=layout.DrySites || !layout.Active(Config,id)) return false;
             int amount=ReportedSeam(seat,id,layout.FreePlacement && !BothReady,false,out bool observed);
-            return RidgeStanding.SupplyReason(layout,BankOf(seat),homePads[seat],id,amount,observed,loaded).Length==0;
+            return worker==null ?
+                RidgeStanding.SupplyReason(layout,BankOf(seat),homePads[seat],id,amount,observed).Length==0 :
+                worker.Seat==seat && worker.Kind==Hull.Worker && worker.Health>0 && worker.BuildTicks==0 &&
+                RidgeStanding.WorkerGatherEligibility(layout,BankOf(seat),homePads[seat],id,amount,observed,
+                    worker.Cargo,worker.AmmoPack).Length==0;
         }
 
         // Final observation usually left this exact cut for standing orders.
@@ -394,7 +417,7 @@ namespace Crossing
             var held=Standby.NoWork;
             for(int id=0;id<layout.DrySites;id++)
             {
-                if(!SupplyKnown(worker.Seat,id)) continue;
+                if(!SupplyKnown(worker.Seat,id,worker)) continue;
                 var p=layout.Site(id);
                 if(RidgeLayout.IsRare(p.Type)!=rareOre || !RidgeVisible(worker.Seat,p.X,p.Y)) continue;
                 int slot=RidgeLane(worker,id);

@@ -516,7 +516,10 @@ namespace Crossing.Editor
                 Array.Fill(dates,-1);
                 var v=new DuelView { Map=Arena.Ridge,Layout=map,Seat=seat,Tick=9,HomePad=pad,
                     Units=new[]{new Contact { Id=1,Seat=seat,Kind=Hull.Worker,Health=1 },
-                        new Contact { Id=2,Seat=seat,Kind=Hull.Base,Health=1 }} }.WithRoster(roster);
+                        new Contact { Id=2,Seat=seat,Kind=Hull.Base,Health=1 },
+                        new Contact { Id=3,Seat=seat,Kind=Hull.Worker,Health=1,AmmoPack=1 },
+                        new Contact { Id=4,Seat=seat,Kind=Hull.Worker,Health=1,Cargo=1 },
+                        new Contact { Id=5,Seat=seat,Kind=Hull.Skimmer,Health=1 }} }.WithRoster(roster);
                 void Publish() { v.Remaining=amounts; v.SurveyTicks=dates; }
                 var crew=new[]{1};
                 var hq=new[]{2};
@@ -526,6 +529,38 @@ namespace Crossing.Editor
                 Publish();
                 Require(DuelDesk.OpeningAlloy(v)==home && Offer(crew,home).Allowed &&
                     Offer(hq,home).Action==Maneuver.RallyNode,"undisclosed home advice");
+                // Same lawful node, different cargo. Exercise the desk's
+                // count, partial hint, dispatch and per-member queue gate.
+                var blocked=Offer(new[]{3},home);
+                Require(!blocked.Allowed && blocked.Hint.Contains("ammunition") &&
+                    !Offer(new[]{3,2},home).Allowed &&
+                    !RidgeOrders.CanAppend(v,v.ReportedContact(3)!,
+                        new Directive(Maneuver.Gather,3,home,flags:OrderFlags.Append)),
+                    "pack offered Gather or silently changed the HQ rally");
+                var group=new[]{3,5,1,4};
+                var mixed=Offer(group,home);
+                Require(mixed.Action==Maneuver.Gather && mixed.Eligible==2 &&
+                    mixed.Hint.Contains("ammunition") && mixed.Hint.Contains("1 skipped"),
+                    "mixed group hides the ammunition refusal or excludes ore cargo");
+                foreach(var flags in new[]{OrderFlags.None,OrderFlags.Append})
+                {
+                    var sent=new List<int>();
+                    int issued=RidgeOrders.Issue(v,group,mixed.WithIntent(flags),d=>
+                    {
+                        Require(d.Action==Maneuver.Gather && d.X==home && d.Flags==flags &&
+                            RidgeOrders.CanAppend(v,v.ReportedContact(d.Unit)!,d),"gather member or flags");
+                        sent.Add(d.Unit);
+                        return true;
+                    });
+                    Require(issued==2 && sent.Count==2 && sent[0]==1 && sent[1]==4,"gather mixed recipients");
+                }
+                var stale=Offer(crew,home);
+                v.Units=new[]{new Contact { Id=1,Seat=seat,Kind=Hull.Worker,Health=1,AmmoPack=1 },
+                    new Contact { Id=2,Seat=seat,Kind=Hull.Base,Health=1 }};
+                Require(RidgeOrders.Issue(v,crew,stale,_=>throw new InvalidOperationException("Carrier sent"))==0,
+                    "pack gained in same-tick report escaped revalidation");
+                v.Units=new[]{new Contact { Id=1,Seat=seat,Kind=Hull.Worker,Health=1 },
+                    new Contact { Id=2,Seat=seat,Kind=Hull.Base,Health=1 }};
                 int next=-1;
                 for(int i=0;i<map.DrySites;i++)
                 {
@@ -765,8 +800,18 @@ namespace Crossing.Editor
                     var entry=new DuelDesk.OrderFace(hud,cell,"Build","500",RidgeCapacity.Sites,RidgeCapacity.Sites,
                         true,label:role,buildColumn:slot);
                     if(type>100 || width==960) Require(!entry.Grouped,"compact works replaced large type");
-                    if(type==100 && width==1920) Require(entry.Grouped && depot.Grouped,
-                        $"normal works ledger missing in slot {slot}/{count}");
+                    if(type==100 && width==1920)
+                    {
+                        var empty=new DuelDesk.OrderFace(hud,cell,"Build","500",0,RidgeCapacity.Sites,
+                            true,label:role,buildColumn:slot);
+                        var stock=new DuelDesk.OrderFace(hud,cell,"Build","500",RidgeConfig.InitialSites,
+                            RidgeConfig.InitialSites,true,label:role,buildColumn:slot);
+                        Require(entry.Grouped && depot.Grouped && empty.Grouped && stock.Grouped,
+                            $"normal works ledger missing in slot {slot}/{count}");
+                        Require(empty.Limit==entry.Limit && empty.Title==entry.Title && empty.Terms==entry.Terms &&
+                            empty.Emblem==entry.Emblem && empty.Currency==entry.Currency,
+                            $"works ledger moved as sites filled in slot {slot}/{count}");
+                    }
                     if(entry.Grouped)
                     {
                         var bounds=new List<Rect>();

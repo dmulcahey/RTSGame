@@ -268,13 +268,136 @@ class Batches(unittest.TestCase):
         first.write_bytes(b"different")
         self.assertNotEqual(original, scenario.simulation(self.root, False, one))
 
+    def test_official_scope_and_seal_before_preparation(self):
+        # A retry and a recorded regression can each reach an entire suite.
+        # Keep malformed controls and exact sealed-input verification here,
+        # without a compiler, a native helper or a gameplay reservation.
+        import workspace
+        root = self.root / "work"
+        project = root / "Crossing"
+        root.mkdir(mode=0o700)
+        project.mkdir()
+        bundle = self.root / "bundle"
+        bundle.mkdir()
+        (bundle / "managed.json").write_text("{}")
+        (bundle / "case.json").write_text('{"suite":"NETWORK"}')
+        plan = self.root / "commands.json"
+        retry = self.root / "prior.json"
+        out = self.root / "never"
+        calls = [dict(key="innocent", args=["suite", "DUEL_MANAGED"])]
+        runner.save(plan, calls)
+        runner.save(retry, dict(results=[dict(calls[0], status=1)]))
+        with patch.object(scenario, "PROJECT", project), patch.object(scenario, "prepare", side_effect=InterruptedError), \
+                patch.object(scenario.isolation, "producer", return_value=nullcontext({})), \
+                patch.object(scenario.isolation, "require_counter_access"):
+            for args in (["suite", "STANDARD"], ["regress", str(bundle)],
+                         ["regress", "--allow-native", "1", str(bundle)],
+                         ["batch", "--out", str(out), "SCALE_OPENING"],
+                         ["batch", "--out", str(out), "--plan", str(plan)],
+                         ["batch", "--out", str(out), "--retry", str(retry), "--first"],
+                         ["--purpose", "official", "--purpose", "local", "suite", "SCALE"]):
+                with self.subTest(args=args), self.assertRaisesRegex(ValueError, "purpose"):
+                    scenario.main(args)
+                self.assertFalse(out.exists())
+            official = ["--purpose", "official", "suite", "NETWORK"]
+            with self.assertRaisesRegex(ValueError, "sealed"):
+                scenario.main(official)
+            payload = project / "fixture"
+            payload.write_bytes(b"valid")
+            runner.save(root/workspace.SEAL, dict(path=str(root), device=root.stat().st_dev,
+                        inode=root.stat().st_ino, version=1, executables=[], revision="fixture", changes=[],
+                        files=workspace.files(root)))
+            with self.assertRaises(InterruptedError):
+                scenario.main(official)
+            seal = runner.read(root/workspace.SEAL)
+            runner.save(root/workspace.SEAL, dict(seal, changes=[["Crossing/fixture", "old", "new"]]))
+            with self.assertRaisesRegex(ValueError, "unmodified release"):
+                scenario.main(official)
+            runner.save(root/workspace.SEAL, seal)
+            payload.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "Staged input changed"):
+                scenario.main(official)
+            with self.assertRaises(InterruptedError):
+                scenario.main(["suite", "SITING"])
+
+    def test_silent_family_and_omitted_ticket(self):
+        # One Siege branch has no PASS line of its own. The batch runner must
+        # reconcile both tickets and preserve serial history order. No SDK,
+        # jobs or server are required to exercise either loss or reverse return.
+        suite = "DUEL_MANAGED"
+        names = {suite: entry(suite)}
+        opts = Namespace(timeout=1, wait=0, purpose="official")
+        row = dict(key="all", args=["suite", suite], inputs={})
+        jobs = [dict(key=suite + ".RidgeSiege." + outcome, suite=suite, resource="managed",
+                     ticket=letter*64, command=["--suite-jobs", suite], openings=False)
+                for outcome, letter in (("unfinished", "A"), ("finished", "B"))]
+        def run(dll, args, native, timeout, wait, *, env, stdout, fragment, **kwargs):
+            self.assertEqual(kwargs["purpose"], "official")
+            name = fragment["key"]
+            if fragment == jobs[1]:
+                stdout.write(b"PASS siege\n")
+            records = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
+            records.mkdir(parents=True)
+            (records / "round.rcm").write_bytes(name.encode())
+            stdout.write(f"RECORDED {name} 1 verified, 0 staged\n".encode())
+            if mode != "marker" or fragment != jobs[0]:
+                stdout.write(f"STAGE verified {name} {fragment['ticket']}\n".encode())
+            return 0
+        def schedule(cases):
+            for i, case in reversed(cases):
+                result = scenario.submit(case)
+                if mode == "lost" and i == 0:
+                    continue
+                if mode == "swapped":
+                    result["ticket"] = jobs[1-i]["ticket"]
+                yield i, result
+        with patch.object(scenario, "invoke", side_effect=run):
+            for mode in ("lost", "swapped", "marker", "complete"):
+                out = self.root / mode
+                out.mkdir()
+                item = (None, row, out, opts, names, {}, row["args"], jobs)
+                completed = scenario.run_families([(11, item)], schedule)
+                if mode in ("lost", "swapped"):
+                    with self.assertRaisesRegex(ValueError, "Missing|substituted"):
+                        list(completed)
+                    continue
+                (index, result), = completed
+                self.assertEqual(index, 11)
+                self.assertEqual(result["status"], int(mode == "marker"))
+                if mode == "complete":
+                    self.assertEqual(result["pass_lines"], 1)
+                    self.assertEqual(result["simulation"]["count"], 2)
+                    self.assertEqual([x["ticket"] for x in result["tickets"]], [j["ticket"] for j in jobs])
+                    for change in (jobs[1:], jobs[::-1]):
+                        with self.assertRaisesRegex(ValueError, "Missing|Substituted"):
+                            scenario.verify_families(out / "all", change, result)
+
+    def test_family_failure_drains_and_monitor_loss_stops(self):
+        # Exercise the actual pull callback. The second job is already running
+        # when the first fails. An ordinary error cannot discard its evidence.
+        def scheduler(fn, take, width):
+            self.assertEqual((take(), take()), ("one", "two"))
+            yield 0, {"ticket": "a", "status": status}
+            self.assertIsNone(take())
+            yield 1, {"ticket": "b", "status": 0}
+        for status in (1, 134, 124, -9):
+            with self.subTest(status=status), patch.object(scenario.submissions, "completed", scheduler):
+                running = scenario.direct_cases(list(enumerate(("one", "two", "three"))), 2)
+                if status in (1, 134):
+                    self.assertEqual([i for i, _ in running], [0, 1])
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "worker stopped"):
+                        list(running)
+
     def test_only_the_paired_scale_process_uses_the_shared_entry(self):
-        # Exercise the launcher through the subprocess boundary without
+        # Exercise the launcher's ticket and opening-owner choices without
         # admitting a compiler or starting Checks. A retry may lose its owner.
         names = {k: entry(k) for k in ("SCALE_OPENING", "SCALE", "SITING")}
         dll = self.root / "Checks.dll"
         def managed(command, *, stdout, **kwargs):
             stdout.write(b"PASS dispatch\n")
+            if "--suite-jobs" in command:
+                stdout.write(f"STAGE verified {part['key']} {part['ticket']}\n".encode())
             return Namespace(returncode=0)
         pair = ("owner", "all")
         with patch.object(scenario.isolation, "slot", side_effect=lambda *a, **kw: nullcontext({})), \
@@ -282,11 +405,21 @@ class Batches(unittest.TestCase):
             for key, selector, linked in (("owner", "SCALE_OPENING", pair), ("all", "SCALE", pair),
                                            ("retry", "SCALE", None), ("site", "SITING", pair)):
                 args = ["suite", selector]
-                opts = Namespace(opening_pair=linked, timeout=3, wait=5)
+                opts = Namespace(opening_pair=linked, timeout=3, wait=5, purpose="official")
                 item = (dll, dict(key=key, args=args), self.root, opts, names, {}, args)
+                route = ["scenario", *args]
+                if selector == "SCALE":
+                    discovery = [dict(key="SCALE.ScaleOpenings", resource="managed", openings=False, ticket="A"*64)]
+                    if not linked:
+                        discovery.append(dict(key="SCALE.OpeningDeliveries", resource="managed", openings=True, ticket="B"*64))
+                    with patch.object(scenario, "discover_jobs", return_value=discovery):
+                        parts = scenario.suite_jobs([item[1]], dll, names, opts)[key]
+                    part = parts[0]
+                    item = (*item, part)
+                    (self.root / key / "parts").mkdir(parents=True)
+                    route = ["--suite-jobs", "SCALE", *(["--paired"] if linked else []), part["ticket"]]
                 self.assertEqual(scenario.submit(item)["status"], 0)
-                route = ["--paired-scale"] if key == "all" else ["scenario", *args]
-                self.assertEqual(run.call_args.args[0], ["dotnet", dll, *route])
+                self.assertEqual(run.call_args.args[0], ["dotnet", dll, "--purpose", "official", *route])
 
     def test_opening_ownership_and_controls(self):
         # Checks and the batch launcher own this contract. Keep these cheap
@@ -357,6 +490,7 @@ class Batches(unittest.TestCase):
         def seal(*cases, **changes):
             failures = [r["key"] for r in cases if r["status"]]
             data = dict(schema=scenario.BATCH_SCHEMA, source=scenario.fingerprint(source), assembly="dll", target=target,
+                        purpose="official", releaseSource="c"*64,
                         build=scenario.digest(build), requested=len(cases), failures=len(failures),
                         results=list(cases), workload=scenario.workload(cases), complete=True)
             if failures:
@@ -412,6 +546,11 @@ class Batches(unittest.TestCase):
                 patch.object(scenario, "inputs", return_value=current), \
                 patch.object(scenario, "stage_outputs", return_value=outputs) as compiler, \
                 patch.object(scenario.projections, "check", return_value=("catalogue", None)), patch("builtins.print"):
+            for override in (dict(purpose="local"), dict(releaseSource=None)):
+                seal(owner, **override)
+                with self.assertRaisesRegex(ValueError, "official opening"):
+                    scenario.stage_openings(receipt, dll, current)
+            compiler.assert_not_called()
             seal(*paired, openingPair=list(pair))
             self.assertEqual(scenario.stage_openings(receipt, dll, current), control)
             seal(owner)
@@ -606,7 +745,7 @@ class Batches(unittest.TestCase):
         def verify():
             return scenario.invoke(None, self.args, False, wait=9, menu_digest=self.digest)
         for changed, host, extra in ((self.args, True, {}), (self.args, False, dict(project=self.root)),
-                                     (self.args, False, dict(paired_scale=True)), (["suite", "M"], False, {}),
+                                     (self.args, False, dict(fragment={"ticket": "fake"}, purpose="official")), (["suite", "M"], False, {}),
                                      (self.args + ["--fresh-ai", "1"], False, {}),
                                      (self.args + ["--combined-roster", "50000"], False, {})):
             with self.assertRaisesRegex(ValueError, "standalone menu replay"):
@@ -643,7 +782,7 @@ class Batches(unittest.TestCase):
         self.assertEqual(job["result"], 7)
         self.assertEqual(timing, {key: job[key] for key in ("queue_s", "started_s", "ended_s", "run_s")})
         with patch.object(scenario.isolation, "slot", return_value=nullcontext({})) as slot:
-            for plain in (self.args, self.args + ["--fresh-ai", "1"], ["suite", "SCALE_OPENING"]):
+            for plain in (self.args, self.args + ["--fresh-ai", "1"], ["suite", "SITING"]):
                 scenario.invoke(self.dll, plain, False)
                 slot.assert_called_with("native", scenario.submissions.DEFAULT_WAIT, project=None)
             with patch.object(scenario.isolation, "_inherited", return_value=True):

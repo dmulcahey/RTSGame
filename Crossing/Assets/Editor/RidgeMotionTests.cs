@@ -48,31 +48,33 @@ namespace Crossing.Editor
         // Camera owner. Use one public survey, no scene raycast or private
         // contacts. A clear eye on the far slope used to pass the endpoint
         // test even when the subject was hidden by an intervening crest.
+        private const float ReliefStep=RidgeMap.ReliefPitch*.001f/16;
+        private static float ReliefGap(RidgeMap map,Vector3 pivot,Vector3 eye)
+        {
+            // Include the eye and intermediate terrain. A ground-level
+            // pivot may itself touch the surface.
+            int segments=Mathf.Max(1,Mathf.CeilToInt(Vector3.Distance(eye,pivot)/ReliefStep));
+            float gap=float.PositiveInfinity;
+            for(int i=0;i<segments;i++)
+            {
+                var p=Vector3.Lerp(eye,pivot,(float)i/segments);
+                int x=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000);
+                int y=map.MainY-Mathf.RoundToInt(p.z*1000);
+                gap=Mathf.Min(gap,p.y-map.Grade(x,y)*.001f);
+            }
+            return gap;
+        }
+
         private static void VerifyReliefOrbit(RidgeMap map,Vector3 pivot,float range,float pitch,
             float yaw,float ceiling)
         {
-            // Independent sight test on the same public map. Include the
-            // actual eye and intermediate terrain, not just the target.
-            bool Blocked(Vector3 eye)
-            {
-                float step=RidgeMap.ReliefPitch*.001f/16;
-                int segments=Mathf.Max(1,Mathf.CeilToInt(Vector3.Distance(eye,pivot)/step));
-                for(int i=0;i<segments;i++)
-                {
-                    var p=Vector3.Lerp(eye,pivot,(float)i/segments);
-                    int x=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000);
-                    int y=map.MainY-Mathf.RoundToInt(p.z*1000);
-                    if(p.y<=map.Grade(x,y)*.001f) return true;
-                }
-                return false;
-            }
             var raw=pivot+Quaternion.Euler(pitch,yaw,0)*Vector3.back*range;
-            Check(Blocked(raw),"The buried camera control no longer intersects the bank.");
+            Check(ReliefGap(map,pivot,raw)<=0,"The buried camera control no longer intersects the bank.");
             foreach(float distance in new[]{5.9f,35f})
             {
                 float tilt=RidgeCamera.TerrainPitch(map,pivot,distance,pitch,yaw,ceiling,CameraField,WideAspect);
                 var eye=pivot+Quaternion.Euler(tilt,yaw,0)*Vector3.back*distance;
-                Check(!Blocked(eye),"A corrected close or command camera lost its subject behind the bank.");
+                Check(ReliefGap(map,pivot,eye)>0,"A corrected close or command camera lost its subject behind the bank.");
             }
         }
 
@@ -141,22 +143,48 @@ namespace Crossing.Editor
             const int reach=4*RidgeMap.ReliefPitch;
             const float half=reach*.001f;
             float ceiling=RidgeLensFit.PublicHeight(RidgeIndustry.PadHeight,map.Scale,map.HighGround);
-            // Reproduce a dry coastal crest missed between inland grid
-            // samples. Use the same elevated aim as the close bank view on
-            // the public reference survey. No scene props or player state.
-            int east=RidgeLayout.OriginX-258000,south=map.MainY-1078000;
-            var bank=RidgeField.World(east,south,map.Station);
-            bank.y=map.Grade(east,south)*.001f+.69f;
+            // Find both a grazing bank and a steep bank on the public
+            // survey. Use only the terrain and projected rays to choose
+            // them. A changed coastline can turn one into the other.
             const float closeRange=5.9f,requested=28,towards=-40;
-            VerifyReliefOrbit(map,bank,closeRange,requested,towards,ceiling);
-            // On this grazing bank the original centre direction should
-            // still fit in the frame. A vertical fallback can pass the
-            // centre ray check while needlessly losing the player's view.
-            float corrected=RidgeCamera.TerrainPitch(map,bank,closeRange,requested,towards,ceiling,CameraField,WideAspect);
-            Check(corrected>requested && corrected<requested+CameraField*.5f,
-                "The bank needs a local lift without losing the requested direction.");
-            Check(RidgeCamera.TerrainPitch(map,bank,closeRange,requested,towards+180,ceiling,CameraField,WideAspect)==requested,
-                "A clear reverse view inherited the bank correction.");
+            const float limit=requested+CameraField*.5f;
+            float BankGap(Vector3 pivot,float angle,float bearing,bool shoulders)
+            {
+                var rotation=Quaternion.Euler(angle,bearing,0);
+                var eye=pivot+rotation*Vector3.back*closeRange;
+                float gap=ReliefGap(map,pivot,eye);
+                if(!shoulders || gap<=0) return gap;
+                float rim=.5f*Mathf.Tan(.5f*CameraField*Mathf.Deg2Rad);
+                for(int side=-1;side<=1;side++)
+                {
+                    var corner=eye+rotation*new Vector3(side*rim*WideAspect,-rim,1)*(closeRange*.5f);
+                    gap=Mathf.Min(gap,ReliefGap(map,eye,corner));
+                }
+                return gap;
+            }
+            bool grazing=false,steep=false;
+            for(int y=map.ShelfTop-reach;y>=map.Coast.BaseY && !(grazing && steep);y-=RidgeMap.ReliefPitch)
+            for(int x=RidgeLayout.OriginX-map.LandMargin+reach;x<RidgeLayout.OriginX+map.LandMargin-reach;
+                x+=RidgeMap.ReliefPitch)
+            {
+                if(map.Coast.Wet(x,y)) continue;
+                var bank=RidgeField.World(x,y,map.Station);
+                bank.y=map.Grade(x,y)*.001f+.69f;
+                if(BankGap(bank,requested,towards,false)>-ReliefStep ||
+                    BankGap(bank,requested,towards+180,true)<ReliefStep) continue;
+                bool local=BankGap(bank,requested+CameraField*.25f,towards,true)>=ReliefStep;
+                if(local ? grazing : steep || BankGap(bank,limit,towards,false)>-ReliefStep) continue;
+                VerifyReliefOrbit(map,bank,closeRange,requested,towards,ceiling);
+                float Tilt(float yaw)=>RidgeCamera.TerrainPitch(map,bank,closeRange,requested,yaw,ceiling,CameraField,WideAspect);
+                float corrected=Tilt(towards);
+                Check(local ? corrected>requested && corrected<limit : corrected>limit && corrected<90,
+                    $"Bank at {x},{y} needs a {(local ? "local" : "steep")} lift, got {corrected} degrees.");
+                Check(Tilt(towards+180)==requested && Tilt(towards)==corrected,
+                    "Reversing or returning to the bank changed the requested direction.");
+                if(local) grazing=true; else steep=true;
+                if(grazing && steep) break;
+            }
+            Check(grazing && steep,"The survey must exercise both a grazing and a steep coastal obstruction.");
             bool crest=false,close=false,woods=false,opening=false,fold=false,belt=false;
             for(int y=map.MainY;y>map.ShelfTop;y-=reach)
             for(int x=RidgeLayout.OriginX-map.LandMargin+reach;x<RidgeLayout.OriginX+map.LandMargin-reach;
@@ -1325,16 +1353,17 @@ namespace Crossing.Editor
             finally { Object.DestroyImmediate(owner); }
         }
 
-        // Staged reports reproduce the east Patrol's recorded +50 mm step.
+        // Stage a walker with a +50 mm step. Scouts steer from their path.
+        // A Guard instead presents the reported chassis axis, even in reverse.
         // A cut must not invent a half-turn, borrow a hidden stride or snap a real turn.
         private static void MarchSeekUsesTheReportedStep()
         {
             const int east=1, step=50;
             var valley=Empty<ValleyScene>();
             using var motion=new RidgeMotion();
-            Contact Patrol(int x=0,int dx=step,int dy=0,Work state=Work.Move)
+            Contact Scout(int x=0,int dx=step,int dy=0,Work state=Work.Move)
             {
-                var actor=Actor(x,east,Hull.Patrol);
+                var actor=Actor(x,east,Hull.Scout);
                 actor.State=state;
                 actor.FaceX=dx;
                 actor.FaceY=dy;
@@ -1349,25 +1378,49 @@ namespace Crossing.Editor
             bool Faces(float degrees) => Mathf.Approximately(motion[1].Heading,degrees) &&
                 Mathf.Approximately(motion[1].Facing,degrees);
 
-            Sample(Tick,Patrol());
+            Sample(Tick,Scout());
             Check(Faces(90) && motion[1].Travel==0,"March seek started at the bank default or inherited a stride.");
-            Sample(Tick+1,Patrol(step));
-            Check(Faces(90) && motion[1].Travel>0,"First forward step spun a marching Patrol.");
-            Sample(Tick+2,Patrol(0,-step));
+            Sample(Tick+1,Scout(step));
+            Check(Faces(90) && motion[1].Travel>0,"First forward step spun a marching Scout.");
+            Sample(Tick+2,Scout(0,-step));
             Check(Mathf.Approximately(motion[1].Facing,-90) && !Faces(-90),"A real reversal skipped turning.");
             Sample(Tick+3,null);
-            Check(!motion.Visible(1),"An absent Patrol kept its track.");
-            Sample(Tick+4,Patrol(dx:0));
+            Check(!motion.Visible(1),"An absent Scout kept its track.");
+            Sample(Tick+4,Scout(dx:0));
             Check(Faces(-90) && motion[1].Travel==0,"Missing face reused the hidden heading.");
-            Sample(Tick,Patrol(dx:0,dy:-step));
+            Sample(Tick,Scout(dx:0,dy:-step));
             Check(Faces(0),"A rewind lost the map-to-world bearing.");
-            Sample(Tick-1,Patrol(state:Work.Idle));
+            Sample(Tick-1,Scout(state:Work.Idle));
             Check(Faces(-90),"A stationary cut used a stale march.");
-            Sample(0,Patrol());
+            Sample(0,Scout());
             Check(Faces(-90),"Deployment adopted a march bearing.");
             // Invalid control: a foreign contact must not authorize a private move.
-            Sample(Tick,Patrol(),viewer:0);
+            Sample(Tick,Scout(),viewer:0);
             Check(Faces(-90),"An unreported order supplied the initial bearing.");
+
+            // Keep the original Patrol case. Its hull is independent of motion,
+            // order and gun aim. Interpolation must reach the sampled bearing
+            // at the committed tick without introducing a second damped turn.
+            Contact Guard(int x,int dx)
+            {
+                var actor=Actor(x,east,Hull.Patrol);
+                actor.State=Work.Move;
+                actor.FaceX=dx;
+                actor.FaceY=0;
+                return actor;
+            }
+            bool HullFaces(float degrees) => Mathf.Abs(Mathf.DeltaAngle(motion[1].Heading,degrees))<.01f &&
+                Mathf.Abs(Mathf.DeltaAngle(motion[1].Facing,degrees))<.01f;
+            Sample(Tick,Guard(0,step));
+            Check(HullFaces(90) && motion[1].Travel==0,"A Guard inherited its predecessor's heading or stride.");
+            Sample(Tick+1,Guard(step,step));
+            Check(HullFaces(90) && motion[1].Travel>0,"First forward step spun a marching Guard.");
+            Sample(Tick+2,Guard(0,-step));
+            Check(HullFaces(-90),"A committed Guard reversal lagged its reported armor.");
+            Sample(Tick+3,Guard(step,-step));
+            Check(HullFaces(-90),"Backing up turned the Guard away from its reported armor.");
+            Sample(Tick+4,Guard(step,step));
+            Check(HullFaces(90),"A stationary Guard ignored a reported hull turn.");
         }
 
         private static void ReassignedAndRevealedWalkersLoseTheirStride(int owner,Hull kind,long sighting,bool gap)

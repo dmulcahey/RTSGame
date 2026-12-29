@@ -1,45 +1,153 @@
 #!/bin/bash
 set -euo pipefail
-if [[ $# -gt 0 && ( $# != 2 || "${1:-}" != --openings || "${2:-}" != /* ) ]]; then
-  echo 'Usage: Tools/build.sh [--openings /absolute/path/to/suites/receipt.json]'
-  echo 'Build, check and sign Stage. Verified private packages include the offscreen lifecycle test.'
-  [[ "$#" == 1 && ( "$1" == -h || "$1" == --help ) ]] && exit 0
+
+usage() {
+  echo 'Usage: Tools/build.sh [--purpose local]'
+  echo '       Tools/build.sh --purpose official [--openings /absolute/path/to/suites/receipt.json]'
+  echo 'From a sealed workspace, build and verify signed Stage, lifecycle and fresh Watch.'
+  echo 'Only explicit --purpose official includes release suites and accepts --openings.'
+}
+if [[ $# == 1 && ( "$1" == --help || "$1" == -h ) ]]; then usage; exit 0; fi
+purpose=local
+if [[ ${1:-} == --purpose && ( ${2:-} == local || ${2:-} == official ) ]]; then
+  purpose=$2
+  shift 2
+fi
+if [[ $# != 0 && ( $purpose != official || $# != 2 || ${1:-} != --openings || ${2:-} != /* ) ]]; then
+  usage >&2
   exit 2
 fi
-cd "$(dirname "$0")/.."
-./Tools/python.sh -B Tools/workspace.py check-stage-library >/dev/null
-# A Stage build always needs the Editor. Reject missing ownership access
-# before queuing the host build or creating a staging destination.
-./Tools/python.sh -B ../benchmark/isolation.py preflight editor
-./Tools/python.sh -B Tools/toolchain.py editor >/dev/null
-# Serialize this build destination while each stage queues independently.
-# Exec into the pinned interpreter so interruption always releases the guard.
-exec ./Tools/python.sh -B - "$@" <<'PY'
+cd -P "$(dirname "$0")/.."
+[[ -f ../.crossing-source.json ]] || { echo 'Stage requires a sealed source workspace.' >&2; exit 2; }
+
+exec ./Tools/python.sh -B - "$purpose" "$@" <<'PY'
+from contextlib import contextmanager, ExitStack
 import fcntl
+import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
+import time
 
-for folder in ('Logs', 'Builds/Stage', 'Builds/Tools'):
-    Path(folder).mkdir(parents=True, exist_ok=True)
-with open('Builds/Tools/stage.lock', 'a') as lock:
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        sys.exit("Another Stage build is using this project")
-    script = """set -euo pipefail
-./Tools/host.sh >Logs/server-build.log
-./Tools/check.sh "$@" | tee Logs/checks.log
-./Tools/editor.sh build
-if [[ "${CROSSING_VERIFY_PACKAGE:-0}" == 1 || -f ../.crossing-source.json ]]; then
-  proof="$(mktemp -d /private/tmp/crossing-stage-proof.XXXXXXXX)"
-  echo "Stage evidence $proof"
-  CROSSING_VERIFY_PACKAGE=1 ./Tools/python.sh ../benchmark/isolation.py --resource light --wait 600 ./Tools/sign.sh | tee "$proof/sign.log"
-  ./Tools/python.sh -B Tools/stage_smoke.py --build-log "$proof/sign.log" --out "$proof/smoke"
-else
-  ./Tools/python.sh ../benchmark/isolation.py --resource light --wait 600 ./Tools/sign.sh
-fi
-"""
-    os.set_inheritable(lock.fileno(), True)
-    os.execl('/bin/bash', 'bash', '-c', script, 'stage', *sys.argv[1:])
+sys.path[:0] = ["Tools", "../benchmark"]
+import isolation
+import workspace
+
+project = Path.cwd()
+root = project.parent
+purpose, *openings = sys.argv[1:]
+python = ["./Tools/python.sh", "-B"]
+started = time.monotonic()
+
+
+def verify_import(seal, source, proof):
+    changes = workspace.verify_stage_import(root, seal, source)
+    print("Stage import writes", json.dumps(changes, sort_keys=True), flush=True)
+    (proof/"after-inputs.json").write_text(json.dumps(changes, sort_keys=True))
+
+
+@contextmanager
+def guard(name):
+    path = workspace.input_path(project, "Builds/Tools/" + name)
+    with path.open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            sys.exit(f"Another Stage build is using this project ({name})")
+        yield
+
+
+def compile_player(log):
+    editor = ["./Tools/editor.sh", "build"]
+    if purpose == "local":
+        isolation.command(editor, check=True)
+        return
+    # Only overlap the mutable Editor import with fully frozen official jobs.
+    # Keep draining the other branch on an ordinary failure. The launchers
+    # own scheduler admission, child groups and monitor stops.
+    command = ["./Tools/check.sh", "--purpose", "official", *openings]
+    with isolation.process(command, stdout=subprocess.PIPE) as checks, ExitStack() as stack:
+        build = None
+        for line in checks.stdout:
+            log.write(line)
+            sys.stdout.buffer.write(line)
+            sys.stdout.flush()
+            if line == b"Stage inputs frozen\n":
+                workspace.require(build is None, "Duplicate frozen Stage inputs")
+                build = stack.enter_context(isolation.process(editor))
+        status = checks.wait()
+        editor_status = build.wait() if build is not None else None
+        if status:
+            raise subprocess.CalledProcessError(status, command)
+        workspace.require(build is not None, "Missing frozen Stage inputs")
+        if editor_status:
+            raise subprocess.CalledProcessError(editor_status, editor)
+
+
+def build(seal):
+    if purpose == "official":
+        workspace.require(not seal["changes"], "Expected unmodified release inputs")
+    workspace.require_stage_library(project)
+    if openings:
+        receipt = Path(openings[1])
+        workspace.require(receipt.is_file() and receipt.resolve() == receipt, "Missing or linked opening receipt")
+    isolation.preflight("editor")
+    isolation.require_counter_access("editor")
+    workspace.verify(root, seal)
+    source = workspace.sha(root / workspace.SEAL)
+    for name in ("Builds/Tools", "Builds/Stage", "Logs"):
+        folder = project / name
+        workspace.require(folder.resolve() == folder, f"Unexpected Stage directory {name}")
+        folder.mkdir(parents=True, exist_ok=True)
+
+    # Each sealed project has just one mutable Library, host and player.
+    # Do not hold the signing lock while compiling, dispatching or playing.
+    with guard("stage-workspace.lock"):
+        with guard("stage.lock"):
+            pass  # Reject a busy destination before building anything.
+        with workspace.input_path(project, "Logs/checks.log").open("wb", buffering=0) as log:
+            with isolation.slot("light", wait=600, project=project):
+                for command in (
+                    [*python, "Tools/test_scale.py", "RosterStorage.test_roster_size_never_sets_thread_stack_size"],
+                    [*python, "Tools/checks.py", "_unit", "Tools/test_stage_smoke.py"],
+                    [*python, "Tools/toolchain.py", "editor"],
+                    [*python, "Tools/toolchain.py", "sign"],
+                ):
+                    isolation.command(command, stdout=log, check=True)
+            isolation.command(["./Tools/check.sh", "preflight", "--target", "checks"], stdout=log, check=True)
+            print(f"Stage {purpose} preflight passed in {time.monotonic()-started:.1f}s, seal {source}", flush=True)
+            with workspace.input_path(project, "Logs/server-build.log").open("wb") as host:
+                isolation.command(["./Tools/host.sh"], stdout=host, check=True)
+            helper = workspace.sha(workspace.input_path(project, "Builds/Host/CrossingServer"))
+            compile_player(log)
+
+        proof = Path(tempfile.mkdtemp(prefix="crossing-stage-proof.", dir="/private/tmp"))
+        print("Stage evidence", proof, flush=True)
+        sign = proof / "sign.log"
+        with isolation.slot("light", wait=600, project=project):
+            verify_import(seal, source, proof)
+            workspace.require(workspace.sha(workspace.input_path(project, "Builds/Host/CrossingServer")) == helper,
+                              "Changed native helper before signing")
+            with guard("stage.lock"), sign.open("xb") as stream:
+                isolation.command(["./Tools/sign.sh"], env=dict(os.environ, CROSSING_VERIFY_PACKAGE="1"),
+                                  stdout=stream, check=True)
+        print(sign.read_text(), end="", flush=True)
+        print(f"Stage signed in {time.monotonic()-started:.1f}s", flush=True)
+        smoke = [*python, "Tools/stage_smoke.py", "--build-log", sign]
+        isolation.command([*smoke, "--out", proof/"smoke"], check=True)
+        isolation.command([*smoke, "--menu", "--out", proof/"menu"], check=True)
+        print(f"Stage {purpose} build verified in {time.monotonic()-started:.1f}s", flush=True)
+
+
+os.umask(0o077)
+try:
+    with isolation.producer("stage-build", root), workspace.lease(root, None, read_only=True) as seal:
+        build(seal)
+except subprocess.CalledProcessError as exc:
+    print(f"Stage failed: {exc}", file=sys.stderr)
+    sys.exit(exc.returncode if exc.returncode > 0 else 128-exc.returncode)
+except (OSError, ValueError, KeyError, RuntimeError) as exc:
+    sys.exit(f"Stage failed: {exc}")
 PY

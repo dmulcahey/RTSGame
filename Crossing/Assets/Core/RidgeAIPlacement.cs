@@ -1328,29 +1328,14 @@ namespace Crossing
                 private readonly Dictionary<(Hull,int,int),(bool Occupied,int Reserved)> slots=new();
                 private readonly List<(Hull Kind,int X,int Y)> claims=new();
                 private readonly Dictionary<int,List<Contact>> nearby=new();
-                private readonly int clearance;
+                internal readonly int Clearance;
 
-                internal GuardBerths(DuelView view,bool priorSurvey,Columns? scratch)
+                internal GuardBerths(DuelView view,bool priorSurvey)
                 {
                     this.view=view;
                     this.priorSurvey=priorSurvey;
                     projects=RidgeSiting.PlannedSites(view);
-                    var scale=view.Layout.Scale;
-                    if(scratch!=null && ReferenceEquals(scratch.BerthGap.Scale,scale))
-                    {
-                        clearance=scratch.BerthGap.Gap;
-                        return;
-                    }
-                    // As in lane reservations, bound mixed pairs using
-                    // the current game's spacing table.
-                    for(Hull a=0;a<=RidgeDesigns.Last;a++)
-                    {
-                        if(!RidgeStats.Mobile(a) || RidgeStats.Marine(a)) continue;
-                        for(Hull b=0;b<=a;b++)
-                            if(RidgeStats.Mobile(b) && !RidgeStats.Marine(b))
-                                clearance=Math.Max(clearance,scale.Gap(a,b));
-                    }
-                    if(scratch!=null) scratch.BerthGap=(scale,clearance);
+                    Clearance=view.Layout.Scale.MaximumLandGap;
                 }
 
                 private bool Overlaps(Hull kind,(int X,int Y) p,Hull other,int x,int y) =>
@@ -1370,7 +1355,7 @@ namespace Crossing
                         var p=site.Muster(i);
                         radius=Math.Max(radius,Math.Max(Math.Abs((long)p.X-x),Math.Abs((long)p.Y-y)));
                     }
-                    long bound=radius+clearance;
+                    long bound=radius+Clearance;
                     bool Near(int px,int py) => Math.Abs((long)px-x)<bound && Math.Abs((long)py-y)<bound;
                     foreach(var c in view.Units)
                     {

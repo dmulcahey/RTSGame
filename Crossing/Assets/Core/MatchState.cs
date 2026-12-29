@@ -402,7 +402,8 @@ namespace Crossing
             io.Field(ref RidgeWillStep);
             io.Field(ref searches);
             io.Fixed(plans); io.Fixed(homePads); io.Fixed(nextId); io.Fixed(lastJobId);
-            if(!Participants.Paired) MatchStream.Check(nextId[0]>0,"Invalid actor sequence.");
+            for(int i=0;i<nextId.Length;i++)
+                MatchStream.Check(nextId[i]>0 && (nextId[i]-1)%nextId.Length==i,"Invalid actor sequence.");
             for(int seat=0;seat<SeatCount;++seat)
             {
                 MatchStream.Check(layout.AcceptsHome(BankOf(seat),homePads[seat],Participants.Paired),
@@ -464,18 +465,12 @@ namespace Crossing
             for (int seat = 0; seat < SeatCount; ++seat)
             {
                 var view = layers.Transfer(reports[seat],observed:true);
-                // A remembered shape can outlive its actor or a relocation.
-                // Check the extra rows even when the combined layer fits.
-                if (view!=null && view.Structures.Length>RidgeCapacity.Remembered)
-                {
-                    int stale=0;
+                // Settlement and capture never recycle an actor's ID.
+                // Validate against the creator stream, not today's roster:
+                // an unresolved memory can legally outlive its subject.
+                if (view!=null)
                     foreach (var site in view.Structures)
-                    {
-                        var u=Find(site.Id);
-                        if (u!=null && u.Health>0 && !RidgeStats.Mobile(u.Kind) && SiteOf(u).SameOccupancy(site)) continue;
-                        MatchStream.Check(++stale<=RidgeCapacity.Remembered,"Too many saved building memories.");
-                    }
-                }
+                        MatchStream.Check(RidgeCapacity.Issued(site.Id,nextId),"Unissued saved building identity.");
                 if (io.Reading)
                 {
                     reports[seat] = view;
@@ -581,7 +576,7 @@ namespace Crossing
 
         private bool ValidBraceEvent(in BattleEvent item,BattleHistory queue)
         {
-            bool Issued(int id) => id>0 && id<nextId[(id-1)%nextId.Length];
+            bool Issued(int id) => RidgeCapacity.Issued(id,nextId);
             if(!Issued(item.Target) || item.IsRepair && !Issued(item.Source)) return false;
             var patient=Find(item.Target);
             var provider=item.IsRepair ? Find(item.Source) : null;

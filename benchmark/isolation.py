@@ -76,7 +76,7 @@ PLAYER_SAMPLE_SEC = .1
 # pages and the Darwin footprint. Only the scheduler rounds up to MiB.
 PLAYER_STOP_BYTES = 16_000_000_000
 PLAYER_MIB = (PLAYER_STOP_BYTES + MIB - 1) // MIB
-# A supervised game reserves its full stop before launch. Leave a further
+# A game reserves its full stop before launch. Leave a further
 # 15% of physical RAM for the host. This is separate from the limit on the
 # sum of scheduler reservations and the live Darwin pressure stops.
 PLAYER_HOST_RESERVE_PCT = 15
@@ -565,18 +565,20 @@ def _admit(state, job, lease, receipt):
         reason = _pressure(data, resource, active)
         if reason:
             return reason
-        if job.get('landscape') and not _landscape_room(data, hardware()):
-            return 'landscape headroom'
+        game_slot = resource in ('player', 'gpu') and job['cost'][1] == PLAYER_MIB
+        room_reason = 'landscape headroom' if job.get('landscape') else 'player headroom'
+        if game_slot and not _player_room(data, hardware()):
+            return room_reason
         if sum(item['resource'] == resource for item in active) >= limit:
             return CLASS_LIMIT
         if not _fit(active, prior, job['cost'], hardware(), reduction):
             return 'aggregate CPU, memory or GPU budget'
-        if job.get('landscape'):
+        if game_slot:
             # The queue shares a one-second reading. Catch a lost opening
             # before taking the GPU lease, on the original queue deadline.
             latest = sample(None)
-            if not _landscape_room(latest, hardware(), fresh=True):
-                return 'landscape headroom'
+            if not _player_room(latest, hardware(), fresh=True):
+                return room_reason
             receipt['pressure'].update((k, latest[k]) for k in ('used_mib', 'memory_free_pct'))
     # Keep measurement exclusion backed by a real descriptor even if a
     # launcher exits abruptly. The registry orders jobs inside a trial.
@@ -1056,14 +1058,14 @@ def _retire_process(child, guard):
                     os.waitpid(sentinel, 0)
 
 
-def _landscape_room(data, host, *, fresh=False):
+def _player_room(data, host, *, fresh=False):
     used = data.get('used_mib')
     available = data.get('memory_free_pct')
     if not (data.get('degraded') is False and data.get('pressure_level') == 1
             and type(available) in (int, float) and MIN_AVAILABLE_PCT < available <= 100
             and type(used) in (int, float) and 0 < used <= host['memory_mib']):
         if fresh:
-            raise RuntimeError('Unsafe or unavailable landscape memory counters')
+            raise RuntimeError('Unsafe or unavailable player memory counters')
         return False
     limit_mib = host['memory_mib'] * (100 - PLAYER_HOST_RESERVE_PCT) // 100
     return used + PLAYER_MIB <= limit_mib
@@ -1121,14 +1123,29 @@ def _desk_limit(job, regular, environment, *, launch=None):
     return _landscape_limit(job)
 
 
+def _game_executable(executable):
+    return Path(executable).name == 'The Crossing'
+
+
+def _ordinary_game_lease(job):
+    # An exclusive measurement drains the host rather than sharing a
+    # functional slot. Never treat a dedicated preview as a generic lease.
+    if job.get('active') and not job.get('landscape'):
+        if job.get('resource') == 'measure' and not job.get('trial'):
+            return
+        if job.get('resource') in ('player', 'gpu') and job.get('cost', [])[1:2] == [PLAYER_MIB]:
+            return
+    raise RuntimeError('Missing game memory reservation')
+
+
 def _player_limit(argv, *, declared=False):
     # Watch, scale sessions and signed menus execute the game directly.
     # Declared non-game tool probes can impose a smaller local budget.
-    game = Path(argv[0]).parts[-3:] == ('Contents', 'MacOS', 'The Crossing')
+    game = _game_executable(argv[0])
     if not (game or declared):
         return None
     reading = player_memory(os.getpid())
-    if reading['pressure'] != 1 or reading['available_pct'] <= MIN_AVAILABLE_PCT:
+    if reading['pressure'] != 1 or not MIN_AVAILABLE_PCT < reading['available_pct'] <= 100:
         raise RuntimeError('Player memory pressure before launch')
     physical = hardware()['memory_mib'] * MIB
     if not game and COST['player'][1] < PLAYER_MIB:
@@ -1197,7 +1214,7 @@ def _player_guard(child, limit, trace=None):
                     record(r)
                 if max(r['footprint'], r['resident']) >= limit:
                     raise RuntimeError('player exceeded its memory reservation')
-                if r['pressure'] != 1 or r['available_pct'] <= MIN_AVAILABLE_PCT:
+                if r['pressure'] != 1 or not MIN_AVAILABLE_PCT < r['available_pct'] <= 100:
                     raise RuntimeError('host memory pressure during player run')
                 # Darwin can publish the exit or clear the ledgers before waitpid
                 # observes it. Only the owned child's exit ends monitoring.
@@ -1246,6 +1263,8 @@ def _player_guard(child, limit, trace=None):
             writer.join()
         stats['elapsed_s'] = round(time.monotonic() - began, 3)
         stats['coverage'] = 'sampled' if stats['samples'] else 'no-valid-samples'
+        if not stats['samples'] and child.returncode == 0:
+            stats.setdefault('failure', 'no live memory sample')
         print('MERIDIAN_PLAYER_MEMORY ' + json.dumps(stats, separators=(',', ':')),
               file=sys.stderr, flush=True)
         if 'failure' in stats:
@@ -1272,18 +1291,24 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
         else:
             raise SystemExit(128 + signum)
 
+    game = _game_executable(argv[0]) or (declared_player and COST['player'][1] == PLAYER_MIB)
+    if (game and options.get('shell') or options.get('executable') is not None and
+            (game or _game_executable(options['executable']))):
+        raise ValueError('Launch the game executable directly')
     limit = _player_limit(argv, declared=declared_player)
     if memory_trace is not None and limit is None:
         raise ValueError('Expected a monitored player for the memory trace')
-    environment = options.get("env") or {}
+    environment = options.get("env")
+    if environment is None:
+        environment = os.environ if limit is not None else {}
     desk = environment.get("CROSSING_WATCH_LIVE_DESK")
-    if desk is None and ("CROSSING_WATCH_FRESH_MENU" in environment or
-                         limit is not None and _inherited() and "fresh_menu" in _authenticate()):
+    supervised = desk is not None or 'CROSSING_WATCH_LANDSCAPE' in environment
+    if supervised and (limit is None or memory_trace is None):
+        raise ValueError("A supervised preview must use the monitored Watch player")
+    job = _authenticate() if game or supervised or limit is not None and _inherited() else {}
+    if desk is None and ("CROSSING_WATCH_FRESH_MENU" in environment or "fresh_menu" in job):
         raise RuntimeError("Missing fresh menu desk")
-    if desk is not None or 'CROSSING_WATCH_LANDSCAPE' in environment:
-        if limit is None or memory_trace is None:
-            raise ValueError("A supervised preview must use the monitored Watch player")
-        job = _authenticate()
+    if supervised:
         queue = environment.get("CROSSING_WATCH_RIVER_QUEUE")
         if desk is not None:
             if (desk != "1" or "CROSSING_WATCH_LANDSCAPE" in environment or queue is not None
@@ -1298,15 +1323,22 @@ def process(argv, *, declared_player=False, memory_trace=None, **options):
             limit = _landscape_limit(job)
         else:
             raise RuntimeError("Invalid river queue control")
-        if not _landscape_room(sample(None), hardware(), fresh=True):
+        if not _player_room(sample(None), hardware(), fresh=True):
             # A healthy usage reading alone can cross the budget during
             # handoff. Revalidate once without sleeping under the lease.
             # Exclusive measurements never retry a prelaunch refusal.
             if job.get('landscape'):
                 owner = _authenticate()
                 limit = _desk_limit(owner, limit, environment, launch=launch) if desk is not None else _landscape_limit(owner)
-            if not job.get('landscape') or not _landscape_room(sample(None), hardware(), fresh=True):
+            if not job.get('landscape') or not _player_room(sample(None), hardware(), fresh=True):
                 raise RuntimeError('Insufficient landscape memory headroom before launch')
+    elif game:
+        # Stage, ordinary Watch, Atlas and measurements all run the game.
+        # Recheck the held lease (including a lease inherited from a wrapper)
+        # and current host usage after preparation, before creating the child.
+        _ordinary_game_lease(job)
+        if not _player_room(sample(None), hardware(), fresh=True):
+            raise RuntimeError('Insufficient player memory headroom before launch')
     child = subprocess.Popen(argv, start_new_session=True, **options)
     guard = None
     try:
@@ -1471,7 +1503,8 @@ def main(argv):
     if argv[:1] == ['owned-player'] and len(argv) >= 2:
         # Atlas launches here *inside* the existing mesh wrapper after it
         # switches to the private HOME. Watch the player, never env or bash.
-        owned('player', Path.cwd())
+        if owned(project=Path.cwd()) not in ('player', 'gpu', 'measure'):
+            raise SystemExit('Incompatible player lease')
         result = command(argv[1:], declared_player=True)
         return result.returncode if result.returncode >= 0 else 128 - result.returncode
     if argv[:1] == ['preflight'] and len(argv) == 2 and argv[1] in (*INITIAL, *EXCLUSIVE):

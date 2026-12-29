@@ -1,62 +1,68 @@
 ---
 name: crossing-release
-description: Build or verify The Crossing’s Revision 1 Mac player, perform an authorized development installation, or qualify a commissioned release and its recovery.
+description: Build or verify The Crossing’s signed Revision 1 Mac player, perform a separately authorized local installation, or qualify a commissioned official release. Use mesh intake for private visual previews.
 ---
 
 # Build and verify the Mac player
 
-Start at the original Git root. Check `git status -sb`, `git rev-parse HEAD` and the requested inputs. Resolve [pinned tools](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation) for this operation. Reuse matching build and test receipts while their dependencies still agree. Apply [player memory safety](../../../Crossing/Tools/Scheduling.md#player-memory-safety) to every player launch. Keep personal saves, installed games and active sessions intact.
+Start at the original Git root. Check `git status -sb`, `git rev-parse HEAD`, the requested inputs and authority. Resolve [pinned tools](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Use hands-off, offscreen checks with [player memory safety](../../../Crossing/Tools/Scheduling.md#player-memory-safety) on every launch. Protect personal saves, active sessions and the installed game. Foreground testing needs its own permission.
 
 | Request | Scope |
 | --- | --- |
-| Private landscape preview | Follow [mesh intake](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) and use offscreen development views. Skip Stage for preview selection. |
-| Integrated landscape winner | Pair the [fresh menu check](#check-the-live-menu) with [both HUD perspectives](../crossing-playtest/SKILL.md#choose-the-evidence). Leave the installed game alone. |
-| Ordinary Mac build | Build and inspect the signed Stage player. Leave the installed game alone. |
-| Authorized development installation | Verify the candidate and exact target, replace only that application and verify the installed bytes. |
-| Commissioned release | Follow [release qualification](references/qualification.md) for source, package, helper, reader, recovery and delivery checks. Publication requires explicit authority. |
-| Diagnostic capture | Use [offscreen Watch](../../../Crossing/Tools/Watch.md) in a separate copy. Never install or distribute diagnostic players or overlays. |
+| Private landscape preview | Use [mesh intake](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first) and development views. Keep [diagnostic Watch](../../../Crossing/Tools/Watch.md) and overlays in a separate copy. Never install or distribute them. |
+| Local build | [Build Stage](#build-stage), check the [fresh menu](#check-the-live-menu) and exercise the affected path. Stop before installation. |
+| Integrated landscape winner | Also verify fairness, visible results and [both HUD perspectives](../crossing-playtest/SKILL.md#choose-the-evidence) on the same default. Preserve separate artistic and gameplay approvals. |
+| Authorized local installation | Use the same checked signed copy. Verify [target, recovery and installed parity](#install-only-when-authorized). |
+| Explicit official release commission | Follow [release qualification](references/qualification.md). Installation, rollback and publication each require separate authority. |
+
+Local delivery never starts or waits for official work, even in the background. Independent whole-game functional acceptance (Step 6) gates tuning and population increases. Neither that decision nor later qualification gates local delivery. Hold an unsafe candidate and investigate uncertain impact with bounded checks.
 
 ## Build Stage
 
-For changed art first use [mesh intake](../crossing-atlas-mesh/SKILL.md). Create a [sealed workspace](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) at the selected revision with only authorized changes. Keep it `held` through the last planned check, then release it with its owner receipt. Verify the seal before import. Keep diagnostic inputs and private materials outside the candidate.
+For changed art first use [mesh intake](../crossing-atlas-mesh/SKILL.md). Create a [sealed workspace](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace) at the selected revision with only authorized changes. Keep it `held` through the last comparison. Verify the seal before import. Exclude diagnostic inputs, private materials and diagnostic import caches. For every package, including unchanged art, [verify the outbound contents](references/qualification.md) against approved sources and rights. Reuse only matching inputs and proof. Refuse unreviewed originals, private receipts and reusable restricted derivatives.
 
-From the copy root, use [compilation preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) for affected sources when matching references exist. For example, `Crossing/Tools/check.sh preflight --target client --target editor` checks both targets without opening Unity. The Editor launcher already requests its own preflight when imported assemblies exist. Let [scheduled launchers](../../../Crossing/Tools/Scheduling.md) reserve each phase directly. Give independent writers separate projects, caches and destinations.
+From the copy root choose [focused checks](../../../Crossing/README.md#project-checks) for changed consumers. Use [compilation preflight](../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) with matching references, for example `Crossing/Tools/check.sh preflight --target client --target editor`. The Editor requests its own preflight when imported assemblies exist. Reuse unchanged verified evidence. Let scheduled launchers reserve phases directly. Give independent writers separate projects, caches and destinations.
 
-For a build alone run `Crossing/Tools/build.sh`. For an install candidate, use this **instead** from the verified copy root. Set `evidence` to a fresh absolute private directory outside the copy.
+For a local build or install candidate, run this once from the verified copy root.
 
 ```sh
-CROSSING_VERIFY_PACKAGE=1 Crossing/Tools/build.sh > "${evidence:?}/build.log" 2>&1
+umask 077
+evidence=$(mktemp -d /private/tmp/crossing-local.XXXXXXXX)
+Crossing/Tools/build.sh --purpose local > "${evidence:?}/build.log" 2>&1
 ```
 
-For either build, when a [matching private batch](../../../Crossing/Tests/SCENARIOS.md#run-a-verified-batch) passed with exactly one `SCALE_OPENING`, use `Crossing/Tools/build.sh --openings /absolute/path/to/suites/receipt.json` in place of the bare build command. Preserve the candidate flag and log redirection for an install candidate. Keep the batch intact until verification and any planned reuse finish. The build verifies the inputs and reuses only the opening journeys. A mismatch stops the build. Omit the option to run the traditional checks afresh.
+Local is the default. The launcher checks the source, stack allocation and smoke fixtures, toolchain and compilation before building the helper and ARM64 IL2CPP player. It rechecks the imported inputs and helper, signs `Crossing/Builds/Stage/The Crossing.app` and compares the package, plug-in exports, ordinary bindings and metadata. It then runs lifecycle and fresh Watch checks on the signed bytes. No package flag or opening receipt is needed.
 
-This checks Editor access, builds the host, runs the [traditional checks](../../../Crossing/README.md#project-checks), builds the Mac plug-in and packages the ARM64 IL2CPP player. It signs and verifies `Crossing/Builds/Stage/The Crossing.app`. The flag checks the native player and IL2CPP metadata for required game content and diagnostic markers and compares Stage against the signed temporary copy before cleanup. Keep the signed comparison in `sign.log` with its JSON line containing `cdhash`, `helper`, `entries` and `payloadSHA256`. A sealed workspace enables this comparison automatically. Keep the explicit flag for a candidate. The builder prints a private `Stage evidence` directory. Retain `sign.log`, `smoke/receipt.json` and `smoke/unity.log` there. The receipt binds the same signed files before and after an offscreen match, including rejected placement, combat, save, reload, replay and retirement of both servers. Check that the helper and binding controls passed and the application exited cleanly.
+Require exit zero. Set `proof` to the absolute `Stage evidence` directory printed in `build.log`. Inspect the following before accepting the build.
 
-Require `save=confirmed refusal=reported reads=revoked closed=combined` in the smoke marker. The batch saves and leaves immediately, checks the restored position and submits an invalid title for the helper to reject. It holds real library reads across close and stages late completion, cancellation and failure. Staged write results exercise the warning for a closed issue panel and replay. The batch advances the menu handoff explicitly. The receipt verifies state and warning delivery to the menu. Avoid a second run on unchanged inputs. Full regression and independent acceptance remain separate at integration and release checkpoints.
+* Match the preflight seal to `freshSurvey.sourceSealSHA256` in `menu/receipt.json` and check the reviewed import changes in `after-inputs.json`. Match `sign.log` (`cdhash`, `helper`, `entries`, `payloadSHA256`) to `signed` in both `smoke/receipt.json` and `menu/receipt.json`. Check the associated logs and clean shutdown.
+* Require `save=confirmed refusal=reported reads=revoked closed=combined` in the lifecycle marker. This run covers rejected placement, combat, save and reload, replay, revocation of pending reads, late warnings and retirement of both servers.
+* Review the [menu result](#check-the-live-menu) and verify the changed behavior, including a control that would catch the original failure. A signed bundle alone is insufficient.
 
-Check the exit status. Inspect `server-build.log`, `checks.log` and `build.log` under `Crossing/Logs` for failures, including compiler and shader errors. Confirm the intended application and helper. Before [workspace retirement](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace), secure the source seal, package identity and relevant logs privately. Apply [project output retention](../../../AGENTS.md#project-output-retention) to superseded builds and menu captures after all comparisons. Preserve required signing, smoke, delivery and recovery evidence. The batch smoke uses a temporary profile, silent audio and explicit native graphics jobs. It closes its own process. The installed app, unforced graphics mode, audio output and physical presentation remain separate. Foreground testing requires permission.
-
-On failure preserve the first diagnostic. Fix the missing prerequisite, stale input or build error before retrying. For an unexpected source change, compare the seal and prepare a fresh copy. Never promote an unexplained mismatch.
+On failure preserve the first diagnostic, including relevant `Crossing/Logs/{server-build,checks,build}.log` output. Correct the cause before retrying. Prepare a fresh copy for unexplained source changes. Keep required private inputs, receipts and recovery evidence before [workspace retirement](../../../Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). Apply [project output retention](../../../AGENTS.md#project-output-retention) after the last consumer.
 
 ## Check the live menu
 
-Reuse a matching signed Stage for a fresh default check. Start offscreen without pinned draws, study inputs, map selection or scenario injection. `--menu` exercises **Main Menu → Watch AI vs AI** and captures the public world. A diagnostic lobby or replay cannot substitute for this launch.
+Reuse the build’s fresh **Main Menu → Watch AI vs AI** evidence. Require normal defaults without pinned draws, study inputs, map selection or scenario injection. Check the survey stamp, dimensions, relief on both axes, dry shore approach, commands, independent recording verification and lobby return. Reject incorrect dimensions and fallback terrain even under the current label. Compare a valid roll with those failure controls when changing verification.
 
-For [independent qualification](../../../AGENTS.md#world-generation) test fresh rolls, reject fallback and verify ordinary Solo and hosted games separately. Mark missing evidence unverified. From the verified copy root set `proof` to the `Stage evidence` directory printed by either sealed build. For a redirected build find it in the build log.
+Inspect the actual subject, terrain layers and weakest unedited views in `menu/menu/` under `proof`. Check both territories, woodland, shore, approach and patrol at about 35 m and 5.9 m, motion and return to overview. Test wet contact separately in actual rain. With `pixels=unknown`, visible contribution remains unverified. Distinguish missing content, inactive features and visually weak active features.
+
+For a fresh repeat or another affected route, use the sealed copy’s launcher with a new absolute private output outside the checkout. This example checks Solo control with normal workers and audio enabled.
 
 ```sh
-menu=$(mktemp -d /private/tmp/crossing-menu.XXXXXXXX)
-Crossing/Tools/python.sh -B Crossing/Tools/stage_smoke.py --build-log "${proof:?}/sign.log" --menu --out "${menu:?}/ordinary"
+run=$(mktemp -d /private/tmp/crossing-menu.XXXXXXXX)
+Crossing/Tools/python.sh -B Crossing/Tools/stage_smoke.py --build-log "${proof:?}/sign.log" --solo --realtime 3472x2266 --out "${run:?}/solo"
 ```
 
-Require exit zero and inspect `receipt.json`, `unity.log` and `menu/` privately. Independently compare fresh rolls and their recordings with the production contract. Check generated width and depth, relief on both axes, a dry shore approach, default settings and live commands. Verify the intended terrain layers and shader are active and visible. Test a valid roll and require rejection of wrong dimensions and fallback terrain carrying the current label. Inspect the weakest unedited views and motion across both territories, woodland, shore and overview. Check the [approach and patrol views](../../../Crossing/Assets/Client/StageSmoke.cs) at about 35 m and 5.9 m, then return to overview. Check wet contact separately in actual rain.
-
-Use a fresh output for every run. To repeat a roll add `--draws MAP START` with the first receipt’s two `result.draws` integers. A failure may leave only `Stage menu draws=` in the Unity log. On the same survey match map, rules, settings, ticks, commands, replay fingerprint, camera and effective rendering. Across survey changes repeat the draws, compare comparable views and disclose changed terrain, poses and outcomes. Distinguish missing content, inactive features and shortcomings in active features.
-
-After authorized delivery, pair `--installed --draws MAP START` with the signed receipt’s draws to check parity in an isolated profile. With `--installed` alone, expect a new roll. The menu check hits the real control through layout and captures the rendered world. Test HUD drawing separately. It cannot prove raw input, saved player preferences, wall-clock performance or physical presentation.
+* Choose exactly one menu route. `--menu` uses Watch, `--solo` deploys and orders a worker and `--host` uses a fresh private loopback guest. Inspect each receipt, Unity log and recording. Prove movement and the visible result of a Solo order. Test ordinary Solo and hosting separately for [world qualification](../../../AGENTS.md#world-generation).
+* For frame or control repairs exercise fresh Watch and Solo separately at each size (`--realtime 3472x2266` or `--realtime 4128x2586`). Check the woodland-to-water pan, reverse, zoom, both seat views, routed vegetation, actors, fog, HUD, complete submissions, committed ticks, effective dimensions and memory trace. Report submission intervals and observed progress. Missing frames or unexpected refusals fail the run. Real-time checks exclude pinned draws, installed checks and hosting.
+* Without `--realtime`, the short checks use silent audio and a worker override. For a controlled repeat use `--menu --draws MAP START` or `--solo --draws MAP` from `result.draws`. Match survey, rules, settings, ticks, commands, replay fingerprint, poses and effective rendering. Disclose changed geography or outcomes. Repeats cannot establish a fresh roll.
+* These offscreen checks explicitly select native graphics jobs. Verify physical input, audio output, display latency, presented FPS and installed parity separately under the relevant authority.
 
 ## Install only when authorized
 
-Confirm the exact destination, current application identity and absence of active sessions using it. Leave other sessions and all personal data untouched. Before replacement, [compare the staged app and helper](references/qualification.md#compare-a-local-app-with-the-build-receipt) with the retained signed comparison. If absent, recover an equivalent verified receipt or rebuild with the flag before proceeding. Follow the [replacement and recovery steps](references/qualification.md#authorized-development-replacement) for the authorized payload. The release tool verifies packages and rehearses on replicas. It has no live installer. Repeat the same read-only comparison on the installed app.
+Record the exact grant, target, action and consumption. A prior installation grants no further permission. Verify the target and current payload against the retained receipt before reuse. Require a tested, usable recovery package or prove exact recreation and recovery before replacement. An empty rollback field supplies no recovery.
 
-If interrupted, identify both payloads before restoring the verified prior application within scope. Preserve failure evidence. After successful verification remove only this operation’s superseded temporary payloads. Retain the revision, required build inputs and digests for reproduction. Keep no permanent rollback copies.
+[Compare the staged app and helper](references/qualification.md#compare-a-local-app-with-the-build-receipt) with the retained signed comparison. Stop on a missing receipt, failed check, live session, uncertain ownership, changed target or unsafe recovery. Follow the [atomic replacement procedure](references/qualification.md#authorized-development-replacement). Confirm installed identity with the same read-only comparison. Only if the authorized target is `~/Library/Application Support/The Crossing/Current/The Crossing.app`, use `--menu --installed` for fresh play and add `--draws MAP START` on a separate run for matched parity. Check the changed behavior and report the installed identity, outcome and open claims.
+
+On interruption or late failure preserve both identities and the evidence. Stop promotion, reopen affected decisions and notify Dave of the impact and tested recovery. Obtain explicit authority before rollback or reinstall. Retire only superseded owned temporary copies after verified success and final use. Preserve the necessary recovery inputs.

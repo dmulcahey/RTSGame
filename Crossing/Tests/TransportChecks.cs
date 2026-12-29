@@ -482,7 +482,7 @@ internal static partial class NetworkChecks
         int id=RidgeFeature.Grove(view.Seat,0);
         var wood=RidgeFeature.Woodlot(view.Layout,id);
         var cut=new RidgeMap.Cut(wood.X,wood.Y,RidgeFelling.MinWidth);
-        var work=new RidgeMap.Cut(cut.X,cut.Y,RidgeFelling.MaxWidth,1);
+        var work=new RidgeMap.Cut(cut.X,cut.Y,view.Layout.Scale.MaximumLaneWidth,1);
         view.Layout=view.Layout.ExtendCuts(new[]{cut});
         view.LaneWork=new[]{work};
         var features=view.Features.ToArray();

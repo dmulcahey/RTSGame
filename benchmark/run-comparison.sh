@@ -9,6 +9,7 @@ case "${1:-}" in
     echo '       run-comparison.sh --mesh SLOT run|measure COMMAND [ARG ...]'
     echo '       run-comparison.sh --mesh SLOT run --resource CLASS COMMAND [ARG ...]'
     echo '       run-comparison.sh --batch|--scorecard|--verify-diagnostics|--diagnostics|--watch|--crossing [ARG ...]'
+    echo 'Long diagnostics need --purpose official after the mode on sealed release inputs.'
     exit 0;;
 esac
 if [[ "${1:-}" == --calibrate ]]; then
@@ -21,6 +22,19 @@ if [[ "${1:-}" == --watch ]]; then
   export CROSSING_WATCH_WRAPPER=1
   exec "$python" ../Crossing/Tools/watch.py "$@"
 fi
+case "${1:-}" in
+  --batch|--diagnostics|--verify-diagnostics)
+    # Resolve saved plans, worker arguments and release purpose before
+    # requesting the exclusive measurement window. Never infer a commission.
+    case "$1" in
+      --batch) tool=batch ;;
+      --diagnostics) tool=runner ;;
+      --verify-diagnostics) tool=verify ;;
+    esac
+    shift
+    export CROSSING_DIAGNOSTIC_WRAPPER=1
+    exec "$python" "../Crossing/Diagnostics/$tool.py" "$@";;
+esac
 if [[ "${1:-}" == --mesh ]]; then
   # Match the isolated Atlas operator. A slot is a direct child of the
   # wrapper's project root, never a path or an alias to the live project.
@@ -86,6 +100,12 @@ if [[ "${1:-}" == --mesh ]]; then
       esac
     done
   fi
+  # A mesh reservation alone does not sample the child. Atlas already
+  # uses owned-player inside its private HOME. A direct game needs the
+  # same monitor, including when this is an exclusive measurement.
+  if [[ "${1##*/}" == "The Crossing" ]]; then
+    set -- "$python" -B "$isolation" owned-player "$@"
+  fi
   "$@" || status=$?
   post=0
   if [[ "$mode" == measure ]]; then
@@ -105,18 +125,9 @@ if [[ -z "${MERIDIAN_OWNER:-}" || "${MERIDIAN_OWNER:-}" == "${MERIDIAN_WORKLOAD_
   exec "$python" isolation.py --resource "$resource" --wait 1800 ./run-comparison.sh "$@"
 fi
 "$python" isolation.py owned "$resource"
-if [[ "${1:-}" == --batch || "${1:-}" == --scorecard ]]; then
-  tool="${1#--}"
+if [[ "${1:-}" == --scorecard ]]; then
   shift
-  exec "$python" "../Crossing/Diagnostics/$tool.py" "$@"
-fi
-if [[ "${1:-}" == --verify-diagnostics ]]; then
-  shift
-  exec "$python" ../Crossing/Diagnostics/verify.py "$@"
-fi
-if [[ "${1:-}" == --diagnostics ]]; then
-  shift
-  exec "$python" ../Crossing/Diagnostics/runner.py "$@"
+  exec "$python" ../Crossing/Diagnostics/scorecard.py "$@"
 fi
 if [[ "${1:-}" == --crossing ]]; then
   shift

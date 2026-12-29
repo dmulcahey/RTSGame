@@ -13,6 +13,7 @@ import sys
 import tempfile
 
 import feature_evidence
+from measure import summary
 from multiplayer import TRIVIA
 import player_native
 import toolchain
@@ -42,6 +43,10 @@ DEFAULTS = {"ReportPolicy": "Crossing/Assets/Link/ReportChanges.cs",
 STAGE = "Crossing/Assets/Client/StageSmoke.cs"
 SCENARIO = "Crossing/Tools/scenario.sh"
 MENU_TICKS = 541
+REALTIME_SIZES = {"3472x2266": (3472, 2266), "4128x2586": (4128, 2586)}
+REALTIME_FRAMES = 600  # Same short functional envelope as StageRealtime.
+REALTIME_COLUMNS = ("frame unity phase pov tick applied sent decided submission time x y z qx qy qz qw "
+                    "fov range scale width height actors fog complete hud pollMicros").split()
 MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Core/RidgeShelf.cs", "Crossing/Assets/Core/RidgeConfig.cs",
                "Crossing/Assets/Core/RidgeBridgeAnchors.cs", "Crossing/Assets/Core/RidgeCauseways.cs",
@@ -49,6 +54,13 @@ MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Core/RidgeRiver.cs", "Crossing/Assets/Core/RidgeRelief.cs",
                "Crossing/Assets/Core/RidgeWoodland.cs", "Crossing/Assets/Core/RidgeDeployment.cs",
                "Crossing/Assets/Valley/RidgePlantBatches.cs", "Crossing/Assets/Valley/ValleyScene.cs",
+               "Crossing/Assets/Valley/RidgePlantSubmission.cs", "Crossing/Assets/Client/RidgeMetalTable.cs",
+               "Crossing/Assets/Valley/RidgePlanting.cs", "Crossing/Assets/Core/RidgeWatch.cs",
+               "Crossing/Assets/Client/RidgeField.cs", "Crossing/Assets/Client/RidgeOutput.cs",
+               "Crossing/Assets/Client/RidgeShroud.cs", "Crossing/Assets/Client/RiverMirror.cs",
+               "Crossing/Assets/Client/RidgeCamera.cs", "Crossing/Assets/Client/RidgeInputAcquisition.cs",
+               "Crossing/Assets/Client/FieldHud.cs", "Crossing/Assets/Client/RidgeMotion.cs",
+               "Crossing/Assets/Client/ViewRig.cs", "Crossing/Assets/Client/RidgeUpscaling.cs",
                LOCAL, *DEFAULTS.values(),
                "Crossing/Assets/Client/DuelDesk.cs", "Crossing/Assets/Client/RidgeDesk.cs",
                "Crossing/Assets/Client/RidgeIssue.cs", "Crossing/Assets/Client/RidgeSelection.cs",
@@ -59,7 +71,9 @@ MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Link/DuelSession.cs", "Crossing/Server/DuelHost.cs", "Crossing/Server/HostRecordings.cs",
                "Crossing/Assets/Client/RidgeBoardMenu.cs", "Crossing/Assets/Client/RidgeSpectator.cs",
                "Crossing/Tests/ScenarioFiles.cs", "Crossing/Tests/ScenarioCommand.cs",
-               SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh", "Crossing/Tools/watch_stops.py")
+               SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh", "Crossing/Tools/watch_stops.py",
+               "Crossing/Tools/stage_smoke.py", "Crossing/Tools/watch.py", "Crossing/Tools/measure.py",
+               "benchmark/isolation.py")
 
 
 def built(log):
@@ -90,16 +104,34 @@ def controls(data, scratch, bindings):
             raise ValueError("Missed negative control "+cause)
 
 
-def graphics(text):
+def check_errors(text):
     check_shutdown(text)
+    # An IL2CPP stack can be absent. The refusal itself is a failed frame,
+    # even with a clean quit and an image from another submission.
+    for kind in ("Plant pass refused", "Plant routing refused", "Plant viewer refused",
+                 "Plant viewer awaiting GPU retirement.", "Plant retirement blocked.",
+                 "Plant cleanup retained a failed disposer.", "Plant storage retained after disposal failed.",
+                 "Plant viewer storage is quarantined.", "Missing or quarantined plant reservation.",
+                 "Plant GPU proof failed.", "Plant GPU queue stopped advancing.", "Unconfirmed GPU page probe.",
+                 "GPU completion failed twice.", "No final GPU completion proof.", "unretired plants.",
+                 "Reflection completion unavailable.", "Cube quarantined.", "Partial cube lost its quarantine.",
+                 "Combined public reflection envelope exceeded"):
+        require(kind not in text, f"Unity reported {kind}")
+    error = re.search(r"\b\w*Exception:|Assertion failed|Failed to initialize graphics|Shader error|"
+                      r"Failed to load plugin|Plugin loading is only allowed on main thread|"
+                      r"^(?:\[?(?:fatal|error|assert)\]?[: ]|Stage smoke failed at |Render Graph Execution error)",
+                      text, re.M | re.I)
+    if error:
+        raise ValueError(f"Unity reported an error: {error[0]}")
+
+
+def graphics(text):
+    check_errors(text)
     # The lobby bakes fall tracks before the public scene finishes loading.
     # A clean shutdown alone can hide a refused unload and stranded proxies.
     require(text.splitlines().count("Fall physics scene released.") == 1 and
             not any(s in text for s in ("Unloading the last loaded scene", "Fall physics scene unload refused.",
                                          "Fall physics scene still loaded.")), "Fall physics scene was not retired")
-    require(not any(s in text for s in ("Exception:", "Assertion failed", "Failed to initialize graphics",
-            "Shader error", "Failed to load plugin", "Plugin loading is only allowed on main thread")),
-            "Unity reported an error")
     _, device, mode = MODES["native"]
     created = re.findall(r"^GfxDevice: creating device client; kGfxThreadingMode(\w+)\s*$", text, re.M)
     require(created == [device], "Unexpected graphics initialization")
@@ -234,8 +266,9 @@ def fresh_survey(project):
                 patrolGeometry=geometry, localDefaults=defaults, **survey_bounds(layout, source(FRONTIER), source(COAST)))
 
 
-def menu_result(text, draws=None, *, project=None, solo=False, host=False):
+def menu_result(text, draws=None, *, project=None, solo=False, host=False, realtime=None):
     require(not host or (not solo and draws is None), "Host needs a fresh roll")
+    check_realtime(realtime, not (solo or host), solo, host, draws, False)
     mode = graphics(text)
     def one(pattern):
         prefix = pattern.partition("=")[0] + "="
@@ -244,6 +277,30 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False):
         require(match, "Missing, malformed or duplicate menu evidence: " + prefix)
         return match.groups()
     lines = [line for line in text.splitlines() if line.startswith("Stage ")]
+    extra = {}
+    require(sum(line.startswith("Stage realtime ") for line in lines) == int(bool(realtime)),
+            "Missing, unexpected or duplicate real-time Stage evidence")
+    if realtime:
+        route, size, workers, rate, dsp, count = one(
+            r"Stage realtime route=(Watch|Solo) size=(\d+x\d+) workers=([1-9]\d*) audioRate=([1-9]\d*) "
+            r"dsp=(\S+) frames=([1-9]\d*)")
+        require(route == ("Solo" if solo else "Watch") and size == realtime and
+                int(count) <= REALTIME_FRAMES and math.isfinite(float(dsp)) and float(dsp) > 0 and
+                "Input System module state changed to: Shutdown." in text.split("Stage realtime route=", 1)[1],
+                "Wrong real-time route, size, frame envelope, audio clock or shutdown")
+        frames, total, direct, mirror, saved, fitted = map(int, one(
+            r"Stage routing frames=(\d+) indices=([1-9]\d*) main=([1-9]\d*) mirror=(\d+) saved=(\d+) fitted=(\d+) errors=0"))
+        # A single colour draw can serve both cameras. Its indices are
+        # charged once to the stream and separately to each camera.
+        require(frames == int(count) and max(direct, mirror) <= total and
+                all(n % 3 == 0 for n in (total, direct, mirror, saved)) and
+                bool(saved) == bool(fitted) and saved >= 3 * fitted,
+                "Inconsistent real-time plant routing")
+        extra["realtime"] = dict(route=route, size=size, workers=int(workers), audioRateHz=int(rate),
+                                 elapsedDspSeconds=float(dsp), frames=int(count), requestedGraphics="native",
+                                 routing=dict(submittedIndices=total, mainIndices=direct, mirrorIndices=mirror,
+                                              savedIndices=saved, fittedRows=fitted, pixels=None),
+                                 audioOutput="unverified", presentation="offscreen", physicalLatency="unverified")
     expected = fresh_survey(project or ROOT)
     if solo or host:
         route = "host" if host else "solo"
@@ -260,6 +317,10 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False):
             r"width=(\d+) height=(\d+) relief=(True|False) pov=-1 rules=([A-F0-9]{8}) sky=(\w+) quality=(.+)")
         require((repeat == "True") == (draws is not None) and
                 (draws is None or entropy == ",".join(map(str, draws))), "Wrong entropy source")
+        if realtime:
+            require(one(r"Stage roll entropy=(-?\d+,-?\d+) board=([A-F0-9]{8}) stamp=([A-F0-9]{16})") ==
+                    (entropy, board, stamp) and all(-(2**31) <= int(n) < 2**31 for n in entropy.split(",")),
+                    "Real-time Watch draw changed")
         require(survey == str(expected["version"]) and (int(width), int(height)) == (expected["width"], expected["height"])
                 and relief == "True" and sky == "Day",
                 f"Unexpected menu map or opening light: expected v{expected['version']} {expected['width']}x{expected['height']} "
@@ -300,13 +361,24 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False):
             r"Stage solo worker=([1-9]\d*) at=(-?\d+),(-?\d+) target=(-?\d+),(-?\d+) "
             r"issued=(\d+) accepted=(\d+) moved=(\d+) to=(-?\d+),(-?\d+) "
             r"tick=(\d+) applied=(\d+) replay=([A-F0-9]{64}) blocked=True ai=True lobby=True")
+        if realtime:
+            pick, target_x, target_y = one(
+                r"Stage Solo pick worker=([1-9]\d*) cardBlocked=(?:True|False) changed=(?:True|False) target=(-?\d+),(-?\d+)")
+            require((pick, target_x, target_y) == (worker, tx, ty), "Solo ground pick changed before execution")
+            actor, sx, sy, ex, ey, frame = map(int, one(
+                r"Stage Solo projected worker=([1-9]\d*) start=(\d+),(\d+) moved=(\d+),(\d+) frame=(\d+)"))
+            w, h = REALTIME_SIZES[realtime]
+            require(actor == int(worker) and frame == extra["realtime"]["frames"] - 1 and
+                    max(sx, ex) < w and max(sy, ey) < h and (sx, sy) != (ex, ey),
+                    "Missing submitted worker displacement")
+            extra["realtime"]["projection"] = dict(start=[sx, sy], moved=[ex, ey], frame=frame)
         x, y, tx, ty, mx, my = map(int, (x, y, tx, ty, mx, my))
         require(0 < int(issued) <= int(accepted) < int(moved) <= int(tick) and int(applied) >= 4 and
                 all(abs(a) <= int(margin) and int(top) <= b <= int(bottom) for a, b in ((x,y), (tx,ty), (mx,my))) and
                 (mx-tx)**2+(my-ty)**2 < (x-tx)**2+(y-ty)**2 and
                 "Input System module state changed to: Shutdown." in text.split("Stage solo worker=", 1)[1],
                 "No confirmed Solo movement, retirement or shutdown")
-        return dict(solo=True, draws=[int(entropy)], repeated=draws is not None, board=board, surveyStamp=stamp,
+        return dict(**extra, solo=True, draws=[int(entropy)], repeated=draws is not None, board=board, surveyStamp=stamp,
                     survey=int(survey), width=int(width), height=int(height), rules=rules, localDefaults=defaults,
                     worker=int(worker), at=[x,y], target=[tx,ty], issued=int(issued), accepted=int(accepted),
                     moved=int(moved), to=[mx,my], tick=int(tick), applied=int(applied), replay=digest,
@@ -331,15 +403,15 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False):
     # Recheck coverage against the submitted lens. Complete the movie
     # even on a missed landmark so the failed view remains reviewable.
     subjects = {}
-    for subject, frame in (("woodland", 144), ("shore", 204)):
-        u, v, canopy, wet, land = map(int, one(
-            rf"Stage {subject} frame={frame} at=(-?\d+),(-?\d+) crowns=(\d+) water=(\d+) dry=(\d+) pixels=unknown"))
-        require(int(top) <= v <= int(bottom) and 0 <= canopy <= land <= 25 and land + wet <= 25 and
+    for subject, reference in (("woodland", 144), ("shore", 204)):
+        frame, u, v, canopy, wet, land = map(int, one(
+            rf"Stage {subject} frame=(\d+) at=(-?\d+),(-?\d+) crowns=(\d+) water=(\d+) dry=(\d+) pixels=unknown"))
+        require((realtime or frame == reference) and int(top) <= v <= int(bottom) and
+                0 <= canopy <= land <= 25 and land + wet <= 25 and
                 (canopy > 0 if subject == "woodland" else wet > 0 and land > 0),
                 f"Missing or obstructed {subject} in menu frame {frame}")
         subjects[subject] = dict(frame=frame, at=[u, v], crowns=canopy, water=wet, dry=land, pixels=None)
     require(subjects["woodland"]["at"] != subjects["shore"]["at"], "One site reported as both targets")
-    patrol, seat, gx, gy = one(r"Stage inspection patrol=([1-9]\d*) seat=([01]) at=(-?\d+),(-?\d+)")
     floor, litter, ballast, loam, track, shader = one(
         r"Stage ground floor=(True|False) litter=(True|False) ballast=(True|False) "
         r"loam=(True|False) track=(True|False) shader=(.+)")
@@ -347,26 +419,41 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False):
     # A visible woodlot can survive complete loss of the separate highland
     # pass. Local views may have no candidate. Require a main-lens crown on
     # at least one of the two existing full-survey views.
-    sampled, crowns, overviews = map(int, one(
-        r"Stage highland sampled=(\d+) mainCrownViews=(\d+) overviewCrownViews=(\d+) pixels=unknown"))
-    require(sampled == 7 and 0 < overviews <= 2 and 0 <= crowns - overviews <= sampled - 2,
-            "Missing or inconsistent highland submissions")
+    if realtime:
+        start, active, moved = map(int, one(r"Stage Watch activity start=(\d+) tick=(\d+) moved=([1-9]\d*)"))
+        displayed, cursor = map(int, one(r"Stage Watch displayed tick=([1-9]\d*) applied=([1-9]\d*) pov=1"))
+        polls, elapsed, clipped, gap = map(int, one(
+            r"Stage Watch clock polls=(\d+) elapsedMicros=([1-9]\d*) clippedMicros=(\d+) maxGap=([1-9]\d*)"))
+        require(start < active <= displayed, "No observed real-time Watch movement")
+        require(polls == extra["realtime"]["frames"] and 0 < elapsed - clipped <= gap * polls,
+                "Missing or inconsistent Watch poll clock")
+        extra["realtime"].update(activityStartTick=start, activityTick=active, moved=moved,
+                                 publishedTick=displayed, publishedApplied=cursor,
+                                 pollElapsedMicros=elapsed, clippedMicros=clipped, maxGapMicros=gap)
+    else:
+        patrol, seat, gx, gy = one(r"Stage inspection patrol=([1-9]\d*) seat=([01]) at=(-?\d+),(-?\d+)")
+        sampled, crowns, overviews = map(int, one(
+            r"Stage highland sampled=(\d+) mainCrownViews=(\d+) overviewCrownViews=(\d+) pixels=unknown"))
+        require(sampled == 7 and 0 < overviews <= 2 and 0 <= crowns - overviews <= sampled - 2,
+                "Missing or inconsistent highland submissions")
+        extra.update(inspection=dict(patrol=int(patrol), seat=int(seat), at=[int(gx), int(gy)]),
+                     highland=dict(sampled=sampled, mainCrownViews=crowns, overviewCrownViews=overviews, pixels=None))
     frames, tick, applied, digest = one(
         r"Stage menu complete frames=(\d+) tick=(\d+) applied=(\d+) replay=([A-F0-9]{64}) lobby=True")
+    complete = (int(frames) == extra["realtime"]["frames"] and int(tick) > 0 if realtime
+                else int(frames) == int(tick) == MENU_TICKS)
     require("Input System module state changed to: Shutdown." in text.split("Stage menu complete", 1)[1]
-            and int(frames) == int(tick) == MENU_TICKS and int(applied)>0, "Incomplete live menu sequence")
+            and complete and int(applied)>0, "Incomplete live menu sequence")
     require(floor == litter == ballast == loam == track == "True",
             f"Ordinary presentation fallback: floor={floor} litter={litter} ballast={ballast} loam={loam} track={track}")
-    return dict(draws=list(map(int, entropy.split(","))), repeated=draws is not None, board=board, surveyStamp=stamp,
+    return dict(**extra, draws=list(map(int, entropy.split(","))), repeated=draws is not None, board=board, surveyStamp=stamp,
                 survey=int(survey), width=int(width), height=int(height), rules=rules, sky=sky, quality=quality,
                 shader=shader, localDefaults=defaults,
-                highland=dict(sampled=sampled, mainCrownViews=crowns, overviewCrownViews=overviews, pixels=None),
                 terrain=dict(mainReaches=int(reaches), channelDriftMm=int(drift), cliffWalls=int(cliffs),
                              bankVertices=bank, bankIndices=bank_indices, bankTriangles=bank_triangles, bankWidthMm=bank_width,
                              channelVertices=channel, channelIndices=channel_indices, channelTriangles=channel_triangles,
                              channelEndMm=end, channelSpanMm=span),
                 subjects=subjects, landform=dict(acrossMm=int(across), alongMm=int(along), shoreRiseMm=int(rise), approach=[int(x), int(y)]),
-                inspection=dict(patrol=int(patrol), seat=int(seat), at=[int(gx), int(gy)]),
                 lobby=True, frames=int(frames), tick=int(tick), applied=int(applied), replay=digest, graphics=mode,
                 display=feature_evidence.display(text, scope="offscreen"))
 
@@ -397,6 +484,133 @@ def menu_poses(poses, result):
                 for k in ("x","y","z","range","qx","qy","qz","qw")), "Overview did not return")
 
 
+def check_traversal(groups, subjects):
+    # RidgeCamera.Place moves the eye when terrain changes pitch. Recover
+    # the ground pivot from the recorded rotation, range and camera position.
+    def pivot(p):
+        x, y, z, w = (p[k] for k in ("qx","qy","qz","qw"))
+        return (p["x"] + p["range"] * 2 * (x*z + w*y),
+                p["z"] + p["range"] * (1 - 2 * (x*x + y*y)))
+
+    woods = groups["woodland"][-1]
+    start = pivot(woods)
+    a, b = (subjects[k]["at"] for k in ("woodland","shore"))
+    dx, dz = (b[0] - a[0]) / 1000, (a[1] - b[1]) / 1000
+    extent = math.hypot(dx, dz)
+    require(extent > 0 and 26 <= woods["range"] <= 70, "Invalid Watch traversal")
+    # Unboosted Pan moves up to 1.6 ranges/s for at most 0.1 s.
+    # StageTraverse settles within 0.5 m and checks its stop within 2 m.
+    # Leave 2 cm for survey rounding, float projection and final easing.
+    epsilon = .02
+    limit = 1.6 * .1 * woods["range"] + epsilon
+    previous, along = start, 0
+    for phase, stop, sign in (("pan", "shore", 1), ("reverse", "return", -1)):
+        middle = False
+        for row in groups[phase] + groups[stop]:
+            point = pivot(row)
+            x, z = point[0] - start[0], point[1] - start[1]
+            progress = (x*dx + z*dz) / extent
+            drift = abs(x*dz - z*dx) / extent
+            require(abs(row["range"] - woods["range"]) <= epsilon and
+                    math.dist(previous, point) <= limit and drift <= epsilon and
+                    -.5 <= progress <= extent + .5 and (progress - along) * sign >= -epsilon,
+                    f"Discontinuous {phase} traversal at frame {row['frame']}")
+            if row["phase"] == phase and epsilon < progress < extent - epsilon:
+                middle = True
+            previous, along = point, progress
+        require(middle and abs(along - (extent if sign == 1 else 0)) < 2,
+                f"Missing {phase} approach or {stop} stop")
+
+
+def realtime_poses(path, result):
+    """Verify the short submitted-view trace. Repeated ticks can have fresh input and camera work."""
+    live = result["realtime"]
+    solo = result.get("solo", False)
+    size = REALTIME_SIZES[live["size"]]
+    defaults = result["localDefaults"]
+    adaptive = defaults["dynamicResolution"] and defaults["workload"] & 1
+    floor = defaults["qualityFloor"] / 100 if adaptive else 1
+    phases = ({"deploy": 1, "start": 2, "order": 1, "moved": 1} if solo else
+              {"opening": 2, "woodland": 1, "pan": 2, "shore": 1, "reverse": 2, "return": 1,
+               "zoom": 2, "west": 2, "east": 2})
+    require(path.is_file() and path.resolve() == path, "Missing or linked real-time trace")
+    digest = sha(path)
+    groups, poses = {}, []
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.DictReader(source, strict=True)
+        require(reader.fieldnames == REALTIME_COLUMNS, "Changed real-time trace columns")
+        for index, record in enumerate(reader):
+            require(index < live["frames"] and None not in record and all(record.values()),
+                    f"Extra or incomplete real-time row {index}")
+            phase = record.pop("phase")
+            require(phase in phases and (phase not in groups or poses[-1]["phase"] == phase),
+                    f"Unexpected real-time phase {phase} at frame {index}")
+            values = {k: float(v) if k in ("time","x","y","z","qx","qy","qz","qw","fov","range","scale")
+                      else int(v) for k, v in record.items()}
+            require(all(math.isfinite(v) for v in values.values()), f"Nonfinite frame {index}")
+            row = dict(phase=phase, **values)
+            viewer = 0 if solo else {"west": 0, "east": 1}.get(phase, -1)
+            require(row["frame"] == index and row["unity"] >= 0 and row["submission"] > 0 and
+                    row["pov"] == viewer and row["actors"] > 0 and row["time"] > 0 and
+                    (row["pollMicros"] == 0 if solo or not index else row["pollMicros"] > 0) and
+                    row["fog"] == row["complete"] == row["hud"] == 1 and
+                    0 <= row["tick"] <= result["tick"] and 0 <= row["decided"] <= row["sent"],
+                    f"Missing or incomplete submitted view at frame {index}")
+            if poses:
+                last = poses[-1]
+                require(row["unity"] == last["unity"] + 1 and row["submission"] == last["submission"] + 1 and
+                        row["time"] > last["time"] and
+                        all(row[key] >= last[key] for key in ("tick","applied","sent","decided")),
+                        f"Skipped, stale or reversed real-time frame {index}")
+            require(row["range"] > 0 and math.isclose(row["fov"], 39) and
+                    math.isclose(sum(row[k] ** 2 for k in ("qx","qy","qz","qw")), 1, abs_tol=.001) and
+                    floor - 1e-6 <= row["scale"] <= 1 and
+                    all(0 < row[key] <= extent and abs(row[key] - extent * row["scale"]) <=
+                        (0 if row["scale"] == 1 else 1) for key, extent in zip(("width","height"), size)),
+                    f"Invalid real-time lens or internal scene dimensions at frame {index}")
+            if solo:
+                require(row["applied"] == -1 and
+                        (row["tick"] == 0 and row["sent"] <= 1 if phase == "deploy" else
+                         row["tick"] > 0 and row["sent"] == (1 if phase == "start" else 2)),
+                        f"Unexpected Solo command at frame {index}")
+            else:
+                require(0 <= row["applied"] <= result["applied"] and row["sent"] == row["decided"] == 0,
+                        f"Unexpected Watch command at frame {index}")
+            poses.append(row)
+            groups.setdefault(phase, []).append(row)
+    require(sha(path) == digest and len(poses) == live["frames"] and list(groups) == list(phases) and
+            all(len(groups[k]) >= count for k, count in phases.items()), "Missing or reordered real-time views")
+    first, last = poses[0], poses[-1]
+    require(first["tick"] < last["tick"], "No published tick progress")
+    if solo:
+        require(first["sent"] == 0 and groups["start"][-1]["tick"] == result["issued"] and
+                len(groups["moved"]) == 1 and last["tick"] == result["moved"] and last["decided"] == 2,
+                "Missing submitted Solo pick, receipt or worker movement")
+        stills = {"solo-start": groups["start"][0]["frame"], "solo-moved": last["frame"]}
+    else:
+        require((last["tick"],last["applied"]) == (live["publishedTick"],live["publishedApplied"]),
+                "Watch trace disagrees with the replay-checked publication")
+        gaps = [row["pollMicros"] for row in poses[1:]]
+        require(sum(gaps) == live["pollElapsedMicros"] and
+                sum(max(0, delay-live["maxGapMicros"]) for delay in gaps) == live["clippedMicros"],
+                "Watch trace disagrees with the poll or clipped clock")
+        stills = {key: group[-1]["frame"] for key, group in groups.items() if key not in ("pan", "reverse")}
+        require(all(result["subjects"][key]["frame"] == stills[key] for key in ("woodland","shore")),
+                "Woodland or shore witness on a different frame")
+        woods, shore, back, zoom = (groups[k][-1] for k in ("woodland","shore","return","zoom"))
+        require(live["activityStartTick"] <= first["tick"] and live["activityTick"] == zoom["tick"] and
+                live["moved"] <= zoom["actors"], "Wrong Watch movement interval or population")
+        check_traversal(groups, result["subjects"])
+        require(zoom["range"] < .70 * back["range"], "Missing woodland zoom")
+    intervals = [(b["time"] - a["time"]) * 1000 for a, b in zip(poses, poses[1:])]
+    return dict(stills=stills, internalSizes=[list(s) for s in dict.fromkeys((p["width"], p["height"]) for p in poses)],
+                firstTick=first["tick"], lastTick=last["tick"], recordingTailTicks=result["tick"]-last["tick"],
+                lastApplied=None if solo else last["applied"], firstSubmission=first["submission"],
+                lastSubmission=last["submission"], elapsedSeconds=last["time"] - first["time"],
+                submissionIntervalMs=summary(intervals), endpoint="offscreen camera CPU submission, includes capture",
+                repeatedTicks=sum(a["tick"] == b["tick"] for a, b in zip(poses, poses[1:])))
+
+
 def menu_settings(path, result):
     require(path.is_file() and not path.is_symlink(), "Missing or linked effective settings")
     digest = sha(path)
@@ -410,7 +624,15 @@ def menu_settings(path, result):
 def menu_files(folder, result):
     from PIL import Image
     settings = menu_settings(folder / "settings.txt", result)
-    if result.get("host"):
+    expected_size = (1920, 1080)
+    if "realtime" in result:
+        live = result["realtime"]
+        expected_size = REALTIME_SIZES[live["size"]]
+        live["observed"] = realtime_poses(folder / "realtime.csv", result)
+        names = [f"{key}.png" for key in live["observed"]["stills"]]
+        require(set(names) == {p.name for p in folder.glob("*.png")}, "Wrong set of real-time captures")
+        files = ("realtime.csv", "solo.rcm" if result.get("solo") else "menu.rcm")
+    elif result.get("host"):
         names, files = ("host-start.png",), ("host.rcm",)
     elif result.get("solo"):
         names, files = ("solo-start.png", "solo-moved.png"), ("solo.rcm",)
@@ -425,10 +647,16 @@ def menu_files(folder, result):
         path = folder / name
         require(path.is_file() and path.resolve() == path, f"Missing or linked frame {name}")
         with Image.open(path) as image:
-            require(image.size == (1920, 1080) and image.mode == "RGB" and
+            require(image.format == "PNG" and image.size == expected_size and image.mode == "RGB" and
                     any(b>a for a, b in image.getextrema()), f"Invalid frame {path.name}")
         images[path.name] = sha(path)
     require(result.get("host") or len(set(images.values())) > 1, "Static menu sequence")
+    if "realtime" in result and not result.get("solo"):
+        require(len({images[name+".png"] for name in ("woodland", "shore", "zoom")}) == 3,
+                "Repeated woodland, shore or zoom capture")
+    for name in files:
+        path = folder / name
+        require(path.is_file() and path.resolve() == path, f"Missing or linked evidence {name}")
     return {**images, "settings.txt": settings, **{name: sha(folder/name) for name in files}}
 
 
@@ -472,7 +700,15 @@ def verify_menu_recording(project, path, report):
     return dict(**expected, verifiedRecordingSHA256=digest)
 
 
-def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False, solo=False, host=False):
+def check_realtime(realtime, menu, solo, host, draws, installed):
+    require(realtime is None or (realtime in REALTIME_SIZES and menu != solo and not host and
+                                 draws is None and not installed),
+            "Real-time checks require a fresh signed --menu or --solo and an approved size")
+
+
+def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False, solo=False, host=False,
+             realtime=None):
+    check_realtime(realtime, menu, solo, host, draws, installed)
     project = release.private(project or ROOT)
     if not (menu or solo or host):
         return run_player(out, expected, wait, menu, draws, project, installed)
@@ -488,10 +724,15 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
                         bool(path.stat().st_mode & 0o111) == (key in seal["executables"]),
                         f"Changed sealed menu input: {key}")
         verify_inputs()
+        if realtime:
+            require(sha(Path(__file__)) == seal["files"]["Crossing/Tools/stage_smoke.py"],
+                    "Run the real-time harness from the sealed build")
         fresh_survey(project)  # Refuse an obsolete roll or profile before player admission.
-        report = run_player(out, expected, wait, menu, draws, project, installed, solo=solo, host=host)
+        report = run_player(out, expected, wait, menu, draws, project, installed, solo=solo, host=host,
+                            realtime=realtime)
         verify_inputs()
-        require(report["result"].get("solo", False) is solo and report["result"].get("host", False) is host,
+        require(report["result"].get("solo", False) is solo and report["result"].get("host", False) is host and
+                report["result"].get("realtime", {}).get("size") == realtime,
                 "Wrong Stage route")
         name = "host" if host else "solo" if solo else "menu"
         report["freshSurvey"] = verify_menu_recording(project, out/name/(name+".rcm"), report)
@@ -501,7 +742,8 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
         return report
 
 
-def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False, host=False):
+def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False, host=False, realtime=None):
+    check_realtime(realtime, menu, solo, host, draws, installed)
     require(not host or (not menu and not solo and draws is None and not installed), "Host needs a fresh Stage profile")
     require(not solo or (not menu and (draws is None or len(draws) == 1) and not installed), "Solo needs a fresh Stage profile")
     app = (Path.home() / "Library/Application Support/The Crossing/Current" if installed else
@@ -520,7 +762,10 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         # Refuse pre-smoke builds before running their unrelated batch entry point.
         metadata = data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
         entry = b"\0StageHost\0" if host else b"\0StageSolo\0" if solo else b"\0StageMenu\0" if menu else b"\0StageMatch\0"
-        require(entry in metadata.read_bytes(), "Rebuild Stage with the requested smoke entry point")
+        symbols = metadata.read_bytes()
+        require(entry in symbols and (not realtime or b"\0StageRealtime\0" in symbols),
+                "Rebuild Stage with the requested smoke entry point")
+        del symbols
         home = root / "home"
         home.mkdir(mode=0o700)
         env = dict(PATH=os.defpath, HOME=str(home), CFFIXED_USER_HOME=str(home), DOTNET_CLI_HOME=str(home),
@@ -529,28 +774,43 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         # The unforced batch control can run single-threaded. Bind this
         # exercise to the same explicit mode as the offscreen Watch runs.
         command = [data / release.PLAYER, "-batchmode", "-force-metal", *MODES["native"][0],
-                   "-noaudio", "-crossing-stage-smoke",
-                   "-logFile", log, "-job-worker-count", os.environ["MERIDIAN_JOB_WORKERS"]]
+                   "-crossing-stage-smoke", "-logFile", log]
+        if not realtime:
+            command.extend(("-noaudio", "-job-worker-count", os.environ["MERIDIAN_JOB_WORKERS"]))
         if host:
             command.append("-crossing-stage-host")
         elif solo:
             command.append("-crossing-stage-solo")
         elif menu:
             command.append("-crossing-stage-menu")
+        if realtime:
+            width, height = REALTIME_SIZES[realtime]
+            command.extend(("-crossing-stage-realtime", "-screen-width", str(width), "-screen-height", str(height)))
         if draws is not None:
             env["CROSSING_STAGE_DRAWS"] = ",".join(map(str, draws))
+        process_log = out / "process.log"
+        memory = out / "player-memory.jsonl"
         try:
-            with (out / "process.log").open("xb") as output:
-                isolation.command(command, cwd=root, env=env, timeout=180 if menu or solo or host else 240, stdout=output, stderr=subprocess.STDOUT, check=True)
+            with process_log.open("xb") as output:
+                isolation.command(command, cwd=root, env=env, timeout=180 if menu or solo or host else 240,
+                                  stdout=output, stderr=subprocess.STDOUT, check=True,
+                                  memory_trace=memory if realtime else None)
         finally:
             folder = out / ("host" if host else "solo" if solo else "menu")
             if (menu or solo or host) and (home / "Stage").is_dir():
                 shutil.copytree(home / "Stage", folder, symlinks=True, ignore=shutil.ignore_patterns("RidgeMatches"))
+        check_errors(process_log.read_text(errors="replace"))
         if menu or solo or host:
             verify()
-            result = menu_result(log.read_text(errors="replace"), draws, project=project, solo=solo, host=host)
+            result = menu_result(log.read_text(errors="replace"), draws, project=project, solo=solo, host=host,
+                                 realtime=realtime)
+            if realtime:
+                from watch import live_memory
+                require(memory.is_file() and memory.resolve() == memory, "Missing live player memory trace")
+                result["realtime"].update(memory=live_memory(memory.read_bytes()), memorySHA256=sha(memory))
             return dict(version=1, signed=expected, result=result, installed=installed,
-                        evidence=menu_files(folder, result), logSHA256=sha(log), harnessSHA256=sha(Path(__file__)))
+                        evidence=menu_files(folder, result), logSHA256=sha(log), processLogSHA256=sha(process_log),
+                        harnessSHA256=sha(Path(__file__)))
         result = results(log.read_text(errors="replace"))
         saves = list((home / "Stage/RidgeMatches").glob("*.crossing-match"))
         require(len(saves) == 1 and saves[0].is_file() and not saves[0].is_symlink(), "Missing isolated save")
@@ -568,10 +828,13 @@ def main():
     route.add_argument("--host", action="store_true", help="Host a fresh 1v1 on This Mac only with a private loopback guest")
     route.add_argument("--solo", action="store_true", help="Deploy in a fresh Skirmish and verify a worker command")
     route.add_argument("--menu", action="store_true", help="Exercise the ordinary Watch AI vs AI lobby action")
+    parser.add_argument("--realtime", choices=REALTIME_SIZES,
+                        help="Fresh Watch or Solo with normal workers and audio. Offscreen functional evidence only")
     parser.add_argument("--draws", nargs="+", type=int, help="Repeat a prior Solo map roll or both Watch draws")
     parser.add_argument("--installed", action="store_true", help="Check the receipt-matched installed player offscreen")
     parser.add_argument("--project", type=Path, help="Verified private workspace containing the signed build")
     args = parser.parse_args()
+    check_realtime(args.realtime, args.menu, args.solo, args.host, args.draws, args.installed)
     require(not args.installed or args.menu, "Installed checks require --menu")
     require(args.draws is None or len(args.draws) == (2 if args.menu else 1 if args.solo else 0),
             "Repeat exactly one Solo or two Watch draws")
@@ -582,7 +845,7 @@ def main():
     release.private(args.out.parent)
     args.out.mkdir(mode=0o700)
     report = exercise(release.private(args.out), expected, args.wait, menu=args.menu, draws=args.draws,
-                      project=args.project, installed=args.installed, solo=args.solo, host=args.host)
+                      project=args.project, installed=args.installed, solo=args.solo, host=args.host, realtime=args.realtime)
     with (args.out / "receipt.json").open("x") as out:
         json.dump(report, out, sort_keys=True, indent=2)
     print("PASS ordinary signed Stage", args.out / "receipt.json")
@@ -592,5 +855,5 @@ if __name__ == "__main__":
     os.umask(0o077)
     try:
         main()
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, csv.Error, subprocess.SubprocessError) as error:
         sys.exit(f"Stage smoke: {error}")

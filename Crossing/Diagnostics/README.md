@@ -6,8 +6,10 @@ Private development tools for macOS. The ordinary player keeps its 1×–8× sli
 
 [Prepare a diagnostic worker](../../.agents/skills/crossing-simulation/references/cases.md#prepare-a-diagnostic-worker) with the shared preflight. For an existing case reuse its trusted original worker, adjacent files and recording intervals. Keep `root`, `worker`, `cases` and the private `CROSSING_RECORD_DIR` in the same shell. Follow each live case’s `recording.json` to the separate archive or failure folder.
 
+For local diagnosis, start with a [focused case](../../.agents/skills/crossing-simulation/references/cases.md#reproduce-a-symptom). The launcher accepts up to 12,600 ticks of requested work, counting all cases and potential automatic replays. Longer work and the complete verification matrix below require an explicit official release commission. Run the launcher from the unmodified sealed release copy with the matching worker. Supply `--purpose official` again for any long replay or interrupted run. A saved plan grants no authority. Keep performance tuning and population increases on hold until Step 6 passes.
+
 ```sh
-benchmark/run-comparison.sh --verify-diagnostics --worker "$worker" --out "$cases/checks"
+benchmark/run-comparison.sh --verify-diagnostics --purpose official --worker "$worker" --out "$cases/checks"
 ```
 
 Check `verified.json` for the completed matrix. For a longer comparison change the output to `--out "$cases/checks-long"` and add `--ticks 54000`. The suite runs sequentially. For the standard lobby opening, check the `denied` rows in `$cases/checks/lobby-wait/report.json`. A row with `reason` equal to `project` and positive `remaining` records a legal wait for an unfinished project.
@@ -22,11 +24,11 @@ Run these independently after building the worker. Each command needs a fresh ou
 
 ```sh
 benchmark/run-comparison.sh --scorecard --worker "$worker" --out "$cases/proof"
-benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/search" --count 8 --ticks 126000 --speed 0 --replay-top 3
+benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$cases/search" --count 8 --ticks 126000 --speed 0 --replay-top 3
 ```
 
 * **Detector proof** — Read `scorecard.md` and `scorecard.json`. Follow the [certification gates](../../.agents/skills/crossing-simulation/references/certification.md). Require all target checks, quiet controls, edge cases and replays. The verification suite also runs a separate injected exception batch. The normal checks see gameplay or watchdog observations. The grader checks the actual injection receipt against the reported symptom and its replay. Inspect both the clean opening and a legitimate power interruption for false alarms. A missed trigger provides no evidence of detection.
-* **Batch** — `plan.json` records deterministic surveys, start pairs and faction swaps. Each case starts a fresh worker without injected faults. Speed 0 runs without sleeps. Nonzero speeds use wall pacing. An odd count leaves one unpaired case. For an interrupted batch, reuse the original worker and run `benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/search" --resume` without other options. Keep the full directory. Only sealed attempts are reused.
+* **Batch** — `plan.json` records deterministic surveys, start pairs and faction swaps. Each case starts a fresh worker without injected faults. Speed 0 runs without sleeps. Nonzero speeds use wall pacing. An odd count leaves one unpaired case. For an interrupted batch, reuse the original worker and run `benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$cases/search" --resume` with no workload overrides. A completed resume only rechecks retained case and replay receipts. It starts no worker and cannot fill missing evidence.
 * **Triage** — Start with `summary.md` or inspect `summary.json` for affected cases and representative evidence. P1 incidents precede P2 leads. Replay targets distinct representative cases. Reproducing a lead confirms recurrence, leaving its cause open. Discovery can exit successfully with incidents. Check `progress.json` for incomplete work and failures.
 * **System coverage** — `registry.json` maps activity signals to units, scenarios and available checks. Coverage aggregates passing original cases including tick windows. Consult each case’s `coverage.json` for first ticks and counts. An `exercised` row records activity. An `unexercised` row has valid coverage with no activity. `unknown` means the available cases cannot settle exposure. `uninstrumented` means Core lacks a signal for this system. Use a probe that observes the relevant behavior. Only direct evidence can establish incompatibility on a named target. Activity alone cannot certify correctness. Use the [discovery workflow](../../.agents/skills/crossing-simulation/references/discovery.md) for missing coverage, retention and investigation steps.
 
@@ -38,9 +40,9 @@ The default rotation keeps 16 completed recordings. Each survey below reserves i
 
 ```sh
 CROSSING_RECORD_DIR="$cases/survey-records" CROSSING_RECORD_KEEP=23 \
-benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/survey" --count 20 --ticks 126000 --keep compact
+benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$cases/survey" --count 20 --ticks 126000 --keep compact
 CROSSING_RECORD_DIR="$cases/repeat-records" CROSSING_RECORD_KEEP=23 \
-benchmark/run-comparison.sh --batch --worker "$worker" --out "$cases/survey-repeat" --count 20 --ticks 126000 --baseline "$cases/survey"
+benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$cases/survey-repeat" --count 20 --ticks 126000 --baseline "$cases/survey"
 ```
 
 A baseline pins comparable original costs and workload identities. For a different build archive its original worker first. A gameplay replay can match even if noisy measurements do not recur. Population findings appear separately because replay adds no independent sample. New case seals cover inputs, results and the uncompressed checkpoint stream.
@@ -95,7 +97,7 @@ Crossing/Tools/python.sh Crossing/Diagnostics/compare.py --rendered "$cases/fast
 For the [15-minute 8× lobby cycle](../Tools/Watch.md#live-cycles), point `evidence` at the same absolute directory used for the player. Run from the disposable root with the matching worker. The worker advances with synthetic elapsed time and no sleeps. Compare final state separately from throughput.
 
 ```sh
-benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/lobby" -- --lobby 1 --speed 8 --pace 0 --ticks 27000
+benchmark/run-comparison.sh --diagnostics --purpose official --worker "$worker" --out "$cases/lobby" -- --lobby 1 --speed 8 --pace 0 --ticks 27000
 Crossing/Tools/python.sh Crossing/Diagnostics/compare.py --rendered "$cases/lobby" "$evidence/live-8x"
 ```
 

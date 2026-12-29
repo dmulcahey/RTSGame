@@ -18,6 +18,23 @@ namespace Crossing
             return gun.Id;
         }
 
+        // Adverse control only. Current matches set treaties at deployment.
+        // On a disposable fork make an already accepted target neutral, while
+        // preserving its live ID, visibility, position and physical obstruction.
+        internal void StageFieldTruce(int a,int b)
+        {
+            using var edit=new Scenario.Edit(this);
+            var people=Enumerable.Range(0,SeatCount).Select(i=>Participants[i]).ToArray();
+            foreach(int i in new[]{a,b})
+            {
+                var p=people[i];
+                people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                    p.Neutral | (1<<(i==a ? b : a)),p.Sight,p.Control);
+            }
+            Participants=new RidgeRoster(people);
+            InvalidateDerived();
+        }
+
         internal void IndexRosterCombat()
         {
             using var edit=new Scenario.Edit(this);
@@ -57,6 +74,9 @@ namespace Crossing
     {
         internal static void RosterCombat()
         {
+            FieldRelations(FieldOp.Dislodge);
+            FieldRelations(FieldOp.Sweep);
+            EscortRelations();
             RosterFocus();
             RosterRelations(false);
             RosterRelations(true);
@@ -65,6 +85,165 @@ namespace Crossing
             RosterElimination();
             RosterMutualDestruction();
             Console.WriteLine("PASS Four-seat combat, private impacts, allied and neutral protection, elimination and simultaneous draw");
+        }
+
+        private static RidgeRoster FieldRoster(Side faction)
+        {
+            const int owner=0,neutral=2;
+            var rows=MatchFixtures.People(4,teamSize:2,sight:true,control:true);
+            foreach(int i in new[]{owner,neutral})
+            {
+                var p=rows[i];
+                rows[i]=new RidgeParticipant(i,p.Team,i==owner ? faction : p.Faction,
+                    p.Controller,p.Bank,1<<(i==owner ? neutral : owner),p.Sight,p.Control);
+            }
+            return new RidgeRoster(rows);
+        }
+
+        // Stage a door, a specialist and a blocker after real deployment.
+        // Reuse the exact exit for every seat so geometry or a missing contact
+        // cannot disguise a relation bug. Keep the ordinary 1v1 as a control.
+        private static void FieldRelations(FieldOp operation)
+        {
+            const int owner=0,ally=1,neutral=2,rival=3;
+            bool civic=operation==FieldOp.Dislodge;
+            var faction=civic ? Side.Custodians : Side.FarShore;
+            (int Actor,(int X,int Y) Door) Stage(Duel d)
+            {
+                CommitRoster(d);
+                var point=CivicGround(d.View(owner),22000,18000,(Hull.Depot,0,0));
+                int post=d.StageLandmarkActor(owner,Hull.Depot,point.X,point.Y);
+                var exit=new RidgeSite(Actor(d,owner,post)).Exit(0);
+                int actor=d.CivicFixture(owner,civic ? Hull.Bailiff : Hull.Eccentric,
+                    exit.X+Math.Sign(exit.X-point.X)*1800,exit.Y+4000);
+                return (actor,exit);
+            }
+            var pair=new Duel(Arena.Ridge,faction,RidgeSeats.OtherFaction(faction));
+            var control=Stage(pair);
+            int blocker=pair.CivicFixture(1,Hull.Worker,control.Door.X,control.Door.Y);
+            CivicAction(pair,owner,control.Actor,operation,blocker);
+            Advance(pair,civic ? pair.Config.CaptureTicks : 1);
+            Require(civic ? Actor(pair,1,blocker).State==Work.Move :
+                pair.View(owner).Events.Any(e=>e.Source==control.Actor && e.Target==blocker && e.Damage>0),
+                $"Ordinary hostile {operation} failed");
+
+            var game=MatchFixtures.Open(FieldRoster(faction));
+            var (operatorId,door)=Stage(game);
+            // Replay the live issued order and its unauthorized counterpart.
+            // Isolated refusal controls share the same pre-target snapshot.
+            var opening=game.SaveState();
+            foreach(int seat in new[]{owner,ally,neutral,rival})
+            {
+                bool legal=seat==rival;
+                var d=legal ? game : Duel.RestoreState(opening);
+                int id=d.CivicFixture(seat,Hull.Worker,door.X,door.Y,1);
+                var view=legal ? ShelterPacket(d,owner) : d.View(owner);
+                var actor=view.ReportedContact(operatorId)!;
+                var order=new Directive(Maneuver.Operate,operatorId,(int)operation,id);
+                var live=new RuleQuery(d,owner);
+                string why=RidgeActions.Need(view,actor,order);
+                string authority=RidgeActions.Need(live,live.Contact(operatorId)!,order);
+                bool offered=RidgeActions.Targets(view,actor,operation).Any(c=>c.Id==id);
+                var shared=d.View(ally);
+                Require(view.ReportedContact(id)?.Seat==seat && d.Controls(ally,owner) &&
+                    shared.ReportedContact(operatorId) is Contact loan &&
+                    RidgeActions.Need(shared,loan,order)!="","A control grant offered a field operation");
+                using var trace=legal ? Scenario.Record(d,watch:true) : null;
+                byte[] before=d.SaveState();
+                if(legal)
+                {
+                    var spectator=new RidgeWatch(d).Observe(RidgeWatch.All);
+                    Require(RidgeActions.Need(spectator,spectator.ReportedContact(operatorId)!,order)!="",
+                        "The public audience could order an operation");
+                }
+                Require(!d.Apply(ally,order,out var denied) && denied.Stage==RidgeOrderStage.Refused &&
+                    denied.Reason==RidgeReason.Unavailable && denied.Actor==0 && before.SequenceEqual(d.SaveState()),
+                    "A tactical grant permitted a field operation or disclosed private state");
+                bool accepted=d.Apply(owner,order,out var result);
+                Require((why=="")==legal && authority==why && offered==legal && accepted==legal &&
+                    (result.Stage==RidgeOrderStage.Accepted)==legal &&
+                    (legal || result.Stage==RidgeOrderStage.Refused && before.SequenceEqual(d.SaveState())),
+                    $"{operation} vs seat {seat}, preview '{why}', live '{authority}', listed {offered}, host {result.Stage}");
+                if(trace==null) continue;
+                CheckFieldCompletion(d,trace,view,order,before,ally);
+            }
+            Console.WriteLine($"PASS {operation} relations, controller authority, changed target and replay");
+        }
+
+        private static void CheckFieldCompletion(Duel d,MatchRecording trace,DuelView view,
+            Directive order,byte[] before,int ally)
+        {
+            int owner=view.Seat,operatorId=order.Unit,id=order.Y;
+            var actor=view.ReportedContact(operatorId)!;
+            var target=view.ReportedContact(id)!;
+            int rival=target.Seat;
+            var operation=(FieldOp)order.X;
+            bool civic=operation==FieldOp.Dislodge;
+            Require(RidgeActions.Need(d.View(owner),actor,order)!="",
+                "A stale pre-order actor could start a second operation");
+            var cut=Duel.RestoreState(before);
+            int hidden=Own(cut,rival,Hull.Base).Id;
+            var absent=new Directive(Maneuver.Operate,operatorId,(int)operation,hidden);
+            var missing=new Directive(Maneuver.Operate,operatorId,(int)operation,int.MaxValue);
+            Require(view.ReportedContact(hidden)==null && RidgeActions.Need(view,actor,absent)==
+                RidgeActions.Need(view,actor,missing) && !cut.Apply(owner,absent,out var left) &&
+                !cut.Apply(owner,missing,out var right) && left.Equals(right),
+                "A hidden and nonexistent target returned different information");
+            Require(cut.Apply(rival,new Directive(Maneuver.Concede)) && !cut.InPlay(rival) &&
+                !cut.Apply(owner,order) && !cut.Apply(rival,order),"Stale target accepted after withdrawal");
+            var withdrawn=Duel.RestoreState(before);
+            var march=new Directive(Maneuver.March,operatorId,actor.X,actor.Y);
+            Require(withdrawn.Apply(ally,march) && withdrawn.Apply(ally,new Directive(Maneuver.Concede)) &&
+                !withdrawn.Controls(ally,owner) && !withdrawn.Apply(ally,march) &&
+                !withdrawn.Apply(ally,order),"A revoked controller retained authority");
+
+            if(civic) Advance(d,d.Config.CaptureTicks-1);
+            var changed=trace.Capture().Fork(d.Tick);
+            changed.StageFieldTruce(owner,rival);
+            changed.Step();
+            var truce=changed.View(owner);
+            Require(!truce.Hostile(rival) && truce.ReportedContact(id) is Contact intact &&
+                intact.Seat==rival && intact.Health==target.Health && (intact.X,intact.Y)==(target.X,target.Y) &&
+                truce.Stock==view.Stock && truce.Events.All(e=>e.Source!=operatorId) &&
+                (!civic || truce.ReportedContact(operatorId)!.Detail.Mode==FieldOp.None),
+                $"{operation} completed against a newly neutral target");
+            d.Step();
+            var after=d.View(owner);
+            Require(civic ? after.ReportedContact(id)==null &&
+                after.Units.Any(c=>c.Seat==owner && c.Crew.Lineage==id && c.Id!=id) &&
+                after.Stock==view.Stock-RidgeGrid.CaptureCost(view.Config.Price(Hull.Worker),view.Config)
+                : after.Events.Any(e=>e.Source==operatorId && e.Target==id && e.Damage>0),
+                $"{operation} did not affect a legal enemy");
+            var replay=RecordedMatch.Read(trace.Capture().Encode());
+            replay.Verify();
+            Require(d.SaveState().SequenceEqual(replay.Fork(d.Tick).SaveState()),
+                $"{operation} vs seat {rival} changed on replay");
+        }
+
+        // A stale Unsafe explanation must not call a visible ally or neutral
+        // an enemy, even when it is the only armed contact in range.
+        private static void EscortRelations()
+        {
+            var game=MatchFixtures.Open(FieldRoster(Side.Custodians));
+            CommitRoster(game);
+            int guard=game.StageRosterGun(0,-4000);
+            int worker=game.SpanFixture(0,Hull.Worker,0,-1800);
+            Order(game,0,Maneuver.Escort,guard,worker);
+            int close=game.StageRosterGun(1,2000);
+            int neutral=game.StageRosterGun(2,4100);
+            var view=ShelterPacket(game,0);
+            var patrol=view.ReportedContact(guard)!;
+            patrol.Standby=Standby.Unsafe;
+            Require(view.ReportedContact(close)!=null && view.ReportedContact(neutral)!=null &&
+                RidgeStanding.Support(view,patrol).Status==$"Escort #{worker} · route unverified",
+                "Friendly or neutral troops triggered an armed enemy cue");
+            int enemy=game.StageRosterGun(3,0);
+            game.Step();
+            CheckSupport(game,0,guard,$"Escort #{worker} · armed enemy nearby");
+            Order(game,3,Maneuver.Attack,enemy,worker);
+            game.Step();
+            CheckSupport(game,0,guard,$"Escort #{worker} · enemy aiming");
+            Console.WriteLine("PASS escort cues distinguish hostile, neutral and allied weapons");
         }
 
         // Teams and grantees are not interchangeable with opponents. The

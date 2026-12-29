@@ -647,7 +647,7 @@ namespace Crossing
                 }
                 bool inspect=(pointer-dot).sqrMagnitude<=100;
                 if(!inspect && (!inFrame || (pointer-anchor).sqrMagnitude>225)) continue;
-                string age=record.Tick<0 ? "last report" : $"seen {Mathf.Max(0,v.Tick-record.Tick)/Duel.Rate}s ago";
+                string age=RidgeExploration.Building.LastSeen(v.Tick,record.Tick);
                 string label=$"{RidgeTitle(record.Kind,v.FactionOf(record.Owner))} · {age}";
                 float width=Mathf.Min(300,ui.LabelWidth(label,16,true)+24);
                 var tip=inspect ? new Rect(box.center.x-width*.5f,box.y-SurveyHeader-40,width,30) :

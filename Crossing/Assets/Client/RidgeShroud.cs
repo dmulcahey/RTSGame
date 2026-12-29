@@ -110,9 +110,11 @@ namespace Crossing
             internal int HighSight;
             private bool free;
             private readonly List<RidgeSite> walls=new();
-            private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.SiteLayerCapacity),
-                next=new(RidgeCapacity.Render.SiteLayerCapacity);
-            internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.SiteLayerCapacity);
+            // Live allocation is only an initial size. Private last-seen
+            // buildings grow independently with the authorized report.
+            private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.SiteCapacity),
+                next=new(RidgeCapacity.Render.SiteCapacity);
+            internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.SiteCapacity);
             internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit;
             internal ulong Cleared;
             internal bool Linked;
@@ -246,16 +248,14 @@ namespace Crossing
                     }
                 if(v.Layout.FreePlacement)
                 {
-                    // A complete authorized snapshot can retire a stale shape
-                    // or supply one first observed between network frames.
-                    // Never invent a time, or inherit it across a rebuild.
-                    foreach(var site in v.Layout.Structures)
+                    // Rejoin and seek get the host's authorized dates. Prior
+                    // frames can be missing, reordered or from a revoked lens.
+                    foreach(var site in v.KnownBuildings)
                     {
-                        if(!v.Player(site.Seat) || site.Seat==v.Seat || next.ContainsKey(site.Id)) continue;
-                        int tick=prior.TryGetValue(site.Id,out var old) && old.Owner==site.Seat && old.Kind==site.Kind ? old.Tick : -1;
+                        if(site.Live || site.Owner==v.Seat || next.ContainsKey(site.Id)) continue;
                         next[site.Id]=new Footprint
                         {
-                            Known=true,Tick=tick,X=site.X,Y=site.Y,Kind=site.Kind,Owner=site.Seat
+                            Known=true,Tick=site.Tick,X=site.X,Y=site.Y,Kind=site.Kind,Owner=site.Owner
                         };
                     }
                 }

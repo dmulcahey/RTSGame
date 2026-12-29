@@ -30,13 +30,13 @@ internal static partial class NetworkChecks
         // update here and an old-peer refusal in StalledReader.
         // Keep every arena id separate from the physical packet tag.
         foreach(Arena arena in Enum.GetValues(typeof(Arena)))
-            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL39 packet tag");
-        const uint expected = 0x39334C44u;
+            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL40 packet tag");
+        const uint expected = 0x30344C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x38334C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x39334C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -81,6 +81,37 @@ internal static partial class NetworkChecks
             if (link.Closed && link.Latest == null) throw new IOException(why + ": " + link.Status);
             return false;
         }, why, TimeSpan.FromMilliseconds(DuelLink.FrameTimeoutMs));
+    }
+
+    // Advance a monotonic clock without sleeping. A legitimate local build
+    // can outlast a full frame. It cannot renew a partial or expired packet.
+    private static void OpeningDeadline()
+    {
+        long now=0;
+        const int frame=DuelLink.FrameTimeoutMs;
+        using var budget=new DuelLink.FrameDeadline(()=>{},()=>now);
+        now=frame/2;
+        budget.BeginSurvey();
+        now+=frame+1;
+        budget.EndSurvey();
+        Require(budget.SurveyMs==frame+1,"Guest reconstruction used the network budget");
+        void Reject(Action action,string detail)
+        {
+            try { action(); }
+            catch(Exception e) when(e is IOException or InvalidDataException) { return; }
+            throw new InvalidOperationException(detail);
+        }
+        Reject(budget.BeginSurvey,"Guest requested a second startup window");
+        now+=frame-frame/2;
+        Reject(budget.NextFrame,"A partial packet obtained a fresh wire deadline");
+        using var slow=new DuelLink.FrameDeadline(()=>{},()=>now);
+        now+=frame;
+        Reject(slow.BeginSurvey,"A late survey header restarted the network timer");
+        using var stuck=new DuelLink.FrameDeadline(()=>{},()=>now);
+        stuck.BeginSurvey();
+        now+=DuelSession.StartupTimeoutMs;
+        Reject(stuck.EndSurvey,"A stalled opening exceeded the startup bound");
+        Console.WriteLine("PASS guest survey, partial frame and independent local deadline");
     }
 
     private static void WaitForLobby(DuelSession host, string why) =>
@@ -1292,7 +1323,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u, 0x39334C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
@@ -1789,7 +1820,7 @@ internal static partial class NetworkChecks
     {
         Require((byte)Arena.Ridge == 2 && DuelSession.RidgeArgument == "2", "Ridge map id changed");
         // The packet tag must never select an arena at the session boundary.
-        const byte tag=0xB0;
+        const byte tag=0xB8;
         foreach (byte id in new byte[] { 0, 1, 3, 0x80 | (byte)Arena.Ridge, tag | (byte)Arena.Ridge })
         foreach (bool solo in new[] { false, true })
         {
@@ -1915,27 +1946,41 @@ internal static partial class NetworkChecks
         Console.WriteLine($"PASS helper rejected malformed settings before READY and sent all {values.Length} maxima to both seats");
     }
 
-    public static void Run()
+    public static void Run() => Checks.RunFamilies("NETWORK");
+
+    // The packet, acknowledgement and retirement steps of one connection
+    // always run together. Construct a fixture only inside its selected job.
+    internal static IEnumerable<Checks.Family> Families()
     {
-        CheckWireLabel();
         string exe = Path.GetFullPath("Builds/Host/CrossingServer");
-        DeadPosition();
-        ImmediateOrders();
-        TransportChecks();
-        ReportChangeChecks();
-        VolleyConnection(FrozenGame(), PlannedVolley);
-        BoundedWriter();
-        VolleyConnection(Duel.RidgeVolleyFixture(), SingleVolley);
-        VolleyConnection(Duel.RidgeVolleyFixture(repair:true), ReliableVolley);
-        foreach (bool server in new[] { true, false })
-            VolleyConnection(Duel.RidgeVolleyFixture(), (game, link, stream) => EventOverflow(game, link, stream, server));
-        RidgeAdmission(exe);
-        PresetLimits(exe);
-        Frontier(exe); LiveCrossings(exe); CoastHost(exe); RoleHost(exe);
-        Ridge(exe);
-        RidgeRematch(exe);
-        FirstAdmission.Run(exe);
-        StalledReader(exe);
+        yield return new("Transport", () =>
+        {
+            CheckWireLabel();
+            DeadPosition();
+            OpeningDeadline();
+            ImmediateOrders();
+            TransportChecks();
+            ReportChangeChecks();
+        });
+        yield return new("Volley", () =>
+        {
+            VolleyConnection(FrozenGame(), PlannedVolley);
+            BoundedWriter();
+            VolleyConnection(Duel.RidgeVolleyFixture(), SingleVolley);
+            VolleyConnection(Duel.RidgeVolleyFixture(repair:true), ReliableVolley);
+            foreach (bool server in new[] { true, false })
+                VolleyConnection(Duel.RidgeVolleyFixture(), (game, link, stream) => EventOverflow(game, link, stream, server));
+        });
+        yield return new(nameof(RidgeAdmission), () => RidgeAdmission(exe));
+        yield return new(nameof(PresetLimits), () => PresetLimits(exe));
+        yield return new(nameof(Frontier), () => Frontier(exe));
+        yield return new(nameof(LiveCrossings), () => LiveCrossings(exe));
+        yield return new(nameof(CoastHost), () => CoastHost(exe));
+        yield return new(nameof(RoleHost), () => RoleHost(exe));
+        yield return new(nameof(Ridge), () => Ridge(exe));
+        yield return new(nameof(RidgeRematch), () => RidgeRematch(exe));
+        yield return new(nameof(FirstAdmission), () => FirstAdmission.Run(exe));
+        yield return new(nameof(StalledReader), () => StalledReader(exe));
     }
 }
 

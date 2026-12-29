@@ -84,6 +84,20 @@ namespace Crossing
         internal int Count(int size, int limit = 200_000)
             => Count(size,limit,false);
 
+        internal int FixedRows(int size,int limit,int rowBytes)
+        {
+            int count=Count(size,limit);
+            if(input!=null)
+            {
+                var source=input.BaseStream;
+                // Paged archives expose length and cursor without permitting
+                // seeks. Never allocate a declared slice beyond that cursor.
+                Check(rowBytes>0 && checked((long)count*rowBytes)<=source.Length-source.Position,
+                    "Truncated fixed rows in match data.");
+            }
+            return count;
+        }
+
         private int Count(int size,int limit,bool actorOrders)
         {
             int n = Number(size);

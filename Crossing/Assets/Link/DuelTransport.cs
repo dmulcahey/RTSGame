@@ -24,6 +24,7 @@ namespace Crossing
         // in addition to every contact carrying a full legal directive queue.
         internal const int MaxReport = 1024 * 1024 + RidgeCapacity.Wire.Contacts *
             (4096 + DirectiveCodec.QueueLimit * DirectiveCodec.Size);
+        internal const int MaxSiteRows = (MaxReport-sizeof(int))/RidgeCapacity.Wire.SiteBytes;
 
         internal static void WriteCapabilities(BinaryWriter w, bool gzip = false, ReportPolicy? policy = null)
         {
@@ -466,8 +467,11 @@ namespace Crossing
 
             private readonly ArrayPool<byte> payloads;
             private RidgeMap? openingSurvey;
-            internal Receiver(ReportPolicy? policy = null,ArrayPool<byte>? payloads=null,RidgeMap? preparedSurvey=null)
+            private readonly DuelLink.FrameDeadline? deadline;
+            internal Receiver(ReportPolicy? policy = null,ArrayPool<byte>? payloads=null,RidgeMap? preparedSurvey=null,
+                DuelLink.FrameDeadline? deadline=null)
             {
+                this.deadline=deadline;
                 openingSurvey=preparedSurvey?.Survey;
                 this.payloads=payloads??ArrayPool<byte>.Shared;
                 history = new ReportHistory(policy);
@@ -571,7 +575,7 @@ namespace Crossing
                     (uint)count > DuelOrders.OutcomeLimit || through < count || through - count != received)
                     throw new InvalidDataException();
                 if (r.ReadByte() != DuelWire.Playing) throw new InvalidDataException();
-                DuelView view = DuelWire.ReadView(r,previous,preparedSurvey:openingSurvey);
+                DuelView view = DuelWire.ReadView(r,previous,preparedSurvey:openingSurvey,deadline:deadline);
                 foreach (var actor in view.Units)
                     if (!view.Reports(actor))
                     {

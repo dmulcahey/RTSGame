@@ -81,6 +81,13 @@ namespace Crossing
             CheckClearance(basis);
             CheckClearance(edited);
             CheckClearance(reset);
+            // A ship may dominate destination indexing. It cannot enlarge
+            // the ground guard search or dictate the width of a woodland cut.
+            var ship=basis.With(new RidgeScaleEdit("FS-Ferry",depth:2*basis.MaximumHullGap));
+            CheckClearance(ship);
+            Require(ship.MaximumHullGap>basis.MaximumHullGap && ship.MaximumLandGap==basis.MaximumLandGap &&
+                ship.MaximumLaneWidth==basis.MaximumLaneWidth,"Marine edit changed land-only clearance.");
+            InvalidScale(()=>basis.With(new RidgeScaleEdit("CU-Procession",width:RidgeLayout.MaxX-RidgeLayout.MinX)));
             CheckClearance(basis);
             // Deliberately read a warm parent in place of the edited convoy.
             Require(!MatchesClearance(basis,Hull.Mover,DirectClearance(edited,Hull.Mover)),
@@ -128,10 +135,17 @@ namespace Crossing
         {
             var kinds=Enum.GetValues<Hull>();
             var direct=kinds.ToDictionary(k=>k,k=>DirectClearance(scale,k));
+            static bool Ground(Hull kind)=>RidgeStats.Speed(kind)>0 && !RidgeStats.Marine(kind);
+            int all=0,land=0,width=0;
             foreach (var a in kinds)
             {
                 var left=direct[a];
                 Require(MatchesClearance(scale,a,left),$"Wrong radius, wall or service for {a}");
+                if(Ground(a))
+                {
+                    int half=(int)Math.Ceiling(left.Wall*Math.Sqrt(2));
+                    width=Math.Max(width,2*(half+RidgeMap.MaxFlare+1));
+                }
                 foreach (var b in kinds)
                 {
                     var right=direct[b];
@@ -141,8 +155,12 @@ namespace Crossing
                     else if (!RidgeStats.Marine(a) && !RidgeStats.Marine(b) && (a!=Hull.Lead || b!=Hull.Lead))
                         gap=Math.Max(gap,large ? left.Wall+right.Wall : left.Sweep+right.Sweep+100);
                     Require(scale.Gap(a,b)==gap,$"Wrong clearance for {a}/{b}");
+                    all=Math.Max(all,gap);
+                    if(Ground(a) && Ground(b)) land=Math.Max(land,gap);
                 }
             }
+            Require(scale.MaximumHullGap==all && scale.MaximumLandGap==land && scale.MaximumLaneWidth==width,
+                "Compiled pair or turning bounds differ from direct physical profiles.");
             long before=GC.GetAllocatedBytesForCurrentThread();
             foreach (var kind in kinds)
                 if (!MatchesClearance(scale,kind,direct[kind]) || scale.Gap(kind,kind)<=0)
@@ -502,18 +520,20 @@ namespace Crossing
                 "Physical profile or simulation history mismatch");
             Require(Capacity.Render.Apertures >= Capacity.Mobile && Capacity.Render.DrawBatch > 0 &&
                 Capacity.Render.Walkers >= Capacity.Walkers && Capacity.Render.Contacts >= Capacity.Contacts &&
-                Capacity.Render.Sites >= Capacity.Sites && Capacity.Render.Remembered >= Capacity.Remembered,
+                Capacity.Render.Sites >= Capacity.Sites &&
+                Capacity.Render.SiteCapacity >= Capacity.Sites*Capacity.Participants,
                 "Render storage cannot hold the active population");
             Require(Capacity.Command.Orders >= Capacity.Default.PlanBudget &&
                 Capacity.Save.Orders >= Capacity.Command.Orders && Capacity.Save.Orders <= PlanRow.EncodedOrders &&
                 Capacity.Save.Contacts >= Capacity.Contacts && Capacity.Save.Queue >= Capacity.Queue &&
-                Capacity.Save.Sites >= Capacity.Sites && Capacity.Save.Remembered >= Capacity.Remembered,
+                Capacity.Save.Sites >= Capacity.Sites && Capacity.Save.SiteRows >= Capacity.Render.SiteCapacity &&
+                Capacity.Save.MarkRows >= Capacity.Render.SiteCapacity,
                 "Saved plan or roster storage is too small");
-            Require(Capacity.Remembered == byte.MaxValue && DirectiveCodec.QueueLimit == byte.MaxValue &&
+            Require(DirectiveCodec.QueueLimit == byte.MaxValue &&
                 BattleEvent.Backlog == Capacity.Wire.Contacts && BattleEvent.Backlog >= BattleEvent.Limit &&
                 Capacity.Wire.Contacts >= Capacity.Contacts && Capacity.Wire.Mobile >= Capacity.Mobile &&
                 Capacity.Wire.Sites >= Capacity.Sites &&
-                Capacity.Wire.Remembered >= Capacity.Remembered && Capacity.Wire.Remembered <= byte.MaxValue &&
+                DuelTransport.MaxSiteRows >= Capacity.Render.SiteCapacity &&
                 Capacity.Wire.Orders >= Capacity.Command.Orders+1 && DuelWire.OrderBytes == DirectiveCodec.Size,
                 "Report or plan plus Resume does not fit the wire format");
 

@@ -16,7 +16,8 @@ namespace Crossing
 
         private static FieldOp[] FarOptions(RuleQuery v,Contact actor)
         {
-            if(!v.Layout.FreePlacement || v.Own!=Side.FarShore || actor.Seat!=v.Seat || actor.Detail.Offline)
+            if(!v.Layout.FreePlacement || v.Own!=Side.FarShore || actor.Seat!=v.Seat || actor.Detail.Offline ||
+                actor.Kind==Hull.Eccentric && !v.CanOrderSpecialist(actor))
                 return Array.Empty<FieldOp>();
             if(FarBusy(actor.Kind,actor.Detail.Mode)) return leave;
             if(actor.Detail.Mode!=FieldOp.None) return Array.Empty<FieldOp>();
@@ -182,9 +183,9 @@ namespace Crossing
                 return "";
             }
             if(!aimed) return "";
+            if(op==FieldOp.Sweep) return SweepNeed(v,actor,target);
             var other=v.Contact(target);
             if(other==null || other.Health<=0) return "Choose a visible target.";
-            if(op==FieldOp.Sweep) return SweepNeed(v,actor,other);
             if(other.Seat!=actor.Seat || other.BuildTicks!=0 || other.Detail.Offline)
                 return "Choose an available friendly target.";
             if(op==FieldOp.Service)
@@ -203,11 +204,15 @@ namespace Crossing
 
         // Fire at the near face, but keep the orbit around the target's
         // centre. The opponent uses the same test before halting an approach.
-        internal static string SweepNeed(RuleQuery view,Contact actor,Contact other)
+        internal static string SweepNeed(RuleQuery view,Contact actor,int target)
         {
+            if(actor.Health<=0 || actor.BuildTicks!=0 || Array.IndexOf(FarOptions(view,actor),FieldOp.Sweep)<0)
+                return "Choose an available Far Shore operator.";
+            var other=view.Contact(target);
+            if(other==null || other.Health<=0) return "Choose a visible target.";
             var map=view.Layout;
             if(actor.Detail.Charge>0) return "Wait for the cooling vanes.";
-            if(other.Seat==actor.Seat || !RidgeTargeting.GunRange(view.Config,view.Seat,actor)
+            if(!view.Hostile(other.Seat) || !RidgeTargeting.GunRange(view.Config,view.Seat,actor)
                 .Within(view.Config,map,actor.X,actor.Y,RidgeTargeting.Line(actor,other)))
                 return "Choose a visible enemy in reach.";
             return SweepPoint(map,actor.X,actor.Y,other.X,other.Y,actor.Speed,actor.Period,1,out _) ||

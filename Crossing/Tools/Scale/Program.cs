@@ -81,8 +81,8 @@ static object Resolve(JsonElement input)
     if (pending < orders + 1)
         throw new ArgumentException("The wire queue must hold the whole plan and its resume command.");
     foreach (string group in new[]{"save","wire","render"})
-        if (profile.GetProperty(group).GetProperty("remembered").GetInt32() < RidgeCapacity.Remembered)
-            throw new ArgumentException(group + " storage must cover remembered sites.");
+        if (profile.GetProperty(group).GetProperty("sites").GetInt32() < profile.GetProperty("sites").GetInt32())
+            throw new ArgumentException(group + " storage must cover live sites.");
     var designs = input.GetProperty("designs").EnumerateArray().Select(Design).ToArray();
     var fits = input.GetProperty("components").EnumerateArray().Select(Fit).ToArray();
     var scale = new RidgeScaleSnapshot(designs,fits,RidgeCapacity.Default);

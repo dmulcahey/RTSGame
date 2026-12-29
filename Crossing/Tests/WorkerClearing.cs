@@ -343,6 +343,13 @@ namespace Crossing
                     profiles++;
                     Require(axis>=scale.Site(kind).Width && axis<turn && diagonal>=scale.Site(kind).Width,
                         $"Aligned {kind} lost its real beam or retained its turning box.");
+                    foreach(int sign in new[]{-1,1})
+                    {
+                        int run=sign*RidgeMap.StationStep;
+                        Require(axis==RidgeFelling.AlignedWidth(scale,kind,run,0) &&
+                            axis==RidgeFelling.AlignedWidth(scale,kind,0,run),
+                            $"Cardinal heading changed the aligned width of {kind}.");
+                    }
                 }
                 else Require(diagonal==turn && axis<turn,$"Wrong cross-section for {kind}.");
                 widest=Math.Max(widest,turn);
@@ -353,7 +360,7 @@ namespace Crossing
                     Require(DirectiveCodec.RidgeFrame(command,false),$"Lane excluded {kind} at {width} mm.");
                 }
             }
-            Require(profiles>0 && widest==RidgeFelling.MaxWidth,"No installed profile uses the final lane width.");
+            Require(profiles>0 && widest==scale.MaximumLaneWidth,"No land profile uses the final lane width.");
             var full=new RidgeMap.Cut(OriginX,map.MainY,widest);
             long diameter=2L*full.Radius;
             long required=checked((long)widest*widest+(long)RidgeSite.Access*RidgeSite.Access);
@@ -404,10 +411,83 @@ namespace Crossing
             Require(!turn.Allowed && turn.BlockedCount==1 && turn.FirstBlockedId==escort.Id &&
                 turn.Reason.Contains("exit") && RidgeFelling.PreviewLane(view,hand,x,y,x,stop,width).Allowed,
                 $"A worker-only exit certified a heavy turn: {turn.Reason}");
+            // The placement is observed only in the replacement layer.
+            // Compare the directed query with exact turn and sweep tests on
+            // both layers. Reversing the order reverses the deficient end.
+            var path=new RidgeFelling.Lane(lane.Order);
+            var cuts=Enumerable.Range(0,path.Steps+1).Select(path.At).ToArray();
+            var held=v.Layout.ExtendCuts(cuts);
+            var changed=view.Layout.ExtendCuts(cuts);
+            var kind=escort.Kind;
+            Require(RidgeConvoy.Fits(held,kind,x,y) && RidgeConvoy.Fits(held,kind,x,stop) &&
+                RidgeConvoy.Clear(held,kind,x,y,x,stop,RidgeConvoy.Bearing(0,stop-y)) &&
+                held.CheckLandPassage(kind,x,y,x,stop)==RidgeMap.LandPassage.Clear &&
+                RidgeConvoy.Fits(changed,kind,x,y) && !RidgeConvoy.Fits(changed,kind,x,stop) &&
+                changed.CheckLandPassage(kind,x,y,x,stop)==RidgeMap.LandPassage.ExitBlocked &&
+                changed.CheckLandPassage(kind,x,stop,x,y)==RidgeMap.LandPassage.StartBlocked &&
+                changed.CheckLandPassage(Hull.Worker,x,y,x,stop)==RidgeMap.LandPassage.Clear &&
+                held.CheckLandPassage(kind,x,y,x,stop)==RidgeMap.LandPassage.Clear,
+                "A seat's directed passage claimed the wrong turn, hull or survey generation.");
+            Require(held.CheckLandPassage(kind,x,y,x,y)==RidgeMap.LandPassage.Invalid &&
+                held.CheckLandPassage(kind,x,y,int.MaxValue,stop)==RidgeMap.LandPassage.Invalid &&
+                new[]{Hull.Ferry,Hull.Base,(Hull)byte.MaxValue}.All(bad=>
+                    held.CheckLandPassage(bad,x,y,x,stop)==RidgeMap.LandPassage.Invalid),
+                "An invalid endpoint or non-land role received a land passage.");
             view.Layout=v.Layout;
             var restored=Trial(width);
             Require(restored.Allowed && restored.Order.Same(lane.Order) && restored.Ticks==lane.Ticks &&
                 v.Layout.CutPatches.IsEmpty,"Unobserved obstruction changed the seat's preview.");
+        }
+
+        // A valid custom scale used to exceed the installed lane ceiling.
+        // Stage only the approach. Exercise the real order, work, seat packet,
+        // checkpoint and journal on that effective profile. Keep the widened
+        // cut local to this control, never the default game or a second survey.
+        private static void ScaledLane(RidgeMap source,int id)
+        {
+            var original=source.Scale;
+            var hull=original.Site(Hull.Procession);
+            var smaller=original.With(new RidgeScaleEdit(hull.Key,hull.Width/2,hull.Depth/2));
+            var larger=original.With(new RidgeScaleEdit(hull.Key,width:2*hull.Depth));
+            int stock=original.MaximumLaneWidth,maximum=larger.MaximumLaneWidth;
+            Require(smaller.MaximumLaneWidth<stock && stock<maximum &&
+                RidgeFelling.AlignedWidth(larger,hull.Kind!.Value,0,-RidgeMap.StationStep)>stock &&
+                original.MaximumLaneWidth==stock,"A changed land profile retained the installed lane width.");
+            var map=source.WithScale(larger);
+            var game=CutBoard(map,work:RidgeConfig.Setting(GridField("fellTicks")).Initial);
+            int hand=AtWood(game,map,0,id,RidgeSite.Access);
+            var body=CuttingPoint(map,id);
+            int x=body.X,y=body.Y+body.Depth,end=y-Math.Min(body.Depth,RidgeMap.ReliefPitch);
+            Directive Cut(int mm)=>new(Maneuver.ClearSite,hand,x,y,mm,OrderFlags.Exact,x,end);
+            int wall=Math.Min(MaxX-MinX,MaxY-RidgeMap.LowestY)/2;
+            int frame=2*((int)Math.Ceiling(wall*Math.Sqrt(2))+RidgeMap.MaxFlare+1);
+            Require(DirectiveCodec.RidgeFrame(Cut(frame),false) && !DirectiveCodec.RidgeFrame(Cut(frame+1),false) &&
+                DirectiveCodec.RidgeFrame(Cut(maximum+1),false) && !RidgeFelling.ValidLane(Cut(stock),smaller) &&
+                RidgeFelling.ValidLane(Cut(smaller.MaximumLaneWidth),smaller) &&
+                !RidgeFelling.ValidLane(Cut(maximum),original) && RidgeFelling.ValidLane(Cut(maximum),larger),
+                "Structural and effective lane limits were confused.");
+            var held=game.View(0);
+            var offer=RidgeFelling.PreviewLane(held,hand,x,y,x,end,maximum);
+            Require(offer.Allowed && offer.Order.Same(Cut(maximum)) &&
+                !RidgeFelling.PreviewLane(held,hand,x,y,x,end,maximum+1).Allowed &&
+                !game.Apply(0,Cut(maximum+1)),"Scale-specific worker preview or host bound failed. "+offer.Reason);
+            using var journal=Scenario.Record(game);
+            Scenario.Order(game,0,offer.Order);
+            Until(game,3*Duel.Rate,()=>Actor(game,0,hand).WorkTicks>0,"Scaled lane work never started.");
+            SeatPacket(game.View(0),out var packet);
+            Require(packet.LaneWork.Length==1 && packet.LaneWork[0].Width==maximum &&
+                !packet.LaneWork[0].Valid(source,true) && packet.LaneWork[0].Valid(map,true),
+                "A pending width was truncated or reused by an incompatible survey.");
+            var saved=game.SaveState();
+            var again=Duel.RestoreState(saved,larger);
+            int left=Actor(game,0,hand).WorkTicks;
+            Advance(game,left);
+            Advance(again,left);
+            Require(game.View(0).Layout.Cuts.Done(new RidgeMap.Cut(x,y,maximum)) &&
+                !held.Layout.CutAt(x,y) && game.SaveState().SequenceEqual(again.SaveState()),
+                "Scaled lane changed on restore or mutated held seat geometry.");
+            journal.Capture().Verify();
+            Console.WriteLine($"PASS land profile widths {smaller.MaximumLaneWidth}/{stock}/{maximum} mm, frame {frame}, shared order, restore and replay");
         }
 
         // Exercise the live seat codec independently of the terrain index.
@@ -419,7 +499,7 @@ namespace Crossing
             var rows=new RidgeMap.Cut[n];
             int x=OriginX-n/2,y=map.MainY;
             for(int i=0;i<n;i++) rows[i]=new RidgeMap.Cut(x+i,y,
-                i==n-1 ? RidgeFelling.MaxWidth : RidgeFelling.MinWidth);
+                i==n-1 ? map.Scale.MaximumLaneWidth : RidgeFelling.MinWidth);
             using var data=new MemoryStream();
             using var writer=new BinaryWriter(data);
             using var reader=new BinaryReader(data);
@@ -451,7 +531,7 @@ namespace Crossing
             Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"duplicate centre");
             data.SetLength(0);
             writer.Write((ushort)1);
-            writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MaxWidth+1);
+            writer.Write(x); writer.Write(y); writer.Write(map.Scale.MaximumLaneWidth+1);
             data.Position=0;
             Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"invalid width");
             data.SetLength(0);
@@ -462,7 +542,7 @@ namespace Crossing
             data.Position=0;
             Refuse(()=>DuelWire.ReadCutRows(reader,map,true,n),"completed plus unfinished overflow");
             data.SetLength(0);
-            var last=new[]{new RidgeMap.Cut(x,y,RidgeFelling.MaxWidth,1)};
+            var last=new[]{new RidgeMap.Cut(x,y,map.Scale.MaximumLaneWidth,1)};
             DuelWire.WriteCutRows(writer,map,last,true,n-1);
             data.Position=0;
             var active=DuelWire.ReadCutRows(reader,map,true,n-1);
@@ -513,19 +593,20 @@ namespace Crossing
                     LaneWireLimits(v.Layout);
                     LaneOrderGeometry(v.Layout,id,width);
                     LaneEscort(v,hand,x,y,y2);
+                    Scenario.Isolated(()=>ScaledLane(survey,id));
                 }
                 var lane=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,width);
                 Require(lane.Allowed && lane.Width==width && lane.Ticks>1 && !lane.Exposed &&
                     RidgeFelling.GroupWidth(v,Array.Empty<int>())==0 && DirectiveCodec.RidgeFrame(lane.Order,false),
                     $"Seat {seat} lane: {lane.Reason} at {x},{y} to {x2},{y2}, width={width}.");
                 var wide=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,2*RidgeMap.BridgeHalfWidth);
-                var largest=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,RidgeFelling.MaxWidth);
+                var largest=RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,v.Layout.Scale.MaximumLaneWidth);
                 Require(wide.Allowed && wide.Exposed && wide.Ticks>lane.Ticks && largest.Allowed &&
                     largest.Exposed && largest.Ticks>=wide.Ticks,"Wide cut must quote more work and exposure.");
                 Require(!v.Layout.WoodlandClear(x,y,x2,y2,0,0) && v.Layout.CutPatches.IsEmpty &&
                     !RidgeFelling.PreviewLane(v,hand,x,y,x,y,width).Allowed &&
                     !RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,RidgeFelling.MinWidth-1).Allowed &&
-                    !RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,RidgeFelling.MaxWidth+1).Allowed &&
+                    !RidgeFelling.PreviewLane(v,hand,x,y,x2,y2,v.Layout.Scale.MaximumLaneWidth+1).Allowed &&
                     !d.Apply(1-seat,lane.Order),"Invalid or remote lane accepted.");
                 Require(DirectiveCodec.RidgeFrame(new Directive(Maneuver.ClearSite,hand,id,flags:OrderFlags.Cautious),false) &&
                     DirectiveCodec.RidgeFrame(new Directive(Maneuver.ClearSite,hand,id,flags:OrderFlags.Direct),false),

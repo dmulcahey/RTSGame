@@ -211,7 +211,8 @@ def select(opts, capabilities, items):
 
 
 def options(argv):
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    scenario.purpose_options(parser)
     parser.add_argument("profile", choices=("quick", "targeted", "integration", "full"))
     parser.add_argument("selectors", nargs="*", help="Suite key, cap:TAG, module path or control name")
     parser.add_argument("--changed", action="append", metavar="PATH",
@@ -233,6 +234,7 @@ def options(argv):
     submissions.add_wait(parser, measurements=True)
     parser.add_argument("--timeout", type=float, default=3600, help="Wall seconds per command")
     opts = parser.parse_intermixed_args(argv)
+    scenario.parse_purpose(opts)
     opts.measure_wait = opts.wait if opts.wait is not None else submissions.MEASURE_WAIT
     if opts.wait is None:
         opts.wait = submissions.DEFAULT_WAIT
@@ -653,18 +655,19 @@ def submit_job(item):
     return execute(item) if isinstance(item, Check) else scenario.submit(item)
 
 
-def mixed(requested, providers, cases, limit):
-    """Share a submission budget while retaining the batch's native limit."""
+def mixed(requested, providers, cases, limit, *, official=False):
+    """Share a submission budget across providers and admitted suite resources."""
     if not providers and not cases:
         return
     resources = {job.resource or "managed" for job in providers}
     if cases:
-        resources.add("native")
+        resources.update(item[-1]["resource"] if isinstance(item, tuple) and len(item) == 8 else "native"
+                         for _, item in cases)
     width = submissions.width(requested, *resources)
     # The scale resolver reserves the whole project. The preflight compiler
     # takes a descendant lease. Avoid queuing them against each other.
     shared = any(job.writes_project for job in providers) and any(job.name == "diagnostic-build" for job in providers)
-    if not cases and not shared:
+    if not cases and not shared and not official:
         for index, rows in submissions.completed(execute, providers, min(len(providers), width)):
             if type(index) is not int or not 0 <= index < len(providers):
                 raise ValueError("Unexpected provider index")
@@ -674,9 +677,12 @@ def mixed(requested, providers, cases, limit):
     submitted = []
     active = 0
     writing = False
+    stopped = False
 
     def pull():
         nonlocal active, writing
+        if stopped:
+            return
         # Reserve a lane for independent work when both groups have jobs.
         if pending and active < min(limit, max(1, width - bool(ready))):
             index, item = pending.popleft()
@@ -696,8 +702,13 @@ def mixed(requested, providers, cases, limit):
         key = submitted[position]
         if isinstance(key, int):
             active -= 1
-        elif key.writes_project:
-            writing = False
+            stopped = scenario.stop_submissions(result, official=official) or stopped
+        else:
+            if key.writes_project:
+                writing = False
+            if official:
+                for _, code, *_ in result:
+                    stopped = scenario.stop_submissions(dict(status=code), official=True) or stopped
         yield key, result
 
 
@@ -713,7 +724,7 @@ def execute_plan(opts, plan, out, order, keys, results):
             if type(code) is not int or evidence.is_symlink() or not evidence.is_file():
                 raise ValueError(f"Invalid status or missing evidence for {key}")
             row = dict(status=code, evidence=str(evidence), log=scenario.digest(evidence))
-            row.update({k: timing[k] for k in ("queue_s", "run_s", "started_s", "ended_s") if k in timing})
+            row.update({k: timing[k] for k in ("queue_s", "run_s", "started_s", "ended_s", "nested") if k in timing})
             if key in ("diagnostic-build", "scenario-examples"):
                 row["nested"] = list(nested_leases(evidence))
             if code:
@@ -752,7 +763,9 @@ def execute_plan(opts, plan, out, order, keys, results):
         for early in (True, False):
             jobs = [job for job in providers if (job.name in ADMISSION) == early]
             group = [(i, item) for i, (key, item) in cases if (key in ADMISSION) == early]
-            for index, row in mixed(opts.jobs, jobs, group, limit):
+            official = opts.purpose == "official"
+            for index, row in scenario.run_families(group, lambda ready: mixed(opts.jobs, jobs, ready, limit,
+                                                                              official=official)):
                 if isinstance(index, Check):
                     record([index.name], row)
                 else:
@@ -770,9 +783,10 @@ def execute_plan(opts, plan, out, order, keys, results):
                     _, diagnostic_proof = diagnostic_worker(out)
 
     if keys:
-        width = submissions.width(opts.jobs, "native")
+        width = submissions.width(opts.jobs, "native", "managed") if opts.purpose == "official" else submissions.width(opts.jobs, "native")
         argv = ["--no-build", "--out", str(folder), "--allow-native", str(opts.allow_native),
-                "--timeout", str(opts.timeout), "--wait", str(opts.wait), "--jobs", str(width), *keys]
+                "--timeout", str(opts.timeout), "--wait", str(opts.wait), "--jobs", str(width),
+                "--purpose", opts.purpose, *keys]
         # order includes verified reused results. An explicit schema suite
         # already owns admission and its own evidence, even on a mixed retry.
         require_schema = "ROSTER_SCHEMA" not in order and any(
@@ -794,6 +808,8 @@ def execute_plan(opts, plan, out, order, keys, results):
     else:
         for _ in schedule([], 0):
             raise ValueError("Unexpected suite result")
+    if opts.purpose == "official" and any(r["status"] for r in results.values()) and set(order) - results.keys():
+        raise ValueError("Official checks failed. Remaining checks were not run.")
     for i, spec in enumerate(deferred(opts, out, selected, results, diagnostic_proof), deferred_index):
         job = task(i + int(prepare_worker and spec[0] != "scenario-examples"), spec)
         record([job.name], execute(job))
@@ -829,7 +845,10 @@ def main(argv):
         return skill_shell()
     opts = options(argv)
     opts.entered = entered
-    with isolation.producer("checks", PROJECT) as owner:
+    if not opts.plan:
+        scenario.require_scope(opts.purpose, opts.selectors, opts.profile)
+    with isolation.producer("checks", PROJECT) as owner, scenario.release_source("local" if opts.plan else opts.purpose) as source:
+        opts.release_source = source
         owner["result"] = _dispatch(opts)
         return owner["result"]
 
@@ -880,7 +899,8 @@ def _dispatch(opts):
                 items = inventory(names)
         plan = dict(inventoryScope="verified-build" if previous is not None else "all",
                     assembly=assembly, builds=build["builds"], build=build_id(build))
-    plan.update(profile=opts.profile, timeout=opts.timeout, wait=opts.wait, measureWait=opts.measure_wait,
+    plan.update(profile=opts.profile, purpose=opts.purpose, releaseSource=opts.release_source,
+                timeout=opts.timeout, wait=opts.wait, measureWait=opts.measure_wait,
                 inventory=items, capabilities=capabilities)
     if opts.changed:
         plan["affected"] = affected.selection(opts.changed, capabilities, items)
@@ -891,6 +911,11 @@ def _dispatch(opts):
         if opts.audit_selection:
             plan["baseline"] = affected.reference(opts.audit_selection, plan)
     plan["selected"] = select(opts, capabilities, items)
+    if not opts.plan:
+        # Recheck expanded tags, changed-path fallbacks and the prior inventory.
+        # A local request must never silently run or silently omit a long suite.
+        selection = plan.get("affected", {})
+        scenario.require_scope(opts.purpose, plan["selected"], selection.get("area"))
     if opts.profile == "targeted" and not opts.changed and (opts.reuse or not opts.plan and any(
             affected.scope(k, items[k]) for k in plan["selected"])):
         if not opts.reuse:

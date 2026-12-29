@@ -9,7 +9,7 @@ For [terrain changes](../../../AGENTS.md#world-generation), regenerate affected 
 
 Start with the failing bundle or original recording and receipt. Protect the executable, adjacent libraries, configuration and prior evidence through diagnosis and reproduction. Apply [project output retention](../../../AGENTS.md#project-output-retention) after final use. Preserve original inputs, required controls and the smallest verified reproduction. Keep exact binaries where a rebuild cannot reproduce the case. Histories can expose every participant, including private commands and sightings. Keep them private, outside Git, publications, player libraries and live messages.
 
-Default to private recorded gameplay. When no history exists, use the [offscreen game and Admin recipes](../../../Crossing/Tests/SCENARIOS.md#declare-the-behavior-you-want-to-test). Keep one verified legal setup and reuse its checkpoint and applied count. Assert the intended outcome independently. Label focused staging and invalid controls.
+Default to private recorded gameplay. When no history exists, use the [offscreen game and Admin recipes](../../../Crossing/Tests/SCENARIOS.md#declare-the-behavior-you-want-to-test). Verify the legal [setup, commissioning and receiver](references/gameplay.md#verify-a-working-economy), active controller, seat grants, tick and applied-command cursor before diagnosing a stall. Label staging and invalid controls. Assert outcomes independently.
 
 For a local continuation, use [a recording checkpoint](../../../Crossing/Tests/SCENARIOS.md#run-a-first-case) to keep the seed and staging label. Fork a verified history when the test needs earlier inputs. Never infer legal play from raw state bytes.
 
@@ -20,7 +20,7 @@ Run from `Crossing` in a [sealed copy](../../../Crossing/Tools/dependencies/READ
 | Goal | Command |
 | --- | --- |
 | Find registered suite keys and host requirements | `Tools/scenario.sh list --json` |
-| Run one suite | `Tools/scenario.sh suite SCALE` |
+| Run one bounded local suite | `Tools/scenario.sh suite BOARD_LIBRARY` |
 | Run independent suites | `Tools/scenario.sh batch --out "$out" BOARD_LIBRARY LAYOUT` |
 | Reproduce this ordered pair serially against its sealed `receipt.json` | `Tools/scenario.sh batch --jobs 1 --no-build --compare "$receipt" --out "$new" BOARD_LIBRARY LAYOUT` |
 | Retry the first failure in plan order | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` |
@@ -29,8 +29,6 @@ Run from `Crossing` in a [sealed copy](../../../Crossing/Tools/dependencies/READ
 | Select by changed source | `Tools/check.sh targeted --changed Crossing/Assets/Core/RidgeFormation.cs --plan` with each repository path supplied separately |
 | Exercise legal command combinations | `Tools/scenario.sh batch --out "$out" LEGAL_EXPLORE SIGHT_SHOT` |
 | Inspect quick checks | `Tools/check.sh quick --plan` |
-| Inspect broader coverage | `Tools/check.sh integration --plan` excludes native and diagnostic providers |
-| Inspect all providers | `Tools/check.sh full --plan` |
 | Compile affected managed targets | `Tools/check.sh preflight --target checks --target server` |
 
 Use exact `key` values from the suite list. Discovery lists registered suites only. Even `list`, `replay` and dispatcher planning can build Checks.dll. `skill-shell` checks local links, Markdown headings and shell syntax in tracked or explicitly staged guides without running the examples. `scenario-examples` executes the [maintained recipes](../../../Crossing/Tests/SCENARIOS.md).
@@ -39,13 +37,15 @@ Use exact `key` values from the suite list. Discovery lists registered suites on
 
 When a measurement delays admission, set [`--wait SECONDS`](../../../Crossing/Tools/Scheduling.md#run-and-diagnose) on the profile, preflight or batch. Each request gets that wait, including build preparation. Keep `--timeout` for command execution on profiles and batches.
 
-Review `affected.checks`, `affected.followup` and the selected providers. Keep the `--changed` arguments and replace `--plan` with `--out "$run"`. Native selections such as RidgeFormation require the verified helper and `--allow-native 1`. Reuse shared compilation. For the [full backstop](../../../Crossing/README.md#project-checks) pass `--audit-selection "$run"` on the same sealed inputs. Inspect `summary.json` for missing coverage and changed results. Correct a missed dependency in the selector and exercise the original failure.
+Review `affected.checks`, `affected.followup` and expanded providers before running. For a bounded local selection keep `--changed` and replace `--plan` with `--out "$run"`. If the plan selects long work, choose explicit focused keys, exercise the affected path directly and report missing coverage. Repair selector gaps. Never infer a pass from a plan or a refused suite.
 
-For multiplayer changes, inspect the recording’s participant IDs, teams, banks, factions and controllers. Verify every authorized perspective and reject a viewer outside the roster. Preserve the paired behavior and add [private roster controls](../../../Crossing/Tools/Scale.md#use-a-private-active-roster). From `Crossing`, run `Tools/scenario.sh batch --out "$cases/roster" ROSTER_FFA ROSTER_TEAMS ROSTER_SITES ROSTER_AVAILABILITY ROSTER_AI_ORDERS ROSTER_WIRE`. Check three-seat free play for third-seat victory and independent knowledge. Verify eight legal starts, every private report, denied access and the refusal when only seven sites fit. Use the host’s validated deployment for successful starts. Reserve hand-authored invalid placements for rejection tests.
+The complete Stage check suite, `integration`, `full` and [official suites](../../../Crossing/Tests/Checks.cs) including `SCALE` require an explicit official release commission, sealed release inputs and `--purpose official`. This also applies to retries. Keep them out of [local delivery](../crossing-release/SKILL.md).
+
+For multiplayer changes, inspect the recording’s participant IDs, teams, banks, factions and controllers. Verify every authorized perspective and reject a viewer outside the roster. Preserve paired behavior. Verify transfers, revoked authority, refusal and rejoin on real third and eighth peers. [Staged rosters](../../../Crossing/Tools/Scale.md#use-a-private-active-roster) alone cannot prove control. From `Crossing`, run `Tools/scenario.sh batch --out "$cases/roster" ROSTER_FFA ROSTER_TEAMS ROSTER_SITES ROSTER_AVAILABILITY ROSTER_AI_ORDERS ROSTER_WIRE`. Check three-seat free play for third-seat victory and independent knowledge. Verify eight legal starts, every private report, denied access and the refusal when only seven sites fit. Use the host’s validated deployment for successful starts. Reserve hand-authored invalid placements for rejection tests.
 
 ## Change a rule or limit
 
-Inspect [host and device catalogues](../../../Crossing/Tests/SCENARIOS.md#inspect-rules-and-device-settings) first. Use `Tools/scenario.sh rules --key capacity` for the authoritative bounds and `Tools/scenario.sh local-settings` for local controls. Verify the exact preset digest at replay. Keep rule scope, commitments and defaults stable when increasing storage. Extend the [capacity checks](../../../Crossing/Tools/Scale.md#verify-capacity-across-systems) for every new reader. Reject a too-small consumer, exercise the last supported slot and replay a busy control. Keep larger private `ACTIVE_SCALE` trials out of player builds.
+Inspect [host and device catalogues](../../../Crossing/Tests/SCENARIOS.md#inspect-rules-and-device-settings) first. Use `Tools/scenario.sh rules --key capacity` for the authoritative bounds and `Tools/scenario.sh local-settings` for local controls. Verify the exact preset digest at replay. Keep rule scope, commitments and defaults stable when increasing storage. Extend the [capacity checks](../../../Crossing/Tools/Scale.md#verify-capacity-across-systems) for every new reader. Reject a too-small consumer, exercise the last legal and first rejected slots and replay a busy control. Keep larger private `ACTIVE_SCALE` trials out of player builds.
 
 ## Start from a private position
 
@@ -75,4 +75,4 @@ For independent failures inspect `causes` in the check summary or `failureGroups
 
 `--expect "$previous"` detects missing names from a prior plan’s inventory. Selections and outcomes can still differ. Compare the intended ordered `selected` list with `results.json` keys and statuses, including any documented prerequisite. Check batch results against the full planned workload. Reuse receipts only for matching exercised dependencies, build, harness, rules, map, seed, inputs and assertions. Report the first failure, smallest control and unresolved coverage.
 
-For timing, isolate identical recorded commands, views, warm-up and measurement windows with `../benchmark/run-comparison.sh`. For freezes, crashes or missing recordings use [worker setup and replay](references/cases.md), [gameplay tracing](references/gameplay.md), [population screens](references/trends.md), [detector controls](references/discovery.md), [certification](references/certification.md) or [native timing](references/performance.md) as needed.
+Use [worker setup and replay](references/cases.md), [gameplay tracing](references/gameplay.md), [detector controls](references/discovery.md) or [detector certification](references/certification.md) as needed. Isolate measurements with `../benchmark/run-comparison.sh`. Complete [Step 6](../crossing-playtest/SKILL.md#interpret-the-result) before tuning or population increases. Separate [native timing](references/performance.md) from [official long surveys](references/trends.md).

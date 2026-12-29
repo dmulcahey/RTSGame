@@ -89,7 +89,7 @@ namespace Crossing
                 {
                     int x=p.X,y=p.Y,edge=Math.Min(p.Width,p.Depth)+field.Scale.Wall(large);
                     int first=(edge/step+1)*step;
-                    for(int reach=first;reach<=first+RidgeFelling.MaxWidth;reach+=RidgeMap.StationStep)
+                    for(int reach=first;reach<=first+field.Scale.MaximumLaneWidth;reach+=RidgeMap.StationStep)
                     {
                         int ax=x-reach,ay=y-direction*reach,bx=x+reach,by=y+direction*reach;
                         if(!RidgeConvoy.Fits(field,large,ax,ay) || !RidgeConvoy.Fits(field,large,bx,by)) continue;

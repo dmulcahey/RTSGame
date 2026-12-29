@@ -1033,35 +1033,44 @@ namespace Crossing
         internal static void ScaleOpenings()
         {
             RememberedLot();
-            // Both generated widths and every initial draw. The normal constructor is
-            // intentional here, no fixture switch can activate the new rules.
-            int count=0;
-            foreach(int seed in new[]{68231,615,890,0,1,7721})
-            foreach(bool compact in new[]{false,true})
-            {
-                var map=RidgeMap.Generate(seed,compact);
-                for(int starts=0;starts<RidgeMap.PairedDrawCount;++starts)
-                {
-                    var first=starts%2==0 ? Side.Custodians : Side.FarShore;
-                    var d=new Duel(Arena.Ridge,first,first,survey:map,deployments:starts);
-                    for(int seat=0;seat<2;seat++)
-                    {
-                        var view=d.View(seat);
-                        CheckOpeningCrew(view,$"{seed} {map.Code} draw {starts} seat {seat}");
-                        Require(view.Layout.Width>=map.Width && view.Layout.Height>=map.Height,
-                            "Map shrank at deployment");
-                    }
-                    CheckFoundingRange(d.View(0),d.View(1));
-                    Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,
-                        $"Suggested homes in conflict on {map.Code} draw {starts}");
-                    d.Step();
-                    count++;
-                }
-            }
             for(int seat=0;seat<2;seat++)
                 FreeOpening(new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
                     survey:ConvoyBoard(68231),deployments:7),seat);
-            Console.WriteLine($"PASS {count} current openings, both seats, rotated HQ, hostile refusals, remote crew, delivery and replay");
+            Console.WriteLine("PASS both seats, rotated HQ, hostile refusals, remote crew, delivery and replay");
+        }
+
+        // Keep every draw of a shared survey together. Enumerating work must
+        // never generate the map or start even the first deployment.
+        internal static IEnumerable<Checks.Family> OpeningProfiles()
+        {
+            foreach(int seed in new[]{68231,615,890,0,1,7721})
+            foreach(bool compact in new[]{false,true})
+                yield return Checks.Family.Probe(() => OpeningProfile(seed,compact),
+                    $"OpeningProfile.{seed}.{(compact ? "compact" : "wide")}");
+        }
+
+        private static void OpeningProfile(int seed,bool compact)
+        {
+            // The normal constructor is intentional. No fixture switch can
+            // activate the new rules.
+            var map=RidgeMap.Generate(seed,compact);
+            for(int starts=0;starts<RidgeMap.PairedDrawCount;++starts)
+            {
+                var first=starts%2==0 ? Side.Custodians : Side.FarShore;
+                var d=new Duel(Arena.Ridge,first,first,survey:map,deployments:starts);
+                for(int seat=0;seat<2;seat++)
+                {
+                    var view=d.View(seat);
+                    CheckOpeningCrew(view,$"{seed} {map.Code} draw {starts} seat {seat}");
+                    Require(view.Layout.Width>=map.Width && view.Layout.Height>=map.Height,
+                        "Map shrank at deployment");
+                }
+                CheckFoundingRange(d.View(0),d.View(1));
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,
+                    $"Suggested homes in conflict on {map.Code} draw {starts}");
+                d.Step();
+            }
+            Console.WriteLine($"PASS {RidgeMap.PairedDrawCount} current openings on {seed} {map.Code}");
         }
     }
 }

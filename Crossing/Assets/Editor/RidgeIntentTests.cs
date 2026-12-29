@@ -108,7 +108,7 @@ namespace Crossing.Editor
                 p.Quote(v,ids);
                 Assert.True(p.AutoFit);
                 Assert.AreEqual(p.FitWidth(v,ids),p.Width);
-                Assert.That(p.Width,Is.InRange(map.Scale.Site(vehicle.Kind).Width,RidgeFelling.MaxWidth));
+                Assert.That(p.Width,Is.InRange(map.Scale.Site(vehicle.Kind).Width,map.Scale.MaximumLaneWidth));
                 p.Resize(narrow);
                 p.Quote(v,ids);
                 Assert.False(p.Allowed || p.CrewOnly || p.AutoFit);

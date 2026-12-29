@@ -664,28 +664,26 @@ class ServerProcess {{
         # from SOURCES. An omitted consumer must not disappear from both checks.
         # A shared order previously disappeared from both the registry and
         # its fixtures because the client read a single-seat mobile ceiling.
-        access = re.compile(r'\bRidgeCapacity\.(?:(?:Command|Wire|Save|Render)\.\w+|Mobile|Walkers)\b')
         def missing():
             for folder in ("Assets", "Server"):
-                for path in (preflight.PROJECT/folder).rglob("*.cs"):
+                for path in (preflight.PROJECT / folder).rglob("*.cs"):
                     relative = path.relative_to(preflight.PROJECT)
                     if any(part in {"Editor", "bin", "obj"} for part in relative.parts):
                         continue
-                    name = (relative.relative_to("Assets") if folder == "Assets" else Path("Crossing")/relative).as_posix()
+                    name = (relative.relative_to("Assets") if folder == "Assets" else Path("Crossing") / relative).as_posix()
                     if name == "Core/RidgeCapacity.cs":
                         continue
-                    text = re.sub(r'//[^\n]*|/\*.*?\*/', '', path.read_text(), flags=re.S)
-                    uses = set(access.findall(re.sub(r'\s*\.\s*', '.', text)))
-                    proven = set(access.findall(" ".join(limits.BINDINGS.get(name, ()))))
-                    if uses - proven:
-                        yield name, sorted(uses - proven)
+                    uses = limits.uses(path.read_text())
+                    if omitted := uses - limits.READERS.get(name, set()):
+                        yield name, sorted(omitted)
         self.assertEqual(list(missing()), [])
-        with patch.dict(limits.BINDINGS, {"Link/DuelTransport.cs": ()}):
+        with patch.dict(limits.READERS, {"Link/DuelTransport.cs": set()}):
             self.assertEqual(list(missing()), [("Link/DuelTransport.cs",
-                                               ["RidgeCapacity.Mobile", "RidgeCapacity.Wire.Contacts",
-                                                "RidgeCapacity.Wire.Orders"])])
-        with patch.dict(limits.BINDINGS, {"Client/RidgeOrders.cs": ()}):
-            self.assertEqual(list(missing()), [("Client/RidgeOrders.cs", ["RidgeCapacity.Walkers"])])
+                                               ["Mobile", "Sites", "Wire.Contacts", "Wire.Orders", "Wire.SiteBytes"])])
+        with patch.dict(limits.READERS, {"Client/RidgeOrders.cs": set()}):
+            self.assertEqual(list(missing()), [("Client/RidgeOrders.cs", ["Walkers"])])
+        with patch.dict(limits.READERS, {"Client/RidgeAdmin.cs": set()}):
+            self.assertEqual(list(missing()), [("Client/RidgeAdmin.cs", ["Sites"])])
 
     def test_site_catalogue_fits_installed_profile(self):
         # The catalogue has to initialize before the game can lower a policy.
@@ -707,7 +705,7 @@ class ServerProcess {{
                 ("Client/RidgeSelection.cs", "Occupied=new bool[RidgeLayout.PadCount];", "Occupied=new bool[RidgeLayout.PairedPadCount];"),
                 ("Client/RidgeSelection.cs", "stackalloc bool[RidgeLayout.PadCount]", "stackalloc bool[RidgeLayout.PadCount-1]"),
                 ("Core/DuelTypes.cs", "Capacity=2*WordBits;", "Capacity=WordBits;"),
-                ("Core/RidgeRules.cs", "unassigned.Contains(i)", "unassigned.Contains(i%64)"),
+                ("Core/RidgeRules.cs", "observed=observed.With(i); amounts[i]", "observed=observed.With(i%64); amounts[i]"),
                 ("Link/DuelLink.cs", "count>SeamMask.WordBits ? r.ReadUInt64() : 0UL", "0UL"),
                 ("Link/DuelLink.cs", "w.Write(mask.High);", "w.Write((byte)mask.High);")):
             with self.subTest(reader=name, mutation=bad):
@@ -732,13 +730,12 @@ class ServerProcess {{
                 ("Core/RidgeArmyGesture.cs", "writer.Write(frame.Length)", "writer.Write((ushort)frame.Length)"),
                 ("Core/RidgeArmyGesture.cs", "length=reader.ReadInt32()", "length=reader.ReadUInt16()"),
                 ("Core/RidgeArmyGesture.cs", "Math.Min(RidgeCapacity.Walkers,", "Math.Min(RidgeCapacity.Mobile,"),
-                ("Core/RidgeCapacity.cs", "Layer=checked(Live+Remembered)", "Layer=Remembered"),
-                ("Link/DuelLink.cs", "sites.Length>RidgeCapacity.Wire.SiteLayerCapacity",
-                 "sites.Length>=RidgeCapacity.Wire.SiteLayerCapacity"),
-                ("Link/DuelLink.cs", "sites.Count+count>RidgeCapacity.Wire.SiteLayerCapacity",
-                 "sites.Count+count>=RidgeCapacity.Wire.SiteLayerCapacity"),
-                ("Core/MatchState.cs", "if (view!=null && view.Structures.Length>",
-                 "if (!Participants.Paired && view!=null && view.Structures.Length>")):
+                ("Core/RidgeCapacity.cs", "SiteRows = Duel.BlockLimit/SiteBytes",
+                 "SiteRows = Duel.BlockLimit/SiteBytes-1"),
+                ("Link/DuelLink.cs", "count>DuelTransport.MaxSiteRows",
+                 "count>=DuelTransport.MaxSiteRows"),
+                ("Link/DuelLink.cs", "w.Write(stale.Count);", "w.Write((byte)stale.Count);"),
+                ("Link/DuelTransport.cs", "MaxReport-sizeof(int)", "MaxReport-sizeof(int)-1")):
             with self.subTest(reader=name, mutation=bad):
                 path = self.project/'Assets'/name
                 source = path.read_text()
@@ -934,277 +931,87 @@ class ServerProcess {{
     def test_cached_proof_detects_disconnected_readers(self):
         before, _ = projections.check(self.project)
         base = self.project / "Assets"
-        # In each case the original generator and its projections remain
-        # unchanged. A reader with the previous timestamp must still fail.
-        for name, symbol in (
-                ("Core/ActorState.cs", "RidgeCapacity.Save.Queue"),
-                ("Core/RidgeParticipants.cs", "RidgeCapacity.Participants"),
-                ("Core/Duel.cs", "RidgeMap.PairedDrawCount"),
-                ("Editor/Package.cs", "RidgeMap.PairedDrawCount"),
-                ("Client/WatchDiagnostics.cs", "PAIRED_DRAWS"),
-                ("../Tools/watch.py", "paired-draws.txt"),
-                ("Core/RidgeWatchWorkload.cs", "participants==RidgeCapacity.Participants"),
-                ("Core/RidgeWatchWorkload.cs", "checked(u.Key.Slot+1)"),
-                ("Core/RidgeWatchWorkload.cs", "new Entry[extent]"),
-                ("../Tests/ActiveRosterChecks.cs", "(ticks-1)/leg>DirectiveCodec.QueueLimit"),
-                ("Core/RidgeFlightLedger.cs", "checked(RidgeCapacity.Walkers*RidgeFlightPath.LongestLife)"),
-                ("Core/RidgeFlightLedger.cs", "if(count>=FlightLimit)"),
-                ("Core/RidgeFlightLedger.cs", "Math.Min(FlightLimit,Math.Max(1,checked(count*2)))"),
-                ("Core/RidgeFlightLedger.cs", "Math.Min(FlightLimit,Math.Max(count,checked(cut.steps.Length*2)))"),
-                ("Core/RidgeFlightState.cs", "io.Count(flights?.count??0,FlightLimit)"),
-                ("Core/RidgeFlightState.cs", "i-first<RidgeCapacity.Walkers"),
-                ("Core/RidgeFlightState.cs", "seat<RidgeCapacity.Participants"),
-                ("Core/RidgeFlightPath.cs", "Travel(RidgeConfig.MaximumGuardReach)"),
-                ("Core/RidgeFlightPath.cs", "Duel.Rate+Duel.GuardProjectileSpeed.Min-1"),
-                ("Core/DuelTypes.cs", "checked(2*actors+2*Duel.FlightLimit)"),
-                ("Core/RidgeFlightContacts.cs", "!FitsCandidateGrid(units.Count)"),
-                ("Core/RidgeFlightContacts.cs", "bodies.Reserve(game,game.units.Count)"),
-                ("Core/RidgeFlightContacts.cs", "bodies.Span.Slice(0,game.units.Count)"),
-                ("Core/RidgeCandidates.cs", "cut!.Slots.Slice(0,marchCount)"),
-                ("Core/RidgeCandidates.cs", "var travelLinks=travel ? links.Span : default"),
-                ("Core/RidgeCandidates.cs", "MarkPrefix(boxes.Slice(0,i),ref travelLinks,ref fine)"),
-                ("Core/RidgeCandidates.cs", "MarkPrefix(routes.Span.Slice(0,marchCount),ref entries,ref fine)"),
-                ("Core/RidgeCandidates.cs", "MarkTravel(i,in box,ref travelLinks,ref fine)"),
-                ("Core/RidgeCandidates.cs", "Column(sx+r),Row(sy+r),ref travelLinks"),
-                ("Core/RidgeCandidates.cs", "Column(rider.X+r),Row(rider.Y+r),ref travelLinks"),
-                ("Core/RidgeCandidates.cs", "var writer=new Writer(this)"),
-                ("Core/RidgeCandidates.cs", "cells.Short.Span.Slice(0,cells.length)"),
-                ("Core/RidgeCandidates.cs", "cells.Full.Span.Slice(0,cells.length)"),
-                ("Core/RidgeCandidates.cs", "full=cells.Full.Reserve(cells.owner,cells.length)"),
-                ("Core/RidgeCandidates.cs", "full[i]=narrow[i]"),
-                ("Core/RidgeCandidates.cs", "var fine=new CellHeads.Writer(heads)"),
-                ("Core/RidgeCandidates.cs", "var large=new CellHeads.Writer(coarse)"),
-                ("Core/RidgeCandidates.cs", "var writer=new CellHeads.Writer(cells)"),
-                ("Core/RidgeCandidates.cs", "MarkCell(ref cells,y*stride+x,word,bit,ref entries)"),
-                ("Core/RidgeCandidates.cs", "var combatLinks=travel ? default : links.Span"),
-                ("Core/RidgeCandidates.cs", "int word=i>>5;"),
-                ("Core/RidgeCandidates.cs", "points[word]|=bit"),
-                ("Core/RidgeCandidates.cs", "Column(x+bound),Row(y+bound),ref combatLinks,ref fine"),
-                ("Core/RidgeCandidates.cs", "Math.Max(MaxCells,used+used/2),used"),
-                ("Core/RidgeCandidates.cs", "3*game.SeatCount"),
-                ("Core/Ridge.cs", "membership.Reserve(game,checked(3*words))"),
-                ("Core/RidgeRoster.cs", "2*words+word"),
-                ("Core/RidgeAuthority.cs", "int count=hot.Count;"),
-                ("Core/RidgeAuthority.cs", "height=RidgeExploration.Rows(survey)"),
-                ("Core/RidgeAuthority.cs", "plane[row*width+col]"),
-                ("Core/RidgeAuthority.cs", "survey.SupportGrade(left+col*cell+cell/2,y)"),
-                ("Core/RidgeAuthority.cs", "ref grade,heights,spot"),
-                ("Core/RidgeTactics.cs", "grade,samples[spot]"),
-                ("Core/RidgeAuthority.cs", "var actor=hot.At(row);"),
-                ("Core/RidgeAuthority.cs", "int bound=checked(count+removed);"),
-                ("Core/RidgeAuthority.cs", "return rows.Slice(0,bound);"),
-                ("Core/RidgeAuthority.cs", "journal.Rows(game,count,removed)"),
-                ("Core/RidgeAuthority.cs", "grid.sensorX.Span.Slice(0,grid.positionCount)"),
-                ("Core/RidgeAuthority.cs", "grid.sensorY.Span.Slice(0,grid.positionCount)"),
-                ("Core/RidgeAuthority.cs", "pass.NextObserver.Reserve(game,count)"),
-                ("Core/RidgeAuthority.cs", "pass.NextObserver.Span.Slice(0,grid.positionCount)"),
-                ("Core/RidgeAuthority.cs", "link=next[link-1]"),
-                ("Core/RidgeActorColumns.cs", "OwnerWrites=Create<uint>(old?.OwnerWrites ?? default,CandidateWords(size)"),
-                ("Core/RidgeActorColumns.cs", "Escort=Create<uint>(old?.Escort ?? default,CandidateWords(size)"),
-                ("Core/RidgeActorColumns.cs", "data.Escort.Span.Slice(0,CandidateWords(count))"),
-                ("Core/RidgeActorColumns.cs", "Intent=Create<uint>(old?.Intent ?? default,CandidateWords(size)"),
-                ("Core/RidgeActorColumns.cs", "data.Intent.Span.Slice(0,CandidateWords(count))"),
-                ("Core/RidgeActorColumns.cs", "Order=Create<int>(old?.Order ?? default,size,count)"),
-                ("Core/RidgeActorColumns.cs", "Coordinate(actor,row,ref xs[row],x,ref marks);"),
-                ("Core/RidgeActorColumns.cs", "Coordinate(actor,row,ref data.Y.Span[row],y,ref marks);"),
-                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.AvoidId.Span[row],0,false,ref marks);"),
-                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.Turn.Span[row],0,false,ref marks);"),
-                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.Stalled.Span[row],0,false,ref marks);"),
-                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.FaceX.Span[row],x,true,ref marks);"),
-                ("Core/RidgeActorColumns.cs", "PoseField(row,ref data.FaceY.Span[row],y,true,ref marks);"),
-                ("Core/RidgeActorColumns.cs", "prefix=identityPrefix"),
-                ("Core/RidgeActorColumns.cs", "prefix==count ? default : data.Order.Span.Slice(0,count)"),
-                ("Core/Ridge.cs", "Rows=hot.RosterRows"),
-                ("Core/Ridge.cs", "Slots=batch.Slots.Slice(0,count)"),
-                ("Core/Ridge.cs", "jobs=batch.legs.Rows"),
-                ("Core/Ridge.cs", "starts=batch.Start.Slice(0,count)"),
-                ("Core/Ridge.cs", "results=batch.steps.Span.Slice(0,jobs.Length)"),
-                ("Core/Ridge.cs", "pages=grid.pages.Span.Slice(0,CandidateWords(grid.marchCount))"),
-                ("Core/Ridge.cs", "neighbors=grid.neighbors.Span.Slice(0,checked(grid.allocatedPages*PageRanks*NeighborSlots))"),
-                ("Core/Ridge.cs", "neighbors.Slice(NeighborOffset(page,slot),NeighborSlots)"),
-                ("Core/Ridge.cs", "boxes=grid.routes.Span.Slice(0,grid.marchCount)"),
-                ("Core/RidgeCandidates.cs", "opticsProfiles.Reserve(game,count)"),
-                ("Core/RidgeCandidates.cs", "CandidateWords(capacity)"),
-                ("Core/RidgeCandidates.cs", "checked((allocatedPages+requestedPages)*PageRanks)"),
-                ("Core/RidgeCandidates.cs", "checked(slots*NeighborSlots)"),
-                ("Core/RidgeRules.cs", "rows=hot.RosterRows"),
-                ("Core/RidgeRules.cs", "rank : rows[rank]"),
-                ("Core/RidgeFrontier.cs", "Seams=new (int,int)[MaxShoreSeams]"),
-                ("Core/RidgeAI.cs", "new bool[RidgeLayout.MaxSites]"),
-                ("Core/RidgeGrid.cs", "new int[RidgeLayout.MaxSites]"),
-                ("Core/RidgeGrid.cs", "wrecks.Count == RidgeEconomy.WreckLimit"),
-                ("Core/MatchState.cs", "RidgeEconomy.WreckLimit"),
-                ("Core/OpponentState.cs", "Transfer(stream,layout.ResourceSlots,layout.ActivePads)"),
-                ("Core/MatchState.cs", "i<layout.ResourceSlots"),
-                ("Client/RidgeIndustry.cs", "new Transform[DryLimit, Batches]"),
-                ("Client/RidgeFleetView.cs", "new Transform?[RidgeMap.MaxWaterShoals]"),
-                ("Client/RidgeFleetView.cs", "new bool[RidgeMap.MaxWaterShoals]"),
-                ("Core/RidgeCapacity.cs", "Participants * Sites"),
-                ("Link/ReportChanges.cs", "RidgeCapacity.Participants"),
-                ("Core/MatchPlan.cs", "RidgeCapacity.Command.Orders"),
-                ("Core/MatchPlan.cs", "remaining=RidgeCapacity.Save.Orders"),
-                ("Core/MatchPlan.cs", "remaining-=n;"),
-                ("Core/MatchPlan.cs", "Check(needsWide==wide)"),
-                ("Core/MatchLibrary.cs", "PlanRow.MaximumBytes"),
-                ("Core/RidgeConfig.cs", "profile.Mobile"),
-                ("Core/RidgeCandidates.cs", "new FiringColumns(hot)"),
-                ("Core/RidgeCandidates.cs", "FiringClass(game,actor,i,in firing)"),
-                ("Core/RidgeCombat.cs", "Damage=hot.Damage"),
-                ("Core/RidgeCombat.cs", "Cue=hot.FiringAt"),
-                ("Core/RidgeCombat.cs", "Pending=hot.Pending"),
-                ("Core/RidgeCombat.cs", "int row=actor.Row;"),
-                ("Core/RidgeCombat.cs", "firing.Damage[row]"),
-                ("Core/RidgeCombat.cs", "firing.Cue[row]"),
-                ("Core/RidgeCombat.cs", "firing.Pending[row]"),
-                ("Core/RidgeCombat.cs", "rows=hot.RosterRows"),
-                ("Core/RidgeCombat.cs", "attacks=hot.AttackId"),
-                ("Core/RidgeCombat.cs", "i : rows[i]"),
-                ("Core/RidgeCombat.cs", "sensorKeys.Span.Slice(0,positionCount)"),
-                ("Core/RidgeCombat.cs", "sensors=index.FiringSensors(game)"),
-                ("Core/RidgeCombat.cs", "config.BoundSensor(sensors[i])"),
-                ("Core/RidgeCombat.cs", "BattleEvent.SeatWindow"),
-                ("Core/RidgeCombat.cs", "BattleEvent.HistoryLimit"),
-                ("Core/MatchState.cs", "BattleEvent.HistoryLimit"),
-                ("Core/MatchState.cs", "BattleEvent.NetworkLimit"),
-                ("Core/DuelTypes.cs", "Reserve(Limit)"),
-                ("Core/DuelTypes.cs", "Reserve(Backlog)"),
-                ("Core/DuelTypes.cs", "roster.Count * (mobile + sites)"),
-                ("Core/RidgeWatch.cs", "BattleEvent.ObserverWindow"),
-                ("Core/RidgeWatch.cs", "BattleEvent.NetworkLimit"),
-                ("Core/RidgeWatch.cs", "RidgeConfig.Standard"),
-                ("Client/WatchDiagnostics.cs", "RidgeWatch.LiveControl"),
-                ("Client/WatchDiagnostics.cs", "watch.RulesDigest"),
-                ("Client/WatchDiagnostics.cs", "watch.PrivateReport"),
-                ("Client/WatchDiagnostics.cs", "ticks, movement=="),
-                ("Client/WatchDiagnostics.cs", "workload.MovementProof!=proof"),
-                ("Client/WatchDiagnostics.cs", "workload.ReadCompletedCycle(path)"),
-                ("Core/RidgeWatchWorkload.cs", "CheckSaved(bytes,CanonicalHash)"),
-                ("Core/RidgeWatchWorkload.cs", "InputCount==(long)active*MovementLegs"),
-                ("Core/RidgeWatchWorkload.cs", "Check(row<active"),
-                ("Core/RidgeWatchWorkload.cs", "Activity.ActorTicks==(long)active*ticks"),
-                ("Client/WatchDiagnostics.cs", "seat < replay.SeatCount"),
-                ("Client/WatchReplayDiagnostics.cs", "player.CanObserve"),
-                ("../Tools/Atlas/inspection/WatchSequence.cs", "player.CanObserve"),
-                ("../Tools/watch_stops.py", 'limits["participants"]'),
-                ("../Tools/watch.py", "stops.seat_rows"),
-                ("../Tools/watch.py", "stops.case_roster(roster)"),
-                ("../Tools/watch_experiment.py", "participant_limits()"),
-                ("../Tools/positions.py", "stops.declared_roster"),
-                ("../Diagnostics/compare.py", "stops.seat_rows"),
-                ("../Diagnostics/verify.py", "stops.check_packets"),
-                ("../Diagnostics/pairs.py", "stops.case_roster"),
-                ("../Diagnostics/discovery.py", "stops.case_roster"),
-                ("../Tests/ScenarioScript.cs", "RidgeCapacity.Participants"),
-                ("../Tests/TransitWireChecks.cs", "RidgeCapacity.Wire.Contacts"),
-                ("../Tests/TransitWireChecks.cs", "(row+bore)"),
-                ("../Server/HostCadence.cs", "heartbeat = new long[RidgeCapacity.Participants]"),
-                ("../Server/HostCadence.cs", "lastReport = new int[RidgeCapacity.Participants]"),
-                ("../Server/HostCadence.cs", "seat * Stride / duel.SeatCount"),
-                ("../Server/DuelHost.cs", "bySeat = new Peer?[game.SeatCount]"),
-                ("../Server/DuelHost.cs", "BattleEvent.HistoryLimit"),
-                ("../Server/DuelHost.cs", "BattleEvent.NetworkLimit"),
-                ("../Diagnostics/Probe.cs", "RidgeWatch.LiveControl"),
-                ("../Diagnostics/Probe.cs", "rulesDigest=game.Config.Digest"),
-                ("Link/DuelOrders.cs", "RidgeCapacity.Wire.Orders"),
-                ("Link/DuelTransport.cs", "RidgeCapacity.Wire.Contacts"),
-                ("Link/DuelTransport.cs", "DirectiveCodec.QueueLimit"),
-                ("Link/DuelTransport.cs", "RidgeScale.Default.PhysicalRevision"),
-                ("Link/DuelTransport.cs", "w.Write(Physical)"),
-                ("Link/DuelTransport.cs", "physical &= r.ReadByte() == expected"),
-                ("Link/DuelLink.cs", "RidgeCapacity.Wire.Contacts"),
-                ("Link/DuelLink.cs", "inbox.Count == BattleEvent.NetworkLimit"),
-                ("Link/DuelLink.cs", "BattleEvent.HistoryLimit"),
-                ("Link/DuelLink.cs", "new RidgeCapacity.Scratch<int>(2 * seats)"),
-                ("Link/DuelLink.cs", "counters.Items.Slice(seats, seats)"),
-                ("Link/DuelLink.cs", "++occupied[c.Seat]"),
-                ("Link/DuelLink.cs", "++buildings[c.Seat]"),
-                ("Link/DuelLink.cs", "occupied[c.Seat] += c.Queued"),
-                ("Link/DuelLink.cs", "v.Wrecks.Length>RidgeEconomy.WreckLimit"),
-                ("Link/DuelLink.cs", "scraps>RidgeEconomy.WreckLimit"),
-                ("Link/DuelLink.cs", "stackalloc int[RidgeCapacity.Participants]"),
-                ("Core/MatchTerrain.cs", "RidgeCapacity.Save.SiteLayerCapacity"),
-                ("Core/MatchState.cs", "++stale"),
-                ("Core/MatchState.cs", "ExtraQueues * sizeof(int)"),
-                ("Core/MatchStream.cs", "PendingLimit-pending"),
-                ("Core/Duel.cs", "stream.Pending(orders.items"),
-                ("Core/MatchDirective.cs", "QueueLimit = byte.MaxValue"),
-                ("Core/MatchDirective.cs", "Size = 1 + 6 * sizeof(int) + 1"),
-                ("Core/MatchPlayback.cs", "2 * Duel.StateLimit"),
-                ("Core/MatchPlayback.cs", "bytes+snapshot.Bytes>Duel.BlockLimit"),
-                ("Core/MatchFile.cs", "MaximumBytes + 1024 * 1024"),
-                ("Core/MatchFile.cs", "InputOrigin.Fixture ? Duel.StateLimit : Duel.BlockLimit"),
-                ("Core/MatchRecording.cs", "value<=Duel.BlockLimit"),
-                ("Core/RidgeSiting.cs", "WithMemory(siteBuffer.Count)"),
-                ("Link/DuelLink.cs", "limits.Fits(sites.Count,count)"),
-                ("Client/RidgeShroud.cs", "RidgeCapacity.Render.SiteLayerCapacity"),
-                ("Core/RidgeArmyGesture.cs", "RidgeCapacity.Wire.Orders"),
-                ("Core/RidgeStanding.cs", "RidgeCapacity.Mobile"),
-                ("Core/RidgeSiting.cs", "v.Config.SiteLimit"),
-                ("Client/RidgeEffects.cs", "RidgeCapacity.Render.SiteCapacity"),
-                ("Client/RidgeRemains.cs", "new Remains?[RidgeEconomy.WreckLimit]"),
-                ("Client/RidgePlans.cs", "RidgeCapacity.Command.Orders"),
-                ("Client/RidgeCompany.cs", "new RidgeProjectionJobs(poses.Length)"),
-                ("Client/RidgeProjection.cs", "levels ??= new int[capacity];"),
-                ("Client/RidgeProjection.cs", "count == actors.Length"),
-                ("Client/RidgeProjection.cs", "direct.Capture(primary,false,continuing,actors.Length,available>0,frozen)"),
-                ("Client/RidgeProjection.cs", "mirror.Capture(reflection,true,continuing,actors.Length,SameInputs,frozen)"),
-                ("Client/RidgeMotion.cs", "RidgeCapacity.Render.Contacts"),
-                ("Client/RidgeCompany.cs", "RidgeCapacity.Render.DrawBatch"),
-                ("Client/RidgeMetalWalkers.cs", "new NativeArray<RidgeWalkerCompute.Input>(Capacity,"),
-                ("Client/RidgeMetalWalkers.cs", "new NativeArray<RidgeMetalPose>(Capacity,"),
-                ("Client/RidgeMetalWalkers.cs", "new NativeBitArray(Capacity,"),
-                ("Client/RidgeMetalTable.cs", "new NativeArray<T>(count,"),
-                ("Client/RidgeMetalTable.cs", "new NativeBitArray(count,"),
-                ("Client/RidgeMetalTable.cs", "new NativeList<UploadRange>((count+1)/2,"),
-                ("Client/RidgeMetalWalkers.cs", "RidgeWalkerCompute.ScratchCount(count)"),
-                ("Client/ViewRig.cs", "RidgeCapacity.Render.Apertures"),
-                ("Valley/Resources/Valley/RidgeAperture.hlsl", "RIDGE_APERTURES"),
-                ("Client/RidgeImpulses.cs", "TracePool.BatchLimit"),
-                ("Client/RidgeTraceBatch.cs", "BattleEvent.Backlog"),
-                ("Client/RidgeTraceGraph.cs", "TraceSlots")):
-            with self.subTest(reader=name):
-                path = base / name
-                data, stamp = path.read_bytes(), path.stat().st_mtime_ns
-                self.assertIn(symbol.encode(), data)
-                path.write_bytes(data.replace(symbol.encode(), b"1"))
-                os.utime(path, ns=(stamp, stamp))
-                with self.assertRaisesRegex(ValueError, "Capacity contract"):
-                    projections.check(self.project)
-                path.write_bytes(data)
-        # A truncated last actor silently removes an intervening blocker.
+        # Exercise *every* declared capacity edge in a sparse fixture. Even
+        # substituting the currently correct numeric value disconnects a
+        # consumer from the next catalogue. Comments and strings cannot keep
+        # the old edge alive. No compiler or roster allocation is required.
+        import scale
+        cap = scale.decode((self.project / "Rules/RidgeScale.json").read_bytes())["capacity"]
+        for field, spec in before["limits"]["owners"].items():
+            for name in spec["readers"]:
+                with self.subTest(reader=name, field=field):
+                    path = (self.project.parent if name.startswith("Crossing/") else base) / name
+                    original = path.read_text()
+                    token = "RidgeCapacity." + field
+                    changed = re.sub(re.escape(token) + r"\b", str(spec['bound']), original)
+                    self.assertNotEqual(original, changed)
+                    try:
+                        path.write_text(changed + f'\n// {token}\n')
+                        with self.assertRaisesRegex(ValueError, re.escape(name)):
+                            limits.inspect(self.project.parent, cap)
+                    finally:
+                        path.write_text(original)
+
+        # This allocation determines whether the last actor can block a
+        # projectile. A correct unused copy of the operation used to mask an
+        # undersized *live* reserve. Keep timestamps and generated data fixed.
+        # Revisit when the production flight column or survey owner changes.
         path = base / "Core/RidgeFlightContacts.cs"
-        data, stamp = path.read_bytes(), path.stat().st_mtime_ns
-        symbol = b"bodies.Reserve(game,game.units.Count)"
-        self.assertEqual(data.count(symbol), 1)
-        path.write_bytes(data.replace(symbol, b"bodies.Reserve(game,game.units.Count-1)"))
+        original, stamp = path.read_text(), path.stat().st_mtime_ns
+        renamed = re.sub(r'\bbodies\b', 'flightVolumes', original)
+        self.assertNotEqual(original, renamed)
+        path.write_text(renamed)
         os.utime(path, ns=(stamp, stamp))
-        with self.assertRaisesRegex(ValueError, "RidgeFlightContacts.*must bind.*bodies.Reserve"):
+        verified, state = projections.check(self.project)
+        self.assertEqual(state, "verified")
+        self.assertEqual(before["limits"], verified["limits"])
+        self.assertEqual(before["outputs"], verified["outputs"])
+        good = "var rows=bodies.Reserve(game,game.units.Count);"
+        self.assertEqual(original.count(good), 1)
+        dead = "private void Unused(Duel game) { " + good + " }\n"
+        for delta in ("-1", " - 1"):
+            bad = original.replace(good, good.replace(".Count)", ".Count" + delta + ")"))
+            bad = bad.replace("internal void Begin(Duel game)", dead + "internal void Begin(Duel game)")
+            self.assertIn(dead, bad)
+            path.write_text(bad)
+            os.utime(path, ns=(stamp, stamp))
+            with self.assertRaisesRegex(ValueError, "RidgeFlightContacts.*Reserve"):
+                projections.check(self.project)
+        # The allocation alone cannot protect the last actor if the loop
+        # intentionally stops before its row. A later correct loop must not
+        # mask that loss.
+        short = original.replace("i<rows.Length;", "i<rows.Length-1;", 1)
+        self.assertNotEqual(short, original)
+        path.write_text(short)
+        with self.assertRaisesRegex(ValueError, "RidgeFlightContacts.*populated rows"):
             projections.check(self.project)
-        path.write_bytes(data)
-        # The last survey sample must fit. The one-short allocation
-        # still compiles, so catch it before opening a private survey.
-        path = base / "Core/RidgeAuthority.cs"
-        data, stamp = path.read_bytes(), path.stat().st_mtime_ns
-        symbol = b"var plane=new int[checked(width*height)]"
-        self.assertEqual(data.count(symbol), 1)
-        path.write_bytes(data.replace(symbol, b"var plane=new int[checked(width*height-1)]"))
-        os.utime(path, ns=(stamp, stamp))
-        with self.assertRaisesRegex(ValueError, "RidgeAuthority.*must bind.*var plane"):
-            projections.check(self.project)
-        path.write_bytes(data)
-        # FiringClass must use this actor's eligibility. Both mistakes
-        # below compile, including a valid index into the wrong row.
-        path = base / "Core/RidgeCombat.cs"
-        data, stamp = path.read_bytes(), path.stat().st_mtime_ns
-        symbol = b"originTraits[slot].Eligible"
-        self.assertEqual(data.count(symbol), 1)
-        for wrong in (b"true", b"originTraits[0].Eligible"):
-            with self.subTest(eligibility=wrong):
-                path.write_bytes(data.replace(symbol, wrong))
-                os.utime(path, ns=(stamp, stamp))
-                with self.assertRaisesRegex(ValueError, "RidgeCombat.*must bind.*ClassifyAim"):
-                    projections.check(self.project)
-        path.write_bytes(data)
+        path.write_text(original)
+        self.assertEqual((before, "verified"), projections.check(self.project))
+
+        # Separate checks at actual admission and consumption. Both incorrect
+        # forms retain the correct owner and still compile.
+        for name, target, changes in (
+                ("Core/RidgeAuthority.cs", "var plane=new int[checked(width*height)]", ("var plane=new int[checked(width*height-1)]",)),
+                ("Core/RidgeCombat.cs", "originTraits[slot].Eligible", ("true", "originTraits[0].Eligible")),
+                ("Core/RidgeFlightContacts.cs", "bodies.Span.Slice(0,game.units.Count)",
+                 ("bodies.Span.Slice(0,game.units.Count-1)",)),
+                ("Core/ActorState.cs", "actors.RosterEntry, RidgeCapacity.Save.Contacts",
+                 ("actors.RosterEntry, RidgeCapacity.Save.Contacts-1",)),
+                ("Client/RidgeOrders.cs", "pending.Count>RidgeCapacity.Walkers",
+                 ("pending.Count>=RidgeCapacity.Walkers", "pending.Count>RidgeCapacity.Walkers-1")),
+                ("Core/RidgeCandidates.cs", "count<=RidgeCapacity.Contacts",
+                 ("count<RidgeCapacity.Contacts", "count<=RidgeCapacity.Contacts-1"))):
+            path = base / name
+            source = path.read_text()
+            self.assertEqual(source.count(target), 1)
+            for wrong in changes:
+                with self.subTest(reader=name, bad=wrong):
+                    try:
+                        path.write_text(source.replace(target, wrong))
+                        with self.assertRaisesRegex(ValueError, Path(name).stem):
+                            projections.check(self.project)
+                    finally:
+                        path.write_text(source)
         path = base / "Link/DuelTransport.cs"
         data = path.read_text()
         for name in ("Default.Version", "Mobile", "Sites", "Wire.Orders"):

@@ -21,7 +21,7 @@ namespace Crossing
                 // Finish the current approach. Reacquire and check the arc
                 // again on the next report before ordering an actual pass.
                 return actor.State is Work.Move or Work.Attack &&
-                    RidgeActions.SweepNeed(new RuleQuery(view),actor,enemy).Length==0 &&
+                    RidgeActions.SweepNeed(new RuleQuery(view),actor,enemy.Id).Length==0 &&
                     apply(view.Seat,new Directive(Maneuver.Stop,actor.Id));
             }
 
@@ -246,7 +246,7 @@ namespace Crossing
                                 c.FiringAt>0 || c.AttackId>0 || c.Detail.Mode is not (FieldOp.None or FieldOp.Deploy) ||
                                 !FreeForDuty(c) || moved?.Contains(c.Id)==true ||
                                 !BlocksFoundation(site,view.Own,c.Kind,c.X,c.Y,c.Heading)) continue;
-                            berths??=new GuardBerths(view,true,columns);
+                            berths??=new GuardBerths(view,true);
                             if(berths.YieldSite(c,site,apply)) (moved??=new()).Add(c.Id);
                         }
                     }
@@ -449,7 +449,7 @@ namespace Crossing
 
                 private void Dislodge(Contact actor,Contact[] seen,Func<int,Directive,bool> apply)
                 {
-                    foreach (var enemy in seen.Where(e=>e.Kind is Hull.Scout or Hull.Worker or Hull.Patrol)
+                    foreach (var enemy in seen.Where(e=>RidgeActions.DislodgeTarget(view.Hostile(e.Seat),e.Kind,e.Health,e.BuildTicks))
                         .OrderBy(e=>Distance(actor,e.X,e.Y)))
                     {
                         if (Operate(view,actor,FieldOp.Dislodge,enemy.Id,apply)) return;

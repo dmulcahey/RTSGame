@@ -221,6 +221,12 @@ namespace Crossing
             var memory=d.View(seat);
             Require(memory.Units.All(c=>c.Id!=id) && memory.Layout.Structures.Count(s=>s.Id==id)==1 &&
                 memory.Layout.Blocked(lot.X,lot.Y) && Allowed(d),"Live data survived loss or stale memory vetoed a probe");
+            var heldPacket=SeatPacket(memory,out var rejoined);
+            var marker=rejoined.KnownBuildings.ToArray().Single(b=>b.Id==id);
+            Require(!marker.Live && marker.Tick>=sight.Tick && marker.Tick<=memory.Tick &&
+                marker.Owner==rival && marker.Kind==Hull.Workshop && marker.X==lot.X && marker.Y==lot.Y &&
+                rejoined.ReportedContact(id)==null && heldPacket.SequenceEqual(SeatPacket(rejoined)),
+                "Rejoin revived a target or lost its authorized date or last position");
             var destroyed=lost.Fork(lost.EndTick);
             var moved=lost.Fork(lost.EndTick);
             using var killed=Scenario.Record(destroyed,2,1,watch:true);
@@ -233,6 +239,7 @@ namespace Crossing
             moved.Step();
             destroyed.Step();
             Require(Same(d,destroyed) && Same(d,moved) && !destroyed.View(rival).Units.Any(c=>c.Id==id) &&
+                heldPacket.SequenceEqual(SeatPacket(memory)) &&
                 moved.View(rival).Layout.Blocked(away.X,away.Y) && !moved.View(rival).Layout.Blocked(lot.X,lot.Y),
                 "Hidden destruction or relocation leaked a removal, or physical occupancy was stale");
             foreach(var branch in new[]{d,destroyed,moved})

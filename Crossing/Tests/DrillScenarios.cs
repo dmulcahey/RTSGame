@@ -9,8 +9,7 @@ using Crossing;
 
 internal static class DrillScenarios
 {
-    internal static void Run() => Run(true);
-    internal static void Managed() => Run(false);
+    internal static void Run() => Checks.RunFamilies("DRILL");
     internal static void Verify(string file) => DrillCase.Verify(file);
 
     internal static void Require(bool pass, string reason)
@@ -21,12 +20,29 @@ internal static class DrillScenarios
         throw error;
     }
 
-    private static void Run(bool host)
+    internal static IEnumerable<Checks.Family> Families()
     {
-        RouteChecks.Run();
+        yield return new(nameof(Managed), Managed);
+        foreach (Passage north in Enum.GetValues<Passage>())
+            yield return new($"{nameof(CheckLink)}.{north}", () =>
+            {
+                var rules = LoadRules();
+                DrillCase.Check($"CheckLink {north}", run => CheckLink(run, rules, north), host:true);
+            });
+    }
+
+    private static Rules LoadRules()
+    {
         Rules rules = JsonSerializer.Deserialize<Rules>(File.ReadAllText("Assets/StreamingAssets/field-rules.json"),
             new JsonSerializerOptions { IncludeFields = true }) ?? throw new InvalidDataException();
         Require(rules.Valid, "Editable defaults must be valid.");
+        return rules;
+    }
+
+    internal static void Managed()
+    {
+        RouteChecks.Run();
+        Rules rules = LoadRules();
         CorridorChecks.Run(rules);
         FormationChecks.Run(rules);
         DrillCase.Check("Rescue", run =>
@@ -41,9 +57,6 @@ internal static class DrillScenarios
             Require(copy.Digest() == drill.Digest(), "Replay changed the final state");
             Console.WriteLine("PASS replay determinism");
         });
-        if (!host) return;
-        foreach (Passage north in Enum.GetValues<Passage>())
-            DrillCase.Check($"CheckLink {north}", run => CheckLink(run, rules, north), host:true);
     }
 
     private static void CheckLink(DrillCase run, Rules template, Passage north)

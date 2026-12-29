@@ -60,8 +60,8 @@ namespace Crossing
                     return u.Kind == Hull.Patrol && Escortable(Find(d.X), u.Seat);
                 case Maneuver.Gather:
                     if ((uint)d.X >= remaining.Length) return false;
-                    if (u.Kind == Hull.Worker || RidgeDesigns.Industrial(u.Kind))
-                        return SupplyKnown(u.Seat,d.X,u.Kind==Hull.Worker && u.Cargo>0);
+                    if (u.Kind==Hull.Worker) return SupplyKnown(u.Seat,d.X,u);
+                    if (RidgeDesigns.Industrial(u.Kind)) return SupplyKnown(u.Seat,d.X);
                     if (u.Kind!=Hull.Skimmer || !layout.WetNode(d.X)) return false;
                     if (u.Cargo>0 && u.LoadNode==d.X) return true;
                     return SkimKnown(u.Seat,d.X);

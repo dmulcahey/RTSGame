@@ -20,9 +20,6 @@ namespace Crossing
             internal static int CheckMemory(int pads,int slots)
             {
                 var source=Sample();
-                // A sampled public district may also be a recorded search
-                // goal. Only the goal and its observation history persist.
-                source.districts.Add(source.search[1].Point);
                 source.inspected[pads-1]=123;
                 source.lastOccupied[pads-1]=source.exhausted[slots-1]=true;
                 if(pads<source.inspected.Length)
@@ -34,12 +31,27 @@ namespace Crossing
                 using var bytes=new MemoryStream();
                 using var writer=new BinaryWriter(bytes);
                 source.Transfer(new MatchStream(writer),slots,pads);
+                // Bids may point at a persisted observation. Warm every
+                // report-only field and require the exact same archive.
+                source.districts.Add(source.search[1].Point);
+                source.prospector=7;
+                source.prospectTiles.Add(source.search[1].Point);
+                source.inspections.Add(source.search[0].Point);
+                source.search[1].Prospect=true;
+                using var warm=new MemoryStream();
+                using var output=new BinaryWriter(warm);
+                source.Transfer(new MatchStream(output),slots,pads);
+                if(!bytes.ToArray().SequenceEqual(warm.ToArray()))
+                    throw new InvalidOperationException("Report-local scout bids changed recorded memory");
                 bytes.Position=0;
                 using var reader=new BinaryReader(bytes);
                 var restored=new RidgeOpponent();
                 restored.Transfer(new MatchStream(reader),slots,pads);
                 if(source.districts.Count!=1 || restored.districts.Count!=0 ||
+                    restored.prospector!=0 || restored.prospectTiles.Count!=0 || restored.inspections.Count!=0 ||
                     restored.search.Count!=source.search.Count || restored.search[1].Point!=source.search[1].Point ||
+                    restored.search[1].Prospect || !source.search[1].Prospect ||
+                    restored.search[1].Last!=source.search[1].Last || restored.search[0].RetryAfter!=source.search[0].RetryAfter ||
                     bytes.Position!=bytes.Length || restored.inspected[pads-1]!=123 ||
                     !restored.lastOccupied[pads-1] || !restored.exhausted[slots-1] ||
                     pads<restored.inspected.Length && (restored.inspected[pads]!=0 || restored.lastOccupied[pads]) ||

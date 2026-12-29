@@ -155,8 +155,11 @@ namespace Crossing
             // The controller clears and repopulates this list from the seat
             // report before it reads it, including after a cold restore.
             // Bridge reachability is memoized from a survey and an observed rig pose.
-            return owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent" &&
-                field is "waitingCarriers" or "bridgeAccess" or "districts";
+            if(owner.DeclaringType == typeof(Duel) && owner.Name == "RidgeOpponent")
+                return field is "waitingCarriers" or "bridgeAccess" or "districts" or
+                    "prospector" or "prospectTiles" or "inspections";
+            return owner.Name=="Observation" && owner.DeclaringType is { Name:"RidgeOpponent" } ai &&
+                ai.DeclaringType==typeof(Duel) && field=="Prospect";
         }
 
         private static string Name(Type type)
@@ -237,12 +240,19 @@ namespace Crossing
                 layer.FieldType!=typeof(RidgeMap.CutLayer) || map.GetField("woodCut",fields)?.FieldType!=wood)
                 throw new InvalidOperationException("Review woodland forecast ownership and lane persistence.");
             var ai=typeof(Duel).GetNestedType("RidgeOpponent",BindingFlags.NonPublic);
-            // The military search index is rebuilt from the legal roster
-            // and public survey before each decision. The ordered goals,
-            // sightings and failed-order ages still belong to the archive.
-            if(ai?.GetField("districts",fields) is not { IsPrivate:true, IsInitOnly:true } districts ||
-                districts.FieldType!=typeof(HashSet<(int,int)>))
-                throw new InvalidOperationException("Review the district index and opponent memory.");
+            // Survey and ChooseProspects rebuild these from the current seat
+            // before Destination or Lookout. OpponentState.Transfer persists
+            // ordered goals, observed ages and retries, never report-local bids.
+            foreach(string name in new[]{"districts","prospectTiles","inspections"})
+                if(ai?.GetField(name,fields) is not { IsPrivate:true, IsInitOnly:true } searchIndex ||
+                    searchIndex.FieldType!=typeof(HashSet<(int,int)>))
+                    throw new InvalidOperationException("Review opponent search index "+name);
+            var observation=ai?.GetNestedType("Observation",BindingFlags.NonPublic);
+            if(ai?.GetField("prospector",fields) is not { IsPrivate:true, IsInitOnly:false } scout ||
+                scout.FieldType!=typeof(int) ||
+                observation?.GetField("Prospect",fields) is not { IsAssembly:true, IsInitOnly:false } prospect ||
+                prospect.FieldType!=typeof(bool))
+                throw new InvalidOperationException("Review opponent prospect bids and observation memory.");
             var bridgeMemo=ai?.GetField("bridgeAccess",fields);
             if(bridgeMemo==null || !bridgeMemo.IsPrivate || !bridgeMemo.IsInitOnly ||
                 !bridgeMemo.FieldType.IsSealed || !bridgeMemo.FieldType.IsNestedPrivate || bridgeMemo.FieldType.DeclaringType!=ai ||

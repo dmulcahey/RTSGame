@@ -81,7 +81,8 @@ namespace Crossing
         private readonly Dictionary<string,RidgeScaleFit> components = new(StringComparer.Ordinal);
         private readonly RidgeSize[,] roles = new RidgeSize[(int)Side.FarShore+1,(int)Hull.Mover+1];
         private readonly int[] sweeps = new int[(int)Hull.Mover+1];
-        private readonly Lazy<int[][]> gaps;
+        private readonly Lazy<(int[][] Table,int All,int Land)> gaps;
+        private readonly Lazy<int> laneWidth;
         // Conservative centre-query bound. Sites use their sweep and
         // mobile units use either clearance or the convoy turning radius.
         internal int MaximumBodyExtent { get; } = RidgeLayout.Clearance;
@@ -165,7 +166,15 @@ namespace Crossing
                     terms[i] = new Clearance((Hull)i,turning[i],sweeps[i]);
                 return terms;
             });
-            gaps = new Lazy<int[][]>(BuildGaps);
+            gaps = new Lazy<(int[][],int,int)>(BuildGaps);
+            laneWidth = new Lazy<int>(() =>
+            {
+                int width=RidgeFelling.MinWidth;
+                for(Hull kind=0;kind<=RidgeDesigns.Last;kind++)
+                    if(RidgeConvoy.LandMobile(kind))
+                        width=Math.Max(width,RidgeFelling.GroupWidth(this,kind));
+                return width;
+            });
             for (int k=0; k<sweeps.Length; ++k)
             {
                 MaximumBodyExtent = Math.Max(MaximumBodyExtent,Math.Max(sweeps[k],turning[k]));
@@ -248,6 +257,7 @@ namespace Crossing
             if (edits.Length == 0) return this;
             var requested = new Dictionary<string,RidgeScaleEdit>(StringComparer.Ordinal);
             var pads = new Dictionary<Hull,(int? Width,int? Depth)>();
+            bool landShape=false;
             foreach (var edit in edits)
             {
                 requested.Add(edit.Key,edit);
@@ -260,7 +270,9 @@ namespace Crossing
                 if (edit.SocketY.HasValue) throw new ArgumentException("A socket edit requires a tower mount.");
                 if (!names.TryGetValue(edit.Key,out var design))
                     throw new ArgumentException("Unknown design or attachment " + edit.Key);
-                if (!(design.Kind is Hull kind) || !RidgeScaleData.Shared(kind)) continue;
+                if (!(design.Kind is Hull kind)) continue;
+                if ((edit.Width.HasValue || edit.Depth.HasValue) && RidgeConvoy.LandMobile(kind)) landShape=true;
+                if (!RidgeScaleData.Shared(kind)) continue;
                 pads.TryGetValue(kind,out var pad);
                 if ((pad.Width.HasValue && edit.Width.HasValue && pad.Width != edit.Width) ||
                     (pad.Depth.HasValue && edit.Depth.HasValue && pad.Depth != edit.Depth))
@@ -281,7 +293,11 @@ namespace Crossing
             for (int i=0; i<fits.Length; ++i)
                 if (requested.TryGetValue(fits[i].Key,out var edit))
                     fits[i] = fits[i].With(edit);
-            return new RidgeScaleSnapshot(designs,fits,Profile);
+            var result=new RidgeScaleSnapshot(designs,fits,Profile);
+            // Reject an unrepresentable land profile at the editor boundary,
+            // before the survey, an order or a held HUD can consume it.
+            if(landShape) _=result.MaximumLaneWidth;
+            return result;
         }
 
         public RidgeSize Get(string key) => names[key];
@@ -323,19 +339,34 @@ namespace Crossing
         public int Radius(Hull kind) => kind <= RidgeDesigns.Last ? clearance.Value[(int)kind].Radius : RidgeLayout.Clearance;
         public int Wall(Hull kind) => clearance.Value[(int)kind].Wall;
         public int Service(Hull kind) => clearance.Value[(int)kind].Service;
-        public int Gap(Hull a,Hull b) => gaps.Value[(int)a][(int)b];
+        public int Gap(Hull a,Hull b) => gaps.Value.Table[(int)a][(int)b];
+        // Survey millimetres. A destination grid indexes all hulls, whereas
+        // guard stations check only moving land profiles. These bounds live
+        // with the immutable pair table for this physical revision.
+        internal int MaximumHullGap => gaps.Value.All;
+        internal int MaximumLandGap => gaps.Value.Land;
+        // Full turning width for a player-drawn cut, in survey millimetres.
+        // It may exceed the required width of a specific aligned column.
+        public int MaximumLaneWidth => laneWidth.Value;
 
-        private int[][] BuildGaps()
+        private (int[][],int,int) BuildGaps()
         {
             var terms=clearance.Value;
             var table=new int[terms.Length][];
+            int all=0,land=0;
             for(int i=0;i<table.Length;i++)
             {
                 table[i]=new int[table.Length];
                 for(int j=0;j<=i;j++)
-                    table[i][j]=table[j][i]=ResolveGap((Hull)i,(Hull)j,terms);
+                {
+                    int distance=ResolveGap((Hull)i,(Hull)j,terms);
+                    table[i][j]=table[j][i]=distance;
+                    all=Math.Max(all,distance);
+                    if(RidgeConvoy.LandMobile((Hull)i) && RidgeConvoy.LandMobile((Hull)j))
+                        land=Math.Max(land,distance);
+                }
             }
-            return table;
+            return (table,all,land);
         }
 
         private int ResolveGap(Hull a,Hull b,Clearance[] terms)

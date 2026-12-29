@@ -632,7 +632,7 @@ namespace Crossing
         private ref int PendingId(int creator)
         {
             ref int id=ref nextId[Participants.Paired ? creator : 0];
-            if(id<=0 || id>int.MaxValue-nextId.Length)
+            if(id<=0 || id>RidgeCapacity.LastId(nextId.Length))
                 throw new InvalidOperationException("Actor identity exhausted.");
             return ref id;
         }
@@ -640,7 +640,7 @@ namespace Crossing
         private int CommitId(ref int pending)
         {
             int id=pending;
-            pending=id+nextId.Length;
+            pending=checked(id+nextId.Length);
             return id;
         }
 

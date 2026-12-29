@@ -518,7 +518,7 @@ namespace Crossing
         partial void BuiltNorthOrigins();
 
         private bool WeaponEligible(int seat,Unit u) =>
-            Hostile(seat,u.Seat) && u.Health>0 && u.BuildTicks==0 && Config.Damage(u.Kind)>0;
+            RidgeStanding.ArmedThreat(Hostile(seat,u.Seat),Config,u.Kind,u.Health,u.BuildTicks);
 
         private Contact WeaponContact(Unit u) =>
             new Contact { Seat=u.Seat,Kind=u.Kind,Health=u.Health,X=u.MapX,Y=u.MapY,

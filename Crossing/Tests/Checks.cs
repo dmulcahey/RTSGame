@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Crossing;
@@ -33,27 +34,39 @@ internal static partial class Checks
         if (failures.Count != 0) throw new AggregateException(failures);
     }
 
+    internal const string OfficialSuites = "SCALE SCALE_OPENING DUEL_MANAGED NETWORK STANDARD";
+    internal const string ShardedSuites = "SCALE DUEL_MANAGED NETWORK";
+    private static bool official;
+
     public static void Main(string[] args)
     {
-        // Private launcher entries only. Direct selectors and recorded reruns
-        // always include every probe. A paired batch seals both results together.
-        if (args.Length == 1 && args[0] == "--paired-scale")
+        try { Launch(args); }
+        catch (Exception error) when (error is ArgumentException or InvalidDataException)
         {
-            pairedScale = true;
-            Environment.ExitCode = ScenarioCommand.Run(new[] { "suite", "SCALE" });
-            return;
+            Console.Error.WriteLine(error);
+            Environment.ExitCode = 2;
         }
-        if (args.Length == 2 && args[0] == "--stage-openings")
+    }
+
+    private static void Launch(string[] args)
+    {
+        if (args.Length >= 2 && args[0] == "--purpose" && args[1] == "official")
         {
-            stageOpenings = args[1];
-            args = Array.Empty<string>();
+            official = true;
+            args = args[2..];
         }
+        if (args.Length == 0 || args[0] == "--purpose")
+            throw new ArgumentException("Select a scenario or an explicit official check.");
+        // Private launcher entries only. A paired batch seals both results together.
+        if (args[0] is "--stage-defaults" or "--suite-jobs")
+            RequireOfficial(args[0]);
         // The dispatcher needs this guard before scheduling any managed
         // fixture. Return the frozen catalogue in this same process.
         if (args.Length == 1 && args[0] == "--admit-schema")
         {
             try
             {
+                CheckFamilyDiscovery();
                 Console.Write(ScenarioFiles.Json(new
                 {
                     entries = MatchSchema.Verify(), suites = Suites.Select(s => s.Description)
@@ -71,12 +84,13 @@ internal static partial class Checks
             Environment.ExitCode = SaveHostChecks.HeldHost(args[1..]);
             return;
         }
-        if (args.Length > 0 && args[0] != "--stage-defaults")
+        if (args[0] == "scenario")
         {
-            if (args[0] != "scenario") throw new ArgumentException("Expected scenario command.");
             Environment.ExitCode = ScenarioCommand.Run(args[1..]);
             return;
         }
+        if (args[0] is not ("--stage-defaults" or "--suite-jobs"))
+            throw new ArgumentException("Expected scenario command.");
         // Never turn an obsolete request for one suite into a run of all defaults.
         foreach (var group in Suites)
             if (Environment.GetEnvironmentVariable("CROSSING_" + group.Key) == "1")
@@ -85,13 +99,14 @@ internal static partial class Checks
                 Environment.ExitCode = 2;
                 return;
             }
-        DefaultChecks(args);
+        Dispatch(args);
     }
 
     private static string Host => Path.GetFullPath("Builds/Host/CrossingServer");
     // Every entry declares how it records and which process it needs.
     internal enum Policy { Managed, ExplicitRecorder, Host, PrivateHost, ManagedDrill, NativeDrill }
-    internal sealed record Entry(string Key, Policy Recording, string Tags, Action Test)
+    internal sealed record Entry(string Key, Policy Recording, string Tags, Action Test,
+        Func<IEnumerable<Family>>? Families = null)
     {
         internal bool NeedsHost => Recording switch
         {
@@ -168,7 +183,7 @@ internal static partial class Checks
         new("ACTIVE_SCALE", Policy.Managed, "movement network", DuelChecks.ActiveScaleChecks),
         new("SCALE_OPENING", Policy.Managed, "movement harvest", DuelChecks.OpeningDeliveries),
         new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.IndustrialHarvest),
-        new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale),
+        new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale, ScaleFamilies),
         new("SCENARIOS", Policy.ExplicitRecorder, "movement production bridges grid research combat", () => RunProbes(MatchSchema.Check, DuelChecks.ActorStateChecks, DuelChecks.RosterChecks, DuelChecks.OpponentStateChecks,
                 DuelChecks.MatchStateChecks, DuelChecks.MatchProfileChecks, DuelChecks.RecordingChecks, DuelChecks.DivergenceChecks,
                 DuelChecks.MatchStorageChecks, DuelChecks.MatchCapacityChecks,
@@ -180,7 +195,7 @@ internal static partial class Checks
         new("HISTORY_HOST", Policy.PrivateHost, "network combat", () => DuelChecks.HistoryHost(Host)),
         new("RECORDED_PAIR", Policy.PrivateHost, "network", () => RecordedPair.Run(Host)),
         new("SAVE_HOST", Policy.PrivateHost, "network", () => SaveHostChecks.Run(Host)),
-        new("DRILL", Policy.NativeDrill, "movement network", DrillScenarios.Run),
+        new("DRILL", Policy.NativeDrill, "movement network", DrillScenarios.Run, DrillScenarios.Families),
         new("DRILL_MANAGED", Policy.ManagedDrill, "movement", DrillScenarios.Managed),
         new("ROLE_HOST", Policy.Host, "network", () => NetworkChecks.RoleHost(Host)),
         new("RIDGE_ROLES", Policy.Managed, "harvest production construction bridges research grid", () => RunProbes(DuelChecks.FieldReports, DuelChecks.SpecialistSettings, DuelChecks.TacticalIntegration,
@@ -209,9 +224,9 @@ internal static partial class Checks
         new("RIDGE_FOCUS", Policy.Host, "movement coast landing supply network", () => RunProbes(Estuary, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.RidgeFocus, NetworkChecks.Run)),
         new("ROLE_SURVEY", Policy.Managed, "construction", NetworkChecks.RoleSurvey),
         new("RIDGE_MANAGED", Policy.Managed, "construction production combat death repair capture jamming supply salvage engineering bridges shelter grid research movement", () => RunProbes(DuelChecks.RidgeFocus, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.FrontierArea, DuelChecks.FrontierRoutes, DuelChecks.WatchPressure, DuelChecks.WatchParity)),
-        new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run),
+        new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run, DuelChecks.MatchFamilies),
         new("LAYOUT", Policy.Managed, "interface", LayoutChecks.Run),
-        new("NETWORK", Policy.Host, "network", NetworkChecks.Run),
+        new("NETWORK", Policy.Host, "network", NetworkChecks.Run, NetworkChecks.Families),
         new("HOST_CADENCE", Policy.Managed, "network movement combat bridges", DuelChecks.HostCadenceChecks),
     };
 
@@ -222,7 +237,6 @@ internal static partial class Checks
         ? item : throw new ArgumentException("Unknown scenario suite " + name);
 
     private static bool pairedScale;
-    private static string? stageOpenings;
     private static string OpeningControls() => ScenarioFiles.Hash(System.Text.Encoding.UTF8.GetBytes(
         ScenarioFiles.Json(new { controls = ScenarioCommand.Controls(), runtime = Environment.Version.ToString(),
             candidates = Environment.GetEnvironmentVariables().Keys.Cast<string>()
@@ -231,32 +245,32 @@ internal static partial class Checks
             workers = Environment.ProcessorCount,
             rules = RidgeConfig.Standard.Digest, architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture })));
 
-    private static void Scale()
+    private static void Scale() => RunFamilies("SCALE");
+
+    private static IEnumerable<Family> ScaleFamilies()
     {
-        Action[] probes = { DuelChecks.ScaleOpenings, DuelChecks.OpeningDeliveries,
+        yield return Family.Probe(DuelChecks.ScaleOpenings);
+        foreach (var row in DuelChecks.OpeningProfiles()) yield return row;
+        Action[] probes = { DuelChecks.OpeningDeliveries,
             DuelChecks.IndustrialHarvest, DuelChecks.ScaleGeometryChecks, DuelChecks.ScaleCollisionChecks,
             DuelChecks.ScaleCombat, DuelChecks.IntentChecks, DuelChecks.OrderChecks, DuelChecks.ScaleIndustrialChecks,
             DuelChecks.RidgeScaledBridgeChecks, DuelChecks.ScaledCapacityChecks, DuelChecks.ScaleWire,
             DuelChecks.ScaleScenery, DuelChecks.ScaleSea, DuelChecks.ScaleLens, DuelChecks.RidgeScaleResolutionChecks, DuelChecks.ArmyMoveChecks, DuelChecks.RidgeAuthority,
             DuelChecks.ReceiverChecks, DuelChecks.RidgeKnowledgeChecks, DuelChecks.PowerSettlementChecks, DuelChecks.CandidateChecks, DuelChecks.RidgeNavigationChecks, DuelChecks.RidgeDecisionChecks };
-        if (pairedScale || stageOpenings != null)
-        {
-            string identity = OpeningControls();
-            if (stageOpenings != null && stageOpenings != identity)
-                throw new InvalidDataException("Stage opening controls differ from the verified batch.");
-            Console.WriteLine("OPENINGS shared " + identity);
-            Action deliveries = Resolve("SCALE_OPENING").Test;
-            if (probes.Count(test => test == deliveries) != 1)
-                throw new InvalidDataException("Expected one shared opening probe.");
-            probes = probes.Where(test => test != deliveries).ToArray();
-        }
-        RunProbes(probes);
+        foreach (var probe in probes) yield return Family.Probe(probe);
+    }
+
+    private static void RequireOfficial(string scope)
+    {
+        if (!official)
+            throw new ArgumentException(scope + " requires explicit --purpose official.");
     }
 
     internal static void Suite(string name, bool recordedControls = false)
     {
         var group = Resolve(name);
         string key = group.Key;
+        if (OfficialSuites.Split(' ').Contains(key)) RequireOfficial(key);
         string? previous = Environment.GetEnvironmentVariable("CROSSING_RECORD_DIR");
         // A stale shell selector must never shorten NETWORK. Only an explicit
         // regression has already restored the flags that belong to its case.
@@ -279,42 +293,5 @@ internal static partial class Checks
             Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", previous);
             if (!recordedControls) Environment.SetEnvironmentVariable(focus, priorFocus);
         }
-    }
-
-    private static readonly string[] Defaults = { "SCALE", "DUEL_MANAGED", "NETWORK", "LAYOUT", "DRILL" };
-
-    private static void RunDefault(string key)
-    {
-        Suite(key);
-        if (key == "LAYOUT") FilmChecks.Run();
-    }
-
-    private static void DefaultChecks(string[] args)
-    {
-        if (args.Length == 0)
-        {
-            foreach (string key in Defaults) RunDefault(key);
-            return;
-        }
-
-        // The private Stage launcher splits only these same defaults. A job
-        // must come from this assembly and these effective recording, seed,
-        // candidate and runtime controls. Never accept a suite name here.
-        string Ticket(string key) => ScenarioFiles.Hash(System.Text.Encoding.UTF8.GetBytes(
-            ScenarioFiles.Json(new { key, build = typeof(Checks).Module.ModuleVersionId,
-                controls = OpeningControls(), keep = HostRecordings.Keep })));
-        var jobs = Defaults.Select(key => new { key, resource = Resolve(key).Execution, ticket = Ticket(key) }).ToArray();
-        if (args.Length == 1)
-        {
-            Console.Write(ScenarioFiles.Json(jobs));
-            return;
-        }
-        var job = jobs.SingleOrDefault(row => row.ticket == args[1]);
-        if (job == null || !(args.Length == 2 || args.Length == 3 && job.key == "SCALE"))
-            throw new InvalidDataException("Unknown Stage check or changed controls.");
-        if (args.Length == 3) stageOpenings = args[2];
-        RunDefault(job.key);
-        if (Ticket(job.key) != job.ticket) throw new InvalidDataException("Stage controls changed during checks.");
-        Console.WriteLine("STAGE verified " + job.key + " " + job.ticket);
     }
 }

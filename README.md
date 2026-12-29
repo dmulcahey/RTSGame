@@ -34,14 +34,16 @@ After installing the prerequisites, run these commands from the repository root.
 Choose the [checks for your change](Crossing/README.md#project-checks). For a normal signed build, use a [sealed copy](Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). Run this from the copy's root after checking the source seal and prerequisites. Leave other sessions and the installed game alone.
 
 ```sh
-./Crossing/Tools/build.sh
+./Crossing/Tools/build.sh --purpose local
 ```
 
-The launcher builds the local host, runs the traditional checks, builds the native pointer plugin and signs the Mac player under `Crossing/Builds/Stage`. For a sealed build it also runs the signed app offscreen under a temporary profile and closes that process. Check the printed `Stage evidence` directory for `smoke/receipt.json`. Use [offscreen Watch](Crossing/Tools/Watch.md) in a separate diagnostic copy for capture and [release verification](.agents/skills/crossing-release/SKILL.md) for a candidate.
+Local is the default. The launcher checks the sealed inputs, builds the host, native plug-in and Mac player, then signs and verifies `Crossing/Builds/Stage/The Crossing.app`. It exercises the signed app offscreen with temporary profiles, including a fresh **Main Menu → Watch AI vs AI**. Require a successful exit. Inspect `sign.log`, `smoke/receipt.json` and `menu/receipt.json` under the printed `Stage evidence` directory. [Verify the changed path](.agents/skills/crossing-release/SKILL.md#check-the-live-menu) on that copy. Stop here for a build request.
+
+Installation needs separate authorization and tested recovery. Local work never runs or waits for the [official release suites](.agents/skills/crossing-release/references/qualification.md). Only an explicit release commission permits those jobs. Keep [diagnostic Watch](Crossing/Tools/Watch.md) in a separate copy.
 
 ### Interactive playtest
 
-Only with explicit foreground permission, run `./Crossing/Tools/playtest.sh stage` from the built copy's root. This opens a game window on the desktop. Normal player launch opens the match desk. Use `-skip-film` for direct rescue entry.
+Only with explicit foreground permission, run `./Crossing/Tools/playtest.sh stage` from the built copy’s root. This opens a game window on the desktop under the [player memory safeguards](Crossing/Tools/Scheduling.md#player-memory-safety). Use the offscreen signed menu checks for unattended verification.
 
 ## Project workflows
 
@@ -62,6 +64,6 @@ Use [simulation diagnostics](.agents/skills/crossing-simulation/SKILL.md) for Wa
 - [Shared mesh authoring](Crossing/Tools/KitTransfer/README.md) describes native prefabs, rig pivots and checking existing meshes in an isolated copy.
 - [Simulation](Crossing/Assets/Core) and [command link](Crossing/Assets/Link) are shared between the player and [local server](Crossing/Server/README.md).
 - [Unity project](Crossing) contains the scene, client, audio, shaders and [terrain asset credits](Crossing/Assets/Valley/SOURCES.md).
-- [Project checks](Crossing/README.md#project-checks) covers suite selection, compilation, native helper requirements and the optional real-time duel.
+- [Project checks](Crossing/README.md#project-checks) covers focused checks, compilation, native helper requirements and official qualification.
 
 Keep generated builds and local media outside version control. Source publication does not grant an open-source license. Third-party materials retain their respective licenses.

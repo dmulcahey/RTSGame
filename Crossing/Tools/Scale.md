@@ -92,11 +92,11 @@ The standard host rules allow 2,000 mobile crews and 64 sites per seat. Change *
 
 The ordinary profile reserves 8,576 mobile and 128 site slots per bank, or 17,408 contacts. `RidgeCapacity.MobilePerSeat` divides the tightest contact allowance among participants, reserves each seat’s site storage and checks total mobile storage. At eight seats this leaves 2,048 mobile slots per seat. Admission checks every consumer before starting. Verify the supported lobby, Solo, host and Watch paths separately. A storage check alone cannot establish playable population, sustained activity or frame rate.
 
-In `capacity`, `mobile` and `sites` set the simulation limits. The `save`, `wire` and `render` groups reserve aggregate contacts and all live site rows plus up to 255 additional remembered rows. Two full seats at 128 sites require room for 256 live rows before memory. Generation rejects an undersized reader. Changing simulation limits leaves reader settings intact.
+In `capacity`, `mobile` and `sites` set the simulation limits. The `save`, `wire` and `render` groups reserve aggregate contacts and live site rows. Two full seats at 128 sites require 256 live rows. Last observed buildings stay in each seat’s knowledge until observation updates or disproves them. Their independent signed 32-bit count must fit the issued identities and available archive or wire bytes. The renderer grows beyond its initial live allocation. Exercise 254 through 257 remembered sites and the actual reader boundary with live occupancy held steady.
 
 The save must hold the full `command.orders` plan. The wire needs one more order for Resume. `render.apertures` covers a shared selection across the entire mobile roster. The shader searches a bounded index in a floating-point texture. `render.drawBatch` independently limits draw size.
 
-The 100-actor reference is a workload. The same mobile profile sets the opening and maximum queue allowance per works. Each seat can plan two orders per mobile slot across up to eight rows. Compact rows encode 256 orders with a zero count. A plan with any row above 256 uses 16-bit counts throughout. The one-byte pending-order count and one-byte remembered-site count have separate 255 ceilings. `RidgeEconomy.WreckLimit` bounds wrecks alone and must fit their one-byte report count. Main, shadow and reflection submissions split dense groups at the configured draw limit.
+The 100-actor reference is a workload. The same mobile profile sets the opening and maximum queue allowance per works. Each seat can plan two orders per mobile slot across up to eight rows. Compact rows encode 256 orders with a zero count. A plan with any row above 256 uses 16-bit counts throughout. The one-byte pending-order count admits 255 orders. `RidgeEconomy.WreckLimit` bounds wrecks alone and must fit their one-byte report count. Main, shadow and reflection submissions split dense groups at the configured draw limit.
 
 Peer admission checks the physical revision, profile version, mobile and site capacities and wire order limit. Rebuild both peers and the helper after a physical change. A presentation-only fit leaves this identity unchanged. Keep storage and wire widths fixed throughout a session. Use a disposable history, reject incompatible identities before adoption and verify the paired and eight-seat boundaries before widening a limit.
 
@@ -108,9 +108,9 @@ Run `Tools/python.sh -B Tools/scale.py check --json` from `Crossing` before a bu
 
 Read `limits.archiveBytes` for the checkpoint, raw body and compressed file ceilings in bytes. The original 64 MiB checkpoint budget includes 1,000 full mobile queues. Each additional installed mobile reserves a four-byte count and 255 pending directives of 26 bytes each. The raw archive allows two checkpoint budgets in total for states, marks and inputs. Its compressed envelope allows another 1 MiB. Plans, controller records, clip knowledge and the cache for later observer checkpoints keep their separate bounds. Only pending directives can spend the additional collection allowance.
 
-Run `Tools/check.sh targeted ROSTER_SCHEMA` to check the byte and collection boundaries before allocating a full roster. Then run `Tools/check.sh targeted SCALE SCENARIOS` in the ordinary and private trial copies. `SCALE` exercises live order admission through the 255th pending leg and rejects the 256th. `SCENARIOS` stages every mobile queue at maximum depth for checkpoint, replay and owner-only recovery checks. Compute pending orders from the actual mobile storage times queue depth. Inputs and marks share `MatchStream.CollectionBudget` of eight million entries, including a reserved final mark. The scenario tick budget is independent.
+For a capacity change, use the bounded `ROSTER_SCHEMA` check for byte and collection boundaries. Compute pending orders from mobile storage times queue depth. Inputs and marks share `MatchStream.CollectionBudget` of eight million entries, including a reserved final mark. The scenario tick budget is independent.
 
-[The verifier](capacity_contract.py) checks host controls, the live diagnostic preset, saved queues and plans, peer admission, report and wire reserves, preview and draw storage, shader apertures and tracer storage against the same profile. The contract checks the opening minimum, separate mobile and building counters per seat, paid reservations and the full width of roster counts in both directions. Register new readers alongside the nearest binding. A coincidentally equal literal is still a disconnected reader. Add a failure to [the preflight tests](test_compile.py) and an actual boundary exercise in the owning suite. Include the last valid slot, overflow, reset, restoration and a smaller live policy where applicable.
+[The verifier](capacity_contract.py) projects `limits.owners` from the catalogue. Register each direct capacity consumer in `CHANNELS` and its source in `GROUPS`. Include indirect readers in the sealed inputs. Add a [preflight mutation](test_compile.py) that shortens the live reader while keeping a correct unused copy. A local rename must pass. A coincidentally equal literal cannot establish a dependency. Check the last legal value, first illegal value and a deliberately undersized reader in the owning game path. Include reset, restoration and a smaller live policy where applicable.
 
 Reported bridge shelter has room for `RidgeMap.MaxPassages × ValleyCollapse.Sections` rows. Each installed panel can have a distinct pose. Adjacent panels with the same pose orientation and scale share a row. Each row uses two RGBA float texels for the center, half-width, axis and half-length. The current viewer’s visible row count bounds both light and rain. Public survey captures clear both bindings.
 
@@ -121,6 +121,8 @@ Run `Tools/python.sh -B Tools/scale.py generate` to preview a change. Inspect th
 The local event window reserves each participant’s mobile policy plus site allowance. Paired matches preserve the independent `PairedMobileFloor` and `PairedSiteFloor` minima. Observer windows apply `observerFloor`. History and network storage separately reserve two events per contact and two per in-flight round. The trace graph uses the largest single burst among simulation contacts, wire contacts and the observer floor. Exercise the same busy recording on both sides of a storage increase.
 
 ### Use a private active roster
+
+Use these staged workloads only after the ordinary signed game passes independent system checks. Start with the smallest useful load. Keep private trial evidence separate from product capacity, paid replacement and sustained activity. Local delivery does not require a population ramp.
 
 In a sealed copy under `Crossing`, run `Tools/scenario.sh batch --out "$control" ACTIVE_SCALE` first. The test stages the roster. It uses real movement, orders, checkpoints, recordings and seat reports. This proves a simulation workload only.
 
@@ -232,13 +234,15 @@ Keep the original imported meshes, materials and reference dimensions. Prefer a 
 
 ## Check a change
 
-From a [verified copy](dependencies/README.md#use-a-disposable-workspace), set `evidence` to an existing private absolute directory with a fresh `scale` child name. Dispatch the independent checks together so the suites can share compilation.
+From a [verified copy](dependencies/README.md#use-a-disposable-workspace), set `evidence` to an existing private absolute directory with a fresh `scale` child name. For a catalogue or reader change, select the affected local checks. This example checks the catalogue and the recording envelope.
 
 ```sh
-Crossing/Tools/check.sh targeted Tools/test_scale.py SCALE SCENARIOS --out "${evidence:?}/scale"
+Crossing/Tools/check.sh targeted Tools/test_scale.py ROSTER_SCHEMA --out "${evidence:?}/scale"
 ```
 
-Check that `scale/plan.json` selects those three keys and `scale/results.json` records a pass for each. Inspect the two suite results in `scale/suites/receipt.json`. At integration run the [full checks](../README.md#project-checks) with the matching host. Credit matching scale and host checks already run by a signed build and retain full regression at the agreed checkpoints.
+Check the selected keys in `scale/plan.json`, each result in `scale/results.json` and the managed receipt in `scale/suites/receipt.json`. Reuse matching evidence. For a changed reader, include `Tools/test_compile.py` and the smallest affected behavior check.
+
+Only an explicitly authorized official release run on sealed inputs may start `SCALE`, `SCALE_OPENING` or [full regression](../README.md#project-checks) with `--purpose official`. Keep these checks off the local delivery path. Official coverage includes admission through pending leg 255 and rejection of 256 in `SCALE`, plus maximum queues, checkpoints, replay and owner-only recovery in `SCENARIOS`.
 
 1. Check the source and affected projections. A shared pad can change two keys in one edit. Recompile the clients and helper together. Use the same build at each seat.
 2. Check upright and rotated placement, contacts, ingress, paid release, firing range and visible impact, carrying, occlusion and selection. Run the workstation checks offscreen in isolation. Compare the same cameras and replay conditions at each size. Keep a deliberate obstruction as a control.

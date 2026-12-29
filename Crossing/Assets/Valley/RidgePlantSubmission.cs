@@ -600,9 +600,8 @@ namespace Crossing
         internal sealed class Viewer : IDisposable
         {
             internal static readonly StorageBudget Budget=new("view");
-            // The ordinary Metal player can queue three frames in addition to
-            // the current one. This bounds pages within one owner. Depth still
-            // limits concurrent generations, including those awaiting release.
+            // The configured depth bounds storage. Metal does not promise a
+            // callback within maxQueuedFrames. Only a completed reader frees it.
             internal const int MaxPages=4;
             internal static int DevicePages=>Math.Max(1,QualitySettings.maxQueuedFrames)+1;
             internal const int Lanes=8*sizeof(uint);
@@ -734,32 +733,84 @@ namespace Crossing
             private static Viewer? tracked;
             private Admission admission;
 
-            // A single ordinary queue turn may run direct. Never turn a stalled
-            // page, stale grant, or failed GPU proof into unbounded direct work.
+            // Pack a direct turn against the actual routed cost. One full turn
+            // remains one full envelope per device page. Account for at least
+            // a quarter even with tiny packets, bounding camera overhead too.
+            // This cannot acquire, overwrite or release any indexed storage.
+            internal const int FullPacket=4;
+            internal static int DirectCost(in PlantRoutes routes,in PlantPass.Limit limit)
+            {
+                static int Share(long used,long available)
+                {
+                    if(used<0 || used>available) throw new StorageUnavailable("Invalid direct plant cost.");
+                    return used==0 ? 0 : checked((int)(1+(used*FullPacket-1)/available));
+                }
+                if(!limit.Known) throw new StorageUnavailable("Unknown direct plant envelope.");
+                int charge=Math.Max(1,Share(routes.Work.Rows,limit.Rows)); // pose bytes scale with rows
+                charge=Math.Max(charge,Share(routes.Work.Batches,limit.Batches));
+                charge=Math.Max(charge,Share(routes.Work.Indices,limit.Indices));
+                charge=Math.Max(charge,Share(routes.Work.CasterIndices,limit.CasterIndices));
+                charge=Math.Max(charge,Share(Math.Max(routes.MainShadow,routes.MirrorShadow),limit.CasterIndices));
+                charge=Math.Max(charge,Share(checked(routes.MainIndices+routes.MirrorIndices),limit.FaceIndices));
+                return Math.Max(charge,Share(Math.Max(routes.MainIndices,routes.MirrorIndices),limit.PeakIndices));
+            }
+
+            internal static Action<bool,int,int,int>? InspectBusy;
+
             internal struct Admission
             {
-                private int missed,waiting;
+                private int charged,packets;
+                private int? directFrame;
+                private ulong directSession,directSequence;
                 internal bool Stalled { get; private set; }
 
-                // A healthy camera cut can still have a pending last reader.
-                // Hold new submissions until it releases without suppressing
-                // ordinary shutdown proof. A full queue turn without progress
-                // quarantines the owner, just like a failed signal.
+                private void Pending(int depth,int cost,bool cut)
+                {
+                    if(cost<1 || cost>FullPacket || depth<1 || depth>MaxPages)
+                        throw new StorageUnavailable("Invalid direct plant grant.");
+                    if(!Stalled && cost<=depth*FullPacket-charged)
+                    {
+                        charged+=cost;
+                        packets++;
+                        InspectBusy?.Invoke(cut,packets,charged,depth);
+                        return;
+                    }
+                    Stalled=true;
+                    throw new StorageUnavailable($"Plant GPU queue stopped advancing. cut={cut} packets={packets} charge={charged}+{cost}/{depth*FullPacket}");
+                }
+
+                // A retiring owner cannot provide another indexed page. A cut
+                // must not reset the queue turn already spent on busy pages.
                 internal void RequireReady(bool retiring,int depth)
                 {
                     if(!retiring) return;
-                    if(++waiting>depth) Stalled=true;
+                    Pending(depth,FullPacket,true);
                     throw new StorageUnavailable("Plant viewer awaiting GPU retirement.");
                 }
 
-                internal bool Accept(bool opened,long before,long after,int depth,long errors)
+                // Charge once, after the new view has packed all its own rows.
+                // Do not retain its report on the retiring owner.
+                internal void DirectCut(int frame,int depth,long errors,
+                    in RidgePresentationFrame grant,in RidgePresentationFrame current,int cost)
                 {
                     if(errors!=0 || Stalled) throw new StorageUnavailable("Plant GPU proof failed.");
-                    if(opened) { missed=0; return true; }
+                    bool lobby=grant.Report==null && current.Report==null;
+                    if(directFrame==frame || (!lobby && (!Current(grant,current) ||
+                        (directFrame.HasValue && grant.Session==directSession && grant.Sequence<=directSequence))))
+                        throw new StorageUnavailable("Rejected stale plant viewer during GPU retirement.");
+                    Pending(depth,cost,true);
+                    directFrame=frame;
+                    directSession=grant.Session;
+                    directSequence=grant.Sequence;
+                }
+
+                internal bool Accept(bool opened,long before,long after,int depth,long errors,int cost)
+                {
+                    if(errors!=0 || Stalled) throw new StorageUnavailable("Plant GPU proof failed.");
+                    if(opened) { charged=packets=0; return true; }
                     if(before==after) throw new StorageUnavailable("Rejected plant GPU grant.");
-                    if(++missed<=depth) return false;
-                    Stalled=true;
-                    throw new StorageUnavailable("Plant GPU queue stopped advancing.");
+                    Pending(depth,cost,false);
+                    return false;
                 }
             }
 
@@ -770,7 +821,16 @@ namespace Crossing
             {
                 Budget.Check(direct);
                 if(Blocked) throw new StorageUnavailable("Plant viewer storage is quarantined.");
-                if(tracked!=null) tracked.admission.RequireReady(tracked.retiring,tracked.frame.Depth);
+            }
+
+            internal static bool DirectWhileRetiring(in RidgePresentationFrame grant,in RidgePresentationFrame current,int cost)
+            {
+                var owner=tracked;
+                if(owner==null || !owner.retiring) return false;
+                CheckStorage(true);
+                if(Budget.Count!=1) throw new StorageUnavailable("Invalid retiring plant viewer charge.");
+                owner.admission.DirectCut(Time.frameCount,owner.frame.Depth,owner.frame.Errors,grant,current,cost);
+                return true;
             }
 
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
@@ -801,6 +861,7 @@ namespace Crossing
 
             internal Viewer(int rows,int batches)
             {
+                if(tracked!=null) tracked.admission.RequireReady(tracked.retiring,tracked.frame.Depth);
                 if(!CanOpen(rows,batches)) throw new InvalidOperationException("Unadmitted plant view storage.");
                 shader=Resources.Load<ComputeShader>(Resource);
                 kernel=Kernel(shader);
@@ -911,7 +972,7 @@ namespace Crossing
                 shader.Dispatch(kernel,count,1,1);
             }
 
-            internal bool Prepare(in RidgePresentationFrame grant,Plane[] primary,Plane[] reflected)
+            internal bool Prepare(in RidgePresentationFrame grant,Plane[] primary,Plane[] reflected,int cost)
             {
                 if(!Current(sample,grant) || open || disposed || slotCount==0 ||
                     primary.Length!=6 || reflected.Length!=6)
@@ -926,7 +987,7 @@ namespace Crossing
                 }
                 long before=frame.Busy;
                 open=frame.TryBegin(grant);
-                if(!admission.Accept(open,before,frame.Busy,frame.Depth,frame.Errors)) return false;
+                if(!admission.Accept(open,before,frame.Busy,frame.Depth,frame.Errors,cost)) return false;
                 if(!visible.TryOutput(rowCount,grant,out var rows) ||
                     !matrices.TryUpload(poses,rowCount,grant,out var transforms) ||
                     !axes.TryUpload(normals,rowCount,grant,out var normalsBuffer) ||
@@ -1010,8 +1071,8 @@ namespace Crossing
                 if(bounds.IsCreated) bounds.Dispose();
                 if(runs.IsCreated) runs.Dispose();
                 if(empty.IsCreated) empty.Dispose();
-                frame.Dispose(()=>new Cleanup(Released,()=>Release(bark),()=>Release(leaves)).Run());
                 retiring=true;
+                frame.Dispose(()=>new Cleanup(Released,()=>Release(bark),()=>Release(leaves)).Run());
             }
 
             private void Released()

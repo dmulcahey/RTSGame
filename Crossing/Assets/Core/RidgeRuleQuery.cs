@@ -34,6 +34,11 @@ namespace Crossing
         internal Side FactionOf(int seat) => game!=null ? game.RuleSide(seat) : view!.FactionOf(seat);
         internal int BankOf(int seat) => game!=null ? game.BankOf(seat) : view!.BankOf(seat);
         internal bool Hostile(int seat) => game!=null ? game.Hostile(Seat,seat) : view!.Hostile(seat);
+        // Specialist operations belong to the owner. A command grant covers
+        // March and Attack only, and a public observation cannot issue orders.
+        internal bool CanOrderSpecialist(Contact actor) =>
+            actor.Seat==Seat && (game!=null ? game.InPlay(Seat) :
+                RidgeActions.CanDirect(view!,actor) && ReferenceEquals(actor,view!.ReportedContact(actor.Id)));
         internal int SeatCount => game?.SeatCount ?? view!.SeatCount;
         internal int Tick => game?.Tick ?? view!.Tick;
         internal int Plan => game!=null ? game.RulePlan(Seat) : view!.Plan;

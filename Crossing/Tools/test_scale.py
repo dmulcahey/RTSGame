@@ -87,6 +87,11 @@ class RosterStorage(unittest.TestCase):
         # Reject a bare alias, shadowing or reassignment before the allocation.
         core = scale.ROOT / 'Crossing/Assets/Core'
         battlefield = (core/'Battlefield.cs').read_text()
+        layout = (core/'RidgeLayout.cs').read_text()
+        board = (core/'RidgeBoard.cs').read_text()
+        capacity = (core/'RidgeCapacity.cs').read_text()
+        crossings = (core/'RidgeCrossings.cs').read_text()
+        duel = (core/'Duel.cs').read_text()
         # Preserve token boundaries and ignore commented-out guards and
         # quoted examples when identifying a provider in the same block.
         def code(text):
@@ -96,6 +101,128 @@ class RosterStorage(unittest.TestCase):
             body = re.search(r'\bclass\s+SharedDestination\s*\{([^{}]*)', code(owner))
             sizes = re.findall(r'^\s*internal const int Recent\s*=\s*(\d+)\s*;', body[1], re.M) if body else []
             return len(sizes) == 1 and 0 < int(sizes[0]) * 4 <= 64
+
+        def fixed_member(owner, cls, name, maximum):
+            # Inspect the owning type, including comma-separated fields.
+            # A literal in another class, local scope or comment proves nothing.
+            owner = code(owner)
+            if re.findall(r'\bnamespace\s+([\w.]+)', owner) != ['Crossing']:
+                return False
+            bodies = re.split(r'\bclass\s+' + cls + r'\s*\{', owner)
+            if len(bodies) != 2:
+                return False
+            depth, conditional, values = 1, 0, []
+            for token in re.finditer(r'#\s*(if|endif)\b|[{}]|\bconst\s+int\s+([^;{}]+);', bodies[1]):
+                if token[1]:
+                    conditional += 1 if token[1] == 'if' else -1
+                if token[2] and depth == 1:
+                    for field in token[2].split(','):
+                        key, _, value = field.partition('=')
+                        if key.strip().lstrip('@') == name:
+                            if conditional:
+                                return False
+                            values.append(value.strip())
+                depth += (token[0] == '{') - (token[0] == '}')
+                if not depth:
+                    break
+            return len(values) == 1 and values[0].isdecimal() and 0 < int(values[0]) <= maximum
+
+        def declared(owner, cls):
+            source = limits.source_code(owner)
+            limits.demand(re.findall(r'\bnamespace\s+([\w.]+)', source) == ['Crossing'], cls)
+            return limits.block(source, r'\bclass\s+' + cls + r'\b', cls)
+
+        def bounded_pads(owner, regions=board, seats=capacity):
+            # Follow the actual pad arithmetic through the board and seat
+            # declarations. The tiny fixed preview row is independent of
+            # the roster. Larger layouts must review the byte-key budget.
+            class Values(dict):
+                def __missing__(self, key):
+                    # Pop before descending to reject dependency cycles.
+                    self[key] = limits.integer(fields.pop(key), self, key)
+                    return self[key]
+
+            try:
+                fields = limits.constants(declared(owner, 'RidgeLayout'))
+                for source, cls, keys in ((regions, 'RidgeMap', ('Banks', 'StartsPerBank')),
+                                          (seats, 'RidgeCapacity', ('Participants',))):
+                    inputs = limits.constants(declared(source, cls))
+                    for key in keys:
+                        fields[cls + '.' + key] = str(limits.integer(inputs[key], {}, key))
+                return 0 < Values()['PadCount'] <= (1 << 8)
+            except (KeyError, ValueError):
+                return False
+
+        def open_scopes(prefix):
+            # Drop sibling blocks with their headers. Keep enclosing
+            # parameters and declarations, even across an inner block.
+            scopes = ['']
+            for part in re.split(r'([{}])', prefix):
+                if part == '{':
+                    scopes.append('')
+                elif part == '}':
+                    if len(scopes) == 1:
+                        return []
+                    scopes.pop()
+                    before, _, header = scopes[-1].rpartition(';')
+                    # An object initializer ends the expression, not the
+                    # variable's lifetime in the surrounding block.
+                    scopes[-1] = (scopes[-1] if re.search(r'=\s*new\b', header) else before) + ';'
+                else:
+                    scopes[-1] += part
+            return scopes
+
+        def passage_owner(owner):
+            # The map reserves two bits of each signed mask. No report
+            # or layer may derive a wider stack row from a different source.
+            if not fixed_member(owner, 'RidgeMap', 'MaxPassages', 32 - 2):
+                return False
+            try:
+                body = declared(owner, 'RidgeMap')
+            except ValueError:
+                return False
+            members = open_scopes(body)
+            return len(members) == 1 and re.findall(
+                r'\bint\s+SpanCount\s*=>\s*(\w+)\s*;', members[0]) == ['MaxPassages']
+
+        def shadowed(local, name):
+            return re.search(r'\b(?!return\b)\w+\s+@?' + name + r'\b|(?<![.\w])@?' + name + r'\s*=(?![=>])', local)
+
+        def map_member(prefix, caller, receiver, wire):
+            scopes = open_scopes(prefix)
+            for i in range(len(scopes) - 2, -1, -1):
+                header = scopes[i].rpartition(';')[2]
+                cls = re.search(r'\b(?:class|struct|record)\s+(\w+)', header)
+                if cls:
+                    fields, _, signature = scopes[i + 1].rpartition(';')
+                    local = '{'.join([signature, *scopes[i + 2:]])
+                    break
+            else:
+                return False
+            if not receiver:
+                return (caller == 'RidgeCrossings.cs' and cls[1] == 'RidgeMap'
+                        and not shadowed(local, 'SpanCount'))
+            if wire:
+                # A report's row count is trustworthy only after allocation
+                # from the receiver's map in this very call.
+                rows = receiver + r'\s*\.\s*Passages'
+                writes = re.findall(rows + r'\s*=(?!=)\s*([^;]+);', local)
+                return (re.search(r'\bDuelView\s+' + receiver + r'\b', signature)
+                        and [''.join(expr.split()) for expr in writes]
+                        == ['newRidgePassage[' + receiver + '.Layout.SpanCount]'])
+            # Direct readonly survey, local copy, or saved layer from the
+            # typed map list. Never trust the spelling of the receiver.
+            alias = re.search(r'\b(?:var|RidgeMap)\s+' + receiver + r'\s*=\s*(\w+)\s*(\[\s*0\s*\])?\s*;', local)
+            member, kind = receiver, r'RidgeMap'
+            if alias:
+                member = alias[1]
+                if alias[2]:
+                    kind = r'List\s*<\s*RidgeMap\s*>'
+                local = local[:alias.start()] + local[alias.end():]
+            if cls[1] == 'Duel':
+                fields += ';' + open_scopes(declared(duel, 'Duel'))[0]
+            return (not shadowed(local, receiver) and not shadowed(local, member)
+                    and re.search(r'\breadonly\s+' + kind + r'\s+' + member + r'\b', fields))
 
         def bounded_local(prefix, name, provider):
             block = re.split('[{}]', code(prefix))[-1]
@@ -138,7 +265,10 @@ class RosterStorage(unittest.TestCase):
             return (len(owners) == 1 and field and 0 < int(field[1]) <= 16 and block and
                     not re.search(r'\b(?:for|foreach|while|do|stackalloc)\b', block[1]))
 
-        def unsafe(source, owner=battlefield, *, caller='RidgeFiring.cs'):
+        graph_cells = 32  # 512 bytes / four Int32 entries per graph cell.
+
+        def unsafe(source, owner=battlefield, *, caller='RidgeFiring.cs', layout_source=layout,
+                   crossing_source=crossings):
             if 'stackalloc' not in source:
                 return
             source = code(source)
@@ -151,11 +281,20 @@ class RosterStorage(unittest.TestCase):
                     if count != surface_size or not fixed_surface(source, match.start(), caller):
                         yield match.group()
                     continue
-                if count.isdecimal() or (kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count))):
+                # No unreviewed literal table larger than the byte-key
+                # masks below, even if a roster cap was copied as a number.
+                if count.isdecimal():
+                    if not 0 < int(count) <= (1 << 8):
+                        yield match.group()
                     continue
-                if kind == 'int' and count in {
-                        'SpanCount', 'survey.SpanCount', 'layout.SpanCount', 'MaxPassages', 'RidgeCapacity.Participants',
-                        'FreePlacement?SpanCount:0', 'layout.FreePlacement?layout.SpanCount:0', 'v.Passages.Length'}:
+                if kind == 'byte' and (count == 'ChangeHeader' or primitive_record(source, count)):
+                    continue
+                passage = re.fullmatch(r'(?:(?:\w+\.)?FreePlacement\?)?(?:(\w+)\.)?SpanCount(?::0)?', count)
+                wire = re.fullmatch(r'(\w+)\.Passages\.Length', count)
+                if kind == 'int' and (passage or wire):
+                    if (not passage_owner(source if caller == 'RidgeCrossings.cs' else crossing_source)
+                            or not map_member(source[:match.start()], caller, (passage or wire)[1], wire)):
+                        yield match.group()
                     continue
                 # The native bounds probe intentionally skips one full
                 # word. Both slices have a fixed bit width.
@@ -168,10 +307,32 @@ class RosterStorage(unittest.TestCase):
                         'const int Width=PublicationWidth;' in source and
                         'const int PublicationWidth=sizeof(ulong)*8;' in source):
                     continue
-                # One fixed entry per participant or layout pad. Neither
-                # bound depends on a match's live actors or site allowance.
-                if (kind, count) in {('long', 'RidgeCapacity.Participants'),
-                                      ('bool', 'RidgeLayout.PadCount')}:
+                if (kind in {'int', 'long'} and count == 'RidgeCapacity.Participants'
+                        and not re.search(r'\bRidgeCapacity\b(?!\s*\.)', source)
+                        and fixed_member(capacity, 'RidgeCapacity', 'Participants', 8)):
+                    continue
+                # A pickup retries at most five physical berths. Check the
+                # layout declaration independently of the name of the span.
+                if kind == 'bool':
+                    slots = re.fullmatch(r'(global::Crossing\.)?RidgeLayout\.(\w+)', count)
+                    if slots and (slots[1] or not re.search(r'\bRidgeLayout\b(?!\s*\.)', source)):
+                        if (bounded_pads(layout_source) if slots[2] == 'PadCount'
+                                else fixed_member(layout_source, 'RidgeLayout', slots[2], 5)):
+                            continue
+                # Battlefield's closed-end searches have fixed local budgets.
+                # Two ints per trail cell (256 bytes), or at most four ints
+                # per graph cell (512 bytes) even on a large traffic retry.
+                if (kind == '(int,int)' and count == 'SmallGraph' and caller == 'RidgeTraversal.cs'
+                        and not re.search(r'\b\w+\s+@?SmallGraph\b', source)
+                        and fixed_member(owner, 'Battlefield', count, graph_cells)):
+                    continue
+                if (caller == 'Battlefield.cs' and kind == 'int' and re.fullmatch(r'\w+', count)
+                        and len(re.findall(r'\b\w+\s+@?SmallGraph\b', source)) == 1
+                        and not re.search(r'\bMath\b(?!\s*\.)', source)
+                        and fixed_member(source, 'Battlefield', 'SmallGraph', graph_cells)
+                        and bounded_local(source[:match.start()], count,
+                            r'[^;{}?:]+\?\s*(?:System\.)?Math\s*\.\s*Min\s*\(\s*4\s*\*\s*SmallGraph\s*,'
+                            r'\s*\w+\s*\.\s*Length\s*/\s*SmallGraph\s*\)\s*:\s*8')):
                     continue
                 # All possible byte keys, one byte per entry.
                 if kind in {'bool', 'byte'} and count == 'byte.MaxValue+1':
@@ -197,6 +358,63 @@ class RosterStorage(unittest.TestCase):
         for kind, count in [('long', 'RidgeCapacity.Participants'), ('bool', 'RidgeLayout.PadCount')]:
             self.assertEqual([], list(unsafe(f'stackalloc {kind}[{count}]')))
             self.assertTrue(list(unsafe(f'stackalloc {kind}[{count}*actors.Length]')))
+        # Exercise the real preview and transitive pad dependencies. The
+        # previous name-only rule accepted a 50,000-entry preview row.
+        preview = (core.parent/'Client/RidgeSelection.cs').read_text()
+        self.assertFalse(list(unsafe(preview, caller='RidgeSelection.cs')))
+        for field in ('PadCount', 'PairedPadCount'):
+            oversized, changes = re.subn(r'\b' + field + r'\s*=\s*[^,;]+', field + '=50000', layout)
+            self.assertEqual(changes, 1)
+            self.assertTrue(list(unsafe(preview, caller='RidgeSelection.cs', layout_source=oversized)), field)
+        # A same-named local is not the survey's crossing count. Exercise
+        # the owner and call sites with the live generic preflight.
+        pocket = 'Span<int> tmp=stackalloc int[SpanCount];'
+        shadow = 'var SpanCount=units.Count; '
+        self.assertTrue(list(unsafe(shadow + pocket, caller='RidgeRules.cs')))
+        def with_ground(body, args=''):
+            return ('namespace Crossing { partial class RidgeMap { public const int MaxPassages=30; '
+                    'public int SpanCount=>MaxPassages; void Fit(' + args + ') { ' + body + ' } } }')
+        correct = with_ground('{ ' + shadow + ' } ' + pocket)
+        self.assertFalse(list(unsafe(correct, caller='RidgeCrossings.cs')))
+        for bad in (with_ground(shadow + pocket), with_ground(shadow + '{ ' + pocket + ' }'),
+                    with_ground(pocket, 'int @SpanCount'), correct.replace('30;', '50000;'),
+                    correct.replace('=>MaxPassages;', '=>units.Count;')):
+            self.assertTrue(list(unsafe(bad, caller='RidgeCrossings.cs')), bad)
+        report = 'void Read(DuelView view) { view.Passages=new RidgePassage[view.Layout.SpanCount]; '
+        rows = 'Span<int> row=stackalloc int[view.Passages.Length];'
+        wire = 'class Reader { ' + report + rows + ' } }'
+        self.assertFalse(list(unsafe(wire)))
+        self.assertTrue(list(unsafe(wire.replace('view.Layout.SpanCount', 'units.Count'))))
+        self.assertTrue(list(unsafe('var layout=other; stackalloc int[layout.SpanCount]')))
+        flags = 'Span<bool> visited = stackalloc bool[RidgeLayout.SlotCount]; visited.Clear();'
+        fields = 'namespace Crossing { class RidgeLayout { public const int SlotCount = 5; } }'
+        self.assertEqual([], list(unsafe(flags, layout_source=fields)))
+        renamed = flags.replace('RidgeLayout.SlotCount', 'global::Crossing.RidgeLayout /* fixed */ . Bays')
+        self.assertEqual([], list(unsafe(renamed, layout_source=fields.replace('SlotCount', 'Bays'))))
+        self.assertTrue(list(unsafe(flags, layout_source=fields.replace('Crossing', 'Other'))))
+        disabled = fields.replace('public', '\n#if false\npublic').replace('5;', '5;\n#endif\n')
+        self.assertTrue(list(unsafe(flags, layout_source=disabled)))
+        for expression in ('units.Count', 'RidgeLayout.SlotCount * actors.Length', 'RidgeLayout.Unknown',
+                           'Unknown()', 'RidgeCapacity.Sites', 'SlotCount', '50000'):
+            bad = flags.replace('visited', 'other').replace('RidgeLayout.SlotCount', expression)
+            self.assertTrue(list(unsafe(flags + bad, layout_source=fields)), expression)
+        self.assertTrue(list(unsafe('var RidgeLayout = other; ' + flags, layout_source=fields)))
+        for value in ('units.Count', 'Unknown', '50000', '0', '5 + actors.Length'):
+            changed = fields.replace('5;', value + '; /* SlotCount = 5 */')
+            self.assertTrue(list(unsafe(flags, layout_source=changed)), value)
+        trail = 'stackalloc (int,int)[SmallGraph]'
+        graph = 'namespace Crossing; class Battlefield { internal const int SmallGraph = 32; '
+        retry = 'int n = large ? Math.Min(4 * SmallGraph, turns.Length / SmallGraph) : 8; stackalloc int[n]'
+        self.assertEqual([], list(unsafe(trail, caller='RidgeTraversal.cs')))
+        self.assertEqual([], list(unsafe(graph + retry, caller='Battlefield.cs')))
+        for value in ('33', 'units.Count', 'Unknown'):
+            changed = graph.replace('32', value)
+            self.assertTrue(list(unsafe(trail, changed, caller='RidgeTraversal.cs')))
+            self.assertTrue(list(unsafe(changed + retry, caller='Battlefield.cs')))
+        for bad in (retry.replace('Min', 'Max'), retry.replace('4 *', '5 *'), retry.replace('8;', 'units.Count;'),
+                    retry.replace('stackalloc', 'n = units.Count; stackalloc'), 'stackalloc int[n]',
+                    'int SmallGraph = units.Count; ' + retry, 'var Math = other; ' + retry):
+            self.assertTrue(list(unsafe(graph + bad, caller='Battlefield.cs')), bad)
         for kind in ('byte', 'bool'):
             self.assertEqual([], list(unsafe(f'stackalloc {kind}[byte.MaxValue + 1]')))
             self.assertTrue(list(unsafe(f'stackalloc {kind}[byte.MaxValue + count]')))
@@ -487,7 +705,7 @@ class ScaleEdits(unittest.TestCase):
 
     def test_early_proof_rejects_consistently_regenerated_bad_budgets(self):
         for channel, key in (("command", "orders"), ("save", "orders"), ("wire", "orders"),
-                             ("save", "remembered"), ("wire", "remembered"), ("render", "remembered")):
+                             ("save", "sites"), ("wire", "sites"), ("render", "sites")):
             with self.subTest(channel=channel, field=key):
                 doc = scale.decode(self.before[self.path])
                 doc["capacity"][channel][key] = 1
@@ -675,11 +893,10 @@ class ScaleEdits(unittest.TestCase):
         budget = self.doc["capacity"]["command"]["orders"]
         for group, key, value in (("command", "orders", budget-1), ("command", "orders", budget+1),
                                   ("save", "orders", budget-1), ("save", "orders", 65536), ("save", "mobile", roster-1),
-                                  ("save", "sites", sites-1), ("save", "remembered", 254),
+                                  ("save", "sites", sites-1),
                                   ("wire", "orders", budget), ("wire", "orders", 65536), ("wire", "mobile", roster-1),
-                                  ("wire", "sites", sites-1), ("wire", "remembered", 254),
-                                  ("wire", "remembered", 256), ("render", "mobile", roster-1),
-                                  ("render", "sites", sites-1), ("render", "remembered", 254),
+                                  ("wire", "sites", sites-1), ("render", "mobile", roster-1),
+                                  ("render", "sites", sites-1),
                                   ("render", "apertures", roster-1), ("render", "apertures", self.doc["capacity"]["render"]["apertures"]-1),
                                   ("render", "apertures", 65536), ("render", "drawBatch", 0),
                                   ("render", "drawBatch", True)):

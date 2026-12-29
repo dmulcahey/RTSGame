@@ -29,7 +29,7 @@ namespace Crossing
             Require(GeometryOffset(quiet)==geometry,"Projectile packet changed its recorded fit");
             Require(live.Events.Length==0 &&
                 staged.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
-                quiet[map]==(0xB0|(byte)Arena.Ridge) &&
+                quiet[map]==(0xB8|(byte)Arena.Ridge) &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(profile))==RidgeMountGeometry.AimRevision &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(speed))==staged.GuardSpeedMmPerSecond,
                 "Projectile wire lost active profile");

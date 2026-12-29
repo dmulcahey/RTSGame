@@ -1,5 +1,7 @@
 """Supervise one diagnostic worker. Replay only trusted local case directories."""
 import argparse
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 import hashlib
 import json
 import math
@@ -16,6 +18,49 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
 import isolation
 sys.path.append(str(Path(__file__).resolve().parents[1] / "Tools"))
 import watch_stops as stops
+
+
+# Reuse one verified source lease for nested cases. Even nested invocations
+# must supply the purpose explicitly. Saved plans and manifests never grant it.
+_sealed = ContextVar("diagnostic_source", default=None)
+
+
+def launch(mode, entry):
+    try:
+        wrapper = os.environ.pop("CROSSING_DIAGNOSTIC_WRAPPER", "") == "1"
+        if not wrapper and sys.argv[1:] not in (["-h"], ["--help"]):
+            if not os.getenv("MERIDIAN_OWNER"):
+                sys.exit(f"Use benchmark/run-comparison.sh --{mode}")
+            isolation.owned("measure")
+        return entry(mode=mode)
+    except (OSError, KeyError, ValueError, TypeError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))
+
+
+@contextmanager
+def admission(mode, purpose, ticks, *, original=None):
+    """Validate the resolved workload before the wait and again inside the measurement lease."""
+    import scenario
+    scenario.require_duration(purpose, ticks)
+    reuse = _sealed.get() if purpose == "official" else None
+    with (nullcontext(reuse) if reuse else scenario.release_source(purpose)) as source:
+        if original is not None and ticks > scenario.FOCUSED_TICKS and original.get("releaseSource") != source:
+            raise ValueError("Long resume needs the original sealed release inputs")
+        if mode:
+            if not os.getenv("MERIDIAN_OWNER") or os.getenv("MERIDIAN_OWNER") == os.getenv("MERIDIAN_WORKLOAD_PID"):
+                os.environ.pop("MERIDIAN_WORKLOAD_PID", None)
+                wrapper = Path(__file__).resolve().parents[2] / "benchmark/run-comparison.sh"
+                sys.exit(isolation.main(["--resource", "measure", "--wait", "1800", str(wrapper),
+                                         "--" + mode, *sys.argv[1:]]))
+            isolation.owned("measure")
+            isolation.check(mode + "-start")
+        token = _sealed.set(source)
+        try:
+            yield source
+        finally:
+            _sealed.reset(token)
+            if mode:
+                isolation.check(mode + "-exit")
 
 
 def survey_stamp(case):
@@ -213,8 +258,10 @@ def supervise(worker, out, manifest):
     return report
 
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, mode=None):
+    import scenario
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    scenario.purpose_options(parser)
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True, help="New case directory")
     parser.add_argument("--timeout", type=float, help="Seconds without tick progress (default 10)")
@@ -222,28 +269,42 @@ def main(argv=None):
     parser.add_argument("--replay", type=Path, help="Use saved arguments and check incident signature")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args(argv)
-    worker = opts.worker.resolve(strict=True)
-    out = opts.out.resolve()
-    hashes = identity(worker)
+    scenario.parse_purpose(opts)
     args = opts.args[1:] if opts.args[:1] == ["--"] else opts.args
     if opts.replay:
         if args or opts.timeout is not None or opts.limit is not None:
             raise ValueError("Replay requires unchanged worker arguments and timeouts")
         case = read(opts.replay / "manifest.json")
-        if case["sha256"] != hashes:
-            raise ValueError("Worker changed since recording")
-        expected = read(opts.replay / "report.json")
         if "--host" in case["args"]:
             raise ValueError("Host draws fresh starts, use a new measurement")
         args, opts.timeout, opts.limit = case["args"], case["timeout"], case["limit"]
-    if (not isinstance(args, list) or any(not isinstance(a, str) or a.split("=")[0] == "--out"
+    if (not isinstance(args, list) or any(not isinstance(a, str) or a.split("=")[0] in ("--out", "--purpose")
+                                         or a.startswith("--ticks=")
                                          for a in args)):
         raise ValueError("Invalid worker arguments or duplicate output directory")
+    # Probe consumes exact flag/value pairs. Retain its invalid zero-tick
+    # control. A replay must be classified from its effective worker args.
+    windows = [int(args[i+1]) for i, arg in enumerate(args) if arg == "--ticks" and i+1 < len(args)]
+    if len(windows) != args.count("--ticks") or len(windows) > 1:
+        raise ValueError("Missing or duplicated diagnostic tick count")
+    with admission(mode, opts.purpose, windows[0] if windows else 0) as source:
+        return run_case(opts, args, source, case if opts.replay else None)
+
+
+def run_case(opts, args, source, original):
+    worker = opts.worker.resolve(strict=True)
+    out = opts.out.resolve()
+    hashes = identity(worker)
+    if opts.replay:
+        if original["sha256"] != hashes:
+            raise ValueError("Worker changed since recording")
+        expected = read(opts.replay / "report.json")
     timeout = 10 if opts.timeout is None else opts.timeout
     limit = 3600 if opts.limit is None else opts.limit
     if not all(math.isfinite(n) and n > 0 for n in (timeout, limit)):
         raise ValueError("Timeout and limit must be positive and finite")
     manifest = dict(worker=str(worker), args=args, sha256=hashes, platform=platform.platform(),
+                    purpose=opts.purpose, releaseSource=source,
                     timeout=timeout, limit=limit)
     out.mkdir(parents=True, exist_ok=False)
     save(out / "manifest.json", manifest)
@@ -266,16 +327,4 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] in (["-h"], ["--help"]):
-        sys.exit(main())
-    if not os.getenv("MERIDIAN_OWNER"):
-        sys.exit("Use benchmark/run-comparison.sh --diagnostics")
-    try:
-        isolation.owned("measure")
-        isolation.check("diagnostics-start")
-        try:
-            sys.exit(main())
-        finally:
-            isolation.check("diagnostics-exit")
-    except (OSError, KeyError, ValueError, TypeError) as error:
-        sys.exit(str(error))
+    sys.exit(launch("diagnostics", main))

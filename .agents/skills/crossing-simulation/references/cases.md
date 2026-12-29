@@ -35,9 +35,11 @@ For a freeze, compare the final completed tick, phase and exit code. The supervi
 
 ## Test a speed claim
 
+Reserve this long matrix for an explicitly commissioned official release. Run from the unmodified sealed release copy with its matching worker. For bounded functional checks preserve every tick, observation, input and event against a matched control. Timing claims require the actual clock.
+
 ```sh
 for speed in 1 8 10 0; do
-  benchmark/run-comparison.sh --diagnostics --worker "$worker" --out "$cases/rate-$speed" -- --speed "$speed" --ticks 54000 --interval 300 --pace 0 --observe 1
+  benchmark/run-comparison.sh --diagnostics --purpose official --worker "$worker" --out "$cases/rate-$speed" -- --speed "$speed" --ticks 54000 --interval 300 --pace 0 --observe 1
 done
 for speed in 8 10 0; do
   Crossing/Tools/python.sh Crossing/Diagnostics/compare.py "$cases/rate-1" "$cases/rate-$speed"
@@ -50,8 +52,10 @@ Narrow a disagreement by rerunning both sides with smaller checkpoint spacing ar
 
 ## Run the verification suite
 
+Run this complete diagnostic matrix only within an explicitly commissioned official release. Use [focused detector controls](discovery.md#challenge-the-detectors) for a local repair.
+
 ```sh
-benchmark/run-comparison.sh --verify-diagnostics --worker "$worker" --out "$cases/matrix" --ticks 6000
+benchmark/run-comparison.sh --verify-diagnostics --purpose official --worker "$worker" --out "$cases/matrix" --ticks 6000
 ```
 
 Check `injected-exception-batch/summary.json` for one reproduced P1 control. Exclude that batch from natural statistics. Look for completed `verified.json` and inspect the individual control folders. The matrix includes injected incidents, two live surveys, staged victory and draw, and separate short paced runs. If it stops early, inspect the last case and identify a changed condition before retrying. For a natural ending increase the tick budget only when that result matters. Do not count multiple deterministic schedules as independent matches for balance.
