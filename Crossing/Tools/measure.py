@@ -12,8 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
+from collections import deque
 from datetime import datetime, timezone
+from heapq import merge
 from math import ceil, isfinite
 from pathlib import Path
 
@@ -30,6 +32,14 @@ RESULTS = ARCHIVE
 RAW_FILES = ("frames.csv", "orders.csv", "incident.csv")
 TRIAL_TICKS = 330
 SQUAD_SIZE = 12
+
+# Independent acceptance limits. The drill tickHz field is diagnostic and
+# cannot change the real-time requirement for Duel.Rate.
+SECOND = 1_000_000_000  # nanoseconds on one aligned monotonic clock
+MINUTE = 60 * SECOND
+TICKS_PER_SECOND = 30
+RESPONSE_SAMPLES = 50
+RESPONSE_NS = SECOND // 10
 
 
 def values(path):
@@ -254,6 +264,429 @@ def submitted_orders(frames, orders, frequency):
         result[key] = summary(accepted) if accepted else None
         result[key+"Count"] = len(accepted)
     return result
+
+
+def _status(*states):
+    return "failed" if "failed" in states else "open" if "open" in states else "passed"
+
+
+def _bound(value, limit, error):
+    """An inclusive ceiling. Keep a boundary obscured by clock error open."""
+    return "failed" if value - error > limit else "open" if value + error > limit else "passed"
+
+
+def _timestamp(value):
+    if type(value) is not int or value < 0:
+        raise ValueError("Expected monotonic integer nanoseconds")
+    return value
+
+
+def _progress(stamps, start, end, rates, phase):
+    """Exact signed progress before and after every jump, in units of 1/SECOND.
+
+    E(t) = delivered(t) - expected(t). The largest local deficit is the
+    maximum of E(s) - E(t) for s <= t - one second. After one second each
+    earlier extremum folds into a running min/max. At exactly a second use
+    the same side of both endpoints, including at a batch or rate change.
+    Linear scan, bounded history. A burst cannot bank credit for a later dip.
+    """
+    def points():
+        return merge(stamps, (t for t, _ in rates), range(start, end, MINUTE), (end,))
+
+    # Sliding one-second intervals can attain extrema when *either* end
+    # touches a jump. Longer intervals also include both independent edges.
+    times = merge(points(), (t + SECOND for t in points() if t + SECOND <= end),
+                  (t - SECOND for t in points() if t - SECOND >= start))
+    pending = deque()
+    low = high = None
+    seen = segment = 0
+    expected = round(phase * SECOND)
+    origin = start
+    lead = lag = local_lead = local_lag = 0
+    minute = []
+    last = None
+    for t in times:
+        if t == last:
+            continue
+        last = t
+        expected += (t - origin) * rates[segment][1]
+        origin = t
+        if segment + 1 < len(rates) and t == rates[segment + 1][0]:
+            segment += 1
+        before = seen * SECOND - expected
+        if t != start and (t == end or (t-start) % MINUTE == 0):
+            minute.append(expected / SECOND)
+        while seen < len(stamps) and stamps[seen] == t:
+            seen += 1
+        after = seen * SECOND - expected
+        lead, lag = max(lead, after), max(lag, -before)
+        while pending and pending[0][0] < t - SECOND:
+            _, left, right = pending.popleft()
+            low = left if low is None else min(low, left)
+            high = right if high is None else max(high, right)
+        if low is not None:
+            local_lead = max(local_lead, after - low)
+            local_lag = max(local_lag, high - before)
+        if pending and pending[0][0] == t - SECOND:
+            _, left, right = pending[0]
+            local_lead = max(local_lead, before - left, after - right)
+            local_lag = max(local_lag, left - before, right - after)
+        pending.append((t, before, after))
+    terminal_peak = max(high or 0, pending[0][1] if pending[0][0] == end-SECOND else 0)
+    return dict(peakLead=lead / SECOND, peakLag=lag / SECOND, localLead=local_lead / SECOND,
+                localLag=local_lag / SECOND, endingError=after / SECOND,
+                peakDebt=max(lag, local_lag) / SECOND,
+                endingDebt=max(0, terminal_peak - after, -after) / SECOND), minute
+
+
+def _cadence(stamps, start, end, rates, calibration, *, commits=False, one_x=True):
+    """Half-open event windows. Gap attribution is by end, without discarding either boundary."""
+    if not start < end or any(not start <= _timestamp(t) <= end for t in stamps) or any(
+            a > b for a, b in zip(stamps, stamps[1:])):
+        raise ValueError("Reversed or out-of-window timestamp")
+    if stamps and stamps[-1] == end:
+        stamps = stamps[:bisect_left(stamps, end)]
+    phase = calibration["phaseTicks"] if commits else 0
+    progress, cumulative = _progress(stamps, start, end, rates, phase)
+    hz = max(rate for _, rate in rates)
+    error = 2 * calibration["clockErrorNs"]
+    states = ["passed" if end-start >= SECOND else "open"]
+    if commits:
+        states.extend((_bound(max(progress["peakLead"], progress["localLead"]),
+                              calibration["leadTicks"], hz*error/SECOND),
+                       _bound(max(progress["peakLag"], progress["localLag"]),
+                              calibration["lagTicks"], hz*error/SECOND)))
+    elif one_x:
+        allowance = 1 + hz * calibration["refreshJitterNs"] / SECOND
+        states.append(_bound(progress["localLag"], allowance, hz*error/SECOND))
+
+    def window(a, b, expected):
+        count = bisect_left(stamps, b) - bisect_left(stamps, a)
+        if not commits and one_x:
+            needed = (b - a) * hz // SECOND
+            # A stamp near an internal boundary can belong to either side.
+            e = calibration["clockErrorNs"]
+            minimum = bisect_left(stamps, b-e) - bisect_left(stamps, a+e)
+            maximum = bisect_left(stamps, b+e) - bisect_left(stamps, a-e)
+            states.append("failed" if maximum < needed else "open" if minimum < needed else "passed")
+        return dict(elapsedNs=b-a, count=count, expected=expected, gaps=0, late=0,
+                    worstGapNs=0, certainLate=0, possibleLate=0)
+
+    total = window(start, end, cumulative[-1] - phase)
+    minutes = []
+    prior = phase
+    for a, expected in zip(range(start, end, MINUTE), cumulative, strict=True):
+        minutes.append(window(a, min(a+MINUTE, end), expected-prior))
+        prior = expected
+    previous = start
+    for i in range(len(stamps)+1):
+        t = stamps[i] if i < len(stamps) else end
+        gap = t - previous
+        previous = t
+        if i == 0 and not gap:
+            continue
+        minute = minutes[min((t - start)//MINUTE, len(minutes)-1)]
+        for record in (total, minute):
+            record["gaps"] += 1
+            record["worstGapNs"] = max(record["worstGapNs"], gap)
+            record["late"] += 2*gap*hz > 3*SECOND
+            record["certainLate"] += 2*(gap-error)*hz > 3*SECOND
+            record["possibleLate"] += 2*(gap+error)*hz > 3*SECOND
+    for record in (total, *minutes):
+        certain, possible = record.pop("certainLate"), record.pop("possibleLate")
+        if one_x:
+            states.extend((_bound(record["worstGapNs"], SECOND//10, error),
+                           "failed" if certain*100 > record["gaps"] else
+                           "open" if possible*100 > record["gaps"] else "passed"))
+        else:
+            record["late"] = None
+    if not one_x and not commits:
+        states.append("open")
+    return dict(status=_status(*states), total=total, minutes=minutes, progress=progress,
+                pacingScored=one_x)
+
+
+def _response_stats(samples, error):
+    # An unresolved one-second attempt remains in the percentile denominator.
+    n = len(samples)
+    ordered = sorted(value for value in samples if value is not None)
+    def rank(percent):
+        return ordered[(percent*n+99)//100 - 1] if n and n == len(ordered) else None
+    def ms(value):
+        return value / 1_000_000 if value is not None and isfinite(value) else None
+    p95 = rank(95)
+    state = ("open" if n < RESPONSE_SAMPLES or p95 is None else
+             "failed" if p95-error >= RESPONSE_NS else
+             "open" if p95+error >= RESPONSE_NS else "passed")
+    return dict(status=state, count=n, incomplete=n-len(ordered), unresolved=sum(not isfinite(x) for x in ordered),
+                p95Ms=ms(p95), p99Ms=ms(rank(99)), worstMs=ms(rank(100)))
+
+
+def _binding(row, plan):
+    """Seat, actor lifetime and visible world at the original input."""
+    seat, actor, generation, world = (row[k] for k in ("seat", "actor", "generation", "visibleGeneration"))
+    untargeted = row["action"] in plan.get("untargeted", ())
+    # RidgeWatch.All is a public audience for observer controls only.
+    minimum = -1 if untargeted and plan["mode"] == "Watch" else 0
+    if type(seat) is not int or not minimum <= seat < plan["seats"] or type(world) is not int or world < 0:
+        raise ValueError("Invalid input seat or visible generation")
+    if untargeted:
+        if actor is not None or generation is not None:
+            raise ValueError("Unexpected actor for untargeted input")
+    elif type(actor) is not int or actor < 0 or type(generation) is not int or generation <= 0:
+        raise ValueError("Missing actor lifetime for targeted input")
+    return seat, actor, generation, world
+
+
+def _responses(plan, attempts, presented, start, end, error):
+    """The attempt ledger is independent of display confirmations and includes deferrals."""
+    actions = plan.get("actions")
+    phases = plan.get("conditions")
+    if not actions or not phases or attempts is None or presented is None:
+        return dict(status="open", reason="Missing planned actions, conditions, input or display")
+    binding = {"seat", "actor", "generation", "visibleGeneration"}
+    required = binding | {"sequence", "action", "inputNs", "loggedNs", "dispatchNs", "executionNs", "ackFrame"}
+    if any(not required <= row.keys() for row in attempts):
+        return dict(status="open", reason="Incomplete input and execution trace")
+    samples = {a: {c: [] for c in ("quiet", "busy")} for a in actions}
+    execution = {a: {c: [] for c in samples[a]} for a in actions}
+    if any(v not in ("execute", "refuse") for v in actions.values()):
+        raise ValueError("Invalid response expectation")
+    cursor = start
+    for a, b, condition in phases:
+        if _timestamp(a) != cursor or not a < _timestamp(b) <= end or condition not in ("quiet", "busy"):
+            raise ValueError("Missing or overlapping input load condition")
+        cursor = b
+    if cursor != end:
+        raise ValueError("Partial input condition coverage")
+    visible = {}
+    failures = []
+    for frame, row in presented.items():
+        for change in row.get("visible", ()):
+            sequence = change["sequence"]
+            if type(sequence) is not int:
+                raise ValueError("Invalid visible sequence")
+            if not binding <= change.keys():
+                return dict(status="open", reason="Missing visible input binding")
+            visible.setdefault(sequence, []).append((frame, row["displayNs"], change))
+    states = []
+    if len(attempts) != plan.get("attemptCount"):
+        states.append("open")
+    last, phase, identifiers = start, 0, set()
+    for row in attempts:
+        sequence, action = row["sequence"], row["action"]
+        if type(sequence) is not int or sequence in identifiers or action not in actions:
+            raise ValueError("Unknown action or duplicate attempt")
+        origin = _binding(row, plan)
+        identifiers.add(sequence)
+        t = _timestamp(row["inputNs"])
+        dispatch = row["dispatchNs"]
+        log = _timestamp(row["loggedNs"])
+        if not last <= t < end or not t <= log <= end or (dispatch is not None and
+                not log <= _timestamp(dispatch) <= end):
+            raise ValueError("Unordered or retroactively logged input")
+        last = t
+        while t >= phases[phase][1]:
+            phase += 1
+        a, b, condition = phases[phase]
+        if t-error < a or t+error >= b:
+            states.append("open")
+        target = actions[action]
+        executions = row["executionNs"]
+        if not isinstance(executions, list) or any(dispatch is None or not dispatch <= _timestamp(x) <= end
+                                                   for x in executions):
+            raise ValueError("Invalid execution clock")
+        if row.get("lost") or len(executions) > int(target == "execute"):
+            failures.append(sequence)
+        if not executions and target == "execute":
+            if end - t >= SECOND:
+                failures.append(sequence)
+            else:
+                states.append("open")
+        if executions:
+            execution[action][condition].append(executions[0] - t)
+        latency = float("inf")
+        result, first_stamp = None, None
+        acceptable = {"accepted", "executed"} if target == "execute" else {"refused"}
+        for frame, stamp, change in visible.pop(sequence, ()):
+            if (change["action"] != action or _binding(change, plan) != origin
+                    or stamp < t or change.get("frame", frame) != frame):
+                failures.append(sequence)
+                continue
+            current = change["result"]
+            if current == "pending" and result is None:
+                continue
+            changed = _timestamp(change["visibleNs"])
+            # A persistent confirmation can carry its original change time or
+            # the current display time. Only acceptance can progress to execution.
+            if (dispatch is None or stamp < dispatch or current not in acceptable
+                    or (current == "executed" and (not executions or stamp+error < executions[0]))
+                    or (abs(changed - stamp) > error and not (current == result and changed == first_stamp))
+                    or (result is not None and current != result and (result, current) != ("accepted", "executed"))):
+                failures.append(sequence)
+                continue
+            if result is None:
+                if type(row["ackFrame"]) is not int or frame != row["ackFrame"]:
+                    failures.append(sequence)
+                delay = max(changed, stamp) - t
+                if delay < SECOND:
+                    latency = delay
+            if current != result:
+                result, first_stamp = current, changed
+        if result is None:
+            if end-t >= SECOND:
+                failures.append(sequence)
+            else:
+                latency = None  # Observation ended before the one-second deadline.
+                states.append("open")
+        samples[action][condition].append(latency)
+    groups = {}
+    for action, conditions in samples.items():
+        groups[action] = {}
+        for condition, values in conditions.items():
+            stats = _response_stats(values, error)
+            executed = execution[action][condition]
+            stats["executionMs"] = summary(t / 1_000_000 for t in executed) if executed else None
+            groups[action][condition] = stats
+            states.append(stats["status"])
+    if failures or visible:
+        states.append("failed")
+    return dict(status=_status(*states), actions=groups, invalid=sorted(set(failures)), unexpected=list(visible))
+
+
+def _frames(rows, stamp, start, end, calibration, fps, one_x, *, renders=None):
+    retained = {}
+    excluded = 0
+    states = []
+    ages = []
+    for row in rows:
+        if stamp not in row or "frame" not in row:
+            return None, dict(status="open", reason="Missing distinct frame identity or clock")
+        frame = row["frame"]
+        t = _timestamp(row[stamp])
+        if t == end:
+            continue  # First event of the next window.
+        if type(frame) is not int or frame < 0:
+            raise ValueError("Invalid frame identity")
+        if row.get("generated") is True or row.get("repeated") is True:
+            excluded += 1
+            continue
+        if frame in retained or row.get("complete") is False or row.get("fogCurrent") is False:
+            states.append("failed")
+            excluded += 1
+            continue
+        if any(row.get(key) is not required for key, required in (
+                ("complete", True), ("fogCurrent", True), ("generated", False), ("repeated", False))):
+            return None, dict(status="open", reason="Unverified frame provenance")
+        if renders is not None and (frame not in renders or renders[frame]["renderNs"] > t):
+            states.append("failed")
+        if row.get("publicationNs") is not None:
+            age = t - _timestamp(row["publicationNs"])
+            if age < 0:
+                raise ValueError("Publication after frame")
+            ages.append(age)
+        retained[frame] = row
+    stats = _cadence([r[stamp] for r in retained.values()], start, end, [(start, fps)], calibration, one_x=one_x)
+    stats.update(excluded=excluded, publicationSamples=len(ages),
+                 publicationCoverage="open" if not ages else "complete" if len(ages) == len(retained) else "partial",
+                 oldestPublicationMs=max(ages)/1_000_000 if ages else None,
+                 status=_status(stats["status"], *states))
+    return retained, stats
+
+
+def verify_timing(plan, evidence):
+    """Check one frozen run in aligned monotonic ns. No sampling or player launch.
+
+    Bind plan and observation to the same predeclared run, machine, build,
+    mode, load, seats, display, scope, interval and speed history. Only commitNs, completed renderNs and
+    device displayNs are timing witnesses. The polls, Unity Update, GPU
+    samples and presentCalledStamp read below cannot substitute for them.
+    A timing verdict alone proves no workload, installation or release.
+    """
+    def missing(reason):
+        return dict(status="open", reason=reason)
+
+    identity = ("run", "device", "build", "mode", "load", "seats", "display")
+    fields = identity + ("scope", "startNs", "endNs", "firstTick", "speeds")
+    if plan is not None:
+        changed = [k for k in fields if k in plan and k in evidence and
+                   json.dumps(plan[k], sort_keys=True) != json.dumps(evidence[k], sort_keys=True)]
+        if changed:
+            return dict(status="failed", reason="Changed timing scope", changed=changed)
+    if (plan is None or not all(plan.get(k) for k in identity)
+            or not all(k in plan and k in evidence for k in fields)):
+        # The ordinary CSV benchmark measures Update, presentation calls
+        # and software orders. These are intentionally weaker witnesses.
+        observed = {k: evidence[k] for k in ("frameBasis", "probeBasis", "elapsedSec",
+                                            "sampledTicks", "elapsedTicks") if k in evidence}
+        if "presentCallMs" in evidence:
+            observed["presentationCalls"] = evidence["presentCallMs"]["updateMatches"]
+        if type(evidence.get("frames")) is int:
+            observed["updates"] = evidence["frames"]
+        return dict(status="open", reason="Unbound timing scope",
+                    observed=observed,
+                    authority=missing("No independent contiguous authority clock"),
+                    render=missing("No completed render timeline"),
+                    present=missing("No physical presentation timeline"),
+                    input=missing("No predeclared device response coverage"))
+    start, end = _timestamp(plan["startNs"]), _timestamp(plan["endNs"])
+    if not start < end or plan["scope"] not in ("ordinary", "scale"):
+        raise ValueError("Invalid scoring window or scope")
+    cal = plan.get("calibration")
+    if (not cal or not cal.get("control") or cal.get("stable") is not True or cal.get("aligned") is not True
+            or not {"frozenNs", "clockErrorNs", "refreshJitterNs", "phaseTicks", "leadTicks",
+                    "lagTicks", "batchTicks", "refreshHz"} <= cal.keys()):
+        return missing("Absent or unstable clock calibration")
+    if _timestamp(cal["frozenNs"]) >= start:
+        raise ValueError("Calibration must precede scoring")
+    if any(type(cal.get(k)) not in (int, float) or not isfinite(cal[k]) or cal[k] < 0
+           for k in ("refreshHz", "phaseTicks", "leadTicks", "lagTicks", "batchTicks")):
+        raise ValueError("Invalid matched-control limits")
+    if not cal["refreshHz"] or cal["phaseTicks"] >= 1 or type(cal["batchTicks"]) is not int:
+        raise ValueError("Invalid display, tick phase or batch")
+    error = _timestamp(cal["clockErrorNs"])
+    jitter = _timestamp(cal["refreshJitterNs"])
+    rates, previous = [], -1
+    for stamp, tenths in plan["speeds"]:
+        if not previous < _timestamp(stamp) < end or type(tenths) is not int or not 10 <= tenths <= 80:
+            raise ValueError("Invalid speed transition")
+        rates.append((stamp, TICKS_PER_SECOND * tenths // 10))
+        previous = stamp
+    if not rates or rates[0][0] != start:
+        raise ValueError("Unobserved starting speed")
+    hz = max(rate for _, rate in rates)
+    if max(cal["leadTicks"], cal["lagTicks"]) > 1 + cal["batchTicks"] + hz*(2*error+jitter)/SECOND:
+        raise ValueError("Tick limits exceed the fixed control allowance")
+    if max(cal["leadTicks"], cal["lagTicks"]) >= min(r for _, r in rates) or (
+            2*error+jitter)*cal["refreshHz"] >= SECOND:
+        return missing("Clock uncertainty spans a full refresh or a scored second")
+    one_x = all(rate == TICKS_PER_SECOND for _, rate in rates)
+    fps = 60 if plan["scope"] == "scale" else 30
+    ticks = missing("No independent contiguous authority clock")
+    commits = evidence.get("commits")
+    if (commits is not None and evidence.get("authorityClock") == "monotonic-commit"
+            and all("commitNs" in row and "tick" in row for row in commits)):
+        first = plan["firstTick"]
+        if type(first) is not int or first < 0 or any(type(row["tick"]) is not int or
+                row["tick"] != first+i for i, row in enumerate(commits)):
+            raise ValueError("Skipped or repeated committed tick")
+        ticks = _cadence([row["commitNs"] for row in commits], start, end, rates, cal, commits=True, one_x=one_x)
+    renders = displayed = None
+    render = missing("No completed render timeline")
+    if evidence.get("renders") is not None:
+        renders, render = _frames(evidence["renders"], "renderNs", start, end, cal, fps, one_x)
+    present = missing("No physical presentation timeline")
+    if evidence.get("displayClock") == "device" and evidence.get("presents") is not None:
+        displayed, present = _frames(evidence["presents"], "displayNs", start, end, cal, fps, one_x, renders=renders)
+    responses = missing("No physical input or independent load verification")
+    if evidence.get("physicalInput") is True and evidence.get("conditions") == plan.get("conditions"):
+        responses = _responses(plan, evidence.get("attempts"), displayed, start, end, 2*error)
+    states = [ticks["status"], responses["status"], present["status"]]
+    if plan["scope"] == "scale":
+        states.append(render["status"])
+    if not one_x:
+        states.append("open")  # Clock at the chosen speed, never qualification at 1x.
+    return dict(status=_status(*states), authority=ticks, render=render, present=present, input=responses)
 
 
 def evaluate(folder):
@@ -549,6 +982,7 @@ def launch(folder, args, count, groups, targets, mode):
         report = (read_river(folder, evidence, targets, mode) if river else
                   read_result(folder, evidence, count, groups, targets, mode))
         evidence["status"] = report["status"]
+        evidence["timingClaims"] = verify_timing(None, report)
     except (Exception, SystemExit, KeyboardInterrupt) as error:
         # isolation.check uses SystemExit when an editor or launcher remains.
         status = "contaminated" if overloaded(evidence) or isinstance(error, SystemExit) else "failed"
