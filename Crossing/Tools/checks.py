@@ -309,15 +309,7 @@ def diagnostic_worker(out, expected=None):
 def deferred(opts, out, checks, results, proof=None):
     """The examples reuse the build. Measurements and fixtures retain their ordering."""
     if "scenario-examples" in checks:
-        parts = re.findall(r"^```sh\n(.*?)^```$", DOC.read_text(), re.M | re.S)
-        if not parts or not all(p.strip() for p in parts):
-            raise ValueError("No scenario command examples")
-        command = ["bash", "-euo", "pipefail", "-c", "\n".join(parts)]
-        if opts.jobs is not None:
-            # Execute the documented commands verbatim, including nested
-            # batches, within the profile's submission limit.
-            command[:0] = ["env", f"CROSSING_MAX_JOBS={submissions.limit(opts.jobs)}"]
-        yield "scenario-examples", command, None
+        raise ValueError("Scenario execution requires the reviewed stateful workflow. Documentation is not executable.")
     if "scorecard" in checks:
         worker = opts.worker or diagnostic_worker(out, proof)[0]
         yield "scorecard", [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"], "measure"

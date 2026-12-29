@@ -112,6 +112,23 @@ def input_path(directory, key):
     return path
 
 
+def review_watch_changes(root, saved, record):
+    """Translate independent Watch and optional scale approval into exact input changes."""
+    imports = record.get("imports")
+    require(isinstance(imports, dict) and imports.keys() <= IMPORT_WRITES and all(map(is_digest, imports.values()))
+            and record.get("source") == sha(input_path(saved, 'source.json')) == sha(input_path(root, SEAL))
+            and record.get("staged") == sha(input_path(saved, 'staged.json')) == sha(input_path(root, STAGED)),
+            'Check saved Watch and import evidence')
+    changes = imports | {STAGED: record["staged"]}
+    scale = 'AtlasInspection/scale-build.json'
+    path = input_path(root, scale)
+    if path.exists() or 'scaleBuild' in record:
+        require(path.is_file() and is_digest(record.get('scaleBuild')) and sha(path) == record['scaleBuild'],
+                'Expected reviewed scale preparation output')
+        changes[scale] = record['scaleBuild']
+    return changes
+
+
 def excluded(key):
     return (key in GENERATED or key.startswith(tuple(x + '/' for x in GENERATED))
             or key == PLUGIN or '__pycache__' in key.split('/')
@@ -274,6 +291,7 @@ def export(folder, revision):
     initial = files(folder)
     require(len(initial) == len(listing) - 1 and 'Crossing/ProjectSettings/ProjectVersion.txt' in initial,
             'Incomplete Git archive')
+    source_rights.require_products(initial)
     return initial
 
 
@@ -300,6 +318,7 @@ def clone_source(stage, commit, donor, owner):
     with lease(donor, owner, read_only=True) as seal:
         require(seal['revision'] == commit and not seal['changes'], 'Incompatible clone source')
         life.check_seal(donor, seal)
+        require(source_rights.require_products(seal['files']) == seal['privateSources'], 'Incomplete clone products')
         verify(donor, seal)
         before = shutil.disk_usage(stage).free
         count = total = 0
@@ -345,6 +364,7 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
     else:
         initial, copy = clone_source(stage, commit, clone_from, clone_owner)
     steps, expected, observed = source_plan(overlays, take, initial)
+    require(source_rights.require_products(expected, prepared=True) == private_sources, "Changed project approval")
     for key, source, before, h in steps:
         p = input_path(stage, key)
         if h is None:
@@ -375,8 +395,7 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
                 changes=[[k, b, a] for k, _, b, a in steps], files=expected,
                 executables=sorted(k for k in expected if (stage/k).stat().st_mode & 0o111))
     require(private_sources == source_rights.inventory_id(), 'Private sources changed during capture')
-    if private_sources:
-        seal['privateSources'] = private_sources
+    seal['privateSources'] = private_sources
     with (stage/SEAL).open('x') as f:
         json.dump(seal, f, sort_keys=True)
         f.flush()
@@ -410,9 +429,8 @@ def lease(dest, owner, *, read_only=False):
 
 
 def verify(dest, seal, *, staged=None):
-    if 'privateSources' in seal:
-        require(seal['privateSources'] and seal['privateSources'] == source_rights.inventory_id(),
-                'Missing or changed private source inventory')
+    require(seal.get('privateSources') == source_rights.inventory_id(),
+            'Missing or changed private source inventory')
     actual = files(dest, staged=staged)
     expected = seal['files']
     changed = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
@@ -435,6 +453,22 @@ def verify_stage_import(root, seal, source):
             "Unreviewed Stage import writes")
     verify(root, dict(seal, files=seal["files"] | changes))
     return changes
+
+
+@contextmanager
+def package_inputs(root):
+    """Check the same registered source before signing and comparing its copies."""
+    import workspace_lifecycle as life
+    with lease(root, None, read_only=True) as seal:
+        life.check_seal(root, seal)
+        source = sha(input_path(root, SEAL))
+        verify_stage_import(root, seal, source)
+        rights = source_rights.require_products(seal["files"])
+        require(not os.path.lexists(root/STAGED) and rights == seal["privateSources"],
+                "Expected approved product inputs")
+        yield rights
+        verify_stage_import(root, seal, source)
+        life.check_seal(root, seal)
 
 
 @contextmanager
@@ -878,6 +912,8 @@ def warm(dest, owner, donor, donor_owner, receipt):
             require(isinstance(entries, dict) and entries and all(
                 relative(k).startswith('Assets/') and is_digest(v) and old['files'].get('Crossing/'+k) == v
                 for k, v in entries.items()), 'Unsealed staging entries')
+            import workspace_lifecycle
+            workspace_lifecycle.check_watch_attachment(donor, old, staged)
         player = record.get('player', {})
         pointer = pointer_state(donor, receipt, player)
         def fresh():

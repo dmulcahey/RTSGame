@@ -253,12 +253,12 @@ Only an explicitly authorized official release run on sealed inputs may start `S
 
 ## Compare fits in one offscreen player
 
-Use a fresh disposable checkout under `/private/tmp`. Keep the replay, observations and output in a separate private folder. Prepare once with the pinned Editor and a complete project including `Tests/Checks.csproj`. The launcher checks the project and Editor before staging or waiting for the shared build slot. This installs the [Watch diagnostic overlay](Watch.md#compare-a-sequence-of-settled-stops), builds one development player and records its input and binary hashes. Never install this player. Each subsequent preview needs only the prepared copy and the project Python environment.
+[Prepare and attach Watch](Watch.md#compare-a-sequence-of-settled-stops) on a fresh, held workspace under `/private/tmp`. Keep the recorded owner ID. Start below before building the player, from the root of that attached copy. Keep the replay, observations and outputs in a separate private folder. Preparation verifies the owner, complete source seal and Watch receipt, then checks the pinned Editor and project including `Tests/Checks.csproj`. It builds one development player and records input and binary hashes. Never install this player. Each preview needs only that prepared copy and the project Python environment. Use the `build` digest in the saved preparation output as `scaleBuild` for `AtlasInspection/scale-build.json` with the staging marker and import changes at [retirement](dependencies/README.md#retire-an-attached-watch-copy).
 
 Use the one-shot West HQ [fixture](Watch.md#use-a-stop-as-a-scale-fixture) for this example. The edits file is an ordered list of independent alternatives. Use unique lowercase names. Width, depth and height are local metres. Use `by` instead of axes only when all three original dimensions are defined. Physical edits need a new compatible match.
 
 ```sh
-Crossing/Tools/python.sh Crossing/Tools/scale.py session --prepare
+Crossing/Tools/python.sh Crossing/Tools/scale.py session --prepare --owner "${owner:?}" > "${private:?}/scale-prepare.json"
 cat > "$private/edits.json" <<'JSON'
 [{"name":"wide","key":"CU-Base/gun","width":"1.30"},
  {"name":"narrow","key":"CU-Base/gun","width":"1.12"},

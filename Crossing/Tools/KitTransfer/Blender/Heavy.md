@@ -40,18 +40,22 @@ For another mechanism, use the interval, signed_probe, adaptive and summary func
 
 ### Compare offline poses to the production shader
 
-Use a disposable Unity checkout containing the same WalkerFactory and WalkerPose sources as the author checkout. This command stages only in Assets/Editor. Give the archive an unused path outside the player. Keep both the editor and Blender inside the project isolation wrapper.
+From the author checkout, [create and verify a held workspace](../../dependencies/README.md#use-a-disposable-workspace). Keep the same shell with `copy`, `scratch` and the returned `owner`. Use an unused archive beside the copy in that private directory. The rig, probe scripts, Unity version and Walker inputs must match the checkout. Use absolute paths without links. Run the [scheduled Editor](../../Scheduling.md) only between the two commands, after successful staging.
 
 ```sh
-Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/heavy_motion.py stage "$P" "$ARCHIVE"
-# Run batch Unity with graphics and -executeMethod Crossing.Editor.AtlasMotion.Verify
+P="$copy/Crossing"
+ARCHIVE="$scratch/heavy-probe"
+Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/heavy_motion.py stage "$P" "$ARCHIVE" --owner "$owner"
+# Run scheduled batch Unity on "$P" with Metal and -executeMethod Crossing.Editor.AtlasMotion.Verify
 # Retain the editor log and ATLAS MOTION line, then collect before building.
-Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/heavy_motion.py collect "$P" "$ARCHIVE"
+Crossing/Tools/python.sh --atlas Crossing/Tools/KitTransfer/Blender/heavy_motion.py collect "$P" "$ARCHIVE" --owner "$owner"
 ```
+
+Stage writes the Editor driver, compute kernel, sample batch and three matching Unity metadata files in `Assets/Editor`. Collect checks the same six files, trace bytes, archive name, owner and sealed inputs before moving the probe. Preserve incomplete or changed inputs for review. Use a fresh verified copy for a retry. Recheck the seal before reuse and release the held copy after the last consumer.
 
 The compute kernel invokes production PoseWalker with WalkerFactory.HeavyPaint. It explicitly sets both contact vectors on each dispatch, including zero defaults. Thirteen synthetic states per faction cover the original stride, both diagonal supports, root turns with zero walking weight, lift, settled feet and a return to defaults. Check both ATLAS PLANES records and the ATLAS MOTION summary. The 3,120 synthetic witnesses sample all three motion classes across four legs, both factions and off-axis points. Inspect every declared geometric level and each transition separately. Joint code +2 must stay frozen.
 
-For a production trace append `--capture "$TRACE"` to **both** stage and collect. Keep the trace unchanged until collection. Provide a plain or gzip log. For a direct capture write one ATLASPOSE line per observed state using invariant numbers and the actual submitted instance values. For example,
+For a production trace append `--capture "$TRACE"` to **both** stage and collect. Keep the plain or gzip log outside the workspace and unchanged until collection. For a direct capture write one ATLASPOSE line per observed state using invariant numbers and the actual submitted instance values. For example,
 
 ```text
 ATLASPOSE FS stride=-0.1 weight=0 clock=1.1 serial=7 plane=(0.01,0,-0.04,-1.5) swing=(0.02,-0.03,0.06,0.09)

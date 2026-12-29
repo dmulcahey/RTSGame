@@ -76,6 +76,26 @@ Fab Standard License
                            scope="private sources and derivatives, embedded game distribution only")
         self.write()
 
+    def bind(self, case, module=intake):
+        """Install an explicit private test grant, independent of the real project."""
+        base = self.root.parent.parent
+        self.key = "Crossing/Assets/Resources/Native.asset"
+        self.permitted = b"integrated native geometry"
+        self.project = base / "products.json"
+        self.declaration = dict(schema=1, project="Crossing", sources={}, masters={}, inspection={},
+            protected={"pilot": dict(terms="Fab Standard License", version="1.0", status="current")},
+            products={self.key: [hashlib.sha256(self.permitted).hexdigest(), "pilot"]})
+        self.project.write_text(json.dumps(self.declaration))
+        self.review = base / "Crossing" / "pilot.json"
+        self.review.parent.mkdir(mode=0o700)
+        project_hash = hashlib.sha256(self.project.read_bytes()).hexdigest()
+        self.approval = dict(listing=self.root.name, version="1.0", reviewer="fixture", decision="current",
+                            rightsSHA256=self.inventory()["rights.json"], productsSHA256=project_hash)
+        self.review.write_text(json.dumps(self.approval))
+        self.review.chmod(0o600)
+        case.enter_context(patch.object(module, "PRODUCTS", self.project))
+        case.enter_context(patch.object(module, "PRODUCTS_SHA256", project_hash))
+
     def inventory(self):
         return {p.relative_to(self.root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in self.root.rglob("*") if p.is_file()}
@@ -93,6 +113,68 @@ class Intake(unittest.TestCase, Example):
         private.mkdir(mode=0o700)
         self.enterContext(patch.object(intake, "PRIVATE", private))
         Example.__init__(self, private)
+        from contextlib import ExitStack
+        self.bind(self.enterContext(ExitStack()))
+
+    def test_lineage_current_grant_and_wrong_revision(self):
+        data = self.temp/"converted"
+        data.write_bytes(self.permitted)
+        original = self.inventory()
+        entries = [(self.key, workspace.sha(data), data)]
+        identity = intake.inventory_id()
+        self.assertEqual(identity, intake.check_exports(entries))
+        complete = {self.key: workspace.sha(data), intake.PRODUCT_KEY: workspace.sha(self.project)}
+        self.assertEqual(identity, intake.require_products(complete))
+        for key in complete:
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                intake.require_products({k: v for k, v in complete.items() if k != key})
+        for name in ("Crossing/Assets/Resources/Unknown.asset",
+                     "Crossing/Assets/StreamingAssets/Unknown.cs", "Crossing/Assets/Secret.png"):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "outside product"):
+                intake.check_exports([(name, workspace.sha(data), data)])
+        data.write_bytes(b"unauthorized near-copy")
+        with self.assertRaisesRegex(ValueError, "revision"):
+            intake.check_exports([(self.key, workspace.sha(data), data)])
+        data.write_bytes(self.permitted)
+        for change in (dict(decision="held"), dict(decision="revoked"), dict(reviewer=""),
+                       dict(version="1.1"), dict(listing="../foreign"), dict(productsSHA256="0"*64)):
+            self.review.write_text(json.dumps(self.approval | change))
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                intake.check_exports(entries)
+            with self.assertRaises(ValueError):
+                intake.check_exports(entries, package=True)
+        self.assertEqual(self.inventory(), original)
+        self.review.unlink()
+        with self.assertRaisesRegex(ValueError, "private source"):
+            intake.inventory_id()
+
+    def test_unrelated_listing_and_explicit_absence(self):
+        original = intake.inventory_id()
+        # Unrelated even if no review has been done for this other acquisition.
+        (intake.PRIVATE / "9257b627-e37a-4112-82c7-4a99c1a8aec6").mkdir(mode=0o700)
+        self.assertEqual(original, intake.inventory_id())
+        declaration = dict(self.declaration, protected={},
+                           sources={"pilot": dict(terms="Crossing", version="1.0", status="current")})
+        self.project.write_text(json.dumps(declaration))
+        with self.assertRaisesRegex(ValueError, "changed reviewed"):
+            intake.inventory_id()
+        with patch.object(intake, "PRODUCTS_SHA256", workspace.sha(self.project)):
+            empty = intake.inventory_id()
+            self.assertTrue(empty and empty != original)
+            self.review.unlink()
+            self.assertEqual(empty, intake.inventory_id())
+            self.project.unlink()
+            with self.assertRaisesRegex(ValueError, "provenance"):
+                intake.inventory_id()
+
+    def test_undeclared_or_ambiguous_scope(self):
+        for change in (dict(sources={"pilot": self.declaration["protected"]["pilot"]}),
+                       dict(schema=True), dict(project="another"), dict(products={}),
+                       dict(protected={}), dict(unknown=True)):
+            self.project.write_text(json.dumps(self.declaration | change))
+            with self.subTest(change=change), patch.object(intake, "PRODUCTS_SHA256", workspace.sha(self.project)), \
+                    self.assertRaises(ValueError):
+                intake.inventory_id()
 
     def test_complete_private_inventory_and_cli(self):
         before = self.inventory()
@@ -190,10 +272,28 @@ class Intake(unittest.TestCase, Example):
                 intake.review(self.root)
             (self.temp/marker).unlink()
 
+    def test_unprotected_export_must_match_reviewed_bytes(self):
+        data = self.temp/"local.txt"
+        data.write_bytes(b"reviewed")
+        digest = workspace.sha(data)
+        # An empty restricted inventory cannot excuse checking stale inputs.
+        original = intake._scope()
+        with patch.object(intake, "_scope", return_value=(original[0], original[1], {}, original[3])):
+            entry = [("Crossing/README.md", digest, data)]
+            self.assertEqual(intake.check_exports(entry), original[0])
+            data.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, 'Changed export input'):
+                intake.check_exports(entry)
+
     def test_restricted_inventory_cannot_disappear_from_sealed_build(self):
         def export(stage, revision):
             (stage/"Crossing").mkdir()
             (stage/"Crossing"/"README.md").write_text("permitted source")
+            for name, content in ((self.key, self.permitted), (self.key+".meta", b"meta"),
+                                  (intake.PRODUCT_KEY, self.project.read_bytes())):
+                target = stage/name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
             return workspace.files(stage)
 
         candidate = self.temp/"candidate"
@@ -202,6 +302,11 @@ class Intake(unittest.TestCase, Example):
             workspace.create(candidate, "HEAD")
         seal = json.loads((candidate/workspace.SEAL).read_bytes())
         self.assertIn("privateSources", seal)
+        self.assertTrue(workspace.verify(candidate, seal)["verified"])
+        with self.assertRaisesRegex(ValueError, "Missing or changed private source"):
+            workspace.verify(candidate, {key: value for key, value in seal.items() if key != "privateSources"})
+        other = intake.PRIVATE / "9257b627-e37a-4112-82c7-4a99c1a8aec6"
+        other.mkdir(mode=0o700)
         self.assertTrue(workspace.verify(candidate, seal)["verified"])
         moved = self.temp/"relocated"
         intake.PRIVATE.rename(moved)

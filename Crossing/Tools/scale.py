@@ -870,7 +870,8 @@ def main(argv=None, path=SOURCE):
     session = cmds.add_parser("session", help="Preview and compare component edits in one disposable Watch player",
         description="Prepare once in a disposable checkout. Compare game-owned fits, then restore the original pose and pixels.",
         epilog="See Tools/Scale.md for a complete example. A physical resize needs a new compatible match.")
-    session.add_argument("--prepare", action="store_true", help="Stage and build the isolated diagnostic player once")
+    session.add_argument("--prepare", action="store_true", help="Build a sealed Watch workspace once")
+    session.add_argument("--owner", action=Once, help="Workspace owner for --prepare")
     session.add_argument("--replay", type=Path, action=Once, help="Original match recording (.rcm)")
     session.add_argument("--fixture", type=Path, action=Once, help="Watch JSON with an isolated HQ or tower seek and optional steps")
     session.add_argument("--edits", type=Path, action=Once, help="JSON array of named fit alternatives in local metres")

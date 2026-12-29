@@ -65,7 +65,8 @@ class HelperPurpose(unittest.TestCase):
         info = self.root.stat()
         self.seal = self.root / workspace.SEAL
         self.seal.write_text(json.dumps(dict(version=1, device=info.st_dev, inode=info.st_ino,
-            path=str(self.root), revision="a"*40, changes=[], files=workspace.files(self.root), executables=[])))
+            path=str(self.root), revision="a"*40, changes=[], files=workspace.files(self.root), executables=[],
+            privateSources=workspace.source_rights.inventory_id())))
         for key in ("preflight", "require_counter_access", "_inherited"):
             self.enterContext(patch.object(scenario.isolation, key, return_value=False))
         self.enterContext(patch.object(scenario.isolation, "producer", return_value=nullcontext()))
@@ -129,6 +130,69 @@ class HelperPurpose(unittest.TestCase):
                         [(0, dict(ticket="RIDGE_FOCUS", status=0))]*2):
             with patch.object(scenario.submissions, "completed", return_value=reports), self.assertRaises(ValueError):
                 rel.exercise(self.root, self.host, self.checks, purpose="official")
+
+
+class ProductInputs(unittest.TestCase):
+    """Actual registration and source/rights guard, without signing or invoking a player."""
+
+    def setUp(self):
+        from contextlib import ExitStack
+        import workspace
+        from KitTransfer.test_source_rights import Example
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory(dir="/private/tmp"))).resolve()
+        grants = self.base / "Quixel"
+        grants.mkdir(mode=0o700)
+        self.enterContext(patch.object(rel.source_rights, "PRIVATE", grants))
+        self.source = Example(grants)
+        self.source.bind(self.enterContext(ExitStack()), rel.source_rights)
+        self.root = self.base / "approved"
+        self.peer = self.base / "copy"
+        self.peer.mkdir(mode=0o700)
+        self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.base/"registry")))
+        def export(folder, _revision):
+            for name, data in ((self.source.key, self.source.permitted), (self.source.key+".meta", b"meta"),
+                               (rel.source_rights.PRODUCT_KEY, self.source.project.read_bytes())):
+                target = folder/name
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes(data)
+            return workspace.files(folder)
+        with patch.object(workspace, "git", return_value=b"a"*40), patch.object(workspace, "export", export):
+            workspace.create(self.root, "HEAD")
+        self.assets = self.root/"Crossing"/"Builds/Stage"/rel.APP/"Contents/Resources/Data/resources.assets"
+        self.assets.parent.mkdir(parents=True)
+        self.assets.write_bytes(self.source.permitted)
+
+    def test_presign_and_approval_change(self):
+        rel.check_unsigned_stage(self.root)
+        receipt = {"productReview": rel.source_rights.inventory_id()}
+        with patch.object(rel, "_compare_signed_payload", return_value=receipt) as binary:
+            self.assertEqual(rel.signed(self.root, self.peer), receipt)
+            binary.assert_called_once()
+            def revoke(*_args):
+                self.source.review.write_text(json.dumps(self.source.approval | {"decision": "revoked"}))
+                return receipt
+            binary.side_effect = revoke
+            with self.assertRaisesRegex(ValueError, "private source"):
+                rel.signed(self.root, self.peer)
+            binary.reset_mock()
+            with self.assertRaisesRegex(ValueError, "private source"):
+                rel.signed(self.root, self.peer)
+            binary.assert_not_called()
+
+    def test_presign_inventory(self):
+        self.assets.write_bytes(self.source.permitted + self.source.image.read_bytes())
+        with self.assertRaisesRegex(ValueError, "Extractable"):
+            rel.check_unsigned_stage(self.root)
+        self.assets.write_bytes(self.source.permitted)
+        extra = self.assets.with_name("unknown.bin")
+        extra.write_bytes(b"not commissioned")
+        with self.assertRaisesRegex(ValueError, "unreviewed package"):
+            rel.check_unsigned_stage(self.root)
+        extra.unlink()
+        rel.check_unsigned_stage(self.root)
+        (self.root/self.source.key).write_bytes(b"wrong version")
+        with self.assertRaisesRegex(ValueError, "product revision"):
+            rel.check_unsigned_stage(self.root)
 
 
 class StagePlayer(unittest.TestCase):
@@ -206,6 +270,9 @@ class StagePlayer(unittest.TestCase):
         valid = ("gfx-enable-gfx-jobs=1\ngfx-enable-native-gfx-jobs=1\ngfx-threading-mode=4\n"
                  "wait-for-native-debugger=0\nhdr-display-enabled=1\n")
         boot.write_text(valid)
+        stream = self.data / "Resources/Data/StreamingAssets/field-rules.json"
+        stream.parent.mkdir(parents=True)
+        stream.write_bytes((rel.ROOT / "Crossing/Assets/StreamingAssets/field-rules.json").read_bytes())
         tools = {"file": "/usr/bin/file"}
         with patch.object(rel, "signature", return_value="fixture") as signature, \
                 patch.object(self.bindings, "check_exports") as exports:
@@ -235,9 +302,10 @@ class StagePlayer(unittest.TestCase):
     def check_private_sources(self, tools):
         # An unchanged ordinary Stage must be inspected on every call. Use a
         # valid native fixture and modify only what the source guard observes.
+        from contextlib import ExitStack
         from KitTransfer.test_source_rights import Example, compressed, png
         folder = self.app.parent / "Quixel"
-        with patch.object(rel.source_rights, "PRIVATE", folder), \
+        with ExitStack() as stack, patch.object(rel.source_rights, "PRIVATE", folder), \
                 patch.object(rel, "signature", return_value="fixture"), \
                 patch.object(self.bindings, "check_exports"):
             def inspect():
@@ -248,8 +316,14 @@ class StagePlayer(unittest.TestCase):
             path.write_bytes(b"#usda 1.0\ndef Mesh")
             with self.assertRaisesRegex(ValueError, "Raw authoring"):
                 inspect()
+            path.unlink()
             folder.mkdir(mode=0o700)
             item = Example(folder)
+            item.bind(stack, rel.source_rights)
+            stream = self.data / "Resources/Data/StreamingAssets/field-rules.json"
+            with self.assertRaisesRegex(ValueError, "StreamingAssets"):
+                inspect()
+            stream.unlink()
             # An incorporated texture with the same header is still legal.
             allowed = b"native payload\0" + png(b"xyz") + bytes(8192)
             path.write_bytes(allowed)
@@ -270,7 +344,8 @@ class StagePlayer(unittest.TestCase):
                                 inspect()
                         finally:
                             probe.unlink()
-            self.assertEqual(inspect(), original)
+            stream.write_bytes((rel.ROOT / "Crossing/Assets/StreamingAssets/field-rules.json").read_bytes())
+        self.assertEqual(rel.inventory(self.app), original[0])
 
 
 class Fixtures(unittest.TestCase):
@@ -444,7 +519,7 @@ def signed_tests(root, peer):
         for key in (host, plugin):
             (project / key).parent.mkdir(parents=True)
             shutil.copy2(root / "Crossing" / key, project / key)
-        # signed() discovers bindings from the candidate project, including on replicas.
+        # Native comparison rediscovers bindings. A replica has no source seal and cannot issue signed evidence.
         for src in (root / "Crossing/Assets").rglob("*.cs"):
             dest = project / src.relative_to(root / "Crossing")
             dest.parent.mkdir(parents=True, exist_ok=True)
@@ -460,7 +535,7 @@ def signed_tests(root, peer):
             else:
                 shutil.copy2(wrong, target)
             try:
-                rel.signed(copy, peer)
+                rel._compare_signed_payload(copy, peer)
             except ValueError as exc:
                 if cause not in str(exc):
                     raise
@@ -468,7 +543,13 @@ def signed_tests(root, peer):
             else:
                 raise ValueError(f"Missed changed input {key}")
             shutil.copy2(root / "Crossing" / key, target)
-        if rel.signed(copy, peer) != report:
+        try:
+            rel.signed(copy, peer)
+        except (FileNotFoundError, ValueError):
+            pass
+        else:
+            raise ValueError("Unsigned replica must not substitute for the sealed source")
+        if rel._compare_signed_payload(copy, peer) != report:
             raise ValueError("Restored signature or payload mismatch")
         print("PASS restored signed replica")
 

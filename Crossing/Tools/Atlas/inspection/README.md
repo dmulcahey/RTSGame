@@ -51,16 +51,26 @@ Keep the original run after a failure. Check the named group, camera clipping, g
 
 ## Stage once
 
-Use a disposable Crossing project under /private/tmp after the project's assembled proof overlay (Market SHOPSTAMP and the Coil ordinary camera). The stage script requires exact source anchors. If another proof project has a different driver, keep the same AtlasInspection.Run call signature and pass the settled production camera, a tick-preserving step, render submission, paint, and screenshot delegate. Record the reference pose, active levels, materials and simulation state separately. Record actual camera matrices for asymmetric or cropped views.
+Only an authorized, version-matched private proof can supply the historical Market SHOPSTAMP and Coil groups. Supply the separately recorded private driver and its Unity metadata as data to the [overlay composer](stage.py) through the reviewed workspace layer. Keep the original read-only. No generated placeholder or reconstructed driver qualifies. Stop if the driver, corresponding source, approved dependencies or anchors are missing. A successful staging check proves the overlay only.
 
-From the repository root, with P pointing at that copy and a fresh parent directory for AtlasInspection backups, run
+Follow the [workspace setup](../../dependencies/README.md#use-a-disposable-workspace) through setting `ws`. From the trusted repository root, set `fixture` to the absolute private layer path. Use the same ordered layers at both steps, with the generated layer last. Choose one mode for preparation and attachment. Use `--inspection` for surfaces, `--assembly` for surfaces and assembly, `--effects` for events, or `--assembly-effects` for all three. Current Watch and LOD use the [Watch instructions](../../Watch.md#compare-a-sequence-of-settled-stops).
 
 ```sh
 I="$PWD/Crossing/Tools/Atlas/inspection"
-Crossing/Tools/python.sh --atlas "$I/stage.py" "$P"
+instrument="$evidence/instrument"
+mode=--inspection
+"$py" -B "$I/stage.py" "$PWD/Crossing" "$mode" --prepare "$instrument" --overlay "${fixture:?}"
+"$py" "$ws" create "$copy" --rev "$revision" --overlay "$fixture" --overlay "$instrument/overlay.json" > "$evidence/create.json"
 ```
 
-Check the four diffs against the originals saved alongside staged.json under the disposable parent. Use the existing isolated build path once. Never stage the changes back to production. Keep the uninstrumented build, its logs and published plate. The signed installation is out of scope.
+Continue the workspace setup from `owner` through verification and saving the seal. Review the source digests in `inputs.json`, original files in `$instrument/AtlasInspection`, and all generated diffs and metadata. Attach only the marker to the idle, registered copy.
+
+```sh
+"$py" -B "$I/stage.py" "$copy/Crossing" "$mode" --attach "$instrument" --owner "$owner"
+cp "$copy/AtlasInspection/staged.json" "$evidence/staged.json"
+```
+
+Preserve the original build and relevant evidence. A changed or interrupted overlay needs a new destination. Recreate a clean uninstrumented copy from the same revision and original layers when needed. Keep diagnostic sources private, outside Git and the signed installation. Follow [attached-copy retirement](../../dependencies/README.md#retire-an-attached-watch-copy) after the last consumer. For an authorized offscreen run record the reference pose, active levels, materials, simulation state and actual camera matrices for cropped or asymmetric views.
 
 ## Replay without recompiling
 
@@ -111,30 +121,26 @@ For the canopy, compare guideOff with baseline, restored and final in both distr
 
 ## Controlled build comparison
 
-Use benchmark.json and benchmark-regions.json for the two market orientations. For a one-time build with an embedded preset add `--embed "$I/benchmark.json"` to stage.py. To compare an edited source preset in the same disposable project, use `--refresh --embed "$I/benchmark.json"` after changing the preset. This checks the prior C# digest and rewrites only the inspection class. Keep editor and build times separate from play and wait times. Use the scheduled Editor launcher for the isolated project. Select the source constant only with `ATLAS_INSPECTION=embedded`. With no setting there is no inspection.
+Use benchmark.json and benchmark-regions.json for the two market orientations. For an embedded control add `--embed "$I/benchmark.json"` to inspection preparation only. After changing a preset, prepare another fresh layer and workspace from the same inputs. The original copy stays intact. Keep editor and build times separate from play and wait times. Use the scheduled Editor launcher for the isolated project. Select the source constant only with `ATLAS_INSPECTION=embedded`. With no setting there is no inspection.
 
 Replay with the same plan by absolute path. Keep the signed test binary fixed, switch the single parameter in the external plan, and run again. Use separate output directories and preserve all actual JSON inputs with their fingerprints. Compare the same altered value and restoration in a separately rebuilt constant trial. These paired trials demonstrate the cost of the input-binding loop. An unchanged source rebuild does not measure the cost of editing a constant. Neither method establishes the time to artistic acceptance. The constant path is only a control.
 
-Each inspected view requires one `ATLASFIGURES` inventory with renderers present and zero retired bindings. The normal verifier checks this along with the captures, pose, regional changes and restoration. The paired market inventory can also be checked with `Crossing/Tools/python.sh --atlas "$I/check_workers.py" "$PROOF_OUT"`. Inspect the exposed counter and display fittings. Archive the old clothing controls with their original builds. Run `Crossing/Tools/python.sh --atlas "$I/test_inspection.py"` for staging and evidence tests independent of Unity. Do not compare benchmark timings under concurrent activity.
+Each inspected view requires one `ATLASFIGURES` inventory with renderers present and zero retired bindings. The normal verifier checks this along with the captures, pose, regional changes and restoration. The paired market inventory can also be checked with `Crossing/Tools/python.sh --atlas "$I/check_workers.py" "$PROOF_OUT"`. Inspect the exposed counter and display fittings. Keep required reference and recovery inputs under [project retention](../../../../AGENTS.md#project-output-retention). Run `Crossing/Tools/python.sh --atlas "$I/test_inspection.py"` for staging and evidence tests independent of Unity. Do not compare benchmark timings under concurrent activity.
 
 ## Reusable assembly, surface and event harness
 
-Use the existing offscreen proof fixture under the isolation wrapper. Run the following before compiling in a disposable checkout with the standard assembled proof driver. Replace P, B and OUT with absolute paths under the private temporary workspace. Keep the checked-in production project and signed installation untouched.
+[Prepare and attach](#stage-once) with `mode=--assembly-effects` for this example. Check the proof startup, frame submission and existing image save hooks. Use `--assembly` for material or vessel-only checks and omit PatrolFX and its cases. Use the existing scheduled offscreen path with a compatible build, a fresh private `OUT` and a reviewed effects preset.
 
 ```sh
-I="$PWD/Crossing/Tools/Atlas/inspection"
-Crossing/Tools/python.sh --atlas "$I/harness.py" stage "$P" "$B/originals" --effects
-# Perform the existing isolated build. Set these variables on the offscreen measure process.
 export ATLAS_ASSEMBLY="$I/assemblies.json"
 export ATLAS_EFFECTS="/absolute/path/to/selected/patrol.json"
 export PROOF_FILTER=Wharf1,FerryTrip1,Harvest0,PatrolFX
 export PROOF_OUT="$OUT"
 # After the measured process exits, run the binding and observation checks.
 Crossing/Tools/python.sh --atlas "$I/assembly_check.py" "$OUT" "$ATLAS_ASSEMBLY" --controls "$I/patrol-controls.json"
-Crossing/Tools/python.sh --atlas "$I/harness.py" restore "$P" "$B/originals"
 ```
 
-Compose once. The staging command first exercises the existing surface and optional event adapters against temporary source copies. It adds the assembly hooks at proof startup, frame submission and the existing image save boundary. Staging records original files and before/after digests. Restoration checks every changed file first and refuses to overwrite later edits. No runtime script is installed in normal project sources. After the first build, change the plan and use a fresh output directory on the same binary. The original `ATLAS_INSPECTION` and [effect presets](../effects/README.md) remain available. Verify effects separately and include the appropriate groups for the selected preset. Omit `--effects` for material or vessel-only builds and remove PatrolFX and associated cases.
+After the first build, change the external plan and use a fresh output directory on the same binary. Verify the [effect presets](../effects/README.md) separately and include all relevant groups.
 
 The [example plan](assemblies.json) chooses active production kits inside actual gameplay groups. Each case identifies an existing driver `view`, a unique `asset` and `name` pair, and the `kit` hierarchy closest to the main camera center. Use `forced: -1` for natural selection or an available zero-based level for controlled tests. This historical plan uses levels 0 through 2. Nested groups clamp to their last available tier. `only` filters by renderer path substring. The Patrol has an instanced body outside the mount hierarchy. Its visible mount is covered by the tier and absence controls. Do not treat this as a whole Patrol mask. To test a single linked kit at the actor location, specify `standalone` with a Valley/Kits prefab key. This hides the anchor hierarchy and uses its first mesh material. A replacement omitting special glazing, attachments or contextual materials is a diagnostic only.
 
@@ -146,7 +152,7 @@ The motion log follows submitted proof frames of the current project orders, rec
 
 Schedule expensive readbacks after transient events have recovered. A live fixture reported no muzzle or chip particles after sixteen PNG captures just before firing. The extra readback time may have delayed the next player frame beyond their lifetime. Keep that failed trial, inspect the live receipt and recovery checks, and repeat with the readbacks outside the event. The Patrol preset uses the recovered state. Its close camera is a diagnostic derived from the measured mount position. Its play camera is the original order fixture at 7 m. Neither establishes registration to the plate or acceptance at normal army distance.
 
-Compare the driver image with the natural control before interpreting the tier series. In the first Patrol run the instanced bodies were absent on synchronous re-renders, even though the mount rendered. A single submission also missed bodies on subsequent cameras in the same frame. Queue the production company batch immediately before every render request, including the mount-absent controls. Check its presence through the entire series. A changed lens leaves that batch's prior selection intact. Only the explicitly recorded LODGroup tiers are measured. The validator rejects captures where every observed mesh center lies outside the image, including the original narrow Patrol crop. Inspect edge clipping and missing supporting geometry separately. Run `Crossing/Tools/python.sh --atlas "$I/test_harness.py"` for the staging, restoration, coverage and crop controls.
+Compare the driver image with the natural control before interpreting the tier series. In the first Patrol run the instanced bodies were absent on synchronous re-renders, even though the mount rendered. A single submission also missed bodies on subsequent cameras in the same frame. Queue the production company batch immediately before every render request, including the mount-absent controls. Check its presence through the entire series. A changed lens leaves that batch's prior selection intact. Only the explicitly recorded LODGroup tiers are measured. The validator rejects captures where every observed mesh center lies outside the image, including the original narrow Patrol crop. Inspect edge clipping and missing supporting geometry separately. Run `Crossing/Tools/python.sh --atlas "$I/test_harness.py"` for the staging, recreation, coverage and crop controls. Set `CROSSING_TEST_SPECTATOR_PROOF` to the absolute path of the authorized CU-W01 preimage to check all historical compositions without running the driver. A skipped private witness leaves that proof open.
 
 
 The optional [Patrol controls](patrol-controls.json) compare two lower-body patches to the registered driver image in all four play cases and their hidden-mount controls. The initial missing-body run changed these by 23.88 and 30.77 RGB levels on average. The 10-level diagnostic limit allows compression noise and must be revalidated for new framing or lighting. Omit or replace the controls for other presets. Inspect the close camera separately.

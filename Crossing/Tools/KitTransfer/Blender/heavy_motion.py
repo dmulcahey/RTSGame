@@ -1,8 +1,11 @@
-"""Stage or collect an editor-only production shader probe in a disposable copy."""
+"""Stage or collect an editor-only production shader probe in an owned, sealed copy."""
 import argparse
 import gzip
+import hashlib
 import json
+import os
 import re
+import sys
 from pathlib import Path
 from math import sin, cos, pi, hypot, dist, sqrt, isfinite
 from heavy_rig_check import rest, solve, root
@@ -231,40 +234,92 @@ def samples(capture=None):
                        points=points,joints=joints,expected=result)
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+# Match the rig and motion sources and both scripts that generate the probe.
+# The bounds baker also imports this module outside a workspace.
+INPUTS = (
+    'Crossing/Tools/KitTransfer/Blender/heavy_motion.py',
+    'Crossing/Tools/KitTransfer/Blender/heavy_rig_check.py',
+    'Crossing/Assets/Walkers/WalkerFactory.cs',
+    'Crossing/Assets/Walkers/Resources/WalkerPose.hlsl',
+    'Crossing/Assets/Walkers/Resources/WalkerSurface.hlsl',
+    'Crossing/Assets/Walkers/Resources/CrossingWalker.shader',
+    'Crossing/Assets/Client/RidgeRoles.cs',
+    'Crossing/Assets/Client/RidgeCompany.cs',
+    'Crossing/Assets/Client/RidgeMotion.cs',
+    'Crossing/Assets/Editor.meta',
+    'Crossing/ProjectSettings/ProjectVersion.txt',
+)
+
+
+def _probe(capture, trace, source, archive):
+    # Pin the original trace too. Two traces can yield identical samples.
+    batch = dict(samples=list(samples(capture)), captureSha256=trace,
+                 sourceSha256=source, archive=archive.name)
+    files = {}
+    for ext, body in (('cs', EDITOR), ('compute', COMPUTE), ('json', json.dumps(batch, allow_nan=False))):
+        key = 'Crossing/Assets/Editor/AtlasMotion.' + ext
+        files[key] = body.encode()
+        # Own the sidecars from the start. Never collect arbitrary Editor files.
+        guid = hashlib.sha256(key.encode()).hexdigest()[:32]
+        files[key+'.meta'] = f'fileFormatVersion: 2\nguid: {guid}\n'.encode()
+    return files
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("stage", "collect"))
     parser.add_argument("project", type=Path)
     parser.add_argument("archive", type=Path)
+    parser.add_argument("--owner", required=True, help="Owner from workspace.py create")
     parser.add_argument("--capture", type=Path, help="Player trace (.log or .gz)")
-    args = parser.parse_args()
-    action, project, archive = args.action, args.project, args.archive
-    project = Path(project).resolve()
-    if project.name!='Crossing' or project==root/'Crossing' or not (project/'ProjectSettings').is_dir():
-        raise ValueError("Use a disposable Unity project")
-    folder = project/'Assets/Editor'
-    files = {'cs':EDITOR,'compute':COMPUTE,'json':json.dumps(dict(samples=list(samples(args.capture)) if args.capture else list(samples())))}
-    if action=='stage':
-        for ext in files:
-            if (folder/('AtlasMotion.'+ext)).exists():
-                raise FileExistsError(ext)
-        for ext,body in files.items():
-            (folder/('AtlasMotion.'+ext)).write_text(body)
-    elif action=='collect':
-        archive = Path(archive).resolve()
-        if project in archive.parents or archive==project:
-            raise ValueError('Keep the probe outside the player')
-        for ext,body in files.items():
-            if (folder/('AtlasMotion.'+ext)).read_text()!=body:
-                raise ValueError('Probe changed, preserve files for review')
-        archive.mkdir(parents=True,exist_ok=False)
-        for ext in files:
-            for suffix in ('','.meta'):
-                path=folder/('AtlasMotion.'+ext+suffix)
-                if path.exists():
-                    path.rename(archive/path.name)
-    else:
-        raise ValueError('Expected stage or collect')
+    args = parser.parse_args(argv)
+    if str(root/'Crossing/Tools') not in sys.path:
+        sys.path.insert(0, str(root/'Crossing/Tools'))
+    import workspace as ws
+
+    project, archive = args.project, args.archive
+    copy = project.parent
+    ws.require(project.name == 'Crossing' and project.resolve() == project and
+               (project/'Assets/Editor').is_dir(), 'Use a direct sealed Crossing project')
+    parent = copy.parent.stat()
+    ws.require(parent.st_uid == os.getuid() and not parent.st_mode & 0o077 and
+               archive.parent == copy.parent and archive.resolve() == archive and
+               not os.path.lexists(archive), 'Use an unused archive beside the copy in private scratch')
+    with ws.mutation(copy, args.owner) as seal:
+        ws.require(not os.path.lexists(project/'Temp/UnityLockfile'), 'Editor still owns workspace')
+        marker = ws.input_path(copy, ws.SEAL)
+        source = ws.sha(marker)
+        pins = {ws.input_path(root, key):seal['files'].get(key) for key in INPUTS}
+        ws.require(all(ws.is_digest(digest) for digest in pins.values()), 'Missing Heavy input')
+        pins[marker] = source
+        trace = None
+        if args.capture:
+            path = ws.input_path(args.capture.parent, args.capture.name)
+            ws.require(path not in pins and not path.is_relative_to(copy),
+                       'Use an external player trace')
+            pins[path] = trace = ws.sha(path)
+        files = _probe(args.capture, trace, source, archive)
+        paths = {key:ws.input_path(copy, key) for key in files}
+        ws.require(files.keys().isdisjoint(seal['files']), 'Probe overlaps sealed source')
+        hashes = {key:hashlib.sha256(body).hexdigest() for key, body in files.items()}
+        staged = dict(seal, files=seal['files'] | hashes)
+        ws.validate_assets(staged['files'])
+        if args.action == 'stage':
+            ws.verify(copy, seal)
+            ws.unchanged(pins | dict.fromkeys(paths.values()))
+            for key, path in paths.items():
+                with path.open('xb') as stream:
+                    stream.write(files[key])
+            ws.verify(copy, staged)
+        else:
+            ws.require(all(ws.sha(path) == hashes[key] for key, path in paths.items()),
+                       'Probe changed, preserve files for review')
+            ws.verify_stage_import(copy, staged, source)
+            ws.unchanged(pins | {path:hashes[key] for key, path in paths.items()})
+            archive.mkdir(mode=0o700)
+            for path in paths.values():
+                path.rename(archive/path.name)
+            ws.verify_stage_import(copy, seal, source)
 
 
 if __name__=='__main__':

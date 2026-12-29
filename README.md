@@ -1,6 +1,6 @@
 # The Crossing
 
-A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the opposing bank, bring ore home, develop your faction and cut supply routes across the river. Play solo against AI or host a private 1v1 on a trusted local network. The original bridge rescue remains a separate exercise.
+A real-time strategy prototype for Apple silicon Macs. On Ridge, scout the terrain, bring ore home, develop your faction and cut enemy supply routes. Play solo against AI or host a private 1v1 on a trusted local network. The original bridge rescue remains a separate exercise.
 
 ## Play The Crossing · Revision 1
 
@@ -10,14 +10,16 @@ Choose a faction and **Skirmish vs AI**. **Deploy** uses the proposed HQ. **HQ a
 
 * **Build and travel.** Select an empty worker and choose a building. Turn the outline with comma or period and place it on suitable ground. You can close a road or seal your own exits. Blocked crews and paid jobs wait for access. Shift-right-click to queue orders.
 * **Develop your faction.** Press **L** to see what the selected crew or site can do. Choose a worker for specialist buildings or a producer for new crews. Research a doctrine at a depot and work toward the [Procession or House mover](Crossing/README.md#field-operations).
-* **Cross the river.** Press **K** with an unloaded worker, choose a free crossing and select one endpoint on each bank. The footing and deck must fit. A completed bridge retains its footing after a breach.
+* **Build a bridge.** Press **K** with an unloaded worker. If a crossing is available, choose it and select both landings. The footing and deck must fit. A completed bridge retains its footing after a breach.
 * **Work the coast.** Match a dock to a supported shoreline. Leave its slip clear for launches. Use a skimmer to recover alloy, a cutter to fight or a ferry to move troops. Board or unload at a legal landing.
 * **Watch a simulation.** Choose **Watch AI vs AI**. Press **1** for the full map, **2** for AI A or **3** for AI B. The slider runs from **1.0× to 8.0×** in tenths. Both opponents scout under fog and use the same simulation clock at every speed.
 * **Move the camera.** Use **WASD**, hold **Shift** to move faster, tilt with **↑/↓** and use **Home** for an overview. Press **F2** in solo play to inspect or tune the rules.
 
-A faction loses when its last completed HQ, depot or tower falls. The game has no time limit. For private play, use the same build on both Macs on a trusted local network. See the [player guide](Crossing/README.md) for detailed orders, invitations and controls.
+In the current 1v1 rules, losing your last completed HQ, depot or tower eliminates you. A dock or unfinished foundation cannot keep you in play. There is no time limit. For private play, use the same build on both Macs on a trusted local network. See the [player guide](Crossing/README.md) for detailed orders, invitations and controls.
 
 ## Build on macOS
+
+For coordinated development, check the [project rules and scope](AGENTS.md#current-authority) before using these workflows. A build request alone grants no permission to install tools or replace the game.
 
 Follow the [development tools setup](Crossing/Tools/dependencies/README.md) for the pinned Homebrew Python versions, uv, and separate project and benchmark virtual environments. Use the [project's Unity revision](Crossing/ProjectSettings/ProjectVersion.txt) with Mac build support, the .NET 11 SDK with Native AOT support, Xcode and the Homebrew static libraries for openssl@3, brotli and zstd. The project environment includes codespell.
 

@@ -2,11 +2,20 @@
 set -euo pipefail
 if [[ "$#" -gt 0 ]]; then
   echo 'Usage: Tools/sign.sh'
-  echo 'Sign the staged app. CROSSING_VERIFY_PACKAGE=1 also compares the signed copies.'
+  echo 'Sign the approved Stage and compare the signed copies.'
   [[ "$#" == 1 && ( "$1" == -h || "$1" == --help ) ]] && exit 0
   exit 2
 fi
 cd "$(dirname "$0")/.."
+# Refuse before copying or signing, even on standalone invocation.
+./Tools/python.sh -B - <<'PY'
+from pathlib import Path
+import sys
+root = Path.cwd().parent
+sys.path.insert(0, str(root/".agents/skills/crossing-release/scripts"))
+import release
+release.check_unsigned_stage(root)
+PY
 # Code sign away from the File Provider folder. Finder can otherwise add
 # metadata between the native framework and outer application signatures.
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/crossing-sign.XXXXXXXX")"
@@ -25,8 +34,6 @@ codesign --force --sign - "$app"
 codesign --verify --strict --deep "$app"
 ditto --noextattr --norsrc "$app" "Builds/Stage/The Crossing.app"
 codesign --verify --deep "Builds/Stage/The Crossing.app"
-if [[ "${CROSSING_VERIFY_PACKAGE:-0}" == 1 ]]; then
-  ./Tools/python.sh ../.agents/skills/crossing-release/scripts/release.py signed "$(cd .. && pwd -P)" "$(cd "$scratch" && pwd -P)"
-fi
+./Tools/python.sh ../.agents/skills/crossing-release/scripts/release.py signed "$(cd .. && pwd -P)" "$(cd "$scratch" && pwd -P)"
 file "$app/Contents/MacOS/The Crossing"
 grep -E 'Crossing built|error CS|Shader error' Logs/build.log

@@ -1,17 +1,23 @@
 """Python-side checks only. The Metal readback remains a separate qualification."""
 import gzip
+import io
 import json
+import os
 from pathlib import Path
+import shutil
 import struct
 import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
+import uuid
 
 import heavy_motion as motion
 from vertex_channels import check_collections, collection_keys, heavy_joint
 from lod import Catalogue
+import workspace as ws
+import workspace_lifecycle as life
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'Atlas/motion'))
 import heavy_bounds
@@ -147,26 +153,217 @@ class HeavyMotionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     list(motion.captured(self.trace))
 
-    def test_staging_checks_capture_identity(self):
-        project = self.root/'Crossing'
-        editor = project/'Assets/Editor'
-        editor.mkdir(parents=True)
-        (project/'ProjectSettings').mkdir()
-        archive = self.root/'archive'
-        def run(action):
-            with patch.object(sys,'argv',['heavy_motion.py',action,str(project),str(archive),
-                                         '--capture',str(self.trace)]):
-                motion.main()
-        run('stage')
-        rows = json.loads((editor/'AtlasMotion.json').read_text())['samples']
-        self.assertEqual(sum(r['captured'] for r in rows), 1)
-        self.trace.write_text(TRACE.replace('serial=7', 'serial=8'))
-        with self.assertRaisesRegex(ValueError,'Probe changed'):
-            run('collect')
+
+class HeavyProbeTests(unittest.TestCase):
+    """Check the writer at its CLI boundary without running Unity or touching real leases."""
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.base/'registry')))
+        rights = self.base/'synthetic-rights'
+        rights.mkdir(mode=0o700)
+        self.enterContext(patch.object(ws.source_rights, 'PRIVATE', rights))
+        self.trace = self.base/'sample.log'
         self.trace.write_text(TRACE)
-        run('collect')
-        self.assertFalse(list(editor.iterdir()))
-        self.assertEqual(len(list(archive.iterdir())), 3)
+        self.prepare('alternate workspace', 'probe')
+
+    def prepare(self, name, archive):
+        self.copy = self.base/name
+        self.copy.mkdir(mode=0o700)
+        self.project = self.copy/'Crossing'
+        self.archive = self.base/archive
+        self.editor = self.project/'Assets/Editor'
+        self.owner = uuid.uuid4().hex
+        for key in (*motion.INPUTS, 'Crossing/Assets/Editor/DeckLightTest.compute'):
+            asset = key.startswith('Crossing/Assets/') and not key.endswith('.meta')
+            for suffix in ('', '.meta') if asset else ('',):
+                dest = self.copy/(key+suffix)
+                dest.parent.mkdir(exist_ok=True, parents=True)
+                shutil.copyfile(motion.root/(key+suffix), dest)
+        self.seal()
+
+    def seal(self):
+        # Only registration is synthetic. Use the real source lease, pin,
+        # lifetime checks and input verification on this minimal private copy.
+        registry = life.home()
+        stat = self.copy.stat()
+        identity = dict(version=1, path=str(self.copy), owner=self.owner, revision='a'*40,
+                        device=stat.st_dev, inode=stat.st_ino)
+        token = uuid.uuid4().hex
+        (registry/'gate').touch(mode=0o600)
+        pin = registry/(token+'.pin')
+        pin.touch(mode=0o600)
+        seal = dict(identity, files=ws.files(self.copy), executables=[], privateSources=ws.source_rights.inventory_id(),
+                    lifecycle=dict(home=str(registry), id=token))
+        (self.copy/ws.SEAL).write_text(json.dumps(seal))
+        life._save(registry, dict(identity, id=token, seal=ws.sha(self.copy/ws.SEAL),
+                                 pin=[pin.stat().st_dev, pin.stat().st_ino],
+                                 status='ready', retention='held', reserve=0, consumers={}))
+        with ws.mutation(self.copy, self.owner) as actual:
+            ws.verify(self.copy, actual)
+
+    def invoke(self, action, *, project=None, archive=None, owner=True, trace=True):
+        args = [action, str(project or self.project), str(archive or self.archive)]
+        if owner:
+            args += ['--owner', self.owner if owner is True else owner]
+        if trace:
+            args += ['--capture', str(self.trace)]
+        motion.main(args)
+
+    def snapshot(self):
+        return {p.relative_to(self.base):(p.lstat().st_ino, p.lstat().st_mtime_ns,
+                                         p.readlink() if p.is_symlink() else ws.sha(p) if p.is_file() else None)
+                for p in (self.base, *self.base.rglob('*'))}
+
+    def refuse(self, action='stage', error=ValueError, **kwargs):
+        before = self.snapshot()
+        with self.assertRaises(error), patch.object(sys, 'stderr', io.StringIO()):
+            self.invoke(action, **kwargs)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_production_driver_round_trip(self):
+        for trace in (False, True):
+            self.archive = self.base/('captured' if trace else 'synthetic')
+            self.invoke('stage', trace=trace)
+            payload = {p.name:p.read_bytes() for p in self.editor.glob('AtlasMotion.*')}
+            self.assertEqual(set(payload), {'AtlasMotion.'+ext+meta
+                             for ext in ('cs', 'compute', 'json') for meta in ('', '.meta')})
+            self.assertIn(b'WalkerFactory.HeavyPaint(fs)', payload['AtlasMotion.cs'])
+            self.assertIn(b'#include "Assets/Walkers/Resources/WalkerPose.hlsl"', payload['AtlasMotion.compute'])
+            rows = json.loads(payload['AtlasMotion.json'])['samples']
+            self.assertEqual(sum(len(r['points']) for r in rows), 3120 + 120*trace)
+            self.assertEqual(sum(r['captured'] for r in rows), int(trace))
+            self.refuse(trace=trace)
+            self.invoke('collect', trace=trace)
+            self.assertEqual(payload, {p.name:p.read_bytes() for p in self.archive.iterdir()})
+            self.assertFalse(list(self.editor.glob('AtlasMotion.*')))
+            with ws.lease(self.copy, self.owner) as seal:
+                ws.verify(self.copy, seal)
+            self.refuse('collect', trace=trace)
+
+    def test_owner_and_exclusive_registration(self):
+        self.refuse(owner=False, error=SystemExit)
+        self.refuse(owner='wrong')
+        with ws.lease(self.copy, None, read_only=True):
+            self.refuse(error=BlockingIOError)
+        with life.exclusive_mutation(self.copy, json.loads((self.copy/ws.SEAL).read_bytes())):
+            self.refuse(error=BlockingIOError)
+        lock = self.project/'Temp/UnityLockfile'
+        lock.parent.mkdir()
+        lock.touch()
+        self.refuse()
+        lock.unlink()
+        (self.copy/ws.SEAL).rename(self.base/'seal')
+        self.refuse(error=FileNotFoundError)
+        (self.base/'seal').rename(self.copy/ws.SEAL)
+        life._record(life.home(), self.copy).rename(self.base/'registration')
+        self.refuse()
+
+    def test_preimage_checks_even_an_independently_sealed_foreign_rig(self):
+        shader = self.project/'Assets/Walkers/Resources/WalkerPose.hlsl'
+        original = shader.read_bytes()
+        shader.write_bytes(original+b'// new input')
+        self.refuse()
+        with self.assertRaisesRegex(ValueError, 'Wrong reviewed product revision'):
+            self.seal()
+        shader.write_bytes(original)
+        # A separately approved source generation still cannot supply rig
+        # code that differs from the consuming probe's own inputs.
+        factory = self.project/'Assets/Walkers/WalkerFactory.cs'
+        factory.write_bytes(factory.read_bytes()+b'// new input')
+        self.seal()
+        self.refuse()
+
+    def test_no_external_writer_or_partial_stage(self):
+        link = self.base/'alias'
+        link.symlink_to(self.copy, target_is_directory=True)
+        self.refuse(project=link/'Crossing')
+        self.refuse(archive=self.editor/'out')
+        elsewhere = self.base/'elsewhere'
+        elsewhere.mkdir()
+        self.refuse(archive=elsewhere/'out')
+        self.archive.symlink_to(elsewhere/'absent')
+        self.refuse()
+        self.archive.unlink()
+        last = self.editor/'AtlasMotion.json.meta'
+        last.symlink_to(elsewhere/'absent')
+        self.refuse()
+        last.unlink()
+        self.editor.rename(elsewhere/'editor')
+        self.editor.symlink_to(elsewhere/'editor', target_is_directory=True)
+        self.refuse()
+
+    def test_collect_rechecks_before_moving_anything(self):
+        self.invoke('stage')
+        self.refuse('collect', owner='other')
+        self.refuse('collect', archive=self.base/'different')
+        for content in (TRACE+'unrelated log line\n', TRACE.replace('serial=7', 'serial=8')):
+            self.trace.write_text(content)
+            self.refuse('collect')
+        self.trace.write_text(TRACE)
+        sidecar = self.editor/'AtlasMotion.json.meta'
+        original = sidecar.read_bytes()
+        sidecar.write_bytes(original+b'changed')
+        self.refuse('collect')
+        sidecar.rename(self.base/'sidecar')
+        sidecar.symlink_to(self.base/'sidecar')
+        self.refuse('collect')
+        sidecar.unlink()
+        sidecar.write_bytes(original)
+        self.invoke('collect')
+
+    def test_changed_source_and_linked_trace(self):
+        self.trace.write_text('invalid capture')
+        self.refuse()
+        self.trace.write_text(TRACE)
+        self.trace.rename(self.base/'original')
+        self.trace.symlink_to(self.base/'original')
+        self.refuse()
+        self.trace = self.base/'original'
+        self.invoke('stage')
+        (self.editor/'DeckLightTest.compute').write_text('changed')
+        self.refuse('collect')
+
+    def test_trace_changed_during_probe_preparation(self):
+        original = motion.samples
+        def changed(path):
+            yield from original(path)
+            path.write_text(TRACE+'added during preparation\n')
+        with patch.object(motion, 'samples', changed), self.assertRaisesRegex(ValueError, 'Input changed'):
+            self.invoke('stage')
+        self.assertFalse(self.archive.exists())
+        self.assertFalse(list(self.editor.glob('AtlasMotion.*')))
+        with ws.lease(self.copy, self.owner) as seal:
+            ws.verify(self.copy, seal)
+
+    def test_interrupted_collection_requires_fresh_owned_reconstruction(self):
+        self.invoke('stage')
+        original = {p.name:p.read_bytes() for p in self.editor.glob('AtlasMotion.*')}
+        # Preserve a partial result after the first file has left the Editor.
+        rename = Path.rename
+        def interrupt(path, target):
+            if path.name == 'AtlasMotion.cs.meta':
+                raise InterruptedError('Interrupted after driver')
+            return rename(path, target)
+        with patch.object(Path, 'rename', interrupt), self.assertRaises(InterruptedError):
+            self.invoke('collect')
+        self.assertEqual((self.archive/'AtlasMotion.cs').read_bytes(), original['AtlasMotion.cs'])
+        self.refuse('collect')
+        self.refuse(archive=self.base/'other')
+        previous = self.snapshot()
+        self.prepare('retry', 'retried')
+        self.invoke('stage')
+        self.invoke('collect')
+        for name, data in original.items():
+            rebuilt = (self.archive/name).read_bytes()
+            if name == 'AtlasMotion.json':
+                self.assertNotEqual(json.loads(data)['sourceSha256'], json.loads(rebuilt)['sourceSha256'])
+                self.assertEqual(json.loads(data)['samples'], json.loads(rebuilt)['samples'])
+            else:
+                self.assertEqual(data, rebuilt)
+        current = self.snapshot()
+        for path, identity in previous.items():
+            if path.parts and path.parts[0] in ('alternate workspace', 'probe'):
+                self.assertEqual(current[path], identity)
 
 
 if __name__=='__main__':

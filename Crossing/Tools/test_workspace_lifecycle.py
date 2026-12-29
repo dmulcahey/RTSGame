@@ -55,7 +55,10 @@ class Ownership(unittest.TestCase):
             file.write_text('sealed')
             file.chmod(0o700)
             return {self.key: ws.sha(file)}
-        with mock.patch.object(ws, 'git', return_value=b'a'*40), mock.patch.object(ws, 'export', export):
+        # This isolated one-file checkout has no game assets. Exercise the real
+        # product boundary separately with a missing inventory before cloning.
+        with mock.patch.object(ws, 'git', return_value=b'a'*40), mock.patch.object(ws, 'export', export), \
+                mock.patch.object(ws.source_rights, 'require_products', return_value=ws.source_rights.inventory_id()):
             return ws.create(path or self.dest, 'HEAD', retention=retention, **options)
 
     def state(self, path=None):
@@ -142,6 +145,41 @@ class Ownership(unittest.TestCase):
         self.now += 900
         self.maintenance.side_effect = None
         self.assertTrue(life.recover()['retired'])
+
+    def test_watch_review_binds_optional_prepared_scale_output(self):
+        self.create('held')
+        saved = self.directory/'saved'
+        saved.mkdir()
+        (saved/'source.json').write_bytes((self.dest/ws.SEAL).read_bytes())
+        marker = self.dest/ws.STAGED
+        marker.parent.mkdir()
+        marker.write_text('attached')
+        (saved/'staged.json').write_bytes(marker.read_bytes())
+        record = dict(source=ws.sha(saved/'source.json'), staged=ws.sha(marker), imports={})
+        review = lambda: ws.review_watch_changes(self.dest, saved, record)
+        self.assertEqual(review(), {ws.STAGED: record['staged']})
+        scale = 'AtlasInspection/scale-build.json'
+        prepared = self.dest/scale
+        prepared.write_text('prepared')
+        for wrong in (None, '0'*64):
+            if wrong is not None:
+                record['scaleBuild'] = wrong
+            with self.assertRaisesRegex(ValueError, 'scale preparation'):
+                review()
+        record['scaleBuild'] = ws.sha(prepared)
+        self.assertEqual(review(), {ws.STAGED:record['staged'], scale:ws.sha(prepared)})
+        prepared.write_text('replaced')
+        with self.assertRaisesRegex(ValueError, 'scale preparation'):
+            review()
+        prepared.unlink()
+        with self.assertRaisesRegex(ValueError, 'scale preparation'):
+            review()
+
+    def test_unreviewed_clone_refused_before_first_copy(self):
+        result = self.create('held')
+        with mock.patch.object(ws, 'copy_isolated') as copy, self.assertRaisesRegex(ValueError, 'project inventory'):
+            ws.clone_source(self.directory, 'a'*40, self.dest, result['owner'])
+        copy.assert_not_called()
 
     def test_source_and_reviewed_changes(self):
         result = self.create('held')
@@ -751,12 +789,36 @@ class Ownership(unittest.TestCase):
             (dest/self.key).write_text('private')
             self.assertEqual((self.dest/self.key).read_text(), 'sealed')
 
+    def test_missing_or_replaced_pin_cannot_admit_refresh_or_retire(self):
+        result = self.create('held')
+        item = self.state()
+        pin = self.root/(item['id']+'.pin')
+        original = self.directory/'original-pin'
+        pin.rename(original)
+        for replaced in (False, True):
+            if replaced:
+                pin.touch(mode=0o600)
+            for operation in (lambda: life.attach(self.dest, 'managed'),
+                              lambda: life._refresh(self.root, self.dest, item),
+                              lambda: life.retire(self.dest, result['owner'])):
+                with self.assertRaises((OSError, ValueError)):
+                    operation()
+                self.assertEqual(pin.exists(), replaced)
+                self.assertEqual(self.state(), item)
+                self.assertTrue(self.dest.is_dir())
+        pin.unlink()
+        original.rename(pin)
+        self.assertTrue(life.retire(self.dest, result['owner'])['archive']['verified'])
+
     def test_crash_during_creation_keeps_all_partial_inputs(self):
         stage = self.directory/'.sealing-interrupted'
         stage.mkdir(mode=0o700)
         (stage/'uncommitted').write_text('survivor')
         record = life._new(self.dest, 'b'*32, 'a'*40, stage.stat(), 'held', life._process())
         record.update(stage=str(stage), reserve=100)
+        pin = self.root/(record['id']+'.pin')
+        pin.touch(mode=0o600)
+        record['pin'] = [pin.stat().st_dev, pin.stat().st_ino]
         life._save(self.root, record)
         self.now += 60
         result = life.recover()

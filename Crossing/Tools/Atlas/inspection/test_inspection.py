@@ -6,8 +6,7 @@ import unittest
 
 from PIL import Image
 
-from stage import WATCH_SHADERS, glass, patch, stage, walker
-import hashlib
+from stage import WATCH_SHADERS, glass, patch, prepare_watch, walker
 from verify import inspect, matches
 from check_workers import check_view
 from mesh_policy import KITS
@@ -22,7 +21,7 @@ class Inspection(unittest.TestCase):
 
     def test_guard(self):
         for s in ['n', 'xx']:
-            with self.assertRaises(AssertionError):
+            with self.assertRaises(ValueError):
                 patch(s,'x','y')
 
     def test_light_channels(self):
@@ -45,26 +44,21 @@ class Inspection(unittest.TestCase):
             self.assertTrue(term in distant, term)
         for fn, anchor in [(glass,'guide += bounce *'), (glass,'_LightGuide * guide * density'),
                            (walker,'ambient * RidgeSkyFill(i.world,n)')]:
-            with self.subTest(anchor=anchor), self.assertRaises(AssertionError):
+            with self.subTest(anchor=anchor), self.assertRaises(ValueError):
                 fn(shaders[fn].replace(anchor, '0'))
 
-    def test_embed_refresh(self):
-        with tempfile.TemporaryDirectory(dir='/private/tmp') as root:
-            folder=Path(root)
-            dest=folder/'Crossing'
-            f=dest/'Assets/Client/AtlasInspection.cs'
-            f.parent.mkdir(parents=True)
-            f.write_text('first revision')
-            r=folder/'AtlasInspection'
-            r.mkdir()
-            (r/'staged.json').write_text(json.dumps({str(f.relative_to(dest)):hashlib.sha256(f.read_bytes()).hexdigest()}))
-            stage(dest,Path(__file__).with_name('benchmark.json'),refresh=True)
-            self.assertIn('guideTest',f.read_text())
+    def test_policy_and_preset_guard(self):
+        with tempfile.TemporaryDirectory() as root:
+            here=Path(__file__).resolve().parent
+            out=Path(root).resolve()/'instrument'
+            with self.assertRaises(ValueError):
+                prepare_watch(here.parents[2],out,embed=here/'benchmark.json')
+            self.assertFalse(out.exists())
+            prepare_watch(here.parents[2],out)
+            code=(out/'Crossing/Assets/Client/AtlasInspection.cs').read_text()
             for kit in KITS:
-                self.assertIn(json.dumps(kit),f.read_text())
-            f.write_text('unrelated change')
-            with self.assertRaises(AssertionError):stage(dest,refresh=True)
-            self.assertEqual(f.read_text(),'unrelated change')
+                self.assertIn(json.dumps(kit),code)
+            self.assertIn('const string Embedded = "";',code)
 
     def test_presets(self):
         for name in ['market','heavy','benchmark']:

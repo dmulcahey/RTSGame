@@ -13,6 +13,7 @@ import scale
 from scale import ROOT, SOURCE, require
 import watch
 import watch_stops as stops
+from Atlas.inspection.stage import attached_watch
 
 PROJECT = ROOT / 'Crossing'
 INSPECTION = ROOT / 'AtlasInspection'
@@ -52,33 +53,29 @@ def binaries():
             for p in sorted(app.rglob('*')) if p.is_file()}
 
 
-def prepare():
-    require(not SEAL.exists(), 'Use a fresh disposable checkout to prepare a new session.')
-    import toolchain
-    toolchain.resolve('editor', PROJECT)
-    # Check process access before writing the overlay. The Editor launcher
-    # checks again when this project reaches the front of the queue.
-    watch.isolation.preflight('editor')
-    if not INSPECTION.exists():
-        launch([sys.executable, '-B', stops.INSPECTION / 'stage.py', PROJECT, '--watch'])
-    overlays = read(INSPECTION / 'staged.json')
-    require('Assets/Client/WatchScale.cs' in overlays and
-            all((PROJECT / p).resolve().is_relative_to(PROJECT) and projections.digest(PROJECT / p) == h
-                for p, h in overlays.items()), 'Missing or stale scale overlay.')
-    before = inputs()
-    # A first Unity import creates metadata and generated resources. Keep the
-    # complete post-import tree and reject code or package changes across build.
-    started = monotonic()
-    launch([PROJECT / 'Tools/editor.sh', 'diagnostics'])
-    after = inputs()
-    require(all(after.get(k) == v for k, v in before.items()
-                if k.endswith(('.cs', '.py', '.json', '.shader', '.hlsl', '.prefab'))),
-            'Build inputs changed during preparation.')
-    seal = dict(source=after, player=binaries(), defines=['CROSSING_DIAGNOSTICS'],
-                buildSeconds=monotonic()-started, helper=None)
-    with SEAL.open('xb') as f:
-        f.write(stops.canonical(seal))
-    print(json.dumps(dict(build=projections.digest(SEAL), sourceRevision=after[str(SOURCE.relative_to(ROOT))])))
+def prepare(owner):
+    require(not os.path.lexists(SEAL), 'Use a fresh disposable checkout to prepare a new session.')
+    with attached_watch(PROJECT, owner) as fd:
+        import toolchain
+        toolchain.resolve('editor', PROJECT)
+        watch.isolation.preflight('editor')
+        before = inputs()
+        # A first Unity import creates metadata and generated resources. Keep the
+        # complete post-import tree and reject code or package changes across build.
+        started = monotonic()
+        launch([PROJECT / 'Tools/editor.sh', 'diagnostics'])
+        after = inputs()
+        require(all(after.get(k) == v for k, v in before.items()
+                    if k.endswith(('.cs', '.py', '.json', '.shader', '.hlsl', '.prefab'))),
+                'Build inputs changed during preparation.')
+        seal = dict(source=after, player=binaries(), defines=['CROSSING_DIAGNOSTICS'],
+                    buildSeconds=monotonic()-started, helper=None)
+        require(INSPECTION.resolve(strict=True) == INSPECTION
+                and os.path.samestat(os.fstat(fd),INSPECTION.lstat()), 'Changed staging directory')
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        with os.fdopen(os.open(SEAL.name, flags, 0o600, dir_fd=fd), 'wb') as f:
+            f.write(stops.canonical(seal))
+        print(json.dumps(dict(build=projections.digest(SEAL), sourceRevision=after[str(SOURCE.relative_to(ROOT))])))
 
 
 def check_build():
@@ -192,8 +189,9 @@ def run(args, path):
     scale.check(ROOT, doc)
     options = (args.replay, args.fixture, args.edits, args.output)
     if args.prepare:
-        require(not any((*options, args.revision, args.apply)), 'Use --prepare on its own.')
-        return prepare()
+        require(args.owner and not any((*options, args.revision, args.apply)), 'Use --prepare with --owner only.')
+        return prepare(args.owner)
+    require(args.owner is None, 'Use --owner only for --prepare.')
     require(all(options), 'Use --replay, --fixture, --edits and a fresh --output.')
     rev = scale.digest(original)
     require(args.revision == rev or args.revision is None and args.apply is None,

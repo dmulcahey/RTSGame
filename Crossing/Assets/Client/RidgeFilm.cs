@@ -400,7 +400,7 @@ namespace Crossing
             if (shoes!=null) shoes.localScale = new Vector3(strideScale/size.x,1,strideScale/size.z);
         }
 
-        // At the two double-support keys in ridge_film.py, the hub, probes
+        // At Lintel.blend frames 1 and 13 (double support), the hub, probes
         // and fixed bearings coincide. Only the four leg chains differ.
         // Classify those by their quadrant once, including the upper links
         // exported under gaze/ and fittings split across skin batches.

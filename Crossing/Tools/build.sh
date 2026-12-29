@@ -131,8 +131,7 @@ def build(seal):
             workspace.require(workspace.sha(workspace.input_path(project, "Builds/Host/CrossingServer")) == helper,
                               "Changed native helper before signing")
             with guard("stage.lock"), sign.open("xb") as stream:
-                isolation.command(["./Tools/sign.sh"], env=dict(os.environ, CROSSING_VERIFY_PACKAGE="1"),
-                                  stdout=stream, check=True)
+                isolation.command(["./Tools/sign.sh"], stdout=stream, check=True)
         print(sign.read_text(), end="", flush=True)
         print(f"Stage signed in {time.monotonic()-started:.1f}s", flush=True)
         smoke = [*python, "Tools/stage_smoke.py", "--build-log", sign]

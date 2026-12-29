@@ -12,7 +12,7 @@ import numpy as np
 import lod_views as views
 import lod
 import watch_stops as stops
-from stage import stage
+from stage import prepare_watch
 from Atlas.inspection import stop_geometry as geometry
 
 
@@ -429,17 +429,9 @@ class Views(unittest.TestCase):
     def test_pinned_watch_overlay(self):
         here = Path(__file__).resolve().parent
         with tempfile.TemporaryDirectory(dir='/private/tmp') as scratch:
-            project = Path(scratch)/'Crossing'
-            (project/'Assets/Core').mkdir(parents=True)
-            for name in ('Client/RidgeCompany.cs','Client/RidgeRoles.cs','Client/RidgeCollectors.cs',
-                         'Valley/Resources/Valley/ValleySurface.shader','Valley/Resources/Valley/RidgeGlass.shader',
-                         'Walkers/Resources/WalkerSurface.hlsl'):
-                target = project/'Assets'/name
-                target.parent.mkdir(exist_ok=True,parents=True)
-                target.write_bytes((here.parents[2]/'Assets'/name).read_bytes())
-            with self.assertRaises(ValueError):
-                stage(project,lod=True)
-            stage(project,watch=True,lod=True)
+            instrument = Path(scratch)/'prepared'
+            prepare_watch(here.parents[2], instrument, lod=True)
+            project = instrument/'Crossing'
             code = (project/'Assets/Client/RidgeCompany.cs').read_text()
             self.assertIn('WatchLod.Submitted',code)
             self.assertIn('var chassis = rows.Current[index].Body;',code)

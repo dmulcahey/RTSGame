@@ -45,7 +45,8 @@ class Fixture(unittest.TestCase):
         return path
 
     def build(self, *layers):
-        with mock.patch.object(ws, 'git', return_value=self.rev.encode()), mock.patch.object(ws, 'export', self.export):
+        with mock.patch.object(ws, 'git', return_value=self.rev.encode()), mock.patch.object(ws, 'export', self.export), \
+                mock.patch.object(ws.source_rights, 'require_products', return_value=ws.source_rights.inventory_id()):
             return ws.create(self.dest, self.rev, layers)
 
     def test_only_project_guides_may_join_the_source_roots(self):
@@ -269,6 +270,8 @@ class Fixture(unittest.TestCase):
         if not watch:
             self.marker.parent.mkdir()
             self.marker.write_text(json.dumps({'Assets/X.cs':self.h}))
+            with ws.mutation(self.donor, old['owner']) as source:
+                life.register_watch(self.donor, source, ws.sha(self.marker))
         self.proof = dict(source=ws.sha(self.donor/ws.SEAL), imports={self.setting:ws.sha(setting)},
                           log=ws.sha(self.log), staged=ws.sha(self.marker))
         self.library = self.donor/'Crossing/Library'
@@ -888,6 +891,19 @@ namespace Crossing.Editor
         changed.write_bytes((ws.ROOT/edit).read_bytes()+b'\n// candidate\n')
         patch = self.overlay('patch', [(edit,ws.sha(ws.ROOT/edit),changed)])
         old = prepare_watch(ws.ROOT/'Crossing',self.root/'old')
+        if edit.endswith('.hlsl'):
+            # Independent synthetic approval for the edited fixture and its instrumented form.
+            # Production authority never includes these two test-only revisions.
+            import hashlib
+            authority = ws.source_rights
+            identity, products, protected, instruments = authority._scope()
+            with self.assertRaisesRegex(ValueError, 'Wrong reviewed product revision'):
+                prepare_watch(ws.ROOT/'Crossing',self.root/'unreviewed',[patch])
+            self.assertFalse((self.root/'unreviewed').exists())
+            inspected = (old.parent/edit).read_bytes()+b'\n// candidate\n'
+            instruments[edit].extend((ws.sha(changed), hashlib.sha256(inspected).hexdigest()))
+            self.enterContext(mock.patch.object(authority, '_scope',
+                return_value=(identity, products, protected, instruments)))
         new = prepare_watch(ws.ROOT/'Crossing',self.root/'new-watch',[patch])
         self.prepare_warm(watch=((base,old),(base,patch,new)))
         return new.parent
@@ -1092,6 +1108,16 @@ namespace Crossing.Editor
             ws.main(self.cmd)
         self.assertFalse(self.target.exists())
 
+    def test_warm_requires_attachment_even_with_matching_marker(self):
+        self.prepare_warm()
+        root = life.home()
+        record = life._load(life._record(root, self.donor))
+        record.pop('watch')
+        life._save(root, record)
+        with self.assertRaisesRegex(ValueError, 'verified Watch attachment'):
+            ws.main(self.cmd)
+        self.assertFalse(self.target.exists())
+
     def test_warm_staging_and_datastore_lock(self):
         self.prepare_warm()
         with (self.library/'DataStore/uds.lock').open('rb') as lock:
@@ -1258,7 +1284,8 @@ class Isolation(unittest.TestCase):
             (stage/'Crossing/fixture').write_text('original')
             return ws.files(stage)
         dest = folder/'disposable'
-        with mock.patch.object(ws, 'git', return_value=b'a'*40), mock.patch.object(ws, 'export', export):
+        with mock.patch.object(ws, 'git', return_value=b'a'*40), mock.patch.object(ws, 'export', export), \
+                mock.patch.object(ws.source_rights, 'require_products', return_value=ws.source_rights.inventory_id()):
             ws.create(dest, 'HEAD', retention='disposable')
         with isolation.slot('light', project=dest/'Crossing'):
             self.assertTrue(dest.is_dir())

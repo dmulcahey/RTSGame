@@ -4,7 +4,7 @@ Use a private recording of current production gameplay. For a failure, keep the 
 
 ## Run a first case
 
-Run the generated match exercise in one Bash session. Skip the [optional private capture recipes](#investigate-a-captured-position). Run the remaining shell blocks in order from `Crossing` in a [disposable workspace](../Tools/dependencies/README.md#use-a-disposable-workspace), or use `Tools/check.sh targeted scenario-examples` to execute the generated match exercise. For an existing failure go directly to [investigation](#investigate-a-failed-run). For mixed checks or a previous inventory, use [project checks](../README.md#project-checks).
+These seven generated-match examples document an ordered exercise. Keep them as reference while the dispatcher blocks `scenario-examples`. Do not extract or execute commands from this document. Choose an independently reviewed suite through [project checks](../README.md#project-checks) or use the [investigation guide](#investigate-a-failed-run) for an existing failure.
 
 The launcher builds the .NET 11 checks and resolves arguments from the caller's directory. Use a new owner-only, physical folder outside the checkout. Recordings can expose every participant’s private information. Never distribute them through a live connection or place them in a player library. Never modify a player save or an original recording.
 
@@ -128,7 +128,7 @@ Only `suite RIDGE_FOCUS` selects the abbreviated network coverage on a fresh run
 
 Run `Tools/scenario.sh suite REPORT_DEMAND` to exercise a slow private reader, cancellation and loss of shared command. A late acknowledgment for the revoked view must leave the writer without a baseline. The next authorized view starts with a full report. The test also assigns a fresh connection to the same seat after restoring the recording. It does not exercise a public reconnect flow. The suite includes staged controls and checks queue and write durations internally in local `Stopwatch` ticks. The reported history and row copy counts measure logical bytes and cannot establish allocation size.
 
-The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Choose a new output directory that does not yet exist. Run these examples in the same shell as the first case.
+The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Choose a new output directory that does not yet exist. These examples depend on shell state from the first case. [Keep them as reference](#run-a-first-case) until the ordered workflow is verified.
 
 ```sh
 Tools/scenario.sh list --json >"$cases/selectors.json"

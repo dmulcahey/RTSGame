@@ -1,9 +1,8 @@
-"""Export the actual articulated Ridge cast from the film builders.
+"""Frozen transfer source. Use the standalone game masters for April and Lintel."""
 
-Blender --background --factory-startup --python-exit-code 1 --python Crossing/Tools/ridge_film.py
-Writes RFM1 in Unity metres. Bake rigid chain poses and absolute folding shapes
-instead of trying to evaluate Blender driver expressions at game runtime.
-"""
+# Do not import the stopped production tree, even through a helper import.
+raise SystemExit("Use Tools/KitTransfer/Blender/Leads/leads.py with an owned output folder")
+
 import io
 from math import cos, pi, sin, tau
 from pathlib import Path

@@ -64,13 +64,15 @@ def _private(path, *, directory=False):
     return info
 
 
-def home():
+def home(*, create=True):
     parent = Path(pwd.getpwuid(os.getuid()).pw_dir)/'Library/Developer/Crossing'
     root = Path(os.environ.get('CROSSING_WORKSPACE_HOME', parent/'Workspaces'))
     require(root.is_absolute() and root.resolve() == root, 'Use a direct private CROSSING_WORKSPACE_HOME')
     require(not any(os.path.lexists(p/ws.SEAL) for p in (root, *root.parents)),
             'Lifecycle store inside a workspace')
-    root.mkdir(exist_ok=True, mode=0o700)
+    if create:
+        root.mkdir(exist_ok=True, mode=0o700)
+    require(root.is_dir(), "Missing workspace registry")
     _private(root, directory=True)
     return root
 
@@ -109,9 +111,9 @@ def _atomic(path, data):
             tmp.unlink(missing_ok=True)
 
 
-def _lock(path, mode, *, downgrade=False, create=True):
+def _lock(path, mode, *, downgrade=False, create=True, fresh=False):
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
-    fd = os.open(path, flags | (os.O_CREAT if create else 0), 0o600)
+    fd = os.open(path, flags | (os.O_CREAT if create else 0) | (os.O_EXCL if fresh else 0), 0o600)
     try:
         info = _private(path)
         try:
@@ -131,8 +133,29 @@ def _lock(path, mode, *, downgrade=False, create=True):
         raise
 
 
-def _gate(root):
-    return _lock(root/'gate', fcntl.LOCK_EX)
+def _require_pin(root, item, opened=None):
+    info = _private(root/(item['id']+'.pin'))
+    require(item.get('pin') == [info.st_dev, info.st_ino] and
+            (opened is None or os.path.samestat(info, os.fstat(opened.fileno()))),
+            'Missing or replaced registration pin')
+
+
+def _pin(root, item, mode, *, downgrade=False):
+    # Creation exclusively owns the one lock file for this registration. A
+    # replacement at the same name cannot arbitrate against existing handles.
+    handle = _lock(root/(item['id']+'.pin'), mode | fcntl.LOCK_NB, create=False, downgrade=downgrade)
+    try:
+        _require_pin(root, item, handle)
+        return handle
+    except BaseException:
+        handle.close()
+        raise
+
+
+def _gate(root, *, create=True):
+    if not create:
+        require((root/'gate').is_file(), 'Missing workspace gate')
+    return _lock(root/'gate', fcntl.LOCK_EX, create=create)
 
 
 def _key(dest):
@@ -297,7 +320,7 @@ class ReservationOverlap(ValueError):
                 try:
                     info = _private(path)
                     require(item['creator_pin'] == [info.st_dev, info.st_ino, item['creator']['pid']], self.reason)
-                    with _lock(path, fcntl.LOCK_SH | fcntl.LOCK_NB) as probe:
+                    with _pin(record.parent, item, fcntl.LOCK_SH) as probe:
                         require(os.path.samestat(info, os.fstat(probe.fileno())), self.reason)
                         try:
                             fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -446,7 +469,7 @@ def _vanished_scratch(root, item, boot):
                 or type(item['device']) is not int or item['device'] <= 0):
             return False
         changed = item['device'] != current.st_dev
-        with _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB, create=False) as pin:
+        with _pin(root, item, fcntl.LOCK_EX) as pin:
             if not _absent(_journal(root, item)) or not _scratch_owners_gone(
                     item, boot, require_previous=changed or grouped):
                 return False
@@ -525,16 +548,15 @@ def _new(dest, owner, revision, info, retention, creator):
 
 @contextmanager
 def _creator_pin(root, item):
-    # Sandboxed captures may have no process epoch. Bind their lifetime to
-    # the same per-generation pin used by consumers and retirement.
+    # A registration creates the pin even with process telemetry. Readers
+    # must never create a replacement lock for a missing generation.
     creator = item['creator']
-    if creator['boot'] and creator['start']:
-        yield
-        return
     path = root/(item['id']+'.pin')
-    with _lock(path, fcntl.LOCK_SH | fcntl.LOCK_NB) as pin:
+    with _lock(path, fcntl.LOCK_SH | fcntl.LOCK_NB, fresh=True) as pin:
         info = os.fstat(pin.fileno())
-        item['creator_pin'] = [info.st_dev, info.st_ino, creator['pid']]
+        item['pin'] = [info.st_dev, info.st_ino]
+        if not creator['boot'] or not creator['start']:
+            item['creator_pin'] = [info.st_dev, info.st_ino, creator['pid']]
         try:
             yield
         finally:
@@ -608,6 +630,7 @@ def publish(stage, dest, item, seal, overlays):
     allocated = sum((stage/key).stat().st_blocks*512 for key in seal['files'])
     with _gate(root):
         require(_load(_record(root, dest))['id'] == item['id'], 'Lost creation reservation')
+        _require_pin(root, item)
         item.pop('creator_pin', None)
         item.update(seal=ws.sha(stage/ws.SEAL), overlays=overlays, status='ready',
                     last_activity=time.time(), reserve=0, allocated=allocated)
@@ -695,13 +718,13 @@ def _registration(root, seal):
 
 def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
     seal = json.loads(ws.input_path(dest, ws.SEAL).read_bytes(), object_pairs_hook=unique)
-    root = home()
+    root = home(create=False)
     identity = _registration(root, seal)
     require(isinstance(workload, str) and workload, 'Missing workload identity')
     estimate = 0 if estimate_bytes is None else estimate_bytes or policy(root).get(workload+'_bytes', 0)
     key = uuid.uuid4().hex
     consumer = dict(workload=workload, process=_process(), started=time.time(), bytes=estimate)
-    with _gate(root):
+    with _gate(root, create=False):
         item = _load(_record(root, dest))
         require(item['status'] in ('ready', 'active', 'completed', 'protected')
                 and item['id'] == identity, 'Workspace retirement in progress')
@@ -715,7 +738,7 @@ def _attach(dest, workload, estimate_bytes, *, single=False, pending=None):
             for creator in pending.creators:
                 pending._creating(creator)
         _budget(root, dest, estimate, requester=item if held else None, boot=consumer['process']['boot'])
-        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_SH | fcntl.LOCK_NB)
+        pin = _pin(root, item, fcntl.LOCK_SH)
         try:
             item['consumers'][key] = consumer
             item.update(status='active', last_activity=time.time(), retry=0)
@@ -761,6 +784,7 @@ def _release(token, result):
     try:
         with _gate(root):
             item = _load(_record(root, dest))
+            _require_pin(root, item, token.pin)
             consumer = item['consumers'].pop(token.key)
             require(consumer['process']['pid'] == os.getpid(), 'Another process owns the workspace reservation')
             item['workloads'] += 1
@@ -1086,6 +1110,7 @@ def _complete(root, dest, item, entries):
         require(_inventory(dest)[0] == entries, 'Workspace changed after archive verification')
         _quiescent(dest)
         _bind(dest, item)
+        _require_pin(root, item)
         archive._publish(dest, tomb)
     if os.path.lexists(tomb):
         info = _private(tomb, directory=True)
@@ -1093,13 +1118,15 @@ def _complete(root, dest, item, entries):
         remaining = _inventory(tomb)[0]
         require(all(entries.get(k) == v for k, v in remaining.items()), 'Unrecognized residual inputs')
         _quiescent(tomb)
+        _require_pin(root, item)
         _remove(tomb, item, entries)
     item.update(status='retired', recovery='verified', free_after=shutil.disk_usage(dest.parent).free,
                 removed=str(dest), last_activity=time.time(), consumers={}, reserve=0)
     with _gate(root):
+        _require_pin(root, item)
         _save(root, item)
         _journal(root, item).unlink(missing_ok=True)
-        (root/(item['id']+'.pin')).unlink(missing_ok=True)
+        (root/(item['id']+'.pin')).unlink()
     return dict(removed=str(dest), archive=item['archive'], allocated_bytes=item['allocated'],
                 free_before=item['free_before'], free_after=item['free_after'])
 
@@ -1162,7 +1189,7 @@ def retire(dest, owner, *, approved=None, _automatic=False):
             require(item.get('staging') or item['retention'] == 'disposable' or
                     (item['retention'] == 'warm' and item['status'] == 'completed'),
                     'Held workspace')
-        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pin = _pin(root, item, fcntl.LOCK_EX)
     with pin:
         missing = not os.path.lexists(dest)
         tomb = _tomb(dest, item)
@@ -1200,7 +1227,7 @@ def _refresh(root, dest, item):
         # share with new readers. Convert under the gate so retirement cannot
         # enter during conversion. Any reader changes the snapshot checked below.
         scan = item['retention'] == 'held' and item['status'] == 'completed' and not item['consumers']
-        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB, downgrade=scan)
+        pin = _pin(root, item, fcntl.LOCK_EX, downgrade=scan)
     with pin, _maintenance(dest):
         _bind(dest, item)
         if item['consumers']:
@@ -1258,13 +1285,57 @@ def recover(parent=None):
     return result
 
 
+def _watch_registration(root, dest, seal, digest):
+    item = _load(_record(root, dest))
+    require(item['id'] == _registration(root, seal) and item['owner'] == seal.get('owner')
+            and item['status'] in ('active', 'ready', 'completed'), 'Unverified Watch workspace')
+    _bind(dest, item)
+    _require_pin(root, item)
+    require(ws.is_digest(digest) and ws.sha(ws.input_path(dest, ws.STAGED)) == digest,
+            'Changed staging receipt')
+    return item
+
+
+def register_watch(dest, seal, digest):
+    """Called by the composer under the exclusive source and mutation leases."""
+    root = home(create=False)
+    with _gate(root, create=False):
+        item = _watch_registration(root, dest, seal, digest)
+        require('watch' not in item and not item['consumers'] and item['status'] != 'active',
+                'Workspace already attached or in use')
+        item['watch'] = digest
+        _save(root, item)
+
+
+def check_watch_attachment(dest, seal, digest):
+    """Check an already exclusive donor without trying to lock it twice."""
+    root = home(create=False)
+    with _gate(root, create=False):
+        item = _watch_registration(root, dest, seal, digest)
+        require(item.get('watch') == digest, 'No verified Watch attachment')
+
+
+@contextmanager
+def watch_reader(dest, seal, digest):
+    """Keep the registration alive through the last preparation read."""
+    root = home(create=False)
+    with _gate(root, create=False):
+        item = _watch_registration(root, dest, seal, digest)
+        require(item.get('watch') == digest, 'No verified Watch attachment')
+        pin = _pin(root, item, fcntl.LOCK_SH)
+    with pin:
+        yield
+
+
 def check_seal(dest, seal):
-    root = home()
-    with _gate(root):
+    root = home(create=False)
+    with _gate(root, create=False):
         item = _load(_record(root, dest))
-        require(item['id'] == _registration(root, seal) and item['status'] in ('active', 'ready', 'completed'),
+        require(item['id'] == _registration(root, seal) and item['owner'] == seal.get('owner')
+                and item['status'] in ('active', 'ready', 'completed'),
                 'Unverified clone donor')
         _bind(dest, item)
+        _require_pin(root, item)
 
 
 @contextmanager
@@ -1274,8 +1345,8 @@ def exclusive_mutation(dest, seal):
     Take it under the registration gate so admission cannot race the check.
     Other projects can proceed during the potentially long copy or reset.
     """
-    root = home()
-    with _gate(root):
+    root = home(create=False)
+    with _gate(root, create=False):
         try:
             item = _load(_record(root, dest))
         except FileNotFoundError as exc:
@@ -1286,7 +1357,7 @@ def exclusive_mutation(dest, seal):
         require(item['status'] in ('ready', 'completed') and not item['consumers']
                 and not item['reserve'] and not item.get('staging') and _absent(_journal(root, item)),
                 'Workspace not idle')
-        pin = _lock(root/(item['id']+'.pin'), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        pin = _pin(root, item, fcntl.LOCK_EX)
     with pin:
         yield
 

@@ -28,7 +28,7 @@ Build on supported ground with room for the foundation. A dock also needs a suit
 
 You can wall off a road, block a factory exit or strand a delivery. An accepted order may wait until you open access. Move blocking units, create another route or cancel the order if it is still eligible. If work has begun, an available worker can resume it by right-clicking the unfinished foundation.
 
-Standard settings allow 64 ground sites and 128 mobile units per side. Buildings, foundations and paid placements share the site allowance. Passengers and paid recruits count toward the mobile allowance. Use **Admin → Forces → Units per side** to choose 9–500 mobile units per side in this build. Lowering a limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock uses open water. Use **J** to inspect a paid job and its exit or to cancel while eligible.
+The [source profile](Rules/RidgeScale.json) starts with 2,000 mobile places per side. [Match settings](Assets/Core/RidgeConfig.cs) start with 64 ground sites. Buildings, foundations and paid placements share the site allowance. Passengers and paid recruits count toward the mobile allowance. Inspect **Admin → Forces → Units per side** in the build you are playing. Its available range depends on the active capacity profile, crew, site allowance and player count. These are admission limits. Sustained activity at a given population needs separate verification. Lowering a limit preserves existing commitments. Select a producer and right-click land or a deposit for a rally. A dock uses open water. Use **J** to inspect a paid job and its exit or to cancel while eligible.
 
 ### Field operations
 
@@ -236,7 +236,7 @@ Execution of the `integration` and `full` profiles, the official Stage suites an
 | Inspect all providers | `Tools/check.sh full --plan` includes native, diagnostic, Atlas and Blender checks. |
 | Plan checks for a change | `Tools/check.sh targeted --changed Crossing/Assets/Core/RidgeFormation.cs --plan` takes repository paths. Repeat `--changed` for every changed path. |
 | Select specific checks | `Tools/check.sh targeted BOARD_LIBRARY Tools/test_checks.py catalogue` mixes a suite, a Python module and a control. Use `cap:TAG` for a key in the plan's `capabilities`. Avoid overlapping selections. |
-| Check maintained examples | `Tools/check.sh targeted skill-shell` checks local links, Markdown headings and shell syntax across the source inventory. It leaves examples unexecuted. `Tools/check.sh targeted scenario-examples` executes the reviewed [scenario recipes](Tests/SCENARIOS.md) in one Bash session. |
+| Check maintained examples | `Tools/check.sh targeted skill-shell` checks local links, Markdown headings and shell syntax across the source inventory. It leaves examples unexecuted. The dispatcher blocks `scenario-examples` pending verification of the ordered [scenario recipes](Tests/SCENARIOS.md). Choose a reviewed suite for execution. |
 | Compile affected sources | `Tools/check.sh preflight --target checks` or `Tools/check.sh preflight --target diagnostic-client` with [matching references](Tools/dependencies/README.md#compile-before-an-engine-build). |
 | Repeat a failed case | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` with a sealed failed batch and fresh absolute directory. See [retry and comparison](Tests/SCENARIOS.md#run-a-verified-batch). |
 

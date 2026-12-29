@@ -107,7 +107,7 @@ test -s "$evidence/run/results.json"
 
 ### Retire an attached Watch copy
 
-Keep a verified warm donor until its final consumer releases it. For a [pre-sealed Watch overlay](../Watch.md#compare-a-sequence-of-settled-stops) with the marker attached, use this **instead of** plain removal. Work from the original Git root with the copy’s own setup variables. Set `watch_review` to **this copy’s** independently reviewed [import receipt](#check-overlays-and-reuse-verified-imports), separate from any donor used to seed it. Require the saved seal digest in `source`, the saved marker digest in `staged` and only reviewed import changes in `imports` (use `{}` for none). Never generate approvals from a scan of the current tree.
+Keep a verified warm donor until its final consumer releases it. For a [pre-sealed Watch overlay](../Watch.md#compare-a-sequence-of-settled-stops) with the marker attached, use this **instead of** plain removal. Work from the original Git root with the copy’s own setup variables. Set `watch_review` to **this copy’s** independently reviewed [import receipt](#check-overlays-and-reuse-verified-imports), separate from any donor used to seed it. Require the saved seal digest in `source`, the saved marker digest in `staged` and only reviewed import changes in `imports` (use `{}` for none). For a prepared scale session, also record the reviewed `build` digest from the saved preparation output as `scaleBuild`. Omit this field on an ordinary Watch copy. Never generate approvals from a scan of the current tree.
 
 ```sh
 set -eu
@@ -118,13 +118,9 @@ from pathlib import Path
 from Crossing.Tools import workspace as w
 copy, saved, review, output = map(Path, sys.argv[1:])
 record = json.loads(review.read_bytes(), object_pairs_hook=w.unique)
-imports = record["imports"]
-w.require(record["source"] == w.sha(saved/"source.json") == w.sha(w.input_path(copy, w.SEAL)) and
-          record["staged"] == w.sha(saved/"staged.json") and
-          imports.keys() <= w.IMPORT_WRITES and all(map(w.is_digest, imports.values())),
-          "Check the saved Watch and import evidence")
+approved = w.review_watch_changes(copy, saved, record)
 with output.open("x") as stream:
-    json.dump(imports | {w.STAGED: record["staged"]}, stream)
+    json.dump(approved, stream)
 PY
 "$py" "$ws" remove "$copy" --owner "$owner" --approve-inputs "$retirement/approved.json" > "$retirement/removed.json"
 ```

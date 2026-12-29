@@ -1,13 +1,20 @@
-"""Prepare sealed Watch inputs or install one-off diagnostics in a disposable project."""
-import sys
-from pathlib import Path
+"""Prepare diagnostic inputs outside the project. Attach only the receipt under a workspace lease."""
+from contextlib import ExitStack, contextmanager
 import hashlib
 import json
-import shutil
-import tempfile
+from math import isfinite
+import os
+from pathlib import Path
+import re
+import stat
+import sys
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1]))
+sys.path.insert(0, str(HERE.parent))
 from mesh_policy import KITS
+import workspace as ws
+from workspace import require
 
 # The same partials are type-checked alongside the client before a player build.
 # Preserve their Unity identities when creating a fresh sealed diagnostic project.
@@ -51,7 +58,7 @@ half4 AtlasDebug(float3 pigment, float3 meshNormal, float3 surfaceNormal, float 
 """
 
 def patch(s,old,new):
-    assert s.count(old)==1,(old,s.count(old))
+    require(s.count(old) == 1, f'Expected one diagnostic hook {old!r}, found {s.count(old)}')
     return s.replace(old,new)
 
 def before(s,key,extra):
@@ -148,13 +155,11 @@ def watch_paths(lod=False):
 def watch_lod(files, assets, templates):
     """Observe the diagnostic player's own draws without touching the production tree."""
     def hook(path, anchor, extra):
-        src = files.get(path) or path.read_text()
+        src = files[path]
         files[path] = patch(src, anchor, anchor+'\n#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+extra+'\n#endif')
 
     client = assets/'Client'
     overlay = assets/LOD_DRIVER
-    if overlay.exists() or overlay.is_symlink():
-        raise FileExistsError(overlay)
     files[overlay] = patch(templates[overlay.name],
         '        private static int actor;',
         '''        private static int actor;
@@ -253,174 +258,370 @@ def watch_lod(files, assets, templates):
          '                WatchLod.Submitted(draw, hull, serial, n);')
 
 
-def stage(p,embed=None,refresh=False,watch=False,lod=False,*,templates=None):
-    assert str(p).startswith('/private/tmp/') and p.name=='Crossing'
-    if lod and not watch:
-        raise ValueError('Use --lod with --watch in a new diagnostic project')
-    if watch and (refresh or embed or not __debug__):
-        raise ValueError('Watch uses a fresh disposable project and external presets')
-    overlay=p/'Assets/Client/AtlasInspection.cs'
-    receipt=p.parent/'AtlasInspection'
-    if templates is None:
-        names = watch_scripts(lod) if watch else (overlay.name,)
-        templates = {Path(k).name:Path(__file__).with_name(Path(k).name).read_text() for k in names}
-    code=templates[overlay.name]
-    code=patch(code,'RetiredKits = Array.Empty<string>();',
-               'RetiredKits = {'+', '.join(map(json.dumps,sorted(KITS)))+'};')
-    if embed:
-        plan=json.dumps(json.loads(embed.read_text()),separators=(',',':'))
-        code=patch(code,'const string Embedded = "";','const string Embedded = '+json.dumps(plan)+';')
-    if refresh:
-        info=json.loads((receipt/'staged.json').read_text())
-        key=str(overlay.relative_to(p))
-        assert overlay.resolve().is_relative_to(p)
-        assert hashlib.sha256(overlay.read_bytes()).hexdigest()==info[key]
-        overlay.write_text(code)
-        info[key]=hashlib.sha256(overlay.read_bytes()).hexdigest()
-        (receipt/'staged.json').write_text(json.dumps(info,indent=2))
-        return
-    paths = WATCH_SHADERS.copy()
-    if not watch: paths['Client/SpectatorProof.cs']=driver
-    files={p/'Assets'/path:op((p/'Assets'/path).read_text()) for path,op in paths.items()}
-    overlay=p/'Assets/Client/AtlasInspection.cs'
-    assert not overlay.exists()
-    files[overlay]=code
-    if watch:
-        for rel in WATCH_SOURCES:
-            dst=p/'Assets'/rel
-            if dst == overlay:
-                continue  # Already populated with the retired kit list.
-            if dst.exists() or dst.is_symlink():
-                raise FileExistsError(dst)
-            files[dst]=templates[dst.name]
-        if lod:
-            watch_lod(files, p/'Assets', templates)
-        if {str(path.relative_to(p)) for path in files} != watch_paths(lod):
-            raise ValueError('Unregistered Watch overlay change')
-        # Never include a probe in a regular client, even in the disposable copy.
-        for dst in files:
-            if dst.suffix=='.cs' and dst.name not in ('RidgeRoles.cs','RidgeCompany.cs','RidgeCollectors.cs'):
-                files[dst]='#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+files[dst]+'\n#endif\n'
-    receipt=p.parent/'AtlasInspection'
-    receipt.mkdir(exist_ok=False)
-    info={}
-    for f,src in files.items():
-        assert not f.is_symlink() and f.resolve().is_relative_to(p)
-        if f.exists():(receipt/f.name).write_bytes(f.read_bytes())
-        f.write_text(src)
-        info[str(f.relative_to(p))]=hashlib.sha256(f.read_bytes()).hexdigest()
-    (receipt/'staged.json').write_text(json.dumps(info,indent=2))
-    return receipt
+ASSETS = 'Crossing/Assets/'
+TOOLS = 'Crossing/Tools/Atlas/'
+DRIVER = 'Client/SpectatorProof.cs'
+# Archived private inputs. None is distributed with the game or reconstructed from anchors.
+PROOFS = frozenset({
+    '4508c0d863985af3b987c92989ff372daf7db1d00bb28a03d83afc19eb329411',  # Effects only
+    '0ca6e525fcf89ed00f25179f2d32eeacf9a7999debfb690ac827fd18cbf724fa',
+    '87645ebd563e98ba2ebc3641a5477bb32494cb5ae1e92d4228cf099ac7de72e7',
+})
+MODES = ('watch', 'inspection', 'effects', 'assembly', 'assembly-effects')
 
 
-def watch_inputs(lod):
-    tools = 'Crossing/Tools/Atlas/'
-    templates = {Path(k).name:tools+'inspection/'+Path(k).name for k in watch_scripts(lod)}
-    policy = (tools+'mesh_policy.py', tools+'retired-figures.json')
-    originals = ['Crossing/Assets/'+k for k in WATCH_SHADERS]
+def script_ids(mode, lod):
+    require(mode in MODES and type(lod) is bool and (not lod or mode == 'watch'),
+            'Choose one diagnostic mode. Only Watch can measure LOD')
+    if mode == 'watch':
+        return watch_scripts(lod)
+    scripts = {}
+    if mode != 'effects':
+        scripts['Client/AtlasInspection.cs'] = WATCH_SOURCES['Client/AtlasInspection.cs']
+    if mode.startswith('assembly'):
+        scripts['Client/AtlasDrawWitness.cs'] = WATCH_SOURCES['Client/AtlasDrawWitness.cs']
+        scripts['Client/AtlasAssembly.cs'] = 'ff50c2919aef4218b7d07e55903c9f13'
+    if mode.endswith('effects'):
+        scripts['Client/AtlasEffects.cs'] = '919fa246875d4a10a8ae9c588e948a67'
+    return scripts
+
+
+def watch_inputs(lod, mode='watch'):
+    templates = {}
+    for name in script_ids(mode, lod):
+        folder = 'effects' if name == 'Client/AtlasEffects.cs' else 'inspection'
+        templates[Path(name).name] = TOOLS + folder + '/' + Path(name).name
+    policy = (TOOLS+'mesh_policy.py', TOOLS+'retired-figures.json')
+    originals = [ASSETS+k for k in WATCH_SHADERS] if mode != 'effects' else []
+    if mode != 'watch':
+        originals.append(ASSETS+DRIVER)
     if lod:
-        originals.extend('Crossing/Assets/'+k for k in LOD_HOOKS if k != LOD_DRIVER)
-    return originals,templates,policy
+        originals.extend(ASSETS+k for k in LOD_HOOKS if k != LOD_DRIVER)
+    return originals, templates, policy
 
 
-def prepare_watch(project, output, overlays=(), *, lod=False):
-    """Read only the Watch inputs. Workspace creation checks all ordered layers."""
-    import workspace as ws
-    ws.require(project.name == 'Crossing' and project.is_dir() and not output.exists()
-               and not output.resolve().is_relative_to(project), 'Use a fresh private output outside Crossing')
-    originals,templates,policy = watch_inputs(lod)
-    sources = {k:ws.input_path(project.parent,k) for k in (*originals,*templates.values(),*policy)}
-    for layer in overlays:
-        rows = json.loads(ws.input_path(layer.parent,layer.name).read_bytes(), object_pairs_hook=ws.unique)
-        for key in sources.keys() & rows.keys():
-            row = rows[key]
-            path = ws.input_path(layer.parent,row['file'])
-            ws.require(ws.sha(path) == row['after'], f'Changed Watch input {key}')
-            sources[key] = path
-    inputs = {k:ws.sha(path) for k,path in sources.items()}
+def dependencies(mode):
+    if mode.endswith('effects'):
+        return {ASSETS+'Client/RidgeWake.cs', ASSETS+'Client/RidgeVessels.cs'}
+    return set()
+
+
+def _hash(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def _json(data):
+    return json.loads(data, object_pairs_hook=ws.unique)
+
+
+def _private(path):
+    s = path.lstat()
+    require(path.resolve(strict=True) == path and stat.S_ISDIR(s.st_mode)
+            and s.st_uid == os.getuid() and not s.st_mode & 0o077, f'Use a direct private directory {path}')
+    return s
+
+
+def _source(path):
+    require(path.is_absolute(), 'Use an absolute source path')
+    return ws.input_path(path.parent, path.name)
+
+
+def _read(path):
+    source = _source(path)
+    with os.fdopen(os.open(source, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and os.path.samestat(info, source.lstat()),
+                f'Linked or changed input {source}')
+        return stream.read()
+
+
+def _write_new(folder, files):
+    """Create exclusively beneath one verified directory descriptor. Never reopen a destination."""
+    identity = _private(folder.parent)
+    require(folder.resolve() == folder and not os.path.lexists(folder), f'Choose a fresh directory {folder}')
+    keys = [(Path(ws.relative(key)), data) for key, data in files.items()]
+    with ExitStack() as handles:
+        def directory(parent, name):
+            if parent is not None:
+                os.mkdir(name, mode=0o700, dir_fd=parent)
+            fd = os.open(name, os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+            handles.callback(os.close, fd)
+            return fd
+
+        parent = directory(None, folder.parent)
+        require(os.path.samestat(identity, os.fstat(parent)), 'Output parent changed')
+        dirs = {Path('.'): directory(parent, folder.name)}
+        for rel, data in keys:
+            for path in reversed(rel.parents):
+                if path not in dirs:
+                    dirs[path] = directory(dirs[path.parent], path.name)
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+            with os.fdopen(os.open(rel.name, flags, 0o600, dir_fd=dirs[rel.parent]), 'wb') as f:
+                f.write(data)
+
+
+def _preset(payload):
+    """An embedded preset must obey the same single-variable contract as AtlasInspection.Run."""
+    plan = _json(payload)
+    require(isinstance(plan, dict) and set(plan) == {'cases'} and isinstance(plan['cases'], list)
+            and plan['cases'], 'Expected inspection cases')
+    from watch_stops import channels, numbers
+    valid = channels()
+    seen = set()
+    for case in plan['cases']:
+        strings = {'view','name','channel','material','property','texture'}
+        require(isinstance(case, dict) and {'view','name','channel'} <= case.keys()
+                <= strings | {'sun','camera','environment','value'}
+                and all(isinstance(case.get(k,''), str) for k in strings),
+                'Invalid embedded inspection preset')
+        name, view = case['name'], case['view']
+        require(re.fullmatch('[A-Za-z0-9-]+', name) and view and (view, name) not in seen
+                and case['channel'] in valid, 'Invalid or repeated inspection case')
+        seen.add((view, name))
+        key, mat = case.get('property',''), case.get('material','')
+        sun, camera, env = case.get('sun',[]), case.get('camera',[]), case.get('environment',0)
+        value = case.get('value', 0)
+        require(type(value) in (float, int) and isfinite(value) and abs(value) < 3.4e38
+                and bool(key) == bool(mat) and (key or not case.get('texture'))
+                and type(env) is int and abs(env) <= 1
+                and isinstance(sun, list) and (not sun or numbers(sun, 2))
+                and isinstance(camera, list) and (not camera or numbers(camera, 7) and 0 < camera[-1] < 180)
+                and sum(map(bool, (key, sun, camera, env))) <= 1, 'Invalid inspection parameters')
+    return json.dumps(plan, separators=(',',':'), allow_nan=False)
+
+
+def _compose(mode, lod, sources, embed):
+    """Transform only declared bytes. All patches and configuration checks precede publication."""
+    originals, templates, policy = watch_inputs(lod, mode)
+    ids = script_ids(mode, lod)
     for key in policy:
-        ws.require(inputs[key] == ws.sha(ws.ROOT/key), 'Use the matching trusted Atlas policy')
-    code = {name:sources[key].read_text() for name,key in templates.items()}
-    with tempfile.TemporaryDirectory(dir='/private/tmp') as scratch:
-        root = Path(scratch)
-        (root/'Crossing/Assets/Core').mkdir(parents=True)
-        (root/'Crossing/Assets/Client').mkdir()
-        for key in originals:
-            (root/key).parent.mkdir(exist_ok=True,parents=True)
-            shutil.copyfile(sources[key],root/key)
-        receipt = stage(root/'Crossing',watch=True,lod=lod,templates=code)
-        ws.unchanged({path:inputs[key] for key,path in sources.items()})
-        changes = {}
-        for rel,digest in json.loads((receipt/'staged.json').read_bytes()).items():
-            key = 'Crossing/'+rel
-            changes[key] = dict(before=inputs.get(key),after=digest,file=key)
-            if key not in inputs:
-                guid = watch_scripts(lod)[rel.removeprefix('Assets/')]
-                meta = key+'.meta'
-                (root/meta).write_text(f'fileFormatVersion: 2\nguid: {guid}')
-                changes[meta] = dict(before=None,after=ws.sha(root/meta),file=meta)
-        for name, data in [('overlay.json',changes),('inputs.json',inputs)]:
-            (root/name).write_text(json.dumps(data,indent=2))
-        shutil.copytree(root,output)
+        require(sources[key] == _read(ws.ROOT/key), 'Use the matching trusted Atlas policy')
+    files = {Path(k.removeprefix(ASSETS)):sources[k].decode() for k in originals}
+    code = {name:sources[key].decode() for name,key in templates.items()}
+    if mode != 'effects':
+        for name, transform in WATCH_SHADERS.items():
+            files[Path(name)] = transform(files[Path(name)])
+        inspection = patch(code['AtlasInspection.cs'], 'RetiredKits = Array.Empty<string>();',
+                           'RetiredKits = {'+', '.join(map(json.dumps,sorted(KITS)))+'};')
+        if embed is not None:
+            inspection = patch(inspection, 'const string Embedded = "";',
+                               'const string Embedded = '+json.dumps(_preset(embed))+';')
+        code['AtlasInspection.cs'] = inspection
+    for name in ids:
+        if name != LOD_DRIVER:
+            files[Path(name)] = code[Path(name).name]
+    if mode == 'watch':
+        if lod:
+            watch_lod(files, Path('.'), code)
+        require({'Assets/'+str(p) for p in files} == watch_paths(lod), 'Unregistered Watch overlay change')
+        for name in ids:
+            p = Path(name)
+            files[p] = '#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR\n'+files[p]+'\n#endif\n'
+    else:
+        require(_hash(sources[ASSETS+DRIVER]) in PROOFS, 'Expected a pinned private SpectatorProof fixture')
+        proof = files[Path(DRIVER)]
+        if mode.endswith('effects'):
+            from Atlas.effects import stage as effects
+            proof = effects.extend(proof, patch)
+        if mode != 'effects':
+            proof = driver(proof)
+        if mode.startswith('assembly'):
+            from Atlas.inspection import harness
+            proof = harness.extend(proof, patch)
+        files[Path(DRIVER)] = proof
+    result = {ASSETS+str(k):v.encode() for k,v in files.items()}
+    for name, guid in ids.items():
+        result[ASSETS+name+'.meta'] = f'fileFormatVersion: 2\nguid: {guid}'.encode()
+    return result
+
+
+def _layers(root, overlays):
+    """Use the same ordered layer and export validation as workspace creation."""
+    if not overlays:
+        return {}, {}
+    keys = set()
+    observed = {}
+    for path in overlays:
+        data = _read(path)
+        observed[path] = _hash(data)
+        rows = _json(data)
+        require(isinstance(rows, dict) and rows, 'Expected an overlay object')
+        for key in rows:
+            ws.controlled(key)
+            keys.add(key)
+    # Unity requires both halves of an asset. Include unchanged mates in this projection.
+    for key in tuple(keys):
+        if key.startswith(ASSETS):
+            other = key.removesuffix('.meta') if key.endswith('.meta') else key+'.meta'
+            if not (root/other).is_dir():
+                keys.add(other)
+    paths = {k:ws.input_path(root,k) for k in keys}
+    initial = {k:ws.sha(path) for k,path in paths.items() if path.exists()}
+    steps, _, seen = ws.source_plan(overlays, (), initial)
+    ws.unchanged(observed)
+    return {k:path for k,path,_,_ in steps}, seen | {p:initial.get(k) for k,p in paths.items()}
+
+
+def _bundle(mode, lod, sources, embed):
+    originals, _, _ = watch_inputs(lod,mode)
+    generated = _compose(mode,lod,sources,embed)
+    inputs = {k:_hash(data) for k,data in sources.items()}
+    rows = {k:dict(before=inputs.get(k),after=_hash(data),file=k) for k,data in generated.items()}
+    staged = {k.removeprefix('Crossing/'):row['after'] for k,row in rows.items() if not k.endswith('.meta')}
+    generated.update({'AtlasInspection/'+Path(k).name:sources[k] for k in originals})
+    if embed is not None:
+        generated['AtlasInspection/embedded.json'] = embed
+    for name, doc in [('overlay.json',rows),('inputs.json',inputs),(ws.STAGED,staged)]:
+        generated[name] = json.dumps(doc,indent=2).encode()
+    return generated
+
+
+def prepare_watch(project, output, overlays=(), *, lod=False, mode='watch', embed=None):
+    """Read data from the invoking checkout and ordered layers. Never stage in a project."""
+    originals, templates, policy = watch_inputs(lod,mode)
+    require(embed is None or mode in ('inspection','assembly','assembly-effects'),
+            'Embedded presets require a historical inspection')
+    require(project == ws.ROOT/'Crossing' and project.resolve(strict=True) == project and project.is_dir(),
+            'Prepare from the source checkout using ordered candidate layers')
+    _private(output.parent)
+    require(not os.path.lexists(output) and output.resolve() == output and not output.is_relative_to(ws.ROOT)
+            and not any(os.path.lexists(p/ws.SEAL) or os.path.lexists(p/'.git') for p in output.parents),
+            'Use a fresh private output outside all workspaces and checkouts')
+    changed, observed = _layers(ws.ROOT, overlays)
+    for name in script_ids(mode,lod):
+        for key in (ASSETS+name, ASSETS+name+'.meta'):
+            require(key not in changed and not os.path.lexists(ws.input_path(ws.ROOT,key)), f'Occupied {key}')
+    paths = {k:changed.get(k, ws.ROOT/k) for k in (*originals,*templates.values(),*policy,*sorted(dependencies(mode)))}
+    require(all(paths.values()), 'A required diagnostic input was removed')
+    sources = {k:_read(p) for k,p in paths.items()}
+    for key, path in paths.items():
+        require(observed.setdefault(path, _hash(sources[key])) == _hash(sources[key]), f'Changed input {key}')
+    preset = None
+    exports = [(k,_hash(sources[k]),p) for k,p in paths.items()]
+    if embed is not None:
+        preset = _read(embed)
+        observed[embed] = _hash(preset)
+        exports.append(('AtlasInspection/embedded.json',observed[embed],embed))
+    ws.source_rights.check_exports(exports)
+    bundle = _bundle(mode,lod,sources,preset)
+    ws.unchanged(observed)
+    _write_new(output,bundle)
     return output/'overlay.json'
 
 
-def attach_watch(project, prepared, owner, *, lod=False):
-    """After optional import reuse, bind only the receipt to the verified diagnostic copy."""
-    import workspace as ws
+def _check_staged(root, seal, record, paths):
+    require(isinstance(record, dict) and record.keys() == paths, 'Incomplete or incompatible Watch receipt')
+    changes = {k:(before,after) for k,before,after in seal['changes']}
+    for rel, digest in record.items():
+        key = 'Crossing/'+rel
+        require(ws.is_digest(digest) and digest == seal['files'].get(key)
+                and changes.get(key,(None,None))[1] == digest, f'Unsealed Watch input {key}')
+    return changes
+
+
+def _workspace(project, owner):
     root = project.parent
-    ws.require(project.name == 'Crossing' and root.is_relative_to('/private/tmp') and owner,
-               'Use an owned private diagnostic workspace')
+    require(project.name == 'Crossing' and project.resolve(strict=True) == project and project.is_dir()
+            and isinstance(owner, str) and owner,
+            'Use an owned private diagnostic workspace and its owner')
+    _private(root)
+    return root
+
+
+def attach_watch(project, prepared, owner, *, lod=False, mode='watch'):
+    """Reproduce the declared overlay against its sealed owner before attaching only staged.json."""
+    originals, templates, policy = watch_inputs(lod, mode)
+    root = _workspace(project,owner)
+    _private(prepared)
+    require(not prepared.is_relative_to(root) and not root.is_relative_to(prepared)
+            and not os.path.lexists(root/'AtlasInspection'), 'Use a fresh, separate workspace')
+    expected = {k.removeprefix('Crossing/') for k in originals}
+    expected.update('Assets/'+k for k in script_ids(mode,lod))
     with ws.mutation(root,owner) as seal:
         ws.verify(root,seal)
-        payload = ws.input_path(prepared,ws.STAGED).read_bytes()
-        recorded = json.loads(payload,object_pairs_hook=ws.unique)
-        ws.require(set(recorded) == watch_paths(lod), 'Incomplete or incompatible Watch receipt')
-        changes = json.loads(ws.input_path(prepared,'overlay.json').read_bytes(),object_pairs_hook=ws.unique)
-        inputs = json.loads(ws.input_path(prepared,'inputs.json').read_bytes(),object_pairs_hook=ws.unique)
-        originals,templates,policy = watch_inputs(lod)
-        required = {'Crossing/'+k for k in recorded}
-        required.update('Crossing/Assets/'+k+'.meta' for k in watch_scripts(lod))
-        ws.require(set(inputs) == {*originals,*templates.values(),*policy} and set(changes) == required,
-                   'Incomplete Watch overlay')
-        for key, row in changes.items():
-            ws.require(row['before'] == inputs.get(key) and row['after'] == seal['files'].get(key),
-                       f'Unsealed Watch input {key}')
-        for key in inputs.keys() - changes.keys():
-            ws.require(inputs[key] == seal['files'].get(key), f'Stale Watch template {key}')
-        for rel,digest in recorded.items():
-            ws.require(ws.is_digest(digest) and changes['Crossing/'+rel]['after'] == digest,
-                       f'Changed Watch receipt {rel}')
-        marker = root/ws.STAGED
-        marker.parent.mkdir()
-        marker.write_bytes(payload)
-        return marker
+        payload = _read(prepared/ws.STAGED)
+        changes = _check_staged(root,seal,_json(payload),expected)
+        sources = {k:_read(prepared/'AtlasInspection'/Path(k).name) for k in originals}
+        for key in (*templates.values(),*policy,*sorted(dependencies(mode))):
+            sources[key] = _read(root/key)
+            require(_hash(sources[key]) == seal['files'].get(key), f'Stale Watch template {key}')
+        path = prepared/'AtlasInspection/embedded.json'
+        embed = _read(path) if os.path.lexists(path) else None
+        require(embed is None or mode in ('inspection','assembly','assembly-effects'), 'Unexpected embedded preset')
+        bundle = _bundle(mode,lod,sources,embed)
+        for key, row in _json(bundle['overlay.json']).items():
+            require(changes.get(key) == (row['before'],row['after']) and seal['files'].get(key) == row['after'],
+                    f'Unsealed Watch input {key}')
+        for key, data in bundle.items():
+            require(_read(prepared/key) == data, f'Changed diagnostic input {key}')
+        require(bundle[ws.STAGED] == payload, 'Changed staging receipt')
+        import workspace_lifecycle as life
+        _write_new(root/'AtlasInspection', {'staged.json':payload})
+        life.register_watch(root, seal, _hash(payload))
+    return root/ws.STAGED
 
-if __name__=='__main__':
+
+@contextmanager
+def attached_watch(project, owner):
+    """Validate the complete attachment before the scale build runs from inside the copy."""
+    import workspace_lifecycle as life
+    root = _workspace(project,owner)
+    # workspace.lease prohibits standalone writers in their own checkout. This reader
+    # keeps the shared source lock until the scheduled Editor and its last read finish.
+    with ws.lease(root,None,read_only=True) as seal:
+        require(owner == seal['owner'], 'Wrong workspace owner')
+        info = _private(root/'AtlasInspection')
+        payload = _read(root/ws.STAGED)
+        rows = _json(payload)
+        lod = isinstance(rows, dict) and 'Assets/'+LOD_DRIVER in rows
+        changes = _check_staged(root,seal,rows,watch_paths(lod))
+        for name in watch_scripts(lod):
+            key = ASSETS+name+'.meta'
+            require(key in seal['files'] and changes.get(key) == (None,seal['files'][key]),
+                    f'Unsealed Watch metadata {key}')
+        ws.verify(root,seal,staged=_hash(payload))
+        with life.watch_reader(root, seal, _hash(payload)):
+            fd = os.open(root/'AtlasInspection', os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                require(os.path.samestat(info,os.fstat(fd)), 'Changed staging directory')
+                yield fd
+            finally:
+                os.close(fd)
+
+
+def main(argv=None):
     import argparse
-    parser=argparse.ArgumentParser()
+    class Once(argparse.Action):
+        def __call__(self, parser, namespace, value, option_string=None):
+            if getattr(namespace,self.dest) is not None:
+                parser.error(f'Repeated {option_string}')
+            setattr(namespace,self.dest,value)
+
+    parser = argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     parser.add_argument('project',type=Path)
-    parser.add_argument('--embed',type=Path)
-    parser.add_argument('--refresh',action='store_true')
-    parser.add_argument('--watch',action='store_true',help='stage the offscreen Watch sequence driver')
-    parser.add_argument('--lod',action='store_true',help='observe live display levels in the disposable Watch driver')
-    mode=parser.add_mutually_exclusive_group()
-    mode.add_argument('--prepare',type=Path,help='write a reusable Watch overlay before workspace creation')
-    mode.add_argument('--attach',type=Path,help='bind a prepared receipt after optional warm import')
-    parser.add_argument('--owner',help='workspace owner for --attach')
-    parser.add_argument('--overlay',type=Path,action='append',default=[],help='ordered candidate inputs for --prepare')
-    args=parser.parse_args()
-    if args.prepare or args.attach:
-        if not args.watch or args.embed or args.refresh or bool(args.owner)!=bool(args.attach) or (args.attach and args.overlay):
-            parser.error('Use --watch with --prepare [--overlay ...] or --attach and --owner')
-        sys.path.insert(0,str(Path(__file__).resolve().parents[2]))
-        if args.prepare:
-            print(prepare_watch(args.project.resolve(),args.prepare.absolute(),
-                                [p.absolute() for p in args.overlay],lod=args.lod))
-        else:
-            print(attach_watch(args.project.resolve(),args.attach.resolve(),args.owner,lod=args.lod))
-    elif args.owner or args.overlay:
-        parser.error('Use --overlay with --prepare or --owner with --attach')
-    else:
-        result=stage(args.project.resolve(),args.embed,args.refresh,args.watch,args.lod)
-        if result: print(result)
+    kind = parser.add_mutually_exclusive_group(required=True)
+    kind.add_argument('--watch',action='store_true',help='Offscreen Watch sequence driver')
+    kind.add_argument('--inspection',action='store_true',help='Private SpectatorProof material inspection')
+    kind.add_argument('--assembly',action='store_true',help='Private SpectatorProof assembly inspection')
+    kind.add_argument('--effects',action='store_true',help='Private SpectatorProof events alone')
+    kind.add_argument('--assembly-effects',action='store_true',help='Combined assembly and event inspection')
+    parser.add_argument('--lod',action='store_true',help='Observe live Watch display levels')
+    parser.add_argument('--embed',action=Once,type=Path,help='Embed a material preset during inspection preparation')
+    operation = parser.add_mutually_exclusive_group(required=True)
+    operation.add_argument('--prepare',action=Once,type=Path,help='Create a fresh private overlay before sealing')
+    operation.add_argument('--attach',action=Once,type=Path,help='Attach only its receipt after sealing')
+    parser.add_argument('--owner',action=Once,help='Workspace owner for --attach')
+    parser.add_argument('--overlay',type=Path,action='append',default=[],help='Ordered inputs for --prepare')
+    args = parser.parse_args(argv)
+    mode = next(m for m in MODES if getattr(args,m.replace('-','_')))
+    if args.prepare is not None:
+        if args.owner is not None:
+            parser.error('Supply --owner only for attachment')
+        return prepare_watch(args.project,args.prepare,args.overlay,lod=args.lod,mode=mode,embed=args.embed)
+    if args.overlay or args.embed is not None or not args.owner:
+        parser.error('Use --attach with --owner and no candidate changes')
+    return attach_watch(args.project,args.attach,args.owner,lod=args.lod,mode=mode)
+
+
+if __name__ == '__main__':
+    print(main())

@@ -72,8 +72,6 @@ def command(args, *, check, env=None, stdout=None):
     signing = args[-1] == "./Tools/sign.sh"
     verify_lock(signing)
     if signing:
-        if env["CROSSING_VERIFY_PACKAGE"] != "1":
-            raise RuntimeError("missing package comparison")
         stdout.write(b"signed replica\n")
     helper = Path("Builds/Host/CrossingServer")
     if args[0] == "./Tools/host.sh":
@@ -135,6 +133,12 @@ class StageBuild(unittest.TestCase):
         shutil.copy(Path(workspace.__file__), tools/"workspace.py")
         (tools/"KitTransfer").mkdir()
         shutil.copy(Path(workspace.source_rights.__file__), tools/"KitTransfer/source_rights.py")
+        declaration = workspace.source_rights.PRODUCTS
+        shutil.copy(declaration, tools/"KitTransfer/products.json")
+        for master in json.loads(declaration.read_bytes())["masters"]:
+            target = tools/"KitTransfer"/master
+            target.parent.mkdir(exist_ok=True, parents=True)
+            shutil.copy(declaration.parent/master, target)
         bootstrap = tools/"python.sh"
         bootstrap.write_text('#!/bin/bash\nexec "' + sys.executable + '" -E -s "$@"\n')
         bootstrap.chmod(0o700)
@@ -145,14 +149,15 @@ class StageBuild(unittest.TestCase):
         files = workspace.files(self.root)
         self.seal = self.root/workspace.SEAL
         self.seal.write_text(json.dumps(dict(version=1, path=str(self.root), revision="1"*40, changes=[],
+            privateSources=workspace.source_rights.inventory_id(),
             device=self.root.stat().st_dev, inode=self.root.stat().st_ino, files=files,
             executables=sorted(key for key in files if os.access(self.root/key, os.X_OK)))))
 
-    def launch(self, *args, stop="", package="0", success=False):
+    def launch(self, *args, stop="", success=False):
         trace = self.parent/"trace"
         trace.write_text("")
         result = subprocess.run([self.script, *args], cwd=self.parent, timeout=10, text=True,
-            capture_output=True, env=dict(PATH=os.defpath, STOP=stop, CROSSING_VERIFY_PACKAGE=package))
+            capture_output=True, env=dict(PATH=os.defpath, STOP=stop))
         self.assertEqual(result.returncode == 0, success, result.stdout + result.stderr)
         events = trace.read_text().splitlines()
         if events:
@@ -164,10 +169,10 @@ class StageBuild(unittest.TestCase):
         return events
 
     def test_local_never_requests_release_jobs(self):
-        for warm, args, package in ((False, (), "1"), (True, ("--purpose", "local"), "0")):
+        for warm, args in ((False, ()), (True, ("--purpose", "local"))):
             if warm:
                 (self.project/"Library/ScriptAssemblies").mkdir(parents=True)
-            events = self.launch(*args, package=package, success=True)
+            events = self.launch(*args, success=True)
             self.assertEqual(events, ["stage-build", "access editor", "counters editor", "slot light",
                 self.stack, self.fixtures, "./Tools/python.sh -B Tools/toolchain.py editor",
                 "./Tools/python.sh -B Tools/toolchain.py sign", self.compile, self.host,

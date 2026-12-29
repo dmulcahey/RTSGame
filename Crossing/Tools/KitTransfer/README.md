@@ -6,6 +6,16 @@ For registered kits [export the Blender master and check its exact native change
 
 For live kits, use the [inventory procedure](TRANSFER.md#transfer-a-registered-blender-master) on the selected workspace’s `RidgeLod.json`. Look up each part by name with `catalogue.keys(part)`, including every part in a shared master. Edit only affected geometry. Preserve manual overrides and verify every declared level of each affected part.
 
+## Check product inputs
+
+The [reviewed inventory](products.json) binds each incorporated asset to a source version and its game bytes. Registered models use their existing Blender contracts for import hashes. The three diagnostic shader transforms are inspection inputs only. An ordinary package must match the original declared products. Source code and Unity settings also remain subject to workspace sealing and the reviewed import check.
+
+Verify ownership and applicable terms for the exact version independently, then review the changed products and [checker pin](source_rights.py) together. For CC0 the version after the asset URL is SHA-256 of the sorted distinct file SHA-256 strings in lowercase joined with LF and no trailing line break. Keep original inputs, review evidence, any restrictions and the calculation private. Never generate an authorization merely by hashing an unreviewed import.
+
+An explicit empty `protected` table declares no restricted dependencies. For a protected product use an opaque review key, version and applicable license. Follow [external intake](../../../.agents/skills/crossing-atlas-mesh/SKILL.md#check-external-sources). Keep a separate owner-private decision in `~/Library/Developer/Crossing/Sources/Crossing/<key>.json` alongside the private Quixel store. It binds the listing UUID, version, reviewer, current decision and SHA-256 of both the exact original review and the product inventory. See [the synthetic example](test_source_rights.py) for fields. Change the current decision on suspension or revocation and preserve the historical record. Only a current independently verified entitlement may authorize embedded use. This never permits committing restricted data.
+
+From the repository root run `Crossing/Tools/python.sh -B Crossing/Tools/KitTransfer/test_source_rights.py`. Check the complete sealed source, package and signed-copy receipts using the [release procedure](../../../.agents/skills/crossing-release/references/qualification.md). Keep the real rights review separate from the fixture result.
+
 ## In-progress designs
 
 The [Custodian Worker](Blender/Masters/WorkerCU.blend) and [Far Shore Worker](Blender/Masters/WorkerFS.blend) carry separate [blue](Blender/Masters/CollectorCU.blend) and [brass](Blender/Masters/CollectorFS.blend) baskets. Edit each chassis in its own master. Keep the shared joint data and the basket’s `Load` attachment. Check both empty and loaded field workers and the stowed rider on the Ferry. The [Far Shore Scout](Blender/Masters/ScoutFanFS.blend) retains its own folding linkage.

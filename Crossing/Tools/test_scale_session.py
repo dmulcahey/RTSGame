@@ -97,21 +97,33 @@ class Sessions(unittest.TestCase):
     def test_prepare_rejects_missing_project_before_staging(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            with patch.object(session, 'PROJECT', root/'Crossing'), patch.object(session, 'SEAL', root/'seal'), \
+            with patch.object(session, 'attached_watch'), patch.object(session, 'PROJECT', root/'Crossing'), patch.object(session, 'SEAL', root/'seal'), \
                     patch.object(session, 'launch') as launch:
                 with self.assertRaisesRegex(ValueError, 'Expected the Crossing project'):
-                    session.prepare()
+                    session.prepare('1'*32)
                 launch.assert_not_called()
 
     def test_prepare_checks_process_access_before_staging(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
-            with patch.object(session, 'SEAL', root/'seal'), patch.object(session, 'INSPECTION', root/'overlay'), \
+            with patch.object(session, 'attached_watch'), patch.object(session, 'SEAL', root/'seal'), patch.object(session, 'INSPECTION', root/'overlay'), \
                     patch('toolchain.resolve'), patch.object(session, 'launch') as launch, \
                     patch.object(session.watch.isolation, 'preflight', side_effect=SystemExit('no ps')) as probe:
                 with self.assertRaisesRegex(SystemExit, 'no ps'):
-                    session.prepare()
+                    session.prepare('1'*32)
                 probe.assert_called_once_with('editor')
+                launch.assert_not_called()
+                self.assertFalse(any(root.iterdir()))
+
+    def test_prepare_requires_attached_owned_copy_before_build(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            with patch.object(session, 'SEAL', root/'seal'), patch('toolchain.resolve'), \
+                    patch.object(session.watch.isolation, 'preflight'), patch.object(session, 'launch') as launch, \
+                    patch.object(session, 'attached_watch', side_effect=ValueError('Wrong workspace owner')) as check:
+                with self.assertRaisesRegex(ValueError, 'Wrong workspace owner'):
+                    session.prepare('2'*32)
+                check.assert_called_once_with(session.PROJECT,'2'*32)
                 launch.assert_not_called()
                 self.assertFalse(any(root.iterdir()))
 

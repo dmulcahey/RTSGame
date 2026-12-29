@@ -732,7 +732,8 @@ esac
         self.enterContext(patch.object(lifecycle, '_process', return_value=dict(pid=os.getpid(), boot=None, start=None)))
         self.enterContext(patch.object(lifecycle.shutil, 'disk_usage', return_value=SimpleNamespace(
             free=lifecycle.DEFAULTS['minimum_free_bytes'] * 2)))
-        with patch.object(workspace, 'git', return_value=revision.encode()), patch.object(workspace, 'export', export):
+        with patch.object(workspace, 'git', return_value=revision.encode()), patch.object(workspace, 'export', export), \
+                patch.object(workspace.source_rights, 'require_products', return_value=workspace.source_rights.inventory_id()):
             sealed = workspace.create(dest, revision)
         return dest, sealed, state
 
@@ -1085,7 +1086,8 @@ esac
         self.enterContext(patch.object(lifecycle, '_process', side_effect=lambda pid=None:
                                       creator if pid == creator['pid'] else process(pid)))
         def publish():
-            with patch.object(workspace, 'export', return_value={}):
+            with patch.object(workspace, 'export', return_value={}), \
+                    patch.object(workspace.source_rights, 'require_products', return_value=workspace.source_rights.inventory_id()):
                 workspace._capture(stage, copy, item['revision'], (), (), item, None, None)
             stack.close()
         return dest, state, SimpleNamespace(item=item, path=lifecycle._record(editor.root, copy),

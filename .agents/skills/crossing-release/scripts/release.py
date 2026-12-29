@@ -194,11 +194,50 @@ def player_markers(native, metadata, bindings):
         require(marker.encode() + b"\0" not in code, f"Private overlay {marker} in GameAssembly")
 
 
+# Output roles of the pinned macOS IL2CPP exporter. A new exporter or loose
+# asset needs inspection before distribution. Data paths in StreamingAssets
+# are commissioned separately by the exact per-project content inventory.
+PLAYER_OUTPUTS = {
+    "Helpers/CrossingServer", "MacOS/The Crossing", "PlugIns/CrossingWindow.bundle",
+    "PlugIns/lib_burst_generated.bundle", "Frameworks/GameAssembly.dylib", "Frameworks/UnityPlayer.dylib",
+    "Info.plist", "_CodeSignature/CodeResources", "Resources/DefaultPreferences.plist",
+    "Resources/MainMenu.nib/designable.nib", "Resources/MainMenu.nib/keyedobjects.nib",
+    "Resources/PrivacyInfo.xcprivacy",
+} | {"Resources/Data/" + name for name in (
+    "Resources/unity default resources", "Resources/unity_builtin_extra", "RuntimeInitializeOnLoads.json",
+    "ScriptingAssemblies.json", "app.info", "boot.config", "globalgamemanagers",
+    "globalgamemanagers.assets", "globalgamemanagers.assets.resS", "il2cpp_data/Metadata/global-metadata.dat",
+    "il2cpp_data/Resources/mscorlib.dll-resources.dat", "level0", "resources.assets",
+    "resources.assets.resS", "sharedassets0.assets", "sharedassets0.assets.resS",
+)}
+
+
+def product_files(app):
+    files = inventory(app)
+    approval = source_rights.check_exports(
+        ((key, row[2], app/key) for key, row in files.items() if row[0] == "file"), package=True)
+    for key, row in files.items():
+        if row[0] != "file" or key.startswith("Contents/Resources/Data/StreamingAssets/"):
+            continue
+        require(key.startswith("Contents/") and key[len("Contents/"):] in PLAYER_OUTPUTS,
+                "Ambiguous player backend or unreviewed package input: " + key)
+    return files, approval
+
+
+def check_unsigned_stage(root):
+    """A direct sign command must fail before copying any unreviewed inputs."""
+    import workspace
+    root = private(root)
+    with workspace.package_inputs(root) as review:
+        project = root / "Crossing"
+        require_stage_library(project)
+        _, approval = product_files(project / "Builds/Stage" / APP)
+        require(approval == review, "Changed Stage approval")
+
+
 def inspect(app, tools, *, bindings=None):
     data = app / "Contents"
-    files = inventory(app)
-    source_rights.check_exports(((key, row[2], app/key) for key, row in files.items() if row[0] == "file"),
-                                package=True)
+    files, _ = product_files(app)
     info = plistlib.loads((data / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleName"] == APP[:-4] and
             info["CFBundleExecutable"] == APP[:-4], "Wrong application identity")
@@ -225,6 +264,15 @@ def inspect(app, tools, *, bindings=None):
 def signed(root, peer):
     """Compare final signed scratch against the copied stage, including the current native inputs."""
     root, peer = private(root), private(peer)
+    import workspace
+    with workspace.package_inputs(root) as rights:
+        result = _compare_signed_payload(root, peer)
+        require(result["productReview"] == rights, "Product approval changed while signing")
+        return result
+
+
+def _compare_signed_payload(root, peer):
+    """Check the binary comparison independently on throwaway copies as well."""
     project = root / "Crossing"
     require_stage_library(project)
     stage = project / "Builds/Stage" / APP
@@ -246,7 +294,8 @@ def signed(root, peer):
 
 
 def package_receipt(actual, code):
-    return {"version": 1, "cdhash": code, "helper": actual["Contents/" + HOST][2], "entries": len(actual),
+    return {"version": 2, "cdhash": code, "helper": actual["Contents/" + HOST][2], "entries": len(actual),
+            "productReview": source_rights.inventory_id(),
             "payloadSHA256": hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest()}
 
 

@@ -92,7 +92,7 @@ MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
 def built(log):
     rows = [json.loads(line, object_pairs_hook=unique) for line in log.read_text().splitlines()
             if line.startswith("{") and '"payloadSHA256"' in line]
-    require(len(rows) == 1, "Need one signed comparison from CROSSING_VERIFY_PACKAGE=1")
+    require(len(rows) == 1, "Need one signed comparison from the Stage signing command")
     return rows[0]
 
 
