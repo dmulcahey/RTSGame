@@ -13,7 +13,7 @@ Skip mesh intake for [reader editions](../crossing-atlas-edition/SKILL.md) or il
 
 - **Study** a specific question with private, reversible previews. Preserve approved sources and masters. Use a disposable runtime preview only if explicitly requested. Stop at the requested comparison. No registration, production transfer, gate approval or publication. A commissioned result starts production intake.
 - **Review** existing authorized design evidence first. Capture new offscreen views only within scope. Give a scoped Pass, Hold or Unverified. Never install, author, promote or publish during review.
-- **World redesign** starts with [the whole landscape](#create-the-landscape-first). Replace weak foundations together on the ordinary production path. Add no optional terrain variants.
+- **World redesign** compares [different geographies](#create-the-landscape-first) from the single production generator. Keep study selectors private. For a material, lighting or effect comparison freeze the generated ground, occupied state, audience and camera. Neither comparison grants asset approval.
 - **Local correction** starts at the earliest affected stage. Protect approved properties, recheck retained evidence and run the affected owner's controls and dependent consumers.
 - **New production** needs the [shared contract](references/production-contract.md) and G0–G6. Establish role, defining cues, plate and cameras. Use an accepted peer with a similar role as a control. Never invent a before image, ID, source or approval. Follow [first registration and native import](../../../Crossing/Tools/KitTransfer/Blender/Masters.md#new-designs) through the first runtime consumer and independent readback before using a replacement updater.
 
@@ -23,7 +23,15 @@ Use [scheduled offscreen work](../../../Crossing/Tools/Scheduling.md) with one w
 
 Return the requested artifact or finding, strongest relevant views, evidence, status, unresolved limits and next correction. Identify what remains unaccepted.
 
-When successive attempts miss the same visual target, check the limits they share. Compare source quality, real consumer constraints, rendering, gameplay coupling and production method before another variation. Keep proven protections. For the environment expansion use only free sources, tools and comparisons. Reuse applicable verified grants and attribution. Check game use, modification and distribution rights for new or changed inputs and compare provider hashes where available. Inspect external data privately and keep native, editable game assets.
+When successive attempts miss the same visual target, check source quality, real consumer constraints, rendering, gameplay coupling and production method before another variation. Keep proven protections.
+
+## Check external sources
+
+Use free sources, tools and comparisons. Reuse verified grants for the exact files. For CC0 and free, source-entitled Quixel assets, confirm Unity game use, modification, distribution and attribution. Keep the official receipt, version, size and digest. Compare provider hashes where available. No new terms, accounts, payments, installations, uploads or third-party code.
+
+For Quixel, keep each reviewed, unpacked listing in `~/Library/Developer/Crossing/Sources/Quixel/<listing-uuid>`. Use the [record example](../../../Crossing/Tools/KitTransfer/test_source_rights.py) for `rights.json`, `entitlement.txt` and `license.txt`. From the repository root run `Crossing/Tools/python.sh -B Crossing/Tools/KitTransfer/source_rights.py "$HOME/Library/Developer/Crossing/Sources/Quixel/$listing"` with the Fab UUID in `listing`. The [checker](../../../Crossing/Tools/KitTransfer/source_rights.py) checks consistency with those records. Verify the actual entitlement separately.
+
+Quarantine data outside imports. Check paths, links, expansion and dependencies. Reject embedded code, callbacks, plugins and remote loads. Inspect in isolation with auto-execution disabled. Keep originals, receipts, reusable derivatives and extractable equivalents private, outside Git, LFS, Atlas and public exports. Before restricted integration, prove clean reconstruction and challenge each real export with permitted and prohibited inputs. Only permitted incorporated content may enter the game package. [Check the reader separately](../crossing-atlas-edition/SKILL.md#check-export-contents).
 
 ## Find the working assembly
 
@@ -39,7 +47,7 @@ For [world generation](../../../AGENTS.md#world-generation), compare contrasting
 
 If terrain or planting differs between the survey and play, [trace the first divergence](references/assembly.md#trace-a-landscape-defect).
 
-Judge the weakest areas across fresh maps at command, close and strategic distances. Use the [assembled review](references/assembly.md#inspect-the-assembled-view). Match the survey, lenses and workload when checking the result in [ordinary play](../crossing-playtest/SKILL.md#choose-the-evidence).
+Compare independent seeds at equivalent scale and light. Require different landforms, drainage, water boundaries, ecology and strategic opportunities. Count changed mixes on the same ground as treatments only. Judge the weakest occupied command, close and strategic views in the [assembled review](references/assembly.md#inspect-the-assembled-view). Match each resulting survey to its [ordinary play](../crossing-playtest/SKILL.md#choose-the-evidence) and verify the intended subject appears.
 
 ## Locate a local defect
 

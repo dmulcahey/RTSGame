@@ -7,7 +7,7 @@ description: Study, review, create or correct The Crossing's event-driven effect
 
 [Choose or inherit the mesh task](../crossing-atlas-mesh/SKILL.md#choose-the-task), including on direct invocation. For a study, stop at the requested reversible preview. For review, inspect authorized evidence without editing. Use recording, playback and player checks below for applicable correction or new production claims and authorized reviews.
 
-Identify the action on the selected plate. Distinguish measured proportions from inferred timing. The published Atlas is the minimum for individual layers and their assembly. Exclude decorative people. Reuse existing shape decisions. Reopen geometry only when the affected socket, receiver surface or moving assembly warrants it.
+For [new geography](../crossing-atlas-mesh/SKILL.md#create-the-landscape-first), verify contact on each actual bank or slope. For a matched effect, material or lighting test hold terrain, receiver, viewer, event, clock and camera fixed. Restore the control. A commissioned new asset follows [G0–G6](../crossing-atlas-mesh/SKILL.md#decide-what-passes). Match the approved plate, exclude decorative people and distinguish measured proportions from inferred timing. Reopen geometry only for an affected socket, receiver or moving assembly.
 
 ## Start with current Watch evidence
 

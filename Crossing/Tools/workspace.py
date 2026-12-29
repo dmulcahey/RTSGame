@@ -48,6 +48,11 @@ import sys
 import tempfile
 import uuid
 
+if __package__:
+    from .KitTransfer import source_rights
+else:
+    from KitTransfer import source_rights
+
 ROOT = Path(__file__).resolve().parents[2]
 SEAL = '.crossing-source.json'
 ROOTS = ('Crossing', 'benchmark', '.agents/skills')
@@ -138,7 +143,9 @@ def files(root, *, staged=None):
                 controlled(name)
                 path = input_path(root, name)
                 yield name, sha(path)
-    return dict(visit(root))
+    result = dict(visit(root))
+    source_rights.check_exports((name, digest, root/name) for name, digest in result.items())
+    return result
 
 
 def validate_assets(manifest):
@@ -186,6 +193,11 @@ def source_plan(paths, take, initial, *, report=None):
         source = input_path(ROOT, key)
         h = observe(source)
         pending.append((len(paths)+1, key, source if h else None, None, h))
+
+    # Even a superseded overlay is copied into staging before the next
+    # layer replaces it. Inspect every source before the first write.
+    if pending:
+        source_rights.check_exports((key, after, source) for _, key, source, _, after in pending)
 
     # Resolve in exactly the order create will apply. Never reorder or choose a
     # winner on collision. Validate even the sources of identical writes above.
@@ -326,6 +338,7 @@ def create(dest, revision, overlays=(), take=(), *, retention='held', estimate=N
 
 def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner):
     import workspace_lifecycle as life
+    private_sources = source_rights.inventory_id()
     copy = None
     if clone_from is None:
         initial = export(stage, commit)
@@ -361,6 +374,9 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
                 device=stage.stat().st_dev, inode=stage.stat().st_ino,
                 changes=[[k, b, a] for k, _, b, a in steps], files=expected,
                 executables=sorted(k for k in expected if (stage/k).stat().st_mode & 0o111))
+    require(private_sources == source_rights.inventory_id(), 'Private sources changed during capture')
+    if private_sources:
+        seal['privateSources'] = private_sources
     with (stage/SEAL).open('x') as f:
         json.dump(seal, f, sort_keys=True)
         f.flush()
@@ -394,6 +410,9 @@ def lease(dest, owner, *, read_only=False):
 
 
 def verify(dest, seal, *, staged=None):
+    if 'privateSources' in seal:
+        require(seal['privateSources'] and seal['privateSources'] == source_rights.inventory_id(),
+                'Missing or changed private source inventory')
     actual = files(dest, staged=staged)
     expected = seal['files']
     changed = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
@@ -401,6 +420,21 @@ def verify(dest, seal, *, staged=None):
     require(sorted(k for k in actual if (dest/k).stat().st_mode & 0o111) == seal['executables'],
             'Executable metadata changed')
     return dict(revision=seal['revision'], inputs=len(actual), verified=True)
+
+
+def verify_stage_import(root, seal, source):
+    """Accept only the reviewed Unity import writes for signing and packaged helper tests."""
+    require(sha(input_path(root, SEAL)) == source, "Changed Stage seal")
+    imports = {key: sha(input_path(root, key)) for key in IMPORT_WRITES if key in seal["files"]}
+    changes = {key: value for key, value in imports.items() if value != seal["files"][key]}
+    # Two independently reviewed Stage imports produced these exact before/after
+    # pairs. A filename alone cannot authorize a change to rendering or settings.
+    pairs = {key: [seal["files"][key], value] for key, value in changes.items()}
+    digest = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest()
+    require(not changes or digest == "7e7d86fdbb061d47206144fc7f25b211acab7dacfce559ddb6d80350b0bcb64d",
+            "Unreviewed Stage import writes")
+    verify(root, dict(seal, files=seal["files"] | changes))
+    return changes
 
 
 @contextmanager
