@@ -220,6 +220,83 @@ class PlayerMemory(unittest.TestCase):
                 self.assertEqual(receipt['coverage'], 'no-valid-samples')
                 self.assertEqual(receipt['high_water'], [])
 
+    def test_darwin_accounting_requires_reaped_success_and_prior_samples(self):
+        # Force the interval between waitpid and publication of the status.
+        # The observer must never take responsibility for a second reap.
+        for prior, status in ((True, 0), (True, 7), (True, -signal.SIGKILL),
+                              (True, None), (False, 0)):
+            child = Mock(pid=123, returncode=None)
+            child.poll.side_effect = lambda: child.returncode
+            checked = threading.Event()
+
+            def absent(pid, sig):
+                self.assertEqual((pid, sig), (child.pid, 0))
+                checked.set()
+                raise ProcessLookupError(errno.ESRCH, 'already reaped')
+
+            readings = [self.healthy] if prior else []
+            readings.append(ProcessLookupError(errno.ESRCH, 'no accounting'))
+            ok = prior and status == 0
+            expected = nullcontext() if ok else self.assertRaisesRegex(RuntimeError, 'no accounting')
+            with self.subTest(prior=prior, status=status), patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(isolation, 'player_memory', side_effect=readings), \
+                    patch.object(os, 'kill', side_effect=absent), redirect_stderr(io.StringIO()) as log:
+                with expected, isolation._player_guard(child, 1024):
+                    self.assertTrue(checked.wait(2))
+                    child.returncode = status
+                receipt = json.loads(log.getvalue().split(' ', 1)[1])
+                self.assertEqual(receipt['samples'], int(prior))
+                self.assertEqual('failure' in receipt, not ok)
+                child.wait.assert_not_called()
+                child.kill.assert_not_called()
+
+    def test_live_player_esrch_still_stops_the_owned_child(self):
+        readings = [self.healthy, ProcessLookupError(errno.ESRCH, 'no accounting')]
+        with patch.object(isolation, '_player_limit', return_value=1024), \
+                patch.object(isolation, 'player_memory', side_effect=readings), \
+                redirect_stderr(io.StringIO()) as log:
+            with self.assertRaisesRegex(RuntimeError, 'no accounting'):
+                with isolation.process([sys.executable, '-IB', '-c', 'import sys; sys.stdin.read()'],
+                                       stdin=subprocess.PIPE) as child:
+                    child.wait(timeout=2)
+            self.assertEqual(child.returncode, -signal.SIGKILL)
+            self.assertEqual(json.loads(log.getvalue().split(' ', 1)[1])['samples'], 1)
+
+    def test_published_exit_does_not_hide_other_guard_failures(self):
+        # A successful child status cannot validate an ambiguous absence,
+        # identity change, high reading or pressure event already in hand.
+        cap = isolation.PLAYER_STOP_BYTES
+        first = dict(self.healthy, started=14)
+        for final in (ProcessLookupError(errno.ESRCH, 'missing'), OSError(errno.EIO, 'unreadable'),
+                      dict(started=13), dict(pressure=2), dict(footprint=cap),
+                      dict(exited=15, resident=cap), dict(exited=15, footprint=cap),
+                      dict(exited=15, started=13), dict(exited=15, started=0),
+                      dict(exited=15, pressure=2), dict(started=13, resident=0, footprint=0)):
+            child = Mock(pid=123, returncode=None)
+            child.poll.side_effect = lambda: child.returncode
+            child.wait.return_value = 0
+            finished = threading.Event()
+
+            def read(pid):
+                if not sampled.is_set():
+                    sampled.set()
+                    return first
+                child.returncode = 0
+                finished.set()
+                if isinstance(final, OSError):
+                    raise final
+                return dict(first, **final)
+
+            sampled = threading.Event()
+            with self.subTest(final=final), patch.object(sys, 'platform', 'darwin'), \
+                    patch.object(isolation, 'player_memory', side_effect=read), \
+                    patch.object(os, 'kill', side_effect=PermissionError(errno.EPERM, 'denied')), \
+                    redirect_stderr(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, 'Player memory stop'):
+                    with isolation._player_guard(child, cap):
+                        self.assertTrue(finished.wait(2))
+                child.wait.assert_not_called()
+
     def test_guard_credits_only_populated_ledgers_during_startup_and_exit(self):
         # Force both races independently of the host's scheduling and process lifetime.
         empty = dict(self.healthy, resident=0, footprint=0)

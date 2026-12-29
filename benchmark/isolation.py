@@ -1153,14 +1153,46 @@ def _player_guard(child, limit, trace=None):
         except OSError as exc:
             stats['trace_error'] = str(exc)
 
+    def absent():
+        # Signal zero checks this PID without signalling it. Denied access
+        # or any other error cannot establish that the process is gone.
+        try:
+            os.kill(child.pid, 0)
+        except ProcessLookupError as exc:
+            return exc.errno == errno.ESRCH
+        except OSError:
+            pass
+        return False
+
+    def record(r):
+        previous = max(stats['peak_footprint'], stats['peak_resident'])
+        stats['samples'] += 1
+        stats['peak_footprint'] = max(stats['peak_footprint'], r['footprint'])
+        stats['peak_resident'] = max(stats['peak_resident'], r['resident'])
+        # Keep evidence of rapid growth without per-sample logging
+        # or blocking the safety thread behind a log reader.
+        step = max(1, limit // 16)
+        if stats['samples'] == 1 or max(r['footprint'], r['resident']) // step > previous // step:
+            stats['high_water'].append([round(time.monotonic() - began, 3),
+                                        r['footprint'], r['resident']])
+            if trace is not None:
+                samples.put(stats['high_water'][-1])
+
     def observe():
         identity = None
         while not stop.is_set() and child.poll() is None:
             try:
                 r = player_memory(child.pid)
+                if not r['started'] or (identity is not None and r['started'] != identity):
+                    raise RuntimeError('player identity changed')
                 empty = not (r['footprint'] or r['resident'])
-                pressure = r['pressure'] != 1 or r['available_pct'] <= MIN_AVAILABLE_PCT
-                if (empty or r['exited']) and pressure:
+                # Terminal ledgers are still subject to both stops. Only
+                # populated live readings count toward sampling coverage.
+                if not empty and not r['exited']:
+                    record(r)
+                if max(r['footprint'], r['resident']) >= limit:
+                    raise RuntimeError('player exceeded its memory reservation')
+                if r['pressure'] != 1 or r['available_pct'] <= MIN_AVAILABLE_PCT:
                     raise RuntimeError('host memory pressure during player run')
                 # Darwin can publish the exit or clear the ledgers before waitpid
                 # observes it. Only the owned child's exit ends monitoring.
@@ -1171,37 +1203,26 @@ def _player_guard(child, limit, trace=None):
                     except subprocess.TimeoutExpired:
                         reason = 'reported exit' if r['exited'] else 'empty memory ledgers'
                         raise RuntimeError(f'live player has {reason}') from None
-                if not r['started'] or (identity is not None and r['started'] != identity):
-                    raise RuntimeError('player identity changed')
+                # Allow one startup reading with empty ledgers. Pin its
+                # identity so a second empty reading needs a confirmed exit.
                 identity = r['started']
-                if empty:
-                    # Allow one startup reading before either ledger is populated.
-                    # Pin the identity and credit no sample.
-                    stop.wait(PLAYER_SAMPLE_SEC)
-                    continue
-                previous = max(stats['peak_footprint'], stats['peak_resident'])
-                stats['samples'] += 1
-                stats['peak_footprint'] = max(stats['peak_footprint'], r['footprint'])
-                stats['peak_resident'] = max(stats['peak_resident'], r['resident'])
-                # Keep evidence of rapid growth without per-sample logging
-                # or blocking the safety thread behind a log reader.
-                step = max(1, limit // 16)
-                if stats['samples'] == 1 or max(r['footprint'], r['resident']) // step > previous // step:
-                    stats['high_water'].append([round(time.monotonic() - began, 3),
-                                                r['footprint'], r['resident']])
-                    if trace is not None:
-                        samples.put(stats['high_water'][-1])
-                if max(r['footprint'], r['resident']) >= limit:
-                    raise RuntimeError('player exceeded its memory reservation')
-                if pressure:
-                    raise RuntimeError('host memory pressure during player run')
             except Exception as exc:
-                if child.poll() is not None:
-                    return
+                # The owner can reap the child in waitpid before Popen
+                # publishes its returncode. poll() can still report None
+                # while the owner holds the wait lock. Never give a live
+                # player a grace period for missing telemetry.
+                gone = (sys.platform == 'darwin' and isinstance(exc, ProcessLookupError)
+                        and exc.errno == errno.ESRCH and absent())
+                if gone and stats['samples']:
+                    if child.returncode is None:
+                        stop.wait(PLAYER_SAMPLE_SEC)
+                    if child.returncode == 0:
+                        return
                 stats['failure'] = str(exc)
                 # Do not wait for a Unity render loop to handle TERM on
                 # memory exhaustion. Popen owns this unreaped child only.
-                child.kill()
+                if not gone and child.poll() is None:
+                    child.kill()
                 return
             stop.wait(PLAYER_SAMPLE_SEC)
 
