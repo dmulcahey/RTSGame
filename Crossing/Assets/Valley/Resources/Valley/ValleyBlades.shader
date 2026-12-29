@@ -58,7 +58,7 @@ Shader "Crossing/ValleyBlades"
                 half4 normal : TEXCOORD2; // XYZ optical normal, W public terrain horizon at the root.
                 half4 color : TEXCOORD3;
                 half4 detail : TEXCOORD4; // Across, +distant grouping or -resolved tissue, dew, shoot phase.
-                half4 habit : TEXCOORD5;  // Envelope, organ (-1 lobe, 0 blade, 1 fern, 2 pair, 3 ear, 4 herb), width/length in m.
+                half4 habit : TEXCOORD5;  // Envelope, organ (-1 lobe, 0 blade, 1 fern, 2 pair, 3 ear, 4 herb, 5 sorrel, 6 petiole), width/length in m.
             };
 
             #define RIDGE_SURFACE_BED_ONLY
@@ -133,6 +133,74 @@ Shader "Crossing/ValleyBlades"
                 float3 mid=lerp(float3(.23960,.28180,.11089),float3(.45965,.30861,.19170),dryMix);
                 float3 end=lerp(float3(.25038,.27332,.10495),float3(.48163,.32355,.20810),dryMix);
                 return mid+max(0.0,1-2*t)*(foot-mid)+max(0.0,2*t-1)*(end-mid);
+            }
+
+            // One established three-shoot bud supports a woodland sorrel.
+            // Nine triangles total. The three inclined leaflets meet above a
+            // shared petiole. All four parts share its wind and retirement.
+            Blade Sorrel(float3 root,float3 ground,float4 seed,float2 weather,
+                float bankHorizon,float amount,float damp,float cold,float vigor,
+                uint slot,uint corner)
+            {
+                Blade o=(Blade)0;
+                uint sector=corner/3u;
+                uint v=corner%3u;
+                float heading=6.2831853*seed.z;
+                float2 lee=float2(cos(heading),sin(heading));
+                float stalkM=.067+.077*seed.x+.040*vigor;
+                float3 up=normalize(lerp(float3(0,1,0),ground,.34));
+                float2 lean=lee*(.13+.21*seed.w)+.34*weather;
+                float3 head=stalkM*normalize(up+float3(lean.x,0,lean.y));
+                float3 n,delta,color;
+                float u,t;
+                float radius=.032+.016*seed.w+.012*vigor;
+                float phase=(floor(seed.y*255)+.5)*(1./256.);
+                if(slot==0u)
+                {
+                    // One narrow strip and a tapered second plane. Keep the
+                    // tip on the shared junction as the crown sways.
+                    bool endPoint=sector==0u ? v==2u : (sector==1u ? v!=0u : v==2u);
+                    float2 rib=sector==2u ? lee.yx*float2(-1,1) : lee;
+                    float side=v==1u || (sector==0u && v==2u) ? 1 : -1;
+                    float3 axis=float3(rib.x,0,rib.y);
+                    n=normalize(cross(head,axis)+.048*up);
+                    float width=endPoint ? .00073 : .00127;
+                    delta=(endPoint ? head : -.008*up)+axis*(side*width);
+                    u=side;
+                    t=endPoint ? 1 : 0;
+                    color=lerp(float3(.049,.043,.012),float3(.095,.160,.023),t);
+                }
+                else
+                {
+                    uint tri=(slot-1u)*3u+sector;
+                    uint leaf=tri>>1u;
+                    bool second=(tri&1u)!=0u;
+                    float turn=heading+2.0943951*leaf+.18*(frac(seed.x+.618034*leaf)-.5);
+                    float2 dir=float2(cos(turn),sin(turn));
+                    float3 wing=normalize(cross(up,float3(dir.x,0,dir.y)));
+                    float3 axis=cross(wing,up);
+                    float lift=.32*seed.w-.11+.21*(frac(.381966*leaf+seed.y)-.5);
+                    u=second ? (v==1u ? 1 : -1) : (v==0u ? -1 : 1);
+                    t=second ? (v==0u ? 0 : 1) : (v==2u ? 1 : 0);
+                    // Absolute width, including at the base. A heart-shaped
+                    // notch and a narrow attachment are cut in Leaf.
+                    float reach=radius*(.84+.16*frac(.7548777*leaf+seed.w));
+                    delta=head+reach*((axis+up*lift)*t+wing*(.57*u));
+                    n=normalize(up-lift*axis-.28*u*wing);
+                    float age=frac(.618034*leaf+seed.w);
+                    color=lerp(float3(.033,.092,.021),float3(.171,.259,.036),
+                        saturate(.44*vigor+.24*age+.43*t));
+                    color*=.74+.35*seed.x;
+                }
+                o.root=root;
+                o.world=root+delta*amount;
+                o.clip=TransformWorldToHClip(o.world);
+                o.normal=half4(n,bankHorizon);
+                float frost=cold*damp*smoothstep(.35,1,t);
+                o.color=half4(lerp(color*(1-.25*damp),float3(.64,.72,.78),frost),t);
+                o.habit=half4(1,slot==0u ? 6 : 5,radius*.57,stalkM);
+                o.detail=half4(u,0,damp*(1-frost),phase);
+                return o;
             }
 
             Blade Shoot(uint vertex : SV_VertexID, uint patchIndex : SV_InstanceID)
@@ -429,6 +497,21 @@ Shader "Crossing/ValleyBlades"
                     +.12*wood+.11*lodge-.10*tuftCore-.14*study.y+.17*study.w);
                 bool flower=bud && cohort.x<bloom;
                 bool petal=flower && (slot==1u || slot==2u);
+                // Moist hollows form continuous patches. Leave dry shoulders
+                // to bunch grass and the flood line to sedges. Reuse a bud
+                // only as a whole so wear, water and construction stay exact.
+                float carpet=smoothstep(.30,.78,.48*bankShade+.39*refuge+.25*wet
+                     +.23*drift+.15*duff-.15*collarLitter-.18*thinSoil-.16*exposure);
+                float sorrelBank=saturate(coppice+.38*refuge)*(1-seep)*(1-reed);
+                float matting=carpet*sorrelBank*(1-bare)*(1-.63*cold);
+                float sorrelPatch=saturate(matting*(.87+.51*region));
+                UNITY_BRANCH if(bud && !flower && cohort.z<sorrelPatch)
+                {
+                    float flutter=sin(dot(p,float2(.66,.43))+1.76*_ValleySeconds);
+                    float2 driftWind=float2(.139,.057)*(flutter+.26*_RidgeClimate.x)*(1-.73*wood);
+                    return Sorrel(root,ground,cohort,driftWind,bank.b*RidgeHorizonSpan(p,_BankArea),
+                        amount,damp,cold,carpet,slot,corner);
+                }
                 // The persistent outer prefix owns independent roots. A
                 // single compact flower spike uses its own three triangles,
                 // without borrowing another shoot or shifting any seeds.
@@ -967,7 +1050,32 @@ Shader "Crossing/ValleyBlades"
                 float3 optical=i.normal.xyz;
                 float leafEdge=0;
                 float glint=0,beadMask=0;
-                UNITY_BRANCH if(i.habit.y<0)
+                UNITY_BRANCH if(i.habit.y>4.5)
+                {
+                    pigment=i.color.rgb;
+                    if(i.habit.y<5.5)
+                    {
+                        // A rounded pair of shoulders and a notch at the
+                        // tip. Filter the split before its two halves merge.
+                        float fl=abs(across);
+                        float flute=1-smoothstep(.06,.29,fl);
+                        float tip=1-.16*flute*enough;
+                        float2 bulge=float2((t-.61)/.42,(fl-.34)/.60);
+                        float lobe=1-dot(bulge,bulge);
+                        float attach=(.075+.95*t)-fl;
+                        float margin=min(tip-t,max(lobe,min(attach,.57-t)));
+                        clip(lerp(.08,margin,smoothstep(.06,.53,enough)));
+                        float seam=1-smoothstep(.018,.091,fl);
+                        float ribs=abs(frac(6*t-2.28*fl+.19*phase)-.5);
+                        float veins=(1-smoothstep(.025,.17,ribs))*
+                            (1-smoothstep(.027,.11,alongPx));
+                        float foldLine=seam+.49*veins;
+                        pigment*=.90+.12*fl+.13*t+.24*enough*foldLine;
+                        leafEdge=enough*(1-smoothstep(.012,.129,margin));
+                        glint=(.35+.25*fl)*enough;
+                    }
+                }
+                else if(i.habit.y<0)
                 {
                     float radius=i.habit.x;
                     float2 oval=float2(i.detail.x*1.86,(radius-.49)*2.0);
