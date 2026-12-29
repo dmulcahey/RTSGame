@@ -76,6 +76,10 @@ PLAYER_SAMPLE_SEC = .1
 # pages and the Darwin footprint. Only the scheduler rounds up to MiB.
 PLAYER_STOP_BYTES = 16_000_000_000
 PLAYER_MIB = (PLAYER_STOP_BYTES + MIB - 1) // MIB
+# A supervised game reserves its full stop before launch. Leave a further
+# 15% of physical RAM for the host. This is separate from the limit on the
+# sum of scheduler reservations and the live Darwin pressure stops.
+PLAYER_HOST_RESERVE_PCT = 15
 COST = dict(light=(.5, 256, 0), managed=(1.5, 2048, 0), native=(.875, 1536, 0),
             editor=(3, 7680, .12), player=(1.5, PLAYER_MIB, .125),
             blender=(2, 4608, 0), gpu=(2, PLAYER_MIB, .25))
@@ -1061,7 +1065,8 @@ def _landscape_room(data, host, *, fresh=False):
         if fresh:
             raise RuntimeError('Unsafe or unavailable landscape memory counters')
         return False
-    return used <= host['memory_mib'] * .75 - PLAYER_MIB
+    limit_mib = host['memory_mib'] * (100 - PLAYER_HOST_RESERVE_PCT) // 100
+    return used + PLAYER_MIB <= limit_mib
 
 
 def _exclusive_preview_limit(job, regular):

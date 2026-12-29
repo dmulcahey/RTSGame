@@ -98,13 +98,17 @@ class PlayerMemory(unittest.TestCase):
             for reserved in (6144, 9216, 15258, 15260):
                 with self.assertRaises(RuntimeError):
                     isolation._landscape_limit(dict(field, cost=[1.5, reserved, 1]))
-            room = dict(degraded=False, pressure_level=1, used_mib=21605)
+            # 48 GiB, less a rounded-up 15% host reserve and the entire
+            # player allowance. The observed idle launcher case must fit.
+            room = dict(degraded=False, pressure_level=1, used_mib=26520)
             self.assertFalse(isolation._landscape_room(room, host))
             for available in (None, 0, 12, 101):
                 self.assertFalse(isolation._landscape_room(dict(room, memory_free_pct=available), host))
             room['memory_free_pct'] = 13
             self.assertTrue(isolation._landscape_room(room, host))
-            self.assertFalse(isolation._landscape_room(dict(room, used_mib=21606), host))
+            self.assertTrue(isolation._landscape_room(dict(room, used_mib=23316), host))
+            self.assertFalse(isolation._landscape_room(dict(room, used_mib=26521), host))
+            self.assertFalse(isolation._landscape_room(dict(room, degraded=True), host))
             self.assertFalse(isolation._landscape_room(dict(room, pressure_level=2), host))
             with patch.dict(isolation.COST, player=(1.5, 2560, .125)):
                 self.assertEqual(isolation._player_limit(['editor'],declared=True), 2560 << 20)
@@ -115,8 +119,8 @@ class PlayerMemory(unittest.TestCase):
         # A queue reading just 0.125 MiB inside budget once went stale
         # before launch. Exercise both sides without a lease or real child.
         host = test_workspace.Isolation.host
-        room = dict(test_workspace.Isolation.quiet, used_mib=21604.875)
-        busy = dict(room, used_mib=21605.125)
+        room = dict(test_workspace.Isolation.quiet, used_mib=26519.875)
+        busy = dict(room, used_mib=26520.125)
         job = dict(resource='player', pid=os.getpid(), active=False, limit=1,
                    landscape=True, cost=[1.5, 15259, 1])
         self.enterContext(patch.object(isolation, 'hardware', return_value=host))
