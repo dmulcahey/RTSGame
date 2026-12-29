@@ -21,7 +21,7 @@ Recheck the copied selection, new conversion receipt and isolated reader togethe
 
 ## Check a reader release
 
-- Inspect the actual release file list and prior edition diff. Verify retained art against an independent base list, count all site images and check capacity. Validate each selected supplement with its [conversion receipt](../SKILL.md#recheck-existing-selections). In an isolated test copy verify a held ID and an altered image each fail.
+- Check [actual export contents](../SKILL.md#check-export-contents) and the prior edition diff. Verify retained art against an independent base list, count all site images and check capacity. Validate each selected supplement with its [conversion receipt](../SKILL.md#recheck-existing-selections). In an isolated test copy verify a held ID and an altered image each fail.
 - Keep only reader-facing imagery and story. Exclude decision notes, discussion names, prompts, logs, approval credits, source paths and task labels. Inspect copy in context. Preserve the speaker before each spoken line.
 - Check keyboard navigation, full images, reader text, narrow and wide layouts, links and filters. Exercise a known older plate that depends on `collectionIds` and a new plate. Verify private metadata is absent. A technical match never accepts a different drawing or grants publication authority.
 - Publish only with explicit authorization and approved content to the established reader destination. Verify the live commit or deployment receipt, retained and new media, metadata, navigation and image loading. Inspect uncertain outcomes before retrying. Record the verified publication identity privately and retire only owned temporary copies after verification.

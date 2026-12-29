@@ -21,7 +21,17 @@ Crossing/Tools/python.sh -B .agents/skills/crossing-atlas-edition/scripts/check_
   design/review/ridge-foundry/atlas-coast-images.json sites/crossing-reader/dist
 ```
 
-For the field supplement use `finish` and `atlas-images.json`. This reads local files without executing site JavaScript or writing the reader. A pass checks selected originals, conversions, captions and held IDs. It can miss an empty `collectionIds` topic map. Check older art, filters, visual quality, metadata and hosting separately. Recover missing inputs or reconcile held or changed IDs with the reviewed manifest. Report unresolved scope. For a read-only audit stop before any regeneration, writer or release action.
+For the field supplement use `finish` and `atlas-images.json`. The read-only check verifies selected originals, conversions, captions and held IDs, then compares every staged `dist` path and file digest with the reviewed edition and checks the included chapters’ approvals. It does not run site JavaScript. Check filters and visual quality separately. For a read-only audit stop here. [Verify the final outgoing archive](#check-export-contents), hosting configuration and delivered bytes separately under the applicable authorization.
+
+Run the focused acceptance and rejection cases on temporary fixtures from the same root.
+
+```sh
+Crossing/Tools/python.sh -B .agents/skills/crossing-atlas-edition/scripts/test_edition.py
+```
+
+## Check export contents
+
+Compare the actual staged reader and outgoing archive against the approved public paths and digests. Inspect bytes and metadata, including nested files and unexpected links. Block originals, receipts, reusable conversions, source paths and extractable equivalents, including restricted assets cleared for game use. A selection pass covers only its named files. In isolation, prove a clean reader passes and that adding a renamed raw asset or private sidecar fails. Hold the export if coverage is missing. Keep this check separate from game packaging and publication permission.
 
 ## Recheck field measurements
 
