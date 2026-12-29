@@ -216,6 +216,108 @@ namespace Crossing.Editor
                 "cargo was labelled as spendable stock");
         }
 
+        // Synthetic contacts isolate the actual group reader and labels from
+        // rendering. CargoProjectionChecks supplies the same owner facts from
+        // real recovery, extraction, wire and delivery. No scene or player IO.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyCargo()
+        {
+            var scrap=Body(11,Hull.Worker);
+            scrap.Cargo=scrap.Scrap=7;
+            scrap.State=Work.Move;
+            var empty=Body(12,Hull.Worker);
+            var ore=Body(13,Hull.Worker);
+            ore.Cargo=3;
+            var rare=Body(14,Hull.Worker);
+            rare.Cargo=2; rare.CargoKind=1;
+            var guard=Body(15);
+            guard.Fire=FirePolicy.Hold;
+            guard.EscortId=scrap.Id;
+            var opponent=Body(16,Hull.Worker,seat:1);
+            opponent.Cargo=51; // Deliberate private sentinel, never display it.
+            var idle=Body(17,Hull.Worker);
+            var rill=Body(21,Hull.Skimmer);
+            rill.Cargo=9;
+            var sluice=Body(22,Hull.Sluice);
+            sluice.Cargo=4; sluice.CargoKind=1;
+            var courier=Body(23,Hull.Worker);
+            courier.AmmoPack=1;
+            var report=Frame(Tick,0,Array.Empty<BattleEvent>(),
+                guard,empty,rare,ore,scrap,opponent,idle,rill,sluice,courier);
+            var owner=new GameObject("Grouped cargo control");
+            owner.SetActive(false);
+            try
+            {
+                var desk=owner.AddComponent<DuelDesk>();
+                const BindingFlags instance=BindingFlags.Instance|BindingFlags.NonPublic;
+                const BindingFlags shared=BindingFlags.Static|BindingFlags.NonPublic;
+                var type=typeof(DuelDesk);
+                type.GetField("view",instance)!.SetValue(desk,report);
+                var ids=(System.Collections.Generic.HashSet<int>)type.GetField("selected",instance)!.GetValue(desk);
+                object Select(params Contact[] actors)
+                {
+                    ids.Clear();
+                    foreach(var actor in actors) ids.Add(actor.Id);
+                    return type.GetMethod("CountRidge",instance)!.Invoke(desk,new object[]{report});
+                }
+                string Group(params Contact[] actors) =>
+                    (string)type.GetMethod("GroupLoad",shared)!.Invoke(null,new[]{Select(actors)});
+                string Single(Contact actor) =>
+                    (string)type.GetMethod("RidgeStatus",instance)!.Invoke(desk,new object[]{report,actor});
+
+                string grouped=Group(scrap,empty);
+                string mixed=Group(ore,scrap);
+                string convoy=(string)type.GetMethod("ConvoyLine",shared)!.Invoke(null,
+                    new[]{report,Select(scrap,guard)});
+                Select(scrap);
+                object cue=type.GetMethod("FirstOrder",instance)!.Invoke(desk,new object[]{report});
+                string title=(string)cue.GetType().GetField("Item3")!.GetValue(cue);
+                Check(Single(scrap)=="Moving   ·   7 scrap" && Single(ore)=="Idle   ·   Carrying 3 raw alloy" &&
+                    Group(empty,idle)=="Empty cargo" && Group(ore,rare)=="3 raw alloy · 2 rare ore",
+                    "lost single, empty or genuine ore");
+                Check(Group(rill,sluice,courier)=="1 worker · 9 raw alloy · 4 rare ore · 1 round" &&
+                    Single(courier)=="Idle   ·   1 round","fleet, industrial or ammunition load changed");
+                Check(grouped=="7 scrap" && mixed=="3 raw alloy · 7 scrap" &&
+                    convoy=="Escorting  ·  7 scrap  ·  Hold fire" && title=="7 scrap aboard",
+                    $"loads grouped=[{grouped}] mixed=[{mixed}] convoy=[{convoy}] marching=[{title}]");
+                Check(Group(empty,scrap,scrap,opponent)==grouped &&
+                    Group(rare,empty,ore,scrap)=="3 raw alloy · 2 rare ore · 7 scrap",
+                    "selection order, duplicate or foreign ID changed physical cargo");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(owner); }
+            Debug.Log("RIDGE_CARGO_PASS single,group,mixed,empty,convoy,marching,private");
+        }
+
+        // Adverse reports isolate the Stage observer. The standard supply
+        // route cannot order recovery. A salvage-enabled rule may reuse the
+        // same service lane and report an unrelated income rise on that tick.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyDistrictCargo()
+        {
+            var home=Body(18,Hull.Base);
+            var district=new StageSupply(19);
+            var ledger=(System.Collections.Generic.Dictionary<int,(int Node,int Tick)>)
+                typeof(StageSupply).GetField("laden",BindingFlags.Instance|BindingFlags.NonPublic)!.GetValue(district);
+            bool Registers(int time,int raw,int scrap,int kind)
+            {
+                var hand=Body(19,Hull.Worker);
+                hand.State=Work.Return;
+                hand.NodeId=RidgeLayout.HomeNode(0);
+                hand.Cargo=raw; hand.Scrap=scrap; hand.CargoKind=kind;
+                var report=new DuelView { Solo=true,Tick=time,Map=Arena.Ridge,
+                    Layout=RidgeMap.Reference,Units=new[]{home,hand} }.PairedView();
+                Check(!district.Next(report).HasValue,"insufficient crew issued a live supply order");
+                return ledger.ContainsKey(hand.Id);
+            }
+            Check(Registers(Tick,3,0,0) && !Registers(Tick+1,7,7,0) &&
+                !Registers(Tick+2,2,0,1) && Registers(Tick+3,7,0,0),
+                "Stage mistook salvage, rare ore or stale cargo for a new district alloy load");
+        }
+
         // A stale button and the current alert share the low 32 bits.
         // They must remain distinct for keyboard, pointer and direct reads.
         private static void WideAlerts()
@@ -729,6 +831,7 @@ namespace Crossing.Editor
             BraceFailures();
             TransitRecovery();
             RepairFeedback();
+            VerifyCargo();
             var reader=new Reader();
             var active=reader.Show(Frame(Tick,3,new[] {Hit(1,1,North),Hit(2,2,South),
                 Hit(3,3,North,x:RidgeLayout.OriginX+3*RidgeIncidents.Radius)},

@@ -1747,7 +1747,14 @@ namespace Crossing
             if(Wrecks.Length!=0 || storedLayout?.HasWrecks==true) Layout=Layout.WithWrecks(Wrecks);
         }
 
-        internal void Publish(ContactRows rows)
+        // A numbered handoff is local to its issuing match. Hold only the
+        // opaque roster token, never a world, its actor storage or its writer.
+        private object? reportIssuer;
+        private long networkSource;
+        internal bool MatchesSource(object? issuer,long source) =>
+            source==networkSource && (source==0 || published && issuer!=null && issuer==reportIssuer);
+
+        internal void Publish(ContactRows rows,object? issuer=null,long source=0)
         {
             Select(rows);
             rows.Close(true);
@@ -1763,6 +1770,8 @@ namespace Crossing
             SurveyTicks.Close(true);
             Features.Close(true);
             Events.Close(true);
+            reportIssuer=issuer;
+            networkSource=source;
             published=true;
         }
 

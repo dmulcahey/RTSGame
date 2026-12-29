@@ -295,8 +295,17 @@ namespace Crossing
             foreach(var u in own)
             {
                 if(u.Kind!=Hull.Worker || u.Id==CarrierId)continue;
-                if(u.Cargo>0 && u.CargoKind==0)laden[u.Id]=(u.NodeId,v.Tick);
-                else if(laden.TryGetValue(u.Id,out var load) && laden.Remove(u.Id) && InterruptedTick>=0 && load.Tick>InterruptedTick && ProducedTick<0 &&
+                // A return lane can also belong to a recovered wreck.
+                // Only an observed ore load can witness district production.
+                if(u.Cargo>0)
+                {
+                    var cargo=new RidgeCargoTotals();
+                    cargo.Include(u);
+                    if(cargo.RawAlloy>0 && u.NodeId>=0)laden[u.Id]=(u.NodeId,v.Tick);
+                    else laden.Remove(u.Id);
+                    continue;
+                }
+                if(laden.TryGetValue(u.Id,out var load) && laden.Remove(u.Id) && InterruptedTick>=0 && load.Tick>InterruptedTick && ProducedTick<0 &&
                     v.Delivered>previousAlloy && v.Delivered>interruptionBalance)
                 {
                     int site=Receipt(v,own,u);

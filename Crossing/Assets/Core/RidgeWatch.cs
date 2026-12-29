@@ -526,7 +526,8 @@ namespace Crossing
             {
                 // Serial numbers are local to the incoming stream. Full and
                 // seat zero share report.Seat but can have different histories.
-                if (pov != (report.PublicAudience ? All : report.Seat))
+                if (!report.IsPublished || !report.Player(report.Seat) ||
+                    pov != (report.PublicAudience ? All : report.Seat))
                     throw new InvalidOperationException("Watch report belongs to another audience.");
                 if (current != pov)
                 {
@@ -620,6 +621,7 @@ namespace Crossing
 
         // The host admits demand before publication. Reliable events travel
         // with its own cursor, never a spectator history or a private copy.
+        internal object ReportIdentity => units.Hot.ReportIdentity;
         internal Func<int,WorldGeneration> NetworkPublisher() => Publisher(false,null);
 
         private Func<int,WorldGeneration> Publisher(bool watch,bool? parallel,bool live=false)

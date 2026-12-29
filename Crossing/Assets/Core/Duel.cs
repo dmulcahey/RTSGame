@@ -45,6 +45,10 @@ namespace Crossing
         private readonly Side[] sides;
         private readonly int[] plans, stock, nextId;
         private readonly ActorRoster units;
+        // The checkpoint and the private seat report both encode this as Int32.
+        // Only zero (pending) or one (committed) can arise from deployment.
+        internal static bool ValidDeploymentCommitment(int value) => value is 0 or 1;
+
         public bool BothReady
         {
             get

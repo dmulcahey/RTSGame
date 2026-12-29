@@ -311,6 +311,7 @@ namespace Crossing
         {
             if(v.PublicAudience) throw new InvalidDataException("A local spectator report is not a player packet");
             if (v.Map != Arena.Ridge) throw new InvalidDataException("Unknown match map.");
+            if (!Duel.ValidDeploymentCommitment(v.Plan)) throw new InvalidDataException("Invalid deployment commitment.");
             CheckProjectile(v.Layout.Scale,v.GuardSpeedMmPerSecond);
             CheckViewer(v.SeatCount,v.Seat,v.Paired);
             CheckParticipants(v,null);
@@ -1255,6 +1256,7 @@ namespace Crossing
                 Tick = r.ReadInt32(), Seat = r.ReadInt32(), Winner = r.ReadInt32(),
                 Stock = r.ReadInt32(), Plan = r.ReadInt32(), Map = Arena.Ridge
             };
+            if (!Duel.ValidDeploymentCommitment(v.Plan)) throw new InvalidDataException("Invalid deployment commitment.");
             if (r.ReadByte() != RidgeTag || v.Tick < 0 ||
                 previous != null && (v.Map != previous.Map || v.Tick < previous.Tick))
                 throw new InvalidDataException("Invalid report tag or tick.");

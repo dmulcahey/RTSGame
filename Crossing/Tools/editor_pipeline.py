@@ -8,14 +8,18 @@ import re
 import select
 import subprocess
 import sys
+import tempfile
 import time
+from xml.etree import ElementTree
 
-from toolchain import CLI_ENV, PROJECT, require, resolve
+from toolchain import CLI_ENV, PROJECT, read, require, resolve, scratch
+from unity_log import check_shutdown
 import workspace
 
 
 def worker_args():
     workers = os.environ.get("MERIDIAN_JOB_WORKERS")
+    require(not workers or re.fullmatch(r"[1-9][0-9]*", workers), "Invalid Editor worker count.")
     return ["-job-worker-count", workers] if workers else []
 
 
@@ -58,26 +62,96 @@ def ready(payload, project, pid, version):
             "Wrong Editor instance, version or state.")
 
 
-def completed(result, test=False):
-    if not test and result.get("status") == "up_to_date":
+def completed(result):
+    if result.get("status") == "up_to_date":
         require(not (result.get("failed") or result.get("compilationFailed") or result.get("errors")),
                 "Current assemblies have compile errors.")
         return
     require(result.get("status") == "completed" and result.get("id")
             and not (result.get("failed") or result.get("compilationFailed") or result.get("errors")),
             "Incomplete, superseded or failed Editor operation.")
-    if test:
-        summary = result["summary"]
-        require(summary["passed"] == summary["total"] > 0 and not any(
-            summary.get(name, 0) for name in ("skipped", "inconclusive", "failed")),
-            "Expected a nonempty, fully passing Editor test selection.")
+
+
+def test_name(value):
+    # Unity interprets -testFilter as a regular expression, including exclusions.
+    match = re.fullmatch(r"(?:Crossing\.Editor\.)?([A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*)", value)
+    require(match and value != "Crossing.Editor", "Expected one Editor test ClassName.MethodName.")
+    return "Crossing.Editor." + match[1]
+
+
+# Declare required coverage independently of Unity's reported counts. All
+# current parameterized methods exercise both sides, even on a filtered run.
+FACTION_METHODS = {
+    "Crossing.Editor.RidgeInstrumentTests.InstrumentFollowsTheDisplayedSample",
+    "Crossing.Editor.RidgeRolesPoolTests.CollectorUsesBothLensesAndTheDisplayedSocket",
+    "Crossing.Editor.RidgeRolesPoolTests.CollectorFollowsTheLastParcel",
+    "Crossing.Editor.RidgeRolesPoolTests.WorkerUsesOnlyReportedCargoAndRetiresHandoffs",
+}
+
+
+def verify_nunit(path, selection, project, pid):
+    try:
+        root = ElementTree.parse(path).getroot()
+    except ElementTree.ParseError as error:
+        raise ValueError(f"Malformed Editor test report {path}: {error}") from error
+    assemblies = root.findall(".//test-suite[@type='Assembly']")
+    cases = root.findall(".//test-case")
+    require(root.tag == "test-run" and len(assemblies) == 1 and cases
+            and assemblies[0].findall(".//test-case") == cases, "Expected one Editor assembly with tests.")
+    assembly = assemblies[0]
+    require(assembly.get("fullname") == str(project / "Library/ScriptAssemblies/Assembly-CSharp-Editor.dll"),
+            "Foreign Editor test assembly.")
+    for name, value in (("_PID", str(pid)), ("platform", "EditMode")):
+        props = assembly.findall(f"./properties/property[@name='{name}']")
+        require([prop.get("value") for prop in props] == [value], f"Wrong Editor test {name}.")
+    fixture, method = selection.rsplit(".", 1)
+    require(all(case.get("classname") == fixture and case.get("methodname") == method for case in cases),
+            "Editor executed the wrong test.")
+    names = {case.get("fullname", "") for case in cases}
+    groups = assembly.findall(".//test-suite[@type='ParameterizedMethod']")
+    total = str(len(cases))
+    if selection in FACTION_METHODS:
+        expected = {selection + "(Custodians)", selection + "(FarShore)"}
+        require(len(groups) == 1 and groups[0].get("fullname") == selection
+                and groups[0].get("testcasecount") == total and groups[0].findall(".//test-case") == cases
+                and len(names) == len(cases) and names == expected,
+                "Incomplete, duplicate or unrelated parameter cases.")
+    else:
+        require(not groups and len(cases) == 1 and names == {selection}, "Expected exactly the requested Editor test.")
+    # An assembly's testcasecount includes unselected methods. Its reported
+    # outcome counts cover only the cases run and must agree with the root.
+    counts = dict(total=total, passed=total, failed="0", inconclusive="0", skipped="0")
+    failure = root.findtext(".//test-case/failure/message") or root.findtext(".//failure/message") or ""
+    require(root.get("testcasecount") == total and all(root.get(key) == value for key, value in counts.items())
+            and all(suite.get(key, value) == value for suite in root.iter("test-suite") for key, value in counts.items())
+            and all(node.get("result") == "Passed" for node in (root, *root.iter("test-suite"), *cases))
+            and root.find(".//failure") is None,
+            f"{selection} did not pass ({root.get('result')}). {failure[:1024]} See {path}")
+    return dict(total=len(cases), passed=len(cases))
+
+
+def verify_writers(text, xml, perf):
+    lines = text.splitlines()
+    expected = [f"Saving performance results to: {perf}"] if perf.exists() else []
+    require([line for line in lines if line.startswith("Saving results to:")] == [f"Saving results to: {xml}"]
+            and [line for line in lines if line.startswith("Saving performance results to:")] == expected
+            and "Saving result file failed." not in text and "Saving performance results file failed." not in text,
+            "Unexpected Editor result destination.")
+    require(not os.path.lexists(str(perf) + ".tmp"), "Unfinished performance result replacement.")
+    if expected:
+        data = read(perf)
+        require(isinstance(data, dict) and isinstance(data.get("Results"), list) and data["Results"]
+                and all(isinstance(row, dict) and isinstance(row.get("Name"), str) and row["Name"].strip()
+                        for row in data["Results"]), "Invalid Editor performance result.")
 
 
 class Editor:
     def __init__(self, project):
         tools = resolve("pipeline", project)
+        require(tools["project"] == str(project), "Wrong resolved Editor project.")
         self.project = project
         self.version = tools["versions"]["editor"]
+        self.revision = tools["versions"]["revision"]
         self.cli = tools["paths"]["unity"]
         self.engine = tools["paths"]["editor"]
         self.descriptor = project / "Library/Pipeline/.unity-pipeline-port"
@@ -85,10 +159,6 @@ class Editor:
         self.process = None
         self.helpers = []
         self.environment = dict(os.environ, **CLI_ENV)
-        # Keep CLI settings, project selection and notifications local to this copy.
-        home = project / "Builds/Tools/UnityCLI"
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        self.environment["HOME"] = str(home)
 
     def check_target(self):
         require(self.process.poll() is None and not self.descriptor.is_symlink(),
@@ -98,10 +168,7 @@ class Editor:
     def invoke(self, *command, timeout=30):
         require(command in (("status", "--until-ready"), ("command", "--detail", "compact"),
                             ("command", "editor", "status"), ("command", "editor", "quit"),
-                            ("command", "console", "status"), ("command", "script", "recompile", "--wait"))
-                or (len(command) == 10 and command[:6] == ("command", "test", "run", "--mode", "editor", "--filter")
-                    and re.fullmatch(r"[A-Za-z_][.A-Za-z0-9_]*", command[6])
-                    and command[7:] == ("--async-tests", "true", "--wait")),
+                            ("command", "console", "status"), ("command", "script", "recompile", "--wait")),
                 "Unrestricted Pipeline invocation refused.")
         self.check_target()
         # --project-path is always an existing absolute directory. Never switch to
@@ -122,12 +189,18 @@ class Editor:
             raise SystemExit(result.returncode)
         return json.loads(result.stdout)
 
+    def command(self):
+        require(not (os.path.lexists(self.descriptor) or os.path.lexists(self.project / "Temp/UnityLockfile")),
+                "Editor already active or stale lock in copy.")
+        return [self.engine, "-batchmode", "-nographics", "-noaudio", *worker_args(),
+                "-projectPath", self.project, "-logFile", self.log]
+
     def start(self):
-        require(not (self.descriptor.exists() or self.descriptor.is_symlink() or
-                     (self.project / "Temp/UnityLockfile").exists()), "Editor already active or stale lock in copy.")
-        self.process = subprocess.Popen([self.engine, "-batchmode", "-nographics", "-noaudio",
-                                         *worker_args(), "-projectPath", self.project, "-logFile", self.log],
-                                        cwd=self.project, stdin=subprocess.DEVNULL)
+        # Keep CLI settings, project selection and notifications local to this copy.
+        home = self.project / "Builds/Tools/UnityCLI"
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        self.environment["HOME"] = str(home)
+        self.process = subprocess.Popen(self.command(), cwd=self.project, stdin=subprocess.DEVNULL)
         # On cold import an absent descriptor is normal. Do not let CLI discovery
         # query any running instances until the child has published its identity.
         deadline = time.monotonic() + 300
@@ -144,7 +217,7 @@ class Editor:
         print(json.dumps(dict(project=str(self.project), pid=self.process.pid, editor=self.version,
                               commands=len(self.commands))), flush=True)
 
-    def run(self, selection):
+    def run(self):
         compile_result = self.invoke("command", "script", "recompile", "--wait", timeout=300)
         completed(compile_result)
         state = self.invoke("command", "editor", "status")
@@ -153,16 +226,77 @@ class Editor:
                 "Editor did not reconnect to the same project after compilation.")
         receipt = dict(compile=compile_result["status"], operation=compile_result.get("id"),
                        generation=state["codeLoadCount"])
-        if selection:
-            require("test run" in self.commands, "The selected Pipeline package has no test runner.")
-            test = self.invoke("command", "test", "run", "--mode", "editor", "--filter", selection,
-                               "--async-tests", "true", "--wait", timeout=1200)
-            completed(test, test=True)
-            receipt.update(tests=test["summary"], testOperation=test["id"])
         truth = self.invoke("command", "console", "status")["groundTruth"]
         require(truth["consoleErrors"] == 0 and not truth["compilationFailed"] and not truth["compiling"],
                 f"Editor reported console errors or incomplete compilation. Inspect {self.log}")
         print(json.dumps(receipt), flush=True)
+
+    def test(self, value):
+        selection = test_name(value)
+        logs = self.project / "Logs"
+        scratch(logs)
+        require(logs.resolve(strict=True) == logs, "Redirected Editor log directory.")
+        folder = Path(tempfile.mkdtemp(prefix="pipeline-test-", dir=logs))
+        scratch(folder)
+        require(folder.parent == logs and folder.resolve(strict=True) == folder
+                and not (folder.stat().st_mode & 0o077) and not any(folder.iterdir()),
+                "Expected a fresh Editor test directory inside this copy.")
+        self.log = folder / "editor.log"
+        xml, perf = folder / "tests.xml", folder / "performance.json"
+        # Both test packages register callbacks. Without -runTests AND
+        # -perfTestResults the performance package uses its default saver.
+        command = [*self.command(), "-runTests", "-testPlatform", "EditMode",
+                   "-testFilter", f"^{re.escape(selection)}$", "-testResults", xml, "-perfTestResults", perf]
+        print(json.dumps(dict(selection=selection, directory=str(folder))), flush=True)
+        started = time.time_ns()
+        self.process = subprocess.Popen(command, cwd=self.project, stdin=subprocess.DEVNULL)
+        child = self.process
+        try:
+            deadline = time.monotonic() + 1200
+            while not self.helpers and child.poll() is None and time.monotonic() < deadline:
+                self.helpers = package_manager(child.pid)
+                if not self.helpers:
+                    time.sleep(.5)
+            status = child.wait(timeout=max(0, deadline - time.monotonic()))
+        finally:
+            self.reap()
+        try:
+            # A companion process can rotate the startup log at shutdown.
+            for path in (xml, perf, self.log, folder / "editor_old.log"):
+                if workspace.input_path(folder, path.name).exists():
+                    info = path.stat()
+                    require(info.st_uid == os.getuid() and info.st_mtime_ns >= started, f"Stale or foreign {path}")
+            summary = verify_nunit(xml, selection, self.project, child.pid)
+            text = "\n".join(path.read_text(errors="replace") for path in (folder / "editor_old.log", self.log)
+                             if path.exists())
+            lines = text.splitlines()
+            require(f"Initialize engine version: {self.version} ({self.revision})" in lines
+                    and f"Successfully changed project path to: {self.project}" in lines
+                    and re.search(r"^Batch mode:\s+YES$", text, re.M), "Wrong engine, project or Editor mode.")
+            verify_writers(text, xml, perf)
+            check_shutdown(text)
+        except (OSError, ValueError) as error:
+            if not status:
+                raise
+            print(error, file=sys.stderr)
+        if status:
+            print(f"Editor exited {status}. Inspect {folder}", file=sys.stderr)
+            raise SystemExit(status if status > 0 else 128 - status)
+        print(json.dumps(dict(project=str(self.project), editor=self.version, revision=self.revision,
+                              pid=child.pid, selection=selection, tests=summary,
+                              testResults=str(xml), performanceResults=str(perf) if perf.exists() else None)), flush=True)
+
+    def reap(self):
+        child = self.process
+        if child.poll() is None:
+            # Only signal the launched child, never a PID obtained by discovery.
+            child.terminate()
+            try:
+                child.wait(timeout=15)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        wait_for_exit(self.helpers)
 
     def stop(self):
         child = self.process
@@ -174,36 +308,34 @@ class Editor:
                 require(reply.get("quitting") and reply.get("exitCode") == 0, "Editor refused clean shutdown.")
             require(child.wait(timeout=45) == 0, f"Editor failed. Inspect {self.log}")
         finally:
-            if child.poll() is None:
-                # This is exclusively the child launched above. Never signal a
-                # PID obtained through discovery or copied out of a descriptor.
-                child.terminate()
-                try:
-                    child.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    child.kill()
-                    child.wait()
-            wait_for_exit(self.helpers)
+            self.reap()
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("mode", nargs="?", choices=("serve", "check", "test"), default="serve")
     parser.add_argument("filter", nargs="?")
     args = parser.parse_args()
-    if (args.mode == "test") != bool(args.filter) or (args.filter and not re.fullmatch(r"[A-Za-z_][.A-Za-z0-9_]*", args.filter)):
+    if (args.mode == "test") != (args.filter is not None):
         parser.error("Use check, serve or test ClassName.MethodName")
+    if args.mode == "test":
+        try:
+            test_name(args.filter)
+        except ValueError as error:
+            parser.error(str(error))
     subprocess.run([sys.executable, "-B", PROJECT.parent / "benchmark/isolation.py", "owned", "editor"], check=True)
     with workspace.lease(PROJECT.parent, None) as seal:
         workspace.verify(PROJECT.parent, seal)
         editor = Editor(PROJECT)
+        if args.mode == "test":
+            return editor.test(args.filter)
         try:
             editor.start()
             if args.mode == "serve":
                 # Compatibility mode, driven separately via the scoped CLI.
                 require(editor.process.wait(timeout=1800) == 0, "Editor exited with an error.")
             else:
-                editor.run(args.filter)
+                editor.run()
         finally:
             editor.stop()
 
@@ -212,6 +344,6 @@ if __name__ == "__main__":
     try:
         main()
     except subprocess.TimeoutExpired:
-        sys.exit("Owned Editor operation timed out. Inspect Logs/pipeline.log before retrying.")
+        sys.exit("Owned Editor operation timed out. Inspect the run directory or Logs/pipeline.log before retrying.")
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Pipeline failed: {error}")

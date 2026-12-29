@@ -3162,7 +3162,8 @@ namespace Crossing
                 report.ProjectionWork=(all ? presentations : 0,all ? privateRows : 0,stamped);
 #endif
                 report.Publish(contacts==null ? selection :
-                    new DuelView.ContactRows(lens.Prior,selection,lens.Count,seat,positions,dst));
+                    new DuelView.ContactRows(lens.Prior,selection,lens.Count,seat,positions,dst),
+                    identity,transport ? Number : 0);
                 return report;
             }
         }

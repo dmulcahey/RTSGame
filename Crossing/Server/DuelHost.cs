@@ -566,6 +566,8 @@ namespace Crossing
             private int eventTick;
             private long queuedOrders, sentOrders, queuedGeneration, releasedGeneration, lastSource;
             private int viewer = -1, active, speed;
+            private object? issuer;
+            private int sight, control;
             private bool deferred, completed;
             private volatile byte failed;
             private Task? pump;
@@ -614,7 +616,7 @@ namespace Crossing
                 pump = WriteViews(stream, gzip, policy);
 
             internal bool CanDefer(Duel game, int seat) =>
-                game.GuardSpeedMmPerSecond == speed &&
+                issuer == game.ReportIdentity && seat == viewer && game.GuardSpeedMmPerSecond == speed &&
                 active == game.ActiveMask && revoked == game.EventsRetired(seat) &&
                 CanDefer(game.WatchSerial(seat));
 
@@ -668,7 +670,9 @@ namespace Crossing
             internal bool Request(Duel game, int seat, out bool due)
             {
                 due = false;
-                if (!game.Player(seat) || viewer >= 0 && (seat != viewer || game.GuardSpeedMmPerSecond != speed)) return Fail(DuelWire.EventFailure);
+                if (!game.Player(seat) || issuer != null && issuer != game.ReportIdentity ||
+                    viewer >= 0 && (seat != viewer || game.GuardSpeedMmPerSecond != speed))
+                    return Fail(DuelWire.EventFailure);
                 long serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
                 if (serial < queuedSerial || retired < revoked) return Fail(DuelWire.EventFailure);
                 // Sample outside the writer lock. The simulation owns
@@ -687,6 +691,9 @@ namespace Crossing
                     // at demand, even when a slow reader defers the new view.
                     if (viewer >= 0 && (active != game.ActiveMask || revoked != retired)) RetireGrant();
                     viewer = seat;
+                    issuer = game.ReportIdentity;
+                    sight = game.Participants.SightMask(seat);
+                    control = game.Participants.ControlMask(seat);
                     speed = game.GuardSpeedMmPerSecond;
                     active = game.ActiveMask;
                     revoked = retired;
@@ -699,13 +706,25 @@ namespace Crossing
                 }
             }
 
+            // A later generation can withdraw grants without another poll.
+            // It cannot restore a retired participant or change its issuer.
+            private bool Requested(DuelView view)
+            {
+                if (view.Seat != viewer || view.PublicAudience || (view.ActiveMask & ~active) != 0) return false;
+                int live = view.InPlay(viewer) ? view.ActiveMask : 0;
+                return view.SightMask == (sight & live) && view.ControlMask == (control & live);
+            }
+
             public bool Send(DuelView? view, long source = 0)
             {
                 long now = Stopwatch.GetTimestamp();
                 lock (pending)
                 {
                     if (completed || failed != 0) return false;
-                    if (source < 0 || source != 0 && (view == null || source <= lastSource || !view.Units.Closed) ||
+                    // Check even a zero claim so a numbered publication
+                    // cannot enter through the direct-report path.
+                    if (source < 0 || view != null && !view.MatchesSource(issuer, source) ||
+                        source != 0 && (view == null || source <= lastSource || !view.Units.Closed || !Requested(view)) ||
                         source == 0 && lastSource != 0) return false;
                     if (view != null)
                     {

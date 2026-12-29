@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Buffers.Binary;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -39,6 +40,7 @@ namespace Crossing
             var hints=original.TravelApproaches.ToArray();
             var roads=hints.Where(r=>!r.Natural).ToArray();
             Require(original.SurveyStamp==restored.SurveyStamp && hints.SequenceEqual(restored.TravelApproaches.ToArray()) &&
+                (original.NorthOutletHalf,original.SouthOutletHalf)==(restored.NorthOutletHalf,restored.SouthOutletHalf) &&
                 original.Homelands.SequenceEqual(restored.Homelands) &&
                 original.PairedDrawCount==restored.PairedDrawCount &&
                 Enumerable.Range(0,original.PairedDrawCount).All(i=>original.PairedHomes(i)==restored.PairedHomes(i)) &&
@@ -90,6 +92,23 @@ namespace Crossing
                         expected[id/8]|=(byte)(1<<(id%8));
                         set=set.With(id);
                     }
+                var order=new List<int>();
+                foreach(int id in set) order.Add(id);
+                var wanted=Enumerable.Range(0,count).Where(id=>id==count-1 || id%11==3).ToArray();
+                var all=PassageSet.Prefix(count);
+                Require(order.SequenceEqual(wanted) && set.Count==wanted.Length &&
+                    all.Count==count && !all.Contains(-1) && !all.Contains(count) &&
+                    set.IsSubsetOf(all) && all.Except(set).Count==count-wanted.Length,
+                    $"Crossing enumeration or prefix disagrees with {count} surveyed slots");
+                foreach(int id in new[]{0,31,32,63,64,127,128,191,192,last-1})
+                {
+                    if(id>=count) continue;
+                    var one=PassageSet.Only(id);
+                    var without=all.Without(id);
+                    Require(one.Contains(id) && one.Count==1 && !without.Contains(id) &&
+                        without.Count==count-1 && without.With(id)==all && !one.Overlaps(without),
+                        $"Crossing {id} changed its neighbour on a {count}-slot survey");
+                }
                 var encoded=Write(count,set);
                 Require(encoded.SequenceEqual(expected) && Read(count,expected)==set,
                     $"Lost or aliased crossing in a {count}-slot survey");
@@ -270,6 +289,9 @@ namespace Crossing
             var held=live.View(0);
             var knowledge=live.CaptureKnowledge();
             var opening=live.SaveState();
+            var loaded=Duel.RestoreState(opening);
+            CheckSurveyRestore(live.CheckpointSurvey,loaded.CheckpointSurvey);
+            CheckCrossingHistory(loaded);
             int header=Duel.DepositHeader(opening,live.Scale);
             int count=header+sizeof(int), first=count+sizeof(int);
             Require(BinaryPrimitives.ReadInt32LittleEndian(opening.AsSpan(header))==RidgeMap.DepositVersion &&
@@ -316,8 +338,18 @@ namespace Crossing
             restored.RestoreKnowledge(knowledge);
             Require(opening.SequenceEqual(restored.SaveState()) && live.SameFixture(restored),
                 "Restored private checkpoint drifted");
-            RejectAuthority(()=>Open(held.Layout),"seat report used as host input");
-            RejectAuthority(()=>Open(host.WithDisclosedDeposits(default)),"empty report used as host input");
+            // Founding a match is an argument check on the survey supplied to
+            // deployment. A failure later in the simulation is not this refusal.
+            void RejectSeatMap(RidgeMap report)
+            {
+                Require(!report.HasPrivateDeposits && !report.DepositProposal,
+                    "Expected a disclosed player map at the founding boundary");
+                try { Open(report); }
+                catch(ArgumentException error) when(error.ParamName=="map") { return; }
+                throw new InvalidOperationException("A player report founded a match.");
+            }
+            RejectSeatMap(held.Layout);
+            RejectSeatMap(host.WithDisclosedDeposits(default));
             var codes=ids.Select(host.DepositYield).ToArray();
             Require(codes.All(y=>y!=0),"Missing private yield code");
             var moved=FixtureDeposits(ground.WithPrivateDeposits(),ground,codes);
@@ -393,10 +425,15 @@ namespace Crossing
             Console.WriteLine("PASS private deposits, authored yields, held seat, Solo save, paired and roster recovery, seek and mismatch refusal");
         }
 
-        internal static void MatchStateChecks()
+        internal static void SurveyStorageChecks()
         {
             CheckPassageWords();
             PrivateDepositHistory();
+        }
+
+        internal static void MatchStateChecks()
+        {
+            SurveyStorageChecks();
             var survey=ApproachReplay();
             void Test(Duel d, string label, int ticks, bool watch)
             {

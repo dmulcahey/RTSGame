@@ -1,5 +1,6 @@
 """Focused offline discovery and owned Pipeline result controls."""
 from pathlib import Path
+import io
 import json
 import os
 import shutil
@@ -7,8 +8,9 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import editor_pipeline
 from editor_pipeline import Editor, completed, identity, ready, wait_for_exit
 import player_native
 import toolchain
@@ -63,10 +65,16 @@ class ProjectLaunch(unittest.TestCase):
                 dest = (tools if source.parent.name == "Tools" else root / "benchmark") / source.name
                 shutil.copy2(source, dest)
                 before = set(root.rglob("*"))
-                result = subprocess.run([dest, "--help"], cwd=root, text=True, capture_output=True,
+                # Only the private, ordered scenario case is bash input. Keep
+                # executable help and its no-side-effects check for every CLI.
+                private = source.name == "scenario_examples.sh"
+                if private:
+                    self.assertFalse(dest.stat().st_mode & 0o111)
+                command = ["/bin/bash", dest] if private else [dest]
+                result = subprocess.run([*command, "--help"], cwd=root, text=True, capture_output=True,
                                         timeout=5, env={"HOME": folder, "PATH": "/usr/bin:/bin"})
-                self.assertEqual(result.returncode, 0, (source, result.stderr))
-                self.assertIn("Usage:", result.stdout + result.stderr)
+                self.assertEqual(result.returncode, 2 if private else 0, (source, result.stderr))
+                self.assertIn("targeted scenario-examples" if private else "Usage:", result.stdout + result.stderr)
                 self.assertEqual(set(root.rglob("*")), before)
 
     def test_missing_environment_never_uses_path_python(self):
@@ -321,6 +329,9 @@ class Pipeline(unittest.TestCase):
     def test_block_arbitrary_internal_commands(self):
         with self.assertRaisesRegex(ValueError, "Unrestricted"):
             Editor.invoke(None, "command", "script", "eval", "1")
+        with self.assertRaisesRegex(ValueError, "Unrestricted"):
+            Editor.invoke(None, "command", "test", "run", "--mode", "editor", "--filter",
+                          "ExampleTests.Run", "--async-tests", "true", "--wait")
 
     @unittest.skipUnless(sys.platform == "darwin", "macOS process notifications")
     def test_exit_wait(self):
@@ -338,10 +349,214 @@ class Pipeline(unittest.TestCase):
         for delta in (dict(failed=True), dict(compilationFailed=True), dict(errors=["CS1525"]), dict(id=None)):
             with self.assertRaises(ValueError):
                 completed({**good, **delta})
-        for total, passed in ((0, 0), (2, 1), (1, 0)):
-            with self.assertRaises(ValueError):
-                completed({**good, "summary": dict(total=total, passed=passed)}, test=True)
-        completed({**good, "summary": dict(total=1, passed=1)}, test=True)
+        completed(dict(status="up_to_date"))
+        with self.assertRaises(ValueError):
+            completed(dict(status="up_to_date", compilationFailed=True))
+
+
+class BatchEditor(unittest.TestCase):
+    """Offline owner controls for the two Unity result writers and NUnit contract."""
+
+    selected = "Crossing.Editor.ExampleTests.Run"
+    case = ('<test-case fullname="Crossing.Editor.ExampleTests.Run" classname="Crossing.Editor.ExampleTests" '
+            'methodname="Run" result="Passed"/>')
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory(prefix="editor copy ")
+        self.addCleanup(temp.cleanup)
+        self.project = Path(temp.name).resolve() / "Crossing"
+        self.logs = self.project / "Logs"
+        self.logs.mkdir(parents=True)
+        self.tools = dict(project=str(self.project), versions=dict(editor="6000.7.1f1", revision="abc"),
+                          paths=dict(editor="/pinned/Unity", unity="/pinned/unity-cli"))
+        self.enterContext(patch.object(editor_pipeline, "resolve", return_value=self.tools))
+        self.enterContext(patch.dict(os.environ, MERIDIAN_JOB_WORKERS="3"))
+        self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
+        self.errors = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
+        self.launch = self.enterContext(patch.object(subprocess, "Popen", side_effect=self.write_result))
+        self.child = Mock(pid=123)
+        self.child.poll.return_value = self.child.wait.return_value = 0
+        self.report = self.nunit(self.case)
+        self.log_extra = ""
+
+    def nunit(self, body, number=1):
+        return (f'<test-run testcasecount="{number}" result="Passed" total="{number}" passed="{number}" '
+                f'failed="0" skipped="0" inconclusive="0"><test-suite type="Assembly" result="Passed" '
+                f'fullname="{self.project}/Library/ScriptAssemblies/Assembly-CSharp-Editor.dll">'
+                '<properties><property name="_PID" value="123"/><property name="platform" value="EditMode"/>'
+                f'</properties>{body}</test-suite></test-run>')
+
+    def write_result(self, command, *, cwd, stdin):
+        self.assertEqual(cwd, self.project)
+        self.assertEqual(stdin, subprocess.DEVNULL)
+        self.xml = command[command.index("-testResults") + 1]
+        self.perf = command[command.index("-perfTestResults") + 1]
+        self.log = command[command.index("-logFile") + 1]
+        self.assertEqual(self.xml.parent.parent, self.logs)
+        self.assertEqual({path.parent for path in (self.xml, self.perf, self.log)}, {self.xml.parent})
+        self.assertFalse(list(self.xml.parent.iterdir()))
+        self.log.write_text(f"Batch mode:    YES\nSuccessfully changed project path to: {cwd}\n"
+                            f"Initialize engine version: 6000.7.1f1 (abc)\nSaving results to: {self.xml}\n"
+                            + self.log_extra)
+        if self.report is not None:
+            self.xml.write_text(self.report)
+        return self.child
+
+    def test_owned_editor_exact_selection_and_output_per_invocation(self):
+        with patch.object(editor_pipeline, "PROJECT", self.project), patch.object(subprocess, "run") as slot, \
+                patch.object(editor_pipeline.workspace, "lease") as lease, \
+                patch.object(editor_pipeline.workspace, "verify") as verify, \
+                patch.object(sys, "argv", ["editor_pipeline.py", "test", "ExampleTests.Run"]):
+            editor_pipeline.main()
+            slot.assert_called_once_with([sys.executable, "-B", self.project.parent / "benchmark/isolation.py",
+                                          "owned", "editor"], check=True)
+            lease.assert_called_once_with(self.project.parent, None)
+            verify.assert_called_once_with(self.project.parent, lease.return_value.__enter__.return_value)
+            lease.return_value.__exit__.assert_called_once()
+        self.launch.assert_called_once_with(
+            ["/pinned/Unity", "-batchmode", "-nographics", "-noaudio", "-job-worker-count", "3",
+             "-projectPath", self.project, "-logFile", self.log, "-runTests", "-testPlatform", "EditMode",
+             "-testFilter", r"^Crossing\.Editor\.ExampleTests\.Run$", "-testResults", self.xml,
+             "-perfTestResults", self.perf], cwd=self.project, stdin=subprocess.DEVNULL)
+        receipt = json.loads(self.output.getvalue().splitlines()[-1])
+        self.assertEqual(receipt["tests"], dict(total=1, passed=1))
+        self.assertIsNone(receipt["performanceResults"])
+        previous = self.xml.parent
+        Editor(self.project).test(self.selected)
+        self.assertNotEqual(previous, self.xml.parent)
+
+    def test_bad_selectors_and_output_overrides_before_admission(self):
+        with patch.object(subprocess, "run") as slot:
+            for values in ([], [""], ["Crossing.Editor"], ["ExampleTests"], ["Crossing.Editor.ExampleTests"],
+                           ["ExampleTests."], [".Run"], ["Foo..Bar"], ["Foo.*"], ["Foo.Run;Bar.Run"],
+                           ["!Foo.Run"], ["Foo.Run", "-testResults", "x"], ["Foo.Run", "-perfTestResults", "x"]):
+                with self.subTest(values=values), patch.object(sys, "argv", ["pipeline", "test", *values]), \
+                        self.assertRaises(SystemExit) as error:
+                    editor_pipeline.main()
+                self.assertEqual(error.exception.code, 2)
+            slot.assert_not_called()
+        with patch.dict(os.environ, MERIDIAN_JOB_WORKERS="-quit"), self.assertRaisesRegex(ValueError, "worker"):
+            Editor(self.project).test(self.selected)
+        self.launch.assert_not_called()
+
+    def test_prelaunch_containment(self):
+        other = self.project.parent / "elsewhere"
+        self.logs.rename(other)
+        self.logs.symlink_to(other)
+        with self.assertRaisesRegex(ValueError, "owned writable"):
+            Editor(self.project).test(self.selected)
+        self.assertFalse(list(other.iterdir()))
+        self.logs.unlink()
+        self.logs.mkdir()
+        stale = self.logs / "stale"
+        stale.mkdir()
+        (stale / "tests.xml").write_text(self.report)
+        for folder in (other, stale):
+            with patch.object(tempfile, "mkdtemp", return_value=folder), self.assertRaisesRegex(ValueError, "fresh"):
+                Editor(self.project).test(self.selected)
+        (self.project / "Temp").mkdir()
+        (self.project / "Temp/UnityLockfile").symlink_to(other / "missing")
+        with self.assertRaisesRegex(ValueError, "stale lock"):
+            Editor(self.project).test(self.selected)
+        self.launch.assert_not_called()
+
+    def test_rejects_false_success(self):
+        valid = self.report
+        for report in (None, "<test-run>", self.nunit("", 0), self.nunit(self.case * 2, 2),
+                       valid.replace('value="123"', 'value="321"'), valid.replace("EditMode", "PlayMode"),
+                       valid.replace("Assembly-CSharp-Editor", "Other"), valid.replace("Run", "RunMore"),
+                       valid.replace('total="1"', 'total="2"'), valid.replace('passed="1"', 'passed="0"'),
+                       valid.replace('type="Assembly"', 'type="Assembly" failed="1"'),
+                       valid.replace('skipped="0"', 'skipped="1"'), valid.replace('failed="0"', 'failed="1"'),
+                       valid.replace('inconclusive="0"', 'inconclusive="1"'),
+                       valid.replace('result="Passed"/>', 'result="Failed"/>')):
+            self.report = report
+            with self.subTest(report=report), self.assertRaises((ValueError, FileNotFoundError)):
+                Editor(self.project).test(self.selected)
+        self.report = valid
+        self.log_extra = "Saving results to: foreign\n"
+        with self.assertRaisesRegex(ValueError, "destination"):
+            Editor(self.project).test(self.selected)
+
+    def test_all_cases_of_exact_parameterized_method(self):
+        selected = "Crossing.Editor.RidgeInstrumentTests.InstrumentFollowsTheDisplayedSample"
+        fixture, method = selected.rsplit(".", 1)
+        plain = self.case.replace("Crossing.Editor.ExampleTests", fixture).replace("Run", method)
+        self.report = self.nunit(plain)
+        with self.assertRaisesRegex(ValueError, "parameter cases"):
+            Editor(self.project).test(selected)
+        for sides in (("Custodians", "FarShore"), ("Custodians",), ("Custodians", "Custodians"),
+                      ("Custodians", "Other"), ("Custodians", "FarShore", "Other")):
+            cases = [plain.replace(selected, f"{selected}({side})") for side in sides]
+            self.report = self.nunit(f'<test-suite type="ParameterizedMethod" result="Passed" '
+                                     f'fullname="{selected}" testcasecount="{len(cases)}">{"".join(cases)}</test-suite>',
+                                     len(cases))
+            if sides == ("Custodians", "FarShore"):
+                Editor(self.project).test(selected)
+                self.assertEqual(json.loads(self.output.getvalue().splitlines()[-1])["tests"]["passed"], 2)
+            else:
+                with self.assertRaisesRegex(ValueError, "parameter cases"):
+                    Editor(self.project).test(selected)
+
+    def test_performance_writer_must_finish_in_scratch_if_active(self):
+        def write(*args, **kwargs):
+            self.write_result(*args, **kwargs)
+            if variation == "interrupted":
+                Path(str(self.perf) + ".tmp").write_text("{}")
+            else:
+                if variation != "absent":
+                    self.perf.write_text("{" if variation == "malformed" else '{"Results":[{"Name":"ExampleTests.Run"}]}')
+                self.log.rename(self.log.with_name("editor_old.log"))
+                copies = {"unreported": 0, "duplicate": 2}.get(variation, 1)
+                self.log.write_text(f"Saving performance results to: {self.perf}\n" * copies)
+            return self.child
+        self.launch.side_effect = write
+        variation = "valid"
+        Editor(self.project).test(self.selected)
+        self.assertEqual(json.loads(self.output.getvalue().splitlines()[-1])["performanceResults"], str(self.perf))
+        for variation in ("absent", "unreported", "duplicate", "malformed", "interrupted"):
+            with self.subTest(variation=variation), self.assertRaises(ValueError):
+                Editor(self.project).test(self.selected)
+
+    def test_refuses_redirected_or_stale_results_and_other_engine(self):
+        def replace(*args, **kwargs):
+            self.write_result(*args, **kwargs)
+            if problem == "stale":
+                os.utime(self.xml, (1, 1))
+            elif problem == "linked":
+                self.perf.symlink_to(self.xml)
+            elif problem == "hardlinked":
+                os.link(self.xml, self.perf)
+            else:
+                self.log.write_text(self.log.read_text().replace(problem, "wrong"))
+            return self.child
+        self.launch.side_effect = replace
+        for problem in ("stale", "linked", "hardlinked", "(abc)", str(self.project), "YES"):
+            with self.subTest(problem=problem), self.assertRaises(ValueError):
+                Editor(self.project).test(self.selected)
+
+    def test_exit_and_failure_message_survive(self):
+        failed = self.report.replace('result="Passed"/>', 'result="Failed"><failure><message>cargo mismatch'
+                                                         '</message></failure></test-case>')
+        for code, report in ((2, failed), (6, self.report), (-9, None)):
+            self.child.poll.return_value = self.child.wait.return_value = code
+            self.report = report
+            with self.assertRaises(SystemExit) as error:
+                Editor(self.project).test(self.selected)
+            self.assertEqual(error.exception.code, code if code > 0 else 137)
+        self.assertIn("cargo mismatch", self.errors.getvalue())
+        self.assertNotIn('"passed"', self.output.getvalue())
+
+    def test_timeout_reaps_only_child_and_observes_its_helper(self):
+        self.child.poll.return_value = None
+        self.child.wait.side_effect = [subprocess.TimeoutExpired("Unity", 1200), 1]
+        with patch.object(editor_pipeline, "package_manager", return_value=[456]) as helpers, \
+                patch.object(editor_pipeline, "wait_for_exit") as wait, self.assertRaises(subprocess.TimeoutExpired):
+            Editor(self.project).test(self.selected)
+        helpers.assert_called_once_with(123)
+        self.child.terminate.assert_called_once()
+        self.child.kill.assert_not_called()
+        wait.assert_called_once_with([456])
 
 
 if __name__ == "__main__":

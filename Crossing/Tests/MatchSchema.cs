@@ -150,7 +150,7 @@ namespace Crossing
                 "reliefSurface" or "river" or "course" or "tributaries" or "tidal" or "tidalSpans" or "cliffs" or
                 "spans" or "sections" or "bands" or "publicCount" or
                 "woodland" or "woodShapes" or "woodIndex" or "woodOrder" or "succession" or "<GroveCount>k__BackingField" or
-                "shores" or "convoyWalls" or "terrain" or "footprints" or "walls" or
+                "convoyWalls" or "terrain" or "footprints" or "walls" or
                 "ground" or "terrainIndex" or "footprintIndex" or "movementIndex" or "lanes";
             // The controller clears and repopulates this list from the seat
             // report before it reads it, including after a cold restore.
@@ -292,16 +292,23 @@ namespace Crossing
                         "leeMouth" or "foreMouth" or "leeShelf" or "foreShelf" or "lowPass" or "highPass" or
                         "throat" or "spur" or "amphitheatre" or "cirqueHead" or "hangingHead" or "rockBowl")))
                 throw new InvalidOperationException("Review derived range storage and match persistence.");
-            // Millimetre peaks can exceed Int16. The river cut recomputes
-            // Maximum once the final heights are known.
+            // All three measures are derived in millimetres. OutletSections
+            // samples the uncut relief. Grading copies both outlet widths and
+            // recomputes Maximum from the final heights before publication.
+            bool PrivateMeasure(string name) =>
+                relief?.GetProperty(name,fields) is { GetMethod:{ IsAssembly:true }, SetMethod:{ IsPrivate:true } } measure &&
+                measure.PropertyType==typeof(int);
             if (coast?.FieldType!=typeof(RidgeCoast) ||
                 relief==null || relief!=typeof(RidgeMap.ReliefGrid) || !relief.IsSealed ||
                 typeof(RidgeMap.Bedrock).GetFields(fields).Length!=4 ||
                 typeof(RidgeMap.Bedrock).GetFields(fields).Any(f=>!f.IsInitOnly || f.FieldType!=typeof(float) ||
                     f.Name is not ("East" or "North" or "Along" or "Across")) ||
                 // Drowned shelf heights are derived once before the survey is published.
-                relief.GetFields(fields).Length!=12 ||
-                relief.GetFields(fields).Any(f=>f.Name=="<Maximum>k__BackingField" ? f.FieldType!=typeof(int) :
+                !PrivateMeasure("Maximum") || !PrivateMeasure("NorthOutletHalf") || !PrivateMeasure("SouthOutletHalf") ||
+                relief.GetFields(fields).Length!=14 ||
+                relief.GetFields(fields).Any(f=>f.Name is "<Maximum>k__BackingField" or
+                    "<NorthOutletHalf>k__BackingField" or "<SouthOutletHalf>k__BackingField" ?
+                    !f.IsPrivate || f.FieldType!=typeof(int) :
                     f.Name=="south" ? f.FieldType!=typeof(int[]) :
                     !f.IsInitOnly || (f.Name switch {
                         "samples" => f.FieldType!=typeof(int[]),
@@ -673,9 +680,10 @@ namespace Crossing
             // independent event and flight byte oracles also check wire widths.
             string fields = string.Join("\n",schema.Select(k => $"{k.Key}:{k.Value}"));
             string actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(fields)));
-            // The public stamp identifies terrain. Each saved match also
-            // owns its private millimetres, yield codes and dated readings.
-            const string expected = "0DA7E54A3BBDE48A6F4496DCEA72BC162D8C2D73F63B1F819474726C9E8C7510";
+            // State 10 stores surveyed crossing words, an endpoint, pads and
+            // the assigned draw. The district index and haul estimates rebuild
+            // from the survey and deployment. Keep them in the drift review.
+            const string expected = "C13DC7AE9A40B431DE33923DACA55D320177863B4BF7E1D3D8009B2A8E5FA03E";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
             return schema.Count;

@@ -42,9 +42,10 @@ namespace Crossing
             public RidgeSeatOverview.Selection Group;
             // All production, cargo and standing-order totals are owner-only.
             public int Count => Group.Owned;
-            public int Movers, Builders, Recon, AlloyLoad, RareLoad, RoundsLoad, Health, Maximum;
+            public int Movers, Builders, Recon, Health, Maximum;
+            public RidgeCargoTotals Cargo;
             public Contact? First, Producer, Lab, Blocked, Unstaffed;
-            public int Guards, Linked, ScrapLoad, Repairer;
+            public int Guards, Linked, Repairer;
             public CrewTasks Crew;
             public Contact? Guard, Ally, HeldGuard;
             public bool MixedFire, ShowConvoy, Skimmer, Collector, Directing, Yard, CanStop;
@@ -108,13 +109,9 @@ namespace Crossing
                 t.First??=u;
                 if (RidgeStats.Mobile(u.Kind)) t.Movers++;
                 if (RidgeStats.Marine(u.Kind)) t.Vessels++;
-                if (u.Kind==Hull.Skimmer) { t.Skimmer=true; t.AlloyLoad+=u.Cargo; }
-                if (RidgeDesigns.Industrial(u.Kind))
-                {
-                    t.Collector=true;
-                    if (u.CargoKind==1) t.RareLoad+=u.Cargo;
-                    else t.AlloyLoad+=u.Cargo;
-                }
+                if (u.Kind==Hull.Skimmer) t.Skimmer=true;
+                if (RidgeDesigns.Industrial(u.Kind)) t.Collector=true;
+                t.Cargo.Include(u);
                 if (u.Kind==Hull.Patrol)
                 {
                     t.Guards++;
@@ -130,10 +127,6 @@ namespace Crossing
                     t.Builders++;
                     if(t.Repairer==0 && u.State==Work.Repair && u.RepairId>0) t.Repairer=u.Id;
                     t.Crew.Include(u);
-                    t.RoundsLoad+=u.AmmoPack;
-                    t.ScrapLoad+=u.Scrap;
-                    if (u.CargoKind==1) t.RareLoad+=u.Cargo;
-                    else t.AlloyLoad+=u.Cargo;
                 }
                 if (!RidgeDesigns.Added(u.Kind) && t.Roster.Available(u) &&
                     RidgeRecruitment.Prefer(u,t.Producer)) t.Producer=u;
@@ -606,9 +599,7 @@ namespace Crossing
                         "To "+RidgeOrders.Name(u.PlannedKind)+" site",
                     Work.Build => "Building", Work.Blocked => "Blocked", _ => "Idle"
                 };
-                if (u.Scrap>0) return $"{job}   ·   {u.Scrap} scrap";
-                if (u.AmmoPack>0) return $"{job}   ·   {u.AmmoPack} "+(u.AmmoPack==1?"round":"rounds");
-                return $"{job}   ·   "+(u.Cargo==0 ? "Empty" : "Carrying "+CarriedOre(u.Cargo,u.CargoKind==1));
+                return $"{job}   ·   "+WorkerLoad(u,describe:true);
             }
             if(u.Kind==Hull.Heavy) return HeavyStatus(v,u);
             if(u.AimSite>=0) return "Clearing site #"+(u.AimSite+1);
@@ -684,7 +675,7 @@ namespace Crossing
             ui.Fit(new Rect(x+width-label,y+43,label,23),hp,16,White,true,TextAnchor.MiddleRight);
             string detail=t.ShowConvoy ? RidgeStatus(v,t.Ally!) : t.Count==1 ? RidgeStatus(v,t.First) :
                 t.Convoy ? ConvoyLine(v,t) : t.Builders>0 || t.Collector ? GroupLoad(t) :
-                t.Vessels>0 ? $"{t.Vessels} at sea   ·   {CarriedOre(t.AlloyLoad,false)} aboard" :
+                t.Vessels>0 ? $"{t.Vessels} at sea   ·   {CarriedOre(t.Cargo.RawAlloy,false)} aboard" :
                 t.Count==t.Recon ? "Scouting group" : t.Count==t.Movers && t.Recon==0 ? "Mobile group" :
                 t.Movers==0 ? "Buildings" : "Mixed group";
             string activity=t.Crew.Summary(t.Count);
@@ -700,14 +691,29 @@ namespace Crossing
         }
 
         // Cargo is still subject to delivery and refinery rules, including fractions.
-        internal static string CarriedOre(int amount,bool rare) => amount+(rare ? " rare ore" : " raw alloy");
+        internal static string CarriedOre(long amount,bool rare) => amount+(rare ? " rare ore" : " raw alloy");
+
+        private static string CargoLine(RidgeCargoTotals load)
+        {
+            string cargo=load.RawAlloy>0 ? CarriedOre(load.RawAlloy,false) : "";
+            if(load.RareOre>0) cargo+=(cargo.Length==0 ? "" : " · ")+CarriedOre(load.RareOre,true);
+            if(load.Rounds>0) cargo+=(cargo.Length==0 ? "" : " · ")+load.Rounds+(load.Rounds==1 ? " round" : " rounds");
+            if(load.Scrap>0) cargo+=(cargo.Length==0 ? "" : " · ")+load.Scrap+" scrap";
+            return cargo;
+        }
+
+        private static string WorkerLoad(Contact worker,bool describe=false)
+        {
+            var load=new RidgeCargoTotals();
+            load.Include(worker);
+            string cargo=CargoLine(load);
+            if(cargo.Length==0) return "Empty";
+            return describe && (load.RawAlloy>0 || load.RareOre>0) ? "Carrying "+cargo : cargo;
+        }
 
         private static string GroupLoad(RidgeTotals t)
         {
-            string cargo=t.AlloyLoad>0 ? CarriedOre(t.AlloyLoad,false) : "";
-            if(t.RareLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+CarriedOre(t.RareLoad,true);
-            if(t.RoundsLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.RoundsLoad+(t.RoundsLoad==1 ? " round" : " rounds");
-            if(t.ScrapLoad>0) cargo+=(cargo.Length==0 ? "" : " · ")+t.ScrapLoad+" scrap";
+            string cargo=CargoLine(t.Cargo);
             if(cargo.Length==0) cargo="Empty cargo";
             if(t.Builders==0 || t.Builders==t.Count || t.Convoy) return cargo;
             return (t.Builders==1 ? "1 worker" : t.Builders+" workers")+" · "+cargo;

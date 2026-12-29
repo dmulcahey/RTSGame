@@ -20,6 +20,26 @@ namespace Crossing
             checked((int)(((long)price * config.CapturePercent + 99) / 100));
     }
 
+    // Reduce each selected owner row once. On the wire recovered scrap is
+    // also Cargo with base tag 0, never a second load of raw alloy. Totals
+    // belong to this report only and do not predict settlement or study credit.
+    public struct RidgeCargoTotals
+    {
+        public long RawAlloy { get; private set; }
+        public long RareOre { get; private set; }
+        public long Scrap { get; private set; }
+        public long Rounds { get; private set; }
+
+        public void Include(Contact carrier)
+        {
+            if(carrier.Kind==Hull.Worker) Rounds+=carrier.AmmoPack;
+            else if(carrier.Kind!=Hull.Skimmer && !RidgeDesigns.Industrial(carrier.Kind)) return;
+            if(carrier.Scrap>0) Scrap+=carrier.Cargo;
+            else if(carrier.CargoKind==1) RareOre+=carrier.Cargo;
+            else RawAlloy+=carrier.Cargo;
+        }
+    }
+
     public sealed partial class RidgeMap
     {
         // Only an intact recoverable hull has a body. A stripped cable is

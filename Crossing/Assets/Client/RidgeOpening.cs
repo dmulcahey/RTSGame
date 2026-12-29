@@ -165,7 +165,7 @@ namespace Crossing
             if (marching!=null)
             {
                 float dx=marching.TargetX-marching.X,dy=marching.TargetY-marching.Y;
-                string load=CarriedOre(marching.Cargo,marching.CargoKind==1);
+                string load=WorkerLoad(marching);
                 return (FirstFocus.Follow,marching.Id,load+" aboard",
                     $"{Mathf.Sqrt(dx*dx+dy*dy)*.001f:0.#} m to destination","Follow");
             }

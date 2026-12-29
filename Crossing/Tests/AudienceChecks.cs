@@ -1,0 +1,290 @@
+#nullable enable
+using System;
+using System.IO;
+using System.Linq;
+
+namespace Crossing
+{
+    public static partial class DuelChecks
+    {
+        // A roster slot, an active seat, a controller and the right to see a
+        // contact have different lifetimes. Use real commitments and withdrawals.
+        internal static void ActiveSeatReadiness()
+        {
+            var mixed=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(3,mixed:true)));
+            using var journal=Scenario.Record(mixed);
+            Require(!mixed.BothReady && !mixed.Player(-1) && !mixed.Player(3) &&
+                mixed.Player(1) && mixed.InPlay(1) && mixed.Apply(0,Ready),"Mixed opening");
+            mixed.ThinkControllers();
+            Require(mixed.View(0).Plan==1 && mixed.View(1).Plan==1 && mixed.View(2).Plan==0 &&
+                !mixed.BothReady && journal.InputCount==2 && journal.Input(1).Seat==1 &&
+                journal.Input(1).Origin==InputOrigin.Controller,"Two commitments admitted a third unready seat");
+            mixed.Step();
+            Require(mixed.Tick==0 && mixed.Apply(2,Ready) && mixed.BothReady,"Third commitment ignored");
+            mixed.Step();
+            Require(mixed.Tick==1,"Three active seats did not enter play");
+            var restricted=new RidgeWatch(journal.Capture());
+            restricted.Seek(1);
+            CheckWatchAudiences(restricted,3,false);
+            DenyObservation(()=>restricted.Display(-1),"Full on a seat-only recording");
+
+            var game=MatchFixtures.Create(4);
+            using var log=Scenario.Record(game);
+            Require(game.Apply(1,new Directive(Maneuver.Concede)) && game.Player(1) && !game.InPlay(1) &&
+                !game.Apply(1,Ready) && game.Apply(3,Ready) && game.Apply(0,Ready) &&
+                !game.BothReady && game.View(1).Plan==0,"An inactive middle seat counted toward readiness");
+            game.Step();
+            Require(game.Tick==0 && game.Apply(2,Ready) && game.BothReady,
+                "A retired slot blocked the remaining three");
+            game.Step();
+            var restored=Duel.RestoreState(game.SaveState());
+            Require(game.Tick==1 && restored.BothReady && restored.ActiveMask==0b1101 &&
+                restored.Player(1) && !restored.InPlay(1) && !restored.Apply(1,Ready),
+                "Restore changed active readiness");
+            Console.WriteLine("PASS active commitments, controller, seat-only replay and inactive middle slot");
+        }
+
+        private static void DenyObservation(Action attempt,string why)
+        {
+            try { attempt(); }
+            catch(InvalidOperationException) { return; }
+            throw new InvalidOperationException("Accepted "+why);
+        }
+
+        // DL43 has no Full packet. Check its actual private directory against
+        // the fixture declarations independently of both serializer and reader.
+        internal static void AudienceProjection()
+        {
+            var game=MatchFixtures.Create(4,teamSize:2,sight:true,control:true);
+            var publish=game.NetworkPublisher();
+            var narrow=publish(1);
+            DenyObservation(()=>game.AudienceView(),"ungranted observer");
+            DenyObservation(()=>narrow.View(-1),"Full on a player publication");
+            DenyObservation(()=>narrow.View(1),"unrequested foreign seat");
+            Require(narrow.View(0).IsPublished && !narrow.View(0).PublicAudience,
+                "Invalid player publication");
+            using var record=Scenario.Record(game,watch:true);
+            var watch=new RidgeWatch(game);
+            var opening=watch.Observe(0);
+            Require(opening.Units.All(c=>c.Seat==0) && opening.Participants.Length==4,
+                "Shared sight disclosed an uncommitted position");
+            CommitRoster(game);
+            var full=watch.Observe(-1);
+            var seat=watch.Observe(0);
+            var ally=watch.Observe(1);
+            var enemy=watch.Observe(2);
+            Require(full.IsPublished && seat.IsPublished && full.PublicAudience && !seat.PublicAudience &&
+                full.Seat==0 && seat.Seat==0 && seat.Config.Fog && full.Participants.SequenceEqual(seat.Participants) &&
+                full.Units.All(c=>c.HasOwnerFacts) && PrivateRows(seat) && PrivateRows(ally) && PrivateRows(enemy),
+                "Ledger zero bypassed participant privacy");
+            var own=seat.Units.Single(c=>c.Seat==0 && c.Kind==Hull.Lead);
+            var friend=ally.Units.Single(c=>c.Seat==1 && c.Kind==Hull.Lead);
+            var unseen=enemy.Units.Single(c=>c.Seat==2 && c.Kind==Hull.Lead);
+            var visible=seat.ReportedContact(friend.Id)!;
+            Require(seat.Hostile(2) && seat.FactionOf(2)==seat.Own && seat.HomeFor(2)==-1 &&
+                seat.ReportedContact(unseen.Id)==null && full.ReportedContact(unseen.Id)?.HasOwnerFacts==true &&
+                seat.Friendly(1) && visible is {HasOwnerFacts:false} && !seat.Reports(visible) &&
+                RidgeActions.CanDirect(seat,own) && RidgeActions.CanDirect(seat,visible) &&
+                !RidgeActions.CanDirect(seat,friend) && !RidgeActions.CanDirect(full,full.ReportedContact(own.Id)!) &&
+                new RidgeSeatOverview(full).SelectableMobile==0,"Visible, commanding and owning were conflated");
+            var lens=new RidgeWatch.Lens();
+            DenyObservation(()=>lens.Cut(full,0),"Full as seat zero");
+            DenyObservation(()=>lens.Cut(seat,-1),"seat zero as Full");
+            DenyObservation(()=>lens.Cut(ally,0),"another seat as self");
+            DenyObservation(()=>seat.PublicAudience=true,"promotion of a sealed seat");
+            RejectRecording(()=>new MatchIssue(full,0,Array.Empty<int>(),0,IssueTest.None,record.InputCount),
+                "Full issue attributed to seat zero");
+            RejectRecording(()=>new MatchIssue(seat,-1,Array.Empty<int>(),0,IssueTest.None,record.InputCount),
+                "private issue promoted to Full");
+            using var packet=new MemoryStream();
+            using var writer=new BinaryWriter(packet);
+            RejectRecording(()=>DuelWire.WriteView(writer,full),"Full encoded as a player packet");
+            Require(packet.Length==0,"Privileged prefix escaped on refusal");
+            var bytes=SeatPacket(seat,out var decoded,preparedSurvey:seat.Layout.Survey);
+            // DL43: Playing, tick, viewer, winner, stock, plan, map, count,
+            // aim revision, 64 ASCII digest bytes and projectile speed precede the directory.
+            using var header=new BinaryReader(new MemoryStream(bytes,false));
+            Require(DuelWire.Version==0x33344C44 && header.ReadByte()==2 && header.ReadInt32()==1 &&
+                header.ReadInt32()==0 && header.ReadInt32()==-1 && header.ReadInt32()==seat.Stock &&
+                header.ReadInt32()==1 && header.ReadByte()==0xD2 && header.ReadInt32()==seat.Units.Length &&
+                header.ReadInt32()==3 && header.ReadBytes(64).Length==64 && header.ReadInt32()==seat.GuardSpeedMmPerSecond &&
+                header.ReadInt32()==4 && !header.ReadBoolean() && header.ReadInt32()==15 &&
+                header.ReadInt32()==3 && header.ReadInt32()==12 && header.ReadInt32()==3 &&
+                header.ReadInt32()==3 && header.ReadBytes(12).SequenceEqual(new byte[]{0,0,0,0,1,0,1,0,0,1,0,0}) &&
+                !decoded.PublicAudience && decoded.Seat==0 && decoded.SightMask==3 && decoded.ControlMask==3 &&
+                decoded.ReportedContact(unseen.Id)==null && decoded.ReportedContact(friend.Id)?.HasOwnerFacts==false,
+                "DL43 private directory, grants or decoded contacts changed");
+            int before=record.InputCount;
+            Require(game.Apply(1,new Directive(Maneuver.Concede)) && !game.Controls(0,1) &&
+                !game.CanSeeThrough(0,1),"Withdrawal left a live grant");
+            var after=watch.Observe(0);
+            Require(after.Tick==seat.Tick && !after.Controls(1) && after.SightMask==1 &&
+                after.ReportedContact(friend.Id)==null && !RidgeActions.CanDirect(after,visible) &&
+                seat.Controls(1) && seat.ReportedContact(friend.Id)==visible,"Held report or revoked sight changed");
+            var replay=new RidgeWatch(record.Capture());
+            replay.Seek(game.Tick,before);
+            Require(replay.Observe(0).ReportedContact(friend.Id)?.HasOwnerFacts==false &&
+                replay.Observe(-1).ReportedContact(unseen.Id)?.HasOwnerFacts==true,"Prior replay grants drifted");
+            replay.Seek(game.Tick);
+            var lost=replay.Observe(0);
+            Require(!lost.PublicAudience && lost.ControlMask==1 && lost.SightMask==1 &&
+                lost.ReportedContact(friend.Id)==null && lost.ReportedContact(unseen.Id)==null &&
+                replay.Observe(-1).ReportedContact(friend.Id)==null,"Revoked or hidden rows returned on seek");
+            Console.WriteLine("PASS public roster, private sight, Full, command and same-tick grant revocation");
+        }
+
+        // Hold just the managed queue. No socket, background pump or host is
+        // needed to test admission. Exercise the actual generation handoff.
+        internal static void AudienceHandoffs()
+        {
+            var game=MatchFixtures.Create(4,teamSize:2,sight:true,control:true);
+            using var log=Scenario.Record(game,watch:true);
+            for(int i=0;i<4;i++) Require(game.Apply(i,Ready),"Missing commitment");
+            Require(game.BothReady && game.Tick==0,"Invalid pre-step publication");
+            var publish=game.NetworkPublisher();
+            var held=publish(3);
+            var old=held.View(0);
+            var repeat=new DuelHost.ViewWriter();
+            Require(repeat.Request(game,0,out bool requested) && requested && repeat.Send(old,held.Number),
+                "First numbered report refused");
+            Require(old.Controls(1) && game.Apply(1,new Directive(Maneuver.Concede)) &&
+                game.Winner<0 && !game.Controls(0,1),"Revocation witness");
+            var fresh=publish(1);
+            var seat=fresh.View(0);
+            var draft=game.View(0);
+            draft.Units=seat.Units;
+            Require(!draft.IsPublished && draft.Units.Closed && seat.IsPublished &&
+                old.Tick==seat.Tick && old.ActiveMask!=seat.ActiveMask,"Unsealed envelope or stale grant missing");
+            bool Admit(DuelView report,long revision)
+            {
+                var sender=new DuelHost.ViewWriter();
+                try
+                {
+                    Require(sender.Request(game,0,out bool due) && due,"No initial request");
+                    return sender.Send(report,revision);
+                }
+                finally { sender.Complete(); }
+            }
+            var lens=new RidgeWatch.Lens();
+            bool DraftDisplayed()
+            {
+                try { lens.Cut(draft,0); return true; }
+                catch(InvalidOperationException) { return false; }
+            }
+            Require(Admit(seat,fresh.Number) && !Admit(held.View(1),held.Number) &&
+                !Admit(new RidgeWatch(game).Observe(-1),fresh.Number) && lens.Cut(seat,0).IsPublished,
+                "Valid admission, foreign refusal or Full refusal changed");
+            Require(Admit(game.View(0),0),"Direct private report refused");
+            bool displayed=DraftDisplayed(), queued=Admit(draft,fresh.Number), stale=Admit(old,held.Number);
+            bool stripped=Admit(seat,0);
+            // Even the same legal save, viewer, roster, grants, tick and
+            // publication number belong to a different live match on restore.
+            var restored=game.CaptureCheckpoint().Restore();
+            var fork=restored.NetworkPublisher();
+            _=fork(1);
+            var copy=fork(1);
+            var foreign=copy.View(0);
+            Require(copy.Number==fresh.Number && foreign.Seat==seat.Seat && foreign.Tick==seat.Tick &&
+                foreign.SightMask==seat.SightMask && foreign.ControlMask==seat.ControlMask &&
+                foreign.ActiveMask==seat.ActiveMask && foreign.Participants.SequenceEqual(seat.Participants),
+                "Restored match did not reproduce the original grant");
+            var replayed=new DuelHost.ViewWriter();
+            var retry=new DuelHost.ViewWriter();
+            bool crossed;
+            try
+            {
+                Require(replayed.Request(restored,0,out bool own) && own && replayed.Send(foreign,copy.Number) &&
+                    retry.Request(game,0,out bool due) && due,"Fresh writer did not bind its own match");
+                crossed=retry.Send(foreign,copy.Number);
+                if(!crossed)
+                    Require(!retry.Queued && !retry.Send(seat,fresh.Number+1) && !retry.Queued &&
+                        retry.Send(seat,fresh.Number),"Rejected report consumed or poisoned a valid request");
+                Require(repeat.Send(seat,fresh.Number) && !repeat.Send(old,held.Number),
+                    "Grant withdrawal needed a second poll or allowed an older generation");
+            }
+            finally { retry.Complete(); replayed.Complete(); repeat.Complete(); }
+            Require(!displayed && !queued && !stale && !crossed && !stripped,
+                $"Unpublished at Watch={displayed}, unpublished queued={queued}, revoked queued={stale}, foreign queued={crossed}, stripped queued={stripped}");
+            Console.WriteLine("PASS immutable and current handoffs at Watch and private queue admission");
+        }
+    }
+}
+
+// RST v10 and DL43 both encode a participant's commitment as an Int32.
+// Exercise each direction independently. Never corrupt an attached recorder.
+namespace Crossing
+{
+    public sealed partial class Duel
+    {
+        internal int CommitmentOffset(byte[] state)
+        {
+            using var data=new MemoryStream(state,false);
+            using var reader=new BinaryReader(data);
+            var io=new MatchStream(reader);
+            Header(io,null,Scale,out _,out _);
+            Setup(io,null,out var roster,out _,out _);
+            if(roster.Paired) throw new InvalidOperationException("Expected an explicit roster");
+            _=new RidgeMap.Layers.Origin(io,layout).Restore(Scale,layout);
+            ClockState(io,null,roster);
+            // One pending-step flag and one searches Int32 precede the commitments.
+            return checked((int)data.Position+1+sizeof(int));
+        }
+
+        internal void WriteInvalidCommitment(int seat,int value)
+        {
+            int original=plans[seat];
+            try { plans[seat]=value; SaveState(); }
+            finally { plans[seat]=original; }
+        }
+    }
+
+    public static partial class DuelChecks
+    {
+        internal static void ReadinessCodec()
+        {
+            const int last=2, wire=1+4*sizeof(int);
+            var game=MatchFixtures.Create(3);
+            using var journal=Scenario.Record(game);
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && !game.BothReady,"Two pending commitments");
+            var state=game.SaveState();
+            var isolated=Duel.RestoreState(state);
+            int first=game.CommitmentOffset(state);
+            var view=game.View(last);
+            var bytes=SeatPacket(view,out var decoded,preparedSurvey:view.Layout.Survey);
+            Require(Duel.StateFormat==10 && DuelWire.Version==0x33344C44 && bytes[0]==2 &&
+                state.AsSpan(first,12).SequenceEqual(new byte[]{1,0,0,0,1,0,0,0,0,0,0,0}) &&
+                BitConverter.ToInt32(bytes,wire)==0 && decoded.Plan==0 && !isolated.BothReady,
+                "Pending commitment bytes or meaning changed");
+
+            var failures=new System.Collections.Generic.List<string>();
+            void Refuse(Action attempt,string input)
+            {
+                try { attempt(); }
+                catch(InvalidDataException) { return; }
+                failures.Add(input);
+            }
+            foreach(int wrong in new[]{-1,2})
+            {
+                var altered=(byte[])state.Clone();
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(altered.AsSpan(first+last*sizeof(int)),wrong);
+                Refuse(()=>Duel.RestoreState(altered),"state read "+wrong);
+                Refuse(()=>isolated.WriteInvalidCommitment(last,wrong),"state write "+wrong);
+                var packet=(byte[])bytes.Clone();
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(packet.AsSpan(wire),wrong);
+                using var reader=new BinaryReader(new MemoryStream(packet,false));
+                Require(reader.ReadByte()==2,"Missing private packet");
+                Refuse(()=>DuelWire.ReadView(reader,preparedSurvey:view.Layout.Survey),"wire read "+wrong);
+                using var writer=new BinaryWriter(Stream.Null);
+                Refuse(()=>{ decoded.Plan=wrong; DuelWire.WriteView(writer,decoded); },"wire write "+wrong);
+            }
+            Require(game.Apply(last,Ready) && game.BothReady,"Legal final commitment refused");
+            var ready=game.SaveState();
+            var accepted=SeatPacket(game.View(last),out var peer,preparedSurvey:view.Layout.Survey);
+            Require(BitConverter.ToInt32(accepted,wire)==1 && peer.Plan==1 &&
+                BitConverter.ToInt32(ready,first+last*sizeof(int))==1 && Duel.RestoreState(ready).BothReady,
+                "Legal commitment did not survive both formats");
+            Require(failures.Count==0,"Invalid readiness accepted by "+string.Join(", ",failures));
+            Console.WriteLine("PASS binary deployment commitments, independent checkpoint and DL43 refusals");
+        }
+    }
+}

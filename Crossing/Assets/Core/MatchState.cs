@@ -418,6 +418,8 @@ namespace Crossing
                 MatchStream.Check(nextId[i]>0 && (nextId[i]-1)%nextId.Length==i,"Invalid actor sequence.");
             for(int seat=0;seat<SeatCount;++seat)
             {
+                MatchStream.Check(ValidDeploymentCommitment(plans[seat]),
+                    "Invalid deployment commitment in match state.");
                 MatchStream.Check(layout.AcceptsHome(homePads[seat]),
                     "Home pad outside the recorded survey.");
                 if(!Participants.Paired)
