@@ -10,27 +10,37 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        // Persist finished public geometry, never the generator seed or deployment.
-        // The same validated record is handed to the helper and both players.
-        public const int Banks = 2, StartsPerBank=3, MaxStarts=Banks*StartsPerBank;
-        // One candidate per opposing bank in the paired draw. This count
-        // describes the encoded choices, not the number of legal deployments.
-        public const int PairedDrawCount = StartsPerBank * StartsPerBank;
-        // The pair playing this match is independent of the number of starts.
-        // Public district capacity. Zero expands from a fresh paired draw.
-        // An explicit 2..6 restricts opportunities, including deliberate
-        // sharing. Larger even counts record the actual expanded survey.
+        // Two physical outer coasts. They neither partition dry land
+        // nor identify participants. A pad is a distinct surveyed site.
+        public const int Banks=2;
+        public const int MaxHomelands=2*RidgeCapacity.Participants;
         private int Districts=>plan[LandFields];
-        public bool AutomaticDistricts=>Districts==0 || Districts>MaxStarts;
-        public int Capacity=>Districts==0 ? MaxStarts : Districts;
-        public int SurveyBasins=>Math.Max(StartsPerBank,Capacity/Banks);
-        public int ActivePads=>PairedPadCount+2*Banks*(SurveyBasins-StartsPerBank);
-        public int Slots(int bank)=>(uint)bank<Banks ? (Capacity+Banks-1-bank)/Banks :
-            throw new ArgumentOutOfRangeException(nameof(bank));
+        private int[] homeSites=Array.Empty<int>();
+        private int available;
+        public bool AutomaticDistricts=>Districts==0;
+        public int Capacity=>Survey.available;
+        public ReadOnlySpan<int> Homelands=>Survey.homeSites.AsSpan(0,Capacity);
+        public int ActivePads=>12+2*Math.Max(0,Capacity-2);
+        public bool AcceptsHome(int pad)=>Homelands.IndexOf(pad)>=0;
+        public bool AcceptsRoster(int seats)=>seats>=RidgeCapacity.PairedSeats &&
+            seats<=RidgeCapacity.Participants && (seats<=Capacity || !AutomaticDistricts);
+        public int PairedDrawCount=>checked(Capacity*(Capacity-1));
+
+        // A draw privately ranks two distinct starts. The deployment solver
+        // applies the players' actual rules, bodies and hostile separation.
+        public (int First,int Second) PairedHomes(int draw) => (PairedHome(draw,0),PairedHome(draw,1));
+
+        internal int PairedHome(int draw,int ordinal)
+        {
+            if((uint)draw>=(uint)PairedDrawCount)throw new ArgumentOutOfRangeException(nameof(draw));
+            if((uint)ordinal>=RidgeCapacity.PairedSeats)throw new ArgumentOutOfRangeException(nameof(ordinal));
+            int width=Capacity-1;
+            int a=draw/width,b=draw%width;
+            return Homelands[ordinal==0 ? a : b<a ? b : b+1];
+        }
 
         private static bool DistrictCount(int count)=>count==0 ||
-            count>=Banks && count<=Banks*RidgeCapacity.Participants &&
-            (count<=MaxStarts || count%Banks==0);
+            count>=RidgeCapacity.PairedSeats && count<=MaxHomelands;
         private RidgeMap ResizeDistricts(int count)
         {
             if(count==Districts) return Survey;
@@ -38,49 +48,19 @@ namespace Crossing
             raw[LandFields]=count;
             return Survey.Revised(raw);
         }
-        public RidgeMap WithCapacity(int count)=>count>=Banks && count<=MaxStarts ?
+        public RidgeMap WithCapacity(int count)=>count!=0 && DistrictCount(count) ?
             ResizeDistricts(count) : throw new ArgumentOutOfRangeException(nameof(count));
         public RidgeMap AutomaticCapacity()=>ResizeDistricts(0);
-        public static bool IsUnavailable(ArgumentException error)=>error is UnsupportedOpening;
-
-        internal static int LargestBank(RidgeRoster roster)
-        {
-            int west=0;
-            for(int i=0;i<roster.Count;i++) if(roster[i].Bank==0) west++;
-            return Math.Max(west,roster.Count-west);
-        }
-        public bool AcceptsRoster(int seatsPerBank,bool paired)=>
-            seatsPerBank>0 && seatsPerBank<=RidgeCapacity.Participants &&
-            (paired ? SurveyBasins==StartsPerBank :
-                !AutomaticDistricts || SurveyBasins==Math.Max(StartsPerBank,seatsPerBank));
-
-        // No allocation or participant ID enters the survey. The number of
-        // viable public choices on each bank covers the larger party. The
-        // physical search and distances on the two banks remain independent.
+        public static bool IsUnavailable(ArgumentException error)=>error is UnsupportedOpening or RidgeDeployment.Unavailable;
         public RidgeMap ForRoster(RidgeRoster roster)
         {
             if(roster==null) throw new ArgumentNullException(nameof(roster));
-            int largest=LargestBank(roster);
-            if(AcceptsRoster(largest,roster.Paired)) return Survey;
-            return ResizeDistricts(roster.Paired || largest<=StartsPerBank ? 0 : Banks*largest);
-        }
-        public bool AcceptsHome(int bank,int pad,bool paired)=>
-            (uint)bank<Banks && (uint)pad<ActivePads && Owner(pad)==bank &&
-            Structure(pad)==Hull.Base && CandidateSlot(bank,pad)<(paired ? StartsPerBank : Slots(bank));
-
-        // Rotate and optionally reverse the three surveyed basins on one bank.
-        // Limits govern district reuse in explicit rosters. The paired draw shuffles
-        // all basins before choosing a slot, so every basin remains possible.
-        // Never send the allocation or identify unused slots.
-        public int StartBasin(int bank,int slot,int permutation)
-        {
-            if((uint)bank>=Banks || SurveyBasins!=StartsPerBank || (uint)slot >= Slots(bank) || (uint)permutation>=StartsPerBank*2)
-                throw new ArgumentOutOfRangeException();
-            return (permutation%StartsPerBank + (permutation<StartsPerBank ? slot : StartsPerBank-slot))%StartsPerBank;
+            if(!AcceptsRoster(roster.Count))throw new UnsupportedOpening("Not enough usable starting sites.");
+            return Survey;
         }
         private sealed class UnsupportedOpening : ArgumentException
         {
-            internal UnsupportedOpening(string reason="No bank pair supports the requested headquarters, haul lanes and public crossings.")
+            internal UnsupportedOpening(string reason="No complete founding arrangement was found on the surveyed ground.")
                 : base(reason) { }
         }
 
@@ -96,24 +76,23 @@ namespace Crossing
             access=new SurveyAccess(this,obstacles);
             int sight=RidgeConfig.Standard.Sight(Hull.Scout);
             int separation=Math.Max(sight,Math.Max(2*width,2*RidgeHomestead.Radius));
-            bool Place(int bank,int slot,int x,int y)
+            bool Place(int component,int slot,int x,int y)
             {
-                int pad=Candidate(bank,slot);
-                int sign=BankSign(bank);
+                int pad=HomelandPad(slot);
                 int key=unchecked((x*31+y)*31+pad);
-                if(!MainlandAccess(bank,x,y)) return false;
+                if(!access.InComponent(component,x,y)) return false;
                 for(int j=0;j<slot;j++)
                 {
-                    var prior=Pad(Candidate(bank,j));
+                    var prior=Pad(HomelandPad(j));
                     long dx=prior.X-x,dy=prior.Y-y;
                     if(dx*dx+dy*dy<=(long)separation*separation) return false;
                 }
-                var site=new RidgeSite(pad,bank,Hull.Base,x,y,scale:Scale);
+                var site=new RidgeSite(pad,0,Hull.Base,x,y,scale:Scale);
                 if(!site.Foundation(this).Supported) return false;
                 // Work from both receiving aprons. The hash only orders
                 // equally good options. A shallow, dry, connected haul and
                 // a supported extraction yard decide where this seam goes.
-                int first=BankSign(WildIndex(key^0x52bb4,Banks));
+                int first=WildIndex(key^0x52bb4,2)==0 ? -1 : 1;
                 int best=int.MaxValue;
                 (int X,int Y) chosen=default;
                 for(int side=0;side<2;side++)
@@ -126,19 +105,21 @@ namespace Crossing
                     int half=(north+south+1)/2;
                     int centre=y+direction*(half-north);
                     int allowance=width+Math.Abs(lateral);
-                    if((x-MainCourse(centre))*sign<=allowance+Bank ||
+                    if(CrossesWake(x,centre,x,centre,allowance,half) ||
                        !Coast.Dry(x,centre,allowance,half) || TidalBank(x,centre,allowance,half) ||
                        CliffBank(x,centre,allowance,half) ||
                        obstacles.Intersects((x-allowance,centre-half,x+allowance,centre+half)) ||
                        OccupiedSite(x,centre,allowance,half)) continue;
-                    var yard=new RidgeSite(-1,bank,Hull.Base,x,centre,allowance,half,scale:Scale);
+                    var yard=new RidgeSite(-1,0,Hull.Base,x,centre,allowance,half,scale:Scale);
                     var range=yard.Grade(this);
                     if(range.Low<=RidgeCoast.Water || range.High-range.Low>2*FirstRise ||
                        !TimberBoxClear(x,centre,allowance,half)) continue;
                     var receiver=site.Delivery(SlotCount/2,direction<0);
                     var deposit=(X:x+lateral,Y:y+direction*depth);
+                    if(Math.Abs(lateral)>RidgeHomestead.Radius || depth>RidgeHomestead.Radius ||
+                       !OreFooting(deposit.X,deposit.Y,ore.HalfX,ore.HalfY,pad,out _,out _)) continue;
                     var pickup=(X:deposit.X,Y:deposit.Y-direction*(ore.HalfY+Scale.Service(Hull.Worker)));
-                    if(!MainlandAccess(bank,receiver.X,receiver.Y) ||
+                    if(!access.InComponent(component,receiver.X,receiver.Y) || !ExtractionAccess(pickup.X,pickup.Y) ||
                         !access.Supports(receiver.X,receiver.Y,pickup.X,pickup.Y)) continue;
                     int rise=Math.Abs(Grade(receiver.X,receiver.Y)-Grade(pickup.X,pickup.Y));
                     int cost=range.High-range.Low+rise+(int)Length(receiver.X,receiver.Y,pickup.X,pickup.Y);
@@ -149,156 +130,46 @@ namespace Crossing
                 if(best==int.MaxValue) return false;
                 homeOre[pad]=chosen;
                 pads[pad]=(x,y);
-                pads[HomePost(pad)]=(x-sign*(size.HalfX+Scale.Site(Hull.Tower).HalfX+Clearance),y);
+                int toward=chosen.X==x ? (WildIndex(key,2)==0 ? -1 : 1) : Math.Sign(chosen.X-x);
+                pads[HomePost(pad)]=(x-toward*(size.HalfX+Scale.Site(Hull.Tower).HalfX+Clearance),y);
                 return true;
             }
             try
             {
-                foreach(var ready in DistrictPairs(Place))yield return ready;
+                // Crossings are selected from physical opportunities before
+                // occupation. A disconnected lake needs no token bridge.
+                var sites=SurveyNarrows();
+                sites.Sort((a,b)=>(a.Work,a.Span.X,a.Span.Y,a.Span.TX,a.Span.TY)
+                    .CompareTo((b.Work,b.Span.X,b.Span.Y,b.Span.TX,b.Span.TY)));
+                if(!SeatCrossings(sites))throw new UnsupportedOpening();
+                InitializeSpans();
+                foreach(var draft in PlaceStarts(Place))
+                {
+                    foreach(int id in draft) access.CanSeat(id);
+                    access.UseWorksites(true);
+                    yield return access;
+                    access.UseWorksites(false);
+                }
                 throw new UnsupportedOpening();
             }
             finally { access.Release(); }
         }
 
-        // Rank pairs by geographic separation and real working room
-        // before engineering any link. The two catchments need neither
-        // identical travel time nor the same mix of strategic advantages.
-        private IEnumerable<SurveyAccess> DistrictPairs(Func<int,int,int,int,bool> place)
-        {
-            var sites=SurveyNarrows();
-            sites.RemoveAll(s=>s.West.Area==0 || s.East.Area==0 || !s.West.Exit || !s.East.Exit);
-            if(sites.Count==0) yield break;
-            var pairs=new List<(long Reach,long Separation,int West,int East)>();
-            foreach(var a in access.Regions(0))
-            foreach(var b in access.Regions(1))
-            {
-                long separation=(long)Length(a.East,a.North,b.East,b.North);
-                pairs.Add((-Math.Min(a.Reach,b.Reach),-separation,a.Id,b.Id));
-            }
-            pairs.Sort();
-            if(pairs.Count==0) yield break;
-
-            // Keep the best catchment with a pier and a walkable turn.
-            // Where its partner lacks either, try a connected
-            // alternative on that bank first. Preserve the area/separation
-            // order within each set and retain viable inland starts.
-            var initial=pairs[0];
-            var ports=new HashSet<(int Bank,int Id)>();
-            bool west=false,east=false;
-            for(int bank=0;bank<Banks;bank++)
-            foreach(var region in access.Regions(bank))
-            {
-                if(region.Port==SurveyAccess.ShoreAccess.None) continue;
-                if(bank==0 && region.Id==initial.West) west=true;
-                if(bank==1 && region.Id==initial.East) east=true;
-                if(region.Port==SurveyAccess.ShoreAccess.Separate) ports.Add((bank,region.Id));
-            }
-            bool Prefer(int a,int b)=>
-                !west && b==initial.East && ports.Contains((0,a)) ||
-                !east && a==initial.West && ports.Contains((1,b));
-            if(!west || !east)
-            {
-                var alternate=pairs.FindAll(p=>Prefer(p.West,p.East));
-                if(alternate.Count>0)
-                {
-                    pairs.RemoveAll(p=>Prefer(p.West,p.East));
-                    pairs.InsertRange(0,alternate);
-                }
-            }
-            var original=(causeways,trimmed,reliefSurface,inlandTravel,cliffs,tidalSpans,breached,upstream);
-            var trees=(WoodShape[])woodShapes.Clone();
-            var failed=new HashSet<(int,int)>();
-            foreach(var pair in pairs)
-            {
-                if(failed.Contains((0,pair.West)) || failed.Contains((1,pair.East))) continue;
-                int Links(CrossingSite s)=>(s.West.District==pair.West ? 1 : 0)+(s.East.District==pair.East ? 1 : 0);
-                sites.Sort((a,b)=>(-Links(a),a.Work,a.Span.Y).CompareTo((-Links(b),b.Work,b.Span.Y)));
-                ClearStarts();
-                access.Choose(0,pair.West);
-                access.Choose(1,pair.East);
-                if(!access.CanSeat(0)){failed.Add((0,pair.West));continue;}
-                if(!access.CanSeat(1)){failed.Add((1,pair.East));continue;}
-                // A port corridor can be isolated by a tributary.
-                // Serve the homelands from the other end of the river
-                // when a natural shelf leads inland from there instead.
-                if(!TrySeatCrossingApproaches(0))
-                {
-                    // A failed outlet on one bank must not discard working
-                    // access from the other. The far end may still be useful
-                    // after transport, clearing or bridge construction.
-                    for(int bank=0;bank<Banks;bank++)
-                        TrySeatCrossingApproaches(0,banks:1<<bank);
-                }
-                var bankWorks=(causeways,trimmed,reliefSurface,inlandTravel,cliffs,tidalSpans,breached,upstream);
-                var stands=(WoodShape[])woodShapes.Clone();
-                bool Connect()
-                {
-                    // A district can have several independent bends. A bad
-                    // landing at one site says nothing about the next.
-                    var tried=new List<CrossingSite>();
-                    foreach(var choice in sites)
-                    {
-                        if(tried.Exists(t=>t.West.District==choice.West.District &&
-                            t.East.District==choice.East.District && t.Span.ConflictsWith(choice.Span))) continue;
-                        tried.Add(choice);
-                        (causeways,trimmed,reliefSurface,inlandTravel,cliffs,tidalSpans,breached,upstream)=bankWorks;
-                        Array.Copy(stands,woodShapes,stands.Length);
-                        if(SeatUpstream(choice) && TrySeatCrossingApproaches(Upstream)) return true;
-                    }
-                    return false;
-                }
-                if(Connect())
-                {
-                    // When a bank has few suitable worksites, select a
-                    // different HQ before giving up its only industrial site.
-                    for(int pass=0;pass<2;pass++)
-                    {
-                        ClearStarts();
-                        bool reserve=pass!=0;
-                        if(reserve && (!access.CanSeat(0) || !access.CanSeat(1))) break;
-                        access.UseWorksites(reserve);
-                        bool found=PlaceStarts(place);
-                        access.UseWorksites(false);
-                        if(!found) break;
-                        if(!reserve && (!access.CanSeat(0) || !access.CanSeat(1))) continue;
-                        access.UseWorksites(true);
-                        yield return access;
-                        access.UseWorksites(false);
-                        break;
-                    }
-                }
-                (causeways,trimmed,reliefSurface,inlandTravel,cliffs,tidalSpans,breached,upstream)=original;
-                Array.Copy(trees,woodShapes,trees.Length);
-            }
-        }
-
         private void ClearStarts()
         {
-            for(int bank=0;bank<Banks;bank++)
-            for(int slot=0;slot<SurveyBasins;slot++)
-            {
-                int id=Candidate(bank,slot);
+            access.ClearChoices();
+            foreach(int id in Homelands)
                 homeOre[id]=pads[id]=pads[HomePost(id)]=default;
-            }
+            available=0;
         }
 
-        // Each suggestion must actually commission a crew, approach the
-        // deposit and reach a receiving face once all lots are occupied.
+        // After all proposals are seated, rehearse first delivery. Private
+        // deployment verifies the actual faction, grants and active rules.
         private bool WorkingHomelands()
         {
             var field=ForDeployment();
-            for(int bank=0;bank<Banks;bank++)
-            for(int slot=0;slot<SurveyBasins;slot++)
-            {
-                var home=RidgeHomestead.Opening(field,bank,Candidate(bank,slot),RidgeConfig.Standard);
-                if(!home.Allowed) return false;
-            }
-            for(int a=0;a<SurveyBasins;a++)
-            for(int b=0;b<SurveyBasins;b++)
-            {
-                var p=Pad(Candidate(0,a));var q=Pad(Candidate(1,b));
-                if(!RidgeDeployment.Separated(this,RidgeConfig.Standard,p.X,p.Y,q.X,q.Y))return false;
-            }
+            foreach(int pad in Homelands)
+                if(!RidgeHomestead.Opening(field,0,pad,RidgeConfig.Standard).Allowed)return false;
             return true;
         }
 
@@ -324,10 +195,12 @@ namespace Crossing
             }
             Add(Version);
             Words(plan);
-            if(Districts!=0) { Add(Capacity);Add(SurveyBasins); }
+            Add(Capacity);
+            foreach(int pad in Homelands) Add(pad);
             foreach(char c in Scale.PhysicalRevision) Add(c);
             Add(Width); Add(Height); Add(Top); Add(Bottom);
             Words(course);
+            Add(NorthOutletHalf);Add(SouthOutletHalf);
             Words(ReliefSurface.Elevations);
             Add(Tributaries.Length);
             foreach(var r in Tributaries) { Add(r.X);Add(r.Low);Add(r.High);Add(r.Group); }
@@ -349,6 +222,12 @@ namespace Crossing
             foreach(var p in Coast.Seams) { Add(p.X);Add(p.Y); }
             Add(Coast.Shoals.Length);
             foreach(var p in Coast.Shoals) { Add(p.X);Add(p.Y); }
+            Add(PublicCount);
+            Add(SpanCount);
+            foreach(var t in Spans)
+            {
+                Add(t.X);Add(t.Y);Add(t.TX);Add(t.TY);Add(t.HalfWidth);Add(t.StartHeight);Add(t.EndHeight);
+            }
             Add(TidalSpans.Length);
             foreach(var t in TidalSpans)
             {
@@ -364,15 +243,14 @@ namespace Crossing
             }
             Routes(TravelApproaches);
             Routes(CrossingApproaches);
-            foreach(var p in pads) { Add(p.X);Add(p.Y); }
-            // Public industrial sites determine usable clearances even on
-            // identical relief. Live construction belongs to match state.
+            for(int i=0;i<ActivePads;i++) { var p=pads[i]; Add(p.X);Add(p.Y); }
             Add(CampusSites);
-            for(int bank=0;bank<Banks;bank++)
+            foreach(int pad in Homelands)
             for(int slot=0;slot<CampusSites;slot++)
             {
-                var site=Campus(bank,slot);
-                Add(site.X);Add(site.Y);
+                bool present=TryCampusForHome(pad,slot,out var site);
+                Add(present ? 1 : 0);
+                if(present){ Add(site.X);Add(site.Y); }
             }
             Add(SiteTotal);
             foreach(var p in resources.Sites) { Add(p.Seat);Add(p.Type);Add(p.X);Add(p.Y); }
@@ -455,7 +333,7 @@ namespace Crossing
             try
             {
                 int draw=seed&int.MaxValue;
-                var raw=DrawSurvey(draw,compact,cover,template?.Expanded??true,template?.Rich??true,MaxStarts);
+                var raw=DrawSurvey(draw,compact,cover,template?.Expanded??true,template?.Rich??true,0);
                 raw[LandFields]=template?.Districts??0;
                 var board=new RidgeMap(raw) { sourceSeed=draw };
                 if(!board.Playable()) return false;

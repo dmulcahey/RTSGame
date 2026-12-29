@@ -52,7 +52,7 @@ namespace Crossing
                 {
                     var x=directory[i];
                     var y=b.Participants[i];
-                    if(x.Team!=y.Team || x.Bank!=y.Bank || x.Faction!=y.Faction || x.Controller!=y.Controller)
+                    if(x.Team!=y.Team || x.Faction!=y.Faction || x.Controller!=y.Controller)
                         return false;
                 }
                 return true;
@@ -240,8 +240,14 @@ namespace Crossing
 
         // A dated survey can mark a known location. Only direct observation
         // permits physical stock, its depletion state or a corresponding shadow.
+        internal static bool KnownPosition(DuelView view,int id,out (int Seat,int Type,int X,int Y) site)
+        {
+            site=default;
+            return view.KnownSeam(id) && view.Layout.TrySite(id,out site);
+        }
+
         internal static int ObservedStock(DuelView view,int id) =>
-            view.Observed(id) && view.KnownSeam(id) ? view.Remaining[id] : -1;
+            view.Observed(id) && KnownPosition(view,id,out _) ? view.Remaining[id] : -1;
 
         internal static Target SiteAt(RidgeField field,Vector2 pixel) =>
             field.TryGround(pixel,out int x,out int y) ? new Target(Subject.Ground,-1,x,y) : default;
@@ -301,7 +307,7 @@ namespace Crossing
                 else if(RidgeStats.Mobile(u.Kind)) Radius=RidgeField.Radius(view,u);
                 else
                 {
-                    var site=new RidgeSite(u,bank:view.BankOf(u.Seat));
+                    var site=new RidgeSite(u);
                     Width=.002f*site.HalfX;
                     Depth=.002f*site.HalfY;
                 }
@@ -338,7 +344,7 @@ namespace Crossing
             }
 
             private readonly List<Shape> parts=new();
-            private readonly List<bool> nodes=new();
+            private readonly List<(int Seat,int Type,int X,int Y)?> nodes=new();
             private readonly List<int> groves=new();
             private readonly List<(Rect Box,Target Target)> labels=new();
             private readonly Plane[] frustum=new Plane[6];
@@ -557,7 +563,8 @@ namespace Crossing
                         Occupied[row.Pad]=true;
                     Bodies.Add(row);
                 }
-                for(int id=0;id<shown.Layout.SiteTotal;id++) nodes.Add(shown.KnownSeam(id));
+                for(int id=0;id<shown.Layout.SiteTotal;id++)
+                    nodes.Add(KnownPosition(shown,id,out var location) ? location : null);
                 SaveGroves(shown);
                 supportStart=parts.Count;
                 Stamp=field.Submitted;
@@ -642,14 +649,16 @@ namespace Crossing
                 return false;
             }
 
-            internal bool Known(int id) => (uint)id<nodes.Count && nodes[id];
+            internal bool Known(int id) => (uint)id<nodes.Count && nodes[id].HasValue;
+            internal bool Matches(int id,(int Seat,int Type,int X,int Y) site) =>
+                Known(id) && nodes[id].GetValueOrDefault()==site;
             // Preserve only the visible IDs from the submitted frame. InputReport
             // requires the same survey, so a delayed click can use its immutable
             // footprints without retaining the old report or copying every lobe.
             internal void SaveGroves(DuelView shown)
             {
                 groves.Clear();
-                for(int id=RidgeFeature.Fixed;id<shown.Features.Length;id++)
+                for(int id=RidgeFeature.Fixed;id<RidgeFeature.WoodLimit && id<shown.Features.Length;id++)
                     if(RidgeFelling.Visible(shown,id)) groves.Add(id);
             }
 
@@ -725,7 +734,9 @@ namespace Crossing
                     Current(sampled,current,shown)==null)
                     return new Target(Subject.Lost,-1);
             }
-            if(target.What==Subject.Node && (!(prior?.Known(target.Id) ?? sampled.KnownSeam(target.Id)) || !current.KnownSeam(target.Id)))
+            if(target.What==Subject.Node && (!KnownPosition(sampled,target.Id,out var sampledSite) ||
+                !KnownPosition(current,target.Id,out var currentSite) || sampledSite!=currentSite ||
+                prior!=null && !prior.Matches(target.Id,currentSite)))
                 return new Target(Subject.Lost,-1);
             if(target.What==Subject.Pad && !RidgeOrders.OfferedPad(current,target.Id))
                 return new Target(Subject.Lost,-1);
@@ -752,7 +763,7 @@ namespace Crossing
             float near=prior?.Near ?? lens.nearClipPlane,far=prior?.Far ?? lens.farClipPlane;
             Vector3 Screen(Vector3 point) => prior?.Pixel(point) ?? lens.WorldToScreenPoint(point);
             bool Clipped(float depth) => !(prior?.InClip(ray,depth) ?? InClip(lens,ray,depth));
-            bool Known(int id) => prior?.Known(id) ?? v.KnownSeam(id);
+            bool Known(int id) => KnownPosition(v,id,out var position) && (prior==null || prior.Matches(id,position));
             float slop=AssistPixels(lens);
             float nearest=float.PositiveInfinity, bestSlop=float.PositiveInfinity;
             Target best=default, assisted=default;

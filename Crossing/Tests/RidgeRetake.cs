@@ -260,7 +260,7 @@ namespace Crossing
             var sites = ShelterPacket(d, 0).Wrecks;
             Require(sites.Length == RidgeEconomy.WreckLimit && sites.Any(w => w.Id == first) &&
                 sites.Select(w => w.Id).Distinct().Count() == sites.Length, "Visible worksite evicted or duplicated");
-            d.CutBoth();
+            d.CutPublicSpans();
             d.Step();
             Require(d.View(0).Wrecks.Length + d.View(1).Wrecks.Length == 0, "A wreck remained on a severed deck");
         }

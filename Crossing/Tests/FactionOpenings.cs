@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections.Generic;
 
 namespace Crossing
 {
@@ -19,6 +20,38 @@ namespace Crossing
             internal string Status(DuelView v) => $"{this} works={v.HomeWorks.Phase}/{v.HomeWorks.Rack} " +
                 $"stock={v.Stock}/{v.Rare} delivered={v.Delivered}/{v.DeliveredRare} study={v.Research}/{v.Doctrine}";
 
+            // A guided opening must earn sight before choosing the berth.
+            // Scouting orders use only the same public indications as AI.
+            private readonly HashSet<(int X,int Y)> sentScouts=new();
+            private void ExploreAlloy(Duel d,DuelView v)
+            {
+                var m=v.Layout;
+                var w=v.HomeWorks;
+                var points=Enumerable.Range(m.FoundingSites,m.DrySites-m.FoundingSites)
+                    .Where(id=>!v.KnownSeam(id) && !RidgeLayout.IsRare(m.DepositClass(id).Type) &&
+                        v.TryProspect(id,out _))
+                    .Select(id=>Duel.ChartTarget(v,id)).Where(p=>p.HasValue)
+                    .Select(p=>p!.Value).Distinct().Where(p=>!sentScouts.Contains(p))
+                    .OrderBy(p=>Battlefield.Length(w.X-p.X,w.Y-p.Y)).ToArray();
+                bool moving=false;
+                foreach(var guard in v.Units)
+                {
+                    if(guard.Seat!=seat || guard.Kind!=Hull.Patrol) continue;
+                    if(guard.State==Work.Move) { moving=true; continue; }
+                    foreach(var p in points)
+                    {
+                        if(sentScouts.Contains(p) || !RidgeConvoy.Fits(m,guard.Kind,p.X,p.Y) ||
+                            Duel.FieldRoute(guard.X,guard.Y,p.X,p.Y,m,guard.Kind)==null) continue;
+                        if(!d.Apply(seat,new Directive(Maneuver.March,guard.Id,p.X,p.Y,
+                            flags:OrderFlags.Direct|OrderFlags.Exact))) continue;
+                        sentScouts.Add(p);
+                        moving=true;
+                        break;
+                    }
+                }
+                Require(moving,$"No reachable public survey for seat {seat} after {sentScouts.Count} patrols");
+            }
+
             // The guided planner can see only its own report. Give up early
             // spending to fund a separate works, or drive to a prime seam.
             // Let the usual planner earn eligibility and choose a real lab.
@@ -29,8 +62,12 @@ namespace Crossing
                 {
                     if (Far && !CampusReport.PrimeAt(v.Layout,w.X,w.Y))
                     {
-                        Require(CampusReport.TryDestination(v,0,true,out int x,out int y) &&
-                            CampusReport.PrimeAt(v.Layout,x,y),$"No prime berth on bank {seat}");
+                        if(!CampusReport.TryDestination(v,0,true,out int x,out int y))
+                        {
+                            ExploreAlloy(d,v);
+                            return;
+                        }
+                        Require(CampusReport.PrimeAt(v.Layout,x,y),$"No surveyed prime berth for seat {seat}");
                         Order(d,seat,Maneuver.SiteWorks,0,x,y);
                         return;
                     }
@@ -70,7 +107,7 @@ namespace Crossing
                         w.Rack==(Guided ? cfg.WorksPrime : cfg.WorksStock) &&
                         v.PowerSupply>=cfg.BasePower+cfg.WorksPower &&
                         (!civic || v.PowerUsed>=RidgeActions.HouseholdDemand(cfg,v.Tick)),
-                        $"Wrong industrial opening on bank {seat} at {v.Tick}: {w.Phase} rack {w.Rack}");
+                        $"Wrong industrial opening for seat {seat} at {v.Tick}: {w.Phase} rack {w.Rack}");
                     rack=w.Rack;
                     delivered=v.Delivered;
                     string path=Far ? (prime ? "prime kiln" : "local kiln") : (civic ? "civic" : "independent");
@@ -94,13 +131,13 @@ namespace Crossing
                     int p=v.Research;
                     Require(p==ExpectedCharter && v.StudyPaidAlloy==cfg.ProjectAlloy(p) && v.StudyPaidRare==cfg.ProjectRare(p) &&
                         v.Delivered>=cfg.RequiredAlloy(p) && v.DeliveredRare>=cfg.RequiredRare(p) &&
-                        v.ResearchTotal==cfg.ProjectTicks(p),$"Bank {seat} invalid {RidgeAdvance.Name(side,p)} receipt");
+                        v.ResearchTotal==cfg.ProjectTicks(p),$"Seat {seat} invalid {RidgeAdvance.Name(side,p)} receipt");
                     lab=v.ResearchSite;
                     study=$"study #{lab} paid {v.StudyPaidAlloy}/{v.StudyPaidRare}@{v.Tick} delivered {v.Delivered}/{v.DeliveredRare}";
                 }
                 if (choice!="" || v.Doctrine!=0)
                 {
-                    Require(v.Doctrine==ExpectedCharter && study!="",$"Missing paid charter on bank {seat}");
+                    Require(v.Doctrine==ExpectedCharter && study!="",$"Missing paid charter for seat {seat}");
                     if (choice=="")
                     {
                         var depot=before.Units.Single(c=>c.Seat==seat && c.Id==lab && c.Kind==Hull.Depot);
@@ -132,7 +169,7 @@ namespace Crossing
                 }
             }
 
-            // Guided only. Let existing orders run while the bank pays for
+            // Guided only. Let existing orders run while the settlement pays for
             // two more clinics. A new HQ ticket must borrow a circuit for
             // the staffed clinic. Check the running grid, then drop the load.
             internal void ShareCircuit(Duel d)
@@ -157,7 +194,7 @@ namespace Crossing
                     var circuit=d.CivicCircuit(staff.Id);
                     int donor=circuit.Partner;
                     Require(circuit.Running && donor>0 && d.CivicCircuit(donor)==(false,staff.Id),
-                        $"No live mutual aid on bank {seat} at {d.Tick}");
+                        $"No live mutual aid for seat {seat} at {d.Tick}");
                     effect+=$" borrowed #{donor}@{d.Tick}";
                     Order(d,seat,Maneuver.CancelJob,hq,Actor(d,seat,hq).Jobs.Single().Id);
                     d.Step();

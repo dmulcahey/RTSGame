@@ -150,9 +150,22 @@ def settings_map(raw):
     return values
 
 
+def opening(text, fields, requested):
+    # Only the generated geography determines the set of legal starting
+    # pairs. Bind its count to the chosen opening and that exact survey.
+    row, = probes(text, "Watch openings ", "pairedDraws assigned stamp")
+    count, selected = row["pairedDraws"], row["assigned"]
+    require(re.fullmatch(r"[1-9][0-9]{0,9}", count) and int(count) < 2**31 and
+            re.fullmatch(r"0|[1-9][0-9]{0,9}", selected) and int(selected) < int(count) and
+            row["stamp"] == fields.get("stamp") and count == fields.get("pairedDraws") and
+            selected == fields.get("starts") and (requested is None or requested == int(selected)),
+            "Paired deployment count or assignment disagrees with the live survey")
+    return int(count)
+
+
 def profile(text, defaults):
-    row, = probes(text, "Watch profile ", "defaults initial hdr target pairedDraws")
-    numbers(row, ["target", "pairedDraws"])
+    row, = probes(text, "Watch profile ", "defaults initial hdr target")
+    numbers(row, ["target"])
     baseline = settings_map(row["defaults"])
     selected = settings_map(row["initial"])
     require(selected.keys() == baseline.keys() and
@@ -526,11 +539,11 @@ def observe(folder, args, fields):
                 "Unexpected Watch movement controls or proof")
     defaults = args.configuration == "defaults"
     selected, differences, policy = profile(text, defaults)
-    require(0 < policy["pairedDraws"] < 2**31 and (args.workload or
-            policy["pairedDraws"] == args.paired_draws and
-            (args.starts is None and 0<=int(fields["starts"])<args.paired_draws if getattr(args,"fresh_menu",False)
-             else 0 <= args.starts < args.paired_draws)),
-            "Paired deployment count disagrees with the live player")
+    if args.workload:
+        require("pairedDraws" not in fields and not any(line.startswith("Watch openings ") for line in text.splitlines()),
+                "Staged workload claimed a paired opening")
+    else:
+        opening(text, fields, args.starts)
     phases = probes(text, "Watch device ", "phase configuration width height scale fps vsync high aa dynamic "
                     "profile input presentation capture settings locked")
     require([row["phase"] for row in phases] == ["start", "end"], "Missing or reordered device lifecycle")

@@ -140,15 +140,25 @@ namespace Crossing
             }
         }
 
+        // Authorize the same working on both sides of a transfer. Neither
+        // a new discovery nor a reused slot can imply a prior debit.
+        internal static bool WorkingOre(DuelView before,DuelView view,int node,out bool rare)
+        {
+            rare=false;
+            if(RidgeSelection.ObservedStock(before,node)<=0 || RidgeSelection.ObservedStock(view,node)<=0 ||
+                !before.Layout.TrySite(node,out var prior) || !view.Layout.TrySite(node,out var current) ||
+                prior!=current) return false;
+            rare=RidgeLayout.IsRare(current.Type);
+            return true;
+        }
+
         // Only release a bundle from an observed pile. A final debit can
         // empty the last tray, in which case there is no live launch point.
         private void SeatLoad(DuelView before,DuelView view,Contact old,Contact u)
         {
             int node=old.NodeId;
-            if (node!=u.NodeId || !before.Observed(node) || !view.Observed(node) ||
-                !before.KnownSeam(node) || !view.KnownSeam(node) ||
-                view.Remaining[node]<0 || before.Remaining[node]-view.Remaining[node]<u.Cargo) return;
-            bool rare=RidgeLayout.IsRare(view.Layout.Site(node).Type);
+            if (node!=u.NodeId || !WorkingOre(before,view,node,out bool rare) ||
+                before.Remaining[node]-view.Remaining[node]<u.Cargo) return;
             if (rare!=(u.CargoKind==1)) return;
             var point=field.OrePoint(node,field.Member(u));
             if (!point.HasValue) return;
@@ -179,10 +189,7 @@ namespace Crossing
                 return;
             }
             int node=u.NodeId;
-            if (u.State!=Work.Gather || old.NodeId!=node || !view.Observed(node) || !before.Observed(node) ||
-                !view.KnownSeam(node) || !before.KnownSeam(node) ||
-                view.Remaining[node]<=0 || before.Remaining[node]<=0) return;
-            bool rare=RidgeLayout.IsRare(view.Layout.Site(node).Type);
+            if (u.State!=Work.Gather || old.NodeId!=node || !WorkingOre(before,view,node,out bool rare)) return;
             Vector3? at;
             Vector3 axis=Vector3.up;
             if (u.Kind is Hull.Sluice or Hull.Sifter)
@@ -221,7 +228,7 @@ namespace Crossing
                 return RidgeStats.Marine(kind) &&
                     map.Coast.TryDock(host.X,host.Y,out var dock,heading:host.Heading) && dock.Berth==at;
             if (RidgeStats.Marine(kind)) return false;
-            var site=new RidgeSite(host,bank:view.BankOf(host.Seat));
+            var site=new RidgeSite(host);
             if (receipt && kind==Hull.Worker)
             {
                 for (int i=0;i<RidgeLayout.SlotCount;i++)
@@ -293,7 +300,7 @@ namespace Crossing
             {
                 // One clamp for this delivery lane. The common work light can
                 // be a storey above it and several carriers may arrive together.
-                var shoe=RidgeIndustry.ServicePoint(receiver,view.FactionOf(receiver.Seat),center,from,out var facing,true,view.BankOf(receiver.Seat));
+                var shoe=RidgeIndustry.ServicePoint(receiver,view.FactionOf(receiver.Seat),center,from,out var facing,true);
                 if (load.Scrap!=0 || !field.Handoff(view,empty,shoe,load.CargoKind==1,receiver.Id,facing))
                     Catch(shoe,tone,8,true,facing:facing);
                 return;
@@ -363,11 +370,11 @@ namespace Crossing
             bool priority=grid && (u.GridMode==1 && old.GridMode!=1 ||
                 before.GridPriority!=view.GridPriority && view.GridPriority==
                     (study ? RidgeGrid.Research : same ? RidgeGrid.Production : RidgeGrid.Defence));
-            bool link=u.Kind==Hull.Depot && u.FieldStage!=old.FieldStage && u.FieldStage!=0;
-            if (switched || link || priority)
+            var cue=DepotCue(old.FieldStage,u.FieldStage,online);
+            if (switched || cue.Changed || priority)
             {
-                bool running=online && u.FieldStage is not (2 or 4);
-                var point=Station(view,u,u.FieldStage!=0,front);
+                bool running=cue.Running;
+                var point=Station(view,u,cue.Rack,front);
                 if (point.HasValue)
                     Catch(point.Value,running ? (priority ? Spark : tone) : Ember,priority ? 5 : 8,running);
                 return;
@@ -376,7 +383,7 @@ namespace Crossing
             bool earned=lab && StudyEarned(before,view,earlier.Id);
             if (earned || study && progress && current.Left>0 && current.Left<earlier.Left)
             {
-                var fitting=Station(view,u,u.FieldStage==1,front);
+                var fitting=Station(view,u,cue.Fitting,front);
                 if (fitting.HasValue) Catch(fitting.Value,tone,earned ? 10 : 4,earned);
                 return;
             }

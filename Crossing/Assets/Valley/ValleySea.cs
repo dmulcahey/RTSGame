@@ -23,7 +23,7 @@ namespace Crossing
         internal static void Cut(Material river, RidgeMap map)
         {
             Shader.SetGlobalVector("_ValleyOutlet",new Vector4(RiverBanks.Outlet,
-                1f/ValleyTerrain.OutletReach,RidgeCoast.MouthHalf*.001f,0));
+                1f/ValleyTerrain.OutletReach,map.NorthOutletHalf*.001f,map.SoundSpine*.001f));
             // Bind on every survey change, including equal-mouth replacements.
             var rock=map.Geology;
             river.SetVector(BedrockFrame,new Vector4(rock.East,rock.North,rock.Along,rock.Across));
@@ -126,9 +126,11 @@ namespace Crossing
         private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<RidgeMap,int[]> mouths=new();
         internal static int[] MouthColumns(RidgeMap map) => mouths.GetValue(map.Survey,survey=>
         {
+            int half=survey.NorthOutletHalf;
+            if(half==0)return new[]{0};
             var xx=Grid(survey,survey.Coast).X;
-            int west=Array.BinarySearch(xx,RidgeLayout.OriginX-RidgeCoast.MouthHalf);
-            int east=Array.BinarySearch(xx,RidgeLayout.OriginX+RidgeCoast.MouthHalf);
+            int west=Array.BinarySearch(xx,RidgeLayout.OriginX-half);
+            int east=Array.BinarySearch(xx,RidgeLayout.OriginX+half);
             if(west<0 || east<=west)throw new InvalidOperationException("Missing surveyed estuary lip.");
             var columns=new int[east-west+1];
             for(int i=0;i<columns.Length;i++)columns[i]=xx[west+i]-RidgeLayout.OriginX;
@@ -421,11 +423,12 @@ namespace Crossing
         // Match ValleySea.hlsl SeaMix for velocity alone. The shared lip
         // follows the river bed. Every offshore row has its own sounding,
         // including shoals inside the current's mixing distance.
-        internal static Vector3 EstuaryFlow(int x,int z,Vector3 inlet,float depth,float drift)
+        internal static Vector3 EstuaryFlow(int half,int x,int z,Vector3 inlet,float depth,float drift)
         {
+            if(half==0)return new Vector3(depth,-WindX*drift,-drift);
             int radial=Math.Abs(x);
-            if(z==0 && radial<=RidgeCoast.MouthHalf)depth=inlet.x;
-            float mix=Mathf.SmoothStep(0,1,Math.Max(z,radial-RidgeCoast.MouthHalf)/(float)RidgeCoast.Slope);
+            if(z==0 && radial<=half)depth=inlet.x;
+            float mix=Mathf.SmoothStep(0,1,Math.Max(z,radial-half)/(float)RidgeCoast.Slope);
             return new Vector3(depth,Mathf.Lerp(inlet.y,-WindX*drift,mix),Mathf.Lerp(inlet.z,-drift,mix));
         }
 
@@ -464,8 +467,9 @@ namespace Crossing
             const int rear=(int)ValleyTerrain.DivideReach*1000;
             for(int z=-ValleyTerrain.SoundEnd*1000;z<end;z+=z<-2*rear ? 8*pitch : z<-rear ? 2*pitch : pitch)
                 zs.Add(z-station);
-            int outlet=zs.BinarySearch(RiverBanks.Outlet*1000-station);
-            if(outlet<1)throw new InvalidOperationException("Missing tide row at river outlet.");
+            int spine=map.SoundSpine;
+            int outlet=spine==0 ? -1 : zs.BinarySearch(RiverBanks.Outlet*1000-station);
+            if(spine!=0 && outlet<1)throw new InvalidOperationException("Missing tide row at river outlet.");
             int southernRows=zs.Count+1;
             // Continue on the sparse tributary mesh at the shared row.
             int tidalLength=RidgeMap.TidalJoin-end;
@@ -507,7 +511,7 @@ namespace Crossing
                 (row>=inland ? inland*omitted : (row+(col>=east ? 1 : 0))*omitted);
             // Across the two unsurveyed coves use only the swell lattice.
             // Reuse the existing edge column. Never span the river channel.
-            const int spine=ValleyTerrain.SoundSpine*1000;
+            // When the arm is dry the two tidal wings meet at X=0.
             int columns=(coast.SideStart-spine+pitch-1)/pitch;
             int southernStart=checked(grid+chart.Seam.Count);
             int wing=checked((southernRows+bayRows)*columns);
@@ -562,7 +566,7 @@ namespace Crossing
                         float drift = .046f + .19f * exposure;
                         Vector3 flow=outside || Math.Abs(xs[col])>=coast.SideStart
                             ? new Vector3(depth,-WindX*drift,-drift)
-                            : EstuaryFlow(xs[col],zs[row],inlet,depth,drift);
+                            : EstuaryFlow(map.NorthOutletHalf,xs[col],zs[row],inlet,depth,drift);
                         // Negative w identifies the sea. The river uses >=0
                         // standing turbulence. xyz keep its depth/velocity units.
                         // The returning headlands can continue outside
@@ -648,15 +652,15 @@ namespace Crossing
                 // Reuse the two wing columns. Along the last row the central
                 // cells match the fixed river vertex for vertex. Keep the
                 // shoulders buried until the separate banks have ended.
-                var run=new RiverBanks.Run(RiverBanks.Outlet,float.PositiveInfinity,false,null);
-                const float half=ValleyTerrain.SoundSpine;
-                if(run.Left<=-half || run.Right>=half || run.Right<=run.Left)
+                var run=spine==0 ? default : new RiverBanks.Run(RiverBanks.Outlet,map);
+                float half=spine*.001f;
+                if(spine!=0 && (run.Left<=-half || run.Right>=half || run.Right<=run.Left))
                     throw new InvalidOperationException("Invalid tidal outlet width.");
                 int Throat(int row,int col) =>
                     col==0 ? southernStart+row*columns :
                     col==through ? southernStart+wing+row*columns :
                     throatStart+row*(through-1)+col-1;
-                for(int col=1;col<=through;col++)
+                for(int col=1;spine!=0 && col<=through;col++)
                 {
                     int cell=col-shoulder;
                     float x=cell<0 ? Mathf.Lerp(-half,run.Left,col/(float)shoulder) :

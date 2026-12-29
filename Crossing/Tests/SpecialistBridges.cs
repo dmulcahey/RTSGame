@@ -21,27 +21,42 @@ namespace Crossing
 
         private static void SpecialistBridge(int seat,bool cable)
         {
-            const int slot=2;
-            var survey=BridgeSurvey(seat!=0);
-            var (upper,extra,_)=FieldSites(survey);
-            int y=upper;
+            var kind=cable ? Hull.Shuttle : Hull.Cradle;
+            int sign=seat==0 ? -1 : 1;
+            bool Suitable(RidgeMap map,int i)
+            {
+                var s=map.Spans[i];
+                if(s.Y!=s.TY) return false;
+                var crew=CrewStand(map,i,seat,kind);
+                int step=map.Scale.Wall(kind);
+                return RidgeConvoy.Clear(map,kind,crew.X+sign*step,crew.Y,crew.X,crew.Y);
+            }
+            var survey=PassageBoard(m=>FieldSlot(m,i=>Suitable(m,i))>=0,"specialist",true);
+            int slot=FieldSlot(survey,i=>Suitable(survey,i));
+            int y=survey.SpanNearY(slot),extra=survey.BridgeBand(slot).Max+1;
+            int rating=cable ? RidgeMap.CableHalfWidth : survey.Spans[slot].HalfWidth;
+            int shoeX=survey.BridgeAnchor(slot,seat).X,farX=survey.BridgeAnchor(slot,1-seat).X;
             var cfg=RiverSettings();
-            int rival=1-seat, sign=seat==0 ? -1 : 1;
+            int rival=1-seat;
             var side=cable ? Side.FarShore : Side.Custodians;
             var other=cable ? Side.Custodians : Side.FarShore;
             var d=Scenario.Open(Arena.Ridge,seat==0 ? side : other,seat==0 ? other : side,
                 cfg,false,survey,freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Specialist river readiness");
-            int Add(int owner,Hull kind,int along,int dy=0,bool load=false) =>
-                d.SpanFixture(owner,kind,slot,sign*along,y+dy-survey.SpanY(slot),load);
-            var kind=cable ? Hull.Shuttle : Hull.Cradle;
-            int start=cable ? 20500 : 25750;
+            int Add(int owner,Hull type,int x,int dy=0,bool load=false) =>
+                d.StageCrossingActor(owner,type,x,y+dy,load);
+            (int X,int Y) Park(int id)=>OpenStrip(survey,rival,RidgeMap.ReliefPitch,Clearance,
+                accept:(x,z)=>Math.Abs(z-y)>2*survey.FullHalfWidth(slot)+cfg.Sight(Hull.Thimble) &&
+                    d.OpenForStage(id,x,z));
+            int start=CrewStand(survey,slot,seat,kind).X+sign*survey.Scale.Wall(kind);
             int rig=Add(seat,kind,start),marker=0;
-            var order=new Directive(Maneuver.SiteBridge,rig,slot,y);
+            int surveyX=shoeX+sign*survey.Scale.Service(Hull.Thimble);
+            var order=RidgeBridgePermit.Place(survey,rig,slot,y,y);
+            VerifyAnchorOrder(survey,rig,slot,y,y);
             CheckPermit(d,seat,order,false);
             if (cable)
             {
-                marker=Add(seat,Hull.Thimble,13000,9000);
+                marker=Add(seat,Hull.Thimble,surveyX,9000);
                 Order(d,seat,Maneuver.Operate,marker,(int)FieldOp.Survey);
                 Until(d,10*Duel.Rate,()=>Actor(d,seat,marker).Detail.Deployed,"No bank survey");
                 CheckPermit(d,seat,order,false);
@@ -55,13 +70,13 @@ namespace Crossing
                     RidgeBridgePermit.SurveyPair(v.Layout,slot,seat,y,y,v,
                         (view,x,z)=>RidgeActions.Surveyed(view,x,z)),"Missing paired bank survey");
                 var offer=RidgeBridgePermit.Preview(v,slot);
-                Require(offer.SuggestedLanding(v.Units.Single(c=>c.Id==rig),out int at) && at==y,
+                Require(offer.SuggestedLanding(v.Units.Single(c=>c.Id==rig),out int at,out int far) && at==y && far==y,
                     "Preview ignored the certified approach");
                 CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,rig,slot,extra),false);
             }
             else
             {
-                int hall=Add(seat,Hull.Hall,start+20250);
+                int hall=Add(seat,Hull.Hall,start+sign*20250);
                 Order(d,seat,Maneuver.Operate,rig,(int)FieldOp.BridgeKit,hall);
                 CheckPermit(d,seat,order,false);
                 Advance(d,cfg.RepairTicks);
@@ -72,7 +87,7 @@ namespace Crossing
             Require(RidgeBridgePermit.Preview(opening,slot).SelectAt(opening.Units,new HashSet<int>{rig},
                 y,out _)?.Id==rig,"Specialist missing from crossing selection");
             CheckPermit(d,rival,order,false);
-            CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,rig,slot,survey.MainY),false);
+            CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,rig,slot,survey.BridgeBand(slot).Min-1),false);
             var dark=SeatPacket(d.View(rival));
             CheckPermit(d,seat,order,true);
             CheckPermit(d,seat,order,true);
@@ -85,11 +100,11 @@ namespace Crossing
             CheckPermit(d,seat,order,true);
             Until(d,20*Duel.Rate,()=>d.View(seat).Passages[slot].Left==ticks-1,"No specialist handoff");
             var work=ShelterPacket(d,seat);
-            Require(work.Passages[slot].ReportedClearance(work)==(cable?1500:3600) &&
+            Require(work.Passages[slot].ReportedClearance(work,slot)==rating &&
                 !work.Layout.Open(slot) && !work.Layout.Cable(slot) && Actor(d,seat,rig).PaidAlloy==0,
                 "Proposed deck became passable or escrow did not settle");
             Advance(d,ticks-2);
-            int block=Add(rival,Hull.Worker,-11000);
+            int block=Add(rival,Hull.Worker,farX);
             Advance(d,4);
             var held=ShelterPacket(d,seat);
             Require(held.Passages[slot].Left==1 && !held.Layout.Open(slot) &&
@@ -97,58 +112,55 @@ namespace Crossing
                 "Disputed final step opened, lost paid sections or charged again");
             if (cable)
             {
-                d.StageReach(marker,(OriginX+sign*13000,extra));
+                d.StageReach(marker,Park(marker));
                 Order(d,seat,Maneuver.Operate,marker,(int)FieldOp.Survey);
                 Advance(d,2*cfg.RepairTicks);
-                Require(!RidgeActions.Surveyed(d.View(seat),OriginX+sign*11000,y),"Stale survey kept working");
+                Require(!RidgeActions.Surveyed(d.View(seat),shoeX,y),"Stale survey kept working");
             }
-            int park=WorkFace(survey,slot,at=>Math.Abs(at-y)>2*RidgeMap.BridgeHalfWidth &&
-                d.OpenForStage(block,OriginX-sign*13500,at));
-            d.StageReach(block,(OriginX-sign*13500,park));
+            d.StageReach(block,Park(block));
             if (cable)
             {
                 Advance(d,3);
                 Require(d.View(seat).Passages[slot].Left==1,"Reels advanced after loss of survey");
-                d.StageReach(marker,(OriginX+sign*13000,y+9000));
+                d.StageReach(marker,(surveyX,y+9000));
                 Order(d,seat,Maneuver.Operate,marker,(int)FieldOp.Survey);
-                Until(d,2*cfg.RepairTicks,()=>RidgeActions.Surveyed(d.View(seat),OriginX+sign*11000,y),
+                Until(d,2*cfg.RepairTicks,()=>RidgeActions.Surveyed(d.View(seat),shoeX,y),
                     "Survey failed to recertify the anchors");
             }
             d.Step();
             var open=ShelterPacket(d,seat);
             Require(open.Layout.Open(slot) && open.Passages[slot].Cable==cable &&
-                open.Layout.LaneClearance(slot)==(cable?1500:3600) && open.Layout.SpanY(slot)==y &&
+                open.Layout.LaneClearance(slot)==rating && open.Layout.SpanY(slot)==y &&
                 open.Stock==opening.Stock-cost && Actor(d,seat,rig).State==Work.Idle,
                 "Physical and reported decks diverged on resumption");
             var only=open.Layout.WithPassages(1<<slot);
-            int approach=Bank+only.Scale.Service(Hull.Thimble);
-            int a=OriginX+sign*approach,b=OriginX-sign*approach;
-            Require(RidgeConvoy.Plan(only,Hull.Thimble,a,y,b,y)!=null &&
-                (RidgeConvoy.Plan(only,Hull.Bailiff,a,y,b,y)==null)==cable &&
-                RidgeConvoy.Plan(only,Hull.Mover,OriginX+sign*24000,y,OriginX-sign*24000,y)==null,
-                $"Rated deck {survey.Code} cable={cable} y={y} Thimble={RidgeConvoy.Clear(only,Hull.Thimble,a,y,b,y)} Bailiff={RidgeConvoy.Clear(only,Hull.Bailiff,a,y,b,y)}");
+            int a=shoeX+sign*only.Scale.Service(Hull.Thimble),b=farX-sign*only.Scale.Service(Hull.Thimble);
+            // Test the actual running lane. A different bridge or a dry
+            // overland detour may also exist outside this straight sweep.
+            Require(RidgeConvoy.Clear(only,Hull.Thimble,a,y,b,y) &&
+                RidgeConvoy.Clear(only,Hull.Bailiff,a,y,b,y)!=cable &&
+                !RidgeConvoy.Clear(only,Hull.Mover,a,y,b,y),
+                $"Rated deck {survey.Code} cable={cable} y={y} clearance={rating}");
             if (cable)
             {
-                March(d,seat,rig,(OriginX+sign*start,y));
-                Until(d,10*Duel.Rate,()=>At(Actor(d,seat,rig),(OriginX+sign*start,y)),"Reel rig failed to withdraw");
-                int runner=Add(seat,Hull.Thimble,15500,load:true);
+                March(d,seat,rig,(start,y));
+                Until(d,10*Duel.Rate,()=>At(Actor(d,seat,rig),(start,y)),"Reel rig failed to withdraw");
+                int runner=Add(seat,Hull.Thimble,a,load:true);
                 March(d,seat,runner,(b,y));
                 Until(d,35*Duel.Rate,()=>At(Actor(d,seat,runner),(b,y)),"Thimble failed to cross cable");
                 Require(Actor(d,seat,runner).Cargo==7,"Crossing shed the physical load");
-                CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,runner,3,extra),false);
+                CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,runner,slot,extra),false);
             }
-            int gun=Add(seat,Hull.Heavy,-11000);
+            int gun=Add(seat,Hull.Heavy,farX);
             CheckPermit(d,seat,new Directive(Maneuver.Breach,gun,slot),true);
-            Advance(d,55);
+            Until(d,30*Duel.Rate,()=>!d.View(seat).Layout.Open(slot),"Specialist did not breach");
             var breach=ShelterPacket(d,seat);
             Require(!breach.Layout.Open(slot) && breach.Layout.Cable(slot)==cable && breach.Layout.SpanY(slot)==y,
                 "Breach lost footing or cable rating");
             CheckPermit(d,seat,new Directive(Maneuver.SiteBridge,rig,slot,y+1),false);
             // The demolition gun still occupies the surviving shoe.
             // Move it clear before testing restoration.
-            int retreat=WorkFace(survey,slot,at=>Math.Abs(at-y)>2*RidgeMap.BridgeHalfWidth &&
-                d.OpenForStage(gun,OriginX-sign*17000,at));
-            d.StageReach(gun,(OriginX-sign*17000,retreat));
+            d.StageReach(gun,Park(gun));
             CheckPermit(d,seat,new Directive(Maneuver.Engineer,rig,slot),true);
             Until(d,ticks+20*Duel.Rate,()=>d.View(seat).Layout.Open(slot),"Specialist failed to restore crossing");
             var fixedDeck=ShelterPacket(d,seat);

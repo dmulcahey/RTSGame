@@ -8,34 +8,26 @@ namespace Crossing
 {
     internal sealed partial class DuelDesk
     {
-        private const string FreeBridgeHint="Click each bank   ·   N enters both Y values   ·   Enter orders   ·   Right-click cancels";
+        private const string BridgeSiteHint="Click each landing   ·   N enters both Y values   ·   Enter orders   ·   Right-click cancels";
         private (int West,int East)? pinnedSpan;
         private (int Bank,int Y)? firstBank;
 
-        private int PlannedSpans()
+        private PassageSet PlannedSpans(int count)
         {
-            int used=0;
+            PassageSet used=default;
             foreach (var row in plans)
                 foreach (var d in row.Orders)
-                    if (d.Action==Maneuver.SiteBridge && (uint)d.X<RidgeMap.MaxPassages) used|=1<<d.X;
+                    if (d.Action==Maneuver.SiteBridge && (uint)d.X<count) used=used.With(d.X);
             return used;
         }
 
-        private List<int> PassageChoices(DuelView v)
+        // Every surveyed field reach is physically distinct. Do not hide
+        // all but one behind a generic "new crossing" storage row.
+        internal static List<int> PassageChoices(DuelView v)
         {
-            var rows=new List<int>();
-            int used=PlannedSpans();
-            for (int i=0;i<v.Passages.Length;i++)
-            {
-                var p=v.Passages[i];
-                if ((!v.Layout.FreePlacement && i<=RidgeMap.NorthSite) || !NewSpan(i) || p.Built || p.Builder>0 || (used&(1<<i))!=0)
-                    rows.Add(i);
-            }
-            if (v.Layout.FreePlacement)
-            {
-                int next=RidgeBridgePermit.NextSpan(v,used);
-                if (next>=0) rows.Insert(Math.Min(2,rows.Count),next);
-            }
+            var rows=new List<int>(v.Passages.Length);
+            if(v.Passages.Length==v.Layout.SpanCount)
+                for(int i=0;i<v.Passages.Length;i++) rows.Add(i);
             return rows;
         }
 
@@ -85,31 +77,22 @@ namespace Crossing
                 (v.Layout.SpanNearY(slot),v.Layout.SpanFarY(slot));
         }
 
-        // Project onto the public reach, including occupied
-        // ground. A blocked straight span does not rule out an angled pair.
+        // Pick the rendered surface, including sloping and occupied ground.
+        // The permit checks the actual claimed pair before an order is sent.
         private bool BankPoint(DuelView v,Vector2 pixel,out int bank,out int y)
         {
             bank=y=0;
-            if (ridge==null || !ridge.Lens.pixelRect.Contains(pixel) ||
-                !ui.Actual(BridgeGuideArea).Contains(ui.HudPixel(pixel))) return false;
             var map=v.Layout;
-            var ray=ridge.InputRay(pixel);
-            if (ray.direction.y>=-.001f) return false;
-            foreach (var reach in map.BridgeShores)
-            {
-                int level=map.DeckHeight(reach.Min);
-                float distance=(level*.001f-ray.origin.y)/ray.direction.y;
-                if (distance<0 || distance>(ridge.Borrowed?.Far ?? ridge.Lens.farClipPlane)) continue;
-                var hit=ValleyScene.RayPoint(ray, distance);
-                int at=map.MainY-Mathf.RoundToInt(hit.z*1000);
-                float dx=hit.x*1000-(map.SpanX(crossing)-RidgeLayout.OriginX);
-                if (at<reach.Min || at>reach.Max || map.DeckHeight(at)!=level ||
-                    Mathf.Abs(dx)>map.SpanHalfLength(crossing)+RidgeMap.BridgeHalfWidth) continue;
-                bank=dx<0 ? 0 : 1;
-                y=at;
-                return true;
-            }
-            return false;
+            if (ridge==null || !map.IsField(crossing) ||
+                !ui.Actual(BridgeGuideArea).Contains(ui.HudPixel(pixel)) ||
+                !ridge.TryGround(pixel,out int x,out int at)) return false;
+            var band=map.BridgeBand(crossing);
+            int width=map.FullHalfWidth(crossing);
+            if(at<band.Min || at>band.Max || x<map.BridgeAnchor(crossing,0).X-width ||
+                x>map.BridgeAnchor(crossing,1).X+width) return false;
+            bank=RidgeBridgePermit.EndOf(map,crossing,x,at,at,at);
+            y=at;
+            return true;
         }
 
         private bool SpanPreview(DuelView v,out int west,out int east)
@@ -142,8 +125,8 @@ namespace Crossing
                 foreach (var row in plans)
                     foreach (var d in row.Orders)
                         if (d.Action==Maneuver.SiteBridge && d.Unit!=bridgeWorker && d.X!=crossing &&
-                            RidgeMap.DecksOverlap(d.Y,FarEnd(d),west,east)) return "Another planned deck overlaps this span.";
-            return RidgeBridgePermit.Allows(v,RidgeBridgePermit.Place(bridgeWorker,crossing,west,east)) ?
+                            (uint)d.X<v.Layout.SpanCount && v.Layout.DecksOverlap(d.X,d.Y,FarEnd(d),crossing,west,east)) return "Another planned deck overlaps this span.";
+            return RidgeBridgePermit.Allows(v,RidgeBridgePermit.Place(v.Layout,bridgeWorker,crossing,west,east)) ?
                 "" : "Check the crew, bridge limit and alloy.";
         }
 
@@ -152,7 +135,7 @@ namespace Crossing
             if (!PlacingBridge || view!=v || !CheckBridgeWorker(v)) { ClearBridgeSite(); return; }
             string problem=SpanIssue(v,west,east);
             if (problem.Length!=0) { Notice(problem); return; }
-            var d=RidgeBridgePermit.Place(bridgeWorker,crossing,west,east);
+            var d=RidgeBridgePermit.Place(v.Layout,bridgeWorker,crossing,west,east);
             if (!SendField(d)) return;
             ClearBridgeSite();
             painted=Sheet.None;
@@ -168,12 +151,12 @@ namespace Crossing
             if (ConfirmPoint)
             {
                 if (SpanPreview(v,out int west,out int east)) OrderSpan(v,west,east);
-                else Notice(FreeBridgeHint);
+                else Notice(BridgeSiteHint);
                 return;
             }
             if (blocked || !TargetLeft) return;
             if (!BankPoint(v,pixel,out int bank,out int y))
-            { Notice("Point to the river or either bank."); return; }
+            { Notice("Point inside the surveyed reach."); return; }
             pinnedSpan=null;
             if (!firstBank.HasValue || firstBank.Value.Bank==bank)
                 firstBank=(bank,y);

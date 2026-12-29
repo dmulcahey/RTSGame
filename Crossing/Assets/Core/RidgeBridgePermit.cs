@@ -1,7 +1,6 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
-using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
@@ -17,81 +16,82 @@ namespace Crossing
         public readonly int Alloy, Ticks, OuterCount;
         public bool LimitReached { get; }
         public bool Assigned => bookings.Builder > 0;
-        public bool FieldDeck => IsField(span);
-        public bool ChooseSite => !Built && known.HasBridgeSite(span) && !known.Open(span) && !Assigned;
-        private bool Built => (known.BuiltMask & (1 << span)) != 0;
+        public bool FieldDeck => known.IsField(span);
+        public bool ChooseSite => !Built && known.IsField(span) && !known.Open(span) && !Assigned;
+        private bool Built => known.BuiltMask.Contains(span);
 
-        // Restoring a lost field deck still uses field equipment and rates.
-        public static bool IsField(int span) => span>=2 && span<RidgeMap.MaxPassages;
-        public static int BankOf(double x) => x < OriginX ? 0 : 1;
-        public static int BankOf(RidgeMap map,int span,double x) => x < map.SpanX(span) ? 0 : 1;
-
-        // The river can cross the same meridian repeatedly. Classify a
-        // distant crew at its own latitude. A crew already on the surveyed
-        // span approaches from the nearer half of that deck.
-        public static int BankOf(RidgeMap map,int span,double x,int y) =>
-            span==RidgeMap.Upstream && map.UpstreamDeck.Contains(x,y) ? BankOf(map,span,x) :
-            x<map.MainCourse(y) ? 0 : 1;
-
-        // A lost field deck locks its original footing for future repairs.
-        // Use the seat's known map except at actual physical handoff.
-        internal static bool Unavailable(RidgeMap map,int span,int y,int farY,RuleQuery? report=null) => map.Open(span) ||
-            (map.BuiltMask & (1 << span)) != 0 && (map.SpanNearY(span) != y ||
-                map.FreePlacement && map.SpanFarY(span) != farY) ||
-            map.FreePlacement && IsField(span) && map.BridgeIssueFor(span,y,farY,report).Length!=0;
-
-        // A single new-crossing action hides empty storage rows. Start the
-        // two seats at opposite ends so independent private jobs can proceed.
-        public static int NextSpan(DuelView view,int planned=0)
+        // End identifiers are local to one installation. Nearest is a
+        // suggestion, never proof that a route to that work face exists.
+        public static int EndOf(RidgeMap map,int span,double x,int y)=>
+            EndOf(map,span,x,y,map.SpanNearY(span),map.SpanFarY(span));
+        public static int EndOf(RidgeMap map,int span,double x,int y,int firstY,int secondY)
         {
-            int used=view.Layout.BuiltMask|planned;
-            for(int i=2;i<view.Passages.Length;i++)
-                if(view.Passages[i].Builder!=0) used|=1<<i;
-            return NextSpan(view.Layout,view.BankOf(view.Seat),Limit(view.Layout,view.Config),used);
+            ref readonly var site=ref map.Spans[span];
+            double a=x-site.X,b=y-(double)firstY,c=x-site.TX,d=y-(double)secondY;
+            return a*a+b*b<c*c+d*d ? 0 : 1;
         }
 
-        internal static int NextSpan(RidgeMap map,int bank,int limit,int used)
+        internal static bool Unavailable(RidgeMap map,int span,int y,int farY,RuleQuery? report=null) =>
+            (uint)span>=map.SpanCount || map.Open(span) ||
+            map.BuiltMask.Contains(span) && (map.SpanNearY(span)!=y || map.SpanFarY(span)!=farY) ||
+            map.IsField(span) && map.BridgeIssueFor(span,y,farY,report).Length!=0;
+
+        public static int NextSpan(DuelView view,PassageSet planned=default)
         {
-            for(int k=2;k<map.SpanCount;k++)
+            var reserved=planned;
+            for(int i=view.Layout.PublicCount;i<view.Passages.Length;i++)
+                if(view.Passages[i].Builder!=0 && view.Passages[i].Side==view.Seat) reserved=reserved.With(i);
+            return NextSpan(view.Layout,view.Seat,Limit(view.Layout,view.Config),reserved);
+        }
+
+        internal static int NextSpan(RidgeMap map,int seat,int limit,PassageSet reserved)
+        {
+            // The disclosed installation is occupied, even when no order
+            // is pending. Callers contribute only their own reservations.
+            var used=map.BuiltMask.Union(reserved);
+            // Spread independent suggestions across real reachable projects.
+            // A player's exact choice still names the same physical slot.
+            for(int k=0;k<map.FieldCount;k++)
             {
-                int i=map.FreePlacement && bank==1 ? map.SpanCount+1-k : k;
-                if((used&(1<<i))==0 && map.HasBridgeSite(i) && !Full(map,i,limit,used))
-                    return i;
+                int i=map.PublicCount+(seat+k)%map.FieldCount;
+                if(!used.Contains(i) && !Full(map,i,limit,used) &&
+                    map.TryBridgeSite(i,map.SpanNearY(i),out _,out _)) return i;
             }
             return -1;
         }
 
-        public static Directive Place(int worker,int span,int westY,int eastY) =>
-            new Directive(Maneuver.SiteBridge,worker,span,westY,flags:OrderFlags.Exact,x2:OriginX+Bank,y2:eastY);
+        public static Directive Place(RidgeMap map,int worker,int span,int westY,int eastY) =>
+            new Directive(Maneuver.SiteBridge,worker,span,westY,flags:OrderFlags.Exact,
+                x2:map.Spans[span].TX,y2:eastY);
 
-        public static int Limit(RidgeMap map,RidgeConfig config) =>
-            map.FreePlacement ? Math.Min(config.OuterLimit,map.SpanCount-RidgeMap.PassageCount) : config.OuterLimit;
+        public static int Limit(RidgeMap map,RidgeConfig config)=>Math.Min(config.OuterLimit,map.FieldCount);
 
         // Capture only a seat's own reservations. An overlapping job on a
         // different permit has to move or release its commitment first.
         // Reassigning the same worker releases the old job atomically.
         internal struct Bookings
         {
-            internal int Owned, Builder, AssignedY, AssignedFarY;
-            private List<(int Worker,int West,int East)>? spans;
+            internal PassageSet Owned;
+            internal int Builder, AssignedY, AssignedFarY;
+            private List<(int Slot,int Worker,int West,int East)>? spans;
 
             internal void Add(int requested,int other,int worker,int west,int east,bool active)
             {
-                Owned |= 1 << other;
+                Owned=Owned.With(other);
                 if (other == requested)
                 {
                     Builder=worker; AssignedY=west; AssignedFarY=east;
                     return;
                 }
-                if (active && IsField(other) && IsField(requested))
-                    (spans ??= new List<(int,int,int)>()).Add((worker,west,east));
+                if (active)
+                    (spans ??= new List<(int,int,int,int)>()).Add((other,worker,west,east));
             }
 
-            internal readonly bool Overlaps(int worker,int y,int farY)
+            internal readonly bool Overlaps(RidgeMap map,int slot,int worker,int y,int farY)
             {
                 if (spans!=null)
                     foreach(var other in spans)
-                        if(other.Worker!=worker && RidgeMap.DecksOverlap(other.West,other.East,y,farY))
+                        if(other.Worker!=worker && map.DecksOverlap(other.Slot,other.West,other.East,slot,y,farY))
                             return true;
                 return false;
             }
@@ -99,17 +99,12 @@ namespace Crossing
 
         // Count a footing only once, even during its repair. Each seat can
         // budget against its own assignments and its last confirmed survey.
-        internal static int CountOuter(int mask)
-        {
-            uint remaining=(uint)mask >> RidgeMap.SouthSite;
-            int n=0;
-            while(remaining!=0) { remaining&=remaining-1; n++; }
-            return n;
-        }
+        internal static int CountOuter(RidgeMap map,PassageSet mask) =>
+            mask.Intersect(PassageSet.Prefix(map.SpanCount)).Except(map.PublicMask).Count;
 
-        internal static bool Full(RidgeMap map, int span, int limit, int pending = 0) =>
-            RidgeMap.IsOuter(span) && (map.BuiltMask & (1 << span)) == 0 &&
-            CountOuter(map.BuiltMask | pending) >= limit;
+        internal static bool Full(RidgeMap map,int span,int limit,PassageSet pending=default) =>
+            map.IsField(span) && !map.BuiltMask.Contains(span) &&
+            CountOuter(map,map.BuiltMask.Union(pending)) >= limit;
 
         internal RidgeBridgePermit(RidgeMap known, int span, RidgeConfig config, Side side,
             int seat, int stock, Bookings bookings, RuleQuery? view=null)
@@ -121,19 +116,19 @@ namespace Crossing
             this.seat = seat;
             this.stock = stock;
             this.bookings = bookings;
-            OuterCount = CountOuter(known.BuiltMask | bookings.Owned);
+            OuterCount = CountOuter(known,known.BuiltMask.Union(bookings.Owned));
             LimitReached = bookings.Builder == 0 && Full(known, span, Limit(known,config), bookings.Owned);
-            bool field = IsField(span);
+            bool field = known.IsField(span);
             Alloy = config.BridgePrice(side, field);
             Ticks = config.BridgeTicks(side, field);
         }
 
         // The solo planner can include its own queued sites. These are
         // projections only and never modify the surveyed map or the purse.
-        public static RidgeBridgePermit Preview(DuelView view, int span, int planned = 0) =>
+        public static RidgeBridgePermit Preview(DuelView view, int span, PassageSet planned=default) =>
             Preview(new RuleQuery(view),span,planned);
 
-        internal static RidgeBridgePermit Preview(RuleQuery view, int span, int planned = 0)
+        internal static RidgeBridgePermit Preview(RuleQuery view, int span, PassageSet planned=default)
         {
             var reservations = new Bookings { Owned=planned };
             var passages=view.Passages;
@@ -141,8 +136,7 @@ namespace Crossing
             {
                 var p=passages[i];
                 if (p.Builder!=0 && p.Side==view.Seat)
-                    reservations.Add(span,i,p.Builder,p.Y,view.Layout.FreePlacement ? p.FarY : p.Y,
-                        !view.Layout.FreePlacement || p.Left<p.Total);
+                    reservations.Add(span,i,p.Builder,p.Y,p.FarY,p.Left<p.Total);
             }
             return new RidgeBridgePermit(view.Layout, span, view.Config, view.Own, view.Seat,
                 view.Stock, reservations, view);
@@ -150,30 +144,16 @@ namespace Crossing
 
         public static bool Builder(Hull kind) => kind is Hull.Worker or Hull.Cradle or Hull.Shuttle;
 
-        // Float and reel rigs stay on dry land with the full chassis clear
-        // of the water. A survey marks the landing, not the driver's stand.
-        internal static int StandX(RidgeMap map,int span,int bank,Hull kind)
-        {
-            int sign=bank==0 ? -1 : 1;
-            if(map.FreePlacement) return map.BridgeAnchor(span,bank).X+sign*map.Scale.Service(kind);
-            if(span==RidgeMap.Upstream) return map.Approach(span,bank).X;
-            int offset=kind==Hull.Worker
-                ? Math.Max(RidgeMap.ApproachOffset,RidgeMap.ThirdHalf+map.Scale.Wall(kind)+Battlefield.CornerPad)
-                : RidgeMap.ApproachOffset+map.Scale.Radius(kind);
-            return map.SpanX(span)+sign*offset;
-        }
-
         // Ground crews and their planners share the same centre and three
         // pairs of alternate work faces, projected from the actual end plate.
         internal const int BridgeFaces=7;
         internal static (int X,int Y) BridgeFace(RidgeMap map,int span,int bank,int west,int east,Hull kind,int face)
         {
-            if(!map.FreePlacement) return (StandX(map,span,bank,kind),west);
             int sign=bank==0 ? -1 : 1;
-            double slope=(east-west)/(2d*map.SpanHalfLength(span));
+            double slope=(east-(double)west)/(map.Spans[span].TX-map.Spans[span].X);
             double c=1/Math.Sqrt(1+slope*slope),s=c*slope;
             int service=map.Scale.Service(kind);
-            int width=span==RidgeMap.Upstream ? map.UpstreamDeck.HalfWidth : RidgeMap.BridgeHalfWidth;
+            int width=map.FullHalfWidth(span);
             double offset=((face+1)/2)*(face%2==0 ? 1 : -1)*((double)width/(BridgeFaces/2));
             return (map.BridgeAnchor(span,bank).X+(int)Math.Round(sign*c*service-s*offset),
                 (bank==0 ? west : east)+(int)Math.Round(sign*s*service+c*offset));
@@ -182,9 +162,9 @@ namespace Crossing
         // A Thimble certifies the bank pair from either end. Test the
         // opposite shoe at its own latitude for a skew span.
         internal static bool SurveyPair<T>(RidgeMap map,int span,int bank,int west,int east,
-            T source,Func<T,int,int,bool> surveyed) => map.FreePlacement ?
-            surveyed(source,map.BridgeAnchor(span,0).X,west) || surveyed(source,map.BridgeAnchor(span,1).X,east) :
-            surveyed(source,map.Approach(span,bank).X,west);
+            T source,Func<T,int,int,bool> surveyed) =>
+            surveyed(source,map.BridgeAnchor(span,bank).X,bank==0 ? west : east) ||
+            surveyed(source,map.BridgeAnchor(span,1-bank).X,bank==0 ? east : west);
 
         private bool Certified(int bank,int west,int east) => view!=null &&
             SurveyPair(known,span,bank,west,east,view.Value,(v,x,y)=>v.BridgeSurveyed(x,y));
@@ -197,22 +177,26 @@ namespace Crossing
 
         // With no pointer position yet, open a reel preview at the closest
         // certified reach. The eventual click always keeps its exact Y.
-        public bool SuggestedLanding(Contact actor,out int y)
+        private int PreferredY(int x,int y)=>EndOf(known,span,x,y)==0 ? y :
+            checked(y-known.SpanFarY(span)+known.SpanNearY(span));
+
+        public bool SuggestedLanding(Contact actor,out int y,out int farY)
         {
-            if (!known.TryBridgeSite(span,actor.Y,out y)) return false;
+            if (!known.TryBridgeSite(span,PreferredY(actor.X,actor.Y),out y,out farY)) return false;
             if (actor.Kind!=Hull.Shuttle) return true;
             if (view==null) return false;
-            int bank=BankOf(known,span,actor.X,actor.Y);
-            if (Certified(bank,y,y)) return true;
+            int bank=EndOf(known,span,actor.X,actor.Y,y,farY);
+            if (Certified(bank,y,farY)) return true;
             int best=int.MaxValue;
             foreach (var marker in view.Value.OwnContacts)
             {
                 if (marker.Seat!=seat || marker.Kind!=Hull.Thimble || !marker.Detail.Deployed ||
-                    !known.TryBridgeSite(span,marker.Detail.SurveyY,out int at) ||
-                    !Certified(bank,at,at)) continue;
-                int distance=System.Math.Abs(actor.Y-at);
+                    !known.TryBridgeSite(span,PreferredY(marker.Detail.SurveyX,marker.Detail.SurveyY),out int at,out int far) ||
+                    !Certified(bank,at,far)) continue;
+                int distance=System.Math.Abs(actor.Y-(bank==0 ? at : far));
                 if (distance>=best) continue;
                 y=at;
+                farY=far;
                 best=distance;
             }
             return best!=int.MaxValue;
@@ -232,7 +216,7 @@ namespace Crossing
             if (actor.Kind==Hull.Shuttle && view?.HomeWorks.Online!=true)
                 return "Bring the kiln online before laying cable.";
             if (!westY.HasValue && ChooseSite) return "";
-            int bank=BankOf(known,span,actor.X,actor.Y), west=westY??known.SpanNearY(span), east=eastY??known.SpanFarY(span);
+            int bank=EndOf(known,span,actor.X,actor.Y), west=westY??known.SpanNearY(span), east=eastY??known.SpanFarY(span);
             if (actor.Kind==Hull.Shuttle && !Certified(bank,west,east))
                 return "Use a Thimble to survey here with a working kiln.";
             // A blocked approach may reopen while this assignment waits.
@@ -250,7 +234,7 @@ namespace Crossing
             Equipped(actor.Kind, actor.Speed, actor.Cargo, actor.Scrap, actor.AmmoPack, actor.Detail);
 
         // Reassignment releases only this worker's unspent reservation.
-        private bool CanStart(int escrow) => (Built || known.HasBridgeSite(span)) && !known.Open(span) &&
+        private bool CanStart(int escrow) => (Built || known.IsField(span)) && !known.Open(span) &&
             !Assigned && !LimitReached && (long)stock + escrow >= Alloy;
         public bool CanSelect(Contact actor) => Eligible(actor) && CanStart(actor.PaidAlloy) &&
             Requirement(actor).Length==0;
@@ -261,14 +245,30 @@ namespace Crossing
         {
             if (actor.Standby!=Standby.NoLane || actor.State!=Work.Idle || actor.Duty!=Duty.Off ||
                 !Eligible(actor)) return false;
-            int bank=BankOf(known,span,actor.X,actor.Y);
-            if (!Built) return FieldDeck && known.BridgeCoordinate(span,actor.Y) &&
-                Math.Abs(actor.X-StandX(known,span,bank,actor.Kind))<=1;
-            int count=known.FreePlacement ? BridgeFaces : 1;
-            for(int i=0;i<count;i++)
+            int first=known.SpanNearY(span),second=known.SpanFarY(span);
+            if(Built) return AtServiceFace(actor,first,second,false);
+            if(!FieldDeck) return false;
+            // A released order no longer carries a private endpoint pair.
+            // Reconstruct only a publicly valid surveyed or straight reach.
+            // Never consult another seat's booking or physical occupancy.
+            if(bookings.Builder==actor.Id &&
+                AtServiceFace(actor,bookings.AssignedY,bookings.AssignedFarY,false)) return true;
+            return AtServiceFace(actor,first,second,true) ||
+                first!=second && AtServiceFace(actor,first,first,true);
+        }
+
+        private bool AtServiceFace(Contact actor,int first,int second,bool translated)
+        {
+            for(int end=0;end<2;end++)
+            for(int i=0;i<BridgeFaces;i++)
             {
-                var face=BridgeFace(known,span,bank,known.SpanNearY(span),known.SpanFarY(span),actor.Kind,i);
-                if(Math.Abs(actor.X-face.X)<=1 && Math.Abs(actor.Y-face.Y)<=1) return true;
+                var face=BridgeFace(known,span,end,first,second,actor.Kind,i);
+                if(Math.Abs((long)actor.X-face.X)>1) continue;
+                int shift=actor.Y-face.Y;
+                // Both landings move together when suggesting a position
+                // along the surveyed alignment. An installed pair is fixed.
+                if(Math.Abs(shift)<=1 && (!translated || known.BridgeCoordinate(span,first,second))) return true;
+                if(translated && known.BridgeCoordinate(span,first+shift,second+shift)) return true;
             }
             return false;
         }
@@ -280,13 +280,12 @@ namespace Crossing
 
         internal static bool ReservesGround(RuleQuery view,int worker,RidgeSite site)
         {
-            if (!view.Layout.FreePlacement) return false;
             var passages=view.Passages;
-            for (int i=2;i<passages.Length;i++)
+            for (int i=view.Layout.PublicCount;i<passages.Length;i++)
             {
                 var p=passages[i];
                 if (p.Builder==0 || p.Builder==worker || p.Side!=view.Seat && !p.Seen) continue;
-                if((p.Side!=view.Seat || p.Left<p.Total) && RidgeMap.MeetsLanding(p.Y,p.FarY,site)) return true;
+                if((p.Side!=view.Seat || p.Left<p.Total) && view.Layout.MeetsLanding(i,p.Y,p.FarY,site)) return true;
             }
             return false;
         }
@@ -301,10 +300,9 @@ namespace Crossing
             {
                 y=order.Y;
                 farY=(order.Flags&OrderFlags.Exact)!=0 ? order.Y2 : y;
-                if(!known.FreePlacement && !known.CanBridge(span,y,farY)) return false;
             }
             else if(order.Action!=Maneuver.Engineer || !Built) return false;
-            if(Unavailable(known,span,y,farY,view) || known.FreePlacement && bookings.Overlaps(order.Unit,y,farY))
+            if(Unavailable(known,span,y,farY,view) || bookings.Overlaps(known,span,order.Unit,y,farY))
                 return false;
             return Assigned ? bookings.Builder==order.Unit && bookings.AssignedY==y &&
                 bookings.AssignedFarY==farY : CanStart(escrow);
@@ -312,9 +310,10 @@ namespace Crossing
 
         internal static bool Shape(RidgeMap map,Directive order)
         {
-            if (order.Heading!=0) return false;
+            if (!DirectiveCodec.ValidExtension(order) || order.Heading!=0 || (uint)order.X>=map.SpanCount ||
+                order.Action==Maneuver.SiteBridge && !map.IsField(order.X)) return false;
             if ((order.Flags&OrderFlags.Exact)==0) return order.X2==0 && order.Y2==0;
-            return map.FreePlacement && order.Action==Maneuver.SiteBridge && order.X2==OriginX+Bank &&
+            return order.Action==Maneuver.SiteBridge && order.X2==map.Spans[order.X].TX &&
                 order.Y2>=map.ShelfTop && order.Y2<=map.Bottom;
         }
 
@@ -366,15 +365,16 @@ namespace Crossing
                 if (!selected.Contains(actor.Id) || !Eligible(actor)) continue;
                 unloaded = true;
                 if (!CanStart(actor.PaidAlloy)) continue;
-                if (ChooseSite && known.FreePlacement)
+                int first=known.SpanNearY(span),second=known.SpanFarY(span);
+                if (ChooseSite)
                 {
-                    if (!target.HasValue && !SuggestedLanding(actor,out y)) y=actor.Y;
-                    if (target.HasValue && bookings.Overlaps(actor.Id,y,y)) continue;
+                    if (target.HasValue) first=second=y;
+                    else if (!SuggestedLanding(actor,out first,out second)) continue;
+                    if (bookings.Overlaps(known,span,actor.Id,first,second)) continue;
                 }
-                if ((!ChooseSite || target.HasValue || known.FreePlacement) && Requirement(actor,target).Length!=0) continue;
-                int bank=BankOf(known,span,actor.X,actor.Y);
-                var face=BridgeFace(known,span,bank,ChooseSite ? y : known.SpanNearY(span),
-                    ChooseSite ? y : known.SpanFarY(span),actor.Kind,0);
+                if (Requirement(actor,first,second).Length!=0) continue;
+                int bank=EndOf(known,span,actor.X,actor.Y,first,second);
+                var face=BridgeFace(known,span,bank,first,second,actor.Kind,0);
                 long dx=actor.X-face.X,dy=actor.Y-face.Y;
                 long distance = dx * dx + dy * dy;
                 if (choice != null)

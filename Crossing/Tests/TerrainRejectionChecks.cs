@@ -15,11 +15,11 @@ internal static class TerrainRejectionChecks
         foreach(int seed in new[]{68231,615,972,25619})
         foreach(bool compact in new[]{false,true})
         {
-            // Wide 972 needs a distinct inland district. Never replace
-            // a rejected survey to reach the sounding and route controls.
+            // Compare the requested automatic survey directly. Substituting
+            // a reroll would hide a rejected draw or a moved coastline.
             var chart=RidgeMap.Generate(seed,compact);
-            var fields=RidgeMap.DrawSurvey(seed,compact,RidgeMap.Breaks,true,true,RidgeMap.MaxStarts);
-            Require(chart.SourceSeed==seed && Enumerable.Range(0,RidgeMap.Fields).All(i=>chart[i]==fields[i]),
+            var fields=RidgeMap.DrawSurvey(seed,compact,RidgeMap.Breaks,true,true,0);
+            Require(chart.AutomaticDistricts && chart.SourceSeed==seed && Enumerable.Range(0,RidgeMap.Fields).All(i=>chart[i]==fields[i]),
                 $"Different shore drawn for seed {seed}, compact={compact}");
             var sea=chart.Coast;
             var counts=Points(sea);
@@ -153,8 +153,10 @@ internal static class TerrainRejectionChecks
     {
         var empty=map.WithSites(Array.Empty<RidgeSite>());
         var sea=map.Coast!;
-        var home=map.Pad(Candidate(0,0));
-        foreach(var p in sea.Beaches(0,home.X,home.Y,true))
+        var home=map.Pad(map.Homelands[0]);
+        // A physical coastal section grants no seat the right to use a berth.
+        for(int region=0;region<RidgeMap.Banks;region++)
+        foreach(var p in sea.Beaches(region,home.X,home.Y,true))
         {
             var site=RidgeSiting.Site(map,7,0,Hull.Dock,p.X,p.Y,p.Heading);
             if(!RidgeSiting.TryShore(map,site,out var dock) || !RidgeSiting.FitsDock(empty,site)) continue;

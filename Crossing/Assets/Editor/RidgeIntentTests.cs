@@ -271,16 +271,16 @@ namespace Crossing.Editor
         }
 
         private static RidgeRoster DelegatedRoster() => new RidgeRoster(
-            new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:1<<1,control:1<<1),
-            new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,0),
-            new RidgeParticipant(2,1,Side.FarShore,RidgeController.Human,1));
+            new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,sight:1<<1,control:1<<1),
+            new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human),
+            new RidgeParticipant(2,1,Side.FarShore,RidgeController.Human));
 
         [Test]
         public void DelegatedClickIssuesAttackAndAppendsWithoutRevealingOrders()
         {
             var roster=DelegatedRoster();
             var rules=RidgeConfig.Standard;
-            int limit=RidgeCapacity.MobilePerSeat(roster.Count,RidgeCapacity.Default);
+            int limit=RidgeCapacity.MobilePerSeat(roster.Count,RidgeCapacity.Default,rules.SiteLimit);
             Assert.IsTrue(rules.TrySet(RidgeConfig.IndexOf("capacity"),Math.Min(rules.Capacity,limit),out var sized));
             Assert.IsTrue(sized.TrySet(RidgeConfig.IndexOf("fog"),0,out var open));
             var game=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,open));
@@ -330,7 +330,7 @@ namespace Crossing.Editor
                 var mid=edge.At(edge.Length/2);
                 if(!map.Coast.TryDock(mid.X,mid.Y,out var shore)) continue;
                 var berth=shore.Berth;
-                var dock=RidgeSiting.Site(map,1,1,Hull.Dock,shore.X,shore.Y,shore.Heading,report.BankOf(1));
+                var dock=RidgeSiting.Site(map,1,1,Hull.Dock,shore.X,shore.Y,shore.Heading);
                 report.Layout=map.WithSites(new[]{dock});
                 if(!RidgeFleet.Navigable(report.Layout,berth.X,berth.Y,1) ||
                     RidgeFleet.Navigable(report.Layout,berth.X,berth.Y,0)) continue;

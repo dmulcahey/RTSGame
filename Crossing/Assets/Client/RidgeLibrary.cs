@@ -333,9 +333,9 @@ namespace Crossing
                 "Local copies stay on this Mac. Saving again always creates a separate entry.",16,alert.Length>0 ? Amber : Quiet);
         }
 
-        private static string MatchResult(int winner,bool paired) =>
+        private static string MatchResult(int winner) =>
             winner==RidgeOutcome.Playing ? "In progress" : winner==RidgeOutcome.Draw ? "Draw" :
-            !paired ? $"Player {winner+1} won" : winner==0 ? "West won" : "East won";
+            $"Player {winner+1} won";
 
         private void DrawMatchSummary(MatchEntry entry,float x,float y)
         {
@@ -354,14 +354,14 @@ namespace Crossing
                 ui.Fit(new Rect(x+129,y+offset,305,35),value,17,White,true,TextAnchor.MiddleRight);
             }
             Row(129,"Map","Ridge "+entry.Board);
-            if(entry.Paired) Row(166,"West",NameOf(entry.West));
+            if(entry.Paired) Row(166,"Player 1",NameOf(entry.West));
             else Row(166,"Players",entry.SeatCount.ToString());
             Row(203,"Play time",ElapsedPlay(entry.EndTick)+"  ·  Tick "+entry.EndTick.ToString("N0"));
             Row(240,"Result",entry.Draft.Count>0 ? $"Paused · {entry.Draft.Count} pending" :
-                MatchResult(entry.Winner,entry.Paired));
+                MatchResult(entry.Winner));
             ui.Text(new Rect(x,y+292,434,54),entry.CanResume ?
                 "Resume solo play or review earlier orders.\nTry a different decision from any playable tick." :
-                entry.Paired ? "Watch the match, then choose Practice to\ncommand the west side against the AI." : "Watch the recorded match.",16,Quiet);
+                entry.Paired ? "Watch the match, then choose Practice to\nplay as Player 1 against the AI." : "Watch the recorded match.",16,Quiet);
             var recording=new HudTarget(entry.EndTick,recording:entry.Id);
             if(entry.CanResume)
                 ui.Button(new Rect(x,y+362,204,53),"Resume solo",()=>EnterPosition(entry),true,!LibraryBusy,binding:recording);

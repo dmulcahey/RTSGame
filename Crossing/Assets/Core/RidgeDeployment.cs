@@ -1,18 +1,19 @@
 #nullable enable
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
-    // A basin assigns a public geological district. More than one legal
-    // physical start can be in the same district on a free-placement map.
+    // Pad is the surveyed district, not an owner. Several independent
+    // founders may use different supported sites in an authored district.
     internal readonly struct RidgeStart
     {
-        public readonly int Bank, Basin, X, Y, Heading;
-        public RidgeStart(int bank,int basin,int x,int y,int heading=0)
+        public readonly int Pad, X, Y, Heading;
+        public RidgeStart(int pad,int x,int y,int heading=0)
         {
-            Bank=bank; Basin=basin; X=x; Y=y; Heading=heading;
+            Pad=pad; X=x; Y=y; Heading=heading;
         }
     }
 
@@ -27,204 +28,380 @@ namespace Crossing
         private readonly RidgeHomestead[] homes;
         internal RidgeStart this[int seat] => starts[Roster[seat].Id];
         internal RidgeHomestead Home(int seat) => homes[seat];
+        internal int RequestedDraw { get; }
+        internal int AssignedDraw { get; private set; }=-1;
+        internal string DrawChange { get; private set; }="";
 
-        // Only an entire validated assignment can escape the constructor.
-        // Author live scenarios by roster and terrain. A saved game must
-        // instead validate its exact recorded sites without relocating one.
         public RidgeDeployment(RidgeRoster roster,RidgeMap map,RidgeConfig config)
-            : this(roster,map,config,null) { }
+            : this(roster,map,config,null,-1) { }
 
         internal static RidgeDeployment Restore(RidgeRoster roster,RidgeMap map,RidgeConfig config,RidgeStart[] starts) =>
-            new RidgeDeployment(roster,map,config,starts ?? throw new ArgumentNullException(nameof(starts)));
+            new RidgeDeployment(roster,map,config,starts ?? throw new ArgumentNullException(nameof(starts)),-1);
 
-        static partial void DeferOverlap(ref bool early);
+        internal static RidgeDeployment CreatePair(RidgeRoster roster,RidgeMap map,RidgeConfig config,int draw)
+        {
+            if(roster==null) throw new ArgumentNullException(nameof(roster));
+            if(map==null) throw new ArgumentNullException(nameof(map));
+            if(!roster.Paired || (uint)draw>=map.PairedDrawCount)
+                throw new ArgumentException("Invalid paired opening choice.");
+            if(config==null) throw new ArgumentNullException(nameof(config));
+            // Rehearse paired starts under the rules RidgeConfigure applies.
+            if(map.Scale.Profile!=RidgeCapacity.Default) config=map.Scale.Profile.Settings(config);
+            return new RidgeDeployment(roster,map,config,null,draw);
+        }
 
-        private RidgeDeployment(RidgeRoster roster,RidgeMap map,RidgeConfig config,RidgeStart[]? recorded)
+        internal static int PairedDraw(RidgeMap map,int first,int second)
+        {
+            for(int i=0;i<map.PairedDrawCount;i++)
+                if(map.PairedHomes(i)==(first,second)) return i;
+            return -1;
+        }
+
+        private RidgeDeployment(RidgeRoster roster,RidgeMap map,RidgeConfig config,RidgeStart[]? recorded,int draw)
         {
             Roster=roster ?? throw new ArgumentNullException(nameof(roster));
             Config=config ?? throw new ArgumentNullException(nameof(config));
-            var survey=(map ?? throw new ArgumentNullException(nameof(map))).Survey;
-            if(recorded==null) survey=survey.ForRoster(roster);
-            else if(!survey.AcceptsRoster(RidgeMap.LargestBank(roster),roster.Paired))
+            if(map==null) throw new ArgumentNullException(nameof(map));
+            RequestedDraw=draw;
+            if(roster.Paired!=(draw>=0))
+                throw new ArgumentException("A paired match needs a private draw.");
+            if(recorded==null && !map.HasPrivateDeposits)
+            {
+                if(!map.DepositProposal)
+                    throw new ArgumentException("A player report cannot found a match.",nameof(map));
+                map=map.ForRoster(roster).WithPrivateDeposits();
+            }
+            if(!map.HasPrivateDeposits || !map.AcceptsRoster(roster.Count))
                 throw new ArgumentException("The recorded districts do not match this roster.",nameof(map));
-            Map=survey.ForDeployment();
-            if(roster.Paired)
-                throw new ArgumentException("This deployment needs an explicit roster.");
-            if(recorded!=null && recorded.Length!=roster.Count)
-                throw new ArgumentException("Each participant needs an assigned site.",nameof(recorded));
+            Map=map.ForDeployment();
             if(!RidgeCapacity.Admits(roster.Count,config,Map.Scale.Profile))
                 throw new ArgumentException("Combined rosters exceed the installed match profile.");
+            if(recorded!=null && recorded.Length!=roster.Count)
+                throw new ArgumentException("Each participant needs an assigned site.",nameof(recorded));
             starts=new RidgeStart[roster.Count];
             homes=new RidgeHomestead[roster.Count];
+            var field=Map.WithActiveDeposits(config);
             if(recorded!=null)
             {
+                // Restore only the supplied choices. Never search for a
+                // replacement or correct an obsolete site in the recording.
                 for(int i=0;i<recorded.Length;++i)
                 {
-                    int bank=Roster[i].Bank;
                     var site=recorded[i];
-                    if(site.Bank!=bank || (uint)site.Basin>=Map.Slots(bank) ||
-                       !Map.InHomeland(bank,Candidate(bank,site.Basin),site.X,site.Y))
-                        throw new ArgumentException("Invalid starting district or basin.");
-                    var home=RidgeHomestead.Survey(Map,i,Candidate(bank,site.Basin),Config,site.X,site.Y,
-                        site.Heading,RidgeHomestead.InitialHQ(i,false),bank);
+                    if(!Map.AcceptsHome(site.Pad) || !Map.InHomeland(site.Pad,site.X,site.Y))
+                        throw new ArgumentException("Invalid starting district.");
+                    var home=RidgeHomestead.Survey(field,i,site.Pad,Config,site.X,site.Y,
+                        site.Heading,RidgeHomestead.InitialHQ(i,false));
                     if(!home.Allowed) throw new ArgumentException($"Start {i}. {home.Reason}");
-                    var conflict=Conflict(i,home);
-                    if(conflict!=null) throw new ArgumentException(conflict);
+                    for(int j=0;j<i;j++)
+                    {
+                        var conflict=Conflict(i,home,j,homes[j]);
+                        if(conflict!=null) throw new ArgumentException(conflict);
+                    }
                     homes[i]=home;
                     starts[i]=site;
                 }
-                if(!Working()) throw new ArgumentException("A starting delivery is blocked by the deployment.");
+                if(!Working(field)) throw new ArgumentException("A starting delivery is blocked by the deployment.");
                 return;
             }
-
-            bool early=true;
-            DeferOverlap(ref early);
-            if(!Assign(0,early,true) && !Assign(0,early,false))
-                throw new InvalidOperationException("No joint deployment with usable, separated headquarters sites.");
+            Recommend(field);
         }
 
-        // Rank public basins first. Once a founder is assigned, its actual
-        // position replaces the suggestion in every remaining comparison.
-        // Unused deposits precede shared ones. Among those, maximize the
-        // distance to the nearest hostile. The first seat considers each
-        // future opponent's farthest opportunity, including on its own bank.
-        private (int Used,long NegDistance,int Basin)[] Choices(int seat)
+        internal enum SearchResult { Found, Impossible, Exhausted }
+
+        // A rejected supplied choice is an argument error. Only the host
+        // may distinguish proved failure on the finite recommendation set
+        // from an incomplete search when considering another draw.
+        internal sealed class Unavailable : ArgumentException
         {
-            int bank=Roster[seat].Bank;
-            var choices=new (int,long,int)[Map.Slots(bank)];
-            for(int basin=0;basin<choices.Length;++basin)
+            internal SearchResult Result { get; }
+            internal Unavailable(SearchResult result) : base(result switch
             {
-                int used=0;
-                var p=Map.Pad(Candidate(bank,basin));
-                long Distance(int x,int y)
+                SearchResult.Exhausted=>"Joint deployment search exhausted its deterministic work budget.",
+                SearchResult.Impossible=>"No joint deployment among the surveyed recommendations.",
+                _=>throw new ArgumentOutOfRangeException(nameof(result))
+            }) => Result=result;
+        }
+
+        // One row per founder, one bit per rehearsed placement. A child
+        // prunes only its own copy. A failed deeper reservation, including
+        // a blocked final haul, cannot poison an alternative assignment.
+        internal static SearchResult Reserve(BitArray[] eligible,int[] selected,int budget,
+            Func<int,int,int,int,bool> compatible,Func<bool> working,
+            Func<int,int,(int Used,long Distance,int Ticks)> rank)
+        {
+            if(eligible.Length!=selected.Length || selected.Length==0 || budget<0)
+                throw new ArgumentException("Invalid opening search.");
+            Array.Fill(selected,-1);
+            bool Search(int depth,BitArray[] open)
+            {
+                if(depth==selected.Length) return working();
+                int seat=-1,fewest=int.MaxValue;
+                for(int i=0;i<open.Length;i++)
                 {
-                    long dx=(long)x-p.X,dy=(long)y-p.Y;
-                    return dx*dx+dy*dy;
+                    if(selected[i]>=0) continue;
+                    int count=0;
+                    for(int k=0;k<open[i].Length;k++)
+                        if(open[i][k] && ++count>=fewest) break;
+                    if(count==0) return false;
+                    if(count<fewest) { seat=i; fewest=count; }
                 }
-                long nearest=long.MaxValue;
-                for(int i=0;i<homes.Length;++i)
+                var choices=new List<((int Used,long Distance,int Ticks) Key,int Index)>(fewest);
+                for(int k=0;k<open[seat].Length;k++)
+                    if(open[seat][k]) choices.Add((rank(seat,k),k));
+                choices.Sort();
+                var next=new BitArray[open.Length];
+                foreach(var choice in choices)
                 {
-                    int other=Roster[i].Bank;
-                    if(i<seat && other==bank && starts[i].Basin==basin) ++used;
-                    if((Roster.HostileMask(seat)&(1<<i))==0) continue;
-                    if(i<seat)
+                    if(--budget<0) break;
+                    selected[seat]=choice.Index;
+                    bool viable=true;
+                    for(int i=0;i<open.Length && viable;i++)
                     {
-                        nearest=Math.Min(nearest,Distance(starts[i].X,starts[i].Y));
-                        continue;
-                    }
-                    long farthest=0;
-                    for(int j=0;j<Map.Slots(other);++j)
-                    {
-                        var q=Map.Pad(Candidate(other,j));
-                        farthest=Math.Max(farthest,Distance(q.X,q.Y));
-                    }
-                    nearest=Math.Min(nearest,farthest);
-                }
-                choices[basin]=(used,-nearest,basin);
-            }
-            Array.Sort(choices);
-            return choices;
-        }
-
-        private long NearestOpponent(int seat,int x,int y)
-        {
-            int hostiles=Roster.HostileMask(seat);
-            long nearest=long.MaxValue;
-            for(int i=0;i<seat;++i)
-            {
-                if((hostiles&(1<<i))==0) continue;
-                long u=(long)x-starts[i].X,v=(long)y-starts[i].Y;
-                nearest=Math.Min(nearest,u*u+v*v);
-            }
-            return nearest;
-        }
-
-        // Compare the ends of the working row for sharing founders. A
-        // lateral HQ rotates its actual receiving face toward the stone.
-        // Retain wider approaches for an armed opponent or a blocked end.
-        private (int X,int Y,int Heading)[] Approaches(int seat,int pad,bool contested)
-        {
-            var ore=Map.Site(HomeNode(pad));
-            var centre=Map.Pad(pad);
-            const int step=RidgeHomestead.Radius;
-            var ranked=new List<(int Ring,long Cost,int X,int Y,int Heading)>();
-            if(!contested)
-            {
-                int bank=Roster[seat].Bank;
-                int door=Map.Scale.Site(Hull.Base).HalfY+Map.Scale.Service(Hull.Worker);
-                for(int slot=0;slot<SlotCount;slot+=SlotCount-1)
-                {
-                    var edge=Map.OpeningPickup(HomeNode(pad),slot);
-                    int flank=Math.Sign(edge.X-ore.X);
-                    // A shared row has several receivers on each rotated
-                    // HQ. Fit each door to the open end. The nearest corner
-                    // can already be occupied by the first founder's crew.
-                    for(int turn=-1;turn<=1;turn+=2)
-                    for(int receiver=0;receiver<SlotCount;receiver++)
-                    {
-                        int lane=RidgeMap.Lane(bank,receiver,flank*turn<0);
-                        int bearing=turn<0 ? RidgeHeading.Turn-RidgeHeading.QuarterTurn : RidgeHeading.QuarterTurn;
-                        for(int gap=2*Clearance;gap<=4*Clearance;gap+=2*Clearance)
+                        if(selected[i]>=0) continue;
+                        var row=next[i]=new BitArray(open[i]);
+                        viable=false;
+                        for(int k=0;k<row.Length;k++)
                         {
-                            int x=edge.X+flank*(door+gap),y=edge.Y-turn*lane;
-                            if(Math.Abs(x-centre.X)+Math.Abs(y-centre.Y)<=RidgeHomestead.SearchReach)
-                                ranked.Add((gap,-NearestOpponent(seat,x,y),x,y,bearing));
+                            if(!row[k]) continue;
+                            if(compatible(seat,choice.Index,i,k)) viable=true;
+                            else row[k]=false;
                         }
                     }
+                    if(viable && Search(depth+1,next)) return true;
+                    selected[seat]=-1;
+                    if(budget<0) break;
                 }
+                return false;
             }
-            for(int ring=contested ? 2*step : step;ring<=RidgeHomestead.SearchReach;ring+=step)
-            for(int dx=0;dx<ring;dx+=step)
+            return Search(0,eligible) ? SearchResult.Found :
+                budget<0 ? SearchResult.Exhausted : SearchResult.Impossible;
+        }
+
+        // No result outlives this exact input: draw, private resources,
+        // geometry, support profile, rules, roster, permissions and factions.
+        // No reservation is installed on the map or in a live claim table.
+        private void Recommend(RidgeMap field)
+        {
+            var choices=new List<RidgeStart>();
+            var rows=new List<RidgeHomestead>[Roster.Count];
+            for(int i=0;i<rows.Length;i++) rows[i]=new List<RidgeHomestead>();
+            var selected=new int[rows.Length];
+            RidgeMap? ground=null;
+            int prepared=0;
+            int shortfall=Roster.Count-Map.Capacity;
+            bool shared=!Map.AutomaticDistricts && shortfall>0;
+            void Offer(int pad)
             {
-                int dy=ring-dx;
-                Add(dx,dy); Add(dy,-dx); Add(-dx,-dy); Add(-dy,dx);
-                void Add(int sx,int sy)
+                var p=Map.Pad(pad);
+                choices.Add(new RidgeStart(pad,p.X,p.Y));
+            }
+            SearchResult Try(bool onlyRequested=false)
+            {
+                var eligible=new BitArray[rows.Length];
+                for(int seat=0;seat<rows.Length;seat++)
                 {
-                    int x=ore.X+sx,y=ore.Y+sy;
-                    if(Math.Abs(x-centre.X)+Math.Abs(y-centre.Y)>RidgeHomestead.SearchReach) return;
-                    ranked.Add((ring,-NearestOpponent(seat,x,y),x,y,0));
+                    var row=rows[seat];
+                    for(int k=prepared;k<choices.Count;k++)
+                        row.Add(RidgeHomestead.Proposal(field,seat,choices[k],Config,Roster.Paired,Roster[seat].Faction,ref ground));
+                    var available=eligible[seat]=new BitArray(choices.Count);
+                    for(int k=0;k<row.Count;k++) available[k]=row[k].Allowed && (!onlyRequested || k==seat);
+                }
+                prepared=choices.Count;
+                // One pass per founder, public district and offered
+                // placement. Never base a search outcome on elapsed time.
+                int budget=checked(rows.Length*Map.Capacity*choices.Count);
+                return Reserve(eligible,selected,budget,Compatible,Ready,Rank);
+            }
+            bool Compatible(int a,int k,int b,int l)
+            {
+                var first=choices[k]; var second=choices[l];
+                if(Roster.Paired)
+                {
+                    if(PairedDraw(Map,a==0 ? first.Pad : second.Pad,a==0 ? second.Pad : first.Pad)<0)
+                        return false;
+                }
+                if(k==l || Conflict(a,rows[a][k],b,rows[b][l])!=null) return false;
+                if(first.Pad!=second.Pad || (Roster.HostileMask(a)&(1<<b))==0) return true;
+                int node=HomeNode(first.Pad);
+                return !CoversLoad(rows[a][k],node,Config.Speed(Hull.Worker,Roster[b].Faction)) &&
+                    !CoversLoad(rows[b][l],node,Config.Speed(Hull.Worker,Roster[a].Faction));
+            }
+            (int Used,long Distance,int Ticks) Rank(int seat,int k)
+            {
+                int used=0,required=shortfall;
+                var p=choices[k];
+                long nearest=long.MaxValue;
+                for(int j=0;j<selected.Length;j++)
+                {
+                    if(selected[j]<0) continue;
+                    var q=choices[selected[j]];
+                    if(p.Pad==q.Pad) used++;
+                    if(shared)
+                        for(int i=0;i<j;i++)
+                            if(selected[i]>=0 && choices[selected[i]].Pad==q.Pad) { required--; break; }
+                    if((Roster.HostileMask(seat)&(1<<j))==0) continue;
+                    long dx=(long)p.X-q.X,dy=(long)p.Y-q.Y;
+                    nearest=Math.Min(nearest,dx*dx+dy*dy);
+                }
+                if(shared && required>0)
+                {
+                    // An authored shortage of districts forces at least one
+                    // shared frontage. Close a viable pair before spending
+                    // the last free districts on single occupants. Opening
+                    // candidates without a partner stay legal alternatives.
+                    if(used>0) used=-2;
+                    else
+                        for(int j=0;j<rows.Length && used==0;j++)
+                        {
+                            if(j==seat || selected[j]>=0) continue;
+                            for(int n=0;n<choices.Count;n++)
+                            {
+                                if(choices[n].Pad!=p.Pad || !rows[j][n].Allowed ||
+                                    !Compatible(seat,k,j,n)) continue;
+                                used=-1;
+                                break;
+                            }
+                        }
+                }
+                if(nearest==long.MaxValue)
+                {
+                    // No opponent seated yet. Prefer a viable first site
+                    // with room for each opponent's farthest actual option.
+                    for(int j=0;j<rows.Length;j++)
+                    {
+                        if((Roster.HostileMask(seat)&(1<<j))==0) continue;
+                        long farthest=0;
+                        for(int n=0;n<choices.Count;n++)
+                        {
+                            if(!rows[j][n].Allowed) continue;
+                            var q=choices[n];
+                            long dx=(long)p.X-q.X,dy=(long)p.Y-q.Y;
+                            farthest=Math.Max(farthest,dx*dx+dy*dy);
+                        }
+                        nearest=Math.Min(nearest,farthest);
+                    }
+                }
+                // Distance orders legal opportunities only. The measured
+                // swept worker trip ranks otherwise equal approaches.
+                int speed=Config.Speed(Hull.Worker,Roster[seat].Faction);
+                int ticks=Config.GatherTicks+checked((int)Math.Ceiling(rows[seat][k].Haul*Duel.Rate/speed));
+                return (used,-nearest,ticks);
+            }
+            bool Ready()
+            {
+                for(int i=0;i<selected.Length;i++)
+                {
+                    starts[i]=choices[selected[i]];
+                    homes[i]=rows[i][selected[i]];
+                }
+                return Working(field);
+            }
+            if(Roster.Paired)
+            {
+                // First try the exact draw. The host retains the actual
+                // chosen pair and the reason if that draw is unusable.
+                var pair=Map.PairedHomes(RequestedDraw);
+                Offer(pair.First);
+                Offer(pair.Second);
+                var preferred=Try(onlyRequested:true);
+                if(preferred==SearchResult.Exhausted) throw new Unavailable(preferred);
+                if(preferred==SearchResult.Found)
+                {
+                    AssignedDraw=RequestedDraw;
+                    return;
+                }
+                DrawChange="Requested opening lacks joint clearance or service under the active rules.";
+                choices.Clear();
+                foreach(var row in rows) row.Clear();
+                prepared=0;
+            }
+            foreach(int pad in Map.Homelands) Offer(pad);
+            if(shared) AddApproaches();
+            var result=Try();
+            if(result==SearchResult.Impossible && !shared && !Roster.Paired)
+            {
+                AddApproaches();
+                result=Try();
+            }
+            if(result!=SearchResult.Found) throw new Unavailable(result);
+            if(Roster.Paired) AssignedDraw=PairedDraw(Map,starts[0].Pad,starts[1].Pad);
+
+            void AddApproaches()
+            {
+                foreach(int pad in Map.Homelands)
+                {
+                    var ore=field.Site(HomeNode(pad));
+                    int door=field.Scale.Site(Hull.Base).HalfY+field.Scale.Service(Hull.Worker);
+                    // Turn the receiving face towards either end of the
+                    // loading row. More distant sites permit opposed crews.
+                    for(int slot=0;slot<SlotCount;slot+=SlotCount-1)
+                    {
+                        var edge=field.OpeningPickup(HomeNode(pad),slot);
+                        int flank=Math.Sign(edge.X-ore.X);
+                        for(int turn=-1;turn<=1;turn+=2)
+                        {
+                            int heading=turn<0 ? RidgeHeading.Turn-RidgeHeading.QuarterTurn : RidgeHeading.QuarterTurn;
+                            for(int lane=0;lane<SlotCount;lane++)
+                                choices.Add(new RidgeStart(pad,edge.X+flank*(door+2*Clearance),
+                                    edge.Y-turn*RidgeMap.Lane(lane,flank*turn<0),heading));
+                        }
+                    }
+                    // Span one local work area, then an observation
+                    // diameter and enough room for a second frontage.
+                    int extent=Math.Max(Config.Sight(Hull.Base),field.Scale.Sweep(Hull.Base));
+                    int reach=checked(2*extent+RidgeHomestead.Radius);
+                    for(int span=RidgeHomestead.Radius;span<=reach;span+=RidgeHomestead.Radius)
+                    {
+                        choices.Add(new RidgeStart(pad,ore.X-span,ore.Y));
+                        choices.Add(new RidgeStart(pad,ore.X+span,ore.Y));
+                        choices.Add(new RidgeStart(pad,ore.X,ore.Y-span));
+                        choices.Add(new RidgeStart(pad,ore.X,ore.Y+span));
+                    }
                 }
             }
-            ranked.Sort();
-            return ranked.ConvertAll(p=>(p.X,p.Y,p.Heading)).ToArray();
         }
 
-        // Compare the slowest first haul at a shared deposit. Include
-        // every occupied HQ, each actual muster and its private starting
-        // seam. No live claims, AI reports or manual orders are changed.
-        private int SharedTrip(int seat,int basin,RidgeHomestead option)
+        private string? Conflict(int a,RidgeHomestead first,int b,RidgeHomestead second)
         {
-            var sites=new RidgeSite[seat+1];
-            for(int i=0;i<seat;i++) sites[i]=homes[i].Site;
-            sites[seat]=option.Site;
-            var field=Map.WithSites(sites,Map.Supports);
-            int bank=Roster[seat].Bank,node=HomeNode(Candidate(bank,basin)),worst=0;
-            for(int i=0;i<=seat;i++)
-            {
-                if(i!=seat && (starts[i].Bank!=bank || starts[i].Basin!=basin)) continue;
-                var home=i==seat ? option : homes[i];
-                double route=RidgeHomestead.FirstTrip(field,home.Site,node,Config,home.Crew,out _,out _);
-                if(double.IsInfinity(route)) return int.MaxValue;
-                int speed=Config.Speed(Hull.Worker,Roster[i].Faction);
-                int ticks=Config.GatherTicks+checked((int)Math.Ceiling(route*Duel.Rate/speed));
-                worst=Math.Max(worst,ticks);
-            }
-            return worst;
+            if(first.Site.Overlaps(second.Site) ||
+                CrewConflict(first,Roster[a].Faction,second,Roster[b].Faction,Config))
+                return "The starting footprints overlap.";
+            if((Roster.HostileMask(a)&(1<<b))!=0 && (!Separated(Map,Config,
+                first.Site.X,first.Site.Y,second.Site.X,second.Site.Y) || InOpeningRange(first,second)))
+                return "Hostile starting forces are too close.";
+            return null;
         }
 
-        // With more hostile founders than private deposits, an early
-        // defender can close every pickup to a later participant. Leave
-        // room for a viable approach at the speed of the exposed crew.
-        private int SharedSpeed(int seat)
+        // Resolve all occupied HQs jointly. A private preview sees only
+        // the local crew, never the reason another assignment was refused.
+        private bool Working(RidgeMap ground)
         {
-            int bank=Roster[seat].Bank, rivals=0, speed=0;
-            for(int i=0;i<Roster.Count;i++)
+            if(CampusReport.Enabled(Roster.Paired,Config))
             {
-                if(Roster[i].Bank!=bank || (Roster.HostileMask(seat)&(1<<i))==0) continue;
-                rivals++;
-                speed=Math.Max(speed,Config.Speed(Hull.Worker,Roster[i].Faction));
+                var equipment=new List<RidgeSite>();
+                for(int i=0;i<homes.Length;i++)
+                    if(!RidgeHomestead.Support(equipment,ground,i,starts[i].Pad,Roster[i].Faction,Config))
+                        return false;
+                ground=ground.WithSites(Array.Empty<RidgeSite>(),equipment);
+                foreach(var home in homes)
+                    if(!ground.Fits(home.Site)) return false;
             }
-            return !Map.AutomaticDistricts && rivals>=Map.Slots(bank) ? speed : 0;
+            var field=ground.WithSites(Array.ConvertAll(homes,h=>h.Site),ground.Supports);
+            for(int i=0;i<homes.Length;++i)
+            {
+                var home=homes[i];
+                for(int j=0;j<home.Crew.Length;j++)
+                {
+                    var stand=home.Crew[j];
+                    if(RidgeHomestead.Included(Config,j) &&
+                        !RidgeConvoy.Fits(field,RidgeHomestead.Role(j),stand.X,stand.Y)) return false;
+                }
+                var occupied=home.OccupiedService(field,HomeNode(starts[i].Pad),Config);
+                if(occupied==null) return false;
+                homes[i]=occupied;
+            }
+            return true;
         }
 
         // Automatic proposals only. Use the host's opening geometry, not
@@ -246,109 +423,6 @@ namespace Crossing
                 }
             }
             return false;
-        }
-
-        // A later seat may need a basin which also supports an earlier
-        // founder. Backtrack over the public choices, with each private
-        // site and muster rehearsed against just the current prefix.
-        private bool Assign(int seat,bool early,bool shortlist)
-        {
-            if(seat==homes.Length) return true;
-            int bank=Roster[seat].Bank;
-            bool Occupied(RidgeSite site)
-            {
-                for(int j=0;j<seat;j++)
-                    if(site.Overlaps(homes[j].Site) || HostileDistrict(seat,site,j)) return true;
-                return false;
-            }
-            // Share a seam only after exhausting unused districts.
-            // Compare the viable positions themselves before committing
-            // to a shared district. Its pad can already be occupied.
-            int reserve=SharedSpeed(seat);
-            var shared=new List<((int Used,int Ticks,long Distance,int Basin) Key,RidgeHomestead Home)>();
-            foreach(var choice in Choices(seat))
-            {
-                int basin=choice.Basin;
-                int pad=Candidate(bank,basin), node=HomeNode(pad);
-                bool denied=false;
-                int prior=0, speed=Config.Speed(Hull.Worker,Roster[seat].Faction);
-                for(int i=0;i<seat;i++)
-                {
-                    if(starts[i].Bank!=bank || starts[i].Basin!=basin || (Roster.HostileMask(seat)&(1<<i))==0)
-                        continue;
-                    prior=Math.Max(prior,Config.Speed(Hull.Worker,Roster[i].Faction));
-                    if(CoversLoad(homes[i],node,speed)) { denied=true; break; }
-                }
-                if(denied || choice.Used>0 && Map.AutomaticDistricts) continue;
-                bool Available(RidgeHomestead candidate)
-                {
-                    if(Conflict(seat,candidate,early)!=null) return false;
-                    int other=Math.Max(prior,reserve);
-                    if(other>0 && CoversLoad(candidate,node,other)) return false;
-                    homes[seat]=candidate;
-                    var site=candidate.Site;
-                    starts[seat]=new RidgeStart(bank,basin,site.X,site.Y,site.Heading);
-                    return seat+1<homes.Length || Working();
-                }
-                bool contested=prior>0 || reserve>0;
-                var options=choice.Used>0 || reserve>0 ? Approaches(seat,pad,contested) : null;
-                int Trip(RidgeHomestead option)=>SharedTrip(seat,basin,option);
-                var home=RidgeHomestead.TryAssign(Map,seat,pad,Config,Available,early ? Occupied : null,
-                    options,preferredOnly:shortlist && options!=null,worstDeliveryTicks:choice.Used>0 && !contested ? Trip : null);
-                if(home==null) continue;
-                if(choice.Used==0)
-                {
-                    if(Assign(seat+1,early,shortlist)) return true;
-                }
-                else
-                {
-                    int trip=contested ? int.MaxValue : Trip(home);
-                    if(contested || trip!=int.MaxValue)
-                        shared.Add(((choice.Used,trip,-NearestOpponent(seat,home.Site.X,home.Site.Y),basin),home));
-                }
-            }
-            shared.Sort((a,b)=>a.Key.CompareTo(b.Key));
-            foreach(var proposal in shared)
-            {
-                var site=proposal.Home.Site;
-                homes[seat]=proposal.Home;
-                starts[seat]=new RidgeStart(bank,proposal.Key.Basin,site.X,site.Y,site.Heading);
-                if(Assign(seat+1,early,shortlist)) return true;
-            }
-            return false;
-        }
-
-        private bool HostileDistrict(int seat,RidgeSite site,int prior) =>
-            (Roster.HostileMask(seat)&(1<<prior))!=0 &&
-            !Separated(Map,Config,site.X,site.Y,homes[prior].Site.X,homes[prior].Site.Y);
-
-        private string? Conflict(int seat,RidgeHomestead candidate,bool checkedSites=false)
-        {
-            for(int j=0;j<seat;++j)
-            {
-                if((!checkedSites && candidate.Site.Overlaps(homes[j].Site)) ||
-                    CrewConflict(candidate,Roster[seat].Faction,homes[j],Roster[j].Faction,Config))
-                    return "The starting footprints overlap.";
-                if((!checkedSites && HostileDistrict(seat,candidate.Site,j)) ||
-                    (Roster.HostileMask(seat)&(1<<j))!=0 && InOpeningRange(candidate,homes[j]))
-                    return "Hostile starting forces are too close.";
-            }
-            return null;
-        }
-
-        // A proposal can pass in isolation while another HQ blocks the
-        // actual delivery face. Only the host sees the whole assignment.
-        private bool Working()
-        {
-            var field=Map.WithSites(Array.ConvertAll(homes,h=>h.Site),Map.Supports);
-            for(int i=0;i<homes.Length;++i)
-            {
-                var start=starts[i];
-                int node=HomeNode(Candidate(start.Bank,start.Basin));
-                if(!RidgeHomestead.WorkingLane(field,homes[i].Site,node,Config,homes[i].Crew,out _,out _))
-                    return false;
-            }
-            return true;
         }
 
         // Each hostile HQ needs room for its founding work area and

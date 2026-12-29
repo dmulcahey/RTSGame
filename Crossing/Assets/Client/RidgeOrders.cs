@@ -54,7 +54,7 @@ namespace Crossing
         // current public survey and the viewer's own building rights.
         internal static bool OfferedPad(DuelView v,int pad) =>
             !v.Layout.FreePlacement && (uint)pad<v.Layout.ActivePads && v.Player(v.Seat) &&
-            RidgeLayout.Allowed(v.BankOf(v.Seat),v.HomePad,pad);
+            RidgeLayout.Allowed(v.HomePad,pad);
 
         // Placement mode represents a kind. The final click resolves the
         // actual site. A busy forward pad cannot disable an empty inland one.
@@ -182,11 +182,22 @@ namespace Crossing
         private static bool CanAttack(DuelView v,Contact u,Contact target) =>
             RidgeTargeting.CanAttack(v,u,target);
 
+        private static bool AppendGather(DuelView v,Contact actor,int node)
+        {
+            if(actor.Seat!=v.Seat || !ReferenceEquals(v.ReportedContact(actor.Id),actor) ||
+                (uint)node>=v.Remaining.Length) return false;
+            if(actor.Kind==Hull.Worker) return RidgeStanding.WorkerGatherEligibility(v,actor,node).Length==0;
+            // Appending checks the task, not today's route, which can
+            // change before a collector reaches this queue entry.
+            if(RidgeDesigns.Industrial(actor.Kind)) return RidgeStanding.SupplyReason(v,node).Length==0;
+            return actor.Kind==Hull.Skimmer && v.Layout.WetNode(node) && (HasLastLoad(v,actor,node) ||
+                v.Observed(node) && v.Remaining[node]>0);
+        }
+
         internal static bool CanAppend(DuelView v,Contact actor,Directive order) =>
             actor.Id==order.Unit && RidgeSelection.CanSelect(v,actor) && actor.BuildTicks==0 &&
             RidgeStats.Mobile(actor.Kind) && RidgeStanding.Queueable(order.Action) &&
-            (order.Action!=Maneuver.Gather || actor.Kind!=Hull.Worker ||
-                RidgeStanding.WorkerGatherEligibility(v,actor,order.X).Length==0) &&
+            (order.Action!=Maneuver.Gather || order.Y==0 && AppendGather(v,actor,order.X)) &&
             (actor.Seat==v.Seat || RidgeActions.Delegable(order.Action) && (order.Action!=Maneuver.Attack ||
                 RidgeSelection.Find(v,order.X) is Contact target && CanAttack(v,actor,target)));
 
@@ -364,8 +375,8 @@ namespace Crossing
                         return new Order(v.Remaining[node]<0 ? "Move closer to survey this shoal." :
                             v.Observed(node) ? "This shoal is empty." : "Scout the shoal before gathering.");
                 }
-                if (!v.KnownSeam(node)) return new Order("Choose a visible deposit.");
-                string resource=RidgeLayout.IsRare(v.Layout.Site(node).Type) ? "rare" : "alloy";
+                if (!RidgeSelection.KnownPosition(v,node,out var deposit)) return new Order("Choose a visible deposit.");
+                string resource=RidgeLayout.IsRare(deposit.Type) ? "rare" : "alloy";
                 int workers=0,blocked=0;
                 string? refusal=null;
                 foreach (var u in v.Units)
@@ -738,7 +749,7 @@ namespace Crossing
                 {
                     0=>(a,b),1=>(-b,a),2=>(-a,-b),_=>(b,-a)
                 };
-                int tx=x+(view.BankOf(view.Seat)==0 ? -dx : dx)*pitch,ty=y+dy*pitch;
+                int tx=x+dx*pitch,ty=y+dy*pitch;
                 int owners=MarchOwners(view,tx,ty,water);
                 if (owners==0) continue;
                 Array.Clear(fit,0,fit.Length);

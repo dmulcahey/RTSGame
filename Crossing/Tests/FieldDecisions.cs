@@ -27,16 +27,21 @@ namespace Crossing
             var opening=d.View(seat);
             var m=opening.Layout;
             var cfg=opening.Config;
-            int rival=1-seat, bank=opening.BankOf(rival);
+            int rival=1-seat;
             int home=Own(d,seat,Hull.Base).Id;
-            int empty=RidgeLayout.Alternative(bank), occupied=RidgeLayout.Candidate(bank,0);
+            // The staged observer controls use ground truth only to select
+            // a vacant district. Neither player receives the rival's pad.
+            var post=Own(d,rival,Hull.Base);
+            int occupied=d.View(rival).HomePad;
+            int empty=m.Homelands.ToArray().Where(id=>id!=occupied && id!=opening.HomePad)
+                .OrderBy(id=>Battlefield.Length(m.Pad(id).X-post.X,m.Pad(id).Y-post.Y)).First();
             int node=RidgeLayout.HomeNode(empty);
             int guard=Own(d,seat,Hull.Patrol).Id;
             int radius=(cfg.Sight(Hull.Patrol)+cfg.Sight(Hull.Scout))/2;
             // Observe a deployed headquarters at its near face. Fixed-pad
             // sight boxes admit only their centre, unlike the live frontage.
-            var pad=m.Pad(occupied);
-            var hq=new RidgeSite(occupied,rival,Hull.Base,pad.X,pad.Y,scale:m.Scale);
+            var pad=(post.X,post.Y);
+            var hq=new RidgeSite(post);
             var basin=m.Site(node);
             var other=m.Site(RidgeLayout.HomeNode(occupied));
             int far=RidgeTactics.MaximumSight(cfg,cfg.Sight(Hull.Scout));
@@ -82,7 +87,6 @@ namespace Crossing
                 closest=span;
             }
             Require(!double.IsInfinity(closest),$"No close survey of basin {node} on {m.Code}");
-            var post=Own(d,rival,Hull.Base);
             int target=post.Id;
             Console.WriteLine($"Scout {seat} on {m.Code}: basin {node} at {quiet}, HQ sight line from {edge}");
             Require(cfg.Fog && d.View(rival).HomePad==occupied && (post.X,post.Y)==pad &&
@@ -107,9 +111,10 @@ namespace Crossing
             Require(blank.Observed(node) && blank.SurveyTick(node)==d.Tick && blank.Remaining[node]==0 &&
                 !blank.KnownSeam(node) && blank.HomeFor(rival)<0 && !Visible(),
                 "The scout failed to survey the vacant basin privately");
-            for(int i=0;i<m.SurveyBasins;i++)
+            foreach(int candidate in m.Homelands)
             {
-                int id=RidgeLayout.HomeNode(RidgeLayout.Candidate(bank,i));
+                if(candidate==opening.HomePad) continue;
+                int id=RidgeLayout.HomeNode(candidate);
                 if(id!=node) Require(!blank.Observed(id) && !blank.KnownSeam(id) && blank.Remaining[id]<0,
                     $"Surveying basin {node} disclosed home stock {id}");
             }

@@ -264,27 +264,69 @@ namespace Crossing
             }
         }
 
-        public (int X,int Y) ServicePoint(int bank)
+        // A public post defines a possible signal station, never its owner.
+        // Only the authority can join surveyed stations to occupied homes.
+        public int ServiceId(int homePad)
         {
-            var p=Cover(bank,1);
-            return (p.X+(bank==0?1:-1)*(p.Width+50),p.Y);
+            int index=homePad<0 ? -1 : Homelands.IndexOf(homePad);
+            return index<0 ? -1 : RidgeFeature.WoodLimit+index;
+        }
+
+        public (int X,int Y) ServicePoint(int featureId)
+        {
+            int index=featureId-RidgeFeature.WoodLimit;
+            if((uint)index>=Homelands.Length) throw new ArgumentOutOfRangeException(nameof(featureId));
+            int home=Homelands[index];
+            var origin=Pad(home);
+            var post=Pad(RidgeLayout.HomePost(home));
+            // Put the sensor beyond the tower footprint on its outward face.
+            // The same millimetre anchor drives detection, shots and the model.
+            var tower=Scale.Site(Hull.Tower);
+            int dx=post.X-origin.X,dy=post.Y-origin.Y;
+            return Math.Abs(dx)>=Math.Abs(dy)
+                ? (post.X+Math.Sign(dx)*(tower.HalfX+RidgeLayout.Clearance),post.Y)
+                : (post.X,post.Y+Math.Sign(dy)*(tower.HalfY+RidgeLayout.Clearance));
+        }
+
+        internal int ServiceOwners(int id,ReadOnlySpan<int> occupied)
+        {
+            int index=id-RidgeFeature.WoodLimit;
+            if((uint)index>=Homelands.Length) return 0;
+            int pad=Homelands[index], owners=0;
+            for(int seat=0;seat<occupied.Length;seat++)
+                if(occupied[seat]==pad) owners|=1<<seat;
+            return owners;
         }
     }
 
     public struct RidgeFeature
     {
-        // The report and clearing mask share one feature ID space.
-        // Inland rows are bank-major. The remaining rows are west/east pairs.
+        // The survey's wood rows keep their stable spacing. Only those
+        // rows address the clearing mask. Stations have independent IDs.
         public const int PerBank=RidgeMap.Breaks+1, Fixed=RidgeMap.Banks*PerBank,
-            Limit=sizeof(ulong)*8, GroveSlots=(Limit-Fixed)/RidgeMap.Banks;
+            WoodLimit=sizeof(ulong)*8, GroveSlots=(WoodLimit-Fixed)/RidgeMap.Banks,
+            Limit=WoodLimit+RidgeMap.MaxHomelands;
         private const int InlandSlots=8, FirstExtra=Fixed+RidgeMap.Banks*InlandSlots;
-        public static int Grove(int bank,int index)=>index<InlandSlots
-            ? Fixed+InlandSlots*bank+index : FirstExtra+(index-InlandSlots)*RidgeMap.Banks+bank;
-        public static bool IsGrove(int id)=>(uint)(id-Fixed)<Limit-Fixed;
-        public static int Bank(int id)=>id<Fixed ? id/PerBank :
-            id<FirstExtra ? (id-Fixed)/InlandSlots : (id-FirstExtra)%RidgeMap.Banks;
-        public static int GroveIndex(int id)=>id<FirstExtra ? (id-Fixed)%InlandSlots :
-            InlandSlots+(id-FirstExtra)/RidgeMap.Banks;
+        public static int Grove(int bank,int index)
+        {
+            if((uint)bank>=RidgeMap.Banks) throw new ArgumentOutOfRangeException(nameof(bank));
+            if((uint)index>=GroveSlots) throw new ArgumentOutOfRangeException(nameof(index));
+            return index<InlandSlots ? Fixed+InlandSlots*bank+index :
+                FirstExtra+(index-InlandSlots)*RidgeMap.Banks+bank;
+        }
+        public static bool IsGrove(int id)=>(uint)(id-Fixed)<WoodLimit-Fixed;
+        public static int Bank(int id)
+        {
+            if((uint)id>=WoodLimit) throw new ArgumentOutOfRangeException(nameof(id));
+            return id<Fixed ? id/PerBank :
+                id<FirstExtra ? (id-Fixed)/InlandSlots : (id-FirstExtra)%RidgeMap.Banks;
+        }
+        public static int GroveIndex(int id)
+        {
+            if(!IsGrove(id)) throw new ArgumentOutOfRangeException(nameof(id));
+            return id<FirstExtra ? (id-Fixed)%InlandSlots :
+                InlandSlots+(id-FirstExtra)/RidgeMap.Banks;
+        }
         public static (int X,int Y,int Width,int Depth) Woodlot(RidgeMap map,int id)=>
             map.Grove(Bank(id),GroveIndex(id));
         public static ReadOnlySpan<(int X,int Y,int Width,int Depth)> WoodlotBodies(RidgeMap map,int id)=>
@@ -302,14 +344,35 @@ namespace Crossing
             return false;
         }
         public int Health,WorkTicks;
-        public bool Seen;
-        public static int Service(int bank)=>bank*PerBank+RidgeMap.Breaks;
-        public static bool Relay(int id)=>id<Fixed && id%PerBank==RidgeMap.Breaks;
+        public bool Seen,HostileRelay,RelaySight;
+        public static bool Relay(int id)=>(uint)(id-WoodLimit)<RidgeMap.MaxHomelands;
         public static int Strength(RidgeConfig config,int id)=>Relay(id)?config.RelayHealth:config.TreeHealth;
         public static bool Exists(RidgeMap map,int id)=>(uint)id<Limit &&
-            (IsGrove(id)? GroveIndex(id)<map.GroveCount : Relay(id)||id%PerBank<map.CoverCount);
+            (Relay(id) ? id-WoodLimit<map.Homelands.Length :
+                IsGrove(id) ? GroveIndex(id)<map.GroveCount : id%PerBank<map.CoverCount);
         internal static ulong CrownBit(RidgeMap map,int id)=>
-            Exists(map,id) && !Relay(id) ? 1UL<<id : 0;
+            (uint)id<WoodLimit && Exists(map,id) ? 1UL<<id : 0;
+
+        internal static bool Attackable(int owners,int active,int hostile) =>
+            (owners&active)!=0 && (owners&active&~hostile)==0;
+
+        // A missing, unused or unobserved station has exactly the same row.
+        // Only live observation carries permissions. A shared eye never
+        // reveals its owner's private homeland or another player's grants.
+        internal static RidgeFeature Report(int id,RidgeConfig rules,bool seen,int hits,
+            int remembered,int work,int owners,int active,int hostile,int sight)
+        {
+            bool station=Relay(id);
+            if(station && (!seen || owners==0)) return default;
+            int hp=Math.Max(0,Strength(rules,id)-(seen ? hits : remembered));
+            return new RidgeFeature
+            {
+                Seen=seen,Health=hp,WorkTicks=seen && !station ? work : 0,
+                HostileRelay=station && hp>0 && Attackable(owners,active,hostile),
+                RelaySight=station && hp>0 && (owners&sight)!=0
+            };
+        }
+
         private static (int X,int Y,int Width,int Depth) CoverBox(RidgeMap map,int id) =>
             IsGrove(id)?Woodlot(map,id):map.Cover(id/PerBank,id%PerBank);
 
@@ -317,7 +380,7 @@ namespace Crossing
         {
             if(Relay(id))
             {
-                var relay=map.ServicePoint(id/PerBank);
+                var relay=map.ServicePoint(id);
                 return (relay.X,relay.Y,0);
             }
             var p=CoverBox(map,id);
@@ -327,7 +390,7 @@ namespace Crossing
 
         public static (int X,int Y) Point(RidgeMap map,int id,int x,int y)
         {
-            if(Relay(id)) return map.ServicePoint(id/PerBank);
+            if(Relay(id)) return map.ServicePoint(id);
             if(IsGrove(id) || map.HasWoodCut(id)) return map.GrovePoint(id,x,y);
             var p=CoverBox(map,id);
             int dx=x-p.X, dy=y-p.Y;
@@ -344,14 +407,13 @@ namespace Crossing
         private readonly int[,] witnessed;
         private int FeatureHealth(int id)=>Math.Max(0,RidgeFeature.Strength(Config,id)-siteHits[id]);
         internal bool HasFeature(int id)=>RidgeFeature.Exists(layout,id) &&
-            (Participants.Paired || !RidgeFeature.Relay(id));
+            (!RidgeFeature.Relay(id) || layout.ServiceOwners(id,homePads)!=0);
         private bool MayFireOnFeature(int seat,int id)
         {
             if(!InPlay(seat) || !HasFeature(id)) return false;
             if(!RidgeFeature.Relay(id)) return true;
-            for(int owner=0;owner<SeatCount;owner++)
-                if(Hostile(seat,owner) && id==RidgeFeature.Service(BankOf(owner))) return true;
-            return false;
+            return SeesFeature(seat,id) &&
+                RidgeFeature.Attackable(layout.ServiceOwners(id,homePads),ActiveMask,HostileMask(seat));
         }
         private void RetireEvents()
         {
@@ -527,10 +589,10 @@ namespace Crossing
                 if(remember) observers.Grid?.Suggest(u.Id,i);
                 return true;
             }
-            if(!Participants.Paired || hidden) return false;
-            for(int owner=0;owner<SeatCount;owner++)
+            if(hidden) return false;
+            for(uint bits=(uint)ObservationMask(seat);bits!=0;)
             {
-                if(!CanSeeThrough(seat,owner)) continue;
+                int owner=RidgeBits.TakeBit(ref bits);
                 if(ServiceSensor(owner,false) is {} relay && ServiceSight(owner,x,y) &&
                     CrownAllows(cover,u,relay.X,relay.Y,x,y,relay.Radius,false)) return true;
                 if(ShopSensor(owner,false) is {} shop && ShopSight(owner,x,y) &&
@@ -579,12 +641,19 @@ namespace Crossing
             }
             return true;
         }
+        // The grants survive a private rehearsal, but a player may use
+        // only their own proposed eyes until the deployment is committed.
+        private static int ProjectEyes(int seat,int grants,bool personal) =>
+            personal ? grants&(1<<seat) : grants;
+        internal int ObservationMask(int seat) =>
+            ProjectEyes(seat,SightMask(seat),layout.FreePlacement && !BothReady);
+
         private (int X,int Y,int Radius)? ServiceSensor(int seat,bool fullDay)
         {
-            if(!Participants.Paired || !InPlay(seat)) return null;
-            int bank=BankOf(seat);
-            if(FeatureHealth(RidgeFeature.Service(bank))<=0) return null;
-            var p=layout.ServicePoint(bank);
+            if(!InPlay(seat)) return null;
+            int id=layout.ServiceId(homePads[seat]);
+            if(id<0 || FeatureHealth(id)<=0) return null;
+            var p=layout.ServicePoint(id);
             return (p.X,p.Y,RidgeTactics.Ambient(Config,fullDay?0:Tick,Config.RelaySight));
         }
         private bool ServiceSight(int seat,int x,int y,bool fullDay=false) =>
@@ -593,10 +662,13 @@ namespace Crossing
         private bool SeesFeature(int seat,int id,MapSight sight=default)
         {
             if(!InPlay(seat) || !HasFeature(id)) return false;
-            if(!Config.Fog) return true;
             if(RidgeFeature.Relay(id))
-                for(int owner=0;owner<SeatCount;owner++)
-                    if(CanSeeThrough(seat,owner) && id==RidgeFeature.Service(BankOf(owner))) return true;
+            {
+                int owners=layout.ServiceOwners(id,homePads);
+                if(layout.FreePlacement && !BothReady) return (owners&(1<<seat))!=0;
+                if((owners&ObservationMask(seat))!=0) return true;
+            }
+            if(!Config.Fog) return true;
             var proposal=ProposalTerrain(seat);
             var scan=new ObserverScan(this,seat,sight.Near(RidgeFeature.Bounds(layout,id)),personal:proposal!=null);
             while(scan.Next(out var u,out _))
@@ -657,11 +729,9 @@ namespace Crossing
         private RidgeFeature ReportedFeature(int seat,bool all,int id,MapSight sight)
         {
             bool seen=all || SeesFeature(seat,id,sight);
-            return new RidgeFeature
-            {
-                Seen=seen,WorkTicks=seen ? groveLeft[id] : 0,
-                Health=seen ? FeatureHealth(id) : Math.Max(0,RidgeFeature.Strength(Config,id)-witnessed[seat,id])
-            };
+            int owners=RidgeFeature.Relay(id) ? layout.ServiceOwners(id,homePads) : 0;
+            return RidgeFeature.Report(id,Config,seen,siteHits[id],seen ? 0 : witnessed[seat,id],
+                groveLeft[id],owners,ActiveMask,all ? 0 : HostileMask(seat),all ? 0 : ObservationMask(seat));
         }
 
         private RidgeFeature[] SurveyFeatures(int seat,bool all,MapSight sight)

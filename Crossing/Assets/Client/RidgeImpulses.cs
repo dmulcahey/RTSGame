@@ -560,7 +560,7 @@ namespace Crossing
                 Vector3 center = field.Member(receiver);
                 Vector3 from = field.Member(worker) - center;
                 Vector3 post = RidgeIndustry.ServicePoint(receiver,
-                    view.FactionOf(receiver.Seat),center,from,out var facing,bank:view.BankOf(receiver.Seat));
+                    view.FactionOf(receiver.Seat),center,from,out var facing);
                 socket = new UnityEngine.Pose(post,facing);
             }
             else

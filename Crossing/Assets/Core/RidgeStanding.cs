@@ -28,7 +28,7 @@ namespace Crossing
         {
             Maneuver.Escort => id>0 && x>0 && id!=x && y==0,
             Maneuver.Breach or Maneuver.Engineer => id>0 && (uint)x<RidgeMap.MaxPassages && y==0,
-            Maneuver.SiteBridge => id>0 && x>=2 && x<RidgeMap.MaxPassages && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
+            Maneuver.SiteBridge => id>0 && (uint)x<RidgeMap.MaxPassages && y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY,
             Maneuver.Operate => id>0 && x>(int)FieldOp.None && x<=(int)FieldOp.StandDown && y>=0,
             Maneuver.Land or Maneuver.Face => id>0 && Point(x,y),
             _ when RidgeSiting.IsPlacement(op) => id>0 && Point(x,y),
@@ -63,14 +63,13 @@ namespace Crossing
             (kind==Hull.Worker && (job==Duty.Alloy || job==Duty.Rare || job==Duty.Service)) ||
             (kind==Hull.Scout && job==Duty.ReturnOnContact);
 
-        // The same seat cut authorizes a worker, a rally or an industrial
-        // collector. A dated survey may guide inland work on our own bank.
-        // Neither geology nor another participant's starter bay grants it.
+        // Survey amounts are raw units. A dated inland measurement can
+        // guide the next trip. Exposed shores require a current reading.
+        // No layout reservation, sponsor or bank confers a mining right.
         public static string SupplyReason(DuelView view,int id)
         {
             if(view.PublicAudience || !view.InPlay(view.Seat) || !view.KnownSeam(id)) return "Bring this deposit into sight.";
-            return SupplyReason(view.Layout,view.BankOf(view.Seat),view.HomePad,id,
-                view.Remaining[id],view.Observed(id));
+            return SupplyReason(view.Layout,id,view.Remaining[id],view.Observed(id));
         }
 
         // Read the actor and the deposit from one immutable seat cut. A
@@ -82,24 +81,20 @@ namespace Crossing
                 worker.Kind!=Hull.Worker || worker.Health<=0 || worker.BuildTicks!=0 ||
                 !ReferenceEquals(view.ReportedContact(worker.Id),worker)) return "Select your worker.";
             if(!view.KnownSeam(id)) return "Bring this deposit into sight.";
-            return WorkerGatherEligibility(view.Layout,view.BankOf(view.Seat),view.HomePad,id,
-                view.Remaining[id],view.Observed(id),worker.Cargo,worker.AmmoPack);
+            return WorkerGatherEligibility(view.Layout,id,view.Remaining[id],view.Observed(id),
+                worker.Cargo,worker.AmmoPack);
         }
 
-        internal static string WorkerGatherEligibility(RidgeMap map,int bank,int pad,int id,int amount,
+        internal static string WorkerGatherEligibility(RidgeMap map,int id,int amount,
             bool observed,int cargo,int ammunition) => ammunition>0 ? "Deliver or return ammunition first." :
-            SupplyReason(map,bank,pad,id,amount,observed,cargo>0);
+            SupplyReason(map,id,amount,observed,cargo>0);
 
-        internal static string SupplyReason(RidgeMap map,int bank,int pad,int id,int amount,bool observed,bool loaded=false)
+        internal static string SupplyReason(RidgeMap map,int id,int amount,bool observed,bool loaded=false)
         {
             if((uint)id>=map.DrySites) return "Bring this deposit into sight.";
             if(amount<0) return "Move closer to survey this deposit.";
-            var seam=map.Site(id);
-            if(seam.Seat==bank && seam.Type==0 && id!=RidgeLayout.HomeNode(pad))
-                return "Choose your own starting deposit.";
-            if((seam.Seat!=bank || map.CoastNode(id)) && !observed)
-                return "Bring this deposit into sight.";
-            if(amount==0 && (!loaded || seam.Type==0 && id!=RidgeLayout.HomeNode(pad)))
+            if(!loaded && map.CoastNode(id) && !observed) return "Bring this deposit into sight.";
+            if(amount==0 && !loaded)
                 return observed ? "Deposit exhausted." : "Last survey was empty. Scout again.";
             return "";
         }
@@ -281,10 +276,9 @@ namespace Crossing
             if(!InPlay(seat) || (uint)id>=layout.DrySites || !layout.Active(Config,id)) return false;
             int amount=ReportedSeam(seat,id,layout.FreePlacement && !BothReady,false,out bool observed);
             return worker==null ?
-                RidgeStanding.SupplyReason(layout,BankOf(seat),homePads[seat],id,amount,observed).Length==0 :
+                RidgeStanding.SupplyReason(layout,id,amount,observed).Length==0 :
                 worker.Seat==seat && worker.Kind==Hull.Worker && worker.Health>0 && worker.BuildTicks==0 &&
-                RidgeStanding.WorkerGatherEligibility(layout,BankOf(seat),homePads[seat],id,amount,observed,
-                    worker.Cargo,worker.AmmoPack).Length==0;
+                RidgeStanding.WorkerGatherEligibility(layout,id,amount,observed,worker.Cargo,worker.AmmoPack).Length==0;
         }
 
         // Final observation usually left this exact cut for standing orders.

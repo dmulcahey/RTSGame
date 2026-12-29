@@ -16,13 +16,36 @@ namespace Crossing
                 $"Expected {status}, got {report.Status} at tick {view.Tick}");
         }
 
+        private static Duel EscortGround(out int span,RidgeConfig? config=null,bool solo=false)
+        {
+            // This horizontal formation exercises motion down both halves
+            // of one uninterrupted tread, then the exact same site breached.
+            static bool Fits(RidgeMap m,int i)
+            {
+                int x=m.SpanX(i),y=m.SpanY(i);
+                if(!m.Open(i) || m.SpanNearY(i)!=m.SpanFarY(i) || m.GapHalf(i)>=5500) return false;
+                foreach(int sign in new[]{-1,1})
+                    if(!RidgeConvoy.Clear(m,Hull.Patrol,x+sign*11000,y,x,y) ||
+                        !RidgeConvoy.Clear(m,Hull.Worker,x+sign*6200,y,x,y) ||
+                        !RidgeConvoy.Fits(m,Hull.Scout,x+sign*8000,y+2500) ||
+                        !RidgeConvoy.Fits(m,Hull.Patrol,x+sign*4300,y+2100)) return false;
+                return true;
+            }
+            var survey=PassageBoard(m=>Enumerable.Range(0,m.PublicCount).Any(i=>Fits(m,i)),
+                "clear escort formation");
+            var game=CrossingMatch(survey,config??RidgeConfig.Standard,solo);
+            var map=game.View(0).Layout;
+            span=Enumerable.Range(0,map.PublicCount).First(i=>Fits(map,i));
+            return game;
+        }
+
         // Ambiguous reports must stay ambiguous. Exercise formatting on a
         // decoded copy only, including one hit with no disclosed source.
         private static void SupportFallbacks()
         {
-            var d=Match();
-            int guard=d.SpanFixture(0,Hull.Patrol,0,-8000);
-            int load=d.SpanFixture(0,Hull.Worker,0,-5200,ore:true);
+            var d=EscortGround(out int span);
+            int guard=d.SpanFixture(0,Hull.Patrol,span,-8000);
+            int load=d.SpanFixture(0,Hull.Worker,span,-5200,ore:true);
             Order(d,0,Maneuver.Escort,guard,load);
             d.Step();
             var v=ShelterPacket(d,0);
@@ -51,13 +74,12 @@ namespace Crossing
             SupportFallbacks();
             // Start beside one another, without an approach march from home.
             // Use real orders and physical movement from the first follow step.
-            foreach (int seat in new[] { 0, 1 })
+            foreach (var (seat,sign) in new[] { (0,-1),(1,1) })
             {
-                int sign = seat == 0 ? -1 : 1;
-                var d = Match(Preset((GridField("fog"), 0)));
-                int y = d.View(seat).Layout.MainY;
-                int guard = d.SpanFixture(seat, Hull.Patrol, 0, sign * 9000);
-                int worker = d.SpanFixture(seat, Hull.Worker, 0, sign * 6200, ore: true);
+                var d = EscortGround(out int span,Preset((GridField("fog"), 0)));
+                int y=d.View(seat).Layout.SpanY(span), centre=d.View(seat).Layout.SpanX(span);
+                int guard = d.SpanFixture(seat, Hull.Patrol, span, sign * 9000);
+                int worker = d.SpanFixture(seat, Hull.Worker, span, sign * 6200, ore: true);
                 int other = Own(d, 1 - seat, Hull.Worker).Id;
                 int baseId = Own(d, seat, Hull.Base).Id;
                 var follow = new Directive(Maneuver.Escort, guard, worker);
@@ -74,7 +96,7 @@ namespace Crossing
                     ShelterPacket(d, seat).Units.Single(c => c.Id == guard).EscortId == worker &&
                     rival.SequenceEqual(SeatPacket(d.View(1 - seat))),
                     "Repeated assignment or observer privacy failed");
-                Order(d, seat, Maneuver.March, worker, OriginX + sign * 1200, y);
+                Order(d, seat, Maneuver.March, worker, centre + sign * 1200, y);
                 for (int tick = 0; tick < 120; tick++)
                 {
                     d.Step();
@@ -86,10 +108,10 @@ namespace Crossing
                         "Escort dropped policy, changed the load or overlapped the worker");
                 }
                 var escort = Actor(d, seat, guard);
-                Require(Actor(d, seat, worker).X == OriginX + sign * 1200 &&
-                    Math.Abs(escort.X - OriginX) < 5000 && escort.Standby == Standby.Ready,
+                Require(Actor(d, seat, worker).X == centre + sign * 1200 &&
+                    Math.Abs(escort.X - centre) < 5000 && escort.Standby == Standby.Ready,
                     "Guard failed to follow a moving friendly to its destination");
-                int replacement = d.SpanFixture(seat, Hull.Scout, 0, sign * 8000, 2500);
+                int replacement = d.SpanFixture(seat, Hull.Scout, span, sign * 8000, 2500);
                 Order(d, seat, Maneuver.Escort, guard, replacement);
                 Require(Actor(d, seat, guard).EscortId == replacement &&
                     !d.Apply(seat, new Directive(Maneuver.Escort, guard, other)) &&
@@ -127,10 +149,10 @@ namespace Crossing
                 RejectStatus(ended, (Standby)((byte)Standby.EscortEnded + 1));
                 RejectStatus(own.Units.Single(c => c.Id == worker), Standby.EscortEnded);
                 Order(d, seat, Maneuver.Escort, guard, worker);
-                Order(d, seat, Maneuver.March, guard, OriginX + sign * 8500, y);
+                Order(d, seat, Maneuver.March, guard, centre + sign * 8500, y);
                 Advance(d, 120);
                 Require(Actor(d, seat, guard).EscortId == 0 &&
-                    Actor(d, seat, guard).X == OriginX + sign * 8500,
+                    Actor(d, seat, guard).X == centre + sign * 8500,
                     "Escort cancellation erased or replaced a manual march");
                 Order(d, seat, Maneuver.Escort, guard, worker);
                 d.Step();
@@ -142,7 +164,7 @@ namespace Crossing
 
                 // A known hostile covers both friendlies. Local defensive
                 // fire is allowed. Pursuit still needs a direct player order.
-                int raider = d.SpanFixture(1 - seat, Hull.Patrol, 0, sign * 4300, 2100);
+                int raider = d.SpanFixture(1 - seat, Hull.Patrol, span, sign * 4300, 2100);
                 Order(d, seat, Maneuver.Escort, guard, worker);
                 d.Step();
                 var held = Actor(d, seat, guard);
@@ -169,27 +191,29 @@ namespace Crossing
                 Require(RidgeStanding.Support(d.View(seat),Actor(d,seat,guard)).Hint=="","Stale escort recovery after attack");
             }
 
-            var match = Match();
-            int patrol = match.SpanFixture(0, Hull.Patrol, 0, -5500);
-            int load = match.SpanFixture(0, Hull.Worker, 0, 5500, ore: true);
+            var match=EscortGround(out int lane);
+            int axis=match.View(0).Layout.SpanX(lane);
+            int patrol = match.SpanFixture(0, Hull.Patrol, lane, -5500);
+            int load = match.SpanFixture(0, Hull.Worker, lane, 5500, ore: true);
             Order(match, 0, Maneuver.Escort, patrol, load);
             match.Step();
             Require(Actor(match, 0, patrol).State == Work.Move, "Expected an initial route across the deck");
-            match.CutBoth();
+            match.CutPublicSpans();
             Advance(match, Rate);
             var waiting = Actor(match, 0, patrol);
-            Require(waiting.X == OriginX - 5500 && waiting.Standby == Standby.Unsafe &&
+            Require(waiting.X == axis - 5500 && waiting.Standby == Standby.Unsafe &&
                 Actor(match, 0, load).Cargo == 7, "Lost passage did not stop and warn the escort");
             CheckSupport(match,0,patrol,"Route held · K for crossings");
 
-            match = Match();
-            patrol = match.SpanFixture(0, Hull.Patrol, 0, -11000);
+            match = EscortGround(out lane);
+            axis=match.View(0).Layout.SpanX(lane);
+            patrol = match.SpanFixture(0, Hull.Patrol, lane, -11000);
             load = Own(match, 0, Hull.Worker).Id;
             int hq = Own(match, 0, Hull.Base).Id;
             match.StageDoor(hq, load);
             Order(match, 0, Maneuver.Escort, patrol, load);
             Advance(match, Rate);
-            Require(Actor(match, 0, patrol).X == OriginX - 11000 &&
+            Require(Actor(match, 0, patrol).X == axis - 11000 &&
                 Actor(match, 0, patrol).Standby == Standby.Unsafe,
                 "Guard chased a friendly outside personal sight");
             CheckSupport(match,0,patrol,$"Escort #{load} · no direct sight");
@@ -200,22 +224,23 @@ namespace Crossing
 
             // A wide interval needs no approach. Tightening the live rule
             // must move the guard physically without moving the carrier.
-            match = Match(Preset((GridField("escortGap"), 6500)), true);
-            patrol = match.SpanFixture(0, Hull.Patrol, 0, -7000);
-            load = match.SpanFixture(0, Hull.Worker, 0, -1400, ore: true);
+            match = EscortGround(out lane,Preset((GridField("escortGap"), 6500)), true);
+            axis=match.View(0).Layout.SpanX(lane);
+            patrol = match.SpanFixture(0, Hull.Patrol, lane, -7000);
+            load = match.SpanFixture(0, Hull.Worker, lane, -1400, ore: true);
             Order(match, 0, Maneuver.Escort, patrol, load);
             Advance(match, Rate);
-            Require(Actor(match, 0, patrol).X == OriginX - 7000, "Wide escort rule ignored");
+            Require(Actor(match, 0, patrol).X == axis - 7000, "Wide escort rule ignored");
             Order(match, 0, Maneuver.Pause, 1);
             Adjust(match, GridField("escortGap"), 2500);
             match.Step();
-            Require(Actor(match, 0, patrol).X == OriginX - 7000, "Live tuning warped a guard while paused");
+            Require(Actor(match, 0, patrol).X == axis - 7000, "Live tuning warped a guard while paused");
             Order(match, 0, Maneuver.Pause, 0);
             Advance(match, 3 * Rate);
             int spacing = Actor(match, 0, load).X - Actor(match, 0, patrol).X;
             Require(spacing >= 1700 && spacing <= 2500 && Actor(match, 0, load).Cargo == 7 &&
-                Actor(match, 0, load).X == OriginX - 1400, "Live escort gap failed or displaced the protected worker");
-            Console.WriteLine("PASS guards: two banks, load spacing, private orders, hold, fire, loss, replacement, halt, sight, gap and garrison.");
+                Actor(match, 0, load).X == axis - 1400, "Live escort gap failed or displaced the protected worker");
+            Console.WriteLine("PASS guards: both directions, load spacing, private orders, hold, fire, loss, replacement, halt, sight, gap and garrison.");
         }
     }
 }

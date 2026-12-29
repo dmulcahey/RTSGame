@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Globalization;
 using System.IO;
 
 namespace Crossing
@@ -13,12 +14,13 @@ namespace Crossing
 
         public Rules Copy() => (Rules)MemberwiseClone();
         public bool Valid => army >= 12 && army <= Drill.MaxExercise &&
-            spacing >= 1600 && spacing <= 2600 && speed >= 1000 && speed <= 12000 &&
-            integrity >= 20 && integrity <= 1000 && impact >= 0 && impact <= 100 &&
+            DrillSetting.Spacing.Accepts(spacing) && DrillSetting.Speed.Accepts(speed) &&
+            DrillSetting.Integrity.Accepts(integrity) && DrillSetting.Impact.Accepts(impact) &&
             sight >= 1000 && sight <= 50000 && north >= 0 && north <= 2;
 
         public void Write(BinaryWriter writer)
         {
+            if (!Valid) throw new InvalidDataException("Invalid field rules.");
             writer.Write(army);
             writer.Write(spacing);
             writer.Write(speed);
@@ -45,6 +47,52 @@ namespace Crossing
     {
         Move, Garrison, Stop, Policy, Dispatch, Collapse, North, Pause, Advance, Speed,
         Spacing, Integrity, Impact, Restart, Replay, March
+    }
+
+    // Live settings for the Rescue drill only. The starting values come from
+    // field-rules.json. One host order changes the exercise at acceptance,
+    // including during pause. The adjustment step is an Admin convenience.
+    public sealed class DrillSetting
+    {
+        public static readonly DrillSetting Spacing = new(Command.Spacing, nameof(Rules.spacing),
+            "Formation spacing", "mm", 1600, 2600, 100, r => r.spacing, "Replan every squad");
+        public static readonly DrillSetting Speed = new(Command.Speed, nameof(Rules.speed),
+            "March speed", "mm/s", 1000, 12000, 500, r => r.speed, "Next movement step");
+        public static readonly DrillSetting Integrity = new(Command.Integrity, nameof(Rules.integrity),
+            "Max health", "HP", 20, 1000, 10, r => r.integrity, "Rescale surviving walkers");
+        public static readonly DrillSetting Impact = new(Command.Impact, nameof(Rules.impact),
+            "Peak impact", "%", 0, 100, 10, r => r.impact, "Next bridge collapse");
+
+        public readonly Command Kind;
+        public readonly string Key, Label, Unit, Effect;
+        public readonly int Min, Max, Step;
+        private readonly Func<Rules,int> read;
+
+        private DrillSetting(Command kind, string key, string label, string unit, int min, int max,
+            int step, Func<Rules,int> read, string effect)
+        {
+            Kind = kind;
+            Key = key;
+            Label = label;
+            Unit = unit;
+            Min = min;
+            Max = max;
+            Step = step;
+            this.read = read;
+            Effect = effect;
+        }
+
+        public int Value(Rules rules) => read(rules);
+        public bool Accepts(int value) => value >= Min && value <= Max;
+        public Order Adjust(int value, bool increase) =>
+            new Order(Kind, Math.Clamp(value + (increase ? Step : -Step), Min, Max));
+
+        public string Format(int value) => Unit switch
+        {
+            "mm" or "mm/s" => (value / 1000m).ToString("0.0##", CultureInfo.InvariantCulture) +
+                (Unit == "mm" ? " m" : " m/s"),
+            _ => value.ToString(CultureInfo.InvariantCulture) + (Unit == "%" ? "%" : " " + Unit)
+        };
     }
 
     public enum Passage { Unknown, Safe, Closed }

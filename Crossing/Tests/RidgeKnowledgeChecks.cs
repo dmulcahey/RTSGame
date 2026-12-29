@@ -34,11 +34,15 @@ namespace Crossing
         {
             const int seed=68231;
             int rival=1-seat;
-            var map=RidgeMap.Generate(seed,false);
+            // Equal terrain seeds alone do not give the two seats the
+            // same starting positions and quantities of private ore.
+            var map=RidgeMap.Generate(seed,false).WithPrivateDeposits();
             var cfg=CapacityRules(("startAlloy",2000),("Depot.ticks",30));
             Duel Start()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,7);
             var empty=Start();
             var built=Start();
+            Require(map.HasPrivateDeposits && map.SameDeposits(empty.ResourceFixtureMap) &&
+                map.SameDeposits(built.ResourceFixtureMap),"Hidden-depot control changed the deposit draw");
             using var a=Scenario.Record(empty,60,15,watch:true,seed:seed);
             using var b=Scenario.Record(built,60,15,watch:true,seed:seed);
             CapacityStart(empty);
@@ -339,11 +343,25 @@ namespace Crossing
                 }
                 Private(retained.Structures);
                 Private(retained.Supports);
-                Private(retained.BridgeShores);
+                // The permit directory is a read-only span. Editing a
+                // detached copy must not alter the survey or the next cut.
+                ReadOnlySpan<RidgeMap.TidalSpan> permits=retained.Spans;
+                var slots=permits.ToArray();
+                for(int id=0;id<slots.Length;id++)
+                {
+                    var beforeEdit=slots[id];
+                    slots[id]=default;
+                    var fresh=preview.Layout.Spans[id];
+                    Require(fresh.X<fresh.TX && (fresh.X,fresh.Y,fresh.TX,fresh.TY)==
+                        (beforeEdit.X,beforeEdit.Y,beforeEdit.TX,beforeEdit.TY),
+                        "Permit edit reached a published crossing");
+                }
                 var edited=retained.Structures.ToArray();
                 edited[0]=replacement;
                 var next=retained.WithSites(edited,retained.Supports);
                 edited[0]=default;
+                Require(!retained.HasPrivateDeposits && !next.HasPrivateDeposits && retained.SameDeposits(next),
+                    "Editing a published footprint recovered or replaced private ore");
                 Require(next.Structures[0].SameOccupancy(replacement) &&
                     !retained.Structures[0].SameOccupancy(replacement),"External edit retained by site generation");
                 Require(before.SequenceEqual(d.SaveState()),"Reader changed authoritative sites for perspective "+pov);

@@ -398,8 +398,8 @@ namespace Crossing
                 string time=JobTime(v.Config.Duration(kind));
                 if (build)
                 {
-                    string info=$"{time}   ·   {RidgeSiting.Count(v,kind)}/{v.Config.BuildingLimit(kind)} sites"+
-                        $"   ·   {design.Width*.001:0.#} × {design.Depth*.001:0.#} m footprint";
+                    string info=$"{time} · Type {RidgeSiting.Count(v,kind)}/{v.Config.BuildingLimit(kind)}"+
+                        $" · {SiteLedger(Overview(v).Roster)} · {design.Width*.001:0.#} × {design.Depth*.001:0.#} m footprint";
                     string need=RidgeOrders.BuildNeed(v,selected,kind);
                     operationRows.Add((label,info,price,need,()=>StartBuild(kind),
                         new HudTarget(id,(int)OperationChoice.Place,(int)kind,need.Length>0 ? 1 : 0,v.ConfigRevision,actor.Sighting)));

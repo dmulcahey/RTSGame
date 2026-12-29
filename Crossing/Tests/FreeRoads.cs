@@ -40,7 +40,7 @@ namespace Crossing
 
             static RidgeSite OpenSite(RidgeMap ground,int seat)
             {
-                var p=ground.Home(seat);
+                var p=ground.Pad(ground.Homelands[seat]);
                 for(int ring=0;ring<=RidgeLayout.HomeDepth/RidgeMap.ReliefPitch;ring++)
                 for(int dx=-ring;dx<=ring;dx++)
                 for(int dy=-ring;dy<=ring;dy++)

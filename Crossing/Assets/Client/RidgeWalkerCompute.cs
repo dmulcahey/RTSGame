@@ -145,9 +145,12 @@ namespace Crossing
 
         internal static void Validate(int capacity,int firstCommand,int levels,int inputs,int visible,int args)
         {
-            if (capacity <= 0 || capacity > inputs || firstCommand < 0 || levels < 1 ||
-                levels > RidgeLod.Maximum || levels > MaxLevels || firstCommand > args - 2*levels ||
-                (long)(firstCommand + 2*levels) * capacity + ScratchCount(capacity) > visible)
+            // A retained Metal buffer can outlive its occupied rows. Its size
+            // cannot authorize an index beyond the installed pose columns.
+            long end=(long)firstCommand+2L*levels;
+            if (capacity <= 0 || capacity > RidgeCapacity.Render.Walkers || capacity > inputs ||
+                firstCommand < 0 || levels < 1 || levels > MaxLevels || end > args ||
+                levels > RidgeLod.Maximum || end * capacity + ScratchCount(capacity) > visible)
                 throw new ArgumentException("Walker source, bins or argument buffer cannot hold this dispatch.");
         }
 

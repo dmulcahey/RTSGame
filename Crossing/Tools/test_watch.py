@@ -35,7 +35,7 @@ POOL = ("Watch combatPool generations=1 combatGates=31 siteGates=1 retiredGates=
         "mutedGates=0 mutedPulls=0 violations=0\n")
 RETIRED = "Watch combatRetired generation=3 seat=0 index=124\n"
 PATHS = "Ridge visibility shared RG16\nRidge trace mesh True\nRidge ground wear region copies\n"
-TEST_DRAWS = 13  # Synthetic build. Exercise an exported count independent of the installed game.
+TEST_DRAWS = 13  # Synthetic public survey with its own offered pairs.
 NATIVE = (3472, 2266)  # Step 1 target. A workload input, never a device capability.
 
 
@@ -109,8 +109,11 @@ class HeldInputTests(unittest.TestCase):
 
 def live_capture(folder, args, metadata):
     """Exercise the production command, environment and receipts with a synthetic subprocess."""
+    opening = ""
     if not args.workload:
-        args.paired_draws = TEST_DRAWS
+        metadata += f" pairedDraws={TEST_DRAWS}"
+        fields = dict(pair.split("=") for pair in metadata.split())
+        opening = f"Watch openings pairedDraws={TEST_DRAWS} assigned={fields['starts']} stamp={fields['stamp']}\n"
     config = {k: v for k, v in vars(args).items() if k not in ("gpu", "timing")}
     (folder / "case.json").write_text(json.dumps(config))
     defaults = args.configuration == "defaults"
@@ -143,7 +146,7 @@ def live_capture(folder, args, metadata):
                   "gpu=0 gpuLongerThanReduction=0 gpuUnbounded=0 gpuConsistent=0 gpuContradictory=0 gpuInvalid=0")
         (folder / "unity.log").write_text(native_startup() + PATHS +
             "Watch camera target R16G16B16A16_SFloat, Linear space\n"
-            f"Watch profile defaults={ordinary} initial={selected} hdr=Auto target=60 pairedDraws={TEST_DRAWS}\n"
+            f"Watch profile defaults={ordinary} initial={selected} hdr=Auto target=60\n{opening}"
             f"Ridge workload adaptive={defaults} memory={defaults}\nWatch device phase=start {device}"
             f"Watch scene requested=1 scale=1 width={width} height={height} format=R16G16B16A16_SFloat generation=1\n"
             f"Watch device phase=end {device}Ridge workloadSamples {samples}\nRidge timing {timing}\n" + (SIGNAL if defaults else QUIET))
@@ -166,7 +169,6 @@ class FreshMenuAdmission(unittest.TestCase):
         self.enterContext(patch.object(watch, "ROOT", self.root))
         player = self.root / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
         player.parents[3].mkdir(parents=True)
-        (player.parents[3]/"paired-draws.txt").write_text(str(TEST_DRAWS))
         self.enterContext(patch.object(watch, "PLAYER", player))
         self.seal = self.root / SEAL
         self.seal.write_bytes(b"fixture")
@@ -290,8 +292,7 @@ class FreshMenuAdmission(unittest.TestCase):
             deny({k:v for k,v in env.items() if k not in ("CROSSING_WATCH_LIVE_DESK","CROSSING_WATCH_FRESH_MENU")})
             deny(env, command + ["-nographics"])
             deny(dict(env, MERIDIAN_JOB_WORKERS="99"))
-            for path in (self.seal, Path(args.live_census), self.folder/"case.json",
-                         watch.PLAYER.parents[3]/"paired-draws.txt"):
+            for path in (self.seal, Path(args.live_census), self.folder/"case.json"):
                 data = path.read_bytes()
                 path.write_bytes(b"0")
                 deny(env)
@@ -392,21 +393,22 @@ class ReplayTests(unittest.TestCase):
     def test_menu_uses_fresh_physical_survey(self):
         # One label can describe two different public surveys. Both the live
         # match and the fresh reconstruction have to bind the complete stamp.
-        header = dict(seed="615", starts="0", board="1234ABCD", stamp="000000001234ABCD",
+        header = dict(seed="615", starts="0", pairedDraws="1", board="1234ABCD", stamp="000000001234ABCD",
                       survey="1", rules="5678CDEF")
         contract = dict(width=900, height=600, version=1, guardSpeedMmPerSecond=1000)
-        line = ("LIVE MENU draws=615,1 starts=0 board=1234ABCD stamp=000000001234ABCD "
+        line = ("Watch openings pairedDraws=1 assigned=0 stamp=000000001234ABCD\n"
+                "LIVE MENU draws=615,1 starts=0 board=1234ABCD stamp=000000001234ABCD "
                 "expected=1234ABCD expectedStamp=000000001234ABCD width=900 height=600 "
                 "version=1 rules=5678CDEF guard=1000 cliffs=10 reaches=9")
-        self.assertEqual(watch.menu_roll(line, header, contract, 1)["surveyStamp"], header["stamp"])
+        self.assertEqual(watch.menu_roll(line, header, contract)["surveyStamp"], header["stamp"])
         other = "100000000234ABCD"
         self.assertEqual(watch.survey_code(other), header["board"])
         for key in ("stamp", "expectedStamp"):
             for value in ("", f" {key}={other}"):
                 with self.subTest(key=key, value=value), self.assertRaises(ValueError):
-                    watch.menu_roll(line.replace(f" {key}={header['stamp']}", value), header, contract, 1)
+                    watch.menu_roll(line.replace(f" {key}={header['stamp']}", value), header, contract)
         with self.assertRaises(ValueError):
-            watch.menu_roll(line, dict(header, stamp=other), contract, 1)
+            watch.menu_roll(line, dict(header, stamp=other), contract)
 
     def test_input_to_motion_receipt(self):
         host, opening, saved = "a"*64, "b"*32, "c"*32
@@ -568,17 +570,16 @@ class ReplayTests(unittest.TestCase):
                 watch.parse_case(argv + extra)
         argv.append("--verify-field-orders")
         live = watch.parse_case(argv)
-        with patch.object(watch, "paired_draws", return_value=TEST_DRAWS):
-            config, _ = watch.prepare_case(live, Path(live.output), None, None)
-            copy = Path(config["field_pressure"])
-            watch.private_file(copy)
-            self.assertNotEqual(copy, self.source)
-            self.assertEqual(watch.digest(copy), watch.digest(self.source))
-            self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_FIELD_PRESSURE_SHA256"], watch.digest(copy))
-            stale = watch.parse_case(argv)
-            self.source.write_bytes(b"changed")
-            with self.assertRaisesRegex(ValueError, "Changed pressure"):
-                watch.prepare_case(stale, self.folder / "stale", None, None)
+        config, _ = watch.prepare_case(live, Path(live.output), None, None)
+        copy = Path(config["field_pressure"])
+        watch.private_file(copy)
+        self.assertNotEqual(copy, self.source)
+        self.assertEqual(watch.digest(copy), watch.digest(self.source))
+        self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_FIELD_PRESSURE_SHA256"], watch.digest(copy))
+        stale = watch.parse_case(argv)
+        self.source.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "Changed pressure"):
+            watch.prepare_case(stale, self.folder / "stale", None, None)
         self.source.chmod(0o644)
         with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
             watch.parse_case(argv)
@@ -1108,27 +1109,33 @@ class ReplayTests(unittest.TestCase):
             self.assertEqual("60", child["CROSSING_WATCH_WARMUP_TICKS"])
             self.assertEqual("old", os.environ["CROSSING_WATCH_REPLAY"])
 
-    def test_paired_start_choices_come_from_the_compiled_player_before_admission(self):
+    def test_paired_start_choices_belong_to_the_generated_survey(self):
         case = ["--output", str(self.folder / "valid"), "--lobby", "--starts"]
-        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            watch.parse_case(case + ["-1"])
+        for invalid in ("-1", "2147483648"):
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                watch.parse_case(case + [invalid])
         last = watch.parse_case(case + [str(TEST_DRAWS - 1)])
-        first_invalid = watch.parse_case(case + [str(TEST_DRAWS)])
-        invalid = self.folder / "invalid"
-        table = self.folder / "paired-draws.txt"
-        with patch.object(watch, "PLAYER", self.folder / "Game.app/Contents/MacOS/game"):
-            with self.assertRaises(ValueError):
-                watch.prepare_case(last, invalid, None, "player")
-            for malformed in (b"0", b"1\n", b"01", b"-1", b"2147483648", str(TEST_DRAWS - 1).encode()):
-                table.write_bytes(malformed)
+        config, _ = watch.prepare_case(last, Path(last.output), None, "player")
+        self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_STARTS"], str(TEST_DRAWS - 1))
+        for count in (1, TEST_DRAWS):
+            with self.subTest(count=count):
+                fields = dict(pairedDraws=str(count), starts=str(count-1), stamp="000000001234ABCD")
+                line = f"Watch openings pairedDraws={count} assigned={count-1} stamp={fields['stamp']}"
+                self.assertEqual(watch_defaults.opening(line, fields, count-1), count)
+                for bad in ("0", "01", "-1", str(2**31), str(count-1)):
+                    wrong = line.replace(f"pairedDraws={count}", f"pairedDraws={bad}")
+                    with self.assertRaises(ValueError):
+                        watch_defaults.opening(wrong, dict(fields, pairedDraws=bad), count-1)
+                beyond = line.replace(f"assigned={count-1}", f"assigned={count}")
                 with self.assertRaises(ValueError):
-                    watch.prepare_case(last, invalid, None, "player")
-            table.write_text(str(TEST_DRAWS))
-            with self.assertRaisesRegex(ValueError, "--starts"):
-                watch.prepare_case(first_invalid, invalid, None, "player")
-            self.assertFalse(invalid.exists())
-            config, _ = watch.prepare_case(last, Path(last.output), None, "player")
-            self.assertEqual(watch_defaults.controls(config)["CROSSING_WATCH_PAIRED_DRAWS"], str(TEST_DRAWS))
+                    watch_defaults.opening(beyond, dict(fields, starts=str(count)), count)
+                with self.assertRaises(ValueError):
+                    watch_defaults.opening(line, dict(fields, stamp="100000000234ABCD"), count-1)
+                with self.assertRaises(ValueError):
+                    watch_defaults.opening(line, fields, count)
+                for changed in ("", line+"\n"+line):
+                    with self.assertRaises(ValueError):
+                        watch_defaults.opening(changed, fields, count-1)
 
     def test_live_lobby_clock_and_issue_control(self):
         live = self.base[:2]

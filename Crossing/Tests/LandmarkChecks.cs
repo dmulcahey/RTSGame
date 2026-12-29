@@ -23,7 +23,7 @@ namespace Crossing
             }
             else
             {
-                var site = new RidgeSite(0, seat, kind, x, y, scale: Scale, bank: BankOf(seat));
+                var site = new RidgeSite(0, seat, kind, x, y, scale: Scale);
                 if (!CurrentPassages.Fits(site) || units.Exists(c => c.Health > 0 && OnFootprint(layout, site,
                     sides[c.Seat], c.Kind, c.MapX, c.MapY, c.Heading, c.FaceX, c.FaceY)))
                     throw new InvalidOperationException($"Illegal {kind} fixture at {x},{y}");
@@ -52,8 +52,10 @@ namespace Crossing
             bool firstExit = false)
         {
             bool custodians = kind == Hull.Procession;
-            // Exercise a wide west bank and a compact east bank for the ramp race.
-            var map = RidgeMap.Generate(ProjectSeed,river && seat==1);
+            // Both widths see a contested field installation. Ordinary haul
+            // controls stay on their original unmodified production draw.
+            var map=river ? PassageBoard(m=>FieldSlot(m,i=>ClearFreightSpan(m,i))>=0,
+                "freight handoff",seat==1,ProjectSeed) : RidgeMap.Generate(ProjectSeed);
             var config = Preset((GridField("startAlloy"), 2000), (GridField("startRare"), 500),
                 (GridField("fog"), fog ? 1 : 0), (GridField("weatherTicks"), 0));
             bool firstCU = (seat == 0) == custodians;
@@ -67,26 +69,28 @@ namespace Crossing
             const Hull station=Hull.Crane;
             var initial=d.View(seat);
             var ground=initial.Layout;
-            int bank=initial.BankOf(seat),pitch=RidgeMap.ReliefPitch;
-            if(custodians) return ConcourseRoad(d,seat,ground,bank);
-            int sign=bank==0?-1:1;
-            var footing=river?FreightFooting(ground,seat,bank,payload):default;
-            // Translate both cranes together to preserve the 50 m haul test.
+            int pad=initial.HomePad,pitch=RidgeMap.ReliefPitch;
+            if(custodians) return ConcourseRoad(d,seat,ground,pad);
+            var home=ground.Pad(pad);
+            var footing=river?FreightFooting(ground,seat,payload):default;
+            // Translate the crane pair on actual ground assigned to this
+            // player. Preserve the 50 m haul and both possible loading sides.
             for(int ring=0;ring<=HomeDepth/pitch;ring++)
             for(int dx=-ring;dx<=ring;dx++)
             for(int dy=-ring;dy<=ring;dy++)
+            foreach(int sign in new[]{-1,1})
             {
-                if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=ring) continue;
-                int px=river?footing.Crane.X:OriginX+sign*150000+dx*pitch;
-                int py=river?footing.Crane.Y:SouthY-120000+dy*pitch;
-                if((px-OriginX)*sign<=0) continue;
-                var b=new RidgeSite(0,seat,station,OriginX+sign*150000+dx*pitch,
-                    SouthY-170000+dy*pitch,scale:d.Scale,bank:bank);
-                if(!ground.Fits(b) || (b.X-OriginX)*sign<=0) continue;
-                var a=new RidgeSite(0,seat,station,px,py,scale:d.Scale,bank:bank);
-                if(!ground.Fits(a)) continue;
-                var lotSite=river?footing.Lot:new RidgeSite(0,seat,payload,px+sign*18000,py,scale:d.Scale,bank:bank);
-                if(!ground.Fits(lotSite) || RidgeActions.LiftReach(b.X,b.Y,lotSite.X,lotSite.Y)) continue;
+                if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=ring || river && sign>0) continue;
+                int x=home.X+dx*pitch, y=home.Y+dy*pitch;
+                int px=river?footing.Crane.X:x;
+                int py=river?footing.Crane.Y:y;
+                var b=new RidgeSite(0,seat,station,x,y-50000,scale:d.Scale);
+                if(!ground.Fits(b) || !d.IndustrialFootprintClear(b)) continue;
+                var a=new RidgeSite(0,seat,station,px,py,scale:d.Scale);
+                if(!ground.Fits(a) || !d.IndustrialFootprintClear(a) || a.Overlaps(b)) continue;
+                var lotSite=river?footing.Lot:new RidgeSite(0,seat,payload,px+sign*18000,py,scale:d.Scale);
+                if(!ground.Fits(lotSite) || !d.IndustrialFootprintClear(lotSite) || a.Overlaps(lotSite) ||
+                    RidgeActions.LiftReach(b.X,b.Y,lotSite.X,lotSite.Y)) continue;
                 var cranes=ground.Structures.Append(a).Append(b);
                 var roads=ground.WithSites(cranes.Append(lotSite).ToArray(),ground.Supports);
                 // A legal departure footprint can still strand the packed shop.
@@ -95,7 +99,8 @@ namespace Crossing
                 for(int i=0;i<RidgeSite.ExitCount;i++)
                 {
                     var point=RidgeConvoy.Door(a,kind,i);
-                    if((!river && point.Y>=py) || !RidgeConvoy.Fits(roads,kind,point.X,point.Y)) continue;
+                    if((!river && point.Y>=py) || !RidgeConvoy.Fits(roads,kind,point.X,point.Y) ||
+                        !d.OpenProjectStand(kind,point.X,point.Y)) continue;
                     if(loaded!=null && !FreightLaneClear(loaded,point,lotSite,b)) continue;
                     int near=d.StageLandmarkActor(seat,station,a.X,a.Y);
                     int far=d.StageLandmarkActor(seat,station,b.X,b.Y);
@@ -104,16 +109,16 @@ namespace Crossing
                     return (d,unit,near,far,lot);
                 }
             }
-            throw new InvalidOperationException($"No {kind} test road on bank {bank} for {ground.Code}");
+            throw new InvalidOperationException($"No {kind} test road at home {pad} for {ground.Code}");
         }
 
         // Grid service depends on two powered sites. Only the first needs
         // a launch bay and a straight workshop lane beside the waiting crew.
-        private static (Duel,int,int,int,int) ConcourseRoad(Duel d,int seat,RidgeMap ground,int bank)
+        private static (Duel,int,int,int,int) ConcourseRoad(Duel d,int seat,RidgeMap ground,int pad)
         {
             const Hull kind=Hull.Procession,station=Hull.Substation;
-            var sites=ground.MainlandSites(bank);
-            RidgeSite Bay((int X,int Y) p)=>new RidgeSite(0,seat,station,p.X,p.Y,scale:d.Scale,bank:bank);
+            var sites=ground.MainlandSites(pad);
+            RidgeSite Bay((int X,int Y) p)=>new RidgeSite(0,seat,station,p.X,p.Y,scale:d.Scale);
             foreach(var site in sites)
             {
                 var bay=Bay(site);
@@ -125,7 +130,7 @@ namespace Crossing
                     !ground.Fits(bay) || !d.IndustrialFootprintClear(bay)) continue;
                 int radius=d.Scale.Wall(kind);
                 var lane=new RidgeSite(0,seat,kind,x,y,Math.Max(radius,WorkshopApproach+d.Scale.Wall(Hull.Worker)),
-                    radius+ServiceLane,scale:d.Scale,bank:bank);
+                    radius+ServiceLane,scale:d.Scale);
                 foreach(var other in sites)
                 {
                     var second=Bay(other);
@@ -136,56 +141,58 @@ namespace Crossing
                     return (d,d.StageLandmarkActor(seat,kind,x,y),near,far,0);
                 }
             }
-            throw new InvalidOperationException($"No supported workshop lane on bank {bank} for {ground.Code}");
+            throw new InvalidOperationException($"No supported workshop lane at home {pad} for {ground.Code}");
         }
 
-        private static bool ClearFreightSpan(RidgeMap ground,int span,int y) =>
-            ground.CanBridge(span,y) && RidgeConvoy.Fits(ground,Hull.Worker,
-                RidgeBridgePermit.StandX(ground,span,0,Hull.Worker),y) && RidgeConvoy.Fits(ground,Hull.Worker,
-                RidgeBridgePermit.StandX(ground,span,1,Hull.Worker),y);
-
-        // Put a dry shop over a potential abutment. After packing it away,
-        // both workers must be able to reach the same clear field span.
-        private static (RidgeSite Crane,RidgeSite Lot) FreightFooting(RidgeMap ground,int seat,int bank,Hull payload)
+        private static bool ClearFreightSpan(RidgeMap ground,int span)
         {
-            const int span=2,reach=RidgeActions.CraneReach;
-            int sign=bank==0?-1:1;
-            int half=ground.Scale.Site(payload).HalfX;
-            int inner=RidgeMap.ThirdHalf+half,outer=ground.SpanHalfLength(span)+half;
-            var offsets=new[]{(inner+outer)/2,inner,outer-1};
-            int lip=RidgeMap.BridgeHalfWidth+ground.Scale.Site(payload).HalfY-1;
-            var shifts=new[]{0,lip,-lip};
-            int west=RidgeBridgePermit.StandX(ground,span,0,Hull.Worker);
-            int east=RidgeBridgePermit.StandX(ground,span,1,Hull.Worker);
-            RidgeSite lot=default,crane=default;
-            WorkFace(ground,span,at=>
+            if(!ground.CanBridge(span,ground.SpanNearY(span),ground.SpanFarY(span))) return false;
+            for(int end=0;end<2;end++)
             {
-                if(!ClearFreightSpan(ground,span,at)) return false;
-                foreach(int shift in shifts)
-                foreach(int inset in offsets)
+                var face=CrewStand(ground,span,end);
+                if(!RidgeConvoy.Fits(ground,Hull.Worker,face.X,face.Y)) return false;
+            }
+            return true;
+        }
+
+        // Lift the shop from one of the actual dry shoes. The opposite
+        // contractor needs the work face at its own surveyed latitude.
+        private static (RidgeSite Crane,RidgeSite Lot) FreightFooting(RidgeMap ground,int seat,Hull payload)
+        {
+            const int reach=RidgeActions.CraneReach;
+            int half=ground.Scale.Site(payload).HalfX;
+            for(int span=ground.PublicCount;span<ground.SpanCount;span++)
+            {
+                if(!ClearFreightSpan(ground,span)) continue;
+                int near=ground.SpanNearY(span),far=ground.SpanFarY(span);
+                int lip=ground.FullHalfWidth(span)+ground.Scale.Site(payload).HalfY-1;
+                var west=CrewStand(ground,span,0);
+                var east=CrewStand(ground,span,1);
+                foreach(int end in new[]{0,1})
+                foreach(int shift in new[]{0,lip,-lip})
+                foreach(int inset in new[]{half-1,half/2,0})
                 {
-                    lot=new RidgeSite(0,seat,payload,ground.SpanX(span)+sign*inset,at+shift,scale:ground.Scale,bank:bank);
-                    if(!RidgeMap.MeetsLanding(at,at,lot) || !ground.Fits(lot)) continue;
-                    // Sweep the landward lifting arc. A valid dry ramp does
-                    // not imply a straight line to the yard or its truck.
+                    var shoe=ground.BridgeAnchor(span,end);
+                    int sign=end==0 ? -1 : 1;
+                    var lot=new RidgeSite(0,seat,payload,shoe.X+sign*inset,shoe.Y+shift,scale:ground.Scale);
+                    if(!ground.MeetsLanding(span,near,far,lot) || !ground.Fits(lot)) continue;
                     for(int dy=-reach;dy<=reach;dy+=RidgeMap.ReliefPitch)
                     {
                         int dx=(int)Math.Sqrt((long)reach*reach-(long)dy*dy);
-                        crane=new RidgeSite(0,seat,Hull.Crane,lot.X+sign*dx,lot.Y+dy,scale:ground.Scale,bank:bank);
-                        if(crane.Overlaps(lot) || !ground.Fits(crane) || RidgeMap.MeetsLanding(at,at,crane) ||
-                            RidgeConvoy.Blocks(crane,Hull.Worker,west,at) ||
-                            RidgeConvoy.Blocks(crane,Hull.Worker,east,at)) continue;
+                        var crane=new RidgeSite(0,seat,Hull.Crane,lot.X+sign*dx,lot.Y+dy,scale:ground.Scale);
+                        if(crane.Overlaps(lot) || !ground.Fits(crane) || ground.MeetsLanding(span,near,far,crane) ||
+                            RidgeConvoy.Blocks(crane,Hull.Worker,west.X,west.Y) ||
+                            RidgeConvoy.Blocks(crane,Hull.Worker,east.X,east.Y)) continue;
                         for(int i=0;i<RidgeSite.ExitCount;i++)
                         {
                             var p=RidgeConvoy.Door(crane,Hull.Mover,i);
                             if(!RidgeConvoy.Blocks(lot,Hull.Mover,p.X,p.Y) &&
-                                RidgeConvoy.Fits(ground,Hull.Mover,p.X,p.Y)) return true;
+                                RidgeConvoy.Fits(ground,Hull.Mover,p.X,p.Y)) return (crane,lot);
                         }
                     }
                 }
-                return false;
-            });
-            return (crane,lot);
+            }
+            throw new InvalidOperationException($"No dry shop and clear work faces on {ground.Code}");
         }
 
         // This fixture needs a straight, reversible approach between the cranes,
@@ -547,27 +554,34 @@ namespace Crossing
             var origin=new RidgeSite(Actor(d,seat,lot));
             var occupied=d.View(seat).Layout;
             var proposal=occupied.WithSites(occupied.Structures.Where(s=>s.Id!=lot).ToArray(),occupied.Supports);
-            int landing=WorkFace(proposal,2,y=>RidgeMap.MeetsLanding(y,y,origin) && ClearFreightSpan(proposal,2,y));
-            Require(RidgeMap.MeetsLanding(landing,landing,origin) && !occupied.CanBridge(2,landing),
+            int span=FieldSlot(proposal,i=>proposal.MeetsLanding(i,proposal.SpanNearY(i),proposal.SpanFarY(i),origin) &&
+                ClearFreightSpan(proposal,i));
+            Require(span>=0,"No supported unloaded crossing at the shop");
+            int near=proposal.SpanNearY(span),far=proposal.SpanFarY(span);
+            Require(occupied.MeetsLanding(span,near,far,origin) && !occupied.CanBridge(span,near,far),
                 "Loaded lot never occupied the bridge footing");
             DispatchShop(d, seat, id, lot);
             Order(d, seat, Maneuver.Stop, id);
             int other = 1 - seat;
             var chart = d.View(seat).Layout;
-            Require(chart.CanBridge(2, landing), "Empty pad persisted as an artificial physical wall");
-            int Crew(int owner) => d.StageLandmarkActor(owner,Hull.Worker,
-                RidgeBridgePermit.StandX(chart,2,d.View(owner).BankOf(owner),Hull.Worker),landing);
-            int rival=Crew(other), crew=Crew(seat);
-            var order = new Directive(Maneuver.SiteBridge, crew, 2, landing);
+            Require(chart.CanBridge(span,near,far), "Empty pad persisted as an artificial physical wall");
+            int Crew(int owner,int end)
+            {
+                var stand=CrewStand(chart,span,end);
+                return d.StageLandmarkActor(owner,Hull.Worker,stand.X,stand.Y);
+            }
+            int local=RidgeBridgePermit.EndOf(chart,span,origin.X,origin.Y);
+            int rival=Crew(other,1-local),crew=Crew(seat,local);
+            var order=RidgeBridgePermit.Place(chart,crew,span,near,far);
             // A detached building makes no invisible bridge reservation.
             // Both seats may commit, and only the first real crew retains
             // its payment when the competing jobs meet on the same deck.
             int stock = d.View(seat).Stock;
             CheckPermit(d, seat, order, true);
-            CheckPermit(d, other, new Directive(Maneuver.SiteBridge, rival, 2, landing), true);
+            CheckPermit(d, other, RidgeBridgePermit.Place(chart,rival,span,near,far), true);
             d.Step();
             Require(Actor(d, seat, crew).Standby == Standby.NoLane && d.View(seat).Stock == stock &&
-                d.View(other).Passages[2].Builder == rival && Actor(d, seat, id).Detail.Load == lot,
+                d.View(other).Passages[span].Builder == rival && Actor(d, seat, id).Detail.Load == lot,
                 "Freight reserved the empty origin or prevented the competing crew's refund");
         }
 

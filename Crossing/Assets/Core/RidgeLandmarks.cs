@@ -46,9 +46,9 @@ namespace Crossing
             int dy = crane.LocalHalfY + shape.Depth / 2 + 2 * RidgeSite.Access;
             foreach (var side in LandingSides)
             {
-                var (x,y) = crane.ToWorld(side.X * dx * crane.Forward,side.Y * dy);
+                var (x,y) = crane.ToWorld(side.X * dx,side.Y * dy);
                 if (LiftReach(crane.X, crane.Y, x, y))
-                    yield return new RidgeSite(id,crane.Seat,payload,x,y,crane.Heading,crane.Scale,crane.Bank);
+                    yield return new RidgeSite(id,crane.Seat,payload,x,y,crane.Heading,crane.Scale);
             }
         }
 
@@ -62,7 +62,7 @@ namespace Crossing
             if(!DirectiveCodec.Bearing(order.Heading) || !view.Layout.Contains(order.X2,order.Y2) ||
                 !LiftReach(crane.X,crane.Y,order.X2,order.Y2))
                 return "Choose a position within the crane's reach.";
-            var lot=new RidgeSite(d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading,view.Layout.Scale,view.BankOf(mover.Seat));
+            var lot=new RidgeSite(d.Load,mover.Seat,d.Payload,order.X2,order.Y2,order.Heading,view.Layout.Scale);
             return RidgeSiting.ForPlacement(view,lot).Fits(lot) ? "" : "The building needs supported, unobstructed ground.";
         }
 
@@ -87,7 +87,7 @@ namespace Crossing
             var c = v.Contact(id);
             if (c == null || !ReadySite(v, c, Hull.Crane)) return false;
             if (!cautious) return true;
-            var site = new RidgeSite(c,v.BankOf(c.Seat));
+            var site = new RidgeSite(c);
             foreach (var enemy in v.Visible)
             {
                 if (!v.Hostile(enemy.Seat) || enemy.Health <= 0 || enemy.BuildTicks > 0) continue;
@@ -464,7 +464,7 @@ namespace Crossing
                 {
                     u.FieldReturning=false;
                     return BeginUnload(u,receiver,new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,
-                        order.X2,order.Y2,order.Heading,Scale,BankOf(u.Seat)));
+                        order.X2,order.Y2,order.Heading,Scale));
                 }
                 return BeginUnload(u, receiver);
             }
@@ -474,10 +474,10 @@ namespace Crossing
             {
                 var lift=houseLifts.Find(l=>l.Mover==u);
                 if(lift==null) return false;
-                drop=new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.OriginX,u.Detail.OriginY,lift.Lot.Heading,Scale,BankOf(u.Seat));
+                drop=new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.OriginX,u.Detail.OriginY,lift.Lot.Heading,Scale);
             }
             else if((order.Flags&OrderFlags.Exact)!=0)
-                drop=new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,order.X2,order.Y2,order.Heading,Scale,BankOf(u.Seat));
+                drop=new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,order.X2,order.Y2,order.Heading,Scale);
             if(drop is RidgeSite same && u.Detail.Mode==FieldOp.Unload && crane==u.Detail.Destination &&
                 same.X==u.Detail.SurveyX && same.Y==u.Detail.SurveyY && same.Heading==u.PlannedHeading)
                 return true;
@@ -550,7 +550,7 @@ namespace Crossing
         private bool BeginUnload(Unit u, Unit receiver, RidgeSite? exact=null)
         {
             if(exact==null && (u.Detail.Returning || (u.Flags&OrderFlags.Exact)!=0))
-                exact=new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.SurveyX,u.Detail.SurveyY,u.PlannedHeading,Scale,BankOf(u.Seat));
+                exact=new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.SurveyX,u.Detail.SurveyY,u.PlannedHeading,Scale);
             var pads = exact.HasValue ? new[] { exact.Value } :
                 RidgeActions.DropSites(SiteOf(receiver), u.Detail.Payload, u.Detail.Load);
             foreach (var lot in pads)
@@ -678,7 +678,7 @@ namespace Crossing
                 return false;
             }
             var pad = new RidgeSite(u.Detail.Load,u.Seat,u.Detail.Payload,u.Detail.SurveyX,u.Detail.SurveyY,
-                u.PlannedHeading,Scale,BankOf(u.Seat));
+                u.PlannedHeading,Scale);
             if (!FreeApron(pad) || !RidgeActions.LiftReach(receiver.MapX,receiver.MapY,pad.X,pad.Y))
             {
                 SuspendUnload(u,Standby.NoLane);

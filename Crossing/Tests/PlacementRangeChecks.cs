@@ -76,6 +76,25 @@ namespace Crossing
         // Completed work is staged here to isolate the wall, route and sight
         // consumers. Choose the first pair of free approaches on each diagonal
         // before applying any cuts. Revisit when hulls or stand forms change.
+        private static bool OverlapsSteel(RidgeSite site,RidgeMap.TidalSpan span,int width)
+        {
+            // Independently project the four actual corners onto both
+            // face normals. Touching, with no positive overlap, is legal.
+            double dx=span.TX-span.X,dy=span.TY-span.Y;
+            double length=Math.Sqrt(dx*dx+dy*dy);
+            var a=site.ToLocal(span.X,span.Y);
+            var b=site.ToLocal(span.TX,span.TY);
+            double tx=(b.X-a.X)/length,ty=(b.Y-a.Y)/length;
+            bool Separate(double nx,double ny)
+            {
+                double first=a.X*nx+a.Y*ny,last=b.X*nx+b.Y*ny;
+                double extent=site.LocalHalfX*Math.Abs(nx)+site.LocalHalfY*Math.Abs(ny)+
+                    width*Math.Abs(tx*ny-ty*nx);
+                return Math.Min(first,last)+1e-5>=extent || Math.Max(first,last)-1e-5<=-extent;
+            }
+            return !Separate(1,0) && !Separate(0,1) && !Separate(tx,ty) && !Separate(-ty,tx);
+        }
+
         private static void WoodlandLanes(RidgeMap field)
         {
             const Hull small=Hull.Worker,large=Hull.Eccentric;
@@ -154,7 +173,7 @@ namespace Crossing
         // Revisit these edges when the bank shapes or footprint order change.
         private static void PlacementRangeChecks()
         {
-            var chart=BridgeSurvey(true);
+            var chart=PassageBoard(m=>m.PublicCount>0,"placement and root clearance",true,119);
             var fitted=chart.Scale.WithFits(new RidgeScaleFit("CU-Tower/gun","Elevation","Muzzle",RidgeFitPolicy.Battery,null,null,null));
             var cosmetic=chart.WithScale(fitted);
             int last=chart.GroveCount-1;
@@ -171,7 +190,7 @@ namespace Crossing
                 !cleared.WithClearings(0).SiteObstaclesClear(point),"First reader published its private grove mask");
             var closed=free.WithPassages(0);
             Require(closed.TerrainTiles==free.TerrainTiles && closed.WithPassages(free.OpenMask).TerrainTiles==free.TerrainTiles &&
-                !closed.Open(0) && free.Open(0),"Passage state replaced public terrain");
+                closed.OpenMask==0 && free.OpenMask==chart.PublicMask,"Passage state replaced public terrain");
             var visual=cosmetic.WithSites(Array.Empty<RidgeSite>());
             var warm=chart.WithScale(fitted).WithSites(Array.Empty<RidgeSite>());
             var ship=fitted.Get("CU-Ferry");
@@ -213,6 +232,7 @@ namespace Crossing
                 // Apply the same public bridge occupation as the road
                 // controls. Scan every nearby root independently of tiles.
                 var roadbed=new System.Collections.Generic.HashSet<(int X,int Y)>();
+                map.TrimSpurRoots(roadbed);
                 for(int i=0;i<map.SpanCount;i++) map.TrimDeckRoots(i,roadbed);
                 bool StandingRoot(RidgeSite site)
                 {
@@ -246,16 +266,20 @@ namespace Crossing
                 {
                     bool Touch((int L,int T,int R,int B) q) => site.OverlapsBox(q.L,q.T,q.R,q.B);
                     bool mobile=RidgeStats.Mobile(site.Kind);
-                    // Fixed crossings reserve their complete deck for travel.
-                    // Reconstruct each footprint from the measured end points.
+                    // Compare both rectangles on the four edge normals.
+                    // A diagonal footprint need not fill its bounding box.
                     if(!mobile)
+                    {
+                        foreach(var road in map.CrossingApproaches)
+                            if(site.IntersectsPath(road.X,road.Y,road.TX,road.TY,road.HalfWidth,
+                                road.HalfWidth,false)) return false;
                         foreach(var span in map.TidalSpans)
                         {
-                            int dx=span.X==span.TX ? span.HalfWidth : 0;
-                            int dy=span.Y==span.TY ? span.HalfWidth : 0;
-                            if(Touch((Math.Min(span.X,span.TX)-dx,Math.Min(span.Y,span.TY)-dy,
-                                Math.Max(span.X,span.TX)+dx,Math.Max(span.Y,span.TY)+dy))) return false;
+                            int id=map.DeckSection(span);
+                            int width=id<0 ? span.HalfWidth : Math.Max(span.HalfWidth,RidgeMap.BridgeHalfWidth);
+                            if(OverlapsSteel(site,span,width)) return false;
                         }
+                    }
                     if((site.Id<0 || mobile) && StandingRoot(site)) return false;
                     // Ordinary foundation water belongs to Fits. Dock slips
                     // exclude whole arms. A mobile body needs actual contact.
@@ -300,7 +324,7 @@ namespace Crossing
                 {
                     foreach(var lot in map.Structures) Edge(lot.X-lot.HalfX,lot.Y,angle);
                     Edge(OriginX-map.Margin,map.Bottom,angle);
-                    foreach(int span in new[]{0,RidgeMap.Upstream})
+                    for(int span=0;span<map.PublicCount;span++)
                     {
                         Edge(map.SpanX(span),map.SpanY(span),angle);
                         foreach(int bank in new[]{0,1})
@@ -333,7 +357,8 @@ namespace Crossing
                     Check(new RidgeSite(-1,1,Hull.Depot,box.R+1,box.T,1,1,0));
                     Check(new RidgeSite(-1,1,Hull.Depot,box.R,box.T,1,1,0));
                 }
-                Check(new RidgeSite(-1,0,Hull.Depot,map.SpanX(2),map.SpanY(2),pitch*2,pitch,137));
+                for(int i=0;i<map.SpanCount;i++)
+                    Check(new RidgeSite(-1,0,Hull.Depot,map.SpanX(i),map.SpanY(i),pitch*2,pitch,137));
                 Check(new RidgeSite(-1,0,Hull.Depot,OriginX+map.Margin,map.Bottom,1,1,0));
                 // The current survey always has enough deposits to index.
                 // Exercise the independent lot fallback on a clear preview

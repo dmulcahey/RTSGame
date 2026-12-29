@@ -285,10 +285,18 @@ namespace Crossing
             // downhill only after the deck falls. No fixed survey position.
             internal static bool CheckBreachRange(Duel game)
             {
-                const int deck=RidgeMap.Upstream,step=RidgeExploration.Cell/2;
                 var intact=game.TravelFor(0);
+                for(int deck=0;deck<intact.PublicCount;deck++)
+                    if(intact.Open(deck) && game.CurrentPassages.Open(deck) &&
+                        BreachWitness(game,intact,deck)) return true;
+                return false;
+            }
+
+            private static bool BreachWitness(Duel game,RidgeMap intact,int deck)
+            {
+                const int step=RidgeExploration.Cell/2;
                 int x0=intact.SpanX(deck),y0=intact.SpanY(deck);
-                int gap=RidgeMap.GapHalf(deck),width=intact.UpstreamDeck.HalfWidth;
+                int gap=intact.GapHalf(deck),width=intact.Deck(deck).HalfWidth;
                 const Hull kind=Hull.Patrol;
                 var sensor=RidgeAdvance.Observe(game.Config,game.Tick,Side.Custodians,kind,0,false);
                 game.ChangeSpan(deck,false);
@@ -300,14 +308,16 @@ namespace Crossing
                     // fixed to isolate range from the separate fan sweep.
                     var origin=new SensorOrigin(x0,y0,sensor);
                     int water=broken.FanHeight(x0,y0,x0+1,y0).High;
-                    int raised=RidgeTactics.GradedSight(game.Config,intact.UpstreamDeck.Height(x0,y0),water,sensor.Radius);
-                    if(raised<=sensor.Radius || game.TravelSight(intact,origin,water)!=raised ||
+                    int raised=RidgeTactics.GradedSight(game.Config,intact.Deck(deck).Height(x0,y0),water,sensor.Radius);
+                    if(raised<=sensor.Radius) return false; // This deck cannot witness a range gain.
+                    if(game.TravelSight(intact,origin,water)!=raised ||
                         game.TravelSight(broken,origin,water)!=sensor.Radius)
                         throw new InvalidOperationException("A breached span retained the flight observer's elevation.");
                     for(int x=x0-gap+step;x<x0+gap;x+=step)
-                    for(int y=y0-width+step;y<y0+width;y+=step)
+                    for(int offset=-width+step;offset<width;offset+=step)
                     {
-                        if(intact.SupportGrade(x,y)==broken.SupportGrade(x,y)) continue;
+                        int y=(int)Math.Round(intact.SpanYAt(deck,x))+offset;
+                        if(!intact.Deck(deck).Contains(x,y) || intact.SupportGrade(x,y)==broken.SupportGrade(x,y)) continue;
                         // Sample a ring every five degrees, half a step radially.
                         for(int angle=0;angle<360;angle+=5)
                         for(int r=sensor.Radius+1;r<=sensor.Range.Limit;r+=step/2)
@@ -599,10 +609,29 @@ namespace Crossing
             var other=prior??AlternateSurvey(map);
             int width=RidgeExploration.Columns(map),height=RidgeExploration.Rows(map);
             int count=checked(width*height);
-            var breached=map.WithPassages(map.OpenMask&~(1<<RidgeMap.Upstream));
+            // Permit-only reaches have no deck to lose. A real public
+            // crossing can be oblique and need not be at the first slot.
+            const int cell=RidgeExploration.Cell;
+            int left=RidgeLayout.OriginX-map.Margin;
+            RidgeMap? breached=null;
+            int changed=-1;
+            for(int id=0;id<map.PublicCount;id++)
+            {
+                if(!map.Open(id)) continue;
+                int col=(map.SpanX(id)-left)/cell;
+                int row=(map.Bottom-map.SpanY(id))/cell;
+                int px=left+col*cell+cell/2,py=map.Bottom-row*cell-cell/2;
+                var broken=map.WithPassages(map.OpenMask&~(1<<id));
+                if(map.SupportGrade(px,py)==broken.SupportGrade(px,py)) continue;
+                changed=row*width+col;
+                breached=broken;
+                break;
+            }
+            if(map.PublicCount>0 && breached==null)
+                throw new InvalidOperationException("No changed grade under any surveyed public deck.");
             terrain.Prepare(map);
             terrain.Credit(other,count);
-            terrain.Credit(breached,count);
+            if(breached!=null) terrain.Credit(breached,count);
             terrain.Credit(map,count-1);
             terrain.Prepare(map);
             if(!terrain.For(map).IsEmpty)
@@ -618,8 +647,17 @@ namespace Crossing
             int Support(int x,int y)
             {
                 foreach(ref readonly var span in map.TidalSpans)
-                    if(x>=span.Left && x<=span.Right && y>=span.Top && y<=span.Bottom)
+                {
+                    if(x<span.Left || x>span.Right || y<span.Top || y>span.Bottom) continue;
+                    // Test the oriented footprint independently. The corners
+                    // of an oblique span's bounding box may be open water.
+                    double dx=span.TX-span.X,dy=span.TY-span.Y;
+                    double along=(x-span.X)*dx+(y-span.Y)*dy;
+                    double cross=(x-span.X)*dy-(y-span.Y)*dx;
+                    double square=dx*dx+dy*dy;
+                    if(along>=0 && along<=square && Math.Abs(cross)<=span.HalfWidth*Math.Sqrt(square))
                         return span.Height(x,y);
+                }
                 return map.Grade(x,y);
             }
             bool rejected=false;
@@ -627,7 +665,6 @@ namespace Crossing
             catch(IndexOutOfRangeException) { rejected=true; }
             if(!rejected) throw new InvalidOperationException("Accepted an out-of-plane survey sample.");
 
-            const int cell=RidgeExploration.Cell;
             int radius=RidgeLayout.InnerCrest-RidgeLayout.InnerToe;
             var range=new RidgeTactics.SightRange(Config,radius);
             int ox=RidgeLayout.OriginX+RidgeLayout.InnerCrest;
@@ -654,16 +691,15 @@ namespace Crossing
             // On a single public survey a viewer can learn that the deck
             // broke and later see the repair. Another seat can still have
             // the intact deck. Never share its samples across that change.
-            var restored=breached.WithPassages(map.OpenMask);
-            int left=RidgeLayout.OriginX-map.Margin;
-            int col=(map.SpanX(RidgeMap.Upstream)-left)/cell;
-            int row=(map.Bottom-map.SpanY(RidgeMap.Upstream))/cell;
-            int px=left+col*cell+cell/2,py=map.Bottom-row*cell-cell/2;
-            terrain.Prepare(breached);
-            if(values[row*width+col]==breached.SupportGrade(px,py) ||
-                !map.SameSurvey(breached) || !terrain.For(breached).IsEmpty ||
-                !terrain.For(map).Equals(held) || !terrain.For(restored).Equals(held))
-                throw new InvalidOperationException("Survey grade plane ignored a breach or discarded the intact view.");
+            if(breached!=null)
+            {
+                var restored=breached.WithPassages(map.OpenMask);
+                terrain.Prepare(breached);
+                if(values[changed]==breached.SupportGrade(left+changed%width*cell+cell/2,map.Bottom-changed/width*cell-cell/2) ||
+                    !map.SameSurvey(breached) || !terrain.For(breached).IsEmpty ||
+                    !terrain.For(map).Equals(held) || !terrain.For(restored).Equals(held))
+                    throw new InvalidOperationException("Survey grade plane ignored a breach or discarded the intact view.");
+            }
             terrain.Prepare(other);
             if(!terrain.For(map).IsEmpty || !terrain.For(other).IsEmpty)
                 throw new InvalidOperationException("A changed survey retained prepared endpoints.");
@@ -1799,7 +1835,7 @@ namespace Crossing
             {
                 var people=MatchFixtures.People(seats);
                 var p=people[viewer];
-                people[viewer]=new RidgeParticipant(p.Id,people[owner].Team,p.Faction,p.Controller,p.Bank,sight:1<<owner);
+                people[viewer]=new RidgeParticipant(p.Id,people[owner].Team,p.Faction,p.Controller,sight:1<<owner);
                 var game=MatchFixtures.Open(new RidgeRoster(people));
                 CommitRoster(game);
                 var pair=game.StageDensity(game.DensityLanes(false),RidgeCapacity.PairedSeats,false);
@@ -1985,7 +2021,7 @@ namespace Crossing
                 if(seats==all)
                 {
                     var p=people[viewer];
-                    people[viewer]=new RidgeParticipant(p.Id,people[0].Team,p.Faction,p.Controller,p.Bank,
+                    people[viewer]=new RidgeParticipant(p.Id,people[0].Team,p.Faction,p.Controller,
                         sight:grant ? 1<<0 : 0);
                 }
                 var game=new Duel(new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(all)));
@@ -2057,7 +2093,7 @@ namespace Crossing
             {
                 var people=MatchFixtures.People(RidgeCapacity.Participants,teamSize:2);
                 var p=people[1];
-                people[1]=new RidgeParticipant(p.Id,p.Team,p.Faction,p.Controller,p.Bank,sight:1<<0);
+                people[1]=new RidgeParticipant(p.Id,p.Team,p.Faction,p.Controller,sight:1<<0);
                 var game=MatchFixtures.Open(new RidgeRoster(people));
                 CommitRoster(game);
                 game.StageSensorReserve();
@@ -2404,7 +2440,7 @@ namespace Crossing
             int left=RidgeLayout.OriginX-map.Margin;
             RidgeSite Plate(int x,int y) => new RidgeSite(0,1,Hull.Depot,
                 left+(x+reach-left)/cell*cell+cell/2-reach,
-                map.Bottom-(map.Bottom-y)/cell*cell-cell/2,scale:game.Scale,bank:game.BankOf(1));
+                map.Bottom-(map.Bottom-y)/cell*cell-cell/2,scale:game.Scale);
             var p=OpenStrip(map,1,shape.HalfY+cell/2,reach+cell/2,accept:(x,y)=>
             {
                 var lot=Plate(x,y);
@@ -2512,11 +2548,21 @@ namespace Crossing
             using var capture=Scenario.Record(game,watch:true);
             CommitRoster(game);
             game.StageScaleDuel();
-            int bank=game.BankOf(donor);
+            // A screen is a woodland face, independent of who holds a
+            // homeland. Use one measured face for all three witnesses.
+            var known=game.View(donor);
+            var home=known.Layout.Pad(known.HomePad);
+            int sector=Enumerable.Range(0,RidgeMap.Banks).OrderBy(i=>
+            {
+                var grove=known.Layout.Cover(i,0);
+                long x=home.X-grove.X,y=home.Y-grove.Y;
+                return x*x+y*y;
+            }).First();
+            var lane=game.ScreenFace(sector);
             var rules=game.Config;
-            int first=game.AtScreen(bank,donor,Hull.Scout,rules.ScanRadius,0);
-            game.AtScreen(bank,donor,Hull.Scout,rules.EdgeDepth+rules.CloseDetect,0);
-            int target=game.AtScreen(bank,enemy,Hull.Scout,rules.EdgeDepth,0);
+            int first=game.AtScreen(sector,donor,Hull.Scout,rules.ScanRadius,0,lane:lane);
+            game.AtScreen(sector,donor,Hull.Scout,rules.EdgeDepth+rules.CloseDetect,0,lane:lane);
+            int target=game.AtScreen(sector,enemy,Hull.Scout,rules.EdgeDepth,0,lane:lane);
             var held=game.View(viewer);
             var packet=SeatPacket(held);
             var marker=Actor(game,viewer,target);

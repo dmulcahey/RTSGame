@@ -23,7 +23,7 @@ namespace Crossing
     {
         // Compare the last approach with and without a lethal volley. Both
         // owners build a dock and launch a real hull from it on the same coast.
-        private static byte[] OutpostBerth(RidgeMap map,int seat,int speed)
+        internal static byte[] OutpostBerth(RidgeMap map,int seat,int speed)
         {
             int rival=1-seat;
             var config=Preset((GridField("startAlloy"),1200),(GridField("weatherTicks"),0),
@@ -51,13 +51,19 @@ namespace Crossing
                         !RidgeFleet.Navigable(built,p.X,p.Y,seat) ||
                         RidgeFleet.Route(built,dock.Berth.X,dock.Berth.Y,p.X,p.Y,seat)==null ||
                         RidgeFleet.Route(built,p.X,p.Y,dock.Berth.X,dock.Berth.Y,seat)==null) continue;
+                    // A narrow cove can close both broadside stations.
+                    // Follow each bank of the launch corridor seaward,
+                    // preserving lateral clearance, range and actual draft.
+                    for(int along=dock.Pier.BerthDistance;along<=dock.Pier.ExitDistance;along+=RidgeMap.ReliefPitch)
                     foreach(int sign in new[]{-1,1})
                     {
-                        var spot=dock.At(dock.Pier.BerthDistance,sign*(dock.Pier.DockHalf+built.Marine.StandOff));
+                        var spot=dock.At(along,sign*(dock.Pier.DockHalf+built.Marine.StandOff));
                         if(RidgeFleet.InApproach(dock,spot.X,spot.Y) ||
                             CrossingGap(spot,dock.Berth)>config.Range(Hull.Cutter) ||
                             !RidgeFleet.Navigable(built,spot.X,spot.Y,rival))continue;
                         node=id;flank=spot;
+                        Console.WriteLine($"PORT {map.Code} seat={seat} lip=({dock.X},{dock.Y}) " +
+                            $"flank={flank} seaward={along-dock.Pier.BerthDistance}mm shoal={node}");
                         return true;
                     }
                 }
@@ -97,7 +103,7 @@ namespace Crossing
                 return (s.X,s.Y)==flank;
             },"Cutter failed to reach a legal firing position");
 
-            int left=map.Deposit(config,node,d.SeatCount);
+            int left=Duel.InitialDeposit(d.ResourceFixtureMap,config,node,d.SeatCount);
             // A lethal event records the nearest surface, not the ship's
             // centre. Use the paid control on this same berth as the aim.
             (int X,int Y) impact=default;
@@ -110,7 +116,9 @@ namespace Crossing
                     var s=d.CrewStepSample(boat,gun);
                     return (s.X,s.Y)==channel;
                 },"Survey did not reach the shoal");
-                Require(d.View(seat).Remaining[node]==left,"Wrong starting shoal");
+                var water=d.View(seat);
+                Require(water.Layout.TrySite(node,out var located) && located==map.Site(node) &&
+                    water.Observed(node) && water.Remaining[node]==left,"Wrong starting shoal");
                 Order(d,seat,Maneuver.Gather,boat,node);
                 Until(d,1500,()=>d.CrewStepSample(boat,gun).Cargo>0,"No sea cargo");
                 left-=config.SkimmerLoad;
@@ -142,6 +150,13 @@ namespace Crossing
                         after.Delivered==prev.Delivered+amount/100 && after.AlloyFraction==amount%100 &&
                         after.AlloyFraction!=0 && after.HomeWorks.Rack==prev.HomeWorks.Rack,
                         "Sea control failed to pay at the berth");
+                    // Auto-return to a known shoal can continue. An
+                    // explicitly repeated claim still needs current sight.
+                    var stale=SeatPacket(d.View(seat));
+                    Require(paid.NodeId==node && !d.Apply(seat,new Directive(Maneuver.Gather,boat,node)) &&
+                        !d.Apply(seat,new Directive(Maneuver.Gather,boat,node,flags:OrderFlags.Append)) &&
+                        stale.SequenceEqual(SeatPacket(d.View(seat))),
+                        "A repeated order bypassed the current shoal survey or changed the prior job");
                     continue;
                 }
                 Require(after.Events.Count(e=>e.Tick==due && e.Target==boat && e.Lethal && (e.TX,e.TY)==impact)==1 &&

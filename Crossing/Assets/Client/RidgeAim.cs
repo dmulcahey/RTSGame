@@ -90,7 +90,7 @@ namespace Crossing
         // rotation changes only the angle, even on a pinned or invalid site.
         private bool AdjustAim(DuelView v,Vector2 pixel)
         {
-            if (!SiteAiming && !(PlacingBridge && v.Layout.FreePlacement) ||
+            if (!SiteAiming && !PlacingBridge ||
                 homePending || ridge==null) return false;
             if (keys.Down(RidgeKey.Coordinates))
             {
@@ -179,7 +179,7 @@ namespace Crossing
             if (ConfirmPoint)
             {
                 bool span=PlacingBridge;
-                var bank=span ? v.Layout.BridgeShores[0] : default;
+                var bank=span ? v.Layout.BridgeBand(crossing) : default;
                 if (!ParsePosition(coordinateText,!span && CanTurn,out int x,out int y,out int heading) ||
                     (span ? x<bank.Min || y<bank.Min || x>bank.Max || y>bank.Max :
                         !DirectiveCodec.Point(x,y) || !v.Layout.Contains(x,y)))
@@ -202,9 +202,9 @@ namespace Crossing
         private RidgeSite? PreviewLot(DuelView v,int x,int y,int heading)
         {
             if (PlacingCampus) return WorksGhost(v,x,y,heading).Footprint(v.Seat,v.Own);
-            if (!positioningOperation) return RidgeSiting.Site(v.Layout,0,v.Seat,placement??Hull.Base,x,y,heading,bank:v.BankOf(v.Seat));
+            if (!positioningOperation) return RidgeSiting.Site(v.Layout,0,v.Seat,placement??Hull.Base,x,y,heading);
             if (SiteOperator(v) is Contact owner && OperationSiteKind(owner,operationSite) is Hull kind)
-                return new RidgeSite(operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale,bank:v.BankOf(v.Seat));
+                return new RidgeSite(operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale);
             return null;
         }
 
@@ -262,11 +262,11 @@ namespace Crossing
                 CanTurn ? "X and Y in mm, optional heading in degrees" : "X and Y in mm";
             ui.Fit(new Rect(left+16,y0+11,472,29),title,18,White,true);
             ui.Fit(new Rect(left+16,y0+42,472,30),coordinateText+"_",19,Mint,true);
-            var bank=PlacingBridge ? v.Layout.BridgeShores[0] : default;
+            var bank=PlacingBridge ? v.Layout.BridgeBand(crossing) : default;
             string help=PlacingBridge ? $"Enter two bank Y values in {bank.Min}–{bank.Max} mm." :
                 CanTurn ? "Check map bounds and heading 0–359.9°." : "Enter X and Y inside the map.";
             ui.Fit(new Rect(left+16,y0+76,472,30),coordinateError ? help :
-                PlacingBridge ? $"Lower river   {bank.Min}–{bank.Max} mm. Separate with a comma." : "X increases east, Y south. Separate values with a comma.",15,coordinateError ? Coral : Quiet);
+                PlacingBridge ? $"Survey reach   {bank.Min}–{bank.Max} mm. Separate with a comma." : "X increases east, Y south. Separate values with a comma.",15,coordinateError ? Coral : Quiet);
             ui.Fit(new Rect(left+16,y0+112,472,28),"Enter pins the preview   ·   Esc returns without changing it",16,White);
         }
     }

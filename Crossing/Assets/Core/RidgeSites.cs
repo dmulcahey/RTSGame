@@ -10,11 +10,6 @@ namespace Crossing
     public readonly struct RidgeSite
     {
         public readonly int Id, Seat, X, Y, HalfX, HalfY, LocalHalfX, LocalHalfY, Heading;
-        // Collision-only shapes need no frontage. Surveys with more than
-        // the paired seats supply the owner's declared bank for navigation.
-        private readonly int bank;
-        public int Bank => (uint)bank<RidgeMap.Banks ? bank :
-            throw new InvalidOperationException("A site frontage requires its owner's bank.");
         private readonly RidgeScaleSnapshot? scale;
         public RidgeScaleSnapshot Scale => scale ?? RidgeScale.Default;
         private readonly double cosine, sine;
@@ -28,19 +23,17 @@ namespace Crossing
         public const int MaxRetainingDepth=1500;
         private const int RetainingRunPerRise=10;
 
-        public RidgeSite(Contact c,int? bank=null)
-            : this(c.Id,c.Seat,c.Kind,c.X,c.Y,c.Heading,c.Scale,bank) { }
+        public RidgeSite(Contact c)
+            : this(c.Id,c.Seat,c.Kind,c.X,c.Y,c.Heading,c.Scale) { }
         public RidgeSite(int id,int seat,Hull kind,int x,int y,int heading=0,
-            RidgeScaleSnapshot? scale=null,int? bank=null)
+            RidgeScaleSnapshot? scale=null)
         {
             var size=(scale??RidgeScale.Default).Site(kind);
-            this=new RidgeSite(id,seat,kind,x,y,size.HalfX,size.HalfY,heading,scale,bank);
+            this=new RidgeSite(id,seat,kind,x,y,size.HalfX,size.HalfY,heading,scale);
         }
         public RidgeSite(int id,int seat,Hull kind,int x,int y,int halfX,int halfY,int heading=0,
-            RidgeScaleSnapshot? scale=null,int? bank=null)
+            RidgeScaleSnapshot? scale=null)
         {
-            if(bank.HasValue && (uint)bank.Value>=RidgeMap.Banks) throw new ArgumentOutOfRangeException(nameof(bank));
-            this.bank=bank ?? ((uint)seat<RidgeCapacity.PairedSeats ? seat : -1);
             this.scale=scale;
             Id=id; Seat=seat; Kind=kind; X=x; Y=y; Heading=heading;
             LocalHalfX=halfX; LocalHalfY=halfY;
@@ -65,7 +58,7 @@ namespace Crossing
         // Cosmetic fits share surveyed foundations. A detached snapshot
         // must still agree on physical dimensions and actual storage caps.
         public bool SameOccupancy(in RidgeSite other) =>
-            Id==other.Id && Seat==other.Seat && bank==other.bank && Kind==other.Kind && X==other.X && Y==other.Y &&
+            Id==other.Id && Seat==other.Seat && Kind==other.Kind && X==other.X && Y==other.Y &&
             LocalHalfX==other.LocalHalfX && LocalHalfY==other.LocalHalfY && HalfX==other.HalfX && HalfY==other.HalfY &&
             cosine==other.cosine && sine==other.sine &&
             Heading==other.Heading && (Scale==other.Scale ||
@@ -410,7 +403,6 @@ namespace Crossing
 
         // Four centre stands, then two further stands on each face. Keep
         // every one within repair distance, even on a narrow watch post.
-        internal int Forward => Bank==0 ? 1 : -1;
         private (int X,int Y) Stand(int index,bool build,int clearance)
         {
             if ((uint)index>=Faces) throw new ArgumentOutOfRangeException(nameof(index));
@@ -418,7 +410,7 @@ namespace Crossing
             int shift=index<4 ? 0 : index<8 ? 1 : -1;
             int direction=(side&1)==0 ? 1 : -1;
             if ((side<2)!=build)
-                return ToWorld(Forward*direction*(LocalHalfX+clearance),shift*Math.Min(StandPitch,LocalHalfY));
+                return ToWorld(direction*(LocalHalfX+clearance),shift*Math.Min(StandPitch,LocalHalfY));
             int south=build && Kind==Hull.Depot ? 1 : -1;
             return ToWorld(shift*Math.Min(StandPitch,LocalHalfX),south*direction*(LocalHalfY+clearance));
         }
@@ -427,7 +419,7 @@ namespace Crossing
         public (int X,int Y) Exit(int index) => Stand(index,false,ServiceOffset);
         public (int X,int Y) ExitAt(int index,int clearance) => Stand(index,false,clearance);
         public (int X,int Y) Delivery(int slot,bool north) =>
-            ToWorld(RidgeMap.Lane(Bank,slot,north),(north ? -1 : 1)*(LocalHalfY+ServiceOffset));
+            ToWorld(RidgeMap.Lane(slot,north),(north ? -1 : 1)*(LocalHalfY+ServiceOffset));
 
         // Keep the original choices first. A partially obstructed frontage
         // can also have a usable interval between or beyond those samples.
@@ -456,8 +448,8 @@ namespace Crossing
             int shift=((slot+1)/2)*(slot%2==0 ? -pitch : pitch);
             int distance=ServiceOffset+2*pitch+rank*pitch;
             int direction=index%2==0 ? 1 : -1;
-            return index%4<2 ? ToWorld(Forward*direction*(LocalHalfX+distance),shift)
-                : ToWorld(Forward*shift,direction*(LocalHalfY+distance));
+            return index%4<2 ? ToWorld(direction*(LocalHalfX+distance),shift)
+                : ToWorld(shift,direction*(LocalHalfY+distance));
         }
     }
 
@@ -638,17 +630,16 @@ namespace Crossing
                 hx<=0 || hy<=0 || hx>Margin || hy>(Bottom-Top)/2 ||
                 x<OriginX-Margin+hx || x>OriginX+Margin-hx || y<Top+hy || y>Bottom-hy) return false;
             if (!DryBearing(candidate)) return false;
-            if (FreePlacement && BridgeOverlap(candidate)) return false;
             if (!SiteObstaclesClear(candidate)) return false;
             return candidate.Foundation(this).Supported;
         }
 
         private bool DryBearing(in RidgeSite candidate)
         {
-            // The fixed wake ends where the relief mesh takes over. From
-            // there the water follows its surveyed bed, including islands.
-            // Steel beyond the wake is tested by its actual deck geometry.
-            if (candidate.OverlapsBox(OriginX-ThirdHalf,MainY-DrainageStart,OriginX+ThirdHalf,Bottom)) return false;
+            // The surveyed outlet can be absent. Inland bearing and
+            // shore contacts still use the actual relief and coastline.
+            if (SouthOutletHalf>0 && candidate.OverlapsBox(OriginX-SouthOutletHalf,
+                MainY-DrainageStart,OriginX+SouthOutletHalf,Bottom)) return false;
             if (candidate.Y-candidate.HalfY<=Coast.Bottom && Coast.OverlapsWater(candidate)) return false;
             return true;
         }
@@ -672,9 +663,9 @@ namespace Crossing
             // Only the exact surveyed anchor plates and civic wings may
             // displace roots. The folded vehicle still needs clear travel.
             bool mobile=RidgeStats.Mobile(candidate.Kind);
-            if(!mobile)
-                foreach(ref readonly var span in TidalSpans)
-                    if(candidate.OverlapsBox(span.Left,span.Top,span.Right,span.Bottom)) return false;
+            // A diagonal deck's bounding rectangle can include dry lots.
+            // Placement tests the oriented steel, including surviving ramps.
+            if(!mobile && BridgeOverlap(candidate)) return false;
             if((mobile || candidate.Id<0) && !TimberClear(candidate) &&
                 (mobile || !Survey.access.CanExpand(candidate))) return false;
             if((mobile || candidate.Kind==Hull.Dock) && Survey.tidal is { } water)
@@ -696,7 +687,7 @@ namespace Crossing
                         var hull=leg.X==leg.TX && leg.Y==leg.TY ? candidate :
                             RidgeConvoy.SweepBody(candidate.Kind,0,0,0,0,candidate.Heading,Scale);
                         if(TidalSpans.IsEmpty || !DryTidalPassage(leg.X,leg.Y,leg.TX,leg.TY,
-                            hull.HalfX,hull.HalfY)) return false;
+                            hull.LocalHalfX,hull.LocalHalfY,heading:hull.Heading)) return false;
                     }
                     break;
                 }

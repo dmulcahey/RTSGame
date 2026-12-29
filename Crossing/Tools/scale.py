@@ -94,11 +94,11 @@ def decode(data):
     require(integer(cap["version"], 1, 1) and integer(cap["mobile"], 1, 65535)
             and integer(cap["initialMobile"], 1, cap["mobile"])
             and integer(cap["observerFloor"], 1, 65535)
-            and integer(cap["sites"], 1, 255), "Unsupported simulation profile.")
+            and integer(cap["sites"], 1, 65535), "Unsupported simulation profile.")
     for group, names in CAPACITY_GROUPS.items():
         limits = cap[group]
         fields(limits, *names)
-        require(all(integer(limits[k], 1, 65535 if k in ("mobile", "orders", "apertures") else 255)
+        require(all(integer(limits[k], 1, 65535 if k in ("mobile", "sites", "orders", "apertures") else 255)
                     for k in names),
                 "Unsupported " + group + " limits.")
         if "mobile" in names:
@@ -490,12 +490,14 @@ def trial_rosters(maximum, bounds, shares=None):
 
 
 def trial_mobile(cap, bounds):
-    # RidgeCapacity.MobilePerSeat admits the same policy on every seat and
-    # reserves every participant's site allowance from the paired contact pool.
-    paired, sites = bounds["players"], cap["sites"]
+    # Staged openings keep the standard site policy. Count it once per seat.
+    # A lower mobile budget must still cover all walkers, even if unused
+    # site storage leaves extra room in the contact reader.
+    paired, sites = bounds["players"], bounds["initialSites"]
     trials = trial_rosters(cap["integratedTrial"], bounds, cap.get("combinedShares"))
+    walkers = max(t["participants"] * t["capacity"] for t in trials)
     contacts = max(t["participants"] * (t["capacity"] + sites) for t in trials)
-    return (contacts + paired - 1) // paired - sites
+    return max((walkers + paired - 1) // paired, (contacts + paired - 1) // paired - cap["sites"])
 
 
 def inspect_capacity(root, cap):

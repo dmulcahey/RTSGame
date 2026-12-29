@@ -77,12 +77,12 @@ namespace Crossing
                     {
                         var p=board.PickupAt(node,slot);
                         return walls.Skip(1).All(site=>!Duel.BlocksFoundation(site,start.Own,Hull.Worker,p.X,p.Y,0)) &&
-                            ground.InHomeland(seat,start.HomePad,p.X,p.Y) && !ground.Blocked(p.X,p.Y);
+                            ground.InHomeland(start.HomePad,p.X,p.Y) && !ground.Blocked(p.X,p.Y);
                     }
                     int free=Enumerable.Range(0,SlotCount).OrderBy(i=>Math.Abs(i-SlotCount/2)).Where(FreePickup).DefaultIfEmpty(-1).First();
                     if(free<0) continue;
                     points[4]=board.PickupAt(node,free);
-                    if(points.Any(q=>!ground.InHomeland(seat,start.HomePad,q.X,q.Y) || ground.Blocked(q.X,q.Y)) ||
+                    if(points.Any(q=>!ground.InHomeland(start.HomePad,q.X,q.Y) || ground.Blocked(q.X,q.Y)) ||
                         !RidgeConvoy.Clear(ground,Hull.Worker,exit.X,exit.Y,px,py-17000) ||
                         !RidgeConvoy.Clear(ground,Hull.Lead,px-10000,py-18300,px-12500,py-18300) ||
                         !RidgeHomestead.Survey(start,px,py).Allowed) continue;

@@ -138,8 +138,8 @@ namespace Crossing
                 var row = game.Participants[seat];
                 var start = game.Deployment![seat];
                 return new {
-                    row.Id, row.Team, row.Bank, faction = row.Faction.ToString(), controller = row.Controller.ToString(),
-                    row.Neutral, row.Sight, row.Control, start.Basin, start.X, start.Y, start.Heading
+                    row.Id, row.Team, faction = row.Faction.ToString(), controller = row.Controller.ToString(),
+                    row.Neutral, row.Sight, row.Control, start.Pad, start.X, start.Y, start.Heading
                 };
             }).ToArray();
             return new {

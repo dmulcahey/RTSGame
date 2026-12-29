@@ -517,15 +517,11 @@ namespace Crossing
             {
                 Key=key;
                 count = head = 0;
-                float facing = view.BankOf(unit.Seat) == 0 ? 90 : -90;
+                float facing = unit.FaceX!=0 || unit.FaceY!=0 ?
+                    Mathf.Atan2(unit.FaceX,-unit.FaceY) * Mathf.Rad2Deg : unit.Heading * .1f;
                 if (guardBearing.HasValue) facing=guardBearing.Value*.1f;
                 else if (RidgeDesigns.Added(unit.Kind) || !RidgeStats.Mobile(unit.Kind))
                     facing = unit.Heading * .1f;
-                // A seek has no previous sample. CommitTravel publishes the
-                // last actual step, even when the march bends away from its goal.
-                else if (view.Tick>0 && Walker(unit) && view.Reports(unit) && unit.State==Work.Move &&
-                    (unit.FaceX!=0 || unit.FaceY!=0))
-                    facing = Mathf.Atan2(unit.FaceX,-unit.FaceY) * Mathf.Rad2Deg;
                 if (RidgeFleetView.Afloat(unit.Kind))
                 {
                     point = RidgeFleetView.Centre(view.Layout,unit);
@@ -838,10 +834,21 @@ namespace Crossing
         internal (int Live,int Reserved,int Indexed) Storage => (count,rows.Length,slots.Count);
 #endif
 
-        private void Reserve(int needed)
+        // Contacts and disclosed riders share the same pose and history
+        // columns. Refuse an oversized publication before growing or writing
+        // a prefix of it. The normal reserve doubles only up to that bound.
+        internal static int StorageRows(int current,int contacts,int residents)
         {
-            if(needed<=rows.Length) return;
-            int size=Math.Min(Capacity,Math.Max(needed,checked(rows.Length*2)));
+            if((uint)current>Capacity || (uint)contacts>Capacity || (uint)residents>Capacity-contacts)
+                throw new InvalidOperationException("Motion roster exceeds the installed contact limit.");
+            int needed=contacts+residents;
+            return needed<=current ? current : Math.Min(Capacity,Math.Max(needed,checked(current*2)));
+        }
+
+        private void Reserve(int contacts,int residents)
+        {
+            int size=StorageRows(rows.Length,contacts,residents);
+            if(size==rows.Length) return;
             Array.Resize(ref observations,checked(size*Track.History));
             Array.Resize(ref order,size);
             Array.Resize(ref rows,size);
@@ -921,11 +928,11 @@ namespace Crossing
 
         private void Observe(DuelView view,ValleyScene valley)
         {
+            Reserve(view.Contacts.Length,view.Residents.Length);
             ClearGroups();
             Array.Clear(leads,0,leads.Length);
             if(leads.Length!=view.SeatCount) leads=new int[view.SeatCount];
             bool continuous=latest!=null && view.Tick-latest.Tick<=Track.History;
-            Reserve(checked(view.Contacts.Length+view.Residents.Length));
             int prior=count,rank=0,victim=-1;
             foreach (var unit in view.Contacts)
             {

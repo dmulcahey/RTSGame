@@ -193,6 +193,83 @@ namespace Crossing
             throw new InvalidOperationException("mutable wire publication");
         }
 
+        // Link owns the sparse table. Derive the expected mask and byte
+        // order here without using either codec or the production predicate.
+        // Exercise both raw and negotiated readers before any new grant.
+        internal static void DepositProjection()
+        {
+            var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
+            var source=game.View(0);
+            int count=source.Layout.SiteTotal,home=RidgeLayout.HomeNode(source.HomePad);
+            var slots=Enumerable.Range(0,count).ToArray();
+            var known=slots.Where(i=>i==home || source.Observed(i) || source.SurveyTicks[i]>=0).ToArray();
+            int hidden=slots.First(i=>!known.Contains(i));
+            int width=sizeof(ulong)*((count+63)/64);
+            byte[] mask=new byte[width];
+            foreach(int id in known) mask[id/8]|=(byte)(1<<(id%8));
+            using var section=new MemoryStream();
+            using(var writer=new BinaryWriter(section,System.Text.Encoding.UTF8,true))
+            {
+                writer.Write(mask);
+                foreach(int id in known)
+                {
+                    var p=source.Layout.Site(id);
+                    writer.Write(id); writer.Write(p.X); writer.Write(p.Y);
+                }
+            }
+            var expected=section.ToArray();
+            using var feed=new Feed();
+            var first=feed.Encode(source);
+            int start=first.Raw.AsSpan().IndexOf(expected);
+            Require(start>0 && start==first.Raw.AsSpan().LastIndexOf(expected),"missing or ambiguous deposit table");
+            var omit=first.Raw.ToArray();
+            omit[start+home/8]^=(byte)(1<<(home%8));
+            feed.Reject(omit,"missing home grant");
+            var widen=first.Raw.ToArray();
+            widen[start+hidden/8]|=(byte)(1<<(hidden%8));
+            feed.Reject(widen,"blind deposit grant");
+            feed.Reject(first.Raw[..start].Concat(first.Raw[(start+width)..]).ToArray(),"omitted deposit mask");
+            feed.Reject(Set(first.Raw,start+width,hidden),"foreign deposit row");
+            feed.Reject(Set(first.Raw,start+width+sizeof(int),int.MaxValue),"out-of-survey deposit");
+            var held=feed.Deliver(first);
+            Require(source.Layout.SameDeposits(held.Layout) && !held.Layout.HasPrivateDeposits &&
+                !held.Layout.Survey.HasPrivateDeposits && slots.All(i=>known.Contains(i)==held.Layout.TrySite(i,out _)),
+                "wire carried a different seat or a hidden position");
+            var second=feed.Encode(source);
+            int x=start+width+sizeof(int);
+            feed.Reject(Set(second.Raw,x,BitConverter.ToInt32(second.Raw,x)+1),"changed deposit on the same survey");
+            Require(feed.Deliver(second).Layout.SameDeposits(held.Layout) && !held.Layout.TrySite(hidden,out _),
+                "rejected map corrupted the held reader or delta base");
+            var shortView=source.WithEvents(source.Events);
+            shortView.Layout=source.Layout.WithDisclosedDeposits(source.Layout.DisclosedDeposits.With(home,false));
+            try
+            {
+                using var writer=new BinaryWriter(Stream.Null);
+                DuelWire.WriteView(writer,shortView);
+                throw new InvalidOperationException("sender accepted an incomplete grant");
+            }
+            catch(InvalidDataException) { }
+            var recording=game.Recording!.Capture();
+            MatchIssue Capture(DuelView view)=>new MatchIssue(view,source.Seat,Array.Empty<int>(),0,
+                IssueTest.None,recording.InputCount);
+            var issue=Capture(held);
+            issue.Bind(recording,"private");
+            Require(issue.contacts.All(c=>held.ReportedContact(c.id)!=null),
+                "issue restored a private contact");
+            var different=source.WithEvents(source.Events);
+            different.Remaining=source.Remaining.ToArray();
+            var range=Duel.DepositRange(source.Layout,source.Config,home,source.SeatCount);
+            different.Remaining[home]=source.Remaining[home]==range.Max ? range.Max-1 : range.Max;
+            Require(different.Remaining[home]>=range.Min,"need distinct lawful founding amounts");
+            try
+            {
+                Capture(different).Bind(recording,"stale");
+                throw new InvalidOperationException("capture accepted different observed stock on the same public map");
+            }
+            catch(InvalidDataException) { }
+            Console.WriteLine("PASS seat deposits, sparse identity, omission, widening, mutation and retained reader");
+        }
+
         private static void Production()
         {
             int duration=RidgeConfig.IndexOf("Worker.ticks");
@@ -382,6 +459,7 @@ namespace Crossing
         internal static void Run()
         {
             NetworkChecks.ReportCodecChecks();
+            DepositProjection();
             DelayedBudget();
             Production();
             QueuedMarch();

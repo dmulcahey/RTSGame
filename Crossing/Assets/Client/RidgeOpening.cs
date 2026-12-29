@@ -81,14 +81,18 @@ namespace Crossing
         {
             int home=RidgeLayout.HomeNode(v.HomePad);
             if (RidgeStanding.SupplyReason(v,home).Length==0) return home;
-            int bank=v.BankOf(v.Seat);
+            int nearest=-1;
+            long distance=long.MaxValue;
+            if(!v.Layout.TrySite(home,out var origin)) return -1;
             for (int i=0;i<v.Layout.DrySites;i++)
             {
                 if (RidgeStanding.SupplyReason(v,i).Length!=0) continue;
-                var site=v.Layout.Site(i);
-                if (site.Seat==bank && !RidgeLayout.IsRare(site.Type)) return i;
+                if(!v.Layout.TrySite(i,out var site) || RidgeLayout.IsRare(site.Type)) continue;
+                long dx=site.X-origin.X,dy=site.Y-origin.Y;
+                long d=dx*dx+dy*dy;
+                if(d<distance) { distance=d; nearest=i; }
             }
-            return -1;
+            return nearest;
         }
 
         // Both selections use the same recipient, expiry and seek boundary.
@@ -537,7 +541,7 @@ namespace Crossing
         {
             if (focus==FirstFocus.Works)
             {
-                var site=v.HomeWorks.Point(v.Layout,v.BankOf(v.Seat));
+                var site=v.HomeWorks.Point(v.Layout,v.Seat);
                 ridge!.CameraPath.SurveyFocus(site.X,site.Y,true);
                 ToggleCampus();
             }
@@ -545,8 +549,8 @@ namespace Crossing
             {
                 // Finding a deposit is camera navigation. Only the explicit
                 // Idle and crew controls can expand the player's selection.
-                var node=v.Layout.Site(id);
-                ridge!.CameraPath.SurveyFocus(node.X,node.Y);
+                if(RidgeSelection.KnownPosition(v,id,out var node))
+                    ridge!.CameraPath.SurveyFocus(node.X,node.Y);
             }
             else if (focus==FirstFocus.Resume || focus==FirstFocus.Build)
             {

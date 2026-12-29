@@ -297,7 +297,18 @@ namespace Crossing.Editor
 #endif
         public void SmoothedChannelAndDivideRetainNativeLayout()
         {
-            var bed = RiverBanks.Bottom(RidgeMap.Generate(68231));
+            // This layout control needs an actual channel. A dry sill owns
+            // no lower bed, so an empty mesh could not prove stream parity.
+            var survey=RidgeMap.Generate(116658273,true,RidgeConfig.Standard.CoverCount);
+            var bed=RiverBanks.Bottom(survey);
+            Check(survey.SouthOutletHalf>0 && bed.HasFaces,"No open lower channel for the layout control.");
+            // Keep a real counterexample beside the live stream. A stale
+            // fixed gorge, bottom or inlet current must fail independently.
+            var closed=RidgeMap.Generate(11,false,RidgeConfig.Standard.CoverCount);
+            Check(closed.NorthOutletHalf==0 && closed.SouthOutletHalf==0 && closed.SoundSpine==0,
+                $"{closed.Code} is no longer a two-sill control.");
+            CheckMouth(closed);
+            CheckFixedChannel(closed);
             var ridge = ValleyTerrain.Aprons(true);
             foreach (bool jobs in new[] { false, true })
             {
@@ -462,7 +473,7 @@ namespace Crossing.Editor
         public static void FailedMeshTransfersRetireNativeOwners()
         {
             InlandPageTransfers();
-            static void Verify(Func<Mesh> create, bool sea = false, float? join = null)
+            static void Verify(Func<Mesh> create, bool sea = false, RidgeMap? channel = null)
             {
                 var live = create();
                 Mesh? failed = null, unexpected = null;
@@ -485,10 +496,11 @@ namespace Crossing.Editor
                     Check(sea == !ReferenceEquals(child,null) && child == null,
                         "Failed transfer must retire only its own sea object");
                     Check(live != null && live.vertexCount > 0, "A failed rebuild destroyed the previous mesh");
-                    if(join.HasValue)
-                        Check(live!=null && Mathf.Abs(live.bounds.min.z-join.Value)<.001f &&
-                            live.bounds.max.z>RidgeMap.DrainageStart*.001f,
-                            "The surveyed channel must start at the last fixed wave and continue inland.");
+                    if(channel!=null)
+                        Check(live!=null && live.bounds.max.z>RiverBanks.SurveyJoin &&
+                            (channel.SouthOutletHalf==0 ? live.bounds.min.z>RidgeMap.WakeEnd :
+                                Mathf.Abs(live.bounds.min.z-RidgeMap.WakeEnd)<.001f),
+                            $"{channel.Code} surveyed water missed its southern boundary.");
                     if(sea)
                         Check(live!=null && !live.isReadable && live.GetVertexAttributeDimension(VertexAttribute.Position)==3 &&
                             live.GetVertexAttributeDimension(VertexAttribute.TexCoord0)==4 &&
@@ -509,23 +521,9 @@ namespace Crossing.Editor
             var floor = TidalFloor(Vector3.zero);
             Verify(() => floor.Bake("Transfer control",true));
             var map = RidgeMap.Generate(68231,false);
-            // Use actual mesh boundaries. Moving the survey in front of a
-            // fixed page used to allocate a negative-length channel.
-            float seam=RiverBanks.Outlet;
-            var fixedWater=new RiverMirror.Footprint();
-            foreach(var mesh in RiverBanks.FixedSurfaces(true,fixedWater))
-            {
-                try
-                {
-                    var bounds=mesh.bounds;
-                    Check(Mathf.Abs(bounds.min.z-seam)<.001f && bounds.max.z>seam,
-                        "Overlapping or detached fixed channel page.");
-                    seam=bounds.max.z;
-                }
-                finally { Object.DestroyImmediate(mesh); }
-            }
-            Check(seam<RidgeMap.DrainageStart*.001f,"No space to resolve the tributary lip.");
-            Verify(() => RiverBanks.UpperSurface(map),join:seam);
+            CheckFixedChannel(map);
+            bool south=map.SouthOutletHalf>0;
+            Verify(() => RiverBanks.UpperSurface(map),channel:map);
             var chart = new ValleySea.Chart(map,map.Coast!);
             // No surface sampling is needed for an ownership test. Run it
             // even in an empty batch-mode project with the null device.
@@ -569,21 +567,30 @@ namespace Crossing.Editor
                         "Tidal sheet fell short or crossed the drainage boundary.");
                     int x=side*Mathf.RoundToInt(reach*1000);
                     var inlet=RiverBanks.MouthSample(map,x);
-                    var open=ValleySea.EstuaryFlow(x,RidgeCoast.Slope/2,inlet,6,.2f);
+                    var open=ValleySea.EstuaryFlow(map.NorthOutletHalf,x,RidgeCoast.Slope/2,inlet,6,.2f);
                     Check(Mathf.Abs(open.x-6)<.001f && Mathf.Abs(open.z+.2f)<.001f,
                         "The narrow river profile changed the open tidal bay.");
                 }
+                // Without a lower river the two tidal wings meet on the
+                // centreline. An open outlet reserves it for the wake.
                 Check(Surface(0,rear) && Surface(0,RiverBanks.Outlet-1) &&
-                      !Surface(0,RiverBanks.Outlet+12) && !Surface(0,tide),
-                    "Tide must meet the river only at its outlet.");
-                Check(ValleyTerrain.SouthernSound(map,0,rear,0)<ValleyFall.Water-3 &&
-                      ValleyTerrain.SouthernSound(map,0,RiverBanks.Outlet,0)==0,
-                    "The channel behind the last wake must descend through the divide.");
-                int join=map.MainY-RidgeMap.DrainageStart;
-                var cut=ValleyTerrain.PreparedShore(map,(map.ShelfTop,join-1));
-                var occupied=ValleyTerrain.PreparedShore(map,(join+1000,join+2000));
-                Check(cut.Min>cut.Max && occupied.Min==join+1000 && occupied.Max==join+2000,
-                    "Paint bearings on prepared ground only. A drainage permit is not a physical landing.");
+                      Surface(0,RiverBanks.Outlet+12)!=south && Surface(0,tide)!=south &&
+                      !Surface(0,inner+12),"Tidal sheet ignored the surveyed southern outlet.");
+                if(south)
+                    Check(ValleyTerrain.SouthernSound(map,0,rear,0)<ValleyFall.Water-3 &&
+                          ValleyTerrain.SouthernSound(map,0,RiverBanks.Outlet,0)==0,
+                        "The channel behind the last wake must descend through the divide.");
+                // Public works have two reported approaches. A field site
+                // cannot leave paint on the public survey, even at a legal end.
+                Check(map.PublicCount>=0 && map.PublicCount<=map.SpanCount,
+                    $"{map.Code} public approaches escaped the surveyed deck range.");
+                for(int slot=-1;slot<=map.SpanCount;slot++)
+                for(int end=-1;end<=2;end++)
+                {
+                    bool publicEnd=slot>=0 && slot<map.PublicCount && (end==0 || end==1);
+                    Check(ValleyTerrain.PublicBearing(map,slot,end)==publicEnd,
+                        $"{map.Code} public bearing disagrees at span {slot}, end {end}.");
+                }
                 Check(parent.transform.childCount == 1 && water != null, "Sea transfer changed the caller's owners");
             }
             finally
@@ -591,6 +598,30 @@ namespace Crossing.Editor
                 Object.DestroyImmediate(parent);
                 Object.DestroyImmediate(water);
             }
+        }
+
+        private static void CheckFixedChannel(RidgeMap map)
+        {
+            // Use actual mesh boundaries. Moving the survey in front of a
+            // fixed page used to allocate a negative-length channel.
+            float seam=RiverBanks.Outlet;
+            var fixedWater=new RiverMirror.Footprint();
+            foreach(var mesh in RiverBanks.FixedSurfaces(map,fixedWater))
+            {
+                try
+                {
+                    var bounds=mesh.bounds;
+                    Check(map.SouthOutletHalf>0 && Mathf.Abs(bounds.min.z-seam)<.001f && bounds.max.z>seam,
+                        "Overlapping or detached fixed channel page.");
+                    seam=bounds.max.z;
+                }
+                finally { Object.DestroyImmediate(mesh); }
+            }
+            bool south=map.SouthOutletHalf>0;
+            Check(Mathf.Abs(seam-(south ? RidgeMap.WakeEnd : RiverBanks.Outlet))<.001f &&
+                seam<RiverBanks.SurveyJoin,"Fixed water missed its last legal row.");
+            if(!south)
+                Check(RiverBanks.Bottom(map).VertexCount==0,"A closed southern sill retained a river bed.");
         }
 
         // The null device can verify ownership before transfer without rendering.
@@ -903,29 +934,80 @@ namespace Crossing.Editor
             finally { foreach(var mesh in owned) Object.DestroyImmediate(mesh); }
         }
 
-        // Select an actual production berth with the needed public
-        // geometry, then check it independently in each reader.
-        internal static ShoreSite Berth(RidgeMap map,int seat,int bearing,Func<ShoreSite,bool>? accept=null)
+        // Use the same candidate fronts as a shore crew, including cut
+        // banks. A fixed bearing is a separate control from finding a drive
+        // on the actual shore. Never rotate a requested installation.
+        internal static ShoreSite Berth(RidgeMap map,int? seat,int? bearing,Func<ShoreSite,bool>? accept=null)
         {
             var sea=map.Coast;
-            bool Try(ShoreSite p,out ShoreSite installed) =>
-                sea.TryDock(p.X,p.Y,out installed,heading:bearing) && sea.TryDock(p.X,p.Y,out _) &&
-                (accept==null || accept(installed));
-            foreach(var edge in sea.Shores)
+            var lots=map.FreePlacement ? map : map.WithSites(Array.Empty<RidgeSite>());
+            int candidates=0,aligned=0,supported=0,fitting=0;
+            // Use a single survey origin to rank candidate fronts. Neither
+            // coast implies a starting location or an occupied headquarters.
+            var home=map.Pad(map.Homelands[0]);
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
-                if(edge.Region!=seat) continue;
-                if(bearing==2700 ? edge.DX!=-1 : edge.DY!=-1) continue;
-                if(Try(edge.At(edge.Length/2),out var dock)) return dock;
-                for(int along=15001;along<edge.Length-15000;along+=1447)
-                    if(Try(edge.At(along),out var site)) return site;
+                if(seat.HasValue && seat.Value!=bank) continue;
+                foreach(var p in sea.Beaches(bank,home.X,home.Y,true))
+                {
+                    candidates++;
+                    int heading=bearing??p.Heading;
+                    if(!sea.TryDock(p.X,p.Y,out var site,heading:heading) ||
+                        site.Region!=bank || site.Heading!=heading) continue;
+                    aligned++;
+                    // The finished sill is fixed to the tide. Check the complete
+                    // dry plate independently of the lip and worker sample.
+                    var pier=site.Pier;
+                    var mid=site.At((-pier.DryLength-1)/2);
+                    var apron=new RidgeSite(0,bank,Hull.Dock,mid.X,mid.Y,pier.DockHalf,
+                        pier.DryLength/2,heading,map.Scale);
+                    if(apron.Grade(map).High>RidgeCoast.BankHeight) continue;
+                    supported++;
+                    if(!lots.Fits(RidgeSiting.Site(lots,21,bank,Hull.Dock,site.X,site.Y,heading))) continue;
+                    fitting++;
+                    if(accept==null || accept(site)) return site;
+                }
             }
-            throw new InvalidOperationException($"Missing tidal test site {seat} at {bearing} on {map.Code}.");
+            throw new InvalidOperationException($"Missing tidal test site {seat?.ToString()??"either bank"} at {bearing?.ToString()??"survey heading"} on {map.Code}. "+
+                $"Survey candidates={candidates} aligned={aligned} sill={supported} fitted={fitting} accepted=0.");
+        }
+
+        // A bank-normal snap need not face a grove. Slide within one
+        // frontage on an actual supported shelf, then exercise the player's
+        // one-degree controls within one coarse (15 degree) turn.
+        internal static ShoreSite CurvedService(RidgeMap map,int seat)
+        {
+            var coast=map.Coast;
+            var home=map.Pad(map.Homelands[0]);
+            foreach(var anchor in coast.Beaches(seat,home.X,home.Y,true))
+            {
+                if(!map.Fits(RidgeSiting.Site(map,21,seat,Hull.Dock,anchor.X,anchor.Y,anchor.Heading))) continue;
+                for(int d=-coast.DockFrontHalf;d<=coast.DockFrontHalf;d+=RidgeMap.ReliefPitch/4)
+                {
+                    var point=anchor.At(0,d);
+                    if(!coast.TryDock(point.X,point.Y,out var lip,reach:RidgeMap.ReliefPitch/2)) continue;
+                    for(int turn=-150;turn<=150;turn+=10)
+                    {
+                        int heading=(lip.Heading+turn+3600)%3600;
+                        if(heading%900==0 || !coast.TryDock(lip.X,lip.Y,out var site,heading:heading) ||
+                            site.Region!=seat || !map.Fits(RidgeSiting.Site(map,21,seat,Hull.Dock,site.X,site.Y,heading))) continue;
+                        if(RidgeFootingCuts.TryService(map,site,out _,out float bend) &&
+                            Mathf.Abs(bend)*.5f>RidgeSettlements.DriveHalfWidth+2*RidgePlanting.WindMargin)
+                            return site;
+                    }
+                }
+            }
+            throw new InvalidOperationException($"No supported oblique service turn on {map.Code} bank {seat}.");
         }
 
         internal static (DuelView report,Contact unit,ShoreSite site) TidalFixture(
             int seat,int bearing,bool wide=false,bool deep=false,Func<RidgeMap,ShoreSite,bool>? accept=null)
         {
-            var chart=RidgeMap.Generate(68231,seat==1);
+            // These two current draws supply the west and east working
+            // shelves. Recheck the exact bearing after applying the actual
+            // scaled footprint. A successful pointer projection is insufficient.
+            Check(RidgeMap.TryRollBoard(seat==0 ? 68231 : -288792590,seat==0,
+                RidgeConfig.Standard.CoverCount,null,out var chart),"Missing tidal profile survey.");
             if(wide || deep)
             {
                 var dock=chart.Scale.For(Side.Custodians,Hull.Dock);
@@ -934,6 +1016,12 @@ namespace Crossing.Editor
             }
             var map=chart.WithSites(Array.Empty<RidgeSite>());
             var site=Berth(map,seat,bearing,p=>accept==null || accept(map,p));
+            return InstalledDock(map,site);
+        }
+
+        private static (DuelView report,Contact unit,ShoreSite site) InstalledDock(RidgeMap map,ShoreSite site)
+        {
+            int seat=site.Region;
             var unit=new Contact { Id=1,Kind=Hull.Dock,Health=1,Seat=seat,X=site.X,Y=site.Y,
                 Heading=site.Heading };
             var report=new DuelView { Seat=seat,Map=Arena.Ridge,Layout=map,Units=new[]{unit} }
@@ -1239,10 +1327,22 @@ namespace Crossing.Editor
         // lateral bank distance into wave height and absorption on both sides.
         private static void CheckMouth(RidgeMap map)
         {
-            const int half=RidgeCoast.MouthHalf;
+            int half=map.NorthOutletHalf;
             var columns=ValleySea.MouthColumns(map);
+            if(half==0)
+            {
+                // A former inlet sample cannot seed a closed coastal row.
+                var stale=new Vector3(9,1,1);
+                var tide=ValleySea.EstuaryFlow(half,0,0,stale,6,.2f);
+                Check(!map.Coast.Wet(RidgeLayout.OriginX,map.ShelfTop-1) &&
+                    columns.Length==1 && columns[0]==0 && RiverBanks.MouthSample(map,0)==Vector3.zero &&
+                    tide.x==6 && tide.z==-.2f,$"{map.Code} retained a closed northern inlet.");
+                return;
+            }
             Check(columns[0]==-half && columns[^1]==half && Array.IndexOf(columns,0)>=0,
                 "The surveyed inlet lost a lip or its centre.");
+            for(int x=-half;x<=half;x+=RidgeMap.ReliefPitch)
+                Check(Array.BinarySearch(columns,x)>=0,$"{map.Code} missing inlet station {x} mm.");
             void Sample(int offset)
             {
                 int x=RidgeLayout.OriginX+offset;
@@ -1251,8 +1351,8 @@ namespace Crossing.Editor
                 // A deliberately different offshore value must be ignored
                 // exactly on the shared row and taken unchanged beyond it.
                 float shoal=depth+1;
-                var tie=ValleySea.EstuaryFlow(offset,0,river,shoal,.2f);
-                var next=ValleySea.EstuaryFlow(offset,RidgeMap.ReliefPitch,river,shoal,.2f);
+                var tie=ValleySea.EstuaryFlow(half,offset,0,river,shoal,.2f);
+                var next=ValleySea.EstuaryFlow(half,offset,RidgeMap.ReliefPitch,river,shoal,.2f);
                 Check(Mathf.Abs(river.x-depth)<.0005f && tie==river && next.x==shoal,
                     $"{map.Code} inlet x={offset} mm bed={depth} river={river.x} sea={tie.x} next={next.x}");
             }
@@ -1262,7 +1362,7 @@ namespace Crossing.Editor
                 Sample(side*(half-1));
                 int beyond=side*(half+1);
                 var inlet=RiverBanks.MouthSample(map,beyond);
-                Check(ValleySea.EstuaryFlow(beyond,0,inlet,6,.2f).x==6,
+                Check(ValleySea.EstuaryFlow(half,beyond,0,inlet,6,.2f).x==6,
                     "River depth leaked past a surveyed lip.");
             }
         }
@@ -1270,62 +1370,87 @@ namespace Crossing.Editor
         // A replacement can have the exact same mouth and station. Check the
         // generation decision and intersect the production cliff at water level
         // independently of the chart and collapsing-deck splash predicate.
-        private static void CheckRiver(RidgeMap map,bool compact)
+        private static bool CheckRiver(RidgeMap map,bool compact)
         {
             var prior=RidgeMap.Generate(compact ? 68231 : 615,compact).WithSites(Array.Empty<RidgeSite>());
             Check(ValleyScene.RiverChanged(prior,map) && ValleyScene.RiverChanged(map,prior) &&
                 !ValleyScene.RiverChanged(map,map.WithSites(Array.Empty<RidgeSite>())),
                 $"{map.Code} river retirement did not follow the public survey");
-            // Rebuild the chart while an oblique deck is on the report.
-            // The old WithSites-only scrub exposes that deck on dry pixels.
-            const int slot=RidgeMap.MaxPassages-1,built=RidgeMap.OriginalPassages|1<<slot;
-            var near=Enumerable.Range(0,map.SpanCount).Select(map.SpanNearY).ToArray();
-            var far=(int[])near.Clone();
-            near[slot]=RidgeLayout.SouthY-156347;
-            far[slot]=near[slot]+10501;
+            // A disclosed private work must change support without changing
+            // the public chart. Choose a real, legal two-ended project.
             ulong cleared=1UL<<RidgeFeature.Grove(0,0);
-            var active=map.WithWorks(built,near,built,cleared,farSites:far);
-            var stale=active.WithSites(Array.Empty<RidgeSite>());
-            var neutral=DuelDesk.InsetGround(active);
-            bool exposed=false;
-            for(int dx=500-RidgeMap.ThirdHalf;dx<RidgeMap.ThirdHalf;dx+=1000)
+            var active=map.WithClearings(cleared);
+            bool worked=false;
+            for(int slot=map.PublicCount;slot<map.SpanCount && !worked;slot++)
             {
-                int x=RidgeLayout.OriginX+dx;
-                int y=1000*Mathf.FloorToInt((float)active.SpanYAt(slot,x)/1000)+500;
-                if(map.RiverWet(x,y) || !map.Blocked(x,y) || stale.Blocked(x,y)) continue;
-                Check(neutral.Blocked(x,y),$"{map.Code} private deck exposed at {x},{y}");
-                exposed=true;
+                var a=map.BridgeAnchor(slot,0);
+                var b=map.BridgeAnchor(slot,1);
+                foreach(int delta in new[]{0,1,-1,RidgeMap.ReliefPitch,-RidgeMap.ReliefPitch})
+                {
+                    if(a.Y==b.Y+delta || !map.CanBridge(slot,a.Y,b.Y+delta)) continue;
+                    var built=map.PublicMask.With(slot);
+                    var near=Enumerable.Range(0,map.SpanCount).Select(map.SpanNearY).ToArray();
+                    var far=Enumerable.Range(0,map.SpanCount).Select(map.SpanFarY).ToArray();
+                    far[slot]+=delta;
+                    var proposal=map.WithWorks(built,near,built,cleared,farSites:far);
+                    var stale=proposal.WithSites(Array.Empty<RidgeSite>());
+                    var chart=DuelDesk.InsetGround(proposal);
+                    for(int x=a.X;x<b.X;x+=RidgeMap.ReliefPitch/2)
+                    {
+                        int y=Mathf.RoundToInt((float)proposal.SpanYAt(slot,x));
+                        if(!map.RiverWet(x,y) || !stale.TidalSupport(x,y,out _) ||
+                            map.TidalSupport(x,y,out _)) continue;
+                        Check(!chart.TidalSupport(x,y,out _) &&
+                            chart.Blocked(x,y)==map.WithClearings(cleared).Blocked(x,y),
+                            $"{map.Code} private deck exposed at {x},{y}");
+                        worked=true;
+                        active=proposal;
+                        break;
+                    }
+                    if(worked) break;
+                }
             }
-            Check(exposed && neutral.ClearedMask==cleared && neutral.BuiltMask==map.BuiltMask &&
-                !ValleyScene.RiverChanged(active,neutral),$"{map.Code} missing private chart control");
-
-            // An oblique ray hits the wet face just inside either bank.
-            // The outer ray retains the zero plane.
-            float centre=((RidgeMap.OldNorth+RidgeMap.ShelfEntry)/2-map.Station)/1000f;
+            var neutral=DuelDesk.InsetGround(active);
+            Check(neutral.ClearedMask==cleared && neutral.BuiltMask==map.PublicMask &&
+                !ValleyScene.RiverChanged(active,neutral),$"{map.Code} private chart reset");
+            // A closed outlet leaves no phantom channel or landing. Where
+            // present, the live feeder runs up to the watershed handoff.
+            int join=RiverBanks.SurveyJoin;
+            float centre=(RidgeMap.WakeEnd+join)*.5f;
+            if(map.SouthOutletHalf==0)
+            {
+                Check(!RiverBanks.InChannel(map,new Vector3(0,ValleyFall.Water,centre)),
+                    $"{map.Code} closed outlet drew a feeder");
+                return worked;
+            }
             foreach(int side in new[]{-1,1})
             foreach(int delta in new[]{-1,1})
             {
-                float x=map.RiverAt(side,centre).Wet+side*delta*.01f;
+                float x=RiverBanks.Lip(side,centre,map)+side*delta*.01f;
                 var aim=new Vector3(x,ValleyFall.Water,centre);
-                var direction=new Vector3(0,-10,1);
+                var direction=new Vector3(0,-10,0);
                 var ray=new Ray(aim-direction*2,direction);
                 float Y(RidgeMap board)=>ValleyScene.RayPoint(ray,ValleyScene.GroundLimit(ray,board,
                     (board.MainY-board.ShelfTop)/1000f)).y;
-                Check(Mathf.Abs(Y(map)-(delta<0 ? ValleyFall.Water : 0))<.0001f,
-                    $"{map.Code} oblique feeder ray {side}/{delta}");
+                Check(RiverBanks.InChannel(map,aim)==(delta<0) &&
+                    (delta>0 || Mathf.Abs(Y(map)-ValleyFall.Water)<.0001f),
+                    $"{map.Code} feeder ray {side}/{delta}");
             }
-            // A low-to-high oblique pick over a legal landing keeps the
-            // former ground limit, even when the farther ray would hit the
-            // closed feeder. The nearer deck still owns the click.
-            foreach(int n in new[]{RidgeMap.OldNorth-RidgeMap.ReliefPitch,RidgeMap.ShelfEntry+RidgeMap.ReliefPitch})
+            // Crossing the lower plane farther inland cannot extend a ray
+            // through a dry landing. Compare a nearby oblique water hit.
+            var wet=new Vector3((RiverBanks.Lip(-1,centre,map)+RiverBanks.Lip(1,centre,map))*.5f,
+                ValleyFall.Water,centre);
+            foreach(int side in new[]{-1,1})
             {
-                float axis=(map.RiverAt(-1,centre).Wet+map.RiverAt(1,centre).Wet)*.5f;
-                var level=new Vector3(axis,0,(n-map.Station)/1000f);
-                var wet=new Vector3(axis,ValleyFall.Water,centre);
+                var level=new Vector3(side*RidgeMap.ReliefShoe*.001f,0,centre);
                 var ray=new Ray(level*2-wet,wet-level);
                 float limit=ValleyScene.GroundLimit(ray,map,(map.MainY-map.ShelfTop)/1000f);
                 Check(Mathf.Abs(ValleyScene.RayPoint(ray,limit).y)<.0001f,
-                    $"{map.Code} a feeder pick reached through a landing at {n}");
+                    $"{map.Code} feeder pick reached through a dry landing");
+                var angled=new Ray(wet+new Vector3(side*.2f,4,0),new Vector3(-side*.2f,-4,0));
+                limit=ValleyScene.GroundLimit(angled,map,(map.MainY-map.ShelfTop)/1000f);
+                Check(Mathf.Abs(ValleyScene.RayPoint(angled,limit).y-ValleyFall.Water)<.0001f,
+                    $"{map.Code} missed water on oblique pick");
             }
             // A displaced far bank cannot change the crossing pool. Trace
             // the actual stones, detached bars and sampled wet grid on the
@@ -1344,7 +1469,7 @@ namespace Crossing.Editor
                 finally { Object.DestroyImmediate(wake); }
             }
             var expected=Pool(neutral,out _);
-            var actual=Pool(map,out var activeRocks);
+            var actual=Pool(active,out var activeRocks);
             Check(expected.Length==RiverBanks.Width*RiverBanks.Height*4 &&
                 expected.AsSpan().SequenceEqual(actual),$"{map.Code} private work reseeded the crossing pool");
             var cliff=activeRocks.Bake("Feeder cut",true);
@@ -1354,14 +1479,13 @@ namespace Crossing.Editor
                 foreach(var p in cliff.vertices)
                     if(Mathf.Abs(p.y-ValleyFall.Water)<.0001f)
                         seen.Add((Mathf.RoundToInt(p.x*1000),Mathf.RoundToInt(p.z*1000)));
-                float mouth=(map.MainY-map.ShelfTop)*.001f;
-                int displaced=0;
-                for(int n=RidgeMap.OldNorth+RidgeMap.ReliefPitch/2;n<map.NorthEnd;n+=RidgeMap.ReliefPitch)
+                int lips=0;
+                for(int z=RidgeMap.WakeEnd*1000;z<join*1000;z+=RidgeMap.ReliefPitch/2)
                 foreach(int side in new[]{-1,1})
                 {
-                    int z=n-map.Station;
                     float world=z*.001f;
-                    float x=RiverBanks.Lip(side,world,mouth,map.FreePlacement,map);
+                    if(RiverBanks.ForkFloor(map,side,world)<0) continue;
+                    float x=RiverBanks.Lip(side,world,map);
                     int mm=Mathf.RoundToInt(x*1000);
                     Check(seen.Contains((mm,z)) || seen.Contains((mm-1,z)) || seen.Contains((mm+1,z)),
                         $"{map.Code} missing connected wet lip {mm},{z}");
@@ -1370,14 +1494,15 @@ namespace Crossing.Editor
                         float test=(mm+side*delta)*.001f;
                         bool inside=delta<0;
                         Check(RiverBanks.InChannel(map,new Vector3(test,ValleyFall.Water,world))==inside &&
-                            map.RiverWet(RidgeLayout.OriginX+mm+side*delta,RidgeLayout.SouthY-n)==inside,
+                            map.RiverWet(RidgeLayout.OriginX+mm+side*delta,map.MainY-z)==inside,
                             $"{map.Code} disagreement at water edge {mm},{z} offset {delta}");
                     }
-                    if(Math.Abs(mm)>RidgeMap.ThirdHalf) displaced++;
+                    lips++;
                 }
-                Check(displaced>0,$"{map.Code} feeder is still straight");
+                Check(lips>0,$"{map.Code} missing surveyed feeder");
             }
             finally { Object.DestroyImmediate(cliff); }
+            return worked;
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -1406,6 +1531,7 @@ namespace Crossing.Editor
             const int pitch=RidgeMap.ReliefPitch,half=pitch/2;
             const int origin=RidgeLayout.OriginX;
             int treads=0;
+            bool fieldWitness=false;
             foreach (bool compact in new[]{false,true})
             {
                 var map=RidgeMap.Generate(compact ? 615 : 68231,compact).WithSites(Array.Empty<RidgeSite>());
@@ -1413,7 +1539,7 @@ namespace Crossing.Editor
                 Check(map.Tributaries.Length>0 && coast.Cuts.Length>0,"Missing relief or coastal cuts");
                 treads+=CheckTreads(map,coast);
                 CheckMouth(map);
-                CheckRiver(map,compact);
+                fieldWitness|=CheckRiver(map,compact);
                 var probes=new List<(int X,int Y,float Height,float Wrong)>();
                 foreach (int sign in new[]{-1,1})
                 foreach (bool home in new[]{true,false})
@@ -1446,7 +1572,7 @@ namespace Crossing.Editor
                 foreach (int sign in new[]{-1,1})
                 {
                     int side=origin+sign*map.LandMargin;
-                    for (int r=RidgeCoast.MouthHalf;r<map.LandMargin;r+=pitch)
+                    for (int r=map.NorthOutletHalf;r<map.LandMargin;r+=pitch)
                         inland.Add((origin+sign*r,map.ShelfTop));
                     for (int y=map.ShelfTop+half;y<map.Bottom;y+=pitch)
                         inland.Add((side,y));
@@ -1454,17 +1580,16 @@ namespace Crossing.Editor
                     inland.Add((side,map.Bottom));
                 }
                 var tidal=new HashSet<(int X,int Y)>(inland);
-                // Check the active dry-edge vertices and pick the surveyed
-                // rise inside each lip. A straight proxy misses the inside
-                // turn. A hill blend misses the authoritative collar height.
-                int feeder=RidgeLayout.SouthY-(RidgeMap.OldNorth+RidgeMap.ShelfEntry)/2;
+                // Check the actual relief-grid shoulders at the southern
+                // handoff. There is no radial opening where the arm is closed.
+                int feeder=map.MainY-RidgeMap.DrainageStart;
                 foreach(int sign in new[]{-1,1})
                 {
-                    float z=(map.MainY-feeder)/1000f;
-                    int lip=origin+Mathf.RoundToInt(map.RiverAt(sign,z).Dry*1000);
+                    int lip=origin+sign*map.SouthOutletHalf;
                     inland.Add((lip,feeder));
                     int x=lip+sign*pitch/8;
-                    probes.Add((x,feeder,map.Grade(x,feeder)*.001f,0));
+                    int level=map.Grade(x,feeder);
+                    probes.Add((x,feeder,level*.001f,(level+pitch)*.001f));
                 }
                 void Joints(RidgeMap survey,Mesh mesh,HashSet<(int X,int Y)> missing)
                 {
@@ -1578,7 +1703,7 @@ namespace Crossing.Editor
                             var visual=basin.Bank.Surface.Bake("Inlet wall",true);
                             try
                             {
-                                float channel=RidgeCoast.MouthHalf*.001f;
+                                float channel=profile.NorthOutletHalf*.001f;
                                 float mouth=(profile.MainY-sea.ShelfTop)*.001f;
                                 float toe=(profile.MainY-sea.ShelfTop+RidgeCoast.Slope)*.001f;
                                 var uv=new List<Vector4>();
@@ -1598,7 +1723,7 @@ namespace Crossing.Editor
                                 foreach (int i in indices)
                                 {
                                     var v=vertices[i];
-                                    if (uv[i].x < -2 && Mathf.Abs(v.x)==channel) faces.Add(v);
+                                    if (uv[i].x < -2 && Mathf.Abs(v.x)==channel && v.z>mouth && v.z<toe) faces.Add(v);
                                     if (uv[i].w==21 && uv[i].y==0 && uv[i].x==-1 &&
                                         v.z>(profile.MainY-sea.BaseY)*.001f &&
                                         Mathf.Abs(v.x)>(sea.SideStart+RidgeCoast.DryLength)*.001f &&
@@ -1784,11 +1909,12 @@ namespace Crossing.Editor
                                 int west=0,east=0;
                                 foreach (var p in collider.sharedMesh.vertices)
                                 {
-                                    if (Mathf.Abs(p.x)!=channel || p.z<=mouth || p.z>=toe) continue;
+                                    if (channel==0 || Mathf.Abs(p.x)!=channel || p.z<=mouth || p.z>=toe) continue;
                                     Check(faces.Contains(p),$"{profile.Code} disconnected inlet wall at {p}");
                                     if (p.x<0) west++; else east++;
                                 }
-                                Check(west>0 && east>0,$"{profile.Code} missing inlet grade controls");
+                                Check(channel==0 ? faces.Count==0 : west>0 && east>0,
+                                    $"{profile.Code} inlet walls disagree with the surveyed opening");
                             }
                             finally { Object.DestroyImmediate(visual); }
                             foreach (var cut in sea.Cuts)
@@ -1834,6 +1960,7 @@ namespace Crossing.Editor
                 }
                 finally { Object.DestroyImmediate(owner); }
             }
+            Check(fieldWitness,"No oblique, legal private field-deck disclosure control in the selected survey cases.");
             Check(treads==2*RidgeMap.Banks,$"Missing dry return controls, got {treads}");
         }
 
@@ -2463,12 +2590,13 @@ namespace Crossing.Editor
                 var ledge=new HashSet<int>();
                 var lowered=new HashSet<Vector3>();
                 var origin=RidgeField.World(site.X,site.Y,map.Station);
+                var normal=site.Normal;
                 foreach(int i in mesh.triangles)
                 {
                     var p=vertices[i];
-                    if(Mathf.Abs(p.x-origin.x)>5 || p.z<=origin.z ||
-                       p.z>=origin.z+ValleyTerrain.TalusReach*.001f-.002f)continue;
                     double x=site.X+(p.x-origin.x)*1000,y=site.Y-(p.z-origin.z)*1000;
+                    double wet=(x-site.X)*normal.X+(y-site.Y)*normal.Y;
+                    if(wet<=0 || wet>=ValleyTerrain.TalusReach-2)continue;
                     if(Math.Abs(site.Across(x,y))>=4000 ||
                        site.Along(x,y)<=ValleyTerrain.TalusReach+2) continue;
                     ledge.Add(i);
@@ -2606,8 +2734,9 @@ namespace Crossing.Editor
                 }
                 var ramp=Area(-1450,4050);
                 var old=new ValleyMesh.Apron(ramp,Area(-RidgeCoast.DryLength,RidgeCoast.DockHalf));
+                bool oriented=bearing%900!=0 || (site.DX!=0 && site.DY!=0) || scaled;
                 Check(!installed.Same(old) && installed.FullPier && installed.Firm.HasValue &&
-                    installed.Oriented==(bearing!=0),"Incorrect full pier or cardinal tidal bounds.");
+                    installed.Oriented==oriented,"Incorrect full pier or cardinal tidal bounds.");
                 var narrow=new ValleyMesh.Apron(ramp,ramp);
                 Check(!installed.Same(narrow),"Missing dock wing footprint in presentation cache");
                 CheckPaving(map,site,installed,narrow);
@@ -2632,29 +2761,42 @@ namespace Crossing.Editor
                         }
                         // Shore-normal reach stays fixed while both side
                         // walls and the rear follow the installed shoe.
+                        var n=site.Normal;
+                        double cosine=site.Along(site.X+n.X,site.Y+n.Y);
+                        double Front(int across)
+                        {
+                            var p=site.At(0,across);
+                            double projected=(p.X-site.X)*n.X+(p.Y-site.Y)*n.Y;
+                            return (ValleyTerrain.TalusReach-projected)/cosine;
+                        }
+                        // An oblique bank can truncate one wall behind the lip.
+                        // Test width on a full cross-section of the unscaled
+                        // and scaled shoes. Never use the cut as its own oracle.
+                        const int outside=4700;
+                        double nearest=Math.Min(Front(-outside),Front(outside));
+                        int section=(int)Math.Round((-1450+nearest)/2);
+                        Check(-1450<section && section<nearest,
+                            $"No complete shoe section at {site.Heading} on {map.Code}.");
                         foreach(int side in new[]{-1,1})
                         {
                             int x=3850*side;
-                            var sidePoint=site.At(0,x);
-                            double cosine=site.Along(site.X+site.DX,site.Y+site.DY);
-                            double edge=(ValleyTerrain.TalusReach-normal.Along(sidePoint.X,sidePoint.Y))/cosine;
+                            double edge=Front(x);
                             if(!Lowered((int)Math.Round(edge)-20,x) || Lowered((int)Math.Round(edge)+20,x))return false;
-                            var p=site.At(-300);
-                            var q=site.At(-300,side*1000);
+                            var p=site.At(section);
+                            var q=site.At(section,side*1000);
                             var origin=RidgeField.World(p.X,p.Y,map.Station);
                             var direction=RidgeField.World(q.X,q.Y,map.Station)-origin;
                             if(!collider.Raycast(new Ray(origin-Vector3.up*.45f,direction),out var wall,6) ||
                                 Mathf.Abs(wall.distance-(wide ? 4.455f : 4.05f))>.005f)return false;
+                            if(Lowered(section,side*4280)!=wide || Lowered(section,side*outside) ||
+                                !Lowered(-1300,x) || Lowered(-1750,x))return false;
                         }
-                        int outer=bearing>1800 ? -3850 : 3850;
-                        return Lowered(-1300,outer) && !Lowered(-1750,-outer) &&
-                               Lowered(-300,4280)==wide && Lowered(-1520,330)==deep &&
-                               !Lowered(-300,4700) && !Lowered(-1800,330);
+                        return Lowered(-1520,330)==deep && !Lowered(-1800,330);
                     }
                     finally { Object.DestroyImmediate(owner);Object.DestroyImmediate(mesh); }
                 }
                 Check(Matches(installed),$"Dock cut missed bearing={bearing}, scaled={scaled}.");
-                if(bearing!=0 || scaled)
+                if(oriented)
                     Check(!Matches(old),"A fixed bank rectangle passed a changed dock.");
                 if(bearing!=0 && !scaled) CheckWetLedge(map,site,cuts);
                 {
@@ -2694,9 +2836,10 @@ namespace Crossing.Editor
                 var observed=new List<ValleyMesh.Apron>();
                 ValleyScene.ObserveAprons(report,observed);
                 var pier=observed.Single();
-                Check(pier.FullPier && pier.Oriented==(bearing!=0),"Missing full estuary slip.");
+                bool oriented=bearing%900!=0 || (site.DX!=0 && site.DY!=0);
+                Check(pier.FullPier && pier.Oriented==oriented,"Missing full estuary slip.");
                 Check(pier.Firm.HasValue,"Missing dry service clearance.");
-                var old=new ValleyMesh.Apron(pier.Area,bearing==0 ? pier.Paving : pier.Area,true);
+                var old=new ValleyMesh.Apron(pier.Area,oriented ? pier.Area : pier.Paving,true);
                 Check(!pier.Same(old),"Paved landing change retained the old hull-only cut.");
                 CheckPaving(report.Layout,site,pier,old);
                 unit.Seat=1;
@@ -2714,7 +2857,17 @@ namespace Crossing.Editor
 #endif
         public static void TidalProbeRestoresViewer()
         {
-            var (report,_,site)=TidalFixture(0,73);
+            var map=RidgeMap.Generate(68231).WithSites(Array.Empty<RidgeSite>());
+            var (report,_,site)=InstalledDock(map,Berth(map,null,73));
+            var occupied=map.WithSites(new[]{RidgeSiting.Site(map,1,site.Region,Hull.Dock,site.X,site.Y,site.Heading)});
+            Check(!occupied.Fits(RidgeSiting.Site(occupied,2,site.Region,Hull.Dock,site.X,site.Y,site.Heading)) &&
+                !map.Coast.TryDock(site.X,site.Y,out _,heading:(site.Heading+1800)%3600),
+                "An occupied or reversed tidal installation passed.");
+            bool missing=false;
+            int vetoes=0;
+            try { Berth(report.Layout,null,73,_=>{ vetoes++; return false; }); }
+            catch(InvalidOperationException e) when(e.Message.StartsWith("Missing tidal test site ")) { missing=true; }
+            Check(vetoes>0 && missing,"A missing test berth was replaced or accepted despite a veto.");
             var cuts=new List<ValleyMesh.Apron>();
             ValleyScene.ObserveAprons(report,cuts);
             Check(cuts.Count==1,"Late probe needs an owner's observed dock.");
@@ -2745,7 +2898,7 @@ namespace Crossing.Editor
             float savedWaterCount=Shader.GetGlobalFloat(RidgeEffects.WaterCount);
             var deckRows=Shader.GetGlobalTexture(DeckShelter.RowsId);
             var deckBounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
-            var cover=new DeckShelter();
+            var cover=new DeckShelter(1);
             try
             {
                 probe.enabled=lens.enabled=false;
@@ -2760,10 +2913,28 @@ namespace Crossing.Editor
                 var tile=new ValleyMesh();
                 tile.AddStand("StrandSedge",Matrix4x4.Translate(lip));
                 tile.AddStand("StrandSedge",Matrix4x4.Translate(lip+Vector3.right));
-                // A third plant is outside both gameplay frusta. It still
-                // belongs to the public survey, even on a prewarmed retry.
-                tile.AddStand("StrandSedge",Matrix4x4.Translate(lip+8*Vector3.right));
+                // A close offscreen sedge can still cast. Place the third one
+                // beyond its authored casting tier, but inside the public cube.
+                var group=RidgeKit.RequirePrefab("StrandSedge").GetComponent<LODGroup>();
+                var lods=group.GetLODs();
+                float projected=QualitySettings.lodBias/(2*Mathf.Tan(lens.fieldOfView*Mathf.Deg2Rad*.5f));
+                var scale=group.transform.localScale;
+                float diameter=group.size*Mathf.Max(scale.x,Mathf.Max(scale.y,scale.z));
+                Check(lods.Length>1 && lods[0].screenRelativeTransitionHeight>0 &&
+                    lods[lods.Length-1].screenRelativeTransitionHeight==0,"Missing distant sedge tier.");
+                float radius=diameter*projected/lods[0].screenRelativeTransitionHeight;
+                var remote=lip+Vector3.right*Mathf.Max(8,Mathf.Ceil(radius+diameter));
+                tile.AddStand("StrandSedge",Matrix4x4.Translate(remote));
                 strand.Add(tile,owner.transform);
+                var rotation=lens.transform.rotation;
+                lens.transform.LookAt(remote);
+                int distantRows=0;
+                strand.Inspect(lens,QualitySettings.lodBias,(settings,_,poses,start,n)=>{
+                    for(int i=start;i<start+n;i++)
+                        if(poses[i].m03==remote.x && settings.shadowCastingMode==ShadowCastingMode.Off) distantRows++;
+                });
+                lens.transform.rotation=rotation;
+                Check(distantRows==1,"Missing noncasting plant outside the restored view.");
                 // An ordinary stand and the viewer-specific ground share one
                 // ordered submission after the last static face.
                 var ordinary=new RidgePlanting(leaves,owner.layer);
@@ -2788,8 +2959,6 @@ namespace Crossing.Editor
                 Shader.SetGlobalFloat(clock,late);
                 var climate=new Vector4(0,.75f,1,0);
                 Shader.SetGlobalVector(RidgeWeather.Climate,climate);
-                var inspection=new GameObject("Reported bridge light");
-                inspection.transform.SetParent(owner.transform,false);
                 var outgoing=probe.gameObject.AddComponent<Light>();
                 outgoing.type=LightType.Spot;
                 var observers=new RidgeField.ObserverLights();
@@ -2805,7 +2974,7 @@ namespace Crossing.Editor
                 observers.AddWake(wake);
                 observers.AddWake(null);
                 Shader.SetGlobalFloat(RidgeEffects.WaterCount,2);
-                var strips=new List<Transform>{inspection.transform};
+                var strips=new List<Transform>();
                 cover.Begin();
                 cover.Add(lip,Vector3.right,1);
                 cover.Publish();
@@ -2813,11 +2982,54 @@ namespace Crossing.Editor
                 var liveBounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
                 Check(liveRows!=null && liveBounds.x==1,"Missing viewer shelter for the cut control.");
                 var publicMap=report.Layout.Survey;
-                var reported=publicMap.WithPassages(publicMap.OpenMask^1);
-                inspection.SetActive(reported.Open(0));
-                ValleyScene.ProbeTerrain Terrain() =>
+                var reported=publicMap;
+                // One pair per public crossing in survey slot order. No
+                // field permits, stale viewer states or assumed first slot.
+                for(int slot=0;slot<publicMap.PublicCount;slot++)
+                    for(int end=0;end<2;end++)
+                    {
+                        var light=new GameObject($"Reported span {slot} strip {end}");
+                        light.transform.SetParent(owner.transform,false);
+                        strips.Add(light.transform);
+                    }
+                var prior=new bool[strips.Count];
+                void SetReport(bool closed)
+                {
+                    reported=closed && publicMap.PublicCount>0
+                        ? publicMap.WithPassages(publicMap.OpenMask.Without(publicMap.PublicCount-1))
+                        : publicMap;
+                    for(int i=0;i<strips.Count;i++)
+                    {
+                        prior[i]=reported.Open(i/2);
+                        strips[i].gameObject.SetActive(prior[i]);
+                    }
+                }
+                bool MatchStrips(bool survey)
+                {
+                    for(int slot=0;slot<publicMap.PublicCount;slot++)
+                        for(int end=0;end<2;end++)
+                        {
+                            int index=slot*2+end;
+                            if(strips[index].gameObject.activeSelf!=(survey ? publicMap.Open(slot) : prior[index]))
+                                return false;
+                        }
+                    return strips.Count==2*publicMap.PublicCount;
+                }
+                SetReport(true);
+                ValleyScene.ProbeTerrain Terrain(List<Transform>? mounted=null) =>
                     new(filter,original,leaves,apron,lights,lens.transform.position,sun,publicLight,warmKey,
-                        strips,reported);
+                        mounted??strips,reported);
+                // The public lamp list is empty while the first cut mounts.
+                // A survey must also restore independently masked mates.
+                var dark=Terrain(new List<Transform>());
+                dark.ShowSurvey(true);
+                dark.ShowSurvey(false);
+                Check(MatchStrips(false),"Empty public lighting changed a live strip.");
+                if(strips.Count>0)
+                {
+                    prior[0]=!prior[0];
+                    strips[0].gameObject.SetActive(prior[0]);
+                }
                 void CheckSurveyLight() =>
                     Check(leaves.GetVector("_WearGrid")==Vector4.zero && !outgoing.enabled &&
                         !wake.enabled && Shader.GetGlobalFloat(RidgeEffects.WaterCount)==0 &&
@@ -2825,7 +3037,7 @@ namespace Crossing.Editor
                         Shader.GetGlobalVector(RidgeWeather.Climate).Equals(Vector4.zero) &&
                         Shader.GetGlobalVector(DeckShelter.BoundsId).Equals(Vector4.zero) &&
                         Shader.GetGlobalTexture(DeckShelter.RowsId)==null &&
-                        inspection.activeSelf==publicMap.Open(0),
+                        MatchStrips(true),
                         "Retained survey inherited the first observer's lighting, bridge, weather or landscape clock.");
                 void CheckViewerLight() =>
                     Check(leaves.GetVector("_WearGrid").Equals(wearGrid) && outgoing.enabled &&
@@ -2834,7 +3046,7 @@ namespace Crossing.Editor
                         Shader.GetGlobalVector(RidgeWeather.Climate).Equals(climate) &&
                         Shader.GetGlobalVector(DeckShelter.BoundsId).Equals(liveBounds) &&
                         Shader.GetGlobalTexture(DeckShelter.RowsId)==liveRows &&
-                        inspection.activeSelf==reported.Open(0),
+                        MatchStrips(false),
                         "Returning observer lost the live lighting, bridge, weather or landscape clock.");
                 bool reserved=false;
                 try { _=new RidgePlanting(leaves,RidgePlanting.SurveyLayer); }
@@ -2884,8 +3096,8 @@ namespace Crossing.Editor
                     strand.Inspect(lens,QualitySettings.lodBias,(_,_,_,_,_)=>{});
                     int warm=0;
                     strand.Inspect(lens,QualitySettings.lodBias,(_,_,_,_,count)=>warm+=count);
-                    Check(warm==(masked ? 1 : 2),"Invalid prewarmed strand control.");
-                    int publicRows=0,privateRows=0;
+                    Check(warm==(masked ? 1 : 2),$"Invalid prewarmed strand control. Masked={masked} rows={warm}.");
+                    int publicRows=0,privateRows=0,remoteRows=0;
                     void Viewer(RenderParams settings,Mesh mesh,Matrix4x4[] poses,int start,int count)
                     {
                         CheckViewerLight();
@@ -2909,6 +3121,7 @@ namespace Crossing.Editor
                         Check(settings.layer==RidgePlanting.SurveyLayer && settings.camera==null &&
                               (probe.cullingMask&surveyBit)!=0,"Static camera lost its private layer.");
                         Check(filter.sharedMesh==original && privateRows==0,"A static face saw private ground.");
+                        for(int i=start;i<start+count;i++) if(poses[i].m03==remote.x) remoteRows++;
                         publicRows+=count;
                     };
                     plants.Begin(lens,pressure,true);
@@ -2934,7 +3147,7 @@ namespace Crossing.Editor
                             CheckSurveyLight();
                             Check(!plants.SurveyStarted && camera==probe && count==origins.Length && filter.sharedMesh==original &&
                                   leaves.GetVector("_FootingGrid").w==0 && apron.GetVector("_FootingGrid").w==0 &&
-                                  collider.sharedMesh==ground && publicRows==4 && privateRows==0,
+                                  collider.sharedMesh==ground && publicRows==4 && remoteRows==1 && privateRows==0,
                                   "Late public probe omitted a strand or retained the owner's cut.");
                             if(failRender) throw failure;
                         });
@@ -2971,8 +3184,7 @@ namespace Crossing.Editor
                         lens.fieldOfView=110;
                     }
                     ValleyScene.SetShopShadows(lights,lens.transform.position);
-                    reported=distant ? publicMap.WithPassages(publicMap.OpenMask^1) : publicMap;
-                    inspection.SetActive(reported.Open(0));
+                    SetReport(distant);
                     var previous=(lamp.shadows,lamp.shadowStrength);
                     Check((previous.shadows==LightShadows.None)==distant,"Lamp controls did not differ.");
                     var rows=new List<(Mesh,Matrix4x4)>();
@@ -3115,7 +3327,8 @@ namespace Crossing.Editor
                     history.Outcome(start+2)==RidgeField.ProbeOutcome.SkyFallback &&
                     probes[start+1].customBakedTexture==sky && probes[start+2].customBakedTexture==sky,
                     "Acquisition and fallback were conflated.");
-                var open=second.WithPassages(second.OpenMask^1);
+                Check(second.PublicCount>0,"Mutable reflection control needs an actual surveyed bridge.");
+                var open=second.WithPassages(second.OpenMask.Without(second.PublicCount-1));
                 var free=second.WithSites(Array.Empty<RidgeSite>());
                 Check(!Needs(open,false,probes.Length) && Needs(free,false,probes.Length) &&
                     Needs(first,false,probes.Length),"A mutable observation changed the public key.");

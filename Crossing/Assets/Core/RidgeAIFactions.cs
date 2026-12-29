@@ -39,7 +39,7 @@ namespace Crossing
                     if (Want(service)) return service;
 
                     var support=civic ? Hull.Substation : Hull.Crane;
-                    if (!Want(support,2) || raid) return null;
+                    if (!Want(support,RidgeDesigns.LandmarkProducers) || raid) return null;
                     var yard=ours.FirstOrDefault(c=>c.Kind==service && c.BuildTicks==0);
                     if (yard==null)
                     {
@@ -60,13 +60,13 @@ namespace Crossing
                 // Test every actual egress, including the sweep of a full
                 // vehicle. Existing terrain is the seat's own chart. A new
                 // site may not seal the last working door of a paid job.
-                private int Doors(RidgeSite site,Hull kind,RidgeSite? addition=null)
+                private int Doors(RidgeMap chart,RidgeSite site,Hull kind,RidgeSite? addition=null)
                 {
                     int count=0;
                     for(int i=0;i<RidgeSite.ExitCount;i++)
                     {
                         var p=RidgeConvoy.Door(site,kind,i);
-                        if (RidgeConvoy.Fits(view.Layout,kind,p.X,p.Y) &&
+                        if (RidgeConvoy.Fits(chart,kind,p.X,p.Y) &&
                             (!addition.HasValue || !RidgeConvoy.Blocks(addition.Value,kind,p.X,p.Y))) count++;
                     }
                     return count;
@@ -109,7 +109,7 @@ namespace Crossing
                         var site=ReportedSite(view,u);
                         Hull? k=u.Queued>0 ? u.Next : LargestJob(u.Kind);
                         if (k is Hull job && RidgeConvoy.Large(job) &&
-                            Doors(site,job,lot)==0 && Doors(site,job)>0) return false;
+                            Doors(view.Layout,site,job,lot)==0 && Doors(view.Layout,site,job)>0) return false;
                     }
                     return true;
                 }
@@ -131,10 +131,11 @@ namespace Crossing
                 {
                     var yard=ours.FirstOrDefault(c=>c.Kind==Hull.Workshop && c.BuildTicks==0);
                     if (yard==null) return false;
-                    var chart=view.Layout;
+                    var chart=RidgeSiting.ForPlacement(view,second);
                     var map=chart.WithSites(chart.Structures.Append(second).ToArray(),chart.Supports);
                     var drops=RidgeActions.DropSites(second,yard.Kind,yard.Id)
-                        .Where(s=>map.Fits(s) && !RidgeFabrication.Reserved(view,s)).ToArray();
+                        .Where(s=>!s.Overlaps(second) && RidgeSiting.ForPlacement(view,s).Fits(s) &&
+                            !RidgeFabrication.Reserved(view,s)).ToArray();
                     if (drops.Length==0) return false;
                     var from=ReportedSite(view,first);
                     for(int i=0;i<RidgeSite.ExitCount;i++)
@@ -166,7 +167,7 @@ namespace Crossing
                     int RankLot((long Cost,int X,int Y) p)
                     {
                         if(p.Cost-best[0].Cost>spread) return 2;
-                        var lot=new RidgeSite(0,shape.Seat,shape.Kind,p.X,p.Y,shape.Heading,scale,shape.Bank);
+                        var lot=new RidgeSite(0,shape.Seat,shape.Kind,p.X,p.Y,shape.Heading,scale);
                         foreach(var hand in plan.Workers)
                             if(hand.State==Work.Return && hand.Cargo>0 && hand.NodeId>=0 &&
                                 lot.Distance(hand.TargetX,hand.TargetY)<=room) return 1;
@@ -179,7 +180,7 @@ namespace Crossing
                 {
                     var map=view.Layout;
                     Hull job=LargestJob(kind) ?? Hull.Worker;
-                    var shape=new RidgeSite(0,view.Seat,kind,0,0,scale:map.Scale,bank:view.BankOf(view.Seat));
+                    var shape=new RidgeSite(0,view.Seat,kind,0,0,scale:map.Scale);
                     int step=Math.Max(2*Clearance,Math.Min(shape.HalfX,shape.HalfY));
                     var prior=ours.FirstOrDefault(c=>c.Kind==kind);
                     bool lifting=false;
@@ -195,16 +196,16 @@ namespace Crossing
 
                     void Offer(int x,int y)
                     {
-                        if ((cx<map.MainCourse(cy))!=(x<map.MainCourse(y))) return;
                         if (lifting && !RidgeActions.LiftReach(cx,cy,x,y)) return;
                         if (kind==Hull.Crane && prior!=null && Distance(prior,x,y)<Squared(RidgeActions.CraneReach*2)) return;
                         if (forward && FrontDistance(x,y)>=rear) return;
-                        var lot=new RidgeSite(0,view.Seat,kind,x,y,scale:map.Scale,bank:view.BankOf(view.Seat));
-                        if (!map.Fits(lot) || overrun(x,y) || RidgeFabrication.Reserved(view,lot)) return;
+                        var lot=new RidgeSite(0,view.Seat,kind,x,y,scale:map.Scale);
+                        var placement=RidgeSiting.ForPlacement(view,lot);
+                        if (!placement.Fits(lot) || overrun(x,y) || RidgeFabrication.Reserved(view,lot)) return;
                         if (Occupied(lot)) return;
                         foreach(var w in view.Wrecks)
                             if (lot.Contains(w.X,w.Y)) return;
-                        int doors=Doors(lot,job);
+                        int doors=Doors(placement,lot,job);
                         if (doors==0 || !KeepsDoors(memory,lot,out _)) return;
                         long cost=Squared(x-cx)+Squared(y-cy)+(RidgeSite.ExitCount-doors)*Squared(step);
                         if (forward) cost+=FrontDistance(x,y);
@@ -229,12 +230,12 @@ namespace Crossing
                     }
                     foreach (var p in FacilityOrder(shape,choices))
                     {
-                        if (forward && !FreightLane(prior!,new RidgeSite(0,view.Seat,kind,p.X,p.Y,scale:map.Scale,bank:view.BankOf(view.Seat)))) continue;
+                        if (forward && !FreightLane(prior!,new RidgeSite(0,view.Seat,kind,p.X,p.Y,scale:map.Scale))) continue;
                         foreach (var hand in hands.Take(3))
                         {
                             if (RidgeSiting.Probe(view,hand.Id,kind,p.X,p.Y).Length!=0) continue;
                             if (kind==Hull.Depot && !Reaches(hand,new RidgeSite(0,view.Seat,kind,p.X,p.Y,
-                                scale:map.Scale,bank:view.BankOf(view.Seat)))) continue;
+                                scale:map.Scale))) continue;
                             if (apply(view.Seat,new Directive(RidgeSiting.Action(kind),hand.Id,p.X,p.Y))) return hand;
                         }
                     }
@@ -377,7 +378,7 @@ namespace Crossing
                 if(!RidgeConvoy.Fits(view.Layout,actor.Kind,x,y) ||
                     !RidgeConvoy.Clear(view.Layout,actor.Kind,actor.X,actor.Y,x,y) ||
                     plan.UnderFire(x,y,(int)Math.Ceiling(Math.Sqrt(distance))) ||
-                    RidgeFabrication.Reserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale,bank:view.BankOf(actor.Seat)))) return false;
+                    RidgeFabrication.Reserved(view,new RidgeSite(actor.Id,actor.Seat,actor.Kind,x,y,r,r,scale:view.Layout.Scale))) return false;
                 foreach(var c in view.Units)
                 {
                     if(c==actor || !RidgeStats.Mobile(c.Kind) || RidgeStats.Marine(c.Kind)) continue;
@@ -385,7 +386,7 @@ namespace Crossing
                     if(c.Seat!=view.Seat) continue;
                     if(TargetOverlap(actor.Kind,x,y,c.Kind,c.TargetX,c.TargetY,view.Layout.Scale) ||
                         c.Placement && c.FoundationId==0 && RidgeConvoy.Blocks(
-                            RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,view.BankOf(c.Seat)),
+                            RidgeSiting.Site(view.Layout,c.Id,c.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading),
                             actor.Kind,x,y)) return false;
                 }
                 return true;

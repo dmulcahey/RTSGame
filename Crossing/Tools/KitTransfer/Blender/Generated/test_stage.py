@@ -1,4 +1,5 @@
 """Check the generated mesh probe and its compiler inputs without starting Unity."""
+import json
 from pathlib import Path
 import re
 import shutil
@@ -8,10 +9,29 @@ from unittest.mock import patch
 
 import stage
 import projections
-from contract import KEYS
+from contract import KEYS, read_group
 
 
 class Staging(unittest.TestCase):
+    # The live player has no second fixed foundation. Reject a stale
+    # handoff before scheduling Unity, even when its mesh list is complete.
+    def test_survey_and_field_mesh_contract(self):
+        self.assertEqual(KEYS['Bridge'],['Rescue','Sill'])
+        self.assertEqual([k for k in KEYS['Sections'] if k.startswith('Survey-')],
+                         [f'Survey-{i}' for i in range(5)])
+        with tempfile.TemporaryDirectory() as tmp:
+            folder=Path(tmp)
+            doc=dict(id='Bridge',shapes=[dict(key=k) for k in ('Bridge-Rescue','Bridge-Sill')],
+                     nodes=[dict(parent=-1,binding='')])
+            manifest=folder/'Bridge.json'
+            manifest.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError,'Bridge binding inventory'):
+                read_group(folder,'Bridge')
+            doc['shapes'].append(dict(key='Bridge-ExtraFixedDeck'))
+            manifest.write_text(json.dumps(doc))
+            with self.assertRaisesRegex(ValueError,'Bridge output inventory'):
+                read_group(folder,'Bridge')
+
     def test_project_includes_the_current_capacity_readers_and_builders(self):
         # Copy only source files and shader bindings into this compiler fixture.
         # The actual instrumentation and preflight still see every builder.

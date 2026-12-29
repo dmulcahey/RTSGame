@@ -8,24 +8,199 @@ namespace Crossing.Editor
 {
     public sealed class RidgeSelectionTests
     {
+        // Two Solo openings share the host's private deposit draw. The
+        // player cannot distinguish which unseen district was occupied.
+        // Admin then opens and closes sight at one tick in the first game.
+        [Test]
+        public void ResourceDisclosureDrivesAssaysAndOrders()
+        {
+            var (game,other,host)=RidgePlantingTests.MatchedOpenings();
+            var hidden=game.View(0);
+            var twin=other.View(0);
+            Assert.IsTrue(hidden.Config.Fog && hidden.Tick>0);
+            int rival=RidgeLayout.HomeNode(game.View(1).HomePad);
+            int alternate=RidgeLayout.HomeNode(other.View(1).HomePad);
+            Assert.AreNotEqual(rival,alternate);
+            Assert.AreEqual(hidden.HomePad,twin.HomePad);
+            Assert.AreEqual(hidden.Tick,twin.Tick);
+            int unused=-1;
+            foreach(int pad in host.Homelands)
+            {
+                int node=RidgeLayout.HomeNode(pad);
+                if(pad==hidden.HomePad || node==rival || node==alternate) continue;
+                unused=node;
+                break;
+            }
+            Assert.GreaterOrEqual(unused,0,"Need a separate unoccupied loading face in both draws.");
+            Assert.AreNotEqual(unused,RidgeLayout.HomeNode(hidden.HomePad));
+            Assert.IsTrue(hidden.Layout.Active(hidden.Config,unused));
+            int shoal=hidden.Layout.DrySites;
+            var chart=new Rect(20,80,205,84);
+            var worker=hidden.Units.Find(c=>c.Seat==0 && c.Kind==Hull.Worker)!;
+            var crew=new[]{worker.Id};
+            var hq=new[]{RidgeHomestead.FoundingHQ(hidden,0)!.Id};
+            var offer=new RidgeSelection.Target(RidgeSelection.Subject.Node,unused);
+            var next=new Directive(Maneuver.Gather,worker.Id,unused,flags:OrderFlags.Append);
+            Assert.IsTrue(DuelDesk.InsetProspect(hidden,shoal,chart,out var area) && chart.Contains(area));
+            Assert.IsTrue(DuelDesk.InsetProspect(twin,shoal,chart,out var sameArea) && area==sameArea);
+            Assert.IsFalse(RidgeOrders.CanAppend(hidden,worker,new Directive(Maneuver.Gather,worker.Id,unused)),
+                "Planning a queue disclosed an unseen loading face");
+            foreach(var cut in new[]{hidden,twin})
+            foreach(int id in new[]{rival,alternate,unused,shoal})
+            {
+                Assert.IsFalse(cut.KnownSeam(id));
+                Assert.IsFalse(cut.Layout.TrySite(id,out _));
+                Assert.IsFalse(RidgeSelection.KnownPosition(cut,id,out _));
+                Assert.IsFalse(DuelDesk.InsetDeposit(cut,id,out _));
+                Assert.IsFalse(RidgeIndustry.TryAssay(cut,id,out _));
+                Assert.AreEqual(-1,RidgeSelection.ObservedStock(cut,id));
+                if(id==shoal) continue;
+                Assert.IsFalse(DuelDesk.InsetProspect(cut,id,chart,out _));
+                var target=new RidgeSelection.Target(RidgeSelection.Subject.Node,id);
+                foreach(var selection in new[]{crew,hq})
+                {
+                    var denied=RidgeOrders.Resolve(cut,selection,target);
+                    Assert.IsFalse(denied.Allowed);
+                    Assert.AreEqual("Choose a visible deposit.",denied.Hint);
+                }
+                Assert.IsFalse(RidgeOrders.CanAppend(cut,cut.ReportedContact(worker.Id)!,
+                    new Directive(Maneuver.Gather,worker.Id,id,flags:OrderFlags.Append)));
+            }
+
+            DuelView Fog(int value)
+            {
+                Assert.IsTrue(game.Apply(0,new Directive(Maneuver.Tune,RidgeConfig.IndexOf("fog"),value,game.ConfigRevision)));
+                return game.View(0);
+            }
+            var seen=Fog(0);
+            // Use the same held command on the two real reports. Only the
+            // second authorizes locating the ore and naming the obstruction.
+            var lot=host.Site(unused);
+            DuelView PaidHold(DuelView source,int fee,int foundation=0)
+            {
+                var builder=new Contact(source.Layout.Scale)
+                {
+                    Id=worker.Id,Seat=worker.Seat,Kind=Hull.Worker,Health=worker.Health,
+                    State=Work.Build,RouteHeld=true,Placement=true,PlannedKind=Hull.Depot,
+                    PlannedX=lot.X,PlannedY=lot.Y,PaidAlloy=fee,FoundationId=foundation
+                };
+                return new DuelView
+                {
+                    Map=source.Map,Tick=source.Tick,Seat=source.Seat,Layout=source.Layout,
+                    Config=source.Config,HomePad=source.HomePad,Remaining=source.Remaining,
+                    ObservedSeams=source.ObservedSeams,SurveyTicks=source.SurveyTicks,
+                    Units=new[]{builder}
+                }.PairedView();
+            }
+            int price=seen.Config.Price(Hull.Depot);
+            var blind=PaidHold(hidden,price);
+            var held=PaidHold(seen,price);
+            var completed=PaidHold(seen,0,hq[0]);
+            var free=PaidHold(seen,0);
+            Assert.AreEqual("Build route held",DuelDesk.HeldPlacement(blind,blind.Units[0]));
+            Assert.IsNull(DuelDesk.HeldPlacement(held,blind.Units[0]),"A stale worker read the new report");
+            Assert.IsNull(DuelDesk.HeldPlacement(completed,completed.Units[0]),"Founded site promised a refund");
+            Assert.AreEqual("Ore blocks site",DuelDesk.HeldPlacement(free,free.Units[0]));
+            Assert.AreEqual("Ore blocks site · Stop for refund",DuelDesk.HeldPlacement(held,held.Units[0]));
+            Assert.IsTrue(RidgeOrders.CanStop(held,crew));
+            var stops=new List<Directive>();
+            Assert.AreEqual(1,RidgeOrders.Stop(held,crew,o=>{ stops.Add(o); return true; }));
+            Assert.AreEqual(1,stops.Count);
+            Assert.AreEqual(Maneuver.Stop,stops[0].Action);
+            Assert.AreEqual(worker.Id,stops[0].Unit);
+            var repeat=game.View(0);
+            Assert.IsFalse(RidgeEffects.WorkingOre(hidden,seen,unused,out _),
+                "First disclosure inferred work that preceded discovery");
+            Assert.IsTrue(RidgeEffects.WorkingOre(seen,repeat,unused,out var rare) && !rare,
+                "Repeated observed alloy lost the work cue");
+            var enemy=new RidgeSite(RidgeHomestead.FoundingHQ(seen,1)!);
+            Assert.AreEqual(0f,new RidgeFootingCuts.Receiver(hidden.Layout,enemy).Run,
+                "Unknown ore caused a road to an unseen loading face");
+            var receiver=new RidgeFootingCuts.Receiver(seen.Layout,enemy);
+            Assert.IsTrue(receiver.Run>0 && receiver.Source==rival);
+            Assert.IsFalse(DuelDesk.InsetProspect(seen,shoal,chart,out _));
+            Assert.IsFalse(RidgeIndustry.TryAssay(seen,shoal,out _),"Shoal acquired a land plate");
+            foreach(int id in new[]{unused,rival,alternate,shoal})
+            {
+                Assert.IsTrue(RidgeSelection.KnownPosition(seen,id,out var pick));
+                Assert.IsTrue(DuelDesk.InsetDeposit(seen,id,out var mark));
+                Assert.AreEqual(host.Site(id),pick);
+                Assert.AreEqual(pick,mark);
+                if(id!=shoal)
+                {
+                    Assert.IsTrue(RidgeIndustry.TryAssay(seen,id,out var row));
+                    Assert.AreEqual(pick,row);
+                }
+                Assert.Greater(RidgeSelection.ObservedStock(seen,id),0);
+            }
+            var live=RidgeOrders.Resolve(seen,crew,offer);
+            Assert.IsTrue(live.Allowed && live.Action==Maneuver.Gather && live.X==unused);
+            var hand=seen.ReportedContact(worker.Id)!;
+            var patrol=seen.Units.Find(c=>c.Seat==0 && c.Kind==Hull.Patrol)!;
+            Assert.IsTrue(RidgeOrders.CanAppend(seen,hand,new Directive(Maneuver.Gather,hand.Id,unused)),
+                "An observed active deposit rejected a working crew");
+            Assert.IsFalse(RidgeOrders.CanAppend(seen,patrol,new Directive(Maneuver.Gather,patrol.Id,unused)),
+                "A patrol could queue extraction without harvesting equipment");
+            Assert.IsFalse(RidgeOrders.CanAppend(seen,hand,new Directive(Maneuver.Gather,hand.Id,shoal)),
+                "A land worker could queue a workboat pickup");
+            Assert.AreEqual(0,RidgeOrders.Issue(hidden,crew,live,
+                _=>throw new AssertionException("A hidden target survived stale-order validation")));
+            var dated=Fog(1);
+            Assert.AreEqual(hidden.Tick,dated.Tick);
+            Assert.IsFalse(RidgeEffects.WorkingOre(seen,dated,unused,out _),
+                "A dated reading continued to authorize fresh wear");
+            Assert.IsTrue(RidgeIndustry.TryAssay(dated,unused,out var recollection));
+            Assert.AreEqual(seen.Layout.Site(unused),recollection);
+            Assert.AreEqual(-1,RidgeSelection.ObservedStock(dated,unused));
+            Assert.IsFalse(DuelDesk.InsetProspect(dated,shoal,chart,out _));
+            Assert.IsTrue(DuelDesk.InsetDeposit(dated,unused,out var remembered));
+            Assert.AreEqual(recollection,remembered);
+            Assert.IsTrue(RidgeOrders.CanAppend(dated,dated.ReportedContact(worker.Id)!,next));
+            var rally=RidgeOrders.Resolve(dated,hq,offer);
+            Assert.IsTrue(rally.Allowed && rally.Action==Maneuver.RallyNode);
+            Assert.AreEqual(1,RidgeOrders.Issue(dated,hq,rally,d=>game.Apply(0,d)));
+            Assert.AreEqual(unused,game.View(0).ReportedContact(hq[0])!.RallyNode);
+            Assert.IsFalse(RidgeIndustry.TryAssay(hidden,unused,out _),"A held reader gained a future plate");
+            Assert.IsTrue(DuelDesk.InsetProspect(hidden,shoal,chart,out var heldArea) && area==heldArea);
+        }
+
+        // The geometry tests require every row, including the last shoal.
+        // Obtain them from a real, fully observed seat under explicit rules.
+        private static DuelView DisclosedSurvey()
+        {
+            var rules=RidgeConfig.Standard;
+            Assert.IsTrue(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var open));
+            int pairs=RidgeConfig.IndexOf("shoalPairs");
+            Assert.IsTrue(open.TrySet(pairs,RidgeConfig.Setting(pairs).Max,out var all));
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,all);
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Assert.IsTrue(game.Apply(seat,new Directive(Maneuver.Commit,1)));
+            game.Step();
+            var view=game.View(0);
+            for(int id=0;id<view.Layout.SiteTotal;id++)
+                Assert.IsTrue(view.Observed(id) && view.Layout.TrySite(id,out _),$"Missing survey row {id}");
+            return view;
+        }
+
         // The public survey supplies terrain only. A predicted load, a spent
         // deposit and live ore must stay distinct across both resource paths.
         [Test]
         public void OnlyObservedStockMaySupplyPhysicalLoads()
         {
-            var map=RidgeMap.Reference;
+            var observed=DisclosedSurvey();
+            var map=observed.Layout;
             var quantities=new int[map.SiteTotal];
             var report=new DuelView { Layout=map,Config=RidgeConfig.Standard }.PairedView();
             int Sample(bool wet)
             {
                 for(int i=0;i<map.SiteTotal;i++)
                     if(map.WetNode(i)==wet && map.Site(i).Type!=0 && map.Active(report.Config,i) &&
-                        map.Deposit(report.Config,i,report.SeatCount)>0) return i;
+                        observed.Remaining[i]>0) return i;
                 throw new AssertionException("Missing active ore on the reference survey.");
             }
             foreach(int id in new[]{Sample(false),Sample(true)})
             {
-                quantities[id]=map.Deposit(report.Config,id,report.SeatCount);
+                quantities[id]=observed.Remaining[id];
                 report.Remaining=quantities;
                 report.ObservedSeams=default;
                 Assert.AreEqual(-1,RidgeSelection.ObservedStock(report,id),"Estimate became a visible load");
@@ -41,6 +216,9 @@ namespace Crossing.Editor
                 quantities[id]=0;
                 report.Remaining=quantities;
                 Assert.AreEqual(0,RidgeSelection.ObservedStock(report,id),"Observed exhausted seam");
+                Assert.IsFalse(RidgeEffects.WorkingOre(observed,report,id,out _),"Zero ore kept an active work cue");
+                Assert.IsTrue(RidgeSelection.KnownPosition(report,id,out _));
+                Assert.IsFalse(DuelDesk.InsetDeposit(report,id,out _),"Exhausted supply marker remained on the chart");
                 quantities[id]=-1;
                 report.Remaining=quantities;
                 Assert.AreEqual(-1,RidgeSelection.ObservedStock(report,id),"Withheld count");
@@ -50,7 +228,7 @@ namespace Crossing.Editor
         [Test]
         public void AssaysClearSlopesAndRemainPickableAcrossTheSurvey()
         {
-            var map=RidgeMap.Reference;
+            var map=DisclosedSurvey().Layout;
             var forms=new HashSet<RidgeIndustry.Exposure>();
             for(int i=0;i<map.DrySites;i++)
             {
@@ -168,7 +346,7 @@ namespace Crossing.Editor
         [Test]
         public void SurveyReefsFollowSoundingsAndStayInsideTheWaterTarget()
         {
-            var map=RidgeMap.Reference;
+            var map=DisclosedSurvey().Layout;
             var root=new GameObject("Shoal control");
             try
             {

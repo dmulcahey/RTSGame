@@ -144,7 +144,8 @@ internal static partial class NetworkChecks
         using var listener = new TcpListener(IPAddress.Loopback,0);
         listener.Start(1);
         string token = Guid.NewGuid().ToString("N");
-        using var link = new DuelLink("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, token, Side.FarShore, true);
+        using var link = new DuelLink("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, token, Side.FarShore, true,
+            preparedSurvey:first.Layout.Survey);
         Wait(listener.Pending,"change connection");
         using var peer = new DuelHost.Peer(listener.AcceptTcpClient());
         var invite = Encoding.ASCII.GetBytes(token);
@@ -502,7 +503,8 @@ internal static partial class NetworkChecks
         listener.Start(1);
         string token = Guid.NewGuid().ToString("N");
         var policy=new ReportPolicy(ReportPolicy.DefaultDepth+1, ReportPolicy.FullPercent);
-        using var link = new DuelLink("127.0.0.1",((IPEndPoint)listener.LocalEndpoint).Port,token,Side.FarShore,true,policy:policy);
+        using var link = new DuelLink("127.0.0.1",((IPEndPoint)listener.LocalEndpoint).Port,token,Side.FarShore,true,
+            policy:policy,preparedSurvey:game.View(0).Layout.Survey);
         Wait(listener.Pending,"window connection");
         using var socket = listener.AcceptTcpClient();
         using var peer = new DuelHost.Peer(socket);

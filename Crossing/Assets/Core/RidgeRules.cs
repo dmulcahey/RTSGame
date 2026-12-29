@@ -94,7 +94,9 @@ namespace Crossing
             ref int pending = ref PendingId(seat);
             var u = new Unit(pending,seat,kind,point.X,point.Y,sides[seat],units.Staging) { Stats=stats, Heading=heading };
             RidgeApplyStats(u);
-            u.FaceX=BankOf(seat)==0?1000:-1000;
+            ref readonly var facing=ref RidgeHeading.At(heading);
+            u.FaceX=(int)Math.Round(1000*facing.Cos);
+            u.FaceY=(int)Math.Round(1000*facing.Sin);
             if(kind==Hull.Dock)
             {
                 if(!layout.Coast.TryDock(point.X,point.Y,out var shore,heading:heading))
@@ -110,20 +112,55 @@ namespace Crossing
 
         // Extraction, public availability and visibility are independent.
         private readonly int[] mined;
-        private bool AssignedSeam(int node)
+
+        // The public setting budgets a class of deposits. Any uncertainty
+        // stays below one standard trip, so tuning live load, speed, tools
+        // or recovery cannot create ore. Protect the first full base trip.
+        internal static (int Min,int Max) DepositRange(RidgeMap map,RidgeConfig rules,int node,int seats)
         {
-            foreach(int pad in homePads)
-                if(node==RidgeLayout.HomeNode(pad)) return true;
-            return false;
+            if(!map.Active(rules,node)) return (0,0);
+            int budget=map.Deposit(rules,node,seats);
+            int trip=map.WetNode(node) ? RidgeConfig.Standard.SkimmerLoad :
+                RidgeConfig.Standard.Load(RidgeLayout.IsRare(map.DepositClass(node).Type));
+            int spread=Math.Max(0,Math.Min(trip-1,Math.Min(budget-trip,RidgeConfig.MaxDeposit-budget)));
+            return (budget-spread,budget+spread);
         }
 
+        // Circulate only the last partial load within equivalent fields.
+        // Each private edge adds exactly what the next field gives up.
+        // Authored amounts (code zero) and isolated budgets remain exact.
+        internal static int InitialDeposit(RidgeMap map,RidgeConfig rules,int node,int seats)
+        {
+            if(!map.HasPrivateDeposits) throw new InvalidOperationException("Only the host may compute actual deposit yields.");
+            var (low,high)=DepositRange(map,rules,node,seats);
+            if(low==high) return low;
+            int budget=low+(high-low)/2;
+            int code=map.DepositYield(node);
+            if(code==0) return budget;
+            var basis=map.DepositClass(node);
+            bool wet=map.WetNode(node),coast=map.CoastNode(node);
+            int Share(int draw)=>(int)((long)(draw-1)*(high-budget+1)/ushort.MaxValue);
+            for(int n=1;n<map.SiteTotal;n++)
+            {
+                int other=(node+n)%map.SiteTotal;
+                var peer=map.DepositClass(other);
+                if((basis.Type==0)!=(peer.Type==0) || basis.Seat!=peer.Seat ||
+                    RidgeLayout.IsRare(basis.Type)!=RidgeLayout.IsRare(peer.Type) ||
+                    wet!=map.WetNode(other) || coast!=map.CoastNode(other) ||
+                    !map.Active(rules,other) || map.Deposit(rules,other,seats)!=budget) continue;
+                int next=map.DepositYield(other);
+                if(next!=0) return budget+Share(code)-Share(next);
+            }
+            return budget;
+        }
         private void RefreshSeams()
         {
+            physicalSpans=CurrentPassages.WithActiveDeposits(Config);
             for(int i=0;i<remaining.Length;i++)
             {
-                var site=layout.Site(i);
-                remaining[i] = !layout.Active(Config,i) || site.Type==0 && !AssignedSeam(i)
-                    ? 0 : Math.Max(0,layout.Deposit(Config,i,SeatCount)-mined[i]);
+                // A founder reserves a possible settlement during placement.
+                // Placement never creates, deactivates or owns a field.
+                remaining[i]=Math.Max(0,InitialDeposit(layout,Config,i,SeatCount)-mined[i]);
             }
         }
 
@@ -133,19 +170,10 @@ namespace Crossing
             StartWorks();
             for (int seat = 0; seat < SeatCount; seat++)
             {
-                if(layout.FreePlacement) { SetupHomestead(seat); continue; }
-                RidgeAdd(seat, Hull.Lead, layout.StartAt(seat, homePads[seat], 0));
-                RidgeAdd(seat, Hull.Base, layout.Pad(homePads[seat])).Pad = homePads[seat];
-                // Preserve the layout slots and reserved opening IDs when a
-                // preset omits crews. New orders never reuse missing slots.
-                for (int i = 1; i <= 8; i++)
-                {
-                    bool worker = i <= RidgeLayout.SlotCount;
-                    if (worker ? i > Config.StartingWorkers : i - RidgeLayout.SlotCount > Config.StartingGuards)
-                        AllocateId(seat);
-                    else
-                        RidgeAdd(seat, worker ? Hull.Worker : Hull.Patrol, layout.StartAt(seat, homePads[seat], i));
-                }
+                var home=Deployment!=null ? Deployment.Home(seat) :
+                    RidgeHomestead.Opening(layout,seat,homePads[seat],Config);
+                if(!home.Allowed) throw new InvalidOperationException(home.Reason);
+                SetupHomestead(seat,home);
             }
             RefreshBuildings();
         }
@@ -252,8 +280,9 @@ namespace Crossing
                         RidgeTrain(u,order,ref decision);
                 case Maneuver.Rally:
                     if (!RidgeEconomy.Trainer(u.Kind)) return false;
-                    if (u.Kind==Hull.Dock ? !RidgeFleet.Navigable(TravelFor(seat),order.X,order.Y,seat)
-                                         : TravelFor(seat).Blocked(order.X,order.Y)) return false;
+                    var knownRoads=RuleMap(seat);
+                    if (u.Kind==Hull.Dock ? !RidgeFleet.Navigable(knownRoads,order.X,order.Y,seat)
+                                         : knownRoads.Blocked(order.X,order.Y)) return false;
                     u.RallyNode=-1;
                     decision.LocalSight=true;
                     u.HasRally = true;
@@ -349,7 +378,7 @@ namespace Crossing
                     continue;
                 }
                 dueWork.Include(this,u);
-                // A dock supplies the field force but cannot keep a defeated bank alive.
+                // A dock supplies the field force but cannot keep a defeated force alive.
                 if (u.BuildTicks == 0 && RidgeDesigns.Qualifies(u.Kind)) survivors |= 1 << u.Seat;
             }
             int casualties=units.RetireDead();
@@ -544,23 +573,20 @@ namespace Crossing
             u.State = Work.Idle;
         }
 
-        internal static bool TargetOverlap(Hull mover, int x, int y, Hull other, int tx, int ty,
-            RidgeScaleSnapshot? scale=null)
+        // Stands and destination claims need the same clearance as the
+        // physical travel pass. The centre minimum alone omits the sweep
+        // and can leave an accepted deployment obstructed at tick zero.
+        internal static bool TargetOverlap(Hull mover,int x,int y,Hull other,int tx,int ty,
+            RidgeScaleSnapshot scale)
         {
-            if (!RidgeStats.Mobile(other) || RidgeStats.Marine(other) != RidgeStats.Marine(mover)) return false;
-            long gap = Gap(mover, other, scale??RidgeScale.Default);
-            return RidgeSpan(x, y, tx, ty) < gap * gap;
-        }
-
-        // A pickup must clear the same mobile destinations as an issued
-        // order. The planner passes only targets from its authorized report.
-        private static bool AssignedTarget(RidgeMap map,Hull mover,int x,int y,Hull other,int tx,int ty)
-        {
-            if(!RidgeStats.Mobile(other) || RidgeStats.Marine(mover)!=RidgeStats.Marine(other))
-                return false;
-            long gap=map.Scale.Gap(mover,other);
+            if(!RidgeStats.Mobile(other) || RidgeStats.Marine(other)!=RidgeStats.Marine(mover)) return false;
+            long gap=scale.Gap(mover,other);
             return RidgeSpan(x,y,tx,ty)<gap*gap;
         }
+
+        // The planner passes only targets from its authorized report.
+        private static bool AssignedTarget(RidgeMap map,Hull mover,int x,int y,Hull other,int tx,int ty) =>
+            TargetOverlap(mover,x,y,other,tx,ty,map.Scale);
 
         private bool AssignedTarget(Unit mover,Unit other,int x,int y) =>
             AssignedTarget(layout,mover.Kind,x,y,other.Kind,other.TargetX,other.TargetY);
@@ -627,7 +653,7 @@ namespace Crossing
                     {
                         0 => (a, b), 1 => (-b, a), 2 => (-a, -b), _ => (b, -a)
                     };
-                    int x = producer.RallyX + (BankOf(child.Seat) == 0 ? dx : -dx) * 1800;
+                    int x = producer.RallyX + dx * 1800;
                     int y = producer.RallyY + dy * 1800;
                     if (layout.FreePlacement && !RidgeConvoy.Fits(TravelFor(child.Seat),child.Kind,x,y) ||
                         Assigned(child, x, y) || !TravelFor(producer.Seat).Clear(producer.RallyX, producer.RallyY, x, y) ||
@@ -636,7 +662,7 @@ namespace Crossing
                     return;
                 }
             }
-            var site=layout.FreePlacement ? SiteOf(producer) : default;
+            var site=SiteOf(producer);
             var known=layout.FreePlacement ? TravelFor(child.Seat) : layout;
             // Only automatic parking yields to the seat's paid plans.
             // Keep rallies, door clearance, travel and physical seating independent.
@@ -648,13 +674,13 @@ namespace Crossing
                     if(crew.Seat==child.Seat && crew.Health>0 && crew.Kind==Hull.Worker &&
                         crew.State==Work.Build && crew.Foundation<0)
                         (projects??=new()).Add(RidgeSiting.Site(layout,0,crew.Seat,crew.PlannedKind,
-                            crew.PlannedX,crew.PlannedY,crew.PlannedHeading,BankOf(crew.Seat)));
+                            crew.PlannedX,crew.PlannedY,crew.PlannedHeading));
             }
             double nearest = double.PositiveInfinity;
             (int X, int Y) best = default;
             for (int i = 0; i < RidgeLayout.BerthCount; i++)
             {
-                var point = layout.FreePlacement ? site.Muster(i) : layout.Muster(producer.Pad, i);
+                var point = site.Muster(i);
                 if(layout.FreePlacement && !RidgeConvoy.Fits(known,child.Kind,point.X,point.Y)) continue;
                 double d = Distance2(child, point.X, point.Y);
                 if (d >= nearest || RidgeSiting.Claimed(projects,child.Kind,point.X,point.Y) ||
@@ -703,7 +729,7 @@ namespace Crossing
 
         private bool RidgeBuild(Unit worker, int pad, int role)
         {
-            if (!RidgeLayout.Allowed(worker.Seat,homePads[worker.Seat],pad)) return false;
+            if (!RidgeLayout.Allowed(homePads[worker.Seat],pad)) return false;
             Hull kind = StructureKind(pad);
             if (role != (int)kind) return false;
             if (worker.Pad == pad) return true;
@@ -712,7 +738,7 @@ namespace Crossing
             foreach (var u in units)
             {
                 if (u.Pad != pad) continue;
-                if (u.Kind == Hull.Worker || u.BuildTicks == 0) return false;
+                if (u.Seat!=worker.Seat || u.Kind == Hull.Worker || u.BuildTicks == 0) return false;
                 foundation = u;
             }
             int seat = worker.Seat;
@@ -754,6 +780,7 @@ namespace Crossing
             {
                 if(layout.FreePlacement && !CanCommitSite(worker))
                 {
+                    if(InspectDockApron(worker)) return;
                     HoldRoute(worker);
                     worker.Standby=Standby.NoLane;
                     return;
@@ -800,7 +827,10 @@ namespace Crossing
         {
             if (!SupplyKnown(worker.Seat,node,worker)) return false;
             if (worker.NodeId == node) return true;
-            int slot = RidgeLane(worker, node);
+            // A legal load can outlive its survey. Returning it never
+            // entitles this worker to a new lane or another pickup.
+            bool deliveryOnly=layout.FreePlacement && worker.Cargo>0 && !SupplyKnown(worker.Seat,node);
+            int slot=deliveryOnly ? -1 : RidgeLane(worker,node);
             if(slot<0 && layout.FreePlacement && worker.Cargo>0)
             {
                 ReleaseTask(worker);
@@ -827,12 +857,10 @@ namespace Crossing
         // destination and retained pickup even if the slot was just reused.
         partial void PickupScan(bool reused);
 
-        // Home lanes run straight across the short yard. Both northern
-        // deposits use the same receiving face, so their five return lanes
-        // must be reserved together. Keep inner ore berths apart as well.
+        // A worker keeps its physical pickup while returning cargo.
+        // Two different deposits can share an approach but never a slot ID.
         private int RidgeLane(Unit worker, int node,ReadOnlySpan<bool> tried=default)
         {
-            var site = layout.Site(node);
             bool Blocks(Unit other,int slot,(int X,int Y) point)
             {
                 if(other==worker || other.Seat!=worker.Seat) return false;
@@ -840,20 +868,8 @@ namespace Crossing
                 if(other.NodeId<0 || other.Slot<0 || other.Kind!=Hull.Worker) return false;
                 // Returning workers still own their pickup, even if their
                 // current destination is a different receiving bay.
-                if(layout.FreePlacement)
-                    return other.NodeId==node ? other.Slot==slot :
-                        PickupsOverlap(point,layout.PickupAt(other.NodeId,other.Slot),Scale);
-                var reserved=layout.Site(other.NodeId);
-                if((reserved.Type+1)/2!=(site.Type+1)/2) return false;
-                // Requisition across banks still uses our own receiving face.
-                if(other.Slot==slot) return true;
-                if(reserved.Seat!=site.Seat) return false;
-                var p=layout.PickupAt(other.NodeId,other.Slot);
-                double dx=point.X-p.X,dy=point.Y-p.Y;
-                int gap=Gap(worker,other);
-                bool outer=layout.Outer(node);
-                return outer!=layout.Outer(other.NodeId) && (outer ? slot<=other.Slot : slot>=other.Slot) ||
-                    dx*dx+dy*dy<gap*gap;
+                return other.NodeId==node ? other.Slot==slot :
+                    PickupsOverlap(point,layout.PickupAt(other.NodeId,other.Slot),Scale);
             }
 
             Unit? Scan(int slot,(int X,int Y) point)
@@ -875,7 +891,9 @@ namespace Crossing
                     PickupScan(true);
                     continue;
                 }
-                if(layout.FreePlacement && TravelFor(worker.Seat).Blocked(point.X,point.Y)) continue;
+                // The generic walker may fit where this worker cannot turn.
+                // Use the same seat-local envelope as the actual order.
+                if(!DestinationFits(TravelFor(worker.Seat),worker,point.X,point.Y)) continue;
                 PickupScan(false);
                 Unit? blocker=null;
                 if(lanes!=null)
@@ -895,10 +913,7 @@ namespace Crossing
                 }
                 else blocker=Scan(i,point);
                 if(blocker!=null) continue;
-                // Favour separate sides of the exposed depot for rare and
-                // reserve ore. Preserve the nearest lane in the home yard.
-                double cost = layout.FreePlacement || site.Type == 0 ? Distance2(worker, point.X, point.Y) :
-                    layout.Outer(node) ? RidgeLayout.SlotCount - i : i;
+                double cost=Distance2(worker,point.X,point.Y);
                 if (cost >= score) continue;
                 best = i;
                 score = cost;
@@ -980,7 +995,7 @@ namespace Crossing
                 worker.Standby=Standby.Ready;
                 return;
             }
-            if(worker.Receiver>=0 && worker.Duty==Duty.Off && !Committed(worker) && FrontierCampus.Applies(BankOf(worker.Seat),worker.X,worker.Y,target.X,target.Y))
+            if(worker.Receiver>=0 && worker.Duty==Duty.Off && !Committed(worker) && FrontierCampus.Applies(worker.X,worker.Y,target.X,target.Y))
             {
                 WaitNorth(worker,target.X,target.Y);
                 return;
@@ -1022,10 +1037,14 @@ namespace Crossing
                 }
                 else if (!(worker.Path?.Count > 0))
                 {
-                    if(layout.FreePlacement && (Distance2(worker,worker.TargetX,worker.TargetY)>1 ||
-                       !CurrentPassages.Visible(worker.TargetX,worker.TargetY,worker.PlannedX,worker.PlannedY)))
-                        HoldRoute(worker);
-                    else RidgeConstruct(worker);
+                    if(layout.FreePlacement)
+                    {
+                        if(Distance2(worker,worker.TargetX,worker.TargetY)>1) { HoldRoute(worker); return; }
+                        if(ContinueInspection(worker)) return;
+                        if(!CurrentPassages.Visible(worker.TargetX,worker.TargetY,worker.PlannedX,worker.PlannedY))
+                        { HoldRoute(worker); return; }
+                    }
+                    RidgeConstruct(worker);
                 }
                 return;
             }
@@ -1061,7 +1080,7 @@ namespace Crossing
                 // Recheck the receiver and actual receiving face after the
                 // volley. A stopped or reassigned worker cannot pay remotely.
                 Unit? receiver = Find(worker.Receiver);
-                if (receiver == null || receiver.BuildTicks > 0) { RidgeReturn(worker); return; }
+                if (receiver==null || !CanReceiveSeam(worker,receiver)) { RidgeReturn(worker); return; }
                 var point = layout.FreePlacement ? (X:worker.DeliveryX,Y:worker.DeliveryY) :
                     layout.DeliveryAt(receiver.Pad,worker.Slot,layout.NorthFace(receiver.Pad,worker.NodeId));
                 if(layout.FreePlacement && !CurrentPassages.Visible(point.X,point.Y,receiver.MapX,receiver.MapY))
@@ -1071,7 +1090,7 @@ namespace Crossing
                 if(ColdShop(worker.Seat)) return;
                 DeliverSeam(worker);
                 if(worker.DropOnly) { ReleaseTask(worker); return; }
-                if (!layout.Active(Config,worker.NodeId) || SeamExhausted(worker.Seat,worker.NodeId) ||
+                if (!SupplyKnown(worker.Seat,worker.NodeId,worker) ||
                     worker.Duty!=Duty.Off && RidgeLayout.IsRare(site.Type)!=(worker.Duty==Duty.Rare) ||
                     !ReachPickup(worker,worker.Slot) && !AlternatePickup(worker)) ReleaseTask(worker);
                 else worker.State = Work.Gather;
@@ -1142,13 +1161,18 @@ namespace Crossing
             for(int seat=0;seat<SeatCount;seat++)
             {
                 if(!InPlay(seat)) continue;
+                bool discovered=false;
                 for(int id=0;id<remaining.Length;id++)
                 {
                     if(!layout.Active(Config,id)) continue;
                     bool measured=InspectsSeam(seat,id,eyes,out bool visible);
                     if(visible && (measured || seamHistory[seat,id].Tick<0))
+                    {
+                        discovered|=seamHistory[seat,id].Tick<0;
                         seamHistory[seat,id]=new SeamReading(measured ? remaining[id] : -1,Tick);
+                    }
                 }
+                if(discovered) RefreshTravelDeposits(seat);
             }
         }
 
@@ -1157,10 +1181,9 @@ namespace Crossing
 
         private SeamReading ReportedReading(int seat,int node,bool opening,bool all,out bool observed,MapSight sight)
         {
-            var site=layout.Site(node);
             observed=false;
-            if(all && site.Type==0 && !AssignedSeam(node) ||
-                opening && (site.Seat!=BankOf(seat) || site.Type==0 && node!=RidgeLayout.HomeNode(homePads[seat])))
+            if(!layout.Active(Config,node) || !all && opening &&
+                node!=RidgeLayout.HomeNode(homePads[seat]))
                 return new SeamReading(-1,-1);
             bool visible=all;
             observed=all || InspectsSeam(seat,node,sight,out visible);
@@ -1173,7 +1196,7 @@ namespace Crossing
         {
             if(last.Tick>=0) return last;
             if(node==RidgeLayout.HomeNode(pad))
-                return new SeamReading(layout.Active(rules,node) ? layout.Deposit(rules,node,seats) : 0,-1);
+                return new SeamReading(InitialDeposit(layout,rules,node,seats),-1);
             return visible ? new SeamReading(-1,tick) : last;
         }
 
@@ -1291,7 +1314,10 @@ namespace Crossing
             c.RallyX = u.RallyX;
             c.RallyY = u.RallyY;
             c.WorkTicks = u.WorkTicks;
-            return common.ForOwner(detail,c,planning ? null : u.Stats,orders,jobs,previous,template);
+            // A clipped tower radius alone cannot recover its downhill
+            // weapon limit. Only its owner receives that immutable quote.
+            var stats=planning && u.Kind!=Hull.Tower ? null : u.Stats;
+            return common.ForOwner(detail,c,stats,orders,jobs,previous,template);
         }
 
         private Contact ViewAssembly(Unit actor,int seat,Contact common,MapSight sight=default)
@@ -1362,7 +1388,7 @@ namespace Crossing
                 NetworkActive=linked && ready,StudyPaidAlloy=paid,StudyPaidRare=paidRare,
                 AlloyFraction=Stock.AlloyFraction,RareFraction=Stock.RareFraction,Delivered=delivered,
                 DeliveredRare=deliveredRare,Research=project,ResearchSite=site,ResearchTicks=left,
-                ResearchTotal=total,Stock=this.Stock.Stock,Rare=this.Stock.Rare,Config=clock.Rules
+                ResearchTotal=total,Stock=this.Stock.Stock,Rare=this.Stock.Rare,Config=clock.Rules,FutureStats=clock.Future
             };
         }
 
@@ -1505,7 +1531,7 @@ namespace Crossing
                 report.PublicAudience=all; report.Winner=clock.Winner;
                 report.DeploymentConflict=clock.Conflict;
                 report.EventSerial=serial; report.EffectsThrough=retired;
-                report.FutureStats=clock.Future; report.Solo=clock.Solo; report.Paused=clock.Paused;
+                report.Solo=clock.Solo; report.Paused=clock.Paused;
                 report.DeadPosition=clock.Dead; report.ConfigRevision=clock.Revision; report.Cancelled=cancelled;
                 report.Evacuated=evacuated; report.LostCrew=lost; report.HonourRoll=honours;
                 return report;
@@ -1553,7 +1579,7 @@ namespace Crossing
         {
             internal QueryWork Queries;
             internal int CheckedLinks,ReadyLinks;
-            internal int DepotStage=-1;
+            internal DepotState? DepotStage;
             internal long Hosts,Residents,Builders,GridSites,LedgerDepots,LoadSlots;
             internal long MapRows,SightBytes,SpecialSites,ClinicPlans,GridRequests,Rooms,GuestChecks;
             internal int Surveys;
@@ -1627,7 +1653,8 @@ namespace Crossing
                     view.HomePads[i]=Homes[i].Pad;
                 }
                 view.Remaining=amounts; view.SurveyTicks=dates; view.ObservedSeams=observed; view.Features=features;
-                view.Layout=terrain; view.Passages=passages; view.Residents=residents; view.Wrecks=wrecks; view.LaneWork=cutting;
+                view.Layout=terrain.WithDisclosedDeposits(view.DisclosedSeams(terrain));
+                view.Passages=passages; view.Residents=residents; view.Wrecks=wrecks; view.LaneWork=cutting;
             }
         }
 
@@ -1820,7 +1847,7 @@ namespace Crossing
                 {
                     if(ActiveQueries!=null) throw new InvalidOperationException("Nested knowledge refresh.");
                     refresh.CheckedLinks=refresh.ReadyLinks=0;
-                    refresh.DepotStage=-1;
+                    refresh.DepotStage=null;
                     ActiveQueries=refresh;
                     return new QueryLease(this);
                 }
@@ -2018,8 +2045,7 @@ namespace Crossing
                 private readonly SeamReading[,] history;
                 private readonly RidgePassage?[,] remembered;
                 private readonly RidgePassage[] spans,original;
-                private readonly ulong present;
-                private readonly SeamMask unassigned;
+                private readonly bool[] present;
                 private readonly Wreck[] wrecks;
                 private readonly RidgeMap.Cut[] cutting;
                 private readonly Resident[] residents;
@@ -2048,7 +2074,7 @@ namespace Crossing
                         Land[i]=viewer.Explored;
                         Fit[i]=game.study[i].Fit;
                         Linked[i]=game.study[i].Linked && world.ledgers[i].Ready;
-                        Routes[i]=game.TravelFor(i);
+                        Routes[i]=game.HostRoute(i);
                         var old=prior?.Pages[i];
                         int length=world.pages.Length;
                         var pages=old!=null && old.Length==length ? old : new Knowledge[length];
@@ -2100,10 +2126,8 @@ namespace Crossing
                         spans[i]=game.SurveySpan(i,true);
                         original[i]=game.SurveySpan(i,false);
                     }
-                    for(int i=0;i<Damage.Length;i++)
-                        if(game.HasFeature(i)) present|=1UL<<i;
-                    for(int i=0;i<Remaining.Length;i++)
-                        if(Map.Site(i).Type==0 && !game.AssignedSeam(i)) unassigned=unassigned.With(i);
+                    present=new bool[Damage.Length];
+                    for(int i=0;i<Damage.Length;i++) present[i]=game.HasFeature(i);
                     wrecks=game.wrecks.ToArray();
                     cutting=game.laneWork.ToArray();
                     residents=game.quarters.Count==0 ? Array.Empty<Resident>() : game.ShelterRows(0,true,cost);
@@ -2120,7 +2144,7 @@ namespace Crossing
                         foreach(var u in builders)
                         {
                             cost.Builders++;
-                            (crews??=new()).Add((game.units.Hot.Rank(u.Row),new BuilderFact(u,game.OtherEnd(u))));
+                            (crews??=new()).Add((game.units.Hot.Rank(u.Row),new BuilderFact(u)));
                         }
                     if(active!=null)
                         foreach(int rank in active)
@@ -2137,7 +2161,7 @@ namespace Crossing
                     // reference-bearing campus rows and existing event batches.
                     work.SwitchBytes+=(long)(Pads.Length+Discovered.Length+Remaining.Length+Damage.Length+
                         witnessed.Length+2*history.Length+Fit.Length+(hosts?.Length??0))*sizeof(int)+(long)Serial.Length*sizeof(long)+
-                        (long)(Routes.Length+Land.Length+Pages.Length+Events.Length)*IntPtr.Size+Linked.Length+
+                        (long)(Routes.Length+Land.Length+Pages.Length+Events.Length)*IntPtr.Size+Linked.Length+present.Length+
                         System.Runtime.InteropServices.MemoryMarshal.AsBytes(spans.AsSpan()).Length*2L+
                         System.Runtime.InteropServices.MemoryMarshal.AsBytes(wrecks.AsSpan()).Length+
                         sizeof(int)*WorkLeft.Length+System.Runtime.InteropServices.MemoryMarshal.AsBytes(cutting.AsSpan()).Length;
@@ -2145,7 +2169,6 @@ namespace Crossing
 
                 internal GroundSurvey Resolve(int seat,bool all,SwitchSight eyes)
                 {
-                    int bank=eyes.Clock.Participants[seat].Bank;
                     var rules=eyes.Clock.Rules;
                     var homes=new (CampusReport,int)[Works.Length];
                     for(int i=0;i<homes.Length;i++)
@@ -2167,8 +2190,8 @@ namespace Crossing
                     for(int i=0;i<amounts.Length;i++)
                     {
                         var p=Map.Site(i);
-                        if(all ? unassigned.Contains(i) : Opening &&
-                            (p.Seat!=bank || p.Type==0 && i!=RidgeLayout.HomeNode(Pads[seat])))
+                        if(!Map.Active(rules,i) || !all && Opening &&
+                            i!=RidgeLayout.HomeNode(Pads[seat]))
                         { amounts[i]=-1; dates[i]=-1; continue; }
                         bool visible=all || eyes.Point(p.X,p.Y);
                         if(visible && (all || !rules.Fog || i==RidgeLayout.HomeNode(Pads[seat]) ||
@@ -2184,12 +2207,17 @@ namespace Crossing
                     var terrain=all ? Physical : Routes[seat];
                     ulong cleared=terrain.ClearedMask;
                     var features=new RidgeFeature[Damage.Length];
-                    for(ulong bits=present;bits!=0;)
+                    int active=eyes.Clock.Active;
+                    int hostile=all || (active&(1<<seat))==0 ? 0 : eyes.Clock.Participants.HostileMask(seat)&active;
+                    int sight=all || (active&(1<<seat))==0 ? 0 :
+                        ProjectEyes(seat,eyes.Clock.Participants.SightMask(seat)&active,Opening);
+                    for(int i=0;i<features.Length;i++)
                     {
-                        int i=Take(ref bits);
-                        bool visible=all || eyes.Feature(i);
-                        int hits=visible ? Damage[i] : witnessed[seat,i];
-                        features[i]=new RidgeFeature { Seen=visible,WorkTicks=visible ? WorkLeft[i] : 0,Health=Math.Max(0,RidgeFeature.Strength(rules,i)-hits) };
+                        if(!present[i]) continue;
+                        int owners=RidgeFeature.Relay(i) ? Map.ServiceOwners(i,Pads) : 0;
+                        bool visible=all || eyes.Feature(i,owners);
+                        features[i]=RidgeFeature.Report(i,rules,visible,Damage[i],visible ? 0 : witnessed[seat,i],
+                            WorkLeft[i],owners,active,hostile,sight);
                         if(features[i].Health==0) cleared|=RidgeFeature.CrownBit(Map,i);
                     }
                     var rows=new RidgePassage[spans.Length];
@@ -2213,8 +2241,8 @@ namespace Crossing
                             if(!own && (Pages[seat][entry.Rank/Width].Members&(1UL<<(entry.Rank%Width)))==0 ||
                                 ConflictingBridge(terrain,row.Span,row.Y,row.Far)) continue;
                             ref var info=ref rows[row.Span];
-                            bool visible=own || info.Seen || row.Span>=2 && row.Started &&
-                                info.Builder==0 && eyes.Point(RidgeLayout.OriginX,row.Middle);
+                            bool visible=own || info.Seen || row.NeedsSight(terrain,info) &&
+                                eyes.Point(terrain.SpanX(row.Span),row.Middle);
                             row.Apply(ref info,own,visible,eyes.Clock.Tick);
                         }
                     List<Resident>? inside=null;
@@ -2266,8 +2294,8 @@ namespace Crossing
                         eyes=Array.Empty<(int,int,int)>();
                         return;
                     }
-                    grants=Clock.Participants.SightMask(seat)&Clock.Active;
                     personal=source.Opening && Clock.Tick==0;
+                    grants=ProjectEyes(seat,Clock.Participants.SightMask(seat)&Clock.Active,personal);
                     eyes=System.Buffers.ArrayPool<(int,int,int)>.Shared.Rent(world.count);
                     try
                     {
@@ -2276,7 +2304,7 @@ namespace Crossing
                         {
                             Rows++;
                             int owner=u.Seat;
-                            if((grants&(1<<owner))==0 || personal && owner!=seat ||
+                            if((grants&(1<<owner))==0 ||
                                 u.Health<=0 || u.BuildTicks!=0) continue;
                             var sensor=RidgeAdvance.Observe(Clock.Rules,Clock.Tick,Clock.Participants[owner].Faction,u.Kind,source.Fit[owner],
                                 source.Linked[owner],u.Detail.Deployed);
@@ -2313,35 +2341,36 @@ namespace Crossing
                 internal bool Campus(int owner) => Test(0,0,campus:owner);
                 internal bool Inspects(int x,int y,int reach) => Test(x,y,reach:reach);
 
-                internal bool Feature(int id)
+                internal bool Feature(int id,int owners)
                 {
+                    if((Clock.Active&(1<<seat))==0) return false;
                     if(RidgeFeature.Relay(id))
-                        for(uint bits=(uint)grants;bits!=0;)
-                            if(id==RidgeFeature.Service(Clock.Participants[RidgeBits.TakeBit(ref bits)].Bank)) return true;
+                    {
+                        if(source.Opening) return (owners&(1<<seat))!=0;
+                        if((owners&grants)!=0) return true;
+                    }
                     return Test(0,0,id);
                 }
 
                 internal bool Point(int x,int y)
                 {
                     if(Test(x,y)) return true;
-                    if(!Clock.Participants.Paired) return false;
                     for(uint bits=(uint)grants;bits!=0;)
                     {
                         int owner=RidgeBits.TakeBit(ref bits);
                         var person=Clock.Participants[owner];
                         var line=personal ? source.Routes[owner] : source.Physical;
-                        int bank=person.Bank;
-                        int id=RidgeFeature.Service(bank);
-                        if(source.Damage[id]<RidgeFeature.Strength(Clock.Rules,id))
+                        int id=source.Map.ServiceId(source.Pads[owner]);
+                        if(id>=0 && source.Damage[id]<RidgeFeature.Strength(Clock.Rules,id))
                         {
                             int reach=RidgeTactics.Ambient(Clock.Rules,Clock.Tick,Clock.Rules.RelaySight);
-                            var p=source.Map.ServicePoint(bank);
+                            var p=source.Map.ServicePoint(id);
                             Tests++;
                             if(RidgeSpan(p.X,p.Y,x,y)<=(long)reach*reach && line.FireLine(p.X,p.Y,x,y)) return true;
                         }
                         int radius=RidgeActions.ShopVision(person.Faction,source.Works[owner],Clock.Rules,Clock.Tick);
                         if(radius==0) continue;
-                        var center=source.Works[owner].Point(source.Map,bank);
+                        var center=source.Works[owner].Point(source.Map,owner);
                         Tests++;
                         if(RidgeActions.FarNear(x,y,center.X,center.Y,radius) &&
                             line.FireLine(center.X,center.Y,x,y)) return true;
@@ -2351,7 +2380,7 @@ namespace Crossing
 
                 internal bool Span(int i)
                 {
-                    if(i>=2 && (source.Physical.BuiltMask&(1<<i))==0) return !Clock.Rules.Fog;
+                    if(source.Physical.IsField(i) && !source.Physical.BuiltMask.Contains(i)) return !Clock.Rules.Fog;
                     for(int k=0;k<3;k++)
                     {
                         var p=SpanPoint(source.Physical,i,k==2 ? 1 : -k);

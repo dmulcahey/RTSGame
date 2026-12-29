@@ -29,8 +29,8 @@ namespace Crossing
                 RidgeConvoy.Fits(map,Hull.Worker,q.X,q.Y) &&
                 map.ConvoyWalls(Hull.Worker).Portals?.Disconnected(map,hand.X,hand.Y,q.X,q.Y)!=true;
 
-            private static bool DockApproach(RidgeMap map,int bank,Contact hand,(int X,int Y) q)=>
-                DockFace(map,hand,q) && ShoreBid(map,bank,hand,q);
+            private static bool DockApproach(RidgeMap map,int home,Contact hand,(int X,int Y) q)=>
+                DockFace(map,hand,q) && ShoreBid(map,home,hand,q);
 
             // The mainland survey can miss a winding passage over a
             // headland. Shortlist a face only if a worker can walk a
@@ -44,10 +44,10 @@ namespace Crossing
                 return Open(p.At(-reach)) || Open(p.At(0,reach)) || Open(p.At(0,-reach));
             }
 
-            private static bool ShoreBid(RidgeMap map,int bank,Contact hand,(int X,int Y) q)
+            private static bool ShoreBid(RidgeMap map,int home,Contact hand,(int X,int Y) q)
             {
                 if(Distance(hand,q.X,q.Y)<=Squared(hand.Speed*LocalHaulSeconds)) return true;
-                if(map.MainlandAccess(bank,q.X,q.Y) && map.MainlandAccess(bank,hand.X,hand.Y)) return true;
+                if(map.MainlandAccess(home,q.X,q.Y) && map.MainlandAccess(home,hand.X,hand.Y)) return true;
                 return RidgeConvoy.Clear(map,hand.Kind,hand.X,hand.Y,q.X,q.Y);
             }
 
@@ -74,25 +74,23 @@ namespace Crossing
                 bool funded,Func<int,Directive,bool> apply,out bool paid)
             {
                 var v=plan.View;
-                int homeBank=v.BankOf(v.Seat);
                 paid=false;
                 if(workers.Length<2 || plan.Team.Any(u=>u.State==Work.Fell)) return null;
                 bool Eligible(Contact c)=>!c.Placement && c.WorkTicks==0 && c.Duty==Duty.Off && !c.RouteHeld &&
-                    (c.State is Work.Idle or Work.Gather or Work.Move) && RidgeFelling.Ready(c) &&
-                    (c.X<v.Layout.MainCourse(c.Y))==(homeBank==0);
+                    (c.State is Work.Idle or Work.Gather or Work.Move) && RidgeFelling.Ready(c);
                 // A shore may wrap around the south or east of a crew.
                 // Clear only a reported stand on the actual rotated apron.
                 var hands=workers.Where(Eligible).OrderBy(c=>c.Id).ToArray();
                 if(hands.Length==0) return null;
-                for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
+                for(int id=RidgeFeature.Fixed;id<RidgeFeature.WoodLimit && id<v.Features.Length;id++)
                 {
-                    if(!RidgeFelling.Visible(v,id) || RidgeFeature.Bank(id)!=homeBank) continue;
+                    if(!RidgeFelling.Visible(v,id)) continue;
                     var wood=RidgeFeature.Woodlot(v.Layout,id);
                     var hand=hands[0];
                     foreach(var other in hands)
                         if(Distance(other,wood.X,wood.Y)<Distance(hand,wood.X,wood.Y)) hand=other;
                     if(Distance(hand,wood.X,wood.Y)>Squared(sea.Pier.ExitDistance)) continue;
-                    if(OpenLanding(plan,hand,id,sea.Beaches(homeBank,wood.X,wood.Y,false),apply)) return hand;
+                    if(OpenLanding(plan,hand,id,sea.Beaches(wood.X,wood.Y,false),apply)) return hand;
                 }
                 // Reopen the sea route if every completed slip is visibly
                 // denied. Finish any funded alternative before claiming more.
@@ -101,23 +99,23 @@ namespace Crossing
                      c.Kind==Hull.Dock && (c.BuildTicks>0 || OpenPort(plan,c))))) return null;
                 var crew=hands.FirstOrDefault(c=>RidgeSiting.Ready(v,c.Id,Hull.Dock).Length==0);
                 if(crew==null) return null;
-                return BidDock(plan,sea.Beaches(homeBank,crew.X,crew.Y,true),hands,crew,dock,apply,out paid);
+                return BidDock(plan,sea.Beaches(crew.X,crew.Y,true),hands,crew,dock,apply,out paid);
             }
 
             // Probe the directed last leg to the gangway, including side
             // approaches. A distant patch of flat land across a bluff is
             // not a connection. A real order still needs the complete path.
-            private static int PickupApproach(RidgeMap map,int bank,ShoreSite site,int reach,
+            private static int PickupApproach(RidgeMap map,int home,ShoreSite site,int reach,
                 out (int X,int Y) turn)
             {
                 var foot=site.Landing;
                 turn=foot;
-                if(map.MainlandAccess(bank,foot.X,foot.Y)) return 0;
+                if(map.MainlandAccess(home,foot.X,foot.Y)) return 0;
                 for(int r=RidgeMap.AccessPitch;r<=reach;r+=RidgeMap.AccessPitch)
                 for(int side=-2;side<=2;side++)
                 {
                     var q=site.At(-site.Step-r,side*r/2);
-                    if(!map.MainlandAccess(bank,q.X,q.Y) ||
+                    if(!map.MainlandAccess(home,q.X,q.Y) ||
                         !RidgeConvoy.Clear(map,Hull.Patrol,q.X,q.Y,foot.X,foot.Y)) continue;
                     turn=q;
                     return r;
@@ -125,12 +123,19 @@ namespace Crossing
                 return int.MaxValue;
             }
 
+            private static IEnumerable<(int X,int Y)> DockBidFaces(DuelView view,RidgeSite lot)
+            {
+                foreach(var p in RidgeSiting.WorkFaces(view.Layout,lot)) yield return p;
+                foreach(var p in RidgeSiting.InspectionFaces(new RuleQuery(view),view.Layout,lot))
+                    yield return p;
+            }
+
             private static Contact? BidDock(Decision plan,List<ShoreSite> sites,Contact[] hands,Contact crew,
                 bool dock,Func<int,Directive,bool> apply,out bool paid)
             {
                 paid=false;
                 var v=plan.View;
-                int homeBank=v.BankOf(v.Seat);
+                int home=v.HomePad;
                 var map=v.Layout;
                 // The first port opens the fleet and earns the first
                 // receipt. Price one real worker approach and one return,
@@ -141,15 +146,40 @@ namespace Crossing
                 var prospects=WaterGoals(v);
                 var choices=new List<(ShoreSite Pier,RidgeSite Lot,double Haul,double Bid)>();
                 List<(ShoreSite Pier,RidgeSite Lot)>? fringe=null;
+                bool Available(ShoreSite p,RidgeSite lot)=>
+                    !Blockaded(plan,p) && !plan.UnderFire(p.Service.X,p.Service.Y) &&
+                    !plan.UnderFire(p.Berth.X,p.Berth.Y) &&
+                    RidgeFleet.CanLaunch(RidgeSiting.ForPlacement(v,lot),p,v.Seat) &&
+                    RidgeSiting.Probe(v,crew.Id,Hull.Dock,p.X,p.Y,p.Heading).Length==0;
                 foreach(var p in sites)
                 {
-                    if(Blockaded(plan,p) || plan.UnderFire(p.Service.X,p.Service.Y) || plan.UnderFire(p.Berth.X,p.Berth.Y) ||
-                        !RidgeFleet.CanLaunch(map,p,v.Seat) ||
-                        RidgeSiting.Probe(v,crew.Id,Hull.Dock,p.X,p.Y,p.Heading).Length!=0) continue;
-                    var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading,homeBank);
-                    if(RidgeSiting.WorkFaces(map,lot).Any(q=>hands.Any(h=>DockApproach(map,homeBank,h,q))))
+                    var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
+                    if(!Available(p,lot)) continue;
+                    if(DockBidFaces(v,lot).Any(q=>hands.Any(h=>DockApproach(map,home,h,q))))
                         Price(p,lot);
-                    else if(choices.Count==0) (fringe??=new()).Add((p,lot));
+                    else (fringe??=new()).Add((p,lot));
+                }
+                // A discovered seam may clip the last bank-normal apron.
+                // Quote a new bearing at the same lip only for a local crew
+                // with a clear approach. An existing paid job never moves.
+                if(choices.Count==0 && fringe==null)
+                {
+                    long near=Squared(RidgeAdvance.Sight(v,Hull.Worker));
+                    foreach(var p in sites)
+                    {
+                        if(!hands.Any(h=>Distance(h,p.Service.X,p.Service.Y)<=near)) continue;
+                        var prior=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
+                        if(!v.DepositOverlaps(prior)) continue;
+                        foreach(var turned in RidgeSiting.ObliqueDocks(map,p))
+                        {
+                            var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,turned.X,turned.Y,turned.Heading);
+                            if(!Available(turned,lot) || !DockBidFaces(v,lot).Any(q=>hands.Any(h=>
+                                DockFace(map,h,q) && RidgeConvoy.Clear(map,Hull.Worker,h.X,h.Y,q.X,q.Y)))) continue;
+                            Price(turned,lot);
+                            break;
+                        }
+                        if(choices.Count!=0) break;
+                    }
                 }
                 void Price(ShoreSite p,RidgeSite lot)
                 {
@@ -164,48 +194,72 @@ namespace Crossing
                     double walk=hands.Min(h=>(double)lot.Distance(h.X,h.Y)/h.Speed);
                     choices.Add((p,lot,haul,walk+haul));
                 }
-                // Keep the normal bids first. With none, rotate the
-                // shortlist each decision and spend at most one extra
-                // route search on a plausible outlying work face.
-                bool outside=choices.Count==0;
-                if(outside && fringe!=null)
-                    foreach(var (pier,lot) in fringe)
-                        if(RidgeSiting.WorkFaces(map,lot).Any(q=>DockLane(map,pier,q)))
-                            Price(pier,lot);
+                // A survey connection is a hint, not a path to every
+                // work face. Keep all direct offers and rotate the unresolved
+                // detours through sites, workers and stands on later decisions.
+                // A failed quote neither closes the site nor spends any stock.
                 var bids=new List<(ShoreSite Pier,Contact Hand,double Walk,double Delivery)>();
                 double fastest=double.PositiveInfinity;
-                var ranked=choices.OrderBy(c=>c.Bid).ToArray();
-                int first=outside && ranked.Length>0 ? v.Tick/v.Config.ThinkTicks%ranked.Length : 0;
-                for(int i=0;i<ranked.Length;i++)
+                bool outside=choices.Count==0;
+                var pending=new List<(ShoreSite Pier,RidgeSite Lot,double Haul,double Bid)>();
+                foreach(var choice in choices.OrderBy(c=>c.Bid))
                 {
-                    var choice=ranked[(i+first)%ranked.Length];
                     if(choice.Bid>fastest) break;
                     var p=choice.Pier;
+                    var faces=DockBidFaces(v,choice.Lot).ToArray();
                     int before=bids.Count;
                     foreach(var builder in hands.OrderBy(c=>Distance(c,p.Service.X,p.Service.Y)))
                     {
                         if(builder!=crew && RidgeSiting.Probe(v,builder.Id,Hull.Dock,p.X,p.Y,p.Heading).Length!=0)
                             continue;
-                        foreach(var q in RidgeSiting.WorkFaces(map,choice.Lot))
+                        foreach(var q in faces)
                         {
-                            if(outside ? !DockFace(map,builder,q) || !DockLane(map,p,q) :
-                                !DockApproach(map,homeBank,builder,q)) continue;
-                            // A sealed apron consumes this rotating bid just as a failed
-                            // route would. Never skip on a missing mainland survey alone.
-                            if(outside && Battlefield.IsolatedApron(map,builder.X,builder.Y,q)) return null;
-                            if(FieldRoute(builder.X,builder.Y,q.X,q.Y,map) is not { } path)
-                            {
-                                if(outside) return null;
-                                continue;
-                            }
-                            double walk=RidgeStanding.RouteLength(builder.X,builder.Y,path)/builder.Speed;
+                            if(!RidgeConvoy.Clear(map,Hull.Worker,builder.X,builder.Y,q.X,q.Y) ||
+                                !DockFace(map,builder,q)) continue;
+                            double walk=Math.Sqrt(Distance(builder,q.X,q.Y))/builder.Speed;
                             bids.Add((p,builder,walk,walk+choice.Haul));
                             fastest=Math.Min(fastest,walk+choice.Haul);
                             break;
                         }
                         if(bids.Count>before) break;
                     }
-                    if(outside && bids.Count>0) break;
+                    if(bids.Count==before) pending.Add(choice);
+                }
+                if(bids.Count==0 && fringe!=null)
+                {
+                    choices.Clear();
+                    foreach(var (pier,lot) in fringe)
+                        if(DockBidFaces(v,lot).Any(q=>DockLane(map,pier,q))) Price(pier,lot);
+                    pending.AddRange(choices.OrderBy(c=>c.Bid));
+                }
+                pending.RemoveAll(c=>c.Bid>fastest);
+                if(pending.Count>0)
+                {
+                    // Planning cadence is authoritative. The ordinal is
+                    // replayable without a private cursor or stale map cache.
+                    int turn=v.Tick/v.Config.ThinkTicks;
+                    var choice=pending[turn%pending.Count];
+                    int pass=turn/pending.Count;
+                    var p=choice.Pier;
+                    var builders=hands.OrderBy(c=>Distance(c,p.Service.X,p.Service.Y)).ToArray();
+                    var faces=DockBidFaces(v,choice.Lot).Distinct().ToArray();
+                    for(int i=0;i<builders.Length;i++)
+                    {
+                        var builder=builders[(pass+i)%builders.Length];
+                        if(builder!=crew && RidgeSiting.Probe(v,builder.Id,Hull.Dock,p.X,p.Y,p.Heading).Length!=0)
+                            continue;
+                        var eligible=faces.Where(q=>DockFace(map,builder,q))
+                            .OrderByDescending(q=>ShoreBid(map,home,builder,q) || DockLane(map,p,q)).ToArray();
+                        if(eligible.Length==0) continue;
+                        var q=eligible[pass/builders.Length%eligible.Length];
+                        if(!Battlefield.IsolatedApron(map,builder.X,builder.Y,q) &&
+                            FieldRoute(builder.X,builder.Y,q.X,q.Y,map) is { } path)
+                        {
+                            double walk=RidgeStanding.RouteLength(builder.X,builder.Y,path)/builder.Speed;
+                            bids.Add((p,builder,walk,walk+choice.Haul));
+                        }
+                        break;
+                    }
                 }
                 var offers=bids.OrderBy(c=>c.Delivery).ToList();
                 // Among the competitive bids, keep a launch and a handoff.
@@ -217,20 +271,20 @@ namespace Crossing
                     int reach=RidgeAdvance.Sight(v,Hull.Patrol);
                     int wall=map.Scale.Wall(Hull.Patrol);
                     double limit=offers[0].Walk+(double)v.Config.Duration(Hull.Dock)/Rate;
-                    foreach(var beach in map.Coast.Beaches(homeBank,crew.X,crew.Y,false))
+                    foreach(var beach in map.Coast.Beaches(crew.X,crew.Y,false))
                     {
                         var lip=beach.Landing;
                         var stop=beach.LandingBerth;
                         if(!RidgeFleet.TryLanding(map,beach.X,beach.Y,out _) ||
                             !RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y) ||
-                            PickupApproach(map,homeBank,beach,reach,out var turn)==int.MaxValue ||
+                            PickupApproach(map,home,beach,reach,out var turn)==int.MaxValue ||
                             !RidgeFleet.TryRamp(map,stop.X,stop.Y,out var ramp) || ramp.Landing!=lip) continue;
                         for(int i=0;i<best;i++)
                         {
                             var offer=offers[i];
                             var site=offer.Pier;
                             if(offer.Walk>limit || RidgeFleet.InApproach(site,stop.X,stop.Y)) continue;
-                            var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,site.X,site.Y,site.Heading,homeBank);
+                            var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,site.X,site.Y,site.Heading);
                             if(lot.Distance(stop.X,stop.Y)<=map.Marine.HullRadius ||
                                 lot.IntersectsPath(turn.X,turn.Y,lip.X,lip.Y,wall,wall,false)) continue;
                             best=i;
@@ -259,15 +313,14 @@ namespace Crossing
 
             // Dock pricing, convoy clearance and sailing all use the same
             // authorized chart. An unexplored bar supplies only a search area.
-            private static List<(int Id,int Seat,int X,int Y)> WaterGoals(DuelView v,Decision? plan=null)
+            private static List<(int Id,int X,int Y)> WaterGoals(DuelView v,Decision? plan=null)
             {
                 var map=v.Layout;
-                var goals=new List<(int,int,int,int)>(map.SiteTotal-map.DrySites);
+                var goals=new List<(int,int,int)>(map.SiteTotal-map.DrySites);
                 for(int id=map.DrySites;id<map.SiteTotal;id++)
                 {
                     if(!SurveyGoal(v,id,out var p,plan)) continue;
-                    int bank=v.KnownSeam(id) ? map.Site(id).Seat : p.X<map.MainCourse(p.Y) ? 0 : 1;
-                    goals.Add((id,bank,p.X,p.Y));
+                    goals.Add((id,p.X,p.Y));
                 }
                 return goals;
             }
@@ -300,9 +353,8 @@ namespace Crossing
                     if(!Shoal(v,i)) continue;
                     prospect=true;
                     if(plan.Harvesting(i)) { claims++; continue; }
-                    if(!v.Observed(i) ||
+                    if(!v.Observed(i) || !map.TrySite(i,out var bar) ||
                         (long)v.Remaining[i]*cfg.RecoveryRate(false)<100L*cfg.Price(Hull.Skimmer)) continue;
-                    var bar=map.Site(i);
                     if(!plan.UnderFire(bar.X,bar.Y)) lanes.Add(i);
                 }
                 // Rank slips by the estimated time to recover the hull
@@ -328,7 +380,7 @@ namespace Crossing
                     }
                     return -1;
                 }
-                int guards=army.Count(c=>c.Kind==Hull.Patrol && OnBank(map,v.BankOf(v.Seat),c.X,c.Y));
+                int guards=army.Count(c=>c.Kind==Hull.Patrol && map.InHomeland(v.HomePad,c.X,c.Y));
                 int loaded=0,traffic=0;
                 foreach(var c in plan.Team)
                 {
@@ -457,8 +509,8 @@ namespace Crossing
                         !RidgeFleet.InApproach(site,boat.X,boat.Y) || !WaitingLaunch(plan,dock,site)) continue;
                     if(boat.State==Work.Gather)
                     {
-                        if(!v.Layout.WetNode(boat.NodeId)) continue;
-                        var source=v.Layout.Site(boat.NodeId);
+                        if(!v.Layout.WetNode(boat.NodeId) || !v.KnownSeam(boat.NodeId) ||
+                            !v.Layout.TrySite(boat.NodeId,out var source)) continue;
                         if(!RidgeFleet.InApproach(site,source.X,source.Y)) continue;
                     }
                     StepAside(v,boat,site,apply);
@@ -539,7 +591,6 @@ namespace Crossing
             {
                 var v=plan.View;
                 var map=v.Layout;
-                int bank=v.BankOf(v.Seat);
                 foreach(var ferry in plan.Team)
                 {
                     if(ferry.Kind!=Hull.Ferry || ferry.State!=Work.Land || !plan.Occupants.Contains(ferry.Id)) continue;
@@ -558,7 +609,7 @@ namespace Crossing
                         }
                         return false;
                     }
-                    foreach(var p in WaterGoals(v).Where(g=>g.Seat==bank && !plan.Harvesting(g.Id))
+                    foreach(var p in WaterGoals(v).Where(g=>!plan.Harvesting(g.Id))
                         .OrderBy(g=>Distance(boat,g.X,g.Y)))
                     {
                         if(Ahead(p.X,p.Y)<=0 || InLane(p.X,p.Y)) continue;
@@ -632,7 +683,7 @@ namespace Crossing
                 Contact? passenger=null;
                 List<Contact>? targets=null;
                 var priority=FleetPriority.Shipping;
-                List<(int Id,int Seat,int X,int Y)>? chart=null;
+                List<(int Id,int X,int Y)>? chart=null;
                 Dictionary<(int X,int Y),int>? reserved=null;
                 foreach(var boat in plan.Team)
                 {
@@ -670,10 +721,9 @@ namespace Crossing
                     }
                     if(boat.State is not (Work.Move or Work.Idle)) continue;
 
-                    // Traverse shipping lanes in both directions. Always
-                    // bidding on the nearest hostile shoal strands a cutter
-                    // between two neighbouring bars, even while its return
-                    // lane is raided. Turn back after reaching the far bar.
+                    // Patrol the commercial route in both directions. Once the
+                    // cutter reaches an outer bar it returns toward its real port.
+                    // Never infer the location of a ship or a bar from a label.
                     if(chart==null)
                     {
                         chart=WaterGoals(v,plan);
@@ -694,8 +744,10 @@ namespace Crossing
                             }
                         }
                     }
-                    int departed=v.BankOf(v.Seat);
-                    bool station=false;
+                    int departed=-1;
+                    var port=patrol ? plan.Facilities.Where(LaunchingDock)
+                        .OrderBy(c=>Distance(c,boat.X,boat.Y)).FirstOrDefault() : null;
+                    long distanceToPort=port==null ? 0 : Distance(boat,port.X,port.Y);
                     if(patrol)
                     {
                         // A search waypoint can become a working shoal while
@@ -710,15 +762,16 @@ namespace Crossing
                         foreach(var bar in chart)
                         {
                             if(Distance(boat,bar.X,bar.Y)>Squared(sea.Marine.HullRadius)) continue;
-                            station=bar.Seat==departed;
-                            departed=bar.Seat;
+                            departed=bar.Id;
                             break;
                         }
                     }
                     // March to survey. Only the actual observed balance can
                     // justify Gather. Cutter sweeps continue after depletion.
                     var nodes=chart.Where(g=>patrol || Shoal(v,g.Id))
-                        .OrderBy(g=>patrol ? (g.Seat==departed ? 1 : 0) :
+                        .OrderBy(g=>patrol ? (port==null ? 0 :
+                            departed>=0 && distanceToPort>Squared(RidgeAdvance.Sight(v,boat.Kind))
+                                ? Distance(port,g.X,g.Y) : -Distance(port,g.X,g.Y)) :
                             v.Observed(g.Id) ? 0 : v.KnownSeam(g.Id) ? 1 : 2)
                         .ThenBy(g=>Distance(boat,g.X,g.Y));
                     foreach(var p in nodes)
@@ -737,7 +790,7 @@ namespace Crossing
                             if(!patrol && boat.State==Work.Move) break;
                             if(Distance(boat,p.X,p.Y)<=Squared(sea.Marine.HullRadius)) continue;
                             if(patrol && !OpenStation(v,boat,point,patrol:true)) continue;
-                            if(station && p.Seat!=departed && WaitForConvoy(plan,boat,p.X,p.Y)) break;
+                            if(patrol && departed>=0 && p.Id!=departed && WaitForConvoy(plan,boat,p.X,p.Y)) break;
                             if(!apply(v.Seat,new Directive(Maneuver.March,boat.Id,p.X,p.Y))) continue;
                         }
                         if(!patrol) (reserved??=new())[point]=boat.Id;
@@ -747,20 +800,12 @@ namespace Crossing
                 return passenger;
             }
 
-            private static bool OnBank(RidgeMap map,int bank,int x,int y)=>
-                (x<map.MainCourse(y))==(bank==0);
-
-            // The inland course ends at the mouth. A surveyed headland
-            // can wrap around it. Keep the region of the actual ramp on
-            // that shelf, and check every dry step off the gangway.
-            private static bool RampSide(RidgeMap map,ShoreSite p,(int X,int Y) q)=>
-                p.Landing.Y<map.ShelfTop && q.Y<map.ShelfTop || OnBank(map,p.Region,q.X,q.Y);
-
+            // Use the actual lip, turn and swept exit. A section seam can
+            // run through a safe manoeuvre around a headland.
             private static bool CanDisperse(Decision plan,Contact ferry,ShoreSite p)
             {
                 var map=plan.View.Layout;
                 var lip=p.Landing;
-                if(!RampSide(map,p,lip)) return false;
                 if(!plan.Occupants.Contains(ferry.Id))
                     return RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y);
                 var riders=plan.Occupants[ferry.Id];
@@ -772,8 +817,7 @@ namespace Crossing
                     bool Clear(int along,int across)
                     {
                         var q=p.At(-p.Step-along,across);
-                        return RampSide(map,p,q) &&
-                            RidgeConvoy.Clear(map,kind,lip.X,lip.Y,q.X,q.Y);
+                        return RidgeConvoy.Clear(map,kind,lip.X,lip.Y,q.X,q.Y);
                     }
                     if(!RidgeGangway.Disperse(gap,riders.Count()-1,Clear)) return false;
                 }
@@ -819,30 +863,28 @@ namespace Crossing
                 if(unit.Kind!=Hull.Patrol || unit.State!=Work.Move || unit.EscortId!=0 ||
                     unit.RouteHeld || unit.Duty!=Duty.Off || unit.Flags!=OrderFlags.None) return false;
                 var sea=v.Layout.Coast;
-                int bank=v.BankOf(v.Seat);
-                if(OnBank(v.Layout,bank,unit.X,unit.Y) || OnBank(v.Layout,bank,unit.TargetX,unit.TargetY))
-                    return false;
-                if(KnownBreach(v) && (unit.TargetX,unit.TargetY)==v.Layout.Approach(0,1-bank)) return true;
+                if(v.Layout.InHomeland(v.HomePad,unit.X,unit.Y) ||
+                    v.Layout.InHomeland(v.HomePad,unit.TargetX,unit.TargetY)) return false;
+                for(int i=0;i<v.Layout.PublicCount;i++)
+                    if(KnownBreach(v,i) && (unit.TargetX,unit.TargetY)==
+                        v.Layout.Approach(i,RidgeBridgePermit.EndOf(v.Layout,i,unit.TargetX,unit.TargetY))) return true;
                 int apron=sea.Pier.ServiceDistance+sea.Pier.DockHalf;
                 return !sea.Dry(unit.TargetX,unit.TargetY,apron,apron);
             }
 
-            // A second span may only cross an upstream tributary. A
-            // known cut on the main road is worth reconnoitring, even
-            // if some land traffic can still get through elsewhere.
-            private static bool KnownBreach(DuelView view)=>
-                view.Passages.Length>0 && view.Passages[0].LastSeen>=0 && !view.Passages[0].Open;
+            private static bool KnownBreach(DuelView view,int span)=>
+                view.Passages[span].LastSeen>=0 && !view.Passages[span].Open;
 
             // The gangway sends a single rider just beyond the spacing
             // radius, including the oblique rounding allowance. Keep the
             // ship with this party through the short walk. Do not enlarge
             // the search radius or take over an unrelated inland march.
-            private static bool AtRamp(Contact guard,ShoreSite ramp)
+            private static bool AtRamp(Contact guard,ShoreSite ramp,bool requireExit=false)
             {
                 int gap=ramp.Scale.Gap(guard.Kind,guard.Kind);
                 var lip=ramp.Landing;
                 long distance=Distance(guard,lip.X,lip.Y);
-                if(guard.State==Work.Idle && distance<=Squared(gap)) return true;
+                if(!requireExit && guard.State==Work.Idle && distance<=Squared(gap)) return true;
                 // Cull the rest of the army before inspecting any exit.
                 if(distance>Squared(2L*gap)) return false;
                 static bool Exit(ShoreSite p,int gap,(int,int) end)=>
@@ -853,17 +895,20 @@ namespace Crossing
             }
 
             // A fresh shore party can scout a plausible commercial
-            // approach on the same bank. Only use public wet deposits
+            // approach reachable from this ramp. Only use public wet deposits
             // and this seat's current map. A nearby contact always gets
             // the ordinary target decision instead.
-            private static Contact? ShoreParty(Decision plan,Contact[] army,ShoreSite here,
+            private static Contact? ShoreParty(Decision plan,Contact[] army,Contact ferry,ShoreSite here,
                 Func<int,Directive,bool> apply)
             {
                 var v=plan.View;
                 var map=v.Layout;
                 var unit=army.FirstOrDefault(u=>u.Kind==Hull.Patrol && u.State is Work.Idle or Work.Move &&
                     u.Duty==Duty.Off && u.EscortId==0 && !u.RouteHeld && u.Flags==OrderFlags.None &&
-                    AtRamp(u,here));
+                    // A pickup can be beyond the dry homeland. Only a
+                    // reported release or an actual gangway dispersal
+                    // identifies a shore party, not mere proximity.
+                    AtRamp(u,here,requireExit:!ferry.Evacuating));
                 if(unit==null) return null;
                 long chase=ChaseSquare(v,unit);
                 if(plan.Target(unit,false) is { } foe && CombatGap(unit,foe)<=chase) return null;
@@ -884,31 +929,32 @@ namespace Crossing
                         if(FieldRoute(unit.X,unit.Y,q.X,q.Y,map,unit.Kind)!=null &&
                             apply(v.Seat,new Directive(Maneuver.March,unit.Id,q.X,q.Y))) return unit;
                 }
-                int bank=here.Region;
-                if(KnownBreach(v))
+                for(int i=0;i<map.PublicCount;i++)
                 {
-                    var head=map.Approach(0,bank);
+                    if(!KnownBreach(v,i)) continue;
+                    var head=map.Approach(i,RidgeBridgePermit.EndOf(map,i,unit.X,unit.Y));
                     if(!plan.UnderFire(head.X,head.Y) &&
                         FieldRoute(unit.X,unit.Y,head.X,head.Y,map,unit.Kind)!=null &&
                         apply(v.Seat,new Directive(Maneuver.March,unit.Id,head.X,head.Y))) return unit;
                 }
                 var offers=new List<(int X,int Y,double Cost)>();
                 var prospects=WaterGoals(v);
-                foreach(var p in map.Coast.Beaches(bank,unit.X,unit.Y,true))
+                foreach(var p in map.Coast.Beaches(unit.X,unit.Y,true))
                 {
-                    if(Distance(unit,p.X,p.Y)<=ChaseSquare(v,unit) || !RidgeFleet.CanLaunch(map,p,v.Seat)) continue;
-                    var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
-                    if(!map.Fits(lot)) continue;
+                    if(Distance(unit,p.X,p.Y)<=ChaseSquare(v,unit)) continue;
+                    var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
+                    var placement=RidgeSiting.ForPlacement(v,lot);
+                    if(!placement.Fits(lot) || !RidgeFleet.CanLaunch(placement,p,v.Seat)) continue;
                     double leg=double.PositiveInfinity;
                     foreach(var s in prospects)
                     {
-                        if(s.Seat!=bank || lot.Distance(s.X,s.Y)<=map.Marine.HullRadius) continue;
+                        if(lot.Distance(s.X,s.Y)<=map.Marine.HullRadius) continue;
                         leg=Math.Min(leg,Math.Sqrt(Squared(p.Exit.X-s.X)+Squared(p.Exit.Y-s.Y)));
                     }
                     if(double.IsPositiveInfinity(leg)) continue;
-                    foreach(var q in RidgeSiting.WorkFaces(map,lot))
+                    foreach(var q in DockBidFaces(v,lot))
                     {
-                        if(!map.MainlandAccess(bank,q.X,q.Y) || !RidgeConvoy.Fits(map,unit.Kind,q.X,q.Y)) continue;
+                        if(!RidgeConvoy.Fits(map,unit.Kind,q.X,q.Y)) continue;
                         // Compare estimated seconds to reach a service
                         // face with the time to haul its first load.
                         double march=Math.Sqrt(Distance(unit,q.X,q.Y))/unit.Speed;
@@ -934,17 +980,16 @@ namespace Crossing
                 bool loaded=plan.Occupants.Contains(ferry.Id);
                 if(!loaded && YieldBerth(v,ferry,apply)) return null;
                 bool moored=RidgeFleet.TryRamp(v.Layout,ferry.X,ferry.Y,out var here);
-                int homeBank=v.BankOf(v.Seat);
-                int bank=loaded ? 1-homeBank : homeBank;
-                if(!loaded && moored && here.Region!=homeBank && ShoreParty(plan,army,here,apply) is { } scout)
-                    return scout;
-                if(loaded && moored && here.Region==bank && !ferry.BlockedExit) return null;
-                bool HomeGuard(Contact c)
-                {
-                    if(c.Kind!=Hull.Patrol) return false;
-                    if(moored && AtRamp(c,here)) return here.Region==homeBank && RampSide(v.Layout,here,here.Landing);
-                    return OnBank(v.Layout,homeBank,c.X,c.Y);
-                }
+                int home=v.HomePad;
+                bool AtHome((int X,int Y) p)=>v.Layout.InHomeland(home,p.X,p.Y);
+                if(!loaded && moored && !AtHome(here.Landing) &&
+                    ShoreParty(plan,army,ferry,here,apply) is { } scout) return scout;
+                // Arrival marks the actual passengers for release. A nearby
+                // landing can require a transfer inside one coast section.
+                if(loaded && moored && !ferry.BlockedExit &&
+                    v.Residents.Any(r=>r.Host==ferry.Id && r.Leaving)) return null;
+                bool HomeGuard(Contact c)=>c.Kind==Hull.Patrol &&
+                    (AtHome((c.X,c.Y)) || moored && AtRamp(c,here));
                 Contact? guard=null;
                 if(!loaded)
                 {
@@ -952,7 +997,7 @@ namespace Crossing
                         c.EscortId==0 && c.State is Work.Idle or Work.Move);
                     guard=available.OrderBy(c=>Distance(c,ferry.X,ferry.Y)).FirstOrDefault();
                     if(guard==null || army.Count(HomeGuard)<2) return null;
-                    if(moored && here.Region==bank && CanDisperse(plan,ferry,here) &&
+                    if(moored && CanDisperse(plan,ferry,here) &&
                         !plan.UnderFire(here.Landing.X,here.Landing.Y))
                     {
                         bool Embark(Contact rider)=>apply(v.Seat,new Directive(Maneuver.Shelter,rider.Id,ferry.Id));
@@ -987,14 +1032,16 @@ namespace Crossing
                         // on outlying shelves.
                         var map=v.Layout;
                         var lip=p.Landing;
-                        if(!RampSide(map,p,lip)) return int.MaxValue;
-                        bool mainland=map.MainlandAccess(bank,lip.X,lip.Y);
+                        int inland=-1;
+                        foreach(int pad in map.Homelands)
+                            if(map.MainlandAccess(pad,lip.X,lip.Y)) { inland=pad; break; }
+                        bool mainland=inland>=0;
                         bool Advance(int depth)
                         {
                             bool Open(int side)
                             {
                                 var q=p.At(-p.Step-depth,side);
-                                return RampSide(map,p,q) && (!mainland || map.MainlandAccess(bank,q.X,q.Y)) &&
+                                return (!mainland || map.MainlandAccess(inland,q.X,q.Y)) &&
                                     RidgeConvoy.Clear(map,Hull.Patrol,lip.X,lip.Y,q.X,q.Y);
                             }
                             return Open(0) || Open(depth) || Open(-depth);
@@ -1003,7 +1050,7 @@ namespace Crossing
                         return Advance(reach) ? 2 : Advance(reach/2) ? 3 : int.MaxValue;
                     }
                     if(Distance(guard!,p.Landing.X,p.Landing.Y)<=Squared(reach)) return 0;
-                    return PickupApproach(v.Layout,bank,p,reach,out _);
+                    return PickupApproach(v.Layout,home,p,reach,out _);
                 }
                 // Price the actual sailing lane to a mainland landing.
                 // The nearest lip on paper can take the ship around a
@@ -1019,19 +1066,21 @@ namespace Crossing
                     var path=RidgeFleet.Route(v.Layout,x,y,q.X,q.Y,v.Seat);
                     return path==null ? double.PositiveInfinity : RidgeStanding.RouteLength(x,y,path);
                 }
-                foreach(var (p,rank) in sea.Beaches(bank,x,y,false)
-                    .Select(p=>(Pier:p,Rank:Approach(p))).OrderBy(c=>c.Rank).ThenBy(c=>Trip(c.Pier,c.Rank)))
+                foreach(var (p,rank) in sea.Beaches(x,y,false)
+                    .Select(p=>(Pier:p,Rank:Approach(p)))
+                    .OrderBy(c=>loaded && AtHome(c.Pier.Landing))
+                    .ThenBy(c=>c.Rank).ThenBy(c=>Trip(c.Pier,c.Rank)))
                 {
                     var exit=p.Landing;
                     // Rank and vet new goals. A deliberate landing already
                     // underway still changes only for a genuine obstruction.
-                    if(LandingDenied(plan,ferry,p) || !CanDisperse(plan,ferry,p) ||
+                    if(loaded && rank==int.MaxValue || LandingDenied(plan,ferry,p) || !CanDisperse(plan,ferry,p) ||
                         moored && Distance(ferry,p.LandingBerth.X,p.LandingBerth.Y)<Squared(p.Marine.LandingHalf))
                         continue;
                     // Without a nearby mainland approach, price a pickup
                     // like a dock crew. Avoid a full cross-map search for
                     // every isolated ramp. A bid still needs a real route.
-                    if(!loaded && (rank==int.MaxValue && !ShoreBid(v.Layout,bank,guard!,exit) ||
+                    if(!loaded && (rank==int.MaxValue && !ShoreBid(v.Layout,home,guard!,exit) ||
                         FieldRoute(x,y,exit.X,exit.Y,v.Layout,guard!.Kind)==null)) continue;
                     if(!OpenStation(v,ferry,p.LandingBerth)) continue;
                     if(apply(v.Seat,new Directive(Maneuver.Land,ferry.Id,p.X,p.Y))) return null;

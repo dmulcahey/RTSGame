@@ -106,6 +106,17 @@ namespace Crossing
             if (!valid) throw new InvalidOperationException("Stage smoke failed at "+step);
         }
 
+        // Repeat entropy only. The current signed generator and live desk
+        // still own the survey, occupancy, workload and clock.
+        private static void StageDiagnosticRepeat(string[] args,string? prior)
+        {
+            var draws=prior?.Split(',');
+            RequireStage(args.Count(a=>a=="-crossing-stage-repeat")==1 && draws is { Length: 2 } &&
+                draws.All(s=>int.TryParse(s,out int value) &&
+                    s==value.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                "diagnostic Watch needs both recorded draws");
+        }
+
         // No supplied profile, match file, commands or opponent information.
         // The launcher owns a one-use empty home in the private temporary tree.
         partial void PrepareStage(string[] args,ref string? isolated)
@@ -131,7 +142,16 @@ namespace Crossing
                 bool hosting=Array.IndexOf(args,"-crossing-stage-host")>=0;
                 RequireStage(!(play && menu) && (!hosting || (!play && !menu)),"choose a single Stage route");
                 Vector2Int live=default;
-                if (Array.IndexOf(args,"-crossing-stage-realtime")>=0)
+                bool supply=Array.IndexOf(args,"-crossing-stage-supply")>=0;
+                bool realtime=Array.IndexOf(args,"-crossing-stage-realtime")>=0;
+                stageCompact=Array.IndexOf(args,"-crossing-stage-compact")>=0;
+                bool repeat=Array.IndexOf(args,"-crossing-stage-repeat")>=0;
+                RequireStage(!repeat || menu && realtime && !stageCompact,"diagnostic repeat requires real-time Watch");
+                RequireStage(!stageCompact || menu && realtime &&
+                    args.Count(a=>a=="-crossing-stage-compact")==1,"Compact requires fresh real-time Watch");
+                RequireStage(!supply || play && !realtime && args.Count(a=>a=="-crossing-stage-supply")==1,
+                    "supply requires ordinary fresh Solo");
+                if (realtime || supply)
                 {
                     int Size(string flag)
                     {
@@ -140,27 +160,31 @@ namespace Crossing
                             int.TryParse(args[index+1],out int value) ? value : 0;
                     }
                     live=new Vector2Int(Size("-screen-width"),Size("-screen-height"));
-                    RequireStage((menu || play) && Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS")==null &&
-                        (live==new Vector2Int(3472,2266) || live==new Vector2Int(4128,2586)) &&
+                    string? prior=Environment.GetEnvironmentVariable("CROSSING_STAGE_DRAWS");
+                    if(repeat) StageDiagnosticRepeat(args,prior);
+                    RequireStage((menu || play) && repeat==(prior!=null) &&
+                        (supply ? live==new Vector2Int(1920,1080) :
+                          live==new Vector2Int(3472,2266) || live==new Vector2Int(4128,2586)) &&
                         !args.Any(a=>a is "-noaudio" or "-disable-audio" or "-job-worker-count"),
-                        "fresh real-time route, workers, audio and bounded display");
+                        "real-time route, workers, audio and bounded display");
                 }
-                StartCoroutine(CheckStage(menu || play || hosting ? isolated : null,play,hosting,live));
+                StartCoroutine(CheckStage(menu || play || hosting ? isolated : null,play,hosting,live,supply));
             }
             catch (Exception error) { Debug.LogException(error); Application.Quit(2); throw; }
         }
 
         private int retiredHosts;
 
-        private IEnumerator CheckStage(string? menu,bool play,bool hosting,Vector2Int live)
+        private IEnumerator CheckStage(string? menu,bool play,bool hosting,Vector2Int live,bool supply)
         {
             yield return null; // Let Open initialize the ordinary desk first.
-            var run=menu==null ? StageMatch() : StageMenu(menu,play,hosting,live);
+            var run=menu==null ? StageMatch() : StageMenu(menu,play,hosting,live,supply);
             using var cleanup=run as IDisposable;
             // The save and recovery exercise opens two real local servers,
             // then verifies the private history and late library readers.
             // Allow additional time only after each successful retirement.
-            double deadline=Time.realtimeSinceStartupAsDouble+120;
+            if(supply)supplyStarted=Time.realtimeSinceStartupAsDouble;
+            double deadline=supply ? supplyStarted+SupplyActiveSeconds : Time.realtimeSinceStartupAsDouble+120;
             int retired=retiredHosts;
             while (true)
             {
@@ -294,6 +318,22 @@ namespace Crossing
         private int[]? menuDraws;
         private int menuDraw;
         private bool repeatDraws;
+        private bool stageCompact;
+
+        // This companion uses the same visible controls as a player. The
+        // ordinary Watch check leaves the Map panel closed and board unset.
+        private void StageCompact(Action<float,float,string> press)
+        {
+            RequireStage(!boardOpen && board==null && menuDraw==0,"empty map selection");
+            press(ui.W-248,-58,"Map hit");
+            RequireStage(boardOpen && board==null && menuDraw==0,"Map opened");
+            press(168,-88,"Compact hit");
+            var chosen=board ?? throw new InvalidOperationException("Compact roll failed. "+boardNote);
+            RequireStage(menuDraw==1 && chosen.Span==RidgeMap.CompactInset,"fresh Compact map");
+            press(296,284,"Map Done hit");
+            RequireStage(!boardOpen && ReferenceEquals(chosen,board) && menuDraw==1,"Compact selection retained");
+            Debug.Log($"Stage compact selected board={chosen.Code} stamp={chosen.SurveyStamp:X16}");
+        }
 
         partial void StageDraw(ref int value)
         {
@@ -308,56 +348,63 @@ namespace Crossing
         // leaves two shorter sections on the observing seat's map.
         private static bool StageCrossing(RidgeMap map,RidgeMap fresh)
         {
-            const int slot=RidgeMap.Upstream;
-            var deck=map.UpstreamDeck;
-            int x=map.SpanX(slot),y=map.SpanY(slot),half=map.SpanHalfLength(slot);
-            if(!map.Open(slot) || (map.BuiltMask&(1<<slot))==0 || !map.SurveyedDrainage(y) ||
-                half<=RidgeMap.GapHalf(slot) || deck.HalfWidth<=0 || !deck.Equals(fresh.UpstreamDeck) ||
-                x!=fresh.SpanX(slot) || y!=fresh.SpanY(slot) || half!=fresh.SpanHalfLength(slot) ||
-                deck.X!=x-half || deck.TX!=x+half || deck.Y!=y || deck.TY!=y ||
-                !map.TidalSupport(x,y,out int height) || height!=map.SpanDeckHeight(slot,x)) return false;
-            int crossings=0;
-            foreach(ref readonly var part in map.TidalSpans)
-                if(map.UpstreamSection(part))
-                {
-                    if(!part.Equals(deck)) return false;
-                    crossings++;
-                }
-            int channel=map.MainCourse(y);
-            if(crossings!=1 || channel<=deck.X || channel>=deck.TX || !map.TributaryWet(channel,y)) return false;
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            if(map.SpanCount!=fresh.SpanCount || map.PublicCount!=fresh.PublicCount ||
+                map.OpenMask!=fresh.PublicMask || map.BuiltMask!=fresh.PublicMask ||
+                map.NorthOutletHalf!=fresh.NorthOutletHalf || map.SouthOutletHalf!=fresh.SouthOutletHalf ||
+                map.TidalSpans.Length!=fresh.TidalSpans.Length) return false;
+            for(int i=0;i<map.TidalSpans.Length;i++)
+                if(!map.TidalSpans[i].Equals(fresh.TidalSpans[i])) return false;
+            for(int i=0;i<map.SpanCount;i++)
             {
-                var seat=map.BridgeAnchor(slot,bank);
-                int end=bank==0 ? deck.X : deck.TX;
-                if(seat!=(end,y) || map.Grade(end,y)!=map.SpanDeckHeight(slot,end) ||
-                    map.Grade(end,y)<=RidgeCoast.Water+RidgeMap.TidalSpan.Thickness ||
-                    !map.Coast.Dry(end,y,deck.HalfWidth,deck.HalfWidth) || map.TributaryWet(end,y)) return false;
+                ref readonly var deck=ref map.Spans[i];
+                if(!deck.Equals(fresh.Spans[i]) || deck.X>=deck.TX || deck.HalfWidth<=0 ||
+                    map.BridgeAnchor(i,0)!=(deck.X,deck.Y) || map.BridgeAnchor(i,1)!=(deck.TX,deck.TY) ||
+                    map.Open(i)!=map.PublicSpan(i))return false;
+                if(!map.PublicSpan(i))continue;
+                int records=0;
+                foreach(ref readonly var row in map.TidalSpans)
+                    if(map.DeckSection(row)==i)
+                    {
+                        if(!row.Equals(deck))return false;
+                        records++;
+                    }
+                int mid=map.SpanX(i),y=(int)Math.Round(map.SpanYAt(i,mid));
+                if(records!=1 || map.SpanHalfLength(i)<=map.GapHalf(i) ||
+                    !map.TidalSupport(mid,y,out int q) || q!=map.SpanDeckHeight(i,mid))return false;
+                for(int end=0;end<2;end++)
+                {
+                    var seat=map.BridgeAnchor(i,end);
+                    if(map.Grade(seat.X,seat.Y)!=map.SpanDeckHeight(i,seat.X) ||
+                        map.Grade(seat.X,seat.Y)<=RidgeCoast.Water || map.RiverWet(seat.X,seat.Y))return false;
+                }
             }
             return true;
         }
 
-        private static (int Left,int Right) StageGeometry(RidgeMap map,int seed,int cover)
+        private static (int Left,int Right) StageGeometry(RidgeMap map,int seed,int cover,bool compact=false)
         {
             // Roll independently of the menu. Neither the reference nor its
             // geometry enters the match, its settings or its camera choices.
-            var fresh=RidgeMap.Generate(seed,false,cover);
-            var standard=RidgeMap.SurveyDimensions(false);
+            var fresh=RidgeMap.Generate(seed,compact,cover);
+            var dimensions=RidgeMap.SurveyDimensions(compact);
             // Neither of these controls builds terrain. A changed seed must
             // not authenticate this map, even if both generation calls agree.
-            bool direct=map.MatchesDraw(seed,false,cover) && !map.MatchesDraw(seed^1,false,cover);
+            bool direct=map.MatchesDraw(seed,compact,cover) && !map.MatchesDraw(seed^1,compact,cover)
+                && !map.MatchesDraw(seed,!compact,cover);
             int invalidCover=RidgeConfig.Setting(RidgeConfig.CoverIndex).Max+1;
-            bool refused=!RidgeMap.TryRollBoard(seed,false,invalidCover,fresh,out var prior) &&
+            bool refused=!RidgeMap.TryRollBoard(seed,compact,invalidCover,fresh,out var prior) &&
                 ReferenceEquals(prior,fresh);
             bool playable=map.Playable(RidgeConfig.Standard);
             bool same=map.SameSurvey(fresh) && map.Tributaries.Length==fresh.Tributaries.Length &&
                 map.CliffWalls.Length==fresh.CliffWalls.Length;
             // Public plans can agree while a changed forest moves a
-            // founding pad or seam. Compare the unoccupied survey only.
-            bool sameLots=map.SurveyBasins==RidgeMap.StartsPerBank && map.SurveyBasins==fresh.SurveyBasins &&
-                map.ActivePads==RidgeLayout.PairedPadCount && map.ActivePads==fresh.ActivePads &&
+            // founding pad or prospect. Exact deposits belong to the match.
+            bool sameLots=map.AutomaticDistricts && map.Homelands.SequenceEqual(fresh.Homelands) &&
+                map.ActivePads==fresh.ActivePads &&
                 map.FoundingSites==fresh.FoundingSites && map.SiteTotal==fresh.SiteTotal &&
                 Enumerable.Range(0,map.ActivePads).All(i=>map.Pad(i)==fresh.Pad(i)) &&
-                Enumerable.Range(0,map.SiteTotal).All(i=>map.Site(i)==fresh.Site(i));
+                Enumerable.Range(0,map.SiteTotal).All(i=>map.DepositClass(i)==fresh.DepositClass(i) &&
+                    map.ProspectArea(i)==fresh.ProspectArea(i));
             bool sameRoots=map.HighlandForest().SequenceEqual(fresh.HighlandForest());
             bool sameCrossing=StageCrossing(map,fresh);
             int main=0,left=0,right=0;
@@ -373,16 +420,16 @@ namespace Crossing
             }
             int drift=Math.Max(-left,right);
             Debug.Log($"Stage geometry marginMm={map.Margin} topMm={map.Top} bottomMm={map.Bottom} "+
-                $"expectedWidth={standard.Width} expectedHeight={standard.Height} expectedBoard={fresh.Code} expectedStamp={fresh.SurveyStamp:X16} "+
+                $"expectedWidth={dimensions.Width} expectedHeight={dimensions.Height} expectedBoard={fresh.Code} expectedStamp={fresh.SurveyStamp:X16} "+
                 $"directDraw={direct} rejectInvalid={refused} playable={playable} "+
                 $"sameSurvey={same} sameLots={sameLots} sameRoots={sameRoots} sameCrossing={sameCrossing} expanded={map.Expanded} rich={map.Rich} freePlacement={map.FreePlacement} "+
                 $"mainReaches={main} channelDriftMm={drift} cliffWalls={map.CliffWalls.Length}");
             RequireStage(map.FreePlacement && direct && refused && playable && same && sameLots && sameRoots && sameCrossing &&
                 map.Blueprint().StartsWith(
                 RidgeMap.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)+",",StringComparison.Ordinal) &&
-                map.Width==standard.Width && map.Height==standard.Height &&
+                map.Width==dimensions.Width && map.Height==dimensions.Height &&
                 map.Coast.Right-map.Coast.Left==2*map.Margin && map.Coast.Bottom-map.Coast.Top==map.Bottom-map.Top &&
-                main>0 && drift>0 && map.CliffWalls.Length>0,"fresh standard catchment geometry");
+                main>0 && drift>0 && map.CliffWalls.Length>0,"fresh catchment geometry");
             return (left,right);
         }
 
@@ -622,7 +669,7 @@ namespace Crossing
 
         // Exercise the visible Skirmish and Deploy buttons. The signed batch
         // supplies no map, placement, saved position, actor or order.
-        private IEnumerable StageSolo(string folder,Action render,Action<string> still,StageRealtime? live)
+        private IEnumerable StageSolo(string folder,Action render,Action<string> still,StageRealtime? live,bool supply)
         {
             while (view==null)
             {
@@ -634,8 +681,13 @@ namespace Crossing
                 first is {Solo:true,Seat:0,Tick:0,Plan:0,PublicAudience:false} &&
                 first.Config.Digest==RidgeConfig.Standard.Digest &&
                 first.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
-                first.Layout.FreePlacement && first.Layout.Capacity==RidgeMap.MaxStarts &&
+                first.Layout.FreePlacement && first.Layout.AutomaticDistricts && first.Layout.PairedDrawCount>0 &&
                 first.Layout.CoverCount==RidgeConfig.Standard.CoverCount,"fresh Solo defaults");
+            if(supply)
+            {
+                RequireStage(first.Own==Side.Custodians,"supply faction received "+first.Own);
+                Debug.Log($"Stage supply faction report={first.Own} tick={first.Tick}");
+            }
             int draw=menuDraws![0];
             var map=first.Layout;
             StageGeometry(map,draw&int.MaxValue,first.Config.CoverCount);
@@ -762,6 +814,15 @@ namespace Crossing
                 RequireStage(pixel!=startPixel && Distance(end)<Distance(worker),"Solo submitted movement");
                 Debug.Log($"Stage Solo projected worker={worker.Id} start={startPixel.x},{startPixel.y} moved={pixel.x},{pixel.y} frame={live.Count-1}");
             }
+            SupplyTrace? journey=null;
+            if (supply)
+            {
+                journey=new SupplyTrace(worker.Id);
+                live!.Phase="supply";
+                yield return null;
+                foreach(var step in StageHaul(journey,live,render,still))yield return step;
+                live.Phase="moved"; // Last submission is the recovery frame.
+            }
             while (view!.Tick<=first.Config.ThinkTicks) yield return null;
             foreach (var step in StageOrder(new Directive(Maneuver.Pause,1))) yield return step;
             while (!view!.Paused) yield return null;
@@ -774,11 +835,21 @@ namespace Crossing
             stop.GetAwaiter().GetResult();
             FinishRetiring();
             RequireStage(pendingWarning==null && CurrentSheet()==Sheet.Lobby,"Solo return");
+            // The separate history budget never grants a slower live game or a longer save.
+            double retiredAt=Time.realtimeSinceStartupAsDouble;
+            if(supply)
+            {
+                RequireStage(journey!=null && journey.Route.Complete && journey.Recovery>=0 &&
+                    tick<=SupplyTicks && retiredAt-supplyStarted<=SupplyActiveSeconds,"supply active window");
+                Debug.Log($"Stage supply retired tick={tick} activeMs={(long)((retiredAt-supplyStarted)*1000)}");
+            }
             var entry=library!.List().Single();
             var recording=library.Read(entry.Id);
             recording.Verify();
             var inputs=Enumerable.Range(0,recording.InputCount).Select(recording.Input);
-            var order=inputs.Single(i=>i.Seat==0 && i.Order.Action==Maneuver.March);
+            var moves=inputs.Where(i=>i.Seat==0 && i.Order.Action==Maneuver.March);
+            var order=supply ? moves.First() : moves.Single();
+            if(journey!=null)CheckSupply(recording,journey);
             var replay=recording.Fork(moved.Tick).View(0);
             var match=RidgeSelection.Find(replay,worker.Id);
             RequireStage(entry.CanResume && !recording.Staged && recording.StartTick==0 && recording.EndTick==tick &&
@@ -787,9 +858,266 @@ namespace Crossing
                 match!=null && end.X==match.X && end.Y==match.Y &&
                 inputs.Any(i=>i.Seat==1 && i.Tick>0 && i.Origin==InputOrigin.Decision && i.Accepted),"Solo replay and AI");
             File.WriteAllBytes(Path.Combine(folder,"solo.rcm"),recording.Encode());
+            if(supply)
+            {
+                double history=Time.realtimeSinceStartupAsDouble-retiredAt;
+                RequireStage(history<=SupplyHistorySeconds,"supply history window");
+                Debug.Log($"Stage supply history tick={tick} archiveMs={(long)(history*1000)}");
+            }
             Debug.Log($"Stage solo worker={worker.Id} at={worker.X},{worker.Y} target={target.X},{target.Y} "+
                 $"issued={shown.Tick} accepted={accepted} moved={moved.Tick} to={end.X},{end.Y} "+
                 $"tick={tick} applied={recording.InputCount} replay={recording.FinalFingerprint} blocked=True ai=True lobby=True");
+        }
+
+        // Exercise only ordinary owner reports and the real command stream.
+        // The survey, starting stock, other seat and game clock are untouched.
+        private const int SupplyTicks=420*Duel.Rate;
+        private const int SupplyActiveSeconds=SupplyTicks/Duel.Rate+90;
+        // A verified 9,335-tick journey spent 156 s on post-match history alone.
+        private const int SupplyHistorySeconds=240;
+        private double supplyStarted;
+        private sealed class SupplyTrace
+        {
+            internal readonly StageSupply Route;
+            internal readonly System.Collections.Generic.List<(Directive Order,int Tick,bool Accepted)> Replies=new();
+            internal int First=-1,Last=-1,Frames,Dock=-1,Load=-1,LoadAt=-1,Credit=-1,Study=-1,Recovery=-1;
+            internal SupplyTrace(int worker) { Route=new StageSupply(worker); }
+        }
+
+        private IEnumerable StageHaul(SupplyTrace log,StageRealtime live,Action render,Action<string> still)
+        {
+            var route=log.Route;
+            int nextReport=0;
+            long waiting=0;
+            Directive request=default;
+            while (true)
+            {
+                var current=view ?? throw new InvalidDataException("Lost supplier report.");
+                RequireStage(CanCommand && !current.Paused && current.Solo && current.Seat==0 &&
+                    !current.PublicAudience && current.Own==Side.Custodians && current.Tick>=log.Last &&
+                    current.Tick<=SupplyTicks && current.Config.Digest==RidgeConfig.Standard.Digest,
+                    $"supply report tick={current.Tick} command={CanCommand} paused={current.Paused} "+
+                    $"solo={current.Solo} seat={current.Seat} public={current.PublicAudience} own={current.Own} "+
+                    $"rules={current.Config.Digest} preceding={log.Last} build={route.BuiltTick} sea={route.BoatReturnTick} "+
+                    $"credit={route.DeliveredTick} paid={route.PaidTick} use={route.UsedTick} recovery={route.RecoveredTick}");
+                if(log.First<0)log.First=current.Tick;
+                if(waiting>0 && decided>=waiting)
+                {
+                    var receipt=receipts.Single(r=>r.Sequence==waiting);
+                    var result=receipt.Result;
+                    bool accepted=result.Stage is RidgeOrderStage.Accepted or RidgeOrderStage.Reserved or RidgeOrderStage.Queued;
+                    RequireStage(receipt.Order.Equals(request) && result.Seat==current.Seat &&
+                        (accepted || result.Stage==RidgeOrderStage.Refused),"supply command feedback");
+                    route.Submitted(request,result.Tick,accepted);
+                    log.Replies.Add((request,result.Tick,accepted));
+                    if(!accepted)Debug.Log($"Stage journey refusal tick={result.Tick} action={request.Action} reason={result.Reason}");
+                    waiting=0;
+                }
+                if(waiting==0 && !route.Complete && route.Next(current) is Directive next)
+                {
+                    long before=submitted;
+                    RequireStage(Send(next) && submitted==before+1,"supply command "+next.Action);
+                    request=next;
+                    waiting=submitted;
+                }
+                if(current.Tick>=nextReport)
+                {
+                    var carrier=current.ReportedContact(route.CarrierId);
+                    Debug.Log($"Stage journey progress tick={current.Tick} home={current.HomePad} orders={log.Replies.Count} "+
+                        $"last={request.Action} worker={request.Unit} dispatched={waiting!=0} scout={route.ScoutTick} "+
+                        $"dock={route.BuiltTick} sea={route.BoatReturnTick} carrier={carrier?.Id} state={carrier?.State} "+
+                        $"held={carrier?.RouteHeld} node={route.Node} stock={current.Stock} loaded={route.LoadedTick} "+
+                        $"delivered={route.DeliveredTick} paid={route.PaidTick} used={route.UsedTick} "+
+                        $"stop={route.InterruptedTick} continued={route.ProducedTick} recovery={route.RecoveredTick}");
+                    nextReport=current.Tick+20*Duel.Rate;
+                }
+                string? capture=null;
+                int id=-1;
+                if(log.Dock<0 && route.BuiltTick>=0)
+                    (capture,id)=("dock",route.DockId);
+                else if(route.LoadedTick>log.LoadAt && route.DeliveredTick<0)
+                    (capture,id)=("load",route.CarrierId);
+                else if(log.Credit<0 && route.DeliveredTick>=0)
+                    (capture,id)=("credit",route.ReceiverId);
+                else if(log.Study<0 && route.PaidTick>=0 && current.Tick>=route.PaidTick && current.ResearchTicks>0)
+                    (capture,id)=("study",current.ResearchSite);
+                else if(log.Recovery<0 && route.RecoveredTick>=0)
+                    (capture,id)=("recovery",route.CarrierId);
+                var focus=id<0 ? null : current.ReportedContact(id);
+                if(capture!=null)
+                {
+                    RequireStage(focus!=null && focus.Seat==current.Seat && focus.Health>0,
+                        "owner must see "+capture);
+                    SelectContact(id);
+                    RequireStage(selected.Contains(id),"supply selection "+capture);
+                    ridge!.CameraPath.SurveyFocus(focus!.X,focus.Y);
+                }
+                render();
+                log.Frames++;
+                log.Last=current.Tick;
+                if(capture!=null)
+                {
+                    RequireStage(ridge!.TryPose(current,focus!,out var pose) && StageFramed(ridge.Lens,pose),
+                        "supply subject outside view "+capture);
+                    still("solo-"+capture);
+                    int frame=live.Count-1;
+                    switch(capture)
+                    {
+                        case "dock": log.Dock=frame;break;
+                        case "load": log.Load=frame; log.LoadAt=route.LoadedTick;break;
+                        case "credit": log.Credit=frame;break;
+                        case "study": log.Study=frame;break;
+                        case "recovery": log.Recovery=frame;break;
+                    }
+                }
+                if(route.Complete && waiting==0 && log.Recovery>=0)yield break;
+                yield return null;
+            }
+        }
+
+        // Live reports can skip ticks. Pin each credit to the actual step
+        // and the purchase to one input within its tick, never a later total.
+        private static void CheckSupply(RecordedMatch tape,SupplyTrace trace)
+        {
+            var route=trace.Route;
+            var orders=Enumerable.Range(0,tape.InputCount)
+                .Where(i=>tape.Input(i).Seat==0 && tape.Input(i).Origin==InputOrigin.Player).ToArray();
+            int begin=Array.FindIndex(orders,i=>tape.Input(i).Order.Action==Maneuver.March);
+            RequireStage(begin>=0 && trace.Replies.Count>0 && orders.Length==begin+trace.Replies.Count+2 &&
+                tape.Input(orders[^1]).Order.Action==Maneuver.Pause,"complete supply command ledger");
+            int applied=-1,trained=-1,stopped=-1,resumed=-1;
+            for(int n=0;n<trace.Replies.Count;n++)
+            {
+                int index=orders[n+begin+1];
+                var input=tape.Input(index);
+                var reply=trace.Replies[n];
+                RequireStage(input.Order.Equals(reply.Order) && input.Tick==reply.Tick && input.Accepted==reply.Accepted,
+                    $"supply decision {n} {reply.Order.Action} at {reply.Tick}");
+                if(!input.Accepted)continue;
+                var cmd=input.Order;
+                if(cmd.Action==Maneuver.Research && cmd.X==route.Project && input.Tick==route.PaidTick)applied=index+1;
+                if(cmd.Action==Maneuver.Train && cmd.X==(int)Hull.Patrol && applied>=0)trained=index+1;
+                if(cmd.Action==Maneuver.Stop && cmd.Unit==route.CarrierId && input.Tick==route.InterruptedTick)stopped=index+1;
+                if(cmd.Action==Maneuver.Gather && cmd.Unit==route.CarrierId && stopped>0 && cmd.X==route.Node && resumed<0)
+                    resumed=index+1;
+            }
+            RequireStage(route.Complete && applied>0 && trained>applied && stopped>trained && resumed>stopped &&
+                trace.First<=route.ScoutTick && route.ScoutTick<=route.BuiltTick && route.BuiltTick<route.LoadedTick &&
+                route.BuiltTick<route.BoatLoadedTick && route.BoatReturnTick<=route.PaidTick &&
+                route.ReceiverId!=route.DistrictId && route.Traffic>0,"supply sequence");
+            var cursor=tape.Open(route.BuiltTick);
+            DuelView Read(int tick,int count=-1)
+            {
+                cursor.Seek(tick,count);
+                var report=cursor.Observe(0);
+                RequireStage(report.Seat==0 && report.Tick==tick && !report.PublicAudience && report.Own==Side.Custodians,
+                    "supply replay viewpoint");
+                return report;
+            }
+            Contact See(DuelView v,int id)
+            {
+                var actor=v.ReportedContact(id);
+                RequireStage(actor!=null && actor.Seat==v.Seat && actor.Health>0,"missing own actor "+id);
+                return actor!;
+            }
+            var dock=See(Read(route.BuiltTick),route.DockId);
+            RequireStage(dock.Kind==Hull.Dock && dock.BuildTicks==0,"operating dock");
+            (int Tick,int Alloy,int Stock,int Rare,int Balance) Credit(int actor,int node,int load,int hint,int site,bool water,bool premium)
+            {
+                var pickup=Read(load);
+                var loaded=See(pickup,actor);
+                RequireStage(loaded.NodeId==node && loaded.Cargo>0 && pickup.KnownSeam(node) &&
+                    pickup.Layout.WetNode(node)==water && (water ? loaded.Kind==Hull.Skimmer :
+                        loaded.Kind==Hull.Worker && (loaded.CargoKind!=0)==premium),"known loaded service "+actor);
+                // Find the first unloading step between the published reports.
+                int low=load,high=hint;
+                while(high-low>1)
+                {
+                    int mid=low+(high-low)/2;
+                    if(See(Read(mid),actor).Cargo>0)low=mid;else high=mid;
+                }
+                var before=Read(high-1);
+                int prior=cursor.Applied;
+                var hand=See(before,actor);
+                int stock=before.Stock,rare=before.Rare,income=premium ? before.DeliveredRare : before.Delivered;
+                RequireStage(hand.Cargo>0 && hand.NodeId==node && high>load &&
+                    before.ReportedContact(site) is { BuildTicks:0,Seat:0 },
+                    "live loaded receiver "+actor);
+                var after=Read(high,tape.Position(high,true));
+                var empty=See(after,actor);
+                var receiver=See(after,site);
+                bool Here((int X,int Y) p)
+                {
+                    long dx=empty.X-p.X,dy=empty.Y-p.Y;
+                    return dx*dx+dy*dy<=1;
+                }
+                bool atFace;
+                if(water)
+                    atFace=receiver.Kind==Hull.Dock && after.Layout.Coast.TryDock(receiver.X,receiver.Y,
+                        out var shore,heading:receiver.Heading) && Here(shore.Berth);
+                else
+                {
+                    var lot=RidgeSiting.Site(after.Layout,site,0,receiver.Kind,receiver.X,receiver.Y,
+                        receiver.Heading);
+                    atFace=false;
+                    for(int n=0;n<RidgeLayout.SlotCount && !atFace;n++)
+                        atFace=Here(lot.Delivery(n,true)) || Here(lot.Delivery(n,false));
+                    for(int n=0;n<RidgeSite.Faces && !atFace;n++)atFace=Here(lot.Approach(n));
+                    atFace=atFace && RidgeStanding.Producer(receiver.Kind) && receiver.Kind!=Hull.Dock &&
+                        after.Layout.Visible(empty.X,empty.Y,receiver.X,receiver.Y);
+                }
+                RequireStage(atFace && prior==cursor.Applied && empty.Cargo==0 &&
+                    (premium ? after.Rare>rare && after.DeliveredRare>income :
+                        after.Stock>stock && after.Delivered>income),"step credit "+actor);
+                return(high,stock,after.Stock,rare,after.Rare);
+            }
+            var boat=Credit(route.BoatId,route.BoatNode,route.BoatLastLoad,route.BoatReturnTick,route.DockId,true,false);
+            var cargo=Credit(route.CarrierId,route.Node,route.LastLoad,route.DeliveredTick,route.ReceiverId,false,true);
+            var quote=Read(route.PaidTick,applied-1);
+            int cost=quote.Config.ProjectAlloy(route.Project),rareCost=quote.Config.ProjectRare(route.Project);
+            int stock=quote.Stock,rare=quote.Rare;
+            RequireStage(quote.ResearchTicks==0 && trace.LoadAt==route.LoadedTick && cargo.Balance>=rareCost &&
+                (cargo.Rare<rareCost || Read(cargo.Tick-1).DeliveredRare<quote.Config.RequiredRare(route.Project)) &&
+                cargo.Tick<=route.PaidTick && boat.Tick<=route.PaidTick,"required deposit and affordable doctrine");
+            var paid=Read(route.PaidTick,applied);
+            RequireStage(paid.ResearchTicks>0 && stock-paid.Stock==cost && rare-paid.Rare==rareCost,
+                "paid research");
+            var train=tape.Input(trained-1);
+            var unlocked=Read(train.Tick,trained);
+            var yard=See(unlocked,train.Order.Unit);
+            bool shorter=false;
+            foreach(var job in yard.Jobs)
+                if(job.Kind==Hull.Patrol && !job.Returning && job.Duration>0 &&
+                    job.Duration<unlocked.Config.Duration(Hull.Patrol))shorter=true;
+            RequireStage(unlocked.Doctrine==route.Project && shorter && train.Tick<route.UsedTick,
+                "faster paid Patrol training");
+            var cut=Read(route.InterruptedTick,stopped);
+            int otherBefore=cut.Delivered;
+            var idle=See(cut,route.CarrierId);
+            RequireStage(idle.Cargo==0 && idle.State!=Work.Gather && idle.State!=Work.Return &&
+                route.InterruptedTick<route.ProducedTick,"haul interrupted");
+            var next=Credit(route.DistrictCarrierId,route.DistrictNode,route.DistrictLoadTick,route.ProducedTick,route.DistrictId,false,false);
+            var district=Read(route.ProducedTick);
+            RequireStage(See(district,route.DistrictId).BuildTicks==0 && next.Tick>route.InterruptedTick && district.Delivered>otherBefore,
+                "second district production");
+            var recovery=tape.Input(resumed-1);
+            var known=Read(recovery.Tick,resumed-1);
+            int returned=known.DeliveredRare;
+            RequireStage(route.ProducedTick<=route.KnownTick && route.KnownTick<=recovery.Tick && known.KnownSeam(route.Node) &&
+                recovery.Tick>=route.ProducedTick && known.Remaining[route.Node]>0,"known supply recovery");
+            var recovered=Credit(route.CarrierId,route.Node,route.RecoveryLoadTick,route.RecoveredTick,route.ReceiverId,false,true);
+            RequireStage(recovery.Tick<recovered.Tick && Read(route.RecoveredTick).DeliveredRare>returned,"recovered delivery");
+            Debug.Log($"Stage voyage ship={route.BoatId} node={route.BoatNode} loaded={route.BoatLoadedTick} "+
+                $"credit={boat.Tick} before={boat.Alloy} after={boat.Stock}");
+            Debug.Log($"Stage supply route scout={route.ScoutTick} dock={route.DockId} built={route.BuiltTick} "+
+                $"node={route.Node} carrier={route.CarrierId} loaded={route.LoadedTick} traffic={route.Traffic} "+
+                $"receiver={route.ReceiverId} delivered={cargo.Tick} before={cargo.Alloy} after={cargo.Stock} "+
+                $"rareBefore={cargo.Rare} rareAfter={cargo.Balance} paid={route.PaidTick} applied={applied} "+
+                $"project={route.Project} cost={cost} rareCost={rareCost} used={route.UsedTick} "+
+                $"interrupted={route.InterruptedTick} district={route.DistrictId} produced={route.ProducedTick} "+
+                $"known={route.KnownTick} recovered={route.RecoveredTick}");
+            Debug.Log($"Stage supply proof frames={trace.Frames} first={trace.First} last={trace.Last} complete={trace.Frames} feedback=True replay=True");
+            Debug.Log($"Stage supply stills dock={trace.Dock} load={trace.Load} credit={trace.Credit} study={trace.Study} recovery={trace.Recovery}");
         }
 
         // Use the real host button and authenticated peer. Never copy the
@@ -833,7 +1161,7 @@ namespace Crossing
                 first.Remaining[RidgeLayout.HomeNode(second.HomePad)]<0 &&
                 second.Remaining[RidgeLayout.HomeNode(first.HomePad)]<0 &&
                 map.SameSurvey(second.Layout) && map.SurveyStamp==second.Layout.SurveyStamp &&
-                map.Capacity==RidgeMap.MaxStarts && map.CoverCount==first.Config.CoverCount,"private host openings");
+                map.AutomaticDistricts && map.PairedDrawCount>0 && map.CoverCount==first.Config.CoverCount,"private host openings");
             int draw=menuDraws![0];
             StageGeometry(map,draw&int.MaxValue,first.Config.CoverCount);
             StageDefaults(folder,first);
@@ -934,6 +1262,8 @@ namespace Crossing
             private readonly StreamWriter rows;
             private double startAudio,endAudio;
             private long allIndices,mainIndices,mirrorIndices,savedIndices,fittedCount;
+            private int litFrames,elevationMd,bearingMd;
+            private long shadowOnlyFloor;
             private int errors;
             private int repaints;
             private bool painted;
@@ -1002,6 +1332,25 @@ namespace Crossing
                 finally { relay.Paint=null; CommandBufferPool.Release(cmd); }
             }
 
+            // Observe the actual viewer after submission. Weather changes
+            // irradiance, but the signed game does not rotate the daytime key.
+            private void WatchLight(Camera lens)
+            {
+                var sun=RenderSettings.sun;
+                RequireStage(sun && sun.isActiveAndEnabled && sun.type==LightType.Directional &&
+                    sun.intensity>0 && sun.shadows==LightShadows.Soft && sun.shadowStrength>0 &&
+                    GraphicsSettings.currentRenderPipeline is UniversalRenderPipelineAsset pipeline &&
+                    pipeline.mainLightRenderingMode==LightRenderingMode.PerPixel && pipeline.supportsMainLightShadows &&
+                    pipeline.supportsSoftShadows && pipeline.shadowDistance>0 &&
+                    lens.TryGetComponent<UniversalAdditionalCameraData>(out var viewer) && viewer.renderShadows,
+                    "Watch directional key and main shadows");
+                Vector3 ray=-sun!.transform.forward;
+                RequireStage((ray-RidgeWeather.Lighting.Daylight).sqrMagnitude<1e-8f,"Watch daylight ray");
+                elevationMd=Mathf.RoundToInt(Mathf.Asin(ray.y)*Mathf.Rad2Deg*1000);
+                bearingMd=Mathf.RoundToInt(Mathf.Atan2(ray.x,ray.z)*Mathf.Rad2Deg*1000);
+                litFrames++;
+            }
+
             internal void Submitted()
             {
                 var current=desk.view ?? throw new InvalidDataException("Stage report lost.");
@@ -1016,6 +1365,7 @@ namespace Crossing
                 bool complete=field.CompletedView(current,frame) && field.InputReport(current)==current;
                 bool hud=painted && repaints==1;
                 var (indices,main,mirror,saved,fitted)=field.Routing;
+                if(watch!=null) WatchLight(lens);
                 // Both color lenses may use the same indices. A view can
                 // also submit independent shadow work or no vegetation.
                 RequireStage(main>=0 && main<=indices && mirror>=0 && mirror<=indices &&
@@ -1027,6 +1377,9 @@ namespace Crossing
                     mirrorIndices+=mirror;
                     savedIndices+=saved;
                     fittedCount+=fitted;
+                    // Counting shared colour twice can only lower this
+                    // bound. These are routed indices, not shaded pixels.
+                    shadowOnlyFloor+=Math.Max(0,indices-main-mirror);
                 }
                 var p=lens.transform.position;
                 var q=lens.transform.rotation;
@@ -1054,6 +1407,13 @@ namespace Crossing
                 int rate=AudioSettings.outputSampleRate;
                 double dsp=endAudio-startAudio;
                 int failures=System.Threading.Volatile.Read(ref errors);
+                if(route=="Watch")
+                {
+                    RequireStage(litFrames==Count && Count>0,"complete Watch lighting coverage");
+                    string choice=desk.repeatDraws ? "Repeat" : desk.stageCompact ? "Compact" : "Random";
+                    Debug.Log($"Stage Watch key map={choice} frames={litFrames} elevationMd={elevationMd} "+
+                        $"bearingMd={bearingMd} soft=True shadowOnlyFloor={shadowOnlyFloor} pixels=unknown");
+                }
                 Debug.Log($"Stage busy direct={busyDirect} retiring={cutDirect} beyondDepth={beyondDepth} packets={maxPackets} quarterGrants={peakCharge}");
                 Debug.Log($"Stage routing frames={Count} indices={allIndices} main={mainIndices} mirror={mirrorIndices} saved={savedIndices} fitted={fittedCount} errors={failures}");
                 RequireStage(failures==0 && allIndices>0 && mainIndices>0,"error-free real-time vegetation route");
@@ -1210,7 +1570,7 @@ namespace Crossing
             Debug.Log($"Stage Watch clock polls={live.Count} elapsedMicros={elapsed} clippedMicros={clipped} maxGap={RidgeWatch.MaxGap}");
         }
 
-        private IEnumerator StageMenu(string folder,bool play,bool hosting,Vector2Int size)
+        private IEnumerator StageMenu(string folder,bool play,bool hosting,Vector2Int size,bool supply)
         {
             RequireStage(localSettings.OrdinarySession && library!=null && library.List().Length==0 &&
                 board==null && view==null && watch==null && session==null &&
@@ -1246,7 +1606,7 @@ namespace Crossing
             {
                 if (live!=null)
                 {
-                    RequireStage(live.Count<600 && live.Last!=Time.frameCount,"bounded real-time frame");
+                    RequireStage(live.Count<(supply ? 600+4*SupplyTicks : 600) && live.Last!=Time.frameCount,"bounded real-time frame");
                     ui.PaintTarget=surface;
                 }
                 int next=rendered+1;
@@ -1297,9 +1657,18 @@ namespace Crossing
                 }
                 if (play)
                 {
+                    if(supply)
+                    {
+                        // This journey explicitly chooses Custodians. All
+                        // other Solo checks leave the player's default alone.
+                        Press(ui.W-154,-108,"Custodians faction control");
+                        RequireStage(side==Side.Custodians && session==null && board==null,
+                            "Custodians selection before Skirmish");
+                        Debug.Log($"Stage supply selection menu={side}");
+                    }
                     Press(ui.W-248,55,"Skirmish vs AI hit");
                     ui.LayoutOnly=false;
-                    foreach (var step in StageSolo(folder,Render,Still,live))
+                    foreach (var step in StageSolo(folder,Render,Still,live,supply))
                     {
                         if (live!=null && view!=null && live.Phase!="moved" && live.Last!=Time.frameCount) Render();
                         yield return step;
@@ -1307,11 +1676,14 @@ namespace Crossing
                     live?.Finish("Solo");
                     yield break;
                 }
+                if(stageCompact) StageCompact(Press);
                 Press(ui.W-248,225,"Watch AI vs AI hit");
                 ui.LayoutOnly=false;
                 RequireStage(watch!=null && watchPov==RidgeWatch.All && !watch.Playback &&
                     view!=null && view.PublicAudience && session==null &&
-                    board==null && view.Layout.Span==0 && view.Layout.Capacity==RidgeMap.MaxStarts &&
+                    (stageCompact ? board!=null && view.Layout.Span==RidgeMap.CompactInset &&
+                        view.Layout.SameSurvey(board) : board==null && view.Layout.Span==0) &&
+                    view.Layout.AutomaticDistricts && view.Layout.PairedDrawCount>0 &&
                     view.Layout.FreePlacement && view.Layout.Expanded && view.Layout.Rich &&
                     view.Layout.GroveCount>0 && view.Layout.CoverCount==RidgeConfig.Standard.CoverCount &&
                     view.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
@@ -1322,7 +1694,7 @@ namespace Crossing
                 int rolledSeed=menuDraws[0]&int.MaxValue;
                 string draws=string.Join(",",menuDraws);
                 Debug.Log($"Stage roll entropy={draws} board={map.Code} stamp={map.SurveyStamp:X16}");
-                var reach=StageGeometry(map,rolledSeed,view.Config.CoverCount);
+                var reach=StageGeometry(map,rolledSeed,view.Config.CoverCount,stageCompact);
                 StageDefaults(folder,view);
                 var approach=StageApproach(map,out bool relief);
                 Debug.Log($"Stage menu draws={draws} repeated={repeatDraws} board={map.Code} stamp={map.SurveyStamp:X16} v={RidgeMap.Version} "+
@@ -1442,7 +1814,8 @@ namespace Crossing
                     // The normal worker may have a granted, unshown tail.
                     // Check this exact published seat before leaving Watch.
                     var replay=recording.Fork(match.Tick,match.Applied).View(watchPov);
-                    RequireStage(replay.Layout.SameSurvey(view.Layout) && replay.Tick==view.Tick &&
+                    RequireStage(replay.Layout.SameSurvey(view.Layout) && replay.Layout.SameDeposits(view.Layout) &&
+                        replay.Tick==view.Tick &&
                         replay.Contacts.Length==view.Contacts.Length && match.Applied>0,"Watch display cursor");
                     foreach (var c in view.Contacts)
                         RequireStage(replay.ReportedContact(c.Id) is { } other && c.Seat==other.Seat &&
@@ -1515,7 +1888,7 @@ namespace Crossing
                 "initial deployment");
             // Deliberate negative host control, isolated from the legal
             // station search. No orders probe the opposing homeland.
-            var home=start.Layout.Pad(RidgeLayout.Candidate(1,0));
+            var home=start.Layout.Pad(start.Layout.Homelands.ToArray().First(id=>id!=start.HomePad));
             RequireStage(!RidgeHomestead.CanPlaceCrew(start,guard.Id,home.X,home.Y) &&
                 !RidgeHomestead.CanPlaceCrew(start,guard.Id,hq.X,hq.Y),"blocked Guard placements");
             var invalid=new Directive(Maneuver.FoundHome,guard.Id,hq.X,hq.Y,flags:OrderFlags.Exact);

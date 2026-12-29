@@ -640,19 +640,26 @@ namespace Crossing
 
         // Queued orders reserve capacity but do not count as live units.
         // Keep exact counts even when a rule change lowers the current cap.
-        internal static (string Label,string Value) UnitLedger(RidgeRecruitment roster,int capacity)=>
-            (roster.Full ? "Units · cap full" : "Units",$"{roster.Live}/{capacity}");
+        internal static (string Label,string Value) UnitLedger(RidgeRecruitment roster)=>
+            (roster.Full ? "Units · cap full" : "Units",$"{roster.Live}/{roster.MobileLimit}");
 
-        private void UnitStock(Rect slot,RidgeRecruitment roster,int capacity,string? reserved)
+        // The rule for a single type and the remaining shared pool are
+        // different constraints. A paid placement still claims a site.
+        internal static string SiteLedger(RidgeRecruitment roster)=>
+            $"Shared sites {roster.SiteClaims}/{roster.SiteLimit}";
+
+        private void UnitStock(Rect slot,RidgeRecruitment roster,string? reserved)
         {
-            var entry=UnitLedger(roster,capacity);
+            var entry=UnitLedger(roster);
             var track=new Rect(slot.x+6,slot.yMax-2,slot.width-12,2);
             var body=slot;
             body.yMax=track.y;
             StockValue(body,Sign.Force,reserved??entry.Label,entry.Value,roster.Full ? Amber : White);
+            ui.Fill(track,Hair);
+            int capacity=roster.MobileLimit;
+            if(capacity==0) return;
             float live=track.width*Mathf.Clamp01((float)roster.Live/capacity);
             float used=track.width*Mathf.Clamp01((float)roster.Occupied/capacity);
-            ui.Fill(track,Hair);
             if(live>0) ui.Fill(new Rect(track.x,track.y,live,track.height),Mint);
             if(used>live) ui.Fill(new Rect(track.x+live,track.y,used-live,track.height),Amber);
         }

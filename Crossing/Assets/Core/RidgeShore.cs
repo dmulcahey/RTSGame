@@ -673,8 +673,10 @@ namespace Crossing
                     int p=origin+i*Pitch;
                     int x=north ? p : OriginX+direction*chart.SideStart;
                     int y=north ? chart.ShelfTop : p;
-                    int free=north ? Math.Min(Math.Abs(x-OriginX)-MouthShoulder,
-                        Math.Abs(Math.Abs(x-OriginX)-seam)-DockHalf) : Math.Abs(p-seam)-DockHalf;
+                    int radial=Math.Abs(x-OriginX);
+                    int free=Math.Abs((north ? radial : p)-seam)-DockHalf;
+                    if(north && chart.relief.NorthOutletHalf>0)
+                        free=Math.Min(free,radial-chart.MouthShoulder);
                     int adjust=Math.Max(0,free-Pitch);
                     int outer=north ? Apron+Slope : ReturnWidth;
                     int room=Math.Clamp(knots[i],standard,outer);

@@ -14,10 +14,10 @@ namespace Crossing
         {
             ulong? stamp = draw switch
             {
-                905595137 => 0xC6654FC21CA3A1F9UL,
-                615 => 0xD6AABA88CF63D918UL,
-                68231 => 0x8FEB78A839ACF910UL,
-                249806689 => 0xB1467D69A554271DUL,
+                905595137 => 0xADE8A30DAC3B23FBUL,
+                615 => 0x5A981683302AD0B2UL,
+                68231 => 0xC707320596B5D5A0UL,
+                249806689 => 0x9C42D41D774880C8UL,
                 _ => null
             };
             bool compact = draw == 615 || draw == 249806689;
@@ -47,7 +47,8 @@ namespace Crossing
             if (!ReferenceEquals(layout.Survey, board.Survey) || !layout.FreePlacement)
                 throw new InvalidDataException("Public survey changed during binding.");
             var features = new RidgeFeature[RidgeFeature.Limit];
-            for (int i = 0; i < features.Length; i++)
+            // Empty terrain has no occupied service posts.
+            for (int i = 0; i < RidgeFeature.WoodLimit; i++)
                 if (RidgeFeature.Exists(layout, i))
                     features[i] = new RidgeFeature { Seen = true, Health = RidgeFeature.Strength(config, i) };
             var amounts = new int[layout.SiteTotal];

@@ -9,7 +9,7 @@ namespace Crossing
     {
         internal static void DecisionOrder()
         {
-            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 IsolatedBridge(RidgeMap.Reference,seat,false);
             IsolatedBridge(RidgeMap.Generate(905595137),1,true);
             var cfg = Preset((GridField("thinkTicks"), 15), (GridField("startingGuards"), 1),
@@ -26,45 +26,63 @@ namespace Crossing
             }
         }
 
-        // AI policy owns this two-bank regression. A remote open deck can
-        // remain useless after a known breach. Recheck the two generated
-        // districts if terrain or patrol clearance changes. Stage only the
-        // gun and an available worker. Damage, knowledge, orders and the
-        // repair itself run through the normal match.
+        // Keep both outcomes on real openings. An observed outage can
+        // matter even with another deck intact. Check actual patrol access
+        // from the approach and each working exit, then let the AI decide.
         private static void IsolatedBridge(RidgeMap survey,int seat,bool detour)
         {
             var cfg=RiverSettings();
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true);
-            Scenario.Order(d,0,Ready);
-            Scenario.Order(d,1,Ready);
+            var d=CrossingMatch(survey,cfg);
             d.Step();
-            var map=d.View(seat).Layout;
-            int bank=d.View(seat).BankOf(seat);
-            var near=map.Approach(0,bank);
-            var far=map.Approach(0,1-bank);
-            int x=map.SpanX(0)+(bank==0 ? -1 : 1)*(RidgeMap.GapHalf(0)+map.Scale.Service(Hull.Heavy)+RidgeLayout.Clearance);
-            int gun=TerrainStand(d,map,seat,Hull.Heavy,x,map.SpanY(0));
-            Order(d,seat,Maneuver.Breach,gun,0);
+            var open=d.View(seat);
+            var map=open.Layout;
+            var hq=Own(d,seat,Hull.Base);
+            var lot=new RidgeSite(hq);
+            var guard=Own(d,seat,Hull.Patrol);
+            int span=-1;
+            (int X,int Y) near=default,far=default,stand=default,shot=default,clear=default;
+            foreach(int i in Enumerable.Range(0,map.PublicCount))
+            {
+                if(open.Passages[i].Seen || d.View(1-seat).Passages[i].Seen) continue;
+                var cut=map.WithPassages(map.OpenMask&~(1<<i));
+                if(cut.OpenMask==0) continue;
+                int end=RidgeBridgePermit.EndOf(map,i,hq.X,hq.Y);
+                near=map.Approach(i,end);
+                far=map.Approach(i,1-end);
+                bool Through((int X,int Y) p)=>Duel.FieldRoute(p.X,p.Y,far.X,far.Y,cut,Hull.Patrol)!=null;
+                if(!RidgeConvoy.Clear(map,Hull.Patrol,near.X,near.Y,far.X,far.Y)) continue;
+                bool local=Enumerable.Range(0,RidgeSite.ExitCount)
+                    .Select(k=>RidgeConvoy.Door(lot,Hull.Patrol,k)).Any(p=>
+                        RidgeConvoy.Fits(cut,Hull.Patrol,p.X,p.Y) && Through(p));
+                if((Through(near) && local)!=detour || detour && !Through((guard.X,guard.Y))) continue;
+                int sign=end==0 ? -1 : 1;
+                int range=(int)Math.Ceiling((map.GapHalf(i)+1)/map.Spans[i].Cos)+map.Scale.Service(Hull.Heavy);
+                if(range>=cfg.Reach(Hull.Heavy)) continue;
+                shot=DeckStation(map,i,sign*range);
+                stand=CrewStand(map,i,end);
+                int gap=map.Scale.Gap(Hull.Heavy,Hull.Worker)+map.Scale.Service(Hull.Heavy);
+                clear=DeckStation(map,i,sign*((int)Math.Ceiling(map.Spans[i].Length/2)+gap+map.Scale.Service(Hull.Worker)));
+                if(!d.OpenProjectStand(Hull.Heavy,shot.X,shot.Y) || !d.OpenProjectStand(Hull.Heavy,clear.X,clear.Y) ||
+                    !d.OpenProjectStand(Hull.Worker,stand.X,stand.Y) ||
+                    !RidgeConvoy.Clear(cut,Hull.Heavy,shot.X,shot.Y,clear.X,clear.Y) ||
+                    !map.FireLine(shot.X,shot.Y,map.SpanX(i),map.SpanY(i))) continue;
+                span=i;
+                break;
+            }
+            Require(span>=0,$"Missing breach control {map.Code} seat={seat} detour={detour}");
+            int gun=TerrainStand(d,map,seat,Hull.Heavy,shot.X,shot.Y);
+            Order(d,seat,Maneuver.Breach,gun,span);
             int shots=(cfg.SpanHP+cfg.Damage(Hull.Heavy)-1)/cfg.Damage(Hull.Heavy);
             Until(d,shots*cfg.Period(Hull.Heavy)+cfg.CollapseTicks,
-                ()=>!d.View(seat).Passages[0].Open,"Breach never reached the observer");
-            // All vehicles, including our own gun, occupy the worksite.
-            // Withdraw along the surviving deck before sending the crew.
-            int sign=bank==0 ? -1 : 1;
-            int stand=RidgeBridgePermit.StandX(map,0,bank,Hull.Worker);
-            int clear=stand+sign*(map.Scale.Gap(Hull.Heavy,Hull.Worker)+map.Scale.Service(Hull.Heavy));
-            Order(d,seat,Maneuver.March,gun,clear,map.MainY);
-            Until(d,Rate+Math.Abs(clear-x)*Rate/Actor(d,seat,gun).Speed,
-                ()=>At(Actor(d,seat,gun),(clear,map.MainY)),"Gun failed to clear the deck");
-            int hand=StageBridgeWorker(d,seat,0);
+                ()=>!d.View(seat).Passages[span].Open,"Breach never reached the observer");
+            Order(d,seat,Maneuver.March,gun,clear.X,clear.Y);
+            Until(d,Rate+OrderedTravelTicks(d,seat,gun,clear),
+                ()=>At(Actor(d,seat,gun),clear),"Gun failed to clear the deck");
+            int hand=TerrainStand(d,map,seat,Hull.Worker,stand.X,stand.Y);
             var v=d.View(seat);
             var remote=d.View(1-seat);
-            Require(v.Passages[0].Seen && !v.Layout.Open(0) && v.Layout.Open(RidgeMap.Upstream) &&
-                !remote.Passages[0].Seen && remote.Layout.Open(0),"Breach leaked or no open alternative remained");
-            bool path=Duel.FieldRoute(near.X,near.Y,far.X,far.Y,v.Layout,Hull.Patrol)!=null;
-            var guard=Own(d,seat,Hull.Patrol);
-            bool local=Duel.FieldRoute(guard.X,guard.Y,far.X,far.Y,v.Layout,Hull.Patrol)!=null;
-            Require((path && local)==detour,$"Recheck known detour on {map.Code}, bridge={path}, patrol={local}");
+            Require(v.Passages[span].Seen && !v.Layout.Open(span) && v.Layout.OpenMask!=0 &&
+                !remote.Passages[span].Seen && remote.Layout.Open(span),"Breach leaked or no open alternative remained");
             Duel.TrialOpponent()(remote,(_,order)=>{
                 Require(order.Action!=Maneuver.Engineer && order.Action!=Maneuver.SiteBridge,"Repair leaked an unseen loss");
                 return false;
@@ -73,7 +91,7 @@ namespace Crossing
             Duel.TrialOpponent()(v,(owner,order)=>{
                 if(order.Action==Maneuver.Engineer || order.Action==Maneuver.SiteBridge)
                 {
-                    Require(!detour && order.Action==Maneuver.Engineer && order.Unit==hand && order.X==0 &&
+                    Require(!detour && order.Action==Maneuver.Engineer && order.Unit==hand && order.X==span &&
                         RidgeBridgePermit.Allows(v,order),"AI chose an unnecessary or unreachable bridge");
                     sent++;
                 }
@@ -95,8 +113,8 @@ namespace Crossing
                 Require(builder.State==Work.Engineer && !builder.RouteHeld &&
                     builder.PaidAlloy==cfg.BridgePrice(v.Own,false),"Bridge crew stranded or unpaid");
                 Advance(d,cfg.BridgeTicks(v.Own,false));
-                Require(d.View(seat).Layout.Open(0) && d.View(seat).Layout.Open(RidgeMap.Upstream) &&
-                    d.View(seat).Layout.Clear(near.X,near.Y,far.X,far.Y),"No usable repaired crossing");
+                Require(d.View(seat).Layout.OpenMask==map.OpenMask &&
+                    RidgeConvoy.Clear(d.View(seat).Layout,Hull.Patrol,near.X,near.Y,far.X,far.Y),"No usable repaired crossing");
             }
             Console.WriteLine($"PASS {map.Code} seat {seat} repair={sent} detour={detour} hidden loss respected");
         }
@@ -116,13 +134,21 @@ namespace Crossing
                     if (kind == Hull.Base)
                     {
                         shooter[1-s] = d.StageSiege(victim[s]);
-                        d.SpanFixture(s, Hull.Worker, 0, (2*s-1)*11000);
+                        var view=d.View(s);
+                        var worker=Enumerable.Range(0,view.Layout.PublicCount)
+                            .Select(i=>CrewStand(view.Layout,i,HomeLanding(view,i)))
+                            .First(p=>d.OpenProjectStand(Hull.Worker,p.X,p.Y));
+                        TerrainStand(d,view.Layout,s,Hull.Worker,worker.X,worker.Y);
                     }
                     else
                     {
                         shooter[s] = victim[s];
-                        // Opposite ends of the deck, each just across the centre line.
-                        d.SetObserverFixture(shooter[s], (RidgeLayout.OriginX + (1-2*s)*3000, d.View(s).Layout.MainY));
+                        var field=d.View(s).Layout;
+                        int gap=field.Scale.Gap(Hull.Patrol,Hull.Patrol)+2;
+                        int span=Enumerable.Range(0,field.PublicCount).First(i=>field.Spans[i].Length>2*gap);
+                        var p=DeckStation(field,span,(1-2*s)*gap);
+                        Require(d.OpenForStage(shooter[s],p.X,p.Y),"Unsupported reciprocal patrol firing line");
+                        d.SetObserverFixture(shooter[s],p);
                     }
                     if (lethal) d.DamagePost(victim[s], 1);
                 }
@@ -173,25 +199,34 @@ namespace Crossing
             int other = 1-first;
             string label = $"{west} west, first worker seat {first}";
             var workers = new int[2];
+            int span=-1;
             void Stage(Duel d)
             {
-                d.CutBoth();
-                foreach (int s in new[] { first, other })
+                var map=d.View(first).Layout;
+                int actual=Enumerable.Range(0,map.PublicCount).First(i=>Enumerable.Range(0,2).All(end=>{
+                    var p=CrewStand(map,i,end);
+                    return d.OpenProjectStand(Hull.Worker,p.X,p.Y) &&
+                        Battlefield.Length(p.X-map.SpanX(i),p.Y-map.SpanY(i))<cfg.Sight(Hull.Worker) &&
+                        map.FireLine(p.X,p.Y,map.SpanX(i),map.SpanY(i));
+                }));
+                Require(span<0 || actual==span,"Changed shared repair location");
+                span=actual;
+                d.CutPublicSpans();
+                foreach(int s in new[]{first,other})
                 {
-                    int side = s == 0 ? -1 : 1;
-                    workers[s] = StageBridgeWorker(d, s, 0);
-                    d.SpanFixture(s, Hull.Scout, 1, side * 11000);
+                    var face=CrewStand(map,span,s==first ? 0 : 1);
+                    workers[s]=TerrainStand(d,map,s,Hull.Worker,face.X,face.Y);
                 }
             }
 
-            Directive Repair(int s) => new Directive(Maneuver.Engineer, workers[s], 0);
+            Directive Repair(int s) => new Directive(Maneuver.Engineer, workers[s], span);
             void Check(Duel d, DuelView v)
             {
                 int s = v.Seat;
                 int price = cfg.BridgePrice(v.Own, false);
                 var paid = d.View(s);
-                Require(v.Layout.OpenMask == 0 && RidgeBridgePermit.Allows(v, Repair(s)) &&
-                    paid.Passages[0].Builder == workers[s] && paid.Stock == cfg.StartAlloy-price &&
+                Require(!v.Layout.Open(span) && RidgeBridgePermit.Allows(v, Repair(s)) &&
+                    paid.Passages[span].Builder == workers[s] && paid.Stock == cfg.StartAlloy-price &&
                     Actor(d, s, workers[s]).PaidAlloy == price, label + " private permit or escrow");
             }
             void Handoff(Duel d)
@@ -199,15 +234,15 @@ namespace Crossing
                 var won = d.View(first);
                 var lost = d.View(other);
                 var bounced = Actor(d, other, workers[other]);
-                Require(won.Passages[0].Builder == workers[first] && won.Passages[0].Left == cfg.BridgeTicks(won.Own, false)-1 &&
+                Require(won.Passages[span].Builder == workers[first] && won.Passages[span].Left == cfg.BridgeTicks(won.Own, false)-1 &&
                     won.Stock == cfg.StartAlloy-cfg.BridgePrice(won.Own, false) && lost.Stock == cfg.StartAlloy &&
-                    !won.Layout.Open(0) && !lost.Layout.Open(0) && lost.Passages[0].Builder == 0 &&
+                    !won.Layout.Open(span) && !lost.Layout.Open(span) && lost.Passages[span].Builder == 0 &&
                     bounced.Standby == Standby.NoLane && bounced.PaidAlloy == 0, label + " handoff or refund");
             }
             Side builder = first == 0 ? west : west == Side.FarShore ? Side.Custodians : Side.FarShore;
             int end = 1 + cfg.BridgeTicks(builder, false);
             var game = CompareDecisions(west, cfg, label, end, Stage, Repair, Check, Handoff);
-            Require(game.View(0).Layout.Open(0) && game.View(1).Layout.Open(0), label + " bridge completion");
+            Require(game.View(0).Layout.Open(span) && game.View(1).Layout.Open(span), label + " bridge completion");
             Console.WriteLine($"PASS {label}, both claims legal, one handoff and one refund in both orders through tick {end}");
         }
 
@@ -217,9 +252,10 @@ namespace Crossing
         private static Duel CompareDecisions(Side west, RidgeConfig cfg, string label, int end, Action<Duel> stage,
             Func<int, Directive> expected, Action<Duel, DuelView> checkOrder, Action<Duel>? handoff = null)
         {
+            var sameDraw=RidgeMap.Reference.WithPrivateDeposits();
             Duel Start(bool reverse)
             {
-                var d = Scenario.Watch(west, cfg, RidgeMap.Reference, 0).WatchFixture;
+                var d = Scenario.Watch(west, cfg, sameDraw, 0).WatchFixture;
                 d.WatchTick(reverse);
                 Require(d.Tick == 1 && d.BothReady, label + " deployment");
                 stage(d);

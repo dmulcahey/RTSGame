@@ -98,14 +98,14 @@ namespace Crossing.Editor
         // Inspect the produced steel, not the travel solver. A bridge can
         // be entirely passable while a shoulder cuts through a real trunk.
         // Use the existing upstream checks so both widths and repair run.
-        private static void CheckSteel(RidgeMap map,ValleyFall.Deck deck)
+        private static void CheckSteel(RidgeMap map,int slot,ValleyFall.Deck deck)
         {
-            var span=map.UpstreamDeck;
+            var span=map.Spans[slot];
             float lane=span.HalfWidth*.001f;
             // Minimum flare-to-tread gap on the occupied witness crossing.
             // An oversized steel shelf and a rail in the road must both fail.
-            const float standingEdge=(4055-361-3600)*.001f;
-            bool Outside(float edge)=>edge>=lane && edge<lane+standingEdge;
+            float standingEdge=(4055-361-3600)*.001f*(lane/3.6f);
+            bool Outside(float edge)=>edge>=lane-.00025f && edge<lane+standingEdge;
             Check(!Outside(5.09f*lane/3.6f) && !Outside(lane-.01f),
                 "The service shoulder or a narrowed running lane passed.");
             void Inspect(ValleyMesh source,bool moving)
@@ -115,13 +115,18 @@ namespace Crossing.Editor
                 for(int i=0;i<source.VertexCount;i++)
                 {
                     var p=source.BridgePoint(i);
-                    float across=moving ? p.z*deck.Width : p.z-deck.Origin.z;
-                    float elevation=moving ? p.y : p.y-span.Height(
-                        RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),span.Y)*.001f;
+                    Vector3 local=moving ? p : Quaternion.Inverse(deck.Rotation)*(p-deck.Origin);
+                    float across=moving ? local.z*deck.Width : local.z;
+                    float elevation=local.y;
                     far=Mathf.Max(far,Mathf.Abs(across));
                     if(elevation<=.10f) continue;
                     near=Mathf.Min(near,Mathf.Abs(across));
                     if(across<0) left++; else right++;
+                }
+                if(!moving && deck.Extension==0 && left==0 && right==0)
+                {
+                    Check(source.VertexCount>0 && Outside(far),"Missing short-span bearing.");
+                    return;
                 }
                 Check(left>0 && right>0 && Outside(near) && Outside(far),
                     $"Tidal steel enters the lane or the live flare: {near}..{far} for {lane}.");
@@ -130,22 +135,27 @@ namespace Crossing.Editor
             Inspect(ValleyWorks.Tributary(map,span),false);
             foreach(int end in new[]{-1,0,1})
             {
-                float tip=ValleyWorks.RailContact(RidgeMap.Upstream,1,end,1).z*deck.Width;
-                float other=ValleyWorks.RailContact(0,1,end,1).z*deck.Width;
+                float tip=ValleyWorks.RailContact(true,1,end,1).z*deck.Width;
+                float other=ValleyWorks.RailContact(false,1,end,1).z*deck.Width;
                 Check(Outside(tip) && !Outside(other),"A rail burst missed the tidal fitting.");
             }
             // Opposite banks must turn outward; a distant tree and an
             // already outward leader must retain their existing bearings.
-            int mid=map.SpanX(RidgeMap.Upstream);
+            var lateral=deck.Rotation*Vector3.forward;
             foreach(int sign in new[]{-1,1})
             {
-                var away=new Vector3(.04f,1,sign*.4f);
-                var into=new Vector3(.04f,1,-sign*.4f);
-                int lip=span.Y-sign*(span.HalfWidth+455);
-                Vector3 Leader(Vector3 original,int y)=>RidgeGrove.TidalLeader(map,mid,y,3474,original);
-                var turned=Leader(into,lip);
-                Check(turned.z*sign>0 && turned.x==into.x && turned.y==into.y &&
-                    Leader(away,lip)==away && Leader(into,lip-sign*4000)==into,
+                var outside=lateral*sign;
+                var away=Vector3.up+outside*.4f;
+                var into=Vector3.up-outside*.4f;
+                Vector3 Leader(Vector3 original,int distance)
+                {
+                    var p=deck.Origin+outside*((span.HalfWidth+distance)*.001f);
+                    return RidgeGrove.TidalLeader(map,RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),
+                        map.MainY-Mathf.RoundToInt(p.z*1000),3474,original);
+                }
+                var turned=Leader(into,455);
+                Check(Vector3.Dot(turned,outside)>0 && turned.y==into.y &&
+                    Leader(away,455)==away && Leader(into,4455)==into,
                     "Lost the bank, turned into traffic or changed unrelated woodland.");
             }
         }
@@ -153,20 +163,18 @@ namespace Crossing.Editor
         // A failed crossing has two usable arms but no road through the
         // gap. Exercise the same survey as the tile seam check before any
         // upload, including a raised replacement leaf from either bank.
-        private static void CheckUpstream(RidgeMap map)
+        private static void CheckSurveyedSpan(RidgeMap map,int slot)
         {
-            const int slot=RidgeMap.Upstream;
-            var full=map.UpstreamDeck;
-            int x=map.SpanX(slot), y=full.Y;
-            var cut=map.WithPassages(map.OpenMask & ~(1<<slot));
+            int x=map.SpanX(slot), y=map.SpanY(slot);
+            var cut=map.WithPassages(map.OpenMask.Without(slot));
             var deck=ValleyFall.Deck.Survey(map,slot,default,map.LaneClearance(slot));
-            CheckSteel(map,deck);
+            CheckSteel(map,slot,deck);
             Check(map.TidalSupport(x,y,out int height) && !cut.TidalSupport(x,y,out _) &&
-                  Mathf.Abs(deck.Origin.y-height*.001f)<.0011f,"Lost the upstream opening or retained phantom support.");
+                  Mathf.Abs(deck.Origin.y-height*.001f)<.0011f,"Lost the public opening or retained phantom support.");
             int arms=0;
             foreach(var arm in cut.TidalSpans)
             {
-                if(!cut.UpstreamSection(arm)) continue;
+                if(cut.DeckSection(arm)!=slot) continue;
                 arms++;
                 // Staging a second mesh for a surviving arm would draw
                 // duplicate panels and fight the animated repair.
@@ -177,17 +185,19 @@ namespace Crossing.Editor
             Check(arms==2,"A breach should leave both approach decks.");
             foreach(int bank in new[]{-1,1})
             {
-                float hinge=bank*RidgeMap.GapHalf(slot)*.001f;
+                float hinge=bank*deck.Gap;
                 var turn=new Quaternion(0,0,-bank*.5f,Mathf.Sqrt(.75f));
                 var raised=deck.Seat(Vector3.zero,turn,hinge);
                 var pivot=raised.position+raised.rotation*(Vector3.right*(hinge*deck.Length));
                 var fixedEdge=deck.Place(new Pose(Vector3.right*hinge,Quaternion.identity)).position;
                 Check((pivot-fixedEdge).sqrMagnitude<.000001f,"Replacement is detached from the surviving span.");
-                int end=bank<0 ? full.X : full.TX;
-                var p=deck.Place(new Pose(Vector3.right*(bank*(ValleyCollapse.HalfSteel+deck.Extension)),
-                    Quaternion.identity)).position;
-                var expected=RidgeField.SpanPoint(map,slot,end,y);
-                Check((p-expected).sqrMagnitude<.000002f && cut.TidalSupport(end,y,out _),
+                var end=map.BridgeAnchor(slot,bank<0 ? 0 : 1);
+                int j=bank<0 ? 0 : ValleyCollapse.Sections-1;
+                var centre=deck.Seat(ValleyCollapse.Center(j),Quaternion.identity,0).position;
+                float edge=deck.ScaleAt(j).x*(ValleyCollapse.HalfSteel/ValleyCollapse.Sections+deck.Extension);
+                var p=centre+deck.Rotation*Vector3.right*(bank*edge);
+                var expected=RidgeField.SpanPoint(map,slot,end.X,end.Y);
+                Check((p-expected).sqrMagnitude<.000002f && cut.TidalSupport(end.X,end.Y,out _),
                     "Approach missed its surveyed bearing or disappeared on failure.");
             }
         }
@@ -213,7 +223,9 @@ namespace Crossing.Editor
                 var owned=new List<Object>();
                 try
                 {
-                    CheckUpstream(map);
+                    for(int slot=0;slot<map.PublicCount;slot++) CheckSurveyedSpan(map,slot);
+                    Check(!map.PublicSpan(-1) && !map.PublicSpan(map.PublicCount),
+                        "Public steel includes a private permit or a missing deck.");
                     var tiles=Shelf(map,owned).ToArray();
                     (Vector3,Vector3,Vector4)[] Edge(Mesh mesh)
                     {

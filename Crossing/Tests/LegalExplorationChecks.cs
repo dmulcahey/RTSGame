@@ -120,10 +120,44 @@ namespace Crossing
         private static void BridgeSearch(List<Trial> trials)
         {
             // Deliberate opposing placements on two spans isolate the final warning tick.
-            var fixture = Match(RiverSettings(), true);
-            int gun = fixture.SpanFixture(0, Hull.Heavy, 0, -6000);
-            int shooter = fixture.SpanFixture(0, Hull.Patrol, 1, -2400);
-            int target = fixture.SpanFixture(1, Hull.Patrol, 1, 2400);
+            var rules=RiverSettings();
+            static (int X,int Y) AtDeck(RidgeMap map,int id,int dx)
+            {
+                int x=map.SpanX(id)+dx;
+                return (x,(int)Math.Round(map.SpanYAt(id,x)));
+            }
+            static bool Fits(RidgeMap m,int id,int delta,Hull hull)
+            {
+                var p=AtDeck(m,id,delta);
+                return m.Open(id) && m.Deck(id).Contains(p.X,p.Y) && RidgeConvoy.Fits(m,hull,p.X,p.Y);
+            }
+            (int Breach,int Volley) Pair(RidgeMap m)
+            {
+                for(int i=0;i<m.PublicCount;i++)
+                {
+                    if(m.SpanNearY(i)!=m.SpanFarY(i) || !Fits(m,i,-6000,Hull.Heavy)) continue;
+                    for(int j=0;j<m.PublicCount;j++)
+                    {
+                        if(j==i || !Fits(m,j,-2400,Hull.Patrol) || !Fits(m,j,2400,Hull.Patrol)) continue;
+                        var a=AtDeck(m,j,-2400);
+                        var b=AtDeck(m,j,2400);
+                        if(Battlefield.Length(b.X-m.SpanX(i),b.Y-m.SpanY(i))<=
+                            RidgeTactics.MaximumSight(rules,rules.Sight(Hull.Patrol)) ||
+                            Battlefield.Length(b.X-a.X,b.Y-a.Y)>rules.Range(Hull.Patrol) ||
+                            !m.FireLine(a.X,a.Y,b.X,b.Y)) continue;
+                        return (i,j);
+                    }
+                }
+                return (-1,-1);
+            }
+            var survey=PassageBoard(m=>Pair(m).Breach>=0,"independent combat and hidden breach");
+            var (deck,other)=Pair(survey);
+            var fixture=CrossingMatch(survey,rules,true);
+            int gun=fixture.SpanFixture(0,Hull.Heavy,deck,-6000);
+            var from=AtDeck(survey,other,-2400);
+            var to=AtDeck(survey,other,2400);
+            int shooter=fixture.StageCrossingActor(0,Hull.Patrol,from.X,from.Y);
+            int target=fixture.StageCrossingActor(1,Hull.Patrol,to.X,to.Y);
             fixture.Step();
             int start = fixture.Tick;
             var position = fixture.Recording!.Capture();
@@ -134,7 +168,7 @@ namespace Crossing
                     void Fire() => Order(d, 0, Maneuver.Stance, shooter, (int)FirePolicy.Free);
                     bool first = rng.Next(2) == 0;
                     if (first) Fire();
-                    Order(d, 0, Maneuver.Breach, gun);
+                    Order(d, 0, Maneuver.Breach, gun, deck);
                     if (!first) Fire();
                     Advance(d, rng.Next(0, 25));
                     PauseAndLoad(d, rng);
@@ -164,9 +198,9 @@ namespace Crossing
                     var last = history.Fork(history.EndTick);
                     return CheckOrder(history, Maneuver.Stance, "combat sight", volley.Tick, shooter, "visible shot", true, seen)
                         ?? CheckOrder(history, Maneuver.Breach, "bridge collapse", last.Tick, gun, "open", false,
-                            last.View(0).Layout.Open(0))
+                            last.View(0).Layout.Open(deck))
                         ?? CheckOrder(history, Maneuver.Breach, "unseen bridge", last.Tick, gun, "rival open", true,
-                            last.View(1).Layout.Open(0));
+                            last.View(1).Layout.Open(deck));
                 });
         }
 
@@ -180,33 +214,35 @@ namespace Crossing
             var map = view.Layout;
             int builder = Own(fixture, 0, Hull.Worker).Id;
             int worker = view.Units.First(u => u.Seat == 0 && u.Kind == Hull.Worker && u.Id != builder).Id;
-            // Start the builder at a real service stand and the passenger
-            // at an active ore pickup. Require dry and wet access to the
-            // same beach before committing the legal opening.
-            var home = map.Home(0);
-            var beaches = map.Coast.Beaches(0, home.X, home.Y, dock:false)
-                .Where(b => RidgeFleet.TryLanding(map, b.X, b.Y, out _)).ToArray();
-            var approaches = from id in Enumerable.Range(0, map.DrySites)
-                where map.CoastNode(id) && map.Site(id).Seat == 0 && map.Active(cfg, id)
-                from slot in Enumerable.Range(0, SlotCount)
-                let pad = map.PickupAt(id, slot)
-                where RidgeHomestead.CanPlaceCrew(view, worker, pad.X, pad.Y)
-                from beach in beaches
-                let dx = (long)pad.X - beach.Landing.X
-                let dy = (long)pad.Y - beach.Landing.Y
-                orderby dx*dx + dy*dy
-                select (id, pad, beach);
-            var (node, stand, p) = approaches.FirstOrDefault(lane => RidgeConvoy.Plan(map, Hull.Worker,
-                lane.pad.X, lane.pad.Y, lane.beach.Landing.X, lane.beach.Landing.Y) != null);
-            Require(map.CoastNode(node), $"No reachable shore pickup on {map.Code}, {beaches.Length} landings");
-            var pier = FleetShore(map, 0, dock =>
-                Math.Abs(dock.Across(p.X, p.Y)) > dock.Pier.DockHalf + map.Marine.Separation &&
-                RidgeFleet.Route(map, dock.Exit.X, dock.Exit.Y, p.LandingBerth.X, p.LandingBerth.Y, 0) != null);
-            PlaceBridgeCrew(fixture, 0, builder, pier.Service.X, pier.Service.Y);
-            PlaceBridgeCrew(fixture, 0, worker, stand.X, stand.Y);
+            // Commit in the assigned homeland. Only then can the player
+            // discover coastal ore or route a builder outside the district.
             Scenario.Order(fixture, 0, Ready);
             Scenario.Order(fixture, 1, Ready);
             fixture.Step();
+            var live=fixture.View(0);
+            map=live.Layout;
+            var hand=Actor(fixture,0,builder);
+            var carrier=Actor(fixture,0,worker);
+            var beaches=ChartBeaches(map.Coast,hand.X,hand.Y,dock:false)
+                .Where(b=>RidgeFleet.TryLanding(map,b.X,b.Y,out _)).ToArray();
+            var approaches=from id in Enumerable.Range(0,map.DrySites)
+                where map.CoastNode(id) && live.KnownSeam(id) && live.Remaining[id]>0 &&
+                    map.TrySite(id,out _) && map.Active(cfg,id)
+                from slot in Enumerable.Range(0,SlotCount)
+                let pad=map.PickupAt(id,slot)
+                where RidgeConvoy.Fits(map,Hull.Worker,pad.X,pad.Y)
+                from beach in beaches
+                let dx=(long)pad.X-beach.Landing.X
+                let dy=(long)pad.Y-beach.Landing.Y
+                orderby dx*dx+dy*dy
+                select (id,pad,beach);
+            var (node,stand,p)=approaches.First(lane=>
+                RidgeConvoy.Plan(map,Hull.Worker,carrier.X,carrier.Y,lane.pad.X,lane.pad.Y)!=null &&
+                RidgeConvoy.Plan(map,Hull.Worker,lane.pad.X,lane.pad.Y,lane.beach.Landing.X,lane.beach.Landing.Y)!=null);
+            Require(map.CoastNode(node) && live.Observed(node),$"Missing surveyed pickup at {stand} on {map.Code}");
+            var pier=DockCandidates(live,hand).First(dock=>
+                Math.Abs(dock.Across(p.X,p.Y))>dock.Pier.DockHalf+map.Marine.Separation &&
+                RidgeFleet.Route(map,dock.Exit.X,dock.Exit.Y,p.LandingBerth.X,p.LandingBerth.Y,0)!=null);
             int road = 4 * map.Margin * Duel.Rate / Actor(fixture, 0, worker).Speed;
             Scenario.Order(fixture, 0, new Directive(Maneuver.PlaceDock, builder, pier.X, pier.Y, pier.Heading));
             Order(fixture, 0, Maneuver.Gather, worker, node);

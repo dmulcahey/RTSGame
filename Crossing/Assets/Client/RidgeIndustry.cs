@@ -52,7 +52,7 @@ namespace Crossing
             {
                 // Blueprint and landing contacts can be local constructions.
                 // Their footing still belongs to the presented survey.
-                var footing = new RidgeSite(u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,map.Scale,bank:view.BankOf(u.Seat)).Foundation(map);
+                var footing = new RidgeSite(u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,map.Scale).Foundation(map);
                 surface.y = footing.Floor * .001f;
                 depth = Mathf.Max(depth, PadHeight + footing.Fill * .001f + .025f);
             }
@@ -83,9 +83,18 @@ namespace Crossing
             return mesh.transform.TransformPoint(bounds.center+Vector3.up*bounds.extents.y);
         }
 
+        // A dated discovery authorizes the dry plate, independently of
+        // live stock. Never resolve a hidden slot through the public chart.
+        internal static bool TryAssay(DuelView view,int id,out (int Seat,int Type,int X,int Y) site)
+        {
+            site=default;
+            return (uint)id<view.Layout.DrySites && RidgeSelection.KnownPosition(view,id,out site);
+        }
+
         internal Vector3? OrePoint(int node,Vector3 from)
         {
-            if (survey==null || (uint)node>=survey.DrySites) return null;
+            if (perspective==null || !TryAssay(perspective,node,out var deposit) ||
+                RidgeSelection.ObservedStock(perspective,node)<=0 || trays[node]==null) return null;
             Transform? nearest=null;
             float range=float.PositiveInfinity;
             for (int i=0;i<Batches;i++)
@@ -103,7 +112,7 @@ namespace Crossing
             if (nearest==null) return null;
             var pickup=nearest.Find("Pickup");
             if (pickup==null) return null;
-            return pickup.TransformPoint(RidgeLayout.IsRare(survey.Site(node).Type)
+            return pickup.TransformPoint(RidgeLayout.IsRare(deposit.Type)
                 ? new Vector3(-.309f,-.035f,-.08f) : new Vector3(-.09157f,0,.02639f));
         }
 
@@ -156,18 +165,20 @@ namespace Crossing
         }
 
         // A row may change from a linked rare yard to a home seam on
-        // the next survey. Bind the public material and actual loading
+        // the next survey. Bind the disclosed material and actual loading
         // direction there. The observer still controls every visible load.
-        private void BindTray(RidgeMap map,RidgeMap? previous,int i)
+        private void BindTray(RidgeMap map,int i,(int Seat,int Type,int X,int Y) deposit,DuelView? previous)
         {
-            bool rare=RidgeLayout.IsRare(map.Site(i).Type);
-            if(trays[i]==null || previous==null || i>=previous.DrySites ||
-                RidgeLayout.IsRare(previous.Site(i).Type)!=rare)
+            bool rare=RidgeLayout.IsRare(deposit.Type);
+            if(trays[i]==null || previous==null || !TryAssay(previous,i,out var old) ||
+                RidgeLayout.IsRare(old.Type)!=rare)
             {
                 if(trays[i]!=null)
                 {
                     Show(trays[i].parent,false);
-                    Object.Destroy(trays[i].parent.gameObject);
+                    var retired=trays[i].parent.gameObject;
+                    if(Application.isPlaying) Object.Destroy(retired);
+                    else Object.DestroyImmediate(retired);
                 }
                 var face=Child(root,"Assay face "+i);
                 face.gameObject.AddComponent<MeshFilter>();
@@ -177,10 +188,12 @@ namespace Crossing
                     Assay(trays[i], Vector3.right * ((j - 1) * SkidPitch), rare, out loads[i, j]);
             }
             var site=trays[i].parent;
-            int courses=SeatAssay(site,map.Scale.DryOre(map.Site(i).Type),AssayBed(map,i));
+            int courses=SeatAssay(site,map.Scale.DryOre(deposit.Type),AssayBed(map,i));
             assayBases.Bind(site.GetComponent<MeshFilter>(),courses);
-            trays[i].localRotation=map.PickupAt(i,RidgeLayout.SlotCount/2).Y<map.Site(i).Y
+            trays[i].localRotation=map.PickupAt(i,RidgeLayout.SlotCount/2).Y<deposit.Y
                 ? Quaternion.Euler(0,180,0) : Quaternion.identity;
+            // A different order of discovery cannot move an existing load.
+            ArrangeLoads(map,i,new System.Random(map.LoadSeed^i));
         }
 
         // One mesh per fill depth on this survey. Round the buried toe down
@@ -270,7 +283,7 @@ namespace Crossing
             }
         }
 
-        // Fit the entire public footprint once, including enclosed ridges
+        // Fit the entire disclosed footprint once, including enclosed ridges
         // between corners. The three loads, pickup sockets, pointer target and
         // stock symbol share the top of this slab. No private state enters it.
         internal static (Vector3 Floor,float Depth) AssayBed(RidgeMap map,int node)
@@ -298,7 +311,9 @@ namespace Crossing
                 return new Bounds(centre,new Vector3(2*WetRadius*size.ScaleX,size.HeightM,2*WetRadius*size.ScaleZ));
             }
             // A retained input sample may outlive the currently posed report.
-            var floor=ReferenceEquals(survey,map.Survey) ? trays[node].parent.localPosition : AssayBed(map,node).Floor;
+            var floor=ReferenceEquals(survey,map.Survey) && perspective!=null && perspective.IsPublished &&
+                TryAssay(perspective,node,out var bound) && bound==p && trays[node]!=null
+                ? trays[node].parent.localPosition : AssayBed(map,node).Floor;
             return AssayBounds(floor,map.Scale.DryOre(p.Type));
         }
 
@@ -411,25 +426,25 @@ namespace Crossing
             return basePlate;
         }
 
-        private Building Acquire(Contact contact, Side faction,int bank)
+        private Building Acquire(Contact contact, Side faction)
         {
-            // Keep each bank’s native kit, LOD groups and rest bearing together.
+            // Keep each occupant’s native kit and LOD groups together.
             for (int i = idle.Count - 1; i >= 0; i--)
             {
                 var candidate = idle[i];
-                if (candidate.Seat != contact.Seat || candidate.Bank!=bank || candidate.Faction != faction || candidate.Kind != contact.Kind)
+                if (candidate.Seat != contact.Seat || candidate.Faction != faction || candidate.Kind != contact.Kind)
                     continue;
                 idle.RemoveAt(i);
                 return candidate;
             }
-            return Create(contact,faction,lifts.Scale,bank);
+            return Create(contact,faction,lifts.Scale);
         }
 
-        private Building Create(Contact contact,Side faction,RidgeScaleSnapshot scale,int bank)
+        private Building Create(Contact contact,Side faction,RidgeScaleSnapshot scale)
         {
-            var shape = new RidgeSite(contact,bank:bank);
+            var shape = new RidgeSite(contact);
             var plate = Pad(Vector3.zero, "Foundation", shape.LocalHalfX, shape.LocalHalfY, out var skirt);
-            try { return new Building(plate, skirt, faction, contact, works, foliage, lifts, scale, bank); }
+            try { return new Building(plate, skirt, faction, contact, works, foliage, lifts, scale); }
             catch
             {
                 Show(plate,false);
@@ -453,7 +468,7 @@ namespace Crossing
                     foreach (var unit in view.Contacts)
                     {
                         if (!buildings.TryGetValue(unit.Id,out var prior) || prior.Matches(scale)) continue;
-                        var current = Create(unit,view.FactionOf(unit.Seat),scale,view.BankOf(unit.Seat));
+                        var current = Create(unit,view.FactionOf(unit.Seat),scale);
                         staged.Add(unit.Id,current);
                         current.Resume(prior,unit,view,ground);
                     }
@@ -530,20 +545,9 @@ namespace Crossing
             {
                 ClearWrecks();
                 assayBases.Clear();
-                var previous=survey;
                 survey = view.Layout.Survey;
-                var arrangement = new System.Random(survey.LoadSeed);
-                for (int i = 0; i < trays.Length; i++)
-                {
-                    if(i>=survey.DrySites)
-                    {
-                        if(trays[i]!=null) Show(trays[i].parent,false);
-                        continue;
-                    }
-                    BindTray(survey,previous,i);
-                    ArrangeLoads(survey,i,arrangement);
-                }
             }
+            var previous=perspective?.IsPublished==true ? perspective : null;
             perspective = view;
             tick = view.Tick;
             fog = view.Config.Fog;
@@ -554,22 +558,29 @@ namespace Crossing
             foreach (var u in groups.Industry)
             {
                 if (buildings.TryGetValue(u.Id, out var building) && building.Seat==u.Seat && building.Kind==u.Kind &&
-                    building.Faction==view.FactionOf(u.Seat) && building.Bank==view.BankOf(u.Seat))
+                    building.Faction==view.FactionOf(u.Seat))
                     buildings.Remove(u.Id);
                 else
-                    building = Acquire(u,view.FactionOf(u.Seat),view.BankOf(u.Seat));
+                    building = Acquire(u,view.FactionOf(u.Seat));
                 building.Present(u, view, ground);
                 next.Add(u.Id, building);
             }
             RetireMissing();
             (buildings, next) = (next, buildings);
 
-            for (int i = 0; i < view.Layout.DrySites; i++)
+            for (int i=0;i<trays.Length;i++)
             {
+                if (!TryAssay(view,i,out var deposit))
+                {
+                    if (trays[i]!=null) Show(trays[i].parent,false);
+                    continue;
+                }
+                if (previous==null || !TryAssay(previous,i,out var prior) || prior!=deposit || trays[i]==null)
+                    BindTray(view.Layout,i,deposit,previous);
                 int left = RidgeSelection.ObservedStock(view,i);
                 // A dated report can keep the neutral slab. Live stock and
                 // depleted trays require a current observation.
-                Show(trays[i].parent,view.KnownSeam(i));
+                Show(trays[i].parent,true);
                 Show(trays[i], left >= 0);
                 if (left < 0) continue;
                 int full = view.Layout.Deposit(view.Config,i,view.SeatCount);
@@ -590,7 +601,7 @@ namespace Crossing
             private const float RackFeet = RidgeBuildingFit.RackFeet, RackTop = RidgeBuildingFit.RackTop;
             internal readonly Side Faction;
             internal readonly Hull Kind;
-            internal readonly int Seat, Bank;
+            internal readonly int Seat;
             private readonly Transform plate, skirt, site, delivery, frame, fittings;
             internal Transform PickRoot => plate;
             private readonly RidgeCondition condition;
@@ -623,13 +634,12 @@ namespace Crossing
             }
 
             internal Building(Transform pad, Transform skirt, Side side, Contact u, Material works,
-                Material foliage, RidgeBuildingCabin lifts, RidgeScaleSnapshot scale,int bank)
+                Material foliage, RidgeBuildingCabin lifts, RidgeScaleSnapshot scale)
             {
                 cabins = lifts;
                 Faction = side;
                 Kind = u.Kind;
                 Seat = u.Seat;
-                Bank = bank;
                 plate = pad;
                 this.skirt = skirt;
                 bool custodian = side == Side.Custodians;
@@ -640,7 +650,8 @@ namespace Crossing
                 delivery = Child(site, "Construction delivery");
                 frame = Child(site, "Support");
                 fittings = Child(site, "Commissioned fittings");
-                var rest = Quaternion.Euler(0, bank == 0 ? 90 : -90, 0);
+                // The plate already carries the surveyed bearing. Rest in local frame.
+                var rest = Quaternion.identity;
                 if (watch)
                     RidgeKit.Place(delivery, "QuayReel", Vector3.up * .51f, works);
                 else
@@ -711,19 +722,19 @@ namespace Crossing
 
             internal Vector3? Muzzle(long serial, Vector3 aim) => battery?.Fire(serial,aim);
 
-            private void FieldService(int stage, int tick)
+            private void FieldService(DepotState stage, int tick)
             {
                 if (fieldRack == null || payOut == null) return;
-                bool installing = stage is 1 or 2, active = stage == 3;
-                Show(fieldRack, installing || active || stage == 4);
+                var (rack,installing,turning,active)=DepotFittings(stage);
+                Show(fieldRack, rack);
                 if (!fieldRack.gameObject.activeSelf) return;
                 Show(payOut, installing);
                 float seconds = (float)tick / Duel.Rate;
                 // A stopped install parks the supply reel on its hub. A
                 // commissioned but disabled link retains the actual fitting.
                 if (installing)
-                    payOut.SetLocalPositionAndRotation(stage == 1 ? Vector3.up * .51f : new Vector3(-.72f, .58f, 0),
-                        stage == 1 ? Quaternion.Euler(0, 0, seconds * 80) : Quaternion.Euler(-90, 0, 0));
+                    payOut.SetLocalPositionAndRotation(turning ? Vector3.up * .51f : new Vector3(-.72f, .58f, 0),
+                        turning ? Quaternion.Euler(0, 0, seconds * 80) : Quaternion.Euler(-90, 0, 0));
                 if (receiver != null)
                 {
                     Show(receiver, !installing);
@@ -816,7 +827,7 @@ namespace Crossing
                     Show(rareSample, owner && view.Rare > 0);
                 }
                 Show(fittings, complete);
-                if (Kind == Hull.Depot) FieldService(complete ? u.FieldStage : 0, view.Tick);
+                if (Kind == Hull.Depot) FieldService(complete ? u.FieldStage : DepotState.None, view.Tick);
                 Show(site, true);
                 Show(plate, true);
                 if (complete) Operate(u, view, field.UnitTime);

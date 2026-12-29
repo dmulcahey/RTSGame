@@ -5,12 +5,12 @@ Edit the existing Blender master for a shape change. These are the meshes outsid
 | Master | Unity owner | Outputs and constraints |
 |---|---|---|
 | [Walkers](Walkers.blend) | WalkerFactory, WalkerMesh | Three rescue levels and the terminal carrier. LOD0 and carrier share deck, winch, bearing and four legs. Keep the separate sensor and seat, swept bounds, gait and veteran/ordinary paint bindings. |
-| [Bridge](Bridge.blend) | ValleyWorks.Foundations, FieldSills | Rescue pair in one batch, four primary/bypass combinations and paired sills. Edit in local metres before fitting. The game seats each rail and traces the waterline. |
-| [Sections](Sections.blend) | ValleyWorks.Span, ValleyCollapse, ValleyDebris | Fifteen sections, interlock, stubs and three broken fittings with 18 initial poses. Tracks, falling physics and field placement stay live. |
+| [Bridge](Bridge.blend) | ValleyWorks.Foundations, FieldSill | One standalone rescue batch and one shared one-metre field sill. Edit in local metres. The player seats and scales each field shoe at a surveyed bearing. |
+| [Sections](Sections.blend) | ValleyWorks.Span, ValleyCollapse, ValleyDebris | Five bays each for field, surveyed, rescue and northern rescue decks, plus interlock, stubs and three broken fittings with 18 initial poses. Tracks, falling physics and field placement stay live. |
 | [Relay](Relay.blend) | ValleyWorks.Relay, Aerial, Halo | Rescue and Ridge shells, observation band, aerial and garrison lights. Retain the QuayDocket link. |
 | [Fixtures](Fixtures.blend) | RidgeIndustry, ValleyTerrain.PassWalls | Shared loading slab and local reflector. Footprint, cut and fill, wall stations and grade remain variable. |
 | [Verge](Verge.blend) | RidgeVerge | Two drainage batches share four grate instances with shore-specific accents. Four seeded plant batches are comparisons at current settings. Keep the growth and mask rules active. |
-| [Access](Access.blend) | RidgeWaterfront | Eleven batches across four public landings. Preserve movable carriers, current deck height and planting links. |
+| [Access](Access.blend) | RidgeWaterfront | Eleven batches for four landing assemblies. The public survey controls their placement and activation. Preserve movable carriers, current deck height and planting links. |
 | [Wards](Wards.blend) | RidgeSettlements, RidgeWaterfront | Ten home batches and twenty dormant placements. Separate shaft, guide, stop and glazing blocks named Lift show current fit only. Size the public lift through the [scale controls](../../../Scale.md#fit-inputs-and-game-authority). |
 | [East](East.blend), [West](West.blend) | RidgeEast, RidgeWest | Sixteen and eighteen dormant meshes. Keep historic districts disabled. Empty planting groups have links only. |
 

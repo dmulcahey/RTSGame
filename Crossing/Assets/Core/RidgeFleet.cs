@@ -82,6 +82,22 @@ namespace Crossing
         public static bool CanLaunch(RidgeMap known,ShoreSite site,int seat)=>
             Clear(known,seat,site.Berth.X,site.Berth.Y,site.Exit.X,site.Exit.Y);
 
+        // Test the vessel's first turn with the proposed pier installed.
+        // The ordinary berth-to-mouth leg is axial. The next stop must
+        // clear that leg for an arriving boat, without cutting a corner
+        // through either the proposed wall or an existing installation.
+        internal static bool ServiceSlip(RidgeMap chart,ShoreSite site,RidgeSite lot)
+        {
+            if(!CanLaunch(chart,site,lot.Seat)) return false;
+            var a=site.Exit;
+            int r=chart.Marine.HullRadius;
+            foreach(var b in ExitOptions(site))
+                if(Math.Abs(site.Across(b.X,b.Y))>=r && !InApproach(site,b.X,b.Y) &&
+                    !lot.IntersectsPath(a.X,a.Y,b.X,b.Y,r,r,false) &&
+                    Clear(chart,lot.Seat,a.X,a.Y,b.X,b.Y)) return true;
+            return false;
+        }
+
         public static bool TryBerth(RidgeMap known,int x,int y,out ShoreSite site)
         {
             foreach(var dock in known.Structures)

@@ -225,8 +225,13 @@ namespace Crossing
                     break;
                 case "bridge-loss":
                     CapacityStart(game);
-                    game.CutBoth();
-                    Require(!game.View(0).Layout.Open(0) && !game.View(0).Layout.Open(1), "Failed to cut bridges");
+                    var publicDecks = game.View(0).Layout.PublicMask;
+                    Require(publicDecks != 0 && (game.View(0).Layout.OpenMask & publicDecks) == publicDecks,
+                        "Expected intact public bridges before staging the breach");
+                    game.CutPublicSpans();
+                    var breached = game.View(0).Layout;
+                    Require(breached.PublicMask == publicDecks && (breached.OpenMask & publicDecks) == 0,
+                        "Failed to cut all public bridges");
                     break;
                 case "reinforcements":
                     Require(game.CapacityFixture(0, Hull.Worker, 48).Length == 48, "Missing arriving workers");

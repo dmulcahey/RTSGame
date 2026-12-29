@@ -129,12 +129,13 @@ namespace Crossing
             // The opening orders name these two participants independently
             // of any target or source reported by the game.
             int[] guns={17,16};
-            int last=0;
+            int launch=-1,last=-1;
             int[] impact={-1,-1};
             int[] damage={0,0};
             var tape=LegalGuardTransit(game=>
             {
                 int tick=game.Tick;
+                if(launch<0) { launch=tick; last=tick-1; }
                 ++last;
                 Require(tick==last,$"Missed live Guard step {last}, observed {tick}");
                 for(int seat=0;seat<2;seat++)
@@ -145,15 +146,15 @@ namespace Crossing
                     var observed=view.Events.Where(e=>e.Phase==RidgeEventPhase.Impact && e.Target==self).ToArray();
                     Require(view.Layout.SameSurvey(game.View(1-seat).Layout) &&
                         view.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Min &&
-                        view.Events.Count(e=>e.Phase==RidgeEventPhase.Launch && e.Tick==1 &&
+                        view.Events.Count(e=>e.Phase==RidgeEventPhase.Launch && e.Tick==launch &&
                             (e.Source==self || e.Source==other))==2,$"Paid launch pair missing seat {seat}, tick {tick}");
-                    if(tick==1)
+                    if(tick==launch)
                         Require(game.GuardRoundsForCheck()==2 && game.GuardCooldownForCheck(self)==game.Config.Period(Hull.Patrol) &&
                             !view.Events.Any(e=>e.Phase is RidgeEventPhase.Segment or RidgeEventPhase.Impact or RidgeEventPhase.Expire),
                             $"Flight advanced during launch, seat {seat}");
                     if(observed.Length>0)
                     {
-                        Require(observed.Length==1 && observed[0].Tick>1 && observed[0].Damage>0 &&
+                        Require(observed.Length==1 && observed[0].Tick>launch && observed[0].Damage>0 &&
                             !observed[0].Lethal && observed[0].Outcome==RidgeImpactOutcome.Hull,
                             $"Paid Guard {self} duplicate or invalid hit at tick {tick}");
                         if(impact[seat]<0)
@@ -170,8 +171,8 @@ namespace Crossing
                         $"Paid Guard {self} health {own.Health}, observed loss {damage[seat]}, tick {tick}");
                 }
             });
-            Require(!tape.Staged && last==tape.EndTick && impact.All(t=>t>1 && t<last),"Incomplete paid Guard observation");
-            Console.WriteLine($"PASS paid Guard Steps 1..{last}, impacts {impact[0]}/{impact[1]}, hull losses {damage[0]}/{damage[1]}");
+            Require(!tape.Staged && launch==tape.StartTick+1 && last==tape.EndTick && impact.All(t=>t>launch && t<last),"Incomplete paid Guard observation");
+            Console.WriteLine($"PASS paid Guard Steps {launch}..{last}, impacts {impact[0]}/{impact[1]}, hull losses {damage[0]}/{damage[1]}");
         }
 
         private static Duel GuardSetup(RidgeConfig config)

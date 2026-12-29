@@ -14,18 +14,17 @@ namespace Crossing
             var hq=Find(home)!;
             var worker=Find(courier)!;
             var map=CurrentPassages;
-            int inward=BankOf(seat)==0 ? 1 : -1;
             const int pitch=RidgeMap.ReliefPitch,leg=7300;
             int spacing=2*Scale.Gap(Hull.Worker,Hull.Heavy);
             var doors=Enumerable.Range(0,RidgeSite.Faces).Select(SiteOf(hq).Approach)
                 .Where(p=>RidgeOpen(worker,p.X,p.Y) && map.Visible(p.X,p.Y,hq.MapX,hq.MapY)).ToArray();
             int lots=0,lanes=0;
-            foreach(int side in new[]{inward,-inward})
             for(int dx=SupplySector+pitch;dx<=2*SupplySector;dx+=pitch)
+            foreach(int side in new[]{1,-1})
             for(int i=0;i<=2*(dx/pitch);i++)
             {
                 int x=hq.MapX+side*dx,y=hq.MapY+((i+1)/2)*(i%2==0 ? pitch : -pitch);
-                var site=new RidgeSite(0,seat,Hull.Depot,x,y,scale:Scale,bank:BankOf(seat));
+                var site=new RidgeSite(0,seat,Hull.Depot,x,y,scale:Scale);
                 if(!map.Fits(site) || units.Exists(u=>u.Health>0 && OnFootprint(layout,site,
                     sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY)))continue;
                 lots++;
@@ -63,7 +62,7 @@ namespace Crossing
                     }
                 }
             }
-            throw new InvalidOperationException($"No remote supply lane with a firing line and HQ return on {map.Code} bank {seat}: {lots} foundations, {lanes} lanes, {doors.Length} doors.");
+            throw new InvalidOperationException($"No remote supply lane with a firing line and HQ return on {map.Code} seat {seat}: {lots} foundations, {lanes} lanes, {doors.Length} doors.");
         }
 
         internal int StageSupplyAmbush(int yard,(int X,int Y) attack)

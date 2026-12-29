@@ -75,6 +75,7 @@ namespace Crossing
         private HashSet<(int X,int Y)> TrimOccupied()
         {
             var result=new HashSet<(int,int)>();
+            TrimSpurRoots(result);
             for(int i=0;i<SpanCount;i++) TrimDeckRoots(i,result);
             foreach(var site in Structures) TrimRoots(site,result);
             foreach(var site in Supports) TrimRoots(site,result);
@@ -99,46 +100,50 @@ namespace Crossing
         {
             var map=view.Layout;
             if ((uint)i>=map.SpanCount) return null;
-            if (i<view.Passages.Length && (map.BuiltMask&(1<<i))!=0)
+            if (i<view.Passages.Length && map.BuiltMask.Contains(i))
             {
                 var contact=view.Passages[i];
                 if (contact.Built && (contact.Seen || contact.LastSeen>=0) && contact.Open==map.Open(i) &&
                     contact.Y==map.SpanNearY(i) && contact.FarY==map.SpanFarY(i)) return map;
             }
-            return (map.Survey.BuiltMask&(1<<i))!=0 ? map.Survey : null;
+            return map.Survey.BuiltMask.Contains(i) ? map.Survey : null;
         }
 
-        // The axis-aligned envelope is only a spatial query. A seated
-        // bridge displaces roots under the steel itself, including its
-        // surviving shoes after a failure. The public earthworks remain
-        // in place independently of the state of the steel.
-        public void TrimDeckRoots(int i,HashSet<(int X,int Y)> roots)
+        // Permanent approach viaducts have no damage or work id. Remove
+        // their roots even on a survey without a public crossing.
+        public void TrimSpurRoots(HashSet<(int X,int Y)> roots)
         {
-            if ((uint)i>=SpanCount || (BuiltMask&(1<<i))==0) return;
-            foreach(var road in CrossingApproaches)
-                if(road.Span==i) road.Trim(Timber,roots);
-            // A public footing persists through a collapse. Bind each
-            // approach to its own public id, regardless of bank position.
-            if(i==0)
-                foreach(ref readonly var span in Survey.tidalSpans.AsSpan())
-                    if(!UpstreamSection(span))
-                        new CrossingApproach(i,RidgeBridgePermit.BankOf(span.TX),span.X,span.Y,span.TX,span.TY,span.HalfWidth).Trim(Timber,roots);
-            if(i==Upstream)
+            foreach(ref readonly var section in Survey.TidalSpans)
             {
-                var deck=UpstreamDeck;
-                if(deck.HalfWidth>0)
-                    new CrossingApproach(i,0,deck.X,deck.Y,deck.TX,deck.TY,deck.HalfWidth).Trim(Timber,roots);
-                return;
+                if(Survey.DeckSection(section)>=0) continue;
+                var body=new BridgeBody(section,section.HalfWidth);
+                TrimSection(body,roots);
             }
-            int west=SpanNearY(i),east=SpanFarY(i);
-            const int extent=Bank+BridgeHalfWidth;
+        }
+
+        // Query nearby roots by the enclosing box, then test their actual
+        // circular footprints against only the surviving oriented steel.
+        private void TrimSection(in BridgeBody body,HashSet<(int X,int Y)> roots)
+        {
             var index=Timber;
-            foreach(int row in new RidgeTileRanges.Candidates(index,OriginX-extent,
-                Math.Min(west,east)-BridgeHalfWidth,OriginX+extent,Math.Max(west,east)+BridgeHalfWidth))
+            foreach(int row in new RidgeTileRanges.Candidates(index,
+                (int)Math.Floor(body.CentreX-body.ExtentX),(int)Math.Floor(body.Centre-body.ExtentY),
+                (int)Math.Ceiling(body.CentreX+body.ExtentX),(int)Math.Ceiling(body.Centre+body.ExtentY)))
             {
                 var tree=Stem(index.Boxes[row]);
-                if(DeckMeetsStem(i,tree.X,tree.Y,tree.Radius)) roots.Add((tree.X,tree.Y));
+                if(body.Touches(tree.X,tree.Y,tree.Radius)) roots.Add((tree.X,tree.Y));
             }
+        }
+
+        public void TrimDeckRoots(int i,HashSet<(int X,int Y)> roots)
+        {
+            if ((uint)i>=SpanCount || !BuiltMask.Contains(i)) return;
+            foreach(var road in CrossingApproaches)
+                if(road.Span==i) road.Trim(Timber,roots);
+            if(Open(i)) TrimSection(DeckBody(i),roots);
+            else foreach(ref readonly var section in TidalSpans)
+                if(DeckSection(section)==i)
+                    TrimSection(new BridgeBody(section,FullHalfWidth(i)),roots);
         }
 
         public bool StandingTree(int x,int y)=>HighlandRoot(x,y) && Standing(x,y);

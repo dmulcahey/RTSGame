@@ -6,20 +6,25 @@ namespace Crossing
 {
     internal sealed partial class CrewRecord
     {
-        internal static CrewInfo TransferInfo(MatchStream s, CrewInfo info)
+        // Retuning can leave progress above today's threshold. The largest
+        // legal pre-promotion balance still fits either role's lifetime.
+        private static readonly int ServiceLimit=Math.Max(
+            RidgeConfig.Setting(RidgeConfig.IndexOf("veteranKills")).Max,
+            RidgeConfig.Setting(RidgeConfig.IndexOf("veteranWork")).Max);
+
+        internal static CrewInfo TransferInfo(MatchStream s,CrewInfo info,Hull? hull,int veteran)
         {
             s.Field(ref info.Lineage); s.Field(ref info.Members); s.Field(ref info.Originals);
             s.Field(ref info.Replacements); s.Field(ref info.Credits); s.Field(ref info.Honours); s.Field(ref info.Rank);
-            MatchStream.Check(info.Lineage > 0 && (uint)info.Members <= CrewInfo.Size &&
-                (uint)info.Originals <= info.Members && (uint)info.Rank <= CrewInfo.TopRank &&
-                (uint)info.Honours <= CrewInfo.TopRank, "Invalid crew summary.");
+            MatchStream.Check(info.ValidFor(hull,veteran),"Invalid crew summary.");
             return info;
         }
 
-        internal static CrewRecord? Transfer(MatchStream s, CrewRecord? crew, Hull kind)
+        internal static CrewRecord? Transfer(MatchStream s,CrewRecord? crew,Hull kind,int veteran,int service)
         {
+            MatchStream.Check((uint)veteran<=CrewInfo.TopRank && (uint)service<ServiceLimit,"Invalid actor service.");
             if (!s.Flag(crew != null)) return null;
-            var info = TransferInfo(s, crew?.Info ?? default);
+            var info = TransferInfo(s,crew?.Info ?? default,kind,veteran);
             // The number of surviving members is not the size of the ring.
             int capacity = s.Count(crew?.Capacity ?? 0, CrewInfo.Size);
             MatchStream.Check(capacity > 0 && capacity == CrewInfo.Complement(kind) && info.Members <= capacity,
@@ -31,8 +36,12 @@ namespace Crossing
             {
                 ref var station = ref crew.stations[i];
                 s.Field(ref station.Rank); s.Field(ref station.Service);
-                MatchStream.Check((uint)station.Rank <= CrewInfo.TopRank, "Invalid crew rank.");
+                MatchStream.Check((uint)station.Rank<=CrewInfo.TopRank && (uint)station.Service<ServiceLimit,
+                    "Invalid crew station.");
             }
+            for(int i=info.Members;i<capacity;i++)
+                MatchStream.Check(crew.Station(i)==(0,0),"Service left in a vacant station.");
+            MatchStream.Check(crew.Rating()==(veteran,service),"Crew rating disagrees with occupied stations.");
             return crew;
         }
     }
@@ -46,22 +55,6 @@ namespace Crossing
             units.Transfer(stream, actors.RosterEntry, RidgeCapacity.Save.Contacts);
             stream.List(quarters, actors.Room, RidgeCapacity.Save.Contacts);
             stream.List(houseLifts, actors.Lift);
-            if (stream.Reading)
-            {
-                for (int seat=0;seat<SeatCount;++seat)
-                {
-                    int occupied=HousedCount(seat), buildings=0;
-                    foreach (var u in units)
-                    {
-                        if (u.Seat!=seat || u.Health<=0) continue;
-                        if (RidgeStats.Mobile(u.Kind)) ++occupied;
-                        else ++buildings;
-                        occupied+=u.Training.Count;
-                    }
-                    MatchStream.Check(occupied<=Scale.Profile.Mobile && buildings<=Scale.Profile.Sites,
-                        "Roster exceeds the match storage limit.");
-                }
-            }
             foreach (var feeds in clinicFeeds) stream.List(feeds, actors.Feed);
             for (int i = 0; i < cancelledJobs.Length; i++)
             {
@@ -70,8 +63,11 @@ namespace Crossing
                 stream.Field(ref job.Rare); stream.Field(ref job.DeployTicks); stream.Field(ref job.DonorId);
                 stream.Field(ref job.Kind); stream.Field(ref job.Returning);
             }
-            foreach (var roll in honourRoll)
-                stream.Queue(roll, info => CrewRecord.TransferInfo(stream, info), CrewInfo.RollLimit);
+            for(int seat=0;seat<honourRoll.Length;seat++)
+            {
+                MatchStream.Check(CrewInfo.ValidLosses(lostCrew[seat],evacuated[seat]),"Invalid crew losses.");
+                stream.Queue(honourRoll[seat],info=>CrewRecord.TransferInfo(stream,info,null,0),CrewInfo.RollLimit);
+            }
         }
 
         // The first occurrence defines the object under its positive immutable
@@ -83,6 +79,8 @@ namespace Crossing
             private readonly Duel game;
             private readonly Dictionary<int, Unit> seen;
             private readonly Func<TrainingOrder, TrainingOrder> ticket;
+            private readonly RidgeCapacity.SeatClaims[] claims;
+            private readonly int mobile,combined;
 
             internal ActorTable(MatchStream stream, Duel game)
             {
@@ -92,11 +90,17 @@ namespace Crossing
                 // definitions can grow the table. Never trust a file count.
                 seen=new Dictionary<int,Unit>(stream.Reading ? 0 : game.units.Count);
                 ticket = Ticket;
+                // Both directions use physical storage. A lower live rule
+                // cannot delete a paid job or invalidate its own checkpoint.
+                mobile=RidgeCapacity.MobilePerSeat(game.SeatCount,game.Scale.Profile,0);
+                combined=RidgeCapacity.CombinedPerSeat(game.SeatCount,game.Scale.Profile);
+                claims=new RidgeCapacity.SeatClaims[game.SeatCount];
             }
 
-            internal Unit RosterEntry(Unit u) => Actor(u, owned: true);
+            internal Unit RosterEntry(Unit u) => Actor(u,owned:true,field:true);
 
-            private Unit Actor(Unit? u, bool owned = false, bool donor = false, bool historical = false)
+            private Unit Actor(Unit? u, bool owned = false, bool historical = false,
+                bool field=false)
             {
                 int id = u?.Id ?? 0;
                 if (!s.Reading)
@@ -121,9 +125,26 @@ namespace Crossing
                 if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction);
                 seen.Add(id, u!);
                 Fields(u!);
-                // The only nested unit edge is a ticket's donor. A donor
-                // cannot itself hold a queue, bounding the call depth at two.
-                u!.Training.Transfer(s, ticket, donor ? 0 : RidgeCapacity.Save.Queue);
+                // Consume paid capacity before reading the tickets. An
+                // embarked crew, refit donor or historical reference never
+                // owns a queue. Its place is charged by its containing row.
+                int room=field ? RidgeCapacity.Save.Queue : 0;
+                if(field)
+                {
+                    ref var used=ref claims[seat];
+                    if(u!.Health>0)
+                    {
+                        used.AddLive(kind,u.BuildTicks);
+                        if((game.layout.FreePlacement && kind==Hull.Worker &&
+                            u.State==Work.Build && u.Foundation<=0) ||
+                            (kind==Hull.Mover && u.Detail.Load>0)) ++used.Reserved;
+                    }
+                    room=Math.Min(room,used.FreeMobile(mobile,combined));
+                    MatchStream.Check(used.Fits(mobile,game.Scale.Profile.Sites,combined),
+                        "Roster exceeds the match storage limit.");
+                }
+                u!.Training.Transfer(s,ticket,room);
+                if(field) claims[seat].Paid=checked(claims[seat].Paid+u.Training.Count);
                 foreach (var order in u.Training)
                     MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
                 return u;
@@ -195,8 +216,11 @@ namespace Crossing
                 var stats = s.Rules(cold.Stats);
                 var terms = s.Rules(u.SiteTerms);
                 s.Field(ref cold.RouteHeld); s.Field(ref u.SpanSite); s.Field(ref u.SpanLimit);
-                s.Field(ref cold.Span); s.Field(ref u.SpanBank); s.Field(ref cold.DeployTicks);
-                var crew = CrewRecord.Transfer(s, cold.Crew, u.Kind);
+                s.Field(ref cold.Span); s.Field(ref u.SpanEnd); s.Field(ref cold.DeployTicks);
+                MatchStream.Check(cold.Span>=-1 && cold.Span<game.layout.SpanCount &&
+                    (cold.Span<0 ? u.SpanEnd==-1 : u.SpanEnd is 0 or 1) && DirectiveCodec.Point(0,u.SpanSite),
+                    "Actor references an invalid surveyed crossing.");
+                var crew = CrewRecord.Transfer(s,cold.Crew,u.Kind,cold.Veteran,u.Service);
                 if (s.Reading)
                 {
                     u.RestoreRow(row);
@@ -223,7 +247,7 @@ namespace Crossing
                 int alloy = s.Number(order?.Alloy ?? 0);
                 int rare = s.Number(order?.Rare ?? 0);
                 int deploy = s.Number(order?.DeployTicks ?? 0);
-                Unit? donor = s.Flag(order?.Donor != null) ? Actor(order?.Donor, owned: true, donor: true) : null;
+                Unit? donor = s.Flag(order?.Donor != null) ? Actor(order?.Donor, owned: true) : null;
                 byte bay = s.Byte(order?.Bay ?? 0);
                 var stats = s.Rules(order?.Stats);
                 bool returning = s.Flag(order?.Returning ?? false);
@@ -238,6 +262,7 @@ namespace Crossing
             {
                 var host = Actor(room?.Host);
                 if (s.Reading) room = new Quarters(host);
+                int available=Math.Min(RidgeCapacity.Save.Mobile,claims[host.Seat].FreeMobile(mobile,combined));
                 int slots = 0;
                 bool moving = false;
                 s.List(room!.Guests, guest =>
@@ -255,7 +280,8 @@ namespace Crossing
                     if (s.Reading) guest = new Guest(crew);
                     s.Field(ref guest!.Manual); s.Field(ref guest.Automatic); s.Field(ref guest.Blocked);
                     return guest;
-                },RidgeCapacity.Save.Mobile);
+                },available);
+                claims[host.Seat].Housed=checked(claims[host.Seat].Housed+room.Guests.Count);
                 s.Field(ref room.Hold); s.Field(ref room.NoticeUntil);
                 return room;
             }

@@ -14,6 +14,20 @@ namespace Crossing
 
         public static int Complement(Hull kind) => kind == Hull.Lead ? 1 : RidgeStats.Mobile(kind) ? Size : 0;
 
+        // A surviving squad can be below complement. Only an entry on
+        // the honour roll has no hull, no living members and no live rank.
+        internal bool ValidFor(Hull? hull,int veteran)
+        {
+            if(Lineage<=0 || Members<0 || (uint)Originals>Members || Replacements<0 || Credits<0 ||
+                (uint)Honours>TopRank || (uint)Rank>Honours) return false;
+            return hull is Hull kind
+                ? kind<=RidgeDesigns.Last && Members>0 && Members<=Complement(kind) &&
+                    Replacements>=Members-Originals && Rank==veteran
+                : Members==0 && Rank==0;
+        }
+
+        internal static bool ValidLosses(int lost,int evacuated) => lost>=0 && evacuated>=0;
+
         internal static CrewInfo Initial(int lineage,int size,int rank) => new CrewInfo
         {
             Lineage=lineage, Members=size, Originals=size, Rank=rank, Honours=rank
@@ -48,6 +62,21 @@ namespace Crossing
             Info.Members -= casualties;
             Info.Originals = Math.Max(0, Info.Originals - casualties);
         }
+
+        // Use the full complement as denominator, even after casualties.
+        // A trained survivor retains a first-rank contribution. Replacements
+        // and vacant seats do not inherit the old specialist bonus.
+        internal (int Rank,int Service) Rating()
+        {
+            int sum=0, service=0;
+            for(int i=0;i<Info.Members;i++)
+            {
+                var station=Station(i);
+                sum+=station.Rank;
+                service=Math.Max(service,station.Service);
+            }
+            return (sum==0 ? 0 : Math.Max(1,(sum+Capacity/2)/Capacity),service);
+        }
     }
 
     public sealed partial class Duel
@@ -77,17 +106,7 @@ namespace Crossing
 
         private static void CrewRank(Unit u, CrewRecord crew)
         {
-            int sum = 0, service = 0;
-            for (int i = 0; i < crew.Info.Members; i++)
-            {
-                var station = crew.Station(i);
-                sum += station.Rank;
-                service = Math.Max(service, station.Service);
-            }
-            // The full complement sets the denominator. A trained survivor
-            // retains a first-rank contribution. Vacancies and new hands
-            // cannot carry the old crew's full specialist bonus.
-            int rank = sum == 0 ? 0 : Math.Max(1, (sum + crew.Capacity / 2) / crew.Capacity);
+            var (rank,service)=crew.Rating();
             crew.Info.Rank = u.Veteran = rank;
             crew.Info.Honours = Math.Max(crew.Info.Honours, rank);
             u.Service = service;

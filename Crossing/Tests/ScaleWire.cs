@@ -178,8 +178,8 @@ namespace Crossing
                 var rival=west.Units.First(c=>c.Kind==Hull.Worker);
                 var occupied=east.Units.First(c=>c.Kind==Hull.Worker && c.Id!=mover.Id);
                 var packets=new[]{SeatPacket(west),SeatPacket(east)};
-                Require(!east.Layout.InHomeland(1,east.HomePad,rival.X,rival.Y) &&
-                    east.Layout.InHomeland(1,east.HomePad,occupied.X,occupied.Y),"Unrepresentative crew sites");
+                Require(!east.Layout.InHomeland(east.HomePad,rival.X,rival.Y) &&
+                    east.Layout.InHomeland(east.HomePad,occupied.X,occupied.Y),"Unrepresentative crew sites");
                 foreach(var point in new[]{rival,occupied})
                     Require(!RidgeHomestead.CanPlaceCrew(east,mover.Id,point.X,point.Y) &&
                         !openingGame.Apply(1,new Directive(Maneuver.FoundHome,mover.Id,point.X,point.Y,flags:OrderFlags.Exact)),
@@ -215,8 +215,10 @@ namespace Crossing
             Require(DirectiveCodec.RidgeFrame(place,false) &&
                 game.Apply(0,place) && Actor(game,0,crew.Id).X==place.X &&
                 undisclosed.SequenceEqual(SeatPacket(game.View(1))),"Private exact crew placement failed");
-            var span=new Directive(Maneuver.SiteBridge,crew.Id,2,-19831,0,OrderFlags.Exact,
-                RidgeLayout.OriginX+RidgeLayout.Bank,-18392);
+            var chart=choices.Layout;
+            int field=FieldSlot(chart);
+            Require(field>=0,"Missing surveyed field project for the deployment refusal");
+            var span=RidgeBridgePermit.Place(chart,crew.Id,field,chart.SpanNearY(field),chart.SpanFarY(field));
             Require(!game.Apply(0,span),"Crossing constructed before deployment");
             Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Scaled deployment");
             game.Step();
@@ -306,8 +308,8 @@ namespace Crossing
                 invalidDraft.Length-DirectiveCodec.Size);
             RejectSeat(()=>PlanRow.Read(new BinaryReader(new MemoryStream(invalidDraft))),"invalid extended plan coordinates");
             Require(DirectiveCodec.RidgeFrame(span,false) &&
-                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.SiteBridge,worker.Id,2,-19831,0,OrderFlags.Exact,
-                    RidgeLayout.OriginX+RidgeLayout.Bank,int.MinValue),false) &&
+                !DirectiveCodec.RidgeFrame(new Directive(Maneuver.SiteBridge,worker.Id,field,span.Y,0,OrderFlags.Exact,
+                    span.X2,int.MinValue),false) &&
                 !DirectiveCodec.ValidExtension(new Directive(Maneuver.Commit,1,heading:5)) &&
                 !DirectiveCodec.ValidExtension(new Directive(Maneuver.Train,worker.Id,(int)Hull.Worker,
                     flags:OrderFlags.Exact,x2:10,y2:20)) &&

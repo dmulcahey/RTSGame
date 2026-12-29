@@ -88,11 +88,93 @@ namespace Crossing
         private static bool PrivateRows(DuelView report) =>
             !report.PublicAudience && report.Units.All(c=>c.HasOwnerFacts==(c.Seat==report.Seat));
 
+        // One independently decoded public survey for this match. Each
+        // packet still decodes in full, with no previous viewer or mutable
+        // state, even for another perspective or a held same-tick reader.
+        private sealed class PublicationPackets
+        {
+            private RidgeMap? survey;
+
+            internal byte[] Read(DuelView view) => Read(view,out _);
+
+            internal byte[] Read(DuelView view,out DuelView decoded)
+            {
+                var bytes=SeatPacket(view,out decoded,preparedSurvey:survey);
+                var ground=decoded.Layout.Survey;
+                Require(survey==null ? !ReferenceEquals(ground,view.Layout.Survey) :
+                    ReferenceEquals(ground,survey),"Publication lost the independent public survey");
+                Require(!ReferenceEquals(decoded.Layout,view.Layout) && !decoded.Layout.HasPrivateDeposits &&
+                    decoded.Layout.SameDeposits(view.Layout),"Private deposit geometry drifted in publication");
+                survey=ground;
+                return bytes;
+            }
+        }
+
+        internal static void DepositPublication()
+        {
+            const int count=RidgeCapacity.Participants;
+            var game=MatchFixtures.Create(count,teamSize:count/2,sight:true);
+            Scenario.Audience(game);
+            CheckDepositPublication(game,game.WatchReports(false),new PublicationPackets());
+            Console.WriteLine("PASS high shoal geometry, observed zero, frozen viewers and seat packets");
+        }
+
+        private static void CheckDepositPublication(Duel game,DuelView[] opening,PublicationPackets packets)
+        {
+            // Demand every other lens from a frozen primary. In particular
+            // a high shoal must never alias a lower deposit or grant a
+            // previously unknown position to a retained reader.
+            var frozen=game.LivePublisher()(0);
+            for(int index=0;index<opening.Length;index++)
+            {
+                var direct=game.WatchReport(index-1);
+                var later=frozen.View(index-1);
+                var map=direct.Layout;
+                Require(map.SiteTotal>SeamMask.WordBits && direct.ObservedSeams==later.ObservedSeams &&
+                    direct.ObservedSeams==opening[index].ObservedSeams && direct.Remaining.SequenceEqual(later.Remaining) &&
+                    direct.SurveyTicks.SequenceEqual(later.SurveyTicks),$"Seam knowledge changed for audience {index}");
+                int last=map.SiteTotal-1;
+                if(index==0)
+                {
+                    Require(direct.Observed(last) && direct.Remaining[last]>=0 && map.TrySite(last,out _),
+                        "Upper shoal withheld from full audience");
+                    continue;
+                }
+                packets.Read(later,out var received);
+                Require(received.ObservedSeams==direct.ObservedSeams && received.Remaining.SequenceEqual(direct.Remaining),
+                    "Private seam knowledge changed in transit");
+                // Opening grants describe each seat's own starter alone.
+                // Neither team sight nor the location of a shoal grants it.
+                Require(last!=RidgeLayout.HomeNode(direct.HomePad) &&
+                    !direct.Observed(last) && direct.SurveyTick(last)<0 &&
+                    !direct.Layout.TrySite(last,out _),"Opening disclosed the upper shoal before publication");
+                Require(!received.Observed(last) && received.Remaining[last]<0 &&
+                    !received.Layout.TrySite(last,out _) && !later.Layout.TrySite(last,out _),
+                    "Opening disclosed an unseen upper shoal");
+                // Codec-only control. Add one real position and a measured
+                // zero to a detached receiver, preserving every earlier row.
+                var host=game.Deployment!.Map;
+                var prior=received.Layout;
+                var staged=received.ObservedSeams.With(last);
+                received.ObservedSeams=staged;
+                received.Remaining[last]=0;
+                received.SurveyTicks[last]=received.Tick;
+                received.Layout=host.WithDisclosedDeposits(received.DisclosedSeams())
+                    .WithSites(prior.Structures,prior.Supports);
+                packets.Read(received,out var copy);
+                Require(copy.ObservedSeams==staged && copy.Observed(last) && copy.SurveyTick(last)==copy.Tick &&
+                    copy.Remaining[last]==0 && copy.Layout.TrySite(last,out var row) && row==host.Site(last) &&
+                    !prior.TrySite(last,out _) && !later.Layout.TrySite(last,out _),
+                    "Private packet lost or aliased the last shoal");
+            }
+        }
+
         internal static void PublicationReaders()
         {
             const int count=RidgeCapacity.Participants;
             var game=MatchFixtures.Create(count,teamSize:count/2,sight:true);
             Scenario.Audience(game);
+            var packets=new PublicationPackets();
             int writer=Environment.CurrentManagedThreadId;
             int workers=0;
             // The same stream must survive a failed seat, a transfer and a retry.
@@ -139,8 +221,8 @@ namespace Crossing
                     }
                     game.CheckViewerRows(report);
                     Require(report.Seat==i-1 && PrivateRows(report) &&
-                        SeatPacket(report).SequenceEqual(SeatPacket(serial[i])) &&
-                        SeatPacket(report).SequenceEqual(SeatPacket(single)),
+                        packets.Read(report).SequenceEqual(packets.Read(serial[i])) &&
+                        packets.Read(report).SequenceEqual(packets.Read(single)),
                         $"Private payload or selection drift in {label}, audience {i}");
                 }
                 Require(saved.SequenceEqual(game.SaveState()),$"Observation changed authority at {label}");
@@ -148,37 +230,7 @@ namespace Crossing
             }
 
             var opening=Compare("opening");
-            // Demand every other lens from a frozen primary. In particular
-            // the public reader must not treat an upper shoal as an unused
-            // home with the same low six bits. No extra simulation needed.
-            var frozen=game.LivePublisher()(0);
-            for(int index=0;index<opening.Length;index++)
-            {
-                var direct=game.WatchReport(index-1);
-                var later=frozen.View(index-1);
-                var map=direct.Layout;
-                Require(map.SiteTotal>SeamMask.WordBits && direct.ObservedSeams==later.ObservedSeams &&
-                    direct.ObservedSeams==opening[index].ObservedSeams && direct.Remaining.SequenceEqual(later.Remaining) &&
-                    direct.SurveyTicks.SequenceEqual(later.SurveyTicks),$"Seam knowledge changed for audience {index}");
-                int last=map.SiteTotal-1;
-                if(index==0)
-                {
-                    Require(direct.Observed(last) && direct.Remaining[last]>=0,"Upper shoal withheld from full audience");
-                    continue;
-                }
-                SeatPacket(later,out var received);
-                Require(received.ObservedSeams==direct.ObservedSeams && received.Remaining.SequenceEqual(direct.Remaining),
-                    "Private seam knowledge changed in transit");
-                if(map.Site(last).Seat==direct.BankOf(direct.Seat)) continue;
-                Require(!received.Observed(last) && received.Remaining[last]<0,"Opening disclosed an unseen upper shoal");
-                // Codec-only disclosure control on a detached receiver.
-                var staged=received.ObservedSeams.With(last);
-                received.ObservedSeams=staged;
-                received.Remaining[last]=0;
-                SeatPacket(received,out var copy);
-                Require(copy.ObservedSeams==staged && copy.Observed(last) && copy.SurveyTick(last)==copy.Tick,
-                    "Private packet lost or aliased the last shoal");
-            }
+            CheckDepositPublication(game,opening,packets);
             Require(opening.Skip(1).All(v=>v.Units.All(c=>c.Seat==v.Seat)),
                 "Predeployment proposal leaked through a shared sight grant");
             CommitRoster(game);
@@ -186,9 +238,9 @@ namespace Crossing
             int id=game.StageObservedTransfer(oldOwner);
             var held=Compare("committed");
             var oldRow=held[1].ReportedContact(id)!;
-            var oldOwnerPacket=SeatPacket(held[oldOwner+1]);
+            var oldOwnerPacket=packets.Read(held[oldOwner+1]);
             var reader=held[1].WithEvents(Array.Empty<BattleEvent>());
-            var before=SeatPacket(reader);
+            var before=packets.Read(reader);
             Require(oldRow.Seat==oldOwner && oldRow.Sighting>0 && oldRow.Crew.Lineage==0 &&
                 held[oldOwner+1].ReportedContact(id)!.Crew.Lineage==id &&
                 held[0].ReportedContact(id)==held[oldOwner+1].ReportedContact(id),
@@ -213,7 +265,7 @@ namespace Crossing
                 }),fatal);
                 Require(savedAfterTransfer.SequenceEqual(game.SaveState()) &&
                     !failed.IsEmpty && failed.All(v=>v[0].Pad==int.MinValue) &&
-                    before.SequenceEqual(SeatPacket(reader)) && oldOwnerPacket.SequenceEqual(SeatPacket(held[oldOwner+1])),
+                    before.SequenceEqual(packets.Read(reader)) && oldOwnerPacket.SequenceEqual(packets.Read(held[oldOwner+1])),
                     "Rejected preparation changed authority, published a sighting or rewrote a held view");
             }
             var next=Compare("same-tick transfer",fault:true);
@@ -221,8 +273,8 @@ namespace Crossing
             Require(next[1].Tick==reader.Tick && changed.Seat==newOwner && changed.Sighting!=oldRow.Sighting &&
                 next[newOwner+1].ReportedContact(id)!.Crew.Lineage==id &&
                 next[oldOwner+1].ReportedContact(id)?.HasOwnerFacts!=true &&
-                reader.ReportedContact(id)==oldRow && before.SequenceEqual(SeatPacket(reader)) &&
-                oldOwnerPacket.SequenceEqual(SeatPacket(held[oldOwner+1])),
+                reader.ReportedContact(id)==oldRow && before.SequenceEqual(packets.Read(reader)) &&
+                oldOwnerPacket.SequenceEqual(packets.Read(held[oldOwner+1])),
                 "Ownership, sighting or retention crossed the cut");
             Require(workers!=0 || Environment.ProcessorCount==1,"Parallel control never left writer");
             Console.WriteLine($"PASS {count} viewers, {workers} off-thread projections, serial, direct, withheld, persistent and fatal faults, single retry, transfer and held packets");

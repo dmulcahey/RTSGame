@@ -9,6 +9,8 @@ namespace Crossing
     internal static class ValleyCollapse
     {
         public const int Sections = 5;
+        // The two distinct wet edges each contribute one surface pulse.
+        internal const int CrestsPerSpan = 2;
         // Rest dimensions of the five W12 panels, before siting.
         internal const float HalfSteel = 10f;
         private static ValleyFall? fall;
@@ -48,15 +50,17 @@ namespace Crossing
             private readonly List<(Transform part, ValleyFall.Track track, Bounds bounds)> falling = new();
             private readonly int first, last;
             private readonly ValleyFall.Entry[] contacts = new ValleyFall.Entry[Sections * 4];
-            private readonly ValleyFall.Entry[] crests = new ValleyFall.Entry[2];
+            private readonly ValleyFall.Entry[] crests = new ValleyFall.Entry[CrestsPerSpan];
             private ValleyFall.Deck deck;
             private float start, covered;
             private bool running;
             internal bool Running => running;
 
-            internal Break(ValleyScene scene, Transform parent, int span)
+            internal bool Public { get; }
+            internal Break(ValleyScene scene, Transform parent, int span, bool surveyed)
             {
-                float gap = span >= 2 ? HalfSteel : RidgeMap.GapHalf(span) * .001f;
+                Public=surveyed;
+                float gap = surveyed ? HalfSteel / Sections : HalfSteel;
                 first = 0;
                 while (first < Sections && Mathf.Abs(Center(first).x) >= gap) first++;
                 last = Sections - first;
@@ -88,7 +92,8 @@ namespace Crossing
                     falling.Add((part, track, part.GetComponent<MeshFilter>().sharedMesh.bounds));
                 }
                 for (int i = first; i < last; i++)
-                    Piece(scene.PassagePart(span, i)!, Motion.Tracks[i], "Released bay " + i);
+                    Piece(scene.PassagePart(span, i) ?? throw new System.InvalidOperationException("Missing reported deck bay."),
+                        Motion.Tracks[i], "Released bay " + i);
                 // Three fittings share each of the sampled expansion joints.
                 for (int joint = first; joint <= last; joint++)
                 for (int i = 0; i < ValleyFall.PerJoint; i++)
@@ -96,6 +101,13 @@ namespace Crossing
                     var track = Motion.Tracks[Sections + joint * ValleyFall.PerJoint + i];
                     Piece(scene.LooseFitting(track.Kind), track, "Loose " + track.Kind);
                 }
+            }
+
+            internal void Retire()
+            {
+                Clear();
+                Object.Destroy(ends.gameObject);
+                Object.Destroy(load.gameObject);
             }
 
             internal void Clear()
@@ -111,7 +123,7 @@ namespace Crossing
                 start = seconds;
                 covered = -1;
                 running = true;
-                crests[0] = crests[1] = default;
+                System.Array.Clear(crests,0,crests.Length);
                 for (int i = first; i < last; i++)
                 for (int k = 0; k < 4; k++)
                 {

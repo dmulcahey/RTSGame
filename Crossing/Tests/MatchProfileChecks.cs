@@ -186,7 +186,10 @@ namespace Crossing
             Duel.InspectCheckpoint(state,cosmetic,null,ref identity);
             RejectRecording(()=>Duel.InspectCheckpoint(different,physical,null,ref identity),
                 "changed generation in a skipped checkpoint");
-            foreach (int offset in new[]{sizeof(int), profileStart, rulesHash,planOffset,stampOffset})
+            int depositHeader=stampOffset+sizeof(ulong);
+            int firstDeposit=depositHeader+2*sizeof(int);
+            foreach (int offset in new[]{sizeof(int),profileStart,rulesHash,planOffset,stampOffset,
+                depositHeader,depositHeader+sizeof(int),firstDeposit,firstDeposit+sizeof(int),firstDeposit+3*sizeof(int)})
             {
                 var fault = RecordedMatch.Decode(bytes,physical);
                 int index = Array.FindLastIndex(fault.Marks,m=>m.State != null);

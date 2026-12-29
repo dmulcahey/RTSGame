@@ -114,7 +114,7 @@ namespace Crossing
 
         private float AspectScale => Mathf.Max(1, 1.6f / lens.aspect);
         // At Home, fit the near corners of the command rectangle inside
-        // the horizontal field of view as well as the far end of both spans.
+        // the horizontal field of view as well as the full survey.
         private float Overview
         {
             get
@@ -222,7 +222,7 @@ namespace Crossing
                         clear=false;
                         break;
                     }
-                    var site=new RidgeSite(c,bank:view.BankOf(c.Seat));
+                    var site=new RidgeSite(c);
                     var inverse=Quaternion.Euler(0,-c.Heading*.1f,0);
                     var test=new Ray(roof.Position+inverse*(ray.origin-roof.Position),inverse*ray.direction);
                     var box=new Bounds(roof.Position+Vector3.up*roof.Height,
@@ -288,14 +288,18 @@ namespace Crossing
                 FlyTo(distance,pitch,yaw);
                 return;
             }
-            float bearing=Structure && pose.Kind!=Hull.Dock
-                ? (RidgeSelection.Find(sample,id)?.Heading??0)*.1f : 0;
+            // Inspect the reported building face, including the actual slip
+            // heading on a dock. Choose the nearer shoulder from the current
+            // orbit and check the same public terrain and visible obstacles
+            // as an ordinary inspection. Seat and district labels play no part.
+            float heading=Structure ? (RidgeSelection.Find(sample,id)?.Heading??0)*.1f : 0;
+            float shoulder=heading+(Mathf.DeltaAngle(heading,yaw)<0 ? -22 : 22);
             if (RidgeDesigns.Added(pose.Kind))
             {
                 float runout=Structure ? BayReach(id) : 0;
                 float extent=SpecialistRange(pose,lens.fieldOfView,lens.aspect,runout,sample.Layout.Scale);
-                FlyTo(extent,SpecialistPitch,Structure ? bearing+(sample.BankOf(pose.Seat) == 0 ? -22 : 22)
-                    : InspectionYaw(pose.Heading+148,SpecialistPitch,extent));
+                FlyTo(extent,SpecialistPitch,
+                    InspectionYaw(Structure ? shoulder : pose.Heading+148,SpecialistPitch,extent));
                 return;
             }
             if (RidgeStats.Marine(pose.Kind))
@@ -308,13 +312,14 @@ namespace Crossing
                 var size=view!.Layout.Scale.For(pose.Faction,pose.Kind);
                 float angle=Structure ? SpecialistPitch : 48;
                 float framing=RidgeLensFit.Body(size,pose.Height,angle,lens.fieldOfView,lens.aspect);
-                float preferred=Structure ? bearing+(sample.BankOf(pose.Seat)==0 ? -22 : 22) : pose.Heading+148;
+                float preferred=Structure ? shoulder : pose.Heading+148;
                 FlyTo(framing,angle,InspectionYaw(preferred,angle,framing));
                 return;
             }
             if (Structure)
             {
-                FlyTo((pose.Kind==Hull.Depot ? 6.7f : 4.7f) * Mathf.Max(pose.Radius,pose.Height) * AspectScale,43,sample.BankOf(pose.Seat) == 0 ? -22 : 22);
+                float dockRange=4.7f*Mathf.Max(pose.Radius,pose.Height)*AspectScale;
+                FlyTo(dockRange,43,InspectionYaw(shoulder,43,dockRange));
                 return;
             }
             // A rolling unit can leave a building as close to its walls as a
@@ -346,90 +351,57 @@ namespace Crossing
             if (!active || view == null || (uint)slot >= view.Layout.SpanCount) return;
             Mode = FocusId = 0;
             followSmall = false;
-            int y = view.Layout.SpanY(slot);
-            int slope=0;
-            bool custom = RidgeBridgePermit.IsField(slot);
-            if (custom && slot < view.Passages.Length)
-            {
-                var work = view.Passages[slot];
-                if(view.Layout.FreePlacement)
-                {
-                    // A legal skew may have an impassable straight midpoint.
-                    // Centre a draft supplied by this seat even when invalid.
-                    var bank=view.Layout.BridgeShores[0];
-                    bool InBounds(int n)=>n>=bank.Min && n<=bank.Max;
-                    if(!work.Built && work.Builder>0 && (work.Side==view.Seat || work.Seen) &&
-                        !farY.HasValue && (!proposal.HasValue || proposal.Value==work.Y+(work.FarY-work.Y)/2))
-                    {
-                        slope=work.FarY-work.Y;
-                        y=work.Y+slope/2;
-                    }
-                    else if(!work.Built && proposal.HasValue && InBounds(proposal.Value) &&
-                        (!farY.HasValue || InBounds(farY.Value)))
-                    {
-                        slope=farY.GetValueOrDefault(proposal.Value)-proposal.Value;
-                        y=proposal.Value+slope/2;
-                    }
-                    else if(work.Built) slope=view.Layout.SpanFarY(slot)-view.Layout.SpanNearY(slot);
-                }
-                else if (!work.Built && proposal.HasValue && view.Layout.CanBridge(slot,proposal.Value)) y = proposal.Value;
-                else if (work.Builder > 0 && (work.Side == view.Seat || work.Seen)) y = work.Y;
-            }
             var map=view.Layout;
-            int centreX=map.SpanX(slot);
-            commandAim = RidgeField.SpanPoint(map,slot,centreX,y);
-            if (custom || slot==RidgeMap.Upstream)
+            var a=map.BridgeAnchor(slot,0);
+            var b=map.BridgeAnchor(slot,1);
+            if (map.IsField(slot) && slot<view.Passages.Length && !view.Passages[slot].Built)
             {
-                // Both approaches occupy 34% of the HUD's design width.
-                // Centre them at 60%, between the orders and planning cards.
-                int half=Mathf.Max(map.SpanHalfLength(slot),map.Approach(slot,1).X-centreX);
-                float width=2*half*.001f/.34f;
-                float aspect = Mathf.Min(16f / 9, lens.aspect);
-                if(slope!=0)
-                {
-                    float height=Mathf.Abs(slope)*.0005f+half*.001f;
-                    float tilt=54*Mathf.Deg2Rad;
-                    float reach=height*Mathf.Cos(tilt)+height*Mathf.Sin(tilt)/
-                        (.58f*Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView));
-                    width=Mathf.Max(width,2*reach*aspect*Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView));
-                }
-                float scale=2*aspect*Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView);
-                if (slot==RidgeMap.Upstream)
-                {
-                    // Fit both elevated landings, even when the middle is
-                    // gone. The public deck survives in the survey.
-                    var deck=map.UpstreamDeck;
-                    float rise=Mathf.Abs(deck.StartHeight-deck.EndHeight)*.0005f;
-                    float fit=RidgeLensFit.Volume(half*.001f,deck.HalfWidth*.001f,rise,54,lens.fieldOfView,aspect);
-                    width=Mathf.Max(width,scale*fit);
-                }
-                commandAim.x -= .10f * width;
-                FlyTo(width/scale,54,0);
-                return;
+                var work=view.Passages[slot];
+                var range=map.BridgeBand(slot);
+                bool InBounds(int y)=>y>=range.Min && y<=range.Max;
+                if (proposal.HasValue && InBounds(proposal.Value) && InBounds(farY??proposal.Value))
+                    (a.Y,b.Y)=(proposal.Value,farY??proposal.Value);
+                else if (work.Builder>0 && (work.Side==view.Seat || work.Seen))
+                    (a.Y,b.Y)=(work.Y,work.FarY);
             }
-            const float heading = -16;
-            commandAim -= Quaternion.Euler(0,heading,0)*Vector3.right*7.3f;
-            FlyTo(38f*AspectScale,41,heading);
+            Vector3 first=RidgeField.SpanPoint(map,slot,a.X,a.Y);
+            Vector3 last=RidgeField.SpanPoint(map,slot,b.X,b.Y);
+            commandAim=(first+last)*.5f;
+            // Fit both abutments, the entire grade and the outer clearance.
+            // Centre between the order and planning cards at the existing tilt.
+            float half=Mathf.Max(a.X-map.Approach(slot,0).X,map.Approach(slot,1).X-b.X)*.001f;
+            float margin=Mathf.Max(half,map.FullHalfWidth(slot)*.001f);
+            float aspect=Mathf.Min(16f/9,lens.aspect);
+            var extents=(last-first)*.5f;
+            float rise=Mathf.Abs(extents.y),depth=Mathf.Abs(extents.z)+margin;
+            const float tilt=54;
+            float fit=RidgeLensFit.Volume((extents.x+margin)*(.74f/.34f),depth,rise,tilt,lens.fieldOfView,aspect);
+            commandAim.x -= .20f*fit*aspect*Mathf.Tan(.5f*Mathf.Deg2Rad*lens.fieldOfView);
+            FlyTo(fit,tilt,0);
         }
 
-        // Brackets inspect the two banks. Until an opposing HQ has been
-        // identified, use the public crossing rather than an inferred start.
+        // Only reported headquarters may anchor a bracket. The public
+        // survey is the fallback when that direction has no visible HQ.
         public void RiverView(bool east)
         {
             if (!active || view==null) return;
             Mode = FocusId = 0;
             followSmall = false;
-            int bank = east ? 1 : 0;
             Contact? home=null;
             for(int seat=0;seat<view.SeatCount;seat++)
             {
-                if(view.BankOf(seat)!=bank) continue;
-                home=RidgeHomestead.FoundingHQ(view,seat);
-                if(home!=null) break;
+                var known=RidgeHomestead.FoundingHQ(view,seat);
+                if(known==null || !view.Reports(known)) continue;
+                if(home==null || (east ? known.X>home.X : known.X<home.X)) home=known;
             }
             if (home==null)
             {
-                commandAim=RidgeField.SpanPoint(view.Layout,0,view.Layout.SpanX(0),view.Layout.SpanY(0));
+                var map=view.Layout;
+                int chosen=-1;
+                for(int i=0;i<map.SpanCount;i++)
+                    if(map.PublicSpan(i) && (chosen<0 || (east ? map.SpanX(i)>map.SpanX(chosen) :
+                        map.SpanX(i)<map.SpanX(chosen)))) chosen=i;
+                commandAim=chosen<0 ? Span : RidgeField.SpanPoint(map,chosen,map.SpanX(chosen),map.SpanY(chosen));
                 FlyTo(65,CommandPitch,east?75:-75);
                 return;
             }
@@ -437,17 +409,16 @@ namespace Crossing
             var size=view.Layout.Scale.For(view.FactionOf(home.Seat),home.Kind);
             commandAim=RidgeField.World(home.X,home.Y,view.Layout.Station);
             commandAim.y=view.Layout.Grade(home.X,home.Y)*.001f+.5f*size.HeightM;
-            sign=home.X==RidgeLayout.OriginX ? sign : Mathf.Sign(home.X-RidgeLayout.OriginX);
             FlyTo(RidgeLensFit.Body(size,.5f*size.HeightM,12,lens.fieldOfView,lens.aspect),12,sign*77);
             panorama=true;
         }
 
-        // Fit the entire opening choice on both banks, including the
+        // Fit the entire reported opening, including the
         // near edge and the protected alloy. Reuse the command lens.
         internal void InspectHome()
         {
-            if(!active || view==null) return;
-            var ore=view.Layout.Site(RidgeLayout.HomeNode(view.HomePad));
+            if(!active || view==null || view.HomePad<0 ||
+                !RidgeIndustry.TryAssay(view,RidgeLayout.HomeNode(view.HomePad),out var ore)) return;
             Mode=FocusId=0;
             followSmall=false;
             var bounds=new Bounds(RidgeField.World(ore.X,ore.Y,view.Layout.Station),Vector3.zero);
@@ -456,7 +427,7 @@ namespace Crossing
             {
                 if(unit.Seat!=Seat || unit.Health<=0) continue;
                 var size=view.Layout.Scale.For(view.Own,unit.Kind);
-                var body=new RidgeSite(unit,bank:view.BankOf(unit.Seat));
+                var body=new RidgeSite(unit);
                 var ground=RidgeField.World(unit.X,unit.Y,view.Layout.Station);
                 ground.y=view.Layout.SupportGrade(unit.X,unit.Y)*.001f;
                 bounds.Encapsulate(new Bounds(ground+Vector3.up*(.5f*size.HeightM),
@@ -705,10 +676,9 @@ namespace Crossing
             }
             if(subjects.Count==0) return best;
             int pad=entry.HomeFor(home.Seat);
-            if(pad>=0 && entry.KnownSeam(RidgeLayout.HomeNode(pad)))
+            if(pad>=0 && RidgeIndustry.TryAssay(entry,RidgeLayout.HomeNode(pad),out var seam))
             {
                 int node=RidgeLayout.HomeNode(pad);
-                var seam=entry.Layout.Site(node);
                 if(Nearby(seam.X,seam.Y))
                     subjects.Add(RidgeIndustry.AssayBounds(RidgeIndustry.AssayBed(entry.Layout,node).Floor,
                         entry.Layout.Scale.DryOre(seam.Type)).center);
@@ -775,12 +745,15 @@ namespace Crossing
             {
                 if(unit.Seat!=Seat || unit.Id>last || unit.Health<=0) continue;
                 var size=entry.Layout.Scale.For(entry.Own,unit.Kind);
-                var body=new RidgeSite(unit.Id,unit.Seat,unit.Kind,unit.X,unit.Y,size.HalfX,size.HalfY,unit.Heading,map.Scale,bank:entry.BankOf(unit.Seat));
+                var body=new RidgeSite(unit.Id,unit.Seat,unit.Kind,unit.X,unit.Y,size.HalfX,size.HalfY,unit.Heading,map.Scale);
                 Include(unit.X,unit.Y,size,body.HalfX,body.HalfY);
             }
-            var seam=map.Site(RidgeLayout.HomeNode(entry.HomePad));
-            var ore=entry.Layout.Scale.DryOre(seam.Type);
-            Include(seam.X,seam.Y,ore,ore.HalfX,ore.HalfY);
+            int pad=entry.HomeFor(home.Seat);
+            if(pad>=0 && RidgeIndustry.TryAssay(entry,RidgeLayout.HomeNode(pad),out var seam))
+            {
+                var ore=entry.Layout.Scale.DryOre(seam.Type);
+                Include(seam.X,seam.Y,ore,ore.HalfX,ore.HalfY);
+            }
             float floor=.001f*map.Grade(home.X,home.Y);
             var pose=frame.Fit(floor);
             floor=LocalGrade(turn*new Vector3(pose.X,floor,pose.Z),floor);
@@ -803,11 +776,12 @@ namespace Crossing
             // Start with the allied yard, workers and supply route.
             // Home remains a single action to see the entire map.
             var home=RidgeHomestead.FoundingHQ(entry,Seat);
-            var seam=entry.Layout.Site(RidgeLayout.HomeNode(entry.HomePad));
             // Arrival after a loss must never reveal an old location.
-            int x=home?.X??seam.X, y=home?.Y??seam.Y;
-            int lead=motion.Lead(Seat);
-            centre=RidgeField.World(x,y,entry.Layout.Station);
+            int lead=ReferenceEquals(motion.Frame.Report,entry) ? motion.Lead(Seat) : 0;
+            if(home!=null) centre=RidgeField.World(home.X,home.Y,entry.Layout.Station);
+            else if(entry.HomePad>=0 && RidgeIndustry.TryAssay(entry,RidgeLayout.HomeNode(entry.HomePad),out var seam))
+                centre=RidgeField.World(seam.X,seam.Y,entry.Layout.Station);
+            else centre=lead!=0 ? motion[lead].Position : Span;
             float opening=38f*AspectScale;
             float window=opening*Mathf.Tan(.5f*lens.fieldOfView*Mathf.Deg2Rad)*lens.aspect;
             float bearing=0;

@@ -199,10 +199,10 @@ namespace Crossing
                     foreach(var p in choices)
                     {
                         if(usable && p.Bound>length*length) break;
-                        var route=traffic is {Count:>0} && CrossingDirection(map,x,y,p.X,p.Y)==0 ?
+                        var route=traffic is {Count:>0} ?
                             RidgeConvoy.Plan(this,map,worker.Kind,x,y,p.X,p.Y,traffic) :
                             DeliveryRoute(access,map,x,y,p.X,p.Y,survey:false);
-                        if(!direct && !automatic && FrontierCampus.Applies(BankOf(worker.Seat),x,y,p.X,p.Y))
+                        if(!direct && !automatic && FrontierCampus.Applies(x,y,p.X,p.Y))
                         {
                             if(route!=null)
                             {

@@ -203,7 +203,7 @@ namespace Crossing
         // expected survey from our own fields before comparing its full stamp.
         internal bool SameFixture(Duel other,RidgeScaleSnapshot? rebuildAt=null) => map == other.map &&
             (rebuildAt==null ? layout : layout.Survey.WithScale(rebuildAt)).SameSurvey(other.layout) &&
-            layout.FreePlacement == other.layout.FreePlacement &&
+            layout.SameDeposits(other.layout) && layout.FreePlacement == other.layout.FreePlacement &&
             Participants.SameAs(other.Participants) && SameStarts(other) && ActiveMask == other.ActiveMask &&
             Solo == other.Solo && Tick == other.Tick &&
             Paused == other.Paused && BothReady == other.BothReady;
@@ -779,7 +779,7 @@ namespace Crossing
                 current.Clear();
                 for(int seat=0;seat<seats;seat++)
                 {
-                    uint grants=(uint)game.SightMask(seat);
+                    uint grants=(uint)game.ObservationMask(seat);
                     while(grants!=0) current[RidgeBits.TakeBit(ref grants)]|=1<<seat;
                 }
                 var viewers=pass.Grants.Reserve(game,seats);
@@ -789,6 +789,16 @@ namespace Crossing
                 // The union is indexed by changed origins and targets. Emit
                 // transitions in roster order. Continuing point contacts have
                 // no site memory or new cue. Moved sources still survey land.
+                // Roster masks cannot certify the absence of a non-roster
+                // observer. Only candidates within actual service or shop
+                // range need a full per-seat detector with grants and LOS.
+                Span<(int X,int Y,int Radius)> fixedEyes=stackalloc (int,int,int)[2*seats];
+                int fixedCount=0;
+                for(int owner=0;owner<seats;owner++)
+                {
+                    if(game.ServiceSensor(owner,false) is {} relay) fixedEyes[fixedCount++]=relay;
+                    if(game.ShopSensor(owner,false) is {} shop) fixedEyes[fixedCount++]=shop;
+                }
                 var selection=KnowledgeRows(game,null,changes,rim);
                 PlanWindows(game,pass,selection);
                 var cut=new PointCut(this,pass);
@@ -810,6 +820,15 @@ namespace Crossing
                             ref readonly var eye=ref inputs[i];
                             if(!eye.Alive || !RidgeBody.IsPoint(eye.Kind) ||
                                 game.ForestSubject(game.units[i])) continue;
+                            bool fixedRange=false;
+                            for(int j=0;j<fixedCount;j++)
+                            {
+                                var station=fixedEyes[j];
+                                if(!RidgeActions.FarNear(eye.X,eye.Y,station.X,station.Y,station.Radius)) continue;
+                                fixedRange=true;
+                                break;
+                            }
+                            if(fixedRange) continue;
                             index.Work.Tests++;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                             index.Cost.Points++;
@@ -1815,7 +1834,7 @@ namespace Crossing
             internal readonly object Directory=new();
             private readonly (int Fit,bool Network,int Shop,int X,int Y)[] grants;
             private RidgeMap? ground;
-            private ulong membership,features;
+            private ulong membership,features,relays;
             private int active,light,rim;
             private object? observationRules;
             private bool opening;
@@ -1900,16 +1919,21 @@ namespace Crossing
                 light=now;
                 observationRules=game.Config.ObservationIdentity;
                 opening=proposal;
-                ulong alive=0;
-                for(int i=0;i<RidgeFeature.Limit;i++)
+                // Relay IDs follow the full 64-bit woodland range.
+                // A shift by a raw relay ID would alias a surviving tree.
+                ulong alive=0,stations=0;
+                for(int i=0;i<RidgeFeature.WoodLimit;i++)
                     if(game.HasFeature(i) && game.FeatureHealth(i)>0) alive|=1UL<<i;
-                changed|=alive!=features;
+                for(int i=RidgeFeature.WoodLimit;i<RidgeFeature.Limit;i++)
+                    if(game.HasFeature(i) && game.FeatureHealth(i)>0) stations|=1UL<<(i-RidgeFeature.WoodLimit);
+                changed|=alive!=features || relays!=stations;
                 features=alive;
+                relays=stations;
                 for(int i=0;i<grants.Length;i++)
                 {
                     var w=game.works[i];
                     int shop=RidgeActions.ShopVision(game.sides[i],w,game.Config,game.Tick);
-                    var p=shop==0 ? default : w.Point(game.layout,game.BankOf(i));
+                    var p=shop==0 ? default : w.Point(game.layout,i);
                     var current=(game.study[i].Fit,game.NetworkOn(i),shop,p.X,p.Y);
                     changed|=current!=grants[i];
                     grants[i]=current;
@@ -2140,11 +2164,9 @@ namespace Crossing
                     // wall. Include the far side of a body, fixed relays
                     // and the second leg of a concealed scout's jam check.
                     int reach=Grid.KnowledgeReach;
-                    if(game.Participants.Paired)
-                    {
+                    if(relays!=0)
                         reach=Math.Max(reach,RidgeTactics.Ambient(game.Config,game.Tick,game.Config.RelaySight));
-                        foreach(var grant in grants) reach=Math.Max(reach,grant.Shop);
-                    }
+                    foreach(var grant in grants) reach=Math.Max(reach,grant.Shop);
                     int jam=game.Config.JamRadius+Math.Max(game.Config.ScanRadius,game.Config.CloseDetect);
                     Blockers.Expand(Math.Max(reach+rim,jam));
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
@@ -2154,8 +2176,8 @@ namespace Crossing
                 var sensors=game.Config.Fog && Grid.Sensors ? Grid : null;
                 var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words??0]);
                 // A sparse edit keeps the existing per-seat witness path.
-                // Paired relays and shops are not roster observers.
-                SharedPoints=!full && !opening && !Blockers.Any && sensors!=null && !game.Participants.Paired &&
+                // Fixed observers take the ordinary per-seat path in PlanPoints.
+                SharedPoints=!full && !opening && !Blockers.Any && sensors!=null &&
                     active.Length>=CandidateGrid.MinRoster;
 #if CROSSING_CHECKS
                 SharedPoints&=!IndependentPoints;
@@ -2203,11 +2225,13 @@ namespace Crossing
                 Disclosure[] Rows)[] seats;
             internal readonly long Bytes;
             private readonly object directory;
+            private readonly RidgeMap.Layers.KnowledgeOrigin terrain;
             internal KnowledgeSnapshot(Duel source)
             {
+                terrain=new RidgeMap.Layers.KnowledgeOrigin(source.layout);
                 directory=source.dependencies.Knowledge!.Directory;
                 seats=new (long,long,RidgeExploration?,Disclosure[])[source.SeatCount];
-                Bytes=40;
+                Bytes=40+terrain.Bytes;
                 for(int i=0;i<seats.Length;i++)
                 {
                     var s=source.sightings![i]!;
@@ -2220,6 +2244,8 @@ namespace Crossing
             internal void Restore(Duel target,HashSet<int>? replaced)
             {
                 if(target.SeatCount!=seats.Length) throw new InvalidOperationException("Knowledge roster mismatch.");
+                if(!terrain.Matches(target.layout))
+                    throw new InvalidOperationException("Knowledge terrain or deposit mismatch.");
                 for(int i=0;i<seats.Length;i++)
                     if(seats[i].Land is RidgeExploration land && !land.Matches(target.layout,i))
                         throw new InvalidOperationException("Knowledge survey mismatch.");
@@ -2566,7 +2592,7 @@ namespace Crossing
 
             internal bool Pending(Duel game) => !origins.Matches(game) ||
                 signals!=game.units.SignalVersion || concealment!=game.dependencies.Concealment ||
-                grants!=game.SightMask(seat) || Through!=game.shotSerial[seat] ||
+                grants!=game.ObservationMask(seat) || Through!=game.shotSerial[seat] ||
                 versions!=game.units.Hot.KnowledgeVersion || layer!=game.TravelFor(seat) ||
                 opening!=(game.layout.FreePlacement && !game.BothReady);
 
@@ -2623,7 +2649,7 @@ namespace Crossing
                 ReadOnlySpan<SightChange> changes,int rim,bool full,bool collect)
             {
                 Updates++;
-                int mask=game.SightMask(seat);
+                int mask=game.ObservationMask(seat);
                 bool review=full || index.Blockers.Any || !changes.IsEmpty || grants!=mask || layer!=game.TravelFor(seat);
                 full|=grants!=mask || layer==null;
                 opening=game.layout.FreePlacement && !game.BothReady;
@@ -2837,12 +2863,12 @@ namespace Crossing
                 samples=plane;
             }
 
-            // The plane includes the public upstream deck. A known
-            // breach changes the gap and the rounded grades of both ramps.
-            // Sample that viewer's own map directly until repair. Other
-            // viewers continue to use the intact immutable plane.
+            // The public plane is safe only while every known deck and
+            // its remaining supports match that survey. Never read the host's
+            // hidden work to decide whether a seat can reuse public grades.
             private bool Matches(RidgeMap layer) => survey!.SameSurvey(layer) &&
-                survey.Open(RidgeMap.Upstream)==layer.Open(RidgeMap.Upstream);
+                survey.OpenMask==layer.OpenMask && survey.BuiltMask==layer.BuiltMask &&
+                survey.CableMask==layer.CableMask;
 
             internal ReadOnlyMemory<int> For(RidgeMap layer) =>
                 samples!=null && Matches(layer) ? samples : default;
@@ -2859,7 +2885,10 @@ namespace Crossing
         private sealed partial class SurveyMemory
         {
             private readonly RidgeMap.SurveyRays rays=new();
-            private RidgeVision.Source? previousShop,previousRelay;
+            // Workshops belong to seats. A relay belongs to a physical
+            // homeland and can be shared by several authorized observers.
+            private readonly RidgeVision.Source?[] fixedOrigins=
+                new RidgeVision.Source?[RidgeCapacity.Participants+RidgeMap.MaxHomelands];
             private RidgeMap? prior,map;
             private int last=-1,left,bottom,width,height,high;
             private bool reray;
@@ -2924,14 +2953,16 @@ namespace Crossing
                     map=prior=null;
                     ForgetSites();
                     reray=false;
-                    previousShop=previousRelay=null;
+                    Array.Clear(fixedOrigins,0,fixedOrigins.Length);
                     Frozen=null;
                     cells=Array.Empty<uint>();
                     filled=settled=Array.Empty<uint>();
                     last=-1;
                     return;
                 }
-                map=game.ReportedPassages(seat,false,null,null,out _,eyes);
+                // An undisclosed seam cannot cast a shape into explored
+                // ground. Rediscovery changes blockers, not prior coverage.
+                map=game.RuleMap(seat,eyes);
                 width=RidgeExploration.Columns(map);
                 height=RidgeExploration.Rows(map);
                 left=OriginX-map.Margin;
@@ -2939,7 +2970,7 @@ namespace Crossing
                 bool replacement=prior!=null && !prior.SameSurvey(map);
                 reray=prior==null || high!=game.Config.HighSight || replacement ||
                     prior.OpenMask!=map.OpenMask || prior.ClearedMask!=map.ClearedMask || !prior.SameCuts(map) ||
-                    prior.FreePlacement!=map.FreePlacement;
+                    prior.FreePlacement!=map.FreePlacement || !prior.SameDeposits(map);
                 if(!reray && !full && prior!=map &&
                     (!prior!.Structures.SameStorage(map.Structures) || !prior.SameWrecks(map)))
                     reray=!game.BothReady || !SightBlockers.Between(prior,map,out blockers);
@@ -2958,7 +2989,7 @@ namespace Crossing
                 if(fresh) filled=new uint[CandidateWords(checked((height+StripHeight-1)/StripHeight*width))];
                 if(fresh || prior==null || prior.TerrainRows!=map.TerrainRows)
                     SeedSamples(map);
-                if(reray || full || blockers.Any) { previousShop=previousRelay=null; changed=true; }
+                if(reray || full || blockers.Any) { Array.Clear(fixedOrigins,0,fixedOrigins.Length); changed=true; }
             }
 
             // Rebuild only on the seat's actual terrain. A clearing can
@@ -3080,7 +3111,7 @@ namespace Crossing
             internal void Observe(Duel game,int seat,Unit actor,int rank,in EyeState eye,bool moved)
             {
                 if(map==null) return;
-                if(moved && game.CanSeeThrough(seat,actor.Seat) && eye.SensorKey>=0)
+                if(moved && (game.ObservationMask(seat)&(1<<actor.Seat))!=0 && eye.SensorKey>=0)
                 {
                     if(Collect==null)
                     {
@@ -3142,21 +3173,19 @@ namespace Crossing
             internal void Finish(Duel game,int seat,MapSight eyes,Disclosures current)
             {
                 if(map==null) return;
-                int bank=game.BankOf(seat);
-                var shop=game.ReportWorks(seat,seat);
-                int range=RidgeActions.ShopVision(game.sides[seat],shop,game.Config,game.Tick);
-                if(range>0)
+                uint grants=(uint)game.ObservationMask(seat);
+                while(grants!=0)
                 {
-                    var p=shop.Point(map,bank);
-                    FixedSource(game.Config,new RidgeVision.Source(0,p.X,p.Y,range),ref previousShop);
-                }
-                int relay=RidgeFeature.Service(bank);
-                if(game.Participants.Paired && game.HasFeature(relay) &&
-                    game.ReportedFeature(seat,false,relay,eyes).Health>0)
-                {
-                    var p=map.ServicePoint(bank);
-                    FixedSource(game.Config,new RidgeVision.Source(-1,p.X,p.Y,
-                        RidgeTactics.Ambient(game.Config,game.Tick,game.Config.RelaySight)),ref previousRelay);
+                    int owner=RidgeBits.TakeBit(ref grants);
+                    if(game.ShopSensor(owner,false) is {} shop)
+                        FixedSource(game.Config,new RidgeVision.Source(0,shop.X,shop.Y,shop.Radius),
+                            ref fixedOrigins[owner]);
+                    if(game.ServiceSensor(owner,false) is not { } relay) continue;
+                    int id=map.ServiceId(game.homePads[owner]);
+                    if(!RidgeFeature.Relay(id)) throw new InvalidOperationException("Missing physical relay");
+                    int slot=RidgeCapacity.Participants+id-RidgeFeature.WoodLimit;
+                    FixedSource(game.Config,new RidgeVision.Source(-1,relay.X,relay.Y,relay.Radius),
+                        ref fixedOrigins[slot]);
                 }
                 var before=marks;
                 Remember(game,seat,eyes,current);

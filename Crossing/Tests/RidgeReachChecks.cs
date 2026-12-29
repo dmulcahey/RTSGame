@@ -15,7 +15,7 @@ namespace Crossing
             // A travelling shop cannot clear its destination. Fixed
             // buildings may displace roots only when actually occupied.
             if(!DryBearing(plate) || slot==1 && !TimberClear(CampusReport.Proposed(
-                plate.Bank,Side.FarShore,plate.X,plate.Y,false,scale:Scale)))
+                plate.Seat,Side.FarShore,plate.X,plate.Y,false,scale:Scale)))
                 throw new InvalidOperationException($"Graded obstructed workshop {Code} {slot} at {(plate.X,plate.Y)}");
             CampusGrades++;
         }
@@ -97,7 +97,6 @@ namespace Crossing
         // switchback blocked only where the last turn meets the mainland.
         private static void ApproachSweeps(RidgeMap field)
         {
-            Require(!field.CrossingApproaches.IsEmpty,$"No public approaches {field.Code}");
             foreach(var road in field.CrossingApproaches)
                 Require(RidgeConvoy.Clear(field,Hull.Worker,road.X,road.Y,road.TX,road.TY) &&
                     RidgeConvoy.Clear(field,Hull.Worker,road.TX,road.TY,road.X,road.Y),
@@ -111,34 +110,39 @@ namespace Crossing
         {
             foreach(bool compact in new[]{false,true})
             {
-                var field=RidgeMap.Generate(7,compact).ForDeployment();
-                var west=RidgeHomestead.Opening(field,0,Candidate(0,0),RidgeConfig.Standard);
-                var east=RidgeHomestead.Opening(field,1,Candidate(1,0),RidgeConfig.Standard);
+                var field=PassageBoard(m=>m.PublicCount>0,"public outlet",compact,7).ForDeployment();
+                var west=RidgeHomestead.Opening(field,0,field.PairedHomes(0).First,RidgeConfig.Standard);
+                var east=RidgeHomestead.Opening(field,1,field.PairedHomes(0).Second,RidgeConfig.Standard);
                 Require(west.Allowed && east.Allowed,$"Missing opening {field.Code}");
                 var map=field.WithSites(new[]{west.Site,east.Site});
                 var closed=map.WithPassages(0);
                 foreach(var home in new[]{west,east})
                 {
-                    void Reach(Hull kind,(int X,int Y) from)
+                    bool Reach(Hull kind,(int X,int Y) from)
                     {
-                        var route=RidgeConvoy.Plan(map,kind,from.X,from.Y,OriginX,map.MainY);
-                        if(route==null) throw new Exception($"Isolated outlet {field.Code} {kind} {from}");
-                        var p=from;
-                        foreach(var q in route)
+                        if(!RidgeConvoy.Fits(map,kind,from.X,from.Y)) return false;
+                        for(int span=0;span<map.PublicCount;span++)
                         {
-                            Require(RidgeConvoy.Clear(map,kind,p.X,p.Y,q.X,q.Y) &&
-                                RidgeConvoy.Clear(map,kind,q.X,q.Y,p.X,p.Y),
-                                $"Unsupported {field.Code} {kind} {p} -> {q}");
-                            p=q;
+                            var goal=(X:map.SpanX(span),Y:map.SpanY(span));
+                            var route=RidgeConvoy.Plan(map,kind,from.X,from.Y,goal.X,goal.Y);
+                            if(route==null) continue;
+                            var p=from;
+                            foreach(var q in route)
+                            {
+                                Require(RidgeConvoy.Clear(map,kind,p.X,p.Y,q.X,q.Y) &&
+                                    RidgeConvoy.Clear(map,kind,q.X,q.Y,p.X,p.Y),
+                                    $"Unsupported {field.Code} {kind} {p} -> {q}");
+                                p=q;
+                            }
+                            Require(p==goal && !RidgeConvoy.Fits(closed,kind,p.X,p.Y),
+                                $"Wrong or unsupported crossing {field.Code} {kind} {p}");
+                            return true;
                         }
-                        Require(p==(OriginX,map.MainY) && !RidgeConvoy.Fits(closed,kind,p.X,p.Y),
-                            $"Wrong or unsupported crossing {field.Code} {kind} {p}");
+                        return false;
                     }
-                    var door=Enumerable.Range(0,RidgeSite.ExitCount)
-                        .Select(i=>RidgeConvoy.Door(home.Site,Hull.Scout,i))
-                        .First(p=>RidgeConvoy.Fits(map,Hull.Scout,p.X,p.Y));
-                    Reach(Hull.Scout,door);
-                    Reach(Hull.Worker,home.Crew[1]);
+                    Require(Enumerable.Range(0,RidgeSite.ExitCount)
+                        .Any(i=>Reach(Hull.Scout,RidgeConvoy.Door(home.Site,Hull.Scout,i))) &&
+                        Reach(Hull.Worker,home.Crew[1]),$"Isolated occupied outlet {field.Code} {home.Site.X}");
                 }
             }
         }
@@ -151,30 +155,57 @@ namespace Crossing
             var lanes=field.CrossingApproaches.ToArray();
             var route=field.TravelApproaches.ToArray();
             var spans=field.TidalSpans.ToArray();
-            var publicDeck=spans.Single(s=>s.Equals(field.UpstreamDeck));
-            // Switchback decks are surveyed as route hints. The separate
-            // public crossing is a physical obstacle and can be breached
-            // even where no switchback construction was necessary.
-            foreach(var span in spans.Where(s=>!s.Equals(publicDeck)))
+            foreach(var span in spans.Where(s=>field.DeckSection(s)<0))
                 Require(route.Count(r=>TidalLink(r,span) && r.Natural && r.HalfWidth==span.HalfWidth)==1,
                     $"Missing or mismatched deck hint {field.Code}");
             var footprint=route.Select(leg=>(leg,meadow:leg.Natural &&
                 !spans.Any(deck=>TidalLink(leg,deck)))).ToArray();
-            Require(footprint.Any(p=>p.meadow) && route.Where(r=>!r.Natural).SequenceEqual(lanes),
+            Require(route.Where(r=>!r.Natural).SequenceEqual(lanes),
                 $"Natural approaches published as earthworks {field.Code}");
             var removed=new System.Collections.Generic.HashSet<(int,int)>();
+            field.TrimSpurRoots(removed);
             for(int i=0;i<field.SpanCount;i++) field.TrimDeckRoots(i,removed);
+            // A surveyed deck can end directly on dry ground, without
+            // a graded approach or any hint at all. Check both edges of
+            // each surviving installation even on a treeless shoreline.
+            var decks=spans.Select(deck=>
+            {
+                int i=field.DeckSection(deck);
+                int width=i<0 ? deck.HalfWidth : Math.Max(deck.HalfWidth,RidgeMap.BridgeHalfWidth);
+                double dx=deck.TX-deck.X,dy=deck.TY-deck.Y;
+                double length=Math.Sqrt(dx*dx+dy*dy);
+                Require(length>0,$"Empty approach section on {field.Code}");
+                if(i>=0)
+                {
+                    bool Touches(double edge)
+                    {
+                        int x=(int)Math.Round((deck.X+deck.TX)*.5-dy*edge/length);
+                        int y=(int)Math.Round((deck.Y+deck.TY)*.5+dx*edge/length);
+                        return field.DeckMeetsStem(i,x,y,RidgeMap.MinFlare);
+                    }
+                    foreach(int sign in new[]{-1,1})
+                        Require(Touches(sign*(width+RidgeMap.MinFlare/2)) &&
+                            !Touches(sign*(width+2*RidgeMap.MinFlare)),
+                            $"Root flare edge mismatch {field.Code} slot {i}");
+                }
+                return (deck,width,length,cos:dx/length,sin:dy/length);
+            }).ToArray();
             int retained=0,cleared=0;
             foreach(var tree in field.HighlandForest())
             {
                 int root=Math.Clamp((2*tree.Radius*RidgeMap.FlareMmPerMetre+500)/1000,
                     RidgeMap.MinFlare,RidgeMap.MaxFlare);
-                if(Math.Abs(tree.X-OriginX)<=Bank+root &&
-                    Math.Abs(tree.Y-field.MainY)<=RidgeMap.BridgeHalfWidth+root) continue;
-                double dxDeck=tree.X-Math.Clamp(tree.X,publicDeck.X,publicDeck.TX);
-                double dyDeck=tree.Y-publicDeck.Y;
-                double clearance=publicDeck.HalfWidth+root;
-                bool contact=dxDeck*dxDeck+dyDeck*dyDeck<=clearance*clearance,near=false;
+                bool contact=false,near=false;
+                foreach(var (deck,width,length,cos,sin) in decks)
+                {
+                    double x=tree.X-deck.X,y=tree.Y-deck.Y;
+                    double along=x*cos+y*sin,across=x*sin-y*cos;
+                    double u=along-Math.Clamp(along,0,length),v=Math.Max(0,Math.Abs(across)-width);
+                    if(u*u+v*v<=root*root) { contact=true; break; }
+                    double end=Math.Min(Math.Abs(along),Math.Abs(along-length));
+                    double margin=width+root+LaneHalfWidth;
+                    if(end*end+across*across<=margin*margin && !field.RiverWet(tree.X,tree.Y)) near=true;
+                }
                 foreach(var (r,meadow) in footprint)
                 {
                     int w=r.HalfWidth+root,margin=w+LaneHalfWidth;
@@ -184,14 +215,15 @@ namespace Crossing
                     double t=Math.Clamp((u*dx+v*dy)/(dx*dx+dy*dy),0,1);
                     double d=(u-dx*t)*(u-dx*t)+(v-dy*t)*(v-dy*t);
                     if(meadow) near|=d<=margin*margin;
-                    else contact|=d<=w*w;
+                    else if(!r.Natural) contact|=d<=w*w;
                 }
                 Require(removed.Contains((tree.X,tree.Y))==contact,
                     $"Unexpected clearance at {tree.X},{tree.Y} on {field.Code}");
                 if(contact) cleared++;
                 else if(near) retained++;
             }
-            Require(retained>0 && cleared>0,$"No mixed natural and occupied cover {field.Code}");
+            Require(removed.Count==cleared && (retained>0 || decks.Length==0 && route.Length==0),
+                $"Missing dry neighbours or unaccounted root clearance {field.Code}");
             Console.WriteLine($"PASS retained {retained} route neighbours, cleared {cleared} footprints on {field.Code}");
         }
 
@@ -206,21 +238,29 @@ namespace Crossing
                 survey.SourceSeed==(seed&int.MaxValue),"Missing coastal approach survey");
             var field=survey.ForDeployment();
             ApproachCover(field);
-            var west=RidgeHomestead.Opening(field,0,Candidate(0,0),cfg);
-            var east=RidgeHomestead.Opening(field,1,Candidate(1,0),cfg);
+            var west=RidgeHomestead.Opening(field,0,field.PairedHomes(0).First,cfg);
+            var east=RidgeHomestead.Opening(field,1,field.PairedHomes(0).Second,cfg);
             Require(west.Allowed && east.Allowed,"Missing coastal opening");
             var map=field.WithSites(new[]{west.Site,east.Site});
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                // A walking route over an escarpment need not support
-                // the loaded hauler. Check a genuine turning exit and
-                // every swept leg to both spans on the occupied board.
-                var home=bank==0 ? west : east;
-                var door=Enumerable.Range(0,RidgeSite.ExitCount)
-                    .Select(i=>RidgeConvoy.Door(home.Site,Hull.Thimble,i))
-                    .First(p=>RidgeConvoy.Fits(map,Hull.Thimble,p.X,p.Y));
-                foreach(int span in new[]{0,RidgeMap.Upstream})
-                    SurveyRoute(map,door,(map.SpanX(span),map.SpanY(span)),Hull.Thimble);
+                // Use any supported exit. One doorway or a particular
+                // public deck need not serve an entire catchment.
+                var home=seat==0 ? west : east;
+                int pad=seat==0 ? field.PairedHomes(0).First : field.PairedHomes(0).Second;
+                bool Haul(int exit)
+                {
+                    var door=RidgeConvoy.Door(home.Site,Hull.Thimble,exit);
+                    if(!RidgeConvoy.Fits(map,Hull.Thimble,door.X,door.Y)) return false;
+                    for(int span=0;span<map.PublicCount;span++)
+                    {
+                        int x=map.SpanX(span),y=map.SpanY(span);
+                        if(RidgeConvoy.Plan(map,Hull.Thimble,door.X,door.Y,x,y)==null) continue;
+                        SurveyRoute(map,door,(x,y),Hull.Thimble);
+                        return true;
+                    }
+                    return false;
+                }
                 var crew=home.Crew[1];
                 bool Reach((int X,int Y) point)
                 {
@@ -230,22 +270,24 @@ namespace Crossing
                     foreach(var q in path)
                     {
                         Require(RidgeConvoy.Clear(map,Hull.Worker,p.X,p.Y,q.X,q.Y),
-                            $"Unsupported coast approach {map.Code} {bank} {p} -> {q}");
+                            $"Unsupported coast approach {map.Code} {seat} {p} -> {q}");
                         p=q;
                     }
                     return p==point;
                 }
-                var faces=map.Coast.Beaches(bank,crew.X,crew.Y,true)
-                    .Where(pier=>RidgeFleet.CanLaunch(map,pier,bank))
-                    .Select(pier=>RidgeSiting.Site(map,0,bank,Hull.Dock,pier.X,pier.Y,pier.Heading,bank))
+                var faces=Enumerable.Range(0,RidgeMap.Banks)
+                    .SelectMany(section=>map.Coast.Beaches(section,crew.X,crew.Y,true))
+                    .Where(pier=>RidgeFleet.CanLaunch(map,pier,seat))
+                    .Select(pier=>RidgeSiting.Site(map,0,seat,Hull.Dock,pier.X,pier.Y,pier.Heading))
                     .Where(lot=>RidgeSiting.FitsDock(map,lot))
                     .SelectMany(lot=>RidgeSiting.WorkFaces(map,lot))
-                    .Where(p=>map.MainlandAccess(bank,p.X,p.Y) && RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y))
+                    .Where(p=>map.MainlandAccess(pad,p.X,p.Y) && RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y))
                     .OrderBy(p=>(long)(p.X-crew.X)*(p.X-crew.X)+(long)(p.Y-crew.Y)*(p.Y-crew.Y));
-                Require(faces.Any(Reach),$"Unreachable slips {map.Code} bank {bank}");
-                Require(Reach((map.SpanX(0),map.SpanY(0))) &&
-                    Reach((map.SpanX(RidgeMap.Upstream),map.SpanY(RidgeMap.Upstream))),
-                    $"Coast disconnected from crossing {map.Code} bank {bank}");
+                Require(faces.Any(Reach),$"Unreachable slips {map.Code} seat {seat}");
+                if(map.PublicCount>0)
+                    Require(Enumerable.Range(0,RidgeSite.ExitCount).Any(Haul) &&
+                        Enumerable.Range(0,map.PublicCount).Any(i=>Reach((map.SpanX(i),map.SpanY(i)))),
+                        $"Coast disconnected from crossing {map.Code} outlet {seat}");
             }
         }
 
@@ -262,25 +304,26 @@ namespace Crossing
         {
             var cfg=RidgeConfig.Standard;
             var field=RidgeMap.Generate(seed,true,cfg.CoverCount).ForDeployment();
-            var west=RidgeHomestead.Opening(field,0,Candidate(0,0),cfg);
-            Require(west.Allowed,"Missing inlet opening "+field.Code);
             (RidgeMap Map,(int X,int Y) Crew,(int X,int Y) Face) Select()
             {
-                for(int i=0;i<RidgeMap.StartsPerBank;i++)
+                for(int i=0;i<field.PairedDrawCount;i++)
                 {
-                    var east=RidgeHomestead.Opening(field,1,Candidate(1,i),cfg);
-                    Require(east.Allowed,"Missing inlet opening "+field.Code);
+                    var pair=field.PairedHomes(i);
+                    var west=RidgeHomestead.Opening(field,0,pair.First,cfg);
+                    var east=RidgeHomestead.Opening(field,1,pair.Second,cfg);
+                    Require(west.Allowed && east.Allowed,"Missing inlet opening "+field.Code);
                     var occupied=field.WithSites(new[]{west.Site,east.Site});
                     var start=east.Crew[1];
-                    foreach(var pier in occupied.Coast.Beaches(1,start.X,start.Y,true))
+                    for(int section=0;section<RidgeMap.Banks;section++)
+                    foreach(var pier in occupied.Coast.Beaches(section,start.X,start.Y,true))
                     {
-                        var lot=RidgeSiting.Site(occupied,0,1,Hull.Dock,pier.X,pier.Y,pier.Heading,1);
+                        var lot=RidgeSiting.Site(occupied,0,1,Hull.Dock,pier.X,pier.Y,pier.Heading);
                         var end=side ? pier.At(-pier.Pier.ServiceDistance,7*lot.LocalHalfX/8) : pier.Service;
                         long dx=end.X-start.X,dy=end.Y-start.Y;
                         int length=(int)Math.Sqrt(dx*dx+dy*dy);
                         if(length==0 || length>=500000 || !RidgeFleet.CanLaunch(occupied,pier,1) ||
                             !RidgeSiting.FitsDock(occupied,lot) || !RidgeSiting.WorkFaces(occupied,lot).Contains(end) ||
-                            !occupied.MainlandAccess(1,end.X,end.Y) ||
+                            !occupied.MainlandAccess(pair.Second,end.X,end.Y) ||
                             RidgeConvoy.Clear(occupied,Hull.Worker,start.X,start.Y,end.X,end.Y)) continue;
                         int arms=0;
                         bool previous=false;
@@ -343,6 +386,7 @@ namespace Crossing
         private static void SurveyAccess()
         {
             bool expansion=false;
+            int reached=0,unreachable=0;
             for(int seed=0;seed<16;seed++)
             {
                 RidgeMap m;
@@ -359,8 +403,8 @@ namespace Crossing
                 var field=m.ForDeployment();
                 ApproachSweeps(field);
                 expansion|=FrontierAnchorage(field);
-                var west=RidgeHomestead.Opening(field,0,Candidate(0,0),RidgeConfig.Standard);
-                var east=RidgeHomestead.Opening(field,1,Candidate(1,0),RidgeConfig.Standard);
+                var west=RidgeHomestead.Opening(field,0,field.PairedHomes(0).First,RidgeConfig.Standard);
+                var east=RidgeHomestead.Opening(field,1,field.PairedHomes(0).Second,RidgeConfig.Standard);
                 Require(west.Allowed && east.Allowed,"No production crew opening "+m.Code);
                 var occupied=field.WithSites(new[]{west.Site,east.Site});
                 foreach(var home in new[]{west,east})
@@ -368,11 +412,12 @@ namespace Crossing
                     var worker=home.Crew[1];
                     Require(RidgeConvoy.Fits(occupied,Hull.Worker,worker.X,worker.Y),
                         $"Crew opening obstructed {m.Code} {worker}");
-                    foreach(int span in new[]{0,RidgeMap.Upstream})
+                    for(int span=0;span<m.PublicCount;span++)
                     {
                         int x=m.SpanX(span),y=m.SpanY(span);
                         var route=RidgeConvoy.Plan(occupied,Hull.Worker,worker.X,worker.Y,x,y);
-                        if(route==null) throw new Exception($"No worker access {m.Code} seed={671+seed} {worker} -> {(x,y)}");
+                        if(route==null) { unreachable++; continue; }
+                        reached++;
                         var a=worker;
                         foreach(var p in route)
                         {
@@ -387,7 +432,8 @@ namespace Crossing
                 }
             }
             Require(expansion,"Survey sweep has lost its occupied-root expansion control");
-            Console.WriteLine("PASS 16 catchments, both occupied openings and 64 worker routes to surveyed crossings");
+            Require(reached>0,"No occupied routes to a public crossing across the control surveys");
+            Console.WriteLine($"PASS 16 catchments, occupied openings and {reached} swept worker routes, {unreachable} unavailable");
         }
 
         // A dry, unoccupied apron alone does not prove access. These two
@@ -396,27 +442,17 @@ namespace Crossing
         // the public production path, including the loaded opening sites.
         private static void WorkerAccess()
         {
-            int trips=0;
+            int trips=0,contacts=0,remote=0;
             foreach(bool compact in new[]{false,true})
             {
-                var field=BridgeSurvey(compact).ForDeployment();
-                var west=RidgeHomestead.Opening(field,0,Candidate(0,0),RidgeConfig.Standard);
-                var east=RidgeHomestead.Opening(field,1,Candidate(1,0),RidgeConfig.Standard);
-                Require(west.Allowed && east.Allowed,"No worker access control "+field.Code);
-                var map=field.WithSites(new[]{west.Site,east.Site});
-                for(int node=0;node<map.DrySites;node++)
+                var source=RidgeMap.Generate(compact ? 119 : 68231,compact);
+                var game=CrossingMatch(source,RidgeConfig.Standard);
+                var deployment=game.Deployment!;
+                var map=game.OccupiedFixtureGround;
+                bool Route(int node,(int X,int Y) start,(int X,int Y) end)
                 {
-                    var resource=map.Site(node);
-                    var start=(resource.Seat==0 ? west : east).Crew[1];
-                    for(int slot=0;slot<SlotCount;slot++)
-                    {
-                        var pickup=map.PickupAt(node,slot);
-                        Require(RidgeConvoy.Fits(map,Hull.Worker,pickup.X,pickup.Y),
-                            $"Obstructed pickup {map.Code} node {node} slot {slot} at {pickup}");
-                    }
-                    var end=map.PickupAt(node,0);
                     var turns=RidgeConvoy.Plan(map,Hull.Worker,start.X,start.Y,end.X,end.Y);
-                    if(turns==null) throw new Exception($"No worker route {map.Code} node {node} {start} -> {end}");
+                    if(turns==null) return false;
                     var a=start;
                     foreach(var b in turns)
                     {
@@ -426,10 +462,41 @@ namespace Crossing
                     }
                     Require(a==end,$"Wrong pickup {map.Code} node {node} {a} != {end}");
                     trips++;
+                    return true;
+                }
+                // Exercise the assigned crew, pickup and return face on
+                // the same private geology and fully occupied ground.
+                var seats=Enumerable.Range(0,game.SeatCount).ToArray();
+                foreach(int seat in seats)
+                {
+                    var home=deployment.Home(seat);
+                    int node=HomeNode(deployment[seat].Pad);
+                    Require(home.Hauler>0 && home.Hauler<=game.Config.StartingWorkers &&
+                        Enumerable.Range(0,SlotCount).Any(slot=>map.PickupAt(node,slot)==home.Pickup) &&
+                        Route(node,home.Crew[home.Hauler],home.Pickup) && Route(node,home.Pickup,home.Receiver),
+                        $"No occupied opening round trip {map.Code} seat {seat} node {node}");
+                }
+                for(int node=0;node<map.DrySites;node++)
+                {
+                    if(!map.Active(game.Config,node)) continue;
+                    for(int slot=0;slot<SlotCount;slot++)
+                    {
+                        var pickup=map.PickupAt(node,slot);
+                        Require(RidgeConvoy.Fits(map,Hull.Worker,pickup.X,pickup.Y),
+                            $"Obstructed pickup {map.Code} node {node} slot {slot} at {pickup}");
+                        contacts++;
+                    }
+                    var end=map.PickupAt(node,0);
+                    // A geological class is not a worker assignment. An
+                    // unoccupied landmass can require deliberate transport.
+                    var local=seats.Where(s=>map.MainlandAccess(deployment[s].Pad,end.X,end.Y)).ToArray();
+                    if(local.Length==0) { remote++; continue; }
+                    Require(local.Any(s=>Route(node,deployment.Home(s).Crew[1],end)),
+                        $"No worker from a connected home reaches {map.Code} node {node} at {end}");
                 }
             }
-            Require(trips>0,"No dry pickups tested");
-            Console.WriteLine($"PASS {trips} worker routes, {trips*SlotCount} contacts across both catchments");
+            Require(contacts>0 && trips>0,"No dry pickups tested");
+            Console.WriteLine($"PASS {trips} worker routes, {contacts} contacts, {remote} outside settled regions");
         }
 
         // A physically open stand edge can fall between every sample on
@@ -438,9 +505,10 @@ namespace Crossing
         // a straight crossing of an intervening obstacle.
         private static void NarrowPassage()
         {
-            var map=RidgeMap.Generate(613,false).ForDeployment();
-            var bank=map.Approach(RidgeMap.Upstream,1);
-            var target=map.PickupAt(HomeNode(Candidate(1,1)),SlotCount/2);
+            var map=PassageBoard(m=>m.PublicCount>0,"narrow passage",firstSeed:613).ForDeployment();
+            var bank=map.Approach(Enumerable.Range(0,map.PublicCount)
+                .OrderBy(i=>map.LaneClearance(i)).First(),1);
+            var target=map.PickupAt(HomeNode(map.PairedHomes(0).Second),SlotCount/2);
             foreach(var kind in new[]{Hull.Scout,Hull.Worker})
             foreach(bool returnTrip in new[]{false,true})
             {

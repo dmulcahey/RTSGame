@@ -193,7 +193,7 @@ namespace Crossing
         {
             var ids=item.FixtureIds(out int length);
             MatchStream.Check(ids.Length/sizeof(int)<=units.Count,"Too many replacement identities.");
-            var next=RestoreState(item.Data!,history.Scale,length,true,history.Seed);
+            var next=RestoreState(item.Data!,history.Scale,length,true,history.Seed,layout);
             replaced=null;
             for(;!ids.IsEmpty;ids=ids.Slice(sizeof(int)))
             {
@@ -222,14 +222,8 @@ namespace Crossing
             get
             {
                 MatchStream.Check(Participants.Paired, "A roster deployment has no paired starting draw.");
-                int choice = 0;
-                for (int seat = SeatCount - 1; seat >= 0; seat--)
-                {
-                    int i = 0;
-                    while (i < RidgeMap.StartsPerBank && RidgeLayout.Candidate(seat, i) != homePads[seat]) i++;
-                    MatchStream.Check(i < RidgeMap.StartsPerBank, "Invalid deployment.");
-                    choice = choice * RidgeMap.StartsPerBank + i;
-                }
+                int choice=RidgeDeployment.PairedDraw(layout,homePads[0],homePads[1]);
+                MatchStream.Check(choice>=0,"Invalid paired deployment on the recorded survey.");
                 return choice;
             }
         }

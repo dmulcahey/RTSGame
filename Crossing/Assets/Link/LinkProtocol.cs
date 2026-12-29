@@ -1,6 +1,10 @@
 #nullable enable
 using System.IO;
 
+#if UNITY_EDITOR
+// The EditMode woodland checks round-trip the actual seat packet.
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Assembly-CSharp-Editor")]
+#endif
 namespace Crossing
 {
     // Pipe order is authoritative. An Advance means exactly one autonomous Step.

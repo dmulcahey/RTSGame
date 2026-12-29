@@ -8,14 +8,68 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Linked works are located by their reported hall. A detached
+        // plant cannot identify the pad to which it might be cancelled.
+        // Exercise both owners on the same ground with no observer pad.
+        internal static void CampusDisclosure()
+        {
+            var map=RidgeMap.Reference.ForDeployment();
+            int checkedSites=0;
+            foreach(int pad in map.Homelands)
+            {
+                if(!map.TryCampusForHome(pad,2,out var main)) continue;
+                var origin=map.CampusForHome(pad,3);
+                Require(CampusReport.TryOpening(map,pad,Side.Custodians,RidgeConfig.Standard,out var civic) &&
+                    (civic.X,civic.Y)==main && !civic.Independent,"Missing surveyed civic hall");
+                var invalid=civic;
+                invalid.X++;
+                Require(!invalid.TryService(0,map,out _),"Unsited civic hall inherited a service wing");
+                for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+                {
+                    var roster=seat==0 ? RidgeRoster.Pair(Side.Custodians,Side.FarShore,false) :
+                        RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
+                    var v=new DuelView{Seat=1-seat,Layout=map}.WithRoster(roster);
+                    Require(v.HomeFor(seat)<0 && RidgeSiting.Equipment(v).Length==0,"Hidden start disclosed support");
+                    v.Campuses[seat]=civic;
+                    var linked=RidgeSiting.Equipment(v);
+                    var gun=RidgeBody.Point(origin.X,origin.Y);
+                    Require(linked.Length==2 && linked[0].Seat==seat && linked[1].Seat==seat &&
+                        (linked[0].X,linked[0].Y)==main && (linked[1].X,linked[1].Y)==origin &&
+                        linked[0].Id!=linked[1].Id &&
+                        RidgeTargeting.WorksLine(map,gun,civic,seat,Side.Custodians).Square==0 &&
+                        v.HomeFor(seat)<0,"Visible wing did not follow the occupied hall");
+                    var detached=civic;
+                    detached.Phase=SitePhase.Seating;
+                    detached.Independent=true;
+                    (detached.X,detached.Y)=map.Pad(pad);
+                    v.Campuses[seat]=detached;
+                    var unknown=RidgeSiting.Equipment(v);
+                    Require(unknown.Length==1 && unknown[0].SameOccupancy(detached.Footprint(seat,Side.Custodians)),
+                        "A detached plant disclosed an unknown return site");
+                    v.HomePads[seat]=pad;
+                    var known=RidgeSiting.Equipment(v);
+                    Require(known.Length==3 && known[0].SameOccupancy(unknown[0]) &&
+                        (known[1].X,known[1].Y)==main && known[2].SameOccupancy(linked[1]),
+                        "Missing cancellation support on known ground");
+                    detached.Committed=true;
+                    v.Campuses[seat]=detached;
+                    Require(RidgeSiting.Equipment(v).Length==1,"Committed plant retained a cancellation reservation");
+                    checkedSites++;
+                }
+            }
+            Require(checkedSites>=RidgeCapacity.PairedSeats,"No shared-origin civic control");
+            Console.WriteLine($"PASS {checkedSites} surveyed civic owner swaps, targeting, hidden and known cancellation");
+        }
+
         // Independent surveyed clearances in mm. These are the minimum physical
         // dimensions in the FS-U01, FS-L01, CU-L01 and CU-U03 study. Changing
         // a production constant must not shrink its own acceptance test.
         internal static void ReachClearance()
         {
+            CampusDisclosure();
             ReliefClearance();
             var works=new HashSet<(int X,int Y)>();
-            int packets=0;
+            int packets=0,comparisons=0;
             foreach(bool narrow in new[]{false,true})
                 TraversalChecks(narrow ? 615 : 905595137,narrow);
             foreach(bool compact in new[]{true,false})
@@ -31,71 +85,78 @@ namespace Crossing
                     copy.WithPassages(0).Blueprint()==m.Blueprint(),"Survey bounds or persistent identity");
                 var field=m.ForDeployment();
                 var closed=field.WithPassages(0);
-                for(int seat=0;seat<RidgeMap.Banks;seat++)
+                foreach(int pad in m.Homelands)
                 {
-                    CheckWorksites(m,seat);
-                    works.Add(m.Campus(seat,0));
-                    // Losing a crossing removes physical support even as
-                    // the same land on either side remains unchanged.
-                    foreach(int id in new[]{0,RidgeMap.Upstream})
+                    CheckWorksites(m,pad);
+                    if(m.TryCampusForHome(pad,0,out var point)) works.Add(point);
+                }
+                for(int end=0;end<2;end++)
+                for(int id=0;id<field.SpanCount;id++)
+                {
+                    if(!field.Open(id)) continue;
+                    var a=field.BridgeAnchor(id,end);
+                    var b=field.BridgeAnchor(id,1-end);
+                    var from=field.Approach(id,end);
+                    var to=field.Approach(id,1-end);
+                    Require(!closed.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
+                        field.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
+                        RidgeConvoy.Clear(field,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
+                        !RidgeConvoy.Clear(closed,Hull.Worker,from.X,from.Y,to.X,to.Y),
+                        $"Broken/available crossing support {m.Code} deck {id} end {end}");
+                }
+                // Hold all private resources fixed. Compare only genuinely
+                // distinct opponents with the same actual viewer placement.
+                var host=m.WithPrivateDeposits();
+                var frames=new Dictionary<(int Seat,int Pad),(int Other,byte[] Bytes)>();
+                for(int draw=0;draw<m.PairedDrawCount;draw++)
+                {
+                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,host,draw);
+                    for(int seat=0;seat<game.SeatCount;seat++)
                     {
-                        var a=field.BridgeAnchor(id,seat);
-                        var b=field.BridgeAnchor(id,1-seat);
-                        // A shoe may extend into the bank (616 compact).
-                        // Check the entire anchored span for steel, then
-                        // sweep the actual body between its two landings.
-                        var from=field.Approach(id,seat);
-                        var to=field.Approach(id,1-seat);
-                        Require(!closed.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
-                            field.RiverClear(a.X,a.Y,b.X,b.Y,Clearance,Clearance) &&
-                            RidgeConvoy.Clear(field,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
-                            !RidgeConvoy.Clear(closed,Hull.Worker,from.X,from.Y,to.X,to.Y),
-                            $"Broken/available crossing support {m.Code} deck {id} bank {seat}");
-                    }
-                    // Same serialized opening when only the remote home changes.
-                    var receiver=new SeatReceiver();
-                    byte[]? frame=null;
-                    foreach(int other in new[]{0,1,2})
-                    {
-                        int assignment=seat==0?3*other:other;
-                        var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,m,assignment, freePlacement:false);
-                        var v=d.View(seat);
-                        var packet=receiver.Read(v);
-                        Require(v.HomeFor(1-v.Seat)<0 && v.Layout.Blueprint()==m.Blueprint() &&
-                            (frame==null || frame.SequenceEqual(packet)),"Hidden selection altered public survey or opening");
-                        frame=packet;
+                        var v=game.View(seat);
+                        int other=game.View(1-seat).HomePad;
+                        var key=(seat,v.HomePad);
+                        var packet=new SeatReceiver().Read(v);
+                        Require(v.Layout.FreePlacement && v.HomePad==game.Deployment![seat].Pad &&
+                            v.HomeFor(1-seat)<0 && v.Layout.Blueprint()==m.Blueprint(),"Hidden selection disclosed");
+                        if(frames.TryGetValue(key,out var prior))
+                        {
+                            Require(prior.Bytes.SequenceEqual(packet),"Hidden selection altered public survey or opening");
+                            if(prior.Other!=other) comparisons++;
+                        }
+                        else frames.Add(key,(other,packet));
                         packets++;
                     }
                 }
             }
-            Require(works.Count>RidgeMap.Banks,"All generated campuses were identical");
-            Console.WriteLine($"Reach geometry: {works.Count} distinct campuses, {packets} seat packets");
+            // The former two fixed sites cannot satisfy this corpus.
+            Require(works.Count>2 && comparisons>0,"Missing distinct generated campuses or private alternatives");
+            Console.WriteLine($"Reach geometry: {works.Count} distinct campuses, {packets} packets, {comparisons} changed opponents");
         }
 
-        // The published physical dimensions stay the acceptance floor.
-        // The bank now selects suitable open ground rather than reserving
-        // an empty rectangular district or particular road coordinates.
-        internal static void CheckWorksites(RidgeMap map,int seat)
+        // Public offers are selected by physical home. A shop can have a
+        // different set of usable districts than a Custodian hall.
+        internal static void CheckWorksites(RidgeMap map,int pad)
         {
             var field=map.ForDeployment();
-            var changed=field.WithPassages(0).WithClearings(1UL<<RidgeFeature.Grove(seat,0));
+            var changed=field.WithPassages(0).WithClearings(1UL<<RidgeFeature.Grove(0,0));
             RidgeSite Check(int i,string key,int width,int depth)
             {
-                var p=map.Campus(seat,i);
+                var p=map.CampusForHome(pad,i);
                 var size=map.Scale.Get(key);
-                string label=$"{map.Code} {seat} {key} {p}";
-                Require(size.Width>=width && size.Depth>=depth && p==changed.Campus(seat,i),
+                string label=$"{map.Code} home {pad} {key} {p}";
+                Require(size.Width>=width && size.Depth>=depth && p==changed.CampusForHome(pad,i),
                     "Wrong or unstable campus "+label);
-                var body=new RidgeSite(-1-seat,seat,Hull.Depot,p.X,p.Y,size.HalfX,size.HalfY,scale:map.Scale);
-                Require(field.Fits(body) && !field.RiverWet(p.X,p.Y),"Unsupported works "+label);
+                var body=i<2 ? CampusReport.Proposed(0,Side.FarShore,p.X,p.Y,true,scale:map.Scale) :
+                    i==2 ? CampusReport.Landed(0,map,pad) : CampusReport.ServiceForHome(0,map,pad);
+                Require(body.LocalHalfX==size.HalfX && body.LocalHalfY==size.HalfY &&
+                    field.Fits(body) && !field.RiverWet(p.X,p.Y),"Unsupported works "+label);
                 var foundation=body.Foundation(map);
                 Require(foundation.Floor==map.Grade(p.X,p.Y) &&
                     foundation.Low==foundation.Floor-foundation.Fill && foundation.High==foundation.Floor+foundation.Cut,
                     "Inconsistent cut or fill "+label);
                 int door=p.Y+size.HalfY+CampusReport.StandOff;
-                // The river winds across the meridian. District access
-                // is a property of the worker entrance on the right bank.
-                Require(field.MainlandAccess(seat,p.X,door) && RidgeConvoy.Fits(field,Hull.Worker,p.X,door),
+                Require(field.MainlandAccess(pad,p.X,door) && RidgeConvoy.Fits(field,Hull.Worker,p.X,door),
                     "Disconnected or blocked works entrance "+label);
                 if(i<2)
                 {
@@ -105,11 +166,13 @@ namespace Crossing
                 }
                 return body;
             }
-            var main=Check(0,"FS-Anchored",35000,35000);
-            var alternate=Check(1,"FS-Anchored",35000,35000);
-            var district=Check(2,"CU-District",65000,18000);
-            var service=Check(3,"CU-Service",26000,16000);
-            Require(!main.Overlaps(alternate) && !district.Overlaps(service),"Overlapping works "+map.Code);
+            bool shop=map.TryCampusForHome(pad,0,out _),hall=map.TryCampusForHome(pad,2,out _);
+            Require(shop==map.TryCampusForHome(pad,1,out _) && hall==map.TryCampusForHome(pad,3,out _),
+                $"Orphan worksite {map.Code} home {pad}");
+            if(shop) Require(!Check(0,"FS-Anchored",35000,35000).Overlaps(Check(1,"FS-Anchored",35000,35000)),
+                "Overlapping anchored works "+map.Code);
+            if(hall) Require(!Check(2,"CU-District",65000,18000).Overlaps(Check(3,"CU-Service",26000,16000)),
+                "Overlapping civic works "+map.Code);
         }
 
         // Saving the public plan excludes the height cache. A cold reader
@@ -200,6 +263,27 @@ namespace Crossing
                     peak>FirstRise+FinalRise &&
                     RidgeLensFit.PublicHeight(0,map.Scale,peak)>=peak*.001f+map.Scale.Site(Hull.Tower).HeightM,
                     $"{map.Code} peak {peak}, gradient {Math.Sqrt(steepest)/pitch}, cliffs {cliffs}, submerged {submerged}, triangles {diagonals}");
+                void CheckPlate((int X,int Y) p,int hx,int hy)
+                {
+                    var site=new RidgeSite(0,0,Hull.Depot,p.X,p.Y,hx,hy);
+                    var grade=site.Grade(map);
+                    for(int i=-hx;i<hx+pitch;i+=pitch)
+                    for(int j=-hy;j<hy+pitch;j+=pitch)
+                    {
+                        int h=map.Grade(p.X+Math.Min(hx,i),p.Y+Math.Min(hy,j));
+                        if(h<grade.Low || h>grade.High)
+                            throw new Exception($"{map.Code} survey plate missed grade at {p}, offset {i},{j}");
+                    }
+                }
+                foreach(int pad in map.Homelands)
+                {
+                    var size=map.Scale.Site(Hull.Base);
+                    CheckPlate(map.Pad(pad),size.HalfX,size.HalfY);
+                    if(map.TryCampusForHome(pad,0,out var first)) CheckPlate(first,RidgeMap.RingDiameter/2,RidgeMap.RingDiameter/2);
+                    if(map.TryCampusForHome(pad,1,out var other)) CheckPlate(other,RidgeMap.RingDiameter/2,RidgeMap.RingDiameter/2);
+                    if(map.TryCampusForHome(pad,2,out var hall)) CheckPlate(hall,RidgeMap.CivicWidth/2,RidgeMap.CivicDepth/2);
+                    if(map.TryCampusForHome(pad,3,out var wing)) CheckPlate(wing,RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2);
+                }
                 for(int seat=0;seat<RidgeMap.Banks;seat++)
                 {
                     int sign=seat==0 ? -1 : 1;
@@ -238,41 +322,20 @@ namespace Crossing
                     }
                     Require(highSide-lowSide>=FirstRise && highMouth-lowMouth>=FirstRise,
                         $"{map.Code} bank {seat} flat perimeter side={highSide-lowSide}, mouth={highMouth-lowMouth}");
-                    // Resource locations follow the finished relief. Every
-                    // bank must retain an actual dry alloy deposit.
-                    Require(Enumerable.Range(SiteCount,map.DrySites-SiteCount).Select(map.Site)
+                    // Verify geologic support for both nominal resource palettes,
+                    // independently of which home uses each deposit.
+                    Require(Enumerable.Range(map.FoundingSites,map.DrySites-map.FoundingSites).Select(map.Site)
                         .Any(p=>p.Seat==seat && p.Type==3 && !map.RiverWet(p.X,p.Y) &&
-                            map.Grade(p.X,p.Y)>RidgeCoast.Water),$"{map.Code} bank {seat} lost its dry alloy");
+                            map.Grade(p.X,p.Y)>RidgeCoast.Water),$"{map.Code} palette {seat} lost its dry alloy");
                     // At least a full anchor diameter of interior sections
                     // on both approaches must vary by one tactical rise.
                     Require(Math.Min(south,north)*pitch>=RidgeMap.RingDiameter && asymmetric>=FirstRise,
                         $"{map.Code} bank {seat} lacks cross-slopes or distinct approaches ({south}/{north}/{asymmetric})");
-                    void CheckPlate((int X,int Y) p,int hx,int hy)
-                    {
-                        var site=new RidgeSite(0,seat,Hull.Depot,p.X,p.Y,hx,hy);
-                        var grade=site.Grade(map);
-                        for(int i=-hx;i<hx+pitch;i+=pitch)
-                        for(int j=-hy;j<hy+pitch;j+=pitch)
-                        {
-                            int h=map.Grade(p.X+Math.Min(hx,i),p.Y+Math.Min(hy,j));
-                            if(h<grade.Low || h>grade.High)
-                                throw new Exception($"{map.Code} bank {seat} plate missed grade at {p}, offset {i},{j}");
-                        }
-                    }
-                    for(int i=0;i<map.SurveyBasins;i++)
-                    {
-                        var size=map.Scale.Site(Hull.Base);
-                        CheckPlate(map.Pad(Candidate(seat,i)),size.HalfX,size.HalfY);
-                    }
                     for(int i=0;i<map.WorkyardCount;i++)
                     {
                         var p=map.Workyard(seat,i);
                         CheckPlate((p.X,p.Y),p.Width,p.Depth);
                     }
-                    CheckPlate(map.Campus(seat,0),RidgeMap.RingDiameter/2,RidgeMap.RingDiameter/2);
-                    CheckPlate(map.Campus(seat,1),RidgeMap.RingDiameter/2,RidgeMap.RingDiameter/2);
-                    CheckPlate(map.Campus(seat,2),RidgeMap.CivicWidth/2,RidgeMap.CivicDepth/2);
-                    CheckPlate(map.Campus(seat,3),RidgeMap.DepotWidth/2,RidgeMap.DepotDepth/2);
                     CatchmentApproaches(map,seat);
                     Console.WriteLine($"PASS {map.Code} bank {seat} peak={peak}mm cross-slope widths={south*pitch}/{north*pitch}mm bank delta={asymmetric}mm perimeter={highSide-lowSide}/{highMouth-lowMouth}mm mixed cells={diagonals}");
                 }
@@ -305,7 +368,7 @@ namespace Crossing
                 bool Mouth(ShoreSite p)=>p.Y<=map.ShelfTop && Math.Abs(p.X-OriginX)<RidgeCoast.Reach;
                 bool Rear(ShoreSite p)=>p.Y>map.ShelfTop && Math.Abs(p.X-OriginX)>=map.LandMargin;
                 bool Dock(ShoreSite p)=>sea.TryDock(p.X,p.Y,out var dock,heading:p.Heading) &&
-                    RidgeFleet.CanLaunch(map,dock,bank);
+                    Enumerable.Range(0,RidgeCapacity.PairedSeats).All(owner=>RidgeFleet.CanLaunch(map,dock,owner));
                 bool Landing(ShoreSite p)=>RidgeFleet.TryLanding(map,p.X,p.Y,out var landing) &&
                     RidgeConvoy.Fits(map,Hull.Worker,landing.Landing.X,landing.Landing.Y);
                 var slips=sea.Beaches(bank,OriginX,map.ShelfTop,true);
@@ -316,6 +379,7 @@ namespace Crossing
                     "No shared launch and disembarkation bearing "+label);
                 // Require three independent dock-width approaches on each
                 // return. Adjacent samples along one short lip count once.
+                const int independentDockBearings=3;
                 int before=map.ShelfTop-2*sea.Pier.DockHalf,count=0;
                 foreach(var p in slips.Where(Rear).OrderBy(p=>p.Y))
                 {
@@ -323,7 +387,7 @@ namespace Crossing
                     before=p.Y;
                     count++;
                 }
-                Require(count>=RidgeMap.StartsPerBank && ramps.Any(p=>Rear(p) && Landing(p)),
+                Require(count>=independentDockBearings && ramps.Any(p=>Rear(p) && Landing(p)),
                     $"Missing return ferry exit or independent launch bearings {count} "+label);
             }
         }

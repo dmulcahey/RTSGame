@@ -15,12 +15,12 @@ namespace Crossing
             return d;
         }
 
-        // SpanFixture places actors directly. Verify physical clearance
+        // The fixture places actors directly. Verify physical clearance
         // on the current board before introducing any traffic or observer.
         private static int TerrainStand(Duel d,RidgeMap board,int seat,Hull role,int x,int y)
         {
             Require(d.OpenProjectStand(role,x,y),$"No open {role} stand at {(x,y)} on {board.Code}");
-            return d.SpanFixture(seat,role,0,x-OriginX,y-board.MainY);
+            return d.StageCrossingActor(seat,role,x,y);
         }
 
         // The unchanged seats, commands and disclosed reports do all the work
@@ -29,117 +29,112 @@ namespace Crossing
         {
             foreach(int seat in new[]{0,1})
             {
-                var board=BridgeSurvey(seat!=0);
-                int sign=seat==0?-1:1;
-                var (lo,hi)=board.NorthBand;
-                const int slot=RidgeMap.NorthSite;
-                Require(!board.CanBridge(slot,lo-1) && !board.CanBridge(slot,hi+1) &&
-                    !board.CanBridge(slot,board.SpanY(RidgeMap.Upstream)),"north band");
-                int foot=RidgeBridgePermit.StandX(board,slot,seat,Hull.Worker);
+                // Keep an exact, non-sampled order as a separate control
+                // from the generated suggestions in the specialist suite.
+                int sign=seat==0 ? -1 : 1;
+                int displacement=seat==0 ? 127 : -113;
+                bool Suitable(RidgeMap m,int id)
+                {
+                    var span=m.Spans[id];
+                    int y=span.Y+displacement;
+                    if(span.Y!=span.TY || !m.CanBridge(id,y,y)) return false;
+                    var deck=m.WithGround(m.OpenMask|1<<id,id,y,m.ClearedMask,farY:y);
+                    var a=CrewStand(deck,id,0,Hull.Heavy);
+                    var b=CrewStand(deck,id,1,Hull.Heavy);
+                    var face=CrewStand(deck,id,seat);
+                    return RidgeConvoy.Fits(m,Hull.Worker,face.X,face.Y) &&
+                        RidgeConvoy.Clear(deck,Hull.Heavy,a.X,a.Y,b.X,b.Y) &&
+                        !RidgeConvoy.Clear(m,Hull.Heavy,a.X,a.Y,b.X,b.Y);
+                }
+                var board=PassageBoard(m=>FieldSlot(m,k=>Suitable(m,k))>=0,
+                    "supported off-grid heavy crossing",true);
+                int slot=FieldSlot(board,k=>Suitable(board,k));
+                int spanY=board.SpanNearY(slot)+displacement;
+                var (lo,hi)=board.BridgeBand(slot);
+                Require(!board.CanBridge(slot,lo-1,lo-1) && !board.CanBridge(slot,hi+1,hi+1),
+                    "Unbounded field landing");
                 var d=FreeStart(board); var quiet=FreeStart(board);
-                // The public envelope can include unsupported land. Select
-                // an off-grid work face by testing the installed steel and
-                // both turning pads on a detached copy, then build it live.
-                bool Fits(int y)
+                var proposed=board.WithGround(board.OpenMask|1<<slot,slot,spanY,board.ClearedMask,farY:spanY);
+                var foot=CrewStand(proposed,slot,seat);
+                var start=CrewStand(proposed,slot,seat,Hull.Heavy);
+                var target=CrewStand(proposed,slot,1-seat,Hull.Heavy);
+                int cx=board.SpanX(slot),gap=board.GapHalf(slot);
+                // A parked unit must be beyond the real steel and outside
+                // the withdrawal path. Verify the actual moving footprint.
+                (int X,int Y) Park(int id,int end)
                 {
-                    if(!board.CanBridge(slot,y) || !d.OpenProjectStand(Hull.Worker,foot,y)) return false;
+                    var anchor=proposed.BridgeAnchor(slot,end);
+                    int step=RidgeMap.ReliefPitch;
+                    for(int n=1;n<=16;n++)
                     foreach(int side in new[]{-1,1})
-                    foreach(int edge in new[]{-LaneHalfWidth,LaneHalfWidth})
-                        if(board.RiverWet(OriginX+side*Bank,y+edge) ||
-                            board.Grade(OriginX+side*Bank,y+edge)<=RidgeCoast.Water) return false;
-                    var deck=board.WithGround(board.OpenMask|1<<slot,slot,y,0);
-                    int west=OriginX-18000,east=OriginX+18000;
-                    return RidgeConvoy.Fits(deck,Hull.Heavy,west,y) && RidgeConvoy.Fits(deck,Hull.Heavy,east,y) &&
-                        RidgeConvoy.Clear(deck,Hull.Heavy,west,y,east,y) &&
-                        RidgeConvoy.Fits(deck,Hull.Worker,OriginX+sign*12000,y+2900) &&
-                        RidgeConvoy.Fits(deck,Hull.Heavy,OriginX+sign*RidgeMap.ApproachOffset,y-2100);
-                }
-                int step=RidgeMap.ReliefPitch/8;
-                int spanY=Enumerable.Range(0,(hi-lo)/step+1).Select(k=>seat==0?lo+127+k*step:hi-113-k*step)
-                    .First(y=>y>=lo && y<=hi && Fits(y));
-                foreach(int s in new[]{-1,1})
-                foreach(int edge in new[]{-LaneHalfWidth,LaneHalfWidth})
-                    Require(!board.RiverWet(OriginX+s*(RidgeMap.ThirdHalf+1),spanY+edge) &&
-                        board.RiverWet(OriginX+s*RidgeMap.ThirdHalf,spanY+edge) &&
-                        board.RiverWet(OriginX,spanY+edge) &&
-                        board.SupportsTravel(Hull.Worker,OriginX+s*Bank,spanY+edge,
-                            OriginX+s*(Bank+Clearance),spanY+edge),
-                        $"Unsupported upper approach {board.Code} at {spanY+edge} bank {s}");
-                // Survey the actual bank before adding a lookout or
-                // moving the gun clear. A valid deck need not have clear
-                // ground beyond its footings. Preserve the chosen alignment.
-                int Shore(int bank,Hull kind,int y,int clearance)
-                {
-                    int edge=RidgeBridgePermit.StandX(board,RidgeMap.NorthSite,bank,Hull.Worker);
-                    for(int i=0;i<=RidgeMap.BridgeHalfWidth;i+=RidgeMap.ReliefPitch/2)
                     {
-                        int x=edge+(bank==0?-1:1)*(clearance+i);
-                        if(d.OpenProjectStand(kind,x,y)) return x;
+                        var at=(X:anchor.X+(end==0 ? -1 : 1)*n*step,
+                            Y:anchor.Y+side*(board.FullHalfWidth(slot)+n*step));
+                        if(d.OpenForStage(id,at.X,at.Y)) return at;
                     }
-                    throw new InvalidOperationException($"No clear {kind} approach on {board.Code}, bank {bank} at {y}");
+                    throw new InvalidOperationException($"No open stand by {board.Code} crossing {slot}");
                 }
-                int crew=TerrainStand(d,board,seat,Hull.Worker,foot,spanY);
-                TerrainStand(quiet,board,seat,Hull.Worker,foot,spanY);
-                Require(!board.Clear(OriginX-18000,spanY,OriginX+18000,spanY),"upper daylight shortcut");
-                Order(d,seat,Maneuver.SiteBridge,crew,RidgeMap.NorthSite,spanY);
+                int crew=TerrainStand(d,board,seat,Hull.Worker,foot.X,foot.Y);
+                TerrainStand(quiet,board,seat,Hull.Worker,foot.X,foot.Y);
+                VerifyAnchorOrder(board,crew,slot,spanY,spanY);
+                CheckPermit(d,seat,RidgeBridgePermit.Place(board,crew,slot,spanY,spanY),true);
                 int cost=seat==0?120:150, ticks=seat==0?90:60;
                 Advance(d,ticks);Advance(quiet,ticks);
                 var v=ShelterPacket(d,seat);
                 Require(SeatPacket(quiet.View(1-seat)).SequenceEqual(SeatPacket(d.View(1-seat))) &&
-                    v.Layout.SpanY(RidgeMap.NorthSite)==spanY && v.Layout.Open(RidgeMap.NorthSite) && v.Stock==1000-cost,"shelf secrecy");
-                d.StageReach(crew,(OriginX+sign*12000,spanY+2900));
-                int tank=TerrainStand(d,board,seat,Hull.Heavy,OriginX+sign*18000,spanY);
-                var target=(X:OriginX-sign*18000,Y:spanY);
+                    v.Layout.SpanNearY(slot)==spanY && v.Layout.SpanFarY(slot)==spanY &&
+                    v.Layout.Open(slot) && v.Stock==1000-cost,"shelf secrecy");
+                d.StageReach(crew,Park(crew,seat));
+                int tank=TerrainStand(d,board,seat,Hull.Heavy,start.X,start.Y);
                 March(d,seat,tank,target);
                 bool used=false;
-                int budget=1800;
+                int budget=Rate*((Math.Abs(target.X-start.X)/Actor(d,seat,tank).Speed)+5);
                 while(budget-->0)
                 {
                     d.Step();var c=Actor(d,seat,tank);
-                    if(Math.Abs(c.X-OriginX)<10000)
+                    if(Math.Abs(c.X-cx)<gap)
                     {
-                        Require(Math.Abs(c.Y-spanY)<=3600,"heavy left deck");
+                        Require(Math.Abs(c.Y-spanY)<=v.Layout.LaneClearance(slot),"heavy left deck");
                         used=true;
                     }
                     if(At(c,target)) break;
                 }
-                Require(used && budget>0,"heavy failed northern crossing");
-                // A distant compass target must not disclose either construction
-                // or collapse. Only scouting changes the other seat's answer.
-                int remote=TerrainStand(d,board,1-seat,Hull.Heavy,OriginX-sign*18000,board.MainY+2000);
-                var faceDeck=new Directive(Maneuver.Face,remote,OriginX,spanY);
-                Require(!d.Apply(1-seat,faceDeck),"facing exposed an unseen deck");
-                int watch=spanY+WatchLane;
-                var scout=TerrainStand(d,board,1-seat,Hull.Scout,Shore(1-seat,Hull.Scout,watch,0),watch);
-                var seen=ShelterPacket(d,1-seat);
-                Require(seen.Layout.SpanY(RidgeMap.NorthSite)==spanY && seen.Passages[RidgeMap.NorthSite].Seen && seen.Passages[RidgeMap.NorthSite].Built,"unreported crossing");
-                Require(d.Apply(1-seat,faceDeck) && Actor(d,1-seat,remote).FaceY<0,"cannot face scouted deck");
-                // Leave the whole deck beyond the scout's live sight.
-                // The southern crossing can now be close enough to see it.
+                Require(used && budget>0,"heavy failed surveyed crossing");
+                d.StageReach(tank,Park(tank,1-seat));
                 var away=OpenStrip(board,1-seat,RidgeMap.ReliefPitch,Clearance,
-                    accept:(x,z)=>Math.Abs(z-spanY)>d.Config.Sight(Hull.Scout)+RidgeMap.BridgeHalfWidth &&
-                        d.OpenForStage(scout,x,z));
-                d.StageReach(scout,away);
-                int siege=TerrainStand(d,board,seat,Hull.Heavy,OriginX+sign*RidgeMap.ApproachOffset,spanY-2100);
-                // The T panel aims 1.2 m from the hull, here just inside the deck.
-                var across=new Directive(Maneuver.Face,siege,OriginX+sign*9800,spanY-2100);
+                    accept:(x,z)=>Math.Abs(z-spanY)>d.Config.Sight(Hull.Heavy)+board.FullHalfWidth(slot) &&
+                        d.OpenProjectStand(Hull.Heavy,x,z));
+                int remote=TerrainStand(d,board,1-seat,Hull.Heavy,away.X,away.Y);
+                var faceDeck=new Directive(Maneuver.Face,remote,cx,spanY);
+                Require(!d.Apply(1-seat,faceDeck),"facing exposed an unseen deck");
+                int scoutX=cx-sign*(gap+board.Scale.Wall(Hull.Scout)+1);
+                int scout=TerrainStand(d,board,1-seat,Hull.Scout,scoutX,spanY);
+                var seen=ShelterPacket(d,1-seat);
+                Require(seen.Layout.SpanY(slot)==spanY && seen.Passages[slot].Seen &&
+                    seen.Passages[slot].Built,"unreported crossing");
+                Require(d.Apply(1-seat,faceDeck) && Math.Sign(Actor(d,1-seat,remote).FaceY)==Math.Sign(spanY-away.Y),
+                    "cannot face scouted deck");
+                d.StageReach(scout,OpenStrip(board,1-seat,RidgeMap.ReliefPitch,Clearance,
+                    accept:(x,z)=>Math.Abs(z-spanY)>d.Config.Sight(Hull.Scout)+board.FullHalfWidth(slot) &&
+                        d.OpenForStage(scout,x,z)));
+                int siegeX=cx+sign*(gap+board.Scale.Wall(Hull.Heavy)+1);
+                int siege=TerrainStand(d,board,seat,Hull.Heavy,siegeX,spanY);
+                var across=new Directive(Maneuver.Face,siege,cx,spanY);
                 Require(d.Apply(seat,across),"cannot face onto commissioned deck");
-                Order(d,seat,Maneuver.Breach,siege,RidgeMap.NorthSite);
-                Until(d,3*d.Config.Period(Hull.Heavy)+d.Config.CollapseTicks,()=>!d.View(seat).Layout.Open(slot),
-                    "Demolition did not breach the northern span");
+                Order(d,seat,Maneuver.Breach,siege,slot);
+                Until(d,30*Rate,()=>!d.View(seat).Layout.Open(slot),"Demolition failed");
                 Require(ShelterPacket(d,1-seat).Layout.Open(slot),"Hidden collapse disclosed to the other side");
-                Require(!d.Apply(seat,new Directive(Maneuver.SiteBridge,crew,slot,board.MainY+13500)),
+                Require(!d.Apply(seat,RidgeBridgePermit.Place(board,crew,slot,spanY+1,spanY+1)),
                     "Relocated a breached crossing");
                 Require(Actor(d,seat,siege).State==Work.Idle && !d.Apply(seat,across) && d.Apply(1-seat,faceDeck),
                     "facing ignored a witnessed collapse or exposed it under fog");
-                int park=Shore(seat,Hull.Heavy,spanY,board.Scale.Gap(Hull.Worker,Hull.Heavy));
-                d.StageReach(siege,(park,spanY));
-                d.StageReach(crew,(foot,spanY));
-                Order(d,seat,Maneuver.Engineer,crew,RidgeMap.NorthSite);
+                d.StageReach(siege,Park(siege,seat));
+                d.StageReach(crew,foot);
+                Order(d,seat,Maneuver.Engineer,crew,slot);
                 Advance(d,ticks);
-                Require(ShelterPacket(d,seat).Layout.Open(RidgeMap.NorthSite) && d.View(seat).Stock==1000-2*cost &&
-                    d.View(seat).Layout.SpanY(RidgeMap.NorthSite)==spanY,"upper restoration");
-                Console.WriteLine($"PASS upper field bridge bank {seat}, {spanY} mm, unseen, heavy crossed, scouted, cut out of sight and restored at reserved footings");
+                Require(ShelterPacket(d,seat).Layout.Open(slot) && d.View(seat).Stock==1000-2*cost &&
+                    d.View(seat).Layout.SpanY(slot)==spanY,"field restoration");
+                Console.WriteLine($"PASS surveyed field crossing {slot}, seat {seat}, {spanY} mm, heavy, scouting, hidden loss and repair");
                 OpenGrove(seat,board);
                 FreeTurns(seat,board);
             }
@@ -172,7 +167,8 @@ namespace Crossing
             var scouted=ShelterPacket(d,1-seat).Layout;
             Require(scouted.Cleared(id) && scouted.SiteObstaclesClear(probe) &&
                 !unseen.SiteObstaclesClear(probe),"Scouting failed to refresh the observing seat alone");
-            d.StageReach(door,(OriginX+(seat==0?17000:-17000),board.MainY));
+            d.StageReach(door,OpenStrip(board,1-seat,RidgeMap.ReliefPitch,Clearance,
+                accept:(x,y)=>Math.Abs(x-g.X)>d.Config.Sight(Hull.Scout)+g.Depth && d.OpenForStage(door,x,y)));
             Require(ShelterPacket(d,1-seat).Layout.Cleared(id),"forgot lawful clearing");
             for(int tick=0;tick<700 && !At(Actor(d,seat,fighter),(g.X,b));tick++)d.Step();
             Require(At(Actor(d,seat,fighter),(g.X,b)),"failed to use cleared grove");
@@ -212,7 +208,7 @@ namespace Crossing
             var guns=new List<Contact>();
             Stack<(int X,int Y)>? Plan((int X,int Y) a,(int X,int Y) b)
             {
-                var view=new FrontierCampus.Survey(map,cfg,seat,1<<(1-seat),guns.ToArray());
+                var view=new FrontierCampus.Survey(map,cfg,1<<(1-seat),guns.ToArray());
                 return FrontierCampus.Plan(view,speed,a.X,a.Y,b.X,b.Y);
             }
             var baseline=map.Route(from.X,from.Y,to.X,to.Y);

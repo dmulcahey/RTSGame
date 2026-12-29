@@ -25,7 +25,7 @@ namespace Crossing
                 catalogue.PropertyType == typeof(ReadOnlySpan<RidgeDesign>), "Writable installed specialist catalogue");
             var stock = RidgeConfig.Standard;
             var fields = Enumerable.Range(0, RidgeConfig.Count).Select(RidgeConfig.Setting).ToArray();
-            Require(RidgeConfig.Version == 19 && fields.Length == 302 && fields.Count(f => f.Live) == 292 &&
+            Require(RidgeConfig.Version == 20 && fields.Length == 302 && fields.Count(f => f.Live) == 292 &&
                 fields.Count(f => f.Role.HasValue) == 144 && fields.Select(f => f.Key).Distinct().Count() == fields.Length &&
                 RidgeDesigns.All.Length == 17, "Unexpected Ridge specialist catalogue");
             Require(RidgeScope.Pack(-1, 0) < 0 && RidgeScope.Pack(fields.Length, 0) < 0 &&
@@ -36,7 +36,7 @@ namespace Crossing
             void Check(string key, int expected, Func<RidgeConfig, int> read,
                 RidgeStat stat = RidgeStat.None, Hull? role = null, Side? owner = null)
             {
-                if (expected == 0)
+                if (expected == 0 && stat!=RidgeStat.BuildingLimit)
                 {
                     Require(read(stock) == 0 && !fields.Any(f => f.Key == key), $"Phantom capability {key}");
                     return;
@@ -72,15 +72,20 @@ namespace Crossing
             {
                 var role = design.Kind;
                 var side = design.Side;
-                Require(RidgeDesigns.Get(role).Kind == role && stock.Sight(role) == 19000 &&
+                bool building=role is Hull.Hall or Hull.Clinic or Hull.Substation or Hull.Radiator or Hull.Workshop or Hull.Crane;
+                Require((design.Class==RidgeDesignClass.Building)==building && RidgeDesigns.Building(role)==building &&
+                    RidgeDesigns.Get(role).Kind == role && stock.Sight(role) == 19000 &&
                     stock.Speed(role, side == Side.Custodians ? Side.FarShore : Side.Custodians) == 0 &&
-                    scaled.Duration(role) == (design.Limit > 0 ? design.Ticks / 2 : 2 * design.Ticks),
+                    scaled.Duration(role) == (building ? design.Ticks / 2 : 2 * design.Ticks),
                     $"Specialist identity, speed ownership, sight or duration class for {role}");
                 Check(role + ".hp", design.Hits, c => c.Hits(role), RidgeStat.Health, role, side);
                 Check(role + ".alloy", design.Alloy, c => c.Price(role), RidgeStat.Alloy, role, side);
                 Check(role + ".rare", design.Rare, c => c.RareCost(role), RidgeStat.Rare, role, side);
                 Check(role + ".ticks", design.Ticks, c => c.Duration(role), RidgeStat.Duration, role, side);
-                Check(role + ".limit", design.Limit > 0 ? RidgeConfig.InitialSites : 0, c => c.BuildingLimit(role), RidgeStat.BuildingLimit, role, side);
+                if(building)
+                    Check(role + ".limit", 0, c => c.ConfiguredBuildingLimit(role), RidgeStat.BuildingLimit, role, side);
+                else Require(!fields.Any(f=>f.Key==role+".limit") && stock.BuildingLimit(role)==0,
+                    $"Unexpected building limit for mobile {role}");
                 Check(role + ".speedMm", design.Speed, c => c.Speed(role, side), RidgeStat.Speed, role, side);
                 Check(role + ".damage", design.Damage, c => c.Damage(role), RidgeStat.Damage, role, side);
                 Check(role + ".rangeMm", design.Range, c => c.Range(role), RidgeStat.Range, role, side);

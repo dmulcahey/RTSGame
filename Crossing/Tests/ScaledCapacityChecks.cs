@@ -19,7 +19,7 @@ namespace Crossing
         }
 
         // The strip is deliberate staging for focused reports. Use real
-        // clearances when filling the entire roster on both banks.
+        // clearances when filling the entire roster for both seats.
         private const int StripStart = 36000, StripPitch = 1950, StripRows = 11;
         private static int StripColumns(int count) => Math.Max(12,(count+StripRows-1)/StripRows);
 
@@ -45,19 +45,20 @@ namespace Crossing
         }
 
         // One hull per formation. Use staggered ranks as in StageWatchRoster.
-        // Keep both armies on their own banks and reject a blocked opening
-        // or sweep on either the authoritative or the issuing seat's map.
+        // The opposed marching control orders seat 0 right and seat 1 left.
+        // Search inward from the corresponding edge, including routes over
+        // the old axis. Only actual clearance can reject a lane.
         private (int X,int Y)[] StagedBank(int seat,Hull kind,int count,int travel)
         {
-            int sign=BankOf(seat)==0 ? -1 : 1;
+            int sign=seat==0 ? -1 : 1;
             int gap=Scale.Gap(kind,kind), half=gap/2;
             int rise=(int)Math.Ceiling(Math.Sqrt((long)gap*gap-(long)half*half));
-            int start=RidgeLayout.Bank+travel;
-            var crew=units.Where(u=>RidgeStats.Mobile(u.Kind) && u.Seat==seat).ToArray();
+            int start=layout.Margin-half;
+            var crew=units.Where(u=>RidgeStats.Mobile(u.Kind)).ToArray();
             var positions=new (int X,int Y)[count];
             int next=0, rank=0;
             for(int y=layout.Bottom; y>=layout.Top && next<count; y-=rise,++rank)
-            for(int dx=start+(rank%2)*half; dx<=layout.Margin && next<count; dx+=gap)
+            for(int dx=start-(rank%2)*half; dx>=travel-start && next<count; dx-=gap)
             {
                 int x=RidgeLayout.OriginX+sign*dx;
                 if(!RidgeConvoy.Fits(CurrentPassages,kind,x,y) ||
@@ -71,7 +72,7 @@ namespace Crossing
                 if(clear) positions[next++]=(x,y);
             }
             if(next!=count)
-                throw new InvalidOperationException($"Only {next}/{count} clear {kind} positions on bank {seat}.");
+                throw new InvalidOperationException($"Only {next}/{count} clear {kind} positions on seat {seat}.");
             return positions;
         }
 
@@ -97,20 +98,20 @@ namespace Crossing
             }
             var size=Scale.Site(kind);
             int gap=Scale.Gap(Hull.Worker,Hull.Worker);
-            int sign=BankOf(seat)==0 ? -1 : 1;
-            var crew=units.Where(u=>u.Seat==seat && RidgeStats.Mobile(u.Kind)).ToArray();
+            int sign=seat==0 ? -1 : 1;
+            var crew=units.Where(u=>RidgeStats.Mobile(u.Kind)).ToArray();
             // Distinct lots are a worker gap apart. Existing mobile crews
             // must remain clear when the physical obstacles are published.
             for(int y=layout.Bottom-size.HalfY; y>=layout.Top+size.HalfY && count>0; y-=2*size.HalfY+gap)
-            for(int dx=RidgeLayout.Bank+size.HalfX; dx<=layout.Margin-size.HalfX && count>0; dx+=2*size.HalfX+gap)
+            for(int dx=layout.Margin-size.HalfX; dx>=size.HalfX-layout.Margin && count>0; dx-=2*size.HalfX+gap)
             {
                 int x=RidgeLayout.OriginX+sign*dx;
-                var site=RidgeSiting.Site(layout,0,seat,kind,x,y,bank:BankOf(seat));
+                var site=RidgeSiting.Site(layout,0,seat,kind,x,y);
                 if(!CurrentPassages.Fits(site) || crew.Any(u=>RidgeConvoy.Blocks(site,u.Kind,u.X,u.Y))) continue;
                 RidgeAdd(seat,kind,(x,y));
                 --count;
             }
-            if(count!=0) throw new InvalidOperationException($"Missing {count} clear {kind} lots for bank {seat}.");
+            if(count!=0) throw new InvalidOperationException($"Missing {count} clear {kind} lots for seat {seat}.");
             RefreshBuildings();
         }
 
@@ -181,23 +182,23 @@ namespace Crossing
             var c = RidgeConfig.Standard;
             Require(c.Capacity == Capacity.InitialMobile && c.QueueLimit == Capacity.InitialMobile &&
                 c.SiteLimit == RidgeConfig.InitialSites &&
-                c.OuterLimit == Capacity.Outer && Capacity.Outer > 2 &&
+                c.OuterLimit == RidgeConfig.InitialFieldPermits && Capacity.Outer == RidgeMap.MaxPassages &&
                 c.BuildingLimit(Hull.Base) == RidgeConfig.InitialSites && c.BuildingLimit(Hull.Dock) == RidgeConfig.InitialSites &&
                 c.BuildingLimit(Hull.Tower) == RidgeConfig.InitialSites && c.BuildingLimit(Hull.Depot) == RidgeConfig.InitialSites &&
-                RidgeAdvance.SetupExclusions(c) == "", "Starting allowances changed");
+                RidgeAdvance.SetupExclusions(c,paired:true) == "", "Starting allowances changed");
             foreach (var design in RidgeDesigns.All)
-                if (design.Limit > 0)
+                if (design.Class==RidgeDesignClass.Building)
                     Require(c.BuildingLimit(design.Kind) == RidgeConfig.InitialSites, $"Starting allowance changed for {design.Kind}");
             Require(CapacityGame().Config.Equals(c),"Current match did not select the standard preset");
             var limited = CapacityRules(("outerLimit", 2), ("capacity", 51), ("queueLimit", 6),
                 ("siteLimit", 4), ("depotLimit", 1), ("Substation.limit", 1), ("Crane.limit", 1));
-            string disabled = RidgeAdvance.SetupExclusions(limited);
+            string disabled = RidgeAdvance.SetupExclusions(limited,paired:true);
             Require(disabled.Contains("Depot links") && disabled.Contains("Procession") && disabled.Contains("House mover") &&
                 limited.OuterLimit == 2 && limited.Capacity == 51 && limited.QueueLimit == 6 && limited.SiteLimit == 4,
                 "Intentional restrictions must be visible without granting prerequisites");
             var high = CapacityRules(("capacity", Capacity.Mobile), ("queueLimit", Capacity.Queue),
-                ("siteLimit", Capacity.Sites));
-            Require(high.Hash != c.Hash && high.SiteLimit == Capacity.Sites &&
+                ("siteLimit", Capacity.Sites), ("outerLimit", Capacity.Outer));
+            Require(high.Hash != c.Hash && high.SiteLimit == Capacity.Sites && high.OuterLimit == Capacity.Outer &&
                 CapacityGame(high, solo:false).Config.Equals(high), "Full preset did not reach host rules");
             // Check both storage envelopes independently. A narrower reader
             // must reject the first unsupported setting, even before spawning.
@@ -208,12 +209,24 @@ namespace Crossing
             int cap = GridField("capacity");
             for (int seats = Capacity.PairedSeats; seats <= Capacity.Participants; ++seats)
             {
-                int last = Capacity.MobilePerSeat(seats,Capacity.Default);
-                Require(Capacity.Admits(seats,c,Capacity.Default) && last >= c.Capacity &&
-                    last == Math.Min(Capacity.Walkers/seats,Capacity.Contacts/seats-Capacity.Sites) &&
-                    high.TrySet(cap,last,out var at) && Capacity.Admits(seats,at,Capacity.Default) &&
-                    (!high.TrySet(cap,last+1,out var over) || !Capacity.Admits(seats,over,Capacity.Default)),
-                    $"Unsupported default or wrong terminal roster allowance at {seats} seats");
+                int joint=Capacity.Contacts/seats, mobile=Capacity.Walkers/seats;
+                Require(Capacity.Admits(seats,c,Capacity.Default) &&
+                    Capacity.CombinedPerSeat(seats,Capacity.Default)==joint &&
+                    Capacity.MobilePerSeat(seats,Capacity.Default,0)==mobile,
+                    $"Unsupported default or wrong physical bound at {seats} seats");
+                // Check both sides of the point where sites consume a mobile
+                // slot. Test declared policy only, with no roster expansion.
+                foreach(int sites in new[]{1,c.SiteLimit,joint-mobile-1,joint-mobile,
+                    joint-mobile+1,high.SiteLimit}.Where(s=>s>0 && s<=high.SiteLimit).Distinct())
+                {
+                    int last=Capacity.MobilePerSeat(seats,Capacity.Default,sites);
+                    int expected=Math.Min(mobile,joint-sites);
+                    var policy=CapacityRules(("siteLimit",sites));
+                    Require(last==expected &&
+                        policy.TrySet(cap,last,out var at) && Capacity.Admits(seats,at,Capacity.Default) &&
+                        (!policy.TrySet(cap,last+1,out var over) || !Capacity.Admits(seats,over,Capacity.Default)),
+                        $"Wrong terminal roster allowance at {seats} seats with {sites} sites");
+                }
             }
             foreach (var config in new[] { c, limited, high })
             {
@@ -253,7 +266,7 @@ namespace Crossing
                     "First run, named copy or preservation of an explicit restricted default");
             }
             finally { local.Delete(true); }
-            Console.WriteLine($"PASS current settings · {c.Capacity} mobile slots, {c.SiteLimit} sites, host preset up to {high.Capacity}/{high.SiteLimit}, {Capacity.Outer} outer permits · configured limits preserved");
+            Console.WriteLine($"PASS current settings · {c.Capacity} mobile slots, {c.SiteLimit} sites, host preset up to {high.Capacity}/{high.SiteLimit}, {high.OuterLimit} field bridge permits · configured limits preserved");
         }
 
         private static void CapacityPaid()

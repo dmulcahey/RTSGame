@@ -23,45 +23,54 @@ namespace Crossing
             }
         }
 
-        // On 615 compact the second pair of occupied approaches runs
-        // into one working frontage. Each proposal fits alone. Together
-        // their actual oriented footprints and launch lanes overlap.
-        // This is a conflict at these proposals, not a ban on developing
-        // another port. PortRecovery separately exercises the paid rebuild.
+        // Both actors can bid for overlapping footprints. Losing the
+        // public crossings cuts one approach, independently of section.
         private static void SharedBerth(RidgeMap map)
         {
-            const int slot=1;
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map,
-                deployments:slot*(RidgeMap.StartsPerBank+1));
-            Scenario.Order(game,0,Ready);
-            Scenario.Order(game,1,Ready);
-            var piers=new ShoreSite[RidgeMap.Banks];
-            var works=new RidgeSite[RidgeMap.Banks];
-            int crossings=0;
-            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            Require(map.PublicMask!=0,map.Code+" missing public crossing control");
+            for(int draw=0;draw<map.PairedDrawCount;draw++)
             {
-                var view=game.View(seat);
-                var field=view.Layout;
-                int bank=view.BankOf(seat);
-                var (id,orders)=HomeSlip(view,map.Code+" shared frontage",1);
-                var unit=Actor(game,seat,id);
-                var face=orders[^1];
-                var offers=Enumerable.Range(0,RidgeMap.Banks).SelectMany(side=>
-                    Enumerable.Range(0,field.SurveyBasins).Select(i=>field.Pad(Candidate(side,i)))
-                        .Prepend((X:unit.X,Y:unit.Y))
-                        .SelectMany(q=>field.Coast.Beaches(side,q.X,q.Y,true)));
-                var p=piers[seat]=offers.First(site=>site.Service==face && DockAvailable(view,id,site));
-                works[seat]=RidgeSiting.Site(field,0,seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
-                if(bank==p.Region)continue;
-                var closed=field.WithGround(0,-1,0,field.ClearedMask);
-                Require(Duel.FieldRoute(unit.X,unit.Y,face.X,face.Y,closed,unit.Kind)==null &&
-                    Duel.FieldRoute(unit.X,unit.Y,face.X,face.Y,field,unit.Kind)!=null,
-                    map.Code+" public crossings no longer control the shared approach");
-                crossings++;
+                var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map,deployments:draw);
+                Scenario.Order(game,0,Ready);
+                Scenario.Order(game,1,Ready);
+                var views=new[]{game.View(0),game.View(1)};
+                var hands=new[]{Own(game,0,Hull.Worker),Own(game,1,Hull.Worker)};
+                var closed=views.Select(v=>v.Layout.WithPassages(0)).ToArray();
+                bool Reach(int seat,RidgeMap field,(int X,int Y) point)
+                {
+                    var hand=hands[seat];
+                    return Duel.FieldRoute(hand.X,hand.Y,point.X,point.Y,field,hand.Kind)!=null;
+                }
+                // Survey with each occupied worker as the reference. Try
+                // adjacent legal lips rather than relying on identical
+                // autonomous bids or prescribing the settlement ordering.
+                foreach(var p in views.SelectMany(v=>DockCandidates(v,hands[v.Seat])))
+                {
+                    if(!DockAvailable(views[0],hands[0].Id,p)) continue;
+                    var left=RidgeSiting.Site(views[0].Layout,0,0,Hull.Dock,p.X,p.Y,p.Heading);
+                    if(!DockStations(views[0].Layout,p,left).Contains(p.Service)) continue;
+                    foreach(var (dx,dy) in new[]{(1,0),(0,1),(-1,0),(0,-1)})
+                    {
+                        if(!map.Coast.TryDock(p.X+dx,p.Y+dy,out var q,heading:p.Heading) ||
+                            p.Region!=q.Region || !DockAvailable(views[1],hands[1].Id,q)) continue;
+                        var right=RidgeSiting.Site(views[1].Layout,0,1,Hull.Dock,q.X,q.Y,q.Heading);
+                        if(!right.Overlaps(left) || !DockStations(views[1].Layout,q,right).Contains(q.Service) ||
+                            !Reach(0,views[0].Layout,p.Service) || !Reach(1,views[1].Layout,q.Service) ||
+                            Reach(0,closed[0],p.Service)==Reach(1,closed[1],q.Service)) continue;
+                        CheckBerth(game,new[]{p,q},new[]{left,right});
+                        return;
+                    }
+                }
             }
-            Require(crossings==1 && piers[0].Region==piers[1].Region && works[0].Overlaps(works[1]),
+            throw new InvalidOperationException(map.Code+" missing competing occupied approaches with single crossing denial");
+        }
+
+        private static void CheckBerth(Duel game,ShoreSite[] piers,RidgeSite[] works)
+        {
+            var map=game.View(0).Layout;
+            Require(piers[0].Region==piers[1].Region && works[0].Overlaps(works[1]),
                 map.Code+" missed competing coastal foundations");
-            for(int seat=0;seat<RidgeMap.Banks;seat++)
+            for(int seat=0;seat<game.SeatCount;seat++)
             {
                 var chart=game.View(seat).Layout;
                 var original=chart.Structures.ToArray();
@@ -87,7 +96,7 @@ namespace Crossing
             var field=view.Layout;
             foreach(var p in DockCandidates(view,Own(d,seat,Hull.Worker)))
             {
-                var box=RidgeSiting.Site(field,0,seat,Hull.Dock,p.X,p.Y,p.Heading,view.BankOf(seat));
+                var box=RidgeSiting.Site(field,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
                 if(!field.Fits(box) || !DockStations(field,p,box).Contains(p.Service))continue;
                 if(RidgeFleet.Clear(field,seat,p.Berth.X,p.Berth.Y,p.Exit.X,p.Exit.Y))yield return p;
             }
@@ -95,13 +104,13 @@ namespace Crossing
 
         // Landing and shipyard normals differ. Resolve the exact ramp in
         // reverse from the proposed berth before committing a hull.
-        private static ShoreSite[] WarRamps(RidgeMap map,int bank)
+        private static ShoreSite[] WarRamps(RidgeMap map,int pad)
         {
-            var origin=map.Home(bank);
-            return map.Coast.Beaches(bank,origin.X,origin.Y,false)
+            var origin=map.Pad(pad);
+            return ChartBeaches(map.Coast,origin.X,origin.Y,false)
                 .Where(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out var lip) && lip.Landing==p.Landing &&
                     RidgeFleet.TryRamp(map,p.LandingBerth.X,p.LandingBerth.Y,out var back) &&
-                    back.Landing==p.Landing && back.Region==bank &&
+                    back.Landing==p.Landing && back.Region==p.Region &&
                     RidgeConvoy.Fits(map,Hull.Patrol,p.Landing.X,p.Landing.Y))
                 .ToArray();
         }
@@ -111,17 +120,17 @@ namespace Crossing
         {
             var map=d.View(rival).Layout;
             var cfg=d.View(rival).Config;
-            var west=Quays(d,0).ToArray();
-            var east=Quays(d,1).ToArray();
-            var guns=WarRamps(map,rival).Where(p=>
+            var firstQuays=Quays(d,0).ToArray();
+            var secondQuays=Quays(d,1).ToArray();
+            var guns=WarRamps(map,d.View(rival).HomePad).Where(p=>
                 RidgeConvoy.Fits(map,Hull.Heavy,p.Landing.X,p.Landing.Y) &&
                 CrossingGap(p.Landing,p.LandingBerth)<=cfg.Reach(Hull.Heavy) &&
                 map.FireLine(p.Landing.X,p.Landing.Y,p.LandingBerth.X,p.LandingBerth.Y)).ToArray();
             int sight=cfg.Sight(Hull.Cutter);
             // Fight in the same open reach. The two berths start out of
             // sight. No actor or waypoint is planted at a fixed map axis.
-            foreach(var a in west.OrderBy(p=>CrossingGap(p.Exit,(OriginX,map.Coast.ShelfTop))))
-            foreach(var b in east.OrderBy(q=>CrossingGap(q.Exit,a.Exit)))
+            foreach(var a in firstQuays)
+            foreach(var b in secondQuays.OrderBy(q=>CrossingGap(q.Exit,a.Exit)))
             {
                 var m=(X:(a.Exit.X+b.Exit.X)/2,Y:(a.Exit.Y+b.Exit.Y)/2);
                 if(CrossingGap(a.Berth,b.Berth)<=2*sight ||
@@ -139,7 +148,7 @@ namespace Crossing
                     return (new[]{a,b},m,gun);
                 }
             }
-            throw new InvalidOperationException($"{map.Code} missing contested channel piers={west.Length}/{east.Length} batteries={guns.Length}");
+            throw new InvalidOperationException($"{map.Code} missing contested channel piers={firstQuays.Length}/{secondQuays.Length} batteries={guns.Length}");
         }
 
         private static int Voyage(Duel game,int seat,int id,(int X,int Y) destination) =>
@@ -149,7 +158,7 @@ namespace Crossing
         private static int TestPier(Duel d,int seat,ShoreSite p,int hp=0)
         {
             var map=d.View(seat).Layout;
-            Require(RidgeSiting.FitsDock(map,RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading,d.View(seat).BankOf(seat))),
+            Require(RidgeSiting.FitsDock(map,RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading)),
                 $"Illegal test dock at {p.X}/{p.Y}");
             return d.FleetActor(seat,Hull.Dock,(p.X,p.Y),hp);
         }
@@ -234,7 +243,7 @@ namespace Crossing
             d.Step();
             Require(d.View(rival).Events.Any(e=>e.Tick==d.Tick && e.Source==gun && e.Target==first && e.Damage>0) &&
                 Actor(d,rival,gun).Rounds==defender.Rounds-1,"Shore gun did not answer");
-            Console.WriteLine($"PASS naval exchange bank={seat} paid cutters {first}/{second} volley={volley} " +
+            Console.WriteLine($"PASS naval exchange seat={seat} paid cutters {first}/{second} volley={volley} " +
                 $"fog, paid return service and shore hit at {d.Tick}");
         }
 
@@ -280,12 +289,12 @@ namespace Crossing
                 Require(job.Jobs.Single().Kind==Hull.Cutter && job.Id==(sight ? second : first),
                     $"AI chose dock {job.Id} while opposing ferry visible={sight}");
             }
-            Console.WriteLine($"PASS shipping bank={seat} choose free slip on sight, keep hidden control");
+            Console.WriteLine($"PASS shipping seat={seat} choose free slip on sight, keep hidden control");
         }
 
         // Start with one damaged pier, a collector over real geology and
         // an enemy cutter broadside. The opponent owns all economic orders
-        // on this bank from the first tick until the same load is banked.
+        // for this player from the first tick until the same load is banked.
         private static void PortRecovery(RidgeMap map,RidgeConfig cfg,int seat)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
@@ -293,13 +302,15 @@ namespace Crossing
             // Commit the unmodified opening first, then stage the incident.
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Port recovery readiness");
             var field=d.View(seat).Layout;
-            int bank=d.View(seat).BankOf(seat);
+            // Only fixture placement uses the host's occupied deposits.
+            // The controller receives its usual seat report.
+            var deposits=d.CheckpointTerrain;
             // A bar can move around a headland. Check a real active bed
             // and a complete broadside, preserving a second undenied slip.
             var quays=Quays(d,seat).ToArray();
             var pairs=from id in Enumerable.Range(field.DrySites,field.SiteTotal-field.DrySites)
-                where field.WetNode(id) && field.Active(cfg,id) && field.Site(id).Seat==bank
-                let bed=(field.Site(id).X,field.Site(id).Y)
+                where field.WetNode(id) && field.Active(cfg,id)
+                let bed=(deposits.Site(id).X,deposits.Site(id).Y)
                 from port in quays
                 let distance=CrossingGap(port.Exit,bed)
                 where distance>cfg.Sight(Hull.Cutter) &&
@@ -312,7 +323,7 @@ namespace Crossing
                 orderby distance
                 select (id,bed,port,gun);
             var opening=pairs.FirstOrDefault();
-            Require(opening.id>=field.DrySites,$"{map.Code} no clear shoal and covered berth on bank {bank}");
+            Require(opening.id>=field.DrySites,$"{map.Code} no clear shoal and covered berth on seat {seat}");
             var a=opening.port;
             var shoal=opening.bed;
             int pier=TestPier(d,seat,a,1);
@@ -353,7 +364,8 @@ namespace Crossing
                         if(plan!=null)
                         {
                             Require(plan.PaidAlloy==cfg.Price(Hull.Dock) &&
-                                map.Coast.TryDock(plan.PlannedX,plan.PlannedY,out slip,heading:plan.PlannedHeading) && slip.Region==bank &&
+                                map.Coast.TryDock(plan.PlannedX,plan.PlannedY,out slip,heading:plan.PlannedHeading) &&
+                                RidgeFleet.CanLaunch(v.Layout,slip,seat) &&
                                 (slip.X,slip.Y)!=(a.X,a.Y),"Bad replacement quote");
                             paid=d.Tick;
                         }
@@ -367,11 +379,11 @@ namespace Crossing
                 if(now.Cargo==cfg.SkimmerLoad && now.Crew.Credits==0) continue;
                 Require(ready>paid && paid>loss && At(now,slip.Berth) && now.Cargo==0 && now.Crew.Credits==1,
                     "Missing or duplicate recovery receipt at the commissioned replacement");
-                Console.WriteLine($"PASS port recovery bank={seat} lost={loss} paid={paid} online={ready} " +
+                Console.WriteLine($"PASS port recovery seat={seat} lost={loss} paid={paid} online={ready} " +
                     $"boat={boat} delivered={d.Tick}");
                 return;
             }
-            throw new InvalidOperationException($"Recovery stalled on bank {seat}, lost={loss}, paid={paid}, ready={ready}");
+            throw new InvalidOperationException($"Recovery stalled on seat {seat}, lost={loss}, paid={paid}, ready={ready}");
         }
 
         private static void CoverCargo(RidgeMap map,RidgeConfig cfg,int seat)
@@ -381,13 +393,14 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Convoy readiness");
             var field=d.View(seat).Layout;
-            int rival=1-seat,bank=d.View(seat).BankOf(seat);
+            int rival=1-seat;
+            var deposits=d.CheckpointTerrain;
             // Keep the measured spacings. Rotate the whole formation on a
             // real ore bed. The line must clear the installed pier and the
             // target must have a route back with cargo.
             var beds=Enumerable.Range(field.DrySites,field.SiteTotal-field.DrySites)
-                .Where(i=>field.WetNode(i) && field.Active(cfg,i) && field.Site(i).Seat==bank)
-                .Select(i=>(i,ore:field.Site(i))).ToArray();
+                .Where(i=>field.WetNode(i) && field.Active(cfg,i))
+                .Select(i=>(i,ore:deposits.Site(i))).ToArray();
             (int X,int Y) Position(int x,int y,int heading,int distance)
             {
                 ref readonly var v=ref RidgeHeading.At(heading);
@@ -406,7 +419,7 @@ namespace Crossing
             {
                 foreach(var (i,q,dock) in choice)
                 {
-                    var pier=RidgeSiting.Site(field,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading,bank);
+                    var pier=RidgeSiting.Site(field,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading);
                     var built=field.WithSites(field.Structures.Append(pier).ToArray(),field.Supports);
                     foreach(var yaw in Enumerable.Range(0,16).Select(n=>n*RidgeHeading.Turn/16)
                         .OrderByDescending(n=>CrossingGap(Position(q.X,q.Y,n,67000),dock.Exit)))
@@ -415,7 +428,7 @@ namespace Crossing
                         if(RidgeFleet.Clear(built,rival,q.X,q.Y,target.X,target.Y))return (i,dock,q,yaw);
                     }
                 }
-                throw new InvalidOperationException($"No clear broadside on {map.Code} bank {bank} beds={beds.Length} piers={quays.Length}");
+                throw new InvalidOperationException($"No clear broadside on {map.Code} seat {seat} beds={beds.Length} piers={quays.Length}");
             }
             var (node,p,shoal,heading)=Broadside();
             TestPier(d,seat,p);
@@ -448,7 +461,7 @@ namespace Crossing
             var paid=Actor(d,seat,boat);
             Require(paid.Crew.Lineage==inbound.Crew.Lineage && paid.Crew.Credits==1 && paid.Cargo==0,
                 "Missing convoy receipt");
-            Console.WriteLine($"PASS convoy bank={seat} loaded skimmer={boat} defended={shot} delivered={d.Tick}");
+            Console.WriteLine($"PASS convoy seat={seat} loaded skimmer={boat} defended={shot} delivered={d.Tick}");
         }
 
         private static void ContestedLanding(RidgeMap map,RidgeConfig cfg,int seat,Hull obstacle)
@@ -459,19 +472,21 @@ namespace Crossing
             // and PortRecovery exercise the missing-port policy separately.
             TestPier(d,seat,Quays(d,seat).First());
             var field=d.View(seat).Layout;
-            int bank=d.View(seat).BankOf(seat);
-            var ours=WarRamps(field,bank).OrderBy(t=>CrossingGap(t.Landing,(OriginX,field.Coast.ShelfTop)))
+            int pad=d.View(seat).HomePad;
+            bool BeyondHome(ShoreSite p)=>!field.InHomeland(pad,p.Landing.X,p.Landing.Y);
+            var ramps=WarRamps(field,pad);
+            var ours=ramps.OrderBy(BeyondHome).ThenBy(t=>CrossingGap(t.Landing,field.Pad(pad)))
                 .Where(t=>RidgeFleet.Clear(field,seat,t.LandingBerth.X,t.LandingBerth.Y,
                     t.At(t.Marine.FerryDistance+t.Marine.HalfLength).X,
                     t.At(t.Marine.FerryDistance+t.Marine.HalfLength).Y)).ToArray();
             int span=100*cfg.Speed(Hull.Ferry,d.View(seat).Own);
-            var theirs=WarRamps(field,1-bank);
+            var theirs=ramps.Where(BeyondHome);
             int sight=cfg.Sight(Hull.Ferry);
             // The heavy must command the ramp and be observable from the
             // water. A reverse slope can hide an otherwise fitting gun.
             int clear=field.Scale.Gap(Hull.Patrol,Hull.Heavy);
             (int X,int Y) Gun(ShoreSite p)=>p.At(-p.Step-clear-field.Scale.Wall(Hull.Heavy));
-            var pair=(from target in theirs.OrderBy(t=>CrossingGap(t.Landing,(OriginX,field.Coast.ShelfTop)))
+            var pair=(from target in theirs
                 let gun=Gun(target)
                 let ramp=target.LandingBerth
                 where RidgeConvoy.Fits(field,Hull.Worker,target.Landing.X,target.Landing.Y) &&
@@ -530,7 +545,7 @@ namespace Crossing
                     {
                         Require(before.Units.Any(c=>c.Id==rival) && boat.State==Work.Land &&
                             RidgeFleet.TryRamp(before.Layout,boat.TargetX,boat.TargetY,out var other) &&
-                            other.Region==1-bank,"Blind diversion or invalid alternate shore");
+                            BeyondHome(other) && other.Landing!=home.Landing,"Blind diversion or invalid alternate shore");
                         redirected=d.Tick;
                         // The issued route prices land and fixed works. A
                         // visible blocking hull can also force a turn at sea.
@@ -554,13 +569,13 @@ namespace Crossing
             var landed=end.Units.SingleOrDefault(c=>c.Id==patrol);
             var ferry=Actor(d,seat,ship);
             Require(RidgeFleet.TryRamp(end.Layout,ferry.X,ferry.Y,out var arrival) &&
-                arrival.Region==1-bank && redirected>0 && end.Evacuated==1 && landed!=null && landed.Crew.Lineage==id &&
+                BeyondHome(arrival) && arrival.Landing!=home.Landing && redirected>0 && end.Evacuated==1 && landed!=null && landed.Crew.Lineage==id &&
                 !At(landed,denied.Landing) && At(landed,arrival.Landing) && end.LostCrew==0,
-                $"Occupied sea approach {obstacle} stranded crew {patrol} on bank {seat} at {d.Tick} " +
+                $"Occupied sea approach {obstacle} stranded crew {patrol} on seat {seat} at {d.Tick} " +
                 $"diversion {redirected}, ferry {ferry.X}/{ferry.Y} to {ferry.TargetX}/{ferry.TargetY}, " +
                 $"ramp {end.Residents.FirstOrDefault(r=>r.Id==patrol).Ramp}, " +
                 $"blocked {ferry.BlockedExit}, lost {end.LostCrew}, landed {end.Evacuated}");
-            Console.WriteLine($"PASS denied berth bank={seat} obstacle={obstacle} redirected={redirected}, landed crew={id} at {d.Tick}");
+            Console.WriteLine($"PASS denied berth seat={seat} obstacle={obstacle} redirected={redirected}, landed crew={id} at {d.Tick}");
         }
     }
 }

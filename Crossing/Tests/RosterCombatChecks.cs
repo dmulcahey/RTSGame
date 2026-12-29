@@ -28,7 +28,7 @@ namespace Crossing
             foreach(int i in new[]{a,b})
             {
                 var p=people[i];
-                people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,
                     p.Neutral | (1<<(i==a ? b : a)),p.Sight,p.Control);
             }
             Participants=new RidgeRoster(people);
@@ -95,7 +95,7 @@ namespace Crossing
             {
                 var p=rows[i];
                 rows[i]=new RidgeParticipant(i,p.Team,i==owner ? faction : p.Faction,
-                    p.Controller,p.Bank,1<<(i==owner ? neutral : owner),p.Sight,p.Control);
+                    p.Controller,1<<(i==owner ? neutral : owner),p.Sight,p.Control);
             }
             return new RidgeRoster(rows);
         }
@@ -255,12 +255,12 @@ namespace Crossing
             for(int i=0;i<3;i++)
             {
                 var p=rows[i];
-                rows[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                rows[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,
                     neutral:i==0 ? (1<<1)|(1<<2) : 1<<0);
             }
             var neutral=rows[..2];
             var first=neutral[0];
-            neutral[0]=new RidgeParticipant(0,first.Team,first.Faction,first.Controller,first.Bank,neutral:1<<1);
+            neutral[0]=new RidgeParticipant(0,first.Team,first.Faction,first.Controller,neutral:1<<1);
             bool refused=false;
             try { _=new RidgeRoster(neutral); }
             catch(ArgumentException e) when(e.Message.Contains("hostile pair")) { refused=true; }
@@ -269,7 +269,7 @@ namespace Crossing
             // Reuse host-authorized sites. Only the relationships among the
             // first three seats change. The fourth seat's packet must not.
             var sites=Enumerable.Range(0,rows.Length).Select(i=>controls.Deployment![i]).ToArray();
-            var game=new Duel(RidgeDeployment.Restore(new RidgeRoster(rows),RidgeMap.Reference,controls.Config,sites));
+            var game=new Duel(RidgeDeployment.Restore(new RidgeRoster(rows),controls.Deployment!.Map,controls.Config,sites));
             Require(SeatPacket(game.View(3)).SequenceEqual(SeatPacket(controls.View(3))),
                 "A private truce altered another seat's opening packet");
             using var history=Scenario.Record(game,1,1,watch:true);
@@ -342,7 +342,7 @@ namespace Crossing
             // time the intervening worker belongs to another participant.
             var rows=MatchFixtures.People(3,teamSize:2);
             var p=rows[0];
-            rows[0]=new RidgeParticipant(p.Id,p.Team,Side.FarShore,p.Controller,p.Bank);
+            rows[0]=new RidgeParticipant(p.Id,p.Team,Side.FarShore,p.Controller);
             var game=MatchFixtures.Open(new RidgeRoster(rows));
             CommitRoster(game);
             const int half=3500;
@@ -409,7 +409,7 @@ namespace Crossing
             {
                 var p=people[seat];
                 int truce=seat==shooter ? 1<<neutral : seat==neutral ? 1<<shooter : 0;
-                people[seat]=new RidgeParticipant(seat,seat==ally ? shooter : p.Team,p.Faction,p.Controller,p.Bank,truce);
+                people[seat]=new RidgeParticipant(seat,seat==ally ? shooter : p.Team,p.Faction,p.Controller,truce);
             }
             var game=MatchFixtures.Open(new RidgeRoster(people));
             CommitRoster(game);

@@ -8,11 +8,54 @@ namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        // Wire millimetres. The fixed wake hands off to the relief grid at
+        // Wire millimetres. The southern inlet hands off to the relief grid at
         // this world Z. Each MainReach station is one occupied interval in
         // an X column. A meander can revisit one column several times.
         public const int DrainageStart=38000, MainReach=-1;
         public const int PondGroup=32;
+
+        // Each tidal arm ends at its own rock sill. A half-width of zero
+        // leaves dry ground at that end, even if the far basin is drowned.
+        // Units are signed survey mm, offset from OriginX at the shelf
+        // (north) and DrainageStart (south). Resolve once on the raw bed,
+        // before either terrain carving or construction touches the grid.
+        public int NorthOutletHalf=>ReliefSurface.NorthOutletHalf;
+        public int SouthOutletHalf=>ReliefSurface.SouthOutletHalf;
+        internal sealed partial class ReliefGrid
+        {
+            private const int SouthSillRadius=24000;
+            internal int NorthOutletHalf { get; private set; }
+            internal int SouthOutletHalf { get; private set; }
+
+            private void OutletSections(RidgeMap map,Func<int,int,int> uncut)
+            {
+                // Cross the local fault in several sections. A cap that
+                // spans the approach cannot be opened by one low sample.
+                int Section(int toe,int sign,int width,int inlet,int low,int high)
+                {
+                    int crest=int.MinValue,westSill=int.MinValue,eastSill=int.MinValue;
+                    for(int i=0;i<=4;i++)
+                    {
+                        int north=toe+sign*i*6*Pitch;
+                        int floor=uncut(0,north);
+                        int west=uncut(-width,north),east=uncut(width,north);
+                        int shoulder=(Math.Min(west,east)*2+Math.Max(west,east))/3;
+                        crest=Math.Max(crest,(floor*3+shoulder)/4);
+                        westSill=Math.Max(westSill,(west*3+floor)/4);
+                        eastSill=Math.Max(eastSill,(east*3+floor)/4);
+                    }
+                    // A projecting shoulder weathers from the lower flank.
+                    // Include the local relief in the load the current must
+                    // erode, without forcing an opening on a gentle slope.
+                    int load=crest+Math.Max(0,crest-Math.Min(westSill,eastSill));
+                    if(load>=inlet)return 0;
+                    int strength=Landform.Ramp(load,0,inlet);
+                    return Landform.Blend(high,low,strength)*Pitch;
+                }
+                NorthOutletHalf=Section(map.NorthEnd,-1,52000,14800,12,30);
+                SouthOutletHalf=Section(map.Station+DrainageStart,1,SouthSillRadius,ShelfRise,3,8);
+            }
+        }
         public readonly struct InletReach
         {
             public readonly int X,Low,High,Group;
@@ -523,7 +566,7 @@ namespace Crossing
                 int north=Station+DrainageStart+distance*section/10;
                 yielding+=Softness(OriginX+ReliefSurface.ValleyEast(north),SouthY-north);
             }
-            int supply=WildRange(742902,0,4000);
+            int supply=(yielding/9+2*WildRange(742902,0,4000))/3;
             int sediment=(yielding/9+2*WildRange(742903,0,4000))/3;
             int bends=3+WildIndex(742900,5);
             var knot=new int[bends+2];
@@ -672,12 +715,11 @@ namespace Crossing
                 // than running along the same clipped bank for every turn.
                 int over=Math.Max(0,widthHere-31800);
                 int shelf=Math.Min(widthHere,31800)+(int)(36500L*over/(36500+over));
-                // Flare towards the receiving estuary before the flood
-                // enters the tidal basin. The opposite end alone is fixed
-                // by the narrow crossing wake. Leave the half-pitch guard.
+                // Flare toward each receiving estuary. Behind a closed
+                // sill the potential bed stops short of the boundary.
                 int upper=distance-t;
-                int breadth=Ease(RidgeCoast.MouthHalf+pitch/4,Math.Max(shelf,10900),upper,WildRange(743819,58000,153000));
-                halfSpan[i]=Ease(ThirdHalf+pitch/4,breadth,t,44000);
+                int breadth=Ease(NorthOutletHalf==0 ? 0 : NorthOutletHalf+pitch/4,Math.Max(shelf,10900),upper,WildRange(743819,58000,153000));
+                halfSpan[i]=Ease(SouthOutletHalf==0 ? 0 : SouthOutletHalf+pitch/4,breadth,t,44000);
             }
             // Tidal water backed up behind the bedrock sill. Fit a drowned
             // valley to the lower flank of the last bend. The opposite wall
@@ -835,6 +877,8 @@ namespace Crossing
             // The wet sweep is bounded by the largest physical half
             // width used below. This is a short-lived survey allocation.
             const int lakeLimit=112000;
+            int soundReach=Landform.Blend(312000,491000,tidalEase);
+            int tidalRun=Landform.Blend(274000,455000,tidalEase);
             int leftEdge=OriginX,rightEdge=OriginX;
             foreach(var channel in races)
                 for(int row=channel.First;row<=channel.Last;row++)
@@ -845,8 +889,9 @@ namespace Crossing
                 }
             for(int i=0;i<line.Length;i++)
             {
-                leftEdge=Math.Min(leftEdge,line[i]-lakeLimit);
-                rightEdge=Math.Max(rightEdge,line[i]+lakeLimit);
+                int edge=distance-i*pitch<=tidalRun ? soundReach : lakeLimit;
+                leftEdge=Math.Min(leftEdge,line[i]-edge);
+                rightEdge=Math.Max(rightEdge,line[i]+edge);
             }
             int westEdge=OriginX-((OriginX-leftEdge+wearMargin+pitch)/pitch)*pitch;
             int columns=(rightEdge+wearMargin-westEdge)/pitch+2;
@@ -1022,9 +1067,141 @@ namespace Crossing
                 // Keep both physical handoffs coincident, including the
                 // last half-pitch guard at the surveyed mouth.
                 if(join>=42000)return combined;
+                if(north<s ? NorthOutletHalf==0 : SouthOutletHalf==0)
+                    return Math.Min(combined,join-ReliefCollar-2*pitch);
                 int throat=halfSpan[row]-Math.Abs(x-line[row]);
                 return Ease(Math.Clamp(throat,-wearMargin,wearMargin),combined,join,42000);
             }
+            // The potential bed is not a guarantee of water. Two tides can
+            // occupy the same drowned valley without cutting through its
+            // high divide. Compare the available incision with the original
+            // rock surface, then flood only from real openings. All lengths
+            // and elevations are survey millimetres.
+            void FloodCatchments()
+            {
+                int rows=line.Length;
+                var bed=ReliefSurface;
+                int deltaHead=Landform.Blend(16200,24800,tidalEase);
+                // Fan through the lower of the two coastal slopes. An
+                // oblique fault can run far along the coast before its
+                // hanging valley turns back into the interior.
+                var lowSide=new int[rows];
+                for(int j=0;j<rows;j++)
+                {
+                    int y=entry-j*pitch;
+                    long best=long.MaxValue;
+                    for(int d=-soundReach/2;d<=soundReach/2;d+=pitch*8)
+                    {
+                        int px=line[j]+d;
+                        long cut=bed.Sample(px,y)*2L+bed.Sample(px-24000,y)+bed.Sample(px+24000,y)+Math.Abs(d)/10;
+                        if(cut<best) {best=cut;lowSide[j]=d;}
+                    }
+                }
+                var trough=new int[rows];
+                for(int j=0;j<rows;j++)
+                {
+                    int n=0,s=0;
+                    for(int i=Math.Max(0,j-26);i<=Math.Min(rows-1,j+26);i++){s+=lowSide[i];n++;}
+                    trough[j]=s/n;
+                }
+                int discharge=Landform.Blend(4900,10800,supply);
+                int stop=ReliefCollar+2*pitch;
+                for(int col=0;col<columns;col++)
+                {
+                    int x=westEdge+col*pitch;
+                    for(int row=0;row<rows;row++)
+                    {
+                        int k=col*rows+row;
+                        int s=row*pitch,north=distance-s,join=Math.Min(s,north);
+                        int raw=Rough(x,row,scourField[k]);
+                        if(join<=42000){scourField[k]=raw;continue;}
+                        int lateral=Math.Abs(x-line[row]);
+                        if(raw<=0 && (north>=tidalRun || lateral>=soundReach))
+                        {
+                            scourField[k]=raw;
+                            continue;
+                        }
+                        int y=entry-s;
+                        // A broad sill blunts the whole current. Isolated
+                        // teeth in a drowned basin leave dry skerries.
+                        int sill=bed.Sample(x,y)-RidgeCoast.Water;
+                        int shoulder=(bed.Sample(x-6*pitch,y)+bed.Sample(x+6*pitch,y)+
+                            bed.Sample(x,y-6*pitch)+bed.Sample(x,y+6*pitch))/4-RidgeCoast.Water;
+                        int crest=(2*sill+shoulder)/3;
+                        int head=discharge+Math.Max(0,raw)/16;
+                        int incised=Math.Min(raw,(head-crest)*5);
+                        if(north<tidalRun && lateral<soundReach)
+                        {
+                            // Wind-driven water enters the low cuts of the
+                            // shelf. Leave hard headlands in place, even on
+                            // the former centre line. The fall in pressure
+                            // limits reach along both the trough and joints.
+                            int channel=Math.Abs(x-line[row]-trough[row]);
+                            int rake=Math.Max(channel,lateral-soundReach/4);
+                            int zone=Landform.Blend(NorthOutletHalf+14*pitch,soundReach*3/4,
+                                Landform.Ramp(north,0,tidalRun/2));
+                            int cost=Landform.Blend(0,deltaHead,Landform.Ramp(north,0,tidalRun))+
+                                Landform.Blend(0,deltaHead,Landform.Ramp(rake,0,zone));
+                            int drowned=(deltaHead-cost-crest)*5;
+                            incised=Math.Max(incised,drowned);
+                        }
+                        int inner=Math.Max(0,WatershedMargin-Math.Abs(x-OriginX)-stop);
+                        int gap=Math.Min(incised,inner);
+                        scourField[k]=Ease(raw,gap,join-42000,91000);
+                    }
+                }
+                var shore=new Queue<int>();
+                // A negative sample is dry, a positive one provisional.
+                // Flood the open inlets first. A separate, drowned cirque
+                // can hold a lake if it has a broad enough floor below its
+                // spill rim. Reject narrow isolated erosion scratches.
+                var reached=new bool[scourField.Length];
+                void Visit(int k)
+                {
+                    if(scourField[k]<=0 || reached[k])return;
+                    reached[k]=true;
+                    shore.Enqueue(k);
+                }
+                for(int col=0;col<columns;col++)
+                {
+                    if(SouthOutletHalf>0) Visit(col*rows);
+                    if(NorthOutletHalf>0) Visit((col+1)*rows-1);
+                }
+                void Flood(List<int>? basin)
+                {
+                    int depth=0,lowX=columns,highX=0,lowY=rows,highY=0;
+                    while(shore.Count>0)
+                    {
+                        int k=shore.Dequeue(),row=k%rows;
+                        if(basin!=null)
+                        {
+                            int x=k/rows;
+                            lowX=Math.Min(x,lowX);highX=Math.Max(x,highX);
+                            lowY=Math.Min(row,lowY);highY=Math.Max(row,highY);
+                            depth=Math.Max(depth,scourField[k]);
+                            basin.Add(k);
+                        }
+                        if(row!=0)Visit(k-1);
+                        if(row!=rows-1)Visit(k+1);
+                        if(k>=rows)Visit(k-rows);
+                        if(k<scourField.Length-rows)Visit(k+rows);
+                    }
+                    if(basin==null)return;
+                    if(depth<4*pitch || (highX-lowX)*pitch<28000 || (highY-lowY)*pitch<28000 ||
+                        (long)basin.Count*pitch*pitch<1600L*1000000)
+                        foreach(int k in basin)scourField[k]=-scourField[k];
+                    basin.Clear();
+                }
+                Flood(null);
+                var cirque=new List<int>();
+                for(int k=0;k<scourField.Length;k++)
+                {
+                    if(reached[k] || scourField[k]<=0)continue;
+                    Visit(k);
+                    Flood(cirque);
+                }
+            }
+            FloodCatchments();
             // Decompose the sweep into disjoint column runs. Interpolate
             // bank crossings along the run instead of rounding to cell sides.
             for(int col=0;col<columns;col++)
@@ -1033,7 +1210,7 @@ namespace Crossing
                 int first=0,lastGap=0;
                 for(int row=0;row<=line.Length;row++)
                 {
-                    int gap=row==line.Length ? -pitch : Rough(x,row,scourField[col*line.Length+row]);
+                    int gap=row==line.Length ? -pitch : scourField[col*line.Length+row];
                     int Cross() => pitch*(row-1)+(int)((long)pitch*lastGap/(lastGap-gap));
                     if(gap>0 && lastGap<=0)first=row==0 ? -pitch/4 : Cross();
                     if(gap<=0 && lastGap>0)
@@ -1285,6 +1462,8 @@ namespace Crossing
                     int shift=Math.Abs(SouthY-y-goal);
                     if(shift>211000 || y<SouthY-top+60000 || y>SouthY-bottom-60000) continue;
                     int outer=OuterBank(j,side);
+                    int col=(outer-westEdge)/pitch;
+                    if((uint)col>=columns || scourField[col*line.Length+j]<=0)continue;
                     int sill=ReliefSurface.Sample(outer+side*(halfSpan[j]+37000),y);
                     int cost=shift/2+3*sill-side*(outer-OriginX)/3;
                     // A collector owns its fan. Stagger opposite mouths
@@ -1494,7 +1673,8 @@ namespace Crossing
             // Former channels gather into wet districts around a few real
             // reaches. Rank the submerged bed (including the two ends),
             // favouring sheltered hollows over excavating a summit.
-            int districts=3+WildIndex(7100000,3);
+            // An entirely dry divide has no abandoned channels.
+            int districts=trunkEnd==0 ? 0 : 3+WildIndex(7100000,3);
             int poolGroup=PondGroup;
             int poolOrigin=Column(OriginX);
             var poolEdges=new (int Stamp,int Low,int High)[occupied.Length];
@@ -1789,7 +1969,7 @@ namespace Crossing
         private RiverEdge[]? river;
         private RiverEdge[] RiverSections()
         {
-            const float half=ThirdHalf*.001f;
+            float half=SouthOutletHalf*.001f;
             const int guard=ReliefPitch/2;
             var result=new RiverEdge[2*((LastReach-WakeEnd)/RiverPitch+1)];
             float phase=WildRange(3300,0,6200)*.001f;
@@ -1809,9 +1989,10 @@ namespace Crossing
                 float flare=turn*(1.2f+.6f*MathF.Sin(.22f*n-phase));
                 float curve=.072f*n+phase+.55f*MathF.Sin(.053f*n);
                 float stream=(1-turn)*(4.8f*MathF.Sin(curve)+.34f*MathF.Cos(.21f*n))+sign*turn*1.52f;
+                stream=Math.Clamp(stream,.75f-half,half-.75f);
                 float width=Math.Min(half-.48f-Math.Abs(stream),
                     5.85f+1.08f*MathF.Sin(1.68f*curve-.42f)+.49f*MathF.Cos(.267f*n));
-                // Widen the wake into the ten-metre half span of the first cut.
+                // Match the independent southern arm at its handoff.
                 float join=Ease((z-WakeEnd)/(float)TransitionLength);
                 bend*=1-join;
                 flare*=1-join;
@@ -1832,7 +2013,7 @@ namespace Crossing
 
         public RiverEdge RiverAt(int side,float z)
         {
-            if(z<=WakeEnd || z>=LastReach) return default;
+            if(z<=WakeEnd || z>=LastReach || SouthOutletHalf==0) return default;
             var rows=Volatile.Read(ref Survey.river) ?? PublishGeometry(ref Survey.river,Survey.RiverSections());
             float row=(z-WakeEnd)/RiverPitch;
             int i=(int)row;
@@ -1850,14 +2031,14 @@ namespace Crossing
             if(TributaryWet(x,y)) return true;
             if(SurveyedDrainage(y)) return false;
             long offset=(long)x-OriginX;
-            if(y<ShelfTop || y>Bottom || Math.Abs(offset)>=ReliefShoe) return false;
+            if(y<ShelfTop || y>Bottom || SouthOutletHalf==0 || Math.Abs(offset)>=ReliefShoe) return false;
             float z=(MainY-y)*.001f;
             var west=RiverAt(-1,z);
             var east=RiverAt(1,z);
-            float low=-ThirdHalf+west.Blend*(west.Wet*1000+ThirdHalf);
-            float high=ThirdHalf+east.Blend*(east.Wet*1000-ThirdHalf);
-            if(TributaryWet(OriginX-ThirdHalf,y)) low=-ThirdHalf;
-            if(TributaryWet(OriginX+ThirdHalf,y)) high=ThirdHalf;
+            float low=-SouthOutletHalf+west.Blend*(west.Wet*1000+SouthOutletHalf);
+            float high=SouthOutletHalf+east.Blend*(east.Wet*1000-SouthOutletHalf);
+            if(TributaryWet(OriginX-SouthOutletHalf,y)) low=-SouthOutletHalf;
+            if(TributaryWet(OriginX+SouthOutletHalf,y)) high=SouthOutletHalf;
             return offset>=low && offset<=high;
         }
     }

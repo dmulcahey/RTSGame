@@ -28,7 +28,7 @@ namespace Crossing
                 GuardSight(seat);
                 ServiceAgain(seat);
             }
-            Console.WriteLine("PASS both banks: one blocked replacement and new rally, guard sight loss, interrupted service and fresh damage");
+            Console.WriteLine("PASS both seats: one blocked replacement and new rally, guard sight loss, interrupted service and fresh damage");
         }
 
         private static void BlockReplacement(int seat)
@@ -93,8 +93,9 @@ namespace Crossing
             Order(d,1-seat,Maneuver.Stance,rival.Id,(int)FirePolicy.Hold);
             var v=d.View(seat);
             int gap=v.Layout.Scale.Gap(g.Kind,rival.Kind);
-            var post=OpenStrip(v.Layout,v.BankOf(seat),gap,gap,accept:(x,y)=>
+            var post=OpenStrip(v.Layout,gap,gap,anchor:(g.X,g.Y),accept:(x,y)=>
                 d.OpenForStage(g.Id,x,y) && d.OpenForStage(rival.Id,x+gap,y) &&
+                Battlefield.Length(x-rival.X,y-rival.Y)>RidgeTactics.MaximumSight(v.Config,v.Config.Sight(g.Kind)) &&
                 v.Layout.FireLine(x,y,x+gap,y));
             d.SetObserverFixture(g.Id,post);
             d.SetObserverFixture(rival.Id,(post.X+gap,post.Y));

@@ -85,7 +85,7 @@ float RidgeYardGrain(float2 p)
 // return from either end sweeps round the nearest corner to the side
 // muster. Short unconnected fronts never grow a lane towards a deposit.
 // Channels: compressed bed, broken stone, worn runs, disturbed ground.
-float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float drift,float grit,float fill)
+float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float apronReach,float drift,float grit,float fill)
 {
     float span=bay.x, pitch=bay.y, stop=bay.z;
     float2 q=abs(local);
@@ -116,6 +116,23 @@ float4 RidgeLoadingBed(float2 local,float2 halfSize,float4 bay,float drift,float
     float stone=drive*(1-mark)*(.37+.34*grit);
     float bed=max(drive*(.43+.12*drift+.16*mark),.47*wing);
     float fringe=max(drive,.75*wing);
+
+    // ApronReach spans the first muster rank and a delivery half-width.
+    // Keep a scuffed crescent on each flank of a reported structure.
+    // Break its edges in world space, avoiding a mirrored perimeter and
+    // leaving live turf between the worn arc and the foundation.
+    float rankM=max(stop,apronReach-span);
+    float bendIn=1-smoothstep(.19,1.36,q.y/max(.1,pitch));
+    float sweep=beyond.x-rankM+pitch*(.24*drift+.11*grit+.34*(1-bendIn));
+    float arc=length(float2(sweep,max(0,q.y-pitch*(1.23+.24*drift))));
+    float shoulderWidth=stop*(.87+.29*fill+.19*drift)+.39*pitch;
+    float scuff=(1-smoothstep(.31*shoulderWidth,shoulderWidth+.45,arc))*smoothstep(0,stop,beyond.x);
+    float pressEdge=1-smoothstep(.07,.32,abs(abs(sweep)-.24*pitch));
+    float pressed=scuff*saturate(.62+.71*grit+.29*drift);
+    bed=max(bed,scuff*(.51+.23*fill+.22*grit));
+    chip=max(chip,scuff*(1-pressed)*(.55+.38*drift));
+    tread=max(tread,pressed*(.18+.49*pressEdge));
+    fringe=max(fringe,scuff);
 
     UNITY_BRANCH if (linked)
     {
@@ -201,7 +218,7 @@ void RidgeCutOne(float3 world, int slot, uint width, inout RidgeFoundation hit)
         float drift=RidgeYardGrain(world.xz*.31)-.5;
         float grit=RidgeYardGrain(world.zx*1.32)-.5;
         float fill=saturate((size.z-world.y)*2.8);
-        float4 transfer=RidgeLoadingBed(local,size.xy,bay,drift,grit,fill);
+        float4 transfer=RidgeLoadingBed(local,size.xy,bay,abs(size.w),drift,grit,fill);
         // Only the wall joint stays continuous. Ballast breaks through
         // along the filled side, with tufts returning between low stones.
         float toe=bay.z*(.63+.36*fill+.57*drift+.29*grit);

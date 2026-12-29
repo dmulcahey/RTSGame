@@ -101,8 +101,8 @@ namespace Crossing
             RidgeMap map,int owner,int yawOffset,bool approach)
         {
             var sea=map.Coast;
-            var home=map.Home(owner);
-            var banks=sea.Beaches(owner,home.X,home.Y,dock:true);
+            var home=FleetOrigin(map,owner);
+            var banks=ChartBeaches(sea,home.X,home.Y,dock:true);
             // Five metres alongshore from the firing witness is outside
             // both fitted reaches. Try the witness line first, then sample
             // toward the water on the survey pitch for a clear approach.
@@ -112,7 +112,7 @@ namespace Crossing
             {
                 int bearing=(p.Heading+yawOffset)%RidgeHeading.Turn;
                 if(yawOffset!=0 && bearing%RidgeHeading.QuarterTurn==0) continue;
-                if(!sea.TryDock(p.X,p.Y,out var s,heading:bearing) || s.Region!=owner ||
+                if(!sea.TryDock(p.X,p.Y,out var s,heading:bearing) || s.Region!=p.Region ||
                     !map.Fits(RidgeSiting.Site(map,0,owner,Hull.Dock,s.X,s.Y,s.Heading)) ||
                     !RidgeFleet.CanLaunch(map,s,owner)) continue;
                 var stand=s.At(-row,-16500);
@@ -134,6 +134,7 @@ namespace Crossing
                     if(!sea.Wet(lip.X,lip.Y)) continue;
                 }
                 if(approach) return (s,start,default);
+                if(owner==1 && RidgeConvoy.Fits(map,Hull.Worker,s.Service.X,s.Service.Y)) continue;
                 // Construction can finish beside an apron with a blocked
                 // central station. Use a real face clear of the staged gun.
                 var lot=RidgeSiting.Site(map,0,owner,Hull.Dock,s.X,s.Y,s.Heading);
@@ -144,10 +145,10 @@ namespace Crossing
                         !Duel.BlocksFoundation(lot,faction,Hull.Worker,q.X,q.Y,0) &&
                         Battlefield.Length(start.X-q.X,start.Y-q.Y)>=gap) return (s,start,q);
             }
-            throw new InvalidOperationException($"No legal Dock contact on bank {owner}/{yawOffset}, approach {approach}");
+            throw new InvalidOperationException($"No legal Dock contact for seat {owner}/{yawOffset}, approach {approach}");
         }
 
-        // Survey zero has exposed low apron plates on the Custodian bank.
+        // Survey zero has exposed low apron plates for the two staged owners.
         // Deliberately staged positions. The stock Guard, its attack order,
         // movement, target visibility, cooldown and flight use the real host.
         private static Duel DockTrial(RidgeConfig rules)=>ScaleBattle(rules,map:RidgeMap.Generate(0));

@@ -1,5 +1,4 @@
 #nullable enable
-using System;
 using UnityEngine;
 using static Crossing.FieldHud;
 
@@ -32,20 +31,20 @@ namespace Crossing
                 hud.Button(new Rect(x + i * 137, y + 241, 129, 36), Passages[i],
                     () => Send(new Order(Command.North, option)), active: i == (int)drill.North);
             }
-            void Adjust(int offset, string title, string value, Command type, int current, int step, int min, int max)
+            void Adjust(int offset, DrillSetting setting)
             {
-                hud.Text(new Rect(x, y + offset, 160, 34), title, 17, White);
+                int current = setting.Value(drill.Rules);
+                hud.Text(new Rect(x, y + offset, 160, 34), setting.Label, 17, White);
                 hud.Button(new Rect(x + 178, y + offset, 46, 34), "−",
-                    () => Send(new Order(type, Math.Max(min, current - step))), enabled: current > min);
-                hud.Text(new Rect(x + 224, y + offset, 132, 34), value, 16, Mint, true, Mid);
+                    () => Send(setting.Adjust(current, false)), enabled: current > setting.Min);
+                hud.Text(new Rect(x + 224, y + offset, 132, 34), setting.Format(current), 16, Mint, true, Mid);
                 hud.Button(new Rect(x + 356, y + offset, 46, 34), "+",
-                    () => Send(new Order(type, Math.Min(max, current + step))), enabled: current < max);
+                    () => Send(setting.Adjust(current, true)), enabled: current < setting.Max);
             }
-            Rules rules = drill.Rules;
-            Adjust(292, "Formation spacing", $"{rules.spacing * .001f:0.0} m", Command.Spacing, rules.spacing, 100, 1600, 2600);
-            Adjust(333, "March speed", $"{rules.speed * .001f:0.0} m/s", Command.Speed, rules.speed, 500, 1000, 12000);
-            Adjust(374, "Max health", $"{rules.integrity} HP", Command.Integrity, rules.integrity, 10, 20, 1000);
-            Adjust(415, "Peak impact", $"{rules.impact}%", Command.Impact, rules.impact, 10, 0, 100);
+            Adjust(292, DrillSetting.Spacing);
+            Adjust(333, DrillSetting.Speed);
+            Adjust(374, DrillSetting.Integrity);
+            Adjust(415, DrillSetting.Impact);
             hud.Label(x, y + 463, "SESSION   /   SWITCHING HOST RESTARTS", Quiet, 410);
             hud.Button(new Rect(x, y + 490, 195, 38), "Offline", () => Session(false), active: server == null);
             hud.Button(new Rect(x + 206, y + 490, 196, 38), "Local dedicated", () => Session(true), active: server != null);

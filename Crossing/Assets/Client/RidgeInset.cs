@@ -13,6 +13,7 @@ namespace Crossing
         // the current seat packet. Never paint a private choice into the cache.
         private readonly InsetMarks insetMarks=new();
         private readonly MarkerLayout insetNotes=new();
+        private readonly HashSet<((int X,int Y) Outer,(int X,int Y) Inner)> fixedWorksLanes=new();
         private Texture2D? insetLand;
         private InsetLandKey insetKey;
         private bool insetLarge;
@@ -547,6 +548,9 @@ namespace Crossing
 
         // A prospect is a public search tile, never a deposit or a hit target.
         // Discard it on discovery, including a dated or depleted reading.
+        internal static bool InsetDeposit(DuelView view,int id,out (int Seat,int Type,int X,int Y) site) =>
+            RidgeSelection.KnownPosition(view,id,out site) && view.Remaining[id]!=0;
+
         internal static bool InsetProspect(DuelView view,int id,Rect box,out Vector2 point)
         {
             point=default;
@@ -844,9 +848,9 @@ namespace Crossing
             // seat mask and keep the existing field click target intact.
             foreach(ref readonly var deck in map.TidalSpans)
             {
-                // The public crossing is drawn once from this seat's report,
-                // including both surviving ends after an observed breach.
-                if (map.UpstreamSection(deck)) continue;
+                // Slot-backed steel is drawn only from this seat's report,
+                // including surviving ends. Permanent spurs remain public.
+                if (map.DeckSection(deck)>=0) continue;
                 var from=InsetPoint(map,box,deck.X,deck.Y);
                 var to=InsetPoint(map,box,deck.TX,deck.TY);
                 float across=deck.X==deck.TX ? box.width/(2*map.Margin) : box.height/(map.Bottom-map.Top);
@@ -880,8 +884,8 @@ namespace Crossing
                 if(!span.Built && !pending && (!planning || PlannedEngineer(i)==0)) continue;
                 var (west,east)=ReportedSpan(v,i);
                 var from=InsetPoint(map,box,map.BridgeAnchor(i,0).X,west);
-                var to=InsetPoint(map,box,map.BridgeAnchor(i,1).X,map.FreePlacement ? east : west);
-                float thickness=Mathf.Max(2,box.height*2*span.ReportedClearance(v)/(map.Bottom-map.Top));
+                var to=InsetPoint(map,box,map.BridgeAnchor(i,1).X,east);
+                float thickness=Mathf.Max(2,box.height*2*span.ReportedClearance(v,i)/(map.Bottom-map.Top));
                 insetNotes.Add(Rect.MinMaxRect(from.x,Mathf.Min(from.y,to.y)-thickness,
                     to.x,Mathf.Max(from.y,to.y)+thickness));
                 var ink=span.Warning>0 ? Amber : span.Seen ? White : Quiet;
@@ -890,7 +894,7 @@ namespace Crossing
                 {
                     // Keep the surveyed gap, enlarged only when too small
                     // to read at chart scale. Leave both ends visible.
-                    float gap=(float)RidgeMap.GapHalf(i)/map.SpanHalfLength(i);
+                    float gap=2f*map.GapHalf(i)/(map.BridgeAnchor(i,1).X-map.BridgeAnchor(i,0).X);
                     float length=(to-from).magnitude;
                     float stub=.5f*(1-Mathf.Max(gap,Mathf.Min(.5f,thickness/Mathf.Max(1,length))));
                     Line(from,Vector2.Lerp(from,to,stub),ink,thickness);
@@ -901,10 +905,12 @@ namespace Crossing
             // icon comes exclusively from this seat's current report.
             if(!map.FreePlacement)
             {
-                for (int side=0;side<RidgeMap.Banks;side++)
+                fixedWorksLanes.Clear();
+                foreach(int pad in map.Homelands)
                 {
-                    var outer = map.Campus(side,0);
-                    var inner = map.Campus(side,1);
+                    if(!map.TryCampusForHome(pad,0,out var outer) ||
+                        !map.TryCampusForHome(pad,1,out var inner) ||
+                        !fixedWorksLanes.Add((outer,inner))) continue;
                     Vector2 a = InsetPoint(map,box,outer.X,outer.Y);
                     Vector2 b = InsetPoint(map,box,inner.X,inner.Y);
                     insetNotes.Add(Center(a,14));
@@ -919,7 +925,7 @@ namespace Crossing
                 var report=v.WorksFor(side);
                 if(report.Phase!=SitePhase.None)
                 {
-                    var work=report.Point(map,v.BankOf(side));
+                    var work=report.Point(map,side);
                     var pos=InsetPoint(map,box,work.X,work.Y);
                     insetNotes.Add(Center(pos,10));
                     InsetTeam(pos,!v.Hostile(side),large?9:6,ReportTint(v,side));
@@ -928,8 +934,7 @@ namespace Crossing
             }
             for (int i=0;i<map.SiteTotal;i++)
             {
-                if (!v.KnownSeam(i) || v.Remaining[i]==0) continue;
-                var site = map.Site(i);
+                if(!InsetDeposit(v,i,out var site)) continue;
                 var at = InsetPoint(map,box,site.X,site.Y);
                 insetNotes.Add(Center(at,10));
                 Color tint = IsRare(site.Type) ? Amber : White;

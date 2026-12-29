@@ -283,7 +283,7 @@ namespace Crossing
                     foreach(int i in new[]{0,2})
                     {
                         var p=people[i];
-                        people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                        people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,
                             neutral:1<<(2-i),sight:p.Sight);
                     }
                     var game=MatchFixtures.Open(new RidgeRoster(people));

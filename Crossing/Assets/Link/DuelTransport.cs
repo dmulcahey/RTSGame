@@ -15,6 +15,7 @@ namespace Crossing
         // offers for the former fixed-size header before assigning a seat.
         internal const byte Report = 5, OrderFailure = 6, Gzip = 7, Changes = 9;
         internal const int CommandBytes = sizeof(int) + sizeof(long) + DuelWire.OrderBytes;
+        private const int OutcomeBytes = sizeof(long) + 7*sizeof(int) + 2*sizeof(byte);
         // This fixed-width identity is public. It excludes presentation fits
         // and is sent once at admission, never with individual frames.
         private static readonly byte[] Physical = System.Text.Encoding.ASCII.GetBytes(RidgeScale.Default.PhysicalRevision);
@@ -584,6 +585,11 @@ namespace Crossing
                         actor.SeenAfter = r.ReadInt64();
                         ValidateSighting(view,actor);
                     }
+                // Only a full decoded envelope has an exact end. Check it
+                // before allocating the declared outcome table. Raw socket
+                // reports can be followed immediately by the next packet.
+                if(bounded && checked((long)count*OutcomeBytes)!=r.BaseStream.Length-r.BaseStream.Position)
+                    throw new InvalidDataException("Outcome length differs from the report.");
                 outcomes = count == 0 ? Array.Empty<(long, RidgeOrderResult)>() :
                     new (long, RidgeOrderResult)[count];
                 for (int i = 0; i < count; ++i)

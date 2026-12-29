@@ -217,7 +217,8 @@ All artifacts are private. Exports require new files. Each regression gets a new
                             break;
                         }
                         int seed = a.Number("seed", ScenarioRules.DefaultSeed);
-                        int starts = a.Number("starts", 0, RidgeMap.PairedDrawCount - 1);
+                        // Duel validates the draw against the actual generated survey in both recording paths.
+                        int starts = a.Number("starts", 0);
                         int ticks = a.Number("ticks", 300, 1_000_000);
                         string? units = a.Flag("stage-unit"), input = a.Flag("rules");
                         bool solo = a.Number("solo", 0, 1) == 1;

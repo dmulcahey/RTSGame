@@ -91,12 +91,12 @@ namespace Crossing
     public readonly struct RidgeWatchLedger
     {
         public readonly Side Own;
-        public readonly int Seat, Bank, HomePad, Stock, Rare, AlloyFraction, RareFraction;
+        public readonly int Seat, HomePad, Stock, Rare, AlloyFraction, RareFraction;
         public readonly int Deployed, Workers, Seen, HomeX, HomeY;
         public readonly bool HasHome;
         internal RidgeWatchLedger(DuelView view,int seat,WatchTally.Row counts,RidgeSeatStock wallet)
         {
-            Seat=seat; Bank=view.BankOf(seat); Own=view.FactionOf(seat); HomePad=view.HomeFor(seat);
+            Seat=seat; Own=view.FactionOf(seat); HomePad=view.HomeFor(seat);
             Stock=wallet.Stock; Rare=wallet.Rare;
             AlloyFraction=wallet.AlloyFraction; RareFraction=wallet.RareFraction;
             (Deployed,Workers,Seen)=counts.Total;

@@ -41,16 +41,14 @@ namespace Crossing
 
         private static (int X,int Y) ServiceBay(DuelView v)
         {
-            int sign=v.Seat==0 ? -1 : 1;
             var map=v.Layout;
-            for (int x=Bank+25000;x<map.Margin-25000;x+=10000)
+            for(int px=OriginX-map.Margin+25000;px<OriginX+map.Margin-25000;px+=10000)
             for (int y=map.Top+25000;y<map.Bottom-25000;y+=10000)
             {
-                int px=OriginX+sign*x;
                 if (v.Units.Any(c=>Math.Abs(c.X-px)<25000 && Math.Abs(c.Y-y)<25000) ||
                     !RidgeConvoy.Fits(map,Hull.Cradle,px,y) ||
                     !map.Fits(new RidgeSite(0,v.Seat,Hull.Workshop,px,y)) ||
-                    !map.Clear(px-sign*16000,y,px,y)) continue;
+                    !map.Clear(px-16000,y,px+16000,y)) continue;
                 return (px,y);
             }
             throw new InvalidOperationException("No clear service bay");
@@ -120,7 +118,7 @@ namespace Crossing
                 var displaced=Actor(d,1-seat,other);
                 Require((displaced.X,displaced.Y)!=door,"Bailiff did not move the blocking machine");
             }
-            Console.WriteLine("PASS staged observed exit blocker and physical Bailiff response on both banks");
+            Console.WriteLine("PASS staged observed exit blocker and physical Bailiff response for both seats");
         }
 
         // Staged casualties and service equipment. Think has to select the
@@ -146,19 +144,34 @@ namespace Crossing
                 var provider=Actor(d,seat,rig);
                 Require(provider.Detail.Mode==action && provider.Detail.Target==patient &&
                     Actor(d,seat,patient).State==Work.Idle,
-                    $"Bank {seat} interrupted {kind} {provider.Detail.Mode} {Actor(d,seat,patient).State}");
+                    $"Seat {seat} interrupted {kind} {provider.Detail.Mode} {Actor(d,seat,patient).State}");
                 Advance(d,cfg.RepairTicks+1);
-                Require(Actor(d,seat,patient).Health>50,$"Bank {seat} {kind} did not restore its patient");
+                Require(Actor(d,seat,patient).Health>50,$"Seat {seat} {kind} did not restore its patient");
             }
-            Console.WriteLine("PASS staged Cradle and workshop orders through paid repair on both banks");
+            Console.WriteLine("PASS staged Cradle and workshop orders through paid repair for both seats");
         }
 
         // The paid field deck and each staged traffic pair start identically.
         // After spotting, only the two ordinary Watch opponents give orders.
+        // Reuse the same private deposit draw across playback rates. A
+        // regenerated public survey alone does not reproduce the economy.
+        private static int DenialReach(RidgeMap map,RidgeConfig cfg) =>
+            FieldSlot(map,i=>{
+                var s=map.Spans[i];
+                if((map.GapHalf(i)+1)/s.Cos>=cfg.Reach(Hull.Heavy) ||
+                    map.LaneClearance(i)<map.Scale.Gap(Hull.Patrol,Hull.Patrol)+map.Scale.Sweep(Hull.Patrol)) return false;
+                for(int end=0;end<2;end++)
+                {
+                    var face=CrewStand(map,i,end);
+                    if(!RidgeConvoy.Fits(map,Hull.Worker,face.X,face.Y)) return false;
+                }
+                return true;
+            });
+
         public static void FactionDenial()
         {
-            var map=RidgeMap.Generate(68231,false);
             var normal=RiverSettings();
+            var map=PassageBoard(m=>DenialReach(m,normal)>=0,"crew and gun range").WithPrivateDeposits();
             int plan=GridField("thinkTicks");
             Require(normal.TrySet(plan,RidgeConfig.Setting(plan).Min,out var fast),"Faster planning");
             foreach(var cfg in new[]{normal,fast})
@@ -174,11 +187,11 @@ namespace Crossing
                         traffic??=staged;
                         baseline??=bytes;
                         Require(traffic.SequenceEqual(staged) && baseline.SequenceEqual(bytes),
-                            $"Denial setup or Watch replay changed bank={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10");
+                            $"Denial setup or Watch replay changed seat={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10");
                     }
                 }
             }
-            Console.WriteLine("PASS paid field deck, continuous AI denial and friendly veto, both banks, Watch 1x/3.7x/8x");
+            Console.WriteLine("PASS paid field deck, continuous AI denial and friendly veto, both seats, Watch 1x/3.7x/8x");
         }
 
         private static byte[] DenialWatch(RidgeMap map,RidgeConfig cfg,int seat,bool friend,int speed,out byte[] staged)
@@ -188,26 +201,56 @@ namespace Crossing
             var d=watch.WatchFixture;
             using var recording=Scenario.Record(d,snapshotEvery:cfg.ThinkTicks,fingerprintEvery:1);
             var v=d.View(seat);
-            const int span=2;
-            int dir=seat==0 ? -1 : 1;
-            Require(v.Layout.TryBridgeSite(span,SouthY,out int y),"No candidate field crossing");
+            int span=DenialReach(v.Layout,cfg);
+            Require(span>=0,"No affordable surveyed field deck in range");
             var builder=Own(d,seat,Hull.Worker);
-            d.StageReach(builder.Id,(RidgeBridgePermit.StandX(v.Layout,span,seat,builder.Kind),y));
+            int end=HomeLanding(v,span);
+            var stand=CrewStand(v.Layout,span,end,builder.Kind);
+            var site=v.Layout.Spans[span];
+            d.StageReach(builder.Id,stand);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Field counter setup");
-            Order(d,seat,Maneuver.SiteBridge,builder.Id,span,y);
+            Scenario.Order(d,seat,RidgeBridgePermit.Place(v.Layout,builder.Id,span,site.Y,site.TY));
             Advance(d,1+cfg.ThinkTicks*((cfg.BridgeTicks(v.Own,true)+cfg.ThinkTicks-1)/cfg.ThinkTicks));
-            Require(d.View(seat).Layout.Open(span) && d.View(seat).Stock==v.Stock-cfg.BridgePrice(v.Own,true),
-                $"Paid deck failed {v.Layout.Code} bank={seat} y={y}, open={d.View(seat).Layout.Open(span)}, stock={d.View(seat).Stock}, left={d.View(seat).Passages[span].Left}");
-            int gun=d.FleetActor(seat,Hull.Heavy,(OriginX+dir*11500,y+2500));
-            int scout=d.FleetActor(seat,Hull.Scout,(OriginX+dir*17000,y));
-            int left=d.FleetActor(1-seat,Hull.Patrol,(OriginX-2500,y));
-            int right=d.FleetActor(1-seat,Hull.Patrol,(OriginX+2500,y));
+            var live=d.View(seat);
+            Require(live.Layout.Open(span) && live.Layout.SpanNearY(span)==site.Y &&
+                live.Layout.SpanFarY(span)==site.TY && live.Stock==v.Stock-cfg.BridgePrice(v.Own,true),
+                $"Paid deck failed {v.Layout.Code} seat={seat} span={span}, left={live.Passages[span].Left}");
+            var terrain=live.Layout;
+            int gap=terrain.Scale.Gap(Hull.Patrol,Hull.Patrol)+2;
+            var centre=DeckStation(terrain,span,0);
+            int Stage(Hull kind,int radius)
+            {
+                // Stay clear of the failing material and the working crew.
+                int dir=end==0 ? -1 : 1;
+                for(int reach=radius;reach>0;reach-=Math.Max(1,terrain.Scale.Service(kind)/2))
+                foreach(int side in new[]{0,1,-1})
+                {
+                    var point=DeckStation(terrain,span,dir*reach,side*terrain.LaneClearance(span)/2);
+                    long dx=point.X-centre.X,dy=point.Y-centre.Y;
+                    if(dx*dx+dy*dy>(long)radius*radius || terrain.OnFailedSection(span,point.X,point.Y) ||
+                        !terrain.FireLine(point.X,point.Y,centre.X,centre.Y) ||
+                        !d.OpenProjectStand(kind,point.X,point.Y)) continue;
+                    return d.FleetActor(seat,kind,point);
+                }
+                throw new InvalidOperationException($"No legal {kind} position on {terrain.Code} reach {span}");
+            }
+            int gun=Stage(Hull.Heavy,cfg.Reach(Hull.Heavy));
+            int scout=Stage(Hull.Scout,cfg.Sight(Hull.Scout)-gap);
+            int Traffic(int owner,int offset)
+            {
+                var point=DeckStation(terrain,span,0,offset);
+                Require(terrain.OnFailedSection(span,point.X,point.Y) &&
+                    d.OpenProjectStand(Hull.Patrol,point.X,point.Y),"Traffic must occupy a distinct supported lane");
+                return d.FleetActor(owner,Hull.Patrol,point);
+            }
+            int left=Traffic(1-seat,-gap);
+            int right=Traffic(1-seat,gap);
             staged=d.SaveState();
-            int ally=friend ? d.FleetActor(seat,Hull.Patrol,(OriginX,y)) : -1;
+            int ally=friend ? Traffic(seat,0) : -1;
             var before=d.View(seat);
             int first=recording.InputCount;
             Require(RidgeBridgePermit.Target(before,span) && before.Units.Count(u=>u.Id==left || u.Id==right)==2,
-                $"Bank {seat} needs a live spotter and two visible hostile patrols");
+                $"Seat {seat} needs a live spotter and two visible hostile patrols");
 
             // Three volleys and the complete warning. Vary real frame batching
             // independently of the opponents' planning cadence.
@@ -219,7 +262,7 @@ namespace Crossing
                 watch.Advance(Math.Min(20000,micros-t));
                 _=watch.Display(watch.Tick%3-1);
             }
-            string label=$"bank={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10";
+            string label=$"seat={seat} plan={cfg.ThinkTicks} friend={friend} rate={speed}/10";
             Require(d.Tick==before.Tick+ticks && d.Winner<0,$"Denial {label} stopped at {d.Tick}");
             var bytes=recording.Capture().Encode();
             if(speed!=10) return bytes; // All other rates must match this entire archive byte for byte.
@@ -295,7 +338,7 @@ namespace Crossing
                         $"Spotting or first shot {label}");
                 if(friend)
                     Require(deck.Seen && deck.Open && deck.Warning==0 && deck.Health==health &&
-                        At(Actor(branch,seat,ally),(OriginX,y)),$"Friendly veto {label} failed at {branch.Tick}");
+                        At(Actor(branch,seat,ally),centre),$"Friendly veto {label} failed at {branch.Tick}");
                 else
                 {
                     if(deck.Health<health) shots++;
@@ -444,7 +487,7 @@ namespace Crossing
                 }
                 supports=Math.Max(supports,links);
             }
-            public override string ToString()=>$"bank {seat} {side}, {Branches}" +
+            public override string ToString()=>$"seat {seat} {side}, {Branches}" +
                 (planner!=null ? "" : $" ordered {string.Join(",",orders)} " +
                 $"released {string.Join(",",arrived.Select(p=>p.Key+"@"+p.Value))} links {supports} " +
                 $"actions {string.Join(",",actions.Select(p=>p.Key+"@"+p.Value))}");
@@ -455,7 +498,7 @@ namespace Crossing
         // the command and serialized seat report must agree with no support.
         public static void FactionResponse()
         {
-            var map=RidgeMap.Generate(68231,false);
+            var map=RidgeMap.Generate(68231,false).WithPrivateDeposits();
             var cfg=RidgeConfig.Standard;
             for(int seat=0;seat<2;seat++)
             {
@@ -466,24 +509,28 @@ namespace Crossing
                 var hidden=Start();
                 var absent=Start();
                 var v=shown.View(seat);
-                int dir=seat==0 ? -1 : 1;
-                (int X,int Y) FindSite(int bank)
+                var own=v.Layout.Pad(v.HomePad);
+                var direction=shown.View(other).Layout.Pad(shown.View(other).HomePad);
+                int dir=own.X>direction.X ? -1 : 1;
+                (int X,int Y) FindSite(int viewer,int sign,(int X,int Y)? avoid=null)
                 {
-                    int sign=bank==seat ? dir : -dir;
-                    for (int x=Bank+20000;x<map.Margin-24000;x+=7000)
-                    for (int y=map.Top+15000;y<map.Bottom-15000;y+=7000)
+                    var local=shown.View(viewer);
+                    for(int px=OriginX-map.Margin+24000;px<OriginX+map.Margin-24000;px+=7000)
+                    for(int y=map.Top+15000;y<map.Bottom-15000;y+=7000)
                     {
-                        int px=OriginX+x*sign;
                         int end=px+sign*6000;
-                        if (!v.Layout.Clear(px,y,end,y) || !v.Layout.FireLine(px,y,end,y) ||
-                            !RidgeConvoy.Fits(v.Layout,role,end,y) ||
-                            shown.View(bank).Units.Any(c=>Math.Abs(c.X-px)<30000 && Math.Abs(c.Y-y)<30000)) continue;
+                        if(avoid is {} last && Battlefield.Length(last.X-px,last.Y-y)<2*cfg.Sight(Hull.Heavy) ||
+                            !v.Layout.Clear(px,y,end,y) || !v.Layout.FireLine(px,y,end,y) ||
+                            !shown.OpenProjectStand(role,end,y) || !shown.OpenProjectStand(Hull.Heavy,px,y) ||
+                            !shown.OpenProjectStand(Hull.Patrol,px-sign*3000,y) ||
+                            local.Units.Any(c=>Math.Abs(c.X-px)<30000 && Math.Abs(c.Y-y)<30000) ||
+                            avoid!=null && v.Units.Any(c=>Math.Abs(c.X-end)<30000 && Math.Abs(c.Y-y)<30000)) continue;
                         return (px,y);
                     }
                     throw new InvalidOperationException("No unoccupied counterplay lane");
                 }
-                var spot=FindSite(seat);
-                var far=FindSite(other);
+                var spot=FindSite(seat,dir);
+                var far=FindSite(other,-dir,spot);
                 int gun=0,target=0;
                 foreach(var d in new[]{shown,hidden,absent})
                 {
@@ -505,11 +552,11 @@ namespace Crossing
                     Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Free);
                     d.Think(seat);
                 }
-                Require(Actor(shown,seat,gun).AttackId==target,$"No legal {role} counter from bank {seat}");
+                Require(Actor(shown,seat,gun).AttackId==target,$"No legal {role} counter from seat {seat}");
                 Require(SeatPacket(hidden.View(seat)).SequenceEqual(SeatPacket(absent.View(seat))),
-                    $"A hidden {role} altered the bank {seat} decision");
+                    $"A hidden {role} altered the seat {seat} decision");
             }
-            Console.WriteLine("PASS staged support counter and hidden/absent comparison on both banks");
+            Console.WriteLine("PASS staged support counter and hidden/absent comparison for both seats");
         }
     }
 }

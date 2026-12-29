@@ -1056,7 +1056,7 @@ namespace Crossing
 
         // Reach uses integral metre centres and the even survey pitch.
         // ValleySea triangulates only the wet part of its survey. Keep
-        // the whole displaced chart rectangle, the compulsory mouth,
+        // the whole displaced chart rectangle, any active mouth,
         // and every tributary cell adjacent to a flooded station, even
         // when the neighbouring shore would be entirely above water.
         internal static bool DryCoast(RidgeMap map,float x,float z,int span)
@@ -1066,12 +1066,12 @@ namespace Crossing
             int half=span*500,dx=half+WaterPadX,dz=half+WaterPadZ;
             // Match the expanded water bounds, including roundoff.
             // Across the seam every RiverBanks.TributarySurface cell
-            // either meets the fixed mouth or lies within one pitch
+            // either meets an active mouth or lies within one pitch
             // of a station indexed by RidgeMap.BankSections.
             if(v+dz>=map.ShelfTop)
             {
                 if(map.TidalWalls.Length==0 ||
-                    Math.Abs(u-RidgeLayout.OriginX)<=RidgeCoast.MouthHalf+dx ||
+                    map.NorthOutletHalf>0 && Math.Abs(u-RidgeLayout.OriginX)<=map.NorthOutletHalf+dx ||
                     map.TidalBank(u,v,dx+RidgeMap.ReliefPitch,dz+RidgeMap.ReliefPitch))return false;
             }
             return map.Coast.Dry(u,v,dx,dz);
@@ -1825,8 +1825,14 @@ namespace Crossing
 #if UNITY_EDITOR
             internal static bool CensusOnly=>Application.isBatchMode && !Application.isPlaying &&
                 SystemInfo.graphicsDeviceType==GraphicsDeviceType.Null;
+            // The same Null device runs a private census or an Editor check of
+            // the real draw stream. A witness is bound before selection and
+            // can neither publish a texture nor earn a player frame receipt.
+            private bool observing;
+            internal bool CensusActive=>CensusOnly && !observing;
 #else
             internal static bool CensusOnly=>false;
+            internal bool CensusActive=>false;
 #endif
             internal static void RequireCensusDevice()
             {
@@ -2031,12 +2037,16 @@ namespace Crossing
                 viewerOpen=false;
                 RequireDevice();
                 SurveyStarted=false;
-                if(CensusOnly)
+#if UNITY_EDITOR
+                bool witness=CensusOnly && reportMotion==null && InspectSubmission!=null &&
+                    (!staticProbes || InspectPublic!=null);
+                if(CensusOnly && !witness)
                 {
                     BeginCensus(staticProbes);
                     (eye,scale)=ReadLens(lens,QualitySettings.lodBias,planes);
                     return;
                 }
+#endif
                 RidgePlantSubmission.Cleanup.Retry();
                 ReleaseSurvey();
                 capture=staticProbes;
@@ -2049,6 +2059,9 @@ namespace Crossing
                 changed=false;
 #endif
                 if(!Combining) Clear();
+#if UNITY_EDITOR
+                observing=witness;
+#endif
                 motion=reportMotion;
                 grant=motion?.Frame ?? default;
                 BindViewer(lens,mirror);
@@ -2080,6 +2093,9 @@ namespace Crossing
             // uses the real probe origins and the fixed cube projection.
             internal void BeginCensus(bool staticProbes)
             {
+#if UNITY_EDITOR
+                observing=false;
+#endif
                 ViewerComplete=false;
                 viewerOpen=false;
                 SurveyStarted=false;
@@ -2132,7 +2148,7 @@ namespace Crossing
                 field.SetFootprint(viewerPixels,facePixels);
                 if(!capture)
                 {
-                    if(CensusOnly) throw new InvalidOperationException("Viewer closed during plant census.");
+                    if(CensusActive) throw new InvalidOperationException("Viewer closed during plant census.");
                     // No field can submit before whole-pass preflight.
                     PrepareViewer(field,foliage);
                     return;
@@ -2202,7 +2218,7 @@ namespace Crossing
                         {
                             if(!region.Value.Contains(level.Source.Matrices[local].GetColumn(3))) continue;
                             if(rows==0) area=level.Box(local);
-                            else area.Encapsulate(level.Box(local));
+                            else IncludePlant(ref area,level.Box(local));
                         }
                         rows++;
                     }
@@ -2239,7 +2255,7 @@ namespace Crossing
             private void Inspectable(Bounds? region)
             {
                 RequireCensusDevice();
-                if(!CensusOnly || !capture || Deferred)
+                if(!CensusActive || !capture || Deferred)
                     throw new InvalidOperationException("Inspection requires an open Null census.");
                 if(region.HasValue) PlantPass.Valid(region.Value);
             }
@@ -2896,7 +2912,7 @@ namespace Crossing
                 RequireDevice();
                 if(!capture || origins.IsEmpty || (mask & (1<<SurveyLayer))==0)
                     throw new InvalidOperationException("Missing public probe layer.");
-                if(!CensusOnly && (origins.Length!=1 || mask!=RidgeField.SurveyMask))
+                if(!CensusActive && (origins.Length!=1 || mask!=RidgeField.SurveyMask))
                     throw new InvalidOperationException("One public probe per acquisition.");
                 foreach(var p in origins)
                     if(!float.IsFinite(p.x) || !float.IsFinite(p.y) || !float.IsFinite(p.z))
@@ -2914,15 +2930,16 @@ namespace Crossing
 
             internal void SubmitSurvey(int mask,ReadOnlySpan<Vector3> origins)
             {
-                if(CensusOnly) Deferred=true;
+                if(CensusActive) Deferred=true;
                 try
                 {
 #if UNITY_EDITOR
                     // Explicit observer-only fixtures verify cut restoration.
                     // Neither publish a texture nor mark a probe as started.
-                    if(InspectPublic!=null)
+                    var inspect=InspectPublic;
+                    if(observing || inspect!=null)
                     {
-                        if(Application.isPlaying || CensusOnly || InspectSubmission==null)
+                        if(Application.isPlaying || CensusActive || inspect==null || InspectSubmission==null)
                             throw new InvalidOperationException("Unbound public plant inspector.");
                         PreflightSurvey(mask,origins);
                         DetailLimit.Require(inventory);
@@ -2934,7 +2951,7 @@ namespace Crossing
                                 {
                                     var settings=level.Settings(box);
                                     settings.layer=SurveyLayer;
-                                    InspectPublic(settings,level.Mesh,poses,start,count);
+                                    inspect(settings,level.Mesh,poses,start,count);
                                 }
                             }
                         return;
@@ -3000,7 +3017,7 @@ namespace Crossing
             {
                 try
                 {
-                    if(CensusOnly) { Deferred=true; capture=false; return; }
+                    if(CensusActive) { Deferred=true; capture=false; return; }
                     foreach(var (field,_) in pendingSurvey) field.cover?.EndSurvey();
                     if(Deferred) return;
                     foreach(var (field,foliage) in pendingSurvey)
@@ -3059,7 +3076,7 @@ namespace Crossing
                         parts.Add((index,field,level,first,start,count));
                         prior.Count+=count;
                         var area=prior.Settings.worldBounds;
-                        area.Encapsulate(bounds);
+                        IncludePlant(ref area,bounds);
                         prior.Settings.worldBounds=area;
                         draws[index]=prior;
                         return;
@@ -3546,7 +3563,7 @@ namespace Crossing
                     if(prior.Count+length<=Capacity && check.Equals(settings))
                     {
                         prior.Count+=length;
-                        union.Encapsulate(settings.worldBounds);
+                        IncludePlant(ref union,settings.worldBounds);
                         prior.Settings.worldBounds=union;
                         draws[index]=prior;
                         return index;
@@ -3634,7 +3651,7 @@ namespace Crossing
                         if((slot&ShadowProxy)==0 && filtered!=null && proof!=null)
                         {
                             var union=box;
-                            union.Encapsulate(filtered.Box(local));
+                            IncludePlant(ref union,filtered.Box(local));
                             PlantPass.Valid(union);
                             if(proof.CanFilter(planes.Direct,planes.Mirror,union,extra,
                                 level.Source.Diameter(local),level.threshold))
@@ -3677,7 +3694,7 @@ namespace Crossing
                 if(i>=Capacity) throw new InvalidOperationException("Overfilled plant partition.");
                 routed[kind*Capacity+i]=local;
                 if(i==0) areas[kind]=box;
-                else areas[kind].Encapsulate(box);
+                else IncludePlant(ref areas[kind],box);
             }
 
             private void BuildViewer()
@@ -3739,7 +3756,7 @@ namespace Crossing
                     int cameras=d.ViewKind&3;
                     var camera=cameras==1 ? directCamera : cameras==2 ? reflectionCamera : null;
                     if(d.Written!=d.Count || d.Start!=actual.Work.Rows ||
-                        d.Settings.camera!=camera || (!CensusOnly && cameras!=3 && !camera) ||
+                        d.Settings.camera!=camera || (!CensusActive && cameras!=3 && !camera) ||
                         ((d.ViewKind&4)!=0)!=(d.Settings.shadowCastingMode==ShadowCastingMode.ShadowsOnly))
                         throw new InvalidOperationException("Invalid plant draw slice or camera owner.");
                     actual.Charge(d.ViewKind,d.Written,d.Mesh.GetIndexCount(0),
@@ -3783,7 +3800,7 @@ namespace Crossing
                 ViewerComplete=false;
                 FittedRows=FittedIndices=0;
                 if(Deferred) return;
-                if(CensusOnly) throw new InvalidOperationException("Viewer closed during plant census.");
+                if(CensusActive) throw new InvalidOperationException("Viewer closed during plant census.");
                 if(capture) throw new InvalidOperationException("Viewer submission before the static survey finished.");
                 if(!viewerOpen) throw new InvalidOperationException("Viewer submission requires a fresh admission.");
                 viewerOpen=false;
@@ -3817,8 +3834,17 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                     Debug.Log($"PILOT PLANT ROUTING mirror={clippedMirror} casterRejects={planes.Shadows?.Rejected} {inventory.Routes.Report()} {inventory.Trees.Report()}");
 #endif
+#if UNITY_EDITOR
+                    // A CPU inspection can use a Metal Editor too. Capture
+                    // the sink before it runs, even if it removes itself.
+                    bool live=!CensusOnly && InspectSubmission==null;
+#endif
                     SubmitViewer();
+#if UNITY_EDITOR
+                    ViewerComplete=live;
+#else
                     ViewerComplete=true;
+#endif
                     reported=false;
                 }
                 catch(RidgePlantSubmission.StorageUnavailable error) { Defer(error); }
@@ -3961,6 +3987,11 @@ namespace Crossing
 
             private void SubmitViewer()
             {
+#if UNITY_EDITOR
+                var inspect=InspectSubmission;
+                if(CensusOnly && (!observing || inspect==null || grant.Report!=null))
+                    throw new InvalidOperationException("Unbound viewer plant inspector.");
+#endif
                 BuildViewer();
                 try
                 {
@@ -3971,7 +4002,8 @@ namespace Crossing
                     int expected=sample==null ? -1 : HighlandDraw(sample);
                     bool issued=false;
                     var consumed=new PlantRoutes();
-                    for(int i=0;i<seen;i++) owners[i].cover?.Publish(false,eye);
+                    if(!CensusOnly)
+                        for(int i=0;i<seen;i++) owners[i].cover?.Publish(false,eye);
                     foreach(var draw in draws)
                     {
                         if(indexed && draw.Device>0)
@@ -3981,8 +4013,8 @@ namespace Crossing
                         }
                         else
 #if UNITY_EDITOR
-                        if(InspectSubmission!=null)
-                            InspectSubmission(draw.Settings,draw.Mesh,direct,draw.Start,draw.Count);
+                        if(inspect!=null)
+                            inspect(draw.Settings,draw.Mesh,direct,draw.Start,draw.Count);
                         else
 #endif
                         {
@@ -4020,6 +4052,7 @@ namespace Crossing
                 device?.Dispose();
                 device=null;
 #if UNITY_EDITOR
+                observing=false;
                 ReleaseGroup();
                 parts.Clear();
                 table.Clear();

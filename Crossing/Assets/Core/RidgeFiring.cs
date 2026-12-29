@@ -310,8 +310,8 @@ namespace Crossing
         internal static RidgeShotLine WorksLine(RidgeMap map,RidgeBody gun,CampusReport works,int seat,Side side)
         {
             var shot=gun.To(new RidgeBody(works.Footprint(seat,side)));
-            if(side==Side.FarShore || works.Independent) return shot;
-            var wing=gun.To(new RidgeBody(CampusReport.Service(seat,map)));
+            if(!works.HasWing(side)) return shot;
+            var wing=gun.To(new RidgeBody(works.Service(seat,map)));
             return wing.Closer(shot) ? wing : shot;
         }
 

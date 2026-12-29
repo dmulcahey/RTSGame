@@ -25,7 +25,7 @@ namespace Crossing.Editor
             // Include a non-uniform pier, pooling and the dark survey pass.
             void Inspect(int seat,bool far)
             {
-                var (report,unit,_)=ValleyMeshDataTests.TidalFixture(seat,seat==0 ? 73 : 3527,true,false);
+                var (report,unit,_)=ValleyMeshDataTests.TidalFixture(seat,seat==0 ? 3527 : 73,true,false);
                 if (far) report=report.PairedView(Side.FarShore,Side.Custodians);
                 var owner=new GameObject("Terminal light witness");
                 try
@@ -189,8 +189,10 @@ namespace Crossing.Editor
 
             // Inspect a real turn against the current public stand before
             // probing a private overlay and an observer change.
-            var chart=RidgeMap.Generate(68231).WithSites(Array.Empty<RidgeSite>());
-            var dock=CurvedBerth(chart);
+            Check(RidgeMap.TryRollBoard(9,true,RidgeConfig.Standard.CoverCount,null,out var oblique),
+                "Missing compact service survey.");
+            var chart=oblique.WithSites(Array.Empty<RidgeSite>());
+            var dock=ValleyMeshDataTests.CurvedService(chart,0);
             var body=new Contact { Id=21,Kind=Hull.Dock,Seat=0,Health=1,
                 X=dock.X,Y=dock.Y,Heading=dock.Heading,BuildTotal=10,BuildTicks=0 };
             var v=new DuelView { Seat=0,Map=Arena.Ridge,Layout=chart,Units=new[]{body} }
@@ -208,10 +210,18 @@ namespace Crossing.Editor
             var end=dock.At(-dry-Mathf.RoundToInt(1000*turn.g),Mathf.RoundToInt(1000*turn.b));
             bool facing=false;
             int setback=(int)(1000*RidgeSettlements.DriveHalfWidth)+RidgeLayout.Clearance;
-            for(int i=0;i<chart.GroveCount;i++)
-                foreach(var edge in chart.GroveLips(RidgeFeature.Grove(0,i)))
-                    if(edge.T==edge.B && Math.Abs(end.Y+setback-edge.T)<=1 &&
-                        edge.L<=end.X+1 && edge.R>=end.X-1) facing=true;
+            for(int id=0;id<RidgeFeature.Limit;id++)
+            {
+                if(!RidgeFeature.IsGrove(id) || !RidgeFeature.Exists(chart,id)) continue;
+                foreach(var edge in chart.GroveLips(id))
+                {
+                    bool horizontal=edge.T==edge.B;
+                    int gap=horizontal ? (end.Y-edge.T)*Math.Sign(dock.DY) : (end.X-edge.L)*Math.Sign(dock.DX);
+                    bool beside=horizontal ? edge.L<=end.X+1 && edge.R>=end.X-1 :
+                        edge.T<=end.Y+1 && edge.B>=end.Y-1;
+                    if(beside && Math.Abs(gap-setback)<=1) facing=true;
+                }
+            }
             Check(facing && !chart.Blocked(end.X,end.Y),"Turn missed the actual outer canopy edge.");
             for (int i=0;i<=200;i++)
             {
@@ -242,15 +252,16 @@ namespace Crossing.Editor
             v.Units=Array.Empty<Contact>();
             Check(grid.Observe(v) && grid.Grid.w==0 && grid.Texels==0,"Retired lane remained bound.");
 
-            // Both crews must receive the same working lane on an ordinary fresh roll.
-            Check(RidgeMap.TryRollBoard(-1241888511,false,RidgeConfig.Standard.CoverCount,
-                null,out var roll) && roll.Coast!.Shores.Length>0,
-                "Missing current survey with working shore.");
-            var survey=roll.Survey;
-            void Lane(int bearing)
+            // The two straight lanes terminate against real dry obstructions.
+            // Check both crews at a cardinal installation and an oblique one.
+            void Lane(int seed,bool compact,int bearing)
             {
+                Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,
+                    null,out var roll),"Missing current survey with working shore.");
+                var survey=roll.WithSites(Array.Empty<RidgeSite>());
                 var site=ValleyMeshDataTests.Berth(survey,0,bearing,p=>
-                    RidgeFootingCuts.TryService(survey,p,out _,out float offset) && offset==0);
+                    RidgeFootingCuts.TryService(survey,p,out float length,out float offset) &&
+                    offset==0 && length*1000<RidgeCoast.Slope);
                 int x=site.X,y=site.Y;
                 var pier=site.Pier;
                 const int half=(int)(RidgeSettlements.DriveHalfWidth*1000);
@@ -286,33 +297,52 @@ namespace Crossing.Editor
                     Check(receiver.Observe(null) && receiver.Texels==0,"Dock wear survived its report.");
                 }
             }
-            Lane(0);
-            Lane(2700);
+            Lane(68231,true,0);
+            Lane(-288792590,false,2949);
+
+            // The old west-facing control can still snap but its sill is
+            // unsupported. A pointer projection alone cannot secure a lane.
+            Check(RidgeMap.TryRollBoard(-1241888511,false,RidgeConfig.Standard.CoverCount,
+                null,out var prior),"Missing west-facing projection control.");
+            var rejected=prior.WithSites(Array.Empty<RidgeSite>());
+            var home=rejected.Pad(rejected.Homelands[0]);
+            int projections=0;
+            foreach(var point in rejected.Coast.Beaches(0,home.X,home.Y,true))
+            {
+                if(!rejected.Coast.TryDock(point.X,point.Y,out var west,heading:2700) ||
+                    west.Region!=0 || RidgeFootingCuts.TryService(rejected,west,out _,out _)) continue;
+                var shoe=west.Pier;
+                var centre=west.At((-shoe.DryLength-1)/2);
+                var sill=new RidgeSite(0,0,Hull.Dock,centre.X,centre.Y,shoe.DockHalf,
+                    shoe.DryLength/2,west.Heading,rejected.Scale);
+                if(sill.Grade(rejected).High<=RidgeCoast.BankHeight) continue;
+                Check(!rejected.Fits(RidgeSiting.Site(rejected,21,0,Hull.Dock,west.X,west.Y,west.Heading)),
+                    "Unsupported west-facing projection accepted as a fitted pier.");
+                projections++;
+            }
+            Check(projections>0,"Lost the obstructed west-facing control.");
         }
 
 
-        internal static ShoreSite CurvedBerth(RidgeMap map) =>
-            ValleyMeshDataTests.Berth(map,0,0,p=>
-                RidgeFootingCuts.TryService(map,p,out _,out float bend) &&
-                .5f*Mathf.Abs(bend)>RidgeSettlements.DriveHalfWidth+2*RidgePlanting.WindMargin &&
-                map.Fits(RidgeSiting.Site(map,21,0,Hull.Dock,p.X,p.Y,p.Heading)));
-
-        // The public load alone must not mark an unseen receiver. Reuse
-        // the opening's own five lanes on each bank. A lateral move or
-        // reversed building may not leave a false trail to that stockpile.
-        private static void CheckLoadingRun(int bank,int slot,Material paint,Transform root)
+        // Test each offered pad, independently of its occupant. A moved or
+        // reversed building may not leave a false trail to the stockpile.
+        private static void CheckLoadingRun(RidgeMap survey,int pad,int seat,Material paint,Transform root)
         {
-            var survey=RidgeMap.Reference;
-            int pad=RidgeLayout.Candidate(bank,slot);
+            Check(survey.AcceptsHome(pad) && RidgeLayout.HomelandPad(RidgeLayout.HomelandIndex(pad))==pad,
+                "Receiver pad did not round-trip through the public survey.");
             var p=survey.Pad(pad);
-            var contact=new Contact{Id=1,Seat=bank,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y};
+            var contact=new Contact{Id=1,Seat=seat,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y};
             var site=new RidgeSite(contact);
             var map=survey.WithSites(new[]{site});
-            var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=1-bank}.PairedView();
+            var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=1-seat}.PairedView();
             var receiver=new RidgeFootingCuts.Index();
             var plants=new RidgePlanting(paint,0,false);
             var tile=new ValleyMesh();
             int node=RidgeLayout.HomeNode(pad);
+            var swapped=new RidgeSite(contact.Id,1-seat,Hull.Base,p.X,p.Y,scale:site.Scale);
+            var other=new RidgeFootingCuts.Receiver(survey,swapped);
+            Check(other.Run>0 && other.Source==node,
+                $"Changing the reported owner moved the disclosed service face at pad {pad}.");
             var load=survey.PickupAt(node,RidgeLayout.SlotCount/2);
             var worker=RidgeField.World(load.X,load.Y,survey.Station);
             worker.y=.001f*survey.Grade(load.X,load.Y);
@@ -355,8 +385,22 @@ namespace Crossing.Editor
                         var size=site.Scale.DryOre(source.Type);
                         Check(Mathf.Abs(row.a)>=row.b && Mathf.Abs(row.a)<=1.4f*row.b && rows[table+1].a==0,
                             "Door wear ran through the work yard.");
-                        Check(rows[2].r==tray.x && rows[2].g==tray.z && rows[3].r==size.HalfX*.001f &&
-                            rows[3].g==size.HalfY*.001f,"Pickup bed moved off its observed load.");
+                        // The RGBAFloat table stores single-precision metres.
+                        // Compare like fields exactly. Mono can keep an inline
+                        // millimetre product wider than its stored value.
+                        bool Bed(int x,int y,int halfX,int halfY)
+                        {
+                            var centre=RidgeField.World(x,y,survey.Station);
+                            var extent=new Vector2(halfX*.001f,halfY*.001f);
+                            return rows[2].r==centre.x && rows[2].g==centre.z &&
+                                rows[3].r==extent.x && rows[3].g==extent.y;
+                        }
+                        Check(Bed(source.X,source.Y,size.HalfX,size.HalfY),
+                            $"Pickup {node} bed ({rows[2].r:R},{rows[2].g:R}) half ({rows[3].r:R},{rows[3].g:R}) missed "+
+                            $"its observed load ({tray.x:R},{tray.z:R}) half ({size.HalfX},{size.HalfY}) mm.");
+                        Check(!Bed(source.X+1,source.Y,size.HalfX,size.HalfY) &&
+                            !Bed(source.X,source.Y,size.HalfX,size.HalfY-1),
+                            "A millimetre displacement or undersized pickup bed passed.");
                         var give=site.Delivery(RidgeLayout.SlotCount/2,sign<0);
                         var door=RidgeField.World(give.X,give.Y,survey.Station);
                         float Outer(int i)
@@ -418,15 +462,19 @@ namespace Crossing.Editor
             var paint=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
             try
             {
-                foreach(int bank in new[]{0,1})
+                var survey=RidgeMap.Reference;
+                Check(!survey.Homelands.IsEmpty && survey.PairedDrawCount>0,"Missing headquarters controls.");
+                var pads=survey.Homelands;
+                for(int i=0;i<pads.Length;i++)
+                    CheckLoadingRun(survey,pads[i],i%RidgeCapacity.PairedSeats,paint,root.transform);
+                var pair=survey.PairedHomes(0);
+                foreach(int seat in new[]{0,1})
                 {
-                    for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
-                        CheckLoadingRun(bank,slot,paint,root.transform);
-                    var p=RidgeMap.Reference.Home(bank);
-                    var unit=new Contact{Id=1,Seat=bank,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y,Heading=bank==0 ? 417 : 2572};
+                    var p=survey.Pad(seat==0 ? pair.First : pair.Second);
+                    var unit=new Contact{Id=1,Seat=seat,Kind=Hull.Base,Health=1,X=p.X,Y=p.Y,Heading=seat==0 ? 417 : 2572};
                     var site=new RidgeSite(unit);
-                    var map=RidgeMap.Reference.WithSites(new[]{site});
-                    var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=1-bank}.PairedView();
+                    var map=survey.WithSites(new[]{site});
+                    var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=1-seat}.PairedView();
                     // On a rotated plate, expose any stone crossing a service
                     // stand or a floating strip left by a reversed face.
                     var fill=new ValleyMesh();
@@ -499,10 +547,16 @@ namespace Crossing.Editor
             foreach(int cu in new[]{0,1})
             {
                 int fs=1-cu;
-                var pos=map.Campus(cu,2);
+                // Exchange the physical origins independently of the actor IDs.
+                var homes=map.Homelands.ToArray();
+                int civicIndex=Array.FindLastIndex(homes,p=>map.TryCampusForHome(p,2,out _));
+                int shopIndex=Array.FindIndex(homes,p=>civicIndex>=0 && p!=homes[civicIndex] && map.TryCampusForHome(p,0,out _));
+                Check(civicIndex>=0 && shopIndex>=0,"Missing separate civic and travelling support origins.");
+                int civic=homes[civicIndex],travelling=homes[shopIndex];
+                var pos=map.CampusForHome(civic,2);
                 var hall=new CampusReport{Phase=SitePhase.Cold,X=pos.X,Y=pos.Y};
-                var depot=map.Campus(cu,3);
-                var folded=map.Campus(fs,0);
+                var depot=map.CampusForHome(civic,3);
+                var folded=map.CampusForHome(travelling,0);
                 var shop=new CampusReport{Phase=SitePhase.Cold,X=folded.X,Y=folded.Y};
                 var view=new DuelView{Map=Arena.Ridge,Layout=map,Seat=fs,HomeWorks=shop}.PairedView(
                     cu==0 ? Side.Custodians : Side.FarShore, cu==1 ? Side.Custodians : Side.FarShore);
@@ -684,7 +738,7 @@ namespace Crossing.Editor
             view.SwitchPairedViewer(1);
             Check(!index.Observe(view),"Equal replacement directory rebuilt the same cuts.");
             var original=view.Participants[0];
-            view.Participants[0]=new RidgeIdentity(original.Team,original.Bank,Side.FarShore,original.Controller);
+            view.Participants[0]=new RidgeIdentity(original.Team,Side.FarShore,original.Controller);
             Verify(index,view,new[]{rival});
             view.Participants[0]=original;
             Verify(index,view,new[]{rival});

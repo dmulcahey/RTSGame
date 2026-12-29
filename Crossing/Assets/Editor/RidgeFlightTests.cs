@@ -21,7 +21,7 @@ namespace Crossing.Editor
             using var motion=new RidgeMotion();
             Contact Actor(int dx,int dy,int offset=0) => new Contact {
                 Id=guard, Seat=1, Kind=Hull.Patrol, Health=1, Maximum=1,
-                X=RidgeLayout.OriginX+3*RidgeLayout.Bank+offset, Y=map.MainY,
+                X=RidgeLayout.OriginX+37500+offset, Y=map.MainY,
                 FaceX=dx, FaceY=dy, Sighting=1, FiringAt=target
             };
             DuelView Report(int tick,params Contact[] actors) =>

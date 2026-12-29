@@ -24,7 +24,7 @@ namespace Crossing
         }
 
         private static bool HomeReady(DuelView? v) => v!=null && v.Map==Arena.Ridge &&
-            v.Layout.FreePlacement && v.Winner<0 && v.Tick==0 && v.Plan==0;
+            v.Layout.FreePlacement && v.Winner<0 && v.Tick==0 && v.Plan==0 && v.HomePad>=0;
 
         private void BeginHomestead()
         {
@@ -204,7 +204,6 @@ namespace Crossing
         {
             if(!choosingHome || !HomeReady(v)) return false;
             var scene=ridge!;
-            var ore=v.Layout.Site(RidgeLayout.HomeNode(v.HomePad));
             // Ready has its own HUD and bypasses RidgeMarkers. Never inherit
             // command or Watch exclusions from an earlier frame.
             float left=ui.W*.5f-540,y=ui.H-96;
@@ -252,7 +251,8 @@ namespace Crossing
                 if (crewAim.HasValue && ui.Project(scene.Lens,scene.Ground(crewAim.Value.X,crewAim.Value.Y),out var aim))
                     ui.Edge(Center(aim,18),HomeAllowed(v) ? Mint : Coral,3);
             }
-            if(ui.Project(scene.Lens,scene.Ground(ore.X,ore.Y),out var at))
+            if(RidgeIndustry.TryAssay(v,RidgeLayout.HomeNode(v.HomePad),out var ore) &&
+                ui.Project(scene.Lens,scene.Ground(ore.X,ore.Y),out var at))
             {
                 var tag=new Rect(at.x-71,at.y-11,142,22);
                 ui.Fill(tag,Ink);

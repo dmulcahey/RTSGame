@@ -7,6 +7,75 @@ using static Crossing.RidgeRouteSignal;
 
 namespace Crossing
 {
+    // Choose genuine survey features for controls whose inputs require a
+    // crossing. Ordinary map acceptance has no minimum number of bridges.
+    internal static class SurveyedTrip
+    {
+        internal static (int X,int Y) Midpoint(RidgeMap map)
+        {
+            int id=Enumerable.Range(0,map.PublicCount).Where(map.Open)
+                .OrderByDescending(i=>map.Spans[i].Length).First();
+            return (map.SpanX(id),map.SpanY(id));
+        }
+
+        internal static int Straight(RidgeMap map,Hull kind)
+        {
+            foreach(int id in Enumerable.Range(0,map.PublicCount).OrderBy(i=>map.Spans[i].Length))
+            {
+                if(!map.Open(id) || map.SpanNearY(id)!=map.SpanFarY(id)) continue;
+                var a=map.Approach(id,0);
+                var b=map.Approach(id,1);
+                if(RidgeConvoy.Clear(map,kind,a.X,a.Y,b.X,b.Y) &&
+                    RidgeConvoy.Clear(map,kind,b.X,b.Y,a.X,a.Y)) return id;
+            }
+            throw new InvalidOperationException($"No straight two-way {kind} control on {map.Code}");
+        }
+
+        internal static (int From,int Row,int To,(int,int,int,int) Box) CornerLane(RidgeMap map)
+        {
+            int id=Straight(map,Hull.Worker);
+            int x=map.SpanX(id),y=map.SpanY(id);
+            int extent=map.GapHalf(id);
+            return (x-extent-1000,y+1000,x+extent+1000,(x-extent,y+8,x+extent,y+map.LaneClearance(id)+1000));
+        }
+
+        internal static bool TryDetour(RidgeMap map,out int entry,out int backup)
+        {
+            foreach(int id in Enumerable.Range(0,map.PublicCount).OrderBy(i=>map.Spans[i].Length))
+            {
+                if(!map.Open(id) || map.SpanNearY(id)!=map.SpanFarY(id)) continue;
+                var a=map.Approach(id,0);
+                var b=map.Approach(id,1);
+                var cut=map.WithPassages(map.OpenMask&~(1<<id));
+                var outwards=RidgeConvoy.Plan(cut,Hull.Patrol,a.X,a.Y,b.X,b.Y);
+                if(outwards==null) continue;
+                var back=RidgeConvoy.Plan(cut,Hull.Patrol,b.X,b.Y,a.X,a.Y);
+                if(back==null) continue;
+                for(int j=0;j<map.PublicCount;j++)
+                {
+                    if(!cut.Open(j) || !Duel.CrossesDeck(cut,j,a.X,a.Y,outwards) ||
+                        !Duel.CrossesDeck(cut,j,b.X,b.Y,back)) continue;
+                    entry=id; backup=j; return true;
+                }
+            }
+            entry=backup=-1;
+            return false;
+        }
+
+        internal static (int X,int Y) ReachableExit(RidgeMap map,Hull kind,double x,double y)
+        {
+            foreach(int i in Enumerable.Range(0,map.PublicCount).Where(map.Open).OrderBy(i=>
+                Math.Abs(x-map.SpanX(i))+Math.Abs(y-map.SpanY(i))))
+            foreach(int end in new[]{0,1})
+            {
+                var target=map.Approach(i,end);
+                var path=RidgeConvoy.Plan(map,kind,x,y,target.X,target.Y);
+                if(path is {Count:>1} && Duel.CrossesDeck(map,i,x,y,path)) return target;
+            }
+            throw new InvalidOperationException($"No reachable {kind} crossing from {(x,y)} on {map.Code}");
+        }
+    }
+
     public static partial class Battlefield
     {
         // The old corner graph is directed. Learning a denial on one
@@ -74,7 +143,7 @@ namespace Crossing
         internal static void CheckLatticeCut(RidgeMap map)
         {
             const int step=RidgeMap.AccessPitch, limit=CornerRows.Limit;
-            int x=RidgeLayout.OriginX-RidgeMap.ApproachOffset-2*SmallGraph*step;
+            int x=RidgeLayout.OriginX-2*SmallGraph*step;
             int y=map.Top+2*step*((map.Bottom-map.Top)/(4*step));
             // The inner square exceeds the short strip, but fits the long
             // one. The only link across its edge points into the pocket.
@@ -182,7 +251,7 @@ namespace Crossing
         internal static void CheckPairedTrail(RidgeMap map)
         {
             const int step=RidgeMap.AccessPitch;
-            int x=RidgeLayout.OriginX-RidgeMap.ApproachOffset-2*step*SmallGraph;
+            int x=RidgeLayout.OriginX-2*step*SmallGraph;
             int y=map.Top+2*step*((map.Bottom-map.Top)/(4*step));
             int join=x+2*step,goal=x+4*step;
             var path=new Stack<(int X,int Y)>();
@@ -444,7 +513,7 @@ namespace Crossing
         private static void ClosedBasin()
         {
             const int people=256;
-            var game=RosterOpening(people,RidgeCapacity.PairedSeats,computers:false,bankTeams:false);
+            var game=RosterOpening(people,RidgeCapacity.PairedSeats,computers:false);
             CommitRoster(game);
             game.StageWatchRoster(people,false,RenewalOpeningTicks(game,2*RenewalWindow),maneuvers:true);
             var map=game.View(1).Layout;
@@ -780,10 +849,10 @@ namespace Crossing
             // the same public dimensions has a real orientation. Keep the
             // same broad box so a stale exact edge would remain visible.
             var point=new RidgeSite(0,0,Hull.Base,0,0,0,0);
-            // The all-zero site cannot move. Place a real deck across
-            // the river at that coordinate for this private calculation.
-            const int slot=RidgeMap.PassageCount-1;
-            var deck=map.WithGround(RidgeMap.OriginalPassages|(1<<slot),slot,0,map.ClearedMask);
+            // The zero point is fixed by the value-type control. Use a
+            // genuinely dry survey here instead of forcing steel at zero.
+            var deck=PassageBoard(m=>m.RiverClear(-100,0,100,0,31,31) &&
+                m.SupportsTravel(Hull.Worker,-100,0,100,0),"dry zero-point");
             var edited=deck.WithSites(new[] { point });
             var boxes=Enumerable.Repeat((-20,-20,20,20),edited.Terrain().Length+1).ToArray();
             boxes[^1]=(-1,-31,1,-28);
@@ -797,11 +866,10 @@ namespace Crossing
             // Equal wall arrays can belong to different bridge snapshots.
             var open=RidgeMap.Generate(68231,false)
                 .WithSites(Array.Empty<RidgeSite>());
-            int top=open.MainY;
-            var barrier=new[] { (OriginX-Bank,top+8,OriginX+Bank,top+5000) };
+            var lane=SurveyedTrip.CornerLane(open);
+            var barrier=new[] { lane.Box };
             Stack<(int,int)>? Across(RidgeMap ground)=>Battlefield.Route(
-                OriginX-Bank-5000,top+1000,OriginX+Bank+5000,top+1000,
-                null,ground,barrier,halfX:0,halfY:0);
+                lane.From,lane.Row,lane.To,lane.Row,null,ground,barrier,halfX:0,halfY:0);
             var first=Across(open);
             Require(first!=null && Across(open)?.SequenceEqual(first)==true &&
                 Across(open.WithPassages(0))==null && Across(open)?.SequenceEqual(first)==true,
@@ -811,19 +879,24 @@ namespace Crossing
 
         private static void RouteClearance()
         {
-            var ground=ConvoyBoard(68231).WithSites(Array.Empty<RidgeSite>());
-            const int west=HighField,east=west+10501;
-            var map=ground.WithGround(7,2,west,0,farY:east);
+            int Skew(RidgeMap m)=>FieldSlot(m,i=>m.SpanNearY(i)!=m.SpanFarY(i));
+            var ground=PassageBoard(m=>Skew(m)>=0 && Enumerable.Range(0,m.PublicCount).Any(i=>
+                m.SpanNearY(i)==m.SpanFarY(i)),"straight and oblique withdrawal",true).ForDeployment();
+            int field=Skew(ground),fixedId=SurveyedTrip.Straight(ground,Hull.Worker);
+            var pair=ground.Spans[field];
+            int paid=1<<field,existing=1<<fixedId;
+            var map=ground.WithGround(ground.OpenMask|paid,field,pair.Y,0,farY:pair.TY);
             int worker=map.Scale.Wall(Hull.Worker);
             int heavy=map.Scale.Wall(Hull.Heavy);
-            int end=OriginX-RidgeMap.GapHalf(0)-heavy;
-            Require(worker<heavy && map.AffectedPassage(1,heavy,end-1000,map.MainY,end,map.MainY) &&
-                !map.AffectedPassage(1,worker,end-1000,map.MainY,end,map.MainY) &&
-                !map.AffectedPassage(1,heavy,end-1000,map.MainY,end-1,map.MainY),
+            int row=map.SpanY(fixedId),end=map.SpanX(fixedId)-map.GapHalf(fixedId)-heavy;
+            Require(worker<heavy && map.AffectedPassage(existing,heavy,end-1000,row,end,row) &&
+                !map.AffectedPassage(existing,worker,end-1000,row,end,row) &&
+                !map.AffectedPassage(existing,heavy,end-1000,row,end-1,row),
                 "A withdrawal did not respect actual body clearance at the inclusive edge");
-            Require(map.AffectedPassage(4,heavy,OriginX-Bank,west,OriginX+Bank,east) &&
-                !map.AffectedPassage(1,heavy,OriginX-Bank,west,OriginX+Bank,east) &&
-                !map.AffectedPassage(4,heavy,OriginX-Bank,west+10000,OriginX+Bank,east+10000),
+            int miss=(int)Math.Ceiling((map.FullHalfWidth(field)+2*heavy+1)/pair.Cos);
+            Require(map.AffectedPassage(paid,heavy,pair.X,pair.Y,pair.TX,pair.TY) &&
+                !map.AffectedPassage(existing,heavy,pair.X,pair.Y,pair.TX,pair.TY) &&
+                !map.AffectedPassage(paid,heavy,pair.X,pair.Y+miss,pair.TX,pair.TY+miss),
                 "Changed oblique and unchanged fixed decks were confused");
         }
 
@@ -841,7 +914,7 @@ namespace Crossing
             var twin=Scenario.Fork(capture.Capture(),game.Tick);
             var trace=new List<RidgeRouteSignal>();
             twin.RouteObserved+=(actor,result)=>{ if(actor==id) trace.Add(result); };
-            twin.CutBoth();
+            twin.CutPublicSpans();
             Require(trace.Count==0 && twin.View(0).Layout.Open(0) && twin.Apply(0,order) &&
                 trace.SequenceEqual(new[]{Cached}) && game.Apply(0,order),
                 "Unseen closure changed a route or order decision");
@@ -887,7 +960,7 @@ namespace Crossing
             Require(!d.Apply(0,new Directive(Maneuver.March,local,OriginX,y+9000)) &&
                 trace.Contains((local,DestinationInvalid)) && d.KnowledgePath(local).SequenceEqual(path),
                 "Invalid destination disturbed the original move");
-            d.CutBoth();
+            d.CutPublicSpans();
             Require(trace.Contains((actor,PassageInvalidated)) && !trace.Contains((local,PassageChecked)) &&
                 d.KnowledgePath(local).SequenceEqual(path) && Actor(d,0,actor).RouteHeld,
                 "Lost span invalidated unrelated traffic or missed the crossing");

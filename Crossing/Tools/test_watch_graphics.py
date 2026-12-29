@@ -112,8 +112,8 @@ class GraphicsReceipt(unittest.TestCase):
         import watch
         # Keep all camera samples bound to the measured widths.
         # A swapped size would use the wrong plant and receiver budget.
-        for seed, compact, code, stamp in ((905595137, False, "DAC6EE3B", "C6654FC21CA3A1F9"), (615, True, "19C96390", "D6AABA88CF63D918"),
-                                    (68231, False, "B64781B8", "8FEB78A839ACF910"), (249806689, True, "14125A74", "B1467D69A554271D")):
+        for seed, compact, code, stamp in ((905595137, False, "01D380F6", "ADE8A30DAC3B23FB"), (615, True, "6AB2C631", "5A981683302AD0B2"),
+                                    (68231, False, "51B2E7A5", "C707320596B5D5A0"), (249806689, True, "EB0A54D5", "9C42D41D774880C8")):
             with self.subTest(seed=seed):
                 self.assertEqual(watch.landscape_stamp(seed, compact), stamp)
                 self.assertEqual(watch.landscape_board(seed, compact), (code, 3026 if compact else 3506, 1442))
@@ -162,12 +162,12 @@ class GraphicsReceipt(unittest.TestCase):
         for i in (-1, 37):
             with self.assertRaises(ValueError):
                 watch.arc_camera(i, watch.REVEAL)
-        for z in (610.0, 618.0):
-            shot = dict(name="command", seed=615, pose=[-583.0, 0.0, z, 34.992081, 37.112202, -10.144422],
+        for z in (405.0, 413.0):
+            shot = dict(name="command", seed=615, pose=[381.0, 0.0, z, 34.992081, 37.112202, -10.144422],
                         lift=1.092083)
             self.assertTrue(watch.surveyed_camera(watch.ROOT, 615, digest(shot)))
             self.assertFalse(watch.surveyed_camera(watch.ROOT, 905595137, digest(shot)))
-            if z == 618.0:
+            if z == 413.0:
                 with self.assertRaisesRegex(ValueError, "expected water reflection"):
                     watch.landscape_receipt("", False, digest(shot))
             shot["pose"][2] += 1
@@ -176,7 +176,7 @@ class GraphicsReceipt(unittest.TestCase):
     def test_compact_cliff_return(self):
         import watch
 
-        start = [-583.0, 0.0, 610.0, 34.992081, 37.112202, -10.144422]
+        start = [381.0, 0.0, 405.0, 34.992081, 37.112202, -10.144422]
         entry = dict(name="command", seed=615, pose=start, lift=1.092083, arc="cliff-return-37")
         digest = watch.stops.sha((json.dumps(entry, separators=(",", ":")) + "\n").encode())
         self.assertEqual(digest, watch.CLIFF)
@@ -185,8 +185,8 @@ class GraphicsReceipt(unittest.TestCase):
         self.assertTrue(watch.motion_source(entry, digest, 615, True))
         self.assertFalse(watch.motion_source(entry, digest, 615, False))
         self.assertFalse(watch.motion_source(dict(entry, lift=0), digest, 615, True))
-        for i, y, z in ((0, 22.637083, 610), (9, 30.457583, 614),
-                        (18, 38.278083, 618), (36, 22.637083, 610)):
+        for i, y, z in ((0, 11.025083, 405), (9, 24.890083, 409),
+                        (18, 38.755083, 413), (36, 11.025083, 405)):
             pose = watch.arc_camera(i, digest)[0]
             self.assertEqual(pose[0], start[0])
             self.assertAlmostEqual(pose[1], y)

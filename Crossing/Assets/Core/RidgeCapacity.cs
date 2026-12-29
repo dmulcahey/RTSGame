@@ -28,7 +28,7 @@ namespace Crossing
             int.MaxValue-streams : throw new ArgumentOutOfRangeException(nameof(streams));
         internal static bool Issued(int id,ReadOnlySpan<int> next) =>
             id>0 && id<=LastId(next.Length) && id<next[(id-1)%next.Length];
-        public const int Outer = RidgeMap.MaxPassages - RidgeMap.PassageCount;
+        public const int Outer = RidgeMap.MaxPassages;
 
         public readonly struct SiteLimits
         {
@@ -53,16 +53,24 @@ namespace Crossing
                 Fits(live,stale) && rowBytes>0 && checked((long)stale*rowBytes)<=available;
         }
 
-        // Every participant can fill its own site allowance. Reserve enough
-        // aggregate space for the entire configured population at admission.
-        // A shared-control selection can span the admitted mobile roster.
-        public static int MobilePerSeat(int count,RidgeCapacityProfile profile)
+        // Each participant has independent ceilings for crew, sites and the
+        // sum of both. Old claims survive a reduction of the match policy.
+        public static int CombinedPerSeat(int count,RidgeCapacityProfile profile)
         {
             if(count<PairedSeats || count>Participants) throw new ArgumentOutOfRangeException(nameof(count));
             int total=Math.Min(Math.Min(profile.Contacts,Contacts),
                 Math.Min(Save.Contacts,Math.Min(Wire.Contacts,Render.Contacts)));
+            return total/count;
+        }
+
+        // Admission reserves the configured site allowance. A reader uses
+        // zero before the actual claims are known, then checks both together.
+        public static int MobilePerSeat(int count,RidgeCapacityProfile profile,int siteLimit)
+        {
+            if((uint)siteLimit>profile.Sites) throw new ArgumentOutOfRangeException(nameof(siteLimit));
+            int combined=CombinedPerSeat(count,profile);
             int mobile=Math.Min(profile.Walkers,Math.Min(Walkers,Render.Walkers));
-            return Math.Min(mobile/count,total/count-profile.Sites);
+            return Math.Min(mobile/count,combined-siteLimit);
         }
 
         // Each founding roster includes a lead alongside the configured crews.
@@ -71,8 +79,39 @@ namespace Crossing
 
         internal static bool Admits(int count,RidgeConfig config,RidgeCapacityProfile profile) =>
             config.Capacity>=OpeningMobiles(config) && config.SiteLimit<=profile.Sites &&
-            config.Capacity<=MobilePerSeat(count,profile) && checked(count*profile.Sites)<=Render.SiteCapacity &&
+            config.Capacity<=MobilePerSeat(count,profile,config.SiteLimit) && checked(count*profile.Sites)<=Render.SiteCapacity &&
             profile.Sites<=Math.Min(Save.Sites,Wire.Sites);
+
+        // One short-lived counter per actual seat while decoding a snapshot.
+        // These are physical claims, never a score for productive activity.
+        // A refit donor occupies the paid ticket, not another mobile place.
+        internal struct SeatClaims
+        {
+            internal int Field, Paid, Housed;
+            internal int Complete, Foundations, Reserved;
+            internal readonly int Occupied => checked(Field+Paid+Housed);
+
+            internal readonly int FreeMobile(int mobile,int combined)
+            {
+                long left=Math.Min(mobile,(long)combined-Complete-Foundations-Reserved)-Field-Paid-Housed;
+                return Field<0 || Paid<0 || Housed<0 || Complete<0 || Foundations<0 || Reserved<0 ||
+                    left<0 ? -1 : checked((int)left);
+            }
+
+            internal readonly bool SitesFit(int limit) =>
+                Complete>=0 && Foundations>=0 && Reserved>=0 &&
+                (long)Complete+Foundations+Reserved<=limit;
+
+            internal readonly bool Fits(int mobile,int sites,int combined) =>
+                SitesFit(sites) && FreeMobile(mobile,combined)>=0;
+
+            internal void AddLive(Hull kind,int buildTicks)
+            {
+                if(RidgeStats.Mobile(kind)) ++Field;
+                else if(buildTicks>0) ++Foundations;
+                else ++Complete;
+            }
+        }
 
         // Roster limits can be much larger than a worker thread's stack.
         // Fill the requested slice before reading. Keep the sole lease local
@@ -205,8 +244,12 @@ namespace Crossing
 
         // Use the same paid jobs, embarked crews and field roster as the
         // production admission reader. A lower policy never deletes an actor.
-        public bool Fits(DuelView view) =>
-            RidgeRecruitment.From(view).Occupied <= Mobile && RidgeCapacity.SiteCount(view) <= Sites;
+        public bool Fits(DuelView view)
+        {
+            int sites=RidgeCapacity.SiteCount(view);
+            return sites<=Sites &&
+                RidgeRecruitment.From(view).Occupied<=RidgeCapacity.MobilePerSeat(view.SeatCount,this,sites);
+        }
 
         public bool Compatible(string identity) => StringComparer.Ordinal.Equals(Identity,identity);
     }

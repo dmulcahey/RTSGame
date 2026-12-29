@@ -219,24 +219,24 @@ namespace Crossing
                     Step();
                     return true;
                 case Command.Speed:
-                    if (x < 1000 || x > 12000) return false;
+                    if (!DrillSetting.Speed.Accepts(x)) return false;
                     Rules.speed = x;
                     reservationsDirty = true;
                     break;
                 case Command.Spacing:
-                    if (x < 1600 || x > 2600) return false;
+                    if (!DrillSetting.Spacing.Accepts(x)) return false;
                     Rules.spacing = x;
                     for (int id = 0; id < Squads.Length; id++) Replan(id, true);
                     break;
                 case Command.Integrity:
-                    if (x < 20 || x > 1000) return false;
+                    if (!DrillSetting.Integrity.Accepts(x)) return false;
                     for (int i = 0; i < Units.Length; i++)
                         if (Units[i].Alive)
                             Units[i].Health = Math.Max(1, (Units[i].Health * x + Rules.integrity / 2) / Rules.integrity);
                     Rules.integrity = x;
                     break;
                 case Command.Impact:
-                    if (x < 0 || x > 100) return false;
+                    if (!DrillSetting.Impact.Accepts(x)) return false;
                     Rules.impact = x;
                     return true;
                 case Command.Restart:

@@ -904,26 +904,24 @@ namespace Crossing
         }
 
         // The save and Watch checks need real play, including the first
-        // shot. Use the normal deployment, then march on a surveyed deck.
+        // shot. Use the normal deployment, then march into mutual firing range through the actual survey.
         private static Duel VolleyMatch(bool solo)
         {
             // Use a legal fast march to bound the recording on full-scale terrain.
             int speed=GridField("speedPercent");
             var rules=Preset((GridField("fog"),0),(speed,RidgeConfig.Setting(speed).Max));
             return new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo,
-                survey:RidgeMap.Reference,deployments:RidgeMap.PairedDrawCount - 1);
+                survey:RidgeMap.Reference,deployments:RidgeMap.Reference.PairedDrawCount - 1);
         }
 
         private static void FirstVolley(Duel game)
         {
             var field=game.View(0).Layout;
-            const int span=RidgeMap.Upstream;
-            var goal=(X:field.SpanX(span),Y:field.SpanY(span));
-            Require(field.Open(span),"Volley deck closed");
             var patrols=new[]{Own(game,0,Hull.Patrol).Id,Own(game,1,Hull.Patrol).Id};
+            var goals=GuardEncounter.Goals(game,patrols[0],patrols[1]);
             for(int seat=0;seat<patrols.Length;seat++)
             {
-                var p=NetworkChecks.GuardStart(game.View(seat),patrols[seat],goal.X,goal.Y);
+                var p=NetworkChecks.GuardStart(game.View(seat),patrols[seat],goals[seat].X,goals[seat].Y);
                 Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,patrols[seat],p.X,p.Y,flags:OrderFlags.Exact));
             }
             Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Volley readiness");
@@ -931,6 +929,7 @@ namespace Crossing
             for(int seat=0;seat<patrols.Length;seat++)
             {
                 int id=patrols[seat];
+                var goal=goals[seat];
                 travel=Math.Max(travel,NetworkChecks.GuardMarchTicks(game.View(seat),id,goal.X,goal.Y));
                 March(game,seat,id,goal);
             }

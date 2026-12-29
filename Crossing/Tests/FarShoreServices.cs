@@ -7,7 +7,7 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // Fixtures shorten two-bank walks and provide damaged vehicles and
+        // Fixtures shorten long walks and provide damaged vehicles and
         // a late obstruction on a held site. Jobs, extraction, hauled ore,
         // shots, cooling and releases run through the live engine.
         internal int StageFar(int seat,Hull kind,(int X,int Y) p,int damage=0)
@@ -75,10 +75,10 @@ namespace Crossing
             EnterPhase(RidgePhase.Combat);
             try
             {
-                // Force a missed boundary shot by indexing the focus on the
-                // opposite bank. Rebuilding must restore exactly that shot.
+                // Index the focus at the more distant edge. Rebuilding
+                // must restore exactly the original boundary shot.
                 double x=focus.X;
-                focus.X=OriginX+layout.Margin;
+                focus.X=OriginX+(gun.X<OriginX ? layout.Margin : -layout.Margin);
                 PrepareCandidates(Phase);
                 focus.X=x;
                 var grid=candidates!;
@@ -194,7 +194,7 @@ namespace Crossing
                     var actor=before.Units.Single(c=>c.Id==id);
                     string reason=RidgeActions.FarNeed(before,actor,op,target);
                     Require(reason=="" && !d.Apply(rival,Action(id,op,target)) && d.Apply(seat,Action(id,op,target)),
-                        $"Bank {seat} cannot {op} {actor.Kind} {id} against {target} at {d.Tick} · {reason}");
+                        $"Seat {seat} cannot {op} {actor.Kind} {id} against {target} at {d.Tick} · {reason}");
                 }
 
                 var fixedMap=Start(free:false);
@@ -292,9 +292,18 @@ namespace Crossing
                     !cold.Apply(seat,Action(hauler,FieldOp.Recover)),
                     "Restart changed ore, site or reserve provenance");
 
-                var near=board.Approach(0,seat);
-                var other=board.Approach(0,rival);
-                var marker=(X:near.X+Math.Sign(near.X-OriginX)*cfg.ScanRadius/2,Y:near.Y);
+                var field=cold.View(seat).Layout;
+                var landing=(from id in Enumerable.Range(0,field.SpanCount)
+                             from end in new[]{0,1}
+                             let point=field.Approach(id,end)
+                             where cold.OpenForStage(hauler,point.X,point.Y) &&
+                                 cold.OpenProjectStand(Hull.Worker,point.X+3000,point.Y) &&
+                                 field.FireLine(point.X,point.Y,point.X+3000,point.Y) &&
+                                 Battlefield.Length(point.X-door.X,point.Y-door.Y)>cfg.ScanRadius
+                             orderby Battlefield.Length(point.X-door.X,point.Y-door.Y)
+                             select (point,other:field.Approach(id,1-end))).First();
+                var marker=landing.point;
+                bool coversFar=Battlefield.Length(marker.X-landing.other.X,marker.Y-landing.other.Y)<=cfg.ScanRadius;
                 cold.StageReach(hauler,marker);
                 Do(cold,hauler,FieldOp.Survey);
                 int claim=cold.StageFar(rival,Hull.Worker,(marker.X+3000,marker.Y));
@@ -310,13 +319,14 @@ namespace Crossing
                     observed.Detail.SurveyX==0 && observed.Detail.SurveyY==0,"Survey marker leaked or failed to travel");
                 cold.StageFarDeparture(watcher);
                 cold.StageReach(hauler,door);
-                Require(RidgeActions.Surveyed(cold.View(seat),near.X,near.Y) &&
-                    RidgeActions.Surveyed(cold.View(seat),other.X,other.Y) &&
-                    !RidgeActions.Surveyed(cold.View(seat),2*OriginX-marker.X,marker.Y) &&
+                Require(RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y) &&
+                    RidgeActions.Surveyed(cold.View(seat),landing.other.X,landing.other.Y)==coversFar &&
+                    RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y+cfg.ScanRadius) &&
+                    !RidgeActions.Surveyed(cold.View(seat),door.X,door.Y) &&
                     !RidgeActions.Surveyed(cold.View(seat),marker.X,marker.Y+cfg.ScanRadius+1),
                     "The marker followed its carrier or certified distant ground");
                 int probe=board.Scale.Radius(Hull.Thimble);
-                var slope=OpenStrip(cold.View(seat).Layout,seat,probe,probe,accept:(x,y)=>
+                var slope=OpenStrip(cold.View(seat).Layout,probe,probe,anchor:door,accept:(x,y)=>
                     cold.OpenForStage(hauler,x,y) && board.Grade(x-probe,y)!=board.Grade(x+probe,y));
                 cold.StageReach(hauler,slope);
                 Do(cold,hauler,FieldOp.Survey);
@@ -513,7 +523,7 @@ namespace Crossing
                 Advance(pass,Actor(pass,rim).Detail.Total);
                 Require(Actor(pass,rim).Detail.Mode==FieldOp.None && Actor(pass,rim).Detail.Charge>0,
                     "Completed attack did not stop to cool");
-                Console.WriteLine($"PASS Far Shore bank {seat} staged opposition, reserve, public ore haul and restart, " +
+                Console.WriteLine($"PASS Far Shore seat {seat} staged opposition, reserve, public ore haul and restart, " +
                     "survey qualification, grid, heat, doctrines, refit, service, deployed cover, sweep and seat packets");
             }
         }

@@ -434,10 +434,9 @@ namespace Crossing
                 {
                     if(Extend(line,o.X,o.Y,TravelSight(line,o,heights.High))) return true;
                 }
-                if(Participants.Paired)
-                for(int owner=0;owner<SeatCount;owner++)
+                for(uint bits=(uint)ObservationMask(seat);bits!=0;)
                 {
-                    if(!CanSeeThrough(seat,owner)) continue;
+                    int owner=RidgeBits.TakeBit(ref bits);
                     var map=ProposalTerrain(owner)??CurrentPassages;
                     if(ServiceSensor(owner,false) is {} a && Extend(map,a.X,a.Y,a.Radius) ||
                        ShopSensor(owner,false) is {} b && Extend(map,b.X,b.Y,b.Radius)) return true;
@@ -478,6 +477,13 @@ namespace Crossing
             FanBox((int)Math.Floor(Math.Min(x,tx)),(int)Math.Floor(Math.Min(y,ty)),
                 (int)Math.Ceiling(Math.Max(x,tx)),(int)Math.Ceiling(Math.Max(y,ty)));
 
+        // An oblique crossing can leave both far corners of the chart
+        // box entirely open. Test the steel's axes too, rounding odd
+        // strip widths outwards by at most half a wire millimetre.
+        private static bool MeetsFan(in TidalSpan deck,int l,int t,int r,int b)=>
+            deck.Overlap(l,t,r,b) && deck.Contains((l+(double)r)*.5,(t+(double)b)*.5,
+                (r-l+1)/2,(b-t+1)/2);
+
         private (int Low,int High) FanBox(int l,int t,int r,int b)
         {
             int lo=int.MaxValue,hi=int.MinValue;
@@ -495,14 +501,22 @@ namespace Crossing
                 Slope(Math.Max(l,west),t,Math.Min(r,east),Math.Min(ShelfTop,b));
             foreach(ref readonly var span in TidalSpans)
             {
-                if(!span.Overlap(l,t,r,b)) continue;
+                if(!MeetsFan(span,l,t,r,b)) continue;
                 // The blocking slab is continuous. Round outwards to
                 // enclose grazing rays as well as integer support samples.
-                double first=span.Elevation(Math.Max(l,span.Left),Math.Max(t,span.Top));
-                double last=span.Elevation(Math.Min(r,span.Right),Math.Min(b,span.Bottom));
-                hi=Math.Max(hi,(int)Math.Ceiling(Math.Max(first,last)));
-                if(span.Contains(l,t) && span.Contains(r,b))
-                    lo=(int)Math.Floor(Math.Min(first,last));
+                int x=Math.Max(l,span.Left),y=Math.Max(t,span.Top);
+                int tx=Math.Min(r,span.Right),ty=Math.Min(b,span.Bottom);
+                double nw=span.Elevation(x,y),ne=span.Elevation(tx,y);
+                double sw=span.Elevation(x,ty),se=span.Elevation(tx,ty);
+                int highest=(int)Math.Ceiling(Math.Max(Math.Max(nw,ne),Math.Max(sw,se)));
+                int lowest=(int)Math.Floor(Math.Min(Math.Min(nw,ne),Math.Min(sw,se)));
+                // The plane ends at the abutments, even when the clipped
+                // world rectangle extends past both inclined end plates.
+                hi=Math.Max(hi,Math.Min(highest,Math.Max(span.StartHeight,span.EndHeight)));
+                lowest=Math.Max(lowest,Math.Min(span.StartHeight,span.EndHeight));
+                if(span.Contains(l,t) && span.Contains(r,t) && span.Contains(l,b) && span.Contains(r,b))
+                    lo=lowest;
+                else lo=Math.Min(lo,lowest);
             }
             // The raw terrain bounds remain conservative for wet strips
             // after applying the same monotone clamp as the point query.
@@ -561,7 +575,7 @@ namespace Crossing
             // conservative strip bounds as the coastal cuts in that case.
             bool deck=false;
             foreach(ref readonly var crossing in TidalSpans)
-                if(crossing.Overlap(l,t,r,b)) { deck=true; break; }
+                if(MeetsFan(crossing,l,t,r,b)) { deck=true; break; }
             if(!deck && InlandBounds(l,t,r,b))
             {
                 // At fraction u, every ray differs from the centre ray

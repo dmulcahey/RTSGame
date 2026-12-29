@@ -30,8 +30,7 @@ namespace Crossing
         }
 
         private static string SurveyLocation(RidgeMap map,int x,int y) =>
-            $"{Math.Abs((long)x-RidgeLayout.OriginX)*.001:0.###} m {(x<RidgeLayout.OriginX?"W":"E")}   "+
-            $"{Math.Abs((long)map.MainY-y)*.001:0.###} m {(y<map.MainY?"N":"S")} of Main";
+            map.Contains(x,y) ? $"X {x*.001:0.###}, Y {y*.001:0.###} m" : "Outside survey";
 
         private static int CampusReserve(DuelView v,int x,int y) =>
             CampusReport.PrimeAt(v.Layout,x,y)?v.Config.WorksPrime:v.Config.WorksStock;
@@ -118,7 +117,7 @@ namespace Crossing
             var k=v.HomeWorks;
             var goal=(d.X,d.Y);
             bool travelling=(k.Pending || k.Phase==SitePhase.Moving) && (k.TargetX,k.TargetY)==goal && k.TargetHeading==d.Heading;
-            bool arrived=k.Point(v.Layout,v.BankOf(v.Seat))==goal && k.Heading==d.Heading;
+            bool arrived=k.Point(v.Layout,v.Seat)==goal && k.Heading==d.Heading;
             if(d.Unit==0 && (travelling || arrived))
                 Notice(travelling?"Foundry moving. Anchor separately after it stops.":"Foundry at destination. Check anchor clearance.");
             else if(d.Unit!=0 && k.Builder==d.Unit && (travelling || k.Independent && arrived))
@@ -162,11 +161,11 @@ namespace Crossing
             int heading=choosing ? aimHeading??0 : k.TargetHeading;
             if(!choosing && k.Online)
             {
-                if(fs || k.Independent) Mark(k.Door(v.Layout,v.BankOf(v.Seat)),"Access");
+                if(fs || k.Independent) Mark(k.Door(v.Layout,v.Seat),"Access");
                 if(fs && (k.Rack>0 || k.Builder!=0))
                 {
-                    Mark(k.Door(v.Layout,v.BankOf(v.Seat),true),"Unload");
-                    if(k.Rack>0) Mark(k.Ore(v.Layout,v.BankOf(v.Seat)),"Ore");
+                    Mark(k.Door(v.Layout,v.Seat,true),"Unload");
+                    if(k.Rack>0) Mark(k.Ore(v.Layout,v.Seat),"Ore");
                 }
                 return;
             }

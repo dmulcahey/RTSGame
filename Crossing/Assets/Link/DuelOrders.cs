@@ -40,7 +40,26 @@ namespace Crossing
         private readonly Queue<(long Sequence, Directive Order, bool Pair)> outgoing = new();
         private readonly HashSet<int> formation = new();
         private readonly Queue<OrderReceipt> receipts = new Queue<OrderReceipt>();
-        private readonly (Directive Order, long Enqueued)[] waiting = new (Directive, long)[Window];
+        // Keep the full retry horizon, but allocate rows only for sequences
+        // actually issued on this connection. Neither endpoint stores a
+        // roster or full-match history here. One page stays below 32 KiB
+        // for both current record types.
+        internal sealed class RetryWindow<T> where T : struct
+        {
+            private const int Width=256;
+            private readonly T[]?[] pages=new T[(Window+Width-1)/Width][];
+            internal ref T this[long sequence]
+            {
+                get
+                {
+                    if(sequence<=0) throw new ArgumentOutOfRangeException(nameof(sequence));
+                    int slot=(int)((sequence-1)%Window);
+                    var page=pages[slot/Width]??=new T[Width];
+                    return ref page[slot%Width];
+                }
+            }
+        }
+        private readonly RetryWindow<(Directive Order,long Enqueued)> waiting=new();
         private long received;
         private int unreadDecisions;
         internal long Submitted { get; private set; }
@@ -55,8 +74,9 @@ namespace Crossing
 
         private long Enqueue(Directive order, bool pair)
         {
+            if(!Fits(1)) throw new InvalidOperationException("No free command sequence.");
             long sequence = ++Submitted;
-            waiting[sequence % Window] = (order, Stopwatch.GetTimestamp());
+            waiting[sequence] = (order, Stopwatch.GetTimestamp());
             outgoing.Enqueue((sequence, order, pair));
             return sequence;
         }
@@ -95,7 +115,7 @@ namespace Crossing
         internal bool Retry(long sequence)
         {
             if (sequence <= received || sequence > Submitted || Count >= RidgeCapacity.Wire.Orders) return false;
-            outgoing.Enqueue((sequence, waiting[sequence % Window].Order, false));
+            outgoing.Enqueue((sequence, waiting[sequence].Order, false));
             return true;
         }
 
@@ -121,7 +141,7 @@ namespace Crossing
                 {
                     if (sequence <= through) continue;
                     if (sequence != through + 1 || sequence > Submitted ||
-                        result.Unit != waiting[sequence % Window].Order.Unit)
+                        result.Unit != waiting[sequence].Order.Unit)
                         throw new InvalidDataException();
                     through = sequence;
                 }
@@ -133,7 +153,7 @@ namespace Crossing
                 if (sequence == 0) receipts.Enqueue(new OrderReceipt(0, default, 0, result));
                 else if (sequence > received)
                 {
-                    var input = waiting[sequence % Window];
+                    var input = waiting[sequence];
                     receipts.Enqueue(new OrderReceipt(sequence, input.Order, input.Enqueued, result));
                     unreadDecisions++;
                     received = sequence;

@@ -295,8 +295,7 @@ namespace Crossing
                 if(!span.Overlap(Math.Min(ray.X,ray.TX),Math.Min(ray.Y,ray.TY),
                     Math.Max(ray.X,ray.TX),Math.Max(ray.Y,ray.TY))) continue;
                 double enter=0,leave=hit.Found ? hit.Time : 1;
-                if(!Axis(ray.X,ray.TX,span.Left,span.Right,ref enter,ref leave) ||
-                   !Axis(ray.Y,ray.TY,span.Top,span.Bottom,ref enter,ref leave) ||
+                if(!span.Clip(ray.X,ray.Y,ray.TX,ray.TY,0,0,ref enter,ref leave) ||
                    !Axis(ray.Z-span.Elevation(ray.X,ray.Y),ray.TZ-span.Elevation(ray.TX,ray.TY),
                        -RidgeMap.TidalSpan.Thickness,0,ref enter,ref leave)) continue;
                 if(!hit.Found || enter<hit.Time) hit=new Hit(enter);

@@ -14,7 +14,7 @@ namespace Crossing
         // current seat report are orders. Never pick scenery or a rock screen.
         internal static int GroveAt(DuelView v,int x,int y)
         {
-            for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
+            for(int id=RidgeFeature.Fixed;id<RidgeFeature.WoodLimit && id<v.Features.Length;id++)
                 if(GroveHit(v,id,x,y)) return id;
             return -1;
         }

@@ -911,14 +911,15 @@ namespace Crossing
             var floor=new int[xx.Length,yy.Length];
             var beach=new int[xx.Length,yy.Length];
             var mineral=new byte[xx.Length,yy.Length];
+            int mouthHalf=map.NorthOutletHalf;
             float StrandDistance(int i,int j)=>Mathf.Min(Mathf.Min(18,band[i,j].Gap),
-                .001f*Mathf.Max(0,Mathf.Abs(xx[i]-RidgeLayout.OriginX)-RidgeCoast.MouthHalf));
+                mouthHalf==0 ? 18 : .001f*Mathf.Max(0,Mathf.Abs(xx[i]-RidgeLayout.OriginX)-mouthHalf));
             // The sounding reaches zero at the surveyed lip. Sink the hidden
             // bed a little farther, so a corner with three zero soundings
             // cannot leave an opaque triangle coplanar with the sea.
             const float bedRecess=.13f;
-            float Bed(int i,int j)=>yy[j]==coast.ShelfTop &&
-                Mathf.Abs(xx[i]-RidgeLayout.OriginX)<=RidgeCoast.MouthHalf
+            float Bed(int i,int j)=>mouthHalf>0 && yy[j]==coast.ShelfTop &&
+                Mathf.Abs(xx[i]-RidgeLayout.OriginX)<=mouthHalf
                 ? map.Grade(xx[i],yy[j])*.001f
                 : water-Mathf.Max(bedRecess,band[i,j].Depth(ValleySea.Sounding(coast,xx[i],yy[j])));
             // The rear slopes meet the two river terraces and the inlet.
@@ -980,7 +981,7 @@ namespace Crossing
                 // Do not overpaint the individually surveyed crests, the
                 // inland terrain seam, the splash line or the river shoe.
                 if(seam<=0 || gap<=0 || sy>=coast.Bottom ||
-                    Mathf.Abs(sx-RidgeLayout.OriginX)<=RidgeCoast.MouthHalf ||
+                    mouthHalf>0 && Mathf.Abs(sx-RidgeLayout.OriginX)<=mouthHalf ||
                     sy<coast.ShelfTop && coast.RockRise(sx,sy)>0) return 0;
                 float slope=Smooth(.001f,.012f,1-n.y);
                 float shoulder=0,clear=1;
@@ -1574,33 +1575,36 @@ namespace Crossing
             var rims=new List<Vector3[,]>(2);
             foreach (int side in new[]{-1,1})
             {
-                // The mouth shares the river bed at its first vertex.
-                // The rest of each rim follows the actual coastal cut.
-                int inside=RidgeLayout.OriginX+side*RidgeCoast.MouthHalf;
-                int innerY=coast.BaseY;
-                foreach (var b in coast.Land)
+                if(mouthHalf>0)
                 {
-                    if (b.B!=coast.ShelfTop) continue;
-                    if (inside==b.L || inside==b.R) innerY=b.T;
+                    // The mouth shares the river bed at its first vertex.
+                    // The rest of each rim follows the actual coastal cut.
+                    int inside=RidgeLayout.OriginX+side*mouthHalf;
+                    int innerY=coast.BaseY;
+                    foreach (var b in coast.Land)
+                    {
+                        if (b.B!=coast.ShelfTop) continue;
+                        if (inside==b.L || inside==b.R) innerY=b.T;
+                    }
+                    var a=new Vector3(X(inside),map.Grade(inside,coast.ShelfTop)*.001f,mouth);
+                    float endZ=Z(innerY);
+                    // The eased descent is not a straight line. Interpolate
+                    // only between actual rim vertices, retaining every
+                    // join of the picking mesh on this exposed river wall.
+                    var wall=new List<Vector3>();
+                    int start=System.Array.BinarySearch(yy,coast.ShelfTop);
+                    int stop=System.Array.BinarySearch(yy,innerY);
+                    Vector3 from=a;
+                    for (int j=start-1;j>=stop;j--)
+                    {
+                        var to=new Vector3(a.x,coast.Grade(inside,yy[j])*.001f,Z(yy[j]));
+                        int parts=Mathf.Max(1,Mathf.CeilToInt((to.z-from.z)/StrandStep));
+                        for (int k=0;k<parts;k++) wall.Add(Vector3.Lerp(from,to,k/(float)parts));
+                        from=to;
+                    }
+                    wall.Add(from);
+                    rims.Add(wash.Inlet(a,endZ,side,wall));
                 }
-                var a=new Vector3(X(inside),map.Grade(inside,coast.ShelfTop)*.001f,mouth);
-                float endZ=Z(innerY);
-                // The eased descent is not a straight line. Interpolate
-                // only between actual rim vertices, retaining every
-                // join of the picking mesh on this exposed river wall.
-                var wall=new List<Vector3>();
-                int start=System.Array.BinarySearch(yy,coast.ShelfTop);
-                int stop=System.Array.BinarySearch(yy,innerY);
-                Vector3 from=a;
-                for (int j=start-1;j>=stop;j--)
-                {
-                    var to=new Vector3(a.x,coast.Grade(inside,yy[j])*.001f,Z(yy[j]));
-                    int parts=Mathf.Max(1,Mathf.CeilToInt((to.z-from.z)/StrandStep));
-                    for (int k=0;k<parts;k++) wall.Add(Vector3.Lerp(from,to,k/(float)parts));
-                    from=to;
-                }
-                wall.Add(from);
-                rims.Add(wash.Inlet(a,endZ,side,wall));
                 // No old dry scenery beyond the rim. Carry the bed
                 // below the open water to meet the outer divide.
                 int e=side>0 ? xx.Length-1 : 0;

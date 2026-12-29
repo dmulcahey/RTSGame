@@ -18,27 +18,24 @@ namespace Crossing
             int gap=Scale.Gap(kind,kind),pitch=gap+travel,dx=Math.Max(0,pitch/2-travel);
             int rise=(int)Math.Ceiling(Math.Sqrt((long)gap*gap-(long)dx*dx));
             var lanes=new List<(int Seat,int X,int Y,int Target)>(active);
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            int seat=0,remaining=RidgeWatchWorkload.MobileAt(active,SeatCount,seat);
+            var deployment=Deployment ?? throw new InvalidDataException("Missing movement deployment.");
+            for(int y=layout.Top+gap/2,row=0;y<layout.Bottom && seat<SeatCount;y+=rise,++row)
+            for(int offset=(gap+1)/2+(row%2)*(pitch/2);offset+travel<layout.Margin && seat<SeatCount;offset+=pitch)
+            for(int sign=-1;sign<=1 && seat<SeatCount;sign+=2)
             {
-                int sign=bank==0 ? -1 : 1;
-                var owners=Enumerable.Range(0,SeatCount).Where(i=>BankOf(i)==bank).ToArray();
-                int next=0,remaining=RidgeWatchWorkload.MobileAt(active,SeatCount,owners[next]);
-                for(int y=layout.Top+gap/2,row=0;y<layout.Bottom && next<owners.Length;y+=rise,++row)
-                for(int offset=RidgeLayout.Bank+gap/2+(row%2)*(pitch/2);
-                    offset+travel<layout.Margin && next<owners.Length;offset+=pitch)
-                {
-                    int x=RidgeLayout.OriginX+sign*offset,target=x+sign*travel;
-                    int seat=owners[next];
-                    if(layout.Coast.Island(x,y) || layout.Coast.Island(target,y) ||
-                        !RidgeConvoy.Fits(CurrentPassages,kind,x,y) || !RidgeConvoy.Fits(CurrentPassages,kind,target,y) ||
-                        !ClearWatchLane(seat,kind,x,y,target,y) || !ClearWatchLane(seat,kind,target,y,x,y))
-                        continue;
-                    lanes.Add((seat,x,y,target));
-                    if(--remaining==0 && ++next<owners.Length)
-                        remaining=RidgeWatchWorkload.MobileAt(active,SeatCount,owners[next]);
-                }
-                if(next!=owners.Length) throw new InvalidDataException($"Insufficient clear worker lanes on bank {bank}.");
+                int x=RidgeLayout.OriginX+sign*offset,target=x+sign*travel;
+                var hq=deployment.Home(seat).Site;
+                if(layout.Coast.Island(x,y) || layout.Coast.Island(target,y) ||
+                    layout.Coast.Disconnected(x,y,hq.X,hq.Y) ||
+                    !RidgeConvoy.Fits(CurrentPassages,kind,x,y) || !RidgeConvoy.Fits(CurrentPassages,kind,target,y) ||
+                    !ClearWatchLane(seat,kind,x,y,target,y) || !ClearWatchLane(seat,kind,target,y,x,y))
+                    continue;
+                lanes.Add((seat,x,y,target));
+                if(--remaining==0 && ++seat<SeatCount)
+                    remaining=RidgeWatchWorkload.MobileAt(active,SeatCount,seat);
             }
+            if(seat!=SeatCount) throw new InvalidDataException($"Insufficient connected worker lanes for seat {seat}.");
             using var edit=new Scenario.Edit(this);
             units.RemoveAll(u=>RidgeStats.Mobile(u.Kind));
             var plan=new (int,Directive,Directive)[active];
@@ -72,8 +69,7 @@ namespace Crossing
                     foreach(var u in game.units)
                     {
                         if(!RidgeStats.Mobile(u.Kind)) continue;
-                        int dx=(game.BankOf(u.Seat)==0 ? -1 : 1)*u.Speed/Rate;
-                        lanes.Add((u.Key,u.MapX,u.MapY,u.MapX+leg*dx,u.MapX));
+                        lanes.Add((u.Key,u.MapX,u.MapY,u.MapX,u.MapX));
                     }
                     return;
                 }
@@ -82,8 +78,12 @@ namespace Crossing
                 {
                     var lane=lanes[i];
                     var u=game.units.Hot.Resolve(lane.Key);
+                    // The first measured step supplies orientation. Validate every
+                    // stride and the same two endpoints independently of the journal.
+                    if(u==null) throw new InvalidDataException($"Lost movement actor in lane {i}.");
+                    if(elapsed==1) lane.Far=checked(lane.X+leg*(u.MapX-lane.X));
                     int goal=phase<=leg ? lane.Far : lane.X;
-                    if(u==null || u.Y!=lane.Y || u.X!=u.MapX || u.Speed<=0 ||
+                    if(u.Y!=lane.Y || u.X!=u.MapX || u.Speed<=0 ||
                         Math.Abs(u.X-lane.Previous)*Rate!=u.Speed ||
                         Math.Abs(u.X-goal)>=Math.Abs(lane.Previous-goal) ||
                         u.TargetX!=(phase<leg ? lane.Far : lane.X) || u.TargetY!=lane.Y)
@@ -163,8 +163,10 @@ namespace Crossing
             using var edit=new Scenario.Edit(this);
             foreach(var actor in units)
                 if(actor.Damage>0) actor.Cooldown=actor.Period=duration+1;
-            var patrol=units.Where(u=>u.Kind==Hull.Patrol)
-                .OrderBy(u=>Math.Abs(u.MapX-RidgeLayout.OriginX)).First();
+            // The first staged patrol rank is contiguous in creation order.
+            // Arm one of its two nearest opponents at the formation centre.
+            var patrol=units.Where(u=>u.Kind==Hull.Patrol && u.State==Work.Move &&
+                Math.Abs(u.TargetX-u.X)==WorkerLaneMm).OrderBy(u=>u.Id).ElementAt(SeatCount/2-1);
             if(fire) patrol.Cooldown=0;
             var site=units.First(u=>u.Kind==Hull.Base);
             var worker=units.Where(u=>u.Seat==site.Seat && u.Kind==Hull.Worker)
@@ -295,7 +297,7 @@ namespace Crossing
             // fewer scouts have to cross a worker queue on their first AI order.
             if(maneuvers) ranks=ranks.GroupBy(k=>k).OrderByDescending(g=>g.Count()).SelectMany(g=>g).ToArray();
             // Opposing patrols prefer a nearby Heavy. Stagger the sides so
-            // the same formation works on either bank with two or eight seats.
+            // the same formation works in either direction with two or eight seats.
             Hull[] front={Hull.Heavy,Hull.Patrol,Hull.Patrol,Hull.Worker,Hull.Patrol,
                 Hull.Heavy,Hull.Patrol,Hull.Patrol,Hull.Scout,Hull.Patrol};
             var kinds=ranks.Distinct().ToArray();
@@ -303,7 +305,7 @@ namespace Crossing
                 Scale.Gap(k,other)-Scale.Gap(other,other)/2));
             int bucket=kinds.Append(Hull.Lead).Max(k=>kinds.Max(j=>Scale.Gap(k,j)))+2*stride;
             var occupied=new Dictionary<(int,int),List<(Hull Kind,int Left,int Right,int Y)>>();
-            bool Reserve(Hull kind,int x,int y,int target)
+            bool Reserve(Hull kind,int x,int y,int target,bool commit=true)
             {
                 int left=Math.Min(x,target),right=Math.Max(x,target);
                 int col=(x-RidgeLayout.MinX)/bucket,row=(y-layout.Top)/bucket;
@@ -318,6 +320,7 @@ namespace Crossing
                         if(dx*dx+dy*dy<gap*gap) return false;
                     }
                 }
+                if(!commit) return true;
                 if(!occupied.TryGetValue((col,row),out var cell))
                     occupied.Add((col,row),cell=new());
                 cell.Add((kind,left,right,y));
@@ -382,13 +385,47 @@ namespace Crossing
                 return true;
             }
 
-            // A contested bridge gives even the smallest cohort immediate
-            // contact. Everyone else moves on independent swept lanes.
+            // Place the whole contested rank together. Prefer an actual open
+            // crossing. A survey without one can support the same fight on land.
             int pitch=2*half[Hull.Patrol]+stride;
+            int PatrolOffset(int seat)=>(2*seat+1-SeatCount)*pitch/2;
+            bool FitsFront(int centre,int y)
+            {
+                for(int seat=0;seat<SeatCount;seat++)
+                {
+                    int dx=PatrolOffset(seat),x=centre+dx,target=x+Math.Sign(dx)*stride;
+                    if(layout.Coast.Island(x,y) || layout.Coast.Island(target,y) ||
+                        !ClearWatchLane(seat,Hull.Patrol,x,y,target,y) ||
+                        !Reserve(Hull.Patrol,x,y,target,commit:false)) return false;
+                }
+                return true;
+            }
+            (int X,int Y) Front()
+            {
+                for(int i=0;i<layout.PublicCount;i++)
+                {
+                    int x=layout.SpanX(i),y=layout.SpanY(i);
+                    if(layout.Open(i) && FitsFront(x,y)) return (x,y);
+                }
+                int step=SeatCount*pitch;
+                for(int d=0;d<layout.Bottom-layout.Top;d+=step)
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    int y=layout.MainY+sign*d;
+                    if(y<=layout.Top || y>=layout.Bottom) continue;
+                    for(int r=0;r<layout.LandMargin;r+=step)
+                    {
+                        if(FitsFront(RidgeLayout.OriginX-r,y)) return (RidgeLayout.OriginX-r,y);
+                        if(FitsFront(RidgeLayout.OriginX+r,y)) return (RidgeLayout.OriginX+r,y);
+                    }
+                }
+                throw new InvalidDataException("No clear contested patrol formation.");
+            }
+            var encounter=Front();
             for(int seat=0;seat<SeatCount;seat++)
             {
-                int dx=(2*seat+1-SeatCount)*pitch/2;
-                if(!Add(seat,Hull.Patrol,RidgeLayout.OriginX+dx,layout.MainY,Math.Sign(dx)))
+                int dx=PatrolOffset(seat);
+                if(!Add(seat,Hull.Patrol,encounter.X+dx,encounter.Y,Math.Sign(dx)))
                     throw new InvalidOperationException($"No legal patrol lane for participant {seat}.");
             }
 
@@ -410,7 +447,7 @@ namespace Crossing
                 // A clear sweep can still be outside the survey. Check the
                 // rank centre, not just the preceding edge in the loop guard.
                 if(y>layout.Bottom) break;
-                int start=RidgeLayout.Bank+radius+(rank%2)*(step/2);
+                int start=radius+(rank%2)*(step/2);
                 rows.Add((kind,y,step,start));
                 previous=radius;
                 cursor=y+radius;
@@ -420,13 +457,14 @@ namespace Crossing
             // Spread the first ranks across sight bands before closing
             // the intervening gaps. Retain every legal row for the dense rungs.
             var formation=maneuvers
-                ? rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY)%sight).ThenBy(r=>Math.Abs(r.Y-layout.MainY))
-                : rows.OrderBy(r=>Math.Abs(r.Y-layout.MainY));
+                ? rows.OrderBy(r=>Math.Abs(r.Y-encounter.Y)%sight).ThenBy(r=>Math.Abs(r.Y-encounter.Y))
+                : rows.OrderBy(r=>Math.Abs(r.Y-encounter.Y));
             // A single full-width rank can supply an entire small game on
             // a broad coast. Cover a share of every rank in the role
             // cycle before extending it. Retain all candidate lanes,
             // per-role proximity order and swept clearances. Crossfire
             // already interleaves the role cycle across columns.
+            int[] directions={-1,1};
             IEnumerable<(Hull Kind,int Y,int Pitch,int Start,int End)> Bands()
             {
                 if(crossfire)
@@ -438,8 +476,8 @@ namespace Crossing
                 var byKind=formation.GroupBy(r=>r.Kind).ToDictionary(g=>g.Key,
                     g=>new Queue<(Hull Kind,int Y,int Pitch,int Start)>(g));
                 // Try a complete role cycle before one hull can fill a
-                // small cohort. Each column has a place on both banks.
-                int slots=Math.Max(1,missing/(ranks.Length*RidgeMap.Banks));
+                // small cohort. Each column tests both physical directions.
+                int slots=Math.Max(1,missing/(ranks.Length*directions.Length));
                 int width=Math.Min(sector,slots*rows.Min(r=>r.Pitch));
                 var bands=new List<(Hull Kind,int Y,int Pitch,int Start)>();
                 for(int first=0;first<rows.Count;first+=ranks.Length)
@@ -460,9 +498,9 @@ namespace Crossing
             {
                 if(missing+pending==0) break;
                 for(int offset=row.Start;offset<row.End && missing+pending>0;offset+=row.Pitch)
-                for(int bank=0;bank<RidgeMap.Banks && missing+pending>0;bank++)
+                for(int side=0;side<directions.Length && missing+pending>0;side++)
                 {
-                    int sign=bank==0 ? -1 : 1;
+                    int sign=directions[side];
                     int x=RidgeLayout.OriginX+sign*offset;
                     if(missing==0)
                     {
@@ -483,8 +521,8 @@ namespace Crossing
                         continue;
                     }
                     int column=(offset-row.Start)/row.Pitch;
-                    int seat=crossfire ? (bank+column)%SeatCount :
-                        (bank+offset/sector+(row.Y-layout.Top)/sector)%SeatCount;
+                    int seat=crossfire ? (side+column)%SeatCount :
+                        (side+offset/sector+(row.Y-layout.Top)/sector)%SeatCount;
                     while(need[seat]==0) seat=(seat+1)%SeatCount;
                     // Assign nearby reinforcements to their local garrison.
                     // Sites sharing a neighbourhood cannot host hostile starts.
@@ -546,7 +584,7 @@ namespace Crossing
         {
             CheckRosterSeats(participants);
             int minimum=RidgeCapacity.OpeningMobiles(RidgeConfig.Standard)+1; // one AI patrol
-            int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
+            int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default,RidgeConfig.Standard.SiteLimit);
             if(total<(minimum+1L)*participants || total>(limit+1L)*participants)
                 throw new ArgumentOutOfRangeException(nameof(total),
                     $"Allow a founding HQ and {minimum}–{limit} mobile actors per seat.");
@@ -587,13 +625,13 @@ namespace Crossing
                 throw new InvalidDataException("The deployed mobile or headquarters counts differ by seat.");
         }
 
-        private static Duel RosterOpening(int active,int participants,bool computers,bool bankTeams=true,
+        private static Duel RosterOpening(int active,int participants,bool computers,
             int[]? shares=null)
         {
             const int seed=ScenarioRules.DefaultSeed;
             CheckRosterSeats(participants);
             var standard=RidgeConfig.Standard;
-            int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
+            int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default,RidgeConfig.Standard.SiteLimit);
             if(active/participants<RidgeCapacity.OpeningMobiles(standard)+(computers ? 1 : 0) ||
                 active>(long)participants*limit) throw new ArgumentOutOfRangeException(nameof(active),
                 $"Need a full deployment per seat and a front patrol for AI. Installed limit is {limit} per seat.");
@@ -607,11 +645,7 @@ namespace Crossing
                 throw new InvalidOperationException("No integrated survey.");
             Require(map.SourceSeed is int accepted && map.SameSurvey(RidgeMap.Generate(accepted,false,rules.CoverCount)),
                 $"Roster opening lost its generated survey {map.Code}.");
-            var people=MatchFixtures.People(participants,computers);
-            if(!computers && bankTeams)
-                foreach(var p in people)
-                    people[p.Id]=new RidgeParticipant(p.Id,p.Bank,p.Faction,p.Controller,p.Bank);
-            var roster=new RidgeRoster(people);
+            var roster=new RidgeRoster(MatchFixtures.People(participants,computers));
             var game=new Duel(new RidgeDeployment(roster,map,rules));
             // Include the committed deployment and first step in every
             // audience before any deliberate combat staging.
@@ -860,7 +894,7 @@ namespace Crossing
 
         internal static RecordedMatch RenewalRoster(int active,int seats,int steps,out byte[] bytes,out object reference)
         {
-            var game=RosterOpening(active,seats,computers:false,bankTeams:false);
+            var game=RosterOpening(active,seats,computers:false);
             CommitRoster(game);
             game.StageWatchRoster(active,false,RenewalOpeningTicks(game,steps),maneuvers:true);
             var history=RunRenewal(game,active,steps);
@@ -1168,7 +1202,7 @@ namespace Crossing
 
         private static void WatchDamageWindow(RecordedMatch original,int active,int seats)
         {
-            // The short bridge shot crosses on the first sweep after
+            // The short contested shot crosses on the first sweep after
             // launch. Age the impact itself through the complete cue window.
             const int ticks=BattleEvent.RetentionTicks+2;
             foreach(bool fire in new[]{false,true})
@@ -1618,14 +1652,20 @@ namespace Crossing
         {
             var layout=game.Deployment!;
             var all=game.WatchReport(RidgeWatch.All);
-            foreach(int bank in Enumerable.Range(0,RidgeMap.Banks))
+            var leads=all.Units.Where(c=>c.Kind==Hull.Lead).ToArray();
+            var selected=leads.SelectMany(a=>leads.Where(b=>game.Hostile(a.Seat,b.Seat)),
+                (a,b)=>(First:a,Second:b)).OrderByDescending(pair=>
+                (long)(pair.First.X-pair.Second.X)*(pair.First.X-pair.Second.X)+
+                (long)(pair.First.Y-pair.Second.Y)*(pair.First.Y-pair.Second.Y)).First();
+            var stationed=new HashSet<int>();
+            foreach(var guard in new[]{selected.First,selected.Second})
             {
-                var guards=all.Units.Where(c=>c.Kind==Hull.Lead && layout[c.Seat].Bank==bank).ToArray();
-                var guard=guards.First();
                 var home=layout.Home(guard.Seat).Site;
-                var patrols=all.Units.Where(c=>c.Kind==Hull.Patrol && layout[c.Seat].Bank==bank &&
+                var patrols=all.Units.Where(c=>c.Kind==Hull.Patrol && c.Seat!=selected.First.Seat &&
+                    c.Seat!=selected.Second.Seat && !stationed.Contains(c.Id) &&
                     game.Hostile(guard.Seat,c.Seat)).Take(inRange ? 1 : 2).ToArray();
                 Require(patrols.Length==(inRange ? 1 : 2),"Missing a rival patrol for the staged encounter");
+                foreach(var patrol in patrols) stationed.Add(patrol.Id);
                 int step=RidgeLayout.Clearance;
                 int range=guard.Reach+(inRange ? -step : 3*step);
                 // The nearer intruder can already engage the supporting
@@ -1713,8 +1753,8 @@ namespace Crossing
             if(seats==RidgeCapacity.Participants)
             {
                 var deployment=cursor.Game.Deployment!;
-                Require(guards.Select(p=>deployment[prior.ReportedContact(p.Guard)!.Seat].Bank).Distinct().Count()==
-                    RidgeMap.Banks,"Missing an opening guard pursuit on one bank.");
+                Require(guards.Select(p=>deployment[prior.ReportedContact(p.Guard)!.Seat].Pad).Distinct().Count()==
+                    RidgeCapacity.PairedSeats,"Missing a guard pursuit from a distinct occupied homeland.");
                 CheckMusterFire(deployment);
             }
             var founders=prior.Units.Where(c=>c.Kind==Hull.Worker && c.NodeId>=0)
@@ -1722,8 +1762,7 @@ namespace Crossing
             var delivered=new HashSet<int>();
             var renewed=new HashSet<int>();
             var directed=new HashSet<int>();
-            // The fourth seat on each bank shares a district. Keep per-seat
-            // credits visible even when only one crew serves that source.
+            // Score the actual founding deposits and preserve per-seat delivery credits.
             var districts=Enumerable.Range(0,seats).Select(s=>RidgeLayout.HomeNode(prior.HomeFor(s))).ToHashSet();
             int[] Credits() => Enumerable.Range(0,seats).Select(s=>cursor.Game.View(s).Delivered).ToArray();
             var ledger=Credits();
@@ -1884,6 +1923,9 @@ namespace Crossing
             Reject(new MatchInput(first.Tick+1,first.Seat,first.Order,InputOrigin.Player,true),
                 "late movement renewal");
             var order=first.Order;
+            var origin=history.Input(active).Order;
+            Reject(new MatchInput(first.Tick,first.Seat,new Directive(Maneuver.March,order.Unit,origin.X,origin.Y,
+                flags:OrderFlags.Direct),InputOrigin.Player,true),"stationary outbound lane");
             Reject(new MatchInput(first.Tick,first.Seat,new Directive(Maneuver.March,order.Unit,order.X,order.Y,
                 flags:OrderFlags.Direct|OrderFlags.Append),InputOrigin.Player,true),"queued departure");
 
@@ -2044,7 +2086,7 @@ namespace Crossing
         private static void CheckCombinedLimits(int seats)
         {
             int first=RidgeCapacity.OpeningMobiles(RidgeConfig.Standard)+2; // HQ and a front patrol
-            int last=RidgeCapacity.MobilePerSeat(seats,RidgeCapacity.Default)+1;
+            int last=RidgeCapacity.MobilePerSeat(seats,RidgeCapacity.Default,RidgeConfig.Standard.SiteLimit)+1;
             void Reject(int total,int[]? shares=null)
             {
                 try { CombinedShares(total,seats,shares); }
@@ -2210,7 +2252,7 @@ namespace Crossing
                     catch(ArgumentOutOfRangeException e) when(e.ParamName==parameter) { return; }
                     throw new Exception("Admitted invalid Watch fixture "+parameter);
                 }
-                int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default);
+                int limit=RidgeCapacity.MobilePerSeat(participants,RidgeCapacity.Default,RidgeConfig.Standard.SiteLimit);
                 // One fewer than the smallest cohort leaves the final
                 // participant without its required front patrol.
                 int minimum=participants*(RidgeCapacity.OpeningMobiles(RidgeConfig.Standard)+1);

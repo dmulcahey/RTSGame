@@ -15,7 +15,7 @@ namespace Crossing
         internal static RidgeMap ShiftedFixtureYard(RidgeScaleSnapshot scale)
         {
             var copy=new RidgeMap(Reference.plan,scale);
-            copy.pads[Yard(0)].X++;
+            copy.pads[copy.Homelands[0]].X++;
             copy.SurveyStamp=copy.StampSurvey();
             return copy;
         }
@@ -47,10 +47,11 @@ namespace Crossing
             var factory = Find(producer)!;
             factory.QueueTicks = 0;
             factory.DeployTicks = 1;
-            var pads=DuelChecks.AuthorityPositions(CurrentPassages,BankOf(0),lethal);
+            var pads=DuelChecks.AuthorityPositions(CurrentPassages,RidgeConvoy.Bearing(factory.FaceX,factory.FaceY),lethal);
             var carrier=RidgeAdd(0,Hull.Procession,pads.Carrier);
             // Match RidgeProduce. Service doors use Heading, while mobile
             // collisions use the chassis bearing derived from its facing.
+            carrier.FaceX=factory.FaceX; carrier.FaceY=factory.FaceY;
             carrier.Heading=TravelHeading(carrier);
             var passenger = units.First(u => u.Seat==0 && u.Kind==Hull.Worker);
             units.Remove(passenger);
@@ -86,8 +87,12 @@ namespace Crossing
             throw new InvalidOperationException("Ridge authority accepted " + reason);
         }
 
-        private static Duel AuthorityMatch(RidgeScaleSnapshot scale) =>
-            new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:RidgeMap.Reference.WithScale(scale));
+        private static Duel AuthorityMatch(RidgeScaleSnapshot scale,RidgeMap? host=null)
+        {
+            var survey=RidgeMap.Reference.WithScale(scale);
+            return new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,
+                survey:host==null ? survey : FixtureDeposits(host,survey));
+        }
 
         // Stage the same short volley on two legal level bases. Choose by
         // support and line of fire before any combat decision or damage.
@@ -106,15 +111,14 @@ namespace Crossing
 
         // Both pending-damage suites need the same traversable carrier
         // and clear release door before the volley, including lethal cases.
-        internal static ((int X,int Y) Carrier,(int X,int Y) Depot) AuthorityPositions(RidgeMap field,int bank,bool lethal)
+        internal static ((int X,int Y) Carrier,(int X,int Y) Depot) AuthorityPositions(RidgeMap field,int heading,bool lethal)
         {
-            int heading=RidgeConvoy.Bearing(bank==0 ? 1 : -1,0);
             var pad=ScaleContactPad(field,(x,y)=>
             {
-                var site=new RidgeSite(0,0,Hull.Procession,x,y,heading,field.Scale,bank);
+                var site=new RidgeSite(0,0,Hull.Procession,x,y,heading,field.Scale);
                 var exit=RidgeConvoy.Door(site,Hull.Worker,0);
                 int step=field.Scale.Gap(Hull.Worker,Hull.Heavy)+1;
-                var away=site.ToWorld(site.Forward*(site.LocalHalfX+field.Scale.Service(Hull.Worker)+step),0);
+                var away=site.ToWorld(site.LocalHalfX+field.Scale.Service(Hull.Worker)+step,0);
                 return RidgeConvoy.Fits(field,Hull.Procession,x,y) &&
                     RidgeConvoy.Fits(field,Hull.Procession,x,y,heading) &&
                     RidgeConvoy.Clear(field,Hull.Worker,exit.X,exit.Y,away.X,away.Y);
@@ -191,7 +195,9 @@ namespace Crossing
         {
             var a = RidgeScale.Default;
             var b = a.With(new RidgeScaleEdit("CU-Base",width:16010));
-            var fixture = new RidgeFixture(a,AuthorityMatch);
+            var host=RidgeMap.Reference.WithPrivateDeposits();
+            Duel Build(RidgeScaleSnapshot scale)=>AuthorityMatch(scale,host);
+            var fixture = new RidgeFixture(a,Build);
             var first = fixture.Current;
             var before = first.View(0);
             var events = new List<string>();
@@ -204,11 +210,11 @@ namespace Crossing
             Require(!first.SameFixture(next) && next.SameFixture(rebuilt) &&
                 next.SaveState().SequenceEqual(rebuilt.SaveState()),"Resized survey or checkpoint identity");
             var shifted=RidgeMap.ShiftedFixtureYard(b);
-            var invalid=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:shifted);
+            var invalid=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:FixtureDeposits(host,shifted));
             Require(Enumerable.Range(0,RidgeMap.Fields).All(i=>shifted[i]==next.CheckpointSurvey[i]) &&
                 shifted.SurveyStamp!=next.CheckpointSurvey.SurveyStamp && !next.SameFixture(invalid),
                 "Shared survey fields masked a changed yard");
-            var mismatch=new RidgeFixture(a,s=>s==a ? AuthorityMatch(a) : invalid);
+            var mismatch=new RidgeFixture(a,s=>s==a ? Build(a) : invalid);
             var prior=mismatch.Current;
             RejectAuthority(()=>mismatch.Replace(b,0),"same fields with changed geometry");
             Require(mismatch.Current==prior && mismatch.Generation==0,"Changed yard was published");
@@ -228,12 +234,12 @@ namespace Crossing
             var game = fixture.Current;
             Require(game.Scale==a && !ReferenceEquals(game,first) && fixture.Generation==2 &&
                 game.SaveState().SequenceEqual(first.SaveState()),"Cold reset");
-            var wrong = new RidgeFixture(a,s=>s==a ? AuthorityMatch(a) :
-                new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,solo:true,survey:RidgeMap.Reference.WithScale(s)));
+            var wrong = new RidgeFixture(a,s=>s==a ? Build(a) :
+                new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,solo:true,survey:FixtureDeposits(host,RidgeMap.Reference.WithScale(s))));
             var original = wrong.Current;
             RejectAuthority(()=>wrong.Replace(b,0),"seat change");
             Require(wrong.Current==original && wrong.Generation==0,"Partial adoption after failed rebuild");
-            var veto=new RidgeFixture(a,AuthorityMatch);
+            var veto=new RidgeFixture(a,Build);
             veto.Replaced+=_=>throw new InvalidOperationException("Injected refresh failure");
             RejectAuthority(()=>veto.Replace(b,0),"failed refresh");
             Require(veto.Current.Scale==a && veto.Generation==0,"Failed publication was not rolled back");
@@ -305,8 +311,9 @@ namespace Crossing
             // socket moves with the pier, leaving the original channel intact.
             ShoreSite Harbor()
             {
-                var home=first.Pad(Candidate(0,0));
-                foreach (var p in first.Coast.Beaches(0,home.X,home.Y,true))
+                var home=first.Pad(first.PairedHomes(0).First);
+                for(int section=0;section<RidgeMap.Banks;section++)
+                foreach (var p in first.Coast.Beaches(section,home.X,home.Y,true))
                 {
                     int heading=(p.Heading+73)%RidgeHeading.Turn;
                     if (first.Coast.TryDock(p.X,p.Y,out var site,heading:heading) &&
@@ -388,7 +395,7 @@ namespace Crossing
                     "Broad bound used in place of a legal weapon surface");
                 var sweep=RidgeConvoy.SweepBody(Hull.Procession,0,0,0,100,0,scale);
                 Require(sweep.LocalHalfX==(edited?6252:5502) &&
-                    CampusReport.Service(0,map).LocalHalfX==(edited?13100:13000) &&
+                    CampusReport.ServiceForHome(0,map,map.Homelands.ToArray().First(p=>map.TryCampusForHome(p,3,out _))).LocalHalfX==(edited?13100:13000) &&
                     CampusReport.Proposed(0,Side.FarShore,0,0,false,0,scale).LocalHalfX==(edited?13500:12976),
                     "Stale convoy or workyard dimensions");
             }
@@ -418,10 +425,10 @@ namespace Crossing
             Require(overlay.PhysicalRevision==a.PhysicalRevision && overlay.PresentationRevision!=a.PresentationRevision,
                 "Cosmetic edit contaminated physical identity");
             var left=AuthorityMatch(a);
-            var right=AuthorityMatch(overlay);
+            var right=AuthorityMatch(overlay,left.CheckpointTerrain);
             // Separate the recorder's effect from the cosmetic edit. Both
             // comparisons run fresh controllers with the same Watch audience.
-            var live=AuthorityMatch(a);
+            var live=AuthorityMatch(a,left.CheckpointTerrain);
             using var recording=left.Record(30,15,watch:true);
             right.OpenAudience();
             live.OpenAudience();
@@ -431,7 +438,7 @@ namespace Crossing
                 $"Cosmetic fit changed survey {original.SurveyStamp:X16} to {fitted.SurveyStamp:X16}");
             // The public grant to displace roots belongs only to a surveyed
             // footprint. A fit neither revokes it nor grants the next lot.
-            var anchor=original.Campus(1,0);
+            var anchor=original.CampusForHome(original.Homelands.ToArray().First(p=>original.TryCampusForHome(p,0,out _)),0);
             RidgeSite Plate(RidgeScaleSnapshot scale,int offset=0) =>
                 CampusReport.Proposed(1,Side.FarShore,anchor.X+offset,anchor.Y,true,scale:scale);
             var plate=Plate(a);

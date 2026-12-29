@@ -11,11 +11,11 @@ internal static partial class NetworkChecks
     {
         var hand=Actor(v,worker);
         var map=v.Layout;
-        int bank=v.BankOf(v.Seat);
+        int pad=v.HomePad;
         bool Reach(ShoreSite p)
         {
-            var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
-            return RidgeSiting.WorkFaces(map,lot).Any(q=>map.MainlandAccess(bank,q.X,q.Y) &&
+            var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
+            return RidgeSiting.WorkFaces(map,lot).Any(q=>map.MainlandAccess(pad,q.X,q.Y) &&
                 RidgeConvoy.Plan(map,hand.Kind,hand.X,hand.Y,q.X,q.Y,heading:hand.Heading)!=null);
         }
         // A one-millimetre step along a rounded diagonal can change both
@@ -24,11 +24,11 @@ internal static partial class NetworkChecks
         foreach(var delta in new[]{(1,0),(0,1),(-1,0),(0,-1)})
         {
             if(!map.Coast.TryDock(a.X+delta.Item1,a.Y+delta.Item2,out var b,heading:a.Heading) ||
-                b.Region!=bank || !DuelChecks.DockAvailable(v,worker,b) ||
+                b.Region!=a.Region || !DuelChecks.DockAvailable(v,worker,b) ||
                 !Reach(a) || !Reach(b)) continue;
             return (a,b);
         }
-        throw new InvalidOperationException($"No neighbouring reachable docks on bank {bank} of {map.Code}");
+        throw new InvalidOperationException($"No neighbouring reachable docks from pad {pad} of {map.Code}");
     }
 
     // Exercise packet validation separately from the native order receipts.
@@ -37,26 +37,18 @@ internal static partial class NetworkChecks
     {
         var frame=RoundTrip(source);
         int last=frame.Remaining.Length-1;
-        Require(last==RidgeLayout.PairedMaxSites-1 && frame.Layout.WetNode(last),"missing upper shoal");
+        Require(last==frame.Layout.ResourceSlots-1 && frame.Layout.WetNode(last),"missing upper shoal");
         frame.Remaining[last]=7;
         Invalid(frame,"hidden shoal reported stock");
         frame.ObservedSeams=frame.ObservedSeams.With(last);
-        var visible=RoundTrip(frame);
-        Require(visible.Observed(last) && visible.Remaining[last]==7 && visible.SurveyTick(last)==visible.Tick,
-            "upper shoal lost");
-        visible.ObservedSeams=visible.ObservedSeams.With(last,false);
-        visible.Tick++;
-        var remembered=RoundTrip(visible);
-        Require(!remembered.Observed(last) && remembered.SurveyTick(last)==visible.Tick-1 &&
-            remembered.Remaining[last]==7,"Dated shoal reading lost or reported live");
-        remembered.SurveyTicks[last]=remembered.Tick+1;
-        Invalid(remembered,"shoal sight from a future tick");
+        Invalid(frame,"observation without the required position");
 
         // A worker may still be approaching a grove after losing sight.
         // Once stopped it must no longer carry that target.
         var cutting=RoundTrip(source);
         var worker=Opening(cutting,1);
-        int grove=RidgeFeature.Grove(cutting.Seat,0);
+        int grove=Enumerable.Range(0,RidgeFeature.WoodLimit)
+            .First(i=>RidgeFeature.IsGrove(i) && RidgeFeature.Exists(cutting.Layout,i));
         { var updatedRow=cutting.Features[grove]; updatedRow.Seen=false; cutting.Features[grove]=updatedRow; }
         worker.State=Work.Fell;
         worker.AimSite=grove;
@@ -80,6 +72,27 @@ internal static partial class NetworkChecks
             dock.Heading,memory.Layout.Scale);
         memory.Layout=memory.Layout.WithSites(new[]{shifted},memory.Layout.Supports);
         Invalid(memory,"invalid remembered dock centre");
+    }
+
+    // Exercise a real discovery before staging loss of sight on a detached
+    // packet. An invented observation bit alone cannot disclose a position.
+    private static void SurveyedShoal(DuelView source)
+    {
+        int last=source.Layout.SiteTotal-1;
+        Require(source.Layout.WetNode(last) && source.Observed(last) && source.Remaining[last]>0,
+            "open survey did not observe the upper shoal");
+        var visible=RoundTrip(source);
+        Require(visible.Layout.Site(last)==source.Layout.Site(last) &&
+            visible.Remaining[last]==source.Remaining[last] && visible.SurveyTick(last)==visible.Tick,
+            "upper shoal lost");
+        visible.ObservedSeams=visible.ObservedSeams.With(last,false);
+        visible.Tick++;
+        var remembered=RoundTrip(visible);
+        Require(!remembered.Observed(last) && remembered.SurveyTick(last)==visible.Tick-1 &&
+            remembered.Remaining[last]==visible.Remaining[last] &&
+            remembered.Layout.Site(last)==visible.Layout.Site(last),"Dated shoal reading lost or reported live");
+        remembered.SurveyTicks[last]=remembered.Tick+1;
+        Invalid(remembered,"shoal sight from a future tick");
     }
 
     private static void DockOrders(DuelLink owner,DuelLink peer)
@@ -192,20 +205,20 @@ internal static partial class NetworkChecks
         var lean=RidgeMap.Generate(68231,false,config.CoverCount,expanded:false,rich:false);
         var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:lean);
         var frame=RoundTrip(control.View(0));
-        Require(frame.Layout.SiteTotal<RidgeLayout.PairedMaxSites,"expected a reduced resource survey");
+        Require(frame.Layout.SiteTotal<frame.Layout.ResourceSlots,"expected a reduced resource survey");
         frame.ObservedSeams=frame.ObservedSeams.With(frame.Layout.SiteTotal);
         Invalid(frame,"out-of-survey observation bit");
         foreach(bool compact in new[]{false,true})
         {
             var map=RidgeMap.Generate(68231,compact,config.CoverCount);
             Require(RidgeMap.TryBlueprint(map.Blueprint(),out var loaded) &&
-                loaded.SameSurvey(map) && loaded.SiteTotal==RidgeLayout.PairedMaxSites,"coastal save and load");
+                loaded.SameSurvey(map) && loaded.SiteTotal==loaded.ResourceSlots,"coastal save and load");
             using var host=new DuelSession(exe,Side.FarShore,Arena.Ridge,false,"127.0.0.1",config,loaded);
             WaitForLobby(host, "coastal host");
             using var guest=DuelSession.Join(Side.Custodians,host.Invite);
             var a=host.Link!;
             var b=guest.Link!;
-            Wait(()=>a.Latest!=null && b.Latest!=null,"coastal admission");
+            WaitForOpenings("coastal admission",a,b);
             RidgePair(a.Latest!,b.Latest!);
             foreach(var v in new[]{a.Latest!,b.Latest!})
             {
@@ -221,7 +234,7 @@ internal static partial class NetworkChecks
             Require(a.Send(new Directive(Maneuver.Concede)),"coastal concession");
             Wait(()=>a.Latest!.Winner==1 && b.Latest!.Winner==1,"coastal result");
             RidgePair(a.Latest!,b.Latest!);
-            Console.WriteLine($"PASS {WireLabel} coastal native pair {map.Code}, both shores exact 1 mm dock shifts, hidden orders, payments and refunds");
+            Console.WriteLine($"PASS {WireLabel} coastal native pair {map.Code}, both seats exact 1 mm dock shifts, hidden orders, payments and refunds");
         }
     }
 }

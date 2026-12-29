@@ -396,8 +396,8 @@ namespace Crossing
                 if(!RidgeStats.Mobile(u.Kind)) continue;
                 Check(row<active && u.Kind==Hull.Worker && u.Health==u.Maximum && u.Stalled==0 &&
                     u.Speed==stride*Rate,"Invalid formation worker.");
-                int dx=BankOf(u.Seat)==0 ? -stride : stride;
                 var home=source.Input(active+row).Order;
+                int dx=source.Input(row).Order.X<home.X ? -stride : stride;
                 if(elapsed==0)
                 {
                     Check(u.State==Work.Idle && !(u.Orders?.Count>0) && u.X==home.X && u.Y==home.Y,
@@ -668,8 +668,8 @@ namespace Crossing
                 for(int seat=0;seat<SeatCount;seat++)
                 {
                     var p=game.Participants[seat];
-                    Check(p.Team==p.Bank && p.Control==0 && p.Sight==0 && p.Neutral==0,
-                        "Movement requires bank teams without grants.");
+                    Check(p.Control==0 && p.Sight==0 && p.Neutral==0,
+                        "Movement requires independent control without grants.");
                 }
                 game.StartWatchActivity();
                 for(int elapsed=0;elapsed<=ticks;elapsed++)
@@ -847,7 +847,7 @@ namespace Crossing
                 w.Write(full.Config.Digest); w.Write(full.SeatCount);
                 foreach(var p in full.Participants)
                 {
-                    w.Write(p.Team); w.Write(p.Bank); w.Write((int)p.Faction); w.Write((int)p.Controller);
+                    w.Write(p.Team); w.Write((int)p.Faction); w.Write((int)p.Controller);
                 }
                 w.Write(full.Contacts.Length);
                 foreach(var a in full.Contacts)
@@ -860,7 +860,8 @@ namespace Crossing
                     w.Write(a.X); w.Write(a.Y); w.Write(a.Heading); w.Write(a.FaceX); w.Write(a.FaceY);
                     w.Write(a.Health); w.Write(a.Maximum); w.Write(a.TargetX); w.Write(a.TargetY);
                     w.Write(a.FiringAt); w.Write(a.AttackId); w.Write((int)a.State); w.Write((int)a.Duty);
-                    w.Write(a.BuildTicks); w.Write(a.FieldStage); w.Write(a.QueueTicks); w.Write(a.Queued);
+                    // The Watch digest keeps its original 32-bit field width.
+                    w.Write(a.BuildTicks); w.Write((int)a.FieldStage); w.Write(a.QueueTicks); w.Write(a.Queued);
                     w.Write(a.WorkTicks); w.Write(a.Cargo); w.Write(a.CargoKind); w.Write(a.RepairId);
                 }
                 w.Write(full.EventSerial); w.Write(full.EffectsThrough); w.Write(full.Events.Length);

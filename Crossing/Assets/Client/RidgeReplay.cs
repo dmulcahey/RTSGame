@@ -74,7 +74,7 @@ namespace Crossing
                 try
                 {
                     var history=watch!.FreezeAfterBatch(capture);
-                    string winner=MatchResult(watch.Winner,view.SeatCount==RidgeCapacity.PairedSeats);
+                    string winner=MatchResult(watch.Winner);
                     string title=$"AI match · Ridge {view.Layout.Code} · {winner}";
                     writingReplay=Task.Run(()=>
                     {
@@ -357,7 +357,7 @@ namespace Crossing
             ui.Fit(new Rect(x+736,y+33,110,27),$"{player.Applied-first} / {last-first}",16,White,true,TextAnchor.MiddleCenter);
             ui.Button(new Rect(x+849,y+12,41,48),"›",()=>ReplaySeek(player.Tick,player.Applied+1),enabled:player.Applied<last,size:22,
                 binding:Position(1));
-            ui.Button(new Rect(x+902,y+11,154,50),"Practice · West",()=>
+            ui.Button(new Rect(x+902,y+11,154,50),"Practice · P1",()=>
             {
                 if(watch==player && player.CanPractice) EnterPosition(entry,player.Tick,player.Applied);
             },enabled:player.CanPractice,binding:Position(0));

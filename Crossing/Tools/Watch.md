@@ -19,7 +19,7 @@ cmp "$plugin" "$packaged" || exit 1
 
 The build targets ARM64 IL2CPP, Metal and native Graphics Jobs. After a run, check the actual backend, device, threading mode and worker count in `unity.log`. Live runs and replays default to `--graphics native` to request native jobs explicitly. Use `--graphics build` to test unforced startup. A player packaged with native jobs can still start single-threaded in batch mode. A mismatch fails the build control. Keep that result with the actual launch arguments. For matched functional controls use `--graphics native`, `legacy`, `split`, `mt`, `st` or `direct` with the same recording and camera. Reject a different mode, a missing runtime report or a resource leak through shutdown. A single graphics submission thread still renders on Metal.
 
-Keep `Crossing/Builds/Diagnostics/paired-draws.txt` with the diagnostic player. The build exports the number of paired choices from `RidgeMap`. Ordinary live runs check `--starts` against that count and the player checks it again. Rebuild a missing or mismatched export.
+Choose `--starts` by its zero-based index on the generated survey. The player checks the offered pairs before opening a controlled match. Compare the assigned index, count and survey stamp in the opening log with `player.txt` and the recorded opening. A changed assignment invalidates a controlled comparison. Fresh menu checks let the game choose its opening and verify the actual assignment.
 
 Keep `pointer.sha` with the player identity. Stop before any Watch run if the packaged bundle is missing or differs. Both private storage and Metal workload controls depend on it. For a sequence, continue with its plan. The following runs are separate live measurements.
 

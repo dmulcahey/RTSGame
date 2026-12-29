@@ -36,12 +36,15 @@ namespace Crossing
     {
         private static void SurveySeatChecks()
         {
-            static Duel Open(bool serial)
+            // Compare two independent readers of exactly one private draw.
+            var people=MatchFixtures.People(RidgeCapacity.Participants,teamSize:2);
+            var ally=people[1];
+            people[1]=new RidgeParticipant(ally.Id,ally.Team,ally.Faction,ally.Controller,sight:1<<0);
+            var roster=new RidgeRoster(people);
+            var deployment=new RidgeDeployment(roster,RidgeMap.Reference,MatchFixtures.Rules(roster.Count));
+            Duel Open(bool serial)
             {
-                var people=MatchFixtures.People(RidgeCapacity.Participants,teamSize:2);
-                var ally=people[1];
-                people[1]=new RidgeParticipant(ally.Id,ally.Team,ally.Faction,ally.Controller,ally.Bank,sight:1<<0);
-                var game=MatchFixtures.Open(new RidgeRoster(people));
+                var game=new Duel(deployment);
                 game.CandidateKernel=new RidgeCandidateKernel(null,serial,false);
                 CommitRoster(game);
                 game.StageSensorReserve();
@@ -50,6 +53,8 @@ namespace Crossing
             }
             var live=Open(false);
             var direct=Open(true);
+            Require(live.ResourceFixtureMap.SameDeposits(direct.ResourceFixtureMap),
+                "Seat survey oracle received a different private deposit draw");
             var initial=live.CaptureKnowledge();
             var held=Enumerable.Range(0,live.SeatCount).Select(seat=>live.View(seat).Exploration!).ToArray();
             var before=Enumerable.Range(0,direct.SeatCount).Select(seat=>direct.View(seat).Exploration!).ToArray();
@@ -108,19 +113,25 @@ namespace Crossing
             SurveySeatChecks();
             foreach(int fog in new[]{0,1})
             {
+                var survey=RidgeMap.Generate(68231).WithPrivateDeposits();
                 Duel Start()
                 {
-                    var match=CapacityGame(CapacityRules(("fog",fog)),solo:false);
+                    var match=CapacityGame(CapacityRules(("fog",fog)),solo:false,survey:survey);
                     CapacityStart(match);
                     return match;
                 }
                 var fast=Start();
                 var observed=Start();
+                Require(survey.SameDeposits(fast.ResourceFixtureMap) && survey.SameDeposits(observed.ResourceFixtureMap),
+                    "Observer control received a different private deposit draw");
+                var fastReaders=Enumerable.Range(0,fast.SeatCount).Select(_=>new SeatReceiver()).ToArray();
+                var observedReaders=Enumerable.Range(0,observed.SeatCount).Select(_=>new SeatReceiver()).ToArray();
                 void Compare()
                 {
                     Require(fast.SaveState().SequenceEqual(observed.SaveState()),"Gather changed authoritative state");
                     for(int seat=0;seat<fast.SeatCount;++seat)
-                        Require(SeatPacket(fast.View(seat)).SequenceEqual(SeatPacket(observed.View(seat))),
+                        Require(fastReaders[seat].ReadSnapshot(fast.View(seat)).SequenceEqual(
+                            observedReaders[seat].ReadSnapshot(observed.View(seat))),
                             $"Gather changed contact continuity for seat {seat} with fog {fog}");
                 }
                 Compare();

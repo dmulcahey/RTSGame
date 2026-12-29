@@ -37,26 +37,52 @@ namespace Crossing
             game.Step();
             DuelView Report()=>game.View(seat);
             var before=Report();
-            int bank=before.BankOf(seat);
             int rival=1-seat;
             var map=before.Layout;
-            var home=map.Approach(0,bank);
-            var road=map.Approach(0,1-bank);
+            var patrols=before.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol).ToArray();
+            // The occupied approach chooses the end. A second public deck
+            // must survive, but must not restore this particular trip.
+            (int Span,int End,int X,int Y) Loss()
+            {
+                for(int i=0;i<map.SpanCount;i++)
+                {
+                    if(!map.PublicSpan(i) || !map.Open(i) || game.View(rival).Passages[i].Seen) continue;
+                    var denied=map.WithPassages(map.OpenMask&~(1<<i));
+                    if((denied.OpenMask&map.PublicMask)==0) continue;
+                    for(int end=0;end<2;end++)
+                    {
+                        var a=map.Approach(i,end);
+                        var b=map.Approach(i,1-end);
+                        int x=map.SpanX(i)+Math.Sign(a.X-map.SpanX(i))*(map.GapHalf(i)+map.Scale.Wall(Hull.Heavy));
+                        int y=(int)Math.Round(map.SpanYAt(i,x));
+                        if(!game.OpenProjectStand(Hull.Heavy,x,y) ||
+                            Duel.FieldRoute(a.X,a.Y,b.X,b.Y,map,Hull.Patrol)==null ||
+                            Duel.FieldRoute(a.X,a.Y,b.X,b.Y,denied,Hull.Patrol)!=null) continue;
+                        if(patrols.Any(c=>Duel.FieldRoute(c.X,c.Y,a.X,a.Y,denied,Hull.Patrol)!=null &&
+                            Duel.FieldRoute(c.X,c.Y,b.X,b.Y,map,Hull.Patrol)!=null &&
+                            Duel.FieldRoute(c.X,c.Y,b.X,b.Y,denied,Hull.Patrol)==null)) return (i,end,x,y);
+                    }
+                }
+                throw new InvalidOperationException($"{map.Code} pad {before.HomePad} has no private, consequential span loss");
+            }
+            var (span,approach,standX,standY)=Loss();
+            var home=map.Approach(span,approach);
+            var road=map.Approach(span,1-approach);
             bool Reaches(RidgeMap field,(int X,int Y) start)=>
                 Duel.FieldRoute(start.X,start.Y,road.X,road.Y,field,Hull.Patrol)!=null;
-            int stand=map.SpanX(0)+Math.Sign(home.X-map.SpanX(0))*(RidgeMap.GapHalf(0)+map.Scale.Wall(Hull.Heavy));
-            int gun=TerrainStand(game,map,seat,Hull.Heavy,stand,(int)Math.Round(map.SpanYAt(0,stand)));
-            Require(cfg.Fog && Reaches(map,home) && !game.View(rival).Passages[0].Seen &&
-                !game.Apply(rival,new Directive(Maneuver.Breach,gun,0)),"Expected an opening road and a private gun");
-            Order(game,seat,Maneuver.Breach,gun,0);
+            int gun=TerrainStand(game,map,seat,Hull.Heavy,standX,standY);
+            Require(cfg.Fog && Reaches(map,home) && !game.View(rival).Passages[span].Seen &&
+                !game.Apply(rival,new Directive(Maneuver.Breach,gun,span)),"Expected an opening road and a private gun");
+            Order(game,seat,Maneuver.Breach,gun,span);
             int rounds=(cfg.SpanHP+cfg.Damage(Hull.Heavy)-1)/cfg.Damage(Hull.Heavy);
-            Until(game,rounds*cfg.Period(Hull.Heavy),()=>Report().Passages[0].Warning>0,"No bridge warning");
-            Until(game,cfg.CollapseTicks,()=>!Report().Passages[0].Open,"Main deck stayed open");
+            Until(game,rounds*cfg.Period(Hull.Heavy),()=>Report().Passages[span].Warning>0,"No bridge warning");
+            Until(game,cfg.CollapseTicks,()=>!Report().Passages[span].Open,"Main deck stayed open");
             var cut=Report();
             var blind=game.View(rival);
-            Require(cut.Passages[0].Seen && !cut.Layout.Open(0) && cut.Layout.Open(RidgeMap.Upstream) &&
-                !Reaches(cut.Layout,home) && blind.Layout.Open(0) && blind.Passages[0].Open &&
-                !blind.Passages[0].Seen && blind.Passages[0].Warning==0,"Wrong road or private closure report");
+            Require(cut.Passages[span].Seen && !cut.Layout.Open(span) &&
+                cut.Layout.OpenMask==(map.OpenMask&~(1<<span)) && (cut.Layout.OpenMask&map.PublicMask)!=0 &&
+                !Reaches(cut.Layout,home) && blind.Layout.Open(span) && blind.Passages[span].Open &&
+                !blind.Passages[span].Seen && blind.Passages[span].Warning==0,"Wrong road or private closure report");
 
             Directive Pick(Maneuver need)
             {
@@ -99,7 +125,8 @@ namespace Crossing
 
             var fetch=Pick(Maneuver.Land);
             Require(RidgeFleet.TryLanding(Report().Layout,fetch.X,fetch.Y,out var pickup) && fetch.Unit==ship.Id &&
-                pickup.Region==bank,"Wrong pickup");
+                patrols.Any(c=>Duel.FieldRoute(c.X,c.Y,pickup.Landing.X,pickup.Landing.Y,
+                    Report().Layout,Hull.Patrol)!=null),"Wrong pickup");
             Until(game,Travel(ship.Id),()=>At(Actor(game,seat,ship.Id),pickup.LandingBerth),"Missed pickup");
             var order=Pick(Maneuver.Shelter);
             var guard=Actor(game,seat,order.Unit);
@@ -122,7 +149,7 @@ namespace Crossing
 
             var voyage=Pick(Maneuver.Land);
             Require(RidgeFleet.TryLanding(Report().Layout,voyage.X,voyage.Y,out var beach) && voyage.Unit==ship.Id &&
-                beach.Region==1-bank && Reaches(Report().Layout,beach.Landing),"Ship chose a stranded shelf");
+                beach.Landing!=pickup.Landing && Reaches(Report().Layout,beach.Landing),"Ship chose a stranded shelf");
             var prior=Actor(game,seat,ship.Id);
             int left=Travel(ship.Id);
             while(left-->0 && !At(prior,beach.LandingBerth))
@@ -150,26 +177,24 @@ namespace Crossing
         // foundation nor a dry lip alone proves a route for a home crew.
         // Check one real approach per role before spending a full match.
         // Revisit these probes when worker or patrol clearance changes.
-        private static bool ExpeditionAccess(DuelView v)
+        private static bool ExpeditionAccess(DuelView v,ShoreSite? onlyRamp=null)
         {
             var map=v.Layout;
-            int bank=v.BankOf(v.Seat);
             Contact OwnCrew(Hull kind)=>v.Units.First(c=>c.Seat==v.Seat && c.Kind==kind);
             var hand=OwnCrew(Hull.Worker);
             var guard=OwnCrew(Hull.Patrol);
-            bool Walk(Contact crew,(int X,int Y) q)=>map.MainlandAccess(bank,q.X,q.Y) &&
-                RidgeConvoy.Fits(map,crew.Kind,q.X,q.Y) &&
+            bool Walk(Contact crew,(int X,int Y) q)=>RidgeConvoy.Fits(map,crew.Kind,q.X,q.Y) &&
                 Duel.FieldRoute(crew.X,crew.Y,q.X,q.Y,map,crew.Kind)!=null;
             bool WorkFace(ShoreSite p)
             {
-                var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
+                var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
                 return RidgeSiting.WorkFaces(map,lot).Any(q=>Walk(hand,q));
             }
+            var ramps=onlyRamp.HasValue ? new[]{onlyRamp.Value} : ChartBeaches(map.Coast,guard.X,guard.Y,false);
             return DockCandidates(v,hand).Any(WorkFace) &&
-                map.Coast.Beaches(bank,guard.X,guard.Y,false)
+                ramps
                     .OrderBy(p=>Battlefield.Length(p.Landing.X-guard.X,p.Landing.Y-guard.Y))
-                    .Any(p=>(p.Landing.X<map.MainCourse(p.Landing.Y))==(bank==0) &&
-                        RidgeFleet.TryLanding(map,p.X,p.Y,out _) && Walk(guard,p.Landing));
+                    .Any(p=>RidgeFleet.TryLanding(map,p.X,p.Y,out _) && Walk(guard,p.Landing));
         }
 
         // Opt in to the longer opening. No fixture actors, privileged orders,
@@ -180,15 +205,31 @@ namespace Crossing
             var choke=RidgeMap.Generate(119,true,RidgeConfig.Standard.CoverCount);
             for(int seat=0;seat<2;seat++) FerryRecovery(choke,seat);
             var cfg=RidgeConfig.Standard;
-            // The eastern district has legal piers but no charted mainland
-            // pickup. It cannot supply this two-sided expedition.
+            // Isolate a detached ramp on a survey with a working departure.
+            // A legal empty lip cannot substitute for the occupied approach.
             var inland=RidgeMap.Generate(0,false,cfg.CoverCount);
             var control=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,inland);
             Scenario.Order(control,0,Ready);
             Scenario.Order(control,1,Ready);
             control.Step();
-            Require(ExpeditionAccess(control.View(0)) && !ExpeditionAccess(control.View(1)),
-                $"{inland.Code} detached coast admitted or western route lost");
+            bool rejected=false;
+            for(int seat=0;seat<control.SeatCount && !rejected;seat++)
+            {
+                var view=control.View(seat);
+                if(!ExpeditionAccess(view)) continue;
+                var patrol=view.Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol);
+                var map=view.Layout;
+                foreach(var p in ChartBeaches(map.Coast,patrol.X,patrol.Y,false))
+                {
+                    var lip=p.Landing;
+                    if(!RidgeFleet.TryLanding(map,p.X,p.Y,out _) || !RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y) ||
+                        !map.Coast.Disconnected(patrol.X,patrol.Y,lip.X,lip.Y)) continue;
+                    Require(!ExpeditionAccess(view,p),$"{inland.Code} detached pickup admitted at {lip}");
+                    rejected=true;
+                    break;
+                }
+            }
+            Require(rejected,$"{inland.Code} missing connected and detached pickup controls");
 
             var board=RidgeMap.Generate(905595137,false,cfg.CoverCount);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
@@ -198,7 +239,7 @@ namespace Crossing
             var evidence=new[]{new Expedition(),new Expedition()};
             d.Step();
             for(int seat=0;seat<2;seat++)
-                Require(ExpeditionAccess(d.View(seat)),$"{board.Code} bank {seat} lost mainland port or ramp");
+                Require(ExpeditionAccess(d.View(seat)),$"{board.Code} seat {seat} lost mainland port or ramp");
             while(d.Winner<0 && evidence.All(e=>e.Ready || d.Tick<=e.Deadline))
             {
                 for(int seat=0;seat<2;seat++)
@@ -210,7 +251,7 @@ namespace Crossing
                 if(evidence.All(e=>e.Ready))
                 {
                     for(int i=0;i<2;i++)
-                        Console.WriteLine($"PASS autonomous {board.Code} bank {i} {d.View(i).Own} {evidence[i]}");
+                        Console.WriteLine($"PASS autonomous {board.Code} seat {i} {d.View(i).Own} {evidence[i]}");
                     return;
                 }
                 Advance(d,cfg.ThinkTicks);
@@ -233,7 +274,7 @@ namespace Crossing
             internal void Observe(Duel game,DuelView before,DuelView after)
             {
                 int tick=before.Tick;
-                int bank=after.BankOf(after.Seat);
+                bool Away(int x,int y)=>!after.Layout.InHomeland(after.HomePad,x,y);
                 void AllowTrip(Contact actor)
                 {
                     Deadline+=OrderedTravelTicks(game,after.Seat,actor.Id,(actor.TargetX,actor.TargetY));
@@ -278,12 +319,12 @@ namespace Crossing
                     if(u.Kind==Hull.Ferry && u.State==Work.Land && boarded==0 &&
                         RidgeFleet.TryRamp(after.Layout,u.TargetX,u.TargetY,out var p))
                     {
-                        if(p.Region==bank && pickup==0)
+                        if(pickup==0 && !after.Residents.Any(r=>r.Host==u.Id))
                         {
                             pickup=tick;
                             AllowTrip(u);
                         }
-                        if(p.Region==1-bank)
+                        if(Away(p.Landing.X,p.Landing.Y))
                             foreach(var r in after.Residents)
                                 if(r.Host==u.Id && r.Kind==Hull.Patrol)
                                 {
@@ -299,9 +340,9 @@ namespace Crossing
                         "Lost or duplicated expedition crew");
                     if(landed==0)
                     {
-                        Require((u.X<after.Layout.MainCourse(u.Y))!=(bank==0) && tick>boarded &&
+                        Require(Away(u.X,u.Y) && tick>boarded &&
                             after.Layout.Coast.Dry(u.X,u.Y,RidgeLayout.Clearance,RidgeLayout.Clearance),
-                            "Crew did not disembark on the far bank");
+                            "Crew did not disembark beyond its homeland");
                         landed=tick;
                     }
                     // An inland walk off the ramp does not establish a

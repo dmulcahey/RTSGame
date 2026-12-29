@@ -38,7 +38,7 @@ namespace Crossing
                 var map=view.Layout;
                 for (int i=0;i<view.Passages.Length;i++)
                 {
-                    if (!RidgeBridgePermit.IsField(i) || !map.Open(i) || !view.Passages[i].Seen ||
+                    if (!map.IsField(i) || !map.Open(i) || !view.Passages[i].Seen ||
                         Distance(scout,map.SpanX(i),map.SpanY(i))>Squared(RidgeTactics.Sight(view,scout,map.SpanX(i),map.SpanY(i))) ||
                         !map.FireLine(scout.X,scout.Y,map.SpanX(i),map.SpanY(i)) ||
                         !seen.Any(c=>OnDeck(c,map,i))) continue;
@@ -59,7 +59,7 @@ namespace Crossing
                 var map=view.Layout;
                 for (int i=0;i<view.Passages.Length;i++)
                 {
-                    if (!RidgeBridgePermit.IsField(i) || !map.Open(i) ||
+                    if (!map.IsField(i) || !map.Open(i) ||
                         !RidgeTargeting.GunRange(view,gun).Within(view.Config,map,gun.X,gun.Y,
                             new RidgeShotLine(gun.X,gun.Y,map.SpanX(i),map.SpanY(i))) ||
                         !RidgeBridgePermit.Target(view,i) || view.Units.Any(c=>!view.Hostile(c.Seat) && OnDeck(c,map,i)) ||
@@ -130,12 +130,10 @@ namespace Crossing
                     if (!view.Layout.FreePlacement || Front==null || view.Config.OuterLimit==0 ||
                         ours.Any(c=>c.State==Work.Engineer)) return false;
                     var map=view.Layout;
-                    int bank=rig.X<map.MainCourse(rig.Y) ? 0 : 1;
-                    if (!HomeBank(map,bank,Front.X,Front.Y)) return false;
                     // A single open flanking route is enough. Prefer restoring
                     // known foundations. The public map supplies the candidate
                     // geography, current sightings can veto either landing.
-                    var spans=Enumerable.Range(0,view.Passages.Length).Where(RidgeBridgePermit.IsField);
+                    var spans=Enumerable.Range(0,view.Passages.Length).Where(map.IsField);
                     if (spans.Any(i=>view.Passages[i].Open && view.Passages[i].Warning<=0)) return false;
                     var travel=BridgeTravel(view,rig);
                     HashSet<(int Id,int X,int Y)>? checkedStands=null;
@@ -143,8 +141,7 @@ namespace Crossing
                     {
                         var permit=RidgeBridgePermit.Preview(view,i);
                         if (permit.Assigned || permit.LimitReached || map.Open(i)) continue;
-                        int x=map.BridgeAnchor(i,bank).X;
-                        int y=0,west=0,east=0;
+                        int x=0,y=0,west=0,east=0,bank=0;
                         (int X,int Y) stand=default;
                         bool accessible=false;
                         // A built field span is locked to both surveyed shoes.
@@ -154,16 +151,22 @@ namespace Crossing
                         for(int offset=0;offset<proposals && !accessible;offset++)
                         {
                             int preference=Front.Y+(offset%2==0 ? 1 : -1)*((offset+1)/2)*view.Config.ScanRadius;
-                            if (!map.TryBridgeSite(i,preference,out int candidate)) continue;
-                            west=permit.ChooseSite ? candidate : map.SpanNearY(i);
-                            east=permit.ChooseSite ? candidate : map.SpanFarY(i);
+                            if(RidgeBridgePermit.EndOf(map,i,Front.X,Front.Y)==1)
+                                preference=checked(preference+map.SpanNearY(i)-map.SpanFarY(i));
+                            if(permit.ChooseSite)
+                            {
+                                if(!map.TryBridgeSite(i,preference,out west,out east)) continue;
+                            }
+                            else { west=map.SpanNearY(i); east=map.SpanFarY(i); }
                             if(plan.UnderFire(map.BridgeAnchor(i,0).X,west) ||
                                 plan.UnderFire(map.BridgeAnchor(i,1).X,east)) continue;
-                            y=bank==0 ? west : east;
-                            for(int face=0;face<RidgeBridgePermit.BridgeFaces;face++)
+                            int near=RidgeBridgePermit.EndOf(map,i,rig.X,rig.Y,west,east);
+                            for(int index=0;index<BridgeStands;index++)
                             {
-                                stand=RidgeBridgePermit.BridgeFace(map,i,bank,west,east,rig.Kind,face);
+                                stand=BridgeStand(map,i,near,west,east,rig.Kind,index,out bank);
                                 if(!routes.Reaches(travel,rig,Front.Y,stand.X,stand.Y)) continue;
+                                x=map.BridgeAnchor(i,bank).X;
+                                y=bank==0 ? west : east;
                                 accessible=!plan.UnderFire(stand.X,stand.Y);
                                 break;
                             }
@@ -184,8 +187,8 @@ namespace Crossing
                                 c.State==Work.Move && c.Detail.Mode==FieldOp.None &&
                                 Squared(c.TargetX-x)+Squared(c.TargetY-y)<=Squared(view.Config.ScanRadius)))) return true;
                             foreach (var hand in ours.Where(c=>c.Kind==Hull.Thimble && c.Detail.Mode==FieldOp.None &&
-                                c.State is Work.Idle or Work.Gather && c.BoardingId==0 && c.Cargo==0 &&
-                                RidgeBridgePermit.BankOf(map,i,c.X,c.Y)==bank).OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,x,y)))
+                                c.State is Work.Idle or Work.Gather && c.BoardingId==0 && c.Cargo==0)
+                                .OrderBy(c=>c.State!=Work.Idle).ThenBy(c=>Distance(c,x,y)))
                             {
                                 int px=RidgeBridgePermit.BridgeFace(map,i,bank,west,east,hand.Kind,0).X;
                                 // Leave the reel's full turning circle free.
@@ -206,7 +209,7 @@ namespace Crossing
                             }
                             continue;
                         }
-                        var order=permit.ChooseSite ? new Directive(Maneuver.SiteBridge,rig.Id,i,y) :
+                        var order=permit.ChooseSite ? RidgeBridgePermit.Place(map,rig.Id,i,west,east) :
                             new Directive(Maneuver.Engineer,rig.Id,i);
                         if (alloy<permit.Alloy) return true;
                         if (permit.UnavailableAtBank(rig) ||
@@ -235,7 +238,7 @@ namespace Crossing
                     {
                         if(!hand.Placement || hand.FoundationId!=0 || !hand.RouteHeld) continue;
                         var site=RidgeSiting.Site(view.Layout,0,view.Seat,hand.PlannedKind,
-                            hand.PlannedX,hand.PlannedY,hand.PlannedHeading,view.BankOf(view.Seat));
+                            hand.PlannedX,hand.PlannedY,hand.PlannedHeading);
                         GuardBerths? berths=null;
                         foreach(var c in ours)
                         {
@@ -443,7 +446,7 @@ namespace Crossing
                     {
                         if (Treat(actor,FieldOp.Recover,patient,apply)) return;
                         int r=view.Layout.Scale.Radius(patient.Kind);
-                        if (Approach(actor,new RidgeSite(patient.Id,patient.Seat,patient.Kind,patient.X,patient.Y,r,r,scale:view.Layout.Scale,bank:view.BankOf(patient.Seat)),apply)) return;
+                        if (Approach(actor,new RidgeSite(patient.Id,patient.Seat,patient.Kind,patient.X,patient.Y,r,r,scale:view.Layout.Scale),apply)) return;
                     }
                 }
 
@@ -456,7 +459,7 @@ namespace Crossing
                         if (!ours.Any(c=>c.BuildTicks==0 && RidgeActions.CivicExit(view.Layout,c.Kind,c.X,c.Y,
                             enemy.Kind,enemy.X,enemy.Y,c.Queued>0 ? c.Next : Hull.Worker,c.Heading))) continue;
                         int r=view.Layout.Scale.Radius(enemy.Kind);
-                        if (Approach(actor,new RidgeSite(enemy.Id,enemy.Seat,enemy.Kind,enemy.X,enemy.Y,r,r,scale:view.Layout.Scale,bank:view.BankOf(enemy.Seat)),apply)) return;
+                        if (Approach(actor,new RidgeSite(enemy.Id,enemy.Seat,enemy.Kind,enemy.X,enemy.Y,r,r,scale:view.Layout.Scale),apply)) return;
                     }
                 }
 

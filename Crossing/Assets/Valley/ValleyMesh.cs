@@ -551,8 +551,9 @@ namespace Crossing
         internal void SeatTributaryBay(int first, RidgeMap map, RidgeMap.TidalSpan deck, float start, float end)
         {
             int dx = deck.TX - deck.X, dz = deck.Y - deck.TY;
-            int x = System.Math.Sign(dx), z = System.Math.Sign(dz);
-            float run = System.Math.Abs(dx) + System.Math.Abs(dz);
+            float run = new Vector2(dx,dz).magnitude;
+            if (!(run>0 && end>start)) throw new System.ArgumentException("Empty crossing bay.");
+            float x = dx/run, z = dz/run;
             float grade = (deck.EndHeight - deck.StartHeight) / run;
             float width = ValleyWorks.TidalScale(deck);
             float scale = run * .00025f * (end-start);

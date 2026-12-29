@@ -406,7 +406,7 @@ namespace Crossing
         {
             if((uint)id>=v.Features.Length || !v.Features[id].Seen || v.Features[id].Health==0 ||
                 !RidgeStats.Mobile(u.Kind) || u.State!=Work.Idle || u.Damage<=0 ||
-                u.Kind==Hull.Heavy && u.Rounds==0 || id==RidgeFeature.Service(v.BankOf(v.Seat))) return false;
+                u.Kind==Hull.Heavy && u.Rounds==0 || RidgeFeature.Relay(id) && !v.Features[id].HostileRelay) return false;
             var p=RidgeFeature.Point(v.Layout,id,u.X,u.Y);
             return RidgeTargeting.Within(v,u,p.X,p.Y);
         }
@@ -465,7 +465,7 @@ namespace Crossing
             woodWorker=u.Id;
             woodJob=job;
             if(u.State==Work.Fell && (job<0 || !RidgeFelling.Visible(v,job))) return;
-            for(int id=RidgeFeature.Fixed;id<v.Features.Length;id++)
+            for(int id=RidgeFeature.Fixed;id<RidgeFeature.WoodLimit && id<v.Features.Length;id++)
                 if(RidgeFelling.Visible(v,id))
                     woodlots.Add((RidgeOrders.GroveDistance2(v,u,id),id));
             if(woodlots.Count==0) { woodChoice=-1; return; }

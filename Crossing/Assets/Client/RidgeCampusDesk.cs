@@ -40,7 +40,7 @@ namespace Crossing
         // supports that order, and it requires a currently reported site.
         private static int SpottedWorks(DuelView v)
         {
-            if(v.SeatCount==RidgeCapacity.PairedSeats)
+            if(v.Paired)
                 for(int seat=0;seat<v.SeatCount;seat++)
                     if(v.Hostile(seat) && v.WorksFor(seat).Phase!=SitePhase.None) return seat;
             return -1;
@@ -137,7 +137,7 @@ namespace Crossing
                 view.HomeWorks.Heading==k.Heading && view.HomeWorks.TargetHeading==k.TargetHeading &&
                 view.HomeWorks.Builder==k.Builder &&
                 view.HomeWorks.Pending==k.Pending && view.HomeWorks.TargetX==k.TargetX && view.HomeWorks.TargetY==k.TargetY &&
-                (k.Phase!=SitePhase.Cold || view.HomeWorks.Point(view.Layout,view.BankOf(view.Seat))==k.Point(v.Layout,v.BankOf(v.Seat)));
+                (k.Phase!=SitePhase.Cold || view.HomeWorks.Point(view.Layout,view.Seat)==k.Point(v.Layout,v.Seat));
             void Issue(WorksAction action,int actor)
             {
                 if(!Fresh() || view==null) return;
@@ -169,7 +169,7 @@ namespace Crossing
                 if(owner<0) return;
                 var target=view.WorksFor(owner);
                 if(target.Phase==SitePhase.None) return;
-                var p=target.Point(view.Layout,view.BankOf(owner));
+                var p=target.Point(view.Layout,owner);
                 ridge!.CameraPath.SurveyFocus(p.X,p.Y,true);
                 ToggleCampus();
             }
@@ -216,7 +216,7 @@ namespace Crossing
             {
                 if(fs)
                 {
-                    var p=k.Point(v.Layout,v.BankOf(v.Seat));
+                    var p=k.Point(v.Layout,v.Seat);
                     bool moving=k.Phase==SitePhase.Moving;
                     int x=moving?k.TargetX:p.X,y=moving?k.TargetY:p.Y;
                     string reason=moving?CampusReport.AnchorPreview(v,x,y,k.TargetHeading):CampusReport.AnchorPreview(v);

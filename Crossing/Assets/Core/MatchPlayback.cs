@@ -274,6 +274,21 @@ namespace Crossing
 
     public sealed partial class RidgeWatch
     {
+#if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
+        // Local recorder only. Never publish a hidden assignment to either seat.
+        public int AssignedOpening => !Playback && advancing==null && game.Participants.Paired
+            ? game.StartDraw : throw new InvalidOperationException("Expected a settled paired match.");
+
+        // Independently check the menu's draw even when physical access required a different pair.
+        public bool AppliedOpening(int requested)
+        {
+            if(Playback || advancing!=null || !game.Participants.Paired ||
+               !(game.Deployment is RidgeDeployment deployment)) return false;
+            int assigned=game.StartDraw;
+            return assigned>=0 && deployment.RequestedDraw==requested && deployment.AssignedDraw==assigned &&
+                (assigned==requested)==string.IsNullOrEmpty(deployment.DrawChange);
+        }
+#endif
         // Never reach past the displayed generation into a worker's journal.
         public MatchTimeline History => archive?.Timeline ??
             (shown!=null ? shown.History : live?.Recording?.PublishTimeline()) ??
@@ -631,7 +646,7 @@ namespace Crossing
         {
             // A valid cursor owns the only candidate for survey reuse. A
             // failed seek, a separate cursor or another history starts cold.
-            var survey = ready ? game.CheckpointSurvey : null;
+            var survey = ready ? game.CheckpointTerrain : null;
             ready = false;
             var mark=match.Marks[at];
             Install(Duel.RestoreCheckpoint(match,at,survey),mark.StateBytes);

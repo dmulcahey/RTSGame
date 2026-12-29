@@ -325,8 +325,10 @@ namespace Crossing
                 ui.Button(new Rect(360,257,140,38),"Stop replacing",()=>SetStrength(id,works.Product,0),enabled:goal>0,size:15,
                     binding:new HudTarget(id,(int)works.Product));
                 Note(298,"Counts all live and paid units. A missing role starts at one.",Quiet,15);
-                string rally=works.RallyNode>=0 ? "Worker rally   ·   "+(RidgeLayout.IsRare(v.Layout.Site(works.RallyNode).Type)?"Rare":"Alloy") :
-                    works.HasRally ? "Ground rally set" : "Rally   ·   Right-click ground or a friendly seam";
+                string rally=RidgeSelection.KnownPosition(v,works.RallyNode,out var seam) ?
+                    "Worker rally   ·   "+(RidgeLayout.IsRare(seam.Type)?"Rare":"Alloy") :
+                    works.RallyNode<0 && works.HasRally ? "Ground rally set" :
+                    "Rally   ·   Right-click ground or a friendly seam";
                 Note(322,rally,Mint,15);
             }
             else

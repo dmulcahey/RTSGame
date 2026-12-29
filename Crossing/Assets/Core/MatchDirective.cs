@@ -41,7 +41,9 @@ namespace Crossing
             if ((d.Flags & OrderFlags.Via) != 0)
                 return d.Action == Maneuver.March && !exact && Point(d.X,d.Y) && (d.X2 != 0 || d.Y2 != 0) &&
                     (d.X2 != d.X || d.Y2 != d.Y);
-            if (d.Action == Maneuver.SiteBridge && exact) return d.X2 == RidgeLayout.OriginX + RidgeLayout.Bank;
+            // Point already bounded the far shoe. Only the active survey
+            // knows which x belongs to this permit and can attest the pair.
+            if (d.Action == Maneuver.SiteBridge && exact) return d.Heading==0 && d.Flags==OrderFlags.Exact;
             if (d.X2 == 0 && d.Y2 == 0) return true;
             return exact && (d.Action == Maneuver.Train && (uint)d.X <= (int)RidgeDesigns.Last &&
                 RidgeDesigns.Landmark((Hull)d.X) && d.Y == 0 ||

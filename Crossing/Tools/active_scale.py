@@ -1,11 +1,11 @@
 """Generate a private active-roster overlay in a disposable sealed copy.
 
-From Crossing use one of these profiles, with a fresh external output directory.
-  Tools/python.sh -B Tools/active_scale.py --mobile 25000 --orders 50000 --out "$profile"
-  Tools/python.sh -B Tools/active_scale.py --integrated 50000 --shares 26000,24000 --out "$profile"
+From Crossing use a fresh external output directory.
+  Tools/python.sh -B Tools/active_scale.py --integrated 50000 --shares 30000,20000 --out "$profile"
 
 Stage "$profile/overlay.json" last with workspace.py on the same base inputs.
---mobile is the existing per-seat, managed-only ACTIVE_SCALE trial.
+--mobile tests a larger managed-only envelope on a smaller source profile.
+It cannot enlarge a profile that already exhausts the encoded order budget.
 --integrated plans combined mobile and building totals across all seats.
 The optional --shares list adds one combined opening at the maximum total.
 qualification.json also lists mobile stress controls with one extra HQ per seat.
@@ -33,7 +33,7 @@ def qualification(source, mobile, orders):
     doc = base(source)
     cap = doc["capacity"]
     scale.require(type(mobile) is int and mobile > max(cap["mobile"], cap["render"]["mobile"])
-                  and type(orders) is int, "Specify a larger per-seat population and its plan budget.")
+                  and type(orders) is int, "The managed-only trial must exceed the installed mobile allowance.")
     cap["headlessTrial"] = True
     reserve(cap, mobile, orders)
     proposed = scale.decode(scale.encode(doc))

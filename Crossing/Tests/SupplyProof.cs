@@ -36,32 +36,40 @@ namespace Crossing
                 Enumerable.Range(0,RidgeSite.Faces).Any(i=>site.Approach(i)==point);
         }
 
+        // Rank the actual ordered pairs. For the diversion the first
+        // receiver needs a nearby HQ and the second needs a distant one.
+        // Deployment still validates the occupied start for both factions.
+        private static int SupplyDraw(RidgeMap survey)
+        {
+            long Distance(int pad,int node)
+            {
+                var p=survey.Pad(pad);
+                var mine=survey.Site(node);
+                long dx=(long)p.X-mine.X,dy=(long)p.Y-mine.Y;
+                return dx*dx+dy*dy;
+            }
+            return Enumerable.Range(0,survey.PairedDrawCount)
+                .OrderBy(i=>Distance(survey.PairedHomes(i).First,Mine(0)))
+                .ThenByDescending(i=>Distance(survey.PairedHomes(i).Second,Mine(1))).First();
+        }
+
         internal static void SupplyProof()
         {
             int rate = GridField("alloyRecovery"), region = GridField("alloyRegion");
             // Use the single occupied survey. Scale the two regional budgets so
             // the first inland alloy seams still hold 200 and 100 after division.
-            var survey=RidgeMap.Reference;
-            int shares=1+survey.Pairs;
+            // This regression diverts a west load to a nearby HQ and
+            // services both east minerals at a single depot. Keep those
+            // three validated work faces when the rest of the draw varies.
+            var survey=DirectedFrontage(RidgeMap.Reference,Mine(0),Mine(1),Mine(1)+1);
+            int shares=survey.Shares(Mine(0));
             var cfg = Preset((GridField("frontierReserve"),0), (GridField("startAlloy"),500), (GridField("west.yardAlloy"),200*shares), (GridField("east.yardAlloy"),100*shares),
                 (GridField("alloyLoad"),61), (GridField("rareLoad"),5), (GridField("gatherTicks"),15),
                 (GridField("alloyFronts"),1), (region,1), (rate,95), (GridField("rareRecovery"),145),
                 (GridField("Depot.ticks"),30), (GridField("Depot.hp"),30), (GridField("Worker.hp"),30),
                 (GridField("worksEnabled"),0),(GridField("Patrol.damage"),48), (GridField("guardVsBuilding"),100), (GridField("startingGuards"),1));
-            // On a generated map the first slot need not be the nearest.
-            // Use the closest western HQ for diversion and a distant eastern
-            // HQ to keep the partial return at the commissioned depot.
-            long Distance(int bank,int slot)
-            {
-                var p=survey.Pad(Candidate(bank,slot));
-                var mine=survey.Site(Mine(bank));
-                long dx=p.X-mine.X,dy=p.Y-mine.Y;
-                return dx*dx+dy*dy;
-            }
-            int westSlot=Enumerable.Range(0,survey.Slots(0)).OrderBy(i=>Distance(0,i)).First();
-            int eastSlot=Enumerable.Range(0,survey.Slots(1)).OrderByDescending(i=>Distance(1,i)).First();
-            var d=SupplyMatch(cfg,survey,westSlot+eastSlot*RidgeMap.StartsPerBank);
-            var map=d.View(0).Layout;
+            var d=SupplyMatch(cfg,survey,SupplyDraw(survey));
+            var map=d.ResourceFixtureMap;
             int[] Crew(int s) => d.View(s).Units.Where(c=>c.Seat==s && c.Kind==Hull.Worker).Select(c=>c.Id).ToArray();
             int[] west = Crew(0), east = Crew(1);
             var home=Own(d,0,Hull.Base);
@@ -73,7 +81,7 @@ namespace Crossing
             var yard=Own(d,0,Hull.Depot);
             var eastern=Own(d,1,Hull.Depot);
             int depot=yard.Id,cash=cfg.StartAlloy-cfg.Price(Hull.Depot);
-            Require(map.Deposit(cfg,a,d.SeatCount)==200 && map.Deposit(cfg,b,d.SeatCount)==100,
+            Require(d.SeamStock(a)==200 && d.SeamStock(b)==100,
                 "Depletion control requires independent 200 and 100 alloy seams");
             // Build different private balances before the edit. West has 57.95 alloy, east 7.25 rare.
             Order(d,0,Maneuver.Gather,west[1],HomeNode(d.View(0).HomePad));
@@ -120,6 +128,7 @@ namespace Crossing
                 Returning(1,east[3],eastern,39) && Actor(d,0,west[3]).WorkTicks>0 &&
                 d.View(0).Remaining[a]==139 && d.View(1).Remaining[b]==0,$"Expected loaded returns and active spare at {d.Tick}. " +
                 $"{Dispatch(0,west[2])} {Dispatch(0,west[3])} {Dispatch(1,east[2])} {Dispatch(1,east[3])} ore {d.View(0).Remaining[a]}/{d.View(1).Remaining[b]}");
+            var surveyed=d.View(0).Layout;
             int edit=d.Tick;
             // Ordinary trips stop for a newly sighted patrol. Commit the partial
             // load while its source is open and keep the same unpaid journey as
@@ -137,7 +146,8 @@ namespace Crossing
             }
             Require(d.Tick==edit && !d.Paused && d.Config.RecoveryRate(true)==145 &&
                 Actor(d,0,west[3]).NodeId<0 && Actor(d,0,west[3]).WorkTicks==0 &&
-                !d.Apply(0,new Directive(Maneuver.Gather,west[3],a)) && d.View(0).Remaining[a]==0 &&
+                !d.Apply(0,new Directive(Maneuver.Gather,west[3],a)) && d.SeamStock(a)==0 &&
+                d.View(0).Remaining[a]==-1 && !d.View(0).Layout.TrySite(a,out _) &&
                 Returning(0,west[2],yard,61) && Returning(1,east[2],eastern,61) &&
                 Returning(1,east[3],eastern,39),"live edit disturbed cargo, left a claim or changed rare");
             Balance(0,57,95); Balance(1,0,0);
@@ -222,6 +232,30 @@ namespace Crossing
                 if(eastPaid<0) Balance(1,0,0); else Balance(1,52,65);
                 return westPaid>=0 && eastPaid>=0;
             },"Diverted alloy or partial delivery did not reach its receiver");
+            // The unloaded worker can occupy the former seam while it is
+            // closed. Reopening must not put a solid wall through that crew.
+            // Walk to a clear, previously surveyed face after both receipts.
+            var survivor=Actor(d,0,west[2]);
+            var ore=surveyed.Site(a);
+            var size=surveyed.Scale.DryOre(ore.Type);
+            int margin=surveyed.Scale.Wall(survivor.Kind);
+            bool Inside(int x,int y)=>Math.Abs(x-ore.X)<=size.HalfX+margin && Math.Abs(y-ore.Y)<=size.HalfY+margin;
+            if(Inside(survivor.X,survivor.Y))
+            {
+                int revision=d.ConfigRevision;
+                Require(!d.Apply(0,new Directive(Maneuver.Tune,region,1,revision)) &&
+                    d.ConfigRevision==revision && d.Config[region]==2,"Reopening buried the unloaded crew");
+                var now=d.View(0);
+                var exit=Enumerable.Range(0,SlotCount).Select(i=>surveyed.PickupAt(a,i))
+                    .Where(p=>!Inside(p.X,p.Y) && RidgeConvoy.Fits(now.Layout,survivor.Kind,p.X,p.Y) &&
+                        !now.Units.Any(c=>c.Id!=survivor.Id && RidgeConvoy.LandMobile(c.Kind) &&
+                            Duel.TargetOverlap(survivor.Kind,p.X,p.Y,c.Kind,c.X,c.Y,surveyed.Scale)))
+                    .OrderBy(p=>Battlefield.Length(p.X-survivor.X,p.Y-survivor.Y)).First();
+                Scenario.Order(d,0,new Directive(Maneuver.March,survivor.Id,exit.X,exit.Y,
+                    flags:OrderFlags.Direct|OrderFlags.Exact));
+                Until(d,Voyage(d,0,survivor.Id,exit),()=>At(Actor(d,0,survivor.Id),exit),
+                    "Paid crew did not clear the disabled seam");
+            }
             Adjust(d,region,1);
             Advance(d,Duel.Rate);
             Balance(0,140,30); Balance(1,52,65);

@@ -21,6 +21,8 @@ namespace Crossing
             Solo = solo;
             Config = config ?? RidgeConfig.Standard;
             if (Scale.Profile != RidgeCapacity.Default) Config = Scale.Profile.Settings(Config);
+            if (!RidgeCapacity.Admits(SeatCount,Config,Scale.Profile))
+                throw new ArgumentException("The configured roster exceeds this match's capacity.",nameof(config));
             // A solo restore can contain intentional live Admin restrictions
             // and paid work. Competitive settings are immutable from launch.
             if (!solo && RidgeAdvance.StudySetupIssue(Config) is { Length: >0 } issue)
@@ -73,6 +75,40 @@ namespace Crossing
             return true;
         }
 
+        // A live Solo edit may expose a previously inactive seam. Its
+        // physical wall must never be inserted through an existing body.
+        // Validate before changing costs, revision, orders or observation.
+        private bool CanChangeDepositWalls(RidgeConfig next,out bool changed)
+        {
+            changed=false;
+            var field=CurrentPassages;
+            for(int id=0;id<field.DrySites;id++)
+            {
+                bool active=field.Active(next,id);
+                if(active==field.Active(Config,id)) continue;
+                changed=true;
+                if(!active) continue;
+                var p=field.Site(id);
+                var ore=field.Scale.DryOre(p.Type);
+                int l=p.X-ore.HalfX,t=p.Y-ore.HalfY,r=p.X+ore.HalfX,b=p.Y+ore.HalfY;
+                foreach(var site in field.Structures)
+                    if(site.OverlapsBox(l,t,r,b)) return false;
+                foreach(var site in field.Supports)
+                    if(site.OverlapsBox(l,t,r,b)) return false;
+                foreach(var w in wrecks)
+                    if(w.Reusable && field.WreckContact(w,Math.Clamp(w.X,l,r),Math.Clamp(w.Y,t,b),0))
+                        return false;
+                foreach(var unit in units)
+                {
+                    if(unit.Health<=0 || !RidgeConvoy.LandMobile(unit.Kind)) continue;
+                    int clearance=field.Scale.Wall(unit.Kind);
+                    if((long)unit.MapX>=l-clearance && (long)unit.MapX<=r+clearance &&
+                        (long)unit.MapY>=t-clearance && (long)unit.MapY<=b+clearance) return false;
+                }
+            }
+            return true;
+        }
+
         private bool RidgeAdmin(int seat, Directive order)
         {
             if (!Solo || seat != 0 || !BothReady || Tick == 0 || RidgeWillStep ||
@@ -98,12 +134,14 @@ namespace Crossing
                     if (order.Y != ConfigRevision || ConfigRevision == int.MaxValue ||
                         (uint)index >= RidgeConfig.Count || !RidgeConfig.Setting(index).Live ||
                         order.X > RidgeConfig.Setting(index).AtScale(Scale.Profile).Max ||
-                        !Config.TrySet(index, order.X, out var next))
+                        !Config.TrySet(index, order.X, out var next) ||
+                        !RidgeCapacity.Admits(SeatCount,next,Scale.Profile) ||
+                        !CanChangeDepositWalls(next,out bool changedWalls))
                         return false;
 
                     // Paid orders, active timers, agreed harvest loads and cargo stay intact.
                     // Both armies immediately adopt changed combat/march stats.
-                    bool tactical = RidgeTactics.Light(Config,Tick)!=RidgeTactics.Light(next,Tick) ||
+                    bool tactical = changedWalls || RidgeTactics.Light(Config,Tick)!=RidgeTactics.Light(next,Tick) ||
                         Config.HighSight!=next.HighSight || Config.CloseDetect!=next.CloseDetect ||
                         Config.ScanRadius!=next.ScanRadius || Config.JamRadius!=next.JamRadius ||
                         Config.EdgeDepth!=next.EdgeDepth || Config.RelaySight!=next.RelaySight;

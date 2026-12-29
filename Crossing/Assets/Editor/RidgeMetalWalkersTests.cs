@@ -33,6 +33,9 @@ namespace Crossing.Editor
             int cells = RidgeCompany.MetalVisibleRows(count,bins);
             RidgeWalkerCompute.Validate(count,0,levels,count,cells,bins);
             Reject<ArgumentOutOfRangeException>(() => RidgeCompany.MetalVisibleRows(count+1,bins));
+            Reject<ArgumentException>(() => RidgeWalkerCompute.Validate(count+1,0,levels,count+1,int.MaxValue,bins));
+            Reject<ArgumentException>(() => RidgeWalkerCompute.Validate(count,0,levels,count-1,cells,bins));
+            Reject<ArgumentException>(() => RidgeWalkerCompute.Validate(count,0,levels,count,cells,int.MinValue));
             Reject<ArgumentException>(() => RidgeWalkerCompute.Validate(count,0,levels,count,cells-1,bins));
             Reject<ArgumentOutOfRangeException>(() => RidgeCompany.MetalVisibleRows(count,0));
         }

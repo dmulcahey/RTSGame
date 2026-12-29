@@ -7,18 +7,18 @@ namespace Crossing
         internal const int Version = 1;
         internal const int InitialMobile = 2000;
         internal const int ObserverFloor = 1024;
-        internal const int Mobile = 8576;
-        internal const int Sites = 128;
-        internal const int CommandOrders = 17152;
-        internal const int SaveMobile = 8576;
-        internal const int SaveSites = 128;
-        internal const int SaveOrders = 17152;
-        internal const int WireMobile = 8576;
-        internal const int WireSites = 128;
-        internal const int WireOrders = 17153;
-        internal const int RenderMobile = 8576;
-        internal const int RenderSites = 128;
-        internal const int RenderApertures = 17152;
+        internal const int Mobile = 32767;
+        internal const int Sites = 4096;
+        internal const int CommandOrders = 65534;
+        internal const int SaveMobile = 32767;
+        internal const int SaveSites = 4096;
+        internal const int SaveOrders = 65534;
+        internal const int WireMobile = 32767;
+        internal const int WireSites = 4096;
+        internal const int WireOrders = 65535;
+        internal const int RenderMobile = 32767;
+        internal const int RenderSites = 4096;
+        internal const int RenderApertures = 65534;
         internal const int RenderDrawBatch = 128;
     }
 }

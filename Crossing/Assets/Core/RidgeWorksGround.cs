@@ -16,17 +16,37 @@ namespace Crossing
         public RidgeSite Footprint(int seat,Side side)=>
             Part(WorksId(seat),seat,X,Y,Scale,Size(side),Heading);
 
-        public static RidgeSite Service(int seat,RidgeMap m)
+        // A linked civic report's visible main hall identifies its public
+        // companion. Neither the opponent's private pad nor its seat index
+        // is a source of geography. A detached plant identifies no hall.
+        public bool TryService(int seat,RidgeMap m,out RidgeSite site)
         {
-            var p=m.Campus(seat,3);
+            site=default;
+            if(Independent || Phase==SitePhase.None || (uint)seat>=RidgeCapacity.Participants)return false;
+            foreach(int pad in m.Homelands)
+            {
+                if(!m.TryCampusForHome(pad,2,out var hall) || hall!=(X,Y) ||
+                   !m.TryCampusForHome(pad,3,out var p))continue;
+                site=Part(-3-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-Service"));
+                return true;
+            }
+            return false;
+        }
+
+        public RidgeSite Service(int seat,RidgeMap m)=>TryService(seat,m,out var site) ? site :
+            throw new InvalidOperationException("Unknown linked civic hall.");
+
+        // Only a viewer with an authorized pad may resolve the reserved
+        // cancellation footprint during independent construction.
+        public static RidgeSite ServiceForHome(int seat,RidgeMap m,int pad)
+        {
+            var p=m.CampusForHome(pad,3);
             return Part(-3-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-Service"));
         }
 
-        // Keep the landed hall available for cancellation until the paid
-        // independent plant has completed its first commissioning.
-        public static RidgeSite Landed(int seat,RidgeMap m)
+        public static RidgeSite Landed(int seat,RidgeMap m,int pad)
         {
-            var p=m.Campus(seat,2);
+            var p=m.CampusForHome(pad,2);
             return Part(-5-seat,seat,p.X,p.Y,m.Scale,m.Scale.Get("CU-District"));
         }
 
@@ -37,7 +57,7 @@ namespace Crossing
             int diameter=m.Scale.Get("FS-Anchored").Width;
             for(int i=m.FoundingSites;i<m.DrySites;i++)
             {
-                var seam=m.Site(i);
+                if(!m.TrySite(i,out var seam)) continue;
                 if(IsRare(seam.Type)) continue;
                 long dx=(long)x-seam.X,dy=(long)y-seam.Y;
                 if(Math.Abs(dx)>diameter || Math.Abs(dy)>diameter) continue;
@@ -67,8 +87,15 @@ namespace Crossing
         {
             if(!DirectiveCodec.Bearing(heading) || !v.Layout.Contains(x,y)) return "Choose a point on the survey.";
             var lot=Proposed(v.Seat,v.Own,x,y,anchor,heading,v.Layout.Scale);
-            if(!RidgeSiting.ForPlacement(v,lot).Fits(lot))
+            var known=RidgeSiting.ForPlacement(v,lot);
+            if(!known.Fits(lot))
                 return "The works footprint needs supported, unobstructed ground.";
+            if(!anchor && v.Own==Side.FarShore)
+            {
+                var shop=v.HomeWorks;
+                if((shop.X!=x || shop.Y!=y) && Duel.ShopRoute(known,lot,shop.X,shop.Y)==null)
+                    return "No known route fits the folded shop.";
+            }
             // A paid construction order may wait for a body to move. A
             // folded rig tests collisions along its path, including the end.
             if(!anchor) return "";
@@ -106,7 +133,6 @@ namespace Crossing
                 if(k.X==x && k.Y==y && heading==k.Heading) return "The shop is already here.";
                 if(k.Phase==SitePhase.Moving && k.TargetX==x && k.TargetY==y &&
                     heading==k.TargetHeading) return "Already travelling here.";
-                if((x<OriginX)!=(k.X<OriginX) && !CanCross(v.Layout,heading)) return "The shop is wider than the crossings.";
             }
             else
             {
@@ -125,15 +151,6 @@ namespace Crossing
             return Space(v,x,y,false,heading);
         }
 
-        internal static bool CanCross(RidgeMap map,int heading)
-        {
-            if(!DirectiveCodec.Bearing(heading)) return false;
-            var body=Proposed(0,Side.FarShore,0,0,false,heading,map.Scale);
-            for(int i=0;i<map.SpanCount;i++)
-                if(map.Open(i) && map.LaneClearance(i)>=body.HalfY) return true;
-            return false;
-        }
-
         // Keep the rig outside the public deposit and the worker's
         // loading lane. Both generation and navigation use this offset.
         internal static int SeamOffset(RidgeMap m,int type) =>
@@ -150,7 +167,7 @@ namespace Crossing
             var m=v.Layout;
             if(!m.FreePlacement || v.HomeWorks.Phase!=SitePhase.Cold) return false;
             bool shop=v.Own==Side.FarShore;
-            var start=v.HomeWorks.Point(m,v.BankOf(v.Seat));
+            var start=v.HomeWorks.Point(m,v.Seat);
             long best=long.MaxValue;
             int bx=0,by=0;
             bool requireOre=preferPrime && shop;
@@ -161,8 +178,6 @@ namespace Crossing
                 if(shop)
                 {
                     if(requireOre && !PrimeAt(m,px,py) || Space(v,px,py,true).Length!=0) return;
-                    var body=Proposed(v.Seat,v.Own,px,py,false,scale:m.Scale);
-                    if(!m.Fits(Duel.ShopSweep(body,start.X,start.Y))) return;
                 }
                 bx=px;by=py;best=d;
             }
@@ -175,8 +190,8 @@ namespace Crossing
             {
                 for(int i=m.FoundingSites;i<m.DrySites;i++)
                 {
-                    var p=m.Site(i);
-                    if(!IsRare(p.Type) && (p.X<OriginX)==(start.X<OriginX))
+                    if(!m.TrySite(i,out var p)) continue;
+                    if(!IsRare(p.Type))
                         Around(p.X,p.Y,SeamOffset(m,p.Type));
                 }
             }

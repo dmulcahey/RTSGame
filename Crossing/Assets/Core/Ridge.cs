@@ -71,7 +71,7 @@ namespace Crossing
                 // into the actor's inline goal. Keep lane composition and
                 // chassis alignment on their existing planning paths.
                 var map=PassagePlan(u,u.X,u.Y);
-                var leg=!RidgeConvoy.Large(u.Kind) && CrossingDirection(map,u.X,u.Y,x,y)==0
+                var leg=!RidgeConvoy.Large(u.Kind) && !UsesTrafficLanes(map)
                     ? map.TurnLeg(u.Kind,u.X,u.Y,x,y,null,this)
                     : new Battlefield.Leg(FieldRoute(u,x,y,map));
                 if(leg.Direct is { } point) u.SetPreparedPath(stackalloc (int,int)[1] { point });
@@ -811,7 +811,7 @@ namespace Crossing
                         // Keep the directional crossing planner and a worker's
                         // private warning exception on their original paths.
                         double sx=u.X,sy=u.Y;
-                        if(CrossingDirection(map,sx,sy,order.X,order.Y)!=0 ||
+                        if(UsesTrafficLanes(map) ||
                            (order.Flags&OrderFlags.Direct)==0 && game.PassagePlan(owner,sx,sy)!=map) continue;
                         var key=(order.X,order.Y,map.Scale.Wall(u.Kind));
                         bool found=groups.TryGetValue(key,out int prev);
@@ -887,29 +887,21 @@ namespace Crossing
             }
         }
 
-        // Only the fixed-pad traffic convention reserves opposing lanes.
-        // Compare each endpoint to its own reach, including a meander that
-        // puts both approaches on the same side of the old reference axis.
-        private static int CrossingDirection(RidgeMap map,double sx,double sy,int x,int y)
-        {
-            if(map.FreePlacement) return 0;
-            double start=sx-map.MainCourse(Round(sy));
-            int end=x-map.MainCourse(y);
-            return start<=-RidgeLayout.Bank && end>=RidgeLayout.Bank ? 1 :
-                start>=RidgeLayout.Bank && end<=-RidgeLayout.Bank ? -1 : 0;
-        }
+        // Fixed-pad traffic can keep opposing lanes on a surveyed deck.
+        // No side or centre line determines whether a route exists.
+        private static bool UsesTrafficLanes(RidgeMap map) => !map.FreePlacement && !map.OpenMask.IsEmpty;
 
         // Never direct a new trip into a known collapse warning. A unit already
         // on that section still needs the original surface to walk back off it.
         private RidgeMap PassagePlan(int seat, double x, double y)
         {
             var known = TravelFor(seat);
-            int mask = known.OpenMask;
+            var mask = known.OpenMask;
             for (int i = 0; i < known.SpanCount; i++)
             {
                 if (!known.Open(i) || !PassageHazard(seat, i)) continue;
                 if (known.OnFailedSection(i,Round(x),Round(y))) continue;
-                mask &= ~(1 << i);
+                mask=mask.Without(i);
             }
             return known.WithPassages(mask);
         }
@@ -924,57 +916,66 @@ namespace Crossing
             RidgeConvoy.Large(u.Kind) ? RidgeConvoy.Plan(this,map,u.Kind,u.X,u.Y,x,y,heading:TravelHeading(u)) :
                 FieldRoute(u.X, u.Y, x, y, map, u.Kind,this);
 
-        // Price the same directional lanes from an intended pickup or a
-        // producer door without moving the actor or replacing its orders.
-        internal static Stack<(int X, int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map,
+        // Let the physical planner choose the route, including dry bypasses
+        // and multiple crossings. For fixed-pad traffic separate opposite
+        // flows only on segments that actually cross a reported deck. Keep
+        // the original leg whenever an offset would miss a turn or a shoe.
+        internal static Stack<(int X,int Y)>? FieldRoute(double sx, double sy, int x, int y, RidgeMap map,
             Hull kind=Hull.Worker,Duel? game=null)
         {
-            int dir=CrossingDirection(map,sx,sy,x,y);
-            if(dir==0 || RidgeConvoy.Clear(map,kind,sx,sy,x,y))
-                return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
-            if(map.OpenMask==0) return null;
-            double best=double.PositiveInfinity;
-            int lane=0,entry=0,exit=0;
+            var path=RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
+            if(path==null || !UsesTrafficLanes(map) || RidgeConvoy.Large(kind)) return path;
+            var points=path.ToArray();
+            path.Clear();
             int wall=map.Scale.Wall(kind);
-            uint choices=(uint)map.OpenMask;
-            while(choices!=0)
+            for(int j=points.Length-1;j>=0;j--)
             {
-                int i=RidgeBits.TakeBit(ref choices);
-                int shift=Math.Min(i==0 ? 2400 : 1800,map.LaneClearance(i)-wall);
-                int candidate=map.SpanY(i)+dir*Math.Max(0,shift);
-                int centre=map.SpanX(i);
-                int reach=map.SpanHalfLength(i)-3000;
-                int a=centre-dir*reach,b=centre+dir*reach;
-                double cost=Battlefield.Length(sx-a,sy-candidate)+2*reach+Battlefield.Length(x-b,y-candidate);
-                if(cost>=best) continue;
-                best=cost;
-                lane=candidate;
-                entry=a;
-                exit=b;
+                var q=points[j];
+                path.Push(q);
+                double px=j==0 ? sx : points[j-1].X,py=j==0 ? sy : points[j-1].Y;
+                if(px==q.X) continue;
+                int dir=q.X>px ? 1 : -1;
+                foreach(int i in map.OpenMask)
+                {
+                    int middle=map.SpanX(i),half=map.GapHalf(i);
+                    if((middle-px)*dir<half || (q.X-middle)*dir<half) continue;
+                    int width=map.LaneClearance(i);
+                    int offset=Math.Min(width/2,width-wall);
+                    if(offset<=0) continue;
+                    var a=map.BridgeAnchor(i,0);
+                    var b=map.BridgeAnchor(i,1);
+                    double slope=(double)(b.Y-a.Y)/(b.X-a.X);
+                    double scale=Math.Sqrt(1+slope*slope);
+                    double yAtMid=py+(q.Y-py)*(middle-px)/(q.X-px);
+                    if(Math.Abs(yAtMid-map.SpanYAt(i,middle))>width*scale) continue;
+                    int shift=dir*(int)Math.Floor(offset*scale);
+                    int x1=middle-dir*half,x2=middle+dir*half;
+                    int y1=Round(map.SpanYAt(i,x1))+shift,y2=Round(map.SpanYAt(i,x2))+shift;
+                    if(!RidgeConvoy.Clear(map,kind,px,py,x1,y1) ||
+                        !RidgeConvoy.Clear(map,kind,x1,y1,x2,y2) ||
+                        !RidgeConvoy.Clear(map,kind,x2,y2,q.X,q.Y)) continue;
+                    path.Push((x2,y2));
+                    path.Push((x1,y1));
+                    break;
+                }
             }
-            var approach = RidgeConvoy.Plan(game,map,kind,sx,sy,entry,lane);
-            var path = RidgeConvoy.Plan(game,map,kind,exit,lane,x,y);
-            if (path == null || approach == null || !RidgeConvoy.Clear(map,kind,entry,lane,exit,lane))
-                return RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
-            path.Push((exit, lane));
-            Battlefield.Prepend(game,path,approach);
             return path;
         }
 
         // Called only when this seat learns of damage. Preserve the order and
         // any paid work or load. A fresh player order may still explore fog.
-        private void PassageReplan(int seat,RidgeMap previous,int warningChanges)
+        private void PassageReplan(int seat,RidgeMap previous,PassageSet warningChanges)
         {
             var known = TravelFor(seat);
-            int lost = previous.OpenMask & ~known.OpenMask;
+            var lost=previous.OpenMask.Except(known.OpenMask);
             // An opening, a felled tree or a lifted warning cannot break
             // a valid path. Do not consult the unobserved physical layer.
             for (int i=0; i<known.SpanCount; i++)
-                if (previous.Open(i) && ((warningChanges & (1 << i)) != 0 && PassageHazard(seat,i) ||
+                if (previous.Open(i) && (warningChanges.Contains(i) && PassageHazard(seat,i) ||
                     previous.LaneClearance(i)>known.LaneClearance(i) ||
                     previous.SpanNearY(i)!=known.SpanNearY(i) || previous.SpanFarY(i)!=known.SpanFarY(i)))
-                    lost |= 1 << i;
-            if (lost == 0) return;
+                    lost=lost.With(i);
+            if (lost.IsEmpty) return;
             foreach (var u in units)
             {
                 if (u.Seat != seat || u.Health <= 0 || u.Speed <= 0 || RidgeStats.Marine(u.Kind) || !(u.Path?.Count > 0)) continue;
@@ -1002,8 +1003,8 @@ namespace Crossing
                     // bridge is both observed and safe.
                     for (int i = 0; i < map.SpanCount; i++)
                     {
-                        if (!map.Open(i) || map.OpenMask == (1 << i)) continue;
-                        var alternate = FieldRoute(u, u.TargetX, u.TargetY, map.WithPassages(1 << i));
+                        if (!map.Open(i) || map.OpenMask == PassageSet.Only(i)) continue;
+                        var alternate = FieldRoute(u, u.TargetX, u.TargetY, map.WithPassages(PassageSet.Only(i)));
                         if (!SafeTrip(u, alternate)) continue;
                         path = alternate;
                         break;
@@ -1661,10 +1662,8 @@ namespace Crossing
                     // Choose a rail only when the parked vehicle actually
                     // occupies one of this seat's known deck corridors.
                     var known=TravelFor(u.Seat);
-                    uint decks=(uint)known.BuiltMask;
-                    while(decks!=0)
+                    foreach(int i in known.BuiltMask)
                     {
-                        int i=RidgeBits.TakeBit(ref decks);
                         if(Math.Abs(other.X-known.SpanX(i))>=known.SpanHalfLength(i)) continue;
                         double side=other.Y-known.SpanYAt(i,other.X);
                         int width=known.LaneClearance(i);

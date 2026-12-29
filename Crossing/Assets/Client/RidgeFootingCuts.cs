@@ -34,7 +34,7 @@ namespace Crossing
         }
 
         // One observed HQ, one receiver. The five working stations can
-        // share a loading run only where the actual public pickup face
+        // share a loading run only where the disclosed pickup face
         // meets them. A rotated, remote or displaced building keeps its
         // own short forecourt. Never infer a road to a proposed start.
         internal readonly struct Receiver
@@ -55,13 +55,12 @@ namespace Crossing
                 Pitch=2*Half/(RidgeLayout.SlotCount-1);
                 Offset=.001f*site.Scale.Service(Hull.Worker);
                 if(site.Heading!=0) return;
-                // The observed HQ must occupy this surveyed pad. An empty
-                // suggestion, another basin or a moved HQ cannot create wear.
-                for(int slot=0;slot<survey.SurveyBasins;slot++)
+                // Only the reported pose and this viewer's disclosed stock
+                // can connect a work lane. Ownership cannot locate a pad.
+                foreach(int pad in survey.Homelands)
                 {
-                    int pad=RidgeLayout.Candidate(site.Bank,slot);
-                    if(survey.Pad(pad)!=(site.X,site.Y)) continue;
                     int id=RidgeLayout.HomeNode(pad);
+                    if(!survey.TrySite(id,out _) || survey.Pad(pad)!=(site.X,site.Y)) continue;
                     bool north=survey.NorthFace(pad,id);
                     var give=site.Delivery(0,north);
                     var take=survey.PickupAt(id,0);
@@ -102,15 +101,15 @@ namespace Crossing
         }
 
         // A short wheel run starts on the actual service stand and can
-        // turn towards a facing woodlot. Consult only the
-        // public survey. Occupants, felling, orders and remembered buildings
-        // can neither open the run nor reveal themselves by closing it.
-        internal static bool TryService(RidgeMap map,ShoreSite site,out float reach,out float bend)
+        // turn towards a facing woodlot. Consult disclosed ground without
+        // occupants, felling, orders or remembered buildings.
+        internal static bool TryService(RidgeMap map,ShoreSite site,out float reach,out float bend) =>
+            ServiceRun(map.DepositGround(),site,out reach,out bend);
+
+        private static bool ServiceRun(RidgeMap chart,ShoreSite site,out float reach,out float bend)
         {
             reach=bend=0;
-            var chart=map.Survey;
             var sea=chart.Coast;
-            int bank=site.Region;
             var pier=site.Pier;
             const int half=(int)(1000*RidgeSettlements.DriveHalfWidth);
             // As on the settlement drives, check both shoulders and centre
@@ -147,7 +146,6 @@ namespace Crossing
                 reach=straight;
                 return true;
             }
-            if((uint)bank>=RidgeMap.Banks) return false;
             float best=0,turn=0;
             void Approach(int x,int y)
             {
@@ -162,12 +160,12 @@ namespace Crossing
                 turn=offset;
             }
             const int setback=half+RidgeLayout.Clearance;
-            for (int i=0;i<chart.GroveCount;i++)
+            // The shoreline region does not own the neighbouring woods.
+            // Project the installed centreline onto actual exposed faces.
+            for(int id=0;id<RidgeFeature.Limit;id++)
             {
-                // A grove can wrap around the landing. Use its
-                // exposed survey faces, never the enclosing rectangle.
-                // Project the installed centreline onto each facing run.
-                foreach(var edge in chart.GroveLips(RidgeFeature.Grove(bank,i)))
+                if(!RidgeFeature.IsGrove(id) || !RidgeFeature.Exists(chart,id)) continue;
+                foreach(var edge in chart.GroveLips(id))
                 {
                     bool acrossX=edge.T==edge.B;
                     if((acrossX ? site.DY : site.DX)==0) continue;
@@ -220,7 +218,10 @@ namespace Crossing
                     Clear();
                     return true;
                 }
-                bool changed = survey != view.Layout.Survey || !perspective.Matches(view);
+                var deposits=survey!=null && survey.FreePlacement==view.Layout.FreePlacement &&
+                    survey.SameSurvey(view.Layout) && survey.SameDeposits(view.Layout)
+                    ? survey : view.Layout.DepositGround();
+                bool changed = deposits!=survey || !perspective.Matches(view);
                 if(changed)
                 {
                     known.Clear();
@@ -235,7 +236,7 @@ namespace Crossing
                     ShoreSite dock=default;
                     if (c.Kind==Hull.Dock ? !ValleyScene.InstalledApron(view,c,out dock) :
                         !RidgeDesigns.Building(c.Kind)) continue;
-                    (float,float) Service() => c.Kind==Hull.Dock && TryService(view.Layout,dock,out float run,out float bend)
+                    (float,float) Service() => c.Kind==Hull.Dock && ServiceRun(deposits,dock,out float run,out float bend)
                         ? (run,bend) : default;
                     if (n < known.Count)
                     {
@@ -244,13 +245,13 @@ namespace Crossing
                             prev.Heading != c.Heading || prev.Kind != c.Kind || sighting != c.Sighting ||
                             from != c.SeenFrom || after != c.SeenAfter || prev.Scale.PhysicalRevision != c.Scale.PhysicalRevision)
                         {
-                            known[n] = (new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter,Service());
+                            known[n] = (new RidgeSite(c),c.Sighting,c.SeenFrom,c.SeenAfter,Service());
                             changed = true;
                         }
                     }
                     else
                     {
-                        known.Add((new RidgeSite(c,bank:view.BankOf(c.Seat)),c.Sighting,c.SeenFrom,c.SeenAfter,Service()));
+                        known.Add((new RidgeSite(c),c.Sighting,c.SeenFrom,c.SeenAfter,Service()));
                         changed = true;
                     }
                     n++;
@@ -277,7 +278,7 @@ namespace Crossing
                         int part=RidgeCampusScene.Part(report,side==Crossing.Side.FarShore);
                         if(part==0) continue; // Travelling plant, no permanent apron.
                         Installed(report.Footprint(seat,side),part);
-                        if(part==2) Installed(CampusReport.Service(view.BankOf(seat),view.Layout),3);
+                        if(part==2) Installed(report.Service(seat,view.Layout),3);
                     }
                 if(seen<fixedWorks.Count)
                 {
@@ -285,8 +286,8 @@ namespace Crossing
                     changed=true;
                 }
                 if (!changed) return false;
-                survey = view.Layout.Survey;
-                Prepare(view.Layout);
+                survey = deposits;
+                Prepare(view.Layout,deposits);
                 return true;
             }
 
@@ -383,7 +384,7 @@ namespace Crossing
                 }
             }
 
-            private void Prepare(RidgeMap layout)
+            private void Prepare(RidgeMap layout,RidgeMap deposits)
             {
                 ResetPages();
                 if (known.Count==0 && fixedWorks.Count==0) return;
@@ -430,9 +431,9 @@ namespace Crossing
                 {
                     var site=known[i].site;
                     if(site.Kind!=Hull.Base) continue;
-                    var bay=new Receiver(layout.Survey,site);
+                    var bay=new Receiver(deposits,site);
                     presses.Add((i,bay.Channels));
-                    if(bay.Run>0) Transfer(layout.Survey,site,bay);
+                    if(bay.Run>0) Transfer(deposits,site,bay);
                 }
 
                 // A verified woodland run has its own narrow page range.

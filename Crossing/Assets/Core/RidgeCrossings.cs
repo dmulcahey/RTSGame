@@ -1,25 +1,127 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    // A viewer can hold a different cut of the same survey. Store the words
+    // inline so replacing one cut never mutates the host or another viewer.
+    // Saved sets use WordCount(actual slots) with zero padding. Reports use one row per slot.
+    public readonly struct PassageSet : IEquatable<PassageSet>
+    {
+        private readonly ulong a,b,c,d;
+
+        private PassageSet(ulong a,ulong b,ulong c,ulong d)
+        {
+            this.a=a; this.b=b; this.c=c; this.d=d;
+        }
+
+        public static int WordCount(int slots)
+        {
+            if((uint)slots>RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(slots));
+            return (slots+63)/64;
+        }
+
+        public ulong Word(int index) => index switch
+        {
+            0=>a, 1=>b, 2=>c, 3=>d,
+            _=>throw new ArgumentOutOfRangeException(nameof(index))
+        };
+
+        public static PassageSet Read(ReadOnlySpan<ulong> words,int slots)
+        {
+            if(words.Length!=WordCount(slots)) throw new ArgumentException("Wrong crossing word count.",nameof(words));
+            int tail=slots&63;
+            if(tail!=0 && (words[words.Length-1]>>tail)!=0)
+                throw new ArgumentException("Unknown crossing outside the survey.",nameof(words));
+            return new PassageSet(words.Length>0 ? words[0] : 0,words.Length>1 ? words[1] : 0,
+                words.Length>2 ? words[2] : 0,words.Length>3 ? words[3] : 0);
+        }
+
+        private static ulong Low(int n) => n<=0 ? 0 : n>=64 ? ulong.MaxValue : (1UL<<n)-1;
+        public static PassageSet Prefix(int count)
+        {
+            if((uint)count>RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(count));
+            return new PassageSet(Low(count),Low(count-64),Low(count-128),Low(count-192));
+        }
+
+        public static PassageSet Only(int id)
+        {
+            if((uint)id>=RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(id));
+            ulong bit=1UL<<(id&63);
+            return (id>>6) switch
+            {
+                0=>new PassageSet(bit,0,0,0),
+                1=>new PassageSet(0,bit,0,0),
+                2=>new PassageSet(0,0,bit,0),
+                _=>new PassageSet(0,0,0,bit)
+            };
+        }
+
+        public bool Contains(int id) => (uint)id<RidgeMap.MaxPassages && (Word(id>>6)&(1UL<<(id&63)))!=0;
+        public bool IsEmpty => (a|b|c|d)==0;
+        public PassageSet With(int id) => Union(Only(id));
+        public PassageSet Without(int id) => Except(Only(id));
+        public PassageSet Union(PassageSet other) => new(a|other.a,b|other.b,c|other.c,d|other.d);
+        public PassageSet Intersect(PassageSet other) => new(a&other.a,b&other.b,c&other.c,d&other.d);
+        public PassageSet Except(PassageSet other) => new(a&~other.a,b&~other.b,c&~other.c,d&~other.d);
+        public bool IsSubsetOf(PassageSet other) => Except(other).IsEmpty;
+        public bool Overlaps(PassageSet other) => !Intersect(other).IsEmpty;
+        public bool Equals(PassageSet other) => a==other.a && b==other.b && c==other.c && d==other.d;
+        public override bool Equals(object? value) => value is PassageSet other && Equals(other);
+        public override int GetHashCode() => HashCode.Combine(a,b,c,d);
+        public override string ToString() => $"{d:X16}{c:X16}{b:X16}{a:X16}";
+        public static bool operator ==(PassageSet x,PassageSet y) => x.Equals(y);
+        public static bool operator !=(PassageSet x,PassageSet y) => !x.Equals(y);
+
+        private static int Population(ulong bits)
+        {
+            int count=0;
+            while(bits!=0) { bits&=bits-1; count++; }
+            return count;
+        }
+        public int Count => Population(a)+Population(b)+Population(c)+Population(d);
+        public Enumerator GetEnumerator() => new(this);
+
+        public struct Enumerator
+        {
+            private readonly PassageSet source;
+            private int offset;
+            private uint remaining;
+            public int Current { get; private set; }
+
+            internal Enumerator(PassageSet source)
+            {
+                this.source=source;
+                offset=0;
+                remaining=(uint)source.a;
+                Current=-1;
+            }
+
+            public bool MoveNext()
+            {
+                while(remaining==0)
+                {
+                    offset+=32;
+                    if(offset>=RidgeMap.MaxPassages) return false;
+                    remaining=(uint)(source.Word(offset>>6)>>(offset&63));
+                }
+                Current=offset+RidgeBits.TakeBit(ref remaining);
+                return true;
+            }
+        }
+    }
+
     public sealed partial class RidgeMap
     {
         public readonly partial struct TidalSpan
         {
             internal bool Overlap(int l,int t,int r,int b) =>
                 l<=Right && r>=Left && t<=Bottom && b>=Top;
-
-            // Unclamped plane in survey millimetres for clipping oblique rays.
-            // Occupancy and sensor origins use the integer support below.
-            public double Elevation(double x,double y) => StartHeight+(EndHeight-StartHeight)*
-                (X==TX ? (y-Y)/(TY-Y) : (x-X)/(TX-X));
         }
 
-        // Keep the land survey and the channel floor intact. Only physical
-        // occupants and rays see the public deck above those triangles.
         public bool TidalSupport(int x,int y,out int height)
         {
             foreach(ref readonly var span in TidalSpans)
@@ -30,98 +132,120 @@ namespace Crossing
 
         public int SupportGrade(int x,int y)=>TidalSupport(x,y,out int height) ? height : Grade(x,y);
 
-        // The public blueprint describes unchanged terrain. These values
-        // belong to a match, or to one seat's report of that match.
-        public const int SouthSite=PassageCount, NorthSite=SouthSite+1;
-        // Slots identify independent projects and sightings, not legal
-        // installation locations. The surveyed reach and steel set capacity.
-        // Keep the top two bits out of all signed masks.
-        public const int MaxPassages=30;
-        public static bool IsOuter(int span) => span>=SouthSite && span<MaxPassages;
-        private static readonly int[] RiverOrder={NorthSite,2,0,SouthSite};
+        // The survey publishes stable ordered reaches, never placeholders.
+        // The actor packet encodes Span+1 as a byte, reserving zero for
+        // unassigned. This bound is independent of the field permit setting.
+        public const int MaxPassages=byte.MaxValue;
         private readonly RidgeMap? original;
         public RidgeMap Survey=>original??this;
-        public int SpanCount=>MaxPassages;
-        // The immutable survey and every derived layer share this storage size.
-        public int DeckSiteCount=>SpanCount*2;
+        private TidalSpan[] spans=Array.Empty<TidalSpan>();
+        private int publicCount;
+        public ReadOnlySpan<TidalSpan> Spans=>Survey.spans;
+        public int SpanCount=>Survey.spans.Length;
+        public int PublicCount=>Survey.publicCount;
+        public int FieldCount=>SpanCount-PublicCount;
+        public PassageSet PublicMask=>PassageSet.Prefix(PublicCount);
+        public bool PublicSpan(int i)=>(uint)i<PublicCount;
+        public bool IsField(int i)=>i>=PublicCount && i<SpanCount;
+        public int DeckSiteCount=>checked(SpanCount*2);
         public ulong ClearedMask { get; }
-        public int BuiltMask { get; }=OriginalPassages;
-        // The rating belongs to the physical footing and survives a breach.
-        // It is sent only after a seat observes the span or finishes the job.
+        public PassageSet BuiltMask { get; }
         public const int CableHalfWidth=1500;
-        public int CableMask { get; }
-        public bool Cable(int i) => (uint)i<SpanCount && (CableMask&(1<<i))!=0;
-        public int LaneClearance(int i) => Cable(i) ? CableHalfWidth : LaneHalfWidth;
+        public PassageSet CableMask { get; }
+        public bool Cable(int i)=>(uint)i<SpanCount && CableMask.Contains(i);
+        public int LaneClearance(int i)=>Cable(i) ? CableHalfWidth : Spans[i].HalfWidth;
+        public int FullHalfWidth(int i)=>Math.Max(BridgeHalfWidth,Spans[i].HalfWidth);
         private readonly int[]? deckSites;
-        public const int SouthReach=24000, NorthReach=DrainageStart-1;
-        // Keep every service edge inside the surveyed reach and outside
-        // both existing decks. A footing retains its height after a breach.
-        public (int Min,int Max) NorthBand => (MainY-NorthReach+BridgeHalfWidth,MainY-4*BridgeHalfWidth);
-        public int DeckHeight(int y)=>Grade(OriginX,y);
-        // The public survey has fixed reaches. Deployed maps can place
-        // every field permit at a physical pair of supported footings.
-        private static bool HasBand(int span) => span is 2 or SouthSite or NorthSite;
-        internal bool HasBridgeSite(int span) => RidgeBridgePermit.IsField(span) && (FreePlacement || HasBand(span));
-        public (int Min,int Max) BridgeBand(int i) => i switch
+
+        // The aperture and surviving shoe coordinates are measured along
+        // X, exactly as the loss event and render cut. Oblique lengths are
+        // converted by the deck axis before testing the physical footprint.
+        public int GapHalf(int i)=>PublicSpan(i) ? BreakHalf :
+            Math.Max(BreakHalf,SpanHalfLength(i)-FullHalfWidth(i));
+        public TidalSpan Deck(int i)
         {
-            2 => (MainY-3*BridgeHalfWidth,MainY-2*BridgeHalfWidth),
-            SouthSite => (MainY+2*BridgeHalfWidth,MainY+SouthReach-BridgeHalfWidth),
-            NorthSite => NorthBand,
-            _ => throw new ArgumentOutOfRangeException(nameof(i))
-        };
-        private int BandCentre(int i)
-        {
-            if (!HasBand(i)) return BandCentre(2);
-            var band=BridgeBand(i);
-            return (band.Min+band.Max)/2;
+            if((uint)i>=SpanCount || !BuiltMask.Contains(i))
+                throw new ArgumentOutOfRangeException(nameof(i),"No installed crossing.");
+            return PublicSpan(i) ? Spans[i] : FieldDeck(i,SpanNearY(i),SpanFarY(i),LaneClearance(i));
         }
-        public bool CanBridge(int i,int y)
+
+        private TidalSpan FieldDeck(int i,int y,int farY,int width)
         {
-            if(!HasBridgeSite(i)) return false;
-            if(FreePlacement) return CanBridge(i,y,y);
-            var band=BridgeBand(i);
-            if(y<band.Min || y>band.Max) return false;
-            // Check the fixed public walls and grade. Installation trims
-            // roots under the ramps. Approaching crews still need a real
-            // route and can be held by timber outside the occupied steel.
-            for(int d=-1;d<=1;d+=2)
-            for(int k=-1;k<=1;k++)
+            ref readonly var site=ref Spans[i];
+            return new TidalSpan(Survey,site.X,y,site.TX,farY,width);
+        }
+
+        // Only the immutable survey includes an initial prefix of complete
+        // public decks. Rebuild a changed seat's visible support from its
+        // own mask. Permanent viaducts on approach roads have no slot.
+        private TidalSpan[]? sections;
+        public ReadOnlySpan<TidalSpan> TidalSpans=>original==null ||
+            BuiltMask==PublicMask && OpenMask==PublicMask ? Survey.tidalSpans :
+            Volatile.Read(ref sections) ?? PublishGeometry(ref sections,ResolveSections());
+
+        private TidalSpan[] ResolveSections()
+        {
+            var roads=Survey.tidalSpans;
+            var result=new List<TidalSpan>(roads.Length+FieldCount);
+            for(int i=0;i<SpanCount;i++)
             {
-                int at=y+LaneHalfWidth*k;
-                int a=RidgeBridgePermit.StandX(this,i,d<0 ? 0 : 1,Hull.Worker);
-                int b=OriginX+d*(Bank+Clearance);
-                if(!Battlefield.Clear(walls,a,at,b,at,index:movementIndex) ||
-                    !SupportsTravel(Hull.Worker,a,at,b,at)) return false;
+                if(!BuiltMask.Contains(i)) continue;
+                var deck=Deck(i);
+                if(Open(i)) result.Add(deck);
+                else
+                {
+                    int mid=SpanX(i),lip=GapHalf(i)+1;
+                    result.Add(new TidalSpan(deck,deck.X,mid-lip));
+                    result.Add(new TidalSpan(deck,mid+lip,deck.TX));
+                }
             }
-            return true;
+            for(int i=PublicCount;i<roads.Length;i++) result.Add(roads[i]);
+            return result.ToArray();
         }
-        // A fixed screen can lose its crowns while the stone still
-        // obstructs travel and ground fire. Only a grove opens the ground.
+
+        // A surviving section shares one actual survey endpoint with its
+        // parent deck. Spur viaducts have no damage or sighting ledger.
+        public int DeckSection(in TidalSpan section)
+        {
+            if(section.TX<=section.X) return -1;
+            for(int i=0;i<SpanCount;i++)
+            {
+                if(!BuiltMask.Contains(i)) continue;
+                ref readonly var site=ref Spans[i];
+                bool start=section.X==site.X && section.Y==SpanNearY(i);
+                bool end=section.TX==site.TX && section.TY==SpanFarY(i);
+                if(!start && !end) continue;
+                var deck=Deck(i);
+                if(!Open(i))
+                {
+                    int mid=SpanX(i),lip=GapHalf(i)+1;
+                    deck=start ? new TidalSpan(deck,deck.X,mid-lip) :
+                        new TidalSpan(deck,mid+lip,deck.TX);
+                }
+                if(section.X==deck.X && section.Y==deck.Y && section.TX==deck.TX && section.TY==deck.TY &&
+                    section.HalfWidth==deck.HalfWidth && section.StartHeight==deck.StartHeight &&
+                    section.EndHeight==deck.EndHeight) return i;
+            }
+            return -1;
+        }
+        public bool PublicSection(in TidalSpan section)=>PublicSpan(DeckSection(section));
+
         private bool CrownLost(int id)=>(ClearedMask&(1UL<<id))!=0;
         public bool Cleared(int id)=>RidgeFeature.IsGrove(id) && CrownLost(id);
-        // Slot positions are indexed like the contacts on a seat report.
-        // Retain an immutable copy only when the physical geometry changes.
-        public RidgeMap WithWorks(int mask, ReadOnlySpan<int> sites, int built, ulong cleared, int? cables=null,
+
+        // Positions are paired signed millimetres. An omitted second array
+        // requests straight spans, never a fabricated endpoint for skew steel.
+        public RidgeMap WithWorks(PassageSet mask, ReadOnlySpan<int> sites, PassageSet built, ulong cleared, PassageSet? cables=null,
             ReadOnlySpan<int> farSites=default)
         {
-            int rating=cables??(CableMask&built);
-            if (sites.Length!=SpanCount || (uint)built>=(1u<<SpanCount) ||
-                (mask&~built)!=0 || (built&OriginalPassages)!=OriginalPassages ||
-                (rating&(~built|OriginalPassages))!=0 || rating!=0 && !FreePlacement)
+            PassageSet rating=cables??CableMask.Intersect(built);
+            if(sites.Length!=SpanCount || !built.IsSubsetOf(PassageSet.Prefix(SpanCount)) ||
+                !mask.IsSubsetOf(built) || !PublicMask.IsSubsetOf(built) ||
+                !rating.IsSubsetOf(built) || rating.Overlaps(PublicMask) || !rating.IsEmpty && !FreePlacement)
                 throw new ArgumentException("Unknown crossing");
-            if (!farSites.IsEmpty && (farSites.Length!=SpanCount || !FreePlacement && !farSites.SequenceEqual(sites)))
-                throw new ArgumentException("Invalid opposite bank.");
-            bool moved=false;
-            if(FreePlacement) moved=ValidateAnchors(sites,farSites,built);
-            else for(int i=0;i<SpanCount;i++)
-            {
-                if((built&(1<<i))!=0 && i>=2 && !HasBand(i))
-                    throw new ArgumentException("No surveyed landing for this crossing.");
-                if(sites[i]==SpanY(i)) continue;
-                if(!CanBridge(i,sites[i]) || ((built & (1<<i))==0 && sites[i]!=Survey.SpanY(i)))
-                    throw new ArgumentException("Unsupported landing");
-                moved=true;
-            }
+            if(!farSites.IsEmpty && farSites.Length!=SpanCount)
+                throw new ArgumentException("Invalid second landing.");
+            bool moved=ValidateAnchors(sites,farSites,built);
             if(!moved && mask==OpenMask && built==BuiltMask && cleared==ClearedMask && rating==CableMask) return this;
             ulong valid=0;
             foreach(int id in woodOrder) valid|=1UL<<id;
@@ -136,60 +260,40 @@ namespace Crossing
             return new RidgeMap(this,mask,next,built,cleared,cables:rating);
         }
 
-        // Seeing the near lip can reveal a bridge before a remembered tower
-        // on the opposite shore is scouted again. Validate that discovery on
-        // public terrain and known footings. Keep the old obstacle until the
-        // seat actually sees it go. Physical handoff always uses WithWorks.
-        internal RidgeMap WithReportedWorks(int mask,ReadOnlySpan<int> sites,int built,ulong cleared,int? cables=null,
+        // A confirmed deck may predate an unseen change to a remembered
+        // building. Prove the public geometry, keep the last legal contacts.
+        internal RidgeMap WithReportedWorks(PassageSet mask,ReadOnlySpan<int> sites,PassageSet built,ulong cleared,PassageSet? cables=null,
             ReadOnlySpan<int> farSites=default)
         {
-            if (!FreePlacement || built==BuiltMask || Structures.Length==0 && Supports.Length==0)
+            if(built==BuiltMask || Structures.Length==0 && Supports.Length==0)
                 return WithWorks(mask,sites,built,cleared,cables,farSites);
             var ground=WithSites(Array.Empty<RidgeSite>());
             return ground.WithWorks(mask,sites,built,cleared,cables,farSites).WithSites(Structures,Supports);
         }
         public RidgeMap WithClearings(ulong cleared)=>WithGround(OpenMask,-1,0,cleared);
-        internal RidgeMap WithGround(int mask,int id,int y,ulong cleared,bool cable=false,int? farY=null)
+        internal RidgeMap WithGround(PassageSet mask,int id,int y,ulong cleared,bool cable=false,int? farY=null)
         {
+            if(id< -1 || id>=SpanCount || cable && id<0)
+                throw new ArgumentOutOfRangeException(nameof(id));
             Span<int> positions=stackalloc int[SpanCount];
-            Span<int> other=stackalloc int[FreePlacement ? SpanCount : 0];
+            Span<int> other=stackalloc int[SpanCount];
             for(int i=0;i<positions.Length;i++)
             {
                 positions[i]=id==i?y:SpanNearY(i);
-                if(FreePlacement) other[i]=id==i?farY??y:SpanFarY(i);
+                other[i]=id==i?farY??y:SpanFarY(i);
             }
-            return WithWorks(mask,positions,BuiltMask|(id>=0?1<<id:0),cleared,CableMask|(cable?1<<id:0),other);
+            return WithWorks(mask,positions,id>=0 ? BuiltMask.With(id) : BuiltMask,cleared,cable ? CableMask.With(id) : CableMask,other);
         }
-        // The dry banks stay continuous. Water is a movement obstacle, not
-        // a sight wall. Closed intervals leave the exact two lane edges dry.
+
+        // The channel comes from the survey. Narrow-phase movement clips
+        // the wet triangles and the disclosed installation independently.
         private (int,int,int,int)[] RiverWalls((int,int,int,int)[] inflated)
         {
             var tidal=TidalWalls;
-            var list=new List<(int,int,int,int)>(terrain.Length+inflated.Length+tidal.Length+2*SpanCount+1);
+            var list=new List<(int,int,int,int)>(terrain.Length+inflated.Length+tidal.Length);
             list.AddRange(terrain);list.AddRange(inflated);
             Coast.AddWaterWalls(list);
-            // Keep the chart prefix intact for shoreline corner replacement.
-            // Inland arms have their own obstacle corners and never block rays.
             foreach(var w in tidal) list.Add((w.L-Clearance,w.T-Clearance,w.R+Clearance,w.B+Clearance));
-            // A rotated corridor cannot be represented by an axis-aligned
-            // hole. RiverClear clips each movement against its actual banks.
-            if(FreePlacement) return list.ToArray();
-            // The channel above the wake already follows TidalWalls.
-            // A straight second wall would close real meander necks.
-            int cursor=MainY-DrainageStart;
-            void Water(int half,int top,int bottom)
-            {
-                if(top<=bottom) list.Add((OriginX-half,top,OriginX+half,bottom));
-            }
-            foreach(int i in RiverOrder)
-            {
-                int y=SpanY(i),half=LaneClearance(i);
-                if(y+half<cursor) continue;
-                Water(ThirdHalf,cursor,y-half-1);
-                if(!Open(i)) Water(GapHalf(i),y-half,y+half);
-                cursor=y+half+1;
-            }
-            Water(ThirdHalf,cursor,MaxY);
             return list.ToArray();
         }
     }

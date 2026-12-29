@@ -334,7 +334,7 @@ namespace Crossing
                 Maneuver.Resupply=>$"{who} ammunition #{d.X}",
                 Maneuver.Breach=>$"{who} breach {PassageName(v.Layout,d.X)}",
                 Maneuver.Engineer=>$"{who} repair {PassageName(v.Layout,d.X)}",
-                Maneuver.SiteBridge=>$"{who} {PassageName(v.Layout,d.X)} {BridgePosition(v.Layout,d.Y)}",
+                Maneuver.SiteBridge=>$"{who} {PassageName(v.Layout,d.X)} {BridgePosition(v.Layout,d.X,SpanMiddle(d.Y,FarEnd(d)))}",
                 Maneuver.Research=>RidgeAdvance.Name(v.Own,d.X),
                 Maneuver.CancelResearch=>"Cancel research",
                 Maneuver.HoldPost=>d.X==1 ? $"Hold {actor}" : $"Auto evacuate {actor}",

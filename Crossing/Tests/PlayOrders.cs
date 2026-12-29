@@ -124,11 +124,12 @@ namespace Crossing
             var map = end.Layout;
             var post = (from i in Enumerable.Range(0, map.DrySites)
                         let seam = map.Site(i)
-                        where seam.Seat == end.BankOf(seat) && map.Active(end.Config, i) &&
+                        where map.Active(end.Config, i) &&
                             RidgeLayout.IsRare(seam.Type) && !end.KnownSeam(i)
                         from slot in Enumerable.Range(0, RidgeLayout.SlotCount)
                         let p = map.PickupAt(i, slot)
                         where d.OpenProjectStand(Hull.Worker, p.X, p.Y)
+                        orderby Battlefield.Length(p.X-worker.X,p.Y-worker.Y) descending
                         select (i, p)).First();
             d.StageLandmarkActor(seat, Hull.Worker, post.p.X, post.p.Y);
             d.Step();

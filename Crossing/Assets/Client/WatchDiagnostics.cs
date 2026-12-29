@@ -233,7 +233,7 @@ namespace Crossing
                 // these with both effective snapshots after the run.
                 string defaults = string.Join(",", RidgeLocalSettings.Fields.Select(f => $"{f.Key}:{f.Default}"));
                 string initial = string.Join(",", RidgeLocalSettings.Fields.Select(f => $"{f.Key}:{local.Initial(f)}"));
-                Debug.Log(FormattableString.Invariant($"Watch profile defaults={defaults} initial={initial} hdr={local.HdrMode} target={local.TargetFps(double.NaN)} pairedDraws={RidgeMap.PairedDrawCount}"));
+                Debug.Log(FormattableString.Invariant($"Watch profile defaults={defaults} initial={initial} hdr={local.HdrMode} target={local.TargetFps(double.NaN)}"));
             }
             bool high = ridge!.AppliedQuality;
             var aa = ridge.Lens.GetUniversalAdditionalCameraData().antialiasing;
@@ -296,20 +296,23 @@ namespace Crossing
             var fresh=RidgeMap.Generate(OrdinarySeed,false,RidgeConfig.Standard.CoverCount);
             if(!map.SameSurvey(fresh) || map.Code!=fresh.Code || map.Span!=0 ||
                (map.Width,map.Height)!=RidgeMap.SurveyDimensions(false) || !map.Expanded || !map.Rich ||
-               map.Capacity!=RidgeMap.MaxStarts || !view.Layout.FreePlacement || map.GroveCount<=0 ||
+               !map.AcceptsRoster(RidgeCapacity.PairedSeats) || !view.Layout.FreePlacement || map.GroveCount<=0 ||
                map.Tributaries.Length==0 || map.CliffWalls.Length==0 ||
-               map.SurveyBasins!=RidgeMap.StartsPerBank || map.SurveyBasins!=fresh.SurveyBasins ||
-               map.ActivePads!=RidgeLayout.PairedPadCount || map.ActivePads!=fresh.ActivePads ||
+               map.Capacity!=map.Homelands.Length || !map.Homelands.SequenceEqual(fresh.Homelands) ||
+               map.PairedDrawCount<=0 || map.PairedDrawCount!=fresh.PairedDrawCount ||
+               !Enumerable.Range(0,map.PairedDrawCount).All(i=>map.PairedHomes(i)==fresh.PairedHomes(i)) ||
+               map.ActivePads!=fresh.ActivePads ||
                map.FoundingSites!=fresh.FoundingSites || map.SiteTotal!=fresh.SiteTotal ||
                !Enumerable.Range(0,map.ActivePads).All(i=>map.Pad(i)==fresh.Pad(i)) ||
-               !Enumerable.Range(0,map.SiteTotal).All(i=>map.Site(i)==fresh.Site(i)) ||
+               !Enumerable.Range(0,map.SiteTotal).All(i=>map.DepositClass(i)==fresh.DepositClass(i) &&
+                    map.ProspectArea(i)==fresh.ProspectArea(i)) ||
                !map.HighlandForest().SequenceEqual(fresh.HighlandForest()) ||
                map.Tributaries.Length!=fresh.Tributaries.Length || map.CliffWalls.Length!=fresh.CliffWalls.Length)
                 throw new InvalidDataException("Unexpected menu survey or geometry.");
-            var deployment=new System.Random(observedDraws[1]);
-            int Basin(int bank)=>map.StartBasin(bank,deployment.Next(map.Slots(bank)),
-                deployment.Next(RidgeMap.StartsPerBank*2));
-            starts=Basin(0)+RidgeMap.StartsPerBank*Basin(1);
+            int requested=new System.Random(observedDraws[1]).Next(fresh.PairedDrawCount);
+            starts=watch.AssignedOpening;
+            if((uint)starts>=map.PairedDrawCount || !watch.AppliedOpening(requested))
+                throw new InvalidDataException("Menu draw and accepted opening do not match this survey.");
             Debug.Log(FormattableString.Invariant($"LIVE MENU draws={observedDraws[0]},{observedDraws[1]} starts={starts} board={map.Code} stamp={map.SurveyStamp:X16} expected={fresh.Code} expectedStamp={fresh.SurveyStamp:X16} width={map.Width} height={map.Height} version={RidgeMap.Version} rules={RidgeConfig.Standard.Digest} guard={view.GuardSpeedMmPerSecond} cliffs={map.CliffWalls.Length} reaches={map.Tributaries.Length}"));
             return map;
         }
@@ -723,8 +726,6 @@ namespace Crossing
             {
                 if (replay == null && !freshMenu)
                 {
-                    if (int.Parse(Setting("PAIRED_DRAWS")) != RidgeMap.PairedDrawCount)
-                        throw new InvalidDataException("The paired deployment catalogue changed.");
                     int seed = int.Parse(Setting("SEED"));
                     bool compact = Setting("COMPACT") == "1";
                     board = RidgeWatch.LiveBoard(seed, compact, lobby);
@@ -732,6 +733,8 @@ namespace Crossing
                 if(!freshMenu)
                 {
                     starts = int.Parse(Setting("STARTS"));
+                    if(replay==null && (uint)starts>=board.PairedDrawCount)
+                        throw new InvalidDataException($"Opening {starts} is outside this survey's {board.PairedDrawCount} paired choices.");
                     side = Setting("WEST") == "FarShore" ? Side.FarShore : Side.Custodians;
                 }
             }
@@ -755,7 +758,7 @@ namespace Crossing
             if(interval!=null && (interval!="1" || !liveDesk || freshMenu))
                 throw new InvalidDataException("Camera intervals require the isolated west desk.");
             if(preview!=null && (!liveDesk || !lobby || landscape!=null || workload!=null || starts!=0 ||
-                Setting("WEST")!="FarShore" || int.Parse(Setting("PAIRED_DRAWS"))!=RidgeMap.PairedDrawCount ||
+                Setting("WEST")!="FarShore" ||
                 !freshMenu && (Setting("SEED")!="905595137" || Setting("VIEW")!="west" ||
                     !DuelView.AdmittedLandscape(board,905595137) || cycles!=1) ||
                 Setting("SPEED")!="10" || Setting("COMPACT")!="0" || Setting("RECORD")!="1" ||
@@ -913,11 +916,15 @@ namespace Crossing
                                 throw new InvalidDataException("Incorrect staged opening.");
                         }
                         if(watch==null || !watch.CanObserve(pov)) throw new InvalidDataException("Viewer is outside the live roster.");
+                        if(workload==null && (watch.AssignedOpening!=starts || !freshMenu && !watch.AppliedOpening(starts)))
+                            throw new InvalidDataException("The live game could not use the requested opening pair.");
                         watch.LiveStop = target;
                         if (cycle == 0)
                         {
+                            if(workload==null)
+                                Debug.Log(FormattableString.Invariant($"Watch openings pairedDraws={board.PairedDrawCount} assigned={watch.AssignedOpening} stamp={board.SurveyStamp:X16}"));
                             string origin = workload == null
-                                ? $"west={side} starts={starts} seed={OrdinarySeed} compact={Setting("COMPACT")}"
+                                ? $"west={side} starts={starts} pairedDraws={board.PairedDrawCount} seed={OrdinarySeed} compact={Setting("COMPACT")}"
                                 : $"seed={workload.Seed} active={workload.Active} startTick={watch.Tick} firstApplied={watch.Applied} openingFingerprint={workload.OpeningFingerprint} sourceSha256={workload.SourceSha256}";
                             File.WriteAllLines(Path.Combine(folder, "player.txt"), new[] {
                                 Application.unityVersion, Application.buildGUID, SystemInfo.deviceModel,

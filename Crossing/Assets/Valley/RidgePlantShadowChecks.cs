@@ -12,7 +12,7 @@ namespace Crossing
         {
             // Detached from the live lighting rig. CurrentCensus owns an
             // inactive parent and never binds a camera or render target.
-            internal static IDisposable Stage(Transform basin)
+            internal static IDisposable Stage(Transform basin,RidgeMap map)
             {
                 if (staged!=null || !Application.isBatchMode || Application.isPlaying || !basin ||
                     basin.gameObject.activeInHierarchy || SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Null)
@@ -36,16 +36,19 @@ namespace Crossing
                         lamp.shadows=LightShadows.Soft;
                         return lamp;
                     }
-                    // Same public crossing positions and ranges as ValleyScene.
-                    // District lights are absent in the empty census.
-                    float tower=ValleyWorks.WorkLightZ(-5.13f);
-                    float pier=-5.34f*ValleyWorks.PierScale;
-                    staged=new[]{
-                        sun,Lamp(new(-1.85f,1.03f,-1.4f),15,true),Lamp(new(27.5f,1.82f,-7),6),
-                        Lamp(new(-.85f,.139f,-4.69f),8.7f),Lamp(new(.85f,.139f,4.69f),8.7f),
-                        Lamp(new(-7.65f,3.58f,tower),11),Lamp(new(7.65f,3.58f,tower),11),
-                        Lamp(new(-7.64f,-2.48f,pier),6.8f),Lamp(new(7.64f,-2.48f,pier),6.8f)
-                    };
+                    // Mirror only the lights present on the public survey.
+                    // A field order never creates public inspection strips.
+                    var lamps=new Light[3+2*map.PublicCount];
+                    lamps[0]=sun;
+                    lamps[1]=Lamp(new(-1.85f,1.03f,-1.4f),15,true);
+                    lamps[2]=Lamp(new(27.5f,1.82f,-7),6);
+                    for(int i=0;i<map.PublicCount;i++)
+                    {
+                        var deck=ValleyFall.Deck.Survey(map.Survey,i,default,map.Survey.LaneClearance(i));
+                        for(int side=-1;side<=1;side+=2)
+                            lamps[3+2*i+(side>0 ? 1 : 0)]=Lamp(deck.InspectionPoint(side),8.7f);
+                    }
+                    staged=lamps;
                     return new Fixture(root);
                 }
                 catch

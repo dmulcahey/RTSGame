@@ -436,6 +436,7 @@ internal static partial class NetworkChecks
             DuelView west, east;
             try
             {
+                WaitForOpenings("saved pair opening",session.Link!,guest.Link!);
                 west = SavedReport(session, _ => true, "Saved west");
                 east = SavedReport(guest, _ => true, "Saved guest");
             }

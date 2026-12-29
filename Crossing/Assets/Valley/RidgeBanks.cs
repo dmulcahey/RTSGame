@@ -84,6 +84,7 @@ namespace Crossing
 
         internal static void Dress(ValleyMesh cliffs, ValleyMesh leaves, RidgeMap survey)
         {
+            if(survey.SouthOutletHalf==0)return;
             var shelf = new RidgeBanks(cliffs, leaves, 81931, survey);
             shelf.Bank(-1);
             shelf.Bank(1);
@@ -92,10 +93,13 @@ namespace Crossing
         internal static void Bars(ValleyMesh cliffs, ValleyMesh leaves, RiverBanks banks,
                                   float mouth,RidgeMap survey)
         {
+            var shoals=banks.SurveyBars(survey);
+            if(survey.SouthOutletHalf==0)return;
             var shelf = new RidgeBanks(cliffs, leaves, 31843, survey, banks);
-            foreach (var bar in RiverBanks.BarsFor(survey))
+            foreach (var bar in shoals)
                 if (RiverBanks.KeepBar(bar.z,bar.radius,mouth))
-                    shelf.Outcrop(bar.x,bar.z,bar.radius,RiverBanks.FollowsBend(bar.z,survey));
+                    shelf.Outcrop(bar.x,bar.z,bar.radius,
+                        ValleyTerrain.OffChart(survey,bar.z)>0 || survey.RiverAt(1,bar.z).Blend>0);
             // Former central skerry. Keep the crossing pool open, with
             // sunken shale on the low saddle rather than another whitecap.
             for (int i = 0; i < 27; i++)
@@ -103,7 +107,7 @@ namespace Crossing
                 float t = i / 26f;
                 float x = Mathf.Lerp(-1.97f, .37f, t);
                 float z = Mathf.Lerp(12.83f, 11.95f, t) + shelf.Range(-.55f, .58f);
-                shelf.Pebble(x, z, ValleyTerrain.Shore(-1, z), ValleyTerrain.Shore(1, z));
+                shelf.Pebble(x,z,shelf.Lip(-1,z),shelf.Lip(1,z));
             }
         }
 
@@ -137,8 +141,7 @@ namespace Crossing
             return Mathf.Min(depth, .34f + .32f * grit + saddle);
         }
 
-        private float Lip(int side,float z,bool free=false) =>
-            RiverBanks.Lip(side,z,float.PositiveInfinity,free,survey);
+        private float Lip(int side,float z)=>RiverBanks.Lip(side,z,survey);
 
         private void Bank(int side)
         {
@@ -146,15 +149,11 @@ namespace Crossing
             for (float z = -71; z <= 71; z += Range(1.19f, 2.77f))
             {
                 if (Span(z) < 6.38f) continue;
-                // Decide whether a placement draws from the fixed bank
-                // stream before moving it to its surveyed position.
-                float outer=ValleyTerrain.RiverX(side*10,z);
-                float lip=ValleyTerrain.Shore(side,z);
+                if(z>=RiverBanks.SurveyJoin)break;
+                float outer=ValleyTerrain.RiverToe(side,z,survey);
+                float lip=Lip(side,z);
                 float run=side*(outer-lip)/ValleyTerrain.WetRun;
-                if (run<.85f) continue;
-                outer=ValleyTerrain.RiverToe(side,z,float.PositiveInfinity,false,survey);
-                lip=Lip(side,z);
-                run=side*(outer-lip)/ValleyTerrain.WetRun;
+                if(run<.85f)continue;
                 float bound = Span(z) - 5.69f;
                 float pitch = Range(-.32f, .26f);
                 float crest = .31f * Mathf.Sin(z * .74f + side);
@@ -217,7 +216,7 @@ namespace Crossing
             {
                 // Stretch the silt bar along the local current. Keep the
                 // rock's head at the registered bow of its standing wave.
-                float X(float at) => .5f*(Lip(-1,at,true)+Lip(1,at,true));
+                float X(float at) => .5f*(Lip(-1,at)+Lip(1,at));
                 turn=turn*.27f-Mathf.Atan2(X(z+3)-X(z-3),6);
                 length*=1.47f;
                 height*=.73f;

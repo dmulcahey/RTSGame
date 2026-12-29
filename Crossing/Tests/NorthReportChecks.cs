@@ -100,8 +100,8 @@ namespace Crossing
         {
             EnterPhase(RidgePhase.Command);
             units.Clear();
-            var bridge=(X:OriginX,Y:layout.MainY);
-            var remote=(X:OriginX-layout.Margin/2,Y:layout.MainY);
+            var bridge=SurveyedTrip.Midpoint(layout);
+            var remote=(X:OriginX-layout.Margin/2,Y:bridge.Y);
             var collector=RidgeAdd(0,Hull.Sluice,remote);
             var eye=RidgeAdd(0,Hull.Patrol,bridge);
             var gun=RidgeAdd(1,Hull.Cutter,bridge);
@@ -176,8 +176,8 @@ namespace Crossing
             const int viewer=2,ally=3,enemy=1;
             EnterPhase(RidgePhase.Command);
             units.Clear();
-            var bridge=(X:OriginX,Y:layout.MainY);
-            var remote=(OriginX-layout.Margin/2,layout.MainY);
+            var bridge=SurveyedTrip.Midpoint(layout);
+            var remote=(OriginX-layout.Margin/2,bridge.Y);
             var worker=RidgeAdd(viewer,Hull.Worker,remote);
             var peer=RidgeAdd(viewer,Hull.Worker,remote);
             var other=RidgeAdd(ally,Hull.Worker,remote);
@@ -186,7 +186,7 @@ namespace Crossing
             RidgeAdd(enemy,Hull.Patrol,bridge).BuildTicks=1;
             RidgeAdd(enemy,Hull.Heavy,bridge);
             RidgeAdd(enemy,Hull.Heavy,bridge).Health=0;
-            RidgeAdd(enemy,Hull.Patrol,(OriginX+layout.Margin/2,layout.MainY));
+            RidgeAdd(enemy,Hull.Patrol,(OriginX+layout.Margin/2,bridge.Y));
             while(units.Count<CandidateGrid.MinRoster) RidgeAdd(viewer,Hull.Worker,remote);
             var grid=candidates??=new CandidateGrid();
             var path=new Stack<(int X,int Y)>();
@@ -199,7 +199,7 @@ namespace Crossing
                 grid.Sensors=true;
                 var report=NorthReport(worker);
                 if(grid.SharedOrigins(this)!=(Phase==RidgePhase.Command) ||
-                    report.Layout!=TravelFor(viewer) || report.Bank!=BankOf(viewer) ||
+                    report.Layout!=TravelFor(viewer) || report.Config!=Config ||
                     report.Hostiles!=HostileMask(viewer) || report.Units.Length!=(threatened ? 2 : 0) ||
                     !SameWeapons(report.Units,scan.Units) ||
                     report.Safe(worker.Speed,bridge.X,bridge.Y,path)==threatened)

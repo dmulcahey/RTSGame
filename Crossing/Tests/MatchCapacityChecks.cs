@@ -71,6 +71,54 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Three participants share the same physical storage. At the
+        // smaller limit, the last worker and last site each fit alone.
+        // Their sum with a paid ticket does not. Exercise the real reader
+        // independently of the writer, which now rejects that combination.
+        private static void SavedSeatClaims()
+        {
+            var roster=new RidgeRoster(MatchFixtures.People(3));
+            Duel Setup(int mobile,int capacity)
+            {
+                var profile=RidgeCapacity.Resolve(mobile,3);
+                var rules=profile.Settings(CapacityRules(("capacity",capacity),("siteLimit",3)));
+                var ground=RidgeMap.Reference.WithScale(RidgeScale.Default.WithProfile(profile));
+                var d=new Duel(new RidgeDeployment(roster,ground,rules));
+                CommitRoster(d);
+                d.StageSiteRows();
+                return d;
+            }
+            var smaller=Setup(16,9);  // 38 physical contacts / 3 seats = 12
+            var source=Setup(17,10);  // 40 physical contacts / 3 seats = 13
+            var last=smaller.SaveState();
+            var copy=Duel.RestoreState(last,smaller.Scale);
+            Require(copy.SaveState().SequenceEqual(last),"Lost the last combined claim");
+            int hq=Own(source,0,Hull.Base).Id;
+            Require(source.Apply(0,new Directive(Maneuver.Train,hq,(int)Hull.Worker)),
+                "Missing paid slot on the larger profile");
+            var rows=source.ActorBytes();
+            var view=source.View(0);
+            Require(RidgeRecruitment.From(view).Occupied==10 && RidgeCapacity.SiteCount(view)==3,
+                "Combined actor control changed");
+            Require(Duel.RestoreState(source.SaveState(),source.Scale).ActorBytes().SequenceEqual(rows),
+                "Lost a paid ticket or site on restore");
+            RejectRecording(()=>copy.ReadActorBytes(rows),"combined overflow on an undersized actor reader");
+            smaller.StageExcessTicket(Own(smaller,0,Hull.Base).Id);
+            RejectRecording(()=>smaller.SaveState(),"combined overflow on a checkpoint write");
+
+            // A header at the physical bound must reach the first payload
+            // read without allocating a fabricated population. One more row
+            // must be refused before the payload is considered.
+            void Header(int count)=>copy.ReadActorBytes(BitConverter.GetBytes(count));
+            try
+            {
+                Header(RidgeCapacity.Save.Contacts);
+                throw new InvalidOperationException("Accepted missing actor payload");
+            }
+            catch(EndOfStreamException) { }
+            RejectRecording(()=>Header(RidgeCapacity.Save.Contacts+1),"excess advertised save contacts");
+        }
+
         // Explicit schema control. Count the production FIFO rows in both
         // directions without materializing a roster or a single order payload.
         // CheckActorOrderCodec verifies the actual bytes and detached ownership.
@@ -127,6 +175,7 @@ namespace Crossing
             Scenario.Isolated(()=>ShortBody(RecordedMatch.MaximumBytes));
             RecordedMatch.CheckExpandedSize(RecordedMatch.ExpandedLimit);
             RejectRecording(()=>RecordedMatch.CheckExpandedSize(RecordedMatch.ExpandedLimit+1),"expanded checkpoint budget");
+            Scenario.Isolated(SavedSeatClaims);
             Scenario.Isolated(CheckpointBlocksAndCursors);
             Scenario.Isolated(PagedGrantHistory);
             void Counts(MatchStream stream)

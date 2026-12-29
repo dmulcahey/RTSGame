@@ -6,7 +6,7 @@ using System.Linq;
 
 namespace Crossing
 {
-    // Private free-placement layouts use the same homestead, bank and body
+    // Private free-placement layouts use the same homestead, clearance and body
     // tests as the host. Only negative tests supply malformed saved positions.
     internal static class MatchFixtures
     {
@@ -20,7 +20,7 @@ namespace Crossing
                 for(int j=0;j<count;j++) if(i!=j && j/teamSize==team) grants|=1<<j;
                 people[i]=new RidgeParticipant(i,team,i%3==1 ? Side.FarShore : Side.Custodians,
                     computers || mixed && i%2!=0 ? RidgeController.Computer : RidgeController.Human,
-                    (i+1)%RidgeMap.Banks,sight:sight ? grants : 0,control:control ? grants : 0);
+                    sight:sight ? grants : 0,control:control ? grants : 0);
             }
             return people;
         }
@@ -28,7 +28,7 @@ namespace Crossing
         internal static RidgeConfig Rules(int count)
         {
             var rules=RidgeConfig.Standard;
-            int limit=RidgeCapacity.MobilePerSeat(count,RidgeCapacity.Default);
+            int limit=RidgeCapacity.MobilePerSeat(count,RidgeCapacity.Default,rules.SiteLimit);
             if(!rules.TrySet(RidgeConfig.IndexOf("capacity"),Math.Min(rules.Capacity,limit),out var configured))
                 throw new Exception("Cannot configure participant capacity.");
             return configured;
@@ -119,20 +119,25 @@ namespace Crossing
             const int count=RidgeCapacity.Participants;
             var rules=MatchFixtures.Rules(count);
             Require(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var map) &&
-                map.Capacity==RidgeMap.MaxStarts && map.Coast!.Seams.Length==RidgeMap.MaxShoreSeams &&
+                map.AutomaticDistricts && map.AcceptsRoster(count) &&
+                map.Capacity>=count && map.Capacity<=RidgeMap.MaxHomelands && map.Coast!.Seams.Length==RidgeMap.MaxShoreSeams &&
                 map.Coast.Shoals.Length==RidgeMap.MaxWaterShoals && map.SpanCount==RidgeMap.MaxPassages,
                 "Missing coastal lobby survey, resource coverage or bridge slots");
             var roster=new RidgeRoster(MatchFixtures.People(count,computers:true));
             var deployment=new RidgeDeployment(roster,map,rules);
             var ground=deployment.Map.Survey;
-            Require(ground.SurveyBasins==count/RidgeMap.Banks && !ground.SameSurvey(map) &&
-                ground.SourceSeed==map.SourceSeed && ground.SurveyStamp!=map.SurveyStamp &&
-                ground.ActivePads<RidgeLayout.PadCount && ground.SiteTotal>RidgeLayout.PairedMaxSites &&
-                ground.SiteTotal<RidgeLayout.MaxSites,
-                "The balanced roster did not expand its own public survey.");
+            // Joining a larger roster assigns real homelands without rewriting
+            // the survey. Exercise reports spanning the second resource word.
+            Require(ground.SameSurvey(map) && ground.SourceSeed==map.SourceSeed &&
+                ground.SurveyStamp==map.SurveyStamp && ground.Homelands.SequenceEqual(map.Homelands) &&
+                ground.Homelands.Length==ground.Capacity && ground.ActivePads<=RidgeLayout.PadCount &&
+                ground.SiteTotal>SeamMask.WordBits && ground.SiteTotal==RidgeLayout.MaxSites-
+                    (RidgeMap.MaxHomelands-ground.Capacity) &&
+                Enumerable.Range(0,count).Select(i=>deployment[i].Pad).Distinct().Count()==count,
+                "Eight independent starts changed the survey or lost resource coverage.");
             Require(RidgeMap.TryBlueprint(ground.Blueprint(),out var printed) &&
                 printed.SameSurvey(ground) && printed.ActivePads==ground.ActivePads &&
-                printed.SiteTotal==ground.SiteTotal,"Expanded public survey changed in its blueprint.");
+                printed.SiteTotal==ground.SiteTotal,"Public homeland survey changed in its blueprint.");
             var game=new Duel(deployment);
             using var record=game.Record(2,1,watch:true);
             game.WatchTick();
@@ -155,24 +160,31 @@ namespace Crossing
                 game.CheckViewerRows(view);
                 var bytes=SeatPacket(view,out var decoded);
                 Require(view.Layout.SameSurvey(ground) && decoded.Layout.SameSurvey(ground) &&
-                    view.HomePad==RidgeLayout.Candidate(roster[i].Bank,deployment[i].Basin) &&
+                    view.HomePad==deployment[i].Pad && ground.AcceptsHome(view.HomePad) &&
+                    decoded.HomePad==view.HomePad && decoded.Layout.SameDeposits(view.Layout) &&
                     view.Units.Any(c=>c.Seat==i && c.Kind==Hull.Base) &&
                     bytes.SequenceEqual(SeatPacket(restored.View(i))),"Coastal deployment or replay drift");
                 if(i!=0) continue;
-                // A globally supported candidate just beyond this survey
-                // must be rejected even in another participant's home row.
+                // Validate both physical membership and disclosure. A real
+                // rival pad is still private on this fogged nonpaired report.
                 var homes=decoded.HomePads.ToArray();
-                int bank=decoded.BankOf(1);
-                homes[1]=RidgeLayout.Candidate(bank,ground.SurveyBasins);
-                decoded.HomePads=homes;
-                try
+                int inactive=ground.Capacity<RidgeMap.MaxHomelands ?
+                    RidgeLayout.HomelandPad(ground.Capacity) : RidgeLayout.HomePost(view.HomePad);
+                Require(!ground.AcceptsHome(inactive) && homes[1]<0 && ground.AcceptsHome(deployment[1].Pad),
+                    "Missing inactive or undisclosed home control");
+                foreach(int invalid in new[]{inactive,deployment[1].Pad})
                 {
-                    SeatPacket(decoded,out _,view);
-                    throw new Exception("Accepted an inactive home in a private report.");
+                    homes[1]=invalid;
+                    decoded.HomePads=homes;
+                    try
+                    {
+                        SeatPacket(decoded,out _,view);
+                        throw new Exception("Accepted an invalid or undisclosed home in a private report.");
+                    }
+                    catch(InvalidDataException e) when(e.Message=="Invalid disclosed homeland.") { }
                 }
-                catch(InvalidDataException e) when(e.Message=="Invalid home report.") { }
             }
-            Console.WriteLine("PASS expanded coastal roster, every private report, cold restore, replay and inactive slot rejection");
+            Console.WriteLine("PASS coastal roster, every private report, cold restore, replay and inactive slot rejection");
         }
 
         internal static void ThreePlayer()
@@ -184,8 +196,9 @@ namespace Crossing
             var third=game.View(last);
             game.CheckViewerRows(third);
             Require(third.Seat==last && third.Hostile(0) && third.Hostile(1) &&
-                third.FactionOf(0)==third.Own && third.BankOf(0)!=0 && third.Units.All(c=>c.Seat!=1),
-                "FFA conflated faction, sight or bank");
+                third.FactionOf(0)==third.Own && third.SightMask==(1<<last) &&
+                third.ControlMask==(1<<last) && third.HomeFor(0)<0 && third.HomeFor(1)<0,
+                "FFA conflated faction, sight, homeland disclosure or command authority");
             var lead=third.Units.Single(c=>c.Seat==last && c.Kind==Hull.Lead);
             Require(!game.Apply(0,new Directive(Maneuver.March,lead.Id,lead.X,lead.Y)) &&
                 game.Apply(last,new Directive(Maneuver.March,lead.Id,lead.X,lead.Y)),
@@ -269,7 +282,7 @@ namespace Crossing
             {
                 foreach(int heading in rotations)
                 {
-                    starts[other]=new RidgeStart(prior.Bank,prior.Basin,prior.X,prior.Y,heading);
+                    starts[other]=new RidgeStart(prior.Pad,prior.X,prior.Y,heading);
                     try { return RidgeDeployment.Restore(roster,deployment.Map,deployment.Config,starts); }
                     catch(ArgumentException) { }
                 }
@@ -301,7 +314,7 @@ namespace Crossing
             var roster=new RidgeRoster(people);
             var rules=MatchFixtures.Rules(count);
             var deployment=new RidgeDeployment(roster,RidgeMap.Reference,rules);
-            var map=deployment.Map.Survey;
+            var map=deployment.Map;
             var starts=Enumerable.Range(0,count).Select(i=>deployment[i]).ToArray();
             var restored=RidgeDeployment.Restore(roster,map,rules,starts);
             Require(starts.Distinct().Count()==count && starts.Select((s,i)=>s.Equals(restored[i])).All(x=>x),
@@ -313,26 +326,34 @@ namespace Crossing
                 throw new Exception("Invalid admission accepted "+label);
             }
             Reject(()=>new RidgeRoster(MatchFixtures.People(count+1)),"participant bound");
-            Reject(()=>RidgeDeployment.Restore(roster,RidgeMap.Reference,rules,starts),"stale automatic survey");
-            Reject(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map),"expanded paired draw");
+            Reject(()=>RidgeDeployment.Restore(roster,map.Survey,rules,starts),"missing private deposit realization");
+            var limited=map.Survey.WithCapacity(RidgeCapacity.PairedSeats).WithPrivateDeposits();
+            Require(!limited.SameSurvey(map) && starts.Any(s=>!limited.AcceptsHome(s.Pad)),
+                "Narrower survey must remove an occupied homeland");
+            Reject(()=>RidgeDeployment.Restore(roster,limited,rules,starts),"obsolete homeland assignments");
+            var last=map.PairedHomes(map.PairedDrawCount-1);
+            Require(last.First!=last.Second && map.AcceptsHome(last.First) && map.AcceptsHome(last.Second),
+                "Last ordered pair did not identify distinct public homelands");
+            Reject(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map,
+                deployments:map.PairedDrawCount),"first out-of-range paired draw");
             Reject(()=>RidgeDeployment.Restore(roster,map,rules,starts[..^1]),"missing usable site");
             var overlap=(RidgeStart[])starts.Clone();
             overlap[^1]=overlap[^3];
             Reject(()=>RidgeDeployment.Restore(roster,map,rules,overlap),"same footprint");
             var invalid=(RidgeStart[])starts.Clone();
-            var away=starts.First(s=>s.Bank!=invalid[^1].Bank);
-            invalid[^1]=new RidgeStart(invalid[^1].Bank,invalid[^1].Basin,away.X,away.Y);
+            var away=starts.First(s=>s.Pad!=invalid[^1].Pad && !map.InHomeland(invalid[^1].Pad,s.X,s.Y));
+            invalid[^1]=new RidgeStart(invalid[^1].Pad,away.X,away.Y);
             Reject(()=>RidgeDeployment.Restore(roster,map,rules,invalid),"rival district");
             var wrong=(RidgeParticipant[])people.Clone();
             wrong[^1]=wrong[0];
             Reject(()=>new RidgeRoster(wrong),"duplicate id");
-            wrong[^1]=new RidgeParticipant(count-1,count,Side.Custodians,RidgeController.Human,0);
+            wrong[^1]=new RidgeParticipant(count-1,count,Side.Custodians,RidgeController.Human);
             Reject(()=>new RidgeRoster(wrong),"invalid team");
-            wrong[^1]=new RidgeParticipant(count-1,count-1,Side.Custodians,RidgeController.Human,0,sight:1<<count);
+            wrong[^1]=new RidgeParticipant(count-1,count-1,Side.Custodians,RidgeController.Human,sight:1<<count);
             Reject(()=>new RidgeRoster(wrong),"out-of-range sight");
-            wrong[^1]=new RidgeParticipant(count-1,count-1,Side.Custodians,RidgeController.Human,0,control:1);
+            wrong[^1]=new RidgeParticipant(count-1,count-1,Side.Custodians,RidgeController.Human,control:1);
             Reject(()=>new RidgeRoster(wrong),"control of hostile");
-            int cap=RidgeCapacity.MobilePerSeat(count,map.Scale.Profile);
+            int cap=RidgeCapacity.MobilePerSeat(count,map.Scale.Profile,rules.SiteLimit);
             int key=RidgeConfig.IndexOf("capacity");
             Require(rules.TrySet(key,cap,out var exact),"Legal aggregate bound");
             var game=new Duel(new RidgeDeployment(roster,map,exact));
@@ -358,7 +379,9 @@ namespace Crossing
                 var report=watch.Observe(viewer);
                 game.CheckViewerRows(report);
                 Require(report.Seat==viewer && !report.PublicAudience && report.SeatCount==count &&
-                    report.Units.All(u=>report.BankOf(u.Seat)==report.BankOf(viewer)) && report.HomePads.Where((_,i)=>i!=viewer).All(x=>x<0),
+                    report.SightMask==(1<<viewer) && report.ControlMask==(1<<viewer) &&
+                    report.HomePad==game.Deployment![viewer].Pad &&
+                    report.HomePads.Where((_,i)=>i!=viewer).All(x=>x<0),
                     $"Private deployment disclosed to {viewer}");
                 SeatPacket(report,out var copy);
                 Require(copy.Participants.SequenceEqual(report.Participants) &&
@@ -623,14 +646,13 @@ namespace Crossing
 
         private static void FrontierThreats()
         {
-            // A participant in the third slot starts on the east bank.
             // Co-locate each gun with the route to isolate permission checks.
             const int viewer=2, ally=3, neutral=0, enemy=1;
             var rows=MatchFixtures.People(4,teamSize:2);
             foreach(int i in new[]{neutral,viewer})
             {
                 var p=rows[i];
-                rows[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,p.Bank,
+                rows[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,
                     neutral:1<<(i==neutral ? viewer : neutral));
             }
             var game=MatchFixtures.Open(new RidgeRoster(rows));
@@ -643,10 +665,10 @@ namespace Crossing
             {
                 v.Units=new[]{new Contact{Seat=who,Kind=Hull.Patrol,X=origin.X,Y=origin.Y,Health=1}};
                 var survey=new FrontierCampus.Survey(v);
-                Require(survey.Bank==rows[viewer].Bank && survey.Bank!=viewer &&
+                Require(v.Hostile(who)==(who==enemy) &&
                     survey.Safe(0,origin.X,origin.Y,path)==(who!=enemy) &&
                     new RidgeHarvestFacts(v).Safe(0,origin.X,origin.Y,path)==(who!=enemy),
-                    "Northern route treated identity as geography or an ally as a threat");
+                    "Route classified an armed contact independently of actual hostility");
             }
         }
 

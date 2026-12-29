@@ -145,6 +145,11 @@ class PublicReflectionInputs(unittest.TestCase):
             picker = code.partition('internalstaticvoidDetachPicker(')[2].partition('internalstaticMeshDetachTile(')[0]
             tile = code.partition('internalstaticMeshDetachTile(')[2].partition('privatevoidRetireShelf(')[0]
             retire = code.partition('privatevoidRetireShelf(){')[2].partition('privatevoidBindShelf(')[0]
+            # Trace the binding, independent of signed-only diagnostics and
+            # extra instrumentation parameters. Runtime fog controls prove
+            # the report contents. A reused picker still needs fresh verges.
+            bind = code.partition('internalvoidBindSurvey(')[2]
+            shelf = code.partition('privatevoidBindShelf(')[2].partition('){')[2]
             dispose, _, release = code.partition('privatevoidReleaseOwned(){')
             dispose = dispose.partition('publicvoidDispose(){')[2]
             def ordered(body, *steps):
@@ -157,10 +162,38 @@ class PublicReflectionInputs(unittest.TestCase):
             if (code.count('BindShelf(') != 2 or code.count('DrawWatershed(') != 2 or
                     code.count('DrawWatershed(next);') != 1 or
                     code.count('ValleyTerrain.Cliffs(') != 1 or
-                    'try{BindShelf(publicMap);BindDistrict(publicMap);shelfMap=publicMap;}'
-                    'catch{shelfMap=null;if(!ValleyComposite.Outstanding)RetireShelf();throw;}' not in code or
+                    not ordered(bind, 'boolrebuild=NeedsShelf(shelfMap,layout,chart==null,state!=null);',
+                        'boolkeepTerrain=rebuild&&KeepTerrain(shelfMap,layout,chart!=null&&state!=null,'
+                        'dockBank?.surface!=null&&northTrees!=null);',
+                        'CheckCut(cutFrame,Time.frameCount,Application.isPlaying);',
+                        'varpublicMap=layout.DepositGround();try{',
+                        'if(keepTerrain){shelfMap=null;RetireVerges();northTrees!.ClearOccupied();'
+                        'SurveyWater.PendingCuts=true;PresentAprons(state);observed.Clear();}elseBindShelf(publicMap',
+                        'BindDistrict(publicMap);', 'shelfMap=publicMap;}'
+                        'catch{shelfMap=null;if(!ValleyComposite.Outstanding)RetireShelf();throw;}',
+                        'northTrees?.ClearOccupied();verges?.ClearOccupied();',
+                        'northTrees?.Occupied(state,cutting);verges?.Occupied(state,cutting);') or
+                    not re.search(r'elseBindShelf\(publicMap(?:,[^;]+)?\);', bind) or
+                    'groundCover?.Retire();groundCover=null;verges=null;' not in code or
+                    'RetireVerges();northTrees=null;' not in retire or
+                    'sample.Field=verges;' not in code or
+                    'DrawRooted(plants,masked,northTrees);DrawRooted(plants,masked,verges);' not in code or
+                    'verges.AddVerges(ValleyTerrain.Verges(layout,habitat),basin,groundCover);' not in code or
+                    code.count('.AddVerges(') != 1 or
                     code.count('RiverBanks.UpperSurface(next,SurveyWater)') != 1 or
-                    code.count('RiverBanks.FixedSurfaces(flushDeck,FixedWater)') != 1 or
+                    code.count('RiverBanks.FixedSurfaces(') != 1 or
+                    code.count('RiverBanks.Bottom(') != 1 or
+                    code.count('DrawOutlet(') != 2 or
+                    not ordered(code, 'if(!flushDeck){Draw("Approaches",',
+                        'DrawChannel(null,float.PositiveInfinity);',
+                        'privatevoidDrawChannel(', 'if(WideRiver!=(map!=null))throw',
+                        'boolwet=map==null||map.SouthOutletHalf>0;',
+                        'if(wet)DrawOutlet(map,mouth,banks);', 'flow=banks.Bake(WideRiver,flow);',
+                        'privatevoidDrawOutlet(',
+                        'RiverBanks.FixedSurfaces(map,WideRiver?SurveyWater:FixedWater)',
+                        'if(WideRiver)northTiles.Add(current);',
+                        'RiverBanks.Bottom(map),fieldStone,false);if(WideRiver)northTiles.Add(bed);',
+                        'ValleyTerrain.Cliffs(', 'RidgeBanks.Bars(') or
                     code.count('ValleySea.Build(basin,next,riverMaterial,chart,SurveyWater)') != 1 or
                     code.count('SurveyWater.Clear();') != 2 or
                     code.count('SurveyWater.BindBank(filter,visual,collider,fieldStone);') != 1 or
@@ -178,9 +211,9 @@ class PublicReflectionInputs(unittest.TestCase):
                         'DetachPicker(picker,previous.ground,ridges);', 'RetireNative(previous.ground);',
                         'tile.gameObject.SetActive(false);', 'Meshmesh=DetachTile(tile.GetComponent<MeshFilter>(),ridges);',
                         'RetireNative(mesh);', 'northTiles.Clear();') or
-                    not ordered(code, 'privatevoidRetireShelf(',
-                        'privatevoidBindShelf(RidgeMapnext){varretiredBank=dockBank?.surface;RetireShelf();',
-                        'RiverBanks.UpperSurface(', 'ValleySea.Build(',
+                    not shelf.startswith('varretiredBank=dockBank?.surface;RetireShelf();') or
+                    not ordered(shelf,
+                        'DrawChannel(next,mouth);', 'RiverBanks.UpperSurface(', 'ValleySea.Build(',
                         'ValleyTerrain.Estuary(next,coast,InstallPage,canopy,chart,retiredBank);',
                         'SurveyWater.BindBank(', 'publicvoidDispose()') or
                     # Immediate and idle release share one cleanup. A failed
@@ -195,13 +228,29 @@ class PublicReflectionInputs(unittest.TestCase):
                     'return;' in release or not ordered(release,
                         'FixedWater.Clear();SurveyWater.Clear();', 'northTiles.Clear();',
                         'foreach(Objectassetinowned)RetireNative(asset);owned.Clear();') or
-                    channel.count('UpperSurface(') != 1):
+                    channel.count('UpperSurface(') != 1 or
+                    not re.search(r'FixedSurfaces\(RidgeMap\?\w+,RiverMirror\.Footprint\w+\)', channel)):
                 raise ValueError('Review public survey ownership')
 
         check(scene, river)
+        call, = re.findall(r'\bBindShelf\(publicMap\b[^;]*\);', scene)
+        diagnostic = re.sub(r'(private void BindShelf\([^)]*)\)', r'\1,bool trace=false)', scene)
+        self.assertNotEqual(diagnostic, scene)
+        check(diagnostic.replace(call, call[:-2] + ',false);'), river)
         for old, new in (('DrawWatershed(next);', 'DrawWatershed(null);DrawWatershed(next);'),
                          ('DrawWatershed(next);', 'DrawWatershed(RidgeMap.Reference);'),
-                         ('BindShelf(publicMap);', 'BindShelf(publicMap);BindShelf(publicMap);'),
+                         (call, call + call),
+                         (call, call.replace('publicMap', 'layout.Survey')),
+                         ('layout.DepositGround();', 'layout.Survey;'),
+                         ('if(keepTerrain)', 'if(true)'),
+                         ('RetireVerges();', ''),
+                         ('northTrees!.ClearOccupied();', ''),
+                         ('PresentAprons(state);', ''),
+                         ('BindDistrict(publicMap);', ''),
+                         ('verges.AddVerges(', 'northTrees.AddVerges('),
+                         ('verges?.Occupied(state,cutting);', ''),
+                         ('sample.Field=verges;', 'sample.Field=northTrees;'),
+                         ('DrawRooted(plants,masked,verges);', 'plants.Add(verges);'),
                          ('SurveyWater.Clear();', ''),
                          ('SurveyWater.Clear();', 'SurveyWater.Clear();SurveyWater.Clear();'),
                          ('SurveyWater.BindBank(filter,visual,collider,fieldStone);', ''),
@@ -228,7 +277,13 @@ class PublicReflectionInputs(unittest.TestCase):
                           'DrawChannel(next,mouth); RetireShelf();\n            // The new divide'),
                          ('next,SurveyWater)', 'next,null)'),
                          ('chart,SurveyWater)', 'chart,null)'),
-                         ('flushDeck,FixedWater)', 'flushDeck,null)'),
+                         ('map.SouthOutletHalf>0', 'true'),
+                         ('if(wet) DrawOutlet(', 'DrawOutlet('),
+                         ('DrawChannel(next,mouth);', 'DrawChannel(null,mouth);'),
+                         ('WideRiver ? SurveyWater : FixedWater', 'FixedWater'),
+                         ('northTiles.Add(current);', ''),
+                         ('northTiles.Add(bed);', ''),
+                         ('FixedSurfaces(RidgeMap?', 'FixedSurfaces(bool '),
                          ('yield return Surface(OutletRow',
                           'yield return UpperSurface(RidgeMap.Reference);yield return Surface(OutletRow')):
             self.assertTrue(old in scene or old in river, old)
@@ -243,6 +298,52 @@ class PublicReflectionInputs(unittest.TestCase):
             self.assertEqual(late.count('SurveyWater.Clear();'), 2)
             with self.subTest(late=destroy), self.assertRaisesRegex(ValueError, 'survey ownership'):
                 check(late, river)
+
+    # The two original crossings were assumed to exist even on a dry shelf.
+    # Check the scene owner before building. Geometry and legal observations
+    # are exercised in the map and bridge fixtures with their own inputs.
+    def test_reported_span_owners(self):
+        scene = (PROJECT / 'Assets/Valley/ValleyScene.cs').read_text()
+        def check(source):
+            code = re.sub(r'/\*.*?\*/|//[^\n]*|\s+', '', source, flags=re.S)
+            # A private repair or a breach cannot change the public probe.
+            # The live deck, lights, picker and shelter follow that seat.
+            if ('if(map==null){varmain=ValleyWorks.Foundations();' not in code or
+                    'i/2<layout.Survey.PublicCount&&layout.Survey.Open(i/2)' not in code or
+                    'Active(inspection[i],map.Open(i/2))' not in code or
+                    'deck.InspectionPoint(side)' not in code or
+                    'RiverBanks.InChannel(map,point)' not in code or
+                    'RiverBanks.InChannel(map,level)?plane:distance' not in code or
+                    'if(survey.DeckSection(crossing)<0)' not in code or
+                    'i>=map.SpanCount||map.IsField(i)&&!open&&!site.Built&&bank==0' not in code or
+                    'RidgeBridgePermit.EndOf(map,i,actor.X,actor.Y,site.Y,site.FarY)' not in code or
+                    'surveyed[span]==permanent' not in code or
+                    'SeatSills(i,default,false)' not in code or
+                    'coverChanged|=HidePassage(i)' not in code or
+                    'clear|=HidePassage(i);if(clear){shelter!.Begin();shelter.Publish();}inspection.Clear();' not in code or
+                    'deck.ScaleAt(j)' not in code or
+                    'shelter.Gather(crossings[i],shown[i]?.extension??0,map.PublicSpan(i))' not in code or
+                    '(chart??shelfMap).TidalSupport(' not in code or
+                    '(chart??shelfMap).TidalSpans' not in code):
+                raise ValueError('Review surveyed crossing ownership')
+        check(scene)
+        for old,new in (('layout.Survey.Open(i/2)', 'layout.Open(i/2)'),
+                        ('map.Open(i/2)', 'map.Open(0)'),
+                        ('deck.InspectionPoint(side)', 'Vector3.zero'),
+                        ('RiverBanks.InChannel(map,level)', 'true'),
+                        ('survey.DeckSection(crossing)<0', 'true'),
+                        ('map.IsField(i)', 'i>=2'),
+                        ('RidgeBridgePermit.EndOf(', 'GuessBank('),
+                        ('surveyed[span]==permanent', 'true'),
+                        ('SeatSills(i,default,false)', ''),
+                        ('clear|=HidePassage(i);', 'clear=HidePassage(i);'),
+                        ('coverChanged|=HidePassage(i);', ''),
+                        ('deck.ScaleAt(j)', 'deck.Scale'),
+                        ('map.PublicSpan(i)', 'i<2'),
+                        ('(chart ?? shelfMap).TidalSpans', 'shelfMap.Survey.TidalSpans')):
+            self.assertIn(old,scene)
+            with self.subTest(change=old), self.assertRaisesRegex(ValueError, 'crossing ownership'):
+                check(scene.replace(old,new))
 
     # Parcel paving reads the current public roof bounds even in dry weather.
     # The Editor's CaptureSurvey controls start inside the capture. This cheap

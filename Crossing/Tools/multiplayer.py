@@ -20,7 +20,7 @@ INDEX = re.compile(r'\b(\w+)\s*\[([^\[\]{};]+)\]')
 BY_PERSON = re.compile(PERSON, re.I)
 DIRECT_INDEX = re.compile(rf'(?:\(\s*(?:u?int|byte)\s*\)\s*)?{PATH}', re.I)
 OWNER_METHOD = re.compile(r'\b(?:int|uint|byte|bool)\s+(?:Get)?(?:Seat|Owner|Player)(?:Of|FromId|FromActor|ForId)?\s*\(')
-OTHER_INDEX = re.compile(r'\b(?:bank|BankOf|buffer|frame|tick|phase|axis)\b|(?:&\s*1|%\s*2)\b', re.I)
+OTHER_INDEX = re.compile(r'\b(?:bank|buffer|frame|tick|phase|axis)\b|(?:&\s*1|%\s*2)\b', re.I)
 SEAT_ARRAY = re.compile(r'\b(?:per(?:Player|Seat|Owner)\w*|\w*(?:Players|Seats|Participants|BySeat|ByOwner|ByPlayer)|'
                         r'(?:seat|player|owner|participant)(?:Data|State|Scores?|Counts?|Stock|Views?|Reports?|Cache)|'
                         r'views|reports|sightings|opponents|plans|stock|nextId|homePads|works)\b', re.I)
@@ -53,6 +53,9 @@ OTHER = re.compile(r'\bOtherFaction\s*\(')
 PAIRED = re.compile(r'\b(?:Paired|PairedSeats|Pair|bot)\b|\bnew\s+Duel\s*\(')
 BANK = re.compile(rf'\b(?:bank|homeBank|bankId|coast)\s*=(?:>)?\s*{PATH}\s*(?:$|[%&])|'
                   rf'\(\s*(?:Bank|RidgeBank)\s*\)\s*{PATH}', re.I)
+# A participant no longer implies an outer coast. In particular the old
+# lookup must fail even when buried inside an index or a coordinate call.
+RETIRED_BANK = re.compile(r'\bBankOf\s*\(')
 DIRECTION = re.compile(r'\?\s*(?:-\s*(\w+)\s*:\s*\1|(\w+)\s*:\s*-\s*\2)\b|'
                        r'\b(?:OriginX|bank|HomeBank|west|east|facing|FaceX|direction|sign|heading|FreeSpans)\b', re.I)
 OWNER_FLIP = re.compile(r'\?\s*(?:1\s*:\s*0|0\s*:\s*1)\b')
@@ -82,6 +85,8 @@ def violation(scope, owner_method, code):
     # The terrain generator's local seat denotes a geographic bank, whereas
     # actor.Seat is always a participant, including in terrain code.
     geography = scope in ('RidgeMap', 'ValleyTerrain', 'RidgeLayout') and not re.search(r'\.\s*Seat\b', code)
+    if RETIRED_BANK.search(code):
+        return 'retired participant bank lookup (query the assigned home or physical terrain)'
     if OBSERVATION.search(code):
         return 'fixed West/East observation collection'
     if RIVAL.search(code):
@@ -98,7 +103,7 @@ def violation(scope, owner_method, code):
     if CAST_SIDE.search(code):
         return 'faction inferred from participant ID'
     if BANK.search(code) or re.search(r'\.\s*SurveyPoint\s*\(\s*[\w.]+\s*\.\s*Seat\s*,', code):
-        return 'bank inferred from participant ID (use BankOf)'
+        return 'bank inferred from participant ID (query physical terrain)'
     if BOUND.search(code) and not geography:
         return 'hardcoded participant bound (use SeatCount or Player)'
     if ZERO_MASK.search(code):
@@ -107,7 +112,7 @@ def violation(scope, owner_method, code):
         if FACTION.search(code) and '?' in code:
             return 'faction inferred from participant ID'
         if not geography and DIRECTION.search(code):
-            return 'bank inferred from participant ID (use BankOf)'
+            return 'bank inferred from participant ID (query physical terrain)'
         if COLLAPSE.search(code):
             return 'binary owner cache'
         if OWNER_FLIP.search(code):
@@ -144,7 +149,7 @@ def findings(sources):
 
 def fixture_reports(name, text):
     # The host publishes a complete participant directory. A synthetic
-    # scenario should fail in preflight even if it never reaches a bank query.
+    # scenario should fail in preflight even if it never queries a homeland.
     source = TRIVIA.sub(lambda m: ' ' + '\n' * m[0].count('\n'), text)
     for match in re.finditer(r'\bnew\s+DuelView\s*(?=[({])', source):
         end = source.find(';', match.end())

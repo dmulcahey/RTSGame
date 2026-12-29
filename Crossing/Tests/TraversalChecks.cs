@@ -101,17 +101,26 @@ namespace Crossing
         // The sweep intentionally samples the former road-only belt, real
         // roots, actual cliff tops and a legal detour on each bank. A coarse
         // "whole cell" wall fails the dry half-triangle controls.
-        // Both endpoints on the same bank can have a long legal detour
+        // Both endpoints in one district can have a long legal detour
         // over a drainage divide. Seed zero previously exhausted the survey
         // strip in both directions. Recheck the final pickup and the return.
         private static void LongWorkerPassage()
         {
-            const int node=14;
             var map=RidgeMap.Generate(0,false).ForDeployment();
-            var west=RidgeHomestead.Opening(map,0,Candidate(0,0),RidgeConfig.Standard);
-            Require(west.Allowed && map.Site(node).Seat==0,"Missing west catchment "+map.Code);
-            var start=west.Crew[SlotCount];
-            var end=map.PickupAt(node,SlotCount-1);
+            var rules=RidgeConfig.Standard;
+            int pad=map.PairedHomes(0).First;
+            var home=RidgeHomestead.Opening(map,0,pad,rules);
+            Require(home.Allowed,"Missing founding crew "+map.Code);
+            var start=home.Crew[SlotCount];
+            // Select a remote pickup from independent survey connectivity.
+            // The pathfinder must still prove every turn in both directions.
+            var end=Enumerable.Range(0,map.DrySites)
+                .Where(id=>id!=HomeNode(pad) && !map.CoastNode(id) && map.TrySite(id,out _) && map.Active(rules,id))
+                .Select(id=>map.PickupAt(id,SlotCount-1))
+                .Where(p=>map.MainlandAccess(pad,p.X,p.Y) &&
+                    RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y) &&
+                    !RidgeConvoy.Clear(map,Hull.Worker,start.X,start.Y,p.X,p.Y))
+                .OrderByDescending(p=>Math.Abs(start.X-p.X)+Math.Abs(start.Y-p.Y)).First();
             foreach(var (a,b) in new[]{(start,end),(end,start)})
             {
                 var route=RidgeConvoy.Plan(map,Hull.Worker,a.X,a.Y,b.X,b.Y);
@@ -129,15 +138,14 @@ namespace Crossing
 
         // Reuse a paid opening so the known site layer, occupied support,
         // starter pickup and hull are those of an ordinary freight order.
-        // A search miss here used to deny a real same-bank approach. The
+        // A search miss here used to deny a real same-district approach. The
         // workers' routes alone cannot certify a Thimble or its turns.
-        private static void FreightPassage(int seed,int span)
+        private static void FreightPassage(int seed)
         {
             const int bank=1;
             const Hull kind=Hull.Thimble;
             var survey=RidgeMap.Generate(seed,false);
-            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,
-                deployments:RidgeMap.StartsPerBank);
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Freight readiness");
             Advance(game,1);
             Order(game,bank,Maneuver.Train,Own(game,bank,Hull.Base).Id,(int)kind);
@@ -153,8 +161,16 @@ namespace Crossing
             var known=game.View(bank);
             var m=known.Layout;
             var source=(truck.X,truck.Y);
-            var end=m.Approach(span,bank);
-            var other=m.Approach(span,1-bank);
+            var choices=from i in Enumerable.Range(0,m.PublicCount)
+                        from e in new[]{0,1}
+                        let near=m.Approach(i,e)
+                        let far=m.Approach(i,1-e)
+                        where m.Open(i) && m.MainlandAccess(known.HomePad,near.X,near.Y) &&
+                            RidgeConvoy.Clear(m,kind,near.X,near.Y,far.X,far.Y) &&
+                            !RidgeConvoy.Clear(m,Hull.Procession,near.X,near.Y,far.X,far.Y)
+                        orderby Math.Abs(near.X-source.X)+Math.Abs(near.Y-source.Y)
+                        select (i,near,far);
+            var (span,end,other)=choices.First();
             Require(truck.Cargo>0 && truck.Cargo==view.Remaining[ore]-known.Remaining[ore] &&
                 RidgeConvoy.Clear(m,kind,end.X,end.Y,other.X,other.Y) &&
                 !RidgeConvoy.Clear(m.WithPassages(m.OpenMask&~(1<<span)),kind,end.X,end.Y,other.X,other.Y) &&
@@ -184,8 +200,8 @@ namespace Crossing
             if(!compact)
             {
                 LongWorkerPassage();
-                FreightPassage(68231,RidgeMap.Upstream);
-                FreightPassage(4,0);
+                FreightPassage(68231);
+                FreightPassage(4);
             }
             const int pitch=RidgeMap.ReliefPitch;
             const Hull walker=Hull.Worker;

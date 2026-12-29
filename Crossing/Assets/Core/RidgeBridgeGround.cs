@@ -1,165 +1,130 @@
 #nullable enable
 using System;
-using System.Threading;
 using System.Collections.Generic;
+using System.Threading;
 using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
     public sealed partial class RidgeMap
     {
-        // ValleyWorks has a 7.2 m traffic lane plus two steel service edges.
-        // Include the pipework in the same envelope formerly used by PermitCut.
-        public const int BridgeHalfWidth = 5750;
-        private const int LandingEnd = Bank + Clearance;
+        // The running lane plus the two outside steel service edges, mm.
+        public const int BridgeHalfWidth=5750;
 
-        // The fixed 25 m assembly reaches the two dry shoulders of the
-        // level wake. Upstream, the surveyed river changes position and
-        // grade. A pair of latitudes on the old centreline cannot describe
-        // a crossing there. Stop before the first surveyed drainage row.
-        private (int Min,int Max) BankLimits => FreePlacement
-            ? (Math.Max(SouthY-OldNorth,MainY-DrainageStart+1),Bottom)
-            : (MainY-NorthReach,MainY+SouthReach);
-        private (int Min,int Max)[]? shores;
-        // Readers share the cached shore limits without exposing the backing array.
-        public Rows<(int Min,int Max)> BridgeShores => new Rows<(int,int)>(
-            Volatile.Read(ref shores) ?? PublishGeometry(ref shores,new[] { BankLimits }));
+        public bool BridgeOverlap(int x,int y,int halfX,int halfY)=>
+            BridgeOverlap(new RidgeSite(-1,0,Hull.Depot,x,y,halfX,halfY));
+        public bool BridgeCoordinate(int span,int y)=>BridgeCoordinate(span,y,y);
+        public bool CanBridge(int span,int y)=>CanBridge(span,y,y);
 
-        public static bool DecksOverlap(int a,int b) =>
-            Math.Abs((long)a-b) < BridgeHalfWidth*2;
+        // Use the full surveyed shoulder, not a particular seat's obstacles.
+        // A field installation does not grade a new road underneath a crew.
+        private bool SupportedPair(in TidalSpan deck)=>
+            deck.TX-deck.X>2*BrokenLip &&
+            Contains(deck.X,deck.Y,BridgeHalfWidth) && Contains(deck.TX,deck.TY,BridgeHalfWidth) &&
+            Math.Abs((long)deck.EndHeight-deck.StartHeight)*ReliefPitch<=
+                Math.Min(RoadRise,TurnGrade(Hull.Thimble))*deck.Length && FieldProfile(deck);
 
-        // Buildings supply physical half-extents. The far end of the landing
-        // needs a clear approach for a ground unit, also after a collapse.
-        private static bool MeetsLanding(int centre,int x,int y,int halfX,int halfY) =>
-            Math.Abs((long)x-OriginX)<=LandingEnd+(long)halfX+Clearance &&
-            Math.Abs((long)y-centre)<=BridgeHalfWidth+(long)halfY+Clearance;
-
-        public bool BridgeOverlap(int x,int y,int halfX,int halfY)
+        // A reach follows a contiguous pair of shores. The public interval
+        // bounds cursor navigation only. Confirm both exact end positions,
+        // grade, intervening water and physical obstacles for every order.
+        private (int Min,int Max)[] bands=Array.Empty<(int,int)>();
+        public (int Min,int Max) BridgeBand(int i)=>Survey.bands[i];
+        private (int Min,int Max) SurveyBand(TidalSpan site)
         {
-            if(FreePlacement) return BridgeOverlap(new RidgeSite(-1,0,Hull.Depot,x,y,halfX,halfY));
-            foreach(ref readonly var span in TidalSpans)
-                if(span.Contains(x,y,halfX,halfY)) return true;
-            for (int i=0;i<SpanCount;i++)
-                if (i!=Upstream && (BuiltMask & (1<<i))!=0 && MeetsLanding(SpanY(i),x,y,halfX,halfY))
-                    return true;
-            return false;
+            int lower=Math.Min(site.Y,site.TY),upper=Math.Max(site.Y,site.TY);
+            int Extent(int sign)
+            {
+                int n=0;
+                for(;;)
+                {
+                    int d=sign*(n+ReliefPitch);
+                    if(lower+d<ShelfTop+BridgeHalfWidth || upper+d>Bottom-BridgeHalfWidth) break;
+                    int y=site.Y+d,ty=site.TY+d;
+                    if(!DryFooting(site.X,y,site.X,y,BridgeHalfWidth) ||
+                        !DryFooting(site.TX,ty,site.TX,ty,BridgeHalfWidth) ||
+                        DryFooting(site.X,y,site.TX,ty,0)) break;
+                    n+=ReliefPitch;
+                }
+                // The last partially supported cell is resolved in mm by
+                // the order test, independent of suggestion sampling pitch.
+                return n+ReliefPitch-1;
+            }
+            return (Math.Max(ShelfTop+BridgeHalfWidth,lower-Extent(-1)),
+                Math.Min(Bottom-BridgeHalfWidth,upper+Extent(1)));
         }
 
-        // A decoder may receive a proposal before the seat's dynamic obstacles.
-        // Test its public geometry only. Committed pairs are checked together
-        // by WithWorks. Proposed work and occupation are not part of the roll.
-        public bool BridgeCoordinate(int span,int y)
+        // Straight suggestions are individually proven at the survey pitch.
+        // An angled pair, or a point between samples, may succeed even when
+        // the list is empty. Keep undisclosed occupancy out of this cache.
+        private (int Min,int Max)[]?[]? bridgeRuns;
+        private (int Min,int Max)[] Suggestions(int span)
         {
-            if ((uint)span>=SpanCount) return false;
-            if (FreePlacement) return BridgeCoordinate(span,y,y);
-            return span<2 ? y==SpanY(span) : CanBridge(span,y);
+            var runs=Volatile.Read(ref bridgeRuns) ??
+                PublishGeometry(ref bridgeRuns,new (int,int)[SpanCount][]);
+            if(Volatile.Read(ref runs[span]) is { } found) return found;
+            var range=BridgeBand(span);
+            var rows=new List<(int,int)>();
+            int centre=SpanY(span);
+            for(int y=centre-((centre-range.Min)/ReliefPitch)*ReliefPitch;y<=range.Max;y+=ReliefPitch)
+                if(CanBridge(span,y)) rows.Add((y,y));
+            return PublishGeometry(ref runs[span],rows.ToArray());
         }
-
-        // Sorted, disjoint centre intervals. Only compute them once for this
-        // immutable map. A client receives a copy, never the authoritative array.
-        private (int Min,int Max)[]? bridgeRuns;
-        private (int Min,int Max)[] FreeRuns => Volatile.Read(ref bridgeRuns) ?? PublishGeometry(ref bridgeRuns,ClearBridgeRuns());
         public (int Min,int Max)[] BridgeRanges(int span)
         {
-            if (!HasBridgeSite(span))
-                return Array.Empty<(int,int)>();
-            if (!FreePlacement) return new[] { BridgeBand(span) };
-            if ((BuiltMask & (1<<span))!=0) return new[] { (SpanY(span),SpanY(span)) };
-            return FreeRuns.AsSpan().ToArray();
+            if(!IsField(span)) return Array.Empty<(int,int)>();
+            if(BuiltMask.Contains(span))
+                return SpanNearY(span)==SpanFarY(span) ? new[] { (SpanNearY(span),SpanNearY(span)) } :
+                    Array.Empty<(int,int)>();
+            return Suggestions(span).AsSpan().ToArray();
         }
 
-        private (int Min,int Max)[] ClearBridgeRuns()
+        // The player and AI can use a real angled reach even when no
+        // horizontal line intersects both plates. Translate the surveyed
+        // heading first, then test the unshifted pair and straight options.
+        public bool TryBridgeSite(int span,int preferY,out int y,out int farY)
         {
-            var runs=new List<(int Min,int Max)>();
-            foreach (var bank in BridgeShores)
-                if (bank.Max-bank.Min >= 2*BridgeHalfWidth)
-                    runs.Add((bank.Min+BridgeHalfWidth,bank.Max-BridgeHalfWidth));
-
-            // All extents are inclusive. Keep a one-millimetre remainder
-            // if that is the only place where the full deck still fits.
-            void Exclude(int low,int high)
+            y=farY=0;
+            if(!IsField(span)) return false;
+            int first=SpanNearY(span),second=SpanFarY(span);
+            if(BuiltMask.Contains(span)) { y=first; farY=second; return true; }
+            var band=BridgeBand(span);
+            int shift=(int)Math.Clamp((long)preferY-first,
+                band.Min-Math.Min(first,second),band.Max-Math.Max(first,second));
+            if(CanBridge(span,first+shift,second+shift))
             {
-                for (int i=runs.Count-1;i>=0;i--)
-                {
-                    var r=runs[i];
-                    if (low>r.Max || high<r.Min) continue;
-                    runs.RemoveAt(i);
-                    if (high<r.Max) runs.Insert(i,(high+1,r.Max));
-                    if (low>r.Min) runs.Insert(i,(r.Min,low-1));
-                }
+                y=first+shift; farY=second+shift; return true;
             }
-            for (int i=0;i<SpanCount;i++)
+            if(shift!=0 && CanBridge(span,first,second))
             {
-                if ((BuiltMask & (1<<i))==0) continue;
-                var other=new BridgeBody(SpanNearY(i),SpanFarY(i));
-                int low=(int)Math.Floor(other.Centre-other.ExtentY-BridgeHalfWidth+.00001)+1;
-                int high=(int)Math.Ceiling(other.Centre+other.ExtentY+BridgeHalfWidth-.00001)-1;
-                Exclude(low,high);
+                y=first; farY=second; return true;
             }
-            // Suggestions for straight spans only. Trim actual solids
-            // in the shore strip and keep the exact flush boundaries.
-            void Wall((int L,int T,int R,int B) box)
-            {
-                if(box.L<OriginX+Bank && box.R>OriginX-Bank)
-                    Exclude(box.T-BridgeHalfWidth+1,box.B+BridgeHalfWidth-1);
-            }
-            void Lot(RidgeSite site)
-            {
-                int left=OriginX-Bank,right=OriginX+Bank;
-                int top=site.Y-site.HalfY,bottom=site.Y+site.HalfY;
-                if(!site.OverlapsBox(left,top,right,bottom)) return;
-                // The clipped portion of an oriented lot is convex. Find
-                // its actual first and last occupied millimetres on shore.
-                int a=top,b=bottom;
-                while(b-a>1)
-                {
-                    int m=a+(b-a)/2;
-                    if(site.OverlapsBox(left,top,right,m)) b=m;
-                    else a=m;
-                }
-                int start=b-BridgeHalfWidth;
-                a=top; b=bottom;
-                while(b-a>1)
-                {
-                    int m=a+(b-a)/2;
-                    if(site.OverlapsBox(left,m,right,bottom)) a=m;
-                    else b=m;
-                }
-                Exclude(start,a+BridgeHalfWidth);
-            }
-            foreach(var box in terrain) Wall(box);
-            foreach(var box in TidalWalls) Wall(box);
-            for(int i=Structures.Length;i<footprints.Length;i++) Wall(footprints[i]);
-            foreach(var site in Structures) Lot(site);
-            foreach(var site in Supports) Lot(site);
-            return runs.ToArray();
+            if(!TryBridgeSite(span,preferY,out y)) return false;
+            farY=y;
+            return true;
         }
 
-        // Offer a reachable part of the bank near a worker or cursor. The
-        // exact order must still pass CanBridge. Never move it on submission.
+        // Explicit straight cursor mode. Never collapse two existing
+        // bearings into a midpoint that cannot support the installation.
         public bool TryBridgeSite(int span,int preferY,out int y)
         {
             y=0;
-            if (!HasBridgeSite(span)) return false;
-            if ((BuiltMask & (1<<span))!=0)
+            if(!IsField(span)) return false;
+            if(BuiltMask.Contains(span))
             {
-                y=SpanY(span);
+                if(SpanNearY(span)!=SpanFarY(span)) return false;
+                y=SpanNearY(span);
                 return true;
             }
-            if (!FreePlacement)
-            {
-                var strip=BridgeBand(span);
-                y=Math.Clamp(preferY,strip.Min,strip.Max);
-                return CanBridge(span,y);
-            }
+            var band=BridgeBand(span);
+            int exact=Math.Clamp(preferY,band.Min,band.Max);
+            if(CanBridge(span,exact)) { y=exact;return true; }
             long best=long.MaxValue;
-            foreach (var range in FreeRuns)
+            foreach(var row in Suggestions(span))
             {
-                int at=Math.Clamp(preferY,range.Min,range.Max);
-                long distance=Math.Abs((long)at-preferY);
-                if (distance>=best) continue;
+                long distance=Math.Abs((long)row.Min-preferY);
+                if(distance>=best) continue;
                 best=distance;
-                y=at;
+                y=row.Min;
             }
             return best!=long.MaxValue;
         }

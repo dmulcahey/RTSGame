@@ -11,6 +11,12 @@ namespace Crossing
         // Test windows and spacing retain the original five-row mixed control.
         private const int CarryingSeconds=60, MixedRows=5, MixedSetbackMm=2000, RowPaddingMm=100;
 
+        // Equal-length horizontal traffic lanes compare physical travel and
+        // load timing. Keep permit IDs independent of the two sample indices.
+        private static int[] CarryingPair(RidgeMap m)=>Enumerable.Range(0,m.PublicCount)
+            .Where(i=>m.Open(i) && m.SpanNearY(i)==m.SpanFarY(i))
+            .OrderByDescending(m.SpanY).Take(2).ToArray();
+
         internal static void CarryingChecks()
         {
             WardLanding();
@@ -18,13 +24,16 @@ namespace Crossing
             foreach(bool compact in new[]{false,true})
             {
                 int seed=compact ? 4 : ProjectSeed;
-                var survey=RidgeMap.Generate(seed,compact);
-                Require(survey.SourceSeed==seed && (survey.Span!=0)==compact && survey.Rich && survey.Expanded &&
+                var survey=PassageBoard(m=>CarryingPair(m).Length==2,
+                    "two surveyed traffic decks",compact,seed);
+                Require(survey.SourceSeed is int actual && survey.SameSurvey(RidgeMap.Generate(actual,compact)) && (survey.Span!=0)==compact && survey.Rich && survey.Expanded &&
                     (survey.Width,survey.Height)==RidgeMap.SurveyDimensions(compact) && survey.Playable(),$"Unexpected capacity survey {survey.Code}");
                 var map=survey.ForDeployment();
                 // Keep the compact bottleneck. A second surveyed reach
                 // provides the turning space missing for its largest rigs.
-                FieldRelief(compact ? RidgeMap.Generate(119,true).ForDeployment() : map);
+                var fieldSurvey=PassageBoard(m=>FieldSlot(m.ForDeployment(),i=>m.SpanNearY(i)==m.SpanFarY(i))>=0,
+                    "aligned field relief",compact,compact ? 119 : seed);
+                FieldRelief(fieldSurvey.ForDeployment());
                 CarryingThroughput(survey);
                 CarryingLeads(survey);
                 foreach(var kind in Enum.GetValues<Hull>().Where(RidgeStats.Mobile))
@@ -32,7 +41,7 @@ namespace Crossing
                 CarryingDetours(map);
                 CarryingEvacuation(survey);
                 CarryingExits(survey);
-                Console.WriteLine($"PASS carrying controls {survey.Code} seed={seed} rules={RidgeConfig.Standard.Digest:X8}");
+                Console.WriteLine($"PASS carrying controls {survey.Code} seed={survey.SourceSeed} rules={RidgeConfig.Standard.Digest:X8}");
             }
         }
 
@@ -59,8 +68,11 @@ namespace Crossing
             var known=game.View(0).Layout;
             var closed=known.WithPassages(0);
             var start=(rig.X,rig.Y);
-            var west=known.Approach(0,0);
-            var east=known.Approach(0,1);
+            int span=Enumerable.Range(0,known.PublicCount).Where(known.Open)
+                .OrderBy(i=>Math.Abs((long)known.SpanX(i)-rig.X)+Math.Abs((long)known.SpanY(i)-rig.Y)).First();
+            int end=RidgeBridgePermit.EndOf(known,span,rig.X,rig.Y);
+            var west=known.Approach(span,end);
+            var east=known.Approach(span,1-end);
             Require(rig.Cargo==game.Config.Load(false) &&
                 RidgeConvoy.Clear(known,kind,west.X,west.Y,east.X,east.Y) &&
                 !RidgeConvoy.Clear(closed,kind,west.X,west.Y,east.X,east.Y),
@@ -75,9 +87,21 @@ namespace Crossing
         // on the steel discarded a provably open turn in both directions.
         private static void WardLanding()
         {
-            const int span=RidgeMap.Upstream;
             const Hull kind=Hull.Ward;
-            var map=RidgeMap.Generate(615,true).ForDeployment().WithPassages(1<<span);
+            bool Fits(RidgeMap survey,int i)
+            {
+                if(survey.SpanNearY(i)!=survey.SpanFarY(i) || survey.Scale.Wall(kind)<=survey.LaneClearance(i))
+                    return false;
+                var a=survey.Approach(i,0);
+                var b=survey.Approach(i,1);
+                int x=a.X+Battlefield.CornerPad,y=a.Y+survey.LaneClearance(i)+Battlefield.CornerPad;
+                return RidgeConvoy.Clear(survey,kind,x,y,a.X,a.Y) &&
+                    RidgeConvoy.Clear(survey,kind,a.X,a.Y,b.X,b.Y) && !RidgeConvoy.Clear(survey,kind,x,y,b.X,b.Y);
+            }
+            var survey=PassageBoard(m=>Enumerable.Range(0,m.PublicCount).Any(i=>Fits(m,i)),
+                "Ward landing",true,615).ForDeployment();
+            int span=Enumerable.Range(0,survey.PublicCount).First(i=>Fits(survey,i));
+            var map=survey.WithPassages(1<<span);
             var west=map.Approach(span,0);
             var east=map.Approach(span,1);
             int width=map.LaneClearance(span);
@@ -118,7 +142,7 @@ namespace Crossing
             int gap=map.Scale.Gap(kind,kind), free=0, cells=0;
             int reach=RidgeBridgePermit.Gun(kind,RidgeStats.Speed(kind),RidgeConfig.Standard.Damage(kind))
                 ? RidgeConfig.Standard.Reach(kind) : 0;
-            int[] shots={0,0};
+            int[] shots=new int[map.PublicCount];
             for(int y=map.Top+gap/2;y<map.Bottom;y+=gap)
             for(int x=OriginX-map.Margin+gap/2;x<OriginX+map.Margin;x+=gap)
             {
@@ -126,7 +150,7 @@ namespace Crossing
                 if(sea ? !RidgeFleet.Navigable(map,x,y) : !RidgeConvoy.Fits(map,kind,x,y)) continue;
                 free++;
                 if(reach==0) continue;
-                for(int span=0;span<2;span++)
+                for(int span=0;span<map.PublicCount;span++)
                 {
                     int centre=map.SpanX(span),target=map.SpanY(span);
                     if(Math.Abs(x-centre)<=reach && Math.Abs(y-target)<=reach &&
@@ -148,12 +172,10 @@ namespace Crossing
         private static bool GroundLegs(RidgeMap map,Hull kind,int span,int west,int y,int east)
         {
             if(!RidgeConvoy.Large(kind)) return true;
-            int radius=map.Scale.Wall(kind),centre=map.SpanX(span),at=map.SpanY(span);
-            int stand=RidgeMap.ThirdHalf+radius+Battlefield.CornerPad;
-            int a=span==RidgeMap.Upstream ? map.Approach(span,0).X : centre-stand;
-            int b=span==RidgeMap.Upstream ? map.Approach(span,1).X : centre+stand;
-            return RidgeConvoy.Clear(map,kind,a,at,b,at) &&
-                map.TurnRoute(kind,west,y,a,at,null)!=null && map.TurnRoute(kind,b,at,east,y,null)!=null;
+            var a=map.Approach(span,0);
+            var b=map.Approach(span,1);
+            return RidgeConvoy.Clear(map,kind,a.X,a.Y,b.X,b.Y) &&
+                map.TurnRoute(kind,west,y,a.X,a.Y,null)!=null && map.TurnRoute(kind,b.X,b.Y,east,y,null)!=null;
         }
 
         private static void CheckBypass(RidgeMap map,Hull kind,int span,int x,int y,int goal,
@@ -178,36 +200,38 @@ namespace Crossing
         private static void FieldRelief(RidgeMap map)
         {
             foreach(var kind in Enum.GetValues<Hull>().Where(RidgeConvoy.Large))
-                if(map.Scale.Site(kind).Width<=2*map.LaneClearance(2))
+                if(Enumerable.Range(map.PublicCount,map.FieldCount).Any(i=>map.Scale.Site(kind).Width<=2*map.LaneClearance(i)))
                     FieldRelief(map,kind);
         }
 
         private static void FieldRelief(RidgeMap map,Hull kind)
         {
-            const int field=2;
-            int reach=RidgeMap.ThirdHalf+map.Scale.Wall(kind)+Battlefield.CornerPad;
-            int west=map.SpanX(field)-reach,east=map.SpanX(field)+reach;
-            foreach(var band in map.BridgeRanges(field))
-            foreach(int site in new[]{(band.Min+band.Max)/2,band.Min,band.Max})
+            for(int field=map.PublicCount;field<map.SpanCount;field++)
             {
-                if(!map.CanBridge(field,site)) continue;
-                var built=map.WithGround(1<<field,field,site,map.ClearedMask);
-                if(!RidgeConvoy.Clear(built,kind,west,site,east,site)) continue;
-                foreach(int direction in new[]{1,-1})
+                foreach(var band in map.BridgeRanges(field))
+                foreach(int site in new[]{(band.Min+band.Max)/2,band.Min,band.Max})
                 {
-                    int y=site+direction*(built.LaneClearance(field)-map.Scale.Site(kind).HalfX+Battlefield.CornerPad);
-                    if(!built.TurnClear(kind,west,y,west,site) || !built.TurnClear(kind,east,y,east,site) ||
-                        RidgeConvoy.Clear(built,kind,west,y,east,y)) continue;
-                    var lost=built.WithPassages(0);
-                    foreach(var (x,tx) in new[]{(west,east),(east,west)})
+                    if(!map.CanBridge(field,site)) continue;
+                    int margin=map.Scale.Wall(kind)+Battlefield.CornerPad;
+                    int west=map.Spans[field].X-margin,east=map.Spans[field].TX+margin;
+                    var built=map.WithGround(1<<field,field,site,map.ClearedMask);
+                    if(!RidgeConvoy.Clear(built,kind,west,site,east,site)) continue;
+                    foreach(int direction in new[]{1,-1})
                     {
-                        var path=RidgeConvoy.Plan(built,kind,x,y,tx,y);
-                        CheckBypass(built,kind,field,x,y,tx,path);
-                        Require(RidgeConvoy.Plan(lost,kind,x,y,tx,y)==null,
-                            $"{map.Code} {kind} crossed after all known decks failed");
+                        int y=site+direction*(built.LaneClearance(field)-map.Scale.Site(kind).HalfX+Battlefield.CornerPad);
+                        if(!built.TurnClear(kind,west,y,west,site) || !built.TurnClear(kind,east,y,east,site) ||
+                            RidgeConvoy.Clear(built,kind,west,y,east,y)) continue;
+                        var lost=built.WithPassages(0);
+                        foreach(var (x,tx) in new[]{(west,east),(east,west)})
+                        {
+                            var path=RidgeConvoy.Plan(built,kind,x,y,tx,y);
+                            CheckBypass(built,kind,field,x,y,tx,path);
+                            Require(RidgeConvoy.Plan(lost,kind,x,y,tx,y)==null,
+                                $"{map.Code} {kind} crossed after all known decks failed");
+                        }
+                        Console.WriteLine($"FIELD {map.Code} {kind} site={site} starts={west}/{y} to {east}/{y}");
+                        return;
                     }
-                    Console.WriteLine($"FIELD {map.Code} {kind} site={site} starts={west}/{y} to {east}/{y}");
-                    return;
                 }
             }
             throw new InvalidOperationException($"{map.Code} {kind} lacks a field crossing with usable turns");
@@ -220,10 +244,13 @@ namespace Crossing
         {
             int commonLanes=int.MaxValue;
             int heading=RidgeConvoy.Bearing(1,0);
-            for(int span=0;span<2;span++)
+            var pair=CarryingPair(map);
+            map=map.WithPassages((1<<pair[0])|(1<<pair[1]));
+            foreach(int span in pair)
             {
+                int backup=pair.First(i=>i!=span);
                 int y=map.SpanY(span),centre=map.SpanX(span),half=map.SpanHalfLength(span);
-                int probe=RidgeMap.GapHalf(span)+Battlefield.CornerPad;
+                int probe=map.GapHalf(span)+Battlefield.CornerPad;
                 var cut=map.WithPassages(map.OpenMask & ~(1<<span));
                 int lanes=1+2*map.LaneClearance(span)/gap;
                 while(lanes>0)
@@ -246,32 +273,32 @@ namespace Crossing
                 var detour=RidgeConvoy.Plan(cut,kind,west,y,east,y);
                 int mm=detour==null ? 0 : (int)RidgeStanding.RouteLength(west,y,detour);
                 Require(!RidgeConvoy.Clear(cut,kind,west,y,east,y) &&
-                    (detour!=null ? fits && mm>2*reach : !fits || !GroundLegs(cut,kind,1-span,west,y,east)),
+                    (detour!=null ? fits && mm>2*reach : !fits || !GroundLegs(cut,kind,backup,west,y,east)),
                     $"{map.Code} {kind} lost alternate crossing {span} at {west}/{y} to {east}/{y}, lanes={lanes}, detour={mm}");
                 if(detour!=null)
                 {
                     Require(!Duel.CrossesDeck(cut,span,west,y,detour),
                         $"{map.Code} {kind} used the lost crossing {span}");
-                    CheckBypass(cut,kind,1-span,west,y,east,detour);
+                    CheckBypass(cut,kind,backup,west,y,east,detour);
                 }
                 else if(fits)
                 {
                     Require(RidgeConvoy.Plan(cut,kind,east,y,west,y)==null &&
                         RidgeConvoy.Clear(map,kind,west,y,east,y),
                         $"{map.Code} {kind} false reverse detour or failed restored crossing");
-                    Console.WriteLine($"BLOCKED {map.Code} {kind} no verified approach to span {1-span}");
+                    Console.WriteLine($"BLOCKED {map.Code} {kind} no verified approach to span {backup}");
                 }
                 // Keep a positive freight control even if both single-leg
                 // searches regress together. This surveyed approach needs a
                 // straight chassis sweep between turns beyond the main deck.
-                if(kind==Hull.Thimble && map.SourceSeed==ProjectSeed && span==RidgeMap.Upstream)
+                if(kind==Hull.Thimble && map.Span==0 && span==pair[1])
                 {
                     var back=RidgeConvoy.Plan(cut,kind,east,y,west,y);
                     Require(detour!=null && back!=null &&
                         !Duel.CrossesDeck(cut,span,east,y,back) &&
                         RidgeConvoy.Plan(cut.WithPassages(0),kind,east,y,west,y)==null,
                         $"{map.Code} missing freight detour, or ignored loss of the last bridge");
-                    CheckBypass(cut,kind,0,east,y,west,back);
+                    CheckBypass(cut,kind,backup,east,y,west,back);
                     CheckSurveySegments(cut,detour!,(west,y),(east,y),kind,"Freight detour ");
                     CheckSurveySegments(cut,back!,(east,y),(west,y),kind,"Freight return ");
                 }
@@ -346,14 +373,22 @@ namespace Crossing
                 survey:survey);
             CapacityStart(d);
             var map=d.View(0).Layout;
-            int y=CarryingLine(map,0,Hull.Worker,Bank+MixedSetbackMm);
-            int id=d.SpanFixture(0,Hull.Worker,0,Bank+MixedSetbackMm,y-map.MainY,ore:true);
+            var pair=CarryingPair(map);
+            int entry=pair[0],backup=pair[1];
+            int reachMm=map.SpanHalfLength(entry)+MixedSetbackMm;
+            int y=CarryingLine(map,entry,Hull.Worker,reachMm);
+            var goal=(X:map.SpanX(entry)-reachMm,Y:y);
+            int origin=map.SpanX(entry)+reachMm;
+            int id=d.StageCrossingActor(0,Hull.Worker,origin,y,ore:true);
             int load=Actor(d,0,id).Cargo;
-            var goal=(OriginX-Bank-MixedSetbackMm,y);
-            d.AIFirstCut();
-            Require(!d.View(0).Layout.Open(0) && d.View(0).Layout.Open(1),$"{survey.Code} missing breach");
+            // Keep the closure witnessed even when the actual tread is too
+            // long to see the break from the dry entrance.
+            int lip=map.GapHalf(entry)+map.Scale.Wall(Hull.Scout)+Battlefield.CornerPad;
+            if(reachMm-lip>map.Scale.Gap(Hull.Scout,Hull.Worker))
+                d.SpanFixture(0,Hull.Scout,entry,lip);
+            d.CutObservedSpans(entry);
+            Require(!d.View(0).Layout.Open(entry) && d.View(0).Layout.Open(backup),$"{survey.Code} missing breach");
             March(d,0,id,goal);
-            const int backup=RidgeMap.Upstream;
             int crossing=0;
             Require(Duel.CrossesDeck(map,backup,Actor(d,0,id).X,y,d.OrderedNorth(id)),
                 $"{survey.Code} lost the surveyed evacuation route");
@@ -364,8 +399,8 @@ namespace Crossing
             Until(d,budget,()=>
             {
                 var crew=Actor(d,0,id);
-                Require(!map.OnFailedSection(0,crew.X,crew.Y),$"{survey.Code} evacuation used lost lane at {d.Tick}");
-                if(Math.Abs(crew.X-map.SpanX(backup))<RidgeMap.BreakHalf &&
+                Require(!map.OnFailedSection(entry,crew.X,crew.Y),$"{survey.Code} evacuation used lost lane at {d.Tick}");
+                if(Math.Abs(crew.X-map.SpanX(backup))<map.GapHalf(backup) &&
                     Math.Abs(crew.Y-map.SpanY(backup))<=map.LaneClearance(backup))
                 {
                     Require(map.TidalSupport(crew.X,crew.Y,out int h) && h==survey.SpanDeckHeight(backup,crew.X),
@@ -380,13 +415,21 @@ namespace Crossing
             Require(crossing>0 && load>0 && Actor(d,0,id).Cargo==load,$"{survey.Code} lost load or bypass");
             // An unseen loss must not invalidate a legal order. Give the
             // issuing seat a witness at the bypass before the negative control.
-            int reach=RidgeMap.GapHalf(backup)+map.Scale.Wall(Hull.Scout)+Battlefield.CornerPad;
+            int reach=map.GapHalf(backup)+map.Scale.Wall(Hull.Scout)+Battlefield.CornerPad;
             int far=CarryingLine(map,backup,Hull.Scout,reach);
             d.SpanFixture(0,Hull.Scout,backup,-reach,far-map.SpanY(backup));
-            d.CutBoth();
+            for(int i=0;i<map.PublicCount;i++)
+            {
+                if(i==entry || i==backup) continue;
+                int x=map.SpanX(i)+map.GapHalf(i)+map.Scale.Wall(Hull.Scout)+Battlefield.CornerPad;
+                int at=(int)Math.Round(map.SpanYAt(i,x));
+                Require(d.OpenProjectStand(Hull.Scout,x,at),"Missing legal witness for an additional span");
+                d.StageCrossingActor(0,Hull.Scout,x,at);
+            }
+            d.CutPublicSpans();
             var broken=d.View(0).Layout;
             Require(broken.OpenMask==0,$"{survey.Code} scout failed to observe breach, known={broken.OpenMask}");
-            Require(!Go(d,0,id,OriginX+Bank+MixedSetbackMm,y),
+            Require(!Go(d,0,id,origin,y),
                 $"{survey.Code} expected a known, fully severed river");
             Console.WriteLine($"EVAC {survey.Code} bypassTick={crossing} homeBankTick={d.Tick} cargo={load}");
         }
@@ -495,14 +538,15 @@ namespace Crossing
                 survey:survey);
             CapacityStart(d);
             var map=d.View(0).Layout;
+            var pair=CarryingPair(map);
             var rows=new (int Y,int West,int East)[RidgeCapacity.PairedSeats];
             int finish=0;
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 var lead=Own(d,seat,Hull.Lead);
-                int reach=map.SpanHalfLength(seat)+map.Scale.Wall(Hull.Lead);
-                int y=CarryingLine(map,seat,Hull.Lead,reach);
-                int west=map.SpanX(seat)-reach,east=map.SpanX(seat)+reach;
+                int span=pair[seat],reach=map.SpanHalfLength(span)+map.Scale.Wall(Hull.Lead);
+                int y=CarryingLine(map,span,Hull.Lead,reach);
+                int west=map.SpanX(span)-reach,east=map.SpanX(span)+reach;
                 rows[seat]=(y,west,east);
                 d.SetObserverFixture(lead.Id,(east,y));
                 March(d,seat,lead.Id,(west,y));
@@ -517,7 +561,7 @@ namespace Crossing
                 int remaining=Math.Max(0,row.East-row.West-CarryingSeconds*lead.Speed);
                 Require(At(lead,(row.West+remaining,row.Y)),
                     $"{survey.Code} lead {seat} lost ground at {lead.X},{lead.Y}");
-                Console.WriteLine($"TRAFFIC {survey.Code} Lead seat={seat} span={seat} "+
+                Console.WriteLine($"TRAFFIC {survey.Code} Lead seat={seat} span={pair[seat]} "+
                     $"seconds={CarryingSeconds} shortOfGoalMm={remaining}");
             }
             // A long span can take more than one minute even at full speed.
@@ -545,9 +589,11 @@ namespace Crossing
             var view=d.View(seat);
             var map=view.Layout;
             int gap=map.Scale.Gap(kind,kind),pitch=gap+RowPaddingMm;
-            int reach=Bank+(mixed?MixedSetbackMm:map.Scale.Wall(kind)+1000);
+            var pair=CarryingPair(map);
+            int common=pair.Min(map.SpanHalfLength);
+            int reach=common+(mixed?MixedSetbackMm:map.Scale.Wall(kind)+1000);
             int heading=RidgeConvoy.Bearing(-1,0);
-            var align=new int[RidgeMap.Banks];
+            var align=new int[map.SpanCount];
             int speed=d.Config.Speed(kind,view.Own);
             string label=$"{survey.Code} {(mixed?"Patrol+Worker":kind.ToString())} lanes={lanes}";
             Hull Role(int row)=>mixed && (row&1)!=0?Hull.Worker:kind;
@@ -574,15 +620,15 @@ namespace Crossing
             }
             int minimum=mixed ? MixedRows : 1;
             while(reach>RidgeMap.BreakHalf &&
-                (!Line(0,minimum) || !Line(1,minimum))) reach-=RowPaddingMm;
+                (!Line(pair[0],minimum) || !Line(pair[1],minimum))) reach-=RowPaddingMm;
             Require(reach>RidgeMap.BreakHalf,$"{label} missing legal staging for {minimum} rows");
-            int measure=reach>=Bank ? Bank : RidgeMap.BreakHalf;
+            int measure=reach>=common ? common : RidgeMap.BreakHalf;
             // Increase depth one row at a time. Both directions must accept
             // every actual footprint, including the reversed order of rows.
             string? Obstruction(int count)
             {
                 if((2*reach+(count-1)*pitch)*Duel.Rate>budget*speed) return "travel-window";
-                for(int span=0;span<2;span++)
+                foreach(int span in pair)
                 for(int lane=0;lane<lanes;lane++)
                 for(int row=0;row<count;row++)
                 {
@@ -603,7 +649,7 @@ namespace Crossing
             label+=$" rows={rows}";
             var column=new Dictionary<int,(int Span,int Y,int West,int East)>();
             using(new Scenario.Edit(d))
-            for(int span=0;span<2;span++)
+            foreach(int span in pair)
             for(int lane=0;lane<lanes;lane++)
             for(int row=0;row<rows;row++)
             {
@@ -614,7 +660,7 @@ namespace Crossing
                 int id=d.SpanFixture(seat,role,span,east-map.SpanX(span),dy,ore:role==Hull.Worker);
                 column.Add(id,(span,y,west,east));
             }
-            int staged=d.View(seat).Units.Where(a=>column.TryGetValue(a.Id,out var c) && c.Span==0).Sum(a=>a.Cargo);
+            int staged=d.View(seat).Units.Where(a=>column.TryGetValue(a.Id,out var c) && c.Span==pair[0]).Sum(a=>a.Cargo);
             Require((staged>0)==(mixed || kind==Hull.Worker),$"{label} unexpected starting load");
             (int Arrival,int First,int Last)? previous=null;
             foreach(int direction in new[]{-1,1,-1})
@@ -622,7 +668,7 @@ namespace Crossing
                 int start=d.Tick,delivered=d.View(seat).Delivered;
                 foreach(var (id,c) in column) March(d,seat,id,(direction<0?c.West:c.East,c.Y));
                 var cleared=new HashSet<int>();
-                int[] first={0,0},last={0,0},cargo={0,0};
+                int[] first=new int[pair.Length],last=new int[pair.Length],cargo=new int[pair.Length];
                 Until(d,budget,()=>
                 {
                     int arrived=0;
@@ -633,9 +679,10 @@ namespace Crossing
                         if(Math.Abs(actor.X-map.SpanX(c.Span))<map.SpanHalfLength(c.Span) && actor.Y!=c.Y)
                             throw Scenario.Timeout(d,$"{label} #{actor.Id} left assigned lane at {actor.X},{actor.Y}");
                         if(direction*(actor.X-map.SpanX(c.Span))<measure || !cleared.Add(actor.Id)) continue;
-                        if(first[c.Span]==0) first[c.Span]=d.Tick;
-                        last[c.Span]=d.Tick;
-                        cargo[c.Span]+=actor.Cargo;
+                        int index=Array.IndexOf(pair,c.Span);
+                        if(first[index]==0) first[index]=d.Tick;
+                        last[index]=d.Tick;
+                        cargo[index]+=actor.Cargo;
                     }
                     return arrived==column.Count;
                 },$"{label} stalled from tick {start}");

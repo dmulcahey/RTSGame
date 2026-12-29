@@ -8,32 +8,37 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // Reconstruct the seat and commodity from the wire order. Keep
+        // Reconstruct the grant group and commodity from the wire order. Keep
         // inland shares independent of the separate coastal budgets.
         private static void SurveyResources(RidgeMap map,RidgeMap copy,string label)
         {
             var cfg=CapacityRules(("west.home",2200),("east.home",3700));
             var coast=map.Coast;
             int pairs=(map.Rich ? 1 : 0)+(map.Expanded ? 1 : 0);
-            int founding=SiteCount+RidgeMap.Banks*(map.SurveyBasins-RidgeMap.StartsPerBank);
+            int founding=Mine(1)+2+map.Homelands.Length-RidgeCapacity.PairedSeats;
+            Require(map.Homelands.Length==map.Capacity && map.Homelands.SequenceEqual(copy.Homelands) &&
+                map.Capacity>=RidgeCapacity.PairedSeats && map.Capacity<=RidgeMap.MaxHomelands,
+                label+" duplicate, lost or unbounded homeland set");
             int inland=founding+4*pairs;
             Require(map.FoundingSites==founding && map.Pairs==pairs && map.DrySites==inland+RidgeMap.MaxShoreSeams &&
                 map.SiteTotal==map.DrySites+RidgeMap.MaxWaterShoals && map.SiteTotal<=MaxSites &&
                 coast.Seams.Length==RidgeMap.MaxShoreSeams && coast.Shoals.Length==RidgeMap.MaxWaterShoals,
                 label+" dry or water resource count");
-            // Reading the wrong survey used to assign the first additional
-            // opening a yard share. Challenge both banks with unequal grants.
-            for(int slot=0;slot<map.SurveyBasins;slot++)
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            // Grants alternate between two configured stock classes in public
+            // proposal order. A player can select either, anywhere on the map.
+            var starts=new HashSet<int>();
+            for(int slot=0;slot<map.Homelands.Length;slot++)
             {
-                int pad=Candidate(bank,slot),node=HomeNode(pad);
+                int pad=map.Homelands[slot],node=HomeNode(pad);
+                int group=slot%RidgeCapacity.PairedSeats;
+                int expectedNode=slot<RidgeCapacity.PairedSeats ? slot*3 : Mine(1)+2+slot-RidgeCapacity.PairedSeats;
                 var seam=map.Site(node);
                 var home=map.Pad(pad);
-                Require(seam.Type==0 && seam.Seat==bank && map.Active(cfg,node) &&
+                Require(starts.Add(node) && HomelandIndex(pad)==slot && map.AcceptsHome(pad) &&
+                    node==expectedNode && seam.Type==0 && seam.Seat==group && map.Active(cfg,node) &&
                     map.Shares(node)==1 && map.ReserveBase(node)==node &&
-                    map.Deposit(cfg,node,RidgeCapacity.Participants)==cfg.Deposit(bank*3) &&
-                    (slot<RidgeMap.StartsPerBank || node==SiteCount+(slot-RidgeMap.StartsPerBank)*RidgeMap.Banks+bank),
-                    $"{label} lost bank {bank} opening {slot} at {node}");
+                    map.Deposit(cfg,node,RidgeCapacity.Participants)==cfg.Deposit(group*3),
+                    $"{label} lost opening {slot} or changed its grant at {node}");
                 for(int lane=0;lane<SlotCount;lane++)
                 {
                     var pickup=map.PickupAt(node,lane);
@@ -136,9 +141,9 @@ namespace Crossing
             // A full asymmetric roster requires a survey at the storage
             // boundary. Reject the next ID before it can alias a yard grant.
             var owners=Enumerable.Range(0,RidgeCapacity.Participants).Select(i=>
-                new RidgeParticipant(i,i,Side.Custodians,RidgeController.Human,0)).ToArray();
-            var largest=RidgeMap.Reference.ForRoster(new RidgeRoster(owners));
-            Require(largest.SurveyBasins==owners.Length && largest.SiteTotal==MaxSites &&
+                new RidgeParticipant(i,i,Side.Custodians,RidgeController.Human)).ToArray();
+            var largest=RidgeMap.Reference.WithCapacity(RidgeMap.MaxHomelands).ForRoster(new RidgeRoster(owners));
+            Require(largest.Homelands.Length==RidgeMap.MaxHomelands && largest.AcceptsRoster(owners.Length) && largest.SiteTotal==MaxSites &&
                 largest.ResourceSlots==MaxSites && largest.WetNode(MaxSites-1),"Missing final surveyed shoal");
             Require(RidgeMap.TryBlueprint(largest.Blueprint(),out var restored) &&
                 restored.SameSurvey(largest),"Largest resource survey changed during restore");
@@ -147,8 +152,12 @@ namespace Crossing
             try { largest.ReserveBase(MaxSites); }
             catch(ArgumentOutOfRangeException) { refused=true; }
             Require(refused,"Invalid site wrapped to a legal expansion reserve");
+            refused=false;
+            try { largest.WithCapacity(RidgeMap.MaxHomelands+1); }
+            catch(ArgumentOutOfRangeException) { refused=true; }
+            Require(refused,"Oversized homeland set admitted");
             Require(positions.Count>RidgeFeature.GroveSlots && asymmetric>0,"Surveys repeated or mirrored the forest");
-            Console.WriteLine($"PASS {boards} surveys with independent bank resources, {positions.Count} distinct west stands and {asymmetric} asymmetric pairs");
+            Console.WriteLine($"PASS {boards} surveys with independent opening resources, {positions.Count} distinct west stands and {asymmetric} asymmetric pairs");
         }
     }
 }

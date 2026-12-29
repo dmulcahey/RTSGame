@@ -96,7 +96,7 @@ namespace Crossing
                     for(int side=-2;side<=2;side++)
                     {
                         var site=p.At(-r,side*r/2);
-                        var yard=RidgeSiting.Site(map,0,seat,Hull.Depot,site.X,site.Y,bank:seat);
+                        var yard=RidgeSiting.Site(map,0,seat,Hull.Depot,site.X,site.Y);
                         if(!map.Fits(yard) || RidgeSiting.Probe(start,builder,Hull.Depot,site.X,site.Y).Length!=0) continue;
                         var faces=RidgeSiting.WorkFaces(map,yard).OrderBy(q=>Span(q,p.Landing)).ToArray();
                         if(faces.Length<2) continue;

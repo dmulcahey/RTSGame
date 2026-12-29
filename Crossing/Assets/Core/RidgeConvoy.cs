@@ -37,7 +37,7 @@ namespace Crossing
             int side = index % 4, along = index < 4 ? 0 : index < 8 ? 1 : -1;
             int sign = (side & 1) == 0 ? 1 : -1;
             return side < 2
-                ? site.ToWorld((site.Bank == 0 ? sign : -sign) * (hx + distance),along * hy)
+                ? site.ToWorld(sign * (hx + distance),along * hy)
                 : site.ToWorld(along * hx,-sign * (hy + distance));
         }
 
@@ -90,7 +90,7 @@ namespace Crossing
             }
             // The ordinary corner graph has no nodes on a deck
             // narrower than the turning disc. Align on dry ground.
-            if (map.FreePlacement && AcrossDeck(game,map,kind,x,y,tx,ty,heading,traffic) is { } deck) return deck;
+            if (map.ConvoyWalls(kind).Portals!=null && AcrossDeck(game,map,kind,x,y,tx,ty,heading,traffic) is { } deck) return deck;
             if (!Fits(map,kind,tx,ty)) return null;
             return map.TurnClear(kind,x,y,x,y) ? map.TurnRoute(kind,x,y,tx,ty,traffic,game) : null;
         }

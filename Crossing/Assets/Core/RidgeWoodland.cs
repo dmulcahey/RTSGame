@@ -108,7 +108,7 @@ namespace Crossing
         private int SurveyWoods(out WoodShape[] shapes)
         {
             var sea=Coast;
-            var stands=new WoodShape[RidgeFeature.Limit];
+            var stands=new WoodShape[RidgeFeature.WoodLimit];
             var planted=new List<int>();
             var trees=new List<(int X,int Y,int Width,int Depth)>();
 
@@ -118,7 +118,7 @@ namespace Crossing
             {
                 if(!sea.Dry(x,y,w,d) || TidalBank(x,y,w,d) ||
                     CliffBank(x,y,RootPlate,RootPlate)) return 0;
-                if(y+d>=MainY-DrainageStart && Math.Abs(x-OriginX)<=ThirdHalf+w) return 0;
+                if(CrossesWake(x,y,x,y,w,d)) return 0;
                 var growth=ForestSample(sea,x,y);
                 if(growth.Canopy<=MinimumCanopy) return 0;
                 foreach(int id in planted)
@@ -133,8 +133,8 @@ namespace Crossing
             }
 
             // Each public feature starts in a sheltered pocket of actual
-            // woodland. Draw each bank independently across its full extent.
-            void Plant(int bank,int id)
+            // woodland. Each seed competes across the entire habitat.
+            void Plant(int id)
             {
                 int key=13000000+id*10000;
                 int best=0;
@@ -143,7 +143,7 @@ namespace Crossing
                 {
                     int k=key+sample*5;
                     int w=WildRange(k,4200,8300),d=WildRange(k+1,3500,7200);
-                    int x=OriginX+BankSign(bank)*WildRange(k+2,0,HabitatMargin-w);
+                    int x=OriginX+WildRange(k+2,w-HabitatMargin,HabitatMargin-w);
                     int y=WildRange(k+3,HabitatTop+d,Bottom-d);
                     int canopy=Habitat(x,y,w,d);
                     if(canopy==0) continue;
@@ -210,9 +210,9 @@ namespace Crossing
             }
 
             for(int index=0;index<CoverCount;index++)
-            for(int bank=0;bank<Banks;bank++) Plant(bank,bank*RidgeFeature.PerBank+index);
+            for(int bank=0;bank<Banks;bank++) Plant(bank*RidgeFeature.PerBank+index);
             for(int index=0;index<RidgeFeature.GroveSlots;index++)
-            for(int bank=0;bank<Banks;bank++) Plant(bank,RidgeFeature.Grove(bank,index));
+            for(int bank=0;bank<Banks;bank++) Plant(RidgeFeature.Grove(bank,index));
             shapes=stands;
             return RidgeFeature.GroveSlots;
         }
@@ -286,7 +286,7 @@ namespace Crossing
             int south=Grade(x,Math.Min(Bottom,y+span));
             int channel=Math.Max(Math.Min(east,west),Math.Min(north,south))-h;
             int step=Math.Max(Math.Abs(east-west),Math.Abs(south-north));
-            bool bank=TidalBank(x,y,span,span) || (!drainage && r<ThirdHalf+span) ||
+            bool bank=TidalBank(x,y,span,span) || CrossesWake(x,y,x,y,span,span) ||
                 shore && (coast.Wet(x-span,y) || coast.Wet(x+span,y) ||
                     coast.Wet(x,y-span) || coast.Wet(x,y+span));
             // Relief at two scales separates an open sun-facing ridge
@@ -508,8 +508,8 @@ namespace Crossing
                     {
                         if(RiverWet(x,y)) continue;
                     }
-                    else if(r<=ThirdHalf+foot) continue;
-                    else if(r<ReliefShoe)
+                    else if(CrossesWake(x,y,x,y,foot,foot)) continue;
+                    else if(SouthOutletHalf>0 && r<ReliefShoe)
                     {
                         var edge=RiverAt(x<OriginX ? -1 : 1,(MainY-y)*.001f);
                         if(r<=Math.Abs(edge.Dry)*1000+foot) continue;

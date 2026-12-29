@@ -496,20 +496,19 @@ namespace Crossing.Editor
             Check(faster,new FieldHud.HudTarget(RidgeWatch.Scale+1,1),false);
         }
 
-        // A third participant on bank zero and a swapped first seat.
+        // Use founding lots whose IDs differ from the controlling seats.
         // Stage disclosure transitions only. Exercise the real advice,
         // preview and revalidation paths with the same report.
         private static void OpeningResources()
         {
             var roster=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,1),
-                new RidgeParticipant(1,1,Side.FarShore,RidgeController.Human,0),
-                new RidgeParticipant(2,2,Side.Custodians,RidgeController.Human,0));
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human),
+                new RidgeParticipant(1,1,Side.FarShore,RidgeController.Human),
+                new RidgeParticipant(2,2,Side.Custodians,RidgeController.Human));
             var map=RidgeMap.Reference;
             foreach(int seat in new[]{0,2})
             {
-                int bank=seat==0 ? 1 : 0;
-                int pad=RidgeLayout.Candidate(bank,0),home=RidgeLayout.HomeNode(pad);
+                int pad=map.Homelands[seat==0 ? 1 : 0],home=RidgeLayout.HomeNode(pad);
                 var amounts=new int[map.SiteTotal];
                 var dates=new int[map.SiteTotal];
                 Array.Fill(amounts,-1);
@@ -565,7 +564,7 @@ namespace Crossing.Editor
                 for(int i=0;i<map.DrySites;i++)
                 {
                     var site=map.Site(i);
-                    if(site.Seat==bank && site.Type!=0 && !map.CoastNode(i) &&
+                    if(site.Type!=0 && !map.CoastNode(i) &&
                         !RidgeLayout.IsRare(site.Type) && map.Active(v.Config,i)) { next=i; break; }
                 }
                 Require(next>=0,"missing eligible inland seam");
@@ -582,7 +581,7 @@ namespace Crossing.Editor
                 Publish();
                 var order=Offer(crew,next);
                 Require(DuelDesk.OpeningAlloy(v)==next && order.Allowed && order.Action==Maneuver.Gather &&
-                    Offer(hq,next).Action==Maneuver.RallyNode,"known local fallback lost on a swapped bank");
+                    Offer(hq,next).Action==Maneuver.RallyNode,"known local fallback lost at assigned homeland");
                 amounts[next]=-1;
                 dates[next]=-1;
                 Publish();

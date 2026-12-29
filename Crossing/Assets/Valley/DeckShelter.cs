@@ -12,14 +12,21 @@ namespace Crossing
     {
         internal static readonly int BoundsId=Shader.PropertyToID("_DeckBounds");
         internal static readonly int RowsId=Shader.PropertyToID("_DeckRoofs");
-        internal const int Capacity=RidgeMap.MaxPassages*ValleyCollapse.Sections;
+        internal readonly int Capacity;
         private const int Columns=2;
-        private readonly Vector4[] packed=new Vector4[Columns*Capacity];
+        private readonly Vector4[] packed;
         private Texture2D? field;
         private int count,used;
         private bool dirty;
         private float top,right;
         internal int Count => count;
+
+        internal DeckShelter(int passages)
+        {
+            if((uint)passages>RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(passages));
+            Capacity=passages*ValleyCollapse.Sections;
+            packed=new Vector4[Columns*Capacity];
+        }
 
         internal void Begin()
         {
@@ -51,7 +58,7 @@ namespace Crossing
             right=Mathf.Max(right,Mathf.Abs(centre.x)+Mathf.Abs(axis.x)+3*halfWidth);
         }
 
-        internal void Gather(Transform[] sections,float extension=0)
+        internal void Gather(Transform[] sections,float extension=0,bool surveyed=false)
         {
             for(int i=0;i<sections.Length;)
             {
@@ -66,12 +73,12 @@ namespace Crossing
                       rotation.Equals(sections[i].rotation) && scale.Equals(sections[i].lossyScale)) i++;
                 var centre=(first.position+sections[i-1].position)*.5f;
                 float halfLength=(i-start)*ValleyCollapse.HalfSteel/ValleyCollapse.Sections;
-                // The upstream approaches are permanently seated, even
+                // The surveyed approaches are permanently seated, even
                 // after a centre break. Join each one to its own outer bay.
                 float west=start==0 ? extension : 0, east=i==sections.Length ? extension : 0;
                 var along=first.right*scale.x;
                 centre+=along*((east-west)*.5f);
-                float halfWidth=extension>0 ? ValleyWorks.TidalLane : ValleyWorks.PanelWidth*.5f;
+                float halfWidth=surveyed ? ValleyWorks.TidalLane : ValleyWorks.PanelWidth*.5f;
                 Add(centre,along*(halfLength+(east+west)*.5f),halfWidth*scale.z);
             }
         }

@@ -9,17 +9,16 @@ namespace Crossing
     {
         // Stage the builder at a real work face. The chosen paid depot
         // may not consume the endpoint of the lane we are trying to test.
-        private static RidgeSite ReceivingYard(Duel d,int seat,int builder,int y,int near,int? lane=null)
+        private static RidgeSite ReceivingYard(Duel d,int seat,int builder,int y,int near,int sign,int? lane=null)
         {
             var view=d.View(seat);
             var m=view.Layout;
-            int sign=view.BankOf(seat)==0 ? -1 : 1;
-            for(int depth=Bank*2;depth<=Bank*4;depth+=RidgeMap.ReliefPitch)
+            for(int depth=RidgeMap.ReliefPitch;depth<=30_000;depth+=RidgeMap.ReliefPitch)
             foreach(int i in new[]{0,-1,1,-2,2,-3,3,-4,4,-5,5,-6,6})
             {
-                int ux=OriginX+sign*depth, uy=y+i*RidgeMap.ReliefPitch;
+                int ux=near+sign*depth, uy=y+i*RidgeMap.ReliefPitch;
                 var site=RidgeSiting.Site(m,0,seat,Hull.Depot,ux,uy);
-                if(!m.Fits(site) || depth<=Math.Abs(near-OriginX)+site.HalfX+Clearance) continue;
+                if(!m.Fits(site) || depth<=site.HalfX+Clearance) continue;
                 bool FaceClear((int X,int Y) stand)
                 {
                     if(lane is not int slot) return true;
@@ -29,7 +28,7 @@ namespace Crossing
                         int gap=m.Scale.Gap(Hull.Worker,Hull.Worker);
                         if(Math.Abs(point.X-stand.X)+Math.Abs(point.Y-stand.Y)>=gap &&
                             RidgeConvoy.Fits(m,Hull.Worker,point.X,point.Y) &&
-                            RidgeConvoy.Clear(m,Hull.Worker,OriginX+sign*Math.Abs(near-OriginX),point.Y,
+                            RidgeConvoy.Clear(m,Hull.Worker,near,point.Y,
                                 point.X,point.Y)) return true;
                     }
                     return false;
@@ -38,12 +37,12 @@ namespace Crossing
                 {
                     if(!d.OpenForStage(builder,stand.X,stand.Y) || !FaceClear(stand) ||
                         Math.Abs(stand.Y-y)<m.Scale.Gap(Hull.Worker,Hull.Patrol) &&
-                        Math.Abs(stand.X-OriginX)<=Math.Abs(near-OriginX)) continue;
+                        sign*(stand.X-near)<=0) continue;
                     d.StageReach(builder,stand);
                     if(RidgeSiting.Probe(d.View(seat),builder,Hull.Depot,ux,uy)=="") return site;
                 }
             }
-            throw new InvalidOperationException($"No receiving yard on {m.Code} bank {seat}");
+            throw new InvalidOperationException($"No receiving yard on {m.Code} near ({near},{y}) for seat {seat}");
         }
 
         // #280. Stage one inbound load and the people at the two landings.
@@ -56,61 +55,83 @@ namespace Crossing
         // Optional capture stops expose only a pair of decoded player reports.
         internal static void ConvoyDecision(int seat, Action<string, DuelView, DuelView>? capture)
         {
-            var survey = RidgeMap.Generate(615, true);
-            var cfg = Preset((GridField("startAlloy"), 500));
-            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, false, survey);
+            var cfg=Preset((GridField("startAlloy"),500));
+            const int load=7;
+            int rival=1-seat;
+            // The two approaches are a comparison of directions. Neither the
+            // permit nor its receiving end belongs to a particular player.
+            var survey=PassageBoard(m=>m.PublicCount>0 && FieldSlot(m,i=>
+                m.SpanNearY(i)==m.SpanFarY(i))>=0,"public and private convoy approaches",true,615);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey);
             var initial=d.View(seat);
             var m=initial.Layout;
-            const int link = 2, load = 7;
-            int rival = 1-seat, sign = seat == 0 ? -1 : 1;
-            // An off-centre footing in the working reach. The upstream
-            // crossing can be on a different course altogether.
-            (int Y,int Far,int Near,int Ambush,int ScoutX) Footing()
+            var origin=Own(d,seat,Hull.Base);
+            // Use the real public deck for the defending patrol. A parallel
+            // buildable reach must leave an independently clear reconnaissance
+            // lane and a covered return across the new footing.
+            (int Slot,int Y,int Sign,int Far,int Near,int Ambush,int ScoutX,int Main,int Approach,int Along) Footing()
             {
                 int pitch=RidgeMap.ReliefPitch/4;
-                var band=m.BridgeBand(link);
-                int start=m.SpanY(link)+237;
-                for(int j=0;j<=(band.Max-band.Min)/pitch+2;j++)
+                for(int slot=m.PublicCount;slot<m.SpanCount;slot++)
                 {
-                    int at=start+(j%2==0 ? -j/2 : (j+1)/2)*pitch;
-                    if(at==m.SpanY(link) || !m.CanBridge(link,at)) continue;
-                    var deck=m.WithGround(m.OpenMask|(1<<link),link,at,m.ClearedMask);
-                    for(int depth=Bank+2*Clearance;depth<=Bank*2;depth+=pitch)
+                    int end=RidgeBridgePermit.EndOf(m,slot,origin.X,origin.Y);
+                    int sign=end==0 ? -1 : 1;
+                    int entry=m.BridgeAnchor(slot,1-end).X,exit=m.BridgeAnchor(slot,end).X;
+                    var band=m.BridgeBand(slot);
+                    int start=m.SpanY(slot)+237;
+                    for(int j=0;j<=(band.Max-band.Min)/pitch*2+4;j++)
                     {
-                        int a=OriginX-sign*depth, b=OriginX+sign*20000;
-                        if(!deck.Clear(a,at,b,at) || !RidgeConvoy.Clear(m,Hull.Worker,a,at,a,m.MainY) ||
-                            !RidgeConvoy.Fits(m,Hull.Patrol,a-sign*2800,at) ||
-                            !RidgeConvoy.Clear(deck,Hull.Worker,a,at,b,at) ||
-                            !RidgeConvoy.Clear(deck,Hull.Patrol,a-sign*2800,at,b,at)) continue;
-                        foreach(int offset in new[]{-6000,2800,6000})
+                        int at=start+(j%2==0 ? -j/2 : (j+1)/2)*pitch;
+                        if(at==m.SpanY(slot) || !m.CanBridge(slot,at)) continue;
+                        var deck=m.WithGround(m.OpenMask|(1<<slot),slot,at,m.ClearedMask);
+                        foreach(int main in Enumerable.Range(0,m.PublicCount).Where(m.Open)
+                            .OrderBy(i=>Math.Abs((long)m.SpanY(i)-at)))
                         {
-                            int lookout=a+sign*offset;
-                            int entry=m.MainY-4800;
-                            if(!RidgeConvoy.Clear(m,Hull.Scout,lookout,at,lookout,entry)) continue;
-                            var forward=new RidgeVision.Source(0,lookout,entry,
-                                RidgeAdvance.Observe(cfg,0,initial.Own,Hull.Scout,0,false));
-                            for(int h=m.MainY+cfg.Sight(Hull.Patrol);h-at>cfg.Sight(Hull.Scout);h-=pitch)
-                                if(m.FireLine(a,h,a,m.MainY) && forward.Covers(initial,a,h) &&
-                                    RidgeConvoy.Clear(m,Hull.Patrol,a,h,a,m.MainY-6300))
-                                    return (at,a,b,h,lookout);
+                            int approach=m.SpanY(main),along=Math.Sign(approach-at);
+                            if(along==0 || m.CanBridge(slot,approach) ||
+                                Math.Abs(approach-at)>40*cfg.Speed(Hull.Worker,initial.Own)) continue;
+                            for(int depth=2*Clearance;depth<=12_500;depth+=pitch)
+                            {
+                                int a=entry-sign*depth,b=exit+sign*7500;
+                                if(!deck.Clear(a,at,b,at) || !RidgeConvoy.Clear(m,Hull.Worker,a,at,a,approach) ||
+                                    !RidgeConvoy.Fits(m,Hull.Patrol,a-sign*2800,at) ||
+                                    !RidgeConvoy.Clear(deck,Hull.Worker,a,at,b,at) ||
+                                    !RidgeConvoy.Clear(deck,Hull.Patrol,a-sign*2800,at,b,at)) continue;
+                                foreach(int offset in new[]{-6000,2800,6000})
+                                {
+                                    int lookout=a+sign*offset;
+                                    int recon=approach-along*4800;
+                                    if(!RidgeConvoy.Clear(m,Hull.Scout,lookout,at,lookout,recon)) continue;
+                                    var forward=new RidgeVision.Source(0,lookout,recon,
+                                        RidgeAdvance.Observe(cfg,0,initial.Own,Hull.Scout,0,false));
+                                    for(int h=approach+along*cfg.Sight(Hull.Patrol);
+                                        along*(h-at)>cfg.Sight(Hull.Scout);h-=along*pitch)
+                                        if(m.FireLine(a,h,a,approach) && forward.Covers(initial,a,h) &&
+                                            RidgeConvoy.Clear(m,Hull.Patrol,a,h,a,approach-along*6300))
+                                            return (slot,at,sign,a,b,h,lookout,main,approach,along);
+                                }
+                            }
                         }
                     }
                 }
-                throw new InvalidOperationException($"No convoy crossing and scout approach on {m.Code}, bank {seat}");
+                throw new InvalidOperationException($"No convoy crossing and scout approach on {m.Code}, seat {seat}");
             }
-            var (y,far,near,ambush,scoutX)=Footing();
-            Require(m.CanBridge(link,y) && !m.CanBridge(link,m.MainY),
-                $"Invalid field footing or overlapping main deck on {m.Code}");
+            var (link,y,sign,far,near,ambush,scoutX,main,approach,along)=Footing();
+            int axis=m.SpanX(link),left=m.Spans[link].X,right=m.Spans[link].TX;
+            int end=sign<0 ? 0 : 1;
+            Require(m.CanBridge(link,y) && !m.CanBridge(link,approach) && m.Open(main),
+                $"Invalid field footing or public approach on {m.Code}");
             // A fixed pad can be entirely surrounded by timber. Use the
             // actual placement command at an accessible service face.
             int builder=Own(d,seat,Hull.Worker).Id;
-            var yard=ReceivingYard(d,seat,builder,y,near);
+            var yard=ReceivingYard(d,seat,builder,y,near,sign);
             int Stage(int team,Hull role,int x,int at,bool load=false)
             {
                 Require(d.OpenProjectStand(role,x,at),$"No {role} stand {(x,at)}");
                 return d.SpanFixture(team,role,link,x-m.SpanX(link),at-m.SpanY(link),load);
             }
-            int engineer=Stage(seat,Hull.Worker,RidgeBridgePermit.StandX(m,link,seat,Hull.Worker),y);
+            var face=RidgeBridgePermit.BridgeFace(m,link,end,y,y,Hull.Worker,0);
+            int engineer=Stage(seat,Hull.Worker,face.X,face.Y);
             int worker=Stage(seat,Hull.Worker,far,y,true);
             int guard=Stage(seat,Hull.Patrol,far-sign*2800,y);
             int scout=Stage(seat,Hull.Scout,scoutX,y);
@@ -127,7 +148,7 @@ namespace Crossing
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Order(d,seat,Maneuver.PlaceDepot,builder,yard.X,yard.Y);
             var unseen = SeatPacket(d.View(rival));
-            Order(d,seat,Maneuver.SiteBridge,engineer,link,y);
+            Require(d.Apply(seat,RidgeBridgePermit.Place(m,engineer,link,y,y)),"Exact field installation rejected");
             var quote = ShelterPacket(d,seat).Passages[link];
             Require(quote.Builder==engineer && quote.Total==duration && quote.Y==y &&
                 d.View(seat).Stock==balance && unseen.SequenceEqual(SeatPacket(d.View(rival))),
@@ -187,9 +208,9 @@ namespace Crossing
                         throw new InvalidOperationException($"Convoy {seat} {leg} t={d.Tick} gap={gap} {prev} -> {s}");
                     void Deck(int x,int yy,ref int tick)
                     {
-                        if (Math.Abs(x-OriginX)>RidgeMap.ThirdHalf) return;
-                        Require(Math.Abs(yy-y)<=LaneHalfWidth,"Convoy used the wrong bridge");
-                        if (tick<0 && (x-OriginX)*sign>=0) tick=d.Tick;
+                        if(x<left || x>right) return;
+                        Require(Math.Abs(yy-y)<=open.Layout.LaneClearance(link),"Convoy used the wrong bridge");
+                        if(tick<0 && (x-axis)*sign>=0) tick=d.Tick;
                     }
                     Deck(s.X,s.Y,ref crossed);
                     Deck(s.GX,s.GY,ref followed);
@@ -197,21 +218,21 @@ namespace Crossing
                 }
             }
             // The scout's longer sight warns the convoy on its run to Main.
-            March(d,seat,worker,(far,m.MainY));
-            March(d,seat,scout,(scoutX,m.MainY-4800));
+            March(d,seat,worker,(far,approach));
+            March(d,seat,scout,(scoutX,approach-along*4800));
             Travel("recon",()=>Knows(seat,gun));
             var spotted = ShelterPacket(d,seat);
             var foe = spotted.Units.Single(c=>c.Id==gun);
             var withoutScout = d.View(seat);
             withoutScout.Units = withoutScout.Units.Where(c=>c.Id!=scout).ToArray();
-            Require(foe.Seat==rival && foe.Kind==Hull.Patrol && prev.Y>y && prev.Y<m.MainY &&
+            Require(foe.Seat==rival && foe.Kind==Hull.Patrol && along*(prev.Y-y)>0 && along*(approach-prev.Y)>0 &&
                 !Knows(rival,worker) && RidgeVision.Current(spotted,foe.X,foe.Y) &&
                 !RidgeVision.Current(withoutScout,foe.X,foe.Y),$"Scout did not reveal the initial danger on {m.Code} at {(far,y)}, watch {ambush}, scout={Actor(d,seat,scout).Y}, worker={prev.Y}, seen={Knows(rival,worker)}, private={RidgeVision.Current(withoutScout,foe.X,foe.Y)}");
             Mark("spotted");
             Order(d,seat,Maneuver.Stop,worker);
             int halt = prev.Y;
-            March(d,rival,gun,(far,m.MainY-6300));
-            Travel("approach",()=>At(Actor(d,rival,gun),(far,m.MainY-6300)));
+            March(d,rival,gun,(far,approach-along*6300));
+            Travel("approach",()=>At(Actor(d,rival,gun),(far,approach-along*6300)));
             var seen = ShelterPacket(d,rival);
             var target = seen.Units.Single(c=>c.Id==worker);
             Require(seen.Passages[link].Seen && seen.Passages[link].Y==y && target.Cargo==0 &&
@@ -235,10 +256,10 @@ namespace Crossing
                 RidgeStanding.Support(fight,fight.Units.Single(c=>c.Id==guard)).Status.Contains("enemy"),
                 "Expected an interrupted haul and local counterfire");
             Mark("under-fire");
-            March(d,rival,gun,(OriginX,m.MainY));
-            Travel("guard Main",()=>At(Actor(d,rival,gun),(OriginX,m.MainY)) && prev.Status==Standby.Ready);
+            March(d,rival,gun,(m.SpanX(main),approach));
+            Travel("guard Main",()=>At(Actor(d,rival,gun),(m.SpanX(main),approach)) && prev.Status==Standby.Ready);
             Require(prev.Y==halt && Knows(seat,gun),"Main must be visibly defended at redirect");
-            int mouth = OriginX-sign*Bank;
+            int mouth=m.BridgeAnchor(link,1-end).X-sign*m.Scale.Wall(Hull.Worker);
             March(d,seat,worker,(mouth,y));
             Mark("redirect");
             Travel("turn",()=>prev.X==mouth && prev.Y==y);
@@ -246,7 +267,7 @@ namespace Crossing
             Travel("deck",()=>crossed>0);
             Mark("deck");
             Travel("landing",()=>prev.X==near && prev.Y==y);
-            Require(followed>0 && sign*(prev.GX-OriginX)>Bank && prev.Status==Standby.Ready,
+            Require(followed>0 && sign*(prev.GX-m.BridgeAnchor(link,end).X)>0 && prev.Status==Standby.Ready,
                 "Escort failed to land");
             var landing = ShelterPacket(d,seat);
             Require(landing.Delivered==0,"Credit before reaching the depot");
@@ -267,7 +288,7 @@ namespace Crossing
             Travel("settle",()=>d.Tick==finish);
             Require(prev.Status==Standby.Ready && d.View(seat).Delivered==total &&
                 d.View(rival).Stock==cfg.StartAlloy && d.View(rival).Delivered==0,"Duplicated or rival payment");
-            Console.WriteLine($"PASS convoy bank={seat} y={y} quote={price}/{duration} scout={spotted.Tick} hit={fight.Tick} worker={worker}@{crossed} guard={guard}@{followed} peak={peak} depot={yard.X}/{yard.Y}@{receipt.Tick} cargo={load} rack={extra} stock={balance}->{receipt.Stock}");
+            Console.WriteLine($"PASS convoy seat={seat} slot={link} approach={main} y={y} quote={price}/{duration} scout={spotted.Tick} hit={fight.Tick} worker={worker}@{crossed} guard={guard}@{followed} peak={peak} depot={yard.X}/{yard.Y}@{receipt.Tick} cargo={load} rack={extra} stock={balance}->{receipt.Stock}");
         }
     }
 }

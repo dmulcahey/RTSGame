@@ -35,7 +35,7 @@ namespace Crossing
 
         // Both the authority and the decoder derive support collision from
         // the same reports in owner order. A structure keeps its actor's
-        // owner even when several participants share a faction or a bank.
+        // owner even when several participants share a faction.
         public static RidgeSite[] Equipment(DuelView v)
         {
             List<RidgeSite>? result=null;
@@ -44,7 +44,7 @@ namespace Crossing
                 var report=v.WorksFor(owner);
                 if(report.Phase==SitePhase.None) continue;
                 result??=new List<RidgeSite>();
-                AddEquipment(result,v.Layout,owner,v.FactionOf(owner),report);
+                AddEquipment(result,v.Layout,owner,v.FactionOf(owner),report,v.HomeFor(owner));
             }
             return result?.ToArray() ?? Array.Empty<RidgeSite>();
         }
@@ -54,13 +54,21 @@ namespace Crossing
         internal const int EquipmentPerSeat=3;
 
         internal static void AddEquipment(List<RidgeSite> result,RidgeMap map,int owner,Side faction,
-            CampusReport report)
+            CampusReport report,int knownHome)
         {
             result.Add(report.Footprint(owner,faction));
             if(faction!=Side.Custodians) return;
-            bool canCancel=report.Independent && !report.Committed && report.Phase==SitePhase.Seating;
-            if(canCancel) result.Add(CampusReport.Landed(owner,map));
-            if(!report.Independent || canCancel) result.Add(CampusReport.Service(owner,map));
+            if(report.HasWing(faction))
+            {
+                // Seeing the attached hall identifies its public service wing.
+                result.Add(report.Service(owner,map));
+                return;
+            }
+            // A detached plant reveals nothing about the owner's start.
+            // Reserve the return footprint only on a map that knows it.
+            if(knownHome<0 || report.Committed || report.Phase!=SitePhase.Seating) return;
+            result.Add(CampusReport.Landed(owner,map,knownHome));
+            result.Add(CampusReport.ServiceForHome(owner,map,knownHome));
         }
 
         private static Contact? Worker(RuleQuery v,int id) =>
@@ -94,8 +102,14 @@ namespace Crossing
             var crew=Worker(v,worker);
             if(crew==null) return "Select a worker.";
             code=RidgeReason.Capacity;
-            int sites=Math.Min(v.Config.SiteLimit,v.Layout.Scale.Profile.Sites);
-            if(RidgeCapacity.SiteCount(v,worker)>=sites)
+            var profile=v.Layout.Scale.Profile;
+            int sites=Math.Min(v.Config.SiteLimit,profile.Sites);
+            int used=RidgeCapacity.SiteCount(v,worker);
+            // Keep the indexed site-only path while even a full physical
+            // army could fit. Near the joint limit count actual paid crews.
+            if(used>=RidgeCapacity.CombinedPerSeat(v.SeatCount,profile)-RidgeCapacity.MobilePerSeat(v.SeatCount,profile,0))
+                sites=v.Recruitment.SiteLimit;
+            if(used>=sites)
                 return $"Site capacity {sites} reached.";
             if(Count(v,kind,worker)>=cap) return $"Building limit {cap} reached.";
             code=RidgeReason.Budget;
@@ -177,7 +191,7 @@ namespace Crossing
             for(int i=0;i<map.Structures.Length;i++)
             {
                 var site=map.Structures[i];
-                if(site.Seat==v.Seat || !lot.Overlaps(site) || v.Contact(site.Id)?.Health>0)
+                if(!Uncertain(v,lot,site))
                 {
                     retained?.Add(site);
                     continue;
@@ -189,6 +203,19 @@ namespace Crossing
             return retained==null ? map : map.WithSites(retained.ToArray(),map.Supports);
         }
 
+        private static bool Uncertain(RuleQuery v,RidgeSite lot,RidgeSite prior) =>
+            prior.Seat!=v.Seat && lot.Overlaps(prior) && !(v.Contact(prior.Id)?.Health>0);
+
+        // A remembered footprint can cover every working face. Approach
+        // its known perimeter first, without planning through the building.
+        internal static IEnumerable<(int X,int Y)> InspectionFaces(RuleQuery v,RidgeMap chart,RidgeSite lot)
+        {
+            if(!v.Config.Fog || lot.Id!=0) yield break;
+            foreach(var prior in chart.Structures)
+                if(Uncertain(v,lot,prior))
+                    foreach(var p in WorkFaces(chart,prior)) yield return p;
+        }
+
         // Fit is common to the group. A reservation can be released only
         // by its own worker. Access is a separate dispatch decision.
         private static string CheckPosition(RuleQuery v,Contact crew,Hull kind,int x,int y,
@@ -197,7 +224,7 @@ namespace Crossing
             sharedBlock=true;
             if(!DirectiveCodec.Bearing(heading) || !v.Layout.Contains(x,y))
                 return "Position or heading outside this map.";
-            var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading,v.BankOf(v.Seat));
+            var site=checkedSite ?? Site(v.Layout,0,v.Seat,kind,x,y,heading);
             sharedBlock=!checkedSite.HasValue && !ForPlacement(v,site).Fits(site);
             if(sharedBlock) return kind==Hull.Dock ?
                 "The dock needs a supported shore and deep water." :
@@ -217,7 +244,7 @@ namespace Crossing
             foreach(var c in view.Units)
                 if(c.Seat==view.Seat && c.Placement && c.FoundationId==0)
                     (sites??=new()).Add(Site(view.Layout,0,c.Seat,c.PlannedKind,
-                        c.PlannedX,c.PlannedY,c.PlannedHeading,view.BankOf(c.Seat)));
+                        c.PlannedX,c.PlannedY,c.PlannedHeading));
             return sites;
         }
 
@@ -234,7 +261,7 @@ namespace Crossing
             foreach(var c in v.Construction)
             {
                 if(c.Seat!=v.Seat || c.Id==exceptWorker || !c.Placement || c.FoundationId!=0) continue;
-                var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading,v.BankOf(v.Seat));
+                var other=Site(v.Layout,0,v.Seat,c.PlannedKind,c.PlannedX,c.PlannedY,c.PlannedHeading);
                 if(site.Overlaps(other)) return true;
             }
             return false;
@@ -275,7 +302,7 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,u.MapX,u.MapY,u.Heading,BankOf(u.Seat));
+        private RidgeSite SiteOf(Unit u) => RidgeSiting.Site(layout,u.Id,u.Seat,u.Kind,u.MapX,u.MapY,u.Heading);
 
         private bool SiteVisible(int seat,RidgeSite site,MapSight sight) => BodyVisible(seat,site,sight);
 
@@ -298,7 +325,9 @@ namespace Crossing
                     report=ReportWorks(observer,owner,sight);
                     if(report.Phase==SitePhase.None) continue;
                 }
-                RidgeSiting.AddEquipment(supportBuffer,map,owner,sides[owner],report);
+                int knownHome=observer<0 || observer==owner || !Config.Fog ? homePads[owner] :
+                    Participants.Paired ? discovered[observer] : -1;
+                RidgeSiting.AddEquipment(supportBuffer,map,owner,sides[owner],report,knownHome);
             }
             return map.WithObservedSites(siteBuffer,supportBuffer);
         }
@@ -318,7 +347,6 @@ namespace Crossing
                 {
                     var previous=physical.Structures[i];
                     if(previous.Id==u.Id && previous.Seat==u.Seat && previous.Kind==u.Kind &&
-                        previous.Bank==BankOf(u.Seat) &&
                         previous.X==u.MapX && previous.Y==u.MapY &&
                         previous.Heading==u.Heading && previous.Scale==Scale)
                     {
@@ -342,7 +370,7 @@ namespace Crossing
             void Observe(int seat)
             {
                 var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
-                var known=TravelFor(seat);
+                var known=HostRoute(seat);
                 siteBuffer.Clear();
                 foreach(var site in CurrentPassages.Structures)
                 {
@@ -378,7 +406,7 @@ namespace Crossing
                 }
                 var next=WithObservedSites(known,seat,sight);
                 reports[seat]=next;
-                if(next!=known && BothReady && Tick>0) ReplanSites(seat,known,next);
+                if(next!=known && BothReady && Tick>0) ReplanSites(seat,known,TravelFor(seat));
             }
         }
 
@@ -462,7 +490,7 @@ namespace Crossing
             {
                 var kind=RidgeSiting.Kind(order.Action);
                 if(RidgeSiting.Probe(view,worker.Id,kind,order.X,order.Y,order.Heading,out decision.Reason).Length!=0) return false;
-                site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y,order.Heading,BankOf(worker.Seat));
+                site=RidgeSiting.Site(view.Layout,0,worker.Seat,kind,order.X,order.Y,order.Heading);
             }
             bool routed=RouteBuilder(worker,site);
             ReleaseTask(worker);
@@ -527,7 +555,7 @@ namespace Crossing
             return false;
         }
 
-        private bool RouteBuilder(Unit worker,RidgeSite site)
+        private bool RouteBuilder(Unit worker,RidgeSite site,bool inspect=true)
         {
             var map=PassagePlan(worker,worker.X,worker.Y);
             var faces=new List<(int X,int Y,double D)>(RidgeSite.Faces);
@@ -536,15 +564,56 @@ namespace Crossing
             var grid=PositionCandidates();
             Span<uint> rows=stackalloc uint[grid?.Words??0];
             int radius=FaceRadius(worker.Kind,grid);
-            foreach(var p in ConstructionFaces(map,site))
+            for(int pass=0;pass<2;pass++)
             {
-                if(!OccupiedFace(worker,p.X,p.Y,grid,rows,radius))
-                    faces.Add((p.X,p.Y,Distance2(worker,p.X,p.Y)));
+                if(pass==1 && (!inspect || !Config.Fog || site.Id!=0)) break;
+                var stands=pass==0 ? ConstructionFaces(map,site) :
+                    RidgeSiting.InspectionFaces(new RuleQuery(this,worker.Seat),map,site);
+                faces.Clear();
+                foreach(var p in stands)
+                    if(!OccupiedFace(worker,p.X,p.Y,grid,rows,radius))
+                        faces.Add((p.X,p.Y,Distance2(worker,p.X,p.Y)));
+                faces.Sort((a,b)=>a.D!=b.D?a.D.CompareTo(b.D):a.X!=b.X?a.X.CompareTo(b.X):a.Y.CompareTo(b.Y));
+                foreach(var p in faces)
+                    if(RidgeRoute(worker,p.X,p.Y)) return true;
             }
-            faces.Sort((a,b)=>a.D!=b.D?a.D.CompareTo(b.D):a.X!=b.X?a.X.CompareTo(b.X):a.Y.CompareTo(b.Y));
-            foreach(var p in faces)
-                if(RidgeRoute(worker,p.X,p.Y)) return true;
             return false;
+        }
+
+        // A survey stop does not authorize construction at a distance.
+        // Reacquire a legal work face using only this seat's new report.
+        // The physical commit check still runs at that actual face.
+        private bool ContinueInspection(Unit worker)
+        {
+            if(!Config.Fog || worker.Foundation>=0) return false;
+            var map=PassagePlan(worker,worker.X,worker.Y);
+            var lot=RidgeSiting.Site(map,0,worker.Seat,worker.PlannedKind,worker.PlannedX,
+                worker.PlannedY,worker.PlannedHeading);
+            foreach(var p in ConstructionFaces(map,lot))
+                if(p.X==worker.TargetX && p.Y==worker.TargetY) return false;
+            if(!RouteBuilder(worker,lot,inspect:false)) HoldRoute(worker);
+            return true;
+        }
+
+        // A physical refusal on a long apron need not be explained by
+        // anything visible from its end. Inspect from the service stand
+        // using only the crew's report. Never turn or replace a paid lot.
+        private bool InspectDockApron(Unit worker)
+        {
+            if(!Config.Fog || worker.PlannedKind!=Hull.Dock) return false;
+            var view=new RuleQuery(this,worker.Seat);
+            var map=view.Layout;
+            var site=RidgeSiting.Site(map,0,worker.Seat,Hull.Dock,worker.PlannedX,
+                worker.PlannedY,worker.PlannedHeading);
+            if(!RidgeSiting.TryShore(map,site,out var pier)) return false;
+            var p=pier.Service;
+            if((worker.TargetX,worker.TargetY)==p || !RidgeSiting.ForPlacement(view,site).Fits(site) ||
+                RidgeSiting.InUse(view,site,worker.Id) || !ConstructionFaces(map,site).Contains(p) ||
+                !RidgeConvoy.Clear(map,Hull.Worker,worker.X,worker.Y,p.X,p.Y)) return false;
+            var grid=PositionCandidates();
+            Span<uint> rows=stackalloc uint[grid?.Words??0];
+            return !OccupiedFace(worker,p.X,p.Y,grid,rows,FaceRadius(worker.Kind,grid)) &&
+                RidgeRoute(worker,p.X,p.Y);
         }
 
         private void RetryBuilding(Unit worker)
@@ -553,7 +622,11 @@ namespace Crossing
             // The original escrow, coordinates and quote stay on the worker.
             if((Tick+worker.Id)%Rate!=0) return;
             var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,
-                worker.PlannedY,worker.PlannedHeading,BankOf(worker.Seat));
+                worker.PlannedY,worker.PlannedHeading);
+            // A newly observed permanent obstruction cannot be solved by
+            // assigning the same stand again. Resume when the report clears.
+            if(worker.Foundation<0 && worker.PlannedKind==Hull.Dock &&
+                !RidgeSiting.ForPlacement(new RuleQuery(this,worker.Seat),site).Fits(site)) return;
             if(!RouteBuilder(worker,site)) return;
             worker.RouteHeld=false;
             worker.Standby=Standby.Ready;
@@ -592,7 +665,7 @@ namespace Crossing
 
         private bool CanCommitSite(Unit worker)
         {
-            var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,worker.PlannedHeading,BankOf(worker.Seat));
+            var site=RidgeSiting.Site(layout,0,worker.Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,worker.PlannedHeading);
             if(!CurrentPassages.Fits(site) || MeetsActiveBridge(site) || PadReserved(site)) return false;
             var grid=site.Kind==Hull.Dock ? null : PositionCandidates();
             Span<uint> rows=stackalloc uint[grid?.Words??0];

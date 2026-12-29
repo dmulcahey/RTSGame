@@ -169,9 +169,21 @@ namespace Crossing
         {
             foreach(ref readonly var deck in map.Survey.TidalSpans)
             {
-                int dx=x-Mathf.Clamp(x,deck.Left,deck.Right);
-                int dz=Mathf.Clamp(y,deck.Top,deck.Bottom)-y;
-                if(Mathf.Abs(dx)>=radius || Mathf.Abs(dz)>=radius) continue;
+                int margin=radius+deck.HalfWidth;
+                if(x<Mathf.Min(deck.X,deck.TX)-margin || x>Mathf.Max(deck.X,deck.TX)+margin ||
+                    y<Mathf.Min(deck.Y,deck.TY)-margin || y>Mathf.Max(deck.Y,deck.TY)+margin)continue;
+                // Measure from the nearest point on the oriented deck.
+                // A diagonal's axis-aligned envelope also contains open sky.
+                float vx=deck.TX-deck.X,vz=deck.Y-deck.TY;
+                float length=Mathf.Sqrt(vx*vx+vz*vz);
+                if(length<=0)continue;
+                vx/=length;
+                vz/=length;
+                float rx=x-deck.X,rz=deck.Y-y;
+                float along=rx*vx+rz*vz,lateral=rz*vx-rx*vz;
+                along-=Mathf.Clamp(along,0,length);
+                lateral-=Mathf.Clamp(lateral,-deck.HalfWidth,deck.HalfWidth);
+                float dx=along*vx-lateral*vz,dz=along*vz+lateral*vx;
                 float distance=Mathf.Sqrt(dx*dx+dz*dz);
                 if(distance<=0 || distance>=radius) continue;
                 float projection=(axis.x*dx+axis.z*dz)/distance;
@@ -847,10 +859,16 @@ namespace Crossing
                 float veteran=Ramp(1.69f,3.55f,reach);
                 float tear=Ramp(.26f,.84f,.47f*lipLoss+.39f*margin+.37f*breakage+
                     .21f*flush-.31f*interior);
+                // Scoured banks put the roots of the oldest standing trees
+                // on display. Spend an existing low-plant slot on a fitted
+                // root plate before placing the loose wood and fern fans.
+                bool oldBank=seed==standard && erosion>.19f && veteran>.23f &&
+                    (margin>.31f || sun>.41f || toe>.26f);
                 var ray=Vector2.zero;
-                if (shoots>=3 && (rim>.58f || RootDraw(seed,179)<tear*(.13f+.62f*veteran)))
+                if (shoots>=3 && (oldBank || rim>.58f || RootDraw(seed,179)<tear*(.13f+.62f*veteran)))
                 {
                     var face=opening+down*1.42f+(trail ? centre.normalized*.48f : outwards*.23f);
+                    if(oldBank) face=Vector2.Lerp(face,down.normalized,.58f);
                     ray=Buttress(map,plants,x,y,face,reach,seed,mat);
                 }
                 bool rootArm=ray!=Vector2.zero;
@@ -954,6 +972,9 @@ namespace Crossing
                         // low tongue beyond the plate on a longer shelf.
                         float alongRoot=.63f+.45f*t;
                         var skirt=new Vector2(-ray.y,ray.x);
+                        // Colonise the shaded joint. Leave the sunward arm
+                        // and enough bare earth to read the broken fork.
+                        if(Vector2.Dot(skirt,opening+down)>0) skirt=-skirt;
                         delta=ray*alongRoot+skirt*(.39f+.16f*core+.11f*bend);
                         if (trail && shoots>1 && i==shoots-1)
                             delta=centre+along*(bend*.38f*span);
@@ -1266,6 +1287,23 @@ namespace Crossing
             return -bed*Ramp(1440,2290,radius)*(1-Ramp(2950,3970,radius));
         }
 
+        // Use the existing competition neighbourhood to break a continuous
+        // row of similar trees into one high standard and a second storey.
+        // A sunlit lip carries low pioneers. Hold the breadth of the lower
+        // branches in densely shaded ground where the crowns interlock.
+        // A solitary root has no rank and keeps its open-grown silhouette.
+        internal static (float Leader,float Under,float Window) ShelterTier(
+            bool grouped,bool strongest,float relative,float density,float sun,
+            float shelter,float exposure,float pressure)
+        {
+            if(!grouped) return default;
+            float release=Ramp(.24f,.79f,.75f*sun+.47f*(1-density)+.25f*exposure-.28f*shelter);
+            if(strongest) return (.58f+.42f*shelter,0,0);
+            float suppressed=1-Ramp(.45f,1,relative);
+            float under=Mathf.Max(suppressed,.49f+.31f*pressure+.20f*release);
+            return (0,under,release*under);
+        }
+
         // Dominant crowns reach over smaller neighbours in fertile pockets.
         // A light well leaves a bank of short successors and occasional old
         // trees with lateral arms. Preserve every surveyed root, including
@@ -1367,6 +1405,15 @@ namespace Crossing
             // strongest stem leads its shelf. Beneath it, a shared
             // windward sweep breaks into lower groups towards the fern bed.
             bool grouped=companion!=Vector2.zero;
+            var tier=ShelterTier(grouped,standard==seed,relative,density,sun,lee,exposure,pressure);
+            // The local champion on a stony lip breaks up the green roof.
+            // In the lee, a second generation of low spreading forks grows
+            // below the old leader. Preserve open forks on the stream edge.
+            float crestTree=tier.Leader*Ramp(.30f,.76f,.59f*bench+.34f*exposure+
+                .30f*mineral+.31f*woodland-.24f*pool);
+            float breakTree=tier.Under*Ramp(.13f,.81f,.49f*pool+.46f*lee+.29f*density);
+            spires=Mathf.Lerp(spires,.87f,crestTree*(1-forked));
+            spires=Mathf.Lerp(spires,.09f,breakTree*(1-wind));
             float line=!grouped ? old : standard==seed ? 1 : .46f*Ramp(.55f,1,relative);
             float stand=RootDraw(standard??seed,183);
             float sweepBed=Ramp(.19f,.81f,.48f*stand+.34f*headland+.36f*gap+.22f*wind);
@@ -1378,9 +1425,23 @@ namespace Crossing
             // Do not stunt the same recruit once for every competing stress.
             float prune=Mathf.Max(Mathf.Max(.38f*swept,.35f*coppice),
                 Mathf.Max(.23f*low,.29f*release*(1-old)))*(1-elder);
-            float stature=(1-prune)*(1-(.23f+.18f*sweepBed)*second);
             float lift=elder*(1-wind);
             width*=(1-.56f*prune)*(.99f+.07f*shelterTree-.12f*second);
+            // The previous second-storey squeeze already accounts for
+            // crowding. Replace its effect where the light well is stronger
+            // instead of compounding losses on small covered trunks.
+            float young=tier.Under*(1-.72f*upper);
+            float opening=tier.Window*(1-.78f*forked);
+            float overstory=Mathf.Max(tier.Leader,upper);
+            float retained=1-Mathf.Max(.22f*young+.26f*opening,(.23f+.18f*sweepBed)*second);
+            float stature=(1-prune)*retained*(1+.22f*overstory*(1-.74f*wind));
+            width*=1-.27f*opening-.13f*young*(1-backing);
+            // Lower branches run across the contour, leaving the descending
+            // face open to light and the root plates visible from below.
+            var contourArm=new Vector2(-down.y,down.x);
+            if(Vector2.Dot(contourArm,drift-companion)<0) contourArm=-contourArm;
+            float acrossSlope=Ramp(.07f,.34f,contourArm.magnitude)*young;
+            if(acrossSlope>0) contourArm.Normalize();
             Vector3 Root(float span,float flare=RidgeMap.FlareMmPerMetre) => exterior ?
                 foot-Vector3.up*(.065f+.035f*span*(1-up.y)) : SeatTree(map,x,y,foot,span,flare);
 
@@ -1404,6 +1465,7 @@ namespace Crossing
                 var side=wing*(.58f+.29f*sweepBed)-companion*.38f;
                 run=Vector2.Lerp(run,side,(1-.66f*elder)*(.32f+.48f*banked));
             }
+            run=Vector2.Lerp(run,contourArm,.79f*acrossSlope);
             var reachWind=drift*(.22f*wind+.08f*swept);
             var (corridor,bearing,aisle)=space.Corridor(run+reachWind);
             float turnWeight=Mathf.Max(aisle,space.Bond);
@@ -1417,8 +1479,8 @@ namespace Crossing
                     .31f*shelterTree-.24f*mineral*backing;
                 bool spreading=up.y>.86f && fork<spread-.36f*old*(1-headland);
                 int form=spreading ? 1 : leader>.4f || fork<.63f+.21f*hollow ? 2 : 0;
-                if (upper>.33f) form=2;
-                else if (lower>.46f && up.y>.86f) form=1;
+                if (upper>.33f || tier.Leader>.6f && exposure<.56f) form=2;
+                else if ((lower>.46f || breakTree>.48f) && up.y>.86f) form=1;
                 var (name,_,_)=RidgeEast.TreeDesign(form);
                 var frame=RidgeScale.Default.Get(name);
                 // Habitat changes crown scale and bearing, with both native
@@ -1492,6 +1554,11 @@ namespace Crossing
                 // Reach along the native fork, positive Z on Island 03
                 // and negative X on Island 01. Keep both halves together.
                 if (turnWeight>0) yaw=Mathf.LerpAngle(yaw,bearing+(form==1 ? 0 : 90),turnWeight);
+                if(acrossSlope>0)
+                {
+                    float facing=Mathf.Atan2(contourArm.x,contourArm.y)*Mathf.Rad2Deg;
+                    yaw=Mathf.LerpAngle(yaw,facing+(form==1 ? 0 : 90),acrossSlope*(1-space.Bond));
+                }
                 var bole=Vector3.Lerp(Vector3.up,up,.07f+.09f*(1-age))+
                     new Vector3(armReach.x,0,armReach.y);
                 if(!exterior) bole=TidalLeader(map,x,y,radius,bole);
@@ -1512,7 +1579,8 @@ namespace Crossing
                 // sheltered shoulder together. One existing root per tree.
                 bool leeGroup=grouped && line<.5f && up.y>.90f &&
                     .46f*stand+.43f*lee+.27f*wet+.26f*second-.27f*mineral>.77f;
-                string key=spire && !leeGroup ? "Fir" : trailing || leeGroup ? "LarchWide" : "FirWide";
+                string key=crestTree>.48f || spire && !leeGroup && young<.56f ? "Fir" :
+                    trailing || leeGroup || young>.68f && wet>.48f ? "LarchWide" : "FirWide";
                 // Reach beyond the adjacent broadleaf silhouette. Only the
                 // surviving upper stems get the full height of a local stand.
                 float height=diameter*stature*Pick(.94f,1.08f)*
@@ -1525,6 +1593,9 @@ namespace Crossing
                     Ramp(.25f,.75f,.63f*veteranFir+.43f*family);
                 height=Mathf.Min(21.5f,height*(.76f+.33f*emergent+.08f*patch)*(1+.09f*lift));
                 width*=.86f+.14f*old;
+                // Keep the leading spire narrow enough to read against the
+                // neighbouring lower larch from a command camera.
+                if(key=="Fir") width*=1-.16f*crestTree;
                 // Keep lower branches across the contour on inclined beds.
                 // Lean inward-facing recruits towards the surviving light
                 // between actual stems, leaving a broken interior skyline.

@@ -414,7 +414,7 @@ namespace Crossing
             {
                 var v=people[s];
                 int truce=s==0 ? 1<<2 : s==2 ? 1<<0 : 0;
-                people[s]=new RidgeParticipant(s,s==3 ? 2 : v.Team,v.Faction,v.Controller,v.Bank,truce);
+                people[s]=new RidgeParticipant(s,s==3 ? 2 : v.Team,v.Faction,v.Controller,truce);
             }
             var roster=new RidgeRoster(people);
             var multi=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,MatchFixtures.Rules(roster.Count)));

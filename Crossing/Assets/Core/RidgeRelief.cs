@@ -23,6 +23,9 @@ namespace Crossing
         internal ReliefGrid ReliefSurface=>Volatile.Read(ref Survey.reliefSurface) ??
             PublishGeometry(ref Survey.reliefSurface,new ReliefGrid(Survey));
         public int HighGround=>ReliefSurface.Maximum;
+        // Half-width in mm of the mesh overlap at an open southern wake.
+        // A closed sill leaves the entire sound to the terrain and tide.
+        public int SoundSpine=>ReliefSurface.SoundSpine;
 
         // Strike, phase and contact pattern belong to the public survey.
         // Express distances in metres along and across the local bedding.
@@ -58,6 +61,7 @@ namespace Crossing
         internal sealed partial class ReliefGrid
         {
             internal const int Pitch=ReliefPitch;
+            internal int SoundSpine=>SouthOutletHalf==0 ? 0 : 2*ReliefShoe;
             private const int Guard=Pitch/2;
             internal readonly int Left,Top,Right,Bottom;
             internal readonly Bedrock Rock;
@@ -104,6 +108,8 @@ namespace Crossing
                 range=catchment.range;
                 Headland=catchment.Headland;
                 drainageY=catchment.drainageY;
+                NorthOutletHalf=catchment.NorthOutletHalf;
+                SouthOutletHalf=catchment.SouthOutletHalf;
                 Top=catchment.Top;
                 Bottom=catchment.Bottom;
                 columns=(Right-Left)/Pitch+1;
@@ -404,6 +410,9 @@ namespace Crossing
                         crack,seam,floodplain.Sample(east,n),foot.Sample(east,n),stone);
                 }
 
+                var all=folds.ToArray();
+                int Uncut(int east,int n)=>Height(east,n,all,all.Length,out _);
+                OutletSections(map,Uncut);
                 var drainage=new int[samples.Length];
                 // Continue the relief through the ghost vertices. The
                 // littoral reads the same triangles at the shared boundary.
@@ -418,16 +427,15 @@ namespace Crossing
                     {
                         int n=SouthY-(Top+j*Pitch),k=j*columns+i;
                         int lip=Landform.Blend(0,ShelfRise,Landform.Ramp(n,OldNorth,ShelfEntry));
-                        if(r<=ThirdHalf && Top+j*Pitch>=drainageY)
+                        if(SouthOutletHalf>0 && r<=SouthOutletHalf && Top+j*Pitch>=drainageY)
                         {
                             samples[k]=lip;
                             continue;
                         }
                         int h=Height(east,n,localFolds,ridges,out int throat);
-                        int interior=Landform.Ramp(r,ThirdHalf,throat);
-                        // Only the southern wake still needs a fixed throat. Unfold
-                        // the same beds, ridges and runoff through the old divide.
-                        // The actual water course is incised after this dry survey.
+                        // Only a surveyed outlet needs a lip to join the wake mesh.
+                        // Behind a closed sill retain the full uncut watershed.
+                        int interior=SouthOutletHalf==0 ? 4096 : Landform.Ramp(r,SouthOutletHalf,throat);
                         if(interior<4096)
                             interior=Math.Max(interior,Landform.Ramp(drainageY-(Top+j*Pitch),0,16*Pitch));
                         samples[k]=Landform.Blend(lip,h,interior);
@@ -436,8 +444,7 @@ namespace Crossing
                 }
                 Incise(drainage);
                 RefreshMaximum();
-                var all=folds.ToArray();
-                return (east,n)=>Height(east,n,all,all.Length,out _);
+                return Uncut;
             }
 
             // Distribute runoff among every lower neighbouring cell in
@@ -649,7 +656,7 @@ namespace Crossing
                     // the outlet instead of cutting a diagonal crease.
                     int cover=Landform.Blend(0,Landform.Ramp(side,block,3*block+sweep),
                         Landform.Ramp(bank,block,3*block-sweep));
-                    if((seam-j)*Pitch<2*block)
+                    if(SouthOutletHalf>0 && (seam-j)*Pitch<2*block)
                     {
                         int flank=Landform.Ramp(Math.Abs(x),ReliefShoe,ReliefShoe+2*block+rib);
                         int wake=Landform.Blend(flank,4096,Landform.Ramp((seam-j)*Pitch,0,2*block));
@@ -746,11 +753,13 @@ namespace Crossing
                 // The coast shares the first two rows at half pitch. Carry
                 // lateral distance through the ghost row too: retaining dry
                 // upland samples here makes a vertical sill across the tide.
-                const int mouth=RidgeCoast.MouthHalf;
-                for(int i=1;i<columns-1;i++)
+                if(NorthOutletHalf>0)
                 {
-                    int outside=Math.Abs(Left+i*Pitch-OriginX)-mouth;
-                    if(outside>0)inlet[i]=Math.Min(inlet[i],outside);
+                    for(int i=1;i<columns-1;i++)
+                    {
+                        int outside=Math.Abs(Left+i*Pitch-OriginX)-NorthOutletHalf;
+                        if(outside>0)inlet[i]=Math.Min(inlet[i],outside);
+                    }
                 }
                 ReconstructBanks(inlet,columns,reach);
                 // Resistant stone holds a headwall above the talus. Softer
@@ -768,7 +777,7 @@ namespace Crossing
                     int k=j*columns+i,d=inlet[k];
                     if(d>=reach)continue;
                     int x=Left+i*Pitch-OriginX;
-                    if(j>seam && Math.Abs(x)<ThirdHalf) continue;
+                    if(j>seam && Math.Abs(x)<SouthOutletHalf) continue;
                     if(d<=0)
                     {
                         samples[k]=coast-Math.Min(2500,-d*3/5);
@@ -792,8 +801,8 @@ namespace Crossing
                     // Only the open river mouth cuts through the outside shoulder.
                     // Pull the adjacent bank down into it without a rectangular
                     // ramp up to the former shelf elevation.
-                    if(j<=seam && Math.Abs(x)<=mouth+reach)
-                        edge=Math.Max(edge,reach-Math.Max(0,Math.Abs(x)-mouth));
+                    if(NorthOutletHalf>0 && j<=seam && Math.Abs(x)<=NorthOutletHalf+reach)
+                        edge=Math.Max(edge,reach-Math.Max(0,Math.Abs(x)-NorthOutletHalf));
                     int extent=Math.Max(Pitch*3,Math.Min(edge-Pitch,fall));
                     if(d>=extent)continue;
                     int shelf=Math.Min(extent/2,Math.Max(Pitch*2,7300+sediment/4-rib/3));
@@ -813,7 +822,7 @@ namespace Crossing
                     int stream=Landform.Blend(wash,h,grade);
                     int land=Landform.Blend(coast,stream,Landform.Ramp(d,0,Pitch*2));
                     int gradeAtBank=Math.Min(h,land);
-                    if(j>seam && Math.Abs(x)<ThirdHalf+reach && d>0)
+                    if(SouthOutletHalf>0 && j>seam && Math.Abs(x)<SouthOutletHalf+reach)
                         gradeAtBank=Landform.Blend(gradeAtBank,h,Landform.Ramp((j-seam)*Pitch,0,6*Pitch));
                     samples[k]=gradeAtBank;
                 }
@@ -970,6 +979,7 @@ namespace Crossing
                 // The signed bluff has fully regained the inland grade
                 // before the additional 90 m of falloff ends.
                 int backSlope=start-90000/Pitch;
+                int spine=SoundSpine+Guard;
                 // Work landward. Every skirt sample then blends from the
                 // uncut last row, including along the two tapering edges.
                 for(int j=rows+apron-1;j>=backSlope;j--)
@@ -990,8 +1000,7 @@ namespace Crossing
                         int turn=depth<=0 || side>=47000 ? side :
                             (int)Math.Sqrt((long)side*side+(long)depth*depth);
                         int lateral=Landform.Ramp(turn,3*Pitch+Guard,47000);
-                        const int spine=2*ReliefShoe+Guard;
-                        if(r>spine && lateral>0)
+                        if((SouthOutletHalf==0 || r>spine) && lateral>0)
                         {
                             // Offset the full eroded zone into the precompiled
                             // lattice, including the angled inland backslope.
@@ -1000,14 +1009,43 @@ namespace Crossing
                             int cross=shelves.Sample(x,profile);
                             int shelf=ledges.Sample(x,profile);
                             int step=flutes.Sample(x,profile),shard=cracks.Sample(x,profile);
-                            // Only the actual wake strip stays intact. Turn
-                            // both banks into its natural alluvial fan.
-                            int toe=Math.Max(spine+12*Pitch,124000+folds/4+cross/3+shelf/2-depth/6);
-                            lateral=Math.Min(lateral,Landform.Ramp(r,spine,toe));
+                            // Only an open wake needs the dry interpolation halo.
+                            if(SouthOutletHalf>0)
+                            {
+                                int toe=Math.Max(spine+12*Pitch,124000+folds/4+cross/3+shelf/2-depth/6);
+                                lateral=Math.Min(lateral,Landform.Ramp(r,spine,toe));
+                            }
+                            // Erosion may enter either flank of a closed sound,
+                            // but cannot cut away the very rock section that
+                            // stopped the tide. Keep the surveyed arc in its
+                            // original grade and ease back into the bay around it.
+                            const int apronRadius=2*SouthSillRadius;
+                            if(SouthOutletHalf==0 && r<apronRadius)
+                            {
+                                int fromSill=Top+j*Pitch-drainageY;
+                                int axial=Math.Max(0,Math.Abs(fromSill+SouthSillRadius)-SouthSillRadius);
+                                int distance=(int)Math.Sqrt((long)r*r+(long)axial*axial);
+                                lateral=Math.Min(lateral,Landform.Ramp(distance,SouthSillRadius,apronRadius));
+                            }
                             int sd=(x<0 ? west : east).Distance(r,depth,folds,cross,shelf,step,shard,
                                 out int exposure,out int inlandRock);
-                            int shaped=range.Shore(x,depth,sd,folds,cross,shelf,step,original,
+                            int shaped=range.Shore(x==0 ? 1 : x,depth,sd,folds,cross,shelf,step,original,
                                 x<0 ? highLeft : highRight,ref exposure,ref inlandRock);
+                            // No wake mesh hides the join here. Interpolate
+                            // both signed shore fields, including exposed rock,
+                            // before constructing the shelf and its wet edge.
+                            if(SouthOutletHalf==0 && r<apronRadius && lateral>0)
+                            {
+                                int other=(x<0 ? east : west).Distance(r,depth,folds,cross,shelf,step,shard,
+                                    out int face,out int rockiness);
+                                int shape2=range.Shore(x==0 ? -1 : -x,depth,other,folds,cross,shelf,step,original,
+                                    x<0 ? highRight : highLeft,ref face,ref rockiness);
+                                int mix=Landform.Ramp(-r,-apronRadius,apronRadius);
+                                sd=Landform.Blend(sd,other,mix);
+                                shaped=Landform.Blend(shaped,shape2,mix);
+                                exposure=Landform.Blend(exposure,face,mix);
+                                inlandRock=Landform.Blend(inlandRock,rockiness,mix);
+                            }
                             // An oblique, locally variable headwall goes dry
                             // before the upper edge of the sound. Its shoulder
                             // blends into uncut ground, including tributaries.

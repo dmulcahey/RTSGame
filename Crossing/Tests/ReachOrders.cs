@@ -16,7 +16,7 @@ namespace Crossing
                 (GridField("gatherTicks"),30),(GridField("alloyLoad"),8),(GridField("toolsPercent"),25),
                 (GridField("veteranWork"),1),(GridField("veteranPercent"),25),(GridField("fog"),0));
             // The shop needs exposed alloy within a legal swept move. The
-            // independent plant needs a second foundation on the other bank.
+            // independent plant needs a second supported foundation.
             // These opportunities need not coexist on every generated survey.
             var district=RidgeMap.Generate(119,true);
             foreach(int seat in new[]{0,1})
@@ -28,8 +28,8 @@ namespace Crossing
                     return d;
                 }
                 int other=1-seat;
-                var d=Start(RidgeMap.Generate(seat==0 ? 25619 : 4));
-                var m=d.View(seat).Layout;
+                var d=Start(ShopSurvey(seat));
+                var m=SurveyInvestment(d,seat).Layout;
                 int w=Own(d,seat,Hull.Worker).Id,c=Own(d,other,Hull.Worker).Id;
                 var h=Own(d,seat,Hull.Base);
                 Require(!d.Apply(seat,new Directive(Maneuver.SiteWorks,0,h.X,h.Y)),
@@ -44,7 +44,7 @@ namespace Crossing
                 var target=(X:tx,Y:ty);
                 double distance=Math.Sqrt((double)(target.X-original.X)*(target.X-original.X)+
                     (double)(target.Y-original.Y)*(target.Y-original.Y));
-                int travel=(int)Math.Ceiling(distance*Duel.Rate/cfg.WorksSpeed);
+                int direct=(int)Math.Ceiling(distance*Duel.Rate/cfg.WorksSpeed);
                 Order(d,seat,Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
                 Require(visitor.Read(d.View(other)).SequenceEqual(hidden),"remote travel leak");
                 Advance(d,2);
@@ -64,6 +64,8 @@ namespace Crossing
                 Order(d,seat,Maneuver.Found,0,3);
                 Require(!d.View(seat).HomeWorks.Committed && d.View(seat).Stock==500,"aborted seal");
                 Order(d,seat,Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
+                int travel=d.ShopDriveTicks(seat);
+                Require(travel>=direct,"Issued shop route shorter than the surveyed direct distance");
                 Advance(d,travel-1);
                 Require(d.View(seat).HomeWorks.Phase==SitePhase.Moving,"Premature arrival");
                 d.Step();

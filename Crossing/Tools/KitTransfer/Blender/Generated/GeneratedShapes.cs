@@ -377,7 +377,7 @@ namespace Crossing
         static Transform Draw(string label, ValleyMesh tile, Vector3 point=default, Material? material=null)
         {
             var node = Draw(label,tile.Bake(label),material??works,point);
-            if (group.id=="Bridge" && label!="Sills") footings.Add(group.id+"-"+label,tile);
+            if (group.id=="Bridge" && label=="Rescue") footings.Add(group.id+"-"+label,tile);
             tile.PlaceChildren(node,material??works);
             return node;
         }
@@ -449,10 +449,11 @@ namespace Crossing
 
         static void Bridge()
         {
-            Draw("Rescue",ValleyWorks.Foundations(false));
-            Draw("Ridge-Primary",ValleyWorks.Foundations(true));
-            Draw("Free-Primary",ValleyWorks.Foundations(true,true));
-            Draw("Sills",ValleyWorks.FieldSills());
+            // The rescue fixture alone has fixed foundations. Both live
+            // shoes share one editable local-metre sill. The player seats
+            // and scales each against its actual surveyed landing.
+            Draw("Rescue",ValleyWorks.Foundations());
+            Draw("Sill",ValleyWorks.FieldSill());
         }
 
         static void Sections()
@@ -463,6 +464,7 @@ namespace Crossing
                 Draw("Flush-"+i, ValleyWorks.Span(i,false,true),p);
                 Draw("Rescue-"+i, ValleyWorks.Span(i,false),p);
                 Draw("North-"+i, ValleyWorks.Span(i,true),p+Vector3.forward*ValleyWorks.RescueStation);
+                Draw("Survey-"+i, ValleyWorks.Span(i,true,true),p+Vector3.forward*ValleyWorks.RescueStation);
             }
             Draw("Interlock",ValleyWorks.Barricades());
             Draw("Stubs",ValleyCollapse.Stubs());

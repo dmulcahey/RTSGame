@@ -45,8 +45,10 @@ namespace Crossing
         internal void GridDeplete(params int[] sites)
         {
             using var edit = new Scenario.Edit(this);
-            foreach (int site in sites) mined[site] = layout.Deposit(Config,site,SeatCount);
+            foreach (int site in sites) mined[site] = InitialDeposit(layout,Config,site,SeatCount);
             RefreshSeams();
+            if(sites.Any(site=>remaining[site]!=0))
+                throw new System.InvalidOperationException("Staged grid depletion left a partial deposit");
         }
 
         internal int GridYardTarget()
@@ -175,13 +177,14 @@ namespace Crossing
                 (GridField("startingGuards"), 0), (GridField("salvagePercent"), 50)));
             var opening = d.View(0);
             d.GridDeplete(Enumerable.Range(0,opening.Layout.SiteTotal)
-                .Where(i=>!RidgeLayout.IsRare(opening.Layout.Site(i).Type)).ToArray());
+                .Where(i=>!RidgeLayout.IsRare(opening.Layout.DepositClass(i).Type)).ToArray());
             int victim = d.GridYardTarget();
             d.Step();
             var visible = d.View(0);
             Require(visible.Remaining.Length==visible.Layout.SiteTotal &&
                 Enumerable.Range(0, visible.Remaining.Length).All(i =>
-                RidgeLayout.IsRare(visible.Layout.Site(i).Type) || visible.Observed(i) && visible.Remaining[i] == 0),
+                RidgeLayout.IsRare(visible.Layout.DepositClass(i).Type) ||
+                    visible.Observed(i) && visible.Layout.TrySite(i,out _) && visible.Remaining[i] == 0),
                 "AI recovery fixture requires observed alloy exhaustion");
             Require(visible.Wrecks.Count()==1,"No first-step kill on the AI recovery lane");
             var scrap = visible.Wrecks.Single();
@@ -207,8 +210,77 @@ namespace Crossing
             System.Console.WriteLine("PASS Ridge AI decision cadence, research, tower priority, boarding, evacuation and worker scrap recovery");
         }
 
+        private static void ProgressionCapacity()
+        {
+            // A clinic + two substations and a radiator + two cranes
+            // each need room for one surviving settlement as well.
+            void Check(RidgeConfig rules,bool procession,bool mover,bool paired=true)
+            {
+                string names=RidgeAdvance.SetupExclusions(rules,paired);
+                Require(names.Contains("Procession")!=procession && names.Contains("House mover")!=mover,
+                    $"Wrong simultaneous prerequisites at {rules.SiteLimit} sites, {rules.Digest}: [{names}]");
+            }
+            foreach(int total in new[]{2,3,4})
+                Check(CapacityRules(("siteLimit",total)),total>=4,total>=4);
+            Check(CapacityRules(("siteLimit",4),("Crane.limit",1)),true,false);
+            Check(CapacityRules(("siteLimit",4),("Substation.limit",1)),false,true);
+            var linked=CapacityRules(("siteLimit",2),("baseCompute",4),("depotCompute",1),("studyCompute",3));
+            Require(RidgeAdvance.StudySetupIssue(linked)=="" &&
+                RidgeAdvance.SetupExclusions(linked,true).Contains("Depot links") &&
+                !RidgeAdvance.SetupExclusions(CapacityRules(("siteLimit",3),("baseCompute",4),
+                    ("depotCompute",1),("studyCompute",3)),true).Contains("Depot links"),
+                "A single research depot was counted in place of a working pair");
+            var future=CapacityRules(("siteLimit",4),("basePower",2),("depotPower",2),
+                ("worksPower",8),("clinicPower",5));
+            Check(future,true,true); // commissioning could supply the clinic
+            Check(future,false,true,paired:false);
+            var rules=CapacityRules(("siteLimit",4),("basePower",2),("depotPower",2),("clinicPower",5),
+                ("trainPower",2),("startAlloy",1800),("startRare",200),("worksEnabled",0));
+            Check(rules,false,true);
+
+            // Stage only the researched lots. The forecast, payment, live
+            // supply, reservation, progress and replay all use the normal game.
+            var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,
+                RidgeMap.Generate(68231,false),freePlacement:true);
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Progression readiness");
+            int host=d.StageConvoy(0,Hull.Procession),crane=d.StageConvoy(1,Hull.Mover);
+            d.Step();
+            using var recording=Scenario.Record(d,watch:true);
+            var recruit=new Directive(Maneuver.Train,host,(int)Hull.Procession);
+            string Eligibility() => RidgeDesigns.Eligible(d.View(0),Actor(d,0,host),Hull.Procession);
+            int stock=d.View(0).Stock;
+            Require(Eligibility().Contains("clinic") && !d.Apply(0,recruit) && d.View(0).Stock==stock,
+                "An unpowered clinic unlocked or charged for assembly");
+            Adjust(d,GridField("basePower"),5);
+            Require(Eligibility()=="" && d.Apply(0,recruit) &&
+                d.Apply(1,new Directive(Maneuver.Train,crane,(int)Hull.Mover)),
+                "Working project sites could not begin a paid assembly");
+            int paid=d.View(0).Stock, left=Actor(d,0,host).QueueTicks, east=Actor(d,1,crane).QueueTicks;
+            d.Step();
+            Require(paid==stock-rules.Price(Hull.Procession) &&
+                Own(d,0,Hull.Clinic).GridHeld==RidgeGrid.Power && Actor(d,0,host).QueueTicks==left &&
+                Actor(d,1,crane).QueueTicks==east-1,"A denied clinic allocation changed paid work or the other grid");
+            Adjust(d,GridField("basePower"),7);
+            d.Step();
+            Require(Actor(d,0,host).QueueTicks==left-1 && d.View(0).Stock==paid &&
+                Eligibility().Contains("in production") && !d.Apply(0,recruit),
+                "Restored clinic failed to resume the paid project or duplicated a unique landmark");
+            int worker=Own(d,0,Hull.Worker).Id;
+            Adjust(d,GridField("siteLimit"),5);
+            Adjust(d,GridField("Substation.limit"),1);
+            Require(RidgeSiting.Ready(d.View(0),worker,Hull.Substation).Contains("limit"),
+                "Explicit substation cap failed to block a new order");
+            Adjust(d,GridField("Substation.limit"),0);
+            Require(RidgeSiting.Ready(d.View(0),worker,Hull.Substation)=="" &&
+                d.Config.BuildingLimit(Hull.Substation)==5 && Actor(d,0,host).Jobs.Length==1,
+                "Removing a type cap failed to restore the shared pool or disturbed the paid landmark");
+            CapacityReplay(recording,d);
+            System.Console.WriteLine("PASS joint site prerequisites, live power loss, paid recovery, uniqueness and cap removal");
+        }
+
         private static void IndustryChecks()
         {
+            ProgressionCapacity();
             // Boundary from a real rejected competitive setup. A single
             // free site cannot host both the founding HQ and its lab.
             RidgeConfig Rules(int compute,int sites=4,int depots=2,int progress=1) =>
@@ -219,7 +291,7 @@ namespace Crossing
             var impossible=Rules(4);
             string issue=RidgeAdvance.StudySetupIssue(impossible);
             Require(issue.Contains("4 compute") && issue.Contains("3") &&
-                RidgeAdvance.SetupExclusions(impossible).Contains(issue) &&
+                RidgeAdvance.SetupExclusions(impossible,paired:true).Contains(issue) &&
                 RidgeAdvance.StudySetupIssue(Rules(3))=="" &&
                 RidgeAdvance.StudySetupIssue(Rules(4,3,3))!="" &&
                 RidgeAdvance.StudySetupIssue(Rules(4,4,3))=="" &&

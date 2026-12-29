@@ -440,9 +440,9 @@ namespace Crossing
             using var setup=Scenario.Record(game,seed:IndustrialSeed);
             CapacityStart(game);
             int builder=Own(game,0,Hull.Worker).Id, passenger=Own(game,1,Hull.Worker).Id, home=Own(game,1,Hull.Base).Id;
-            int span=RidgeBridgePermit.NextSpan(game.View(0));
-            int y=SkewWest(board);
-            var place=RidgeBridgePermit.Place(builder,span,y,y+10501);
+            var field=game.View(0).Layout;
+            var (span,west,east)=SkewLanding(field);
+            var place=RidgeBridgePermit.Place(field,builder,span,west,east);
             var ready=setup.Capture();
             ready.Verify();
             byte[] Run(bool scan)

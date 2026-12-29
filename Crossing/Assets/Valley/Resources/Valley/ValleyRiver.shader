@@ -45,9 +45,10 @@ Shader "Crossing/ValleyRiver"
             float _RidgeReceiverProof;
             float _ValleyWakeOn;
             // Reported span entries only. XZ metres, age in seconds, strength.
-            // Two first wet edges per RidgeMap.MaxPassages slot.
-            #define RIDGE_WATER_CAPACITY 60
-            float4 _RidgeWaterHits[RIDGE_WATER_CAPACITY];
+            // One RGBAFloat texel for each active wet edge. The publisher
+            // allocates two per span in the current report, including
+            // high-index crossings, and unbinds the sheet on a sight cut.
+            TEXTURE2D(_RidgeWaterHits);
             float _RidgeWaterCount, _RidgeWaterLifetime;
             CBUFFER_START(UnityPerMaterial)
                 float _Still;
@@ -289,9 +290,9 @@ Shader "Crossing/ValleyRiver"
             {
                 float3 response = 0;
                 float lifetime = max(.001,_RidgeWaterLifetime);
-                [loop] for (int k = 0; k < min(RIDGE_WATER_CAPACITY,(int)_RidgeWaterCount); k++)
+                [loop] for (int k = 0; k < (int)_RidgeWaterCount; k++)
                 {
-                    float4 hit = _RidgeWaterHits[k];
+                    float4 hit = LOAD_TEXTURE2D(_RidgeWaterHits,int2(0,k));
                     float age = hit.z;
                     if (age < 0 || age >= lifetime) continue;
                     float2 along = p - hit.xy - flow * (.31 * age);
@@ -622,7 +623,7 @@ Shader "Crossing/ValleyRiver"
                 // the same public mixing reach as ValleySea.EstuaryFlow.
                 // The southern outlet and closed pools retain their own flow.
                 float seaMix = SeaMix(p);
-                float inlet = i.channel.w < 0 ? smoothstep(-.38,-.06,(p.y-_Estuary.x)*_Estuary.y) : 0;
+                float inlet = _ValleyOutlet.z > 0 && i.channel.w < 0 ? smoothstep(-.38,-.06,(p.y-_Estuary.x)*_Estuary.y) : 0;
                 inland.x = max(inland.x,inlet*(1-seaMix));
                 float tidal = i.channel.w < 0 ? max(max(seaMix,inlet),inland.x) : 0;
                 float exposure = lerp(saturate(-1-i.channel.w),.14*(1-inland.y),inland.x);
@@ -630,7 +631,7 @@ Shader "Crossing/ValleyRiver"
                 float4 bank = Waterline(i.uv);
                 // Blend the close bank scan into the mesh's shore distance,
                 // two-component current and standing rock wake on the bends.
-                float outside = _Sheltered * (1 - smoothstep(.035,.14,min(i.uv.y,1-i.uv.y))
+                float outside = _Sheltered * (1 - step(.001,_ValleyOutlet.w) * smoothstep(.035,.14,min(i.uv.y,1-i.uv.y))
                     * smoothstep(0,.07,min(i.uv.x,1-i.uv.x)));
                 float metres = lerp(bank.g * 4, clamp(i.channel.x,.08,4),outside);
                 float rapid = max(0,i.channel.w) * _Sheltered;
@@ -638,7 +639,7 @@ Shader "Crossing/ValleyRiver"
                 float nearBank = 1-smoothstep(.04,1.37,metres);
                 float shear = saturate(bank.r / .47) * smoothstep(.02,.17,metres) * _Sheltered * (1-outside);
                 float4 wake = SAMPLE_TEXTURE2D_LOD(_ValleyWake,sampler_ValleyWake,i.uv,0) * _ValleyWakeOn;
-                wake *= smoothstep(0,.04,min(i.uv.y,1-i.uv.y))*(1-inland.x);
+                wake *= smoothstep(0,.04,min(i.uv.y,1-i.uv.y))*(1-inland.x)*(1-_Sheltered*step(_ValleyOutlet.w,0));
                 float4 meander, fine, rafts, silk, swirl;
                 float2 dx = ddx(p), dz = ddy(p);
                 float pixel = max(length(dx),length(dz));

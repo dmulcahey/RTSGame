@@ -6,16 +6,35 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        internal void AIFirstCut()
+        internal void CutObservedSpans(params int[] slots)
         {
             using var edit = new Scenario.Edit(this);
-            ChangeSpan(0,false);
+            foreach(int slot in slots)
+            {
+                if(!CurrentPassages.PublicSpan(slot) || !CurrentPassages.Open(slot))
+                    throw new ArgumentOutOfRangeException(nameof(slots),"Expected an open surveyed crossing");
+                ChangeSpan(slot,false);
+            }
             ObservePassages();
         }
     }
 
     public static partial class DuelChecks
     {
+        // Use the real physical deck frame even on a skew crossing.
+        private static (int X,int Y) DeckStation(RidgeMap map,int i,int along,int across=0)
+        {
+            var section=map.Spans[i];
+            return (map.SpanX(i)+(int)Math.Round(section.Cos*along-section.Sin*across),
+                map.SpanY(i)+(int)Math.Round(section.Sin*along+section.Cos*across));
+        }
+
+        private static int HomeLanding(DuelView v,int span)
+        {
+            var origin=v.Layout.Pad(v.HomePad);
+            return RidgeBridgePermit.EndOf(v.Layout,span,origin.X,origin.Y);
+        }
+
         // Bring the first wave forward with a legal preset. A distant
         // bridge starts with a local survey leg. Commissioning the Far
         // Shore shop used to invalidate a patrol's selected first leg.
@@ -29,7 +48,9 @@ namespace Crossing
             {
                 Require(RidgeMap.TryRollBoard(seed,compact,rules.CoverCount,null,out var map) && !map.TidalWalls.IsEmpty,
                     "Missing fresh inlet opening");
-                var game=Scenario.Watch(Side.FarShore,rules,map,RidgeMap.StartsPerBank).WatchFixture;
+                var pair=map.PairedHomes(0);
+                int reverse=RidgeDeployment.PairedDraw(map,pair.Second,pair.First);
+                var game=Scenario.Watch(Side.FarShore,rules,map,reverse).WatchFixture;
                 game.WatchTick(); // readiness
                 var ready=game.Recording!.Capture();
                 var before=new[]{game.View(0),game.View(1)};
@@ -38,17 +59,17 @@ namespace Crossing
                 for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
                     var v=game.View(seat);
-                    Require(v.Config.Fog && v.Layout.OpenMask==RidgeMap.OriginalPassages &&
+                    Require(v.Config.Fog && v.Layout.OpenMask==v.Layout.PublicMask &&
                         !v.Units.Any(c=>v.Hostile(c.Seat)),"Expected an unopposed opening");
                     var guards=before[seat].Units.Where(c=>c.Seat==seat && c.Kind==Hull.Patrol).ToArray();
                     var marches=orders.Where(r=>r.Seat==seat && r.Origin==InputOrigin.Controller &&
                         r.Order.Action==Maneuver.March && guards.Any(c=>c.Id==r.Order.Unit)).ToArray();
                     var spans=Enumerable.Range(0,v.Layout.SpanCount).Where(v.Layout.Open).ToArray();
-                    Require(marches.All(r=>r.Accepted) && marches.Select(r=>r.Order.Unit).Distinct().Count()>=spans.Length,
+                    Require(marches.All(r=>r.Accepted) && spans.Length>0 && marches.Select(r=>r.Order.Unit).Distinct().Count()>=Math.Min(2,spans.Length),
                         $"Opening {seed} seat {seat} missed or refused a patrol leg");
                     // An assigned home guard may head for a genuine muster
                     // berth. Keep it out of the outbound patrol count.
-                    var home=new RidgeSite(Own(game,seat,Hull.Base),bank:v.BankOf(seat));
+                    var home=new RidgeSite(Own(game,seat,Hull.Base));
                     var outbound=new System.Collections.Generic.HashSet<int>();
                     foreach(var r in marches)
                     {
@@ -67,34 +88,36 @@ namespace Crossing
                             $"state {to.State}, goal {to.TargetX},{to.TargetY}, sight {sight} mm");
                         if(Enumerable.Range(0,RidgeLayout.BerthCount).Any(n=>home.Muster(n)==(to.TargetX,to.TargetY))) continue;
                         Require(spans.Any(i=>{
-                            var exit=v.Layout.BridgeAnchor(i,1-v.BankOf(seat));
+                            var exit=v.Layout.BridgeAnchor(i,1-HomeLanding(v,i));
                             return Gap(to.TargetX,to.TargetY,exit.X,exit.Y)<Gap(from.X,from.Y,exit.X,exit.Y);
-                        }),$"Opening {seed} seat {seat} patrol {from.Id} failed to advance toward either crossing");
+                        }),$"Opening {seed} seat {seat} patrol {from.Id} failed to advance toward an open crossing");
                         outbound.Add(from.Id);
                     }
-                    Require(outbound.Count>=spans.Length,$"Opening {seed} seat {seat} left too few outward patrols");
+                    Require(outbound.Count>=Math.Min(2,spans.Length),$"Opening {seed} seat {seat} left too few outward patrols");
 
-                    // Start two patrols on the near half of each deck.
-                    // A distant shoe can take several legs. Credit only
-                    // movement by the staged patrols on their own deck.
+                    // Use two genuine positions per sampled approach. A
+                    // roster has no obligation to deploy on every open span.
                     var near=Scenario.Fork(ready,ready.EndTick);
-                    int bank=v.BankOf(seat);
-                    int step=v.Layout.Scale.Gap(Hull.Patrol,Hull.Patrol);
-                    var staged=new (int Id,int Span,int X,int Y)[2*spans.Length];
-                    int index=0;
+                    int step=v.Layout.Scale.Gap(Hull.Patrol,Hull.Patrol)+2;
+                    var staged=new System.Collections.Generic.List<(int Id,int Span,int X,int Y)>();
                     foreach(int span in spans)
-                    for(int rank=1;rank<=2;rank++)
                     {
-                        int x=map.SpanX(span)+(bank==0 ? -1 : 1)*rank*step;
-                        int y=(int)Math.Round(map.SpanYAt(span,x));
-                        staged[index++]=(TerrainStand(near,map,seat,Hull.Patrol,x,y),span,x,y);
+                        int sign=HomeLanding(v,span)==0 ? -1 : 1;
+                        var p=DeckStation(v.Layout,span,sign*step);
+                        var q=DeckStation(v.Layout,span,sign*2*step);
+                        if(v.Layout.Spans[span].Length<4*step || !near.OpenProjectStand(Hull.Patrol,p.X,p.Y) ||
+                            !near.OpenProjectStand(Hull.Patrol,q.X,q.Y)) continue;
+                        foreach(var point in new[]{p,q})
+                            staged.Add((TerrainStand(near,v.Layout,seat,Hull.Patrol,point.X,point.Y),span,point.X,point.Y));
+                        if(staged.Count==4) break;
                     }
+                    Require(staged.Count>=2,"No supported public patrol pair on "+v.Layout.Code);
                     near.WatchTick();
                     var crossing=near.View(seat);
                     long radius=RidgeAdvance.Sight(crossing,Hull.Patrol);
-                    foreach(int span in spans)
+                    foreach(int span in staged.Select(row=>row.Span).Distinct())
                     {
-                        var exit=crossing.Layout.BridgeAnchor(span,1-bank);
+                        var exit=crossing.Layout.BridgeAnchor(span,1-HomeLanding(crossing,span));
                         bool Advanced((int Id,int Span,int X,int Y) from)
                         {
                             if(from.Span!=span) return false;
@@ -104,7 +127,8 @@ namespace Crossing
                                 Gap(unit.X,unit.Y,exit.X,exit.Y)<remaining &&
                                 Gap(from.X,from.Y,unit.TargetX,unit.TargetY)<=radius*radius &&
                                 (remaining<=radius*radius ? (unit.TargetX,unit.TargetY)==exit :
-                                    unit.TargetY==exit.Y && Gap(unit.TargetX,unit.TargetY,exit.X,exit.Y)<remaining);
+                                    Gap(unit.TargetX,unit.TargetY,exit.X,exit.Y)<remaining &&
+                                    RidgeConvoy.Clear(crossing.Layout,unit.Kind,from.X,from.Y,unit.TargetX,unit.TargetY));
                         }
                         Require(staged.Any(Advanced),$"Opening {seed} seat {seat} left crossing {span} unused");
                     }
@@ -119,16 +143,17 @@ namespace Crossing
         {
             var v=game.View(seat);
             var map=v.Layout;
-            int sign=v.BankOf(seat)==0 ? -1 : 1;
+            var origin=map.Pad(v.HomePad);
             int sight=RidgeAdvance.Sight(v,kind);
             int step=map.Scale.Gap(kind,kind)+1;
             int reach=sight-step*(ranks-1);
             int pitch=RidgeMap.ReliefPitch;
-            foreach(var cliff in map.CliffWalls)
+            foreach(var cliff in map.CliffWalls.ToArray().OrderBy(c=>Math.Abs(c.L-origin.X)+Math.Abs(c.T-origin.Y)))
+            foreach(int sign in new[]{-1,1})
             {
                 int y=(cliff.T+cliff.B)/2;
                 int tx=sign<0 ? cliff.R+pitch : cliff.L-pitch;
-                if(sign*(tx-map.MainCourse(y))<sight || y<map.ShelfTop+sight || y>map.MainY-sight ||
+                if(!map.Contains(tx,y,sight) ||
                     !map.CliffBank(tx-sign*2*pitch,y) || !map.CliffBank(tx,y+2*pitch) ||
                     !map.CliffBank(tx,y-2*pitch) || !RidgeConvoy.Fits(map,kind,tx,y)) continue;
                 int x=tx+sign*reach;
@@ -225,70 +250,91 @@ namespace Crossing
         {
             InletApproaches();
             DetourLegs();
+            var survey=PassageBoard(m=>m.PublicCount>=2,"isolated and observed public repairs",firstSeed:0)
+                .WithPrivateDeposits();
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
-                int sign=seat==0 ? -1 : 1;
                 int fee=seat==0 ? 60 : 80;
                 var cfg=Preset((GridField("fog"),1),(GridField("thinkTicks"),15),
                     (GridField("startAlloy"),fee),(GridField("startingWorkers"),1),
                     (GridField("fs.repairBridge"),60),(GridField("cu.repairBridge"),80),
                     (GridField("fs.repairBridgeTicks"),60),(GridField("cu.repairBridgeTicks"),30));
 
-                // The main span can warrant a repair even if the other
-                // public deck is open. Compare the decisions and packets
-                // across an unseen upstream loss, including any repair.
-                var one=Match(cfg);
-                var both=Match(cfg);
+                // Same private deposit draw and crew, different unseen loss.
+                var one=CrossingMatch(survey,cfg);
+                var both=CrossingMatch(survey,cfg);
+                var open=one.View(seat);
+                var map=open.Layout;
+                var sites=Enumerable.Range(0,map.PublicCount).Where(i=>!open.Passages[i].Seen).ToArray();
+                Require(sites.Length>=2,"Need two unobserved crossings");
+                int primary=-1;
+                (int X,int Y) start=default,approach=default;
+                foreach(int i in sites)
+                {
+                    int end=HomeLanding(open,i);
+                    var face=CrewStand(map,i,end);
+                    var x=face.X+(end==0 ? -1 : 1)*map.Scale.Service(Hull.Worker);
+                    if(!one.OpenProjectStand(Hull.Worker,x,face.Y) ||
+                        !RidgeConvoy.Clear(map,Hull.Worker,x,face.Y,face.X,face.Y) ||
+                        !map.FireLine(x,face.Y,map.SpanX(i),map.SpanY(i)) ||
+                        Battlefield.Length(x-map.SpanX(i),face.Y-map.SpanY(i))>cfg.Sight(Hull.Worker)) continue;
+                    primary=i; start=(x,face.Y); approach=face; break;
+                }
+                Require(primary>=0,"No visible and supported approach");
+                var hidden=sites.Where(i=>i!=primary).OrderByDescending(i=>
+                    Battlefield.Length(map.SpanX(i)-start.X,map.SpanY(i)-start.Y)).First();
                 foreach(var battle in new[]{one,both})
                 {
-                    battle.SpanFixture(seat,Hull.Worker,0,sign*13000);
-                    if (battle==one) battle.AIFirstCut(); else battle.CutBoth();
+                    TerrainStand(battle,map,seat,Hull.Worker,start.X,start.Y);
+                    if(battle==one) battle.CutObservedSpans(primary);
+                    else battle.CutObservedSpans(primary,hidden);
                     battle.Step();
                     battle.Think(seat);
                 }
-                Require(both.View(seat).Layout.OpenMask==2 &&
-                    !both.View(seat).Passages[RidgeMap.Upstream].Seen &&
-                    both.View(seat).Units.All(c=>c.State!=Work.Engineer || c.Span==0) &&
-                    SeatPacket(both.View(seat)).SequenceEqual(SeatPacket(one.View(seat))),
-                    "Bot acted on a hidden closure");
+                var report=both.View(seat);
+                Require(report.Layout.OpenMask==(map.PublicMask&~(1<<primary)) && report.Passages[primary].Seen &&
+                    !report.Passages[hidden].Seen &&
+                    report.Units.All(c=>c.State!=Work.Engineer || c.Span==primary) &&
+                    SeatPacket(report).SequenceEqual(SeatPacket(one.View(seat))),"Bot acted on a hidden closure");
 
-                var d=Match(cfg,true);
-                int worker=d.SpanFixture(seat,Hull.Worker,0,sign*13000);
-                d.SpanFixture(seat,Hull.Scout,1,sign*11000);
-                d.CutBoth();
+                // With complete information this player knows every public
+                // option is lost. Choose the nearby worker and pay exactly once.
+                Require(cfg.TrySet(GridField("fog"),0,out var clear),"No disclosed repair control");
+                var d=CrossingMatch(survey,clear,true);
+                int worker=TerrainStand(d,map,seat,Hull.Worker,start.X,start.Y);
+                d.CutPublicSpans();
                 d.Step();
-                Require(d.View(seat).Layout.OpenMask==0,"Repair fixture requires two observed losses");
+                Require(d.View(seat).Layout.OpenMask==0,"Not all public losses observed");
                 d.Think(seat);
-                var start=d.View(seat);
-                var approach=start.Layout.Approach(0,seat);
+                var pending=d.View(seat);
                 var actor=Actor(d,seat,worker);
-                Require(start.Stock==0 && actor.State==Work.Engineer && actor.Span==0 &&
-                    (actor.TargetX,actor.TargetY)==approach && actor.X!=approach.X &&
-                    start.Passages[0].Builder==worker && start.Passages[0].Total==(seat==0 ? 60 : 30),
+                Require(pending.Stock==0 && actor.State==Work.Engineer && actor.Span==primary &&
+                    (actor.TargetX,actor.TargetY)==approach && !At(actor,approach) &&
+                    pending.Passages[primary].Builder==worker &&
+                    pending.Passages[primary].Total==cfg.BridgeTicks(pending.Own,false),
                     "Bot failed to reserve the nearby free worker and actual faction fee");
                 int steps=0;
-                while(!d.View(seat).Layout.Open(0) && ++steps<=150)
+                int budget=pending.Passages[primary].Total+OrderedTravelTicks(d,seat,worker,approach)+Rate;
+                while(!d.View(seat).Layout.Open(primary) && ++steps<=budget)
                 {
                     d.Step();
-                    if (d.View(seat).Layout.Open(0)) break;
+                    if(d.View(seat).Layout.Open(primary)) break;
                     d.Think(seat);
-                    Require(d.View(seat).Passages[0].Builder==worker &&
+                    Require(d.View(seat).Passages[primary].Builder==worker &&
                         d.View(seat).Units.Count(c=>c.State==Work.Engineer)==1,
                         "AI interrupted or duplicated paid restoration");
                 }
-                Require(d.View(seat).Layout.OpenMask==1 && At(Actor(d,seat,worker),approach) &&
-                    Actor(d,seat,worker).State!=Work.Engineer && steps>start.Passages[0].Total,
+                Require(d.View(seat).Layout.OpenMask==(1<<primary) && At(Actor(d,seat,worker),approach) &&
+                    Actor(d,seat,worker).State!=Work.Engineer && steps>pending.Passages[primary].Total,
                     "AI did not physically complete restoration");
             }
 
-            // Saturated crews: retain five actual haul orders and issue
-            // one normal recruit through the queue instead of retasking.
-            var busy=Match(Preset((GridField("fog"),1),(GridField("thinkTicks"),15),
+            // Saturated crews retain five haul orders. A new recruit uses
+            // the normal queue rather than claiming an occupied worker.
+            var busy=CrossingMatch(survey,Preset((GridField("fog"),0),(GridField("thinkTicks"),15),
                 (GridField("startAlloy"),100),(GridField("fs.repairBridge"),60),
                 (GridField("Worker.alloy"),40),(GridField("startingWorkers"),5)),true);
-            busy.SpanFixture(0,Hull.Scout,0,-11000);
-            busy.SpanFixture(0,Hull.Scout,1,-11000);
-            busy.CutBoth();
+            busy.CutPublicSpans();
             int node=RidgeLayout.HomeNode(busy.View(0).HomePad);
             var workers=busy.View(0).Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).ToArray();
             foreach(var w in workers) Order(busy,0,Maneuver.Gather,w.Id,node);
@@ -300,7 +346,7 @@ namespace Crossing
             Require(jobs.Length==1 && jobs[0].Kind==Hull.Worker && busy.View(0).Stock==60 &&
                 workers.All(w=>Actor(busy,0,w.Id).NodeId==node),
                 "Repair staffing poached a hauler or duplicated a paid recruit");
-            Console.WriteLine("PASS filtered bot restoration, both banks, physical work and occupied workforce");
+            Console.WriteLine("PASS filtered bot restoration, both seats, physical work and occupied workforce");
         }
     }
 }

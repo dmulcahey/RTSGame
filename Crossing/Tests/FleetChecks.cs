@@ -26,10 +26,19 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Occupied fixtures rank by their own public structure, never by
+        // seat index. Bare scale charts have no assignment to infer.
+        private static (int X,int Y) FleetOrigin(RidgeMap map,int seat)
+        {
+            foreach(var site in map.Structures)
+                if(site.Seat==seat && site.Kind==Hull.Base) return (site.X,site.Y);
+            return (RidgeLayout.OriginX,map.MainY);
+        }
+
         private static ShoreSite FleetShore(RidgeMap m,int seat,Func<ShoreSite,bool>? accept=null)
         {
-            var home=m.Home(seat);
-            foreach(var p in m.Coast.Beaches(seat,home.X,home.Y,dock:true)
+            var home=FleetOrigin(m,seat);
+            foreach(var p in ChartBeaches(m.Coast,home.X,home.Y,dock:true)
                 .OrderBy(p=>(long)(p.X-home.X)*(p.X-home.X)+(long)(p.Y-home.Y)*(p.Y-home.Y)))
             {
                 if(m.Blocked(p.Service.X,p.Service.Y) ||
@@ -45,8 +54,9 @@ namespace Crossing
         // bearing quantized to tenths of a degree and needs a different apron.
         private static ShoreSite FleetLanding(RidgeMap map,int seat)
         {
-            var home=map.Home(seat);
-            foreach(var beach in map.Coast.Beaches(seat,home.X,home.Y,dock:false))
+            var home=FleetOrigin(map,seat);
+            foreach(var beach in ChartBeaches(map.Coast,home.X,home.Y,dock:false)
+                .OrderBy(p=>(long)(p.X-home.X)*(p.X-home.X)+(long)(p.Y-home.Y)*(p.Y-home.Y)))
             {
                 var berth=beach.LandingBerth;
                 var start=beach.At(13500);
@@ -66,7 +76,7 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 int rival=1-seat;
-                var board=RidgeMap.Generate(68231,seat!=0);
+                var board=RidgeMap.Generate(68231,seat!=0).WithPrivateDeposits();
                 Duel Start()
                 {
                     var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board,0,freePlacement:true);
@@ -115,7 +125,7 @@ namespace Crossing
                     end.Events.Count(e=>e.Target==ferry && e.Lethal)==1,"Duplicate loss, reward or passenger escape");
 
                 var pier=Start();
-                pier.FleetActor(seat,Hull.Dock,(p.X,p.Y));
+                pier.StageEstuaryDock(seat,p);
                 int boat=pier.FleetActor(seat,Hull.Cutter,p.Berth,50);
                 var known=pier.View(seat).Layout;
                 var far=p.At(35000);

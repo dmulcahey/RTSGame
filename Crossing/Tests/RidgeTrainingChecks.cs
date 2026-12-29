@@ -91,7 +91,7 @@ namespace Crossing
                         !RidgeConvoy.Blocks(site,guard.Kind,p.X,p.Y) && game.OpenForStage(guard.Id,p.X,p.Y) &&
                         RidgeConvoy.Clear(map,guard.Kind,site.X,site.Y,p.X,p.Y));
                 var point=LotPoint(game,seat,crew.Id,Hull.Tower,0,suitable:Vacant);
-                var lot=RidgeSiting.Site(map,0,seat,Hull.Tower,point.X,point.Y,bank:first.BankOf(seat));
+                var lot=RidgeSiting.Site(map,0,seat,Hull.Tower,point.X,point.Y);
                 var face=RidgeSiting.WorkFaces(map,lot).First(p=>game.OpenForStage(crew.Id,p.X,p.Y));
                 // Stage an already occupied stand and an adjacent worker.
                 // All placement, clearance and construction use live orders.
@@ -129,7 +129,7 @@ namespace Crossing
             var d=DeployedMatch(CapacityRules(("startAlloy",2000),("capacity",50)));
             var opening=d.View(seat);
             var post=Own(d,seat,Hull.Base);
-            var site=new RidgeSite(post,opening.BankOf(seat));
+            var site=new RidgeSite(post);
             var primary=Enumerable.Range(0,RidgeLayout.BerthCount).Select(site.Muster).ToArray();
             var doors=Enumerable.Range(0,RidgeSite.ExitCount).Select(site.Exit).ToArray();
             int count=opening.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker);

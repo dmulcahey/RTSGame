@@ -17,14 +17,16 @@ namespace Crossing
         {
             var view=View(0);
             view.HomeWorks=new CampusReport { Health=1,Phase=SitePhase.Cold };
-            var relay=RidgeFeature.Service(view.BankOf(view.Seat));
+            var relay=view.Layout.ServiceId(view.HomePad);
             var features=view.Features.ToArray();
-            features[relay].Health=1;
+            if(!features[relay].Seen || !features[relay].RelaySight || features[relay].HostileRelay)
+                throw new Exception("The opening has no active private service eye");
             view.Features=features;
             view.Units=view.Units.Where(c=>c.Seat==view.Seat && c.Health>0 && c.BuildTicks==0).ToArray();
             var sources=new RidgeVision.Source[RidgeVision.Observers.Capacity(view.Units.Length)];
             int written=new RidgeVision.Observers(view).Fill(sources);
-            if(written!=sources.Length || sources[^2].Id!=0 || sources[^1].Id!=relay)
+            if(written!=view.Units.Length+2 || sources[written-2].Id!=0 || sources[written-1].Id!=-relay ||
+               sources.Length!=view.Units.Length+1+RidgeMap.MaxHomelands)
                 throw new Exception("Missing workshop or final relay source");
             try
             {
@@ -71,12 +73,19 @@ namespace Crossing
             {
                 int seat=view.Seat,ally=Enumerable.Range(0,view.SeatCount).First(i=>i!=seat && view.Friendly(i));
                 int enemy=Enumerable.Range(0,view.SeatCount).First(view.Hostile);
-                int side=view.BankOf(seat)==0 ? 1 : -1;
-                int x=RidgeLayout.OriginX+side,id=0;
+                // Use a clear offensive line on the reported mainland.
+                // The millimetre offsets below isolate ordering and ties.
+                int reach=view.Config.Reach(Hull.Patrol);
+                var map=view.Layout;
+                var origin=map.MainlandSites(view.HomePad).First(p=>
+                    !map.InHomeland(view.HomePad,p.X,p.Y) &&
+                    RidgeConvoy.Clear(map,Hull.Patrol,p.X,p.Y,p.X+reach,p.Y) &&
+                    map.FireLine(p.X,p.Y,p.X+reach,p.Y));
+                int id=0;
                 Contact At(int owner,int offset=0) => new Contact(view.Layout.Scale)
                 {
                     Id=++id,Seat=owner,Kind=Hull.Patrol,Health=1,
-                    X=x+side*offset,Y=view.Layout.MainY,Reach=view.Config.Reach(Hull.Patrol)
+                    X=origin.X+offset,Y=origin.Y,Reach=reach
                 };
                 int threshold=CandidateGrid.MinRoster;
                 var group=Enumerable.Range(0,FireSearch.TargetPasses+1).Select(_=>At(seat)).ToArray();
@@ -121,7 +130,7 @@ namespace Crossing
                 Check(false,threshold,group.Length,fallback);
                 closer.X=fallback.X;
                 Check(true,threshold,group.Length,fallback); // Equal distance, lower ID.
-                closer.X-=side;
+                closer.X--;
                 Check(true,threshold,group.Length,closer);   // One millimetre closer.
                 group[^1].Detail=new FieldDetail { Mode=FieldOp.Sweep };
                 Check(true,threshold,group.Length-1,closer);
@@ -133,7 +142,14 @@ namespace Crossing
             {
                 var map=view.Layout;
                 var p=map.PickupAt(RidgeLayout.HomeNode(view.HomePad),0);
-                var far=map.ServicePoint(1-view.BankOf(view.Seat));
+                var far=map.Homelands.ToArray().Select(map.Pad)
+                    .OrderByDescending(q=>RidgeSpan(p.X,p.Y,q.X,q.Y)).First();
+                // Isolate the contact scan. A living station now overlooks
+                // local pickups even when the last mobile grant is lost.
+                var rows=view.Features.ToArray();
+                Array.Clear(rows,RidgeFeature.WoodLimit,rows.Length-RidgeFeature.WoodLimit);
+                view.Features=rows;
+                view.HomeWorks=default;
                 var scratch=new Columns();
                 var sight=scratch.Sight.Coverage;
                 var bodies=scratch.Placement;
@@ -145,7 +161,7 @@ namespace Crossing
                 var eye=crew[0];
                 (eye.X,eye.Y)=p;
                 RidgeSite Site(Hull kind,int heading=0) => new RidgeSite(0,view.Seat,kind,
-                    p.X,p.Y,heading,map.Scale,view.BankOf(view.Seat));
+                    p.X,p.Y,heading,map.Scale);
                 var tower=Site(Hull.Tower);
                 var works=Site(Hull.Base,450);
                 int clearance=map.Scale.Wall(eye.Kind);
@@ -168,15 +184,19 @@ namespace Crossing
                         Test(far.X,far.Y);
                         for(int id=0;id<map.SiteTotal;id++)
                         {
-                            var seam=map.Site(id);
-                            Test(seam.X,seam.Y);
+                            if(map.TrySite(id,out var seam)) Test(seam.X,seam.Y);
+                            else
+                            {
+                                var indication=map.ProspectArea(id);
+                                Test(indication.X,indication.Y);
+                            }
                         }
                         var ai=new RidgeOpponent();
                         var supply=new SupplyMap(plan,ai.exhausted,(_,_)=>false,ai.reconsider,scratch,new PlanWriter(game));
                         bool Full(RidgeSite site) => view.Units.Any(c=>RidgeStats.Mobile(c.Kind) &&
                             RidgeConvoy.Blocks(site,c.Kind,c.X,c.Y));
                         var clear=new RidgeSite(0,view.Seat,Hull.Tower,
-                            p.X,map.Bottom,scale:map.Scale,bank:view.BankOf(view.Seat));
+                            p.X,map.Bottom,scale:map.Scale);
                         if(Full(clear)) throw new Exception("Missing open placement control");
                         for(int i=0;i<=SupplyMap.PlacementPasses;i++)
                             if(supply.Occupied(clear)) throw new Exception("Unexpected placement overlap");
@@ -225,7 +245,7 @@ namespace Crossing
                 !v.Participants.SequenceEqual(full.Participants) || v.Contacts.Length!=full.Contacts.Length ||
                 input.Foreign!=full.Units.Count(c=>c.Seat!=full.Seat) ||
                 input.Patrol!=(full.Config.ReactionTicks!=0 && !full.Config.PlanDue(full.Tick)) ||
-                a.Scale!=b.Scale || a.Code!=b.Code ||
+                a.Scale!=b.Scale || !a.SameSurvey(b) || !a.SameDeposits(b) ||
                 a.OpenMask!=b.OpenMask || a.BuiltMask!=b.BuiltMask || a.ClearedMask!=b.ClearedMask ||
                 a.CableMask!=b.CableMask || a.SpanCount!=b.SpanCount) return false;
             for(int i=0;i<a.SpanCount;i++)
@@ -255,14 +275,14 @@ namespace Crossing
                         (expected.State==Work.Move || expected.State==Work.Blocked && expected.RouteHeld);
                     expected.Orders=head && expected.Orders.Length>0 ?
                         new[]{expected.Orders[0]} : Array.Empty<Directive>();
-                    expected.ActorStats=null;
+                    if(expected.Kind!=Hull.Tower) expected.ActorStats=null;
                     if(input.Patrol) expected.GridHeld=0;
                 }
                 if(!ReferenceEquals(row.Seal(expected),expected)) return false;
             }
             if(diagnostic.MoveNext() || v.Events.Length!=0 || v.HonourRoll.Length!=0) return false;
             if(input.Patrol) return v.Remaining.Length==0 && v.Residents.Length==0 && v.Passages.Length==0;
-            return v.Plan==full.Plan && v.KeepAlloy==full.KeepAlloy && v.KeepRare==full.KeepRare &&
+            return v.FutureStats.Equals(full.FutureStats) && v.Plan==full.Plan && v.KeepAlloy==full.KeepAlloy && v.KeepRare==full.KeepRare &&
                 v.Stock==full.Stock && v.Rare==full.Rare && v.AlloyFraction==full.AlloyFraction &&
                 v.RareFraction==full.RareFraction && v.Delivered==full.Delivered &&
                 v.DeliveredRare==full.DeliveredRare && v.Doctrine==full.Doctrine && v.Siege==full.Siege &&
@@ -430,12 +450,16 @@ namespace Crossing
         internal void CheckChangedRole()
         {
             var v=View(0);
-            int sign=v.BankOf(0)==0 ? -1 : 1;
+            var map=v.Layout;
+            (int X,int Y) Stand(bool home)=>map.MainlandSites(v.HomePad).First(p=>
+                map.InHomeland(v.HomePad,p.X,p.Y)==home && RidgeConvoy.Fits(map,Hull.Patrol,p.X,p.Y));
+            var local=Stand(true);
+            var remote=Stand(false);
             int other=Enumerable.Range(0,SeatCount).First(v.Hostile);
-            var guard=new Contact(v.Layout.Scale) { Id=1,Seat=0,Kind=Hull.Patrol,
-                X=RidgeLayout.OriginX+sign,Y=v.Layout.MainY,Health=1 };
-            var intruder=new Contact(v.Layout.Scale) { Id=2,Seat=other,Kind=Hull.Patrol,
-                X=RidgeLayout.OriginX-sign,Y=v.Layout.MainY,Health=1 };
+            var guard=new Contact(map.Scale) { Id=1,Seat=0,Kind=Hull.Patrol,
+                X=local.X,Y=local.Y,Health=1 };
+            var intruder=new Contact(map.Scale) { Id=2,Seat=other,Kind=Hull.Patrol,
+                X=remote.X,Y=remote.Y,Health=1 };
             v.Units=new[]{guard,intruder};
             var scratch=controllerScratch.Single;
             scratch.Begin(this,new ControllerInput(v,false,1));
@@ -1055,7 +1079,28 @@ namespace Crossing
             var allies=MatchFixtures.Create(multi.SeatCount,teamSize:2,sight:true,control:true);
             using(var grants=Scenario.Record(allies))
             {
+                void CheckGrantedStations(bool opening)
+                {
+                    var views=Enumerable.Range(0,allies.SeatCount).Select(i=>allies.View(i)).ToArray();
+                    foreach(var v in views)
+                    foreach(int pad in v.Layout.Homelands)
+                    {
+                        var row=v.Features[v.Layout.ServiceId(pad)];
+                        bool occupied=false,eye=false;
+                        foreach(var owner in views)
+                        {
+                            if(owner.HomePad!=pad) continue;
+                            occupied=true;
+                            if(owner.Seat==v.Seat || !opening && (v.SightMask&(1<<owner.Seat))!=0) eye=true;
+                        }
+                        Require(row.RelaySight==eye && (!eye || row.Seen && row.Health>0 && !row.HostileRelay) &&
+                            (occupied && (!opening || eye) || row.Equals(default(RidgeFeature))),
+                            $"Incorrect relay visibility at pad {pad} for seat {v.Seat}, opening {opening}");
+                    }
+                }
+                CheckGrantedStations(true);
                 CommitRoster(allies);
+                CheckGrantedStations(false);
                 grants.Capture().Verify();
                 allies.CheckGroupPicks();
             }

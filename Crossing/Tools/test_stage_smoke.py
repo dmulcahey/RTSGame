@@ -263,8 +263,8 @@ class StageSmoke(unittest.TestCase):
     # StageRealtime exercises a live desk between submissions. These small
     # CPU fixtures protect the trace contract without idle timing targets or
     # a second player. Revise with the producer if publication semantics change.
-    def realtime_case(self, size="3472x2266", *, solo=False):
-        survey = smoke.fresh_survey(smoke.ROOT)
+    def realtime_case(self, size="3472x2266", *, solo=False, compact=False):
+        survey = smoke.fresh_survey(smoke.ROOT, compact=compact)
         base = self.menu_log(survey)
         if solo:
             phases = "deploy deploy start start order moved".split()
@@ -284,6 +284,10 @@ class StageSmoke(unittest.TestCase):
                     "Stage Watch clock polls=15 elapsedMicros=1210000 clippedMicros=50000 maxGap=250000\n"
                     "Stage Watch displayed tick=8 applied=2 pov=1\n"
                     "Stage menu complete frames=15 tick=10 applied=3 replay=" + "A"*64 + " lobby=True\n")
+            if compact:
+                text = "Stage compact selected board=A0001111 stamp=10000000B0001111\n" + text
+            text += (f"Stage Watch key map={'Compact' if compact else 'Random'} frames=15 elevationMd=26000 "
+                     "bearingMd=34000 soft=True shadowOnlyFloor=60 pixels=unknown\n")
         text += (f"Stage routing frames={len(phases)} indices=300 main=240 mirror=120 saved=60 fitted=20 errors=0\n"
                  f"Stage realtime route={'Solo' if solo else 'Watch'} size={size} workers=12 audioRate=48000 "
                  f"dsp=1.350000 frames={len(phases)}\nInput System module state changed to: Shutdown.\n")
@@ -352,6 +356,117 @@ class StageSmoke(unittest.TestCase):
             smoke.menu_result(self.menu_log(smoke.fresh_survey(smoke.ROOT)), realtime=size)
         with self.assertRaises(ValueError):
             smoke.menu_result(text)
+
+    def test_compact_watch_is_separate_from_the_default(self):
+        standard = smoke.fresh_survey(smoke.ROOT)
+        small = smoke.fresh_survey(smoke.ROOT, compact=True)
+        self.assertLess(small["width"], standard["width"])
+        self.assertEqual((small["height"], small["marginMm"]), (standard["height"], small["width"]*500))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for size in ("3472x2266", "4128x2586"):
+                ordinary, _ = self.realtime_case(size)
+                alt, rows = self.realtime_case(size, compact=True)
+                self.assertNotIn("companion", smoke.menu_result(ordinary, realtime=size))
+                result = smoke.menu_result(alt, realtime=size, compact=True)
+                self.assertEqual(result["companion"], "compact")
+                self.assertEqual(result["width"], small["width"])
+                smoke.realtime_poses(self.trace(root/"trace.csv",rows), result)
+                with self.assertRaises(ValueError):
+                    smoke.menu_result(alt, realtime=size)
+                for bad in (ordinary, alt.replace("selected board=A0001111","selected board=A0001112"),
+                            alt.replace("map=Compact", "map=Random"), alt.replace("Stage compact", "missing"),
+                            alt.replace(f"width={small['width']}", f"width={standard['width']}"),
+                            alt.replace(f"bankWidthMm={small['marginMm']*2}",f"bankWidthMm={standard['marginMm']*2}"),
+                            alt.replace("sameSurvey=True", "sameSurvey=False")):
+                    with self.assertRaises(ValueError):
+                        smoke.menu_result(bad, realtime=size, compact=True)
+            path = root / "menu.rcm"
+            path.write_bytes(b"synthetic companion")
+            report = dict(result=result, evidence={path.name:smoke.sha(path)})
+            replay = dict(self.recorded_menu(small), EndTick=10, InputCount=3)
+            with patch.object(smoke.subprocess, "check_output", return_value=json.dumps(replay)) as verify:
+                smoke.verify_menu_recording(smoke.ROOT, path, report, compact=True)
+                with self.assertRaisesRegex(ValueError,"recording role"):
+                    smoke.verify_menu_recording(smoke.ROOT, path, report)
+                verify.return_value = json.dumps(dict(replay,SurveyStamp="50000000B0001111"))
+                with self.assertRaisesRegex(ValueError, "SurveyStamp"):
+                    smoke.verify_menu_recording(smoke.ROOT, path, report, compact=True)
+        for kwargs in (dict(menu=True),dict(solo=True,realtime=size),dict(host=True,realtime=size),
+                       dict(menu=True,realtime=size,draws=[1,2]),dict(menu=True,realtime=size,installed=True)):
+            with self.assertRaisesRegex(ValueError, "Compact requires fresh"):
+                smoke.exercise(None, {}, 0, compact=True, **kwargs)
+
+    def test_realtime_repeat_is_diagnostic_only(self):
+        # Same draws do not establish the same survey across generator
+        # revisions. Preserve the current geometry, replay and queue evidence.
+        size = "4128x2586"
+        fresh, rows = self.realtime_case(size)
+        counters = "Stage busy direct=5 retiring=1 beyondDepth=2 packets=5 quarterGrants=7\n"
+        repeat = counters + fresh.replace("repeated=False","repeated=True").replace("map=Random","map=Repeat")
+        options = dict(draws=[-7,1], realtime=size, diagnostic_repeat=True)
+        result = smoke.menu_result(repeat, **options)
+        self.assertTrue(result["repeated"])
+        self.assertEqual(result["companion"], "diagnostic-repeat")
+        self.assertEqual(result["realtime"]["busy"]["beyondDepth"], 2)
+        idle = smoke.menu_result(repeat.replace(counters,re.sub(r"\d","0",counters)), **options)
+        self.assertEqual(idle["realtime"]["busy"]["beyondDepth"], 0)
+        for bad in (fresh, repeat.replace("repeated=True","repeated=False"), repeat.replace("map=Repeat","map=Random"),
+                    repeat.replace("entropy=-7,1","entropy=-7,2"), repeat.replace("draws=-7,1","draws=8,1"),
+                    repeat.replace(counters,""), counters+repeat, repeat.replace("beyondDepth=2","beyondDepth=7"),
+                    repeat.replace("packets=5","packets=1"), repeat.replace("quarterGrants=7","quarterGrants=1")):
+            with self.assertRaises(ValueError):
+                smoke.menu_result(bad, **options)
+        with self.assertRaises(ValueError):
+            smoke.menu_result(repeat, realtime=size)
+        with self.assertRaises(ValueError):
+            smoke.menu_result(repeat, **dict(options, draws=[-7,2]))
+        for bad in (dict(menu=False), dict(solo=True), dict(host=True), dict(supply=True), dict(compact=True),
+                    dict(installed=True), dict(realtime=None), dict(draws=None), dict(draws=[-7]),
+                    dict(draws=[-7,1,2]), dict(draws=[2**31,1]), dict(draws=[True,1])):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Diagnostic repeat"):
+                smoke.exercise(None, {}, 0, **dict(dict(options, menu=True), **bad))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            smoke.realtime_poses(self.trace(root/"realtime.csv", rows), result)
+            path = root/"menu.rcm"
+            path.write_bytes(b"diagnostic repeat")
+            report = dict(result=result, installed=False, evidence={path.name:smoke.sha(path)})
+            replay = dict(self.recorded_menu(smoke.fresh_survey(smoke.ROOT)), EndTick=10, InputCount=3)
+            with patch.object(smoke.subprocess, "check_output", return_value=json.dumps(replay)) as verify:
+                with self.assertRaisesRegex(ValueError, "recording role"):
+                    smoke.verify_menu_recording(smoke.ROOT, path, report)
+                verify.assert_not_called()
+                smoke.verify_menu_recording(smoke.ROOT, path, report, diagnostic_repeat=True)
+                verify.return_value = json.dumps(dict(replay, BoardVersion=replay["BoardVersion"]-1))
+                with self.assertRaisesRegex(ValueError, "BoardVersion"):
+                    smoke.verify_menu_recording(smoke.ROOT, path, report, diagnostic_repeat=True)
+            out = root/"repeat"
+            args = ["stage_smoke.py","--build-log","unused","--out",str(out),"--menu","--realtime",size,
+                    "--diagnostic-repeat","--draws","-7","1"]
+            with patch.object(smoke.sys, "argv", args), patch.object(smoke, "built", return_value={}), \
+                    patch.object(smoke.release, "private", side_effect=lambda p:p), \
+                    patch.object(smoke, "exercise", return_value=report) as run, patch("builtins.print"):
+                smoke.main()
+            self.assertTrue(run.call_args.kwargs["diagnostic_repeat"])
+            self.assertFalse((out/"receipt.json").exists())
+            self.assertEqual(json.loads((out/"diagnostic.json").read_text())["result"]["companion"],"diagnostic-repeat")
+
+    def test_watch_key_and_shadows_require_every_submitted_view(self):
+        for compact in (False, True):
+            text, _ = self.realtime_case(compact=compact)
+            result = smoke.menu_result(text, realtime="3472x2266", compact=compact)
+            key = result["realtime"]["lighting"]
+            self.assertEqual((key["elevationMd"], key["bearingMd"], key["frames"]), (26000,34000,15))
+            self.assertIsNone(key["pixels"])
+            self.assertIsNone(key["gpuCompletion"])
+            for known, changed in (("Stage Watch key","absent"), ("26000 ", "16550 "), ("34000 ", "34090 "),
+                                   ("frames=15 elevation", "frames=14 elevation"), ("soft=True","soft=False"),
+                                   ("shadowOnlyFloor=60","shadowOnlyFloor=63"),
+                                   ("shadowOnlyFloor=60","shadowOnlyFloor=56"),
+                                   ("shadowOnlyFloor=60 pixels=unknown","shadowOnlyFloor=60 pixels=1")):
+                with self.subTest(compact=compact, key=changed), self.assertRaises(ValueError):
+                    smoke.menu_result(text.replace(known,changed), realtime="3472x2266", compact=compact)
 
     def test_realtime_watch_requires_each_submission_and_route(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -431,6 +546,182 @@ class StageSmoke(unittest.TestCase):
                                  ("to=-120250","to=-120000"), ("moved=6","moved=4"), ("blocked=True","blocked=False")):
                     with self.subTest(change=old), self.assertRaises(ValueError):
                         smoke.menu_result(text.replace(old,bad), solo=True, realtime=size)
+
+    def supply_case(self):
+        text, rows = self.realtime_case("1920x1080", solo=True)
+        for tick, commands in ((10,3), (30,4), (40,5), (50,5), (60,6), (80,7), (110,8)):
+            last = rows[-1]
+            rows.append(dict(last, phase="supply", tick=tick, sent=commands, decided=commands, frame=len(rows),
+                             unity=last["unity"]+1, submission=last["submission"]+1, time=last["time"]+.2))
+        supply = ("Stage supply retired tick=115 activeMs=510000\n"
+                  "Stage supply history tick=115 archiveMs=240000\n"
+                  "Stage voyage ship=16 node=12 loaded=36 credit=44 before=125 after=165\n"
+                  "Stage supply route scout=20 dock=10 built=30 node=0 carrier=3 loaded=40 traffic=2 receiver=1 "
+                  "delivered=50 before=165 after=165 rareBefore=15 rareAfter=20 paid=60 applied=14 "
+                  "project=2 cost=160 rareCost=20 used=70 interrupted=80 district=11 produced=90 known=99 recovered=110\n"
+                  "Stage supply proof frames=7 first=10 last=110 complete=7 feedback=True replay=True\n"
+                  "Stage supply stills dock=7 load=8 credit=9 study=10 recovery=12\n")
+        text = text.replace("Stage solo draw=", "Stage supply selection menu=Custodians\n"
+                            "Stage supply faction report=Custodians tick=0\nStage solo draw=")
+        return (text.replace("frames=6", "frames=13").replace("Stage solo worker=", supply+"Stage solo worker=")
+                .replace("tick=22 applied=8", "tick=115 applied=21")), rows
+
+    def test_supply_needs_continuous_submissions_and_completed_service(self):
+        text, rows = self.supply_case()
+        result = smoke.menu_result(text, solo=True, supply=True)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "realtime.csv"
+            observed = smoke.realtime_poses(self.trace(path, rows), result)
+            self.assertEqual(observed["stills"]["solo-credit"], 9)
+            self.assertEqual(observed["stills"]["solo-moved"], 5)
+            for i, field, bad in ((6,"tick",9), (8,"hud",0), (9,"tick",49), (10,"phase","moved"),
+                                  (11,"submission",22), (12,"tick",111), (12,"complete",0)):
+                poses = rows.copy()
+                poses[i] = dict(rows[i], **{field:bad})
+                with self.subTest(frame=i, field=field), self.assertRaises(ValueError):
+                    smoke.realtime_poses(self.trace(path, poses), result)
+        self.assertEqual(result["supply"]["faction"], "Custodians")
+        for original, bad in (("selection menu=Custodians", "selection menu=FarShore"),
+                              ("faction report=Custodians", "faction report=FarShore"),
+                              ("Stage supply selection", "Missing"), ("Stage supply faction", "Missing"),
+                              ("faction report=Custodians tick=0", "faction report=Custodians tick=1"),
+                              ("Stage supply route", "Missing"), ("complete=7","complete=6"),
+                              ("activeMs=510000", "activeMs=510001"), ("archiveMs=240000", "archiveMs=240001"),
+                              ("retired tick=115", "retired tick=114"), ("history tick=115", "history tick=114"),
+                              ("Stage supply history", "Absent"), ("Stage supply retired", "Absent"),
+                              ("tick=115","tick=12601"), ("scout=20","scout=5"), ("built=30","built=42"),
+                              ("loaded=40","loaded=50"), ("traffic=2","traffic=0"), ("rareBefore=15","rareBefore=20"),
+                              ("paid=60","paid=49"), ("applied=14","applied=22"), ("used=70","used=85"),
+                              ("district=11","district=1"), ("produced=90","produced=77"),
+                              ("known=99","known=89"), ("known=99","known=110"), ("feedback=True","feedback=False"),
+                              ("replay=True","replay=False"), ("credit=9","credit=8"), ("recovery=12","recovery=13"),
+                              ("1920x1080","3472x2266"), ("frame=5","frame=8"), ("lobby=True","lobby=False")):
+            with self.subTest(change=original), self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(original, bad), solo=True, supply=True)
+        for kwargs in ({}, dict(solo=True, draws=[-7]), dict(solo=True, installed=True), dict(menu=True),
+                       dict(host=True), dict(solo=True, realtime="3472x2266")):
+            with self.subTest(kwargs=kwargs), self.assertRaisesRegex(ValueError, "fresh signed --solo"):
+                smoke.exercise(None, {}, 0, supply=True, **kwargs)
+        with self.assertRaises(ValueError):
+            smoke.menu_result(text, solo=True)
+
+    def test_supply_needs_a_distinct_loaded_voyage_before_purchase(self):
+        text, _ = self.supply_case()
+        line = "Stage voyage ship=16 node=12 loaded=36 credit=44 before=125 after=165\n"
+        for invalid in ("", line*2, line.replace("ship=16","ship=3"), line.replace("node=12","node=0"),
+                        line.replace("loaded=36","loaded=30"), line.replace("credit=44","credit=36"),
+                        line.replace("credit=44","credit=61"), line.replace("after=165","after=125")):
+            with self.subTest(line=invalid), self.assertRaises(ValueError):
+                smoke.menu_result(text.replace(line, invalid), solo=True, supply=True)
+        # Credit belongs to the simulation step before orders, including on
+        # the purchase tick. A Stop command may follow use within one tick.
+        for credit in (44, 50, 58, 60):
+            raw = text.replace("credit=44", f"credit={credit}").replace("interrupted=80","interrupted=70")
+            result = smoke.menu_result(raw, solo=True, supply=True)
+            self.assertEqual(result["supply"]["voyage"]["credit"], credit)
+
+    def test_supply_binds_recorded_worker_credit_and_payment(self):
+        import scenario
+        text, _ = self.supply_case()
+        result = smoke.menu_result(text, solo=True, supply=True)
+        source = dict(self.recorded_menu(smoke.fresh_survey(smoke.ROOT)), EndTick=115, InputCount=21, Seed=None,
+                      Solo=True, SeatCount=2, west="Custodians", rate=30)
+        worker = dict(Tick=4, Seat=0, Unit=3, origin="Player", action="March", X=-124000, Y=4000, Accepted=True)
+        order = dict(worker, Tick=60, Unit=11, action="Research", X=2, Y=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp).resolve() / "solo/solo.rcm"
+            path.parent.mkdir()
+            path.write_bytes(b"synthetic supply recording")
+            digest = smoke.sha(path)
+            def sample(tick, first, applied, last, alloy, rare=20, study=0, orders=()):
+                return dict(original=source, Tick=tick, Applied=applied,
+                            cursor=dict(sourceSha256=digest, rules="DEF01234", pov=-1, tick=tick, first=first,
+                                        applied=applied, last=last, inputs=applied-first),
+                            observations=dict(Tick=tick, BoardCode=source["BoardCode"], SurveyStamp=source["SurveyStamp"],
+                                              inputs=orders, seats=[dict(seat=0, Stock=alloy, Rare=rare,
+                                                                         ResearchTicks=study), dict(seat=1)]))
+            cases = dict(verify=source, march=sample(4,2,5,5,120,orders=[worker,dict(worker,Unit=7),dict(worker,X=100)]),
+                         embarked=sample(43,7,8,8,125,15), landed=sample(44,8,8,9,165,15),
+                         before=sample(49,9,10,10,165,15), credit=sample(50,10,10,11,165),
+                         quote=sample(60,12,13,15,165), paid=sample(60,12,14,15,5,0,90,[order]))
+
+            def submit(argv, cwd, env):
+                self.assertEqual(argv[:3], [smoke.ROOT / smoke.SCENARIO, "batch", "--plan"])
+                self.assertNotIn("CROSSING_MENU_REPLAY_SHA256", env)
+                rows = json.loads(argv[3].read_text())
+                sea = [["--at","43"], ["--at","44","--inputs","0"]] if "landed" in cases else []
+                self.assertEqual([row["args"][2:] for row in rows], [
+                    [], ["--at","4"], ["--at","49"], ["--at","50","--inputs","0"], *sea,
+                    ["--at","60","--applied","13"], ["--at","60","--applied","14"]])
+                folder = argv[-1]
+                for row in rows:
+                    log = folder / row["key"] / "output.log"
+                    log.parent.mkdir(parents=True)
+                    log.write_text(json.dumps(cases[row["key"]]))
+                    row.update(inputs={os.path.relpath(path, cwd / "Crossing"):digest}, pass_lines=0, status=0,
+                               log=smoke.sha(log), outcome=smoke.sha(log))
+                profile = dict(profile=dict(TargetPath=str(folder / "Checks.dll")))
+                build = folder / "build.json"
+                build.write_text(json.dumps(dict(source=profile, outputs={"Checks.dll":"example"})))
+                receipt = folder / "receipt.json"
+                receipt.write_text(json.dumps(dict(schema=scenario.BATCH_SCHEMA, target="Checks.dll", purpose="local",
+                                                   assembly="example", complete=True, source=scenario.fingerprint(profile),
+                                                   build=smoke.sha(build), harness=smoke.sha(cwd / "Crossing/Tools/scenario.py"),
+                                                   results=rows, failures=0, requested=len(rows), workload=scenario.workload(rows))))
+                (folder / "receipt.sha256").write_text(smoke.sha(receipt))
+            with patch.object(smoke.subprocess, "check_output", side_effect=submit):
+                smoke.verify_menu_recording(smoke.ROOT, path, dict(result=result, evidence={path.name:digest}))
+            self.assertEqual(result["supply"]["verified"]["lab"], 11)
+            for row, change in ((worker, dict(Tick=3)), (worker, dict(origin="Controller")),
+                                (worker, dict(X=0)), (worker, dict(Accepted=False)), (order, dict(X=1)),
+                                (order, dict(Tick=59)), (order, dict(Seat=1)), (order, dict(Accepted=False)),
+                                (order, dict(action="March")), (cases["paid"]["cursor"],dict(applied=13)),
+                                (cases["quote"]["cursor"],dict(sourceSha256="9"*64)),
+                                (cases["landed"]["cursor"],dict(inputs=1)),
+                                (cases["embarked"]["observations"]["seats"][0],dict(Stock=122)),
+                                (cases["landed"]["observations"]["seats"][0],dict(Stock=164)),
+                                (cases["credit"]["observations"]["seats"][0],dict(Stock=121)),
+                                (cases["credit"]["observations"]["seats"][0],dict(Rare=19)),
+                                (cases["paid"]["observations"]["seats"][0],dict(Rare=20)),
+                                (cases["paid"]["observations"]["seats"][0],dict(ResearchTicks=0)),
+                                (source, dict(west="FarShore"))):
+                with self.subTest(change=change), patch.dict(row, change), self.assertRaises(ValueError):
+                    smoke.check_supply_replay(result, digest, source, cases)
+            # Both cargoes arrive together. One pair of exact snapshots must
+            # support both claims, without duplicate commands in the batch.
+            cases.pop("landed")
+            cases.pop("embarked")
+            cases["before"]["observations"]["seats"][0]["Stock"] = 125
+            result = smoke.menu_result(text.replace("credit=44", "credit=50").replace("before=165", "before=125"),
+                                       solo=True, supply=True)
+            together = path.parents[1] / "together" / "solo/solo.rcm"
+            together.parent.mkdir(parents=True)
+            together.write_bytes(path.read_bytes())
+            path = together
+            with patch.object(smoke.subprocess, "check_output", side_effect=submit):
+                smoke.verify_menu_recording(smoke.ROOT, path, dict(result=result, evidence={path.name:digest}))
+            self.assertEqual(result["supply"]["verified"]["stock"], 5)
+
+    def test_supply_timeout_retains_failure_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp).resolve() / "expired"
+            def expired(folder, *args, **kwargs):
+                self.assertTrue(kwargs["supply"] and kwargs["solo"])
+                (folder / "unity.log").write_text("Stage supply stalled at dock")
+                (folder / "solo").mkdir()
+                (folder / "solo/realtime.csv").write_text("incomplete")
+                raise TimeoutError("synthetic expiry")
+            with patch.object(smoke.sys, "argv", ["stage_smoke.py", "--build-log", "unused", "--solo",
+                                                  "--supply", "--out", str(out)]), \
+                    patch.object(smoke, "built", return_value={"signature":"test"}), \
+                    patch.object(smoke.release, "private", side_effect=lambda p:p), \
+                    patch.object(smoke, "exercise", side_effect=expired), self.assertRaises(TimeoutError):
+                smoke.main()
+            failure = json.loads((out / "failure.json").read_text())
+            self.assertFalse(failure["complete"])
+            self.assertIn("synthetic expiry", failure["error"])
+            self.assertEqual(failure["evidence"]["solo/realtime.csv"], smoke.sha(out / "solo/realtime.csv"))
+            self.assertFalse((out / "receipt.json").exists())
 
     def test_realtime_stills_and_replay_are_bound_to_the_trace(self):
         from PIL import Image
@@ -859,6 +1150,13 @@ class StageSmoke(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "requested smoke entry"):
                     smoke.run_player(root, stamp, 0, True, None, root, False, realtime="3472x2266")
                 metadata.write_bytes(b"\0StageMenu\0StageSolo\0StageRealtime\0")
+                repeat = dict(realtime="4128x2586", diagnostic_repeat=True)
+                with self.assertRaisesRegex(ValueError, "requested smoke entry"):
+                    smoke.run_player(root, stamp, 0, True, [974787575,107299468], root, False, **repeat)
+                with self.assertRaisesRegex(ValueError, "requested smoke entry"):
+                    smoke.run_player(root, stamp, 0, True, None, root, False, realtime="3472x2266", compact=True)
+                with self.assertRaisesRegex(ValueError, "requested smoke entry"):
+                    smoke.run_player(root, stamp, 0, False, None, root, False, solo=True, supply=True)
                 for menu,solo,host,draws,installed,size in (
                         (True,False,False,None,False,"1920x1080"), (False,False,False,None,False,"3472x2266"),
                         (True,False,False,[1,2],False,"3472x2266"), (True,False,False,None,True,"3472x2266"),
@@ -867,7 +1165,30 @@ class StageSmoke(unittest.TestCase):
                         smoke.run_player(root, stamp, 0, menu, draws, root, installed,
                                          solo=solo, host=host, realtime=size)
                 run.assert_not_called()
+                metadata.write_bytes(b"\0StageMenu\0StageRealtime\0StageDiagnosticRepeat\0")
+                out = root/"repeat-live"
+                out.mkdir()
+                with self.assertRaises(TimeoutError):
+                    smoke.run_player(out, stamp, 0, True, [974787575,107299468], root, False, **repeat)
+                command, launch = run.call_args.args[0], run.call_args.kwargs["env"]
+                self.assertEqual([arg for arg in command if str(arg).startswith("-crossing-")],
+                                 ["-crossing-stage-smoke","-crossing-stage-menu",
+                                  "-crossing-stage-realtime","-crossing-stage-repeat"])
+                self.assertEqual(launch["CROSSING_STAGE_DRAWS"], "974787575,107299468")
+                self.assertEqual(run.call_args.kwargs["memory_trace"], out/"player-memory.jsonl")
+                self.assertFalse({"-noaudio","-disable-audio","-job-worker-count","-nographics"} & set(command))
+                metadata.write_bytes(b"\0StageMenu\0StageSolo\0StageRealtime\0StageCompact\0")
                 for size in ("3472x2266", "4128x2586"):
+                    out = root / ("compact-"+size)
+                    out.mkdir()
+                    with self.assertRaises(TimeoutError):
+                        smoke.run_player(out, stamp, 0, True, None, root, False, realtime=size, compact=True)
+                    command, launch = run.call_args.args[0], run.call_args.kwargs["env"]
+                    self.assertEqual([arg for arg in command if str(arg).startswith("-crossing-")],
+                                     ["-crossing-stage-smoke","-crossing-stage-menu",
+                                      "-crossing-stage-realtime","-crossing-stage-compact"])
+                    self.assertEqual({k for k in launch if k.startswith("CROSSING_")}, {"CROSSING_WATCH_DEFAULTS"})
+                    self.assertEqual(run.call_args.kwargs["memory_trace"], out / "player-memory.jsonl")
                     for route in ("menu","solo"):
                         out = root / (route+"-"+size)
                         out.mkdir()
@@ -879,9 +1200,25 @@ class StageSmoke(unittest.TestCase):
                         self.assertEqual(run.call_args.kwargs["memory_trace"], out / "player-memory.jsonl")
                         self.assertEqual(run.call_args.kwargs["timeout"], 180)
                         self.assertTrue({"-batchmode","-crossing-stage-"+route,"-crossing-stage-realtime"} <= set(command))
+                        self.assertNotIn("-crossing-stage-compact", command)
                         self.assertFalse({"-noaudio","-disable-audio","-job-worker-count","-nographics"} & set(command))
                         self.assertEqual([command[command.index("-screen-"+key)+1] for key in ("width","height")],
                                          size.split("x"))
                         self.assertEqual({k for k in launch if k.startswith("CROSSING_")}, {"CROSSING_WATCH_DEFAULTS"})
                         self.assertNotIn("MERIDIAN_JOB_WORKERS", launch)
                         self.assertFalse(Path(launch["HOME"]).exists())
+
+                metadata.write_bytes(b"\0StageSolo\0StageRealtime\0StageSupply\0")
+                out = root / "journey"
+                out.mkdir()
+                with patch.dict(os.environ, CROSSING_STAGE_DRAWS="123"), self.assertRaises(TimeoutError):
+                    smoke.run_player(out, stamp, 0, False, None, root, False, solo=True, supply=True)
+                command, launch = run.call_args.args[0], run.call_args.kwargs["env"]
+                self.assertEqual([arg for arg in command if str(arg).startswith("-crossing-")],
+                                 ["-crossing-stage-smoke", "-crossing-stage-solo", "-crossing-stage-supply"])
+                self.assertTrue("-batchmode" in command and "-force-metal" in command)
+                self.assertFalse({"-noaudio","-disable-audio","-job-worker-count","-nographics"} & set(command))
+                self.assertNotIn("CROSSING_STAGE_DRAWS", launch)
+                self.assertEqual([command[command.index("-screen-"+k)+1] for k in ("width","height")], ["1920","1080"])
+                self.assertEqual(run.call_args.kwargs["timeout"], 780)
+                self.assertEqual(run.call_args.kwargs["memory_trace"], out / "player-memory.jsonl")

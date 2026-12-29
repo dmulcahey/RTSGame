@@ -357,47 +357,47 @@ namespace Crossing
         // A public approach may already have displaced a surveyed root.
         private static bool DeckTimberChecks(RidgeMap map)
         {
-            const int field=2,width=RidgeMap.BridgeHalfWidth;
-            var ranges=map.BridgeRanges(field);
-            var trees=map.HighlandForest().Where(t=>Math.Abs(t.X-OriginX)<=Bank+width &&
-                ranges.Any(r=>t.Y>=r.Min-width-RidgeMap.MaxFlare && t.Y<=r.Max+width+RidgeMap.MaxFlare)).ToArray();
-            bool Touches((int X,int Y,int Radius,int Seed) t,int at,int gap)
+            var trees=map.HighlandForest().ToArray();
+            const int width=RidgeMap.BridgeHalfWidth;
+            int field=-1;
+            // Select by measured physical conditions, independently of the
+            // renderer and the tree-removal query under test.
+            double Distance(int ax,int ay,int bx,int by,int x,int y)
             {
-                int dx=Math.Abs(t.X-OriginX);
-                int a=Math.Max(0,Math.Max(dx-Bank,gap-dx));
-                int b=Math.Max(0,Math.Abs(t.Y-at)-width);
-                int radius=Math.Clamp((int)Math.Round(.002*t.Radius*RidgeMap.FlareMmPerMetre),
-                    RidgeMap.MinFlare,RidgeMap.MaxFlare);
-                return (long)a*a+(long)b*b<=(long)radius*radius;
+                double dx=bx-ax,dy=by-ay,length=Math.Sqrt(dx*dx+dy*dy);
+                double along=((x-ax)*dx+(y-ay)*dy)/length;
+                double across=((y-ay)*dx-(x-ax)*dy)/length;
+                double a=along-Math.Clamp(along,0,length);
+                double b=Math.Max(0,Math.Abs(across)-width);
+                return a*a+b*b;
             }
-            // The honest traversal runs between the worker's two dry
-            // approaches. A turn centred on the far end of the steel
-            // projects beyond its footprint into unrelated standing roots.
-            int reach=RidgeMap.ThirdHalf+map.Scale.Wall(Hull.Worker)+Battlefield.CornerPad;
-            int west=map.SpanX(field)-reach,east=map.SpanX(field)+reach;
-            bool Supports(int at)=>map.SupportsTravel(Hull.Worker,west,at,east,at);
-            int y=WorkFace(map,field,Supports);
-            foreach(var tree in trees)
+            int Root(int radius)=>Math.Clamp((int)Math.Round(.002*radius*RidgeMap.FlareMmPerMetre),
+                RidgeMap.MinFlare,RidgeMap.MaxFlare);
+            for(int i=map.PublicCount;i<map.SpanCount;i++)
             {
-                if(!map.StandingTree(tree.X,tree.Y)) continue;
-                foreach(var range in ranges)
-                {
-                    int at=Math.Clamp(tree.Y,range.Min,range.Max);
-                    if(!Touches(tree,at,RidgeMap.GapHalf(field)) || !map.CanBridge(field,at) || !Supports(at)) continue;
-                    y=at;
-                    break;
-                }
+                var d=map.Spans[i];
+                if(!map.CanBridge(i,d.Y,d.TY)) continue;
+                if(field<0) field=i;
+                if(trees.Any(t=>Distance(d.X,d.Y,d.TX,d.TY,t.X,t.Y)<=Math.Pow(Root(t.Radius),2) &&
+                    map.StandingTree(t.X,t.Y))) { field=i;break; }
             }
-            var joined=map.WithGround(map.OpenMask|(1<<field),field,y,map.ClearedMask);
+            if(field<0) return false;
+            var deck=map.Spans[field];
+            int y=deck.Y,far=deck.TY;
+            var joined=map.WithGround(map.OpenMask|(1<<field),field,y,map.ClearedMask,farY:far);
             var lost=joined.WithPassages(map.OpenMask);
-            bool Crosses(RidgeMap land)=>RidgeConvoy.Clear(land,Hull.Worker,west,y,east,y);
+            bool Crosses(RidgeMap land)=>RidgeConvoy.Clear(land,Hull.Worker,deck.X,y,deck.TX,far);
             var passage=(Bare:Crosses(map),Built:Crosses(joined),Broken:Crosses(lost),
                 Repaired:Crosses(lost.WithPassages(joined.OpenMask)));
-            Require(passage==(false,true,false,true),$"Worker deck on {map.Code} at Y {y}: bare/built/broken/repaired {passage}");
-            Require(joined.DeckMeetsStem(field,OriginX,y,0) && !lost.DeckMeetsStem(field,OriginX,y,0) &&
-                lost.DeckMeetsStem(field,OriginX+Bank,y,0),"A failed deck retained steel inside the missing section");
+            Require(passage==(false,true,false,true),$"Worker deck on {map.Code} at {field}: bare/built/broken/repaired {passage}");
+            int cx=map.SpanX(field),cy=map.SpanY(field);
+            Require(joined.DeckMeetsStem(field,cx,cy,0) && !lost.DeckMeetsStem(field,cx,cy,0) &&
+                lost.DeckMeetsStem(field,deck.TX,far,1),"A failed deck retained steel inside the missing section");
             var cuts=new HashSet<(int X,int Y)>();
             bool mixed=true;
+            int gap=lost.GapHalf(field)+1;
+            int left=cx-gap,right=cx+gap;
+            int At(int x)=>(int)Math.Round(y+(double)(far-y)*(x-deck.X)/(deck.TX-deck.X),MidpointRounding.AwayFromZero);
             foreach(var land in new[]{joined,lost})
             {
                 cuts.Clear();
@@ -405,27 +405,35 @@ namespace Crossing
                 int contact=0,seated=0,near=0;
                 foreach(var tree in trees)
                 {
-                    bool touches=Touches(tree,y,land.Open(field) ? 0 : RidgeMap.GapHalf(field));
                     int x=tree.X,z=tree.Y;
+                    if(x<deck.X-2*width || x>deck.TX+2*width ||
+                        z<Math.Min(y,far)-2*width || z>Math.Max(y,far)+2*width) continue;
+                    int radius=Root(tree.Radius);
+                    double distance=land.Open(field) ? Distance(deck.X,y,deck.TX,far,x,z) :
+                        Math.Min(Distance(deck.X,y,left,At(left),x,z),Distance(right,At(right),deck.TX,far,x,z));
+                    bool touches=distance<=(long)radius*radius;
                     bool standing=map.StandingTree(x,z);
                     Require(cuts.Contains((x,z))==touches && land.TimberClear(x,z,x,z,0,0)==(touches || !standing) &&
                         map.TimberClear(x,z,x,z,0,0)!=standing,"Landed roots and public woodland diverged");
                     if(touches) { contact++; if(standing) seated++; }
-                    else if(standing && Math.Abs(z-y)<=2*width) near++;
+                    else if(standing && distance<=(long)width*width) near++;
                 }
                 Require(contact==cuts.Count,"Deck removed a root outside its footprint");
                 mixed&=seated>0 && near>0;
-                int edge=OriginX+Bank+RidgeMap.MaxFlare;
-                Require(land.DeckMeetsStem(field,edge,y,RidgeMap.MaxFlare) &&
-                    !land.DeckMeetsStem(field,edge+1,y,RidgeMap.MaxFlare),"Landing root tangency changed");
+                // Last integer centre touching the outer shoe and first clear one.
+                int tx=land.Open(field) ? deck.X : right,ty=land.Open(field) ? y : At(right);
+                int edge=deck.TX;
+                while(Distance(tx,ty,deck.TX,far,edge+1,far)<=RidgeMap.MaxFlare*RidgeMap.MaxFlare) edge++;
+                Require(land.DeckMeetsStem(field,edge,far,RidgeMap.MaxFlare) &&
+                    !land.DeckMeetsStem(field,edge+1,far,RidgeMap.MaxFlare),"Landing root tangency changed");
             }
             var reports=new RidgePassage[map.SpanCount];
             DuelView View()=>new DuelView { Seat=0,Layout=joined,Passages=reports }
                 .WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
             var hidden=View();
-            Require(RidgeMap.ReportedTimberDeck(hidden,0)==map.Survey &&
+            Require((map.PublicCount==0 || RidgeMap.ReportedTimberDeck(hidden,0)==map.Survey) &&
                 RidgeMap.ReportedTimberDeck(hidden,field)==null,"Unreported bridge disclosed by root trim");
-            reports[field]=new RidgePassage{Builder=1,Y=y,FarY=y,Open=true};
+            reports[field]=new RidgePassage{Builder=1,Y=y,FarY=far,Open=true};
             Require(RidgeMap.ReportedTimberDeck(View(),field)==null,"A pending reservation cleared roots");
             reports[field].Built=true;
             reports[field].LastSeen=-1;
@@ -450,12 +458,15 @@ namespace Crossing
                 var sea=map.Coast!;
                 var grid=map.ReliefSurface;
                 bool missedCoast=false;
+                foreach(int pad in map.Homelands)
+                {
+                    var plan=RidgeHomestead.Opening(map,0,pad,RidgeConfig.Standard);
+                    Require(plan.Allowed && map.Fits(plan.Site) && plan.Site.Foundation(map).Supported,
+                        $"Lost surveyed home on {map.Code}, pad {pad}");
+                }
                 for(int seat=0;seat<RidgeMap.Banks;seat++)
                 {
                     int sign=seat==0 ? -1 : 1;
-                    var plan=RidgeHomestead.Suggest(map,seat,Candidate(seat,0),RidgeConfig.Standard);
-                    Require(plan.Allowed && map.Fits(plan.Site) && plan.Site.Foundation(map).Supported,
-                        $"Lost surveyed home on {map.Code}, bank {seat}");
                     int peak=-1,x=0,y=0;
                     for(int j=0;j<=(grid.Bottom-grid.Top)/pitch;j++)
                     for(int i=0;i<=(grid.Right-grid.Left)/pitch;i++)

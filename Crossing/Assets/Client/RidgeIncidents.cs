@@ -23,10 +23,10 @@ namespace Crossing
     // Never retain the shooter, contacts, a report, or any world-state index.
     internal sealed class RidgeIncidents
     {
-        // Presentation only. Anchor each front to its first strike within a
-        // crossing half-span (wire mm). Chained hits cannot walk the anchor
-        // onto another approach. Silence for the effects window ends a front.
-        private const int Radius = RidgeLayout.Bank;
+        // Presentation radius in mm. A front stays anchored to its first
+        // strike, independent of the size or presence of a nearby bridge.
+        // Silence for the effects window ends a front.
+        internal const int Radius = 12500;
         private sealed class Front
         {
             internal readonly int X, Y;

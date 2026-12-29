@@ -24,13 +24,18 @@ namespace Crossing
                 int builder=ids[0], carrier=ids[1], spare=ids[2];
                 int inland=SupplyDepot(d,seat,builder,Mine(seat)+1);
                 var map=d.View(seat).Layout;
-                int river=Enumerable.Range(0,SiteCount).Single(i=>map.Site(i).Seat==seat && map.Site(i).Type==2);
+                // Both river catchments are possible. The public class
+                // identifies the resource without revealing a hidden site.
+                var rivers=Enumerable.Range(0,map.DrySites)
+                    .Where(i=>!map.CoastNode(i) && map.DepositClass(i).Type==2).ToArray();
+                bool Hidden(DuelView v)=>rivers.Length>0 && rivers.All(i=>
+                    !v.Observed(i) && !v.KnownSeam(i) && v.Remaining[i]<0);
                 Contact C(int id) => Actor(d,seat,id);
                 int edge=SlotCount-1;
                 d.StageReach(carrier,map.PickupAt(inland,edge));
                 d.StageReach(spare,map.PickupAt(inland,edge-1));
                 var opening=d.View(seat);
-                Require(opening.Observed(inland) && !opening.Observed(river),
+                Require(opening.Observed(inland) && Hidden(opening),
                     "Supply scenario needs a witnessed mine and an unseen fallback");
                 int start=opening.Remaining[inland], load=cfg.Load(true);
                 Order(d,seat,Maneuver.Duty,carrier,(int)Duty.Rare);
@@ -38,7 +43,7 @@ namespace Crossing
                 Order(d,seat,Maneuver.Duty,spare,(int)Duty.Rare);
                 Until(d,cfg.GatherTicks,()=>C(carrier).Cargo==load,"First carrier never collected");
                 Require(C(spare).WorkTicks>0 && C(spare).Cargo==0 && C(spare).NodeId==inland &&
-                    d.View(seat).Remaining[inland]==start-load && !d.View(seat).Observed(river),
+                    d.View(seat).Remaining[inland]==start-load && Hidden(d.View(seat)),
                     "Need two staggered workers at a witnessed inland deposit and a hidden river");
                 int edit=d.Tick;
                 Adjust(d,region,2);
@@ -46,12 +51,13 @@ namespace Crossing
                     C(carrier).Cargo==load && C(carrier).State==Work.Return && d.View(seat).DeliveredRare==0,
                     "Closing the yard canceled a load, paid early or retained a worker");
                 Advance(d,Duel.Rate);
-                Require(C(spare).NodeId<0 && C(spare).Standby==Standby.NoWork && !d.View(seat).Observed(river),
+                Require(C(spare).NodeId<0 && C(spare).Standby==Standby.NoWork && Hidden(d.View(seat)),
                     "Automatic worker learned a hidden source");
                 Until(d,20*Duel.Rate,()=>d.View(seat).DeliveredRare==load,"Could not return ore after closure");
                 Adjust(d,fog,0);
                 Advance(d,Duel.Rate);
-                Require(C(carrier).NodeId==river && C(spare).NodeId==river,
+                int river=C(carrier).NodeId;
+                Require(rivers.Contains(river) && C(spare).NodeId==river && d.View(seat).KnownSeam(river),
                     $"Visible fallback {river} seat {seat}: carrier {C(carrier).NodeId}/{C(carrier).Standby}, spare {C(spare).NodeId}/{C(spare).Standby}");
                 Require(d.View(seat).Observed(river) && (C(spare).TargetX,C(spare).TargetY)!=(C(carrier).TargetX,C(carrier).TargetY),
                     "Both workers claimed one loading place");
@@ -64,7 +70,7 @@ namespace Crossing
                     end.Remaining[inland]==start-load && end.DeliveredRare==load && end.Rare==cfg.StartRare+load,
                     "Reopening overrode Stop, replenished stock or repaid the same cargo");
             }
-            Console.WriteLine("PASS both banks: known rare fallback only, distinct claims, delivered after closure, Stop kept, no refill");
+            Console.WriteLine("PASS both seats: known rare fallback only, distinct claims, delivered after closure, Stop kept, no refill");
         }
     }
 }

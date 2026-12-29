@@ -121,6 +121,35 @@ float3 MeadowRuns(float2 p,float2 station,float hollow,float lens,float reach,ou
     return bed;
 }
 
+// A patch catching runoff on the uphill side of a tussock keeps soil.
+// The opposite side sheds it. Partition each sloping shoulder between
+// dry grass, moist fern beds and open grit. Unclaimed ground retains
+// the ordinary bed. The same public fields feed the distant parcel,
+// the registered surface scans and the rooted blade fan. The slope is
+// the downhill XZ of the unit normal, elevation is metres above tide.
+float MeadowFlankArea(float2 downhill,float elevation,float4 bank,float4 fold)
+{
+    // Leave open flats, exposed headwalls, actual boles and the tidal
+    // community alone. Keep the existing soil and physical support cuts.
+    return smoothstep(.12,.39,length(downhill))*(1-fold.w)
+         * smoothstep(1.62,4.15,elevation)*(1-smoothstep(.63,.98,bank.g));
+}
+
+float3 MeadowFlank(float2 downhill,float4 bank,float4 fold,float2 runs,float3 hummock)
+{
+    float2 rise = hummock.yz*rsqrt(.18+dot(hummock.yz,hummock.yz));
+    float obstruction = dot(downhill,rise);
+    // Long runs follow the rock strike. A pocket can keep a mat on one
+    // side of that run and expose a mineral tongue just downhill from it.
+    float ledge = .58*runs.y+.42*runs.x;
+    float pocket = .5*(hummock.x-.5)+obstruction+(bank.a-.5);
+    float retention = smoothstep(.31,.64,ledge+.48*pocket+.18*(bank.r-fold.z));
+    float damp = smoothstep(.32,.73,.52*bank.r+.24*bank.b+.31*bank.g
+                          +.26*fold.y+.21*pocket);
+    float wash = smoothstep(.28,.76,fold.z-.61*pocket+.17*(1-runs.y));
+    return float3(retention*(1-damp),retention*damp,(1-retention)*wash);
+}
+
 // Short, open ground, new green growth and mature seed heads. A dry
 // shoulder can ripen or thin independently. Local moisture, accumulated
 // fines and the eroded mineral seam decide which side of the run survives.

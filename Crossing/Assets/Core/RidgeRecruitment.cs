@@ -30,22 +30,34 @@ namespace Crossing
         private readonly RidgeConfig config;
         private readonly int seat;
         private readonly bool siege;
+        private readonly int mobileLimit, siteLimit, combined;
+        private RidgeCapacity.SeatClaims claims;
         private int researchSite, alloy, rare;
         private HashSet<int>? studies;
         private int guards, heavies, scouts, workers, queuedWorkers, skimmers, cutters, ferries;
         private int lightDonor, heavyDonor;
         private bool hasBase, hasDepot, hasDock;
 
-        public int Mobile { get; private set; }
-        public int Housed { get; private set; }
-        public int Queued { get; private set; }
-        public int Live => Mobile + Housed;
-        public int Occupied => Live + Queued;
-        public bool Full => Occupied >= config.Capacity;
+        public int Mobile => claims.Field;
+        public int Housed => claims.Housed;
+        public int Queued => claims.Paid;
+        public int Live => checked(Mobile + Housed);
+        public int Occupied => claims.Occupied;
+        public int SiteClaims => checked(claims.Complete + claims.Foundations + claims.Reserved);
+
+        // Old work survives a smaller policy. Either category can grow only
+        // into room left by the other's actual claims, including work in flight.
+        public int MobileLimit => System.Math.Min(mobileLimit, System.Math.Max(0, combined - SiteClaims));
+        public int SiteLimit => System.Math.Min(siteLimit, System.Math.Max(0, combined - Occupied));
+        public bool Full => Occupied >= MobileLimit;
         public int LiveWorkers => workers - queuedWorkers;
 
-        internal RidgeRecruitment(int seat, RidgeConfig config, bool siege, int researchSite, int alloy, int rare) : this()
+        internal RidgeRecruitment(int seat, RidgeConfig config, bool siege, int researchSite, int alloy, int rare,
+            int seats, RidgeCapacityProfile profile) : this()
         {
+            combined = RidgeCapacity.CombinedPerSeat(seats, profile);
+            mobileLimit = System.Math.Min(config.Capacity, RidgeCapacity.MobilePerSeat(seats, profile, 0));
+            siteLimit = System.Math.Min(config.SiteLimit, profile.Sites);
             this.seat = seat;
             this.config = config;
             this.siege = siege;
@@ -59,14 +71,15 @@ namespace Crossing
         internal static RidgeRecruitment Measure(DuelView view,RidgeSeatOverview? overview)
         {
             var roster = new RidgeRecruitment(view.Seat, view.Config, view.Siege,
-                view.ResearchSite, view.Stock, view.Rare);
+                view.ResearchSite, view.Stock, view.Rare, view.SeatCount, view.Layout.Scale.Profile);
             foreach (var c in view.Contacts)
             {
                 overview?.ObserveRecipients(c);
                 if (c.Seat != view.Seat) continue;
                 overview?.Observe(c);
                 if (c.Health <= 0) continue;
-                roster.AddActor(c.Id, c.Kind, c.BuildTicks);
+                roster.AddActor(c.Id, c.Kind, c.BuildTicks,
+                    c.Placement && c.FoundationId == 0 || c.Kind == Hull.Mover && c.Detail.Load > 0);
                 if (c.Lab.Id != 0) roster.AddStudy(c.Id);
                 foreach (var job in c.Jobs)
                 {
@@ -78,8 +91,10 @@ namespace Crossing
             return roster;
         }
 
-        internal void AddActor(int id, Hull kind, int buildTicks)
+        internal void AddActor(int id, Hull kind, int buildTicks, bool reserved)
         {
+            claims.AddLive(kind, buildTicks);
+            if (reserved) ++claims.Reserved;
             if (!RidgeStats.Mobile(kind))
             {
                 hasBase |= kind == Hull.Base && buildTicks == 0;
@@ -87,7 +102,6 @@ namespace Crossing
                 hasDock |= kind == Hull.Dock && buildTicks == 0;
                 return;
             }
-            Mobile++;
             CountRole(kind);
             if (kind == Hull.Patrol || kind == Hull.Scout)
             {
@@ -96,7 +110,9 @@ namespace Crossing
             else if (kind == Hull.Heavy && (heavyDonor == 0 || id < heavyDonor)) heavyDonor = id;
         }
 
-        internal void AddResident(Hull kind) { Housed++; CountRole(kind); }
+        internal void AddResident(Hull kind) { ++claims.Housed; CountRole(kind); }
+
+        internal void ReserveSite() => ++claims.Reserved;
 
         internal void AddStudy(int id)
         {
@@ -105,7 +121,7 @@ namespace Crossing
 
         internal void AddJob(Hull kind)
         {
-            Queued++;
+            ++claims.Paid;
             if (kind == Hull.Worker) queuedWorkers++;
             CountRole(kind);
         }
@@ -203,15 +219,19 @@ namespace Crossing
         public Standby CheckCapture(Contact worker, Wreck wreck)
         {
             if (!wreck.Reusable || !RecoveryWorker(worker)) return Standby.NoWork;
-            return CheckCapture(wreck.Kind, config, worker.PaidAlloy, worker.PaidRare);
+            return CheckCapture(wreck.Kind, config, worker.PaidAlloy, worker.PaidRare,
+                worker.Placement && worker.FoundationId == 0);
         }
 
         // At the wreck the original quote survives a retune. Capacity and
         // the licence are checked against the roster at the time of deployment.
-        internal Standby CheckCapture(Hull kind, RidgeConfig terms, int escrow, int rareEscrow)
+        internal Standby CheckCapture(Hull kind, RidgeConfig terms, int escrow, int rareEscrow, bool releaseSite)
         {
             if (RidgeStats.Marine(kind) || !Licensed(kind)) return Standby.Research;
-            if (Full) return Standby.Capacity;
+            // A change of task releases only this worker's unfounded site.
+            var after = this;
+            if (releaseSite && after.claims.Reserved > 0) --after.claims.Reserved;
+            if (after.Full) return Standby.Capacity;
             if ((long)alloy + escrow < RidgeGrid.CaptureCost(terms.Price(kind), terms) ||
                 (long)rare + rareEscrow < RidgeGrid.CaptureCost(terms.RareCost(kind), terms))
                 return Standby.Budget;
@@ -294,14 +314,18 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        private bool ReservedSite(Unit u) => layout.FreePlacement && u.Kind == Hull.Worker &&
+            u.State == Work.Build && u.Foundation <= 0;
+
         internal RidgeRecruitment Recruitment(int seat)
         {
             var roster = new RidgeRecruitment(seat, Config, study[seat].Siege, study[seat].Site,
-                stock[seat], rare[seat]);
+                stock[seat], rare[seat], SeatCount, Scale.Profile);
             foreach (var u in units.ForSeat(seat).Actors)
             {
                 if (u.Health <= 0) continue;
-                roster.AddActor(u.Id, u.Kind, u.BuildTicks);
+                roster.AddActor(u.Id, u.Kind, u.BuildTicks,
+                    ReservedSite(u) || u.Kind == Hull.Mover && u.Detail.Load > 0);
                 if (u.Lab.Id != 0) roster.AddStudy(u.Id);
                 foreach (var ticket in u.Training) roster.AddJob(ticket.Kind);
             }

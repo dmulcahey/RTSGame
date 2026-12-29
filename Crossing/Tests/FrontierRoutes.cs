@@ -50,7 +50,7 @@ namespace Crossing
             {
                 if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=ring) continue;
                 int x=home.X+dx*pitch,y=home.Y+dy*pitch;
-                var site=RidgeSiting.Site(map,0,seat,Hull.Depot,x,y,bank:home.Bank);
+                var site=RidgeSiting.Site(map,0,seat,Hull.Depot,x,y);
                 var face=site.Delivery(0,false);
                 if(site.Blocks(receive.X,receive.Y) ||
                     k.Phase==SitePhase.Cold && sides[seat]==Side.FarShore && site.Overlaps(shop) ||
@@ -68,19 +68,34 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Search all surveyed ground at the relief pitch. The optional
+        // starting point orders the search only, never clips it to a side.
+        private static IEnumerable<(int X,int Y)> SurveyStands(RidgeMap map,(int X,int Y)? anchor=null)
+        {
+            int pitch=RidgeMap.ReliefPitch;
+            var (cx,cy)=anchor ?? (OriginX,map.Top+(map.Bottom-map.Top)/2);
+            if(!map.Contains(cx,cy)) throw new ArgumentOutOfRangeException(nameof(anchor));
+            yield return (cx,cy);
+            int extent=Math.Max(map.Margin+Math.Abs(cx-OriginX),Math.Max(cy-map.Top,map.Bottom-cy));
+            for(int radius=pitch;radius<=extent;radius+=pitch)
+            for(int t=-radius;t<radius;t+=pitch)
+            {
+                if(map.Contains(cx+t,cy-radius)) yield return (cx+t,cy-radius);
+                if(map.Contains(cx+radius,cy+t)) yield return (cx+radius,cy+t);
+                if(map.Contains(cx-t,cy+radius)) yield return (cx-t,cy+radius);
+                if(map.Contains(cx-radius,cy-t)) yield return (cx-radius,cy-t);
+            }
+        }
+
         // Probe public geometry only. Never use the planner to choose the
         // test corridor or silently discard a bad result after routing.
-        private static (int X,int Y) OpenStrip(RidgeMap map,int bank,int length,int width,
-            bool across=false,Func<int,int,bool>? accept=null)
+        private static (int X,int Y) OpenStrip(RidgeMap map,int length,int width,
+            bool across=false,Func<int,int,bool>? accept=null,(int X,int Y)? anchor=null)
         {
-            int step=RidgeMap.ReliefPitch;
-            int margin=Math.Max(length,width)+step;
-            int side=bank==0 ? -1 : 1;
-            for(int y=map.MainY-RidgeMap.DrainageStart-margin;y>map.ShelfTop+margin;y-=2*step)
-            for(int r=Bank+margin;r<map.LandMargin-margin;r+=2*step)
+            int dx=across ? length : width,dy=across ? width : length;
+            foreach(var (x,y) in SurveyStands(map,anchor))
             {
-                int x=OriginX+side*r;
-                if((x-map.MainCourse(y))*side<=Bank+margin) continue;
+                if(!map.Contains(x-dx,y-dy,Clearance) || !map.Contains(x+dx,y+dy,Clearance)) continue;
                 bool Strip(int u,int v,int a,int b)=>across
                     ? map.Clear(x+v,y+u,x+b,y+a)
                     : map.Clear(x+u,y+v,x+a,y+b);
@@ -88,7 +103,7 @@ namespace Crossing
                     Strip(width,-length,width,length) && Strip(-width,-length,width,-length) &&
                     Strip(-width,length,width,length) && (accept==null || accept(x,y))) return (x,y);
             }
-            throw new InvalidOperationException($"{map.Code} bank {bank} lacks open ground for {length} by {width}");
+            throw new InvalidOperationException($"{map.Code} lacks open ground for {length} by {width} near {anchor}");
         }
 
         // Staged disclosure fixture. The hostile weapon is outside firing
@@ -111,7 +126,7 @@ namespace Crossing
                     RidgeTargeting.Within(v.Layout,seen,worker.X,worker.Y,reach),"Bad hold distance");
                 return gun;
             }
-            throw new InvalidOperationException($"No exposed hold at {worker.X},{worker.Y} on bank {seat}");
+            throw new InvalidOperationException($"No exposed hold at {worker.X},{worker.Y} on seat {seat}");
         }
 
         private static void SurveyTrip(RidgeMap map,(int X,int Y) from,(int X,int Y) to,
@@ -150,7 +165,7 @@ namespace Crossing
             bool Flank(int a,int b,int side)=>
                 Leg(a,b+2*reach,side,b+radius) && Leg(side,b+radius,side,b-radius) &&
                 Leg(side,b-radius,a,b-2*reach);
-            var (x,y)=OpenStrip(map,seat,2*reach,reach/2+RidgeMap.ReliefPitch,accept:(a,b)=>
+            var (x,y)=OpenStrip(map,2*reach,reach/2+RidgeMap.ReliefPitch,anchor:map.Pad(v.HomePad),accept:(a,b)=>
             {
                 for(int i=0;i<2;i++)
                 {
@@ -226,13 +241,13 @@ namespace Crossing
                     var map=v.Layout;
                     var ore=v.HomeWorks.Ore(map,seat);
                     var crew=Own(d,seat,Hull.Worker);
-                    string label=$"bank {seat} profile {expanded}/{rich}";
+                    string label=$"seat {seat} profile {expanded}/{rich}";
                     Require(v.HomeWorks.HasNorthernOre(v.Own),label+" unsupported workshop");
                     FrontierAlternates(d,seat,label);
 
                     // Check the live HQ receiving stand and a working yard
                     // approach in each direction, without prescribing turns.
-                    var home=new RidgeSite(RidgeHomestead.FoundingHQ(v,seat)!,seat);
+                    var home=new RidgeSite(RidgeHomestead.FoundingHQ(v,seat)!);
                     var start=home.Delivery(0,false);
                     var yard=depot.Delivery(0,false);
                     foreach(var from in new[]{start,yard})
@@ -246,7 +261,7 @@ namespace Crossing
                     }
                     if(!expanded || !rich) continue;
                     int carrier=d.FleetActor(seat,Hull.Worker,ore,loaded:true);
-                    var gun=CoverWorker(d,seat,carrier,seat==0 ? -1 : 1);
+                    var gun=CoverWorker(d,seat,carrier,ore.X<home.X ? -1 : 1);
                     Order(d,seat,Maneuver.Gather,carrier,HomeNode(v.HomePad));
                     var held=Actor(d,seat,carrier);
                     Require(held.RouteHeld && held.Cargo==7 && held.Standby==Standby.Unsafe &&
@@ -282,11 +297,15 @@ namespace Crossing
             var d=Match();
             var v=d.View(seat);
             var map=v.Layout;
-            var relay=map.ServicePoint(seat);
+            int id=map.ServiceId(v.HomePad);
+            var relay=map.ServicePoint(id);
             Require(d.SurveyedNorth(seat,relay.X,relay.Y) && RidgeVision.Current(v,relay.X,relay.Y),"Missing relay");
             v.Units=Array.Empty<Contact>();
             Require(RidgeVision.Current(v,relay.X,relay.Y),"Service alone lost observation");
-            { var updatedRow=v.Features[RidgeFeature.Service(seat)]; updatedRow.Health=0; v.Features[RidgeFeature.Service(seat)]=updatedRow; }
+            var signal=v.Features[id];
+            signal.Health=0;
+            signal.RelaySight=false;
+            v.Features[id]=signal;
             Require(!RidgeVision.Current(v,relay.X,relay.Y),"Dead relay invented observation");
             // A cold Far Shore workshop also supplies legal observation.
             // Prove its contribution and isolate the patrol before measuring.
@@ -297,7 +316,6 @@ namespace Crossing
                 v.HomeWorks=default;
                 Require(!RidgeVision.Current(v,shop.X,shop.Y),"Retired workshop retained observation");
             }
-            int dir=seat==0?-1:1;
             var patrol=Own(d,seat,Hull.Patrol);
             var reported=(patrol.X,patrol.Y,patrol.Health,patrol.BuildTicks);
             var eye=patrol.Fork();
@@ -305,15 +323,16 @@ namespace Crossing
             int radius=RidgeAdvance.Sight(v,eye);
             int limit=RidgeTactics.MaximumSight(v.Config,radius);
             int distance=(radius+limit+1)/2;
-            var (a,b,y)=Downhill();
-            (int,int,int) Downhill()
+            var (a,b,y,dir)=Downhill();
+            (int,int,int,int) Downhill()
             {
-                for(int z=MinY;z>=map.ShelfTop;z-=RidgeMap.ReliefPitch)
-                for(int r=Bank+limit;r<map.LandMargin;r+=RidgeMap.ReliefPitch)
+                foreach(var (high,z) in SurveyStands(map,(patrol.X,patrol.Y)))
+                foreach(int sign in new[]{1,-1})
                 {
-                    int high=OriginX+dir*r,low=high-dir*distance;
-                    if(map.Grade(high,z)-map.Grade(low,z)>=FirstRise &&
-                        map.Clear(high,z,low,z) && map.FireLine(high,z,low,z)) return(high,low,z);
+                    int low=high-sign*distance;
+                    if(map.Contains(high-sign*(limit+1),z) &&
+                        map.Grade(high,z)-map.Grade(low,z)>=FirstRise &&
+                        map.Clear(high,z,low,z) && map.FireLine(high,z,low,z)) return(high,low,z,sign);
                 }
                 throw new InvalidOperationException("No clear downhill sight witness");
             }
@@ -329,7 +348,7 @@ namespace Crossing
                 int x=a-dir*step;
                 bool visible=step<=RidgeTactics.Sight(v,eye,x,y) && map.FireLine(a,y,x,y);
                 Require(RidgeVision.Current(v,x,y)==visible && source.Covers(v,x,y)==visible,
-                    $"Elevation band changed near {step} on bank {seat}");
+                    $"Elevation band changed near {step} on seat {seat}");
             }
             int health=eye.Health;
             eye.Health=0;
@@ -343,7 +362,9 @@ namespace Crossing
             Require(RidgeVision.Current(v,b,y),"Reinstated observer did not recover on the same tick");
             eye.X=b;
             Require(!RidgeVision.Current(v,a,y),"Uphill sight invented");
-            var rock=map.Cover(seat,0);
+            var rock=Enumerable.Range(0,RidgeMap.Banks).SelectMany(region=>
+                Enumerable.Range(0,map.CoverCount).Select(index=>map.Cover(region,index)))
+                .OrderBy(body=>Battlefield.Length(body.X-patrol.X,body.Y-patrol.Y)).First();
             eye.X=rock.X-rock.Width-1200; eye.Y=rock.Y;
             Require(!RidgeVision.Current(v,rock.X+rock.Width+1200,rock.Y),"Survey passed through rock");
             // The controller follows only the seat's remembered foundations.

@@ -32,8 +32,21 @@ namespace Crossing
         public bool Busy => Phase==SitePhase.Seating || Phase==SitePhase.Rebuilding;
         public bool HasNorthernOre(Side side)=>side==Side.FarShore && Online && Rack>0;
         public int RecoveryCost(RidgeConfig cfg)=>Committed?cfg.WorksRecovery:0;
-        // The paired scenario assigns a campus to each bank.
+        // The paired scenario starts works at each resolved homeland.
         public static bool Enabled(bool paired,RidgeConfig rules) => paired && rules.WorksEnabled;
+        internal static bool TryOpening(RidgeMap field,int pad,Side side,RidgeConfig config,out CampusReport result)
+        {
+            result=default;
+            int slot=side==Side.FarShore ? 0 : 2;
+            if(!field.TryCampusForHome(pad,slot,out var p) ||
+               !field.TryCampusForHome(pad,slot+1,out _))return false;
+            result=new CampusReport
+            {
+                Phase=SitePhase.Cold, Max=config.WorksHP, Health=config.WorksHP,
+                X=p.X, Y=p.Y, Radial=Math.Abs(p.X-RidgeLayout.OriginX), Scale=field.Scale
+            };
+            return true;
+        }
         public static bool EmptyWorker(Hull kind,int cargo,int scrap,int ammoPack)=>
             kind==Hull.Worker && cargo==0 && scrap==0 && ammoPack==0;
         internal bool HasWing(Side side)=>side!=Side.FarShore && !Independent;
@@ -79,9 +92,8 @@ namespace Crossing
             if(!CampusReport.Enabled(Participants.Paired,Config)) return;
             for(int s=0;s<SeatCount;s++)
             {
-                var p=layout.Campus(BankOf(s),sides[s]==Side.FarShore?0:2);
-                works[s]=new CampusReport {Phase=SitePhase.Cold,Max=Config.WorksHP,Health=Config.WorksHP,
-                    X=p.X,Y=p.Y,Radial=Math.Abs(p.X-RidgeLayout.OriginX),Scale=Scale};
+                if(!CampusReport.TryOpening(layout,homePads[s],sides[s],Config,out works[s]))
+                    throw new InvalidOperationException("Unserved industrial opening.");
             }
         }
         private int ReserveSize(int seat,RidgeConfig cfg) =>
@@ -139,7 +151,7 @@ namespace Crossing
                 if(sight.Grid!=null)
                 {
                     var main=k.Footprint(s,sides[s]);
-                    var wing=k.HasWing(sides[s]) ? CampusReport.Service(s,layout) : main;
+                    var wing=k.HasWing(sides[s]) ? k.Service(s,layout) : main;
                     sight.Grid.WorksObservers(main,wing,sight.Rows);
                 }
                 else sight=new MapSight(null,default,cost:sight.Cost);
@@ -230,7 +242,7 @@ namespace Crossing
             if(action!=WorksAction.Commission)
             {
                 if(a==null || !CampusReport.EmptyWorker(a.Kind,a.Cargo,a.Scrap,a.AmmoPack) || stock[seat]<cost) return false;
-                var goal=k.CrewGoal(layout,BankOf(seat),sides[seat],action);
+                var goal=k.CrewGoal(layout,seat,sides[seat],action);
                 ReleaseTask(a);a.Duty=Duty.Off;a.State=Work.Commission;a.Escrow=cost;
                 stock[seat]-=cost;k.Builder=a.Id;
                 a.Flags=d.Flags;
@@ -257,7 +269,7 @@ namespace Crossing
             if(k.Phase==SitePhase.Cold && k.Independent)
             {
                 k.Independent=false;k.Heading=0;
-                (k.X,k.Y)=layout.Campus(BankOf(seat),2);
+                (k.X,k.Y)=layout.CampusForHome(homePads[seat],2);
                 k.Radial=Math.Abs(k.X-RidgeLayout.OriginX);
             }
             k.Pending=false;k.TargetX=k.TargetY=k.TargetHeading=0;
@@ -272,7 +284,7 @@ namespace Crossing
             int seat=u.Seat;
             ref var k=ref works[seat];
             bool full=u.Cargo!=0;
-            var p=full?k.Door(layout,BankOf(seat),true):k.Ore(layout,BankOf(seat));
+            var p=full?k.Door(layout,seat,true):k.Ore(layout,seat);
             if(Distance2(u,p.X,p.Y)>1)
             {
                 if(!(u.Path?.Count>0) && (Tick+u.Id)%(Rate/2)==0) NextHaul(u,p);
@@ -287,7 +299,7 @@ namespace Crossing
                 stock[seat]+=amount;study[seat].Delivered+=amount;
                 RidgeCredit(u);
                 u.Cargo=u.CargoKind=0;u.LoadNode=-1;
-                p=k.Ore(layout,BankOf(seat));
+                p=k.Ore(layout,seat);
                 if(k.Rack==0) ReleaseTask(u); else NextHaul(u,p);
                 return;
             }
@@ -295,7 +307,7 @@ namespace Crossing
             if(!HarvestTick(u,false,k.Rack)) return;
             k.Rack-=u.Cargo;reserveSpent[seat]+=u.Cargo;
             u.LoadNode=RidgeLayout.HomeNode(homePads[seat]);
-            p=k.Door(layout,BankOf(seat),true);
+            p=k.Door(layout,seat,true);
             NextHaul(u,p);
         }
         private void NextHaul(Unit u,(int X,int Y) p)

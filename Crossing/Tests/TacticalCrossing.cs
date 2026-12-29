@@ -26,10 +26,35 @@ namespace Crossing
             settings[GridField("heavyVsGuard")]=200;
             settings[GridField("repairAmount")]=96;
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Crossing settings");
-            // The same generated survey has a passable detour and room
-            // for a working forward HQ on each of its two banks.
-            const int seed=615;
-            var survey=RidgeMap.Generate(seed);
+            // The exercise needs an existing deck and a separately
+            // buildable bypass. Rank by actual endpoint travel, never ID.
+            (int Entry,int Link,int End,int First,int Far)? PairFor(RidgeMap m)
+            {
+                var candidates=from i in Enumerable.Range(0,m.PublicCount)
+                    where m.Open(i) && m.SpanNearY(i)==m.SpanFarY(i)
+                    from j in Enumerable.Range(m.PublicCount,m.FieldCount)
+                    from end in new[]{0,1}
+                    let a=m.BridgeAnchor(i,bank)
+                    let b=m.BridgeAnchor(j,end)
+                    let c=m.BridgeAnchor(i,1-bank)
+                    let e=m.BridgeAnchor(j,1-end)
+                    orderby Math.Abs(a.X-b.X)+Math.Abs(a.Y-b.Y)+Math.Abs(c.X-e.X)+Math.Abs(c.Y-e.Y)
+                    select (i,j,end,a,c);
+                foreach(var (i,j,end,a,c) in candidates)
+                foreach(int move in new[]{1,-1})
+                {
+                    int first=m.SpanNearY(j)+move,far=m.SpanFarY(j)+move;
+                    if(!m.CanBridge(j,first,far)) continue;
+                    var paid=m.WithGround((m.OpenMask&~(1<<i))|(1<<j),j,first,m.ClearedMask,farY:far);
+                    var exit=paid.Approach(j,end);
+                    var path=RidgeConvoy.Plan(paid,Hull.Worker,c.X,c.Y,exit.X,exit.Y);
+                    if(path!=null && Duel.CrossesDeck(paid,j,c.X,c.Y,path) &&
+                        RidgeConvoy.Plan(paid,Hull.Worker,exit.X,exit.Y,a.X,a.Y)!=null) return (i,j,end,first,far);
+                }
+                return null;
+            }
+            var survey=PassageBoard(m=>PairFor(m.ForDeployment()).HasValue,"paid tactical bypass",firstSeed:615);
+            int seed=survey.SourceSeed??throw new InvalidOperationException("Missing tactical seed");
             var d=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey,freePlacement:true);
             // The rain checkpoint precedes the rejected attack and the detour.
             // The staged crossing also supplies offscreen inspection of the
@@ -39,12 +64,13 @@ namespace Crossing
             var live=d.View(bank);
             var map=live.Layout;
             const int goods=7;
-            int link=RidgeBridgePermit.NextSpan(live);
-            int sign=bank*2-1, rival=1-bank, y=map.MainY-12437;
-            Require(link>=2 && map.CanBridge(link,y) && !map.CanBridge(link,map.MainY),
-                $"No independent field crossing on {map.Code} bank {bank}");
-            var stand=RidgeBridgePermit.BridgeFace(map,0,bank,map.MainY,map.MainY,Hull.Worker,0);
-            var exit=(X:OriginX+sign*16000,Y:y);
+            var (entry,link,linkEnd,first,far)=PairFor(map) ??
+                throw new InvalidOperationException($"Occupied tactical bypass unavailable on {map.Code}");
+            int sign=bank*2-1,rival=1-bank,cx=map.SpanX(entry),rowY=map.SpanY(entry);
+            var stand=CrewStand(map,entry,bank);
+            var preview=map.WithGround(map.OpenMask|(1<<link),link,first,map.ClearedMask,farY:far);
+            var exit=preview.Approach(link,linkEnd);
+            int y=exit.Y;
             Require(d.OpenProjectStand(Hull.Worker,exit.X,exit.Y) &&
                 d.OpenProjectStand(Hull.Patrol,exit.X,exit.Y),$"Blocked landing on {map.Code} bank {bank}");
             int builder, other, gun, enemy, guard, load, exposed;
@@ -52,21 +78,21 @@ namespace Crossing
             int Place(int seat,Hull kind,(int X,int Y) p,bool ore=false)
             {
                 Require(d.OpenProjectStand(kind,p.X,p.Y),$"No open {kind} stand at {p} on {map.Code}");
-                return d.SpanFixture(seat,kind,0,p.X-map.SpanX(0),p.Y-map.MainY,ore);
+                return d.StageCrossingActor(seat,kind,p.X,p.Y,ore);
             }
             // The founding HQ can be kilometres away. Build a forward HQ
             // beside the route, on a real foundation with a fitted work face.
             RidgeSite Receiver()
             {
-                for(int depth=2*Bank;depth<=4*Bank;depth+=RidgeMap.ReliefPitch)
+                for(int depth=2*RidgeMap.BridgeHalfWidth;depth<=8*RidgeMap.BridgeHalfWidth;depth+=RidgeMap.ReliefPitch)
                 {
-                    int x=OriginX+sign*depth;
-                    var hq=RidgeSiting.Site(map,0,bank,Hull.Base,x,y,bank:bank);
-                    if(!map.Fits(hq) || depth<=Math.Abs(exit.X-OriginX)+hq.HalfX+Clearance) continue;
+                    int x=exit.X+(linkEnd==0 ? -depth : depth);
+                    var hq=RidgeSiting.Site(map,0,bank,Hull.Base,x,y);
+                    if(!map.Fits(hq) || depth<=hq.HalfX+Clearance) continue;
                     foreach(var face in hq.WorkFrontage(map))
                     {
                         if(!d.OpenForStage(founder,face.X,face.Y) ||
-                            Math.Abs(face.X-OriginX)<depth || Math.Abs(face.Y-y)<Clearance) continue;
+                            Math.Abs(face.X-exit.X)<depth || Math.Abs(face.Y-y)<Clearance) continue;
                         d.StageReach(founder,face);
                         if(RidgeSiting.Probe(d.View(bank),founder,Hull.Base,x,y)=="") return hq;
                     }
@@ -76,13 +102,13 @@ namespace Crossing
             RidgeSite receiver;
             using (new Scenario.Edit(d))
             {
-                builder=Place(bank,Hull.Worker,RidgeBridgePermit.BridgeFace(map,link,bank,y,y,Hull.Worker,0));
-                other=Place(rival,Hull.Worker,RidgeBridgePermit.BridgeFace(map,0,rival,map.MainY,map.MainY,Hull.Worker,0));
-                gun=Place(bank,Hull.Heavy,(OriginX+sign*6000,map.MainY));
-                enemy=Place(rival,Hull.Heavy,(OriginX-sign*6000,map.MainY));
-                guard=Place(bank,Hull.Patrol,(OriginX-sign*18000,map.MainY));
-                load=Place(bank,Hull.Worker,(OriginX-sign*20500,map.MainY),true);
-                exposed=Place(rival,Hull.Worker,(OriginX-sign*18000,map.MainY+2200));
+                builder=Place(bank,Hull.Worker,RidgeBridgePermit.BridgeFace(map,link,linkEnd,first,far,Hull.Worker,0));
+                other=Place(rival,Hull.Worker,CrewStand(map,entry,rival));
+                gun=Place(bank,Hull.Heavy,(cx+sign*6000,rowY));
+                enemy=Place(rival,Hull.Heavy,(cx-sign*6000,rowY));
+                guard=Place(bank,Hull.Patrol,(cx-sign*18000,rowY));
+                load=Place(bank,Hull.Worker,(cx-sign*20500,rowY),true);
+                exposed=Place(rival,Hull.Worker,(cx-sign*18000,rowY+2200));
                 receiver=Receiver();
             }
 
@@ -117,21 +143,21 @@ namespace Crossing
             int price=cfg.BridgePrice(start.Home.Own,true), duration=cfg.BridgeTicks(start.Home.Own,true);
             int balance=cfg.StartAlloy-price-cfg.Price(Hull.Base);
             Require(start.Home.Layout.FreePlacement &&
-                y!=map.SpanY(link) && !start.Home.Layout.Open(link),"Expected an unbuilt free crossing");
+                first!=map.SpanNearY(link) && !start.Home.Layout.Open(link),"Expected an unbuilt free crossing");
             Order(d,bank,Maneuver.Found,0,(int)WorksAction.Commission);
             Order(d,bank,Maneuver.PlaceBase,founder,receiver.X,receiver.Y);
-            CheckPermit(d,bank,new Directive(Maneuver.SiteBridge,builder,link,y),true);
+            CheckPermit(d,bank,RidgeBridgePermit.Place(map,builder,link,first,far),true);
             Order(d,bank,Maneuver.Attack,guard,exposed);
             FightUntil(duration-1);
             var work=Pair();
             Require(!work.Home.Layout.Open(link) && work.Home.Passages[link].Builder==builder &&
                 work.Home.Passages[link].Left==1 && work.Home.Stock==balance &&
-                work.Away.Passages[link].Builder==0 && work.Away.Passages[link].Y==map.SpanY(link),
+                work.Away.Passages[link].Builder==0 && work.Away.Passages[link].Y==map.SpanNearY(link) && work.Away.Passages[link].FarY==map.SpanFarY(link),
                 "Free bridge quote or hidden construction");
             d.Step();
             var open=Pair();
-            Require(open.Home.Layout.Open(link) && open.Home.Layout.SpanY(link)==y &&
-                open.Away.Layout.Open(link) && open.Away.Layout.SpanY(link)==y && open.Home.Stock==balance,
+            Require(open.Home.Layout.Open(link) && open.Home.Layout.SpanNearY(link)==first && open.Home.Layout.SpanFarY(link)==far &&
+                open.Away.Layout.Open(link) && open.Away.Layout.SpanNearY(link)==first && open.Away.Layout.SpanFarY(link)==far && open.Home.Stock==balance,
                 "Wrong free bridge alignment, discovery or charge");
             March(d,bank,builder,stand);
 
@@ -151,7 +177,7 @@ namespace Crossing
                 ready.Away.HonourRoll.Count(c=>c.Lineage==exposed && c.Members==0)==1 &&
                 At(ready.Home.Units.Single(c=>c.Id==builder),stand),"Expected veteran and clear landing");
             Order(d,bank,Maneuver.Escort,guard,load);
-            March(d,bank,load,(OriginX+sign*20000,map.MainY));
+            March(d,bank,load,(cx+sign*20000,rowY));
             Order(d,rival,Maneuver.Attack,enemy,guard);
             d.Step();
             var hit=Pair();
@@ -165,17 +191,17 @@ namespace Crossing
                 hit.Away.Units.Single(c=>c.Id==guard).Health==hurt.Health &&
                 hit.Home.Events.Count(Wound)==1 && hit.Away.Events.Count(Wound)==1,
                 $"Expected a surviving escort casualty at {d.Tick} hp={hurt.Health} crew={hurt.Crew.Members}");
-            CheckPermit(d,rival,new Directive(Maneuver.Breach,enemy,0),true);
+            CheckPermit(d,rival,new Directive(Maneuver.Breach,enemy,entry),true);
             Order(d,bank,Maneuver.Attack,gun,enemy);
             Advance(d,3*period);
             var warning=Pair();
             var held=warning.Home.Units.Single(c=>c.Id==load);
-            Require(d.Tick==cfg.WeatherTicks-1 && warning.Home.Passages[0].Warning==cfg.CollapseTicks &&
-                warning.Away.Passages[0].Warning==cfg.CollapseTicks && held.RouteHeld && held.Cargo==goods &&
+            Require(d.Tick==cfg.WeatherTicks-1 && warning.Home.Passages[entry].Warning==cfg.CollapseTicks &&
+                warning.Away.Passages[entry].Warning==cfg.CollapseTicks && held.RouteHeld && held.Cargo==goods &&
                 warning.Away.Units.Single(c=>c.Id==enemy).Rounds==0 &&
                 warning.Home.Events.Count(e=>e.Source==gun && e.Target==enemy)==3 &&
                 warning.Home.Units.Single(c=>c.Id==gun).AttackId==enemy,
-                $"Breach at {d.Tick} held={held.RouteHeld} warning={warning.Home.Passages[0].Warning}");
+                $"Breach at {d.Tick} held={held.RouteHeld} warning={warning.Home.Passages[entry].Warning}");
             d.Step();
             var rain=Pair();
             Require(rain.Home.Units.All(c=>c.Id!=enemy) && rain.Home.Units.Single(c=>c.Id==gun).AttackId<0 &&
@@ -185,7 +211,7 @@ namespace Crossing
             Advance(d,cfg.CollapseTicks-1);
             var cut=Pair();
             var resumed=cut.Home.Units.Single(c=>c.Id==guard);
-            Require(!cut.Home.Layout.Open(0) && !cut.Away.Layout.Open(0) &&
+            Require(!cut.Home.Layout.Open(entry) && !cut.Away.Layout.Open(entry) &&
                 cut.Home.Units.Single(c=>c.Id==load).RouteHeld && resumed.EscortId==load &&
                 resumed.Standby==Standby.Ready && resumed.Crew.Equals(hurt.Crew),
                 "Expected held load and automatic escort recovery after contact loss");
@@ -201,10 +227,11 @@ namespace Crossing
             bool returning=false;
             void OnDeck(int x,int row,ref int tick)
             {
-                if(Math.Abs(x-OriginX)>RidgeMap.ThirdHalf) return;
-                if(Math.Abs(row-y)>LaneHalfWidth)
-                    throw new InvalidOperationException($"Wrong deck {bank} at {d.Tick} ({x},{row})");
-                if(tick==0 && sign*(x-OriginX)>=0) tick=d.Tick;
+                var paid=open.Home.Layout.Deck(link);
+                if(!paid.Contains(x,row)) return;
+                double along=paid.Along(x,row);
+                if(tick==0 && (2*linkEnd-1)*(along-paid.Length*.5)>=0 &&
+                    Math.Abs(along-paid.Length*.5)<=RidgeMap.BreakHalf) tick=d.Tick;
             }
             int limit=d.Tick+400000*Duel.Rate/cfg.Speed(Hull.Worker,start.Home.Own);
             while(d.Tick<limit && d.Winner<0)
@@ -220,7 +247,7 @@ namespace Crossing
                 {
                     midspan=d.SaveState();
                     var deck=Pair();
-                    Require(!deck.Home.Layout.Open(0) && deck.Home.Layout.Open(link) &&
+                    Require(!deck.Home.Layout.Open(entry) && deck.Home.Layout.Open(link) &&
                         deck.Home.Units.Single(c=>c.Id==load).Cargo==goods && deck.Home.Delivered==0 &&
                         deck.Away.Units.All(c=>c.Id!=load && c.Id!=guard),"Detour receipt or hidden crossing");
                 }
@@ -268,10 +295,10 @@ namespace Crossing
             int rivalCost=cfg.BridgePrice(start.Away.Own,false);
             void Bid()
             {
-                CheckPermit(d,bank,new Directive(Maneuver.Engineer,builder,0),true);
-                CheckPermit(d,rival,new Directive(Maneuver.Engineer,other,0),true);
+                CheckPermit(d,bank,new Directive(Maneuver.Engineer,builder,entry),true);
+                CheckPermit(d,rival,new Directive(Maneuver.Engineer,other,entry),true);
                 var quote=Pair();
-                Require(quote.Home.Passages[0].Builder==builder && quote.Away.Passages[0].Builder==other &&
+                Require(quote.Home.Passages[entry].Builder==builder && quote.Away.Passages[entry].Builder==other &&
                     quote.Home.Stock==recovery.Home.Stock-cost && quote.Away.Stock==cfg.StartAlloy-rivalCost,
                     "Two private escrows");
             }
@@ -279,8 +306,8 @@ namespace Crossing
             d.Step();
             var blocked=Pair();
             Require(Actor(d,bank,builder).Standby==Standby.Unsafe && Actor(d,rival,other).Standby==Standby.Unsafe &&
-                blocked.Home.Passages[0].Left==cfg.BridgeTicks(start.Home.Own,false) &&
-                blocked.Away.Passages[0].Left==cfg.BridgeTicks(start.Away.Own,false),"Worked through occupied steel");
+                blocked.Home.Passages[entry].Left==cfg.BridgeTicks(start.Home.Own,false) &&
+                blocked.Away.Passages[entry].Left==cfg.BridgeTicks(start.Away.Own,false),"Worked through occupied steel");
             Order(d,bank,Maneuver.Stop,builder);
             Order(d,rival,Maneuver.Stop,other);
             var refund=Pair();
@@ -289,8 +316,8 @@ namespace Crossing
 
             // Withdraw on orders. Observe the winning crew from the field
             // crossing so the losing side sees the job, never its duration.
-            var park=(exit.X,Y:map.MainY+LaneHalfWidth);
-            var observe=(X:(OriginX+exit.X)/2,Y:y);
+            var park=(stand.X,Y:stand.Y+LaneHalfWidth);
+            var observe=(X:stand.X+sign*RidgeSite.Access,Y:stand.Y-LaneHalfWidth);
             March(d,bank,gun,park);
             March(d,rival,enemy,observe);
             Until(d,90*Duel.Rate,()=>At(Actor(d,bank,gun),park) && At(Actor(d,rival,enemy),observe),
@@ -299,13 +326,13 @@ namespace Crossing
             Bid();
             d.Step();
             var handoff=Pair();
-            Require(handoff.Home.Passages[0].Builder==builder && handoff.Away.Stock==cfg.StartAlloy &&
-                handoff.Home.Passages[0].Left==cfg.BridgeTicks(start.Home.Own,false)-1 &&
-                handoff.Away.Passages[0].Builder==builder && handoff.Away.Passages[0].Total==0 &&
+            Require(handoff.Home.Passages[entry].Builder==builder && handoff.Away.Stock==cfg.StartAlloy &&
+                handoff.Home.Passages[entry].Left==cfg.BridgeTicks(start.Home.Own,false)-1 &&
+                handoff.Away.Passages[entry].Builder==builder && handoff.Away.Passages[entry].Total==0 &&
                 handoff.Away.Units.Single(c=>c.Id==other).Standby==Standby.NoLane,"Contested repair handoff");
             Advance(d,cfg.BridgeTicks(start.Home.Own,false)-1);
             var end=Pair();
-            Require(end.Home.Layout.Open(0) && end.Away.Layout.Open(0) && end.Home.Layout.Open(link) &&
+            Require(end.Home.Layout.Open(entry) && end.Away.Layout.Open(entry) && end.Home.Layout.Open(link) &&
                 end.Home.Delivered==total && end.Home.Stock==recovery.Home.Stock-cost && end.Away.Stock==cfg.StartAlloy,
                 "Missing reopening or duplicate payment");
             // Reuse the live crossing, including the rejected rain order. Rewind

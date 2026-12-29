@@ -80,7 +80,7 @@ namespace Crossing
                 .ToWorld(0,-offset);
         }
 
-        private void PlaceOre(RidgeMap map,int seat,int bank,CampusReport k)
+        private void PlaceOre(RidgeMap map,int seat,CampusReport k)
         {
             if(ore[seat]==null)
             {
@@ -88,7 +88,7 @@ namespace Crossing
                 var floor=ore[seat]!.Find("Load");
                 load[seat]=RidgeKit.Place(floor,"AssayAlloy",Vector3.zero,works);
             }
-            var source=k.Ore(map,bank);
+            var source=k.Ore(map,seat);
             var tray=ore[seat]!;
             tray.localScale=RidgeKit.Factor("Campus-Ore",map.Scale);
             // The stand and tray are collinear in the shop frame. Using
@@ -143,7 +143,6 @@ namespace Crossing
             for(int s=0;s<view.SeatCount;s++)
             {
                 bool own=s==view.Seat;
-                int bank=view.BankOf(s);
                 var k=view.WorksFor(s);
                 bool shop=view.FactionOf(s)==Side.FarShore;
                 bool visible=k.Phase!=SitePhase.None;
@@ -161,7 +160,7 @@ namespace Crossing
                 Show(scar[s],offline);
                 if(!visible){poses[s]=null;continue;}
                 var host=Shape(s,part);
-                var point=k.Point(map,bank);
+                var point=k.Point(map,s);
                 // Public service-edge queries traverse survey obstacles.
                 // Resolve once per actual site, never once per rendered frame.
                 var pose=(survey:map.Fingerprint,revision:map.Scale.PhysicalRevision,part,x:point.X,y:point.Y,heading:k.Heading,mine);
@@ -174,9 +173,9 @@ namespace Crossing
                     {
                         var service=Shape(s,3);
                         RidgeSpecialistFit.Resize(service,Fit(3,map.Scale));
-                        service.localPosition=Foot(map,CampusReport.Service(bank,map),3);
+                        service.localPosition=Foot(map,k.Service(s,map),3);
                     }
-                    if(mine)PlaceOre(map,s,bank,k);
+                    if(mine)PlaceOre(map,s,k);
                     poses[s]=pose;
                 }
                 if(part==0) gear[s].Observe(view.Tick,view.Seat,k.Phase,point,k.Heading,host.localScale);
@@ -231,7 +230,7 @@ namespace Crossing
                 // A moving report can arrive before the next rendered frame.
                 // Pick the published kit at the position the player can see.
                 if(report.Phase!=SitePhase.Moving && (shown.heading!=report.Heading ||
-                    (shown.x,shown.y)!=report.Point(view.Layout,view.BankOf(seat))))continue;
+                    (shown.x,shown.y)!=report.Point(view.Layout,seat)))continue;
                 for(int i=0;i<5;i++)
                 {
                     if(i!=current && !(i==3 && current==2))continue;

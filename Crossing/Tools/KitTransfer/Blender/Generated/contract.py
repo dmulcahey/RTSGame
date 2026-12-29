@@ -10,9 +10,9 @@ BOOKS['Wards'] = ('Homes','Quays')
 ACTIVE = ('Walkers','Bridge','Sections','Relay','Fixtures','Verge','Access','Homes')
 KEYS = {
     'Walkers': ['Lark-LOD0','Lark-LOD1','Lark-LOD2','Carrier'],
-    'Bridge': ['Rescue','Ridge-Primary','Free-Primary','Sills'],
-    'Sections': [mode+'-'+str(i) for i in range(5) for mode in ('Flush','Rescue','North')]+[
-        'Interlock','Stubs','17','18','19'],
+    'Bridge': ['Rescue','Sill'],
+    'Sections': [mode+'-'+str(i) for i in range(5) for mode in ('Flush','Rescue','North','Survey')]+[
+        'Interlock','Stubs','22','23','24'],
     'Relay':['Rescue','Ridge','Windows','Aerial','Halo'],
     'Fixtures':['LoadingSlab','Reflector'],
     **{k:[f'{i:02}' for i in range(n)] for k,n in (
@@ -43,7 +43,7 @@ def read_group(folder, group):
     need(doc['id']==group and [m['key'] for m in doc['shapes']]==keys,group+' output inventory')
     count=Counter(keys)
     if group=='Sections':
-        count.update({group+'-'+k:5 for k in ('17','18','19')})
+        count.update({group+'-'+k:5 for k in ('22','23','24')})
     need(Counter(n['binding'] for n in doc['nodes'] if n['binding'])==count,group+' binding inventory')
     for i,n in enumerate(doc['nodes']):
         need((-1==n['parent'] if i==0 else 0<=n['parent']<i),group+' hierarchy')

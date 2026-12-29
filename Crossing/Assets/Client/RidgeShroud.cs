@@ -115,15 +115,33 @@ namespace Crossing
             private Dictionary<int,Footprint> prior=new(RidgeCapacity.Render.SiteCapacity),
                 next=new(RidgeCapacity.Render.SiteCapacity);
             internal readonly List<Footprint> Buildings=new(RidgeCapacity.Render.SiteCapacity);
-            internal int Last=-1, Sample=-1, Revision, Phase, Spans, Fit;
+            internal int Last=-1, Sample=-1, Revision, Phase, Fit;
             internal ulong Cleared;
             internal bool Linked;
             internal DuelView? Perspective;
+            // A mutable drafting report can change its layout in place.
+            // Retain the immutable geometry that supplied this sight sample.
+            internal RidgeMap? SampleGround;
+
+            // A slot can move or be rebuilt between two observations without
+            // changing its open bit. Sight follows both actual landings.
+            internal bool SameGround(RidgeMap map)
+            {
+                var before=SampleGround;
+                if(ReferenceEquals(before,map)) return true;
+                if(before==null || !map.SameDeposits(before) || !map.SameCuts(before) ||
+                    map.OpenMask!=before.OpenMask || map.BuiltMask!=before.BuiltMask ||
+                    map.CableMask!=before.CableMask || map.SpanCount!=before.SpanCount) return false;
+                for(int i=0;i<map.SpanCount;i++)
+                    if(map.SpanNearY(i)!=before.SpanNearY(i) || map.SpanFarY(i)!=before.SpanFarY(i)) return false;
+                return true;
+            }
 
             internal void Reset(int size,bool keepSources=false)
             {
                 Last=Sample=-1;
                 Perspective=null;
+                SampleGround=null;
                 windows.Clear();
                 walls.Clear();
                 if(!keepSources) Sources.Clear();
@@ -188,7 +206,7 @@ namespace Crossing
             {
                 var map=v.Layout;
                 used=slot=0;
-                if(sameWalls && Cleared==map.ClearedMask && Spans==map.OpenMask &&
+                if(sameWalls && Cleared==map.ClearedMask &&
                     HighSight==v.Config.HighSight) return;
                 windows.Clear();
                 free=map.FreePlacement;
@@ -551,14 +569,14 @@ namespace Crossing
             }
         }
 
-        private void Campus(DuelView v, CampusReport report, int bank, Side faction)
+        private void Campus(DuelView v, CampusReport report, int seat, Side faction)
         {
             if(report.Phase==SitePhase.None) return;
-            var p=report.Point(v.Layout,bank);
+            var p=report.Point(v.Layout,seat);
             ExposeOriented(p.X,p.Y,report.Width(faction)*.5f,report.Depth(faction)*.5f,report.Heading*.1f);
             if(faction==Side.Custodians && !report.Independent)
             {
-                var wing=CampusReport.Service(bank,v.Layout);
+                var wing=report.Service(seat,v.Layout);
                 Expose(wing.X,wing.Y,wing.HalfX,wing.HalfY,false);
             }
         }
@@ -599,7 +617,6 @@ namespace Crossing
                 sheet.Reset(image.Length);
                 if(displayed?.Seat==v.Seat) CutDisplay();
             }
-            sheet.Perspective=v;
             // A small move within a cell keeps the established game-tick
             // cadence. Changed observers or obstacles take effect immediately,
             // including same-tick edits on the deployment desk.
@@ -610,19 +627,22 @@ namespace Crossing
                 sheet.Reset(image.Length,keepSources:true);
                 sameWalls=false;
             }
+            bool sameGround=sheet.SameGround(map);
+            sheet.SampleGround=map;
+            sheet.Perspective=v;
             int light=RidgeTactics.Phase(v.Config,v.Tick);
-            bool reset=sheet.Sample<0 || moved || !sameWalls || sheet.Revision!=v.ConfigRevision ||
+            bool reset=sheet.Sample<0 || moved || !sameWalls || !sameGround || sheet.Revision!=v.ConfigRevision ||
                 sheet.Phase!=light || sheet.Fit!=v.Fit || sheet.Linked!=v.NetworkActive ||
-                sheet.Spans!=map.OpenMask || sheet.Cleared!=map.ClearedMask || sheet.HighSight!=v.Config.HighSight;
+                sheet.Cleared!=map.ClearedMask || sheet.HighSight!=v.Config.HighSight;
             bool update=reset || (v.Tick!=sheet.Sample && (v.Paused || v.Winner>=0 ||
                 v.Tick-sheet.Sample>=Math.Max(1,Duel.Rate/10)));
             if(update)
             {
-                sheet.BeginSample(v,sameWalls);
+                sheet.BeginSample(v,sameWalls && sameGround);
 #if UNITY_EDITOR
                 SurveyRays=0;
 #endif
-                sheet.Revision=v.ConfigRevision; sheet.Spans=map.OpenMask; sheet.Cleared=map.ClearedMask;
+                sheet.Revision=v.ConfigRevision; sheet.Cleared=map.ClearedMask;
                 sheet.Phase=light; sheet.Fit=v.Fit; sheet.Linked=v.NetworkActive;
                 sheet.Sample=v.Tick;
                 var sight=sheet.Sight;
@@ -652,7 +672,8 @@ namespace Crossing
                 x<left || x>OriginX+v.Layout.Margin || y>bottom || y<v.Layout.Top) return 0;
             int i=Math.Min(width-1,(x-left)/Cell),j=Math.Min(height-1,(bottom-y)/Cell);
             var sheet=surveys[v.Seat];
-            if(sheet.Last!=v.Tick || sheet.Perspective==null || !RidgeSelection.SamePerspective(sheet.Perspective,v)) return 0;
+            if(sheet.Last!=v.Tick || sheet.Perspective==null || !RidgeSelection.SamePerspective(sheet.Perspective,v) ||
+                !sheet.SameGround(v.Layout) || sheet.Cleared!=v.Layout.ClearedMask) return 0;
             int k=j*width+i;
             return (displayed==v ? image[k] : sheet.Sight[k])!=0 ? 2 : sheet.Seen[k]!=0 ? 1 : 0;
         }
@@ -742,7 +763,7 @@ namespace Crossing
                 CutDisplay();
                 return default;
             }
-            bool changed=displayed!=state;
+            bool changed=!state.IsPublished || displayed!=state;
             if(changed)
             {
                 CutDisplay();
@@ -793,7 +814,7 @@ namespace Crossing
                     }
                     if(!RidgeStats.Mobile(c.Kind))
                     {
-                        var site=new RidgeSite(c,bank:v.BankOf(c.Seat));
+                        var site=new RidgeSite(c);
                         ExposeOriented(site.X,site.Y,site.LocalHalfX,site.LocalHalfY,site.Heading*.1f);
                         // The bay may straddle the edge of sight. Clear only
                         // the fitted sections authorized in this report, never
@@ -827,11 +848,11 @@ namespace Crossing
                 // its footprint while the report authorizes the actual ore
                 // tray. Public estimates never expose an unseen working.
                 for(int i=0;i<v.Remaining.Length;i++)
-                    if(v.Observed(i) && v.KnownSeam(i))
+                    if(RidgeSelection.ObservedStock(v,i)>=0 && v.Layout.TrySite(i,out var tray))
                     {
-                        var tray=v.Layout.Site(i);
                         if(v.Layout.WetNode(i))
                         {
+                            if(v.Remaining[i]==0) continue;
                             int r=Mathf.CeilToInt(RidgeIndustry.WetRadius*1000);
                             Expose(tray.X,tray.Y,Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleX),
                                 Mathf.CeilToInt(r*v.Layout.Scale.WetOre.ScaleZ),true);
@@ -853,7 +874,7 @@ namespace Crossing
                     ExposeWoodlot(v.Layout,bank,j);
                 }
                 for(int seat=0;seat<v.SeatCount;seat++)
-                    Campus(v,v.WorksFor(seat),v.BankOf(seat),v.FactionOf(seat));
+                    Campus(v,v.WorksFor(seat),seat,v.FactionOf(seat));
                 // Write straight into level zero. Do not keep a native alias
                 // past Apply, which rebuilds the complete mist mip chain.
                 var coverage=mask!.GetPixelData<byte>(0).AsSpan();

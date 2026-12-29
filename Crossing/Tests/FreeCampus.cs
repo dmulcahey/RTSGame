@@ -5,11 +5,28 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Price the issued route, independent of movement execution.
+        // The destination can be off-axis and require several corners.
+        internal int ShopDriveTicks(int seat)
+        {
+            var path=shopTrips[seat] ?? throw new InvalidOperationException("Missing issued shop path");
+            double x=path.X,y=path.Y,millimetres=0;
+            foreach(var point in path.Turns)
+            {
+                millimetres+=Battlefield.Length(point.X-x,point.Y-y);
+                x=point.X; y=point.Y;
+            }
+            return checked((int)Math.Ceiling(millimetres*Rate/Config.WorksSpeed));
+        }
+    }
+
     public static partial class DuelChecks
     {
         // Same surveyed courses as ReachOrders. The free-placement case
         // needs a separate ordinary berth and a real sweep to the ore seam.
-        private static RidgeMap ShopSurvey(int seat) => RidgeMap.Generate(seat==0 ? 25619 : 4);
+        private static RidgeMap ShopSurvey(int seat) => InvestmentGround(seat,Side.FarShore).WithPrivateDeposits();
 
         private static int DriveTicks(RidgeConfig cfg,(int X,int Y) from,(int X,int Y) to) =>
             (int)Math.Ceiling(Battlefield.Length(to.X-from.X,to.Y-from.Y)*Duel.Rate/cfg.WorksSpeed);
@@ -19,6 +36,7 @@ namespace Crossing
             var v=game.View(seat);
             var m=v.Layout;
             var rig=v.HomeWorks.Footprint(seat,v.Own);
+            var occupied=game.ResourceFixtureMap;
             int pitch=RidgeMap.ReliefPitch;
             // Keep an off-grid destination. Require a free drive, a full
             // foundation and a usable face for the real attack and repair.
@@ -29,13 +47,14 @@ namespace Crossing
                 if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=r) continue;
                 int x=rig.X+dx*pitch+1,y=rig.Y+dy*pitch-1;
                 var sweep=Duel.ShopSweep(rig,x,y);
-                if(CampusReport.PrimeAt(m,x,y) || CampusReport.AnchorPreview(v,x,y)!="" ||
-                    !m.Survey.TimberClear(sweep) || !m.Fits(sweep) || !game.IndustrialFootprintClear(sweep)) continue;
+                if(CampusReport.PrimeAt(occupied,x,y) || CampusReport.AnchorPreview(v,x,y)!="" ||
+                    !m.Survey.TimberClear(sweep) || !m.Fits(sweep) || !occupied.Fits(sweep) ||
+                    !game.IndustrialFootprintClear(sweep)) continue;
                 var door=CampusReport.DoorAt(m,v.Own,x,y);
                 if(game.OpenProjectStand(Hull.Heavy,door.X,door.Y) &&
                     game.OpenProjectStand(Hull.Worker,door.X,door.Y)) return (x,y);
             }
-            throw new InvalidOperationException($"No plain workshop berth on {m.Code} bank {seat}");
+            throw new InvalidOperationException($"No plain workshop berth on {m.Code} seat {seat}");
         }
 
         // Use off-grid destinations away from the opening campus. Actor
@@ -62,13 +81,16 @@ namespace Crossing
                 var shop=Start(Side.FarShore);
                 var first=shop.View(seat);
                 var source=first.HomeWorks.Point(first.Layout,seat);
-                int sign=seat==0?-1:1;
-                // Probe the outermost source so another seam cannot cover the rejected millimetre.
-                var seam=Enumerable.Range(board.FoundingSites,board.DrySites-board.FoundingSites).Select(i=>board.Site(i))
-                    .Where(p=>p.Seat==seat && !IsRare(p.Type)).OrderByDescending(p=>sign*p.X).First();
-                int edge=seam.X+sign*board.Scale.Get("FS-Anchored").Width;
-                Require(CampusReport.PrimeAt(board,edge,seam.Y) &&
-                    !CampusReport.PrimeAt(board,edge+sign,seam.Y),"Geology radius");
+                // Each end of the real deposit set gives a clean one-mm
+                // negative control. No ownership label limits the geology.
+                foreach(int sign in new[]{-1,1})
+                {
+                    var seam=Enumerable.Range(board.FoundingSites,board.DrySites-board.FoundingSites).Select(i=>board.Site(i))
+                        .Where(p=>!IsRare(p.Type)).OrderByDescending(p=>sign*p.X).First();
+                    int edge=seam.X+sign*board.Scale.Get("FS-Anchored").Width;
+                    Require(CampusReport.PrimeAt(board,edge,seam.Y) &&
+                        !CampusReport.PrimeAt(board,edge+sign,seam.Y),"Geology radius");
+                }
                 var p=FreeBerth(shop,seat);
                 var drive=new Directive(Maneuver.SiteWorks,0,p.X,p.Y);
                 var unseen=SeatPacket(shop.View(rival));
@@ -76,7 +98,8 @@ namespace Crossing
                 Require(first.Layout.FreePlacement && first.HomeWorks.Width(Side.FarShore)==folded.Width &&
                     first.HomeWorks.Depth(Side.FarShore)==folded.Depth &&
                     CampusReport.Preview(first,0,p.X,p.Y)=="" && CampusReport.AnchorPreview(first,p.X,p.Y)=="" &&
-                    !shop.Apply(rival,drive) && !shop.Apply(seat,new Directive(Maneuver.SiteWorks,0,OriginX,board.MainY)) &&
+                    !shop.Apply(rival,drive) && !shop.Apply(seat,new Directive(Maneuver.SiteWorks,0,source.X,source.Y)) &&
+                    !shop.Apply(seat,new Directive(Maneuver.SiteWorks,0,Own(shop,seat,Hull.Base).X,Own(shop,seat,Hull.Base).Y)) &&
                     !shop.Apply(seat,new Directive(Maneuver.SiteWorks,0,int.MinValue,int.MaxValue)) &&
                     shop.Apply(seat,drive) && !shop.Apply(seat,drive),"Free shop destinations");
                 var travel=ShelterPacket(shop,seat).HomeWorks;
@@ -120,12 +143,16 @@ namespace Crossing
                 // An unseen blocker along the journey must stop the folded
                 // hull at contact without refusing the remote destination.
                 var blocked=Start(Side.FarShore);
-                Require(CampusReport.TryDestination(first,0,true,out int tx,out int ty),"No through drive to the seam");
+                var measured=SurveyInvestment(blocked,seat);
+                Require(CampusReport.TryDestination(measured,0,true,out int tx,out int ty) &&
+                    CampusReport.PrimeAt(measured.Layout,tx,ty) && !RidgeVision.Current(measured,tx,ty),
+                    "Missing a surveyed destination beyond current sight");
                 var far=(X:tx,Y:ty);
                 int obstacle=blocked.CivicFixture(rival,Hull.Worker,tx,ty);
                 Require(blocked.View(seat).Units.All(c=>c.Id!=obstacle),"Parked worker already visible");
                 Order(blocked,seat,Maneuver.SiteWorks,0,far.X,far.Y);
-                int trip=DriveTicks(cfg,source,far);
+                int trip=blocked.ShopDriveTicks(seat);
+                Require(trip>=DriveTicks(cfg,source,far),"Shop path shorter than the direct sweep");
                 Advance(blocked,trip);
                 var held=blocked.View(seat).HomeWorks;
                 double gap=held.Footprint(seat,first.Own).Distance(tx,ty);
@@ -142,7 +169,8 @@ namespace Crossing
                 int worker=Own(cu,seat,Hull.Worker).Id;
                 var ground=original.Layout;
                 var plant=ground.Scale.Get("CU-Plant");
-                var target=OpenStrip(ground,seat,plant.HalfY+CampusReport.StandOff,plant.HalfX,accept:(x,y)=>
+                var target=OpenStrip(ground,plant.HalfY+CampusReport.StandOff,plant.HalfX,
+                    anchor:ground.Pad(original.HomePad),accept:(x,y)=>
                 {
                     var lot=CampusReport.Proposed(seat,original.Own,x,y,false,scale:ground.Scale);
                     var face=CampusReport.DoorAt(ground,original.Own,x,y);
@@ -183,7 +211,7 @@ namespace Crossing
                     built.HomeWorks.Width(Side.Custodians)==plant.Width && built.HomeWorks.Depth(Side.Custodians)==plant.Depth,
                     "Plant centre, dimensions or one-time settlement");
 
-                Console.WriteLine($"PASS free works bank {seat} independent XY, hidden orders, real swept stop, resume, attack, rebuild and plant escrow");
+                Console.WriteLine($"PASS free works seat {seat} independent XY, hidden orders, real swept stop, resume, attack, rebuild and plant escrow");
             }
         }
     }

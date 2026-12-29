@@ -61,18 +61,20 @@ namespace Crossing
             var home=RidgeHomestead.FoundingHQ(v,seat)!;
             var original=v.Units.Single(c=>c.Kind==Hull.Lead);
             var hidden=SeatPacket(away);
-            int bank=v.BankOf(seat);
-            // The public district excludes every opposing candidate. A
-            // refused choice must disclose nothing about the occupied one.
-            for(int slot=0;slot<v.Layout.SurveyBasins;slot++)
+            // The legal district is a property of the assigned home.
+            // Probe every excluded public anchor, even when unoccupied.
+            int rejected=0;
+            foreach(int pad in v.Layout.Homelands)
             {
-                var p=v.Layout.Pad(Candidate(1-bank,slot));
-                Require(!v.Layout.InHomeland(bank,v.HomePad,p.X,p.Y) &&
-                    !RidgeHomestead.Survey(v,p.X,p.Y).Allowed &&
+                var p=v.Layout.Pad(pad);
+                if(v.Layout.InHomeland(v.HomePad,p.X,p.Y))continue;
+                Require(!RidgeHomestead.Survey(v,p.X,p.Y).Allowed &&
                     !d.Apply(seat,new Directive(Maneuver.FoundHome,0,p.X,p.Y)) &&
                     !d.Apply(seat,new Directive(Maneuver.FoundHome,original.Id,p.X,p.Y,flags:OrderFlags.Exact)),
-                    "An opposing district accepted a founding choice");
+                    "An excluded district accepted a founding choice");
+                rejected++;
             }
+            Require(rejected>0,"Missing excluded founding control");
             Require(d.Tick==0 && SeatPacket(d.View(seat)).SequenceEqual(SeatPacket(v)) &&
                 SeatPacket(d.View(1-seat)).SequenceEqual(hidden),"Refused deployment changed private state");
 
@@ -87,7 +89,7 @@ namespace Crossing
                 (home.X+radius,home.Y+i),(home.X-radius,home.Y+i)})
             {
                 var (x,y)=p;
-                if(!v.Layout.InHomeland(bank,v.HomePad,x,y)) continue;
+                if(!v.Layout.InHomeland(v.HomePad,x,y)) continue;
                 var probe=RidgeHomestead.Survey(v,x,y,heading);
                 if(!probe.Allowed) continue;
                 plan=probe;
@@ -127,9 +129,9 @@ namespace Crossing
         // A lip or work face can lie between public flood samples.
         // Prefer a supported turn inland, then a clear flank. A rank is
         // only search order. An actual worker route is always required.
-        private static int ShoreAccess(RidgeMap map,ShoreSite site,(int X,int Y) point)
+        private static int ShoreAccess(RidgeMap map,int pad,ShoreSite site,(int X,int Y) point)
         {
-            if(map.MainlandAccess(site.Region,point.X,point.Y)) return 0;
+            if(map.MainlandAccess(pad,point.X,point.Y)) return 0;
             // A turning ramp can join a nearby switchback even if a
             // full pier-length ray ends in rock or water.
             for(int r=RidgeMap.AccessPitch;r<=site.Pier.ServiceDistance;r+=RidgeMap.AccessPitch)
@@ -137,7 +139,7 @@ namespace Crossing
                 {
                     var end=site.At(-r,side*r);
                     int tx=point.X+end.X-site.X,ty=point.Y+end.Y-site.Y;
-                    if(map.MainlandAccess(site.Region,tx,ty) &&
+                    if(map.MainlandAccess(pad,tx,ty) &&
                         RidgeConvoy.Clear(map,Hull.Worker,point.X,point.Y,tx,ty)) return 1;
                 }
             int reach=site.Pier.DryLength+site.Pier.WetLength;
@@ -147,7 +149,7 @@ namespace Crossing
                 var end=site.At(-reach,side*reach);
                 var q=(X:point.X+end.X-site.X,Y:point.Y+end.Y-site.Y);
                 if(!RidgeConvoy.Clear(map,Hull.Worker,point.X,point.Y,q.X,q.Y)) continue;
-                if(map.MainlandAccess(site.Region,q.X,q.Y)) return 1;
+                if(map.MainlandAccess(pad,q.X,q.Y)) return 1;
                 lane=true;
             }
             for(int side=-1;side<=1;side+=2)
@@ -155,26 +157,26 @@ namespace Crossing
                 var end=site.At(0,side*reach);
                 var q=(X:point.X+end.X-site.X,Y:point.Y+end.Y-site.Y);
                 if(!RidgeConvoy.Clear(map,Hull.Worker,point.X,point.Y,q.X,q.Y)) continue;
-                if(map.MainlandAccess(site.Region,q.X,q.Y)) return 1;
+                if(map.MainlandAccess(pad,q.X,q.Y)) return 1;
                 lane=true;
             }
             return lane ? 2 : 3;
         }
 
-        // Rank narrow oblique paths independently of the founding draw.
+        // Rank narrow oblique paths from the assigned public home.
         // Try a pier length in the shore frame, including half-slope rays.
         // A public flood point is only a waypoint hint. The seated route
         // and the actual orders must still clear each directed leg.
-        private static (int X,int Y)? BoardingTurn(RidgeMap map,ShoreSite site,Hull hull)
+        private static (int X,int Y)? BoardingTurn(RidgeMap map,int pad,ShoreSite site,Hull hull)
         {
             var foot=site.Landing;
-            if(map.MainlandAccess(site.Region,foot.X,foot.Y)) return foot;
+            if(map.MainlandAccess(pad,foot.X,foot.Y)) return foot;
             int run=site.Pier.DryLength+site.Pier.WetLength;
             for(int depth=RidgeMap.AccessPitch;depth<=run;depth+=RidgeMap.AccessPitch)
             for(int side=-2;side<=2;side++)
             {
                 var q=site.At(-site.Step-depth,side*depth/2);
-                if(map.MainlandAccess(site.Region,q.X,q.Y) &&
+                if(map.MainlandAccess(pad,q.X,q.Y) &&
                     RidgeConvoy.Clear(map,hull,foot.X,foot.Y,q.X,q.Y) &&
                     RidgeConvoy.Clear(map,hull,q.X,q.Y,foot.X,foot.Y)) return q;
             }
@@ -184,14 +186,14 @@ namespace Crossing
         // A curved grade can miss the radial hints. On an unserved
         // frontage search the actual district cells on the local shelf.
         // Keep only swept connections as hints, never as route proofs.
-        private static (ShoreSite Site,(int X,int Y)? Turn)[] BoardingLinks(RidgeMap map,int bank,
+        private static (ShoreSite Site,(int X,int Y)? Turn)[] BoardingLinks(RidgeMap map,int pad,
             IEnumerable<ShoreSite> sites,Hull hull)
         {
-            var links=sites.Select(p=>(Site:p,Turn:BoardingTurn(map,p,hull))).ToArray();
+            var links=sites.Select(p=>(Site:p,Turn:BoardingTurn(map,pad,p,hull))).ToArray();
             if(links.Length==0 || links.Any(r=>r.Turn.HasValue)) return links;
             const int reach=RidgeCoast.Slope;
             int Cell(int n)=>(int)Math.Floor((double)n/reach);
-            var index=map.MainlandSites(bank).ToLookup(q=>(Cell(q.X),Cell(q.Y)));
+            var index=map.MainlandSites(pad).ToLookup(q=>(Cell(q.X),Cell(q.Y)));
             for(int k=0;k<links.Length;k++)
             {
                 var lip=links[k].Site.Landing;
@@ -264,7 +266,7 @@ namespace Crossing
                 return RidgeFleet.TryLanding(built,beach.X,beach.Y,out var lip) &&
                     RidgeConvoy.Fits(built,Hull.Worker,foot.X,foot.Y) &&
                     RidgeFleet.TryRamp(built,berth.X,berth.Y,out var reverse) &&
-                    lip.Landing==foot && reverse.Landing==foot && reverse.Region==dock.Region &&
+                    lip.Landing==foot && reverse.Landing==foot && reverse.Region==beach.Region &&
                     (reverse.X,reverse.Y)==(beach.X,beach.Y);
             }
             var ordered=beaches.OrderBy(p=>SameRamp(p.Site) ? -1 : p.Rank)
@@ -293,7 +295,7 @@ namespace Crossing
             var options=beaches.Select(b=>b.Site).ToList();
             void Project((int X,int Y) p)
             {
-                if(built.Coast.TryLanding(p.X,p.Y,out var site,reach) && site.Region==dock.Region)
+                if(built.Coast.TryLanding(p.X,p.Y,out var site,reach))
                     options.Add(site);
             }
             foreach(var p in turns) Project(p);
@@ -337,51 +339,40 @@ namespace Crossing
             int id=RidgeHomestead.OpeningId(view.Seat,SlotCount-1);
             var unit=view.ReportedContact(id)!;
             Require(unit.Seat==view.Seat && unit.Kind==Hull.Worker,"Missing slip worker "+label);
-            int bank=view.BankOf(view.Seat);
             var field=view.Layout;
             var portals=field.ConvoyWalls(unit.Kind).Portals;
             bool Possible((int X,int Y) q)=>portals?.Disconnected(field,unit.X,unit.Y,q.X,q.Y)!=true;
-            (ShoreSite Site,(int X,int Y)? Turn)[] Frontage(int shore)=>
-                BoardingLinks(field,shore,field.Coast.Beaches(shore,unit.X,unit.Y,false)
-                    .Where(p=>Possible(p.Landing) && RidgeConvoy.Fits(field,unit.Kind,p.Landing.X,p.Landing.Y)),unit.Kind);
-
-            // District ties rank the search. Retry a winding home shelf
-            // when the opposite coast cannot actually serve this worker.
-            var local=Frontage(bank);
-            bool tied=local.Any(p=>p.Turn.HasValue);
-            if(!tied)
-                Console.WriteLine($"SLIP UNLINKED {label} seat={view.Seat} bank={bank} lips={local.Length} no swept district tie");
-            (int id,(int X,int Y)[] moves)? Try(int side)=>SlipOffer(view,unit,side,label,requiredBerths,
-                side==bank ? local : Frontage(side),Possible);
-            return Try(tied ? bank : 1-bank) ?? Try(tied ? 1-bank : bank) ??
+            var landfalls=BoardingLinks(field,view.HomePad,ChartBeaches(field.Coast,unit.X,unit.Y,false)
+                .Where(p=>Possible(p.Landing) && RidgeConvoy.Fits(field,unit.Kind,p.Landing.X,p.Landing.Y)),unit.Kind);
+            return SlipOffer(view,unit,label,requiredBerths,landfalls,Possible) ??
                 throw new InvalidOperationException($"{label} seat={view.Seat} insufficient verified ports and ramps");
         }
 
-        private static (int id,(int X,int Y)[] moves)? SlipOffer(DuelView view,Contact unit,int side,
+        private static (int id,(int X,int Y)[] moves)? SlipOffer(DuelView view,Contact unit,
             string label,int requiredBerths,(ShoreSite Site,(int X,int Y)? Turn)[] landfalls,
             Func<(int X,int Y),bool> possible)
         {
             var field=view.Layout;
             var coast=field.Coast;
-            int seat=view.Seat,bank=view.BankOf(seat),home=CandidateSlot(bank,view.HomePad);
+            int seat=view.Seat,home=view.HomePad;
             int id=unit.Id;
             var linked=landfalls.Where(p=>p.Turn.HasValue).ToArray();
             var beaches=landfalls.Select(p=>(p.Site,Rank:p.Turn.HasValue ? 0 :
-                ShoreAccess(field,p.Site,p.Site.Landing))).ToArray();
+                ShoreAccess(field,home,p.Site,p.Site.Landing))).ToArray();
             // Preserve each surveyed projection, but evaluate the union
             // from the occupied home. Adjacent stands on a detached pier
             // should not each trigger a world search before the next pier.
-            var docks=coast.Beaches(side,unit.X,unit.Y,true);
-            for(int slot=0;slot<field.SurveyBasins;slot++)
+            var docks=ChartBeaches(coast,unit.X,unit.Y,true).ToList();
+            foreach(int pad in field.Homelands)
             {
-                var anchor=field.Pad(Candidate(side,slot));
-                docks.AddRange(coast.Beaches(side,anchor.X,anchor.Y,true));
+                var anchor=field.Pad(pad);
+                docks.AddRange(ChartBeaches(coast,anchor.X,anchor.Y,true));
             }
             var offers=new List<(ShoreSite Dock,RidgeSite Lot,(int X,int Y) Point,int Rank,int Round,bool Clear)>();
             int fits=0,launches=0,faces=0,walks=0,returns=0;
             foreach(var dock in docks.DistinctBy(p=>(p.X,p.Y,p.Heading)))
             {
-                var lot=RidgeSiting.Site(field,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading,bank);
+                var lot=RidgeSiting.Site(field,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading);
                 if(!field.Fits(lot)) continue;
                 fits++;
                 if(!RidgeFleet.CanLaunch(field,dock,seat) ||
@@ -390,7 +381,7 @@ namespace Crossing
                 bool clear=linked.Any(p=>BoardingRoom(field,dock,lot,p.Site,p.Turn!.Value,unit.Kind));
                 int round=0;
                 foreach(var offer in DockStations(field,dock,lot).Where(possible)
-                    .Select(p=>(Point:p,Rank:ShoreAccess(field,dock,p))).OrderBy(o=>o.Rank))
+                    .Select(p=>(Point:p,Rank:ShoreAccess(field,home,dock,p))).OrderBy(o=>o.Rank))
                     offers.Add((dock,lot,offer.Point,offer.Rank,round++,clear));
             }
             (ShoreSite Site,Stack<(int X,int Y)> Path)? prior=null;
@@ -420,11 +411,10 @@ namespace Crossing
             var lengths=new int[requiredBerths];
             var landings=new HashSet<(int X,int Y)>();
             var lots=new List<RidgeSite>();
-            // 615 compact has an exposed trip past a rival district.
-            // Treat every opposing suggestion equally, even unused ones.
-            // The detour uses public land, no actual hostile positions.
+            // A route can pass a potential garrison on any coast.
+            // Avoid public alternatives equally, even unoccupied ones.
             int clearance=RidgeHomestead.Radius+view.Config.Reach(Hull.Patrol);
-            var pads=Enumerable.Range(0,field.SurveyBasins).Select(i=>field.Pad(Candidate(1-bank,i))).ToArray();
+            var pads=field.Homelands.ToArray().Where(pad=>pad!=home).Select(pad=>field.Pad(pad)).ToArray();
             var avoid=pads.Select(p=>(p.X-clearance,p.Y-clearance,p.X+clearance,p.Y+clearance)).ToList();
             var moves=Array.Empty<(int X,int Y)>();
             // Test a representative of each mutually reachable approach.
@@ -441,12 +431,15 @@ namespace Crossing
                 int slot=lots.Count;
                 string at=$"{label} seat={seat} slip={slot}";
                 faces++;
-                var path=side==bank ? Duel.FieldRoute(unit.X,unit.Y,point.X,point.Y,field,unit.Kind) :
-                    RidgeConvoy.Plan(field,unit.Kind,unit.X,unit.Y,point.X,point.Y,avoid);
+                var path=Duel.FieldRoute(unit.X,unit.Y,point.X,point.Y,field,unit.Kind);
+                bool NearOutpost((int X,int Y) p)=>pads.Any(q=>
+                    Math.Max(Math.Abs(p.X-q.X),Math.Abs(p.Y-q.Y))<=clearance+RidgeHomestead.Radius);
+                if(path==null || path.Any(NearOutpost))
+                    path=RidgeConvoy.Plan(field,unit.Kind,unit.X,unit.Y,point.X,point.Y,avoid) ?? path;
                 if(path==null) { failed.Add(point); continue; }
                 walks++;
                 var built=field.WithSites(field.Structures.Append(lot).ToArray(),field.Supports);
-                Require(dock.Region==side && RidgeSiting.TryShore(built,lot,out var lip) &&
+                Require(RidgeSiting.TryShore(built,lot,out var lip) && lip.Region==dock.Region &&
                     lip.Exit==dock.Exit && RidgeFleet.CanLaunch(built,dock,seat) &&
                     !RidgeFleet.CanLaunch(built,dock,1-seat) && !built.Fits(lot),
                     at+" unsupported launch or occupied slip accepted");
@@ -467,9 +460,8 @@ namespace Crossing
                         Console.WriteLine($"SLIP NO RAMP {at} walks={approaches.Count} reached={approaches.Count(p=>p.Value!=null)}");
                     continue;
                 }
-                // Without a sampled district tie, insist on a direct
-                // witness through public inland ground on this coast.
-                if(linked.Length==0 && !ramp.Value.Path.Any(p=>field.MainlandAccess(side,p.X,p.Y))) continue;
+                // SlipPaths already proved the outward and return sweeps
+                // from this occupied home. The coarse flood is only a hint.
                 prior=ramp;
                 Require(path.Count>0 && path.Last()==point,at+" route endpoint");
                 lengths[slot]=checked((int)Math.Ceiling(RidgeStanding.RouteLength(unit.X,unit.Y,path)));
@@ -479,19 +471,17 @@ namespace Crossing
                 {
                     // Follow the public detour at the turns nearest the
                     // potential garrisons. Use ordinary orders between them.
-                    bool Flank((int X,int Y) p)=>side!=bank && pads.Any(q=>
-                        Math.Max(Math.Abs(p.X-q.X),Math.Abs(p.Y-q.Y))<=clearance+RidgeHomestead.Radius);
-                    moves=path.Where(p=>p==point || Flank(p)).ToArray();
+                    moves=path.Where(p=>p==point || NearOutpost(p)).ToArray();
                 }
-                if(side!=bank)
+                if(built.OpenMask!=0 && !field.MainlandAccess(home,point.X,point.Y))
                 {
                     var cut=built.WithGround(0,-1,0,built.ClearedMask);
-                    bool denied=Duel.FieldRoute(unit.X,unit.Y,point.X,point.Y,cut,unit.Kind)==null;
-                    Console.WriteLine($"SLIP AWAY {at} ownerBank={bank} coast={side} decks={built.OpenMask} deniedAfterLoss={denied}");
+                    bool route=Duel.FieldRoute(unit.X,unit.Y,point.X,point.Y,cut,unit.Kind)!=null;
+                    Console.WriteLine($"SLIP DETOUR {at} home={home} coast={dock.Region} decks={built.OpenMask} routeAfterLoss={route}");
                 }
                 landings.Add(ramp.Value.Site.Landing);
                 lots.Add(lot);
-                Console.WriteLine($"SLIP {at} dock={dock.X}/{dock.Y} face={point.X}/{point.Y} "+
+                Console.WriteLine($"SLIP {at} coast={dock.Region} dock={dock.X}/{dock.Y} face={point.X}/{point.Y} "+
                     $"centre={point==dock.Service} ramp={ramp.Value.Site.X}/{ramp.Value.Site.Y} mm={lengths[slot]} "+
                     $"rampMM={Math.Ceiling(RidgeStanding.RouteLength(unit.X,unit.Y,ramp.Value.Path))} "+
                     $"rank={rank} faces={faces} boardingSearches={approaches.Count}");
@@ -499,13 +489,13 @@ namespace Crossing
             }
             if(lots.Count!=lengths.Length)
             {
-                Console.WriteLine($"SLIP INSUFFICIENT {label} seat={seat} coast={side} slips={lots.Count} fit={fits} legal launch={launches} "+
+                Console.WriteLine($"SLIP INSUFFICIENT {label} seat={seat} home={home} slips={lots.Count} fit={fits} legal launch={launches} "+
                     $"worker faces={faces} approaches={walks} returns={returns} piersWithoutRamp={unavailable.Count} "+
                     $"boardingSearches={approaches.Count} reached={approaches.Count(p=>p.Value!=null)}");
                 return null;
             }
-            Console.WriteLine($"SLIPS {label} seat={seat} slot={home} worker={unit.X}/{unit.Y} "+
-                $"berths={lots.Count} coast={side} boardingPoints={landings.Count} sharedPoint={landings.Count<lots.Count} "+
+            Console.WriteLine($"SLIPS {label} seat={seat} home={home} worker={unit.X}/{unit.Y} "+
+                $"berths={lots.Count} boardingPoints={landings.Count} sharedPoint={landings.Count<lots.Count} "+
                 $"distances={string.Join(",",lengths)}");
             return (id,moves);
         }
@@ -514,22 +504,26 @@ namespace Crossing
         {
             Require(RidgeMap.TryBlueprint(survey.Blueprint(),out var round) && survey.Playable() &&
                 round.Playable() && round.SameSurvey(survey),$"{label} public crossings, placements or survey round trip");
-            long sight=RidgeConfig.Standard.Sight(Hull.Scout);
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
-            for(int a=0;a<survey.SurveyBasins;a++)
+            Require(survey.Homelands.SequenceEqual(round.Homelands) && survey.PairedDrawCount>0 &&
+                survey.PairedDrawCount==round.PairedDrawCount,label+" homelands changed on reload");
+            foreach(int pad in survey.Homelands)
             {
-                int pad=Candidate(bank,a);
                 var p=survey.Pad(pad);
                 var node=survey.Site(HomeNode(pad));
-                Require(node.Seat==bank && node.Type==0 && node==round.Site(HomeNode(pad)) &&
+                Require(survey.AcceptsHome(pad) && node.Type==0 && node==round.Site(HomeNode(pad)) &&
                     survey.Coast.Dry(node.X,node.Y,0,0) && !survey.TidalBank(node.X,node.Y) &&
-                    survey.Grade(p.X,p.Y)==round.Grade(p.X,p.Y),$"{label} home anchor bank={bank} slot={a}");
-                for(int b=0;b<a;b++)
-                {
-                    var q=survey.Pad(Candidate(bank,b));
-                    long dx=p.X-q.X,dy=p.Y-q.Y;
-                    Require(dx*dx+dy*dy>sight*sight,$"{label} scout exposure bank={bank} slots={a}/{b}");
-                }
+                    survey.Grade(p.X,p.Y)==round.Grade(p.X,p.Y),$"{label} home anchor {pad}");
+            }
+            long sight=RidgeConfig.Standard.Sight(Hull.Scout);
+            for(int draw=0;draw<survey.PairedDrawCount;draw++)
+            {
+                var pair=survey.PairedHomes(draw);
+                var p=survey.Pad(pair.First);
+                var q=survey.Pad(pair.Second);
+                long dx=(long)p.X-q.X,dy=(long)p.Y-q.Y;
+                Require(round.PairedHomes(draw)==pair && survey.AcceptsHome(pair.First) &&
+                    survey.AcceptsHome(pair.Second) && dx*dx+dy*dy>sight*sight,
+                    $"{label} invalid or exposed opening draw {draw}, homes {pair}");
             }
         }
 
@@ -539,7 +533,7 @@ namespace Crossing
             Dictionary<string,Lazy<(int id,(int X,int Y)[] moves)>> plans)
         {
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,deployments:draw);
-            var seats=Enumerable.Range(0,RidgeMap.Banks).ToArray();
+            var seats=Enumerable.Range(0,game.SeatCount).ToArray();
             foreach(int seat in seats) Require(game.Apply(seat,Ready),"Sea readiness "+label);
             Require(game.BothReady,"Opening conflict "+label);
             foreach(int seat in seats) Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
@@ -635,7 +629,7 @@ namespace Crossing
                 try { CheckHomeSurvey(survey,$"seed={seed} compact={compact} code={survey.Code}"); }
                 catch(Exception ex) { failures.Add(ex); Console.Error.WriteLine("SITES FAILED "+ex.Message); }
                 var plans=new Dictionary<string,Lazy<(int id,(int X,int Y)[] moves)>>();
-                for(int draw=0;draw<RidgeMap.PairedDrawCount;draw++)
+                for(int draw=0;draw<survey.PairedDrawCount;draw++)
                 {
                     string label=$"seed={seed} compact={compact} code={survey.Code} v={RidgeMap.Version} draw={draw}";
                     try { WalkSlips(survey,draw,label,berths,plans); }
@@ -653,7 +647,7 @@ namespace Crossing
                 }
             }
             if(failures.Count!=0) throw new AggregateException(failures);
-            Console.WriteLine("PASS generated private openings, first loads, construction, crossings and high alloy access");
+            Console.WriteLine("PASS generated private openings, first loads, construction, surveyed approaches and high alloy access");
         }
 
         // Search all sides of this occupied settlement. For the escrow
@@ -685,7 +679,7 @@ namespace Crossing
             foreach(var p in lots)
             {
                 var (x,y)=p;
-                var site=RidgeSiting.Site(map,0,v.Seat,Hull.Tower,x,y,bank:v.BankOf(v.Seat));
+                var site=RidgeSiting.Site(map,0,v.Seat,Hull.Tower,x,y);
                 if(RidgeSiting.Probe(v,builder,Hull.Tower,x,y).Length!=0 || RidgeSiting.InUse(v,site,builder)) continue;
                 // A vacancy between deliveries is not a free lot. Keep
                 // the current loading run open after the tower seats.
@@ -722,6 +716,7 @@ namespace Crossing
             var bonus=new int[initial.Length];
             var seen=new int[initial.Length];
             var lanes=new System.Collections.Generic.List<(int seat,int id,string name,(int X,int Y) target)>();
+            var prospects=new int[initial.Length];
             var buildLimit=new int[initial.Length];
             int budget=0;
             if(crossing)
@@ -742,7 +737,7 @@ namespace Crossing
                 var v=initial[seat];
                 CheckOpeningCrew(v,label);
                 int home=HomeNode(v.HomePad),other=HomeNode(initial[1-seat].HomePad);
-                Require(v.Remaining[home]>0 && v.Remaining[other]==-1 && v.SightMask==(1<<seat)
+                Require(v.Remaining[home]>0 && (home==other || v.Remaining[other]==-1) && v.SightMask==(1<<seat)
                     && v.ControlMask==(1<<seat) && game.Apply(seat,Ready),$"Opening sight/resources {seat}");
             }
             Require(game.BothReady,"Paired starts failed");
@@ -760,23 +755,58 @@ namespace Crossing
                 buildLimit[seat]=OpeningLimit+game.Config.Duration(Hull.Tower);
                 budget=Math.Max(budget,buildLimit[seat]);
                 if(!travel) continue;
-                // Rank public dry alloy landings by actual elevation.
-                // Stable ID order breaks ties without using a private report.
-                var high=Enumerable.Range(SiteCount,m.DrySites-SiteCount)
-                    .Where(i=>m.Site(i).Seat==seat && m.Site(i).Type==3)
-                    .Select(i=>m.PickupAt(i,SlotCount/2)).OrderByDescending(p=>m.Grade(p.X,p.Y)).First();
                 var patrols=v.Units.Where(u=>u.Kind==Hull.Patrol && u.Seat==seat).OrderBy(u=>u.Id).ToArray();
-                lanes.Add((seat,patrols[0].Id,"main",m.Approach(0,v.BankOf(seat))));
-                lanes.Add((seat,patrols[1].Id,"upstream",m.Approach(RidgeMap.Upstream,v.BankOf(seat))));
-                lanes.Add((seat,patrols[2].Id,"alloy",high));
-                grades[seat]=m.Grade(high.X,high.Y);
-                Require(!RidgeVision.Current(v,high.X,high.Y) && !game.SurveyedNorth(seat,high.X,high.Y),
+                bool CanVisit(Contact unit,(int X,int Y) p)=>RidgeConvoy.Fits(m,unit.Kind,p.X,p.Y) &&
+                    (At(unit,p) || Duel.FieldRoute(unit.X,unit.Y,p.X,p.Y,m,unit.Kind)!=null);
+
+                // Price each real approach from the occupied start, with
+                // either landing eligible. A public deck is not guaranteed.
+                var openings=Enumerable.Range(0,m.SpanCount).Where(i=>m.PublicSpan(i) && m.Open(i))
+                    .SelectMany(i=>new[]{(Id:i,Point:m.Approach(i,0)),(Id:i,Point:m.Approach(i,1))})
+                    .ToArray();
+                var selected=new HashSet<int>();
+                var targets=new HashSet<(int X,int Y)>();
+                foreach(var patrol in patrols.Take(2))
+                {
+                    bool Usable((int X,int Y) p)=>!targets.Contains(p) && !At(patrol,p) &&
+                        CanVisit(patrol,p);
+                    var linked=openings.Where(a=>!selected.Contains(a.Id))
+                        .OrderBy(a=>Battlefield.Length(patrol.X-a.Point.X,patrol.Y-a.Point.Y))
+                        .Where(a=>Usable(a.Point)).Take(1).ToArray();
+                    if(linked.Length>0)
+                    {
+                        var end=linked[0];
+                        targets.Add(end.Point);
+                        selected.Add(end.Id);
+                        lanes.Add((seat,patrol.Id,$"deck-{end.Id}",end.Point));
+                        continue;
+                    }
+                    // Explore another inland approach when no additional
+                    // opening is usable. Keep this distinct in the receipt.
+                    var point=m.MainlandSites(v.HomePad)
+                        .First(p=>!RidgeVision.Current(v,p.X,p.Y) && Usable(p));
+                    targets.Add(point);
+                    lanes.Add((seat,patrol.Id,"inland",point));
+                }
+                // Start with an unseen alloy indication. No exact resource
+                // location is available until the patrol actually surveys it.
+                var prospectsHere=Enumerable.Range(0,m.DrySites)
+                    .Where(i=>v.TryProspect(i,out _) && !v.KnownSeam(i) && m.DepositClass(i).Type==3)
+                    .Select(i=>(Id:i,Goal:Duel.ChartTarget(v,i))).Where(p=>p.Goal.HasValue)
+                    .Select(p=>(p.Id,Goal:p.Goal!.Value))
+                    .Where(p=>!targets.Contains(p.Goal) && !RidgeVision.Current(v,p.Goal.X,p.Goal.Y))
+                    .OrderByDescending(p=>m.Grade(p.Goal.X,p.Goal.Y))
+                    .ThenBy(p=>Battlefield.Length(patrols[2].X-p.Goal.X,patrols[2].Y-p.Goal.Y));
+                var high=prospectsHere.First(p=>CanVisit(patrols[2],p.Goal));
+                prospects[seat]=high.Id;
+                lanes.Add((seat,patrols[2].Id,"prospect",high.Goal));
+                Require(!game.SurveyedNorth(seat,high.Goal.X,high.Goal.Y),
                     $"Unexpected opening sight of high bench {seat}");
                 // Allow one full board width plus height for turns and traffic.
                 budget=Math.Max(budget,(m.Width+m.Height)*1000*Rate/v.Config.Speed(Hull.Patrol,v.Own));
             }
             var arrived=new int[lanes.Count];
-            int passing=crossing ? lanes.Single(l=>l.seat==1 && l.name=="main").id : 0;
+            int passing=crossing ? lanes.First(l=>l.seat==1).id : 0;
             int held=0,resumed=0;
             var metPatrol=new bool[lanes.Count];
             // This measures unopposed marching, including indirect routes
@@ -853,7 +883,7 @@ namespace Crossing
                         var assigned=Actor(game,seat,builder);
                         Require(assigned.Placement && !assigned.RouteHeld &&
                             RidgeSiting.WorkFaces(v.Layout,RidgeSiting.Site(v.Layout,0,seat,Hull.Tower,
-                                lot.X,lot.Y,bank:v.BankOf(seat))).Contains((assigned.TargetX,assigned.TargetY)),
+                                lot.X,lot.Y)).Contains((assigned.TargetX,assigned.TargetY)),
                             $"Builder {builder} lacks a work face for {lot} on {label}");
                         buildLimit[seat]+=checked(2*WorkLegTicks(game,seat,assigned));
                         budget=Math.Max(budget,buildLimit[seat]);
@@ -865,7 +895,7 @@ namespace Crossing
                     {
                         var patrol=v.ReportedContact(passing)!;
                         var foreman=v.ReportedContact(builder)!;
-                        var site=RidgeSiting.Site(v.Layout,0,seat,Hull.Tower,sites[seat].X,sites[seat].Y,0,v.BankOf(seat));
+                        var site=RidgeSiting.Site(v.Layout,0,seat,Hull.Tower,sites[seat].X,sites[seat].Y);
                         var wall=v.Units.SingleOrDefault(u=>u.Seat==seat && u.Kind==Hull.Tower && At(u,sites[seat]));
                         int price=v.Config.Price(Hull.Tower);
                         // Observe the actual clearance independently of the siting predicate.
@@ -903,9 +933,27 @@ namespace Crossing
                         Require(view.ReportedContact(id) is Contact contact && contact.Seat==seat && At(contact,p) &&
                             RidgeVision.Current(view,p.X,p.Y) && game.SurveyedNorth(seat,p.X,p.Y),
                             $"Arrival or private sight mismatch {seat} {name} at {p.X}/{p.Y}");
+                        if(name=="prospect")
+                        {
+                            int node=prospects[seat];
+                            var known=view.Layout;
+                            Require(view.KnownSeam(node) && known.TrySite(node,out var ore) && ore.Type==3,
+                                $"{label} seat={seat} failed to discover high alloy {node} from {p}");
+                            var face=Enumerable.Range(0,SlotCount).Select(i=>known.PickupAt(node,i))
+                                .OrderByDescending(q=>known.Grade(q.X,q.Y))
+                                .First(q=>RidgeConvoy.Fits(known,unit.Kind,q.X,q.Y) && (At(unit,q) ||
+                                    Duel.FieldRoute(unit.X,unit.Y,q.X,q.Y,known,unit.Kind)!=null));
+                            grades[seat]=known.Grade(face.X,face.Y);
+                            lanes[j]=(seat,id,"alloy",face);
+                            if(!At(unit,face))
+                            {
+                                March(lanes[j]);
+                                continue;
+                            }
+                        }
                         arrived[j]=game.Tick;
                     }
-                    else if(game.Tick%Rate==0 && name!="alloy")
+                    else if(game.Tick%Rate==0 && name!="alloy" && name!="prospect")
                     {
                         // One real downhill point just beyond flat sight, checked
                         // against both the seat projection and host observation.
@@ -917,17 +965,22 @@ namespace Crossing
                             Console.WriteLine($"HELD FIRE {label} seat={seat} route={name} visible patrol in reach tick={game.Tick}");
                         }
                         int flat=RidgeAdvance.Sight(view,unit);
-                        int x=unit.X+(seat==0 ? 1 : -1)*(flat+1);
-                        int reach=RidgeTactics.Sight(view,unit,x,unit.Y);
-                        if(reach<=flat || !view.Layout.FireLine(unit.X,unit.Y,x,unit.Y)) continue;
-                        var observers=new RidgeVision.Observers(view);
-                        bool actual=false;
-                        while(observers.Next(out var source))
-                            if(source.Id==id) actual=source.Covers(view,x,unit.Y);
-                        Require(actual && RidgeVision.Current(view,x,unit.Y) && game.SurveyedNorth(seat,x,unit.Y),
-                            $"Downhill sight mismatch {seat} tick {game.Tick}");
-                        if(seen[seat]==0) seen[seat]=game.Tick;
-                        bonus[seat]=Math.Max(bonus[seat],reach-flat);
+                        foreach(var (dx,dy) in new[]{(1,0),(-1,0),(0,1),(0,-1)})
+                        {
+                            int x=unit.X+dx*(flat+1),y=unit.Y+dy*(flat+1);
+                            if(!view.Layout.Contains(x,y))continue;
+                            int reach=RidgeTactics.Sight(view,unit,x,y);
+                            if(reach<=flat || !view.Layout.FireLine(unit.X,unit.Y,x,y)) continue;
+                            var observers=new RidgeVision.Observers(view);
+                            bool actual=false;
+                            while(observers.Next(out var source))
+                                if(source.Id==id) actual=source.Covers(view,x,y);
+                            Require(actual && RidgeVision.Current(view,x,y) && game.SurveyedNorth(seat,x,y),
+                                $"Downhill sight mismatch {seat} tick {game.Tick}");
+                            if(seen[seat]==0) seen[seat]=game.Tick;
+                            bonus[seat]=Math.Max(bonus[seat],reach-flat);
+                            break;
+                        }
                     }
                 }
                 if(built.All(t=>t!=0) && arrived.All(t=>t>0)) break;
@@ -972,14 +1025,14 @@ namespace Crossing
             const int seed=68231;
             var survey=ConvoyBoard(seed);
             int total=0;
-            for(int draw=0;draw<RidgeMap.PairedDrawCount;draw++)
+            for(int draw=0;draw<survey.PairedDrawCount;draw++)
             for(int slot=1;slot<=SlotCount;slot++)
             {
                 var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
                     survey:survey,deployments:draw);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Default delivery readiness");
                 CheckFirstLoads(d,slot,$"{survey.Code} draw {draw} worker {slot}");
-                total+=RidgeMap.Banks;
+                total+=d.SeatCount;
             }
             Console.WriteLine($"PASS {total} unassisted starting worker deliveries on the default layout");
             SurveyOpportunities();
@@ -1033,9 +1086,10 @@ namespace Crossing
         internal static void ScaleOpenings()
         {
             RememberedLot();
-            for(int seat=0;seat<2;seat++)
+            var survey=ConvoyBoard(68231);
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 FreeOpening(new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
-                    survey:ConvoyBoard(68231),deployments:7),seat);
+                    survey:survey,deployments:survey.PairedDrawCount-1),seat);
             Console.WriteLine("PASS both seats, rotated HQ, hostile refusals, remote crew, delivery and replay");
         }
 
@@ -1054,13 +1108,16 @@ namespace Crossing
             // The normal constructor is intentional. No fixture switch can
             // activate the new rules.
             var map=RidgeMap.Generate(seed,compact);
-            for(int starts=0;starts<RidgeMap.PairedDrawCount;++starts)
+            for(int starts=0;starts<map.PairedDrawCount;++starts)
             {
                 var first=starts%2==0 ? Side.Custodians : Side.FarShore;
                 var d=new Duel(Arena.Ridge,first,first,survey:map,deployments:starts);
-                for(int seat=0;seat<2;seat++)
+                var pair=map.PairedHomes(starts);
+                for(int seat=0;seat<d.SeatCount;seat++)
                 {
                     var view=d.View(seat);
+                    Require(view.HomePad==(seat==0 ? pair.First : pair.Second),
+                        $"{map.Code} opening {starts} displaced seat {seat} from {pair}");
                     CheckOpeningCrew(view,$"{seed} {map.Code} draw {starts} seat {seat}");
                     Require(view.Layout.Width>=map.Width && view.Layout.Height>=map.Height,
                         "Map shrank at deployment");
@@ -1070,7 +1127,7 @@ namespace Crossing
                     $"Suggested homes in conflict on {map.Code} draw {starts}");
                 d.Step();
             }
-            Console.WriteLine($"PASS {RidgeMap.PairedDrawCount} current openings on {seed} {map.Code}");
+            Console.WriteLine($"PASS {map.PairedDrawCount} current openings on {seed} {map.Code}");
         }
     }
 }

@@ -14,8 +14,9 @@ namespace Crossing
             units.RemoveAll(u => u.Kind != Hull.Base);
             stock[seat] = alloy;
             stock[1 - seat] = rare[0] = rare[1] = 0;
-            for (int i = 0; i < mined.Length; ++i) mined[i] = layout.Deposit(Config, i, SeatCount);
+            for (int i = 0; i < mined.Length; ++i) mined[i] = InitialDeposit(layout, Config, i, SeatCount);
             RefreshSeams();
+            if (remaining.Any(n => n != 0)) throw new InvalidOperationException("Exhausted ending retained ore");
             RefreshBuildings();
         }
 
@@ -98,10 +99,14 @@ namespace Crossing
             var d = LastCoast(seat, cfg);
             int dock = d.FleetActor(seat, Hull.Dock, (shore.X, shore.Y));
             int node = d.LastShoal(seat);
-            var src = d.View(seat).Layout.Site(node);
+            // Stage the skimmer on host ground. Its actual sight must
+            // disclose the offshore fragment before it can be ordered.
+            var src = d.ResourceFixtureMap.Site(node);
             int boat = d.FleetActor(seat, Hull.Skimmer, (src.X, src.Y));
             d.Step();
-            Require(d.Winner < 0 && d.View(seat).Remaining[node] == 1, "A legal offshore claim drew");
+            var sight = d.View(seat);
+            Require(d.Winner < 0 && sight.Observed(node) && sight.Remaining[node] == 1 &&
+                sight.Layout.TrySite(node,out var known) && known == src, "A legal offshore claim drew or lost its survey");
             Order(d, seat, Maneuver.Gather, boat, node);
             Until(d, 5 * Duel.Rate, () => Actor(d, seat, boat).Cargo == 1, "Final ore never lifted");
             var held = ShelterPacket(d, seat);

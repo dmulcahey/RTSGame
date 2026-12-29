@@ -261,7 +261,7 @@ namespace Crossing
                 (Gesture!=FieldGesture.Context || RidgeShift);
             string? request=armed ? ArmedHint(v,field) : null;
             string hint=request ?? (notice ? message : ChoosingOperationTarget ? OperationHint(v,field) :
-                PlacingCampus ? CampusSiteHint : PlacingBridge ? v.Layout.FreePlacement ? FreeBridgeHint : BridgeSiteHint :
+                PlacingCampus ? CampusSiteHint : PlacingBridge ? BridgeSiteHint :
                 advice ?? (field && t.Group.Count>0 ? RidgeHint(v) : title));
             // Input for the task row and the shortcuts is already registered.
             // A contextual readout has no invisible parent over the field.
@@ -499,7 +499,7 @@ namespace Crossing
                 ui.Fit(new Rect(cap.x,cap.yMax,cap.width,18),issue,15,Amber,true,TextAnchor.MiddleCenter,minimum:10);
             }
             else StockValue(queue,Sign.Queue,"Queued",t.Queued.ToString(),White);
-            UnitStock(units,t.Roster,v.Config.Capacity,reserved);
+            UnitStock(units,t.Roster,reserved);
             var tint=ui.Cell(idle,SelectIdle,t.Idle>0,t.Idle>0,stacked:true);
             StockValue(idle,Sign.Worker,showFieldKeys ? "Idle "+Shortcut(RidgeKey.Idle) : "Idle",t.Idle.ToString(),tint);
             var admin=AdminBadge;
@@ -552,6 +552,14 @@ namespace Crossing
                 ? $"{last.Brace} restored · Deployed" : null;
         }
 
+        internal static string? HeldPlacement(DuelView v,Contact u)
+        {
+            if(!u.RouteHeld || !u.Placement || u.FoundationId!=0 || u.Kind!=Hull.Worker ||
+                u.Seat!=v.Seat || v.PublicAudience || !ReferenceEquals(v.ReportedContact(u.Id),u)) return null;
+            if(!v.DepositBlocksPlan(u.Id)) return "Build route held";
+            return u.PaidAlloy>0 || u.PaidRare>0 ? "Ore blocks site · Stop for refund" : "Ore blocks site";
+        }
+
         private string RidgeStatus(DuelView v,Contact u)
         {
             if(BraceStatus(v,u) is string status) return status;
@@ -582,6 +590,7 @@ namespace Crossing
             }
             if (u.Kind==Hull.Worker)
             {
+                if(HeldPlacement(v,u) is string hold) return hold;
                 string job=u.State switch
                 {
                     Work.Gather => u.WorkTicks>0 ? "Loading" : "To deposit", Work.Return => "Returning", Work.Move => "Moving",
@@ -1270,11 +1279,10 @@ namespace Crossing
             }
             if (PlacingBridge || PlacingCampus || positioningOperation)
             {
-                title=PlacingCampus || positioningOperation ? CampusSiteHint : v.Layout.FreePlacement ? FreeBridgeHint : BridgeSiteHint;
+                title=PlacingCampus || positioningOperation ? CampusSiteHint : BridgeSiteHint;
                 ui.Fit(new Rect(x+12,band.y,orderWidth-24,band.height),
                     PlacingCampus || positioningOperation ? "Left-click to place   ·   Right-click cancels" :
-                    v.Layout.FreePlacement ? FreeBridgeHint :
-                    $"Worker #{bridgeWorker}   ·   Click the marked river to place   ·   Right-click cancels",17,White,true);
+                    BridgeSiteHint,17,White,true);
                 CommandKey(new Rect(x+orderWidth,band.y,ActionWidth-orderWidth,band.height),
                     "Cancel","Esc",CancelBuild,active:true);
                 return null;
@@ -1300,10 +1308,9 @@ namespace Crossing
             else if (building && t.Count==1 && t.First!=null && t.First.State==Work.Build &&
                 (t.First.PaidAlloy>0 || t.First.PaidRare>0))
                 title="Build   /   Reserved "+RidgeFee(t.First)+".";
-            else if (building) title="Right-click a deposit, woodlot or foundation. Open Operations for faction sites.";
             else if (building) title=v.Layout.FreePlacement ?
-                "Choose a building and click terrain. Right-click a foundation to resume." :
-                "Build   /   Right-click to gather or repair an ally.";
+                $"{SiteLedger(t.Roster)}   ·   Right-click a deposit, woodlot or foundation. Operations shows faction sites." :
+                "Right-click a deposit, woodlot or foundation. Open Operations for faction sites.";
             else if (t.First!=null && t.First.BuildTicks>0) title="Construction   /   Paid "+RidgeFee(t.First)+".";
             else if (t.Count>0 && t.Count==t.Recon) title="Scouts are unarmed. Right-click ground to explore.";
             else if (t.Vessels>0) title="Right-click open water to sail. Select one vessel to berth at a friendly dock.";
@@ -1393,7 +1400,7 @@ namespace Crossing
                         else if (kind==Hull.Dock)
                             advice=$"Dock   ·   {JobTime(v.Config.Duration(kind))}   ·   Choose a shore with dry access and a clear launch.";
                         else if (building && v.Layout.FreePlacement)
-                            advice=$"{label}   ·   {v.Config.Duration(kind)/(float)Duel.Rate:0.#} s to build   ·   Limit {v.Config.BuildingLimit(kind)}   ·   Click to choose a site.";
+                            advice=$"{label}   ·   {v.Config.Duration(kind)/(float)Duel.Rate:0.#} s to build   ·   Type limit {limit}   ·   {SiteLedger(t.Roster)}   ·   Click to choose a site.";
                         else if (kind==Hull.Scout) advice=$"Unarmed   ·   {RidgeAdvance.Sight(v,kind)/1000f:0.#} m sight   ·   Send scouts to find enemy positions.";
                         else if (rare>0 && !building) advice=$"Train {label} for {price} alloy and {rare} rare.";
                     }
@@ -1488,7 +1495,7 @@ namespace Crossing
                 if (!label.Box.Contains(point)) continue;
                 var current=view==null ? null : ridge!.InputReport(view);
                 if (current==null) return -1;
-                if (labels==ridgeNodes && !current.KnownSeam(label.Id)) return -1;
+                if (labels==ridgeNodes && !RidgeSelection.KnownPosition(current,label.Id,out _)) return -1;
                 if (labels==ridgePads && !RidgeOrders.OfferedPad(current,label.Id)) return -1;
                 if (labels==ridgeContacts && RidgeSelection.Find(current,label.Id)==null) return -1;
                 return label.Id;
@@ -1871,8 +1878,7 @@ namespace Crossing
             bool close=scene.CameraPath.FocusId!=0 && scene.CameraPath.Distance<6;
             for (int i=0;i<v.Layout.SiteTotal;i++)
             {
-                if (!v.KnownSeam(i)) continue;
-                var node=v.Layout.Site(i);
+                if (!RidgeSelection.KnownPosition(v,i,out var node)) continue;
                 var world=scene.OreBounds(v.Layout,i).center;
                 if (!ui.Project(scene.Lens,world,out var p) || !ridgePins.OnField(Center(p,16))) continue;
                 // Keep the sight line behind a close-up clear. Inspection
@@ -1954,10 +1960,11 @@ namespace Crossing
                         ready ? Mint : Quiet,compact,ready && placement==kind);
                     continue;
                 }
+                if (!RidgeSelection.KnownPosition(v,i,out var node)) continue;
                 bool wet=v.Layout.WetNode(i);
                 if (!inspect && (!(wet ? skimmers : builders) || compact || placement.HasValue)) continue;
                 int left=v.Remaining[i];
-                bool rare=RidgeLayout.IsRare(v.Layout.Site(i).Type);
+                bool rare=RidgeLayout.IsRare(node.Type);
                 string name=wet ? "Shoal · alloy" : rare ? "Rare" : "Alloy";
                 int survey=v.SurveyTick(i);
                 string text=left<0 ? name+" · move closer to survey" :
@@ -2089,7 +2096,7 @@ namespace Crossing
                         ridgePins.Body(bounds,u.Id);
                     }
                     if(!mobile && chosen && u.Kind!=Hull.Dock)
-                        DrawSiteFootprint(new RidgeSite(u,bank:v.BankOf(u.Seat)),White);
+                        DrawSiteFootprint(new RidgeSite(u),White);
                     else if(inField) RidgeBody(u,p,r,radius,chosen,ReportTint(v,u.Seat));
                     if(mobile && inField)
                     {
@@ -2190,10 +2197,7 @@ namespace Crossing
                 if(chosen && selected.Count==1) name+=$" #{u.Id}";
                 // The physical state is public on visible depots. Progress,
                 // payment and production stay with the owner.
-                if (u.FieldStage>0) name+=u.FieldStage switch
-                {
-                    1=>" · Linking", 2=>" · Link held", 3=>" · Linked", 4=>" · Offline", _=>""
-                };
+                if (u.Kind==Hull.Depot) name+=DepotCaption(u.FieldStage);
                 if (own && u.BuildTicks>0) name+=HasBuilder(v,u) ? $" {RidgeProgress(u)}%" : " · paused";
                 else if (own && u.GridHeld!=0 && u.GridMode==RidgeGrid.Suspended) name+=" · Suspended";
                 else if (own && RidgeAdvance.StudyAt(v,u) is { Id: >0 } study) name+=$" · Tech {StudyPercent(study)}%";
@@ -2272,7 +2276,7 @@ namespace Crossing
         {
             // Match RidgeIndustry's fitted foundation, heading and submitted
             // pose. Pick the face turned towards this camera in local axes.
-            var site=new RidgeSite(u,bank:v.BankOf(u.Seat));
+            var site=new RidgeSite(u);
             var rotation=Quaternion.Euler(0,u.Heading*.1f,0);
             var centre=ground+Vector3.up*RidgeIndustry.PadHeight;
             var eye=Quaternion.Inverse(rotation)*(scene.Lens.transform.position-centre);
@@ -2457,7 +2461,7 @@ namespace Crossing
                 if (u.Placement && u.FoundationId<=0 && u.State==Work.Build)
                 {
                     if (u.PlannedKind==Hull.Dock) DrawShorePlan(v,false,u.PlannedX,u.PlannedY,heading:u.PlannedHeading);
-                    else DrawSiteFootprint(new RidgeSite(0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading,v.Layout.Scale,bank:v.BankOf(u.Seat)),Amber);
+                    else DrawSiteFootprint(new RidgeSite(0,v.Seat,u.PlannedKind,u.PlannedX,u.PlannedY,u.PlannedHeading,v.Layout.Scale),Amber);
                 }
                 if ((u.X!=u.TargetX || u.Y!=u.TargetY) &&
                     ui.Project(scene.Lens,scene.Ground(u.TargetX,u.TargetY),out var goal))
@@ -2478,14 +2482,19 @@ namespace Crossing
             else if (u.State==Work.Blocked)
                 for (int i=0;i<(v.Layout.FreePlacement ? RidgeSite.ExitCount : RidgeLayout.SlotCount);i++)
                 {
-                    var exit=v.Layout.FreePlacement ? RidgeConvoy.Door(new RidgeSite(u,bank:v.BankOf(u.Seat)),u.Next,i) : v.Layout.ExitAt(u.Pad,i);
+                    var exit=v.Layout.FreePlacement ? RidgeConvoy.Door(new RidgeSite(u),u.Next,i) : v.Layout.ExitAt(u.Pad,i);
                     if (ui.Project(scene.Lens,scene.Ground(exit.X,exit.Y),out var mark))
                         DestinationBox(mark,17,Coral,2);
                 }
-            bool gather=u.RallyNode>=0 && v.KnownSeam(u.RallyNode);
-            var dest=gather ? v.Layout.Site(u.RallyNode) : default;
-            if ((gather || u.HasRally) && ui.Project(scene.Lens,gather ? scene.Ground(dest.X,dest.Y) :
-                scene.Ground(u.RallyX,u.RallyY),out var rally))
+            Vector3 target;
+            if(u.RallyNode>=0)
+            {
+                if(!RidgeSelection.KnownPosition(v,u.RallyNode,out var dest)) return;
+                target=scene.Ground(dest.X,dest.Y);
+            }
+            else if(u.HasRally) target=scene.Ground(u.RallyX,u.RallyY);
+            else return;
+            if (ui.Project(scene.Lens,target,out var rally))
             {
                 var flag=new Rect(rally.x,rally.y-20,15,20);
                 if(!ridgePins.OnField(flag)) return;

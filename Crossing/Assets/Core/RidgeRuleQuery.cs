@@ -32,7 +32,6 @@ namespace Crossing
         internal RidgeMap Layout { get; }
         internal Side Own => game!=null ? game.RuleSide(Seat) : view!.Own;
         internal Side FactionOf(int seat) => game!=null ? game.RuleSide(seat) : view!.FactionOf(seat);
-        internal int BankOf(int seat) => game!=null ? game.BankOf(seat) : view!.BankOf(seat);
         internal bool Hostile(int seat) => game!=null ? game.Hostile(Seat,seat) : view!.Hostile(seat);
         // Specialist operations belong to the owner. A command grant covers
         // March and Attack only, and a public observation cannot issue orders.
@@ -109,7 +108,27 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        internal RidgeMap RuleMap(int seat) => ReportedPassages(seat,false,null,null,out _);
+        internal RidgeMap RuleMap(int seat)
+        {
+            var sensors=PrepareSensors(redirect:true);
+            return RuleMap(seat,new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]),out _);
+        }
+
+        private RidgeMap RuleMap(int seat,MapSight eyes) => RuleMap(seat,eyes,out _);
+
+        private RidgeMap RuleMap(int seat,MapSight eyes,out PassageSet warnings)
+        {
+            // Position checks may see only the same survey as a direct
+            // player preview. A failed placement cannot probe hidden ore.
+            SeamMask fields=default;
+            bool opening=layout.FreePlacement && !BothReady;
+            for(int id=0;id<layout.SiteTotal;id++)
+            {
+                var reading=ReportedReading(seat,id,opening,false,out _,eyes);
+                if(reading.Tick>=0 || reading.Amount>=0) fields=fields.With(id);
+            }
+            return ReportedPassages(seat,false,null,null,out warnings,eyes).WithDisclosedDeposits(fields);
+        }
         internal Side RuleSide(int seat) => sides[seat];
         internal int RuleStock(int seat) => stock[seat];
         internal int RuleRare(int seat) => rare[seat];

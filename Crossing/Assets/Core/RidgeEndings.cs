@@ -149,8 +149,8 @@ namespace Crossing
                 {
                     var primary=shop.Footprint(rival,sides[rival]);
                     if(ReachesSea(new RidgeBody(primary),reach,hull) ||
-                        !shop.Independent && sides[rival]==Side.Custodians &&
-                        ReachesSea(new RidgeBody(CampusReport.Service(rival,layout)),reach,hull)) return true;
+                        shop.HasWing(sides[rival]) &&
+                        ReachesSea(new RidgeBody(shop.Service(rival,layout)),reach,hull)) return true;
                 }
             }
             return false;

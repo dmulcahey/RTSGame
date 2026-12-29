@@ -77,11 +77,9 @@ namespace Crossing
         // frame. A redacted, exhausted or released assignment gives no offset.
         internal static Quaternion Departure(DuelView view,Contact unit,float heading,float clock)
         {
-            if(unit.State!=Work.Return || unit.Cargo<=0 ||
-                (uint)unit.NodeId>=(uint)view.Layout.SiteTotal) return Quaternion.identity;
+            if(unit.State!=Work.Return || unit.Cargo<=0) return Quaternion.identity;
             float turn=Since(clock,unit.Detail.Charge,.4f);
-            if(turn>=1) return Quaternion.identity;
-            var seam=view.Layout.Site(unit.NodeId);
+            if(turn>=1 || !RidgeSelection.KnownPosition(view,unit.NodeId,out var seam)) return Quaternion.identity;
             float cut=Mathf.Atan2(seam.X-unit.X,unit.Y-seam.Y)*Mathf.Rad2Deg;
             return Quaternion.AngleAxis(Mathf.DeltaAngle(heading,cut)*(1-Ease(turn)),Vector3.up);
         }

@@ -38,14 +38,13 @@ internal static partial class NetworkChecks
         return loaded;
     }
 
-    // The 68231 west draw can fit a Hall near the builder but has no room
+    // A 68231 opening can fit a Hall near the builder but has no room
     // there for a Cradle to exit. Inspect the production doors farther out
     // and price a real walk from this report, including turns round obstacles.
     private static RidgeSite RoleLot(DuelView v,int worker,Hull kind,Hull product,out int walkTicks)
     {
         var crew=Actor(v,worker);
         var map=v.Layout;
-        int bank=v.BankOf(v.Seat);
         bool Free(Hull hull,(int X,int Y) point) =>
             RidgeConvoy.Fits(map,hull,point.X,point.Y) &&
             !v.Units.Exists(c=>c.Id!=worker && c.Speed>0 && !RidgeStats.Marine(c.Kind) &&
@@ -59,7 +58,7 @@ internal static partial class NetworkChecks
         for(int dy=-ring;dy<=ring;dy++)
         {
             if(Math.Abs(dx)!=ring && Math.Abs(dy)!=ring) continue;
-            var site=RidgeSiting.Site(map,0,v.Seat,kind,crew.X+pitch*dx,crew.Y+pitch*dy,bank:bank);
+            var site=RidgeSiting.Site(map,0,v.Seat,kind,crew.X+pitch*dx,crew.Y+pitch*dy);
             if(site.Blocks(crew.X,crew.Y,apron) || RidgeSiting.Probe(v,worker,kind,site.X,site.Y)!="" ||
                 RidgeSiting.InUse(v,site,worker)) continue;
             int doors=0;
@@ -75,7 +74,7 @@ internal static partial class NetworkChecks
                 else
                 {
                     // Skip disconnected ground before invoking the exact planner.
-                    if(!map.MainlandAccess(bank,p.X,p.Y)) continue;
+                    if(map.ConvoyWalls(Hull.Worker).Portals?.Disconnected(map,crew.X,crew.Y,p.X,p.Y)==true) continue;
                     var route=Duel.FieldRoute(crew.X,crew.Y,p.X,p.Y,map,Hull.Worker);
                     if(route==null) continue;
                     mm=RidgeStanding.RouteLength(crew.X,crew.Y,route);
@@ -84,7 +83,7 @@ internal static partial class NetworkChecks
                 return site;
             }
         }
-        throw new InvalidOperationException($"No reachable {kind} with exits for {product} on {map.Code} bank {bank} pad {v.HomePad}");
+        throw new InvalidOperationException($"No reachable {kind} with exits for {product} on {map.Code} seat {v.Seat} pad {v.HomePad}");
     }
 
     private static void RoleOrders(RidgeMap map,RidgeConfig rules,Side west,Func<int,DuelView> view,
@@ -359,7 +358,6 @@ internal static partial class NetworkChecks
         var view=game.View(0);
         var crew=Opening(view,1);
         var ground=view.Layout;
-        int bank=view.BankOf(0);
         int limit=ground.Scale.Radius(Hull.Cradle)+RidgeActions.RampReach;
         const int pitch=2*RidgeLayout.Clearance;
         bool Free((int X,int Y) p) =>
@@ -372,7 +370,7 @@ internal static partial class NetworkChecks
         {
             if(Math.Abs(dx)!=ring && Math.Abs(dy)!=ring) continue;
             var site=RidgeSiting.Site(ground,0,0,Hull.Hall,crew.X+pitch*dx,crew.Y+pitch*dy,
-                RidgeHeading.QuarterTurn,bank);
+                RidgeHeading.QuarterTurn);
             if(!ground.Fits(site) || RidgeSiting.InUse(view,site,-1)) continue;
             bool Clear((int X,int Y) p)=>Free(p) && ground.Visible(site.X,site.Y,p.X,p.Y);
             int slot=Clear(RidgeConvoy.Door(site,Hull.Cradle,0)) ? 0 : 1;
@@ -392,7 +390,7 @@ internal static partial class NetworkChecks
             var hall=Actor(own,target);
             var near=Actor(own,at);
             var far=Actor(own,outOfRange);
-            var registered=new RidgeSite(hall,bank);
+            var registered=new RidgeSite(hall);
             Require(registered.Heading==site.Heading && RidgeConvoy.Door(registered,Hull.Cradle,slot)==(near.X,near.Y) &&
                 registered.Distance(near.X,near.Y)<=limit && registered.Distance(far.X,far.Y)==limit+1 &&
                 own.Layout.Visible(near.X,near.Y,hall.X,hall.Y) && own.Layout.Visible(far.X,far.Y,hall.X,hall.Y) &&
@@ -426,7 +424,7 @@ internal static partial class NetworkChecks
             Side west=fog ? Side.FarShore : Side.Custodians;
             var rules=RoleRules(fog);
             int last=0;
-            for(int start=0;start<RidgeMap.PairedDrawCount;start++)
+            for(int start=0;start<map.PairedDrawCount;start++)
             {
                 var d=Scenario.Open(Arena.Ridge,west,fog ? Side.Custodians : Side.FarShore,rules,false,map,start,
                     freePlacement:true);
@@ -474,7 +472,7 @@ internal static partial class NetworkChecks
             WaitForLobby(host, "workshop lobby");
             using var guest=DuelSession.Join(fog ? Side.Custodians : Side.FarShore,host.Invite);
             var links=new[]{host.Link!,guest.Link!};
-            Wait(()=>links[0].Latest!=null && links[1].Latest!=null,"workshop admission");
+            WaitForOpenings("workshop admission",links);
             RoleOrders(map,rules,west,s=>links[s].Latest!,
                 (s,o)=>Require(links[s].Send(o),$"failed to send {o.Action} from {s}"),
                 (test,why,walkTicks)=>Wait(test,why,20+(walkTicks+Duel.Rate-1)/Duel.Rate));

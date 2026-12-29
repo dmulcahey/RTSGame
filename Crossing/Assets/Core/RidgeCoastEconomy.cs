@@ -6,17 +6,32 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // Both carriers use the same quote, finite stock and delivery ledger.
-        // The worker and ship callers must first verify their own work face.
+        // All three collector paths share the simulation's ordered commit.
+        // A face claim holds no raw stock. Recheck the job and sight at the
+        // actual face, including the last tick of a previously quoted scoop.
         private bool ExtractSeam(Unit carrier)
         {
             int node=carrier.NodeId;
+            if(!InPlay(carrier.Seat) || carrier.Health<=0 || carrier.Cargo!=0 || carrier.AmmoPack!=0 ||
+                carrier.State!=Work.Gather || (uint)node>=remaining.Length || !layout.Active(Config,node) ||
+                remaining[node]<=0 || (layout.WetNode(node) ? carrier.Kind!=Hull.Skimmer || !SkimKnown(carrier.Seat,node) :
+                    carrier.Kind!=Hull.Worker && !RidgeDesigns.Industrial(carrier.Kind) ||
+                    layout.CoastNode(node) && !SupplyKnown(carrier.Seat,node)))
+            {
+                ReleaseTask(carrier);
+                carrier.Standby=Standby.NoWork;
+                return false;
+            }
             if(!HarvestTick(carrier,RidgeLayout.IsRare(layout.Site(node).Type),remaining[node])) return false;
             carrier.LoadNode=node;
             remaining[node]-=carrier.Cargo;
             mined[node]+=carrier.Cargo;
             return true;
         }
+
+        private bool CanReceiveSeam(Unit carrier,Unit receiver) =>
+            InPlay(carrier.Seat) && receiver.Seat==carrier.Seat && receiver.Health>0 && receiver.BuildTicks==0 &&
+            (carrier.Kind==Hull.Skimmer ? receiver.Kind==Hull.Dock : RidgeStanding.Producer(receiver.Kind));
 
         private void DeliverSeam(Unit carrier)
         {
@@ -55,11 +70,13 @@ namespace Crossing
         private bool Skim(Unit boat,int node)
         {
             if(!layout.WetNode(node)) return false;
-            if(boat.NodeId==node) return true;
-            var site=layout.Site(node);
             bool loaded=boat.Cargo>0;
             bool known=SkimKnown(boat.Seat,node);
+            // An active return does not certify a new order on a stale
+            // survey. Keep lawful cargo even when its source has closed.
             if(!known && !(loaded && boat.LoadNode==node)) return false;
+            if(boat.NodeId==node) return true;
+            var site=layout.Site(node);
             if(!loaded && !RidgeRoute(boat,site.X,site.Y)) return false;
             ReleaseTask(boat);
             boat.Standby=Standby.Ready;
@@ -182,7 +199,7 @@ namespace Crossing
             {
                 // Resolve fire and actual dock loss before settling a receipt.
                 var dock=Find(boat.Receiver);
-                if(dock==null || dock.Health<=0 || dock.BuildTicks!=0 || dock.Kind!=Hull.Dock || dock.Seat!=boat.Seat)
+                if(dock==null || !CanReceiveSeam(boat,dock))
                 {
                     if(boat.Receiver>=0 || Tick>=boat.ServiceAt) SkimReturn(boat);
                     return;

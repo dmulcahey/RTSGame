@@ -829,7 +829,7 @@ namespace Crossing
             else if (current && field.DamagePoint(view, target) is Vector3 scar) point = scar;
             else if (marine) point = field.FleetHitPoint(view, target, center, from);
             else if (target.Kind is Hull.Base or Hull.Depot or Hull.Tower)
-                point = RidgeIndustry.ServicePoint(target,faction,center,from,out _,bank:view.BankOf(target.Seat));
+                point = RidgeIndustry.ServicePoint(target,faction,center,from,out _);
             else
                 point = center + Vector3.up * RidgeField.Height(view, target) +
                     from.normalized * RidgeField.Radius(view, target);
@@ -920,7 +920,7 @@ namespace Crossing
             var fit=new RidgeBuildingFit(side,victim.Kind,field.Presentation);
             var bearing=centre+Vector3.up*(RidgeIndustry.PadHeight+fit.Bearing);
             if(camera.ImpactPoint(view,victim,from,bearing,out hit)) return hit;
-            var socket=RidgeIndustry.ServicePoint(victim,side,centre,from-centre,out _,bank:view.BankOf(victim.Seat));
+            var socket=RidgeIndustry.ServicePoint(victim,side,centre,from-centre,out _);
             return camera.ImpactPoint(view,victim,from,socket,out hit) ? hit : socket;
         }
 
@@ -1732,6 +1732,7 @@ namespace Crossing
             disposed = true;
             Clear();
             DisposeTraceAlternatives();
+            crests.Dispose();
             batch?.Dispose();
             shots.Dispose();
             if (root != null) Object.Destroy(root.gameObject);

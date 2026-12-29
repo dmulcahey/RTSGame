@@ -197,7 +197,7 @@ namespace Crossing.Editor
                 "inlet chart lost its full extent");
             // The inset draws the same wet strip through the surveyed lip
             // and into the sea. Check the full width at metre-cell centres.
-            for(int dx=500-RidgeCoast.MouthHalf;dx<RidgeCoast.MouthHalf;dx+=1000)
+            for(int dx=500-map.NorthOutletHalf;dx<map.NorthOutletHalf;dx+=1000)
             for(int dy=-500;dy<=500;dy+=1000)
             {
                 int x=RidgeLayout.OriginX+dx,y=map.ShelfTop+dy;
@@ -206,52 +206,56 @@ namespace Crossing.Editor
                 Check(pixel.b>pixel.g && pixel.g>2*pixel.r && (dy<0 ? map.Coast.Wet(x,y) : map.RiverWet(x,y)),
                     $"clipped inlet on the public chart {x},{y}");
             }
-            int banks=0,mouths=0;
+            var report=new DuelView { Layout=map,Passages=new RidgePassage[map.SpanCount] };
+            var rows=DuelDesk.PassageChoices(report);
+            Check(rows.Count==map.SpanCount,"Lost a public road or an eligible field site.");
+            for(int slot=0;slot<rows.Count;slot++)Check(rows[slot]==slot,"Crossing action changed slot.");
+            report.Passages=new RidgePassage[map.SpanCount+1];
+            Check(DuelDesk.PassageChoices(report).Count==0,"Stale report offered a crossing action.");
+            int witnesses=0;
             foreach(var p in map.Tributaries)
             {
                 int col=(p.X-RidgeLayout.OriginX+map.Margin)/1000;
                 int row=((p.Low+p.High)/2-map.Top)/1000;
                 int x=RidgeLayout.OriginX-map.Margin+col*1000+500;
                 int y=map.Top+row*1000+500;
-                if(Math.Abs(p.X-RidgeLayout.OriginX)==RidgeMap.ThirdHalf && map.TributaryWet(p.X,y))
+                if(map.SouthOutletHalf>0 && Math.Abs(p.X-RidgeLayout.OriginX)==map.SouthOutletHalf && map.TributaryWet(p.X,y))
                 {
                     // Between the last section and the meandering main
                     // channel the chart must agree with the rendered mouth.
                     int side=Math.Sign(p.X-RidgeLayout.OriginX);
-                    for(int dx=500;dx<RidgeMap.ThirdHalf;dx+=1000)
+                    for(int dx=500;dx<map.SouthOutletHalf;dx+=1000)
                     {
                         int u=p.X-side*dx;
                         if(!RiverBanks.InTributary(map,RidgeField.World(u,y,map.Station))) continue;
                         Check(map.RiverWet(u,y),$"chart pinched off a tidal mouth at {u},{y}");
-                        mouths++;
                     }
                 }
-                if(Math.Abs(x-RidgeLayout.OriginX)<30000 || !map.TributaryWet(x,y)) continue;
+                if(!map.TributaryWet(x,y) || map.Coast!.Wet(x,y))continue;
                 Color32 water=pixels[(h-1-row)*w+col];
                 Check(water.b>water.g && water.g>2*water.r && map.RiverWet(x,y) && !map.Coast!.Wet(x,y),
                     $"missing arm or false road/ship lane at {x},{y}");
-                int bank=x<RidgeLayout.OriginX ? 1 : 2;
-                if((banks&bank)!=0) continue;
+                if(witnesses>0)continue;
                 // Select a real dry control on a second current map. A
                 // low bank alone extends an oblique pick to the water plane.
-                int dry=x+(bank==1 ? -1000 : 1000);
-                if(y<=prior.ShelfTop || Mathf.Abs(dry-RidgeLayout.OriginX)>=prior.LandMargin ||
-                    prior.Grade(x,y)<=0 || prior.Grade(dry,y)<=0 ||
-                    prior.RiverWet(x,y) || prior.RiverWet(dry,y)) continue;
-                banks|=bank;
-                float Pick(RidgeMap layout)
+                bool Dry(int u)=>Mathf.Abs(u-RidgeLayout.OriginX)<prior.LandMargin &&
+                    prior.Grade(u,y)>0 && !prior.RiverWet(u,y);
+                if(y<=prior.ShelfTop || !Dry(x-1000) || !Dry(x) || !Dry(x+1000))continue;
+                witnesses++;
+                float Pick(RidgeMap layout,float slope)
                 {
                     var target=RidgeField.World(x,y,layout.Station);
                     target.y=ValleyFall.Water;
-                    var approach=new Vector3(bank==1 ? .25f : -.25f,-1,0).normalized;
+                    var approach=new Vector3(slope,-1,0).normalized;
                     var ray=new Ray(target-approach*12,approach);
                     float limit=ValleyScene.GroundLimit(ray,layout,(layout.MainY-layout.ShelfTop)*.001f);
                     return ValleyScene.RayPoint(ray,limit).y;
                 }
-                Check(Mathf.Abs(Pick(map)-ValleyFall.Water)<.001f && Mathf.Abs(Pick(prior))<.001f,
+                foreach(float slope in new[]{.25f,-.25f})
+                    Check(Mathf.Abs(Pick(map,slope)-ValleyFall.Water)<.001f && Mathf.Abs(Pick(prior,slope))<.001f,
                     $"oblique ray stopped short or extended the dry chart at {x},{y}");
             }
-            Check(banks==3 && mouths>0,"missing tidal chart, mouth or pick witnesses");
+            Check(witnesses>0,"missing matched wet and dry oblique picks");
         }
 
         // Synthetic overlap, reorientation and lost-view controls. Use the

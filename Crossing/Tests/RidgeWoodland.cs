@@ -142,7 +142,6 @@ namespace Crossing
 
         internal int AtScreen(int bank,int owner,Hull kind,int dx,int dy,bool relay=false,WoodlandFace? lane=null)
         {
-            int direction=bank==0 ? -1 : 1;
             (int x,int y) Site()
             {
                 if(!relay)
@@ -150,23 +149,26 @@ namespace Crossing
                     var face=lane??ScreenFace(bank);
                     return face.At(ScreenDistance(kind,dx),dy);
                 }
-                var p=layout.ServicePoint(bank);
-                // The relay sits just outside the cut. A second tree, wet
-                // ground or a rise can block its axial approach. Rotate on
-                // the open side at exactly the requested range. Select by
-                // geometry before testing either seat's observations.
+                var p=layout.ServicePoint(layout.ServiceId(homePads[bank]));
+                // Isolate the real station. An HQ, scout or workshop must
+                // not keep the target visible after the relay is destroyed.
+                // Test every exact bearing before touching either report.
                 long squared=(long)dx*dx+(long)dy*dy;
-                for(int along=0;(long)along*along<squared;along++)
+                for(int along=0;(long)along*along<=squared;along++)
                 {
                     long across=squared-(long)along*along;
                     int outward=(int)Math.Sqrt(across);
                     if((long)outward*outward!=across) continue;
-                    int tx=p.X-direction*outward;
+                    for(int direction=1;direction>=-1;direction-=2)
                     for(int side=1;side>=-1;side-=2)
                     {
-                        if(along==0 && side<0) break;
-                        int ty=p.Y+side*along;
-                        if(RidgeOpen(new Unit(0,owner,kind,tx,ty,sides[owner]),tx,ty) &&
+                        if(along==0 && side<0 || outward==0 && direction<0) break;
+                        int tx=p.X+direction*outward,ty=p.Y+side*along;
+                        if(ShopSight(bank,tx,ty) || units.Any(u=>u.Seat==bank &&
+                            RidgeSees(u,tx,ty,RidgeTactics.Elevated(Config,CurrentPassages,
+                                u.MapX,u.MapY,tx,ty,FieldSight(u))))) continue;
+                        if(CurrentPassages.Overhead(tx,ty)==RidgeMap.Canopy.Open &&
+                           RidgeOpen(new Unit(0,owner,kind,tx,ty,sides[owner]),tx,ty) &&
                            CurrentPassages.FireLine(p.X,p.Y,tx,ty) &&
                            CurrentPassages.FireLine(tx,ty,p.X,p.Y)) return (tx,ty);
                     }
@@ -317,21 +319,52 @@ namespace Crossing
                 }
                 EdgeLoss(settings,bank,false);
                 EdgeLoss(settings,bank,true);
-                var relay=Match(settings);
-                int node=RidgeFeature.Service(bank);
+                // Stage a short-range, stationary garrison with isolated
+                // station sight. Real weapons and both private reports
+                // must agree before, during and after the strike.
+                var relay=Match(Preset((GridField("relayHealth"),5),(GridField("Patrol.damage"),25),
+                    (GridField("Patrol.rangeMm"),10500),(GridField("guardVsBuilding"),100),
+                    (GridField("sightPercent"),50),(GridField("highSight"),0)));
+                relay.StageScaleDuel();
+                var home=ShelterPacket(relay,bank);
+                var map=home.Layout;
+                int node=map.ServiceId(home.HomePad);
+                Require(RidgeFeature.Relay(node) && home.Features[node].Seen &&
+                    home.Features[node].RelaySight && !home.Features[node].HostileRelay &&
+                    home.Features[node].Health==relay.Config.RelayHealth,"Missing occupied service eye");
+                var other=ShelterPacket(relay,rival);
+                int theirNode=map.ServiceId(other.HomePad);
+                Require(theirNode!=node && other.Features[node].Equals(default(RidgeFeature)) &&
+                    home.Features[theirNode].Equals(default(RidgeFeature)),
+                    "Unseen occupancy, health or targeting grants exposed");
+                foreach(int pad in map.Homelands)
+                {
+                    int id=map.ServiceId(pad);
+                    if(id==node || id==theirNode) continue;
+                    Require(!relay.HasFeature(id) && home.Features[id].Equals(default(RidgeFeature)) &&
+                        other.Features[id].Equals(default(RidgeFeature)),"Unused proposal acquired a station");
+                }
                 const int range=7000;
                 int attacker=relay.AtScreen(bank,rival,Hull.Patrol,range,0,true);
-                var post=relay.View(bank).Layout.ServicePoint(bank);
+                var post=map.ServicePoint(node);
                 var patrol=Actor(relay,rival,attacker);
                 long dx=patrol.X-post.X,dy=patrol.Y-post.Y;
-                Require((bank==0 ? dx>0 : dx<0) && dx*dx+dy*dy==(long)range*range,
-                    "Patrol left the cut-side relay ring");
-                Require(ShelterPacket(relay,bank).Units.Any(u=>u.Id==attacker),"No cut-side civil watch");
+                Require(dx*dx+dy*dy==(long)range*range,"Patrol left the measured relay ring");
+                var hostile=ShelterPacket(relay,rival).Features[node];
+                Require(hostile.Seen && hostile.HostileRelay && !hostile.RelaySight &&
+                    ShelterPacket(relay,bank).Units.Any(u=>u.Id==attacker),"Missing hostile relay contact");
                 Order(relay,rival,Maneuver.ClearSite,attacker,node);
                 relay.Step();
                 var watch=ShelterPacket(relay,bank);
-                Require(watch.Features[node].Health==0 && watch.Units.All(u=>u.Id!=attacker) &&
-                    !relay.Apply(rival,new Directive(Maneuver.ClearSite,attacker,node)),"Relay death did not drop coverage");
+                Require(watch.Features[node].Seen && watch.Features[node].Health==0 &&
+                    !watch.Features[node].RelaySight && watch.Units.All(u=>u.Id!=attacker) &&
+                    watch.Layout.ClearedMask==map.ClearedMask &&
+                    !relay.Apply(rival,new Directive(Maneuver.ClearSite,attacker,node)),
+                    "A broken signal kept coverage, accepted fire or removed a grove");
+                var restored=Duel.RestoreState(relay.SaveState(),relay.Scale);
+                for(int observer=0;observer<relay.SeatCount;observer++)
+                    Require(ShelterPacket(restored,observer).Features.SequenceEqual(ShelterPacket(relay,observer).Features),
+                        "Relay observation or grants changed across restore");
             }
             for(int seat=0;seat<2;seat++)
             {

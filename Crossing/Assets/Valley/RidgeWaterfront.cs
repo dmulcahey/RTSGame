@@ -67,11 +67,11 @@ namespace Crossing
 
         // Keep the two landings together on their measured shore, beyond
         // either selectable approach. The fittings and lights follow the root.
-        readonly List<(Transform Root,bool North)> landingRoots=new();
+        readonly List<(Transform Root,int Side,bool North)> landingRoots=new();
         readonly List<(ValleyMesh Plants,Transform Root,Material Material)> planters=new();
-        (int North,int South)? landingLimits;
+        RidgeMap? landingSurvey;
         private const float LandingClearance=3;
-        int? strandMap;
+        RidgeMap? strandMap;
         RidgePlanting? strand;
         internal int StemRevision=>strand?.StemRevision ?? 0;
         internal void FormerStems(RidgeMap report,Rect area,System.Action<Vector3,float> take) =>
@@ -79,18 +79,19 @@ namespace Crossing
         List<Rect> clearings=new(), visible=new();
         readonly List<RidgePlanting.ServiceLane> services=new();
 
-        // These clumps have their own occupancy cache. The dry terrain,
-        // trees on rock and the public road atlas never change with sight.
+        // The paired roots and their service gaps include the viewer's
+        // disclosed working faces. The public fingerprint cannot key them.
         void BindStrand(RidgeMap map,DuelView? view)
         {
-            int fingerprint=map.Fingerprint;
-            if (strandMap!=fingerprint)
+            if (!ValleyScene.SameSurvey(strandMap,map))
             {
+                var ground=map.DepositGround();
+                var planted=new RidgePlanting(leaves,gameObject.layer);
+                planted.Add(ValleyTerrain.Strand(ground,ground.Coast),transform);
                 clearings.Clear();
                 services.Clear();
-                strandMap=fingerprint;
-                strand=new RidgePlanting(leaves,gameObject.layer);
-                strand.Add(ValleyTerrain.Strand(map,map.Coast),transform);
+                strandMap=ground;
+                strand=planted;
             }
             if (strand!=null) ObserveStrand(map,view,strand);
         }
@@ -125,12 +126,12 @@ namespace Crossing
                         Reserve(RidgeFootingCuts.FirmBounds(installed));
                         if (count>=services.Count)
                         {
-                            services.Add(new RidgePlanting.ServiceLane(map,installed));
+                            services.Add(new RidgePlanting.ServiceLane(view.Layout,installed));
                             changed=true;
                         }
-                        else if (!services[count].Matches(installed))
+                        else if (!services[count].Matches(view.Layout,installed))
                         {
-                            services[count]=new RidgePlanting.ServiceLane(map,installed);
+                            services[count]=new RidgePlanting.ServiceLane(view.Layout,installed);
                             changed=true;
                         }
                         count++;
@@ -170,19 +171,55 @@ namespace Crossing
         internal void BindBanks(RidgeMap map,DuelView? view)
         {
             BindStrand(map,view);
-            var lower=map.BridgeShores[0];
-            var ends=(North:map.MainY-lower.Min,South:map.MainY-lower.Max);
-            if(landingLimits==ends)return;
-            landingLimits=ends;
+            var survey=map.Survey;
+            if(ReferenceEquals(landingSurvey,survey))return;
+            landingSurvey=survey;
+            // Decorative quays stop at the actual lower channel. Avoid every
+            // surveyed approach, including the unused field envelopes, so
+            // the visible set never gives away a private construction order.
+            float south=(survey.MainY-survey.Bottom)*.001f+LandingClearance;
+            float north=RiverBanks.SurveyJoin-LandingClearance;
+            var placed=new List<(int Side,float Z)>();
             foreach(var item in landingRoots)
             {
-                float z=item.North ? ends.North*.001f+LandingClearance : ends.South*.001f-LandingClearance;
-                item.Root.localPosition=P(0,0,z);
+                item.Root.gameObject.SetActive(false);
+                if(survey.SouthOutletHalf==0)continue;
+                int side=item.Side;
+                float sign=item.North ? -1 : 1;
+                for(float z=item.North ? north : south; z>=south && z<=north; z+=sign*LandingClearance)
+                {
+                    bool occupied=false;
+                    foreach(var other in placed)
+                        if(other.Side==side && Mathf.Abs(other.Z-z)<2*LandingClearance) occupied=true;
+                    if(occupied)continue;
+                    float toe=ValleyTerrain.RiverToe(side,z,survey);
+                    float water=RiverBanks.Lip(side,z,survey);
+                    // Outermost deck projects 7.59 m from the top step.
+                    if(side*(toe-water)>=7.59f || side*toe<7.59f)continue;
+                    int y=survey.MainY-Mathf.RoundToInt(z*1000);
+                    int x=RidgeLayout.OriginX+Mathf.RoundToInt((toe+side*(14.53f-12.06f))*1000);
+                    if(!survey.Contains(x,y) || survey.RiverWet(x,y))continue;
+                    for(int i=0;i<survey.SpanCount;i++)
+                    {
+                        var band=survey.BridgeBand(i);
+                        int margin=survey.FullHalfWidth(i)+(int)(LandingClearance*1000);
+                        if(y+margin<band.Min || y-margin>band.Max ||
+                            x+margin+11000<survey.Spans[i].X || x-margin-11000>survey.Spans[i].TX) continue;
+                        occupied=true;
+                        break;
+                    }
+                    if(occupied)continue;
+                    item.Root.localPosition=P(toe-side*12.06f,survey.Grade(x,y)*.001f,z);
+                    item.Root.gameObject.SetActive(true);
+                    placed.Add((side,z));
+                    break;
+                }
             }
             // Planting caches world poses. Rebind only the two terraced
             // gardens when the landing roots change, never on a POV switch.
             stands=new RidgePlanting(leaves,gameObject.layer);
-            foreach(var item in planters) stands.Add(item.Plants,item.Root,item.Material);
+            foreach(var item in planters)
+                if(item.Root.parent.gameObject.activeSelf)stands.Add(item.Plants,item.Root,item.Material);
         }
 
         internal void DrawBanks(RidgePlanting.Submissions plants,RidgeShroud.Ground masked)
@@ -262,9 +299,8 @@ namespace Crossing
             string label=east ? (north ? "Market overlook" : "Garden stairs")
                               : (north ? "Intake winch" : "Coil transfer");
             Transform pier=Child(transform,label);
-            pier.localPosition=P(0,0,north ? RidgeMap.NorthReach*.001f+LandingClearance :
-                -RidgeMap.SouthReach*.001f-LandingClearance);
-            landingRoots.Add((pier,north));
+            pier.gameObject.SetActive(false);
+            landingRoots.Add((pier,side,north));
             if(!east) pier.localRotation=Quaternion.Euler(0,180,0);
             var frame=new ValleyMesh();
             var trim=new ValleyMesh();

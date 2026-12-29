@@ -32,6 +32,8 @@ namespace Crossing
         };
     }
 
+    public enum RidgeDesignClass : byte { Mobile, Building }
+
     // A single catalogue feeds the engine, administration, construction,
     // command surfaces, opponent and presentation. Dimensions are millimetres.
     public readonly struct RidgeDesign
@@ -39,9 +41,10 @@ namespace Crossing
         public readonly Hull Kind;
         public readonly Side Side;
         public readonly string Name;
-        public readonly int Width, Depth, Hits, Range, Damage, Period, Speed, Alloy, Rare, Ticks, Limit;
+        public readonly RidgeDesignClass Class;
+        public readonly int Width, Depth, Hits, Range, Damage, Period, Speed, Alloy, Rare, Ticks;
         internal RidgeDesign(Hull kind, Side side, string name,
-            int hits, int alloy, int ticks, int speed = 0, int rare = 0, int limit = 0,
+            int hits, int alloy, int ticks, int speed = 0, int rare = 0, RidgeDesignClass type = RidgeDesignClass.Mobile,
             int range = 0, int damage = 0, int period = 0)
         {
             // Catalogue displays use the immutable installed size.
@@ -49,7 +52,7 @@ namespace Crossing
             var size = RidgeScale.Default.Site(kind);
             Kind = kind; Side = side; Name = name; Width = size.Width; Depth = size.Depth;
             Hits = hits; Alloy = alloy; Ticks = ticks; Speed = speed; Rare = rare;
-            Limit = limit; Range = range; Damage = damage; Period = period;
+            Class = type; Range = range; Damage = damage; Period = period;
         }
     }
 
@@ -62,12 +65,12 @@ namespace Crossing
         public static ReadOnlySpan<RidgeDesign> All => installed;
         private static readonly RidgeDesign[] installed =
         {
-            new RidgeDesign(Hull.Hall, CU, "Transit hall", 560, 160, 390, limit:4),
-            new RidgeDesign(Hull.Clinic, CU, "Clinic", 400, 130, 330, limit:4),
-            new RidgeDesign(Hull.Substation, CU, "Substation", 420, 150, 390, limit:2),
-            new RidgeDesign(Hull.Radiator, FS, "Radiator yard", 340, 130, 330, limit:4),
-            new RidgeDesign(Hull.Workshop, FS, "Satellite workshop", 500, 160, 390, limit:4),
-            new RidgeDesign(Hull.Crane, FS, "Freight crane", 420, 150, 390, limit:2),
+            new RidgeDesign(Hull.Hall, CU, "Transit hall", 560, 160, 390, type:RidgeDesignClass.Building),
+            new RidgeDesign(Hull.Clinic, CU, "Clinic", 400, 130, 330, type:RidgeDesignClass.Building),
+            new RidgeDesign(Hull.Substation, CU, "Substation", 420, 150, 390, type:RidgeDesignClass.Building),
+            new RidgeDesign(Hull.Radiator, FS, "Radiator yard", 340, 130, 330, type:RidgeDesignClass.Building),
+            new RidgeDesign(Hull.Workshop, FS, "Satellite workshop", 500, 160, 390, type:RidgeDesignClass.Building),
+            new RidgeDesign(Hull.Crane, FS, "Freight crane", 420, 150, 390, type:RidgeDesignClass.Building),
             new RidgeDesign(Hull.Sluice, CU, "Sluice", 145, 90, 300, 1000),
             new RidgeDesign(Hull.Cradle, CU, "Cradle", 255, 135, 390, 900),
             new RidgeDesign(Hull.Ward, CU, "Ward", 165, 120, 360, 1200),
@@ -85,7 +88,7 @@ namespace Crossing
         public static RidgeDesign Get(Hull k) => Added(k) ? installed[(int)k - (int)Hull.Hall] :
             throw new ArgumentOutOfRangeException(nameof(k));
         public static bool Qualifies(Hull k) => k is Hull.Base or Hull.Depot or Hull.Tower;
-        public static bool Building(Hull k) => Qualifies(k) || k == Hull.Dock || Added(k) && Get(k).Limit > 0;
+        public static bool Building(Hull k) => Qualifies(k) || k == Hull.Dock || Added(k) && Get(k).Class==RidgeDesignClass.Building;
         public static bool Supports(Side side, Hull k) => k <= Hull.Ferry || Added(k) && Get(k).Side == side;
         public static bool Landmark(Hull k) => k is Hull.Procession or Hull.Mover;
         public static bool Industrial(Hull k) => k is Hull.Sluice or Hull.Sifter or Hull.Thimble;

@@ -71,13 +71,9 @@ Shader "Crossing/ValleySurface"
         [HideInInspector] _FootingCuts("Visible foundation sections", 2D) = "black" {}
         [HideInInspector] _FootingGrid("Foundation grid origin, scale and count", Vector) = (0,0,0,0)
         [HideInInspector] _FootingShape("Foundation half axes, inset and trim", Vector) = (0,0,0,0)
-        _HighBank("Upper reach centre, half width and bearing edges", Vector) = (0,0,0,0)
-        _LowBanks("Lower reach centres and half widths", Vector) = (0,0,0,0)
+
+
         _Verge("Path, planting, runoff, extent", 2D) = "black" {}
-        _InlandWorks("West service road", Vector) = (0,0,0,0)
-        _InlandEast("East service road", Vector) = (0,0,0,0)
-        _OuterWorks("West rear approaches", Vector) = (0,0,0,0)
-        _OuterEast("East rear approaches", Vector) = (0,0,0,0)
         _VergeMap("Verge world scale and offset", Vector) = (0,0,0,0)
         [Normal] _StoneBump("Stone relief", 2D) = "bump" {}
         _StoneRough("Stone roughness", 2D) = "grey" {}
@@ -136,7 +132,7 @@ Shader "Crossing/ValleySurface"
             CBUFFER_START(UnityPerMaterial)
                 float _Surface, _FlushDeck, _Cultivated;
                 float4 _RouteExtent, _ShelfBays, _ShelfLanes, _WorksPlan;
-                float4 _HighBank, _LowBanks, _LandscapeRim;
+                float4 _LandscapeRim;
                 float4 _BankArea, _BankAxes, _BedrockFrame;
                 float _StoneMetres, _SoilMetres, _AsphaltMetres, _LitterMetres;
                 float _BallastMetres, _SurveyWater;
@@ -146,7 +142,7 @@ Shader "Crossing/ValleySurface"
                 float4 _GroundCoverEye, _GroundCoverGrid, _GroundGreen, _GroundSedge;
                 float4 _FootingGrid, _FootingShape;
                 float4 _WearGrid;
-                float4 _VergeMap, _InlandWorks, _InlandEast, _OuterWorks, _OuterEast;
+                float4 _VergeMap;
                 float _CanopyMix, _BronzeFinish, _CourtFinish, _RidgeEquipment, _RareCargo, _ParcelDepth;
                 float4 _RidgeScar;
                 float4 _SpanBay;
@@ -1015,28 +1011,13 @@ Shader "Crossing/ValleySurface"
 
             // Only the main crossing feeds this quay. Other approaches
             // arrive via the survey wear map, including both distant seats.
-            float QuayDistance(float2 p, float z, bool shelf, out float through, out float street,
-                out float hardstand)
+            float QuayDistance(float2 p, float z, bool shelf, out float hardstand)
             {
                 hardstand = 0;
                 float x = abs(p.x);
                 float end = abs(p.y);
                 float halfWidth = _Cultivated>.5 ? 2.73-.51*smoothstep(55,106,x) : 0;
                 float road = z - lerp(4.85,halfWidth,smoothstep(12.45,22,x));
-                float4 farms = p.x < 0 ? _InlandWorks : _InlandEast;
-                float4 other = p.x < 0 ? _OuterWorks : _OuterEast;
-                float4 sites = float4(farms.xz,other.xz);
-                float4 toWorks = abs(x - sites + 6);
-                float4 loading = abs(p.y - float4(farms.yw,other.yw));
-                // A lorry apron turns off each service road to the producer.
-                // The offset leaves all five physical deployment points open.
-                float4 inlets = max(abs(x - sites + 2.4) - 4.5, loading - 2.25);
-                float4 connectors = max(toWorks-1.45, loading-5);
-                float service = min(min(connectors.x,connectors.y),min(connectors.z,connectors.w));
-                service = min(service,min(min(inlets.x,inlets.y),min(inlets.z,inlets.w)));
-                // Unbound aprons have no loading face at the origin.
-                bool fixedAprons = farms.x > 0;
-                if (!fixedAprons) service = 1e4;
                 // Fade the ramp out inland and back into the authored mountain track.
                 float transition = smoothstep(13,20,x)*(1-smoothstep(228,256,x))*(shelf ? 1 : 1-smoothstep(68,78,end));
                 road = lerp(road,8-halfWidth,transition);
@@ -1052,11 +1033,7 @@ Shader "Crossing/ValleySurface"
                     hardstand = 1-smoothstep(-1.14,.12,envelope);
                     road = min(road,envelope);
                 }
-                street = service+1.85;
-                float spur = service;
-                float turn = saturate(.5 + (road-spur)/4.4);
-                through = 1-turn;
-                return lerp(road,spur,turn) - 2.2*turn*(1-turn);
+                return road;
             }
 
             // Two maps share a registered footprint. Red and blue in the
@@ -1710,6 +1687,21 @@ Shader "Crossing/ValleySurface"
                 float2 catchment = bankBed.ra;
                 float4 heather = HeathFold(BedStation(p),support.zw,bankBed);
                 float headwall = heather.w;
+                // Carry the shoulder into the parcel bake. It receives the
+                // same regional contours as the detailed bed. No plant
+                // history, current weather or camera enters this layer.
+                float3 flankBed = 0;
+                float flankReceiver = clearing*gradeCover*(1-hardstand)*(1-wear)
+                                    * MeadowFlankArea(support.zw,support.y,bankBed,heather);
+                UNITY_BRANCH if (flankReceiver>0)
+                {
+                    float coastal = max(1-inland,1-smoothstep(.54,4.15,support.y));
+                    float hollow = lerp(habitat.g,bankBed.a,coastal);
+                    float2 runs;
+                    float reach = MeadowReach(support.y,bankBed.g,headwall);
+                    float3 patchSlope = MeadowRuns(p,BedStation(p),hollow,heather.x,reach,runs);
+                    flankBed = flankReceiver*MeadowFlank(support.zw,bankBed,heather,runs,patchSlope);
+                }
                 float low = 1-smoothstep(1.12,5.8,support.y);
                 float reliefWash = samples.pasture.z;
                 float rise = samples.pasture.w;
@@ -1765,6 +1757,8 @@ Shader "Crossing/ValleySurface"
                 float greenBed = max(nursery,glade*clearing*(1-.74*wear)*(1-.49*mineral));
                 greenBed = max(greenBed*(1-bar)*(1-cut),sedges*(1-.79*bar));
                 matting = max(matting*(1-bar)*(1-.88*cut),greenBed);
+                greenBed = max(greenBed*(1-flankBed.z),flankBed.x*(1-bar));
+                matting = max(matting*(1-flankBed.z),flankBed.y*(1-bar));
                 float3 shootsBed = MeadowTips(max(heath.x,sedges),heath.y,heath.z);
                 float fringeMoss = saturate(.69*bankBed.g+.29*hummock+.32*seepageBed+.24*shade-.19*heath.y);
                 shootsBed = lerp(shootsBed,float3(.078,.149,.041),fringeMoss*.77);
@@ -1827,6 +1821,7 @@ Shader "Crossing/ValleySurface"
                 float driftBed = clearing*(1-hardstand)*(1-.78*shade)*(1-.77*wear)
                     *talus*(1-.73*greenBed)*(1-bank);
                 driftBed = max(driftBed,bar*basin.coarse*(1-.79*seepageBed));
+                driftBed = max(driftBed*(1-flankBed.x-flankBed.y),flankBed.z);
                 float aggregate = max(course,driftBed)*(1-hardstand);
                 float packedMud = 0;
                 float pebble = 0, voids = 0;
@@ -1982,29 +1977,7 @@ Shader "Crossing/ValleySurface"
                 ridges += bedSlope*soilArea*(1-.74*wetness)*(1-smoothstep(.12,.54,edge));
                 finish *= soilArea;
 
-                // FS-Y39 and CU-Y44. The continuous bearing course turns
-                // over the retaining wall, then breaks into damp aggregate
-                // and worn earth. No end marks for a particular deck.
-                UNITY_BRANCH
-                if (x < _HighBank.w+2 && x > _HighBank.z-1)
-                {
-                    float2 ends = abs(p.y-_LowBanks.xz)-_LowBanks.yw;
-                    float limit = min(min(ends.x,ends.y),abs(p.y-_HighBank.x)-_HighBank.y);
-                    float acrossBank = x-_HighBank.z;
-                    float loss = clamp(1.17*rubble+.86*drift,-.8,.8);
-                    float inland = x-_HighBank.w+loss+.47*rut;
-                    float apron = smoothstep(-1,-.06,acrossBank)
-                        *(1-smoothstep(-1.36,1.18,max(inland,limit+.74*loss)));
-                    float2 seam = QuaySeams(float2(p.y,acrossBank),true);
-                    float joint = max(Stripe(seam.x,.014,edge),Stripe(seam.y,.014,edge));
-                    float chipped = smoothstep(-1.21,.44,inland+.75*rubble);
-                    float3 cap = float3(.235,.239,.222)*(.39+1.65*fine+.68*gravel);
-                    float rain = saturate(.39*loam+.29*joint+.19*rut);
-                    cap = lerp(cap,ballast,.76*chipped)*(1-.31*joint-.19*rain-.14*rut);
-                    color = lerp(color,cap,apron);
-                    wetness = lerp(wetness,rain,apron);
-                    meadow *= 1-apron;
-                }
+                // Aprons and rutting follow actual survey traces in plot.
             }
 
             // Match the aerial wash in TurfFolds, BankGravel and the
@@ -2032,9 +2005,9 @@ Shader "Crossing/ValleySurface"
                     // watershed. The second route is a standalone scene cue.
                     z = abs(lanes.x);
                 }
-                float through = 1, street = 0, ramp, hardstand = 0;
+                float ramp, hardstand = 0;
                 if (_FlushDeck > .5)
-                    ramp = QuayDistance(p,z,shelf,through,street,hardstand);
+                    ramp = QuayDistance(p,z,shelf,hardstand);
                 else
                     ramp = RoadDistance(p,z);
                 float relay = length(p - float2(32, -7));
@@ -2076,7 +2049,7 @@ Shader "Crossing/ValleySurface"
                     float east = step(0,p.x);
                     float mouth = 1-smoothstep(12.45,17,x);
                     float hill = smoothstep(51,87,x);
-                    float service = saturate(1-through + hill)*(1-mouth);
+                    float service = hill*(1-mouth);
                     float kerb = min(ramp,pad);
                     float worn = saturate(.25 + .73*service + .4*hill);
                     float erosion = clamp(runoff + .74*(gravel.r-.22),-.32,.36);
@@ -2084,15 +2057,12 @@ Shader "Crossing/ValleySurface"
                     float feather = .058 + worn*.33*(1-mouth) + min(.47,edge*.46);
                     asphalt = (1-smoothstep(-feather,feather,lip))*shoulderFade;
 
-                    // A narrow damp trail follows wheels onto the loading
-                    // apron. Break up the track where traffic changes direction.
-                    // Let both sets of tracks die away in the turning space.
-                    // Interpolating the two distances paints diagonal streaks.
+                    // Service turns use the measured wear texture. Keep
+                    // only the real through tracks on this approach.
                     float axle = lerp(.81,1.42,mouth);
-                    float2 tracks = abs(float2(street-.81,z-axle)) + erosion*.31;
-                    float2 polish = 1-smoothstep(.07,.37,tracks);
+                    float tracks = abs(z-axle) + erosion*.31;
                     float traffic = smoothstep(.14,.31,gravel.r+.43*(fine-.22));
-                    groove = lerp(polish.x,polish.y,through)*smoothstep(.12,.48,abs(through-.5));
+                    groove = 1-smoothstep(.07,.37,tracks);
                     groove *= (.09+.34*traffic)*(1-.78*apron)*(1-.66*hill);
 
                     float2 slab = p * lerp(float2(.54,.79),float2(.82,1.16),east);
@@ -4160,8 +4130,9 @@ Shader "Crossing/ValleySurface"
                     float screeSoil = 0;
                     float bearing = terrace ? (1-smoothstep(.015,.41,i.color.a))*smoothstep(1.3,6.4,i.edges.x)
                                             : saturate(dryGround*1.54);
-                    float soil = bearing*(1-pad)*smoothstep(.15,.88,freeboard)
-                        *smoothstep(.78,.946,grade.y)*resolvedBed*(1-smoothstep(.25,.82,wetness));
+                    float seat = bearing*(1-pad)*smoothstep(.15,.88,freeboard);
+                    float weathering = 1-smoothstep(.25,.82,wetness);
+                    float soil = seat*smoothstep(.78,.946,grade.y)*resolvedBed*weathering;
                     float looseEdge = 0;
                     UNITY_BRANCH if (soil>.001)
                     {
@@ -4196,6 +4167,13 @@ Shader "Crossing/ValleySurface"
                         float2 runs;
                         float lowland = MeadowReach(freeboard,roots.g,bed.w);
                         float3 patchSlope = MeadowRuns(p,strikeStation,hollow,bed.x,lowland,runs);
+                        float3 flankBed = MeadowFlankArea(grade.xz,freeboard,roots,bed)
+                                        * MeadowFlank(grade.xz,roots,bed,runs,patchSlope);
+                        float flankRoots = flankBed.x+flankBed.y;
+                        // Share the shoulder between exposed mineral, the
+                        // upper grass lip and its damp rooted side. Avoid
+                        // stripping the whole slope again after stone cover.
+                        float rootedSoil = lerp(soil,seat*resolvedBed*weathering,flankRoots*(1-traffic));
                         float pocket = patchSlope.x;
                         float2 breaks = MeadowBreaks(runs,pocket,roots.r,lerp(rootSoil.b,bed.z,edge),bed.y);
                         float4 stand = MeadowStand(runs,pocket,breaks,roots.r,roots.g,bed.y,floorChoice);
@@ -4255,6 +4233,7 @@ Shader "Crossing/ValleySurface"
                                 +.32*(trap-.5)-.31*crust-.18*marginWear;
                         nurse += .35*growthBed.y+.21*growthBed.z-.54*growthBed.x;
                         float basal = smoothstep(.04,.67,nurse+.67*spine-.19*copper);
+                        basal = max(basal*(1-flankBed.z),flankBed.x);
                         float flag = smoothstep(-.064,.22,spine+.48*(litter.g-.156)+.073*bed.y-.09*copper);
                         float nap = clamp(.62+1.17*spine+1.38*litter.g,.38,1.39);
                         float3 living = GrassMat(hold,.15+.41*flag+.24*bed.y,straw*flag)*nap;
@@ -4278,6 +4257,7 @@ Shader "Crossing/ValleySurface"
                         float cushionArea = 1-(1-.78*stand.y)*(1-.34*bud)*(1-.23*moss);
                         float mossBed = cushionArea*(1-.41*stand.w)
                             *(1-.56*bed.w)*(1-.36*straw);
+                        mossBed = max(mossBed*(1-flankBed.z),flankBed.y);
                         float budTop = smoothstep(-.13,.15,spine+.11*litter.g-.07*copper+.14*(pocket-.5));
                         float3 cushion = CushionColour(soak,skin.z);
                         float3 growth = lerp(cushion,float3(.111,.159,.049)*(1-.29*_RidgeClimate.y),
@@ -4295,7 +4275,8 @@ Shader "Crossing/ValleySurface"
                             +.16*habit.w-.26*woods-.21*moss);
                         float outcrop = smoothstep(.32,.84,scour-.68*spine+.13*cavity
                                                    +.33*exposedBed+.24*(crust-.44));
-                        float weight = soil*(1-traffic)*(1-outcrop);
+                        outcrop *= 1-flankRoots;
+                        float weight = rootedSoil*(1-traffic)*(1-outcrop);
                         float bedRead = saturate(.43+.26*woods+.21*shade+.33*mossBed
                             +.26*retention+.19*abs(2*leaf-1)-.11*opening);
                         float show = weight*max(bedRead,basal*(.78+.17*flag));
@@ -4321,6 +4302,7 @@ Shader "Crossing/ValleySurface"
                         float catchment = saturate(.086+.32*breaks.x+.27*stand.z+.68*rootMat
                                         +.12*marginWear)*(1-.37*stand.x)*(1-.29*mossBed)*(1-.26*stand.w);
                         catchment = lerp(catchment,.91,growthBed.x*(1-.68*crust));
+                        catchment = max(catchment*(1-flankBed.x-flankBed.z),flankBed.y);
                         float duff = weight*catchment*(1-.62*needles);
                         UNITY_BRANCH if (duff>.001 && _LoamMetres>0)
                         {
@@ -4360,7 +4342,8 @@ Shader "Crossing/ValleySurface"
                         // The fringe and stony slopes receive loose chips.
                         looseEdge = weight*saturate(.58*marginWear+.84*crust*stepGrade
                                   +.48*breaks.x*crust+.29*country.parting*grit-.30*rootMat);
-                        screeSoil = max(screeSoil,looseEdge);
+                        screeSoil = max(max(screeSoil,looseEdge)*(1-flankRoots),
+                                        weight*flankBed.z);
                     }
                     UNITY_BRANCH if (_TrackBedMetres>0 && max(workedSoil,screeSoil)>.001)
                     {

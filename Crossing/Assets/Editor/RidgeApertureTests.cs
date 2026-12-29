@@ -169,7 +169,7 @@ namespace Crossing.Editor
             var motion=new RidgeMotion();
             var camera=new RidgeCamera(rig,lens.transform,mirror.transform,motion);
             var map=RidgeMap.Reference;
-            int x=RidgeLayout.OriginX+3*RidgeLayout.Bank;
+            int x=RidgeLayout.OriginX+37500;
             Contact Worker(int id,int offset) => new() { Id=id,Kind=Hull.Worker,X=x+offset,
                 Y=map.MainY-12000,Health=10 };
             var pad=new Contact { Id=1,Kind=Hull.Tower,X=x,Y=map.MainY,Health=10 };

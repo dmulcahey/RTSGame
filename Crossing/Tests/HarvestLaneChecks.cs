@@ -13,29 +13,35 @@ namespace Crossing
         // including when a deployment or its passage mask is under test.
         internal bool DirectResources()
         {
-            for(int bank=0;bank<Banks;bank++)
+            foreach(int pad in Homelands)
             {
-                if(Pad(bank*3+1)!=Expansion(bank) || Pad(bank*3+2)!=Tower(bank) ||
-                    Pad(Yard(bank))!=At(bank,Inland(bank),YardZ(bank)) ||
-                    Pad(Yard(bank)+1)!=At(bank,Inland(bank)-9400,YardZ(bank)+4700)) return false;
-                for(int slot=0;slot<SurveyBasins;slot++)
+                var home=Pad(pad);
+                var hq=PadSite(pad);
+                int node=HomeNode(pad);
+                var seam=Survey.SurveyResource(node);
+                if(seam.Type!=0 || !InHomeland(pad,home.X,home.Y) ||
+                    hq.Kind!=Hull.Base || (hq.X,hq.Y)!=home) return false;
+                int depth=Scale.DryOre(seam.Type).HalfY+Scale.Service(Hull.Worker);
+                int toward=Math.Sign(home.Y-seam.Y);
+                int stand=Scale.Site(Hull.Base).HalfY+Scale.Service(Hull.Worker);
+                for(int lane=0;lane<SlotCount;lane++)
+                    if(OpeningPickup(node,lane)!=SurveyPickup(seam,lane,node) ||
+                        OpeningPickup(node,lane).Y!=seam.Y+toward*depth ||
+                        DeliveryAt(pad,lane,false)!=hq.ToWorld(Lane(lane,false),stand) ||
+                        DeliveryAt(pad,lane,true)!=hq.ToWorld(Lane(lane,true),-stand)) return false;
+                var post=PadSite(HomePost(pad));
+                if(post.Kind!=Hull.Tower || hq.Overlaps(post)) return false;
+                // Neither faction is owed a campus on every homeland.
+                // Where offered, both working positions must exist.
+                if(TryCampusForHome(pad,CampusSites,out _)) return false;
+                for(int i=0;i<CampusSites;i+=2)
                 {
-                    int pad=Candidate(bank,slot);
-                    var home=Pad(pad);
-                    var hq=new RidgeSite(pad,bank,Hull.Base,home.X,home.Y,scale:Scale);
-                    int node=HomeNode(pad);
-                    var seam=Survey.SurveyResource(node);
-                    if(seam.Seat!=bank || seam.Type!=0 || !InHomeland(bank,pad,home.X,home.Y)) return false;
-                    int depth=Scale.DryOre(seam.Type).HalfY+Scale.Service(Hull.Worker);
-                    int toward=Math.Sign(home.Y-seam.Y);
-                    for(int lane=0;lane<SlotCount;lane++)
-                        if(OpeningPickup(node,lane)!=SurveyPickup(seam,lane) ||
-                            OpeningPickup(node,lane).Y!=seam.Y+toward*depth ||
-                            DeliveryAt(pad,lane,false)!=hq.Delivery(lane,false) ||
-                            DeliveryAt(pad,lane,true)!=hq.Delivery(lane,true)) return false;
-                    var post=Pad(HomePost(pad));
-                    if(hq.Overlaps(new RidgeSite(HomePost(pad),bank,Hull.Tower,post.X,post.Y,scale:Scale)))
-                        return false;
+                    bool offered=TryCampusForHome(pad,i,out var first);
+                    if(offered!=TryCampusForHome(pad,i+1,out var second)) return false;
+                    if(!offered) continue;
+                    if(CampusForHome(pad,i)!=first || CampusForHome(pad,i+1)!=second ||
+                        !Contains(first.X,first.Y) || !Contains(second.X,second.Y) ||
+                        hq.Contains(first.X,first.Y) || hq.Contains(second.X,second.Y)) return false;
                 }
             }
             for(int id=0;id<SiteTotal;id++)
@@ -100,6 +106,28 @@ namespace Crossing
         [ThreadStatic] private static int landingVisits;
         partial void LandingVisit() => landingVisits++;
 
+        // A patrol has a wider swept body than the worker who unloads here.
+        // Stay on the actual receiving face, preferring its central doors.
+        internal int StageHarvestRaid(RidgeSite site,bool north)
+        {
+            var host=Find(site.Id)!;
+            var doors=Enumerable.Range(0,SlotCount).Select(i=>site.Delivery(i,north)).ToArray();
+            // The centres can all be occupied while a gap remains between two of them.
+            var between=doors.Zip(doors.Skip(1),(a,b)=>(X:a.X+(b.X-a.X)/2,Y:a.Y+(b.Y-a.Y)/2));
+            var centre=doors[SlotCount/2];
+            // Five legal workers can leave every delivery slot free for a
+            // worker yet crowd out a patrol. Include the two ends of this
+            // same face, keeping the patrol's whole width inside the HQ.
+            int flank=site.LocalHalfX-Scale.Wall(Hull.Patrol);
+            int depth=(north ? -1 : 1)*(site.LocalHalfY+site.ServiceOffset);
+            var stands=doors.Concat(between);
+            if(flank>0) stands=stands.Append(site.ToWorld(-flank,depth)).Append(site.ToWorld(flank,depth));
+            foreach(var stand in stands.OrderBy(p=>RidgeSpan(p.X,p.Y,centre.X,centre.Y)))
+                if(GroundDoorOpen(host,host,Hull.Patrol,stand,false))
+                    return StageLandmarkActor(1-site.Seat,Hull.Patrol,stand.X,stand.Y);
+            throw new InvalidOperationException($"No clear patrol stand on HQ {site.Id} receiving face");
+        }
+
         // Detached seat reports isolate job memory from physical occupancy.
         // Use the real worker wall and the first free millimetre beside it.
         internal static void CheckHarvestDoors(DuelView view,Contact incoming,RidgeSite tower) =>
@@ -112,7 +140,7 @@ namespace Crossing
                 var memory=new RidgeOpponent();
                 var worker=incoming.Fork();
                 var map=view.Layout;
-                int bank=view.BankOf(view.Seat);
+                var receiver=new RidgeSite(view.Units.Single(u=>u.Seat==view.Seat && u.Kind==Hull.Base));
                 // Keep the real pickup and the controller's chosen flank.
                 // Slide its tower in a detached report to exercise both
                 // sides of the physical boundary even on a wider shelf.
@@ -123,7 +151,7 @@ namespace Crossing
                 RidgeSite Lot(int extra)=>RidgeSiting.Site(map,0,view.Seat,Hull.Tower,
                     x+(across ? Math.Sign(dx)*(tower.HalfX+wall+extra) : Math.Clamp(dx,-tower.HalfX,tower.HalfX)),
                     y+(across ? Math.Clamp(dy,-tower.HalfY,tower.HalfY) : Math.Sign(dy)*(tower.HalfY+wall+extra)),
-                    tower.Heading,bank);
+                    tower.Heading);
                 (int X,int Y)? blocked=null;
                 bool Allowed(RidgeSite lot)
                 {
@@ -142,7 +170,7 @@ namespace Crossing
                     SupplyMap.BesideStand(edge,blocked.Value)!=(clear.X,clear.Y) || !Allowed(clear) || blocked.HasValue)
                     throw new Exception("Construction ignored a reserved pickup or rejected the clear boundary");
                 worker.State=Work.Return;
-                (worker.TargetX,worker.TargetY)=map.ServicePoint(1-bank);
+                (worker.TargetX,worker.TargetY)=receiver.Delivery(SlotCount/2,receiver.ToLocal(x,y).Y<0);
                 if(Allowed(edge)) throw new Exception("Loaded crew lost its remembered pickup");
                 worker.State=Work.Idle;
                 if(!Allowed(edge)) throw new Exception("Stopped job kept a stale pickup");
@@ -308,7 +336,7 @@ namespace Crossing
                 Clear(AccessFor(blocked,host),blocked) || !Clear(AccessFor(board,host),board))
                 throw new InvalidOperationException("Blocked face escaped stale-map detection");
             var turned=new RidgeSite(host.Id,host.Seat,host.Kind,host.X,host.Y,
-                (host.Heading+1)%RidgeHeading.Turn,Scale,host.Bank);
+                (host.Heading+1)%RidgeHeading.Turn,Scale);
             var retained=AccessFor(board,host);
             if(retained!=AccessFor(board,host) || retained==AccessFor(board,turned) ||
                 retained==AccessFor(board,host)) throw new InvalidOperationException("Stale rotation or spurious rebuild");
@@ -854,7 +882,7 @@ namespace Crossing
             var roster=new RidgeRoster(MatchFixtures.People(RidgeCapacity.Participants));
             var survey=paired.ForRoster(roster);
             int last=survey.SiteTotal-1;
-            Require(survey.SiteTotal>PairedMaxSites && survey.SiteTotal<=MaxSites &&
+            Require(survey.SiteTotal>SeamMask.WordBits && survey.SiteTotal<=MaxSites &&
                 survey.SiteTotal==survey.ResourceSlots && survey.WetNode(last) &&
                 MaxSites<=SeamMask.Capacity,"Missing extended resource survey");
             var view=new DuelView { Layout=survey,ObservedSeams=default(SeamMask).With(last) }.WithRoster(roster);
@@ -917,8 +945,9 @@ namespace Crossing
         {
             var coast=map.Coast!;
             int last=map.SiteTotal-1;
-            Require(map.ResourceSlots==PairedMaxSites && map.SiteTotal==PairedMaxSites &&
-                map.SiteTotal<=SeamMask.Capacity && map.DrySites==PairedMaxSites-RidgeMap.MaxWaterShoals &&
+            int expected=MaxSites-(RidgeMap.MaxHomelands-map.Homelands.Length);
+            Require(map.ResourceSlots==expected && map.SiteTotal==expected &&
+                map.SiteTotal<=SeamMask.Capacity && map.DrySites==expected-RidgeMap.MaxWaterShoals &&
                 coast.Shoals.Length==RidgeMap.MaxWaterShoals && coast.Seams.Length==RidgeMap.MaxShoreSeams,
                 "Incomplete coastal resource survey");
             var packet=new DuelView { Layout=map, ObservedSeams=default(SeamMask).With(last) }.WithRoster(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false));
@@ -932,24 +961,13 @@ namespace Crossing
             var all=RidgeConfig.Standard;
             var limited=Preset((GridField("coastSeams"),1),(GridField("shoalPairs"),1));
             var seen=new System.Collections.Generic.HashSet<(int X,int Y)>();
-            int[] land=new int[RidgeMap.Banks], sea=new int[RidgeMap.Banks];
-            // Expansion is measured from the closest public founding
-            // option, before any player has picked a start. A bent coast
-            // can reach its outer districts along either axis.
-            long FromFounders(int bank,int x,int y)
-            {
-                long nearest=long.MaxValue;
-                for(int slot=0;slot<map.SurveyBasins;slot++)
-                {
-                    var home=map.Pad(Candidate(bank,slot));
-                    long dx=(long)x-home.X,dy=(long)y-home.Y;
-                    nearest=Math.Min(nearest,dx*dx+dy*dy);
-                }
-                return nearest;
-            }
+            // The surveyed land and water positions, material mix and
+            // configured shoal groups matter regardless of any tray label.
+            int land=0, sea=0, limitedSea=0, limitedLand=0;
+            int shoalsPerPair=RidgeCoast.ShoalCount/RidgeConfig.MaxShoalPairs;
+            var centers=new System.Collections.Generic.Dictionary<int,(int X,int Y)>();
             static bool OuterThird(long distance2,long extent2) =>
                 extent2>0 && checked(9*distance2>4*extent2);
-            long[] radius2=new long[RidgeMap.Banks];
             var deployed=map.ForDeployment();
             // A dry crop boundary is not a shoreline. Use an independently
             // verified dry strip whose unclipped query extends off the map.
@@ -976,9 +994,10 @@ namespace Crossing
                     Require(coast.Wet(p.X,p.Y) && map.MineralWaterEdge(p.X,p.Y,reach) &&
                         coast.Navigable(p.X,p.Y) && coast.Depth(p.X,p.Y)>=RidgeCoast.Draft &&
                         map.Deposit(all,i,RidgeCapacity.PairedSeats)==ExpectedShoal(all) &&
-                        map.Active(limited,i)==((i-map.DrySites)%RidgeCoast.ShoalCount<RidgeMap.Banks),
+                        map.Active(limited,i)==((i-map.DrySites)%RidgeCoast.ShoalCount<limited.ShoalPairs*shoalsPerPair),
                         $"Stranded shoal or wrong stock {i}");
-                    sea[p.Seat]++;
+                    sea++;
+                    if(map.Active(limited,i)) limitedSea++;
                 }
                 else
                 {
@@ -991,34 +1010,66 @@ namespace Crossing
                     var left=map.PickupAt(i,0);
                     var center=map.PickupAt(i,SlotCount/2);
                     var right=map.PickupAt(i,SlotCount-1);
-                    Require(map.MainlandAccess(p.Seat,center.X,center.Y) &&
-                        RidgeConvoy.Clear(deployed,Hull.Worker,left.X,left.Y,right.X,right.Y),
-                        $"Seam {i} has no connected worker frontage on bank {p.Seat}");
-                    land[p.Seat]++;
-                    radius2[p.Seat]=Math.Max(radius2[p.Seat],FromFounders(p.Seat,center.X,center.Y));
+                    Require(map.ExtractionAccess(center.X,center.Y) &&
+                        RidgeConvoy.Clear(deployed,Hull.Worker,left.X,left.Y,right.X,right.Y) &&
+                        RidgeConvoy.Clear(deployed,Hull.Worker,right.X,right.Y,left.X,left.Y),
+                        $"Seam {i} has no connected, traversable worker frontage");
+                    land++;
+                    if(map.Active(limited,i)) limitedLand++;
+                    centers.Add(i,center);
                 }
             }
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            Require(land==coast.Seams.Length && sea==coast.Shoals.Length &&
+                limitedSea*all.ShoalPairs==sea*limited.ShoalPairs &&
+                limitedLand*all.CoastSeams==land*limited.CoastSeams,
+                "Incomplete coastal resource coverage or configured material mix");
+            foreach(var point in coast.Seams) Require(seen.Contains(point),"Missing surveyed seam");
+            foreach(var point in coast.Shoals) Require(seen.Contains(point),"Missing surveyed shoal");
+
+            // Measure the whole survey against the nearest reachable founding
+            // option. A small homeland need not duplicate a large one's
+            // opportunities. A disconnected field is no proof of land access.
+            var pads=map.Homelands.ToArray();
+            var unlinked=centers.Keys.ToHashSet();
+            long outer2=0,extent2=0,starter2=0;
+            foreach(int pad in pads)
             {
-                // Bound the outer third using all connected worker
-                // ground, independently of resource placement. A cluster
-                // of starter deposits alone must fail the same check.
-                long frontier2=0,starter2=0;
-                foreach(var cell in map.MainlandSites(bank))
-                    frontier2=Math.Max(frontier2,FromFounders(bank,cell.X,cell.Y));
-                for(int slot=0;slot<map.SurveyBasins;slot++)
+                var starts=pads.Select(p=>map.Pad(p)).Where(p=>map.MainlandAccess(pad,p.X,p.Y)).ToArray();
+                Require(starts.Length>0,$"No founding point on pad {pad}'s connected ground");
+                long Distance((int X,int Y) point)
                 {
-                    var face=map.PickupAt(HomeNode(Candidate(bank,slot)),SlotCount/2);
-                    starter2=Math.Max(starter2,FromFounders(bank,face.X,face.Y));
+                    long nearest=long.MaxValue;
+                    foreach(var home in starts)
+                    {
+                        long dx=(long)point.X-home.X,dy=(long)point.Y-home.Y;
+                        nearest=Math.Min(nearest,dx*dx+dy*dy);
+                    }
+                    return nearest;
                 }
-                Require(!OuterThird(starter2,frontier2),"Home pickups counted as external opportunity");
-                Require(land[bank]*RidgeMap.Banks==coast.Seams.Length && sea[bank]*RidgeMap.Banks==coast.Shoals.Length &&
-                    OuterThird(radius2[bank],frontier2),
-                    $"Missing outer resources on bank {bank}, seam {Math.Sqrt(radius2[bank]):F0} mm, "+
-                    $"mainland reach {Math.Sqrt(frontier2):F0} mm");
+                long frontier2=0,seam2=0;
+                foreach(var cell in map.MainlandSites(pad)) frontier2=Math.Max(frontier2,Distance(cell));
+                Require(frontier2>0,$"No usable mainland beyond home {pad}");
+                int reached=0;
+                foreach(var pair in centers)
+                {
+                    if(!map.MainlandAccess(pad,pair.Value.X,pair.Value.Y)) continue;
+                    unlinked.Remove(pair.Key);
+                    reached++;
+                    seam2=Math.Max(seam2,Distance(pair.Value));
+                }
+                var starter=map.PickupAt(HomeNode(pad),SlotCount/2);
+                Require(map.MainlandAccess(pad,starter.X,starter.Y),$"Home {pad} lost its starting frontage");
+                starter2=Math.Max(starter2,Distance(starter));
+                outer2=Math.Max(outer2,seam2);
+                extent2=Math.Max(extent2,frontier2);
+                Console.WriteLine($"Home {pad} reachable seams={reached} outer={Math.Sqrt(seam2):F0} mm "+
+                    $"mainland={Math.Sqrt(frontier2):F0} mm");
             }
-            Console.WriteLine($"Resource survey {map.Code} land={map.DrySites} shoals={sea.Sum()} "+
-                $"outer mm={string.Join(",",radius2.Select(r=>(int)Math.Sqrt(r)))}");
+            Console.WriteLine($"Resource survey {map.Code} land={map.DrySites} shoals={sea} "+
+                $"outside founding ground={string.Join(",",unlinked.OrderBy(id=>id))}");
+            Require(!OuterThird(starter2,extent2),"Home pickups counted as external opportunity");
+            Require(OuterThird(outer2,extent2),$"Missing outer resources, seam {Math.Sqrt(outer2):F0} mm, "+
+                $"mainland reach {Math.Sqrt(extent2):F0} mm");
         }
 
         // The two-seat opening is production play. Reuse the ready cut,
@@ -1142,10 +1193,9 @@ namespace Crossing
             CapacityStart(game);
             var before=game.View(0);
             int crew=Own(game,0,Hull.Worker).Id;
-            int span=RidgeBridgePermit.NextSpan(before);
+            var (span,west,east)=SkewLanding(before.Layout);
             int paid=before.Stock-game.Config.BridgePrice(before.Own,true);
-            int west=SkewWest(survey);
-            var order=RidgeBridgePermit.Place(crew,span,west,west+10501);
+            var order=RidgeBridgePermit.Place(before.Layout,crew,span,west,east);
             game.VerifyBridgeCrews(0);
             Scenario.Order(game,0,order);
             game.VerifyBridgeCrews(1);
@@ -1182,10 +1232,9 @@ namespace Crossing
                 int node=HomeNode(opening.HomePad);
                 foreach(var u in opening.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker))
                     Scenario.Order(field,seat,new Directive(Maneuver.Gather,u.Id,node,flags:OrderFlags.Direct));
-                var site=new RidgeSite(Own(field,seat,Hull.Base),bank:opening.BankOf(seat));
+                var site=new RidgeSite(Own(field,seat,Hull.Base));
                 var pickup=opening.Layout.PickupAt(node,SlotCount/2);
-                var stand=site.Delivery(SlotCount/2,site.ToLocal(pickup.X,pickup.Y).Y<0);
-                int attacker=field.StageLandmarkActor(1-seat,Hull.Patrol,stand.X,stand.Y);
+                int attacker=field.StageHarvestRaid(site,site.ToLocal(pickup.X,pickup.Y).Y<0);
                 Require(field.View(seat).Units.Any(u=>u.Id==attacker),$"Seat {seat} cannot see the raid");
             }
             field.CheckWatchOpening(seats*(RidgeCapacity.OpeningMobiles(field.Config)+1));
@@ -1200,7 +1249,7 @@ namespace Crossing
                 var order=history.Inputs.Single(r=>r.Tick==history.StartTick && r.Seat==seat &&
                     r.Origin==InputOrigin.Controller && r.Order.Action==Maneuver.PlaceTower && r.Accepted).Order;
                 var map=view.Layout;
-                var tower=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,order.Y,order.Heading,view.BankOf(seat));
+                var tower=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,order.Y,order.Heading);
                 var built=map.WithSites(map.Structures.Append(tower).ToArray(),map.Supports);
                 var crew=view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Gather).ToArray();
                 var targets=crew.Select(u=>(u.TargetX,u.TargetY)).ToHashSet();
@@ -1218,6 +1267,7 @@ namespace Crossing
 
         internal static void HarvestLaneChecks()
         {
+            Scenario.Isolated(SupplyBidChecks);
             Scenario.Isolated(()=>
             {
                 var game=CapacityGame(solo:false,survey:RidgeMap.Generate(615,false));
@@ -1247,14 +1297,20 @@ namespace Crossing
             Scenario.Isolated(SupplyCompetition);
             RecordedSupply();
             Scenario.Isolated(()=>CapacityGame(solo:false).CheckSupplyVolume());
-            Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
-                freePlacement:false).CheckPickupChanges());
-            Scenario.Isolated(()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
-                freePlacement:false).CheckReservationStorage());
+            // Stage both isolated reservation controls on the same host
+            // realization that the free-placement order comparison records.
+            // Never restore a private yard from a public proposal.
+            var orderMap=RidgeMap.Generate(68231).WithPrivateDeposits();
+            Duel ReservationYard()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
+                survey:orderMap,freePlacement:false);
+            Scenario.Isolated(()=>ReservationYard().CheckPickupChanges());
+            Scenario.Isolated(()=>ReservationYard().CheckReservationStorage());
+            // Only the candidate query may vary between these two runs.
             byte[] Orders(bool scan)
             {
-                var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+                var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false,survey:orderMap);
                 CapacityStart(game);
+                Require(orderMap.SameDeposits(game.ResourceFixtureMap),"Gather scan control changed deposits");
                 game.StageActiveRoster();
                 var (seat,node)=game.StageHarvestQueue();
                 game.UseCandidateScans(scan,false);

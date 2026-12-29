@@ -72,10 +72,12 @@ namespace Crossing
         {
             internal readonly (int X,int Y) Stem,Spot,Mouth,Finish,Turn,Reserve,Clearing,
                 Pullout,Opposite,First,Last,Gun;
+            internal readonly int Span;
             private readonly int dx,dy;
-            internal AmbushStand(int x,int y,int gap,int along,int across,bool vertical)
+            internal AmbushStand(int span,int x,int y,int gap,int along,int across,bool vertical)
             {
                 this=default;
+                Span=span;
                 Stem=(x,y);
                 Spot=vertical ? (x+across*gap,y) : (x,y+across*gap);
                 dx=vertical ? 0 : along;
@@ -94,86 +96,88 @@ namespace Crossing
 
         private static (AmbushStand Stand,(int X,int Y) Scout) AmbushGround(RidgeMap map,RidgeConfig rules)
         {
-            const int span=RidgeMap.Upstream;
-            var west=map.BridgeAnchor(span,0);
-            var east=map.BridgeAnchor(span,1);
-            var deck=(X:map.SpanX(span),Y:map.SpanY(span));
             static long D2((int X,int Y) a,(int X,int Y) b)
             {
                 long x=a.X-b.X,y=a.Y-b.Y;
                 return x*x+y*y;
             }
-            long Distance((int X,int Y) p)=>Math.Min(D2(west,p),D2(east,p));
             bool Clear(Hull k,(int X,int Y) a,(int X,int Y) b)=>RidgeConvoy.Clear(map,k,a.X,a.Y,b.X,b.Y);
             bool Sight((int X,int Y) a,(int X,int Y) b)=>map.FireLine(a.X,a.Y,b.X,b.Y);
             long scan=(long)rules.ScanRadius*rules.ScanRadius;
             long close=(long)rules.CloseDetect*rules.CloseDetect;
             long shot=(long)rules.Range(Hull.Patrol)*rules.Range(Hull.Patrol);
             int small=map.Scale.Wall(Hull.Scout),big=map.Scale.Wall(Hull.Heavy);
-            Require(map.Open(span) && RidgeConvoy.Fits(map,Hull.Scout,deck.X,deck.Y) &&
-                !RidgeConvoy.Fits(map.WithPassages(map.OpenMask&~(1<<span)),Hull.Scout,deck.X,deck.Y),
-                $"Missing live or denied upstream crossing on {map.Code} at {deck}.");
             // Keep the approach within one thirty-second staged march on
             // either side. Check the actual swept route as well as distance.
             int reach=30*Math.Min(rules.Speed(Hull.Scout,Side.Custodians),rules.Speed(Hull.Scout,Side.FarShore));
             int gaps=0,detours=0,stations=0,targets=0,linked=0;
-            // The head of the graded road can be bare. Require an actual
-            // route from the gap to the bridge, even around a bend or scarp.
-            foreach(var tree in map.HighlandForest().OrderBy(t=>Distance((t.X,t.Y))))
+            foreach(int span in Enumerable.Range(0,map.PublicCount).Where(map.Open).OrderBy(map.SpanY))
             {
-                if(Distance((tree.X,tree.Y))>(long)reach*reach) break;
-                if(!map.StandingTree(tree.X,tree.Y)) continue;
-                int root=Math.Clamp((2*tree.Radius*RidgeMap.FlareMmPerMetre+500)/1000,
-                    RidgeMap.MinFlare,RidgeMap.MaxFlare);
-                for(int axis=0;axis<2;axis++)
-                for(int side=1;side>=-1;side-=2)
-                for(int along=1;along>=-1;along-=2)
+                var west=map.BridgeAnchor(span,0);
+                var east=map.BridgeAnchor(span,1);
+                var deck=(X:map.SpanX(span),Y:map.SpanY(span));
+                Require(RidgeConvoy.Fits(map,Hull.Scout,deck.X,deck.Y) &&
+                    !RidgeConvoy.Fits(map.WithPassages(map.OpenMask&~(1<<span)),Hull.Scout,deck.X,deck.Y),
+                    $"Missing live or denied crossing {span} on {map.Code} at {deck}.");
+                long Distance((int X,int Y) p)=>Math.Min(D2(west,p),D2(east,p));
+                // The head of the graded road can be bare. Require an actual
+                // route from the gap to the bridge, even around a bend or scarp.
+                foreach(var tree in map.HighlandForest().OrderBy(t=>Distance((t.X,t.Y))))
                 {
-                    var p=new AmbushStand(tree.X,tree.Y,root+(small+big)/2,along,side,axis!=0);
-                    if(map.Overhead(p.Spot.X,p.Spot.Y)!=RidgeMap.Canopy.Continuous ||
-                        !Clear(Hull.Scout,p.Mouth,p.Clearing) || Clear(Hull.Heavy,p.Mouth,p.Finish)) continue;
-                    gaps++;
-                    if(!Clear(Hull.Heavy,p.Reserve,p.Mouth) || !Clear(Hull.Heavy,p.Reserve,p.Turn) ||
-                        !Clear(Hull.Heavy,p.Turn,p.Finish)) continue;
-                    detours++;
-                    if(!Clear(Hull.Worker,p.Pullout,p.First) || !Clear(Hull.Worker,p.Opposite,p.Finish) ||
-                        !Sight(p.Opposite,p.First) || !RidgeConvoy.Fits(map,Hull.Patrol,p.Gun.X,p.Gun.Y)) continue;
-                    stations++;
-                    // The silent scout must be outside the starting scan,
-                    // inside the stopped scout's scan, and beyond close contact.
-                    (int X,int Y)? target=null;
-                    for(int back=10000;target==null && back>=8000;back-=500)
-                    for(int run=3000;run<=5500;run+=500)
+                    if(Distance((tree.X,tree.Y))>(long)reach*reach) break;
+                    if(!map.StandingTree(tree.X,tree.Y)) continue;
+                    int root=Math.Clamp((2*tree.Radius*RidgeMap.FlareMmPerMetre+500)/1000,
+                        RidgeMap.MinFlare,RidgeMap.MaxFlare);
+                    for(int axis=0;axis<2;axis++)
+                    for(int side=1;side>=-1;side-=2)
+                    for(int along=1;along>=-1;along-=2)
                     {
-                        var q=p.Point(run,-back);
-                        if(D2(p.Mouth,q)<=scan || D2(p.Spot,q)>scan || D2(p.Gun,q)<=close || D2(p.Gun,q)>shot ||
-                            map.Overhead(q.X,q.Y)==RidgeMap.Canopy.Open || !RidgeConvoy.Fits(map,Hull.Scout,q.X,q.Y) ||
-                            !Sight(p.Spot,q) || !Sight(p.Gun,q)) continue;
-                        target=q;
-                        break;
+                        var p=new AmbushStand(span,tree.X,tree.Y,root+(small+big)/2,along,side,axis!=0);
+                        if(map.Overhead(p.Spot.X,p.Spot.Y)!=RidgeMap.Canopy.Continuous ||
+                            !Clear(Hull.Scout,p.Mouth,p.Clearing) || Clear(Hull.Heavy,p.Mouth,p.Finish)) continue;
+                        gaps++;
+                        if(!Clear(Hull.Heavy,p.Reserve,p.Mouth) || !Clear(Hull.Heavy,p.Reserve,p.Turn) ||
+                            !Clear(Hull.Heavy,p.Turn,p.Finish)) continue;
+                        detours++;
+                        if(!Clear(Hull.Worker,p.Pullout,p.First) || !Clear(Hull.Worker,p.Opposite,p.Finish) ||
+                            !Sight(p.Opposite,p.First) || !RidgeConvoy.Fits(map,Hull.Patrol,p.Gun.X,p.Gun.Y)) continue;
+                        stations++;
+                        // The silent scout must be outside the starting scan,
+                        // inside the stopped scout's scan, and beyond close contact.
+                        (int X,int Y)? target=null;
+                        for(int back=10000;target==null && back>=8000;back-=500)
+                        for(int run=3000;run<=5500;run+=500)
+                        {
+                            var q=p.Point(run,-back);
+                            if(D2(p.Mouth,q)<=scan || D2(p.Spot,q)>scan || D2(p.Gun,q)<=close || D2(p.Gun,q)>shot ||
+                                map.Overhead(q.X,q.Y)==RidgeMap.Canopy.Open || !RidgeConvoy.Fits(map,Hull.Scout,q.X,q.Y) ||
+                                !Sight(p.Spot,q) || !Sight(p.Gun,q)) continue;
+                            target=q;
+                            break;
+                        }
+                        if(target==null) continue;
+                        targets++;
+                        // The root must be the removable obstruction. Model only
+                        // the proposed stations, leaving grade and water intact.
+                        var width=RidgeFelling.GroupWidth(map.Scale,Hull.Heavy);
+                        var lane=new RidgeFelling.Lane(new Directive(Maneuver.ClearSite,1,
+                            p.First.X,p.First.Y,width,OrderFlags.Exact,p.Last.X,p.Last.Y));
+                        var cuts=Enumerable.Range(0,lane.Steps+1).Select(lane.At).Where(map.NeedsCut).ToArray();
+                        var opened=map.ExtendCuts(cuts);
+                        if(!opened.CutAt(tree.X,tree.Y) ||
+                            !RidgeConvoy.Clear(opened,Hull.Heavy,p.Reserve.X,p.Reserve.Y,p.Finish.X,p.Finish.Y)) continue;
+                        var path=RidgeConvoy.Plan(map,Hull.Scout,p.Clearing.X,p.Clearing.Y,deck.X,deck.Y);
+                        if(path==null) continue;
+                        linked++;
+                        double length=CheckSurveySegments(map,path,p.Clearing,deck,Hull.Scout,"Ambush approach ");
+                        if(length>reach) continue;
+                        Console.WriteLine($"AMBUSH {map.Code} crossing {span} at {deck}, stem {p.Stem}, spot {p.Spot}, " +
+                            $"target {target}, scout exit to deck {length/1000:F1} m, {path.Count} legs");
+                        return (p,target.Value);
                     }
-                    if(target==null) continue;
-                    targets++;
-                    // The root must be the removable obstruction. Model only
-                    // the proposed stations, leaving grade and water intact.
-                    var width=RidgeFelling.GroupWidth(map.Scale,Hull.Heavy);
-                    var lane=new RidgeFelling.Lane(new Directive(Maneuver.ClearSite,1,
-                        p.First.X,p.First.Y,width,OrderFlags.Exact,p.Last.X,p.Last.Y));
-                    var cuts=Enumerable.Range(0,lane.Steps+1).Select(lane.At).Where(map.NeedsCut).ToArray();
-                    var opened=map.ExtendCuts(cuts);
-                    if(!opened.CutAt(tree.X,tree.Y) ||
-                        !RidgeConvoy.Clear(opened,Hull.Heavy,p.Reserve.X,p.Reserve.Y,p.Finish.X,p.Finish.Y)) continue;
-                    var path=RidgeConvoy.Plan(map,Hull.Scout,p.Clearing.X,p.Clearing.Y,deck.X,deck.Y);
-                    if(path==null) continue;
-                    linked++;
-                    double length=CheckSurveySegments(map,path,p.Clearing,deck,Hull.Scout,"Ambush approach ");
-                    if(length>reach) continue;
-                    Console.WriteLine($"AMBUSH {map.Code} upstream {deck}, stem {p.Stem}, spot {p.Spot}, " +
-                        $"target {target}, scout exit to deck {length/1000:F1} m, {path.Count} legs");
-                    return (p,target.Value);
                 }
             }
-            throw new InvalidOperationException($"No upstream ambush on {map.Code}, {west} to {east}: " +
+            throw new InvalidOperationException($"No woodland ambush at {map.PublicCount} public crossings on {map.Code}: " +
                 $"{gaps} gaps, {detours} detours, {stations} working stands, {targets} targets, {linked} routes, {reach} mm reach.");
         }
 

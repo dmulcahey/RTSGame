@@ -463,15 +463,15 @@ namespace Crossing
         }
 
         private const float CopseFalloff=1.72f;
-        // A bridge permit is not a paved bank. Only the physical channel
-        // below the drainage join has continuous prepared bearing strips.
-        internal static (int Min,int Max) PreparedShore(RidgeMap map,(int Min,int Max) band) =>
-            (Mathf.Max(band.Min,map.MainY-RidgeMap.DrainageStart),band.Max);
+        // A construction permit is public, a crew's chosen landings are not.
+        // Only the immutable survey can leave permanent wear in the terrain.
+        internal static bool PublicBearing(RidgeMap map,int slot,int end) =>
+            (uint)end<2 && map.Survey.PublicSpan(slot);
 
         private static float TraceWeight(float radius,float distance) =>
             1-Smooth(radius-.65f,radius+CopseFalloff,distance);
 
-        // Public terrain textures share an origin and lifetime. Red
+        // Viewer terrain textures share an origin and lifetime. Red
         // describes the crop, green is the headland distance, blue is wear
         // (below 128 for a copse floor) and alpha blends out at the watershed.
         internal static Habitat BindParcels(RidgeMap map, int width, int height, int south,
@@ -481,13 +481,13 @@ namespace Crossing
             var rockFrame=map.Geology;
             stone.SetVector("_BedrockFrame",new Vector4(rockFrame.East,rockFrame.North,
                 rockFrame.Along,rockFrame.Across));
-            // BindDistrict already supplied an empty, public map in the
-            // selected placement mode. Survey alone drops that mode.
+            // BindDistrict supplied unoccupied ground with the selected
+            // placement mode and the positions published to this viewer.
             if (parcels == null)
             {
                 parcels = new Texture2D(width,height,TextureFormat.RGBA32,true,true)
                 {
-                    name="Public field and service traces", wrapMode=TextureWrapMode.Clamp,
+                    name="Observed field and service traces", wrapMode=TextureWrapMode.Clamp,
                     filterMode=FilterMode.Trilinear, anisoLevel=2
                 };
                 owned.Add(parcels);
@@ -515,7 +515,7 @@ namespace Crossing
                 float Dry(int side)
                 {
                     var bank=map.RiverAt(side,z);
-                    return Mathf.Lerp(RidgeMap.ThirdHalf*.001f,side*bank.Dry,bank.Blend);
+                    return Mathf.Lerp(map.SouthOutletHalf*.001f,side*bank.Dry,bank.Blend);
                 }
                 bool drainage=map.SurveyedDrainage(map.MainY-Mathf.RoundToInt(z*1000));
                 float left=!drainage ? Dry(-1) : 0;
@@ -533,7 +533,7 @@ namespace Crossing
                     (x<0 ? west : east).BenchSample(x,z,out byte seed,out float depth,out float lift);
                     // Fade through the first two vertical metres of a
                     // surveyed shore. One column may have several banks.
-                    float rim=drainage ? 4*lift : r-(x<0 ? left : right);
+                    float rim=drainage ? 4*lift : map.SouthOutletHalf==0 ? 8 : r-(x<0 ? left : right);
                     // Meet the undressed bank at the actual join. Move
                     // the start of the blend with the seeded drainage
                     // rather than revealing a rectangle at one offset.
@@ -606,62 +606,21 @@ namespace Crossing
                     Trace(p,p+run/pitch,radius*(.93f-.35f*scree),humus*(.88f-.45f*scree));
             }
 
-            // CU-Y43/44 and FS-Y39. The prepared bank spans the entire
-            // permitted interval, including the lane at either extreme.
-            Vector2 Landing((int Min,int Max) band)
-            {
-                int middle=(band.Min+band.Max)/2;
-                float lane=RidgeLayout.LaneHalfWidth*.001f;
-                for (int bank=0;bank<RidgeMap.Banks;bank++)
-                {
-                    int sign=bank==0 ? -1 : 1;
-                    int x=RidgeLayout.OriginX+sign*RidgeMap.ApproachOffset;
-                    Trace(Texel(x,band.Min),Texel(x,band.Max),lane,.42f,landing:true);
-                    if (map.FreePlacement) continue;
-                    var stand=Texel(x,middle);
-                    Trace(stand,stand,1.52f,1,rut:true,landing:true);
-                    Trace(stand,Texel(x,band.Min),1.32f,.94f,rut:true,landing:true);
-                    Trace(stand,Texel(x,band.Max),1.32f,.94f,rut:true,landing:true);
-                }
-                return new Vector2((map.MainY-middle)*.001f,(band.Max-band.Min)*.0005f+lane);
-            }
-            foreach(var road in map.CrossingApproaches)
+            // CU-Y43/44 and FS-Y39. Stop each bearing at its own
+            // surveyed shoe. A permit creates no continuous paved strip.
+            var survey=map.Survey;
+            foreach(var road in survey.CrossingApproaches)
                 Trace(Texel(road.X,road.Y),Texel(road.TX,road.TY),
                     road.HalfWidth*.001f,1,rut:true,landing:true);
-            // The distant seats have their own positions, grade and width.
-            // Stop at the bearing rather than painting a track across water.
-            for (int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int i=0;i<survey.SpanCount;i++)
+            for(int end=0;end<2;end++)
             {
-                var pier=map.BridgeAnchor(RidgeMap.Upstream,bank);
-                var stand=map.Approach(RidgeMap.Upstream,bank);
+                if(!PublicBearing(survey,i,end))continue;
+                var pier=survey.BridgeAnchor(i,end);
+                var stand=survey.Approach(i,end);
                 Trace(Texel(pier.X,pier.Y),Texel(stand.X,stand.Y),
-                    map.UpstreamDeck.HalfWidth*.001f,1,rut:true,landing:true);
+                    survey.LaneClearance(i)*.001f,1,rut:true,landing:true);
             }
-            Vector2 highBank, southBank, middleBank;
-            if (map.FreePlacement)
-            {
-                // All three orders share the same neutral reaches. Bound the
-                // lip by the dry ground and the wear by the available widths.
-                // Neither endpoint nor slot identifies a selected crossing.
-                Vector2 Shore((int Min,int Max) s) => new Vector2(
-                    (map.MainY-(s.Min+s.Max)/2)*.001f, (s.Max-s.Min)*.0005f);
-                southBank=middleBank=highBank=Shore(PreparedShore(map,map.BridgeShores[0]));
-                const int shoulder=RidgeMap.BridgeHalfWidth-RidgeLayout.LaneHalfWidth;
-                foreach (var reach in map.BridgeRanges(2))
-                {
-                    var band=PreparedShore(map,(reach.Min-shoulder,reach.Max+shoulder));
-                    if(band.Max>=band.Min) Landing(band);
-                }
-            }
-            else
-            {
-                highBank=Landing(map.BridgeBand(RidgeMap.NorthSite));
-                southBank=Landing(map.BridgeBand(RidgeMap.SouthSite));
-                middleBank=Landing(map.BridgeBand(2));
-            }
-            stone.SetVector("_HighBank",new Vector4(highBank.x,highBank.y,
-                RidgeMap.ThirdHalf*.001f,RidgeLayout.Bank*.001f));
-            stone.SetVector("_LowBanks",new Vector4(southBank.x,southBank.y,middleBank.x,middleBank.y));
 
             void Understory((int X,int Y,int Width,int Depth) g,bool grove)
             {
@@ -674,14 +633,8 @@ namespace Crossing
                 for (int i=0;i<map.GroveCount;i++)
                     foreach (var body in map.GroveBodies(bank,i)) Understory(body,true);
                 if (map.FreePlacement) continue;
-                // Prepare both faces for both factions, even if the workshop
-                // never travels there. No active-campus information is read.
                 for (int i=0;i<2;i++)
                 {
-                    var bay=map.Campus(bank,i);
-                    var berth=new CampusReport { Radial=Mathf.Abs(bay.X-RidgeLayout.OriginX) };
-                    Track(berth.Door(map,bank,true),berth.Ore(map,bank),1.84f);
-
                     // Let the inbound wheels cut the corner onto the public
                     // service street. Stay within the feeder and the apron.
                     int gate=map.GateRadius(i);
@@ -705,11 +658,23 @@ namespace Crossing
                         previous=next;
                     }
                 }
-                for (int i=0;i<map.SurveyBasins;i++)
+            }
+            if(!map.FreePlacement)
+            {
+                // Trace public loading faces at their surveyed centres. A
+                // shared berth gets one track, regardless of private starts.
+                var berths=new HashSet<(int X,int Y)>();
+                foreach(int pad in map.Homelands)
                 {
-                    int pad=RidgeLayout.Candidate(bank,i);
-                    Track(map.ExitAt(pad,0),map.BuildAt(RidgeLayout.HomePost(pad)));
+                    for(int slot=0;slot<2;slot++)
+                    {
+                        if(!map.TryCampusForHome(pad,slot,out var bay) || !berths.Add(bay)) continue;
+                        Track(CampusReport.DoorAt(map,Side.FarShore,bay.X,bay.Y,true),
+                            CampusReport.OreAt(map,bay.X,bay.Y),1.84f);
+                    }
                     int node=RidgeLayout.HomeNode(pad);
+                    if(!map.TrySite(node,out _)) continue;
+                    Track(map.ExitAt(pad,0),map.BuildAt(RidgeLayout.HomePost(pad)));
                     for (int slot=0;slot<RidgeLayout.SlotCount;slot++)
                         Track(map.PickupAt(node,slot),map.DeliveryAt(pad,slot,map.NorthFace(pad,node)),.59f);
                 }
@@ -740,25 +705,39 @@ namespace Crossing
             }
             for (int id=0;!map.FreePlacement && id<map.ActivePads;id++)
             {
+                var kind=RidgeLayout.Structure(id);
+                if(kind==Hull.Base && !map.TrySite(RidgeLayout.HomeNode(id),out _)) continue;
                 var b=map.Pad(id);
                 var p=Texel(b.X,b.Y);
-                bool tower=RidgeLayout.Structure(id)==Hull.Tower;
+                bool tower=kind==Hull.Tower;
                 float radius=(tower ? RidgeLayout.TowerHalf : RidgeLayout.PadHalfX)*.001f;
                 Trace(p,p,radius+1.55f,.78f);
-                if (!tower) Track(b,map.ExitAt(id,0));
+                if (!tower)
+                {
+                    // Mark the actual public, fixed service face in signed
+                    // survey coordinates. Dynamic wear follows observed HQs.
+                    Track(b,map.ExitAt(id,0));
+                    if(kind==Hull.Base)
+                    {
+                        bool north=map.NorthFace(id,RidgeLayout.HomeNode(id));
+                        for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
+                            Track(b,map.DeliveryAt(id,slot,north),.59f);
+                    }
+                }
             }
             for (int id=0;id<map.SiteTotal;id++)
             {
-                if (map.CoastNode(id)) continue;
-                var node=map.Site(id);
+                // The work bed and wheel ruts disclose the same position as
+                // the deposit. Retain known spent faces, never invent one.
+                if (map.CoastNode(id) || !map.TrySite(id,out var node)) continue;
                 Trace(Texel(node.X-RidgeLayout.PadHalfX,node.Y),Texel(node.X+RidgeLayout.PadHalfX,node.Y),
                     RidgeLayout.NodeHalfZ*.001f+.84f,.77f);
                 var load=map.PickupAt(id,RidgeLayout.SlotCount/2);
                 Track(load,(node.X,node.Y));
-                if (map.FreePlacement && node.Type == 0)
+                if (node.Type == 0)
                 {
-                    // The public aprons have several worn haulier lanes. Paint
-                    // every candidate equally, including deserted starts.
+                    // Disclosed aprons have several worn haulier lanes. Paint
+                    // each visible pickup without consulting occupancy.
                     // Only the stockyard and its loading face inform the wear.
                     var face = Texel(load.X,load.Y);
                     var along = (face - Texel(node.X,node.Y)).normalized;
@@ -768,7 +747,7 @@ namespace Crossing
                     var right = Texel(last.X,last.Y);
                     float run = (right-left).magnitude * .69f;
                     // The outer stands collect loose aggregate where the
-                    // hauliers swing out. Keep this on the public loading
+                    // hauliers swing out. Keep this on the disclosed loading
                     // face. No projected link to a possible headquarters.
                     var axle=(right-left).normalized;
                     float depth=run*pitch;
@@ -789,9 +768,6 @@ namespace Crossing
                         Trace(start-along*(.52f/pitch),end,.42f,.99f,rut:true);
                     }
                 }
-                if (map.FreePlacement || node.Type==0 || id>=map.FoundingSites) continue;
-                int pad=node.Type<=2 ? node.Seat*3+1 : RidgeLayout.Yard(node.Seat);
-                Track(load,map.DeliveryAt(pad,RidgeLayout.SlotCount/2,true));
             }
             // Let FieldPlan.Soil retain moisture and build humus under the
             // same crowns before the low planting samples its habitat.

@@ -804,7 +804,7 @@ def check_ordinary(folder, args, fields, seats, recordings):
 
 CONFLUENCE = "8601c29c9e65e2b2c2af41d193c913ebe6e920a68dd8bfc23ef92193732f7627"
 REVEAL = "58fa6119da6ced47a4d2c3c860dab4185d57c6a35199c776302ff017e2cb58b5"
-CLIFF = "8b8ffc3d8575f66ee57a8e4706817c13bbf52a3230380ef2cf99906dd32ec41a"
+CLIFF = "fbae39bc3ade8b49cfd7855a0bbc8a2608d138ac58b39bc49933d618341a9ea5"
 MOTION = {CONFLUENCE: "confluence-37", REVEAL: "reveal-east-37", CLIFF: "cliff-return-37"}
 VARIABLE_MIRRORS = (REVEAL, CLIFF)
 ARC_FRAMES = 37
@@ -820,8 +820,8 @@ CUT_INPUTS = ("a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf"
 
 
 def landscape_stamp(seed, compact):
-    surveys = {(905595137, False): "C6654FC21CA3A1F9", (615, True): "D6AABA88CF63D918",
-               (68231, False): "8FEB78A839ACF910", (249806689, True): "B1467D69A554271D"}
+    surveys = {(905595137, False): "ADE8A30DAC3B23FB", (615, True): "5A981683302AD0B2",
+               (68231, False): "C707320596B5D5A0", (249806689, True): "9C42D41D774880C8"}
     require(type(seed) is int and type(compact) is bool and
             (seed, compact) in surveys, "Unexpected landscape seed or width")
     return surveys[seed, compact]
@@ -999,7 +999,7 @@ def verify_live_source(args):
 def verify_menu_reservation(project, environment, *, launch=None):
     # The scheduler also has direct callers. Reconstruct the supported
     # request through Watch itself, including a fresh check of the entire
-    # Null census, completion receipt, source seal and deployment catalogue.
+    # Null census, completion receipt, source seal and requested controls.
     require(project == ROOT, "Wrong Watch source project")
     fields = {k.removeprefix("CROSSING_WATCH_"): v for k, v in environment.items()
               if k.startswith("CROSSING_WATCH_")}
@@ -1011,7 +1011,6 @@ def verify_menu_reservation(project, environment, *, launch=None):
                        "--configuration", fields["CONFIGURATION"], "--cycles", "1",
                        "--ticks", fields["TICKS"], "--resolution", fields["WIDTH"], fields["HEIGHT"],
                        "--timeout", fields["TIMEOUT"], "--output", str(folder)])
-    args.paired_draws = paired_draws(None)
     config = {key: value for key, value in vars(args).items() if key not in ("gpu", "timing")}
     require(stops.canonical(watch_defaults.load(folder/"case.json")) == stops.canonical(config) and
             watch_defaults.controls(config) == {"CROSSING_WATCH_"+k:v for k,v in fields.items()} and
@@ -1398,7 +1397,7 @@ def landscape_receipt(log, planar, digest, *, materials=False, cuts=False):
     require(not materials or digest not in MOTION, "Cannot mix motion and material treatments")
     wet = (
         CONFLUENCE,
-        "f3e5d5356f9fa45283086564581f32c9cb1ecb1c8c813653d6ce5c5bc3a2825a",
+        "52d189e0ca78bf0b2f5f870507f87ffc605c2f83f214cc10c365e26a19d3b671",
         "c4f93363ad0cff28d69aa30139666feab5c304969547702eb5b274fee8cf65ea",
         "e9dbd0dab5bdcbc77acede3f41f62c73512537e550737aa7b65ef90fe86d3403",
         "29aa70cb9888576435df0b4972142fe50572e92d13da36de2cb76dec097d3a36",
@@ -1575,7 +1574,7 @@ def arc_camera(i, digest):
         # Independent surveyed heights at the two fixed command witnesses.
         # BoardLibraryChecks also measures both on the compact seed before a render.
         u = ease(1 - abs(2*i/last - 1))
-        x, y, z = -583, 21.545 + 1.092083 + (37.186 - 21.545)*u, 610 + 8*u
+        x, y, z = 381, 9.933 + 1.092083 + (37.663 - 9.933)*u, 405 + 8*u
         distance, pitch, yaw = 34.992081, 37.112202, -10.144422
     elif digest == REVEAL:
         start = (-12, 9.301083, 300, 35, 48, -22)
@@ -1964,7 +1963,8 @@ def walker_periods(folder, result, snapshots):
                                 delta=period["delta"])
 
 
-def menu_roll(log, fields, contract, deployments):
+def menu_roll(log, fields, contract):
+    deployments = watch_defaults.opening(log, fields, None)
     # A current label or matching camera alone cannot establish a new board.
     rows=[s for s in log.splitlines() if s.startswith("LIVE MENU ")]
     require(len(rows)==1,"Missing or ambiguous fresh menu action")
@@ -2020,7 +2020,7 @@ def live_result(folder, args, player):
         if fresh:
             from stage_smoke import fresh_survey, verify_menu_recording
             contract=fresh_survey(ROOT)
-            menu=menu_roll(log,fields,contract,args.paired_draws)
+            menu=menu_roll(log,fields,contract)
             require(watch_defaults.profile(log,True)[0]==contract["localDefaults"],
                     "Live menu settings differ from sealed production defaults")
         else:
@@ -2110,7 +2110,7 @@ def live_result(folder, args, player):
                       seed=reference["seed"], sourceSha256=reference["sourceSha256"])
     else:
         inputs.update(source="lobby" if args.lobby else "generated", seed=args.seed, starts=args.starts,
-                      pairedDraws=args.paired_draws, rolledSeed=int(result["ordinary"][0]["rolledSeed"]) if args.record else None)
+                      pairedDraws=int(fields["pairedDraws"]), rolledSeed=int(result["ordinary"][0]["rolledSeed"]) if args.record else None)
     if fresh:
         inputs.update(source="fresh-menu",seed=int(fields["seed"]),starts=int(fields["starts"]))
     result["configurationComparison"]["inputs"] = inputs
@@ -2276,7 +2276,7 @@ def parse_case(argv=None):
                         help="Isolated diagnostic for mirror queue stamps")
     parser.add_argument("--landscape", default=argparse.SUPPRESS, metavar="PRIVATE.json",
                         help="One preflighted Phase A still or camera sweep on the ordinary fresh lobby survey")
-    parser.add_argument("--starts", type=int, help="Zero-based deployment ID from the diagnostic player")
+    parser.add_argument("--starts", type=int, help="Zero-based opening pair offered on this generated map")
     parser.add_argument("--compact", action="store_true")
     parser.add_argument("--west", choices=["FarShore", "Custodians"])
     parser.add_argument("--view", metavar="VIEW", help="all, a numeric seat ID, or west/east for a paired match")
@@ -2328,8 +2328,8 @@ def parse_case(argv=None):
             parser.error(str(exc))
     parse_resolution(parser, args)
     args.width, args.height = args.resolution or ((None, None) if args.verify_sequence else stops.SIZE)
-    if args.starts is not None and args.starts < 0:
-        parser.error("--starts must be nonnegative")
+    if args.starts is not None and not 0 <= args.starts < 2**31:
+        parser.error("--starts must be a nonnegative signed 32-bit index")
     del args.resolution
     if args.replay and args.configuration != "fixed":
         parser.error("Replay requires the fixed configuration")
@@ -2552,17 +2552,7 @@ def resource_for(args):
     return "gpu" if args.gpu else "player"
 
 
-def paired_draws(starts):
-    raw = stops.read(PLAYER.parents[3] / "paired-draws.txt")
-    require(re.fullmatch(rb"[1-9][0-9]{0,9}", raw) and int(raw) < 2**31, "Invalid paired deployment catalogue")
-    count = int(raw)
-    require(starts is None or 0 <= starts < count, f"Choose --starts from 0 to {count-1} for this player")
-    return count
-
-
 def prepare_case(args, folder, recording, player_hash, issue_endings=None):
-    if not (args.replay or args.workload or args.dry_run):
-        args.paired_draws = paired_draws(args.starts)
     folder.mkdir(mode=0o700, parents=True)
     if hasattr(args, "field_pressure"):
         source = Path(args.field_pressure)
@@ -3128,8 +3118,6 @@ def _single(args):
             require(not HOST.is_symlink() and digest(HOST) == native_host, "Input host changed during capture")
         if args.workload:
             bind_workload(args, folder)
-        elif not args.replay:
-            require(paired_draws(args.starts) == args.paired_draws, "Paired deployment catalogue changed")
         if getattr(args,"live_desk",False):
             verify_live_source(args)
         required = Path(args.replay).stat().st_size if args.replay else 1

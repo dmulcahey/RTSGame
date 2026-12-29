@@ -43,11 +43,24 @@ DEFAULTS = {"ReportPolicy": "Crossing/Assets/Link/ReportChanges.cs",
 STAGE = "Crossing/Assets/Client/StageSmoke.cs"
 SCENARIO = "Crossing/Tools/scenario.sh"
 MENU_TICKS = 541
+SUPPLY_TICKS = 12600  # Functional journey only. Seven minutes plus setup and safe retirement.
+SUPPLY_RATE = 30
+SUPPLY_ACTIVE_SECONDS = SUPPLY_TICKS // SUPPLY_RATE + 90
+SUPPLY_HISTORY_SECONDS = 240  # Only used after the completed route, save and lobby return.
+SUPPLY_SIZE = "1920x1080"
+SUPPLY_PHASES = ("dock", "load", "credit", "study", "recovery")
+SUPPLY_INPUTS = ("Crossing/Assets/Client/RidgeOpening.cs",
+                 "Crossing/Assets/Client/StageSupply.cs", "Crossing/Assets/Core/RidgeAdvance.cs", "Crossing/Assets/Core/RidgeRules.cs",
+                 "Crossing/Assets/Core/RidgeCoastEconomy.cs", "Crossing/Assets/Core/RidgeCampus.cs",
+                 "Crossing/Assets/Core/RidgeFleet.cs", "Crossing/Assets/Core/MatchPlayback.cs",
+                 "Crossing/Assets/Core/MatchRecording.cs", "Crossing/Assets/Core/MatchFile.cs",
+                 "Crossing/Assets/Core/MatchStream.cs")
 REALTIME_SIZES = {"3472x2266": (3472, 2266), "4128x2586": (4128, 2586)}
 REALTIME_FRAMES = 600  # Same short functional envelope as StageRealtime.
 REALTIME_COLUMNS = ("frame unity phase pov tick applied sent decided submission time x y z qx qy qz qw "
                     "fov range scale width height actors fog complete hud pollMicros").split()
 MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
+               "Crossing/Assets/Client/RidgeWeather.cs", "Crossing/Assets/Valley/RidgePlantShadow.cs",
                "Crossing/Assets/Core/RidgeShelf.cs", "Crossing/Assets/Core/RidgeConfig.cs",
                "Crossing/Assets/Core/RidgeBridgeAnchors.cs", "Crossing/Assets/Core/RidgeCauseways.cs",
                "Crossing/Assets/Core/RidgeTidalTravel.cs", "Crossing/Assets/Core/RidgeCrossings.cs",
@@ -158,7 +171,7 @@ def results(text):
                 display=feature_evidence.display(text, scope="offscreen"))
 
 
-def survey_bounds(*sources):
+def survey_bounds(*sources, compact=False):
     # Public wire limits are independent of Width, Height and the player's
     # SurveyDimensions helper. Resolve only the integer arithmetic they use.
     terms = {}
@@ -202,6 +215,10 @@ def survey_bounds(*sources):
     require(left + right == 2 * value("OriginX") and min(width, height) > 1000 and
             width % 1000 == height % 1000 == 0 and value("BasinEnd") > value("MaxStation") >= 0 and
             value("StationStep") > 0, "Invalid standard survey bounds")
+    if compact:
+        inset = value("CompactInset") * value("CatchmentBelts")
+        require(0 < inset < value("WidestLand") and inset % 500 == 0, "Invalid Compact inset")
+        width -= inset * 2
     # A falsely labelled survey with the unextended limits strands
     # skimmers when a headland fills its shelf. Check the chart itself.
     step, offing = value("StationStep"), value("Offing")
@@ -215,7 +232,7 @@ def survey_bounds(*sources):
                 basinEndMm=value("BasinEnd"), stationStepMm=value("StationStep"), maxStationMm=value("MaxStation"))
 
 
-def fresh_survey(project):
+def fresh_survey(project, *, compact=False):
     """Bind an ordinary fresh roll and its physical replay profile to the sealed build."""
     def source(name):
         path = project / name
@@ -263,12 +280,58 @@ def fresh_survey(project):
     require(fields and len(fields) == local.count("=Define("), "Incomplete local defaults")
     defaults = unique((key, initial(value)) for key, value in fields)
     return dict(version=int(version), guardSpeedMmPerSecond=int(speed), aimRevision=int(aim),
-                patrolGeometry=geometry, localDefaults=defaults, **survey_bounds(layout, source(FRONTIER), source(COAST)))
+                patrolGeometry=geometry, localDefaults=defaults,
+                **survey_bounds(layout, source(FRONTIER), source(COAST), compact=compact))
 
 
-def menu_result(text, draws=None, *, project=None, solo=False, host=False, realtime=None):
+def route_size(size):
+    return (1920, 1080) if size == SUPPLY_SIZE else REALTIME_SIZES[size]
+
+
+def supply_result(one, moved, tick, applied, live):
+    retired, active = map(int, one(r"Stage supply retired tick=(\d+) activeMs=(\d+)"))
+    closed, archive = map(int, one(r"Stage supply history tick=(\d+) archiveMs=(\d+)"))
+    require(retired == closed == tick and 0 < active <= SUPPLY_ACTIVE_SECONDS * 1000 and
+            0 < archive <= SUPPLY_HISTORY_SECONDS * 1000, "Missing or late supply retirement or history check")
+    ship, node, load, credit, before, after = map(int, one(
+        r"Stage voyage ship=([1-9]\d*) node=(\d+) loaded=(\d+) credit=(\d+) before=(\d+) after=(\d+)"))
+    fields = ("scout dock built node carrier loaded traffic receiver delivered before after rareBefore rareAfter "
+              "paid applied project cost rareCost used interrupted district produced known recovered").split()
+    values = one("Stage supply route " + " ".join(key + r"=(\d+)" for key in fields))
+    journey = dict(zip(fields, map(int, values)))
+    frames, first, last, complete = map(int, one(
+        r"Stage supply proof frames=(\d+) first=(\d+) last=(\d+) complete=(\d+) feedback=True replay=True"))
+    stills = dict(zip(SUPPLY_PHASES, map(int, one(
+        "Stage supply stills " + " ".join(key + r"=(\d+)" for key in SUPPLY_PHASES)))))
+    require(frames == complete and frames >= len(stills) and
+            list(stills.values()) == sorted(set(stills.values())) and
+            live["frames"] - frames - 1 == live["projection"]["frame"] < stills["dock"] and
+            stills["recovery"] < live["frames"] and
+            moved <= first <= journey["scout"] <= journey["built"] < journey["loaded"] <
+            journey["delivered"] <= journey["paid"] < journey["used"] <= journey["interrupted"] <
+            journey["produced"] <= journey["known"] < journey["recovered"] <= last <= tick <= SUPPLY_TICKS,
+            "Incomplete or out-of-order supply journey")
+    actors = (ship, journey["carrier"], journey["dock"], journey["receiver"], journey["district"])
+    require(min(actors) > 0 and len(set(actors)) == len(actors) and journey["traffic"] > 0,
+            "Missing ship, traffic, cargo receiver or independent district")
+    # These are separate routes. Either can credit first, including the same
+    # authority tick, but both credits must precede the accepted purchase.
+    require(node != journey["node"] and journey["built"] < load < credit <= journey["paid"] and before < after,
+            "Missing, late or inconsistent ship credit")
+    voyage = dict(ship=ship, node=node, loaded=load, credit=credit, before=before, after=after)
+    require(journey["rareBefore"] < journey["rareCost"] <= journey["rareAfter"] and
+            0 < journey["applied"] <= applied and journey["project"] == 2 and journey["cost"] > 0,
+            "Missing inland rare credit or paid doctrine")
+    return dict(**journey, voyage=voyage, activeMs=active, archiveMs=archive, first=first, last=last, frames=frames, complete=complete,
+                feedback=True, replay=True, stills=stills, scope="offscreen functional")
+
+
+def menu_result(text, draws=None, *, project=None, solo=False, host=False, realtime=None, supply=False, compact=False,
+                diagnostic_repeat=False):
     require(not host or (not solo and draws is None), "Host needs a fresh roll")
-    check_realtime(realtime, not (solo or host), solo, host, draws, False)
+    check_routes(realtime, not (solo or host), solo, host, draws, False, supply, compact, diagnostic_repeat)
+    if supply:
+        realtime = SUPPLY_SIZE
     mode = graphics(text)
     def one(pattern):
         prefix = pattern.partition("=")[0] + "="
@@ -278,6 +341,16 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
         return match.groups()
     lines = [line for line in text.splitlines() if line.startswith("Stage ")]
     extra = {}
+    require(sum(line.startswith("Stage compact ") for line in lines) == int(compact) and
+            sum(line.startswith("Stage Watch key ") for line in lines) == int(bool(realtime and not solo)),
+            "Missing, unexpected or duplicate Watch choice or key")
+    choices = [line for line in lines if line.startswith(("Stage supply selection ", "Stage supply faction "))]
+    require(choices == (["Stage supply selection menu=Custodians",
+                         "Stage supply faction report=Custodians tick=0"] if supply else []),
+            "Missing, changed or unexpected menu selection or opening faction")
+    require(sum(line.startswith(("Stage supply route ", "Stage supply proof ", "Stage supply stills ", "Stage voyage "))
+                for line in lines) == 4 * supply,
+            "Missing, unexpected or duplicate supply evidence")
     require(sum(line.startswith("Stage realtime ") for line in lines) == int(bool(realtime)),
             "Missing, unexpected or duplicate real-time Stage evidence")
     if realtime:
@@ -285,7 +358,8 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
             r"Stage realtime route=(Watch|Solo) size=(\d+x\d+) workers=([1-9]\d*) audioRate=([1-9]\d*) "
             r"dsp=(\S+) frames=([1-9]\d*)")
         require(route == ("Solo" if solo else "Watch") and size == realtime and
-                int(count) <= REALTIME_FRAMES and math.isfinite(float(dsp)) and float(dsp) > 0 and
+                int(count) <= REALTIME_FRAMES + (4 * SUPPLY_TICKS if supply else 0) and
+                math.isfinite(float(dsp)) and float(dsp) > 0 and
                 "Input System module state changed to: Shutdown." in text.split("Stage realtime route=", 1)[1],
                 "Wrong real-time route, size, frame envelope, audio clock or shutdown")
         frames, total, direct, mirror, saved, fitted = map(int, one(
@@ -301,7 +375,7 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
                                  routing=dict(submittedIndices=total, mainIndices=direct, mirrorIndices=mirror,
                                               savedIndices=saved, fittedRows=fitted, pixels=None),
                                  audioOutput="unverified", presentation="offscreen", physicalLatency="unverified")
-    expected = fresh_survey(project or ROOT)
+    expected = fresh_survey(project or ROOT, compact=compact)
     if solo or host:
         route = "host" if host else "solo"
         entropy, repeat, board, stamp, survey, width, height, rules = one(
@@ -321,6 +395,34 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
             require(one(r"Stage roll entropy=(-?\d+,-?\d+) board=([A-F0-9]{8}) stamp=([A-F0-9]{16})") ==
                     (entropy, board, stamp) and all(-(2**31) <= int(n) < 2**31 for n in entropy.split(",")),
                     "Real-time Watch draw changed")
+            if compact:
+                require(one(r"Stage compact selected board=([A-F0-9]{8}) stamp=([A-F0-9]{16})") ==
+                        (board, stamp), "Compact selection changed before Watch")
+                extra["companion"] = "compact"
+            if diagnostic_repeat:
+                extra["companion"] = "diagnostic-repeat"
+                # A clean traversal without queue pressure is not evidence
+                # that the beyond-depth case was exercised.
+                direct_busy, retiring, beyond, packets, charge = map(int, one(
+                    r"Stage busy direct=(\d+) retiring=(\d+) beyondDepth=(\d+) packets=(\d+) quarterGrants=(\d+)"))
+                events = direct_busy + retiring
+                require(beyond <= events and packets <= events and charge >= packets and
+                        bool(events) == bool(packets) == bool(charge) and (not beyond or packets > 1),
+                        "Inconsistent Watch busy counters")
+                extra["realtime"]["busy"] = dict(direct=direct_busy, retiring=retiring, beyondDepth=beyond,
+                                                  packets=packets, quarterGrants=charge)
+            choice, lit, elevation, bearing, shadow = one(
+                r"Stage Watch key map=(Random|Compact|Repeat) frames=(\d+) elevationMd=(-?\d+) bearingMd=(-?\d+) "
+                r"soft=True shadowOnlyFloor=(\d+) pixels=unknown")
+            # The production sun is 26 degrees above the horizon at bearing
+            # 34. A diagnostics-only low-angle override is a different test.
+            require(choice == ("Repeat" if diagnostic_repeat else "Compact" if compact else "Random") and int(lit) == frames and
+                    abs(int(elevation) - 26000) <= 1 and abs(int(bearing) - 34000) <= 1 and
+                    max(0, total-direct-mirror) <= int(shadow) <= total-max(direct, mirror) and int(shadow) % 3 == 0,
+                    "Wrong Watch choice, daylight direction, shadow accounting or coverage")
+            extra["realtime"]["lighting"] = dict(map=choice, frames=int(lit), elevationMd=int(elevation),
+                                                  bearingMd=int(bearing), soft=True, shadowOnlyIndexFloor=int(shadow),
+                                                  pixels=None, gpuCompletion=None)
         require(survey == str(expected["version"]) and (int(width), int(height)) == (expected["width"], expected["height"])
                 and relief == "True" and sky == "Day",
                 f"Unexpected menu map or opening light: expected v{expected['version']} {expected['width']}x{expected['height']} "
@@ -367,8 +469,8 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
             require((pick, target_x, target_y) == (worker, tx, ty), "Solo ground pick changed before execution")
             actor, sx, sy, ex, ey, frame = map(int, one(
                 r"Stage Solo projected worker=([1-9]\d*) start=(\d+),(\d+) moved=(\d+),(\d+) frame=(\d+)"))
-            w, h = REALTIME_SIZES[realtime]
-            require(actor == int(worker) and frame == extra["realtime"]["frames"] - 1 and
+            w, h = route_size(realtime)
+            require(actor == int(worker) and (supply or frame == extra["realtime"]["frames"] - 1) and
                     max(sx, ex) < w and max(sy, ey) < h and (sx, sy) != (ex, ey),
                     "Missing submitted worker displacement")
             extra["realtime"]["projection"] = dict(start=[sx, sy], moved=[ex, ey], frame=frame)
@@ -378,6 +480,11 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
                 (mx-tx)**2+(my-ty)**2 < (x-tx)**2+(y-ty)**2 and
                 "Input System module state changed to: Shutdown." in text.split("Stage solo worker=", 1)[1],
                 "No confirmed Solo movement, retirement or shutdown")
+        if supply:
+            require(lines.index(choices[1]) < next(i for i, line in enumerate(lines) if line.startswith("Stage solo draw=")),
+                    "Custodians must be confirmed before opening commands")
+            extra["supply"] = supply_result(one, int(moved), int(tick), int(applied), extra["realtime"])
+            extra["supply"]["faction"] = "Custodians"
         return dict(**extra, solo=True, draws=[int(entropy)], repeated=draws is not None, board=board, surveyStamp=stamp,
                     survey=int(survey), width=int(width), height=int(height), rules=rules, localDefaults=defaults,
                     worker=int(worker), at=[x,y], target=[tx,ty], issued=int(issued), accepted=int(accepted),
@@ -526,13 +633,16 @@ def realtime_poses(path, result):
     """Verify the short submitted-view trace. Repeated ticks can have fresh input and camera work."""
     live = result["realtime"]
     solo = result.get("solo", False)
-    size = REALTIME_SIZES[live["size"]]
+    size = route_size(live["size"])
+    supply = result.get("supply")
     defaults = result["localDefaults"]
     adaptive = defaults["dynamicResolution"] and defaults["workload"] & 1
     floor = defaults["qualityFloor"] / 100 if adaptive else 1
     phases = ({"deploy": 1, "start": 2, "order": 1, "moved": 1} if solo else
               {"opening": 2, "woodland": 1, "pan": 2, "shore": 1, "reverse": 2, "return": 1,
                "zoom": 2, "west": 2, "east": 2})
+    if supply:
+        phases["supply"] = supply["frames"]
     require(path.is_file() and path.resolve() == path, "Missing or linked real-time trace")
     digest = sha(path)
     groups, poses = {}, []
@@ -571,6 +681,7 @@ def realtime_poses(path, result):
             if solo:
                 require(row["applied"] == -1 and
                         (row["tick"] == 0 and row["sent"] <= 1 if phase == "deploy" else
+                         row["tick"] > 0 and row["decided"] >= 2 if phase == "supply" else
                          row["tick"] > 0 and row["sent"] == (1 if phase == "start" else 2)),
                         f"Unexpected Solo command at frame {index}")
             else:
@@ -583,10 +694,20 @@ def realtime_poses(path, result):
     first, last = poses[0], poses[-1]
     require(first["tick"] < last["tick"], "No published tick progress")
     if solo:
+        moved = groups["moved"][0]
         require(first["sent"] == 0 and groups["start"][-1]["tick"] == result["issued"] and
-                len(groups["moved"]) == 1 and last["tick"] == result["moved"] and last["decided"] == 2,
+                len(groups["moved"]) == 1 and moved["tick"] == result["moved"] and moved["decided"] == 2 and
+                moved["frame"] == live["projection"]["frame"],
                 "Missing submitted Solo pick, receipt or worker movement")
-        stills = {"solo-start": groups["start"][0]["frame"], "solo-moved": last["frame"]}
+        stills = {"solo-start": groups["start"][0]["frame"], "solo-moved": moved["frame"]}
+        if supply:
+            require(len(groups["supply"]) == supply["frames"] and groups["supply"][0]["tick"] == supply["first"] and
+                    last["tick"] == supply["last"] and last["decided"] > 2, "Supply frame or decision gap")
+            for phase, event in zip(SUPPLY_PHASES, ("built", "loaded", "delivered", "paid", "recovered")):
+                frame = supply["stills"][phase]
+                require(poses[frame]["phase"] == "supply" and poses[frame]["tick"] >= supply[event],
+                        f"Missing supply {phase} submission")
+                stills[f"solo-{phase}"] = frame
     else:
         require((last["tick"],last["applied"]) == (live["publishedTick"],live["publishedApplied"]),
                 "Watch trace disagrees with the replay-checked publication")
@@ -627,7 +748,7 @@ def menu_files(folder, result):
     expected_size = (1920, 1080)
     if "realtime" in result:
         live = result["realtime"]
-        expected_size = REALTIME_SIZES[live["size"]]
+        expected_size = route_size(live["size"])
         live["observed"] = realtime_poses(folder / "realtime.csv", result)
         names = [f"{key}.png" for key in live["observed"]["stills"]]
         require(set(names) == {p.name for p in folder.glob("*.png")}, "Wrong set of real-time captures")
@@ -660,25 +781,126 @@ def menu_files(folder, result):
     return {**images, "settings.txt": settings, **{name: sha(folder/name) for name in files}}
 
 
-def verify_menu_recording(project, path, report):
+def check_supply_replay(result, digest, replay, positions):
+    """Verify the two transactions and the original HUD order, independently of the Stage log."""
+    route = result["supply"]
+    require(replay["SeatCount"] == 2 and replay["west"] == "Custodians" and replay["rate"] == SUPPLY_RATE,
+            "Wrong supply faction, roster or tick rate")
+
+    def position(key, tick, cursor):
+        point = positions[key]
+        at, obs = point["cursor"], point["observations"]
+        require(point["original"] == replay and at["sourceSha256"] == digest and at["pov"] == -1 and
+                at["rules"] == result["rules"] and obs["BoardCode"] == result["board"] and
+                obs["SurveyStamp"] == result["surveyStamp"] and point["Tick"] == at["tick"] == obs["Tick"] == tick and
+                at["first"] <= at["applied"] <= at["last"] and point["Applied"] == at["applied"] ==
+                (at[cursor] if isinstance(cursor, str) else cursor) and at["inputs"] == at["applied"] - at["first"],
+                f"Wrong {key} recording or input cursor")
+        seats = obs["seats"]
+        require([row["seat"] for row in seats] == [0, 1], f"Missing {key} balances")
+        return obs["inputs"], seats[0]
+
+    orders, _ = position("march", result["accepted"], "last")
+    selected = [row for row in orders if row["Seat"] == 0 and row["action"] == "March" and
+                row["Tick"] == result["accepted"] and row["Unit"] == result["worker"] and
+                [row["X"], row["Y"]] == result["target"]]
+    require(len(selected) == 1 and selected[0]["origin"] == "Player" and selected[0]["Accepted"] is True,
+            "No unique confirmed first worker order")
+    # Stock is credited on the step. Compare the immediately preceding state
+    # with the new tick before even its first player or controller command.
+    def balance(tick, prior, received, claim):
+        _, before = position(prior, tick - 1, "last")
+        _, after = position(received, tick, "first")
+        require(positions[prior]["Applied"] == positions[received]["Applied"] and
+                (before["Stock"], after["Stock"]) == (claim["before"], claim["after"]),
+                f"Recorded stock does not support {received}")
+        return before["Rare"], after["Rare"]
+    require(balance(route["delivered"], "before", "credit", route) ==
+            (route["rareBefore"], route["rareAfter"]), "Recorded stock does not support inland rare delivery")
+    voyage = route["voyage"]
+    balance(voyage["credit"], "embarked", "landed", voyage)
+    # Applied is an absolute command cursor, not an offset within the tick.
+    _, quote = position("quote", route["paid"], route["applied"] - 1)
+    orders, paid = position("paid", route["paid"], route["applied"])
+    require(orders and orders[-1]["Tick"] == route["paid"] and orders[-1]["Seat"] == 0 and
+            orders[-1]["origin"] == "Player" and orders[-1]["Accepted"] is True and
+            orders[-1]["action"] == "Research" and orders[-1]["Unit"] > 0 and
+            orders[-1]["X"] == route["project"] == 2 and orders[-1]["Y"] == 0 and
+            quote["ResearchTicks"] == 0 < paid["ResearchTicks"] and
+            (quote["Stock"] - paid["Stock"], quote["Rare"] - paid["Rare"]) == (route["cost"], route["rareCost"]),
+            "Recorded order and debit do not support the paid Custodian doctrine")
+    return dict(lab=orders[-1]["Unit"], studyTicks=paid["ResearchTicks"], stock=paid["Stock"], rare=paid["Rare"])
+
+
+def supply_replay(project, path, result, digest, env):
+    import scenario
+    route = result["supply"]
+    rows = [dict(key="verify", args=["verify", str(path)])]
+    lookup = {}
+    for key, tick, options in (("march", result["accepted"], ()), ("before", route["delivered"] - 1, ()),
+                               ("credit", route["delivered"], ("--inputs", "0")),
+                               ("embarked", route["voyage"]["credit"] - 1, ()),
+                               ("landed", route["voyage"]["credit"], ("--inputs", "0")),
+                               ("quote", route["paid"], ("--applied", str(route["applied"] - 1))),
+                               ("paid", route["paid"], ("--applied", str(route["applied"])))):
+        args = ["replay", str(path), "--at", str(tick), *options]
+        # scenario.batch rejects duplicate commands. Simultaneous credits
+        # share the same two snapshots and each claim must match them.
+        lookup[key] = next((r["key"] for r in rows if r["args"] == args), key)
+        if lookup[key] == key:
+            rows.append(dict(key=key, args=args))
+    plan, out = path.parent.parent / "supply.json", path.parent.parent / "replay"
+    with plan.open("x") as stream:
+        json.dump(rows, stream)
+    subprocess.check_output([project / SCENARIO, "batch", "--plan", plan, "--out", out], cwd=project, env=env)
+    receipt = out / "receipt.json"
+    batch = json.loads(receipt.read_bytes(), object_pairs_hook=unique)
+    fingerprint, cases = scenario.reference(receipt, batch["target"])
+    require(batch["purpose"] == "local" and not batch["failures"] and len(cases) == len(rows) and
+            batch["harness"] == sha(project / "Crossing/Tools/scenario.py"), "Wrong supply replay batch")
+    outputs = {}
+    for spec, case in zip(rows, cases):
+        key = spec["key"]
+        log = out / key / "output.log"
+        require(case["key"] == key and case["args"] == spec["args"] and
+                case["inputs"] == {os.path.relpath(path, project / "Crossing"): digest} and
+                case["outcome"] == case["log"] == sha(log), f"Changed supply replay {key}")
+        outputs[key] = json.loads(log.read_bytes(), object_pairs_hook=unique)
+    points = {key: outputs[source] for key, source in lookup.items()}
+    route["verified"] = dict(batchSHA256=fingerprint,
+                             **check_supply_replay(result, digest, outputs["verify"], points))
+    return outputs["verify"]
+
+
+def verify_menu_recording(project, path, report, *, compact=False, diagnostic_repeat=False):
     # Independent decoder and replay in the selected build workspace. A
     # relabelled menu log or inherited terrain flag cannot establish identity.
     require(path.is_file() and path.resolve() == path, "Missing or linked menu recording")
-    solo = report["result"].get("solo", False)
-    host = report["result"].get("host", False)
+    result = report["result"]
+    require(result.get("companion") == ("diagnostic-repeat" if diagnostic_repeat else "compact" if compact else None),
+            "Wrong menu recording role")
+    if "realtime" in result:
+        require(result["repeated"] is diagnostic_repeat, "Wrong real-time recording source")
+    if diagnostic_repeat:
+        require(not compact and report.get("installed") is False and
+                result.get("realtime", {}).get("route") == "Watch", "Wrong diagnostic recording")
+    solo = result.get("solo", False)
+    host = result.get("host", False)
     digest = report["evidence"]["host.rcm" if host else "solo.rcm" if solo else "menu.rcm"]
     require(sha(path) == digest, "Changed menu recording")
     # Only a bounded opening can share the managed verification class. The
     # decoder below must still prove its actual length and final fingerprint.
     env = os.environ.copy()
     env.pop("CROSSING_MENU_REPLAY_SHA256", None)
-    if 0 < report["result"]["tick"] <= MENU_TICKS:
-        env["CROSSING_MENU_REPLAY_SHA256"] = digest
-    raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project, env=env)
-    replay = json.loads(raw, object_pairs_hook=unique)
+    if "supply" in report["result"]:
+        replay = supply_replay(project, path, report["result"], digest, env)
+    else:
+        if 0 < report["result"]["tick"] <= MENU_TICKS:
+            env["CROSSING_MENU_REPLAY_SHA256"] = digest
+        raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project, env=env)
+        replay = json.loads(raw, object_pairs_hook=unique)
     require(sha(path) == digest and isinstance(replay, dict), "Invalid or changed menu recording")
-    result = report["result"]
-    expected = fresh_survey(project)
+    expected = fresh_survey(project, compact=compact)
     require(result["survey"] == expected["version"] and
             all(result.get(key) == expected[key] for key in ("width", "height", "localDefaults")),
             "Changed fresh survey contract")
@@ -700,15 +922,25 @@ def verify_menu_recording(project, path, report):
     return dict(**expected, verifiedRecordingSHA256=digest)
 
 
-def check_realtime(realtime, menu, solo, host, draws, installed):
+def check_routes(realtime, menu, solo, host, draws, installed, supply, compact=False, diagnostic_repeat=False):
+    if diagnostic_repeat:
+        require(menu and realtime in REALTIME_SIZES and not (solo or host or supply or installed or compact)
+                and draws is not None and len(draws) == 2 and
+                all(type(n) is int and -(2**31) <= n < 2**31 for n in draws),
+                "Diagnostic repeat requires signed --menu --realtime and two recorded draws")
+        return
+    require(not compact or (menu and realtime in REALTIME_SIZES and not (solo or host or supply or installed)
+                            and draws is None), "Compact requires fresh --menu --realtime")
+    require(not supply or (solo and not menu and not host and realtime is None and draws is None and not installed),
+            "Supply requires a fresh signed --solo without --realtime or a draw override")
     require(realtime is None or (realtime in REALTIME_SIZES and menu != solo and not host and
                                  draws is None and not installed),
             "Real-time checks require a fresh signed --menu or --solo and an approved size")
 
 
 def exercise(out, expected, wait, *, menu=False, draws=None, project=None, installed=False, solo=False, host=False,
-             realtime=None):
-    check_realtime(realtime, menu, solo, host, draws, installed)
+             realtime=None, supply=False, compact=False, diagnostic_repeat=False):
+    check_routes(realtime, menu, solo, host, draws, installed, supply, compact, diagnostic_repeat)
     project = release.private(project or ROOT)
     if not (menu or solo or host):
         return run_player(out, expected, wait, menu, draws, project, installed)
@@ -718,32 +950,39 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
         source = sha(project / workspace.SEAL)
         def verify_inputs():
             require(sha(workspace.input_path(project, workspace.SEAL)) == source, "Changed menu workspace seal")
-            for key in MENU_INPUTS:
+            for key in MENU_INPUTS + (SUPPLY_INPUTS if supply else ()):
                 path = workspace.input_path(project, key)
                 require(path.is_file() and sha(path) == seal["files"].get(key) and
                         bool(path.stat().st_mode & 0o111) == (key in seal["executables"]),
                         f"Changed sealed menu input: {key}")
         verify_inputs()
-        if realtime:
+        if realtime or supply:
             require(sha(Path(__file__)) == seal["files"]["Crossing/Tools/stage_smoke.py"],
-                    "Run the real-time harness from the sealed build")
-        fresh_survey(project)  # Refuse an obsolete roll or profile before player admission.
+                    "Run the requested harness from the sealed build")
+        fresh_survey(project, compact=compact)  # Refuse an obsolete roll or profile before player admission.
         report = run_player(out, expected, wait, menu, draws, project, installed, solo=solo, host=host,
-                            realtime=realtime)
+                            realtime=realtime, supply=supply, compact=compact, diagnostic_repeat=diagnostic_repeat)
         verify_inputs()
         require(report["result"].get("solo", False) is solo and report["result"].get("host", False) is host and
-                report["result"].get("realtime", {}).get("size") == realtime,
+                report["result"].get("realtime", {}).get("size") == (SUPPLY_SIZE if supply else realtime) and
+                ("supply" in report["result"]) is supply and
+                report["result"].get("companion") == ("diagnostic-repeat" if diagnostic_repeat else "compact" if compact else None) and
+                report["result"]["repeated"] is (draws is not None) and
+                (draws is None or report["result"]["draws"] == list(draws)),
                 "Wrong Stage route")
         name = "host" if host else "solo" if solo else "menu"
-        report["freshSurvey"] = verify_menu_recording(project, out/name/(name+".rcm"), report)
+        key = "diagnosticSurvey" if diagnostic_repeat else "freshSurvey"
+        report[key] = verify_menu_recording(project, out/name/(name+".rcm"), report, compact=compact,
+                                            diagnostic_repeat=diagnostic_repeat)
         verify_inputs()
-        report["freshSurvey"]["sourceSealSHA256"] = source
+        report[key]["sourceSealSHA256"] = source
         owner["result"] = 0
         return report
 
 
-def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False, host=False, realtime=None):
-    check_realtime(realtime, menu, solo, host, draws, installed)
+def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False, host=False, realtime=None,
+               supply=False, compact=False, diagnostic_repeat=False):
+    check_routes(realtime, menu, solo, host, draws, installed, supply, compact, diagnostic_repeat)
     require(not host or (not menu and not solo and draws is None and not installed), "Host needs a fresh Stage profile")
     require(not solo or (not menu and (draws is None or len(draws) == 1) and not installed), "Solo needs a fresh Stage profile")
     app = (Path.home() / "Library/Application Support/The Crossing/Current" if installed else
@@ -763,7 +1002,10 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         metadata = data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
         entry = b"\0StageHost\0" if host else b"\0StageSolo\0" if solo else b"\0StageMenu\0" if menu else b"\0StageMatch\0"
         symbols = metadata.read_bytes()
-        require(entry in symbols and (not realtime or b"\0StageRealtime\0" in symbols),
+        require(entry in symbols and (not (realtime or supply) or b"\0StageRealtime\0" in symbols) and
+                (not diagnostic_repeat or b"\0StageDiagnosticRepeat\0" in symbols) and
+                (not compact or b"\0StageCompact\0" in symbols) and
+                (not supply or b"\0StageSupply\0" in symbols),
                 "Rebuild Stage with the requested smoke entry point")
         del symbols
         home = root / "home"
@@ -775,26 +1017,35 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         # exercise to the same explicit mode as the offscreen Watch runs.
         command = [data / release.PLAYER, "-batchmode", "-force-metal", *MODES["native"][0],
                    "-crossing-stage-smoke", "-logFile", log]
-        if not realtime:
+        if not realtime and not supply:
             command.extend(("-noaudio", "-job-worker-count", os.environ["MERIDIAN_JOB_WORKERS"]))
         if host:
             command.append("-crossing-stage-host")
         elif solo:
             command.append("-crossing-stage-solo")
+            if supply:
+                command.append("-crossing-stage-supply")
         elif menu:
             command.append("-crossing-stage-menu")
         if realtime:
-            width, height = REALTIME_SIZES[realtime]
-            command.extend(("-crossing-stage-realtime", "-screen-width", str(width), "-screen-height", str(height)))
+            command.append("-crossing-stage-realtime")
+        if compact:
+            command.append("-crossing-stage-compact")
+        if diagnostic_repeat:
+            command.append("-crossing-stage-repeat")
+        if realtime or supply:
+            width, height = route_size(SUPPLY_SIZE if supply else realtime)
+            command.extend(("-screen-width", str(width), "-screen-height", str(height)))
         if draws is not None:
             env["CROSSING_STAGE_DRAWS"] = ",".join(map(str, draws))
         process_log = out / "process.log"
         memory = out / "player-memory.jsonl"
+        timeout = SUPPLY_ACTIVE_SECONDS + SUPPLY_HISTORY_SECONDS + 30 if supply else 180 if menu or solo or host else 240
         try:
             with process_log.open("xb") as output:
-                isolation.command(command, cwd=root, env=env, timeout=180 if menu or solo or host else 240,
+                isolation.command(command, cwd=root, env=env, timeout=timeout,
                                   stdout=output, stderr=subprocess.STDOUT, check=True,
-                                  memory_trace=memory if realtime else None)
+                                  memory_trace=memory if realtime or supply else None)
         finally:
             folder = out / ("host" if host else "solo" if solo else "menu")
             if (menu or solo or host) and (home / "Stage").is_dir():
@@ -803,8 +1054,8 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         if menu or solo or host:
             verify()
             result = menu_result(log.read_text(errors="replace"), draws, project=project, solo=solo, host=host,
-                                 realtime=realtime)
-            if realtime:
+                                 realtime=realtime, supply=supply, compact=compact, diagnostic_repeat=diagnostic_repeat)
+            if realtime or supply:
                 from watch import live_memory
                 require(memory.is_file() and memory.resolve() == memory, "Missing live player memory trace")
                 result["realtime"].update(memory=live_memory(memory.read_bytes()), memorySHA256=sha(memory))
@@ -830,11 +1081,18 @@ def main():
     route.add_argument("--menu", action="store_true", help="Exercise the ordinary Watch AI vs AI lobby action")
     parser.add_argument("--realtime", choices=REALTIME_SIZES,
                         help="Fresh Watch or Solo with normal workers and audio. Offscreen functional evidence only")
+    parser.add_argument("--supply", action="store_true",
+                        help="Extend fresh --solo through a paid supply journey at 1920x1080 offscreen")
+    parser.add_argument("--compact", action="store_true",
+                        help="Companion only. Choose Compact via the lobby before fresh --menu --realtime")
     parser.add_argument("--draws", nargs="+", type=int, help="Repeat a prior Solo map roll or both Watch draws")
+    parser.add_argument("--diagnostic-repeat", action="store_true",
+                        help="Repeat both Watch draws in real time. Diagnostic only, never fresh or delivery evidence")
     parser.add_argument("--installed", action="store_true", help="Check the receipt-matched installed player offscreen")
     parser.add_argument("--project", type=Path, help="Verified private workspace containing the signed build")
     args = parser.parse_args()
-    check_realtime(args.realtime, args.menu, args.solo, args.host, args.draws, args.installed)
+    check_routes(args.realtime, args.menu, args.solo, args.host, args.draws, args.installed, args.supply, args.compact,
+                 args.diagnostic_repeat)
     require(not args.installed or args.menu, "Installed checks require --menu")
     require(args.draws is None or len(args.draws) == (2 if args.menu else 1 if args.solo else 0),
             "Repeat exactly one Solo or two Watch draws")
@@ -844,11 +1102,31 @@ def main():
     expected = built(args.build_log)
     release.private(args.out.parent)
     args.out.mkdir(mode=0o700)
-    report = exercise(release.private(args.out), expected, args.wait, menu=args.menu, draws=args.draws,
-                      project=args.project, installed=args.installed, solo=args.solo, host=args.host, realtime=args.realtime)
-    with (args.out / "receipt.json").open("x") as out:
+    target = release.private(args.out)
+    try:
+        report = exercise(target, expected, args.wait, menu=args.menu, draws=args.draws, project=args.project,
+                          installed=args.installed, solo=args.solo, host=args.host, realtime=args.realtime,
+                          supply=args.supply, compact=args.compact, diagnostic_repeat=args.diagnostic_repeat)
+    except Exception as error:
+        if args.supply:
+            # Keep the incomplete route diagnosable, but never emit a passing receipt for it.
+            paths = [target / name for name in ("unity.log", "process.log", "player-memory.jsonl",
+                                                "solo/solo.rcm", "solo/settings.txt", "solo/realtime.csv",
+                                                "replay/receipt.json")]
+            paths.extend((target / "solo").glob("solo-*.png"))
+            failed = dict(version=1, route="supply", complete=False, signed=expected,
+                          error=f"{type(error).__name__}: {error}"[:512], harnessSHA256=sha(Path(__file__)),
+                          evidence={str(p.relative_to(target)): sha(p) for p in paths if p.is_file() and p.resolve() == p})
+            with (target / "failure.json").open("x") as failure:
+                json.dump(failed, failure, sort_keys=True, indent=2)
+        raise
+    evidence = args.out / ("diagnostic.json" if args.diagnostic_repeat else "receipt.json")
+    with evidence.open("x") as out:
         json.dump(report, out, sort_keys=True, indent=2)
-    print("PASS ordinary signed Stage", args.out / "receipt.json")
+    if args.diagnostic_repeat:
+        print("Diagnostic Watch repeat only. beyondDepth =", report["result"]["realtime"]["busy"]["beyondDepth"], evidence)
+    else:
+        print("PASS signed Compact companion" if args.compact else "PASS ordinary signed Stage", evidence)
 
 
 if __name__ == "__main__":

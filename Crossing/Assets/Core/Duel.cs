@@ -103,7 +103,7 @@ namespace Crossing
             internal bool Returning;
             internal int CheckAt, PostX, PostY;
             internal RidgeConfig? SiteTerms;
-            internal int SpanSite, SpanLimit, SpanBank=-1;
+            internal int SpanSite, SpanLimit, SpanEnd=-1;
 
             // A live actor has a single cold row. The archive edits a value
             // copy before attachment. No writable field reference survives a
@@ -533,11 +533,10 @@ namespace Crossing
             : this(map,first,second,config,solo,survey,deployments,freePlacement,null,guardProjectileSpeed) { }
 
         private Duel(Arena map,Side first,Side second,RidgeConfig? config,bool solo,
-            RidgeMap? survey,int deployments,bool freePlacement,RidgeDeployment? deployment,int? guardProjectileSpeed)
+            RidgeMap? survey,int deployments,bool freePlacement,RidgeDeployment? deployment,int? guardProjectileSpeed,bool restoring=false)
         {
             if (map != Arena.Ridge) throw new ArgumentOutOfRangeException(nameof(map));
             this.map=map;
-            Deployment=deployment;
             if(deployment==null)
             {
                 if((byte)second>1) throw new ArgumentOutOfRangeException(nameof(second));
@@ -545,17 +544,30 @@ namespace Crossing
                 Participants=RidgeRoster.Pair(first,RidgeSeats.OtherFaction(first),solo);
                 layout=survey ?? (config!=null && config.CoverCount!=RidgeMap.Breaks ?
                     RidgeMap.Generate(0,false,config.CoverCount) : RidgeMap.Reference);
-                if(!layout.AcceptsRoster(1,true))
+                if(!layout.AcceptsRoster(Participants.Count))
                     throw new ArgumentException("This survey requires a different roster.",nameof(survey));
-                if(freePlacement) layout=layout.Survey.ForDeployment();
-                if((uint)deployments>=RidgeMap.PairedDrawCount)
+                if((uint)deployments>=(uint)layout.PairedDrawCount)
                     throw new ArgumentOutOfRangeException(nameof(deployments));
+                if(restoring)
+                {
+                    if(!layout.HasPrivateDeposits)
+                        throw new ArgumentException("A restore requires the recorded private deposits.",nameof(survey));
+                }
+                else if(freePlacement)
+                {
+                    deployment=RidgeDeployment.CreatePair(Participants,layout,config??RidgeConfig.Standard,deployments);
+                    layout=deployment.Map;
+                }
+                else if(layout.FreePlacement)
+                    throw new ArgumentException("A dynamic layout requires an occupied deployment.",nameof(survey));
+                else layout=layout.WithPrivateDeposits();
             }
             else
             {
                 Participants=deployment.Roster;
                 layout=deployment.Map;
             }
+            Deployment=deployment;
             if(!TransitMounts(layout.Scale))
                 throw new ArgumentException("Both Patrol mounts are required.",nameof(survey));
             GuardSpeedMmPerSecond=guardProjectileSpeed??GuardProjectileSpeed.Initial;
@@ -593,7 +605,8 @@ namespace Crossing
             previousWorks=new SitePhase[SeatCount];
             clinicFeeds=new List<ClinicFeed>[SeatCount];
             reports=new RidgeMap?[SeatCount];
-            sawBreak=new int[SeatCount];
+            travelDeposits=new TravelDeposits?[SeatCount];
+            sawBreak=new PassageSet[SeatCount];
             evacuated=new int[SeatCount];
             lostCrew=new int[SeatCount];
             keepAlloy=new int[SeatCount];
@@ -607,9 +620,7 @@ namespace Crossing
             for(int seat=0;seat<SeatCount;seat++)
             {
                 sides[seat]=Participants[seat].Faction;
-                int basin=deployment==null ? deployments%RidgeMap.StartsPerBank : deployment[seat].Basin;
-                deployments/=RidgeMap.StartsPerBank;
-                homePads[seat]=RidgeLayout.Candidate(BankOf(seat),basin);
+                homePads[seat]=deployment!=null ? deployment[seat].Pad : layout.PairedHome(deployments,seat);
                 study[seat]=new Study();
                 grid[seat]=new GridBudget();
                 clinicFeeds[seat]=new List<ClinicFeed>();
@@ -622,8 +633,13 @@ namespace Crossing
                 for(int id=0;id<layout.SiteTotal;id++) seamHistory[seat,id]=new SeamReading(-1,-1);
             mined=new int[layout.SiteTotal];
             RidgeConfigure(config,solo);
-            RidgeSetup();
-            PrepareKnowledge();
+            // A checkpoint owns the occupants and discovery state. MatchState
+            // restores those rows before constructing a viewer's knowledge.
+            if(!restoring)
+            {
+                RidgeSetup();
+                PrepareKnowledge();
+            }
         }
 
         // Paired recordings specify two interleaved creation streams. The

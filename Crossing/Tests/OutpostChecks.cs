@@ -17,7 +17,10 @@ namespace Crossing
             // surveyed foundations overlap. SharedBerth checks that denial
             // directly. Two simultaneous opposed launches need separate
             // berths, as proved on 68231 by the opening checks.
-            var compact=RidgeMap.Generate(68231,true);
+            // Vary playback speed on a single occupied survey, including
+            // private positions and reserves, for every normal/fast pair.
+            board=board.WithPrivateDeposits();
+            var compact=RidgeMap.Generate(68231,true).WithPrivateDeposits();
             static void TimedBerth(RidgeMap chart,int seat)
             {
                 var normal=OutpostBerth(chart,seat,10);
@@ -34,7 +37,7 @@ namespace Crossing
                     Require(OutpostDoors(board,seat,speed).SequenceEqual(doors),"Playback altered a paid release");
                 OutpostBank(board,seat);
                 TimedBerth(compact,seat);
-                if(seat==0) TimedBerth(RidgeMap.Generate(615,false),seat);
+                if(seat==0) TimedBerth(RidgeMap.Generate(615,false).WithPrivateDeposits(),seat);
             }
         }
 
@@ -75,7 +78,7 @@ namespace Crossing
                 $"Guard shot reached {target} before the final work tick");
         }
 
-        private static void OutpostBank(RidgeMap board,int seat)
+        internal static void OutpostBank(RidgeMap board,int seat)
         {
             int rival=1-seat;
             var config=Preset((GridField("startAlloy"),1800),(GridField("startRare"),300),
@@ -114,40 +117,75 @@ namespace Crossing
             int outward=seat==0 ? -1 : 1;
             // The seam is surveyed. Find two independent foundations on
             // its loading side, with a real firing and reinforcement flank.
+            // Stage only an observer for a real dated survey. The loaded
+            // worker still starts at home and must make the complete trip.
+            var observer=Actor(d,seat,builder);
+            // Adjacent rare and unchosen starting deposits also occupy
+            // land. Survey the district before reserving both sites.
+            var inland=Enumerable.Range(0,board.DrySites).Where(i=>!board.CoastNode(i) &&
+                board.DepositClass(i).Seat==seat && board.Active(config,i));
+            foreach(int id in inland)
+            {
+                if(V().Remaining[id]>=0) continue;
+                var stand=Enumerable.Range(0,SlotCount).Select(i=>board.PickupAt(id,i))
+                    .First(p=>d.OpenForStage(observer.Id,p.X,p.Y));
+                d.StageReach(observer.Id,stand);
+                d.Step();
+                Require(V().Observed(id) && V().Remaining[id]>0,"No witnessed outpost ore");
+            }
+            d.StageReach(observer.Id,(observer.X,observer.Y));
+            d.Step();
             var ground=V();
+            string ready=RidgeSiting.Ready(ground,builder,Hull.Depot);
+            Require(ready.Length==0,$"Outpost builder cannot place a depot: {ready}");
             bool Supported(int x,int y)=>RidgeSiting.Probe(ground,builder,Hull.Depot,x,y).Length==0;
             (int Node,(int X,int Y) Primary,(int X,int Y) Reserve) Camp()
             {
                 int pitch=RidgeMap.ReliefPitch;
                 var map=ground.Layout;
                 var seams=Enumerable.Range(0,board.DrySites)
-                    .Where(n=>!board.CoastNode(n) && board.Site(n).Seat==seat && board.Site(n).Type!=0 &&
-                        !IsRare(board.Site(n).Type) && ground.Remaining[n]>0)
+                    .Where(n=>!map.CoastNode(n) && map.TrySite(n,out var ore) && ore.Seat==seat &&
+                        ore.Type!=0 && !IsRare(ore.Type) && ground.Remaining[n]>0)
                     .OrderBy(n=>n!=Mine(seat));
+                int bearingGround=0,unobstructed=0,foundations=0,lanes=0,pairs=0;
+                var offsets=Enumerable.Range(0,17).SelectMany(i=>i==0?new[]{0}:new[]{i*pitch,-i*pitch}).ToArray();
                 foreach(int n in seams)
-                foreach(int dx in new[]{0,pitch,-pitch,2*pitch,-2*pitch,3*pitch,-3*pitch,4*pitch,-4*pitch,5*pitch,-5*pitch,6*pitch,-6*pitch})
-                foreach(int dy in new[]{0,pitch,-pitch,2*pitch,3*pitch,4*pitch,5*pitch,-2*pitch})
+                foreach(int bearing in new[]{outward,-outward})
+                foreach(int dx in offsets)
+                foreach(int dy in offsets)
                 {
-                    var ore=board.Site(n);
-                    int x=ore.X+341*outward+dx,y=ore.Y+11715+dy;
-                    int fx=x-8100*outward,fy=y-3785;
-                    if(!Supported(x,y) || !RidgeConvoy.Fits(map,Hull.Patrol,fx,fy) ||
-                        !map.FireLine(fx,fy,x,y) || !RidgeConvoy.Fits(map,Hull.Heavy,x-8200*outward,y+1300) ||
-                        !RidgeConvoy.Fits(map,Hull.Patrol,x-8100*outward,y-7100)) continue;
+                    var ore=map.Site(n);
+                    int x=ore.X+341*bearing+dx,y=ore.Y+11715+dy;
+                    int fx=x-8100*bearing,fy=y-3785;
                     var main=new RidgeSite(0,seat,Hull.Depot,x,y,scale:map.Scale);
+                    if(!main.Foundation(map).Supported) continue;
+                    bearingGround++;
+                    if(!map.SiteObstaclesClear(main)) continue;
+                    unobstructed++;
+                    if(!Supported(x,y)) continue;
+                    foundations++;
+                    if(!RidgeConvoy.Fits(map,Hull.Patrol,fx,fy) ||
+                        !map.FireLine(fx,fy,x,y) || !RidgeConvoy.Fits(map,Hull.Heavy,x-8200*bearing,y+1300) ||
+                        !RidgeConvoy.Clear(map,Hull.Patrol,fx,y-7100,fx,fy)) continue;
+                    lanes++;
                     foreach(int away in new[]{20000,24000,28000,16000,12000,32000})
-                    foreach(int sign in new[]{outward,-outward})
+                    foreach(int sign in new[]{bearing,-bearing})
                     foreach(int shift in new[]{0,2*pitch,-2*pitch,4*pitch,-4*pitch,7*pitch,-7*pitch,9*pitch,-9*pitch})
                     {
-                        if(sign!=outward && away<20000) continue;
+                        if(sign!=bearing && away<20000) continue;
                         int rx=x+away*sign,ry=y+shift;
                         if(!Supported(rx,ry)) continue;
+                        pairs++;
                         var rear=new RidgeSite(0,seat,Hull.Depot,rx,ry,scale:map.Scale);
                         if(Enumerable.Range(0,SlotCount).Select(i=>map.PickupAt(n,i)).All(p=>
-                            main.Distance(p.X,p.Y)<rear.Distance(p.X,p.Y))) return (n,(x,y),(rx,ry));
+                            main.Distance(p.X,p.Y)<rear.Distance(p.X,p.Y)))
+                        {
+                            outward=bearing;
+                            return (n,(x,y),(rx,ry));
+                        }
                     }
                 }
-                throw new InvalidOperationException($"No outpost pair at {board.Code}, bank {seat}, seams {string.Join("/",seams)}");
+                throw new InvalidOperationException($"No outpost pair at {board.Code}, bank {seat}, seams {string.Join("/",seams)}, supported {bearingGround}, clear {unobstructed}, foundations {foundations}, firing lanes {lanes}, pairs {pairs}");
             }
             var (node,primary,reserve)=Camp();
             int lead=Own(d,seat,Hull.Lead).Id;

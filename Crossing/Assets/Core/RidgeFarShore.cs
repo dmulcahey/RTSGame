@@ -70,11 +70,10 @@ namespace Crossing
         internal static bool AtColdWorkshop(RidgeMap map,int seat,CampusReport shop,int x,int y) =>
             AtFarShop(map,seat,shop,x,y,map.Scale.Radius(Hull.Thimble)+RidgeSite.Access);
 
-        // The near sighting certifies a pair of opposing cable approaches.
-        // A later survey replaces that operator's previous measurement.
+        // A marker covers its actual measured radius. SurveyPair can
+        // certify either shoe without inventing a mirrored observation.
         internal static bool FarMarker(RidgeConfig cfg,FieldDetail d,int x,int y) =>
-            d.Deployed && (FarNear(d.SurveyX,d.SurveyY,x,y,cfg.ScanRadius) ||
-                Math.Abs(x-OriginX)==RidgeMap.ApproachOffset && FarNear(d.SurveyX,d.SurveyY,2*OriginX-x,y,cfg.ScanRadius));
+            d.Deployed && FarNear(d.SurveyX,d.SurveyY,x,y,cfg.ScanRadius);
 
         public static bool Surveyed(DuelView v,int x,int y)
         {
@@ -243,7 +242,7 @@ namespace Crossing
         {
             int radius=RidgeActions.ShopVision(sides[seat],works[seat],Config,fullDay?0:Tick);
             if(radius==0) return null;
-            var p=works[seat].Point(layout,BankOf(seat));
+            var p=works[seat].Point(layout,seat);
             return (p.X,p.Y,radius);
         }
 

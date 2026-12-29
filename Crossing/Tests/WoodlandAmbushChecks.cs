@@ -15,7 +15,9 @@ namespace Crossing
             var map=game.View(seat).Layout;
             int pitch=Math.Max(map.Scale.Gap(Hull.Heavy,Hull.Scout),RidgeFormation.DefaultPitch);
             int wall=Math.Max(map.Scale.Wall(Hull.Heavy),map.Scale.Wall(Hull.Scout));
-            int x=map.SpanX(RidgeMap.Upstream),y=map.SpanY(RidgeMap.Upstream);
+            Require(map.PublicSpan(bridge.Span) && map.Open(bridge.Span),
+                "The column must approach the same occupied crossing as the ambush");
+            int x=map.SpanX(bridge.Span),y=map.SpanY(bridge.Span);
             int leg=3*RidgeMap.ReliefPitch;
             long Distance((int X,int Y) p,int ax,int ay)=>(long)(p.X-ax)*(p.X-ax)+(long)(p.Y-ay)*(p.Y-ay);
             // Keep the new element outside the first scout's detection

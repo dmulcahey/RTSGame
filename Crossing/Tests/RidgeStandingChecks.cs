@@ -204,12 +204,29 @@ namespace Crossing
                 (scout.TargetX,scout.TargetY)!=post || !(scout.Path?.Count>0))
                 throw new Exception($"Scout did not withdraw to {post}: {scout.Standby}");
         }
+        // Only the staged scout placement reads the undisclosed geometry.
+        // The order and the subsequent assertion use the seat's own report.
+        internal int StageRareObserver(DuelView v,int guard,RidgeSite home)
+        {
+            var map=CurrentPassages;
+            var post=(from id in Enumerable.Range(0,map.DrySites)
+                      let site=map.Site(id)
+                      where RidgeLayout.IsRare(site.Type) && map.Active(v.Config,id)
+                      where home.Distance(site.X,site.Y)>2*(v.Config.Sight(Hull.Patrol)+v.Config.Sight(Hull.Base))
+                      from slot in Enumerable.Range(0,RidgeLayout.SlotCount)
+                      let p=map.PickupAt(id,slot)
+                      where OpenForStage(guard,p.X,p.Y) && map.FireLine(p.X,p.Y,site.X,site.Y) &&
+                          Battlefield.Length(p.X-site.X,p.Y-site.Y)<=v.SeamSurveyRange(id)
+                      select (id,p)).First();
+            SetObserverFixture(guard,post.p);
+            return post.id;
+        }
         internal bool SeesRare(int seat)
         {
             for(int i=0;i<remaining.Length;i++)
             {
                 var p=layout.Site(i);
-                if(p.Seat==seat && RidgeLayout.IsRare(p.Type) && layout.Active(Config,i) &&
+                if(RidgeLayout.IsRare(p.Type) && layout.Active(Config,i) &&
                     RidgeVisible(seat,p.X,p.Y)) return true;
             }
             return false;
@@ -222,7 +239,8 @@ namespace Crossing
             int source=RidgeLayout.HomeNode(homePads[w.Seat]);
             using (new Scenario.Edit(this))
             {
-                remaining[source]=0;
+                mined[source]=InitialDeposit(layout,Config,source,SeatCount);
+                RefreshSeams();
                 // Blocking a delivery lane alone still leaves the HQ's
                 // service stands. Cover its exposed flank too, keeping
                 // the loaded worker and the paid depot's route clear.
@@ -230,10 +248,10 @@ namespace Crossing
                 w.Slot=RidgeLayout.SlotCount/2;
                 var lane=home.Delivery(w.Slot,false);
                 var side=Enumerable.Range(0,RidgeSite.Faces).Select(home.Approach)
-                    .Where(p=>home.Forward*(p.X-home.X)>home.HalfX)
+                    .Where(p=>p.X>home.X+home.HalfX)
                     .OrderBy(p=>Math.Abs(p.Y-lane.Y)).First();
                 int gap=Scale.Gap(Hull.Worker,Hull.Patrol);
-                w.X=side.X+home.Forward*(Config.Reach(Hull.Patrol)+gap); w.Y=home.Y;
+                w.X=side.X+Config.Reach(Hull.Patrol)+gap; w.Y=home.Y;
                 w.Cargo=7; w.LoadNode=w.NodeId=source;
                 w.Duty=Duty.Alloy;
                 var guard=RidgeAdd(1,Hull.Patrol,lane);
@@ -262,7 +280,7 @@ namespace Crossing
                 RidgeReturn(w);
                 if(w.Receiver!=far || !(w.Path?.Count>0) || !SafeTrip(w,w.Path))
                     throw new Exception("Delegated haul lost the safe depot");
-                var threat=RidgeAdd(1,Hull.Patrol,(w.MapX+home.Forward*gap,w.MapY));
+                var threat=RidgeAdd(1,Hull.Patrol,(w.MapX+gap,w.MapY));
                 if(!RidgeConvoy.Fits(CurrentPassages,threat.Kind,threat.MapX,threat.MapY) ||
                     !Threat(w.Seat,w.MapX,w.MapY)) throw new Exception("Missing threat to the loaded worker");
                 StandingStep();
@@ -310,24 +328,14 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",1)),deployments:deployment);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"policy ready");
             var v=d.View(0);
-            var map=v.Layout;
             int guard=Own(d,0,Hull.Patrol).Id;
             var home=new RidgeSite(Own(d,0,Hull.Base));
             // Stage reconnaissance after deployment. Far seams can be
             // outside the assigned homeland. Require a real close survey
             // and a sight gap between the HQ and this lone observer.
-            var post=(from id in Enumerable.Range(0,map.DrySites)
-                      let site=map.Site(id)
-                      where site.Seat==0 && RidgeLayout.IsRare(site.Type) && map.Active(v.Config,id)
-                      where home.Distance(site.X,site.Y)>2*(v.Config.Sight(Hull.Patrol)+v.Config.Sight(Hull.Base))
-                      from slot in Enumerable.Range(0,RidgeLayout.SlotCount)
-                      let p=map.PickupAt(id,slot)
-                      where d.OpenForStage(guard,p.X,p.Y) && map.FireLine(p.X,p.Y,site.X,site.Y) &&
-                          Battlefield.Length(p.X-site.X,p.Y-site.Y)<=v.SeamSurveyRange(id)
-                      select (id,p)).First();
-            d.SetObserverFixture(guard,post.p);
+            int prospect=d.StageRareObserver(v,guard,home);
             var surveyed=d.View(0);
-            Require(surveyed.Observed(post.id) && surveyed.Remaining[post.id]>0,"Observer failed to survey the remote seam");
+            Require(surveyed.Observed(prospect) && surveyed.Remaining[prospect]>0,"Observer failed to survey the remote seam");
             return d;
         }
 
@@ -414,7 +422,11 @@ namespace Crossing
             d.CheckUnsafeTrip(Own(d,0,Hull.Worker).Id);
             // The forward guards can observe a seam across a corridor that the
             // worker cannot see. Remove those observers for the unknown case.
-            for(int deployment=0;deployment<=RidgeMap.StartsPerBank;deployment+=RidgeMap.StartsPerBank)
+            var survey=RidgeMap.Reference;
+            var primary=survey.PairedHomes(0);
+            int reverse=RidgeDeployment.PairedDraw(survey,primary.Second,primary.First);
+            Require(reverse>0,"Missing reversed homeland assignment");
+            foreach(int deployment in new[]{0,reverse})
             {
                 d=StandingObserver(deployment);
                 worker=Own(d,0,Hull.Worker).Id;

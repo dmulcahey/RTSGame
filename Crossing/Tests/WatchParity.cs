@@ -16,14 +16,14 @@ namespace Crossing
             foreach (Side west in new[] { Side.FarShore, Side.Custodians })
             {
                 bool compact = west == Side.Custodians;
-                int starts = compact ? RidgeMap.PairedDrawCount - 1 : 0;
-                RidgeMap Board() => RidgeMap.Generate(68231, compact);
+                var board=RidgeMap.Generate(68231, compact).WithPrivateDeposits();
+                int starts=compact ? board.PairedDrawCount-1 : 0;
                 // Enter from an existing no-fog sandbox preset. Neither
                 // changing it in place nor passing it to either AI is valid.
                 var saved = Preset((GridField("fog"), 0));
-                var watch = Scenario.Watch(west, saved, Board(), starts);
+                var watch = Scenario.Watch(west, saved, board, starts);
                 var reference = Scenario.Open(Arena.Ridge, west, Side.FarShore,
-                    Preset((GridField("fog"), 1)), false, Board(), starts);
+                    Preset((GridField("fog"), 1)), false, board, starts);
                 Require(watch.Tick == 0 && !saved.Fog, "Observer changed the preset or advanced on open");
                 var observed = new[] { new SeatReceiver(), new SeatReceiver() };
                 var expectedSeats = new[] { new SeatReceiver(), new SeatReceiver() };
@@ -79,14 +79,14 @@ namespace Crossing
                     for (int n = 0; n < 50; n++) Check(speed, 20000);
                 for (int speed = 10; speed <= 80; speed++) Check(speed, 13789);
                 Check(10, 0);
-                Console.WriteLine($"PASS Observer parity {west} board={Board().Code} ticks={watch.Tick} pairedReports={pairs} rates=71");
+                Console.WriteLine($"PASS Observer parity {west} board={board.Code} ticks={watch.Tick} pairedReports={pairs} rates=71");
             }
         }
 
         private static void CheckLedger(DuelView v,RidgeWatchLedger ledger)
         {
             var home=v.Units.FirstOrDefault(c=>c.Seat==v.Seat && c.Kind==Hull.Base && c.Health>0 && c.BuildTicks==0);
-            Require(ledger.Seat==v.Seat && ledger.Bank==v.BankOf(v.Seat) && ledger.Own==v.Own &&
+            Require(ledger.Seat==v.Seat && ledger.Own==v.Own &&
                 ledger.Stock==v.Stock && ledger.Rare==v.Rare && ledger.AlloyFraction==v.AlloyFraction &&
                 ledger.RareFraction==v.RareFraction && ledger.HomePad==v.HomePad &&
                 ledger.Workers==v.Units.Count(c=>c.Seat==v.Seat && c.Kind==Hull.Worker) &&
@@ -200,8 +200,7 @@ namespace Crossing
         {
             const int seed=76039;
             long listening=0;
-            int last=RidgeMap.PairedDrawCount-1;
-            foreach (int invalid in new[] { -1, RidgeMap.PairedDrawCount })
+            foreach (int invalid in new[] { -1, RidgeMap.Reference.PairedDrawCount })
             {
                 try
                 {
@@ -213,12 +212,16 @@ namespace Crossing
             foreach(bool lobby in new[] {false,true})
             {
                 var west=lobby ? Side.Custodians : Side.FarShore;
-                int starts=lobby ? last : 0;
                 var board=RidgeMap.Generate(seed);
                 if(lobby) Require(RidgeMap.TryRollBoard(seed,false,RidgeConfig.Standard.CoverCount,null,out board) &&
                     board.SameSurvey(RidgeMap.Generate(seed)) && !board.TidalWalls.IsEmpty &&
                     board.GroveCount==RidgeFeature.GroveSlots,"Missing generated Watch landscape.");
-                var live=new RidgeWatch(west,RidgeConfig.Standard,board,starts);
+                int last=board.PairedDrawCount-1;
+                int requested=lobby ? last : 0;
+                var live=new RidgeWatch(west,RidgeConfig.Standard,board,requested);
+                int starts=live.AssignedOpening;
+                Require(starts>=0 && starts<=last && live.AppliedOpening(requested) &&
+                    !live.AppliedOpening(lobby ? 0 : last),"Watch did not bind the actual requested and assigned opening");
                 using var owner=Scenario.Record(live.WatchFixture,watch:true);
                 // Exactly one interval yields after one completed tick. A clock
                 // one stamp short must keep the first two ticks together.
@@ -284,7 +287,7 @@ namespace Crossing
                 }
                 void Refuse(RecordedMatch candidate,string label) =>
                     RejectRecording(()=>live.VerifyOrdinary(candidate,board,west,starts,out _,out _),label);
-                RejectRecording(()=>live.VerifyOrdinary(saved,board,west,last-starts,out _,out _),"wrong starting draw");
+                RejectRecording(()=>live.VerifyOrdinary(saved,board,west,starts==last ? starts-1 : starts+1,out _,out _),"wrong starting draw");
                 RejectRecording(()=>live.VerifyOrdinary(saved,RidgeMap.Generate(seed+1),west,starts,out _,out _),
                     "wrong live survey");
                 if(lobby)

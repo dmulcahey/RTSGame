@@ -45,18 +45,21 @@ internal static class FirstAdmission
             using var second=Join(owner,Side.FarShore);
             using var b=new BinaryReader(owner.GetStream());
             var previous=new DuelView?[2];
-            using var guestReports=new DuelTransport.Receiver();
-            using var ownerReports=new DuelTransport.Receiver();
+            var guestBudget=new DuelLink.FrameDeadline(guest.Close);
+            var ownerBudget=new DuelLink.FrameDeadline(owner.Close);
+            var budgets=new[] {guestBudget,ownerBudget};
+            using var guestReports=new DuelTransport.Receiver(deadline:guestBudget);
+            using var ownerReports=new DuelTransport.Receiver(deadline:ownerBudget);
             var reports=new[] {guestReports,ownerReports};
             var sequence=new long[2];
             var clock=Stopwatch.StartNew();
             DuelView Read(int seat)
             {
                 bool initial=previous[seat]==null;
-                var deadline=initial ? TimeSpan.FromMilliseconds(DuelLink.FrameTimeoutMs) : TimeSpan.FromSeconds(5);
                 void InTime()
                 {
-                    if(clock.Elapsed>deadline) throw new TimeoutException(initial ?
+                    if(initial ? !NetworkChecks.OpeningInTime(clock.ElapsedMilliseconds,budgets[seat].SurveyMs) :
+                        clock.Elapsed>TimeSpan.FromSeconds(5)) throw new TimeoutException(initial ?
                         $"No initial report for seat {seat}" : "No command acknowledgement");
                 }
                 var input=seat==0?a:b;
@@ -77,7 +80,13 @@ internal static class FirstAdmission
             // Each real peer validates its own public survey concurrently.
             // Keep the guest-first handshake above and all command writes in
             // seat order. Neither decode spends the command response budget.
-            var opening=Task.WhenAll(Task.Run(()=>Read(0)),Task.Run(()=>Read(1))).GetAwaiter().GetResult();
+            DuelView Begin(int seat)
+            {
+                using(budgets[seat]) return Read(seat);
+            }
+            var pair=Task.WhenAll(Task.Run(()=>Begin(0)),Task.Run(()=>Begin(1)));
+            NetworkChecks.ReadOpening(pair,first,second);
+            var opening=pair.Result;
             clock.Restart();
             for(int seat=0;seat<2;seat++)
             {

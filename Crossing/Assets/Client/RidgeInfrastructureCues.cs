@@ -6,14 +6,13 @@ namespace Crossing
 {
     internal sealed partial class RidgeEffects
     {
-        private readonly ValleyCollapse.Break?[] failures = new ValleyCollapse.Break?[RidgeMap.MaxPassages];
-        private readonly Transform?[] signalRemains = new Transform?[RidgeMap.Banks];
+        private ValleyCollapse.Break?[] failures = Array.Empty<ValleyCollapse.Break?>();
+        private readonly Transform?[] signalRemains = new Transform?[RidgeMap.MaxHomelands];
         internal static readonly int WaterCount = Shader.PropertyToID("_RidgeWaterCount");
-        private static readonly int WaterHits = Shader.PropertyToID("_RidgeWaterHits");
+        internal static readonly int WaterHits = Shader.PropertyToID("_RidgeWaterHits");
         private static readonly int WaterLifetime = Shader.PropertyToID("_RidgeWaterLifetime");
         private const float CrestSeconds = 1.9f;
-        private readonly Vector4[] crests = new Vector4[2 * RidgeMap.MaxPassages];
-        private int wet;
+        private CrestSheet crests = new(0);
         private float siteClock = -1;
         private Action<int, ValleyFall.Entry, int, Quaternion>? throwSpray;
 
@@ -21,8 +20,8 @@ namespace Crossing
         // site particles so losing this lot cannot erase an adjacent volley.
         private const uint FeatureTag = 0xb6da9100;
         private const int SiteCapacity = 512;
-        private ulong featuresInFlight;
-        private int spansInFlight;
+        private ulong featuresInFlight, signalsInFlight;
+        private PassageSet spansInFlight;
         private ParticleSystem.Particle[]? siteSamples;
         private ParticleSystem? sitePool;
         private ParticleSystem SitePool
@@ -42,20 +41,70 @@ namespace Crossing
             foreach (var item in failures) item?.Clear();
             foreach (var item in signalRemains)
                 if (item != null) item.gameObject.SetActive(false);
-            featuresInFlight = 0;
-            spansInFlight = 0;
+            featuresInFlight = signalsInFlight = 0;
+            spansInFlight = default;
             siteClock = -1;
-            PublishWater(0);
+            crests.Publish(0);
         }
 
-        private void PublishWater(int count)
+        // Texture rows belong to this survey's passage count. A uniform
+        // vector array keeps its first registered length across map changes.
+        // Bind only while waves are visible and clear retired rows on shrink.
+        internal sealed class CrestSheet : IDisposable
         {
-            if (wet == 0 && count == 0) return;
-            if (count < wet) Array.Clear(crests, count, wet - count);
-            Shader.SetGlobalVectorArray(WaterHits, crests);
-            Shader.SetGlobalFloat(WaterLifetime, CrestSeconds);
-            Shader.SetGlobalFloat(WaterCount, count);
-            wet = count;
+            internal readonly Vector4[] rows;
+            private Texture2D? water;
+            private int used;
+
+            internal CrestSheet(int passages)
+            {
+                if((uint)passages>RidgeMap.MaxPassages) throw new ArgumentOutOfRangeException(nameof(passages));
+                rows=new Vector4[passages*ValleyCollapse.CrestsPerSpan];
+            }
+
+            internal void Publish(int count)
+            {
+                if((uint)count>rows.Length) throw new ArgumentOutOfRangeException(nameof(count));
+                if(used==0 && count==0) return;
+                if(count<used) Array.Clear(rows,count,used-count);
+                if(count>0)
+                {
+                    water??=new Texture2D(1,rows.Length,TextureFormat.RGBAFloat,false,true)
+                    {
+                        name="Observed bridge spray", filterMode=FilterMode.Point,
+                        wrapMode=TextureWrapMode.Clamp, hideFlags=HideFlags.HideAndDontSave
+                    };
+                    water.SetPixelData(rows,0);
+                    water.Apply(false,false);
+                    Shader.SetGlobalTexture(WaterHits,water);
+                    Shader.SetGlobalFloat(WaterLifetime,CrestSeconds);
+                    Shader.SetGlobalFloat(WaterCount,count);
+                }
+                else if(Shader.GetGlobalTexture(WaterHits)==water)
+                {
+                    Shader.SetGlobalFloat(WaterCount,0);
+                    Shader.SetGlobalTexture(WaterHits,null);
+                }
+                used=count;
+            }
+
+            public void Dispose()
+            {
+                Publish(0);
+                if(water==null) return;
+                if(Application.isPlaying) UnityEngine.Object.Destroy(water);
+                else UnityEngine.Object.DestroyImmediate(water);
+                water=null;
+            }
+        }
+
+        private void BindPassages(int passages)
+        {
+            if(failures.Length==passages) return;
+            foreach(var failure in failures) failure?.Retire();
+            crests.Dispose();
+            crests=new CrestSheet(passages);
+            failures=new ValleyCollapse.Break?[passages];
         }
 
         // EngineeringView can keep sending our repair clock after the span
@@ -69,39 +118,57 @@ namespace Crossing
         // shared slot or west bank is insufficient to inherit a tool trace.
         private static bool SameSite(DuelView before, DuelView view, int i) =>
             i < before.Passages.Length && before.Passages[i].Y == view.Passages[i].Y &&
-            (!view.Layout.FreePlacement || before.Passages[i].FarY == view.Passages[i].FarY);
+            before.Passages[i].FarY == view.Passages[i].FarY;
 
         private void CullSites(DuelView view, bool reset)
         {
-            if (featuresInFlight != 0)
+            if (featuresInFlight != 0 || signalsInFlight != 0)
             {
-                ulong lost = featuresInFlight;
+                ulong lost = featuresInFlight, dark = signalsInFlight;
                 if (!reset)
                     for (int i = 0; i < view.Features.Length; i++)
-                        if (view.Features[i].Seen) lost &= ~(1UL << i);
-                if (lost != 0)
+                    {
+                        if (!view.Features[i].Seen) continue;
+                        if (RidgeFeature.Relay(i)) dark &= ~(1UL << (i - RidgeFeature.WoodLimit));
+                        else lost &= ~(1UL << i);
+                    }
+                if (lost != 0 || dark != 0)
                 {
-                    CullSiteChips(impact, lost, false);
-                    CullSiteChips(fracture, lost, false);
+                    CullSiteChips(impact,lost,dark);
+                    CullSiteChips(fracture,lost,dark);
                     featuresInFlight &= ~lost;
+                    signalsInFlight &= ~dark;
                 }
             }
-            if (spansInFlight != 0 && sitePool != null)
+            if (!spansInFlight.IsEmpty && sitePool != null)
             {
-                int lost = spansInFlight;
+                var lost=spansInFlight;
+                PassageSet kept=default;
                 if (!reset)
                     for (int i = 0; i < view.Passages.Length; i++)
-                        if (SiteVisible(view.Passages[i], view) && (previous == null || SameSite(previous, view, i)))
-                            lost &= ~(1 << i);
-                if (lost != 0)
-                {
-                    CullSiteChips(sitePool, (uint)lost, true);
-                    spansInFlight &= ~lost;
-                }
+                        if (spansInFlight.Contains(i) && SiteVisible(view.Passages[i],view) &&
+                            (previous==null || SameSite(previous,view,i)))
+                        {
+                            lost=lost.Without(i);
+                            kept=kept.With(i);
+                        }
+                if(!lost.IsEmpty) CullSiteChips(sitePool,0,0,lost);
+                spansInFlight=kept;
             }
         }
 
-        private void CullSiteChips(ParticleSystem system, ulong lost, bool span)
+        // A deck and a relay can have the same numeric ID. The dedicated
+        // spray pool must never consult woodland or signal ownership.
+        internal static bool LostSite(uint index,ulong lost,ulong dark,PassageSet decks)
+        {
+            if(!decks.IsEmpty)
+                return index<RidgeMap.MaxPassages && decks.Contains((int)index);
+            return index<RidgeFeature.Limit && (RidgeFeature.Relay((int)index)
+                ? (dark & (1UL << ((int)index - RidgeFeature.WoodLimit))) != 0
+                : (lost & (1UL << (int)index)) != 0);
+        }
+
+        private void CullSiteChips(ParticleSystem system,ulong lost,ulong dark,PassageSet decks=default)
         {
             if (system.particleCount == 0) return;
             siteSamples ??= new ParticleSystem.Particle[BurstCapacity];
@@ -109,8 +176,7 @@ namespace Crossing
             for (int i = 0; i < n; i++)
             {
                 uint index = siteSamples[i].randomSeed ^ FeatureTag;
-                if (index < (span ? RidgeMap.MaxPassages : RidgeFeature.Limit) &&
-                    (lost & (1UL << (int)index)) != 0) continue;
+                if(LostSite(index,lost,dark,decks)) continue;
                 siteSamples[keep++] = siteSamples[i];
             }
             if (keep < n) system.SetParticles(siteSamples, keep);
@@ -121,7 +187,7 @@ namespace Crossing
         // sight, but a warning, splinter, fault or fall must not be replayed.
         partial void InfrastructureCues(DuelView before, DuelView view)
         {
-            if (before.Layout.Fingerprint != view.Layout.Fingerprint) return;
+            if (!before.Layout.SameSurvey(view.Layout)) return;
             if (before.Features.Length == view.Features.Length)
                 for (int i = 0; i < view.Features.Length; i++)
                 {
@@ -131,6 +197,7 @@ namespace Crossing
                         FractureSite(before, view, i, next.Health == 0);
                 }
             if (level == 0 || before.Passages.Length != view.Passages.Length) return;
+            BindPassages(view.Layout.SpanCount);
             for (int i = 0; i < view.Passages.Length; i++)
             {
                 var old = before.Passages[i];
@@ -140,17 +207,17 @@ namespace Crossing
                 {
                     if (old.Open && !next.Open)
                     {
-                        var fall = failures[i] ??= new ValleyCollapse.Break(field.Valley, root, i);
+                        var fall = Failure(view,i);
                         fall.Begin(RegisteredDeck(view, i), field.UnitTime, view.Layout);
                     }
                     if (!next.Open && failures[i] is { Running: true } current)
                         current.Spray(field.UnitTime, i, throwSpray ??= ThrowSpray);
                     if (old.Open && next.Open && (next.Health < old.Health ||
                         next.Warning > 0 && old.Warning / 6 > next.Warning / 6))
-                        RailBurst(i, ValleyCollapse.Sections / 2, 0, true, next.Warning > 0);
+                        RailBurst(view.Layout.PublicSpan(i),i, ValleyCollapse.Sections / 2, 0, true, next.Warning > 0);
                 }
                 if (!old.Open && next.Open && old.Seen && next.Seen)
-                    RailBurst(i, ValleyCollapse.Sections / 2, 0, false, true);
+                    RailBurst(view.Layout.PublicSpan(i),i, ValleyCollapse.Sections / 2, 0, false, true);
                 if (next.Open || next.Builder <= 0 || next.Builder != old.Builder ||
                     next.Total <= 0 || old.Total != next.Total || next.Left <= 0 ||
                     old.Left <= next.Left || next.Side != old.Side || old.Left != old.Total &&
@@ -161,16 +228,16 @@ namespace Crossing
                 {
                     if (actor.Id != next.Builder || actor.Seat != next.Side || !view.Reports(actor) ||
                         !RidgeBridgePermit.Builder(actor.Kind) || actor.State != Work.Engineer) continue;
-                    int bank = actor.X < view.Layout.SpanX(i) ? -1 : 1;
+                    int bank = RidgeBridgePermit.EndOf(view.Layout,i,actor.X,actor.Y,next.Y,next.FarY)==0 ? -1 : 1;
                     // Follow the actual leaf hinge, or the innermost laid bay
                     // at the working bank. Never throw sparks from open air.
                     int section = ValleyCollapse.Sections / 2;
-                    int direction = (RidgeMap.OriginalPassages & (1 << i)) != 0 ? bank : -bank;
+                    int direction = view.Layout.PublicSpan(i) ? bank : -bank;
                     while (section >= 0 && section < ValleyCollapse.Sections)
                     {
-                        if (field.Valley.PassagePart(i, section)!.gameObject.activeSelf)
+                        if (field.Valley.PassagePart(i, section)?.gameObject.activeSelf==true)
                         {
-                            RailBurst(i, section, direction, false, false);
+                            RailBurst(view.Layout.PublicSpan(i),i, section, direction, false, false);
                             break;
                         }
                         section += bank;
@@ -178,6 +245,19 @@ namespace Crossing
                     break;
                 }
             }
+        }
+
+        // Slot numbers can name different kits after a survey change. A
+        // released public leaf must never supply a field span's five bays.
+        private ValleyCollapse.Break Failure(DuelView view,int i)
+        {
+            bool surveyed=view.Layout.PublicSpan(i);
+            if(failures[i] is { } old)
+            {
+                if(old.Public==surveyed) return old;
+                old.Retire();
+            }
+            return failures[i]=new ValleyCollapse.Break(field.Valley,root,i,surveyed);
         }
 
         private ValleyFall.Deck RegisteredDeck(DuelView view, int span)
@@ -192,7 +272,8 @@ namespace Crossing
         partial void InfrastructureView(DuelView view)
         {
             if (previous == view && siteClock == field.UnitTime) return;
-            bool reset = previous != null && (previous.Layout.Fingerprint != view.Layout.Fingerprint ||
+            BindPassages(view.Layout.SpanCount);
+            bool reset = previous != null && (!previous.Layout.SameSurvey(view.Layout) ||
                 previous.ConfigRevision != view.ConfigRevision || previous.EffectsThrough != view.EffectsThrough ||
                 view.Tick - previous.Tick > window);
             // Re-enabling detail on a held report restores the authorized
@@ -200,7 +281,7 @@ namespace Crossing
             if (previous != view || siteClock < 0)
             {
                 CullSites(view, reset);
-                for (int bank = 0; bank < signalRemains.Length; bank++) SignalWreck(view, bank);
+                for (int slot = 0; slot < signalRemains.Length; slot++) SignalWreck(view, slot);
             }
             siteClock = field.UnitTime;
             int count = 0;
@@ -214,19 +295,19 @@ namespace Crossing
                     broken?.Clear();
                     continue;
                 }
-                broken ??= failures[i] = new ValleyCollapse.Break(field.Valley, root, i);
+                broken = Failure(view,i);
                 var site = view.Passages[i];
                 bool repairing = site.Builder > 0 && (site.Total == 0 || site.Left < site.Total);
-                broken.Present(RegisteredDeck(view, i), siteClock, repairing, crests, ref count, CrestSeconds);
+                broken.Present(RegisteredDeck(view, i), siteClock, repairing, crests.rows, ref count, CrestSeconds);
             }
-            PublishWater(count);
+            crests.Publish(count);
         }
 
-        private void SignalWreck(DuelView view, int bank)
+        private void SignalWreck(DuelView view, int slot)
         {
-            int id = RidgeFeature.Service(bank);
-            var wreck = signalRemains[bank];
-            var post = field.Valley.SignalPost(bank);
+            int id = RidgeFeature.WoodLimit + slot;
+            var wreck = signalRemains[slot];
+            var post = field.Valley.SignalPost(id);
             if (id >= view.Features.Length || !view.Features[id].Seen || view.Features[id].Health > 0 || post == null)
             {
                 if (wreck != null && wreck.gameObject.activeSelf) wreck.gameObject.SetActive(false);
@@ -234,7 +315,7 @@ namespace Crossing
             }
             if (wreck == null)
             {
-                wreck = signalRemains[bank] = Child("Severed signal " + bank).transform;
+                wreck = signalRemains[slot] = Child("Severed signal " + id).transform;
                 var reel = RidgeKit.Place(wreck, "QuayReel", new Vector3(.54f, .51f, -.18f), field.Valley.CampusMaterial);
                 reel.localRotation = Quaternion.Euler(0, -32, 26);
                 var cover = ValleyCollapse.Loose(field.Valley.LooseFitting(ValleyFall.Part.Panel), wreck, "Torn housing");
@@ -271,13 +352,12 @@ namespace Crossing
         private void FractureSite(DuelView before, DuelView view, int id, bool lethal)
         {
             bool relay = RidgeFeature.Relay(id), grove = RidgeFeature.IsGrove(id);
-            int bank = RidgeFeature.Bank(id);
             var map = view.Layout;
             Vector3 low, high;
             if (relay)
             {
-                var post = field.Valley.SignalPost(bank);
-                var point = map.ServicePoint(bank);
+                var post = field.Valley.SignalPost(id);
+                var point = map.ServicePoint(id);
                 low = post?.Find("QuayReel")?.position ?? field.Ground(point.X, point.Y) + Vector3.up * .51f;
                 high = post?.GetChild(0).Find("Turret")?.position ?? low + Vector3.up;
             }
@@ -294,7 +374,7 @@ namespace Crossing
                 else
                 {
                     var bounds = grove ? RidgeSelection.NearestGroveBody(map, id, edge.X, edge.Y) :
-                        map.Cover(bank, id % RidgeFeature.PerBank);
+                        map.Cover(RidgeFeature.Bank(id), id % RidgeFeature.PerBank);
                     var centre = field.Ground(bounds.X, bounds.Y);
                     low = Vector3.Lerp(point, centre, .35f) + Vector3.up * .63f;
                     high = Vector3.Lerp(point, centre, .61f) + Vector3.up * 2.47f;
@@ -306,7 +386,8 @@ namespace Crossing
             var system = relay ? impact : fracture;
             int n = Mathf.Min(Quantity(profile.Count), BurstCapacity - system.particleCount);
             if (n <= 0) return;
-            featuresInFlight |= 1UL << id;
+            if (relay) signalsInFlight |= 1UL << (id - RidgeFeature.WoodLimit);
+            else featuresInFlight |= 1UL << id;
             for (int k = 0; k < n; k++)
             {
                 float phase = k * 2.39996f + id;
@@ -327,12 +408,12 @@ namespace Crossing
             }
         }
 
-        private void RailBurst(int span, int section, int end, bool danger, bool strong)
+        private void RailBurst(bool surveyed,int span, int section, int end, bool danger, bool strong)
         {
             var bay = field.Valley.PassagePart(span, section);
             if (bay == null || !bay.gameObject.activeSelf) return;
             int n = Mathf.Min(Quantity(strong ? 16 : 8), SiteCapacity - SitePool.particleCount);
-            spansInFlight |= 1 << span;
+            spansInFlight=spansInFlight.With(span);
             // The raised leaf pitches around its transverse axis. Keep the
             // upward component vertical as the horizontal spray turns.
             var across = bay.rotation * Vector3.forward;
@@ -341,7 +422,7 @@ namespace Crossing
             {
                 int side = (i & 1) == 0 ? 1 : -1;
                 float f = i * .618034f % 1;
-                var point = bay.TransformPoint(ValleyWorks.RailContact(span, side, end, (i & 2) == 0 ? 1 : -1));
+                var point = bay.TransformPoint(ValleyWorks.RailContact(surveyed, side, end, (i & 2) == 0 ? 1 : -1));
                 bool core = i < (end == 0 ? 4 : 2);
                 var velocity = core ? Vector3.up * .58f + across * (side * .11f) :
                     along * ((f - .5f) * 3) + Vector3.up * (.85f + f * 2.6f) + across * (side * (f + .52f));
@@ -354,7 +435,7 @@ namespace Crossing
         private void ThrowSpray(int span, ValleyFall.Entry contact, int side, Quaternion heading)
         {
             int n = Mathf.Min(Quantity(16), SiteCapacity - SitePool.particleCount);
-            spansInFlight |= 1 << span;
+            spansInFlight=spansInFlight.With(span);
             for (int i = 0; i < n; i++)
             {
                 float f = i * .618034f % 1;

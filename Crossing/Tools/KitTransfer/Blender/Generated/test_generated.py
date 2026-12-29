@@ -23,7 +23,7 @@ def check():
             export(HERE,folder,book,changed)
         keys={name+'-'+part for name,parts in KEYS.items() for part in parts}
         need(not changed and {p.stem for p in folder.glob('*.mesh')}==keys,'Unexpected or missing output')
-        need(sum(len(KEYS[g]) for g in ACTIVE)==64 and len(keys)==118,'Review generated workload')
+        need(sum(len(KEYS[g]) for g in ACTIVE)==65 and len(keys)==119,'Review generated workload')
         print('GENERATED PASS',len(keys),'reopened Unity outputs')
 
     def inspect():

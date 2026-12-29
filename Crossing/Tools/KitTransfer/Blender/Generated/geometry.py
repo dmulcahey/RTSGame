@@ -124,12 +124,12 @@ def branch(group,node,i,collections,base):
         hidden=i!=1
     elif group=='Bridge' and key:
         label=key.split('-')[1]
-        hidden=label!='Ridge'
+        hidden=label!='Sill'
     elif group=='Sections' and key:
         label=key.split('-')[1]
         if label.isdecimal():
             label='Debris'
-        hidden=label not in ('North','Flush')
+        hidden=label not in ('Survey','Flush')
     elif group=='Relay' and parent==0:
         hidden=key=='Relay-Rescue'
         label='Rescue' if hidden else 'Ridge'

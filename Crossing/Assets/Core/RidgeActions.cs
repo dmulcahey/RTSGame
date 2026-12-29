@@ -6,6 +6,9 @@ namespace Crossing
 {
     public static partial class RidgeDesigns
     {
+        // A single station builds the landmark. Its paired station must
+        // remain operational, including while a paid job is in progress.
+        public const int LandmarkProducers=2;
         // Both production ticks and player previews use this same count and
         // dependency test. A loss pauses a paid job without replacing its quote.
         internal struct Support
@@ -36,8 +39,8 @@ namespace Crossing
                     if(!doctrine) return "Choose a doctrine first.";
                     if(k is Hull.Substation or Hull.Procession && clinics==0) return "Power a clinic first.";
                     if(k is Hull.Crane or Hull.Mover && radiators==0) return "Restore a radiator yard first.";
-                    if(k==Hull.Procession && substations<2) return "Complete both substations first.";
-                    if(k==Hull.Mover && cranes<2) return "Complete both cranes first.";
+                    if(k==Hull.Procession && substations<LandmarkProducers) return "Complete both substations first.";
+                    if(k==Hull.Mover && cranes<LandmarkProducers) return "Complete both cranes first.";
                 }
                 return "";
             }

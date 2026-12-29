@@ -130,7 +130,7 @@ namespace Crossing
         // A private fixed camera path. Null counts exactly the samples the player submits.
         internal const string ConfluenceDigest="8601c29c9e65e2b2c2af41d193c913ebe6e920a68dd8bfc23ef92193732f7627";
         internal const string RevealDigest="58fa6119da6ced47a4d2c3c860dab4185d57c6a35199c776302ff017e2cb58b5";
-        internal const string CliffDigest="8b8ffc3d8575f66ee57a8e4706817c13bbf52a3230380ef2cf99906dd32ec41a";
+        internal const string CliffDigest="fbae39bc3ade8b49cfd7855a0bbc8a2608d138ac58b39bc49933d618341a9ea5";
         internal const float CliffLift=1.092083f;
         internal const int ConfluenceCount=37;
         internal static bool VariableMirror(string? digest) => digest==RevealDigest || digest==CliffDigest;
@@ -142,7 +142,7 @@ namespace Crossing
         internal static (Vector3 focus,float range,float pitch,float yaw) Cliff(RidgeMap map,int index)
         {
             if((uint)index>=ConfluenceCount) throw new ArgumentOutOfRangeException(nameof(index));
-            const int x=-583,near=610,far=618;
+            const int x=381,near=405,far=413;
             float Height(int z) => map.Grade(RidgeLayout.OriginX+x*1000,map.MainY-z*1000)*.001f+CliffLift;
             float u=Math.Min(index,ConfluenceCount-1-index)/((ConfluenceCount-1)*.5f);
             float t=u*u*(3-2*u);
@@ -805,7 +805,7 @@ namespace Crossing
                 plants.SubmitSurvey(camera.cullingMask,origins);
                 // Returning normally would let SurveyReflections promote an
                 // incomplete cube. Unwind through the existing restoration.
-                if(RidgePlanting.Submissions.CensusOnly)
+                if(plants.CensusActive)
                     throw new InvalidOperationException("Private plant census cannot acquire probe faces.");
                 render(camera,origins.Length);
                 rendered=true;
@@ -1228,9 +1228,10 @@ namespace Crossing
         internal static Vector3 SpanPoint(RidgeMap map,int slot,int x,int y)
         {
             Vector3 p=World(x,y,map.Station);
-            // A field proposal may be away from the reported deck. Only the
-            // surveyed upstream span has its own sloping support plane.
-            p.y=(slot==RidgeMap.Upstream ? map.SpanDeckHeight(slot,x) : map.DeckHeight(y))*.001f;
+            // Public spans retain the full plane through a breach. Unbuilt
+            // field locations follow the terrain under this seat's proposal.
+            p.y=((uint)slot<map.SpanCount && (map.BuiltMask.Contains(slot) || map.PublicSpan(slot))
+                ? map.SpanDeckHeight(slot,x) : map.Grade(x,y))*.001f;
             return p;
         }
 

@@ -24,7 +24,7 @@ namespace Crossing
                 return result;
             }
 
-            var map=RidgeMap.Generate(68231);
+            var map=PassageBoard(m=>FieldSlot(m)>=0,"legal field construction");
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,map);
             int initial=game.ReportConstructions;
             var opening=game.View(0);
@@ -38,9 +38,11 @@ namespace Crossing
                     position.X,position.Y,flags:OrderFlags.Exact))==ok,"Opening overlap or placement changed");
             }
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Siting readiness");
-            const int slot=7, y=HighField;
-            int builder=game.SpanFixture(0,Hull.Worker,slot,-(Bank+RidgeScale.Service(Hull.Worker)),y-map.SpanY(slot));
-            var bridge=RidgeBridgePermit.Place(builder,slot,y,y);
+            map=game.View(0).Layout;
+            int slot=FieldSlot(map);
+            int near=map.SpanNearY(slot),far=map.SpanFarY(slot);
+            int builder=StageBridgeWorker(game,0,slot);
+            var bridge=RidgeBridgePermit.Place(map,builder,slot,near,far);
             Require(RidgeBridgePermit.Allows(game.View(0),bridge) && Submit(game,bridge),"Bridge permit changed");
             foreach(int seat in new[]{0,1})
             {
@@ -49,7 +51,7 @@ namespace Crossing
                 Require(rows.SequenceEqual(publicRows) && rows[slot].Builder==(seat==0 ? builder : 0),
                     "Bridge work or its private reservation changed");
             }
-            Require(!Submit(game,RidgeBridgePermit.Place(builder,slot,y+1,y+1)),"Reassigned a paid bridge");
+            Require(!Submit(game,RidgeBridgePermit.Place(map,builder,slot,near+1,far+1)),"Reassigned a paid bridge");
             var lots=LotGame(0,false,3);
             var before=lots.View(0);
             var workers=before.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).ToArray();

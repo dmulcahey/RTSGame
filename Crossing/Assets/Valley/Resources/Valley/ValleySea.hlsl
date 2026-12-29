@@ -14,12 +14,16 @@ float2 InlandWater(float kind)
 // Public constants supplied by ValleySea.Cut. The two mouths have
 // different mixing lengths. Match the southern bed and current exactly
 // without projecting a channel of sheltered water across open sea.
-float4 _ValleyOutlet; // south outlet Z (m), inverse reach (1/m), northern half-span (m)
+float4 _ValleyOutlet; // south outlet Z (m), inverse reach (1/m), north lip and southern wake envelope (m), zero when closed
 float SeaMix(float2 p)
 {
-    float mouth = max(p.y - _Estuary.x, abs(p.x) - _ValleyOutlet.z) * _Estuary.y;
-    float outlet = (_ValleyOutlet.x - p.y) * _ValleyOutlet.y;
-    return smoothstep(0, 1, max(mouth,outlet));
+    // Only an open arm shelters the water at its receiving edge.
+    float north = _ValleyOutlet.z > 0
+        ? max(abs(p.y - _Estuary.x),abs(p.x) - _ValleyOutlet.z) * _Estuary.y : 1;
+    float south = _ValleyOutlet.w > 0
+        ? max(abs(_ValleyOutlet.x - p.y) * _ValleyOutlet.y,
+              (abs(p.x) - _ValleyOutlet.w) * _Estuary.y) : 1;
+    return smoothstep(0,1,min(north,south));
 }
 
 float3 SeaSwell(float2 p, float4 channel)

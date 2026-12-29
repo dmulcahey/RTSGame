@@ -81,9 +81,9 @@ namespace Crossing
                 return Battlefield.Clip(a*x+b*y,a*DX+b*DY,low,high,ref enter,ref leave);
             }
 
-            internal bool Tilt(int dx,int dy)
+            internal bool Tilt(double dx,double dy)
             {
-                long grade=(long)dx*dx+(long)dy*dy;
+                double grade=dx*dx+dy*dy;
                 if(grade<=Limit) return false;
                 if(turning || grade>(long)CliffRise*CliffRise) return true;
                 return Math.Abs(C*dx+S*dy)>CrossGrade || Math.Abs(C*dy-S*dx)>LongGrade;
@@ -155,20 +155,27 @@ namespace Crossing
                 if(spans.IsEmpty) return false;
                 double x0=body.X+body.DX*enter,x1=body.X+body.DX*leave;
                 double y0=body.Y+body.DY*enter,y1=body.Y+body.DY*leave;
-                double l=Math.Min(x0,x1)-Math.Ceiling(body.EX),r=Math.Max(x0,x1)+Math.Ceiling(body.EX);
-                double t=Math.Min(y0,y1)-Math.Ceiling(body.EY),b=Math.Max(y0,y1)+Math.Ceiling(body.EY);
                 foreach(ref readonly var span in spans)
                 {
-                    if(span.X==span.TX)
-                    {
-                        if(l<span.Left || r>span.Right || Math.Max(t,y)<span.Top ||
-                            Math.Min(b,y+Step)>span.Bottom) continue;
-                    }
-                    else if(t<span.Top || b>span.Bottom || Math.Max(l,x)<span.Left ||
-                        Math.Min(r,x+Step)>span.Right) continue;
-                    int rise=(int)Math.Ceiling((double)Step*Math.Abs(span.EndHeight-span.StartHeight)/
-                        Math.Abs(span.TX-span.X+span.TY-span.Y));
-                    if(!body.Tilt(span.X==span.TX ? 0 : rise,span.Y==span.TY ? 0 : rise)) return true;
+                    if(!span.Overlap(x,y,x+Step,y+Step))continue;
+                    double c=span.Cos,s=span.Sin;
+                    double longitudinal=Math.Abs(body.C*c+body.S*s);
+                    double lateral=Math.Abs(body.C*s-body.S*c);
+                    double across=lateral*body.Across+longitudinal*body.Along;
+                    double along=longitudinal*body.Across+lateral*body.Along;
+                    if(Math.Max(Math.Abs(span.Across(x0,y0)),Math.Abs(span.Across(x1,y1)))+across>span.HalfWidth)
+                        continue;
+                    // Clip support to the part of this cell under the
+                    // chassis. The rest can still be on its dry approach.
+                    double at=span.Along(x,y);
+                    double first=at+Step*(Math.Min(c,0)+Math.Min(s,0));
+                    double last=at+Step*(Math.Max(c,0)+Math.Max(s,0));
+                    double start=span.Along(x0,y0),end=span.Along(x1,y1);
+                    double lo=Math.Max(first,Math.Min(start,end)-along);
+                    double hi=Math.Min(last,Math.Max(start,end)+along);
+                    if(lo<0 || hi>span.Length || hi<lo) continue;
+                    double rise=(span.EndHeight-span.StartHeight)*((double)Step/span.Length);
+                    if(!body.Tilt(c*rise,s*rise))return true;
                 }
                 return false;
             }
@@ -195,8 +202,11 @@ namespace Crossing
                     int last=Math.Min(columns-1,(int)Math.Floor((Math.Max(x0,x1)+body.EX-left+.5)/Tile));
                     for(int i=first;i<=last;i++)
                     {
-                        if(steepest[j*columns+i]<=body.Limit) continue;
                         int l=left+i*Tile;
+                        // Changed trial vertices invalidate every touching
+                        // tile, including the one across an exact boundary.
+                        // Re-test those triangles until the new sheet exists.
+                        if(steepest[j*columns+i]<=body.Limit && coast?.PendingGrade(l,t,Tile)!=true) continue;
                         int xEnd=Math.Min(right,l+Tile),yEnd=Math.Min(bottom,t+Tile);
                         for(int y=t;y<yEnd;y+=Step)
                         {
@@ -223,7 +233,7 @@ namespace Crossing
         private TravelSheet? inlandTravel,coastalTravel;
         private bool Supported(in Footing body)
         {
-            if(UpstreamGap(body.X,body.Y,body.X+body.DX,body.Y+body.DY,body.EX,body.EY)) return false;
+            if(BrokenGap(body.X,body.Y,body.X+body.DX,body.Y+body.DY,body.EX,body.EY)) return false;
             // Heights are immutable. The supporting road sections belong
             // to the live match or this seat's latest disclosed report.
             var map=Survey;
@@ -298,32 +308,28 @@ namespace Crossing
             // points in this seat's clearance layer. Both approaches and
             // the entire intervening run need the same directed sweeps.
             int saved=route.Count;
-            uint choices=portals.ThroughMask;
-            while(choices!=0)
+            var forward=portals.Forward;
+            var reverse=portals.Reverse;
+            for(int i=0;i<forward.Length;i++)
             {
-                int span=RidgeBits.TakeBit(ref choices);
-                int bank=RidgeBridgePermit.BankOf(map,span,sx,(int)Math.Round(sy));
-                if(bank==RidgeBridgePermit.BankOf(map,span,tx,ty))
+                if(!forward[i].Turns)continue;
+                // Nearness orders the two attempts. A bend can put both
+                // ends of the order near the same footing, even if only a
+                // route through the far one is open.
+                int first=RidgeBridgePermit.EndOf(map,forward[i].Span,sx,(int)Math.Round(sy));
+                for(int pass=0;pass<2;pass++)
                 {
-                    // A severed peninsula may still be reachable by
-                    // crossing out and back. Split at the nearer end of
-                    // the order so the other leg may use a second deck.
-                    if((portals.ThroughMask&~(1u<<span))==0) continue;
-                    var seat=map.BridgeAnchor(span,bank);
-                    if(Length(sx-seat.X,sy-seat.Y)>Length(tx-seat.X,ty-seat.Y)) bank=1-bank;
+                    ref readonly var leg=ref (pass==first ? ref forward[i] : ref reverse[i]);
+                    var (entryX,entryY)=leg.From.Turn;
+                    var (exitX,exitY)=leg.To.Turn;
+                    if(!traffic && attempts?.FailedApproach(sx,sy,entryX,entryY)==true ||
+                        !clear(entryX,entryY,exitX,exitY) || !Leg(exitX,exitY,tx,ty))continue;
+                    if(exitX!=tx || exitY!=ty)route.Push((exitX,exitY));
+                    if(entryX!=sx || entryY!=sy)route.Push((entryX,entryY));
+                    if(Leg(sx,sy,entryX,entryY,attempts?.BridgeSearch))return true;
+                    if(!traffic)attempts?.RefusedApproach(sx,sy,entryX,entryY);
+                    while(route.Count>saved)route.Pop();
                 }
-                var lane=new RidgeMap.StraightPassage(map,span,portals.Radius);
-                int entryX=bank==0 ? lane.WestX : lane.EastX;
-                int exitX=bank==0 ? lane.EastX : lane.WestX;
-                int entryY=(int)Math.Round(bank==0 ? lane.West : lane.East);
-                int exitY=(int)Math.Round(bank==0 ? lane.East : lane.West);
-                if(!traffic && attempts?.FailedApproach(sx,sy,entryX,entryY)==true ||
-                    !clear(entryX,entryY,exitX,exitY) || !Leg(exitX,exitY,tx,ty)) continue;
-                if(exitX!=tx || exitY!=ty) route.Push((exitX,exitY));
-                if(entryX!=sx || entryY!=sy) route.Push((entryX,entryY));
-                if(Leg(sx,sy,entryX,entryY,attempts?.BridgeSearch)) return true;
-                if(!traffic) attempts?.RefusedApproach(sx,sy,entryX,entryY);
-                while(route.Count>saved) route.Pop();
             }
             same?.StopHere(sx,sy,tx,ty);
             return false;
@@ -351,9 +357,8 @@ namespace Crossing
                     roads[last].Y==roads[last+1].TY) last++;
                 var tip=roads[first];
                 var near=roads[last];
-                // A winding river can put both ends of the order west of
-                // the bridge. Enter a surveyed chain at the nearer end
-                // when the goal favours its other end.
+                // Enter a surveyed chain at the nearer end when the
+                // destination favours the other end.
                 bool inward=Length(sx-tip.TX,sy-tip.TY)<Length(sx-near.X,sy-near.Y);
                 if(first!=last && inward!=(Length(tx-tip.TX,ty-tip.TY)<Length(tx-near.X,ty-near.Y)))
                 {
@@ -494,7 +499,7 @@ namespace Crossing
             // A worker and its goal can both miss a narrow passage seen
             // on the public survey lattice, even with the same spacing.
             // Recheck its alignment against the actual body and occupancy.
-            // Opposite endpoints can snap to different survey shoulders.
+            // The endpoints can have different legal approaches.
             // Exhaustion on one says nothing about the other. Preserve each
             // frontier independently and sweep only in the ordered direction.
             if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out bool full,RidgeMap.AccessPitch,link,paired:true,attempts:attempts,traffic:traffic)) return true;
@@ -515,9 +520,8 @@ namespace Crossing
             {
                 link.Runs=true;
                 if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _,RidgeMap.AccessPitch,link)) return true;
-                // A same-side order samples one shoulder twice. Either end
-                // may be the one trapped on the wrong side of a narrow gap.
-                if((sx<OriginX)==(tx<OriginX) && SeekTrail(map,sx,sy,tx,ty,clear,route,width,
+                // Check a second alignment through the survey cell centres.
+                if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,
                     false,out _,RidgeMap.AccessPitch,link,opposite:true)) return true;
             }
             // A gap between coarse samples may be the only way out of a
@@ -616,9 +620,8 @@ namespace Crossing
                     return false;
                 }
                 bool found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out ReverseFull,spacing,this,Link);
-                // Probe the opposite offset at the destination as well,
-                // without shifting both fronts off the surveyed shoulder.
-                if(!found && Runs && !opposite && (sx<OriginX)==(tx<OriginX))
+                // Let a destination offset meet the original frontier.
+                if(!found && Runs && !opposite)
                     found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out _,spacing,this,Link,opposite:true);
                 joined=hit;
                 return found;
@@ -763,9 +766,11 @@ namespace Crossing
             int originX=(int)Math.Round(sx),originY=(int)Math.Round(sy);
             (int X,int Y) Origin(int step)
             {
-                int shoulder=OriginX+((sx<OriginX)!=opposite ? -RidgeMap.ApproachOffset : RidgeMap.ApproachOffset);
-                return (shoulder+step*(int)Math.Round((sx-shoulder)/step),
-                    map.Top+step*(int)Math.Round((sy-map.Top)/step));
+                // Align to the same survey nodes used by the access flood.
+                int offset=opposite ? step/2 : 0;
+                int west=OriginX-map.Margin+offset,north=map.Top+offset;
+                return (west+step*(int)Math.Round((sx-west)/step),
+                    north+step*(int)Math.Round((sy-north)/step));
             }
             var (gx,gy)=spacing>0 ? Origin(pitch) : (originX,originY);
             full=false;

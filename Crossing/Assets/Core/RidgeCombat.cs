@@ -170,9 +170,11 @@ namespace Crossing
                     if(target>0) observers.Grid?.Suggest(target,i);
                     return true;
                 }
-            if(!Participants.Paired) return false;
-            for(int owner=0;owner<SeatCount;owner++)
-                if(CanSeeThrough(seat,owner) && (ServiceSight(owner,x,y) || ShopSight(owner,x,y))) return true;
+            for(uint bits=(uint)ObservationMask(seat);bits!=0;)
+            {
+                int owner=RidgeBits.TakeBit(ref bits);
+                if(ServiceSight(owner,x,y) || ShopSight(owner,x,y)) return true;
+            }
             return false;
         }
 
@@ -243,29 +245,29 @@ namespace Crossing
         {
             if(!InPlay(seat)) return false;
             if(!Config.Fog) return true;
-            var scan=new ObserverScan(this,seat,observers,fullDay);
+            var proposal=ProposalTerrain(seat);
+            var scan=new ObserverScan(this,seat,observers,fullDay,personal:proposal!=null);
             while(scan.Next(out var o,out _))
             {
                 var p=body.Nearest(o.X,o.Y);
-                if(GroundSight(o,p.X,p.Y) && (subject==null ||
+                if(GroundSight(o,p.X,p.Y,proposal:proposal) && (subject==null ||
                     CrownAllows(cover,subject,o.X,o.Y,p.X,p.Y,o.Sight,true))) return true;
             }
-            if(!Participants.Paired) return false;
-            for(int owner=0;owner<SeatCount;owner++)
+            for(uint bits=(uint)ObservationMask(seat);bits!=0;)
             {
-                if(!CanSeeThrough(seat,owner)) continue;
-                int bank=BankOf(owner);
-                var relay=layout.ServicePoint(bank);
-                var edge=body.Nearest(relay.X,relay.Y);
-                if(ServiceSight(owner,edge.X,edge.Y,fullDay) && (subject==null ||
-                    ServiceSensor(owner,fullDay) is {} station &&
-                    CrownAllows(cover,subject,station.X,station.Y,edge.X,edge.Y,station.Radius,false))) return true;
-                if(RidgeActions.ShopVision(sides[owner],works[owner],Config,fullDay?0:Tick)==0) continue;
-                var shop=works[owner].Point(layout,bank);
-                edge=body.Nearest(shop.X,shop.Y);
-                if(ShopSight(owner,edge.X,edge.Y,fullDay) && (subject==null ||
-                    ShopSensor(owner,fullDay) is {} facility &&
-                    CrownAllows(cover,subject,facility.X,facility.Y,edge.X,edge.Y,facility.Radius,false))) return true;
+                int owner=RidgeBits.TakeBit(ref bits);
+                if(ServiceSensor(owner,fullDay) is {} relay)
+                {
+                    var edge=body.Nearest(relay.X,relay.Y);
+                    if(ServiceSight(owner,edge.X,edge.Y,fullDay) && (subject==null ||
+                        CrownAllows(cover,subject,relay.X,relay.Y,edge.X,edge.Y,relay.Radius,false))) return true;
+                }
+                if(ShopSensor(owner,fullDay) is {} shop)
+                {
+                    var edge=body.Nearest(shop.X,shop.Y);
+                    if(ShopSight(owner,edge.X,edge.Y,fullDay) && (subject==null ||
+                        CrownAllows(cover,subject,shop.X,shop.Y,edge.X,edge.Y,shop.Radius,false))) return true;
+                }
             }
             return false;
         }

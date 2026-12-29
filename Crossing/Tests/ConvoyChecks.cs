@@ -67,7 +67,7 @@ namespace Crossing
             Hull host=kind==Hull.Procession ? Hull.Substation : Hull.Crane;
             int Lot(Hull role,(int X,int Y) p)
             {
-                var lot=new RidgeSite(0,seat,role,p.X,p.Y,scale:Scale,bank:BankOf(seat));
+                var lot=new RidgeSite(0,seat,role,p.X,p.Y,scale:Scale);
                 if (!CurrentPassages.Fits(lot) || !WorksClear(lot))
                     throw new InvalidOperationException($"Invalid {role} test lot on bank {seat}.");
                 var site=RidgeAdd(seat,role,p);
@@ -133,14 +133,15 @@ namespace Crossing
                     $"{kind} clips the bay or permits a foundation inside its body.");
             }
 
-            // On this survey the north boundary ray at HighField clips
-            // a slope. Place both test decks half a relief cell south.
-            int y=HighField+RidgeMap.ReliefPitch/2;
-            var positions=Enumerable.Range(0,map.SpanCount).Select(map.SpanY).ToArray();
-            positions[2]=y;
-            var steel=map.WithWorks(4,positions,7,0);
-            var cable=map.WithWorks(4,positions,7,0,4);
-            ConvoyClearance(steel,positions);
+            // Keep the exact horizontal turning-edge control. Choose a real,
+            // supported field slot before the route planner is exercised.
+            static int Rated(RidgeMap m)=>FieldSlot(m,i=>m.SpanNearY(i)==m.SpanFarY(i));
+            if(Rated(map)<0) map=PassageBoard(m=>Rated(m.ForDeployment())>=0,
+                "steel and cable clearance").ForDeployment();
+            int span=Rated(map),y=map.SpanY(span),centre=map.SpanX(span);
+            var steel=map.WithGround(1<<span,span,y,map.ClearedMask);
+            var cable=map.WithGround(1<<span,span,y,map.ClearedMask,cable:true);
+            ConvoyClearance(steel,span);
             foreach (int direction in new[]{1,-1})
             foreach (var kind in new[]{Hull.Thimble,Hull.Shuttle,Hull.Bailiff,Hull.Cradle,Hull.Mover})
             {
@@ -148,10 +149,10 @@ namespace Crossing
                 // first such clear point is chosen before asking for a path.
                 int End(int sign)
                 {
-                    int start=Math.Max(Bank,RidgeMap.ThirdHalf+map.Scale.Wall(kind))+Battlefield.CornerPad;
+                    int start=map.SpanHalfLength(span)+map.Scale.Wall(kind)+Battlefield.CornerPad;
                     for(int dist=start;dist<map.LandMargin;dist+=RidgeMap.ReliefPitch)
                     {
-                        int x=OriginX+sign*dist;
+                        int x=centre+sign*dist;
                         if(RidgeConvoy.Fits(cable,kind,x,y) && RidgeConvoy.Fits(steel,kind,x,y)) return x;
                     }
                     throw new InvalidOperationException($"No dry {kind} approach on {sign}");
@@ -161,11 +162,11 @@ namespace Crossing
                 // turn on it. The 3.2 m Bailiff fits only the wider steel.
                 bool steelPass=kind is Hull.Thimble or Hull.Shuttle or Hull.Bailiff;
                 bool cablePass=kind is Hull.Thimble or Hull.Shuttle;
-                int west=OriginX-RidgeMap.ThirdHalf,east=OriginX+RidgeMap.ThirdHalf;
+                int west=steel.Spans[span].X,east=steel.Spans[span].TX;
                 Require(RidgeConvoy.Clear(steel,kind,west,y,east,y)==steelPass,
                     $"{kind} steel aligned clearance");
                 Require(RidgeConvoy.Clear(cable,kind,west,y,east,y)==cablePass &&
-                    RidgeConvoy.Fits(cable,kind,OriginX,y)==(kind==Hull.Thimble),
+                    RidgeConvoy.Fits(cable,kind,centre,y)==(kind==Hull.Thimble),
                     $"{kind} cable body or turn clearance");
                 Require((RidgeConvoy.Plan(steel,kind,from,y,to,y)!=null)==steelPass,
                     $"{kind} steel route {from} to {to}");
@@ -177,35 +178,38 @@ namespace Crossing
         // Focused terrain control. The last legal centre on the steel deck
         // must fail at the same coordinate after either widening or closure.
         // Count candidates only for clear integer rays that visit every row.
-        private static void ConvoyClearance(RidgeMap steel,int[] positions)
+        private static void ConvoyClearance(RidgeMap steel,int span)
         {
             const Hull kind=Hull.Shuttle;
-            const int span=2;
+            int centre=steel.SpanX(span);
             int y=steel.SpanY(span), room=steel.LaneClearance(span)-steel.Scale.Radius(kind);
             // Keep the turning probe under the installed decking. Standing
             // timber beyond a ramp is an independent obstruction.
-            int edge=y+room, west=OriginX-RidgeMap.ThirdHalf, east=OriginX+RidgeMap.ThirdHalf;
+            int edge=y+room,west=steel.Spans[span].X,east=steel.Spans[span].TX;
             var size=steel.Scale.Site(kind);
             var wider=steel.Scale.With(new RidgeScaleEdit(size.Key,width:size.Width+size.Width/4));
-            var resized=steel.Survey.WithScale(wider).WithSites(Array.Empty<RidgeSite>())
-                .WithWorks(steel.OpenMask,positions,steel.BuiltMask,steel.ClearedMask);
+            var changed=steel.Survey.WithScale(wider).WithSites(Array.Empty<RidgeSite>());
+            int slot=FieldSlot(changed,i=>changed.Spans[i].X==west && changed.Spans[i].TX==east &&
+                changed.CanBridge(i,y));
+            Require(slot>=0,"The scale control must exercise the same surveyed landing pair");
+            var resized=changed.WithGround(1<<slot,slot,y,steel.ClearedMask);
             var lost=steel.WithPassages(0);
             var reopened=lost.WithPassages(steel.OpenMask);
             var endpoint=new RidgeConvoy.Endpoint();
             int candidates=0,total=0;
             void Probe(RidgeMap map,bool open)
             {
-                bool cold=endpoint.Fits(map,kind,OriginX,edge,out bool reused);
+                bool cold=endpoint.Fits(map,kind,centre,edge,out bool reused);
                 var layer=map.ConvoyWalls(kind);
                 Require(cold==open && !reused &&
-                    endpoint.Fits(map,kind,OriginX,edge,out reused)==open && reused &&
+                    endpoint.Fits(map,kind,centre,edge,out reused)==open && reused &&
                     map.ConvoyWalls(kind)==layer && Battlefield.Clear(layer.Boxes,west,edge,east,edge,
                         survey:map,halfX:layer.HalfX,halfY:layer.HalfY)==open,
                     "A changed deck or turning radius reused stale endpoint clearance");
                 foreach(bool direct in new[]{false,true})
                 {
                     using var sample=new Battlefield.ClearanceSample(layer,direct);
-                    Require(RidgeConvoy.Fits(map,kind,OriginX,edge)==open &&
+                    Require(RidgeConvoy.Fits(map,kind,centre,edge)==open &&
                         map.TurnClear(kind,west,edge,east,edge)==open &&
                         map.TurnClear(kind,east,edge,west,edge)==open,
                         "Point or segment changed the last legal centre");
@@ -214,7 +218,7 @@ namespace Crossing
                     // A wider turning disc is rejected at the river before
                     // the obstacle index. An aligned body may still fit.
                     Require(!map.TurnClear(kind,west,edge+.5,east,edge+.5) &&
-                        !RidgeConvoy.Fits(map,kind,OriginX,edge+1),"Convoy clipped the turning edge");
+                        !RidgeConvoy.Fits(map,kind,centre,edge+1),"Convoy clipped the turning edge");
                     // Without a survey the fractional broad-phase fallback
                     // must still inspect the complete obstacle list.
                     Require(Battlefield.Clear(layer.Boxes,west,edge+.5,east,edge+.5,index:layer.Index) &&
@@ -343,7 +347,7 @@ namespace Crossing
             // Check both sweeps, the retreat and the control destinations
             // on occupied ground before staging the original bumper gap.
             const int west=27000,east=14100,rise=8800;
-            var (x,y)=OpenStrip(map,d.BankOf(0),west,rise,across:true,accept:(a,b)=>
+            var (x,y)=OpenStrip(map,0,west,rise,across:true,accept:(a,b)=>
                 d.OpenProjectStand(Hull.Eccentric,a,b) && d.OpenProjectStand(Hull.Worker,a+offset,b+150) &&
                 map.TurnClear(Hull.Worker,a+offset,b+150,a-west,b+1450) &&
                 map.TurnClear(Hull.Eccentric,a,b,a+east,b-rise) &&
@@ -395,7 +399,7 @@ namespace Crossing
             int shift=field.Scale.Site(Hull.Tower).HalfY+field.Scale.Wall(Hull.Eccentric)+step/2;
             // Only the tower should remove the turning circle. Prove the
             // whole lane supports it before installing the obstruction.
-            var (x,y)=OpenStrip(field,d.BankOf(0),2*gap,shift+step,across:true,accept:(a,b)=>
+            var (x,y)=OpenStrip(field,0,2*gap,shift+step,across:true,accept:(a,b)=>
                 field.Fits(new RidgeSite(0,0,Hull.Tower,a,b)) &&
                 d.OpenProjectStand(Hull.Worker,a+gap,b+shift) &&
                 d.OpenProjectStand(Hull.Eccentric,a,b+shift) &&
@@ -498,15 +502,15 @@ namespace Crossing
                 Func<RidgeSite,RidgeSite>? exact)
         {
             Hull support=kind==Hull.Procession ? Hull.Clinic : Hull.Radiator;
-            int bank=game.BankOf(seat);
+            int padId=game.View(seat).HomePad;
             RidgeSite Place(Hull role,Func<RidgeSite,bool> usable)
             {
-                foreach(var p in map.MainlandSites(bank))
+                foreach(var p in map.MainlandSites(padId))
                 {
-                    var lot=new RidgeSite(0,seat,role,p.X,p.Y,scale:map.Scale,bank:bank);
+                    var lot=new RidgeSite(0,seat,role,p.X,p.Y,scale:map.Scale);
                     if(usable(lot) && map.Fits(lot) && game.IndustrialFootprintClear(lot)) return lot;
                 }
-                throw new InvalidOperationException($"{map.Code} bank {bank} lacks a usable {role} for {kind}");
+                throw new InvalidOperationException($"{map.Code} homeland {padId} lacks a usable {role} for {kind}");
             }
             var bay=Place(host,producer=>
             {
@@ -526,14 +530,14 @@ namespace Crossing
                 return game.OpenProjectStand(kind,north.X,north.Y) &&
                     RidgeConvoy.Fits(map,kind,alternate.X,alternate.Y) &&
                     map.TurnClear(kind,south.X,south.Y,producer.X,producer.Y+ConvoyRun) &&
-                    map.Fits(new RidgeSite(0,seat,Hull.Tower,north.X,edge,scale:map.Scale,bank:bank));
+                    map.Fits(new RidgeSite(0,seat,Hull.Tower,north.X,edge,scale:map.Scale));
             });
             // Pairing and grid power are seat-wide. Site each prerequisite
             // independently, outside the actual body or the rally envelope.
             int sweep=Math.Max(ConvoyRun,Math.Max(bay.HalfX,bay.HalfY)+map.Scale.Service(kind))+
                 map.Scale.Wall(kind)+Battlefield.CornerPad;
             var reserved=exact!=null ? exact(bay) :
-                new RidgeSite(0,seat,kind,bay.X,bay.Y,sweep,sweep,scale:map.Scale,bank:bank);
+                new RidgeSite(0,seat,kind,bay.X,bay.Y,sweep,sweep,scale:map.Scale);
             bool Spare(RidgeSite lot)=>!lot.Overlaps(bay) && !lot.Overlaps(reserved);
             var other=Place(host,Spare);
             var pad=Place(support,lot=>Spare(lot) && !lot.Overlaps(other));
@@ -592,8 +596,10 @@ namespace Crossing
             }
             March(d,seat,machine.Id,goal);
             var small=bay.Exit(0);
+            int narrow=Enumerable.Range(0,map.PublicCount).First(i=>map.Open(i) &&
+                map.Scale.Site(kind).Width>2*map.LaneClearance(i));
             Require(!map.Blocked(small.X,small.Y) && !Go(d,seat,machine.Id,small.X,small.Y) &&
-                !Go(d,seat,machine.Id,OriginX,map.MainY),$"{kind} accepted a worker's exit or narrow bridge.");
+                !Go(d,seat,machine.Id,map.SpanX(narrow),map.SpanY(narrow)),$"{kind} accepted a worker's exit or narrow bridge.");
             for (int i=0;i<300;i++)
             {
                 var current=Actor(d,seat,machine.Id);

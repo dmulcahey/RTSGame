@@ -682,8 +682,11 @@ class ServerProcess {{
                                                ["Mobile", "Sites", "Wire.Contacts", "Wire.Orders", "Wire.SiteBytes"])])
         with patch.dict(limits.READERS, {"Client/RidgeOrders.cs": set()}):
             self.assertEqual(list(missing()), [("Client/RidgeOrders.cs", ["Walkers"])])
-        with patch.dict(limits.READERS, {"Client/RidgeAdmin.cs": set()}):
-            self.assertEqual(list(missing()), [("Client/RidgeAdmin.cs", ["Sites"])])
+        # Grid allocation still sizes production loads by installed capacity.
+        # Admin now presents only the host's effective, changeable site pool.
+        grid = "Core/RidgeGrid.cs"
+        with patch.dict(limits.READERS, {grid: limits.READERS[grid] - {"Sites"}}):
+            self.assertEqual(list(missing()), [(grid, ["Sites"])])
 
     def test_site_catalogue_fits_installed_profile(self):
         # The catalogue has to initialize before the game can lower a policy.
@@ -695,6 +698,83 @@ class ServerProcess {{
         with self.assertRaisesRegex(ValueError, 'site limit must bind'):
             limits.inspect(self.project.parent, dict(cap, sites=initial-1))
 
+    def test_private_deposit_capacity(self):
+        # MaxSites belongs to the survey. The host restores a private yield,
+        # whereas a seat sees a potentially sparse projection of (id, x, y).
+        # Corrupt one real reader at a time without changing the allocation,
+        # catalogue or the correct code beside it. No gameplay staging here.
+        import scale
+        cap = scale.decode((self.project / "Rules/RidgeScale.json").read_bytes())['capacity']
+        _, summary, _ = limits.inspect(self.project.parent, cap)
+        self.assertEqual(summary["owners"]["Layout.MaxSites"]["symbol"], "RidgeLayout.MaxSites")
+        for name, target, bad in (
+                ("Core/MatchTerrain.cs", "count,RidgeLayout.MaxSites,4*sizeof(int)",
+                 "count,RidgeLayout.MaxSites-1,4*sizeof(int)"),
+                ("Core/MatchTerrain.cs", "count,RidgeLayout.MaxSites,4*sizeof(int)",
+                 "count,RidgeLayout.MaxSites,3*sizeof(int)"),
+                ("Core/MatchTerrain.cs", "yields=new ushort[count];", "yields=new ushort[count-1];"),
+                ("Core/RidgeFrontier.cs", "yields=new ushort[SiteTotal];", "yields=new ushort[SiteTotal-1];"),
+                ("Core/RidgeLayout.cs", "Scratch<(int Id,int X,int Y)>(SiteTotal);",
+                 "Scratch<(int Id,int X,int Y)>(SiteTotal-1);"),
+                ("Link/DuelLink.cs", "Scratch<(int Id,int X,int Y)>(count);",
+                 "Scratch<(int Id,int X,int Y)>(count-1);"),
+                ("Core/RidgeLayout.cs", "rows.Length>SiteTotal", "rows.Length>=SiteTotal"),
+                ("Link/DuelLink.cs", "int count=v.Layout.SiteTotal;", "int count=v.Layout.SiteTotal-1;"),
+                ("Link/DuelLink.cs", "id<map.SiteTotal;id++", "id<map.SiteTotal-1;id++")):
+            with self.subTest(reader=name, mutation=bad):
+                path = self.project / "Assets" / name
+                source = path.read_text()
+                self.assertEqual(source.count(target), 1)
+                try:
+                    path.write_text(source.replace(target, bad) + "\n// " + target + "\n")
+                    with self.assertRaisesRegex(ValueError, Path(name).stem):
+                        limits.inspect(self.project.parent, cap)
+                finally:
+                    path.write_text(source)
+        self.assertEqual(summary, limits.inspect(self.project.parent, cap)[1])
+
+    def test_survey_crossing_capacity(self):
+        # Probe storage where the survey is generated, serialized and
+        # rendered. The reference widths are independent of field permits.
+        # No map run, shader compilation or GPU submission is required here.
+        import scale
+        cap = scale.decode((self.project / "Rules/RidgeScale.json").read_bytes())["capacity"]
+        _, summary, _ = limits.inspect(self.project.parent, cap)
+        self.assertEqual(summary['owners']['Map.MaxPassages']['bound'], (1 << 8) - 1)
+        self.assertEqual(summary['owners']['Outer']['bound'], (1 << 8) - 1)
+        for source, token, altered, owner in (
+                ('Core/RidgeCrossings.cs', 'MaxPassages=byte.MaxValue', 'MaxPassages=byte.MaxValue-1', 'MaxPassages'),
+                ('Core/RidgeCrossings.cs', 'MaxPassages=byte.MaxValue', 'MaxPassages=byte.MaxValue+1', 'MaxPassages'),
+                ('Core/RidgeCrossings.cs', '(slots+63)/64', '(slots+62)/64', 'WordCount'),
+                ('Core/RidgeCauseways.cs', 'spans.Length>MaxPassages', 'spans.Length>=MaxPassages', 'Crossing survey'),
+                ('Core/RidgeCapacity.cs', 'Outer = RidgeMap.MaxPassages', 'Outer = RidgeMap.MaxPassages-1', 'Outer'),
+                ('Link/DuelLink.cs', 'id>=slots)', 'id>=slots-1)', 'DuelLink'),
+                ('Valley/DeckShelter.cs', 'passages*ValleyCollapse.Sections;', 'passages*ValleyCollapse.Sections-1;', 'DeckShelter'),
+                ('Client/RidgeInfrastructureCues.cs', 'passages*ValleyCollapse.CrestsPerSpan]',
+                 'passages*ValleyCollapse.CrestsPerSpan-1]', 'CrestSheet'),
+                ('Client/RidgeInfrastructureCues.cs', '1,rows.Length,TextureFormat.RGBAFloat',
+                 '1,rows.Length-1,TextureFormat.RGBAFloat', 'CrestSheet'),
+                ('Valley/Resources/Valley/ValleyRiver.shader', 'k < (int)_RidgeWaterCount;',
+                 'k < (int)_RidgeWaterCount-1;', 'River crests'),
+                ('Valley/Resources/Valley/ValleyRiver.shader', '_RidgeWaterHits,int2(0,k)',
+                 '_RidgeWaterHits,int2(0,k+1)', 'River crests')):
+            with self.subTest(reader=source, token=token):
+                path = self.project / 'Assets' / source
+                original = path.read_text()
+                self.assertEqual(original.count(token), 1)
+                try:
+                    path.write_text(original.replace(token, altered) + '\n// ' + token + '\n')
+                    with self.assertRaisesRegex(ValueError, owner):
+                        limits.inspect(self.project.parent, cap)
+                finally:
+                    path.write_text(original)
+        # Widths, unlike the names of the inputs, carry contract meaning.
+        path = self.project / 'Assets/Core/RidgeCrossings.cs'
+        original = path.read_text()
+        path.write_text(re.sub(r'\bslots\b', 'surveyWidth', original))
+        self.assertNotEqual(path.read_text(), original)
+        self.assertEqual(summary, limits.inspect(self.project.parent, cap)[1])
+
     def test_observation_reader_cannot_drop_the_upper_word(self):
         # Literal shift counts wrap at a word. Catch a short wire reader or
         # missing frozen lens even while the paired survey still fits.
@@ -702,7 +782,7 @@ class ServerProcess {{
         cap = scale.decode((self.project/'Rules/RidgeScale.json').read_bytes())['capacity']
         limits.inspect(self.project.parent, cap)
         for name, original, bad in (
-                ("Client/RidgeSelection.cs", "Occupied=new bool[RidgeLayout.PadCount];", "Occupied=new bool[RidgeLayout.PairedPadCount];"),
+                ("Client/RidgeSelection.cs", "Occupied=new bool[RidgeLayout.PadCount];", "Occupied=new bool[RidgeLayout.PadCount-1];"),
                 ("Client/RidgeSelection.cs", "stackalloc bool[RidgeLayout.PadCount]", "stackalloc bool[RidgeLayout.PadCount-1]"),
                 ("Core/DuelTypes.cs", "Capacity=2*WordBits;", "Capacity=WordBits;"),
                 ("Core/RidgeRules.cs", "observed=observed.With(i); amounts[i]", "observed=observed.With(i%64); amounts[i]"),
@@ -879,6 +959,7 @@ class ServerProcess {{
                 (worker, "seat<active%participants", "seat<=active%participants"),
                 (worker, "cut<RidgeWatchWorkload.MovementLegs;", "cut<RidgeWatchWorkload.MovementLegs-1;"),
                 (worker, "source.Input(active+row)", "source.Input(active+row-1)"),
+                (worker, "source.Input(row).Order.X", "source.Input(row+1).Order.X"),
                 (worker, "source.Input(cut*active+row)", "source.Input(cut*active+row-1)"),
                 (worker, "Check(row==active,", "Check(row==active-1,")):
             with self.subTest(reader=path.name, mutation=mutation):
@@ -942,7 +1023,7 @@ class ServerProcess {{
                 with self.subTest(reader=name, field=field):
                     path = (self.project.parent if name.startswith("Crossing/") else base) / name
                     original = path.read_text()
-                    token = "RidgeCapacity." + field
+                    token = spec["symbol"]
                     changed = re.sub(re.escape(token) + r"\b", str(spec['bound']), original)
                     self.assertNotEqual(original, changed)
                     try:
@@ -1030,6 +1111,45 @@ class ServerProcess {{
             projections.check(self.project)
         path.write_bytes(data)
         self.assertEqual((before, "unchanged"), projections.check(self.project))
+
+    def test_paid_and_reserved_seat_limits(self):
+        # The installed maximum for two players cannot prove a three-seat
+        # reader. Check each balance independently, and a harmless rename.
+        control, _ = projections.check(self.project)
+        for file, token, wrong in (
+                ("Core/RidgeCapacity.cs", "Reserved)-Field-Paid-Housed",
+                 ("Reserved)-Field-Housed", "Reserved)-Field-Paid-Housed-1")),
+                ("Core/RidgeCapacity.cs", "combined-siteLimit",
+                 ("combined", "combined-profile.Sites", "combined-siteLimit-1")),
+                ("Core/RidgeCapacity.cs", "(long)combined-Complete-Foundations-Reserved",
+                 ("(long)combined-Complete-Foundations", "(long)combined-Complete-Foundations-Reserved-1")),
+                ("Core/RidgeCapacity.cs", "Complete+Foundations+Reserved<=limit",
+                 ("Complete+Foundations<=limit", "Complete+Foundations+Reserved<limit")),
+                ("Core/ActorState.cs", "RidgeCapacity.MobilePerSeat(game.SeatCount,game.Scale.Profile,0)",
+                 ("game.Scale.Profile.Mobile", "RidgeCapacity.MobilePerSeat(game.SeatCount,game.Scale.Profile,0)-1")),
+                ("Link/DuelLink.cs", "RidgeCapacity.MobilePerSeat(seats,scale.Profile,0);",
+                 ("scale.Profile.Mobile;", "RidgeCapacity.MobilePerSeat(seats,scale.Profile,0)-1;")),
+                ("Link/DuelLink.cs", "RidgeCapacity.CombinedPerSeat(seats,scale.Profile);",
+                 ("scale.Profile.Contacts;", "RidgeCapacity.CombinedPerSeat(seats,scale.Profile)-1;"))):
+            path = self.project / "Assets" / file
+            original = path.read_text()
+            self.assertEqual(original.count(token), 1)
+            for replacement in wrong:
+                with self.subTest(reader=file, mutation=replacement):
+                    try:
+                        path.write_text(original.replace(token, replacement))
+                        with self.assertRaisesRegex(ValueError, Path(file).stem):
+                            projections.check(self.project)
+                    finally:
+                        path.write_text(original)
+        path = self.project / "Assets/Core/ActorState.cs"
+        original = path.read_text()
+        try:
+            path.write_text(original.replace("mobile", "crewRoom"))
+            projections.check(self.project)
+        finally:
+            path.write_text(original)
+        self.assertEqual(control, projections.check(self.project)[0])
 
     def test_width_changes_fail_even_if_both_ends_agree(self):
         # Both directions may compile and round-trip small matches while 500

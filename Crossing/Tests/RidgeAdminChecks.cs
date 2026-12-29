@@ -119,11 +119,14 @@ namespace Crossing
                     local.TrySave("Trial", boot, out int second, out error) && second == 3 &&
                     local.TrySetDefault(read, out error), $"Named rules save failed ({error})");
                 var reopened = new RidgePresets(path);
+                static bool SameCrossings(RidgeMap a,RidgeMap b) =>
+                    a.PublicCount==b.PublicCount && a.Spans.ToArray().SequenceEqual(b.Spans.ToArray()) &&
+                    a.TidalSpans.ToArray().SequenceEqual(b.TidalSpans.ToArray());
                 var large=RidgeMap.Generate(0,false,4);
                 var small=RidgeMap.Generate(615,true,3).WithCapacity(4);
                 Require((large.Width,large.Height)==RidgeMap.SurveyDimensions(false) &&
                     (small.Width,small.Height)==RidgeMap.SurveyDimensions(true) &&
-                    large.Width>small.Width && !large.UpstreamDeck.Equals(small.UpstreamDeck) && large.Code!=small.Code &&
+                    large.Width>small.Width && !SameCrossings(large,small) && large.Code!=small.Code &&
                     local.TrySaveBoard("Large",large,custom,out int l,out _) && l==1 &&
                     local.TrySaveBoard("Small",small,null,out int s,out _) && s==2 &&
                     reopened.TryOpenBoard(1,boot,out int total,out var same,out _) && total==2 &&
@@ -133,8 +136,8 @@ namespace Crossing
                     nextBoard.Title=="Small" && nextBoard.Slot==2 && !nextBoard.HasDeposits &&
                     nextBoard.Setup.CoastAlloy==boot.CoastAlloy && nextBoard.Setup.CoverCount==small.CoverCount &&
                     same.Map.Blueprint()==large.Blueprint() && nextBoard.Map.Blueprint()==small.Blueprint() &&
-                    same.Map.UpstreamDeck.Equals(large.UpstreamDeck) && same.Map.Code==large.Code &&
-                    nextBoard.Map.UpstreamDeck.Equals(small.UpstreamDeck) && nextBoard.Map.Code==small.Code &&
+                    SameCrossings(same.Map,large) && same.Map.Code==large.Code &&
+                    SameCrossings(nextBoard.Map,small) && nextBoard.Map.Code==small.Code &&
                     !other.TryOpenBoard(1,boot,out _,out _,out _),"Named board identity, settings or profile isolation");
                 var content=large.Blueprint().Split(',');
                 string previousBoard = (RidgeMap.Version-1) + "," + string.Join(",", content.Skip(1));
@@ -148,29 +151,37 @@ namespace Crossing
                     !RidgeMap.TryBlueprint(extra,out _) && !RidgeMap.TryBlueprint(changed,out _),
                     "Retired board version, shifted fields or changed survey identity accepted");
                 var approvals=new System.Collections.Generic.HashSet<int>();
-                for(int count=RidgeMap.Banks;count<=RidgeMap.MaxStarts;count++)
+                for(int count=RidgeCapacity.PairedSeats;count<=RidgeMap.MaxHomelands;count++)
                 {
-                    var rated=large.WithCapacity(count);
-                    Require(RidgeMap.TryBlueprint(rated.Blueprint(),out var checkedBoard) && checkedBoard.Capacity==count &&
-                        checkedBoard.SurveyStamp==rated.SurveyStamp &&
-                        checkedBoard.Slots(0)+checkedBoard.Slots(1)==count && approvals.Add(checkedBoard.Agreement(RidgeConfig.Standard)),
-                        "capacity agreement");
-                    for(int bank=0;bank<RidgeMap.Banks;bank++)
+                    RidgeMap rated;
+                    try { rated=large.WithCapacity(count); }
+                    catch(ArgumentException ex) when (count>large.Capacity && RidgeMap.IsUnavailable(ex))
                     {
-                        var possible=new System.Collections.Generic.HashSet<int>();
-                        for(int r=0;r<2*RidgeMap.StartsPerBank;r++)
-                        {
-                            var slots=Enumerable.Range(0,checkedBoard.Slots(bank)).Select(slot => checkedBoard.StartBasin(bank,slot,r)).ToArray();
-                            Require(slots.Distinct().Count()==slots.Length && slots.All(i=>i>=0&&i<RidgeMap.StartsPerBank),"duplicate or missing basin");
-                            possible.Add(slots[0]);
-                        }
-                        Require(possible.Count==RidgeMap.StartsPerBank,"private start inference");
+                        // A request can exceed the viable land on this survey.
+                        Console.WriteLine($"Unavailable on {large.Code}: {count} independent homelands");
+                        continue;
                     }
-                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,checkedBoard,RidgeMap.PairedDrawCount-1);
+                    Require(RidgeMap.TryBlueprint(rated.Blueprint(),out var checkedBoard) && checkedBoard.Capacity==count &&
+                        checkedBoard.SurveyStamp==rated.SurveyStamp && !checkedBoard.AutomaticDistricts &&
+                        checkedBoard.Homelands.SequenceEqual(rated.Homelands) &&
+                        checkedBoard.Homelands.ToArray().Distinct().Count()==count &&
+                        approvals.Add(checkedBoard.Agreement(RidgeConfig.Standard)), "capacity agreement");
+                    var pairs=new System.Collections.Generic.HashSet<(int,int)>();
+                    for(int draw=0;draw<checkedBoard.PairedDrawCount;draw++)
+                    {
+                        var pair=checkedBoard.PairedHomes(draw);
+                        Require(pair.First!=pair.Second && checkedBoard.AcceptsHome(pair.First) &&
+                            checkedBoard.AcceptsHome(pair.Second) && pairs.Add(pair),"invalid or duplicate private draw");
+                    }
+                    Require(pairs.Count==count*(count-1),"missing ordered homeland pair");
+                    try { checkedBoard.PairedHomes(pairs.Count); throw new Exception("Unissued draw accepted"); }
+                    catch(ArgumentOutOfRangeException ex) when (ex.ParamName=="draw") { }
+                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,checkedBoard,pairs.Count-1);
                     for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                     {
                         var start=game.View(seat);
                         Require(start.Units.Count(u=>u.Kind==Hull.Base && u.Seat==seat)==1 &&
+                            checkedBoard.AcceptsHome(start.HomePad) && start.HomeFor(seat)==start.HomePad &&
                             start.Units.All(u=>u.Seat==seat) && start.HomeFor(1-start.Seat)<0,"vacant starts or hidden deployment");
                     }
                 }
@@ -181,8 +192,8 @@ namespace Crossing
                     invalid[n]=n==1?"1":"99999";
                     Require(!RidgeMap.TryBlueprint(string.Join(",",invalid),out _),"invalid board accepted");
                 }
-                Require(!RidgeMap.TryBlueprint($"{RidgeMap.Version},{RidgeMap.MaxStarts+1},"+string.Join(",",content.Skip(2)),out _) && !RidgeMap.TryBlueprint(large.Blueprint()+",0",out _) &&
-                    !RidgeMap.TryBlueprint($"{RidgeMap.Version},{RidgeMap.Banks}",out _) &&
+                Require(!RidgeMap.TryBlueprint($"{RidgeMap.Version},{RidgeMap.MaxHomelands+1},"+string.Join(",",content.Skip(2)),out _) && !RidgeMap.TryBlueprint(large.Blueprint()+",0",out _) &&
+                    !RidgeMap.TryBlueprint($"{RidgeMap.Version},{RidgeCapacity.PairedSeats}",out _) &&
                     !large.Resite(RidgeMap.MaxStation+RidgeMap.StationStep,RidgeMap.Breaks,false,out _) &&
                     !large.Resite(0,RidgeMap.Breaks+1,false,out _),"unbounded station or invalid geometry");
                 File.AppendAllText(Path.Combine(path,"Boards","00000002.txt"),"bad");
@@ -220,7 +231,7 @@ namespace Crossing
             var field = RidgeConfig.Setting(index);
             Require(index == 183 && field.Group == "Crossings" && field.Live && field.Min == 1 &&
                 field.Max == RidgeCapacity.Outer && field.Step == 1 && RidgeConfig.Standard.OuterLimit == field.Max,
-                "Outer bridge limit must span the available non-central crossings");
+                "Field construction limit must span the supported order range");
             var lower = new Directive(Maneuver.Tune, index, 1, 0);
             var map = RidgeMap.Generate(68231);
             Duel Start(bool local)
@@ -268,15 +279,25 @@ namespace Crossing
             var guest = d.View(1);
             // Inland extensions split the four expansion budgets. Check the
             // totals independently while the separate coastal sites are live.
-            int[] expected = { 700, 600, 80, 500, 400, 60, 1200, 340, 1400, 480, 0, 0, 0, 0 };
+            int[] expected = { 700, 600, 80, 500, 400, 60, 1200, 340, 1400, 480 };
             var assigned = new int[expected.Length];
+            // Additional homelands have independent grants. Private yield can
+            // move a partial load between equivalent deposits, so compare totals.
+            var homes = guest.Layout.Homelands.ToArray().Select(RidgeLayout.HomeNode).ToHashSet();
+            foreach (int home in homes)
+            {
+                int basis = RidgeLayout.HomeNode(RidgeLayout.HomelandPad(guest.Layout.DepositClass(home).Seat));
+                if (home != basis) expected[basis] += setup.Deposit(basis);
+            }
             Require(guest.Remaining.Length == guest.Layout.SiteTotal, "Incomplete deposit report");
             for (int i = 0; i < guest.Remaining.Length; i++)
             {
                 int amount = guest.Remaining[i];
                 Require(amount >= 0, $"Fog-off site {i} missing from deposit report");
                 if (guest.Layout.CoastNode(i)) continue;
-                int slot = i < expected.Length ? i : 6 + (i - expected.Length) % 4;
+                int slot = homes.Contains(i)
+                    ? RidgeLayout.HomeNode(RidgeLayout.HomelandPad(guest.Layout.DepositClass(i).Seat))
+                    : i < expected.Length ? i : RidgeLayout.Mine(0) + (i - guest.Layout.FoundingSites) % 4;
                 assigned[slot] += amount;
             }
             Require(assigned.SequenceEqual(expected) &&
@@ -321,9 +342,9 @@ namespace Crossing
             Console.WriteLine("PASS Ridge deposit budgets, paused AI, paid queue, new rates and custom capacity");
         }
 
-        private static Duel AdminEconomy(RidgeConfig config)
+        private static Duel AdminEconomy(RidgeConfig config, RidgeMap? survey=null)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo:true);
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo:true,survey:survey);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Timer fixture readiness");
             Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission);
             return d;
@@ -390,8 +411,11 @@ namespace Crossing
         {
             // Both crews arrive together. Their two 60-alloy loads exceed
             // the remaining 100. Only extraction consumes the stock in the seam.
-            var d = AdminEconomy(CapacityRules(("startAlloy",0),("west.home",100),("gatherTicks",15),
-                ("alloyLoad",60),("startingWorkers",2)));
+            // One home per grant class prevents private yield exchange with
+            // another opening. Either actual assignment starts at exactly 100.
+            var d = AdminEconomy(CapacityRules(("startAlloy",0),("west.home",100),("east.home",100),
+                ("gatherTicks",15),("alloyLoad",60),("startingWorkers",2)),
+                RidgeMap.Reference.WithCapacity(RidgeCapacity.PairedSeats));
             int node=RidgeLayout.HomeNode(d.View(0).HomePad);
             foreach (var u in d.View(0).Units.Where(c => c.Kind == Hull.Worker))
                 Order(d, 0, Maneuver.Gather, u.Id, node);
@@ -418,18 +442,19 @@ namespace Crossing
 
         private static void RidgeSightAndFire()
         {
-            // The obsolete fixed pads can lie outside the crossing district.
             // March both opening Guards from real settlements onto the surveyed
             // deck. Hold the sky fixed so only the Admin edits change sight.
-            var d = OpenUpstream(Preset((11, 50), (GridField("weatherTicks"), 0)), solo: true);
+            var d = OpenCrossingSettlement(Preset((11, 50), (GridField("weatherTicks"), 0)), solo: true);
             int west = Own(d, 0, Hull.Patrol).Id, east = Own(d, 1, Hull.Patrol).Id;
             var layout = d.View(0).Layout;
-            const int span = RidgeMap.Upstream;
-            // A 12 m separation lies beyond short sight and normal range,
-            // inside full sight and extended range. Keep the volleys symmetric.
+            // Space the Guards along the actual deck axis, including on a
+            // sloping diagonal. Keep the same 12 m engagement envelope.
+            int span = Enumerable.Range(0, layout.PublicCount).Where(layout.Open)
+                .OrderByDescending(i => layout.Spans[i].Length).First();
             (int X, int Y) Station(int offset)
             {
-                int x = layout.SpanX(span) + offset;
+                var deck = layout.Spans[span];
+                int x = layout.SpanX(span) + (int)Math.Round(offset * deck.Cos);
                 int y = (int)Math.Round(layout.SpanYAt(span, x));
                 Require(layout.Open(span) && layout.TidalSupport(x, y, out int height) &&
                     height == layout.SpanDeckHeight(span, x) && height > RidgeCoast.Water &&
@@ -461,7 +486,7 @@ namespace Crossing
             Require(survey.Units.Any(c => c.Seat == 1 && c.Kind == Hull.Base) &&
                 d.View(1).Remaining.All(n => n >= 0) && survey.Observed(rival) &&
                 survey.SurveyTick(rival) == d.Tick && survey.Remaining[rival] > 0,
-                "Fog override failed to reveal both banks");
+                "Fog override failed to reveal both settlements");
             Adjust(d, 10, 1);
             Order(d, 0, Maneuver.Step, 0);
             d.Step();
@@ -523,30 +548,45 @@ namespace Crossing
             Console.WriteLine("PASS Ridge sight, fog, retained events, targeted range, HP and live cooldowns");
         }
 
-        // Use the real starting positions on this compact survey. Neither
-        // command post may claim a forward site inside the opposing basin.
-        private static Duel OpenUpstream(RidgeConfig cfg, bool solo)
+        // Start from the ordinary first ordered pair on this compact survey.
+        private static Duel OpenCrossingSettlement(RidgeConfig cfg, bool solo)
         {
             var map = RidgeMap.Generate(615, true, cfg.CoverCount);
-            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo, map, deployments: 7);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Upstream deployment");
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo, map, deployments: 0);
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Crossing deployment");
             return d;
         }
 
-        // Survey 615 has a reachable shelf 34.5 m east and 12 m north of
-        // the landing. Keep the same target as sight and weapon settings vary.
-        private static (int X, int Y) UpstreamDepot(Duel d, int worker)
+        // A paid foundation must be reachable by the builder, and the
+        // opposing Heavy must have a real approach and an unobstructed shot.
+        private static ((int X,int Y) Lot,(int X,int Y) Approach,(int X,int Y) Gun) CrossingDepot(Duel d, int worker)
         {
             var view = d.View(1);
+            var crew = Actor(d, 1, worker);
             var map = view.Layout;
-            var entry = map.Approach(RidgeMap.Upstream, 1);
-            var lot = new RidgeSite(0, 1, Hull.Depot, entry.X + 34500, entry.Y - 12000);
-            int gun = lot.X - view.Config.Sight(Hull.Heavy);
-            Require(map.MainlandAccess(1, lot.X, lot.Y) &&
-                RidgeSiting.Probe(view, worker, Hull.Depot, lot.X, lot.Y).Length == 0 &&
-                !RidgeSiting.InUse(view, lot, worker) && RidgeConvoy.Fits(map, Hull.Heavy, gun, lot.Y) &&
-                map.FireLine(gun, lot.Y, lot.X, lot.Y), $"Inaccessible upstream depot on {map.Code}");
-            return (lot.X, lot.Y);
+            var attacking = d.View(0).Layout;
+            foreach (int span in Enumerable.Range(0, map.PublicCount).Where(map.Open))
+            foreach (int end in new[] { 1, 0 })
+            {
+                var entry = map.Approach(span, end);
+                var approach = attacking.Approach(span, 1-end);
+                if (!RidgeConvoy.Fits(attacking, Hull.Heavy, approach.X, approach.Y)) continue;
+                int outward = end == 1 ? 1 : -1;
+                foreach (int along in new[] { 34500, 42000, 27000, 51000 })
+                foreach (int lateral in new[] { -12000, 12000, -20000, 20000, 0 })
+                {
+                    var lot = RidgeSiting.Site(map, 0, view.Seat, Hull.Depot, entry.X + outward * along, entry.Y + lateral);
+                    int gun = lot.X - outward * view.Config.Sight(Hull.Heavy);
+                    if (RidgeSiting.Probe(view, worker, Hull.Depot, lot.X, lot.Y).Length != 0 ||
+                        RidgeSiting.InUse(view, lot, worker) || !RidgeConvoy.Fits(attacking, Hull.Heavy, gun, lot.Y) ||
+                        !attacking.FireLine(gun, lot.Y, lot.X, lot.Y) ||
+                        Duel.FieldRoute(approach.X, approach.Y, gun, lot.Y, attacking, Hull.Heavy) == null ||
+                        !RidgeSiting.WorkFaces(map, lot).Any(p => Duel.FieldRoute(crew.X, crew.Y, p.X, p.Y, map, Hull.Worker) != null))
+                        continue;
+                    return ((lot.X, lot.Y), approach, (gun, lot.Y));
+                }
+            }
+            throw new InvalidOperationException($"No accessible crossing depot on {map.Code}");
         }
 
         // Measure the issued path. A point survey can miss whole bends of
@@ -568,9 +608,9 @@ namespace Crossing
             // approach so a passing shot or a second target cannot satisfy the check.
             var cfg = CapacityRules(("startAlloy", 300), ("startRare", 40), ("sightPercent", 50),
                 ("heavyYard", 0), ("progression", 0), ("weatherTicks", 0));
-            var d = OpenUpstream(cfg, solo: true);
+            var d = OpenCrossingSettlement(cfg, solo: true);
             var builder = Own(d, 1, Hull.Worker);
-            var lot = UpstreamDepot(d, builder.Id);
+            var (lot, approach, gun) = CrossingDepot(d, builder.Id);
             Order(d, 1, Maneuver.PlaceDepot, builder.Id, lot.X, lot.Y);
             var claim = Actor(d, 1, builder.Id);
             Until(d, OrderedTravelTicks(d, 1, builder.Id, (claim.TargetX, claim.TargetY)) + 1000,
@@ -584,15 +624,13 @@ namespace Crossing
             March(d, 1, builder.Id, (builder.X, builder.Y));
 
             int hq = Own(d, 0, Hull.Base).Id;
-            var approach = d.View(0).Layout.Approach(RidgeMap.Upstream, 0);
             Scenario.Order(d, 0, new Directive(Maneuver.Rally, hq, approach.X, approach.Y, flags: OrderFlags.Exact));
             Order(d, 0, Maneuver.Train, hq, (int)Hull.Heavy);
             Advance(d, cfg.Duration(Hull.Heavy));
             int heavy = Own(d, 0, Hull.Heavy).Id;
             Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Hold);
             Until(d, OrderedTravelTicks(d, 0, heavy, approach) + 1000, () => At(Actor(d, 0, heavy), approach),
-                "No heavy on northern approach");
-            var gun = (lot.X - cfg.Sight(Hull.Heavy), lot.Y);
+                "No heavy on the selected approach");
             March(d, 0, heavy, gun);
             Until(d, OrderedTravelTicks(d, 0, heavy, gun) + 1000, () => At(Actor(d, 0, heavy), gun),
                 "Heavy failed to reach the exposed depot");

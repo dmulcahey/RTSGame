@@ -70,7 +70,7 @@ namespace Crossing
                 (GridField("doctrine.requiredRare"), 0), (GridField("deployTicks"), 0),
                 (GridField("Clinic.ticks"), 30), (GridField("Hall.ticks"), 30),
                 (GridField("Cradle.ticks"), 30), (GridField("Ward.ticks"), 30), (GridField("Bailiff.ticks"), 30));
-            // As in ReachOrders, both banks here offer an independent
+            // As in ReachOrders, both seats here offer an independent
             // plant through the automatic placement command.
             var district = RidgeMap.Generate(119, true);
             foreach (int seat in new[] { 0, 1 })
@@ -113,7 +113,7 @@ namespace Crossing
                 p = CivicGround(field, 22000, 18000, (Hull.Hall, 0, 0), (Hull.Depot, 0, 0));
                 CivicBailiff(Start(), seat, p.X, p.Y);
                 CivicHallExit(Start(), seat, p.X, p.Y);
-                Console.WriteLine($"PASS Custodians bank {seat} — sites, household supply, charters, shifts, triage, recovery and transfer");
+                Console.WriteLine($"PASS Custodians seat {seat} — sites, household supply, charters, shifts, triage, recovery and transfer");
             }
         }
 
@@ -126,11 +126,9 @@ namespace Crossing
             params (Hull Kind, int DX, int DY)[] sites)
         {
             var m = v.Layout;
-            for (int y = m.ShelfTop + 34000; y < m.Bottom - 33000; y += 4000)
-            for (int radius = 54000; radius < m.Margin - 44000; radius += 4000)
+            foreach (var (x, y) in m.MainlandSites(v.HomePad))
             {
-                int x = RidgeLayout.OriginX + (v.BankOf(v.Seat) == 0 ? -radius : radius);
-                var work = new RidgeSite(-999, v.Seat, Hull.Worker, x, y, halfX, halfY);
+                var work = new RidgeSite(-999, v.Seat, Hull.Worker, x, y, halfX, halfY, scale:m.Scale);
                 if (!m.SiteObstaclesClear(work) ||
                     !m.GroundBox(x, y, halfX, halfY, m.TurnGrade(Hull.Worker))) continue;
                 if (sites.All(p => RidgeStats.Mobile(p.Kind)

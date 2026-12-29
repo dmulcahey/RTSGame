@@ -49,10 +49,10 @@ namespace Crossing
             // The same closure warning which rules out a new march must
             // not route a cutter across a failing deck. Allow stepping off.
             var layout=view.Layout;
-            int open=layout.OpenMask;
+            var open=layout.OpenMask;
             var passages=view.Passages;
             for (int i=0;i<passages.Length;i++)
-                if (passages[i].Warning>0 && !layout.OnFailedSection(i,worker.X,worker.Y)) open &= ~(1<<i);
+                if (passages[i].Warning>0 && !layout.OnFailedSection(i,worker.X,worker.Y)) open=open.Without(i);
             return layout.WithPassages(open);
         }
     }

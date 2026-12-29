@@ -64,6 +64,10 @@ class Multiplayer(unittest.TestCase):
                 'Side side = (Side)actor.Seat;',
                 'second = RidgeSeats.OtherFaction(first);',
                 'return actor.Seat == view.Seat ? view.Own : OtherFaction(view.Own);'),
+            'retired participant bank lookup': (
+                'lane[BankOf(seat)] = axis[1];',
+                'map.SurveyPoint(report.BankOf(actor.Seat), x, y);',
+                'var side = roster.BankOf /* fallback */ (0);'),
             'bank inferred': (
                 'int bank = actor.Seat;',
                 'var p = board.SurveyPoint(view.Seat, x, 0);',
@@ -107,8 +111,13 @@ class Multiplayer(unittest.TestCase):
                     var phase = (unit.Id & 1) == 0 ? 1 : -1;
                     var direction = bank == 0 ? 1 : -1;
                     var oppositeBank = 1 - bank;
-                    lane[BankOf(seat)] = axis[1];
-                    map.SurveyPoint(report.BankOf(actor.Seat), x, y);
+                    lane[bank] = axis[1];
+                    map.SurveyPoint(road.Bank, x, y);
+                    if (view.Player(actor.Seat)) {
+                        int pad = view.HomeFor(actor.Seat);
+                        if (map.AcceptsHome(pad)) Visit(map.Pad(pad));
+                    }
+                    var allowed = roster.Contains(seat) && game.Hostile(view.Seat, seat);
                     dimensions[seat, 1] = reports[tick & 1].Tick;
                     foreach (var rival in enemies) Target(rival);
                     for (int seat = 0; seat < SeatCount; ++seat) {

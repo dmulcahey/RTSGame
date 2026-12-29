@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -122,7 +123,7 @@ namespace Crossing
             int normal=Config.Sight(Hull.Depot), linked=normal*(100+Config.NetworkPercent)/100;
             foreach(var (x,y) in FieldStations(home.X,home.Y,2*normal,6*normal))
             {
-                var site=RidgeSiting.Site(layout,0,seat,Hull.Depot,x,y,bank:BankOf(seat));
+                var site=RidgeSiting.Site(layout,0,seat,Hull.Depot,x,y);
                 if(!CurrentPassages.Fits(site) || RidgeSiting.Probe(v,builder,Hull.Depot,x,y)!="" ||
                     SiteVisible(1-seat,site,default) ||
                     units.Exists(u=>u.Health>0 && OnFootprint(layout,site,sides[u.Seat],u.Kind,u.MapX,u.MapY,u.Heading,u.FaceX,u.FaceY))) continue;
@@ -144,7 +145,51 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        private static void FieldProjectChecks()
+        // Freeze this public byte independently of the enum declaration.
+        // Exercise the exact client decisions without a graphics device.
+        private static void DepotDisplay(DepotState state,byte expected)
+        {
+            Require((byte)state==expected && DuelDesk.DepotCaption(state)==
+                new[]{""," · Linking"," · Link held"," · Linked"," · Offline"}[expected] &&
+                RidgeIndustry.DepotFittings(state)==(expected!=0,expected is 1 or 2,expected==1,expected==3),
+                $"Depot label or fitting at {expected}");
+            for(byte previous=0;previous<=4;previous++)
+                foreach(bool online in new[]{true,false})
+                    Require(RidgeEffects.DepotCue((DepotState)previous,state,online)==
+                        (expected!=0 && previous!=expected,online && expected is not (2 or 4),expected!=0,expected==1),
+                        $"Depot cue {previous} to {expected} online {online}");
+        }
+
+        private static void DepotPacket(DuelView view,byte[] packet,int site,byte expected,bool adverse)
+        {
+            var contact=view.Units.Single(c=>c.Id==site);
+            using var row=new MemoryStream();
+            using var writer=new BinaryWriter(row);
+            DuelWire.WriteContact(writer,view,contact);
+            int at=packet.AsSpan().IndexOf(row.ToArray());
+            // ID, seat, XY, health, maximum, firing, pad, build ticks,
+            // plus one kind byte and the owner's two target coordinates.
+            int offset=at+sizeof(byte)+sizeof(int)*(contact.Seat==view.Seat ? 11 : 9);
+            Require(at>=0 && packet[offset]==expected,"Depot byte moved or was renumbered");
+            if(!adverse) return;
+            foreach(byte invalid in new byte[]{5,byte.MaxValue})
+            {
+                var incoming=(byte[])packet.Clone();
+                incoming[offset]=invalid;
+                RejectSeat(()=>DecodeSeat(incoming),$"depot state {invalid} in a received seat");
+                var outgoing=contact.Fork();
+                outgoing.FieldStage=(DepotState)invalid;
+                RejectSeat(()=>DuelWire.WriteContact(writer,view,outgoing),$"depot state {invalid} in a sent seat");
+            }
+            var foundation=contact.Fork();
+            foundation.BuildTicks=1;
+            RejectSeat(()=>DuelWire.WriteContact(writer,view,foundation),"unfinished depot showing a link");
+            var worker=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Worker).Fork();
+            worker.FieldStage=DepotState.Linked;
+            RejectSeat(()=>DuelWire.WriteContact(writer,view,worker),"link on a worker");
+        }
+
+        internal static void FieldProjectChecks()
         {
             var cfg=Preset((GridField("fog"),1),(GridField("startAlloy"),2000),
                 (GridField("startRare"),500),(GridField("worksSeat"),30),(GridField("doctrine.ticks"),30),
@@ -247,21 +292,44 @@ namespace Crossing
                 d.Step();
                 Require(!V().NetworkReady && !Study(6),"Single depot started network");
                 partner=Depot(d);
-                void Stage(int expected)
+                var journal=d.Recording ?? throw new InvalidOperationException("Missing project recording");
+                var phases=new List<(int Tick,int Applied,int Id,byte Phase,int Left,byte[] Digest)>();
+                void CheckViews(DuelView owner,DuelView rival,int id,byte expected,int left)
                 {
-                    var snapshot=ShelterPacket(d,seat);
+                    var primary=owner.Units.Single(c=>c.Id==id);
+                    var visible=rival.Units.Single(c=>c.Id==id);
+                    DepotDisplay(primary.FieldStage,expected);
+                    DepotDisplay(visible.FieldStage,expected);
+                    Require(primary.Lab.Left==left && owner.ResearchTicks==left &&
+                        (expected is 1 or 2 ? primary.Lab.Id==RidgeAdvance.Network && left>0 &&
+                            primary.Lab.Paid==200 && primary.Lab.PaidRare==20 : primary.Lab.Id==0 && left==0),
+                        "Owner lost the exact private link ticket");
+                    Require(rival.Research==0 && rival.ResearchTicks==0 && rival.StudyPaidAlloy==0 &&
+                        rival.StudyPaidRare==0 && !rival.NetworkBuilt && visible.Lab.Equals(default(RidgeStudy)) &&
+                        visible.PaidAlloy==0 && visible.PaidRare==0 && visible.WorkTicks==0,
+                        "Observed depot exposed private terms");
+                }
+                void Stage(byte expected)
+                {
+                    var live=V();
+                    var packet=SeatPacket(live,out var snapshot);
                     var depots=snapshot.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Depot).ToArray();
-                    Require(depots.Length>0 && depots.All(c=>c.FieldStage==expected),
+                    Require(depots.Length>0 && depots.All(c=>(byte)c.FieldStage==expected),
                         $"Network stage {expected} mismatch at seat {seat}, tick {d.Tick}");
                     var site=depots.FirstOrDefault(c=>c.Id==lab)??depots[0];
+                    DepotPacket(live,packet,site.Id,expected,expected==2);
                     var observer=Actor(d,1-seat,witness);
                     d.SetObserverFixture(witness,d.FieldFrontage(site.Id));
-                    var other=ShelterPacket(d,1-seat);
-                    var visible=other.Units.Single(c=>c.Id==site.Id);
-                    Require(visible.FieldStage==expected && other.Research==0 && other.ResearchTicks==0 &&
-                        other.StudyPaidAlloy==0 && other.StudyPaidRare==0 && !other.NetworkBuilt &&
-                        visible.PaidAlloy==0 && visible.PaidRare==0 && visible.WorkTicks==0,
-                        "Observed works lacked a public phase or exposed private terms");
+                    var observed=d.View(1-seat);
+                    var report=SeatPacket(observed,out var other);
+                    DepotPacket(observed,report,site.Id,expected,expected==2);
+                    CheckViews(snapshot,other,site.Id,expected,live.ResearchTicks);
+                    var state=d.SaveState();
+                    var restored=Duel.RestoreState(state,d.Scale);
+                    Require(restored.SaveState().SequenceEqual(state),"Depot save changed on restore");
+                    CheckViews(restored.View(seat),restored.View(1-seat),site.Id,expected,live.ResearchTicks);
+                    phases.Add((d.Tick,journal.InputCount,site.Id,expected,live.ResearchTicks,
+                        MatchRecording.Fingerprint(state)));
                     d.SetObserverFixture(witness,(observer.X,observer.Y));
                     Require(!ShelterPacket(d,1-seat).Units.Any(c=>c.Id==site.Id),
                         $"Report followed a depot outside sight at seat {seat}, stage {expected}, tick {d.Tick}");
@@ -329,6 +397,17 @@ namespace Crossing
                 Require(V().NetworkActive && !Study(6) && V().Stock==offline.Stock && V().Rare==offline.Rare,
                     "Recovery charged a second fee");
                 Stage(3);
+                // Replay once from the opening. Same-tick fixture cuts matter
+                // when loss, cancellation and an order share a tick.
+                var match=RecordedMatch.Read(journal.Capture().Encode(),d.Scale);
+                var cursor=match.Open(match.StartTick,0);
+                foreach(var phase in phases)
+                {
+                    cursor.Advance(phase.Tick,phase.Applied);
+                    Require(MatchRecording.Fingerprint(cursor.VerifiedGame).SequenceEqual(phase.Digest),
+                        $"Depot replay changed at {phase.Tick}/{phase.Applied}");
+                    CheckViews(cursor.Observe(seat),cursor.Observe(1-seat),phase.Id,phase.Phase,phase.Left);
+                }
             }
             Console.WriteLine("PASS both field fits, quoted cancellation, physical sight and gathering, " +
                 "network losses, suspension, reactivation and faction service");

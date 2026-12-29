@@ -582,7 +582,7 @@ namespace Crossing
             // Never select a basin by observing what the AI ordered there.
             bool WatchFront(DuelView v,Contact home)
             {
-                var hq=new RidgeSite(home,bank:v.BankOf(home.Seat));
+                var hq=new RidgeSite(home);
                 var extent=v.Layout.Scale.Site(Hull.Tower);
                 var crew=v.Units.First(c=>c.Seat==v.Seat && c.Kind==Hull.Worker);
                 var frontage=hq.WorkFrontage(v.Layout).ToArray();
@@ -612,18 +612,19 @@ namespace Crossing
                 foreach(var survey in new Func<RidgeMap>[]{()=>RidgeMap.Reference,()=>RidgeMap.Generate(615,false)})
                 {
                     var chart=survey();
-                    for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
+                    var tested=new System.Collections.Generic.HashSet<int>();
+                    for(int starts=0;starts<chart.PairedDrawCount;starts++)
                     {
-                        int starts=seat==0 ? slot : slot*RidgeMap.StartsPerBank;
                         var trial=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,d.Config,survey:chart,deployments:starts);
                         Require(trial.Apply(0,Ready) && trial.Apply(1,Ready),"AI deployment");
                         var v=trial.View(seat);
+                        if(!tested.Add(v.HomePad)) continue;
                         var home=Own(trial,seat,Hull.Base);
                         if(!WatchFront(v,home)) continue;
-                        int sign=seat==0 ? 1 : -1;
                         // Keep the threatening patrol clear of construction and
                         // out of the opening garrison's immediate firing range.
                         foreach(int n in Enumerable.Range(24,24).Reverse())
+                        foreach(int sign in new[]{-1,1})
                         {
                             int x=home.X+sign*n*1000;
                             if(!RidgeConvoy.Fits(v.Layout,Hull.Patrol,x,home.Y)) continue;

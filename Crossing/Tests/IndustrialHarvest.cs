@@ -13,7 +13,9 @@ namespace Crossing
         internal void HarvestRemainder(int node,int raw)
         {
             using var edit = new Scenario.Edit(this);
-            mined[node]=layout.Deposit(Config,node,SeatCount)-raw;
+            int amount=InitialDeposit(layout,Config,node,SeatCount);
+            if((uint)raw>amount) throw new ArgumentOutOfRangeException(nameof(raw));
+            mined[node]=amount-raw;
             RefreshSeams();
         }
 
@@ -92,7 +94,7 @@ namespace Crossing
             // deposit but leaves no turn for a Sifter. Keep that refusal
             // separate from real paid handoffs on both banks.
             var shelf=RidgeMap.Generate(671);
-            MineWorker(shelf,cfg,CandidateSlot(0,Alternative(0)));
+            MineWorker(shelf.WithPrivateDeposits(),cfg);
             HarvestBank(shelf,cfg,0,CollectorRun.Sluice);
             HarvestBank(shelf,cfg,0,CollectorRun.BlockedSifter);
             // The western mine on 615 supports the rear bin, both paid
@@ -103,23 +105,37 @@ namespace Crossing
             HarvestBank(industrial,cfg,1,CollectorRun.Sifter);
         }
 
-        private static void MineWorker(RidgeMap map,RidgeConfig cfg,int draw)
+        private static void MineWorker(RidgeMap map,RidgeConfig cfg)
         {
-            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,deployments:draw,freePlacement:true);
+            var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,map,deployments:SupplyDraw(map),freePlacement:true);
             int worker=Own(d,0,Hull.Worker).Id,node=Mine(0);
+            // Stage the original worker at a real distant sight line. The
+            // ordered walk, survey, load and return use only the seat report.
+            var occupied=d.ResourceFixtureMap;
+            var mine=occupied.Site(node);
+            int near=d.View(0).SeamSurveyRange(node);
+            int range=near+(cfg.Sight(Hull.Worker)-near)/2;
+            Require(range>near,"Worker cannot distinguish a sighting from a close survey");
+            var post=(from face in Enumerable.Range(0,SlotCount)
+                      let goal=occupied.PickupAt(node,face)
+                      from p in new[]{(X:mine.X+range,Y:mine.Y),(X:mine.X-range,Y:mine.Y),
+                                     (X:mine.X,Y:mine.Y+range),(X:mine.X,Y:mine.Y-range)}
+                      where d.OpenForStage(worker,p.X,p.Y) && occupied.Visible(p.X,p.Y,mine.X,mine.Y) &&
+                          RidgeConvoy.Clear(occupied,Hull.Worker,p.X,p.Y,goal.X,goal.Y)
+                      select (face,p)).First();
+            d.StageReach(worker,post.p);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Mine worker readiness");
             var start=d.View(0);
             var packet=SeatPacket(start);
             Require(start.SurveyTick(node)<0 && start.Remaining[node]<0 && start.TryProspect(node,out _) &&
                 !d.Apply(0,new Directive(Maneuver.Gather,worker,node)) && SeatPacket(d.View(0)).SequenceEqual(packet),
                 $"An unmeasured deposit authorized extraction or changed the worker's orders on {map.Code}");
-            // A known location alone does not authorize a load. Walk the
-            // original worker into surveying range from the second basin.
             var origin=Actor(d,0,worker);
             int stock=start.Stock;
             var receiver=Own(d,0,Hull.Base);
-            Require(start.KnownSeam(node),"Expected a distant sighting from the second basin");
-            March(d,0,worker,map.PickupAt(node,SlotCount/2));
+            Require(start.KnownSeam(node) && start.Layout.TrySite(node,out var seen) && seen==mine,
+                "Expected the worker to identify the deposit without measuring it");
+            March(d,0,worker,start.Layout.PickupAt(node,post.face));
             Until(d,1800,()=>d.View(0).Observed(node),"No close observation on the walk to the mine");
             var report=d.View(0);
             Require(report.SurveyTick(node)==d.Tick && report.Remaining[node]>0 &&
@@ -127,7 +143,7 @@ namespace Crossing
             Order(d,0,Maneuver.Gather,worker,node);
             Until(d,1800,()=>d.HarvestSample(worker).WorkTicks>0,"Worker did not reach the mine");
             var c=Actor(d,0,worker);
-            Require(!At(c,(origin.X,origin.Y)) && At(c,map.PickupAt(node,d.HarvestSample(worker).Face)) &&
+            Require(!At(c,(origin.X,origin.Y)) && At(c,report.Layout.PickupAt(node,d.HarvestSample(worker).Face)) &&
                 c.WorkTicks==cfg.GatherTicks-1 && c.Cargo==0 && d.View(0).Stock==stock,"Mine work location or payment");
             Until(d,cfg.GatherTicks,()=>d.HarvestSample(worker).Cargo>0,"Worker could not extract ore");
             int load=Actor(d,0,worker).Cargo;
@@ -170,13 +186,15 @@ namespace Crossing
             var mover=Actor(d,0,rig);
             // Select by the obstacle itself, independently of Fits and
             // the collector's planner. A coast row has no guaranteed forest.
-            var map=v.Layout;
+            // Select the hidden obstacle from the occupied test fixture.
+            // Every refusal and the eventual discovery use the player's view.
+            var map=d.ResourceFixtureMap;
             int radius=map.Scale.Wall(mover.Kind);
             (int X,int Y) Door(int id,int face)
             {
                 var ore=map.Site(id);
                 var size=map.Scale.DryOre(ore.Type);
-                var box=new RidgeSite(id,0,Hull.Worker,ore.X,ore.Y,size.HalfX,size.HalfY,scale:map.Scale,bank:0);
+                var box=new RidgeSite(id,0,Hull.Worker,ore.X,ore.Y,size.HalfX,size.HalfY,scale:map.Scale);
                 return RidgeConvoy.Door(box,mover.Kind,face);
             }
             int node=-1;
@@ -217,12 +235,13 @@ namespace Crossing
             }
             // Root flares on this shore block every turning face. The owner
             // cannot learn that from a quote until a worker has seen the seam.
-            Require(!v.Observed(node) && v.Remaining[node]==-1,"Unexpected coastal sight");
+            Require(!v.Observed(node) && !v.KnownSeam(node) && !v.Layout.TrySite(node,out _) &&
+                v.Remaining[node]==-1,"Unexpected coastal sight");
             Denied(node,"Bring this deposit into sight.");
             d.StageReach(worker,sight);
             d.Step();
             v=d.View(0);
-            Require(v.Observed(node) && v.Remaining[node]>0,
+            Require(v.Observed(node) && v.Remaining[node]>0 && v.Layout.Site(node)==map.Site(node),
                 $"Worker did not expose wooded shore {node} from {sight}, remaining {v.Remaining[node]}");
             for(int i=0;i<RidgeSite.Faces;i++)
             {
@@ -269,26 +288,29 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,seat==0 ? side : far ? Side.Custodians : Side.FarShore,
                 side,cfg,false,map,freePlacement:true);
             int node=Mine(seat)+(far ? 1 : 0),raw=cfg.Load(far)+(far ? 2 : -1);
-            var ore=map.Site(node);
-            int sign=seat==0 ? -1 : 1;
+            var occupied=d.ResourceFixtureMap;
+            var ore=occupied.Site(node);
+            int sign=ore.X<Own(d,seat,Hull.Base).X ? -1 : 1;
             int worker=Own(d,seat,Hull.Worker).Id;
-            var berth=map.PickupAt(node,SlotCount/2);
+            var berth=occupied.PickupAt(node,SlotCount/2);
             Require(map.Active(cfg,node) && ore.Seat==seat && IsRare(ore.Type)==far &&
-                RidgeConvoy.Fits(d.View(seat).Layout,Hull.Worker,berth.X,berth.Y),
+                RidgeConvoy.Fits(occupied,Hull.Worker,berth.X,berth.Y),
                 $"{map.Code} deposit {node} has no open worker berth at {berth}");
             // The paired fields can be well outside each other's sight.
             // Survey both through the opening worker. The AI and each
             // later order must use the seat's real dated observations.
             int other=Mine(seat)+(far ? 0 : 1);
-            d.StageReach(worker,map.PickupAt(other,SlotCount/2));
+            d.StageReach(worker,occupied.PickupAt(other,SlotCount/2));
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady &&
                 d.View(seat).Observed(other),$"Collector readiness or survey of {other}");
             d.StageReach(worker,berth);
             d.Step();
             var sight=d.View(seat);
             Require(sight.Observed(node) && sight.Remaining[node]>0 &&
-                sight.SurveyTick(other)>=0 && sight.Remaining[other]>0,
-                $"Bank {seat} missing the live or retained survey for {node}/{other}");
+                sight.SurveyTick(other)>=0 && sight.Remaining[other]>0 &&
+                sight.Layout.Site(node)==ore && sight.Layout.Site(other)==occupied.Site(other),
+                $"Seat {seat} missing the live or retained survey for {node}/{other}");
+            map=sight.Layout;
             DuelView V()=>d.View(seat);
             Contact A(int id)=>Actor(d,seat,id);
             Contact Packet(int id)=>ShelterPacket(d,seat).Units.Single(c=>c.Id==id);
@@ -341,7 +363,7 @@ namespace Crossing
                 var seam=map.Site(id);
                 var size=map.Scale.DryOre(seam.Type);
                 return new RidgeSite(id,seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,
-                    scale:map.Scale,bank:sight.BankOf(seat));
+                    scale:map.Scale);
             }
             // Sifters load head-on. Check the four cardinal stands before
             // either depot can obstruct a turn or change a release point.
@@ -461,7 +483,7 @@ namespace Crossing
             var start=Packet(rig);
             var report=V();
             int unseen=Enumerable.Range(0,map.DrySites).First(i=>
-                map.CoastNode(i) && map.Site(i).Seat!=seat && map.Active(cfg,i));
+                map.CoastNode(i) && map.Active(cfg,i) && !report.KnownSeam(i));
             Require(!report.Observed(unseen) && report.Remaining[unseen]==-1 &&
                 !report.Observed(map.DrySites) && report.Remaining[map.DrySites]==-1,"Coastal stock disclosed");
             var claims=new RidgeHarvestFacts(report,node);

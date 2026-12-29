@@ -82,7 +82,7 @@ namespace Crossing
                 Check(row.Rare, RidgeStat.Rare, c => c.RareCost(role), false);
                 Check(row.Time, RidgeStat.Duration, c => c.Duration(role), false);
                 Check(row.Sight, RidgeStat.Sight, c => c.Sight(role), false);
-                Check(row.Cap, RidgeStat.BuildingLimit, c => c.BuildingLimit(role), false);
+                Check(row.Cap, RidgeStat.BuildingLimit, c => c.ConfiguredBuildingLimit(role), false);
             }
             for (int i = 0; i < bound.Length; ++i)
             {
@@ -344,10 +344,13 @@ namespace Crossing
                         c.Period(role) == Scale(Raw(RidgeStat.Period), 100, c.FireRatePercent) &&
                         c.Sight(role) == sight && c.Range(role) == range && c.Reach(role) == (c.Fog ? Math.Min(sight, range) : range),
                         $"Derived movement or combat for {role} in {c.Digest}");
+                    int cap=Raw(RidgeStat.BuildingLimit);
+                    int bound=bindings[role].Any(i=>fields[i].Stat==RidgeStat.BuildingLimit) ?
+                        Math.Min(c.SiteLimit,cap==0 ? c.SiteLimit : cap) : 0;
                     Require(c.Price(role) == Scale(Raw(RidgeStat.Alloy), c.CostPercent) &&
                         c.RareCost(role) == Scale(Raw(RidgeStat.Rare), c.CostPercent) &&
                         c.Duration(role) == Scale(Raw(RidgeStat.Duration), time) &&
-                        c.BuildingLimit(role) == Raw(RidgeStat.BuildingLimit), $"Derived production for {role} in {c.Digest}");
+                        c.ConfiguredBuildingLimit(role)==cap && c.BuildingLimit(role)==bound, $"Derived production for {role} in {c.Digest}");
                 }
             }
 
@@ -402,7 +405,8 @@ namespace Crossing
                 {
                     var limit = site ? RidgeCapacity.Sites :
                         f.Key == "capacity" ? RidgeCapacity.Mobile : RidgeCapacity.Queue;
-                    Require(f.Max == limit && f.Initial == (site ? RidgeConfig.InitialSites : RidgeCapacity.InitialMobile),
+                    int initial=f.Stat==RidgeStat.BuildingLimit ? 0 : site ? RidgeConfig.InitialSites : RidgeCapacity.InitialMobile;
+                    Require(f.Max == limit && f.Initial == initial,
                         $"Wrong installed limit for {f.Key}");
                     string start = $"# {f.Label} [{f.Min}..";
                     current = current.Replace(start + max + "]", start + "*]");
@@ -414,8 +418,8 @@ namespace Crossing
             current = current.Replace($"The maximum is {RidgeCapacity.Mobile}.", "The maximum is *.")
                 .Replace($"siteLimit allows up to {RidgeCapacity.Sites} sites", "siteLimit allows up to * sites");
             var receipt=(Sha(table.ToString()),RidgeConfig.Standard.Digest,Sha(current));
-            Require(receipt == ("EAB83E63379CD56E49EC13D64222590BCE99F9E762CEB33D3F5CC6E9A731DB17",
-                    "DB03B006","6E660474163DDB79F9088AE75454EDE3A76D2F4D8C342D2F64F00A44B840EAA0"),
+            Require(receipt == ("09AB122D6BCCA4E517E328E112302867B2A918B83727ED5595D7584AA6FF2036",
+                    "1A87CBB6","56463561694068BB9945BACC5B763AEC7573247C9CAD87E581FBAAB3AF72B503"),
                 $"Catalog, Standard or exported rules changed {receipt}");
         }
     }

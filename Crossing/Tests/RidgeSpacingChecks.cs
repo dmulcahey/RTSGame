@@ -14,19 +14,18 @@ namespace Crossing
         {
             int centre=map.SpanX(id);
             if(x==tx || Math.Min(x,tx)>centre || Math.Max(x,tx)<centre) return false;
-            long run=tx-x;
-            long offset=run*(y-map.SpanY(id))+(long)(ty-y)*(centre-x);
-            return Math.Abs(offset)<=Math.Abs(run)*map.LaneClearance(id);
+            double crossing=y+(ty-(double)y)*(centre-x)/(tx-x);
+            return map.Open(id) && map.Deck(id).Contains(centre,crossing);
         }
 
         private static void SpacingChecks()
         {
-            var pair=RidgeMap.Reference.WithCapacity(RidgeMap.Banks);
+            var pair=RidgeMap.Reference.WithCapacity(RidgeCapacity.PairedSeats);
             string text=pair.Blueprint();
-            Require(RidgeMap.TryBlueprint(text,out var decoded) && decoded.Capacity==RidgeMap.Banks &&
-                decoded.UpstreamDeck.Equals(pair.UpstreamDeck) && decoded.Code==pair.Code &&
+            Require(RidgeMap.TryBlueprint(text,out var decoded) && decoded.Capacity==RidgeCapacity.PairedSeats &&
+                decoded.PublicCount==pair.PublicCount && decoded.Spans.ToArray().SequenceEqual(pair.Spans.ToArray()) && decoded.Code==pair.Code &&
                 decoded.SurveyStamp==pair.SurveyStamp,
-                "Cold survey changed the upstream crossing");
+                "Cold survey changed a crossing or field proposal");
             // The wire has no independent spacing choice. Reject both the
             // obsolete envelope and a forged current label on the same data.
             string[] fields=text.Split(',');
@@ -56,85 +55,104 @@ namespace Crossing
             {
                 // A particular landform need not admit every station.
                 // Require real openings at both extremes of both widths.
-                var choice=compact ? BridgeSurvey(true) : RidgeMap.Reference;
-                Require(choice.Resite(station,RidgeMap.Breaks,compact,out var map),
+                bool Eligible(RidgeMap m)=>m.PublicCount>=2 &&
+                    Enumerable.Range(0,m.PublicCount).Any(i=>m.SurveyedDrainage(m.SpanY(i))) &&
+                    FieldSlot(m.ForDeployment(),i=>m.SpanNearY(i)==m.SpanFarY(i))>=0;
+                var choice=PassageBoard(m=>m.Resite(station,RidgeMap.Breaks,compact,out var site) &&
+                    Eligible(site),"two public approaches and a field site",compact,compact ? 119 : 68231);
+                Require(choice.Resite(station,RidgeMap.Breaks,compact,out var map) && Eligible(map),
                     $"Unplayable station {station}, compact {compact}");
-                var deck=map.UpstreamDeck;
-                const int up=RidgeMap.Upstream;
+                int up=Enumerable.Range(0,map.PublicCount).OrderBy(map.SpanY)
+                    .First(i=>map.SurveyedDrainage(map.SpanY(i)));
+                int other=Enumerable.Range(0,map.PublicCount).First(i=>i!=up);
+                var deck=map.Spans[up];
                 int x=map.SpanX(up),y=map.SpanY(up);
                 Require((map.Width,map.Height)==RidgeMap.SurveyDimensions(compact) && map.MainY==SouthY-station &&
-                    map.SurveyedDrainage(y) && deck.Y==y && deck.TY==y && deck.X<deck.TX &&
+                    map.SurveyedDrainage(y) && deck.Y+(deck.TY-deck.Y)/2==y && deck.X<deck.TX &&
                     map.TidalSpans.ToArray().Count(s=>s.Equals(deck))==1 &&
-                    map.BridgeAnchor(up,0)==(deck.X,y) && map.BridgeAnchor(up,1)==(deck.TX,y) &&
-                    x==(deck.X+deck.TX)/2 && map.SpanHalfLength(up)*2==deck.TX-deck.X &&
-                    !map.DryTidalSweep(deck.X,y,deck.TX,y,0,0) &&
-                    map.SpanDeckHeight(up,x)==deck.Height(x,y) &&
+                    map.BridgeAnchor(up,0)==(deck.X,deck.Y) && map.BridgeAnchor(up,1)==(deck.TX,deck.TY) &&
+                    x==deck.X+(deck.TX-deck.X)/2 && map.SpanHalfLength(up)==(deck.TX-deck.X)/2 &&
+                    !map.DryTidalSweep(deck.X,deck.Y,deck.TX,deck.TY,0,0) &&
+                    map.SpanDeckHeight(up,x)==deck.Height(x,(int)Math.Round(map.SpanYAt(up,x))) &&
                     agreements.Add(map.Agreement(RidgeConfig.Standard)) &&
                     RidgeMap.TryBlueprint(map.Blueprint(),out var copy) && copy.Code==map.Code &&
-                    copy.Blueprint()==map.Blueprint() && copy.UpstreamDeck.Equals(deck),
+                    copy.Blueprint()==map.Blueprint() && copy.Spans[up].Equals(deck),
                     $"Surveyed channel, station or readiness digest drifted on {map.Code}");
                 offsets.Add((x-OriginX,y-map.MainY));
                 lengths.Add(deck.TX-deck.X);
-                var duel=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:map);
-                Require(duel.Apply(0,Ready) && duel.Apply(1,Ready),"Survey fixture readiness");
-                for(int seat=0;seat<RidgeMap.Banks;seat++)
+                var closed=map.ForDeployment().WithPassages(0);
+                int field=FieldSlot(closed,i=>closed.SpanNearY(i)==closed.SpanFarY(i) &&
+                    new[]{0,1}.All(end=>
+                    {
+                        var stand=CrewStand(closed,i,end);
+                        return RidgeConvoy.Fits(closed,Hull.Worker,stand.X,stand.Y);
+                    }));
+                Require(field>=0,"A field proposal needs two accessible work faces");
+                var duel=CrossingMatch(map,RidgeConfig.Standard);
+                for(int seat=0;seat<duel.SeatCount;seat++)
                 {
                     var report=ShelterPacket(duel,seat);
                     var peer=report.Layout;
                     Require(peer.FreePlacement && RidgeHomestead.FoundingHQ(report,seat)!=null &&
-                        peer.Code==map.Code && peer.UpstreamDeck.Equals(deck) &&
-                        peer.SpanY(2)==map.SpanY(2) && !peer.Open(2),
+                        peer.Code==map.Code && peer.PublicCount==map.PublicCount &&
+                        peer.Spans[up].Equals(deck) && peer.Spans[other].Equals(map.Spans[other]) &&
+                        peer.Spans[field].Equals(map.Spans[field]) && !peer.Open(field),
                         "Seat lost a public crossing or inherited a field project");
                     var worker=report.Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker);
-                    foreach(int id in new[]{0,up})
+                    foreach(int id in new[]{other,up})
                     {
-                        var mouth=peer.BridgeAnchor(id,seat);
+                        int end=RidgeBridgePermit.EndOf(peer,id,worker.X,worker.Y);
+                        var mouth=peer.BridgeAnchor(id,end);
                         Require(SurveyRoute(peer,(worker.X,worker.Y),mouth,Hull.Worker)>0 &&
                             peer.Clear(mouth.X,mouth.Y,peer.SpanX(id),peer.SpanY(id)),
                             $"Seat {seat} cannot reach crossing {id} on {peer.Code}");
                     }
                 }
-                var closed=map.ForDeployment().WithPassages(0);
-                var a=closed.Approach(0,0);
-                var b=closed.Approach(0,1);
-                Require(closed.Route(a.X,a.Y,b.X,b.Y)==null,"Closed bank still connected");
-                // A private deck must have a pair of accessible work
-                // faces, even though its physical permit is less strict.
-                int work=WorkFace(map,2,z=>new[]{0,1}.All(bank=>
+                var a=closed.Approach(other,0);
+                var b=closed.Approach(other,1);
+                Require(closed.Route(a.X,a.Y,b.X,b.Y)==null,"The isolated river remains connected after all breaches");
+                foreach(int id in new[]{other,up,field})
                 {
-                    var stand=RidgeBridgePermit.BridgeFace(closed,2,bank,z,z,Hull.Worker,0);
-                    return RidgeConvoy.Fits(closed,Hull.Worker,stand.X,stand.Y);
-                }));
-                foreach(int id in new[]{0,up,2})
-                {
-                    var one=id==2 ? closed.WithGround(1<<id,id,work,0) : closed.WithPassages(1<<id);
+                    var one=id==field ? closed.WithGround(1<<id,id,closed.SpanNearY(id),closed.ClearedMask) :
+                        closed.WithPassages(1<<id);
                     var west=one.BridgeAnchor(id,0);
                     var east=one.BridgeAnchor(id,1);
                     int cy=one.SpanY(id),cx=one.SpanX(id);
-                    int edge=LaneHalfWidth-Clearance;
-                    Require(one.Fingerprint==map.Fingerprint && !closed.Clear(west.X,cy,east.X,cy) &&
-                        one.RiverClear(west.X,cy-edge,east.X,cy-edge,Clearance,Clearance) &&
-                        one.RiverClear(west.X,cy+edge,east.X,cy+edge,Clearance,Clearance) &&
-                        one.Clear(cx-RidgeMap.BreakHalf,cy-edge,cx+RidgeMap.BreakHalf,cy-edge) &&
-                        one.Clear(cx-RidgeMap.BreakHalf,cy+edge,cx+RidgeMap.BreakHalf,cy+edge) &&
-                        one.Blocked(cx,cy-edge-1) && one.Blocked(cx,cy+edge+1),
-                        $"Lane edges or breach geometry {one.Code} span {id}");
-                    (int X,int Y) Stand(int bank)
+                    Require(one.Fingerprint==map.Fingerprint && !closed.Clear(west.X,west.Y,east.X,east.Y) &&
+                        one.Clear(west.X,west.Y,east.X,east.Y),$"Breach or restoration on {one.Code} span {id}");
+                    if(west.Y==east.Y)
                     {
-                        var lip=one.BridgeAnchor(id,bank);
-                        var site=RidgeBridgePermit.BridgeFace(closed,id,bank,cy,cy,Hull.Worker,0);
-                        Require(site.Y==cy && RidgeConvoy.Fits(closed,Hull.Worker,site.X,site.Y) &&
+                        int edge=one.LaneClearance(id)-Clearance;
+                        int gap=one.GapHalf(id);
+                        Require(one.RiverClear(west.X,cy-edge,east.X,cy-edge,Clearance,Clearance) &&
+                            one.RiverClear(west.X,cy+edge,east.X,cy+edge,Clearance,Clearance) &&
+                            one.Clear(cx-gap,cy-edge,cx+gap,cy-edge) &&
+                            one.Clear(cx-gap,cy+edge,cx+gap,cy+edge) &&
+                            one.Blocked(cx,cy-edge-1) && one.Blocked(cx,cy+edge+1),
+                            $"Lane edges or breach geometry {one.Code} span {id}");
+                    }
+                    else
+                    {
+                        var plate=one.Deck(id);
+                        double y0=one.SpanYAt(id,cx),edge=plate.HalfWidth/plate.Cos;
+                        foreach(int sign in new[]{-1,1})
+                            Require(plate.Contains(cx,y0+sign*(edge-.5)) && !plate.Contains(cx,y0+sign*(edge+.5)),
+                                "A skew deck lost its projected edge");
+                    }
+                    (int X,int Y) Stand(int end)
+                    {
+                        var lip=one.BridgeAnchor(id,end);
+                        var site=CrewStand(one,id,end);
+                        Require(RidgeConvoy.Fits(closed,Hull.Worker,site.X,site.Y) &&
                             one.Clear(lip.X,lip.Y,site.X,site.Y),
-                            $"Engineer cannot reach {one.Code} span {id} bank {bank}");
+                            $"Engineer cannot reach {one.Code} span {id} end {end}");
                         return site;
                     }
-                    // Do not infer connectivity between distant valleys
-                    // from one valid landing. ServiceDetours separately
-                    // demands a reroute with the original destination.
                     var p=Stand(0);
                     var goal=Stand(1);
                     var path=RidgeConvoy.Plan(one,Hull.Worker,p.X,p.Y,goal.X,goal.Y) ??
                         throw new InvalidOperationException($"No route via {one.Code} span {id}");
+                    Require(Duel.CrossesDeck(one,id,p.X,p.Y,path),"A path failed to cross both breach lips");
                     bool crossed=false;
                     foreach(var q in path)
                     {

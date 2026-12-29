@@ -71,13 +71,13 @@ namespace Crossing
         {
             // Stage only the contact order and passengers in a fresh private
             // report. Keep the seat's actual crossing warnings and terrain.
-            int seat=v.Seat,rival=1-seat,sign=v.BankOf(seat)==0 ? 1 : -1,next=0;
+            int seat=v.Seat,rival=1-seat,next=0;
             var chart=v.Layout;
             Require(!v.PublicAudience && v.Passages.Length==chart.SpanCount,"Incomplete coastal planning report");
             Contact Row(int owner,Hull kind,int offset) => new Contact(chart.Scale)
             {
                 Id=++next,Seat=owner,Kind=kind,Health=1,State=Work.Move,Reach=v.Config.Reach(kind),
-                X=chart.MainCourse(chart.MainY)+sign*offset,Y=chart.MainY
+                X=chart.SpanX(0)+offset,Y=chart.SpanY(0)
             };
             void Expect(Contact? first,Contact? second)
             {
@@ -120,16 +120,16 @@ namespace Crossing
 
         // Find exposed timber on a real approach first. Sample the
         // rotated strip independently of the AI overlap query.
-        private static (int Grove,(int X,int Y) Hand,ShoreSite? Staged) BeachTimber(Duel game,RidgeMap chart,int bank)
+        private static (int Grove,(int X,int Y) Hand,ShoreSite? Staged) BeachTimber(Duel game,int seat)
         {
-            var view=game.View(bank);
+            var view=game.View(seat);
+            var chart=view.Layout;
             var home=chart.Pad(view.HomePad);
-            var landings=chart.Coast.Beaches(bank,home.X,home.Y,false);
+            var landings=ChartBeaches(chart.Coast,home.X,home.Y,false).ToArray();
             (int Grove,(int X,int Y) Hand,ShoreSite? Staged)? staged=null;
-            for(int i=0;i<chart.GroveCount;i++)
+            for(int grove=RidgeFeature.Fixed;grove<RidgeFeature.WoodLimit;grove++)
             {
-                int grove=RidgeFeature.Grove(bank,i);
-                if(RidgeFelling.Visible(view,grove)) continue;
+                if(!RidgeFeature.Exists(chart,grove) || RidgeFelling.Visible(view,grove)) continue;
                 var bodies=RidgeFeature.WoodlotBodies(chart,grove);
                 bool blocked=false;
                 foreach(var p in landings)
@@ -157,54 +157,58 @@ namespace Crossing
                     var source=landings[0];
                     var off=source.At(-source.Pier.DryLength/2);
                     staged??=(grove,q,new ShoreSite(b.X+source.X-off.X,b.Y+source.Y-off.Y,
-                        source.DX,source.DY,bank,source.Heading,chart.Scale));
+                        source.DX,source.DY,source.Region,source.Heading,chart.Scale));
                 }
             }
-            return staged ?? throw new InvalidOperationException($"No exposed timber on {chart.Code} bank {bank}");
+            return staged ?? throw new InvalidOperationException($"No exposed timber on {chart.Code} for seat {seat}");
         }
 
         // A profitable opening dock may already see ore. Scout from a
         // surveyed slip outside both observers' sight of every shoal.
-        private static ShoreSite BlindSlip(DuelView view,int worker)
+        private static ShoreSite BlindSlip(DuelView view,int worker,RidgeMap host)
         {
             var map=view.Layout;
             int reach=Math.Max(RidgeAdvance.Sight(view,Hull.Dock),RidgeAdvance.Sight(view,Hull.Skimmer));
-            return FleetShore(map,view.BankOf(view.Seat),p=>
+            return FleetShore(map,view.Seat,p=>
             {
                 var berth=p.Berth;
                 int bound=reach+Math.Max(p.Pier.BerthDistance,p.Pier.ExitDistance-p.Pier.BerthDistance);
                 for(int i=map.DrySites;i<map.SiteTotal;i++)
                 {
-                    var node=map.Site(i);
+                    var node=host.Site(i);
                     if(Math.Abs(node.X-berth.X)<=bound && Math.Abs(node.Y-berth.Y)<=bound) return false;
                 }
                 return RidgeSiting.Probe(view,worker,Hull.Dock,p.X,p.Y,p.Heading).Length==0;
             });
         }
 
-        // A patrol reaches its outbound station. Without any contacts
-        // to pursue, its return sweep must cross the working channel,
-        // not shuttle between two spots off the same foreign shore.
+        // Stage the outermost working bar relative to a real friendly
+        // dock. A contact-free patrol should turn back toward that port
+        // on its public survey, even on a twisting or inland route.
         private static void CutterSweep(RidgeMap chart,RidgeConfig setup,int seat)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,setup,false,chart);
             Scenario.Order(d,0,Ready);
             Scenario.Order(d,1,Ready);
             d.Step();
-            int bank=d.View(seat).BankOf(seat);
-            var point=chart.Coast.Shoals[1-bank];
+            var dock=FleetShore(d.View(seat).Layout,seat);
+            d.StageEstuaryDock(seat,dock);
+            long Distance(int x,int y)=>(long)(x-dock.X)*(x-dock.X)+(long)(y-dock.Y)*(y-dock.Y);
+            var outer=Enumerable.Range(chart.DrySites,chart.SiteTotal-chart.DrySites)
+                .Where(i=>chart.Active(setup,i)).Select(chart.Site).OrderByDescending(p=>Distance(p.X,p.Y)).First();
+            var point=(outer.X,outer.Y);
             int cutter=d.StageEstuary(seat,Hull.Cutter,point);
             var sea=d.View(seat);
             Require(!sea.Units.Any(c=>c.Seat!=seat && RidgeStats.Marine(c.Kind)),
                 "Unexpected maritime contact during the return sweep");
             d.Think(seat);
             var order=Actor(d,seat,cutter);
-            Require(order.State==Work.Move && (order.TargetX<chart.MainCourse(order.TargetY))==(bank==0) &&
+            Require(order.State==Work.Move && Distance(order.TargetX,order.TargetY)<Distance(point.X,point.Y) &&
                 Enumerable.Range(chart.DrySites,chart.SiteTotal-chart.DrySites).Any(i=>
                     sea.KnownSeam(i) ? (chart.Site(i).X,chart.Site(i).Y)==(order.TargetX,order.TargetY) :
                     sea.TryProspect(i,out var area) && Math.Abs(area.X-order.TargetX)<=DuelView.ProspectHalfWidth &&
                     Math.Abs(area.Y-order.TargetY)<=DuelView.ProspectHalfWidth),
-                $"{chart.Code} seat {seat} did not patrol back across the channel after reaching {point}");
+                $"{chart.Code} seat {seat} did not patrol toward its own port after reaching {point}");
         }
 
         // A cutter that cannot survive another exchange should cover
@@ -219,7 +223,7 @@ namespace Crossing
             var v=d.View(seat);
             int gap=(chart.Marine.Separation+setup.Reach(Hull.Cutter))/2;
             int offshore=chart.Coast.Pier.ExitDistance+2*chart.Marine.Separation;
-            var port=FleetShore(v.Layout,v.BankOf(seat),p=>
+            var port=FleetShore(v.Layout,seat,p=>
             {
                 var edge=p.At(offshore+gap);
                 return chart.Coast.Clear(p.Exit.X,p.Exit.Y,edge.X,edge.Y);
@@ -246,7 +250,7 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             {
                 var setup=Preset((GridField("startAlloy"),1500),(GridField("weatherTicks"),0));
-                var chart=RidgeMap.Generate(68231,seat==1);
+                var chart=RidgeMap.Generate(68231,seat==1).WithPrivateDeposits();
                 var sea=chart.Coast;
                 CutterSweep(chart,setup,seat);
                 CutterWithdrawal(chart,setup,seat);
@@ -277,21 +281,31 @@ namespace Crossing
                 }
 
                 var first=Start();
+                var opening=first.View(seat);
                 EstuaryPriorities(first.View(seat));
                 var initial=Decide(first);
                 var build=initial.Single(o=>o.Action==Maneuver.PlaceDock);
-                Require(sea.TryDock(build.X,build.Y,out var shore,heading:build.Heading) && shore.Region==seat &&
+                Require(sea.TryDock(build.X,build.Y,out var shore,heading:build.Heading) && RidgeFleet.CanLaunch(opening.Layout,shore,seat) &&
+                    RidgeSiting.Probe(opening,build.Unit,Hull.Dock,shore.X,shore.Y,shore.Heading).Length==0 &&
                     initial.Count(o=>o.Unit==build.Unit)==1,"Dock site or duplicate builder");
                 var hand=Actor(first,seat,build.Unit);
                 Require(hand.Placement && hand.PlannedKind==Hull.Dock && hand.PaidAlloy==setup.Price(Hull.Dock) &&
                     (hand.PlannedX,hand.PlannedY,hand.PlannedHeading)==(build.X,build.Y,build.Heading),"Dock escrow or coordinate changed");
-                Require(initial.SequenceEqual(Decide(Start(seat==0 ? RidgeMap.StartsPerBank : 1))),
-                    "Unseen land start altered coastal decisions");
+                var other=Enumerable.Range(1,chart.PairedDrawCount-1).First(i=>
+                {
+                    var pair=chart.PairedHomes(i);
+                    return (seat==0 ? pair.First : pair.Second)==opening.HomePad;
+                });
+                var twin=Start(other);
+                Require(twin.View(seat).HomePad==opening.HomePad &&
+                    twin.View(1-seat).HomePad!=first.View(1-seat).HomePad &&
+                    ObservationBytes(opening).SequenceEqual(ObservationBytes(twin.View(seat))) &&
+                    initial.SequenceEqual(Decide(twin)),"Unseen land start altered coastal decisions");
 
                 // Use an exposed real stand. Only authorized new sight can
                 // let a felling order displace the worker's other assignment.
                 var woods=Start();
-                var (grove,stand,apron)=BeachTimber(woods,chart,seat);
+                var (grove,stand,apron)=BeachTimber(woods,seat);
                 int woodcutter=Own(woods,seat,Hull.Worker).Id;
                 Require(!RidgeFelling.Visible(woods.View(seat),grove) &&
                     !initial.Any(o=>o.Action==Maneuver.ClearSite),"Hidden cape was targeted");
@@ -304,8 +318,15 @@ namespace Crossing
                     Actor(woods,seat,woodcutter).State==Work.Fell,"Visible timber remained unassigned");
                 Console.WriteLine($"PASS seat {seat} coast clearance, staged strip={apron.HasValue}");
 
-                int node=Enumerable.Range(0,chart.SiteTotal).First(i=>chart.WetNode(i) &&
-                    chart.Site(i).Seat==seat && chart.Active(setup,i));
+                // The private chart is used for staging and the oracle only.
+                // The controller receives just the seat's report.
+                var wet=Enumerable.Range(chart.DrySites,chart.SiteTotal-chart.DrySites)
+                    .Where(i=>chart.Active(setup,i)).OrderBy(i=>
+                    {
+                        var p=chart.Site(i);
+                        return (long)(p.X-shore.X)*(p.X-shore.X)+(long)(p.Y-shore.Y)*(p.Y-shore.Y);
+                    }).ToArray();
+                int node=wet.First();
                 var n=chart.Site(node);
                 foreach(var role in new[]{Hull.Skimmer,Hull.Cutter,Hull.Ferry})
                 {
@@ -315,8 +336,8 @@ namespace Crossing
                     if(role!=Hull.Skimmer) boat=port.StageEstuary(seat,Hull.Skimmer,(n.X,n.Y));
                     if(role==Hull.Ferry)
                     {
-                        var remote=sea.Shoals[sea.Shoals.Length-1-seat];
-                        port.StageEstuary(seat,Hull.Cutter,remote);
+                        var remote=chart.Site(wet.Last());
+                        port.StageEstuary(seat,Hull.Cutter,(remote.X,remote.Y));
                     }
                     var orders=Decide(port);
                     Require(orders.Count(o=>o.Action==Maneuver.Train && o.Unit==dock && o.X==(int)role)==1 &&
@@ -328,7 +349,7 @@ namespace Crossing
                 }
 
                 var scout=Start();
-                var blind=BlindSlip(scout.View(seat),build.Unit);
+                var blind=BlindSlip(scout.View(seat),build.Unit,chart);
                 scout.StageEstuaryDock(seat,blind);
                 int search=scout.StageEstuary(seat,Hull.Skimmer,blind.Berth);
                 var departure=scout.View(seat);
@@ -340,7 +361,7 @@ namespace Crossing
                     "Undiscovered direct or queued skimmer order");
                 var sweep=Decide(scout).Single(o=>o.Unit==search && o.Action==Maneuver.March);
                 Require(sea.Navigable(sweep.X,sweep.Y) &&
-                    !sea.Shoals.ToArray().Any(p=>p==(sweep.X,sweep.Y)) &&
+                    !wet.Any(i=>(chart.Site(i).X,chart.Site(i).Y)==(sweep.X,sweep.Y)) &&
                     Enumerable.Range(chart.DrySites,chart.SiteTotal-chart.DrySites)
                         .Any(i=>departure.TryProspect(i,out var area) && Math.Abs(area.X-sweep.X)<=DuelView.ProspectHalfWidth &&
                             Math.Abs(area.Y-sweep.Y)<=DuelView.ProspectHalfWidth),"Skimmer bypassed its search area");
@@ -394,10 +415,14 @@ namespace Crossing
                 var voyage=Decide(landing);
                 Require(voyage.All(o=>o.Action!=Maneuver.Evacuate || o.Unit!=ferry) &&
                     voyage.Any(o=>o.Action==Maneuver.Land && o.Unit==ferry &&
-                    sea.TryLanding(o.X,o.Y,out var target) && target.Region==1-seat),
-                    "Ferry failed to carry an actual passenger to a second bank");
+                    RidgeFleet.TryLanding(shoreMap,o.X,o.Y,out var target) && target.Landing!=ramp.Landing &&
+                    !shoreMap.InHomeland(landing.View(seat).HomePad,target.Landing.X,target.Landing.Y) &&
+                    RidgeConvoy.Fits(shoreMap,Hull.Patrol,target.Landing.X,target.Landing.Y) &&
+                    RidgeFleet.Route(shoreMap,ramp.LandingBerth.X,ramp.LandingBerth.Y,
+                        target.LandingBerth.X,target.LandingBerth.Y,seat)!=null),
+                    "Ferry failed to depart with a passenger for another usable landing");
             }
-            Console.WriteLine("PASS staged coastal decisions on both banks: hidden start, observed felling, dock escrow, ship orders, scouting, wet gather, observed target, boarding and loaded departure");
+            Console.WriteLine("PASS staged coastal decisions for both seats, hidden start, observed felling, dock escrow, ship orders, scouting, wet gather, observed target, boarding and loaded departure");
         }
     }
 }

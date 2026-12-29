@@ -54,10 +54,10 @@ namespace Crossing
             private int cursor;
             public Observers(DuelView view) { this.view=view; cursor=0; }
 
-            // One possible source per authorized contact, followed
-            // by the workshop and the relay. This is a scratch size,
-            // independent of installed actor capacity.
-            internal static int Capacity(int contacts) => checked(contacts+2);
+            // One possible eye per authorized contact, one workshop and
+            // at most one signal per surveyed station. Shared occupations
+            // are one eye. Feature keys stay distinct from positive actor IDs.
+            internal static int Capacity(int contacts) => checked(contacts+1+RidgeMap.MaxHomelands);
 
             internal int Fill(Span<Source> rows)
             {
@@ -83,21 +83,21 @@ namespace Crossing
                     int radius=RidgeActions.ShopVision(view.Own,view.HomeWorks,view.Config,view.Tick);
                     if(radius>0)
                     {
-                        var p=view.HomeWorks.Point(view.Layout,view.BankOf(view.Seat));
+                        var p=view.HomeWorks.Point(view.Layout,view.Seat);
                         source=new Source(0,p.X,p.Y,radius);
                         return true;
                     }
                 }
-                if(cursor==units.Length+1)
+                while(cursor-units.Length-1<view.Layout.Homelands.Length)
                 {
-                    cursor++;
-                    int relay=RidgeFeature.Service(view.BankOf(view.Seat));
-                    if(view.Paired && relay<view.Features.Length && view.Features[relay].Health>0)
-                    {
-                        var p=view.Layout.ServicePoint(view.BankOf(view.Seat));
-                        source=new Source(relay,p.X,p.Y,RidgeTactics.Ambient(view.Config,view.Tick,view.Config.RelaySight));
-                        return true;
-                    }
+                    int id=RidgeFeature.WoodLimit+(cursor++-units.Length-1);
+                    if(id>=view.Features.Length) break;
+                    var signal=view.Features[id];
+                    if(!signal.Seen || !signal.RelaySight || signal.Health<=0) continue;
+                    var point=view.Layout.ServicePoint(id);
+                    source=new Source(-id,point.X,point.Y,
+                        RidgeTactics.Ambient(view.Config,view.Tick,view.Config.RelaySight));
+                    return true;
                 }
                 source=default;
                 return false;
@@ -166,20 +166,19 @@ namespace Crossing
     internal static class FrontierCampus
     {
         internal const int ReactionSeconds=2;
-        internal static bool Applies(int bank,double x,double y,int tx,int ty) =>
-            Math.Min(y,ty)<MinY && RidgeBridgePermit.BankOf(x)==bank && RidgeBridgePermit.BankOf(tx)==bank;
+        internal static bool Applies(double x,double y,int tx,int ty) => x!=tx || y!=ty;
 
-        // The route solver consumes the same terrain, bank and threat
+        // The route solver consumes the same terrain and threat
         // selection from an authorized report or directly from the host.
         internal readonly struct Survey
         {
             internal readonly RidgeMap Layout;
             internal readonly RidgeConfig Config;
-            internal readonly int Bank, Hostiles;
+            internal readonly int Hostiles;
             internal readonly DuelView.ContactList Units;
-            internal Survey(RidgeMap layout,RidgeConfig config,int bank,int hostiles,DuelView.ContactList units)
-            { Layout=layout; Config=config; Bank=bank; Hostiles=hostiles; Units=units; }
-            internal Survey(DuelView v):this(v.Layout,v.Config,v.BankOf(v.Seat),v.HostileMask,v.Units) { }
+            internal Survey(RidgeMap layout,RidgeConfig config,int hostiles,DuelView.ContactList units)
+            { Layout=layout; Config=config; Hostiles=hostiles; Units=units; }
+            internal Survey(DuelView v):this(v.Layout,v.Config,v.HostileMask,v.Units) { }
             internal bool Safe(int speed,double x,double y,RouteSteps path) =>
                 FrontierCampus.Safe(Layout,Config,Hostiles,Units,speed,x,y,path);
         }
@@ -567,12 +566,12 @@ namespace Crossing
             FrontierCampus.Safe(roads,Config,HostileMask(seat),AuthorizedWeapons(seat),speed,x,y,path,this);
 
         private FrontierCampus.Survey NorthReport(Unit worker,RidgeMap? roads=null) =>
-            new FrontierCampus.Survey(roads ?? TravelFor(worker.Seat),Config,BankOf(worker.Seat),
+            new FrontierCampus.Survey(roads ?? TravelFor(worker.Seat),Config,
                 HostileMask(worker.Seat),AuthorizedWeapons(worker.Seat));
 
         private bool NorthernJob(Unit u) => u.Kind==Hull.Worker && u.Duty==Duty.Off && !Committed(u) &&
             (u.State==Work.Commission || u.State==Work.Gather || u.State==Work.Return) &&
-            FrontierCampus.Applies(BankOf(u.Seat),u.X,u.Y,u.TargetX,u.TargetY);
+            FrontierCampus.Applies(u.X,u.Y,u.TargetX,u.TargetY);
 
         // Committed work takes the ordinary route on both legs. The safety
         // margin remains available to a delegated trip.
@@ -581,7 +580,7 @@ namespace Crossing
             // A standing worker has already checked every sample on its fully
             // observed FieldRoute. Never substitute an unexplored alternative.
             if(Committed(worker) || worker.Duty!=Duty.Off ||
-                !FrontierCampus.Applies(BankOf(worker.Seat),worker.X,worker.Y,tx,ty))
+                !FrontierCampus.Applies(worker.X,worker.Y,tx,ty))
                 return RidgeRoute(worker,tx,ty);
             if(worker.Speed<=0) return false;
             var path=FrontierCampus.Plan(NorthReport(worker),worker.Speed,worker.X,worker.Y,tx,ty,game:this);

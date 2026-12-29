@@ -119,7 +119,7 @@ namespace Crossing
             ServicePoint(receiver,faction,center,from,out facing,true);
 
         internal static Vector3 ServicePoint(Contact receiver, Side faction, Vector3 center, Vector3 from,
-            out Quaternion facing, bool unload=false,int? bank=null)
+            out Quaternion facing, bool unload=false)
         {
             var rotation = Quaternion.Euler(0,receiver.Heading * .1f,0);
             facing = rotation;
@@ -139,7 +139,7 @@ namespace Crossing
             }
             else
             {
-                var survey = new RidgeSite(0,receiver.Seat,receiver.Kind,0,0,scale:receiver.Scale,bank:bank);
+                var survey = new RidgeSite(0,receiver.Seat,receiver.Kind,0,0,scale:receiver.Scale);
                 float best = float.PositiveInfinity;
                 seat = default;
                 for (int i=0;i<PortCount;i++)
@@ -183,7 +183,7 @@ namespace Crossing
 
             private void Assemble(Transform shell, Material works, Material foliage, RidgeBuildingCabin lifts)
             {
-                var survey = new RidgeSite(0,Seat,Kind,0,0,scale:fit.Scale,bank:Bank);
+                var survey = new RidgeSite(0,Seat,Kind,0,0,scale:fit.Scale);
                 FinishApron(skirt,survey,fit.City);
                 if (fit.Watch)
                 {

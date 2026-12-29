@@ -24,7 +24,8 @@ namespace Crossing
         internal readonly RidgeMap Layout;
         internal readonly RidgeConfig Config;
         internal readonly Side Own;
-        internal readonly int Seat, Bank, HomePad, Amount, Warnings;
+        internal readonly int Seat, Amount;
+        internal readonly PassageSet Warnings;
         internal readonly bool Observed, Closed;
         private readonly DuelView.ContactList contacts;
         private readonly Duel? live;
@@ -34,23 +35,23 @@ namespace Crossing
 
         internal RidgeHarvestFacts(DuelView report,int node=-1)
         {
-            Seat=report.Seat; Bank=report.BankOf(Seat); Own=report.Own; Layout=report.Layout; Config=report.Config;
-            HomePad=report.HomePad; Closed=RidgeActions.KilnClosed(report.HomeWorks);
+            Seat=report.Seat; Own=report.Own; Layout=report.Layout; Config=report.Config;
+            Closed=RidgeActions.KilnClosed(report.HomeWorks);
             Observed=report.Observed(node);
             Amount=(uint)node<report.Remaining.Length ? report.Remaining[node] : -1;
             hostiles=report.HostileMask;
             contacts=report.Units; count=contacts.Length; firstClaim=0; stands=null; carrier=null; live=null;
-            Warnings=0;
+            Warnings=default;
             for(int i=0;i<report.Passages.Length;i++)
-                if(report.Passages[i].Warning>0) Warnings|=1<<i;
+                if(report.Passages[i].Warning>0) Warnings=Warnings.With(i);
         }
 
-        internal RidgeHarvestFacts(int seat,int bank,int hostileMask,Side own,RidgeMap layout,RidgeConfig config,int pad,
-            bool closed,int warnings,bool observed,int amount,List<Stand>? positions,int firstClaim,Duel game,Contact? target)
+        internal RidgeHarvestFacts(int seat,int hostileMask,Side own,RidgeMap layout,RidgeConfig config,
+            bool closed,PassageSet warnings,bool observed,int amount,List<Stand>? positions,int firstClaim,Duel game,Contact? target)
         {
             hostiles=hostileMask;
             this.firstClaim=firstClaim;
-            Seat=seat; Bank=bank; Own=own; Layout=layout; Config=config; HomePad=pad; Closed=closed;
+            Seat=seat; Own=own; Layout=layout; Config=config; Closed=closed;
             Warnings=warnings; Observed=observed; Amount=amount;
             stands=positions; count=positions?.Count ?? 0; live=game; carrier=target; contacts=default;
         }
@@ -72,7 +73,7 @@ namespace Crossing
         internal Stack<(int X,int Y)>? Approach(RidgeMap board,Contact mover,Contact? source,int x,int y)
         {
             if(source!=null && (mover.X,mover.Y)!=(x,y))
-                return RidgeActions.ToChute(live,board,new RidgeSite(source,bank:Bank),mover.Kind,
+                return RidgeActions.ToChute(live,board,new RidgeSite(source),mover.Kind,
                     mover.X,mover.Y,x,y,mover.Heading,null);
             return board.PickupApproach(live,mover.Kind,mover.X,mover.Y,x,y,mover.Heading);
         }
@@ -85,13 +86,13 @@ namespace Crossing
             {
                 var s=stands[index];
                 if(!RidgeStanding.Producer(s.Kind)) return false;
-                site=new RidgeSite(s.Id,Seat,s.Kind,s.X,s.Y,s.Heading,Layout.Scale,bank:Bank);
+                site=new RidgeSite(s.Id,Seat,s.Kind,s.X,s.Y,s.Heading,Layout.Scale);
             }
             else
             {
                 var c=contacts[index];
                 if(c.Seat!=Seat || !Stand.Receiver(c.Kind,c.BuildTicks,c.Health)) return false;
-                site=new RidgeSite(c,bank:Bank);
+                site=new RidgeSite(c);
             }
             return true;
         }
@@ -190,8 +191,10 @@ namespace Crossing
         {
             bool opening=layout.FreePlacement && !BothReady;
             bool observed=false;
-            int amount=(uint)node<remaining.Length ? ReportedSeam(seat,node,opening,false,out observed) : -1;
-            var roads=ReportedPassages(seat,false,null,null,out int warnings);
+            var sensors=PrepareSensors(redirect:true);
+            var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
+            int amount=(uint)node<remaining.Length ? ReportedReading(seat,node,opening,false,out observed,eyes).Amount : -1;
+            var roads=RuleMap(seat,eyes,out PassageSet warnings);
             List<RidgeHarvestFacts.Stand>? stands=null;
             Contact? target=null;
             var team=units.ForSeat(seat);
@@ -228,7 +231,7 @@ namespace Crossing
                     firstClaim++;
                 foreach(var actor in team.Sensitive) Consider(actor);
             }
-            return new RidgeHarvestFacts(seat,BankOf(seat),HostileMask(seat),sides[seat],roads,Config,homePads[seat],
+            return new RidgeHarvestFacts(seat,HostileMask(seat),sides[seat],roads,Config,
                 RidgeActions.KilnClosed(works[seat]),warnings,observed,amount,
                 stands,firstClaim,this,target);
         }

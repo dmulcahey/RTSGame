@@ -422,7 +422,7 @@ internal static partial class NetworkChecks
 
     // The lobby has no mid-game replacement. Exercise a fresh connection to
     // the verified replay position through the same assigned Peer and codec.
-    private static void FreshSession()
+    internal static void FreshSession()
     {
         const int seat=0,ally=1;
         var game=DuelChecks.DemandRoster();
@@ -431,13 +431,24 @@ internal static partial class NetworkChecks
         listener.Start(1);
         byte[] invite=Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
 
-        void Send(HostSeat client,Duel match,bool delta,bool shared)
+        static void SameDeposits(DuelView expected,DuelView received)
         {
-            Require(client.Peer.Send(match.View(seat)),"session refused a current report");
+            Require(expected.Seat==received.Seat && received.Layout.SameDeposits(expected.Layout) &&
+                !received.Layout.HasPrivateDeposits && !received.Layout.Survey.HasPrivateDeposits &&
+                expected.ObservedSeams==received.ObservedSeams &&
+                expected.Remaining.SequenceEqual(received.Remaining) &&
+                expected.SurveyTicks.SequenceEqual(received.SurveyTicks),"session changed authorized deposits");
+        }
+        DuelView Send(HostSeat client,Duel match,bool delta,bool shared)
+        {
+            var direct=match.View(seat);
+            Require(client.Peer.Send(direct),"session refused a current report");
             var view=client.Read(delta);
             match.CheckViewerRows(view);
+            SameDeposits(direct,view);
             Require(view.InPlay(ally)==shared && view.Controls(ally)==shared &&
                 ((view.SightMask & (1<<ally))!=0)==shared,"wrong grants after session transition");
+            return view;
         }
         void Pulse(HostSeat client,Duel match,long expected)
         {
@@ -446,28 +457,46 @@ internal static partial class NetworkChecks
                 client.Peer.Acknowledged==expected,$"expected session acknowledgment {expected}, got {client.Peer.Acknowledged}");
         }
 
+        DuelView held,lost;
+        int before=recording.InputCount;
+        var friendly=game.View(ally);
         using(var original=new HostSeat(listener,invite,game,seat))
         {
             Require(original.Peer.Bind(game,seat),"first private session refused");
-            Send(original,game,false,true);
+            held=Send(original,game,false,true);
             Pulse(original,game,1);
             Send(original,game,true,true);
             Require(game.Apply(ally,new Directive(Maneuver.Concede)) && original.Peer.Request(out _) &&
                 original.Peer.Acknowledged==0,"existing grant acknowledgment survived revocation");
             Pulse(original,game,0); // A real delayed pulse for the second report.
-            Send(original,game,false,false);
+            lost=Send(original,game,false,false);
             Pulse(original,game,3);
             Send(original,game,true,false);
         }
         var recorded=recording.Capture();
         recorded.Verify();
+        // Same tick, distinct order cursors. The old reader stays valid and
+        // the revoked seat gets no observations added by a viewer switch.
+        var cursor=recorded.Open(game.Tick,before);
+        var earlier=cursor.Observe(seat);
+        SameDeposits(held,earlier);
+        SameDeposits(friendly,cursor.Observe(ally));
+        cursor.Seek(game.Tick);
+        SameDeposits(lost,cursor.Observe(seat));
+        Require(held.Controls(ally) && !lost.Controls(ally) &&
+            Enumerable.Range(0,held.Layout.SiteTotal).Any(id=>!held.Layout.TrySite(id,out _) && !lost.Layout.TrySite(id,out _)),
+            "no undisclosed deposit or held grant across revocation");
+        cursor.Seek(game.Tick,before);
+        SameDeposits(held,cursor.Observe(seat));
         var replay=recorded.Fork(game.Tick);
         Require(game.SaveState().SequenceEqual(replay.SaveState()),"restored session changed authority");
         using var fresh=new HostSeat(listener,invite,replay,seat);
         Require(fresh.Peer.Bind(replay,seat) && fresh.Peer.Acknowledged==0,"new connection inherited an acknowledgment");
-        Send(fresh,replay,false,false);
+        SameDeposits(lost,Send(fresh,replay,false,false));
         Pulse(fresh,replay,1);
         Send(fresh,replay,true,false);
+        SameDeposits(held,earlier);
+        Console.WriteLine("PASS restored peer, prior grant, observed deposit positions, dates and same-tick replay");
     }
 
     private static void LostGrant()

@@ -6,13 +6,14 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // The same orders are issued from each bank. Existing fixtures place
+        // The same orders are issued by each seat. Existing fixtures place
         // actors at doors and simulate casualties. Only Apply spends money,
         // cancels, shelters, commissions and creates recruitment tickets.
         public static void RecruitmentChecks()
         {
             RecruitmentRoles();
             RecruitmentRules();
+            CombinedClaims();
             foreach (int seat in new[] { 0, 1 })
             {
                 RecruitmentFloor(seat);
@@ -20,7 +21,7 @@ namespace Crossing
                 RecruitmentStudy(seat);
                 RecruitmentEscrow(seat);
             }
-            Console.WriteLine("PASS both banks: live, housed, full queue and tail, reserve hysteresis, study exclusion, blocked donor, private worker escrow");
+            Console.WriteLine("PASS both seats: live, housed, full queue and tail, reserve hysteresis, study exclusion, blocked donor, private worker escrow");
         }
 
         // Independent menus by site. Check the entire byte domain so an
@@ -99,6 +100,78 @@ namespace Crossing
             Adjust(d, yard, 0);
             Require(Allowed() && d.Apply(0, order) && !RidgeAdvance.CanTrain(study.View(0), Hull.Base, Hull.Heavy),
                 "HQ did not reopen or shared progression across matches");
+        }
+
+        // Two banks of storage for 17 mobiles + 2 sites, shared by three
+        // seats. The independent ceilings are 11 and 2, but the sum is 12.
+        // Stage only the surplus claims that could predate a policy reduction.
+        // All subsequent tickets and dispatches go through the authority.
+        internal static void CombinedClaims()
+        {
+            var profile=RidgeCapacity.Resolve(17,2);
+            var roster=new RidgeRoster(MatchFixtures.People(3));
+            var map=RidgeMap.Reference.WithScale(RidgeScale.Default.WithProfile(profile));
+            Duel Open(int mobile,int sites)
+            {
+                var rules=profile.Settings(CapacityRules(("capacity",mobile),("siteLimit",sites),
+                    ("startAlloy",2000),("progression",0)));
+                var game=new Duel(new RidgeDeployment(roster,map,rules));
+                CommitRoster(game);
+                return game;
+            }
+            static Directive Tower(Duel game)
+            {
+                var home=Own(game,0,Hull.Base);
+                int worker=Own(game,0,Hull.Worker).Id;
+                var p=OpportunityTower(game.View(0),home,worker,null,out _) ??
+                    throw new InvalidOperationException("Combined claims require a legal tower lot.");
+                return new Directive(Maneuver.PlaceTower,worker,p.X,p.Y);
+            }
+            static Directive Hire(Duel game)=>new Directive(Maneuver.Train,Own(game,0,Hull.Base).Id,(int)Hull.Worker);
+
+            var crew=Open(11,1);
+            crew.CapacityFixture(0,Hull.Tower,1);
+            var train=Hire(crew);
+            Require(crew.Apply(0,train),"A held site consumed two crew places");
+            var v=crew.View(0);
+            var ledger=RidgeRecruitment.From(v);
+            Require(ledger.MobileLimit==10&&ledger.Occupied==10&&ledger.SiteClaims==2&&ledger.Full&&
+                ledger.Check(v.ReportedContact(train.Unit)!,Hull.Worker)==Standby.Capacity&&
+                !crew.Apply(0,train)&&crew.View(0).Stock==v.Stock,"A paid crew exceeded the combined share");
+
+            var sites=Open(10,2);
+            var build=Tower(sites);
+            var hire=Hire(sites);
+            Require(sites.Apply(0,hire),"First paid ticket rejected");
+            sites.StageExcessTicket(hire.Unit);
+            v=sites.View(0);
+            ledger=RidgeRecruitment.From(v);
+            Require(ledger.SiteLimit==1&&ledger.Occupied==11&&ledger.Queued==2&&
+                RidgeSiting.Ready(v,build.Unit,Hull.Tower).Length!=0&&!sites.Apply(0,build)&&sites.View(0).Stock==v.Stock,
+                "A dispatch displaced an already paid ticket.");
+            Order(sites,0,Maneuver.CancelJob,hire.Unit,v.ReportedContact(hire.Unit)!.Jobs.Last().Id);
+            Require(sites.Apply(0,build)&&RidgeRecruitment.From(sites.View(0)).SiteClaims==2,
+                "Cancellation did not release exactly one joint place.");
+
+            // Only Solo accepts Admin edits. Do not enable them in a host fixture.
+            var solo=CapacityGame(CapacityRules(("capacity",11),("siteLimit",2),("startAlloy",2000)));
+            CommitRoster(solo);
+            var job=Hire(solo);
+            var lot=Tower(solo);
+            Require(solo.Apply(0,job)&&solo.Apply(0,job)&&solo.Apply(0,lot),"Missing real prepaid work");
+            int held=solo.View(0).Stock;
+            Adjust(solo,GridField("capacity"),9);
+            Adjust(solo,GridField("siteLimit"),1);
+            Adjust(solo,GridField("queueLimit"),1);
+            foreach(var game in new[]{solo,Duel.RestoreState(solo.SaveState())})
+            {
+                v=game.View(0);
+                ledger=RidgeRecruitment.From(v);
+                Require(ledger.Occupied==11&&ledger.Queued==2&&ledger.MobileLimit==9&&ledger.SiteLimit==1&&
+                    ledger.SiteClaims==2&&v.ReportedContact(lot.Unit)!.Placement&&!game.Apply(0,job)&&
+                    game.View(0).Stock==held,"Live reductions must keep paid tickets and dispatches through restore");
+            }
+            Console.WriteLine("PASS combined crew/site claims and retained Solo paid work");
         }
 
         private static void RecruitmentFloor(int seat)
@@ -244,7 +317,7 @@ namespace Crossing
             var cfg=Preset((GridField("startAlloy"),260),(GridField("fog"),0),
                 (GridField("packCost"),8),(GridField("packTicks"),6),(GridField("magazine"),4));
             // Use a surveyed district with room for a separate plant on
-            // both banks. The keyboard order needs an actual offered site.
+            // both seats. The keyboard order needs an actual offered site.
             var map=RidgeMap.Generate(119,true);
             var d=Scenario.Open(Arena.Ridge,seat==0?Side.Custodians:Side.FarShore,Side.Custodians,cfg,false,map);
             Order(d,0,Maneuver.Commit,1);
@@ -264,8 +337,17 @@ namespace Crossing
             var field=d.View(seat);
             int span=RidgeBridgePermit.NextSpan(field);
             Require(span>=0,"No field bridge slot");
-            Require(field.Layout.TryBridgeSite(span,field.Layout.MainY,out int y),"No escrow crossing");
-            var landing=RidgeBridgePermit.BridgeFace(field.Layout,span,field.BankOf(seat),y,y,Hull.Worker,0);
+            var actor=field.ReportedContact(worker)!;
+            Require(RidgeBridgePermit.Preview(field,span).SuggestedLanding(actor,out int y,out int farY),
+                "No escrow crossing");
+            int end=RidgeBridgePermit.EndOf(field.Layout,span,actor.X,actor.Y,y,farY);
+            var landing=(from side in new[]{end,1-end}
+                         from i in Enumerable.Range(0,RidgeBridgePermit.BridgeFaces)
+                         let face=RidgeBridgePermit.BridgeFace(field.Layout,span,side,y,farY,Hull.Worker,i)
+                         where d.OpenForStage(worker,face.X,face.Y) &&
+                             RidgeConvoy.Fits(field.Layout,Hull.Worker,face.X,face.Y)
+                         select face).First();
+            var build=RidgeBridgePermit.Place(field.Layout,worker,span,y,farY);
             d.StageReach(worker,landing);
             var ready=d.View(seat);
             var hq=Own(d,seat,Hull.Base);
@@ -273,7 +355,7 @@ namespace Crossing
                 !d.View(seat).HomeWorks.Pending,"Occupied plant site took a reservation");
             Held(0,260);
             Require(CampusReport.TryDestination(ready,worker,false,out int x,out int plantY) &&
-                CampusReport.Preview(ready,worker,x,plantY)=="",$"No independent plant on {map.Code}, bank {seat}");
+                CampusReport.Preview(ready,worker,x,plantY)=="",$"No independent plant on {map.Code}, seat {seat}");
             Order(d,seat,Maneuver.Found,worker,(int)WorksAction.TravelOrBuild);
             var claim=d.View(seat).HomeWorks;
             Require(claim.Pending && claim.Builder==worker && (claim.TargetX,claim.TargetY)==(x,plantY),
@@ -289,7 +371,14 @@ namespace Crossing
                 RidgeRecruitment.From(ShelterPacket(d,1-seat)).CheckCapture(Packet(seat),chassis)==Standby.NoWork,
                 "Capture preview borrowed another worker's escrow or accepted another seat's worker");
             Held(260,0);
-            Order(d,seat,Maneuver.SiteBridge,worker,span,y);
+            // A changed far anchor must leave the paid reservation intact.
+            var shifted=new Directive(Maneuver.SiteBridge,worker,span,y,flags:OrderFlags.Exact,
+                x2:build.X2+1,y2:farY);
+            Require(!RidgeBridgePermit.Allows(report,shifted) && !d.Apply(seat,shifted) &&
+                d.View(seat).HomeWorks.Pending,"Invalid anchor replaced a live plant reservation");
+            Held(260,0);
+            Require(RidgeBridgePermit.Allows(report,build),"Exact bridge preview lost the worker's escrow");
+            Scenario.Order(d,seat,build);
             Held(150,110);
             Require(!d.View(seat).HomeWorks.Pending,"Bridge retained an independent plant claim");
             Order(d,seat,Maneuver.Stop,worker);

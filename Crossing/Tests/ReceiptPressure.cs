@@ -19,7 +19,8 @@ internal static partial class NetworkChecks
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start(1);
         string token = Guid.NewGuid().ToString("N");
-        using var link = new DuelLink("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, token, Side.FarShore, true);
+        using var link = new DuelLink("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, token, Side.FarShore, true,
+            preparedSurvey:game.View(0).Layout.Survey);
         Wait(listener.Pending, "receipt pressure connection");
         using var peer = new DuelHost.Peer(listener.AcceptTcpClient());
         var invite = Encoding.ASCII.GetBytes(token);

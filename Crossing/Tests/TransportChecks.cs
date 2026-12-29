@@ -39,6 +39,7 @@ internal static partial class NetworkChecks
         Require(history.Decide(game, 0, first, client.Dequeue().Order, out var accepted, out var lost) &&
             accepted && lost.Stage == RidgeOrderStage.Reserved && lost.Ticket > 0 && lost.Alloy > 0 && lost.Pending == 1,
             "first reservation");
+        OutcomeEnvelope(game.View(0),lost);
         long applied = game.Operation;
         Require(!history.Decide(game,game.SeatCount,first,train,out _,out _) &&
             !history.Decide(game,1,first,train,out _,out _) && game.Operation==applied,
@@ -81,13 +82,14 @@ internal static partial class NetworkChecks
         private readonly TcpClient socket;
         private readonly BinaryReader reader;
         private readonly BinaryWriter writer;
-        private readonly DuelTransport.Receiver receiver = new DuelTransport.Receiver();
+        private readonly DuelTransport.Receiver receiver;
         private readonly int seat;
         private DuelView? prior;
 
         internal HostSeat(TcpListener listener, byte[] invite, Duel game, int seat)
         {
             this.seat = seat;
+            receiver = new DuelTransport.Receiver(preparedSurvey:game.View(seat).Layout.Survey);
             client.Connect((IPEndPoint)listener.LocalEndpoint);
             socket = listener.AcceptTcpClient();
             Peer = new DuelHost.Peer(socket);
@@ -138,6 +140,7 @@ internal static partial class NetworkChecks
         public void Dispose()
         {
             Peer.Dispose();
+            receiver.Dispose();
             reader.Dispose();
             writer.Dispose();
             client.Dispose();
@@ -334,7 +337,8 @@ internal static partial class NetworkChecks
         listener.Start(1);
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
         string token = Guid.NewGuid().ToString("N");
-        using var link = new DuelLink("127.0.0.1", port, token, Side.FarShore, true);
+        using var link = new DuelLink("127.0.0.1", port, token, Side.FarShore, true,
+            preparedSurvey:game.View(0).Layout.Survey);
         Wait(listener.Pending, "receipt connection");
         using var peer = new DuelHost.Peer(listener.AcceptTcpClient());
         var invitation = Encoding.ASCII.GetBytes(token);
@@ -479,7 +483,8 @@ internal static partial class NetworkChecks
     private static void WoodlandFrames(DuelView opening)
     {
         var view=RoundTrip(opening,previous:opening);
-        int id=RidgeFeature.Grove(view.Seat,0);
+        int id=Enumerable.Range(0,RidgeFeature.WoodLimit)
+            .First(i=>RidgeFeature.IsGrove(i) && RidgeFeature.Exists(view.Layout,i));
         var wood=RidgeFeature.Woodlot(view.Layout,id);
         var cut=new RidgeMap.Cut(wood.X,wood.Y,RidgeFelling.MinWidth);
         var work=new RidgeMap.Cut(cut.X,cut.Y,view.Layout.Scale.MaximumLaneWidth,1);
@@ -505,6 +510,46 @@ internal static partial class NetworkChecks
         const int feature=2*sizeof(ushort)+sizeof(byte);
         Require(offset>=RidgeFeature.Limit*feature && offset==bytes.AsSpan().LastIndexOf(rows),
             "missing or ambiguous woodland wire rows");
+        int start=offset-RidgeFeature.Limit*feature;
+        void BadFeature(int slot,ushort health,byte flags,ushort work,string why)
+        {
+            Invalid(view,why,w=>
+            {
+                w.BaseStream.Position=start+slot*feature;
+                w.Write(health); w.Write(flags); w.Write(work);
+            },copy);
+        }
+        int own=view.Layout.ServiceId(view.HomePad);
+        Require(own>=0 && RidgeFeature.Relay(own),"Expected own service terrain");
+        int relay=view.Layout.Homelands.ToArray().Select(p=>view.Layout.ServiceId(p))
+            .First(i=>i>=0 && i!=own);
+        BadFeature(own,1,3,0,"own relay marked hostile");
+        BadFeature(relay,1,0,0,"unseen relay health");
+        BadFeature(relay,1,2,0,"hostile relay without sight");
+        BadFeature(relay,0,3,0,"disabled hostile relay");
+        BadFeature(relay,1,1,1,"clearing progress on relay");
+        BadFeature(id,1,3,0,"hostile flag on a grove");
+        BadFeature(relay,1,5,0,"foreign relay without a sight grant");
+        BadFeature(relay,1,7,0,"relay both friendly and hostile");
+        BadFeature(relay,1,9,0,"unknown observation flags");
+        BadFeature(id,1,5,0,"sight grant on a grove");
+        BadFeature(own,0,5,0,"dead relay still transmitting sight");
+        Require(copy.Features[own].RelaySight && copy.Features[own].Seen &&
+            !copy.Features[own].HostileRelay,"Own live relay lost sight permission");
+        // Deliberate wire staging. Sight of a disabled relay conveys
+        // neither firing nor shared sight. A live hostility bit is anonymous.
+        DuelView Station(ushort hp,byte flags)=>RoundTrip(view,w=>
+        {
+            w.BaseStream.Position=start+relay*feature;
+            w.Write(hp); w.Write(flags); w.Write((ushort)0);
+        },copy);
+        var hidden=Station(0,0).Features[relay];
+        var dark=Station(0,1).Features[relay];
+        Require(!hidden.Seen && !hidden.HostileRelay && !hidden.RelaySight &&
+            dark.Seen && !dark.HostileRelay && !dark.RelaySight,"Relay absence or outage granted sight");
+        var spotted=Station(1,3);
+        Require(spotted.Features[relay].HostileRelay && spotted.Features[relay].Seen &&
+            spotted.HomeFor(PairedOpponent(spotted))==-1,"Relay permission revealed a private homeland");
         int progress=offset-(RidgeFeature.Limit-id-1)*feature-sizeof(ushort);
         Require(bytes[progress-1]==1 && bytes[progress]==1 && bytes[progress+1]==0,"grove work width");
         Invalid(view,"hidden grove work",w=>{w.BaseStream.Position=progress-1; w.Write(false);},copy);
@@ -523,6 +568,12 @@ internal static partial class NetworkChecks
     {
         var game = FrozenGame();
         var start = game.View(0);
+        // Solo records both viewpoints, but only its human seat may
+        // receive a lobby report. Paired admission exercises both humans.
+        var bot=game.View(PairedOpponent(start));
+        Require(bot.Solo && RidgeRoster.PairedReport(bot) && !RidgeRoster.PairedLobby(bot,bot.Own,true),
+            "Expected a private Solo bot projection");
+        Invalid(bot,"Accepted a Solo bot as a live network viewer",previous:bot);
         ParticipantFrames(start);
         WoodlandFrames(start);
         Require(game.Apply(0,new Directive(Maneuver.Reserve,0,20,10)), "same-tick update");
@@ -692,7 +743,8 @@ internal static partial class NetworkChecks
         using var listener = new TcpListener(IPAddress.Loopback,0);
         listener.Start(1);
         string token = Guid.NewGuid().ToString("N");
-        using var link = new DuelLink("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, token, game.View(0).Own);
+        using var link = new DuelLink("127.0.0.1", ((IPEndPoint)listener.LocalEndpoint).Port, token, game.View(0).Own,
+            false, preparedSurvey:game.View(0).Layout.Survey);
         Wait(listener.Pending,"formation connection");
         using var socket = listener.AcceptTcpClient();
         using var peer = new DuelHost.Peer(socket);
@@ -776,7 +828,7 @@ internal static partial class NetworkChecks
         Require(peer.Send(game.View(0)),"initial formation view");
         using var reader=new BinaryReader(stream,Encoding.UTF8,true);
         Require(reader.ReadByte()==DuelTransport.Report,"initial formation report type");
-        var report=new DuelTransport.Receiver();
+        using var report=new DuelTransport.Receiver(preparedSurvey:game.View(0).Layout.Survey);
         _=report.Read(reader,null,out _);
         using var frame=new MemoryStream();
         using var encode=new BinaryWriter(frame);
@@ -899,8 +951,85 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS incompatible capacity and physical dimensions rejected and idle partial sender disconnected without occupying the command queue");
     }
 
+    private static void OutcomeEnvelope(DuelView owner,RidgeOrderResult paid)
+    {
+        using var frame=new MemoryStream();
+        using var writer=new BinaryWriter(frame);
+        using var reader=new BinaryReader(frame);
+        DuelTransport.WriteReport(writer,1,1,owner,owner.Events.ToArray(),1,new[]{(1L,paid)});
+        using var receiver=new DuelTransport.Receiver();
+        // Advertise a legal cursor without its rows. Reject before accepting
+        // a revision or reserving the advertised result table.
+        void Set(int count)
+        {
+            frame.Position=sizeof(byte)+sizeof(int)+sizeof(long);
+            writer.Write((long)count);
+            writer.Write(count);
+            frame.Position=0;
+            Require(reader.ReadByte()==DuelTransport.Report,"outcome frame");
+        }
+        Set(DuelOrders.OutcomeLimit);
+        bool rejected=false;
+        try { receiver.Read(reader,null,out _,bounded:true); }
+        catch(InvalidDataException) { rejected=true; }
+        Require(rejected && receiver.Revision==0,"undersized result table advanced report");
+        Set(1);
+        receiver.Read(reader,null,out var rows,bounded:true);
+        Require(receiver.Revision==1 && rows.Length==1 && rows[0].Sequence==1 && rows[0].Result.Equals(paid),
+            "paid receipt changed after exact frame recovery");
+    }
+
+    // Exercise the real client queue and packet codec. These are command
+    // IDs, not a synthetic population or evidence of sustained simulation.
+    private static void FormationWindow()
+    {
+        int members=RidgeCapacity.Walkers;
+        var rows=Enumerable.Range(1,members)
+            .Select(id=>new Directive(Maneuver.March,id,id,0)).ToList();
+        var pending=new DuelOrders();
+        rows.Add(new Directive(Maneuver.March,members+1));
+        Require(pending.EnqueueFormation(rows,out _)==0 && pending.Submitted==0,
+            "oversized formation reached wire");
+        rows.RemoveAt(members);
+        Require(pending.EnqueueFormation(rows,out long first)==members && first==1 &&
+            pending.Fits(1),"last shared formation or reserved resume slot lost");
+        var resume=new Directive(Maneuver.Pause,0);
+        while(pending.Count<RidgeCapacity.Wire.Orders) pending.Enqueue(resume);
+        bool refused=false;
+        try { pending.Enqueue(resume); } catch(InvalidOperationException) { refused=true; }
+        Require(refused && pending.Submitted==RidgeCapacity.Wire.Orders && !pending.Fits(1),
+            "queue overclaim advanced the sequence");
+        using var bytes=new MemoryStream(DuelTransport.CommandBytes);
+        using var output=new BinaryWriter(bytes);
+        using var reader=new BinaryReader(bytes);
+        long sequence=1;
+        while(pending.Count>0)
+        {
+            bytes.SetLength(0);
+            pending.WriteNext(output,1);
+            bytes.Position=0;
+            var pair=DuelTransport.ReadCommand(reader);
+            Require(pair.Sequence==sequence && pair.Epoch==1 && bytes.Position==bytes.Length &&
+                pair.Order.Equals(sequence<=members ? rows[(int)sequence-1] : resume),
+                "split formation order drift");
+            ++sequence;
+            if(pair.Next is Directive second)
+            {
+                Require(sequence<=members && second.Equals(rows[(int)sequence-1]),"split formation tail drift");
+                ++sequence;
+            }
+        }
+        Require(sequence==pending.Submitted+1 && !pending.Retry(sequence) &&
+            pending.Retry(1) && pending.Dequeue().Order.Equals(rows[0]) &&
+            pending.Retry(members) && pending.Dequeue().Order.Equals(rows[^1]) &&
+            pending.Retry(sequence-1) && pending.Dequeue().Order.Equals(resume),
+            "unissued retry or wrong member in client retry history");
+    }
+
     internal static void TransportChecks()
     {
+        FormationWindow();
+        DuelChecks.WireSeatBounds();
         CommandHistory();
         MixedPeers();
         StateRecovery();
@@ -948,6 +1077,47 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // A smaller reader can admit every mobile and every building
+        // separately but still be one place short for the issuing owner.
+        internal static void WireSeatBounds()
+        {
+            var profile=RidgeCapacity.Resolve(16,2);
+            var scale=RidgeScale.Default.WithProfile(profile);
+            var rules=profile.Settings(CapacityRules(("capacity",10),("siteLimit",2)));
+            var game=new Duel(new RidgeDeployment(new RidgeRoster(MatchFixtures.People(3)),
+                RidgeMap.Reference.WithScale(scale),rules));
+            CommitRoster(game);
+            game.StageSiteRows();
+            Order(game,0,Maneuver.Train,Own(game,0,Hull.Base).Id,(int)Hull.Worker);
+            var owner=game.View(0);
+            byte[] packet=SeatPacket(owner,out var accepted);
+            Require(accepted.Units.Count(c=>c.Seat==0)==11 &&
+                accepted.Units.Where(c=>c.Seat==0).Sum(c=>c.Queued)==1,
+                "three-seat final paid place changed");
+
+            // Require rejection inside the actual contact section before
+            // any unrelated mismatch in later profile fields can mask it.
+            using var section=new MemoryStream();
+            using var writer=new BinaryWriter(section);
+            int last=0;
+            foreach(var actor in owner.Contacts)
+            {
+                DuelWire.WriteContact(writer,owner,actor);
+                if(actor.Seat==0) last=checked((int)section.Length);
+            }
+            int offset=packet.AsSpan().IndexOf(section.ToArray());
+            Require(offset>0 && last>0,"missing production contact section");
+            var smaller=RidgeCapacity.Resolve(15,2);
+            Require(smaller.Walkers/3==10 && smaller.Sites==2 && smaller.Contacts/3==11,
+                "combined-only control must admit both separate limits");
+            using var bytes=new MemoryStream(packet,false);
+            using var reader=new BinaryReader(bytes);
+            Require(reader.ReadByte()==DuelWire.Playing,"missing publication tag");
+            try { DuelWire.ReadView(reader,scale:RidgeScale.Default.WithProfile(smaller)); }
+            catch(InvalidDataException) when(bytes.Position==offset+last) { return; }
+            throw new InvalidOperationException("Undersized reader accepted the final paid owner claim");
+        }
+
         // The first shot can precede the first published contact. Replay
         // the same fight with and without the intermediate observation.
         internal static void SightShot()
@@ -964,18 +1134,19 @@ namespace Crossing
             int west=Own(d,0,Hull.Patrol).Id, east=Own(d,1,Hull.Patrol).Id;
             // Public Watch accepts only recorded play. Both Guards start in
             // their own territories and reach the actual deck by marching.
-            const int lane=RidgeMap.Upstream;
-            var centre=(X:map.SpanX(lane),Y:map.SpanY(lane));
             int half=(config.Sight(Hull.Patrol)+config.Range(Hull.Patrol))/4;
-            var left=(X:centre.X-half,centre.Y);
-            var right=(X:centre.X+half,centre.Y);
-            Require(map.Open(lane) && map.Clear(left.X,left.Y,right.X,right.Y) &&
+            var lane=NetworkChecks.FiringLane(map,Hull.Patrol,half,crossing:true);
+            var centre=lane.Middle;
+            var left=lane.West;
+            var right=lane.East;
+            long dx=right.X-left.X,dy=right.Y-left.Y,range=config.Range(Hull.Patrol),sightMm=config.Sight(Hull.Patrol);
+            Require(map.Clear(left.X,left.Y,right.X,right.Y) &&
                 map.FireLine(left.X,left.Y,right.X,right.Y) && map.FireLine(right.X,right.Y,left.X,left.Y) &&
-                2*half>config.Sight(Hull.Patrol) && 2*half<config.Range(Hull.Patrol),
+                dx*dx+dy*dy>sightMm*sightMm && dx*dx+dy*dy<range*range,
                 $"No open firing lane on {map.Code} at {centre}");
             void Deploy(int seat,int id)
             {
-                var p=NetworkChecks.GuardStart(d.View(seat),id,seat==0?left.X:right.X,centre.Y);
+                var p=NetworkChecks.GuardStart(d.View(seat),id,seat==0?left.X:right.X,seat==0?left.Y:right.Y);
                 Scenario.Order(d,seat,new Directive(Maneuver.FoundHome,id,p.X,p.Y,flags:OrderFlags.Exact));
             }
             Deploy(0,west);

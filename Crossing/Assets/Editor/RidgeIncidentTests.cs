@@ -58,7 +58,7 @@ namespace Crossing.Editor
         // other two. All three active rows compete with one waiting worker.
         internal static void Submitted(RidgeField field, DuelView sample, Action<DuelView,double> submit)
         {
-            int X(int id) => RidgeLayout.OriginX + (2 * id + 1) * RidgeLayout.Bank;
+            int X(int id) => RidgeLayout.OriginX + (2 * id + 1) * RidgeIncidents.Radius;
             Contact Worker(int id)
             {
                 var worker = Body(id, Hull.Worker);
@@ -145,7 +145,7 @@ namespace Crossing.Editor
         // Staged timing, locality, disclosure and stale input controls. The
         // struck IDs and anonymous sources are deliberately independent.
         private const int Tick = BattleEvent.PresentationTicks + 1;
-        private static int North => RidgeMap.Reference.SpanY(RidgeMap.Upstream);
+        private static int North => South - 2 * RidgeIncidents.Radius;
         private static int South => RidgeMap.Reference.MainY;
         private static Contact Body(int id, Hull kind = Hull.Patrol, int seat = 0) =>
             new() { Id = id, Seat = seat, Health = 1, Kind = kind, Sighting = 1 };
@@ -669,7 +669,7 @@ namespace Crossing.Editor
 
         private static void Locality()
         {
-            const int anchor = -1, reach = RidgeLayout.Bank, age = BattleEvent.PresentationTicks;
+            const int anchor = -1, reach = RidgeIncidents.Radius, age = BattleEvent.PresentationTicks;
             var reader = new Reader();
             var active = reader.Show(Frame(Tick, 4, new[] {
                 Hit(1, 1, North, x: anchor), Hit(2, 2, North, x: anchor + reach),
@@ -731,7 +731,7 @@ namespace Crossing.Editor
             RepairFeedback();
             var reader=new Reader();
             var active=reader.Show(Frame(Tick,3,new[] {Hit(1,1,North),Hit(2,2,South),
-                Hit(3,3,North,x:RidgeLayout.OriginX+3*RidgeLayout.Bank)},
+                Hit(3,3,North,x:RidgeLayout.OriginX+3*RidgeIncidents.Radius)},
                 Body(1),Body(2),Body(3,Hull.Worker)));
             long current=0;
             foreach(int expect in new[]{3,1,2,3})

@@ -283,15 +283,17 @@ namespace Crossing
             var map=v.Layout;
             // A different chart can share both the index and the reef type
             // of an old seam. Refit even those first revealed after a cut.
-            if(!ReferenceEquals(previous?.Layout.Survey,map.Survey))
+            if(previous==null || !previous.IsPublished || !map.SameSurvey(previous.Layout) ||
+                !map.SameDeposits(previous.Layout))
                 Array.Clear(shoalPlaced,0,shoalPlaced.Length);
             for(int n=0;n<shoals.Length;n++)
             {
                 int i=map.DrySites+n;
                 var group=shoals[n];
                 int left=RidgeSelection.ObservedStock(v,i);
-                if(left<=0)
+                if(left<=0 || !map.TrySite(i,out var p))
                 {
+                    shoalPlaced[n]=false;
                     if(group!=null) Show(group,false);
                     continue;
                 }
@@ -299,7 +301,6 @@ namespace Crossing
                 if(!shoalPlaced[n])
                 {
                     PlaceReef(group,map,i);
-                    var p=map.Site(i);
                     group.localScale=RidgeKit.Factor(map.Scale.WetOre);
                     group.position=RidgeField.World(p.X,p.Y,map.Station)+Vector3.up*Water;
                     shoalPlaced[n]=true;

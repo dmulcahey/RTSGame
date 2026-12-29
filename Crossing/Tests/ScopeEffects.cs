@@ -8,9 +8,20 @@ namespace Crossing
     {
         private static void ScopeEffects()
         {
-            var d=Match(Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0)),solo:true);
-            int guard=d.SpanFixture(0,Hull.Patrol,0,-4500);
-            int heavy=d.SpanFixture(1,Hull.Heavy,0,4000);
+            var cfg=Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0));
+            bool Suitable(RidgeMap m,int id)
+            {
+                if(!m.Open(id) || m.SpanNearY(id)!=m.SpanFarY(id) || m.SpanHalfLength(id)<=4500) return false;
+                int x=m.SpanX(id),y=m.SpanY(id);
+                return RidgeConvoy.Clear(m,Hull.Patrol,x-4500,y,x+4000,y) &&
+                    RidgeConvoy.Fits(m,Hull.Heavy,x+4000,y) && m.FireLine(x-4500,y,x+4000,y);
+            }
+            var survey=PassageBoard(m=>Enumerable.Range(0,m.PublicCount).Any(id=>Suitable(m,id)),
+                "straight sight and scoped movement");
+            int deck=Enumerable.Range(0,survey.PublicCount).First(id=>Suitable(survey,id));
+            var d=CrossingMatch(survey,cfg,solo:true);
+            int guard=d.SpanFixture(0,Hull.Patrol,deck,-4500);
+            int heavy=d.SpanFixture(1,Hull.Heavy,deck,4000);
             int neighbour=Own(d,0,Hull.Patrol).Id;
             Order(d,0,Maneuver.Stance,guard,(int)FirePolicy.Free);
             d.Step();
@@ -52,25 +63,27 @@ namespace Crossing
                 launch+=15;
             }
 
-            var travel=Match(Preset((GridField("frontalGuard"),0),(GridField("flankExposure"),0)),solo:true);
-            const int upstream=RidgeMap.Upstream,run=4000;
-            int slow=travel.SpanFixture(0,Hull.Patrol,0,-run);
-            int fast=travel.SpanFixture(0,Hull.Patrol,upstream,-run);
+            // Independent approaches on the same straight deck. The two
+            // destinations and swept runs remain disjoint.
+            var travel=CrossingMatch(survey,cfg,solo:true);
+            const int run=4000;
+            int slow=travel.SpanFixture(0,Hull.Patrol,deck,-run);
+            int fast=travel.SpanFixture(0,Hull.Patrol,deck,run);
             travel.Step();
             ChangeActor(travel,slow,"Patrol.speedMm",600);
             var v=ShelterPacket(travel,0);
             Require(v.Units.Single(c=>c.Id==slow).Speed==600 && v.Units.Single(c=>c.Id==fast).Speed==1500,"Personal speed display");
             var map=v.Layout;
-            bool Advanced(int id,int span,int mm)
+            bool Advanced(int id,int side,int mm)
             {
                 var actor=Actor(travel,0,id);
-                return actor.X==map.SpanX(span)-run+mm && actor.Y==map.SpanY(span);
+                return actor.X==map.SpanX(deck)+side*(run-mm) && actor.Y==map.SpanY(deck);
             }
-            Require(Advanced(slow,0,0) && Advanced(fast,upstream,0),"Scoped travel missed a surveyed crossing");
-            Order(travel,0,Maneuver.March,slow,map.SpanX(0),map.SpanY(0));
-            Order(travel,0,Maneuver.March,fast,map.SpanX(upstream),map.SpanY(upstream));
+            Require(Advanced(slow,-1,0) && Advanced(fast,1,0),"Scoped travel missed a surveyed crossing");
+            Order(travel,0,Maneuver.March,slow,map.SpanX(deck)-run/2,map.SpanY(deck));
+            Order(travel,0,Maneuver.March,fast,map.SpanX(deck)+run/2,map.SpanY(deck));
             Advance(travel,Duel.Rate);
-            Require(Advanced(slow,0,600) && Advanced(fast,upstream,1500),
+            Require(Advanced(slow,-1,600) && Advanced(fast,1,1500),
                 "Speed differs from independent one-second displacement");
             Require(!travel.Apply(0,new Directive(Maneuver.TuneActor,slow,RidgeScope.Pack(GridField("startAlloy"),500),travel.ConfigRevision)),"Role gained setup control");
             Require(!travel.Apply(0,new Directive(Maneuver.TuneFuture,GridField("Lead.hp"),350,travel.ConfigRevision)),

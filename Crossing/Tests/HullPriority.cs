@@ -26,10 +26,11 @@ namespace Crossing
                     (GridField("weatherTicks"),0),(GridField("shoalAlloy"),500),(GridField("skimmerTicks"),15));
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,chart);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Mooring readiness");
-                var (node,s)=HarvestLane(d.View(seat));
-                var source=chart.Site(node);
-                Require(chart.WetNode(node) && chart.Active(cfg,node) && source.Seat==seat && chart.Coast.Navigable(source.X,source.Y),
-                    "Berth jobs require an active shoal on the intended bank");
+                var (node,s)=HarvestLane(d,d.View(seat));
+                var source=d.ResourceFixtureMap.Site(node);
+                Require(chart.WetNode(node) && chart.Active(cfg,node) && chart.Coast.Navigable(source.X,source.Y) &&
+                    !d.View(seat).KnownSeam(node) && !d.View(1-seat).KnownSeam(node),
+                    "Berth jobs require an active navigable shoal unknown to both crews");
                 int boat=d.HarvestBoat(seat,node,s);
                 int dock=Own(d,seat,Hull.Dock).Id;
                 int other=Own(d,seat,Hull.Worker).Id;
@@ -127,7 +128,7 @@ namespace Crossing
                 var end=d.View(seat);
                 Require(end.Units.Count(c=>c.Seat==seat && c.Kind==kind)==1 && Dock().Queued==0 &&
                     end.Stock==1200-cost+47 && end.Delivered==47 && Boat().Cargo==0,"Launch or payment repeated");
-                Console.WriteLine($"PASS berth traffic bank {seat}, {kind} with pickup offset {travel}, withdrawn={withdraw}, one paid launch and 40+7");
+                Console.WriteLine($"PASS berth traffic seat {seat}, {kind} with pickup offset {travel}, withdrawn={withdraw}, one paid launch and 40+7");
             }
         }
     }

@@ -364,9 +364,15 @@ namespace Crossing
                 // rows. To exercise the reader, change only the stamp in this
                 // detached test packet to that of the actual reduced survey.
                 var source=report.Layout;
-                report.Layout=survey.WithSites(source.Structures,source.Supports);
-                var bytes=SeatPacket(report);
-                report.Layout=source;
+                var known=Enumerable.Range(0,source.SiteTotal).Where(id=>source.TrySite(id,out _))
+                    .Select(id=>{ var p=source.Site(id); return (Id:id,p.X,p.Y); }).ToArray();
+                byte[] bytes;
+                try
+                {
+                    report.Layout=survey.WithSites(source.Structures,source.Supports).WithDeposits(known,host:false);
+                    bytes=SeatPacket(report);
+                }
+                finally { report.Layout=source; }
                 var stamp=BitConverter.GetBytes(survey.SurveyStamp);
                 int offset=bytes.AsSpan().IndexOf(stamp);
                 Require(offset>=0 && offset==bytes.AsSpan().LastIndexOf(stamp),"Ambiguous public survey stamp");
@@ -477,11 +483,20 @@ namespace Crossing
                 "Stock identity changed with storage or aliases a restricted site profile");
             var profile = Capacity.Resolve(mobile:Capacity.InitialMobile);
             var bounded = basis.WithProfile(profile);
-            var survey = RidgeMap.Generate(68231);
+            // The private placement and yield are inputs to the save too.
+            // Change only the reader envelope or the live starting rules.
+            var ground = RidgeMap.Generate(68231);
+            var survey = ground.WithPrivateDeposits();
+            var ids = Enumerable.Range(0,survey.SiteTotal);
+            var rows = ids.Select(id=>{var site=survey.Site(id); return (Id:id,site.X,site.Y);}).ToArray();
+            var restrictedSurvey = ground.WithScale(bounded).WithDeposits(rows,true,ids.Select(survey.DepositYield).ToArray());
             var enlarged = CapacityRules(("capacity",Capacity.Mobile),("queueLimit",Capacity.Queue));
             var normal = CapacityGame(survey:survey);
-            var capped = CapacityGame(survey:survey.WithScale(bounded));
+            var capped = CapacityGame(survey:restrictedSurvey);
             var large = CapacityGame(enlarged,survey:survey);
+            Require(normal.ResourceFixtureMap.SameDeposits(capped.ResourceFixtureMap) &&
+                normal.ResourceFixtureMap.SameDeposits(large.ResourceFixtureMap),
+                "Reader or preset comparison changed the hidden deposits");
             Require(normal.Config.Equals(capped.Config) && !normal.Config.Equals(large.Config) &&
                 !profile.Compatible(basis.Profile.Identity) && !profile.Compatible(Capacity.Resolve(Capacity.Mobile-1).Identity) &&
                 bounded.PhysicalRevision != basis.PhysicalRevision && profile.Settings(enlarged).Equals(normal.Config),

@@ -541,6 +541,51 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void RetainedReportCannotReadLaterResourceSight()
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
+            for(int seat=0;seat<game.SeatCount;seat++)
+                Check(game.Apply(seat,new Directive(Maneuver.Commit,1)),"Opening was not committed.");
+            game.Step();
+            var held=game.View(0);
+            int node=RidgeLayout.HomeNode(game.View(1).HomePad);
+            Check(!held.Layout.TrySite(node,out _),"Missing unseen control.");
+            int fog=RidgeConfig.IndexOf("fog");
+            Check(game.Apply(0,new Directive(Maneuver.Tune,fog,0,game.ConfigRevision)) &&
+                game.View(0).Observed(node),"The survey did not reach the rival seam.");
+            Check(game.Apply(0,new Directive(Maneuver.Tune,fog,1,game.ConfigRevision)),"Fog remained disabled.");
+            var dated=game.View(0);
+            Check(held.Tick==dated.Tick && RidgeSelection.SamePerspective(held,dated) &&
+                held.Layout.SameSurvey(dated.Layout) && dated.Layout.TrySite(node,out _) &&
+                !dated.Observed(node),"Expected different disclosures on one seat, survey and tick.");
+            var worker=dated.Units.Find(c=>c.Seat==dated.Seat && c.Kind==Hull.Worker)!;
+            const int cell=RidgeShroud.Cell;
+            int left=RidgeLayout.OriginX-dated.Layout.Margin;
+            int x0=left+((worker.X-left)/cell)*cell+cell/2;
+            int y0=dated.Layout.Bottom-((dated.Layout.Bottom-worker.Y)/cell)*cell-cell/2;
+            // Pick a shared positive sight sample by the authoritative point query.
+            // A worker standing at a wall can be one cell away from its centre.
+            (int X,int Y) Shared()
+            {
+                for(int x=x0-cell;x<=x0+cell;x+=cell)
+                for(int y=y0-cell;y<=y0+cell;y+=cell)
+                    if(RidgeVision.Current(held,x,y) && RidgeVision.Current(dated,x,y)) return (x,y);
+                throw new InvalidOperationException("Missing common opening sight.");
+            }
+            var point=Shared();
+            using var shroud=new RidgeShroud();
+            // A stale lookup must not borrow this observer's new sight sheet.
+            shroud.Observe(dated);
+            Check(shroud.State(dated,point.X,point.Y)==2,"Missing current crew sight.");
+            Check(shroud.State(held,point.X,point.Y)==0,"A held report read a later disclosure.");
+            shroud.Observe(held);
+            Check(shroud.State(held,point.X,point.Y)==2 && shroud.State(dated,point.X,point.Y)==0,
+                "Reverse seek retained the outgoing disclosure.");
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void ViewerChangeSeekAndLostContactReplaceTheDisplayedMask()
         {
             using var shroud=new RidgeShroud();

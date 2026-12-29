@@ -464,7 +464,7 @@ namespace Crossing.Editor
                     var shot = Shot(1);
                     shot.Outcome = RidgeImpactOutcome.Hull;
                     shot.X = RidgeLayout.OriginX;
-                    shot.TX = shot.X + 2 * RidgeLayout.Bank;
+                    shot.TX = shot.X + 25000; // Synthetic 25 m emitter separation, independent of survey.
                     shot.Y = shot.TY = RidgeMap.Reference.MainY;
                     var source = new Contact { Id=shot.Source, Kind=Hull.Cutter, Seat=1, Health=8, Maximum=8,
                         X=shot.X, Y=shot.Y, Sighting=1 };

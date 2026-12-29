@@ -43,10 +43,12 @@ namespace Crossing
                 var areas=Enumerable.Range(0,map.DrySites)
                     .Where(i=>!view.KnownSeam(i) && view.TryProspect(i,out _))
                     .Select(i=>{ view.TryProspect(i,out var p); return p; }).ToHashSet();
-                var districts=Enumerable.Range(0,map.SurveyBasins)
-                    .Select(i=>map.Survey.Pad(RidgeLayout.Candidate(1-view.BankOf(view.Seat),i)))
+                // Public alternatives include unoccupied homelands. No
+                // inference about a rival's assigned pad or actual presence.
+                var districts=map.Homelands.ToArray().Where(pad=>pad!=view.HomePad)
+                    .Select(pad=>map.Survey.Pad(pad))
                     .Select(p=>view.ProspectArea(p.X,p.Y)).ToHashSet();
-                bool prospect=false,hostile=false;
+                bool prospect=false,recon=false;
                 var claimed=new System.Collections.Generic.HashSet<int>();
                 if(plan.Scouts.Length!=2) throw new InvalidOperationException($"Expected two field scouts, saw {plan.Scouts.Length}");
                 foreach(var scout in plan.Scouts)
@@ -54,8 +56,7 @@ namespace Crossing
                     int index=ai.Destination(view,scout,claimed);
                     if(index<0 || !claimed.Add(index)) throw new InvalidOperationException("Duplicate survey claim");
                     var point=ai.search[index].Point;
-                    bool home=view.BankOf(view.Seat)==0 ? point.X<map.MainCourse(point.Y) : point.X>map.MainCourse(point.Y);
-                    if(home && areas.Contains(view.ProspectArea(point.X,point.Y)))
+                    if(scout.Id==ai.prospector && areas.Contains(view.ProspectArea(point.X,point.Y)))
                     {
                         var look=ai.Lookout(view,scout,index,0,out bool blocked);
                         long dx=look.X-point.X,dy=look.Y-point.Y;
@@ -63,10 +64,10 @@ namespace Crossing
                             throw new InvalidOperationException("Scout left the prospect on the edge of sight");
                         prospect=true;
                     }
-                    hostile|=!home && districts.Contains(point);
+                    else if(scout.Id!=ai.prospector && districts.Contains(point)) recon=true;
                 }
-                if(!prospect || !hostile || claimed.Count!=2)
-                    throw new InvalidOperationException($"Seat {view.Seat} missed survey {prospect} or reconnaissance {hostile}, "+
+                if(!prospect || !recon || claimed.Count!=2)
+                    throw new InvalidOperationException($"Seat {view.Seat} missed survey {prospect} or reconnaissance {recon}, "+
                         $"goals {string.Join("/",claimed.Select(i=>ai.search[i].Point))}, public areas {areas.Count}");
             }
         }
@@ -77,39 +78,51 @@ namespace Crossing
     {
         internal static void HiddenOre()
         {
+            // Both matches use one actual authority draw. The public survey
+            // alone cannot reproduce undiscovered positions or starting ore.
+            var host=RidgeMap.Reference.WithPrivateDeposits();
+            Duel Open()
+            {
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:host);
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Deployment readiness");
+                return game;
+            }
             for(int seat=0;seat<2;seat++)
             {
-                var quiet=DeployedMatch();
-                var raid=DeployedMatch();
+                var quiet=Open();
+                var raid=Open();
                 int other=1-seat;
                 var start=raid.View(seat);
                 var map=start.Layout;
+                var occupied=raid.OccupiedFixtureGround;
+                var rival=raid.View(other);
                 // A hidden seam can have a pickup in HQ sight. Gather may
                 // assign a different lane from the worker's initial position.
                 bool BlindReserve(int i)
                 {
-                    var site=map.Site(i);
-                    if(site.Seat!=start.BankOf(seat) || site.Type==0 || RidgeLayout.IsRare(site.Type) ||
-                        map.CoastNode(i) || !map.Active(start.Config,i) || start.KnownSeam(i)) return false;
+                    var site=host.Site(i);
+                    if(site.Type==0 || RidgeLayout.IsRare(site.Type) || map.CoastNode(i) ||
+                        !map.Active(start.Config,i) || start.KnownSeam(i) || rival.KnownSeam(i)) return false;
                     int open=0;
                     for(int slot=0;slot<RidgeLayout.SlotCount;slot++)
                     {
-                        var p=map.PickupAt(i,slot);
+                        var p=host.PickupAt(i,slot);
                         if(RidgeVision.Current(start,p.X,p.Y)) return false;
-                        if(!map.Blocked(p.X,p.Y)) open++;
+                        if(!occupied.Blocked(p.X,p.Y)) open++;
                     }
                     return open>=2;
                 }
                 int node=Enumerable.Range(0,map.DrySites).Where(BlindReserve).DefaultIfEmpty(-1).First();
                 Require(start.Config.Fog && node>=0,$"Seat {seat} needs an unseen alloy reserve and pickup lanes");
-                var lanes=Enumerable.Range(0,RidgeLayout.SlotCount).Select(slot=>map.PickupAt(node,slot))
-                    .Where(p=>!map.Blocked(p.X,p.Y)).ToArray();
+                var lanes=Enumerable.Range(0,RidgeLayout.SlotCount).Select(slot=>host.PickupAt(node,slot))
+                    .Where(p=>!occupied.Blocked(p.X,p.Y)).ToArray();
                 var pick=lanes.First();
                 int raider=Own(raid,other,Hull.Worker).Id;
-                int before=map.Deposit(start.Config,node,start.SeatCount);
+                int before=Duel.InitialDeposit(host,start.Config,node,start.SeatCount);
                 int home=RidgeLayout.HomeNode(start.HomePad);
-                var seam=map.Site(node);
-                Require(!start.KnownSeam(node) && start.SurveyTick(node)==-1 && start.Remaining[node]==-1 &&
+                var seam=host.Site(node);
+                Require(!map.TrySite(node,out _) && !start.KnownSeam(node) &&
+                    start.SurveyTick(node)==-1 && start.Remaining[node]==-1 &&
                     start.TryProspect(node,out var area) &&
                     Math.Abs(area.X-seam.X)<=DuelView.ProspectHalfWidth &&
                     Math.Abs(area.Y-seam.Y)<=DuelView.ProspectHalfWidth && area!=(seam.X,seam.Y) &&
@@ -123,7 +136,7 @@ namespace Crossing
                     for(int d=radius;d<=radius+start.Config.CloseDetect*2;d+=RidgeLayout.Clearance)
                     for(int cross=-d;cross<=d;cross+=RidgeLayout.Clearance)
                     foreach(var p in new[]{(x+d,y+cross),(x-d,y+cross),(x+cross,y+d),(x+cross,y-d)})
-                        if(!map.Blocked(p.Item1,p.Item2) && (!sight || map.FireLine(p.Item1,p.Item2,x,y)))
+                        if(!occupied.Blocked(p.Item1,p.Item2) && (!sight || occupied.FireLine(p.Item1,p.Item2,x,y)))
                             return p;
                     throw new InvalidOperationException($"No open staging ground for {seat} near {x},{y} at {radius} mm");
                 }
@@ -133,7 +146,9 @@ namespace Crossing
                 {
                     Require(!view.Observed(node) && !view.Units.Any(c=>c.Id==raider),
                         $"Seat {seat} saw reserve {node} or raider {raider} before scouting at tick {view.Tick}");
-                    Require(view.KnownSeam(node)==(surveyed>=0) && view.SurveyTick(node)==surveyed &&
+                    Require(view.Layout.TrySite(node,out var pin)==(surveyed>=0) &&
+                        pin==(surveyed>=0 ? seam : default) &&
+                        view.KnownSeam(node)==(surveyed>=0) && view.SurveyTick(node)==surveyed &&
                         view.Remaining[node]==(surveyed<0 ? -1 : before),"Hidden reserve disclosed live stock or lost its date");
                 }
                 // The two worlds receive the same lawful sighting. Only
@@ -150,7 +165,9 @@ namespace Crossing
                     d.Step();
                 }
                 SeatPacket(quiet.View(seat),out var discovered);
-                Require(discovered.KnownSeam(node) && !discovered.Observed(node) &&
+                Require(discovered.Layout.TrySite(node,out var distant) && distant==seam &&
+                    discovered.KnownSeam(node) && !discovered.Observed(node) &&
+                    RidgeStanding.SupplyReason(discovered,node)=="Move closer to survey this deposit." &&
                     discovered.SurveyTick(node)==-1 && discovered.Remaining[node]==-1,
                     "Distant scouting should discover the seam without a reserve reading");
                 foreach(var d in new[]{quiet,raid})
@@ -184,7 +201,7 @@ namespace Crossing
                 var taken=SeatPacket(raid.View(seat),out var b);
                 Hidden(a);
                 Hidden(b);
-                Require(control.SequenceEqual(taken),"Opponent extraction disclosed outside sight on the observer's bank");
+                Require(control.SequenceEqual(taken),"Opponent extraction disclosed outside the observer's sight");
                 b.SurveyTicks[node]=raid.Tick+1;
                 RejectRecording(()=>SeatPacket(b),"future stock date");
                 b.SurveyTicks[node]=-1;
@@ -210,25 +227,61 @@ namespace Crossing
                     d.SetObserverFixture(scout,sample);
                     d.Step();
                     SeatPacket(d.View(seat),out var seen);
-                    Require(seen.KnownSeam(node) && seen.Observed(node) && seen.SurveyTick(node)==d.Tick &&
+                    Require(seen.Layout.TrySite(node,out var resurvey) && resurvey==seam &&
+                        seen.KnownSeam(node) && seen.Observed(node) && seen.SurveyTick(node)==d.Tick &&
                         seen.SurveyTick(node)>surveyed && seen.Units.Any(c=>c.Id==raider) &&
                         seen.Remaining[node]==(d==quiet ? before : before-stolen),"Scouting failed to reveal the extraction");
                 }
             }
-            Console.WriteLine("PASS both banks: area, discovery, hidden theft, dated survey, restore, seek and legal rescout");
-            ResourceOrderParity();
+            Console.WriteLine("PASS both seats: area, discovery, hidden theft, dated survey, restore, seek and legal rescout");
             ScoutEconomy();
+        }
+
+        // Authored controls use nominal amounts on a real private draw.
+        // Pin only the frontage cases the test actually needs. Validate
+        // each pin and the entire resulting placement through production.
+        private static RidgeMap DirectedFrontage(RidgeMap survey,params int[] ids)
+        {
+            var generated=survey.WithPrivateDeposits();
+            var rows=Enumerable.Range(0,survey.SiteTotal).Select(id=>
+            {
+                var site=generated.Site(id);
+                return (Id:id,site.X,site.Y);
+            }).ToArray();
+            foreach(int id in ids)
+            {
+                var site=survey.Site(id);
+                var pin=(Id:id,site.X,site.Y);
+                try { survey.WithDeposits(new[]{pin},false); }
+                catch(ArgumentException failure)
+                {
+                    throw new InvalidOperationException($"Invalid {survey.Code} frontage {pin}",failure);
+                }
+                rows[id]=pin;
+            }
+            return survey.Survey.WithDeposits(rows,true,new ushort[survey.SiteTotal]);
         }
 
         // The occupied 615W draw starts with only home ore known. Another
         // opening may already have both minerals or a pending inspection.
         private static void ScoutEconomy()
         {
-            Require(RidgeMap.TryRollBoard(615,false,RidgeConfig.Standard.CoverCount,null,out var map),
+            Require(RidgeMap.TryRollBoard(615,false,RidgeConfig.Standard.CoverCount,null,out var survey),
                 "Prospecting survey unavailable");
+            // Expansion slots follow the actual founding inventory.
+            // Keep the original paired yard controls by commodity and
+            // expansion order, regardless of how many pads were offered.
+            var fields=Enumerable.Range(survey.FoundingSites,survey.DrySites-survey.FoundingSites)
+                .Where(id=>!survey.CoastNode(id)).ToArray();
+            int inner=fields.First(id=>survey.DepositClass(id).Type==3);
+            int outer=fields.Last(id=>survey.DepositClass(id).Type==3);
+            int lateral=fields.Last(id=>survey.DepositClass(id).Type==4);
+            Require(inner!=outer && survey.ReserveBase(lateral)!=survey.ReserveBase(outer),
+                "Prospecting requires independent inner, outer and rare controls");
+            var map=DirectedFrontage(survey,inner,outer,lateral);
             int costs=RidgeConfig.Standard.Price(Hull.Depot)+2*RidgeConfig.Standard.Price(Hull.Scout);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startAlloy",costs)),
-                survey:map,deployments:RidgeMap.PairedDrawCount-1);
+                survey:map,deployments:map.PairedDrawCount-1);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Prospecting readiness");
             for(int i=0;i<2;i++)
             {
@@ -245,55 +298,56 @@ namespace Crossing
                 Duel.InspectSurveyChoice(report);
             }
 
-            // Known controls on opposite banks. Stage one working crew at
-            // the pickup, then let sight, price and construction use the game.
-            foreach(var (seat,node,outer) in new[]{(0,14,false),(1,20,true)})
+            // Separate crews inspect the two actual alloy frontages.
+            // Sight, price and construction use the ordinary game path.
+            foreach(var (seat,node,extended) in new[]{(0,inner,false),(1,outer,true)})
             {
                 var before=d.View(seat);
                 Require(!before.KnownSeam(node) && !Duel.InspectFrontage(before,node,false).HasValue,
                     "A public indication authorized a private depot location");
-                var mapNow=before.Layout;
                 var worker=Own(d,seat,Hull.Worker).Id;
-                var pickup=mapNow.PickupAt(node,RidgeLayout.SlotCount/2);
-                var lane=Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>mapNow.PickupAt(node,i))
-                    .First(p=>!mapNow.Blocked(p.X,p.Y));
+                var pickup=map.PickupAt(node,RidgeLayout.SlotCount/2);
+                var lane=Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>map.PickupAt(node,i))
+                    .First(p=>!before.Layout.Blocked(p.X,p.Y));
                 d.SetObserverFixture(worker,lane);
                 d.Step();
                 var v=d.View(seat);
-                Require(v.Observed(node) && v.Remaining[node]>0 && !d.View(1-seat).KnownSeam(node) &&
+                var mapNow=v.Layout;
+                Require(mapNow.TrySite(node,out var actual) && actual==map.Site(node) &&
+                    v.Observed(node) && v.Remaining[node]>0 && !d.View(1-seat).KnownSeam(node) &&
                     RidgeStanding.SupplyReason(v,node).Length==0,"The working survey was unavailable or leaked");
                 Require(!Duel.InspectFrontage(v,node,true).HasValue,"Offered an overrun lot");
                 var order=Duel.InspectFrontage(v,node,false) ??
                     throw new InvalidOperationException($"No reachable depot bid on surveyed seam {node}");
-                var site=new RidgeSite(0,seat,Hull.Depot,order.X,order.Y,scale:mapNow.Scale,bank:v.BankOf(seat));
+                var site=new RidgeSite(0,seat,Hull.Depot,order.X,order.Y,scale:mapNow.Scale);
                 var door=site.Delivery(RidgeLayout.SlotCount/2,order.Y>pickup.Y);
-                Require(order.Action==Maneuver.PlaceDepot && (Math.Abs(order.X-pickup.X)>8*RidgeLayout.Clearance)==outer &&
+                Require(order.Action==Maneuver.PlaceDepot && (Math.Abs(order.X-pickup.X)>8*RidgeLayout.Clearance)==extended &&
                     mapNow.Clear(pickup.X,pickup.Y,door.X,door.Y) &&
                     RidgeSiting.Probe(v,order.Unit,Hull.Depot,order.X,order.Y).Length==0,
-                    $"Depot at {order.X},{order.Y} lost the {(outer?"outer":"inner")} haul on {node}");
+                    $"Depot at {order.X},{order.Y} lost the {(extended?"outer":"inner")} haul on {node}");
                 Scenario.Order(d,seat,order);
                 var bidder=Actor(d,seat,order.Unit);
                 Require(d.View(seat).Stock==v.Stock-v.Config.Price(Hull.Depot) &&
                     bidder.State==Work.Build && !bidder.RouteHeld,"Bid was not a funded, routed construction order");
             }
-            SideFrontage(map);
+            SideFrontage(map,lateral);
             Console.WriteLine("PASS paid reconnaissance, private survey, denied lots, inner and outer bids and a paid lateral rare haul");
         }
 
-        // The occupied 615W/8 rare shelf has ground beside the seam but no
+        // The occupied 615W rare shelf has ground beside the seam but no
         // supported lot on either end of the usual service axis. Stage the
         // observer only. The bidder, payment, foundation and haul are live.
-        private static void SideFrontage(RidgeMap map)
+        private static void SideFrontage(RidgeMap map,int node)
         {
-            const int seat=1,node=21;
+            const int seat=1;
             int price=RidgeConfig.Standard.Price(Hull.Depot);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startAlloy",price)),
-                survey:map,deployments:RidgeMap.PairedDrawCount-1);
+                survey:map,deployments:map.PairedDrawCount-1);
             Require(d.Apply(0,Ready) && d.Apply(seat,Ready) && d.BothReady,"Side frontage readiness");
             var before=d.View(seat);
             Require(!before.KnownSeam(node) && !Duel.InspectFrontage(before,node,false).HasValue,
                 "Lateral depot inferred a hidden survey");
-            var pickup=before.Layout.PickupAt(node,RidgeLayout.SlotCount/2);
+            var pickup=map.PickupAt(node,RidgeLayout.SlotCount/2);
             int id=Own(d,seat,Hull.Worker).Id;
             d.SetObserverFixture(id,pickup);
             d.Step();
@@ -302,7 +356,7 @@ namespace Crossing
                 !Duel.InspectFrontage(v,node,true).HasValue,"Private or denied lateral survey");
             var bid=Duel.InspectFrontage(v,node,false) ??
                 throw new InvalidOperationException("No supported offer beside the surveyed rare shelf");
-            var lot=new RidgeSite(0,seat,Hull.Depot,bid.X,bid.Y,bid.Heading,v.Layout.Scale,v.BankOf(seat));
+            var lot=new RidgeSite(0,seat,Hull.Depot,bid.X,bid.Y,bid.Heading,v.Layout.Scale);
             Require(bid.Unit==id && bid.Action==Maneuver.PlaceDepot &&
                 Math.Abs(pickup.X-lot.X)>lot.HalfX && Math.Abs(pickup.Y-lot.Y)<lot.HalfY &&
                 RidgeSiting.Probe(v,id,Hull.Depot,bid.X,bid.Y,bid.Heading).Length==0,

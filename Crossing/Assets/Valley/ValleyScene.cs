@@ -26,7 +26,7 @@ namespace Crossing
         private readonly Material fieldStone, fieldWorks, fieldTrees, fieldApron;
         private Material? courtFinish;
         private readonly Material riverMaterial;
-        private Transform? distantGround, reflectedGround, channelBed, upperCurrent;
+        private Transform? distantGround, reflectedGround, upperCurrent;
         private RidgePlanting? uplandForest;
         private readonly ValleyTerrain.SkylineSites? skylineSites;
         private float riverEnd=float.PositiveInfinity;
@@ -44,6 +44,7 @@ namespace Crossing
         // timber independently for each seat without touching the stone.
         private readonly RidgePlanting?[] forkTrees=new RidgePlanting?[RidgeFeature.Limit];
         private readonly Transform?[] features=new Transform?[RidgeFeature.Limit];
+        private readonly Side[] signalStyles=new Side[RidgeMap.MaxHomelands];
         private readonly bool[] standing=new bool[RidgeFeature.Limit];
         private readonly float daylight;
         private readonly Color warmKey;
@@ -66,7 +67,9 @@ namespace Crossing
         private RidgePlanting? planting;
         // The surveyed channel, supports and northern tiles retire together.
         private readonly List<Transform> northTiles = new();
-        private RidgePlanting? northTrees;
+        // Keep the survey's outcrops and bank distinct from the meadow.
+        // Only the latter is seeded around disclosed loading faces.
+        private RidgePlanting? northTrees,verges;
         private ValleyStrata? strata;
         private RidgePlanting.GroundCover? groundCover;
 
@@ -97,28 +100,30 @@ namespace Crossing
             if(highlandSample is { } sample)
             {
                 if(!basin.localToWorldMatrix.isIdentity || !ReferenceEquals(sample.Report,view) ||
-                   !SameSurvey(shelfMap,sample.Report.Layout) || northTrees==null)
+                   !SameSurvey(shelfMap,sample.Report.Layout) || verges==null)
                     throw new InvalidOperationException("Unbound highland survey.");
-                sample.Field=northTrees;
+                sample.Field=verges; // Verges owns HighlandStand.
                 plants.Highland=sample;
                 highlandSample=null;
             }
         }
         private RidgeMap? shelfMap;
         private readonly Transform[] spans = new Transform[ValleyCollapse.Sections];
-        private readonly Transform[][]? crossings;
-        private readonly DeckShelter? shelter;
-        private readonly Transform?[] sills = new Transform?[RidgeMap.MaxPassages];
+        private readonly Transform[] publicPanels = new Transform[ValleyCollapse.Sections];
+        private bool[] surveyed = Array.Empty<bool>();
+        private Transform[][]? crossings;
+        private DeckShelter? shelter;
+        private Transform?[,] sills = new Transform?[0,2];
         private Transform? sillSource;
         private readonly Material?[] fieldPlates = new Material?[ValleyCollapse.Sections];
         private bool paintedSpans;
-        private readonly List<(Transform lamp, float z, bool tower)> bearingLights = new();
         private Texture2D? flow;
-        private readonly Transform?[,] service = new Transform?[RidgeMap.MaxPassages, 2]; // Float and reel kits
-        private readonly Transform[,] spools = new Transform[RidgeMap.MaxPassages, 2];
-        private readonly (bool open, int bank, Side faction, float progress, Vector3 origin,
-                          bool ends, int lane, Quaternion angle, Vector3 scale, bool shoes, float service, float extension)?[] shown =
-            new (bool, int, Side, float, Vector3, bool, int, Quaternion, Vector3, bool, float, float)?[RidgeMap.MaxPassages];
+        private Transform?[,] service = new Transform?[0,2]; // Float and reel kits
+        private Transform[,] spools = new Transform[0,2];
+        private (bool open, int bank, Side faction, float progress, Vector3 origin,
+                          bool ends, int lane, Quaternion angle, Vector3 scale, Vector3 outer, bool permanent,
+                          float service, float extension,float gap,float sill)?[] shown =
+            new (bool,int,Side,float,Vector3,bool,int,Quaternion,Vector3,Vector3,bool,float,float,float,float)?[0];
         private readonly List<Transform> inspection = new();
         private readonly Transform gate;
         private readonly Transform antenna;
@@ -185,21 +190,14 @@ namespace Crossing
                 flash = Lamp("Fracture arc", new Vector3(-1.85f, 1.03f, -1.4f), new Color(1, .58f, .27f), 0, 15);
                 landing = Lamp("Transfer lock", new Vector3(27.5f, 1.82f, -7), new Color(.21f, .79f, 1), 8, 6,
                     new Vector3(-1, -.68f, 0));
+                // Only the rescue drill owns these fixed towers.
+                if (!flushDeck)
                 foreach (int side in new[] { -1, 1 })
                 {
-                    // Aim a grazing strip from the existing amber kick-plate housing.
-                    if (flushDeck)
-                        inspection.Add(Lamp("Inspection strip", new Vector3(side * .85f, .139f, 4.69f * side),
-                            new Color(1, .775f, .536f), 17.5f, 8.7f, new Vector3(-.12f * side, .08f, -side)).transform);
-                    var tower = Lamp("Span work light", new Vector3(7.65f * side, 3.58f, -5.13f), new Color(1, .75f, .45f), 24, 11,
+                    Lamp("Span work light", new Vector3(7.65f * side, 3.58f, -5.13f), new Color(1, .75f, .45f), 24, 11,
                         new Vector3(-.55f * side, -1, .94f));
-                    var pier = Lamp("Abutment lamp", new Vector3(7.64f * side, -2.48f, -5.34f),
+                    Lamp("Abutment lamp", new Vector3(7.64f * side, -2.48f, -5.34f),
                         new Color(1, .47f, .152f), 8.2f, 6.8f, new Vector3(-.55f * side, -.85f, .16f));
-                    if (flushDeck)
-                    {
-                        bearingLights.Add((tower.transform, tower.transform.localPosition.z, true));
-                        bearingLights.Add((pier.transform, pier.transform.localPosition.z, false));
-                    }
                 }
 
                 Material apron = fieldApron = Surface("Apron", 0);
@@ -251,24 +249,18 @@ namespace Crossing
                 water.SetFloat("_Still", Array.IndexOf(Environment.GetCommandLineArgs(), "-river-still") >= 0 ? 1 : 0);
                 if (RiverMirror.Lit) water = Resources.Load<Material>("RiverLit");
                 riverMaterial=water;
-                foreach (Mesh strip in RiverBanks.FixedSurfaces(flushDeck,FixedWater))
-                    Draw("Current",strip,water,false).gameObject.layer=4;
                 // The standalone span has no survey binding. The playable valley
                 // waits for the actual first report, which can itself be the lobby.
                 if (!flushDeck)
                 {
                     Draw("Approaches",ValleyTerrain.Aprons(),apron,false);
-                    Draw("Channel bed",RiverBanks.Bottom(null),stone,false);
                     DrawChannel(null,float.PositiveInfinity);
                 }
 
                 if (flushDeck)
                 {
-                    shelter=new DeckShelter();
-                    crossings=new Transform[RidgeMap.MaxPassages][];
-                    crossings[0]=spans;
-                    crossings[1]=new Transform[spans.Length];
-                    for(int site=2;site<crossings.Length;site++)crossings[site]=Array.Empty<Transform>();
+                    shelter=new DeckShelter(0);
+                    crossings=Array.Empty<Transform[]>();
                 }
                 for (int i = 0; i < spans.Length; i++)
                 {
@@ -276,11 +268,12 @@ namespace Crossing
                     Transform bypass = Draw("North span " + i, ValleyWorks.Span(i, true, flushDeck), alloy);
                     if (!flushDeck) bypass.localPosition = ValleyCollapse.Center(i) + Vector3.forward * ValleyWorks.RescueStation;
                     if (crossings == null) continue;
-                    // Layer 8 participates in the actual river mirror, never the
-                    // static cubemaps. Field sites share the five flush deck
-                    // meshes and material. Only the originals own mesh lifetime.
+                    // Inactive kit sources own the meshes. A generated valley
+                    // can have zero decks, or a different role at the same slot.
                     spans[i].gameObject.layer = bypass.gameObject.layer = 8;
-                    crossings[1][i] = bypass;
+                    publicPanels[i]=bypass;
+                    Active(spans[i],false);
+                    Active(bypass,false);
                 }
                 gate = Draw("North interlock", ValleyWorks.Barricades(), alloy);
                 stubs = Draw("Broken connections", ValleyCollapse.Stubs(), alloy);
@@ -341,15 +334,10 @@ namespace Crossing
             Shader.SetGlobalFloat(Failure, age);
             Active(stubs, age >= .52f);
             debris.Present(age);
-            for (int i = 0; i < spans.Length; i++) ValleyCollapse.Move(spans[i], i, age);
+            if(crossings==null)
+                for (int i = 0; i < spans.Length; i++) ValleyCollapse.Move(spans[i], i, age);
         }
 
-        // Only the seat's known map may change a physical deck. A concealed
-        // worksite cannot keep an active crew, shadow or reflection. Movement
-        // and picking already use this map, so no new colliders are involved.
-        private readonly (ValleyFall.Deck deck,float halfWidth)[] elevatedDecks =
-            new (ValleyFall.Deck,float)[RidgeMap.MaxPassages];
-        private int elevatedCount;
         private (MeshFilter filter,Mesh original,Mesh ground,ValleyMesh? surface)? dockBank;
         private List<ValleyMesh.Apron> occupied=new(), observed=new();
 
@@ -367,8 +355,7 @@ namespace Crossing
             private readonly Light sun;
             private readonly float daylight,viewerLight,seconds;
             private readonly Color warmKey,viewerColor;
-            private readonly List<(Transform lamp,bool active)> inspection;
-            private readonly bool publicSpan;
+            private readonly List<(Transform lamp,bool active,bool publicSpan)> inspection;
             private readonly Vector4 deckBounds;
             private readonly Texture? deckRows;
 
@@ -380,10 +367,15 @@ namespace Crossing
                 this.sun=sun;
                 this.daylight=daylight;
                 this.warmKey=warmKey;
-                // Both spotlights follow the viewer's reported bridge.
-                // Freeze the original survey during all six faces.
-                inspection=strips.ConvertAll(t=>(t,t.gameObject.activeSelf));
-                publicSpan=layout.Survey.Open(0);
+                // One pair per public deck, never a private field crossing.
+                // Freeze each original light independently for all six faces.
+                inspection=new(strips.Count);
+                for(int i=0;i<strips.Count;i++)
+                {
+                    var lamp=strips[i];
+                    bool visible=i/2<layout.Survey.PublicCount && layout.Survey.Open(i/2);
+                    inspection.Add((lamp,lamp.gameObject.activeSelf,visible));
+                }
                 deckBounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
                 deckRows=Shader.GetGlobalTexture(DeckShelter.RowsId);
                 viewerLight=sun.intensity;
@@ -417,7 +409,7 @@ namespace Crossing
                 // sheltered weather must also be independent of the viewer.
                 Shader.SetGlobalVector(DeckShelter.BoundsId,show ? Vector4.zero : deckBounds);
                 Shader.SetGlobalTexture(DeckShelter.RowsId,show ? null : deckRows);
-                foreach(var (lamp,active) in inspection) Active(lamp,show ? publicSpan : active);
+                foreach(var (lamp,active,publicSpan) in inspection) Active(lamp,show ? publicSpan : active);
                 if(filter!=null && visible!=original) filter.sharedMesh=show ? original : visible;
                 // Reacquiring lost graphics resources can happen on a
                 // held report. Hide the history without discarding it.
@@ -552,25 +544,64 @@ namespace Crossing
         // A free accounting slot has no physical presence. Allocate its
         // sections only on first use and share the native panel meshes.
         // One material per rest station keeps the paint attached even when
+        // Resize only after the prior shelf has hidden every live panel.
+        // Retain the common inactive kits. The first sill also supplies
+        // the shared mesh for any later field crossing on this scene.
+        private void BindPassages(int count)
+        {
+            if(crossings==null || crossings.Length==count) return;
+            for(int i=count;i<crossings.Length;i++)
+            {
+                foreach(var part in crossings[i]) RetireNative(part.gameObject);
+                for(int k=0;k<2;k++)
+                {
+                    if(sills[i,k] is { } sill && sill!=sillSource) RetireNative(sill.gameObject);
+                    if(service[i,k] is { } cart) RetireNative(cart.gameObject);
+                }
+            }
+            static T[,] Pairs<T>(T[,] source,int length)
+            {
+                var pairs=new T[length,2];
+                Array.Copy(source,pairs,Math.Min(source.Length,pairs.Length));
+                return pairs;
+            }
+            int old=crossings.Length;
+            Array.Resize(ref crossings,count);
+            for(int i=old;i<count;i++) crossings[i]=Array.Empty<Transform>();
+            Array.Resize(ref shown,count);
+            Array.Resize(ref surveyed,count);
+            sills=Pairs(sills,count);
+            service=Pairs(service,count);
+            spools=Pairs(spools,count);
+            shelter!.Dispose();
+            shelter=new DeckShelter(count);
+        }
+
         // Loose borrows a panel, without a per-span material or property block.
-        private Transform[] PassageParts(int span)
+        private Transform[] PassageParts(int span,bool permanent)
         {
             var parts = crossings![span];
-            if (parts.Length != 0) return parts;
-            parts = crossings[span] = new Transform[spans.Length];
+            if(parts.Length!=0 && surveyed[span]==permanent) return parts;
+            bool create=parts.Length==0;
+            if(create) parts=new Transform[spans.Length];
+            var kit=permanent ? publicPanels : spans;
             for (int i = 0; i < parts.Length; i++)
             {
-                if (fieldPlates[i] == null)
+                if (!permanent && fieldPlates[i] == null)
                 {
                     var finish = fieldPlates[i] = new Material(fieldWorks) { name = "Field plate " + i };
                     owned.Add(finish);
                     MarkPlate(finish, i);
                 }
-                var section = parts[i] = Object.Instantiate(spans[i], basin, false);
-                section.name = "Field span " + span + " / " + i;
-                section.GetComponent<MeshRenderer>().sharedMaterial = fieldPlates[i];
-                Active(section, false);
+                // A slot can change roles on a fresh survey. Match both
+                // the road surface and its lane paint to the current kit.
+                if(create) parts[i]=Object.Instantiate(kit[i],basin,false);
+                else parts[i].GetComponent<MeshFilter>().sharedMesh=kit[i].GetComponent<MeshFilter>().sharedMesh;
+                parts[i].name=(permanent ? "Survey span " : "Field span ")+span+" / "+i;
+                parts[i].GetComponent<MeshRenderer>().sharedMaterial=permanent ? fieldWorks : fieldPlates[i];
             }
+            surveyed[span]=permanent;
+            crossings[span]=parts;
             return parts;
         }
 
@@ -582,38 +613,13 @@ namespace Crossing
         // must never change these meshes or the waterline.
         private void DrawChannel(RidgeMap? map,float mouth)
         {
-            Transform Place(string name,ValleyMesh mesh,Material finish)
-            {
-                var part=Draw(name,mesh,finish);
-                if (WideRiver) northTiles.Add(part);
-                return part;
-            }
-
-            var leaves=new ValleyMesh();
-            // Cliffs routes trees under the quay and inner setbacks to a
-            // separate builder. Never upload those excluded trees.
-            ValleyTerrain.Outcrop? excluded=WideRiver
-                ? new ValleyTerrain.Outcrop("Setback",new ValleyMesh(),new ValleyMesh()) : null;
-            var cliffs=ValleyTerrain.Cliffs(leaves,WideRiver,excluded,excluded,map);
+            if(WideRiver!=(map!=null))
+                throw new InvalidOperationException("Expected the playable river's own survey.");
             var banks=new RiverBanks();
-            if (map!=null) RidgeBanks.Dress(cliffs,leaves,map);
-            cliffs.Waterline(banks);
-            if (map!=null) RidgeBanks.Bars(cliffs,leaves,banks,mouth,map);
-            Place(WideRiver ? "Surveyed channel" : "Ravine",cliffs,fieldStone);
-            Place(WideRiver ? "Surveyed bank trees" : "Wind breaks",leaves,fieldTrees);
-
-            var main=ValleyWorks.Foundations(WideRiver,free:map?.FreePlacement==true);
-            Place("Abutments",main,fieldWorks);
-            main.Waterline(banks);
-            if (map!=null)
-            {
-                foreach (var (lamp,z,tower) in bearingLights)
-                {
-                    Vector3 p=lamp.localPosition;
-                    p.z=!map.FreePlacement ? z : tower ? ValleyWorks.WorkLightZ(z) : z*ValleyWorks.PierScale;
-                    lamp.localPosition=p;
-                }
-            }
+            bool wet=map==null || map.SouthOutletHalf>0;
+            if(wet) DrawOutlet(map,mouth,banks);
+            // A dry southern divide must lose the prior wake too. The
+            // upper reach, wetlands and sea have independent geometry.
             bool first=flow==null;
             flow=banks.Bake(WideRiver,flow);
             if (first) owned.Add(flow);
@@ -621,33 +627,90 @@ namespace Crossing
             waves??=new ValleyWaves(flow,prepare:!WideRiver);
         }
 
+        private void DrawOutlet(RidgeMap? map,float mouth,RiverBanks banks)
+        {
+            Transform Place(string name,ValleyMesh mesh,Material finish)
+            {
+                var part=Draw(name,mesh,finish);
+                if (WideRiver) northTiles.Add(part);
+                return part;
+            }
+
+            // The standalone drill owns a fixed wake. Every playable strip,
+            // its receiver bounds and its bed retire with the same survey.
+            foreach(var strip in RiverBanks.FixedSurfaces(map,WideRiver ? SurveyWater : FixedWater))
+            {
+                var current=Draw("Current",strip,riverMaterial,false);
+                current.gameObject.layer=4;
+                if(WideRiver) northTiles.Add(current);
+            }
+            var bed=Draw("Channel bed",RiverBanks.Bottom(map),fieldStone,false);
+            if(WideRiver) northTiles.Add(bed);
+            var leaves=new ValleyMesh();
+            // Cliffs routes trees under the quay and inner setbacks to a
+            // separate builder. Never upload those excluded trees.
+            ValleyTerrain.Outcrop? excluded=WideRiver
+                ? new ValleyTerrain.Outcrop("Setback",new ValleyMesh(),new ValleyMesh()) : null;
+            var cliffs=ValleyTerrain.Cliffs(leaves,WideRiver,excluded,excluded,map);
+            if (map!=null) RidgeBanks.Dress(cliffs,leaves,map);
+            cliffs.Waterline(banks);
+            if (map!=null) RidgeBanks.Bars(cliffs,leaves,banks,mouth,map);
+            Place(WideRiver ? "Surveyed channel" : "Ravine",cliffs,fieldStone);
+            Place(WideRiver ? "Surveyed bank trees" : "Wind breaks",leaves,fieldTrees);
+
+            if(map==null)
+            {
+                var main=ValleyWorks.Foundations();
+                Place("Abutments",main,fieldWorks);
+                main.Waterline(banks);
+            }
+        }
+
         private void SeatSills(int span, in ValleyFall.Deck deck, bool visible)
         {
-            var pair = sills[span];
-            if (!visible)
+            for(int end=0;end<2;end++)
             {
-                if (pair != null) Active(pair, false);
-                return;
+                var sill=sills[span,end];
+                if(!visible)
+                {
+                    if(sill!=null) Active(sill,false);
+                    continue;
+                }
+                if(sill==null)
+                {
+                    sill=sills[span,end]=sillSource==null
+                        ? sillSource=Draw("Field bearing",ValleyWorks.FieldSill(),fieldWorks)
+                        : Object.Instantiate(sillSource,basin,false);
+                    sill.name="Field bearing "+span+" / "+end;
+                    sill.gameObject.layer=8;
+                }
+                int bank=end==0 ? -1 : 1;
+                sill.localScale=new Vector3(deck.SillScale,1,1);
+                sill.SetLocalPositionAndRotation(deck.ServicePoint(bank,0),
+                    bank>0 ? deck.Rotation : deck.Rotation*Quaternion.Euler(0,180,0));
+                Active(sill,true);
             }
-            if (pair == null)
-            {
-                pair = sills[span] = sillSource == null
-                    ? sillSource = Draw("Field bearings", ValleyWorks.FieldSills(), fieldWorks)
-                    : Object.Instantiate(sillSource, basin, false);
-                pair.name = "Field bearings " + span;
-                pair.gameObject.layer = 8;
-            }
-            pair.localScale = new Vector3(deck.Along(1), 1, 1);
-            pair.SetLocalPositionAndRotation(deck.Origin, deck.Rotation);
-            Active(pair, true);
         }
 
         // Read the same physical fittings used by the seated report. Loose
         // parts borrow their meshes only. Picking and lane ownership stay here.
-        internal Transform? PassagePart(int span, int section) => crossings == null ? null : PassageParts(span)[section];
-        internal Transform? SignalPost(int bank) => features[RidgeFeature.Service(bank)];
+        internal Transform? PassagePart(int span,int section) =>
+            crossings!=null && (uint)span<crossings.Length && shown[span].HasValue &&
+            (uint)section<crossings[span].Length ? crossings[span][section] : null;
+        internal Transform? SignalPost(int id) => RidgeFeature.Relay(id) ? features[id] : null;
         internal Transform LooseFitting(ValleyFall.Part kind) => debris.Source(kind);
         internal Transform BrokenEnds => stubs;
+
+        private bool HidePassage(int i)
+        {
+            if(!shown[i].HasValue) return false;
+            foreach(var part in crossings![i]) Active(part,false);
+            SeatSills(i,default,false);
+            for(int k=0;k<2;k++)
+                if(service[i,k] is { } cart) Active(cart,false);
+            shown[i]=null;
+            return true;
+        }
 
         public void PresentPassages(DuelView? v)
         {
@@ -666,37 +729,17 @@ namespace Crossing
                     if (fieldPlates[j] is { } plate) MarkPlate(plate, j);
             }
             bool coverChanged=false;
-            float extension=0;
-            elevatedCount=0;
-            foreach (var lamp in inspection) Active(lamp, map.Open(0));
+            if(crossings.Length!=map.SpanCount || inspection.Count!=2*map.PublicCount)
+                throw new InvalidOperationException("Unbound public bridge lighting.");
+            for(int i=0;i<inspection.Count;i++) Active(inspection[i],map.Open(i/2));
             for (int i = 0; i < crossings.Length; i++)
             {
                 var site = v != null && i < v.Passages.Length ? v.Passages[i] : default;
-                bool open = map.Open(i);
-                if(i>=map.SpanCount || i>=2 && !open && !site.Built && site.Builder<=0)
-                {
-                    if(shown[i].HasValue)
-                    {
-                        foreach(var part in crossings[i])Active(part,false);
-                        if(sills[i] is { } sill) Active(sill,false);
-                        for(int k=0;k<2;k++)if(service[i,k]!=null)Active(service[i,k]!,false);
-                        coverChanged=true;
-                        shown[i]=null;
-                    }
-                    continue;
-                }
-                // Rebuild the pick list before the pose cache. Any number of
-                // the known open decks can share the upper level.
-                int lane = ValleyFall.Deck.Lane(map, i, site, v);
-                var deck = ValleyFall.Deck.Survey(map, i, site, lane);
-                // The inclined deck and each surviving approach have their
-                // own analytic support and ray tests on the viewer's map.
-                if (i==RidgeMap.Upstream) extension=deck.Extension;
-                else if (open && deck.Origin.y>0) elevatedDecks[elevatedCount++]=(deck,lane*.001f);
+                bool open=i<map.SpanCount && map.Open(i);
                 int bank = 0;
                 Side faction = default;
                 float progress = 0;
-                if (!open && v != null && site.Builder > 0 && v.InPlay(site.Side))
+                if (i<map.SpanCount && !open && v != null && site.Builder > 0 && v.InPlay(site.Side))
                 {
                     // En route, the order is only a refundable reservation.
                     // Another crew's work is visible at contact without its job clock.
@@ -707,29 +750,34 @@ namespace Crossing
                         foreach (var actor in v.Units)
                         {
                             if (actor.Id != site.Builder || actor.Seat != site.Side || !RidgeBridgePermit.Builder(actor.Kind)) continue;
-                            bank = actor.X < map.SpanX(i) ? -1 : 1;
+                            bank=RidgeBridgePermit.EndOf(map,i,actor.X,actor.Y,site.Y,site.FarY)==0 ? -1 : 1;
                             faction = v.FactionOf(site.Side);
                             if (own) progress = 1 - (float)site.Left / site.Total;
                             break;
                         }
                     }
                 }
-                bool ends = site.Built || bank!=0;
-                // A new deck can touch either civil alignment's outer steel.
-                // Keep the trolley within its own service strip on that map.
+                if(i>=map.SpanCount || map.IsField(i) && !open && !site.Built && bank==0)
+                {
+                    coverChanged|=HidePassage(i);
+                    continue;
+                }
+                bool permanent=map.PublicSpan(i);
+                int lane = ValleyFall.Deck.Lane(map, i, site, v);
+                var deck = ValleyFall.Deck.Survey(map, i, site, lane);
+                bool ends=permanent || site.Built || bank!=0;
                 float serviceOffset = deck.ServiceOffset(lane);
                 // Unity's approximate Quaternion equality misses small
                 // endpoint edits that leave the midpoint unchanged.
                 var pose = (open, bank, faction, progress, deck.Origin, ends,
-                    lane, deck.Rotation, deck.Scale, deck.FieldShoes, serviceOffset, deck.Extension);
+                    lane,deck.Rotation,deck.Scale,deck.ScaleAt(0),permanent,serviceOffset,deck.Extension,deck.Gap,deck.SillScale);
                 if (shown[i] is { } old && old.Equals(pose)) continue;
                 coverChanged=true;
                 shown[i] = pose;
                 StageService(i, deck, bank, faction, progress, serviceOffset);
-                SeatSills(i, deck, deck.FieldShoes && ends);
-                if (!open && !ends && crossings[i].Length == 0) continue;
-                float gap = i>=2 ? ValleyCollapse.HalfSteel : RidgeMap.GapHalf(i) * .001f;
-                var parts = PassageParts(i);
+                SeatSills(i,deck,!permanent && ends);
+                float gap=deck.Gap;
+                var parts=PassageParts(i,permanent);
                 for (int j = 0; j < parts.Length; j++)
                 {
                     Vector3 p = ValleyCollapse.Center(j);
@@ -738,7 +786,7 @@ namespace Crossing
                     Quaternion rotation = Quaternion.identity;
                     if (!show && bank != 0)
                     {
-                        if ((RidgeMap.OriginalPassages & (1 << i)) != 0)
+                        if(permanent)
                         {
                             // Lift the replacement leaf from the working end.
                             // Its far shoe stays clear until the server opens it.
@@ -752,7 +800,8 @@ namespace Crossing
                     if (show)
                     {
                         var seated = deck.Seat(p,rotation,hinge);
-                        if (!part.localScale.Equals(deck.Scale)) part.localScale=deck.Scale;
+                        var scale=deck.ScaleAt(j);
+                        if(!part.localScale.Equals(scale)) part.localScale=scale;
                         if (!part.localPosition.Equals(seated.position) || !part.localRotation.Equals(seated.rotation))
                             part.SetLocalPositionAndRotation(seated.position, seated.rotation);
                     }
@@ -762,15 +811,15 @@ namespace Crossing
             if(coverChanged)
             {
                 shelter!.Begin();
-                for(int i=0;i<crossings.Length;i++)
-                    shelter.Gather(crossings[i],i==RidgeMap.Upstream ? extension : 0);
+                for(int i=0;i<map.SpanCount;i++)
+                    shelter.Gather(crossings[i],shown[i]?.extension??0,map.PublicSpan(i));
                 shelter.Publish();
             }
         }
 
         internal Transform? ActiveSpool(int span,int end)
         {
-            if ((uint)span >= RidgeMap.MaxPassages || (uint)end >= 2) return null;
+            if ((uint)span >= spools.GetLength(0) || (uint)end >= 2) return null;
             var reel = spools[span,end];
             return reel != null && reel.gameObject.activeInHierarchy ? reel : null;
         }
@@ -795,7 +844,7 @@ namespace Crossing
                 }
                 // Between the road shoulders, inside the surveyed barrier.
                 // Both banks keep the centreline free for the actual worker.
-                cart.SetLocalPositionAndRotation(deck.ServicePoint(bank, i == 0 ? -offset : offset),
+                cart.SetLocalPositionAndRotation(deck.ServicePoint(bank,offset),
                     deck.Rotation * Quaternion.Euler(0, 90 * bank, 0));
                 if (reel)
                 {
@@ -844,8 +893,11 @@ namespace Crossing
             }
         }
 
+        // A shelf includes working ground, litter, planting and marginal
+        // scrub. Keep it only while the observer's disclosed geometry is
+        // unchanged. Stock, dates and wall reports do not key this layer.
         internal static bool SameSurvey(RidgeMap? a, RidgeMap b) =>
-            a!=null && a.FreePlacement==b.FreePlacement && !RiverChanged(a,b);
+            a!=null && a.FreePlacement==b.FreePlacement && !RiverChanged(a,b) && a.SameDeposits(b);
 
         private void BindSurface(ref Transform? part,string name,Mesh mesh,Material material,int layer)
         {
@@ -902,10 +954,26 @@ namespace Crossing
             return mesh;
         }
 
-        private void RetireShelf()
+        private void RetireVerges()
         {
             groundCover?.Retire();
             groundCover=null;
+            verges=null;
+        }
+
+        private void RetireShelf()
+        {
+            // An aborted bind has no next report to clear the old decks.
+            // Reuse only inactive kit meshes, never a seat's shelter rows.
+            bool clear=false;
+            for(int i=0;i<shown.Length;i++) clear|=HidePassage(i);
+            if(clear)
+            {
+                shelter!.Begin();
+                shelter.Publish();
+            }
+            inspection.Clear(); // Each pair retires with its survey steel.
+            RetireVerges();
             northTrees=null;
             SurveyWater.Clear();
             // Destroy is deferred until frame end. Retire the previous picking
@@ -943,20 +1011,19 @@ namespace Crossing
             foreach (var ridge in ridges) landscape.Encapsulate(ridge.surface.sharedMesh.bounds);
         }
 
-        private void BindShelf(RidgeMap next)
+        private void BindShelf(RidgeMap next,System.Diagnostics.Stopwatch? stage)
         {
             var retiredBank=dockBank?.surface;
             RetireShelf();
             // The new divide follows the same seeded regional folds as the
             // fine tiles. Equal dimensions alone do not identify a coastline.
             bool shoreChanged=RiverChanged(shelfMap,next);
+            BindPassages(next.SpanCount);
             shelfMap=null; // Publish only after both the ground and district are complete.
             float mouth=(next.MainY-next.ShelfTop)*.001f;
             bool changeEnd=mouth!=riverEnd;
             DrawChannel(next,mouth);
             BindSurface(ref upperCurrent,"Current",RiverBanks.UpperSurface(next,SurveyWater),riverMaterial,4);
-            BindSurface(ref channelBed,"Channel bed",RiverBanks.Bottom(next).Bake("Channel bed"),
-                fieldStone,basin.gameObject.layer);
             if ((changeEnd || shoreChanged) && !RiverMirror.Lit) ValleySea.Cut(riverMaterial,next);
             riverEnd=mouth;
             if (changeEnd || shoreChanged)
@@ -974,19 +1041,35 @@ namespace Crossing
                     uplandForest.Add(forest,basin);
                 }
             }
+            long river=stage?.ElapsedMilliseconds??0;
             DrawWatershed(next);
-            // A remembered breach changes only the five live centre bays.
-            // Batch the rest once, even if the first report already has two
-            // surviving halves. Their cut ends are not additional landings.
-            void FixedSteel(string label, RidgeMap.TidalSpan crossing)
+            long inland=stage?.ElapsedMilliseconds??0;
+            // Public fittings belong to the complete survey, never to the
+            // two remnants of a reported breach or a private construction.
+            var survey=next.Survey;
+            Transform FixedSteel(string label,RidgeMap.TidalSpan crossing)
             {
-                var span=Draw(label,ValleyWorks.Tributary(next,crossing),fieldWorks);
+                var span=Draw(label,ValleyWorks.Tributary(survey,crossing),fieldWorks);
                 span.gameObject.layer=8;
                 northTiles.Add(span);
+                return span;
             }
-            FixedSteel("Upstream | approaches and tied arches",next.UpstreamDeck);
-            foreach(ref readonly var crossing in next.TidalSpans)
-                if(!next.UpstreamSection(crossing)) FixedSteel("Tributary span",crossing);
+            for(int i=0;i<survey.PublicCount;i++)
+            {
+                var span=FixedSteel("Survey approaches "+i,survey.Spans[i]);
+                var deck=ValleyFall.Deck.Survey(survey,i,default,survey.LaneClearance(i));
+                // Seat both inspection strips under their own kick plate.
+                for(int side=-1;side<=1;side+=2)
+                {
+                    var lamp=Lamp("Inspection strip",Vector3.zero,new Color(1,.775f,.536f),
+                        17.5f,8.7f,new Vector3(-.12f*side,.08f,-side)).transform;
+                    lamp.SetParent(span,false);
+                    lamp.SetLocalPositionAndRotation(deck.InspectionPoint(side),deck.Rotation*lamp.localRotation);
+                    inspection.Add(lamp);
+                }
+            }
+            foreach(ref readonly var crossing in survey.TidalSpans)
+                if(survey.DeckSection(crossing)<0) FixedSteel("Tributary span",crossing);
             foreach (int side in new[]{-1,1})
             {
                 var line=Draw("Upland feeder",ValleyTerrain.UtilityLines(next,side),fieldWorks,false);
@@ -1024,7 +1107,9 @@ namespace Crossing
             }
             try
             {
+                long sea=stage?.ElapsedMilliseconds??0;
                 var (bank,scenery)=ValleyTerrain.Estuary(next,coast,InstallPage,canopy,chart,retiredBank);
+                long bankReady=stage?.ElapsedMilliseconds??0;
                 ValleyMesh.WeatherTidalStone(bank);
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
                 var allocation=RidgePlanting.LandscapeEnvelope.BeforeBake(bank,pages);
@@ -1075,6 +1160,9 @@ namespace Crossing
                         northTrees!.AddStrata(stone,basin,fieldStone,strata??=ValleyStrata.Load(owned));
                 }
                 northTrees!.Add(canopy,basin);
+                if(stage!=null)
+                    Debug.Log($"Stage landscape riverMs={river} inlandMs={inland-river} seaMs={sea-inland} "+
+                        $"bankMs={bankReady-sea} attachMs={stage.ElapsedMilliseconds-bankReady} shoreChanged={shoreChanged}");
             }
             catch
             {
@@ -1111,9 +1199,9 @@ namespace Crossing
 
         // The simulation owns XZ movement. Use the same static rock triangles for
         // placement and picking, excluding foliage and the other bank furniture.
-        // The inland shelf and feeder slopes keep their own terrain and
-        // deck support. Only the charted banks and their tidal approaches
-        // use the marine surface, including its negative dry heights.
+        // Use only the viewer's surviving deck sections, including inclined
+        // field shoes. A flat proxy over the broken centre would bridge it.
+        // Keep the negative heights of the dry sea chart.
         private static bool OnSeaChart(RidgeCoast coast,int x,int y) =>
             x>=coast.Left && x<=coast.Right && y>=coast.Top && y<=coast.Bottom &&
             (y<=coast.ShelfTop || Mathf.Abs(x-RidgeLayout.OriginX)>=coast.SideStart);
@@ -1129,11 +1217,6 @@ namespace Crossing
                 if ((chart ?? shelfMap).TidalSupport(sx,sy,out int height)) return height*.001f;
                 if (OnSeaChart(coast,sx,sy))
                     return coast.Grade(sx,sy)*.001f;
-            }
-            for(int i=0;i<elevatedCount;i++)
-            {
-                ref readonly var surface = ref elevatedDecks[i];
-                if(surface.deck.Supports(x,z,surface.halfWidth))return surface.deck.Origin.y;
             }
             if (!landscape.Contains(new Vector3(x, 0, z))) return 0;
             float y = 0;
@@ -1200,13 +1283,13 @@ namespace Crossing
             }
             // A near bank can be below zero but above water. Probe both
             // ends so an oblique ray out of the cut still hits its side.
-            if(Low(level) || Low(point)) return plane;
-            bool Closed(Vector3 p)
-            {
-                float n=p.z*1000+map.Station;
-                return n>RidgeMap.OldNorth && n<RidgeMap.ShelfEntry && Mathf.Abs(p.x)*1000<RidgeMap.ReliefShoe;
-            }
-            return Closed(point) && Closed(level) && RiverBanks.InChannel(map,point) ? plane : distance;
+            if(Low(level)) return plane;
+            // An oblique line can reach the lower arm behind a dry landing.
+            // Test both intersections against this survey's actual wet edge.
+            if(map.SouthOutletHalf>0 && point.z<RiverBanks.SurveyJoin &&
+                RiverBanks.InChannel(map,point) && !RiverBanks.InTributary(map,point))
+                return RiverBanks.InChannel(map,level) ? plane : distance;
+            return Low(point) ? plane : distance;
         }
 
         public Vector3 Ground(Ray ray)
@@ -1230,14 +1313,6 @@ namespace Crossing
             }
             foreach (var ridge in ridges)
                 if (ridge.surface.Raycast(ray, out RaycastHit hit, distance)) distance = hit.distance;
-            for(int i=0;ray.direction.y<-.001f && i<elevatedCount;i++)
-            {
-                ref readonly var surface = ref elevatedDecks[i];
-                float at=(surface.deck.Origin.y-ray.origin.y)/ray.direction.y;
-                if(at<0 || at>=distance)continue;
-                Vector3 point=RayPoint(ray, at);
-                if(surface.deck.Supports(point.x,point.z,surface.halfWidth))distance=at;
-            }
             return RayPoint(ray, distance);
         }
 
@@ -1369,14 +1444,15 @@ namespace Crossing
             var habitat=ValleyTerrain.BindParcels(layout,width,parcelHeight,south,
                 fieldStone,ref parcels,ref soil,owned);
             ValleyTerrain.BindBankFloor(layout,fieldStone,ref bankFloor,owned);
-            // The instanced shoulders sample the public soil and habitat.
-            // Never read a report, a harvest amount, or a chosen start here.
+            // The shoulders sample the same disclosed ground as the soil.
+            // Never read a harvest amount, a work order or a chosen start here.
             if (northTrees != null)
             {
                 if (basin.localToWorldMatrix.isIdentity && fieldStone.GetFloat("_FlushDeck")>.5f &&
                     fieldStone.HasProperty(RidgePlanting.GroundCover.Eye))
                     groundCover=new RidgePlanting.GroundCover(fieldStone,owned,layout.LandMargin*.001f,routeExtent,parcelHeight*pitch);
-                northTrees.AddVerges(ValleyTerrain.Verges(layout,habitat),basin,groundCover);
+                verges=new RidgePlanting(fieldTrees,basin.gameObject.layer);
+                verges.AddVerges(ValleyTerrain.Verges(layout,habitat),basin,groundCover);
             }
             // Only a fixed survey assigns bearing rings and a haul street.
             // The free terrain never records a player's position or intent.
@@ -1419,23 +1495,8 @@ namespace Crossing
                 if(key.shadows==LightShadows.Soft && key.name==RidgeMarketLighting.Centre)
                     shopLights.Add((key,basin.InverseTransformPoint(key.transform.position)));
             BindGround(layout);
-            // All potential loading aprons are physical neutral surfaces.
-            // Their appearance and their picking mask must not reveal occupancy.
-            for (int bank=0;bank<RidgeMap.Banks;bank++)
-            {
-                Vector4 Pair(int a,int b)
-                {
-                    if(layout.FreePlacement) return Vector4.zero;
-                    var p=layout.Pad(a);
-                    var q=layout.Pad(b);
-                    return new Vector4(Mathf.Abs(p.X-RidgeLayout.OriginX),layout.MainY-p.Y,
-                        Mathf.Abs(q.X-RidgeLayout.OriginX),layout.MainY-q.Y)*.001f;
-                }
-                fieldStone.SetVector(bank==0 ? "_InlandWorks" : "_InlandEast",
-                    Pair(RidgeLayout.Yard(bank),RidgeLayout.Candidate(bank,0)));
-                fieldStone.SetVector(bank==0 ? "_OuterWorks" : "_OuterEast",
-                    Pair(RidgeLayout.Candidate(bank,1),RidgeLayout.Candidate(bank,2)));
-            }
+            // Public tracks are already in the signed survey wear map.
+            // The observation layer owns contact-specific aprons.
             ComposeParcels();
         }
 
@@ -1500,18 +1561,48 @@ namespace Crossing
         {
             if (chartPaired!=state.Paired || chartParticipants.Length!=state.SeatCount) return false;
             for (int seat=0;seat<state.SeatCount;seat++)
-                if (chartParticipants[seat].Bank!=state.BankOf(seat) ||
-                    chartParticipants[seat].Faction!=state.FactionOf(seat)) return false;
+                if (chartParticipants[seat].Faction!=state.FactionOf(seat)) return false;
             return true;
         }
 
-        // Civil stations are public bank landmarks. Use the first local
-        // district's style even after elimination, independently of the viewer.
-        internal static Side SignalStyle(DuelView state,int bank)
+        // The public survey contains possible sites only. An observed
+        // signal can use its faction kit once the owner is also known.
+        // Never derive a player's identity from a station's coordinates.
+        internal static Side? SignalStyle(DuelView state,int id)
         {
-            for (int seat=0;seat<state.SeatCount;seat++)
-                if (state.BankOf(seat)==bank) return state.FactionOf(seat);
+            if(!RidgeFeature.Relay(id) || id>=state.Features.Length || !state.Features[id].Seen ||
+                !RidgeFeature.Exists(state.Layout,id)) return null;
+            for(int seat=0;seat<state.SeatCount;seat++)
+                if(state.Layout.ServiceId(state.HomeFor(seat))==id) return state.FactionOf(seat);
             return Side.Custodians;
+        }
+
+        private void BindSignals(DuelView state)
+        {
+            var map=state.Layout;
+            for(int slot=0;slot<map.Homelands.Length;slot++)
+            {
+                int id=RidgeFeature.WoodLimit+slot;
+                if(SignalStyle(state,id) is not Side style) continue;
+                if(features[id] is Transform prior)
+                {
+                    if(signalStyles[slot]==style) continue;
+                    prior.gameObject.SetActive(false);
+                    RetireNative(prior.gameObject);
+                }
+                var point=map.ServicePoint(id);
+                var post=Child("Civil signal office",basin);
+                float x=(point.X-RidgeLayout.OriginX)*.001f;
+                float z=(map.MainY-point.Y)*.001f;
+                var footing=map.Pad(RidgeLayout.HomePost(map.Homelands[slot]));
+                var facing=new Vector3(point.X-footing.X,0,footing.Y-point.Y);
+                post.localPosition=new Vector3(x,SurfaceY(x,z),z);
+                if(facing!=Vector3.zero) post.localRotation=Quaternion.LookRotation(facing);
+                post.gameObject.layer=8;
+                RidgeBuildingFit.Signal(post,style,fieldWorks,map.Scale);
+                signalStyles[slot]=style;
+                features[id]=post;
+            }
         }
 
         internal RidgeWeather.Lighting Illuminate(RidgeConfig? rules,int tick)
@@ -1533,6 +1624,13 @@ namespace Crossing
         internal static bool NeedsShelf(RidgeMap? current,RidgeMap next,bool fromLobby,bool toMatch) =>
             !SameSurvey(current,next) || fromLobby && toMatch;
 
+        // Within a running match a changed report invalidates the district,
+        // not the public terrain. Lobby and frozen banks have no live cutter.
+        internal static bool KeepTerrain(RidgeMap? current,RidgeMap next,bool live,bool editable) =>
+            live && editable && current!=null && current.FreePlacement==next.FreePlacement &&
+            current.Scale.PresentationRevision==next.Scale.PresentationRevision &&
+            !RiverChanged(current,next) && !current.SameDeposits(next);
+
         internal void BindSurvey(DuelView? state)
         {
             if(retired || ValleyComposite.Outstanding)
@@ -1551,6 +1649,8 @@ namespace Crossing
                 var layout=state?.Layout ?? RidgeMap.Reference;
                 slash?.Forget();
                 bool rebuild=NeedsShelf(shelfMap,layout,chart==null,state!=null);
+                bool keepTerrain=rebuild && KeepTerrain(shelfMap,layout,chart!=null && state!=null,
+                    dockBank?.surface!=null && northTrees!=null);
                 if(rebuild)
                 {
                     // Deferred Destroy must run between heavyweight shelf cuts.
@@ -1585,15 +1685,37 @@ namespace Crossing
                 }
                 ClearWards();
                 chart=state?.Layout;
-                // The placement mode is match data. Preserve it on the public
-                // terrain copy without importing any seat's footing or crew.
+                // Retain only the unoccupied terrain, placement mode and
+                // positions published to this audience. Do not fall back to
+                // the survey proposal after a seat switch or a replay seek.
                 if (rebuild)
                 {
-                    var publicMap=layout.FreePlacement ? layout.Survey.WithSites(Array.Empty<RidgeSite>()) : layout.Survey;
+                    var publicMap=layout.DepositGround();
                     try
                     {
-                        BindShelf(publicMap);
+                        // Attribute a blocked presentation to its actual binding
+                        // work. Only the signed offscreen check records these spans.
+                        var stage=Application.isBatchMode && DuelDesk.StageRequested(Environment.GetCommandLineArgs())
+                            ? System.Diagnostics.Stopwatch.StartNew() : null;
+                        bool sameTerrain=stage!=null && !RiverChanged(shelfMap,publicMap);
+                        bool sameReport=stage!=null && shelfMap?.SameDeposits(publicMap)==true;
+                        if(keepTerrain)
+                        {
+                            shelfMap=null;
+                            RetireVerges();
+                            northTrees!.ClearOccupied();
+                            // Reconcile the active cut before publishing the new
+                            // ground. PresentPassages sets this frame's receiver.
+                            SurveyWater.PendingCuts=true;
+                            PresentAprons(state);
+                            observed.Clear();
+                        }
+                        else BindShelf(publicMap,stage);
+                        long shelf=stage?.ElapsedMilliseconds??0;
                         BindDistrict(publicMap);
+                        if(stage!=null)
+                            Debug.Log($"Stage shelf tick={state?.Tick} seat={state?.Seat} terrainSame={sameTerrain} "+
+                                $"depositsSame={sameReport} shelfMs={shelf} districtMs={stage.ElapsedMilliseconds-shelf} keptTerrain={keepTerrain}");
                         shelfMap=publicMap;
                     }
                     catch
@@ -1606,6 +1728,7 @@ namespace Crossing
                 else if (state==null)
                 {
                     northTrees?.ClearOccupied();
+                    verges?.ClearOccupied();
                     if(dockBank is { } bank)dockBank=(bank.filter,bank.original,bank.ground,null);
                 }
                 if (chart==null || state==null) return;
@@ -1641,19 +1764,6 @@ namespace Crossing
                             forks.Add(foliage);
                         }
                     }
-                    // The control face is surveyed at the rock edge. Keep the
-                    // cable station just inside, clear of the usable lane.
-                    var point=chart.ServicePoint(side);
-                    int orientation=side==0?1:-1;
-                    float x=(point.X-RidgeLayout.OriginX)*.001f-.92f*orientation;
-                    float z=(chart.MainY-point.Y)*.001f;
-                    var post=Child("Civil signal office",basin);
-                    post.localPosition=new Vector3(x,SurfaceY(x,z),z);
-                    post.localRotation=Quaternion.Euler(0,90*orientation,0);
-                    post.gameObject.layer=8;
-                    var faction=SignalStyle(state,side);
-                    RidgeBuildingFit.Signal(post,faction,fieldWorks,chart.Scale);
-                    features[RidgeFeature.Service(side)]=post;
                 }
             }
             // A survey entered under pressure can remain unchanged for an
@@ -1661,12 +1771,16 @@ namespace Crossing
             // resolving any same-frame survey switch.
             if (speculate && residency.Deferred && shelfMap!=null) ComposeParcels();
             BindHomes(state);
+            BindSignals(state);
             Span<float> cutting=stackalloc float[RidgeFeature.Limit];
             cutting.Clear();
             northTrees?.Occupied(state,cutting);
+            verges?.Occupied(state,cutting);
             for(int i=0;i<features.Length;i++)
             {
-                bool show=i>=state.Features.Length || state.Features[i].Health>0;
+                bool show=RidgeFeature.Relay(i)
+                    ? i<state.Features.Length && state.Features[i].Seen && state.Features[i].Health>0
+                    : i>=state.Features.Length || state.Features[i].Health>0;
                 standing[i]=show;
                 if (RidgeFeature.IsGrove(i) && forkTrees[i] is RidgePlanting lot)
                 {
@@ -1684,27 +1798,15 @@ namespace Crossing
             for(int seat=0;seat<state.SeatCount;seat++)
             {
                 var ward=homes[seat];
-                (int X,int Y) site;
-                if (state.Layout.FreePlacement)
+                // A surveyed proposal or remembered deployment is not a
+                // reported building. A hidden HQ cannot illuminate its ward.
+                var home=RidgeHomestead.FoundingHQ(state,seat);
+                if(home==null)
                 {
-                    var home=RidgeHomestead.FoundingHQ(state,seat);
-                    if(home==null)
-                    {
-                        if (ward!=null && ward.activeSelf) ward.SetActive(false);
-                        continue;
-                    }
-                    site=(home.X,home.Y);
+                    if(ward!=null && ward.activeSelf) ward.SetActive(false);
+                    continue;
                 }
-                else
-                {
-                    int pad=state.HomeFor(seat);
-                    if(pad<0)
-                    {
-                        if (ward!=null && ward.activeSelf) ward.SetActive(false);
-                        continue;
-                    }
-                    site=state.Layout.Pad(pad);
-                }
+                var site=(home.X,home.Y);
                 if(ward!=null && wardSites[seat]!=site)
                 {
                     // Setup can move a founding HQ several times at tick
@@ -1717,11 +1819,13 @@ namespace Crossing
                 if(ward==null)
                 {
                     wardSites[seat]=site;
-                    int bank=state.BankOf(seat);
-                    Vector3 entry=new Vector3((bank==0?-1:1)*ValleyTerrain.WardBank(state.Layout),
+                    // The ward sits on the nearer outer margin at the
+                    // reported latitude, independently of the occupant.
+                    int margin=site.X<RidgeLayout.OriginX ? 0 : 1;
+                    Vector3 entry=new Vector3((margin==0?-1:1)*ValleyTerrain.WardBank(state.Layout),
                         ValleyTerrain.WardHeight(state.Layout),(state.Layout.MainY-site.Y)*.001f);
                     homes[seat]=RidgeSettlements.HomeWard(basin,fieldWorks,fieldTrees,
-                        state.FactionOf(seat),bank,entry);
+                        state.FactionOf(seat),margin,entry);
                 }
                 else if(!ward.activeSelf) ward.SetActive(true);
             }
@@ -1749,6 +1853,7 @@ namespace Crossing
             plants.Add(planting);
             waterfront?.DrawBanks(plants,masked);
             DrawRooted(plants,masked,northTrees);
+            DrawRooted(plants,masked,verges);
             plants.Add(uplandForest,foliage);
             PrepareShopShadows(plants.Eye);
         }
@@ -1766,7 +1871,7 @@ namespace Crossing
             private Transform? part;
             private object? cuts;
             private ulong lots;
-            private int inland,coast;
+            private int inland,meadow,coast;
             private Vector3 origin;
 
             internal void Forget()
@@ -1788,8 +1893,9 @@ namespace Crossing
                     return;
                 }
                 int north=scene.northTrees?.StemRevision ?? 0,shore=scene.waterfront?.StemRevision ?? 0;
+                int verge=scene.verges?.StemRevision ?? 0;
                 bool changed=!ReferenceEquals(cuts,map.CutIdentity) || lots!=map.ClearedMask ||
-                    north!=inland || shore!=coast || (origin-eye).sqrMagnitude>12*12;
+                    north!=inland || verge!=meadow || shore!=coast || (origin-eye).sqrMagnitude>12*12;
                 if(changed)
                 {
                     Forget();
@@ -1798,6 +1904,7 @@ namespace Crossing
                     cuts=map.CutIdentity;
                     lots=map.ClearedMask;
                     inland=north;
+                    meadow=verge;
                     coast=shore;
                 }
                 if(!changed && !ground.Changed && ground.Roots.Active) return;
@@ -1874,6 +1981,7 @@ namespace Crossing
                     Place(scene,map,foot,height,lot,d);
                 }
                 scene.northTrees?.FormerStems(map,false,area,Take);
+                scene.verges?.FormerStems(map,false,area,Take);
                 scene.waterfront?.FormerStems(map,area,Take);
                 for(int id=0;id<scene.forkTrees.Length;id++)
                 {
@@ -2269,8 +2377,9 @@ namespace Crossing
                 RetireNative(basin.gameObject);
             }
             shopLights.Clear();
+            inspection.Clear();
             chart=shelfMap=null;
-            planting=northTrees=uplandForest=null;
+            planting=northTrees=verges=uplandForest=null;
             strata=null;
             Array.Clear(forkTrees,0,forkTrees.Length);
             dockBank=null;

@@ -98,8 +98,18 @@ namespace Crossing
             return map.BodyClear(sweep,x,y,tx,ty);
         }
 
-        // Fit a straight run between two turning points. A vehicle stopped
-        // part-way across resumes on its own line, in either direction.
+        // The directed landing is the search state. Unrounded displacements
+        // are resolved once for an order beginning or ending on the steel.
+        // Traffic, approach paths and denials never live on shared geometry.
+        private struct DeckStep
+        {
+            internal (int X,int Y) Entry,Exit;
+            internal bool Starts,Ends,Closed;
+            internal double Length,Remaining,Cost;
+            internal int Previous;
+            internal Stack<(int X,int Y)>? Approach;
+        }
+
         private static Stack<(int X,int Y)>? AcrossDeck(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
             int heading,List<(int L,int T,int R,int B)>? traffic)
         {
@@ -108,42 +118,110 @@ namespace Crossing
             if(narrow.IsEmpty) return null;
             int half=map.Scale.Site(kind).HalfX;
             var parked=traffic?.ToArray();
-            Stack<(int X,int Y)>? best=null;
-            double length=double.PositiveInfinity;
-            for(int row=0;row<narrow.Length;row++)
+            var steps=new DeckStep[portals.NarrowDirections];
+            bool usable=false;
+            for(int i=0;i<steps.Length;i++)
             {
-                ref readonly var lane=ref narrow[row];
+                ref readonly var lane=ref narrow[i/2];
                 if(lane.Width<half) continue;
-                int i=lane.Id;
+                ref readonly var leg=ref portals.NarrowDirection(i);
                 bool on=lane.Covers(map,x,y,half),end=lane.Covers(map,tx,ty,half);
-                // The channel can bend past both endpoints of an order.
-                // Enter from the traveller's bank, even if getting to the
-                // surviving bridge means travelling away from the target.
                 if(on && end) continue; // direct sweep already tested
-                int from=RidgeBridgePermit.BankOf(map,i,x,(int)Math.Round(y));
-                int to=RidgeBridgePermit.BankOf(map,i,tx,ty);
-                if(!on && !end && from==to) continue;
-                int dir=on ? 2*to-1 : 1-2*from;
-                int entry=dir>0 ? lane.WestX : lane.EastX,exit=dir>0 ? lane.EastX : lane.WestX;
-                double offset=on ? y-map.SpanYAt(i,x) : end ? ty-map.SpanYAt(i,tx) : 0;
-                int approachY=(int)Math.Round((dir>0 ? lane.West : lane.East)+offset);
-                int outX=end ? tx : exit,outY=end ? ty : (int)Math.Round((dir>0 ? lane.East : lane.West)+offset);
-                double startX=on ? x : entry,startY=on ? y : approachY;
-                if (!Aligned(map,kind,startX,startY,outX,outY,on ? heading : -1) ||
-                    parked!=null && !Battlefield.Clear(parked,startX,startY,outX,outY)) continue;
-                var approach=on ? null : map.TurnRoute(kind,x,y,entry,approachY,traffic,game);
-                if (!on && approach==null) continue;
-                var path=end ? new Stack<(int X,int Y)>() : map.TurnRoute(kind,outX,outY,tx,ty,traffic,game);
-                if (path==null) continue;
-                if (end || outX!=tx || outY!=ty) path.Push((outX,outY));
-                if(approach!=null) Battlefield.Prepend(game,path,approach,x,y);
-                double cost=RidgeStanding.RouteLength(x,y,path);
-                if (cost<length) { best=path; length=cost; }
+                var entry=leg.From.Turn;
+                var exit=leg.To.Turn;
+                if(on || end)
+                {
+                    double offset=on ? y-map.SpanYAt(lane.Id,x) : ty-map.SpanYAt(lane.Id,tx);
+                    if(on) exit.Y=(int)Math.Round(map.SpanYAt(lane.Id,exit.X)+offset);
+                    else
+                    {
+                        entry.Y=(int)Math.Round(map.SpanYAt(lane.Id,entry.X)+offset);
+                        exit=(tx,ty);
+                    }
+                    if(!Aligned(map,kind,on ? x : entry.X,on ? y : entry.Y,exit.X,exit.Y,on ? heading : -1))
+                        continue;
+                }
+                else if(leg.Check(map,kind)!=RidgeMap.LandPassage.Clear) continue;
+                double sx=on ? x : entry.X,sy=on ? y : entry.Y;
+                if(parked!=null && !Battlefield.Clear(parked,sx,sy,exit.X,exit.Y)) continue;
+                steps[i]=new DeckStep {
+                    Entry=entry, Exit=exit, Starts=on, Ends=end, Cost=double.PositiveInfinity,
+                    Length=Battlefield.Length(sx-exit.X,sy-exit.Y),
+                    Remaining=Battlefield.Length(tx-exit.X,ty-exit.Y)
+                };
+                usable=true;
             }
-            // A Shuttle can use either kind of deck. Do not divert it
-            // to a distant cable just because that run fits straight.
-            if (best!=null && portals.Through && map.TurnRoute(kind,x,y,tx,ty,traffic,game) is { } road &&
-                RidgeStanding.RouteLength(x,y,road)<length) return road;
+            if(!usable) return null;
+
+            // A bank name cannot prove that either shore connects. Search
+            // each fitted direction at most once, using the real turn graph
+            // between spans. Straight distance only supplies a lower bound.
+            Stack<(int X,int Y)>? best=null;
+            double limit=double.PositiveInfinity;
+            int winner=-1,current=-1;
+            do
+            {
+                double sx=x,sy=y,cost=0;
+                if(current>=0)
+                {
+                    ref var step=ref steps[current];
+                    step.Closed=true;
+                    sx=step.Exit.X; sy=step.Exit.Y; cost=step.Cost;
+                    var finish=step.Ends ? new Stack<(int X,int Y)>() :
+                        map.TurnRoute(kind,sx,sy,tx,ty,traffic,game);
+                    if(finish!=null)
+                    {
+                        double total=cost+RidgeStanding.RouteLength(sx,sy,finish);
+                        if(total<limit) { limit=total; best=finish; winner=current; }
+                    }
+                }
+                int next=-1;
+                double bound=limit;
+                for(int i=0;i<steps.Length;i++)
+                {
+                    ref var leg=ref steps[i];
+                    if(leg.Closed || leg.Length==0) continue;
+                    if(current<0 || !leg.Starts && current/2!=i/2)
+                    {
+                        var (a,b)=leg.Entry;
+                        double approach=leg.Starts ? 0 : Battlefield.Length(sx-a,sy-b);
+                        double least=cost+approach+leg.Length;
+                        if(least<leg.Cost && least+leg.Remaining<limit)
+                        {
+                            var path=leg.Starts ? null : map.TurnRoute(kind,sx,sy,a,b,traffic,game);
+                            if(path!=null || leg.Starts)
+                            {
+                                double actual=cost+leg.Length+(path==null ? 0 : RidgeStanding.RouteLength(sx,sy,path));
+                                if(actual<leg.Cost)
+                                {
+                                    leg.Cost=actual;
+                                    leg.Previous=current;
+                                    leg.Approach=path;
+                                }
+                            }
+                        }
+                    }
+                    double estimate=leg.Cost+leg.Remaining;
+                    if(estimate<bound) { bound=estimate; next=i; }
+                }
+                current=next;
+            } while(current>=0);
+            if(best==null) return null;
+
+            // A viable trip over steel need not beat an ordinary road.
+            if(map.TurnClear(kind,x,y,x,y) && map.TurnRoute(kind,x,y,tx,ty,traffic,game) is { } road &&
+                RidgeStanding.RouteLength(x,y,road)<limit) return road;
+            for(int i=winner;i>=0;i=steps[i].Previous)
+            {
+                ref readonly var step=ref steps[i];
+                if(best.Count==0 || best.Peek()!=step.Exit) best.Push(step.Exit);
+                if(step.Approach!=null)
+                {
+                    int before=step.Previous;
+                    Battlefield.Prepend(game,best,step.Approach,before<0 ? x : steps[before].Exit.X,
+                        before<0 ? y : steps[before].Exit.Y);
+                }
+            }
             return best;
         }
     }
@@ -170,7 +248,7 @@ namespace Crossing
             var layer=ConvoyWalls(kind);
             return Battlefield.Resolve(x,y,tx,ty,traffic,this,layer.Boxes,sea:null,halfX:r,halfY:r,
                 piers:null,index:layer.Index,game:game,batch:null,prime:null,land:layer,
-                convoy:FreePlacement && RidgeConvoy.Large(kind) ? kind : null);
+                convoy:RidgeConvoy.Large(kind) ? kind : null);
         }
 
         // A rotated rectangle needs both sets of axes. The siting checks
@@ -183,18 +261,8 @@ namespace Crossing
                 !SupportsTravel(swept.Kind,x,y,tx,ty,swept.Heading)) return false;
             var coast=Coast;
             if (swept.Y-swept.HalfY<=coast.Bottom && coast.OverlapsWater(swept)) return false;
-            if (FreePlacement)
-            {
-                var size=Scale.Site(swept.Kind);
-                return RiverClear(x,y,tx,ty,size.HalfX,size.HalfY,swept.Heading);
-            }
-            // SiteObstaclesClear checked arm water at the actual bearing.
-            for (int i=WaterWallEnd;i<walls.Length;++i)
-            {
-                var w=walls[i];
-                if (swept.OverlapsBox(w.L,w.T,w.R,w.B)) return false;
-            }
-            return true;
+            var size=Scale.Site(swept.Kind);
+            return RiverClear(x,y,tx,ty,size.HalfX,size.HalfY,swept.Heading);
         }
     }
 

@@ -34,7 +34,7 @@ namespace Crossing
             if(actor.NodeId==node && actor.State is Work.Gather or Work.Return) return "";
             if(actor.Detail.Mode!=FieldOp.None) return "Stop the current assignment first.";
             if(actor.Cargo>0) return actor.Kind==Hull.Sifter ? "Transfer the load first." : "Unload first.";
-            string reason=RidgeStanding.SupplyReason(v.Layout,v.Bank,v.HomePad,node,v.Amount,v.Observed);
+            string reason=RidgeStanding.SupplyReason(v.Layout,node,v.Amount,v.Observed);
             if(reason.Length!=0) return reason;
             leg=HarvestRoute(v,actor,node);
             return leg.Path==null ? "No open approach for this collector." : "";
@@ -96,9 +96,9 @@ namespace Crossing
             Contact? source=null,(int X,int Y)? avoid=null)
         {
             bool risk=((source??mover).Flags&OrderFlags.Direct)!=0;
-            int mask=v.Layout.OpenMask;
+            var mask=v.Layout.OpenMask;
             for(int i=0;!risk && i<v.Layout.SpanCount;i++)
-                if((v.Warnings&(1<<i))!=0 && !v.Layout.OnFailedSection(i,mover.X,mover.Y)) mask&=~(1<<i);
+                if(v.Warnings.Contains(i) && !v.Layout.OnFailedSection(i,mover.X,mover.Y)) mask=mask.Without(i);
             var board=v.Layout.WithPassages(mask);
             var options=new List<(bool RearBlocked,long Bound,int Host,int Face,int X,int Y)>();
             void Offer(RidgeSite site,int i)
@@ -113,7 +113,7 @@ namespace Crossing
                 if(mover.Kind==Hull.Sifter)
                 {
                     var rig=new RidgeSite(mover.Id,v.Seat,mover.Kind,p.X,p.Y,
-                        RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y),board.Scale,bank:v.Bank);
+                        RidgeConvoy.Bearing(site.X-p.X,site.Y-p.Y),board.Scale);
                     var rear=RidgeConvoy.Door(rig,Hull.Thimble,3);
                     if(!RidgeConvoy.Fits(board,Hull.Thimble,rear.X,rear.Y) || !board.Visible(p.X,p.Y,rear.X,rear.Y))
                         rearBlocked=true;
@@ -124,14 +124,14 @@ namespace Crossing
             {
                 // The rear is a local socket. Rotating the Sifter rotates
                 // its only receiving bay, even for an idle loaded machine.
-                Offer(new RidgeSite(source,bank:v.Bank),3);
+                Offer(new RidgeSite(source),3);
             }
             else if(node>=0)
             {
-                var seam=board.Site(node);
+                if(!board.TrySite(node,out var seam)) return default;
                 var size=board.Scale.DryOre(seam.Type);
                 var box=new RidgeSite(node,v.Seat,Hull.Worker,seam.X,seam.Y,size.HalfX,size.HalfY,
-                    scale:board.Scale,bank:v.Bank);
+                    scale:board.Scale);
                 for(int i=0;i<(mover.Kind==Hull.Sifter ? 4 : RidgeSite.Faces);i++) Offer(box,i);
             }
             else for(int n=0;n<v.Count;n++)
@@ -151,7 +151,7 @@ namespace Crossing
                 var path=v.Approach(board,mover,source,p.X,p.Y);
                 if(path==null) continue;
                 double cost=RidgeStanding.RouteLength(mover.X,mover.Y,path);
-                if(cost>=length || !risk && FrontierCampus.Applies(v.Bank,mover.X,mover.Y,p.X,p.Y) &&
+                if(cost>=length || !risk && FrontierCampus.Applies(mover.X,mover.Y,p.X,p.Y) &&
                     !v.Safe(mover.Speed,mover.X,mover.Y,path)) continue;
                 length=cost;
                 blocked=p.RearBlocked;
@@ -306,8 +306,7 @@ namespace Crossing
             watchActivity?.Mark(u.Key,Participation.Economy);
 #endif
             var host=Find(u.Receiver);
-            if(host==null || host.Health<=0 || host.Seat!=u.Seat || host.BuildTicks>0 ||
-                !RidgeStanding.Producer(host.Kind) ||
+            if(host==null || !CanReceiveSeam(u,host) ||
                 u.Kind==Hull.Thimble && RidgeActions.KilnClosed(works[u.Seat]))
             {
                 if(u.Receiver>=0 || Tick>=u.ServiceAt) HarvestReturn(u);
@@ -344,6 +343,7 @@ namespace Crossing
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
             watchActivity?.Mark(u.Key,Participation.Economy);
 #endif
+            if(!layout.Active(Config,u.NodeId)) { ReleaseTask(u); return; }
             if(u.Slot<0 || u.Path?.Count>0)
             {
                 if(Tick<u.ServiceAt || u.Slot>=0 && u.Stalled<2*Rate) return;
@@ -367,7 +367,7 @@ namespace Crossing
             bool starting=u.WorkTicks==0;
             if(!ExtractSeam(u))
             {
-                if(starting) u.FieldTotal=u.WorkTicks+1;
+                if(starting && u.WorkTicks>0) u.FieldTotal=u.WorkTicks+1;
                 return;
             }
             u.FieldTotal=0;
@@ -454,7 +454,7 @@ namespace Crossing
             if(u.Detail.Mode==FieldOp.Transfer)
             {
                 var partner=Find(u.Detail.Partner);
-                if(partner==null || partner.Health<=0 || partner.Detail.Partner!=u.Id ||
+                if(partner==null || partner.Seat!=u.Seat || partner.Health<=0 || partner.Detail.Partner!=u.Id ||
                     partner.Detail.Mode!=FieldOp.Transfer)
                 {
                     BreakTransfer(u);

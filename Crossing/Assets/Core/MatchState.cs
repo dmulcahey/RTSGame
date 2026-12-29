@@ -44,8 +44,8 @@ namespace Crossing
     {
         // Changing the field contract and changing the simulation have separate
         // compatibility gates. Network reports are never a source of checkpoints.
-        internal const int StateFormat = 7;
-        public const int SimulationVersion = 7;
+        internal const int StateFormat = 10;
+        public const int SimulationVersion = 10;
 
         // Physical dimensions, fitted bores and launch speed all affect the
         // simulation and must be checked before restoring any gameplay state.
@@ -99,9 +99,8 @@ namespace Crossing
         {
             internal RidgeDeployment? Deployment;
             internal RidgeRoster? Roster;
-            internal int[]? PairedPlan;
-            internal ulong PairedStamp;
-            internal int Speed;
+            internal RidgeMap.Layers.Origin? Terrain;
+            internal int Speed, PairedDraw;
         }
 
         // A seek may bypass all earlier marks. Bind every checkpoint and fixture
@@ -124,24 +123,28 @@ namespace Crossing
             {
                 opening.Roster=roster;
                 opening.Speed=speed;
-                if(starts==null) (opening.PairedPlan,opening.PairedStamp)=RidgeMap.Layers.ReadPlan(io);
-                else
+                opening.Terrain=new RidgeMap.Layers.Origin(io);
+                if(roster.Paired)
                 {
-                    var survey=new RidgeMap.Layers(io,null,scale,roster).Survey;
-                    opening.Deployment=DeploymentFor(roster,survey,rules,starts);
+                    opening.PairedDraw=io.Number();
+                    MatchStream.Check((uint)opening.PairedDraw<RidgeMap.MaxHomelands*(RidgeMap.MaxHomelands-1),
+                        "Invalid paired opening index.");
                 }
+                if(starts!=null)
+                    opening.Deployment=DeploymentFor(roster,opening.Terrain.Restore(scale),rules,starts);
             }
             else
             {
                 MatchStream.Check(opening.Speed==speed, "Projectile speed changed during replay.");
                 MatchStream.Check(roster.SameAs(opening.Roster), "Participant roster changed during replay.");
-                if(starts==null) RidgeMap.Layers.CheckSurvey(io,opening.PairedPlan!,opening.PairedStamp);
-                else
+                opening.Terrain!.Check(io);
+                if(roster.Paired) MatchStream.Check(io.Number()==opening.PairedDraw,
+                    "Paired opening changed during replay.");
+                if(starts!=null)
                 {
                     var deployment=opening.Deployment!;
                     for(int seat=0;seat<roster.Count;++seat)
                         MatchStream.Check(starts[seat].Equals(deployment[seat]), "Deployment changed during replay.");
-                    RidgeMap.Layers.CheckSurvey(io,deployment.Map.Survey);
                 }
             }
             // A pair stores its mutable home layout before the clock.
@@ -176,6 +179,7 @@ namespace Crossing
         internal RecordingCheckpoint CaptureCheckpoint() => new(this);
 
         internal RidgeMap CheckpointSurvey => layout.Survey;
+        internal RidgeMap CheckpointTerrain => layout;
 
         internal static Duel RestoreState(MatchMark mark,RidgeScaleSnapshot scale)
         {
@@ -280,19 +284,19 @@ namespace Crossing
                 for (int i = 0; i < count; ++i)
                 {
                     var row = source?.Participants[i] ?? default;
-                    int id = io.Number(row.Id), team = io.Number(row.Team), bank = io.Number(row.Bank);
+                    int id = io.Number(row.Id), team = io.Number(row.Team);
                     var faction = row.Faction;
                     var controller = row.Controller;
                     io.Field(ref faction);
                     io.Field(ref controller);
                     int neutral = io.Number(row.Neutral), sight = io.Number(row.Sight), control = io.Number(row.Control);
                     var start = source?.Deployment![i] ?? default;
-                    int shore = io.Number(start.Bank), basin = io.Number(start.Basin);
+                    int pad = io.Number(start.Pad);
                     int x = io.Number(start.X), y = io.Number(start.Y), heading = io.Number(start.Heading);
                     if (io.Reading)
                     {
-                        rows![i] = new RidgeParticipant(id, team, faction, controller, bank, neutral, sight, control);
-                        starts![i] = new RidgeStart(shore, basin, x, y, heading);
+                        rows![i] = new RidgeParticipant(id, team, faction, controller, neutral, sight, control);
+                        starts![i] = new RidgeStart(pad, x, y, heading);
                     }
                 }
                 return source?.Participants ?? new RidgeRoster(rows!);
@@ -307,7 +311,8 @@ namespace Crossing
                 var deployment=RidgeDeployment.Restore(roster,survey,rules,starts);
                 // The journal verified this exact generated survey before
                 // reading occupancy. A restore must never resize it.
-                MatchStream.Check(deployment.Map.SameSurvey(survey),"Restored deployment changed the survey.");
+                MatchStream.Check(deployment.Map.SameSurvey(survey) && deployment.Map.SameDeposits(survey),
+                    "Restored deployment changed the survey or private deposits.");
                 return deployment;
             }
             catch (ArgumentException e) { throw new InvalidDataException("Invalid saved deployment.", e); }
@@ -342,18 +347,25 @@ namespace Crossing
             Header(io,source,scale,out var arena,out int speed);
             var rules = Setup(io, source, out var roster, out var starts, out bool solo);
             var layers = new RidgeMap.Layers(io, source?.layout, scale, roster, survey);
+            MatchStream.Check(layers.Survey.AcceptsRoster(roster.Count),"Incompatible roster and survey.");
+            // The private origin fixes the assigned pair across checkpoints.
+            // The occupied state below stores the actual pads independently.
+            int assigned=roster.Paired ? io.Number(source?.StartDraw??0) : -1;
             if(roster.Paired)
-                MatchStream.Check(layers.Survey.AcceptsRoster(1,true),"Incompatible paired survey.");
+                MatchStream.Check((uint)assigned<layers.Survey.PairedDrawCount,
+                    "Unknown paired opening for the recorded survey.");
             var board = roster.Paired ? layers.Transfer(source?.layout) ??
                 throw new InvalidDataException("Missing match layout.") : layers.Survey;
             var game = source ?? (roster.Paired ?
-                new Duel(arena, roster[0].Faction, roster[1].Faction, rules, solo, board, freePlacement:false,
-                    guardProjectileSpeed:speed) :
-                new Duel(DeploymentFor(roster, board.Survey, rules, starts!),speed));
+                new Duel(arena, roster[0].Faction, roster[1].Faction, rules, solo, board,
+                    assigned, freePlacement:board.FreePlacement, deployment:null, guardProjectileSpeed:speed, restoring:true) :
+                new Duel(DeploymentFor(roster, board, rules, starts!),speed));
             if (io.Reading)
                 MatchStream.Check(game.Participants.SameAs(roster) && game.Solo == solo, "Invalid match setup.");
             if (!roster.Paired) layers.RegisterDeployment(game.layout);
             game.MatchState(io, layers);
+            if(io.Reading && roster.Paired)
+                MatchStream.Check(game.StartDraw==assigned,"Saved home pads disagree with assigned opening.");
             if(io.Reading)
             {
                 // Construction used the opening roster. Never inherit that
@@ -406,15 +418,22 @@ namespace Crossing
                 MatchStream.Check(nextId[i]>0 && (nextId[i]-1)%nextId.Length==i,"Invalid actor sequence.");
             for(int seat=0;seat<SeatCount;++seat)
             {
-                MatchStream.Check(layout.AcceptsHome(BankOf(seat),homePads[seat],Participants.Paired),
+                MatchStream.Check(layout.AcceptsHome(homePads[seat]),
                     "Home pad outside the recorded survey.");
                 if(!Participants.Paired)
-                    MatchStream.Check(homePads[seat]==RidgeLayout.Candidate(BankOf(seat),Deployment![seat].Basin),
+                    MatchStream.Check(homePads[seat]==Deployment![seat].Pad,
                         "Home pad disagrees with deployment.");
             }
             io.Field(ref deploymentConflict);
             MatchStream.Check(!deploymentConflict || Tick==0 && !BothReady, "Invalid deployment conflict.");
             io.Fixed(stock); io.Fixed(rare); io.Fixed(remaining); io.Fixed(mined);
+            // A rule change can lower today's budget below past extraction.
+            // Bind spendable stock to this exact private origin on recovery.
+            if(io.Reading)
+                for(int i=0;i<mined.Length;i++)
+                    MatchStream.Check((uint)mined[i]<=RidgeConfig.MaxDeposit &&
+                        remaining[i]==Math.Max(0,InitialDeposit(layout,Config,i,SeatCount)-mined[i]),
+                        "Private deposit yield and remaining stock disagree.");
             // Dated private readings survive a cold restore or seek even
             // when that seat no longer sees the site. Never reconstruct a
             // past amount from the present mine or a new Admin budget.
@@ -434,10 +453,16 @@ namespace Crossing
             io.Fixed(salvaged); io.Fixed(driveCarry); io.Fixed(reserveSpent); io.Fixed(reserveSurveyorSpent);
             io.Fixed(lostCrew); io.Fixed(evacuated); io.Fixed(gridPriority); io.Fixed(freeCooling);
             io.Fixed(worksSponsor); io.Fixed(worksVolley); io.Fixed(basisHP); io.Fixed(basisMax); io.Fixed(lastHP);
-            io.Fixed(discovered); io.Fixed(witnessed); io.Fixed(sawBreak); io.Fixed(siteHits); io.Fixed(siteVolley);
+            io.Fixed(discovered); io.Fixed(witnessed);
+            for(int seat=0;seat<SeatCount;seat++)
+            {
+                var breaks=io.Passages(layout.SpanCount,sawBreak[seat]);
+                if(io.Reading) sawBreak[seat]=breaks;
+            }
+            io.Fixed(siteHits); io.Fixed(siteVolley);
             io.Fixed(spanVolley); io.Fixed(damageToSpan); io.Fixed(fallAt);
             EventCursors(io,shotSerial); EventCursors(io,retiredEffects);
-            var actual = layers.Transfer(physicalSpans);
+            var actual = layers.Transfer(physicalSpans,activeRules:Config);
             var prior = layers.Transfer(wreckPassages);
             if (io.Reading)
             {
@@ -474,6 +499,7 @@ namespace Crossing
                 if (io.Reading)
                 {
                     reports[seat] = view;
+                    RefreshTravelDeposits(seat);
                     ulong learned=0;
                     for(int id=0;id<RidgeFeature.Limit;id++)
                     {
@@ -493,7 +519,18 @@ namespace Crossing
                         io.Field(ref entry.FarY);
                         io.Field(ref entry.Left); io.Field(ref entry.Total); io.Field(ref entry.Builder);
                         io.Field(ref entry.Side); io.Field(ref entry.LastSeen);
-                        MatchStream.Check(entry.Side == -1 && entry.Builder == 0, "Invalid surveyed passage owner.");
+                        MatchStream.Check(entry.Side==-1 && entry.Builder==0 && entry.Left==0 && entry.Total==0 &&
+                            entry.Seen && (!entry.Open || entry.Built) && (entry.Built || !layout.PublicSpan(span)) &&
+                            (!entry.Cable || entry.Built && layout.IsField(span) && layout.FreePlacement),
+                            "Invalid saved crossing or private work in an observation.");
+                        // A sighting can predate a breach or an installation.
+                        // Compare it to this seat's knowledge, never to hidden
+                        // current works. Retired seats have no live route.
+                        var known=view??layout;
+                        MatchStream.Check((uint)entry.LastSeen<=(uint)Tick && (!InPlay(seat) ||
+                            entry.Built==known.BuiltMask.Contains(span) && entry.Open==known.Open(span) &&
+                            entry.Cable==known.Cable(span) && entry.Y==known.SpanNearY(span) &&
+                            entry.FarY==known.SpanFarY(span)), "Invalid saved crossing observation.");
                         if (io.Reading) lastSpan[seat, span] = entry;
                     }
                     else if (io.Reading) lastSpan[seat, span] = null;

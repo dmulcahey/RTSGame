@@ -32,10 +32,10 @@ namespace Crossing
                 (39, 1800), (43, 1500), (44, 1800), (48, 1500), (54, 1800));
             foreach (var pair in new[]
             {
-                (Hull.Lead, Hull.Lead, 0),
-                (Hull.Worker, Hull.Worker, RidgeMap.Upstream),
-                (Hull.Lead, Hull.Worker, 0),
-                (Hull.Patrol, Hull.Heavy, RidgeMap.Upstream)
+                (Hull.Lead, Hull.Lead, false),
+                (Hull.Worker, Hull.Worker, true),
+                (Hull.Lead, Hull.Worker, false),
+                (Hull.Patrol, Hull.Heavy, true)
             })
             {
                 var d = DeployedMatch(config);
@@ -47,7 +47,7 @@ namespace Crossing
                         v.Units.All(c => c.Seat == seat && c.Kind != Hull.Patrol &&
                             c.Maximum == 3600 && c.Health == c.Maximum), "Reduced Ridge opening or maximum HP");
                 }
-                var (first, second, span) = pair;
+                var (first, second, alternate) = pair;
                 if (first == Hull.Patrol)
                 {
                     Order(d, 0, Maneuver.Train, Own(d, 0, Hull.Base).Id, (int)first);
@@ -59,9 +59,20 @@ namespace Crossing
                 int left = Own(d, 0, first).Id, right = Own(d, 1, second).Id;
                 // Stage the approach only, after real deployment and recruitment.
                 // Both the approach to the pass and the exchange use live orders.
-                int x = map.SpanX(span), y = map.SpanY(span);
-                var p = (x - 7000, y);
-                var q = (x + 7000, y);
+                var lanes=Enumerable.Range(0,map.PublicCount).Where(i=>
+                {
+                    var a=map.BridgeAnchor(i,0);
+                    var b=map.BridgeAnchor(i,1);
+                    return RidgeConvoy.Clear(map,first,a.X,a.Y,b.X,b.Y) &&
+                        RidgeConvoy.Clear(map,second,b.X,b.Y,a.X,a.Y);
+                }).ToArray();
+                Require(lanes.Length>=2,"The exchange control needs two usable approaches");
+                int span=alternate ? lanes[^1] : lanes[0];
+                var deck=map.Deck(span);
+                int x=map.SpanX(span),y=map.SpanY(span);
+                int dx=(int)Math.Round(deck.Cos*7000),dy=(int)Math.Round(deck.Sin*7000);
+                var p=(x-dx,y-dy);
+                var q=(x+dx,y+dy);
                 d.StageReach(left, map.BridgeAnchor(span, 0));
                 d.StageReach(right, map.BridgeAnchor(span, 1));
                 March(d, 0, left, p);
@@ -79,7 +90,8 @@ namespace Crossing
                     var nextA = Actor(d, 0, left);
                     var nextB = Actor(d, 1, right);
                     if (i == 0)
-                        Require(nextA.X - a.X == speedA && b.X - nextB.X == speedB,
+                        Require(Math.Abs((nextA.X-a.X)*deck.Cos+(nextA.Y-a.Y)*deck.Sin-speedA)<1 &&
+                            Math.Abs((b.X-nextB.X)*deck.Cos+(b.Y-nextB.Y)*deck.Sin-speedB)<1,
                             $"Extreme {first}/{second} did not apply maximum speed");
                     CheckStep(map, a, nextA, speedA);
                     CheckStep(map, b, nextB, speedB);

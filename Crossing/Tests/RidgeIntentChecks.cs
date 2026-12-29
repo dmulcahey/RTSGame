@@ -383,10 +383,10 @@ namespace Crossing
             works[seat].Builder=actor.Id;
             actor.FieldMode=FieldOp.Service;
             actor.Span=0;
-            actor.SpanBank=0;
+            actor.SpanEnd=0;
             int clean=cleanWorkerReleases;
             ReleaseTask(actor);
-            Check(cleanWorkerReleases==clean+1 && actor.Span==-1 && actor.SpanBank==-1 &&
+            Check(cleanWorkerReleases==clean+1 && actor.Span==-1 && actor.SpanEnd==-1 &&
                 actor.FieldMode==FieldOp.None && works[seat].Builder==0,"external owner");
 
             // The route callback runs after eligibility and before release.
@@ -464,7 +464,7 @@ namespace Crossing
             Require(d.Apply(0, new Directive(Maneuver.Rally, home, x, y, flags:Direct | Exact)), "Cross-bank rally");
             Order(d, 0, Maneuver.Train, home, (int)Hull.Worker);
             int paid = d.View(0).Stock;
-            d.CutBoth();
+            d.CutPublicSpans();
             Until(d, Rate * 30, () => Actor(d, 0, home).Queued == 0, "Clear local exit was blocked by the cut");
             var created = d.View(0).Units.Single(u => u.Seat == 0 && u.Kind == Hull.Worker &&
                 !before.Units.Any(old => old.Id == u.Id));
@@ -511,7 +511,7 @@ namespace Crossing
             var last = new Directive(Maneuver.March, id, x + 4000, y, flags:policy | Append);
             Require(d.Apply(0, first) && d.Apply(0, last), "Cross-bank queue");
             Advance(d, 2);
-            d.CutBoth();
+            d.CutPublicSpans();
             Advance(d, 3 * Rate);
             var held = Actor(d, 0, id);
             Require(held.RouteHeld && held.Standby == Standby.NoLane && held.TargetX == x && held.TargetY == y &&

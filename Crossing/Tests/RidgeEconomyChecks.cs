@@ -80,7 +80,7 @@ namespace Crossing
                             "alloyRecovery" or "rareRecovery" or "west.reserve")
                         draft[i]=field.Max;
                 }
-                draft[GridField("capacity")]=RidgeCapacity.MobilePerSeat(seats,RidgeCapacity.Default);
+                draft[GridField("capacity")]=RidgeCapacity.MobilePerSeat(seats,RidgeCapacity.Default,draft[GridField("siteLimit")]);
                 Require(RidgeConfig.TryCreate(draft,out var high) &&
                     RidgeCapacity.Admits(seats,high,RidgeCapacity.Default),"Reserve stress rules rejected");
                 foreach(bool rare in new[]{false,true})
@@ -89,7 +89,7 @@ namespace Crossing
                     int slots=0;
                     for(int id=0;id<map.SiteTotal;id++)
                     {
-                        var site=map.Site(id);
+                        var site=map.DepositClass(id);
                         if(RidgeLayout.IsRare(site.Type)!=rare) continue;
                         int raw=map.Deposit(high,id,seats), carry=99;
                         Require(raw>0 && raw<=RidgeConfig.MaxDeposit &&
@@ -135,11 +135,14 @@ namespace Crossing
             var config = CapacityRules(("startAlloy", 0), ("gatherPercent", 50), ("yieldPercent", 150),
                 ("speedPercent", 200), ("west.home", 2200), ("east.home", 2200),
                 ("progression", 0), ("worksEnabled", 0));
-            var d = DeployedMatch(config);
+            var exact = DirectedFrontage(RidgeMap.Reference);
+            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, survey:exact);
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Partial load readiness");
             CheckReserveEnvelope(d.View(0).Layout);
-            var homes = new[] { new RidgeSite(Own(d, 0, Hull.Base)), new RidgeSite(Own(d, 1, Hull.Base)) };
             var nodes = new[] { RidgeLayout.HomeNode(d.View(0).HomePad), RidgeLayout.HomeNode(d.View(1).HomePad) };
             int amount = config.Deposit(nodes[0]), load = config.Load(false);
+            Require(nodes.Select((id, seat) => d.View(seat).Remaining[id]).All(raw => raw == amount),
+                "Authored opening reserve changed");
             int last = amount % load;
             Require(last > 0, "Partial cargo fixture needs a remainder");
             bool[] sawPartial = new bool[2], sawReturn = new bool[2];
@@ -168,8 +171,9 @@ namespace Crossing
                         Require(worker.CargoKind == 0 && worker.State == Work.Return, "Invalid return load");
                         cargo += worker.Cargo;
                         if (worker.Cargo == last) sawPartial[seat] = true;
-                        if (v.Stock == 0 && worker.Y < v.Layout.PickupAt(nodes[seat], 0).Y &&
-                            worker.Y > homes[seat].Delivery(0, false).Y) sawReturn[seat] = true;
+                        if (v.Stock == 0 && !At(worker, (worker.TargetX, worker.TargetY)) &&
+                            !Enumerable.Range(0, RidgeLayout.SlotCount).Any(i => At(worker, v.Layout.PickupAt(nodes[seat], i))))
+                            sawReturn[seat] = true;
                     }
                     Require(left >= 0 && left + cargo + v.Stock == amount && v.Rare == 0,
                         $"Ore balance failed for seat {seat} at tick {d.Tick}");
@@ -201,11 +205,13 @@ namespace Crossing
             Until(rare, 4 * journey + rare.Config.Duration(Hull.Depot), () => rare.View(0).Units.Any(c => c.Kind == Hull.Depot && c.BuildTicks == 0),
                 "Worker failed to commission inland yard");
             var producer = Own(rare, 0, Hull.Depot);
+            int reported = rare.View(0).Remaining[mine];
+            Require(reported > 0, "Remote mine was not surveyed by its builder");
             Order(rare, 0, Maneuver.Gather, carrier.Id, mine);
             Until(rare, 4 * journey + rare.Config.GatherTicks, () => Actor(rare, 0, carrier.Id).Cargo > 0, "Rare mine unreachable");
             var laden = Actor(rare, 0, carrier.Id);
             Require(laden.CargoKind == 1 && laden.Cargo == rare.Config.Load(true) &&
-                rare.View(0).Rare == 0 && rare.View(0).Remaining[mine] == rare.View(0).Layout.Deposit(rare.Config, mine, rare.SeatCount) - laden.Cargo,
+                rare.View(0).Rare == 0 && rare.View(0).Remaining[mine] == reported - laden.Cargo,
                 "Rare load was spent at pickup");
             int price = rare.Config.RareCost(Hull.Heavy);
             int trips = (price + laden.Cargo - 1) / laden.Cargo;
@@ -298,7 +304,7 @@ namespace Crossing
             ((int X, int Y) Door, (int X, int Y)[] Path) Lane(DuelView view, int producer)
             {
                 var map = view.Layout;
-                var site = new RidgeSite(view.ReportedContact(producer)!, view.BankOf(view.Seat));
+                var site = new RidgeSite(view.ReportedContact(producer)!);
                 var parked = view.Units.Where(u => RidgeStats.Mobile(u.Kind)).Select(u =>
                 {
                     int gap = map.Scale.Gap(Hull.Worker, u.Kind);

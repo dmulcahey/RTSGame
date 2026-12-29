@@ -78,9 +78,8 @@ namespace Crossing
                 {
                     // Draw occupancy only for the authenticated seats.
                     var survey = board!;
-                    int Draw(int bank) => survey.StartBasin(bank, RandomNumberGenerator.GetInt32(survey.Slots(bank)),
-                        RandomNumberGenerator.GetInt32(RidgeMap.StartsPerBank * 2));
-                    int starts = Draw(0) + RidgeMap.StartsPerBank * Draw(1);
+                    if(survey.PairedDrawCount<=0) return 2;
+                    int starts=RandomNumberGenerator.GetInt32(survey.PairedDrawCount);
                     game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts,
                         guardProjectileSpeed:guardSpeed);
                 }
@@ -272,8 +271,7 @@ namespace Crossing
         // have no safe interpretation and terminate the stream explicitly.
         internal sealed class Commands
         {
-            private readonly (Directive Order, RidgeOrderResult Result)[] history =
-                new (Directive, RidgeOrderResult)[DuelOrders.Window];
+            private readonly DuelOrders.RetryWindow<(Directive Order,RidgeOrderResult Result)> history=new();
             private Duel? match;
             private int viewer;
             internal long Received { get; private set; }
@@ -289,10 +287,10 @@ namespace Crossing
                 result = default;
                 if (!CanIssue(game, seat) ||
                     match != null && (match != game || seat != viewer) ||
-                    sequence <= 0 || sequence <= Received - history.Length) return false;
-                ref var entry = ref history[sequence % history.Length];
+                    sequence <= 0 || sequence <= Received - DuelOrders.Window) return false;
                 if (sequence <= Received)
                 {
+                    ref var entry=ref history[sequence];
                     if (!entry.Order.Equals(order)) return false;
                     result = entry.Result;
                     return true;
@@ -301,7 +299,7 @@ namespace Crossing
                 match = game;
                 viewer = seat;
                 result = Decide(game, seat, order, out changed);
-                entry = (order, result);
+                history[sequence] = (order, result);
                 Received = sequence;
                 return true;
             }

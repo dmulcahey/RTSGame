@@ -342,6 +342,9 @@ Shader "Crossing/ValleyBlades"
                 float2 runs;
                 float lowland=MeadowReach(above,bank.g,heather.w);
                 float3 patchSlope=MeadowRuns(p,bed,hollow,lens,lowland,runs);
+                float3 flankBed=MeadowFlankArea(downhill,above,bank,heather)
+                                *MeadowFlank(downhill,bank,heather,runs,patchSlope);
+                float flankRoots=flankBed.x+flankBed.y;
                 float bend=runs.x, saddle=runs.y;
                 float pocket=patchSlope.x;
                 float2 spread=-patchSlope.yz;
@@ -429,7 +432,9 @@ Shader "Crossing/ValleyBlades"
                 float rootstock=smoothstep(.22,.79,.43*tuftCore+.21*stand+.27*nurse
                     +.19*margin+.23*wet+.18*seam-.21*duff)
                     *(1-seep)*(1-smoothstep(.68,.96,exposed));
-                float bare=max(heather.w,exposed*(1-.62*rootstock));
+                // A pocket can retain soil on a mineral shoulder. Keep
+                // the headwall and the physical triangle and cut masks.
+                float bare=max(heather.w,exposed*(1-.62*rootstock)*(1-flankRoots));
                 // Follow the same stem litter as the ground underneath.
                 // A damp fold carries a ribbon of ferns. Break the ribbon
                 // into individual beds, leaving the collars of trees and
@@ -477,6 +482,7 @@ Shader "Crossing/ValleyBlades"
                     .12*(wet-.5)+.17*stoneToe+.08*rootEdge-.19*collarLitter-.11*thinSoil);
                 float fernRun=smoothstep(.32,.76,.45*wetRim+.39*wet+.21*tuftBed.y+
                     .13*wood-.19*duff-.26*exposed-.045)*rhizome*(1-seep)*(1-breakLine);
+                fernRun=max(fernRun*(1-flankBed.x),flankBed.y);
                 float mulch=smoothstep(.34,.83,.61*bank.g+.42*wood+.24*tuftBed.z-
                     .31*pocket-.18*driftSeat);
                 float catchment=saturate(.69*wood+.26*bank.g+.22*stoneToe);
@@ -490,6 +496,9 @@ Shader "Crossing/ValleyBlades"
                 // among the low stones. No change to the submitted prefix.
                 colonyCover=lerp(colonyCover,.91,.58*growthBed.y+.32*growthBed.z);
                 colonyCover*=1-.86*growthBed.x*(1-rimMat);
+                // Redistribute the same seeded fans into connected mats
+                // and leave the downhill tongues of loose gravel open.
+                colonyCover=max(colonyCover*(1-flankBed.z),flankRoots);
                 cover*=lerp(colonyCover,1,seep);
                 // Remove whole shoots from washed gravel. Keep a few
                 // strays beside the main fan and leave uphill roots alone.
@@ -522,6 +531,7 @@ Shader "Crossing/ValleyBlades"
                 float hay=smoothstep(.42,.79,.48*(1-saddle)+.29*rimGrowth
                         +.26*age+.26*dry+.18*exposure-.36*wet-.13*wood)
                         *(1-.84*brake)*(1-reed)*(1-cold);
+                hay=max(hay,flankBed.x*dry*(1-cold));
                 // Break the meadow into separate flowering runs. The lee of a
                 // stone and the side of a hollow receive the first flowers.
                 float colonyEdge=1-smoothstep(.04,.26,abs(bend+.32*(saddle-.5)

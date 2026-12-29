@@ -50,25 +50,34 @@ namespace Crossing.Editor
             ui.Begin(default);
             int calls=0;
             int? requested=null;
-            void Click(int? districts,bool automatic,bool fewer,bool enabled,int? expected=null)
+            const int fewer=100,reset=296,more=485;
+            void Click(int? districts,bool automatic,int x,bool enabled,int? expected=null)
             {
                 ui.BeginLayout(1440,900,-Vector2.one);
                 int before=calls;
                 DuelDesk.DistrictControls(ui,46,333,districts,automatic,n=>{ calls++; requested=n; });
-                var at=ui.Actual(new Rect(fewer?100:485,350,1,1)).center;
+                var at=ui.Actual(new Rect(x,350,1,1)).center;
                 Check(ui.Hit(at,true) && calls==before+(enabled?1:0) && (!enabled || requested==expected),
                     "district count, automatic reset or disabled target");
             }
-            int max=RidgeMap.MaxStarts;
-            Check(DuelDesk.DistrictLabel(max,true).Contains("districts") &&
+            int min=RidgeCapacity.PairedSeats,max=RidgeMap.MaxHomelands;
+            Check(DuelDesk.DistrictLabel(max,true).Contains("starts") &&
                 DuelDesk.DistrictLabel(max,true)!=DuelDesk.DistrictLabel(max,false),"district mode hidden");
-            Click(null,true,fewer:true,enabled:false);
-            Click(null,true,fewer:false,enabled:false);
-            Click(max,true,fewer:true,enabled:true,expected:max-1);
-            Click(RidgeMap.Banks,false,fewer:true,enabled:false);
-            Click(max-1,false,fewer:false,enabled:true,expected:max);
-            Click(max,false,fewer:false,enabled:true,expected:null);
-            Click(max,true,fewer:false,enabled:false);
+            Click(null,true,fewer,false);
+            Click(null,true,more,false);
+            Click(min,true,fewer,false);
+            Click(min,true,reset,true,min);
+            Click(min,true,more,true,min+1);
+            Click(min,false,fewer,false);
+            Click(min,false,reset,true);
+            Click(min+1,false,fewer,true,min);
+            Click(min+1,false,reset,true);
+            Click(max-1,false,more,true,max);
+            Click(max,false,more,false);
+            Click(max,false,reset,true);
+            Click(max,true,fewer,true,max-1);
+            Click(max,true,reset,true,max);
+            Click(max,true,more,false);
         }
 
         // The old two-line backing intercepted a strip of otherwise playable
@@ -109,22 +118,63 @@ namespace Crossing.Editor
             }
         }
 
+        // A retained third site can outlive a policy reduction. In this
+        // three-seat fixture 38 slots leave twelve per player. The HUD used
+        // to offer a tenth mobile when nine plus three already filled them.
+        // Exercise the actual viewer reduction without a population run.
+        internal static void SharedClaims()
+        {
+            var profile=RidgeCapacity.Resolve(16,3);
+            var players=new RidgeRoster(
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human));
+            var basis=profile.Settings();
+            Check(basis.TrySet(RidgeConfig.IndexOf("capacity"),10,out var sized),"mobile allowance");
+            Check(sized.TrySet(RidgeConfig.IndexOf("siteLimit"),2,out var rules),"site allowance");
+            var members=new List<Contact>();
+            void Add(Hull kind,int seat=0) =>
+                members.Add(new Contact { Seat=seat,Id=members.Count+1,Health=1,Kind=kind });
+            Add(Hull.Base);
+            Add(Hull.Depot);
+            Add(Hull.Tower);
+            members[2].BuildTicks=1;
+            for(int i=0;i<7;i++) Add(Hull.Worker);
+            Add(Hull.Worker,1);
+            Add(Hull.Depot,1);
+            members[0].Jobs=new[]{new Job { Id=20,Kind=Hull.Worker }};
+            var view=new DuelView { Seat=0,Config=rules,Layout=RidgeMap.Reference.WithScale(RidgeScale.Default.WithProfile(profile)),
+                Units=members.ToArray(),Residents=new[]{new Resident { Id=21,Host=1,Kind=Hull.Worker,Health=1 }} }
+                .WithRoster(players);
+            var retained=new RidgeSeatOverview(view).Roster;
+            Check(retained.MobileLimit!=view.Config.Capacity && retained.Occupied==9 &&
+                DuelDesk.UnitLedger(retained)==("Units · cap full","8/9") &&
+                DuelDesk.SiteLedger(retained)=="Shared sites 3/2","paid, housed, shared and allied slots");
+            members.RemoveAt(2);
+            view.Units=members.ToArray();
+            var reopened=new RidgeSeatOverview(view).Roster;
+            Check(DuelDesk.UnitLedger(reopened)==("Units","8/10") &&
+                DuelDesk.SiteLedger(reopened)=="Shared sites 2/2","released foundation");
+        }
+
         // Staged owner-only report. Real roster construction counts residents
         // as live and paid jobs as reserved. A full roster is not all live.
         private static void Ledger()
         {
-            var config=RidgeConfig.Standard;
+            SharedClaims();
+            var slot=RidgeConfig.IndexOf("capacity");
+            Check(RidgeConfig.Standard.TrySet(slot,RidgeConfig.Setting(slot).Min,out var config),"small roster");
             int limit=config.Capacity;
             var members=new Contact[limit-1];
             for(int i=0;i<members.Length;i++)
                 members[i]=new Contact { Seat=0,Id=i+1,Health=1,Kind=Hull.Worker };
             members[0].Kind=Hull.Base;
             var view=new DuelView { Seat=0, Config=config, Units=members,
-                Residents=new[]{new Resident { Id=limit,Host=1,Kind=Hull.Worker,Health=1 }} };
-            var open=DuelDesk.UnitLedger(RidgeRecruitment.From(view),limit);
+                Residents=new[]{new Resident { Id=limit,Host=1,Kind=Hull.Worker,Health=1 }} }.PairedView();
+            var open=DuelDesk.UnitLedger(RidgeRecruitment.From(view));
             members[0].Jobs=new[]{new Job { Id=limit+1,Kind=Hull.Worker }};
             view.Units=members;
-            var full=DuelDesk.UnitLedger(RidgeRecruitment.From(view),limit);
+            var full=DuelDesk.UnitLedger(RidgeRecruitment.From(view));
             Check(open.Label=="Units" && open.Value==$"{limit-1}/{limit}" &&
                 full.Label=="Units · cap full" && full.Value==open.Value,"live and reserved places");
             string ore=DuelDesk.StockAmount(999999,7);
@@ -191,7 +241,7 @@ namespace Crossing.Editor
             var guard=new Contact { Seat=0,Id=7,Kind=Hull.Patrol,Health=1,State=Work.Move };
             var dock=new Contact { Seat=0,Id=9,Kind=Hull.Dock,Health=1,State=Work.Blocked,Queued=1,
                 Jobs=new[]{new Job { Id=12,Kind=Hull.Skimmer,Alloy=100,Rare=6 }} };
-            var view=new DuelView { Seat=0,Config=RidgeConfig.Standard,Units=new[]{guard,dock} };
+            var view=new DuelView { Seat=0,Config=RidgeConfig.Standard,Units=new[]{guard,dock} }.PairedView();
             var hold=new RidgeSeatOverview(view).Blocked;
             var line=DuelDesk.LiveOrderLine(view,hold,guard,out string remedy);
             Check(line!=null && line.StartsWith("Dock #9") && line.Contains("Blocked") &&
@@ -199,7 +249,7 @@ namespace Crossing.Editor
                 !line.Contains("#7") && remedy.Contains("Departure held") && remedy.Contains("cancel the job"),
                 "blocked job lost owner, cost or recovery");
             Check(DuelDesk.LiveOrderLine(view,null,guard,out _)==null,"moving guard claimed a job");
-            var foreign=new DuelView { Seat=1,Config=RidgeConfig.Standard,Units=new[]{guard,dock} };
+            var foreign=new DuelView { Seat=1,Config=RidgeConfig.Standard,Units=new[]{guard,dock} }.PairedView();
             Check(DuelDesk.LiveOrderLine(foreign,hold,guard,out var why)==null && why=="","foreign job shown");
             var ui=new FieldHud { LayoutOnly=true,Display=new RidgeHudSettings() };
             ui.Begin(default);

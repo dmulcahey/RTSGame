@@ -210,6 +210,28 @@ namespace Crossing
         private Contact? subject;
         private bool stepPending;
 
+        // A public terrain stamp cannot identify a seat's discoveries.
+        // Hold just its authorized facts until binding the private recording.
+        // Neither this transient check nor its inputs enter issue.json.
+        private readonly (int Viewer,int Active,int Sight,int Control) grants;
+        private readonly (int X,int Y,int Amount,int Date,bool Current)[] readings;
+
+        private static (int,int,int,int,bool)[] Deposits(DuelView v)
+        {
+            var map=v.Layout;
+            if(map.HasPrivateDeposits || map.DepositProposal || map.SiteTotal!=v.Remaining.Length ||
+                map.SiteTotal!=v.SurveyTicks.Length || map.DisclosedDeposits!=v.DisclosedSeams())
+                throw new InvalidDataException("Invalid capture deposit projection.");
+            var result=new (int,int,int,int,bool)[map.SiteTotal];
+            for(int i=0;i<result.Length;i++)
+            {
+                if(!map.TrySite(i,out var point) && (v.Remaining[i]>=0 || v.SurveyTicks[i]>=0 || v.Observed(i)))
+                    throw new InvalidDataException("Unpermitted deposit reading in capture.");
+                result[i]=(point.X,point.Y,v.Remaining[i],v.SurveyTicks[i],v.Observed(i));
+            }
+            return result;
+        }
+
         public MatchIssue(DuelView view, int viewer, int[] selected, int inspected, IssueTest test, int replayApplied = -1)
         {
             replay = replayApplied >= 0;
@@ -219,6 +241,8 @@ namespace Crossing
                 !replay && (!view.Solo || viewer != 0 || view.Tick <= 0 || !view.Paused || view.Winner >= 0))
                 throw new InvalidDataException("Unavailable capture perspective.");
             this.viewer = viewer;
+            grants=(viewer,view.ActiveMask,view.SightMask,view.ControlMask);
+            readings=Deposits(view);
             this.selected = selected;
             this.inspected = inspected;
             tick = view.Tick;
@@ -244,7 +268,7 @@ namespace Crossing
 
         internal void Bind(RecordedMatch source, string sha)
         {
-            if (source.Staged || source.EndTick != tick || replay && source.InputCount != applied)
+            if (viewer!=grants.Viewer || source.Staged || source.EndTick != tick || replay && source.InputCount != applied)
                 throw new InvalidDataException("Capture cursor changed.");
             if (flight.Length>HistoryFrames+RecoveryFrames || flight.Any(f =>
                 f.viewer!=viewer || f.tick<source.StartTick || f.tick>tick ||
@@ -261,6 +285,8 @@ namespace Crossing
                 game.Winner >= 0 || !game.BothReady) || !(game.Player(viewer) || viewer == RidgeWatch.All && game.CanWatch))
                 throw new InvalidDataException("Capture permission changed.");
             var v = cursor.Observe(viewer);
+            if(grants!=(viewer,v.ActiveMask,v.SightMask,v.ControlMask) || !readings.SequenceEqual(Deposits(v)))
+                throw new InvalidDataException("Capture grants or observed deposits changed.");
             if (v.Map != Arena.Ridge || v.Layout.Code != board || boardVersion!=RidgeMap.Version ||
                 Invariant($"{v.Layout.SurveyStamp:X16}")!=surveyStamp || v.ConfigRevision != revision ||
                 simulation != Duel.SimulationVersion ||

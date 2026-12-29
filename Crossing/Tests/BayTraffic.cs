@@ -59,7 +59,7 @@ namespace Crossing
         private static RecordedMatch BayRelease(Duel d,MatchRecording recording,int seat,Hull kind,
             int host,(int X,int Y) door,Hull blocker)
         {
-            string context=$"{kind} bank {seat} {blocker}";
+            string context=$"{kind} seat {seat} {blocker}";
             var producer=Actor(d,seat,host);
             var paid=producer.Jobs.Single();
             var lot=RidgeFabrication.Lot(producer);
@@ -206,16 +206,16 @@ namespace Crossing
         private const int BayFace=7000, BayNudge=2000, BayRetreat=12000;
 
         // The launch yard guarantees one host, not a foundation on its
-        // inland flank. Find a pair on the same bank before staging either.
+        // inland flank. Find a pair on accessible ground before staging either.
         private static (RidgeSite Lot,int Offset) BayPair(Duel d,int seat,Hull kind,RidgeSite first)
         {
-            var map=d.View(seat).Layout;
-            int bank=d.BankOf(seat);
-            int preferred=bank==0 ? 1 : -1;
-            var directions=new[]{preferred,-preferred};
-            RidgeSite Site(int x,int y)=>new RidgeSite(0,seat,first.Kind,x,y,scale:d.Scale,bank:bank);
-            bool Clear(RidgeSite lot)=>map.Fits(lot) && d.IndustrialFootprintClear(lot);
-            foreach(var p in map.MainlandSites(bank).Prepend((X:first.X,Y:first.Y)))
+            var view=d.View(seat);
+            var map=view.Layout;
+            var directions=new[]{1,-1};
+            RidgeSite Site(int x,int y)=>new RidgeSite(0,seat,first.Kind,x,y,scale:d.Scale);
+            bool Clear(RidgeSite lot)=>map.Fits(lot) && d.IndustrialFootprintClear(lot) &&
+                RidgeSiting.WorkFaces(map,lot).Any(p=>map.MainlandAccess(view.HomePad,p.X,p.Y));
+            foreach(var p in map.MainlandSites(view.HomePad).Prepend((X:first.X,Y:first.Y)))
             {
                 var host=Site(p.X,p.Y);
                 if(!Clear(host)) continue;
@@ -235,7 +235,7 @@ namespace Crossing
                         return (host,offset);
                 }
             }
-            throw new InvalidOperationException($"{kind} bank {bank} lacks a legal equal-range pair");
+            throw new InvalidOperationException($"{kind} home {view.HomePad} lacks a legal equal-range pair");
         }
 
         private static void BayFire(Duel d,int seat,Hull kind,int host)
@@ -255,7 +255,7 @@ namespace Crossing
             var door=BayOrder(d,seat,kind,active);
             // Opponents can observe actual work, never an unstarted ticket.
             Until(d,Duel.Rate,()=>RidgeFabrication.Started(Actor(d,seat,active)),
-                $"{kind} bank {seat} assembly never started");
+                $"{kind} seat {seat} assembly never started");
             int shooter=1-seat;
             int gun=d.StageLandmarkActor(shooter,Hull.Heavy,site.X+offset,site.Y);
             var bot=Duel.TrialOpponent();
@@ -267,7 +267,7 @@ namespace Crossing
                 var peer=v.Units.Single(c=>c.Id==idle);
                 var heavy=v.Units.Single(c=>c.Id==gun);
                 Require((target.Bay!=0)==visible && target.Jobs.Length==0 && peer.Bay==0,
-                    $"{kind} bank {seat} wrong bay disclosure");
+                    $"{kind} seat {seat} wrong bay disclosure");
                 var shot=RidgeTargeting.FireLine(v,heavy,target);
                 var other=RidgeTargeting.FireLine(v,heavy,peer);
                 bool midpoint=heavy.X==site.X+offset;
@@ -275,10 +275,10 @@ namespace Crossing
                 Require((midpoint ? shot.Square==other.Square : shot.Square>other.Square) &&
                     RidgeTargeting.Shot(v,heavy,target).InReach==close &&
                     RidgeTargeting.Shot(v,heavy,peer).InReach==close,
-                    $"{kind} bank {seat} invalid firing comparison at {heavy.X},{heavy.Y}");
+                    $"{kind} seat {seat} invalid firing comparison at {heavy.X},{heavy.Y}");
                 bot(v,(owner,order)=>owner==shooter && order.Unit==gun && d.Apply(owner,order));
                 int actual=Actor(d,shooter,gun).AttackId;
-                Require(actual==expected,$"{kind} bank {seat} visible {visible} expected {expected}, attacked {actual}");
+                Require(actual==expected,$"{kind} seat {seat} visible {visible} expected {expected}, attacked {actual}");
             }
             Check(false,idle);
             int eye=d.StageLandmarkActor(shooter,Hull.Worker,door.X,door.Y);
@@ -297,7 +297,7 @@ namespace Crossing
             d.DamagePost(eye,0);
             d.Step();
             Check(false,idle);
-            ReplayProject(d,recording,tick,cut,observed,$"{kind} bank {seat} paired supports");
+            ReplayProject(d,recording,tick,cut,observed,$"{kind} seat {seat} paired supports");
         }
 
         internal static void BayTraffic()
@@ -306,7 +306,7 @@ namespace Crossing
             foreach(int seat in new[]{0,1})
             foreach(var kind in new[]{Hull.Procession,Hull.Mover})
                 BayProject(board,seat,kind);
-            Console.WriteLine("PASS both banks, recorded assembly, idle bay clearance, hold, release, refund and visible equal-range support choice");
+            Console.WriteLine("PASS both seats, recorded assembly, idle bay clearance, hold, release, refund and visible equal-range support choice");
         }
     }
 }

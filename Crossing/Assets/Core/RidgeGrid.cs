@@ -211,7 +211,7 @@ namespace Crossing
             var sensors=PrepareSensors();
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             for(int seat=0;seat<SeatCount;seat++)
-                if(InPlay(seat)) reports[seat]=ObserveWrecks(TravelFor(seat),seat,sight);
+                if(InPlay(seat)) reports[seat]=ObserveWrecks(HostRoute(seat),seat,sight);
         }
 
         private RidgeMap ObserveWrecks(RidgeMap map,int seat,MapSight eyes)
@@ -446,7 +446,7 @@ namespace Crossing
         }
 
         private Standby CaptureCheck(Unit worker, Hull kind, RidgeConfig terms) =>
-            Recruitment(worker.Seat).CheckCapture(kind, terms, worker.Escrow, worker.RareEscrow);
+            Recruitment(worker.Seat).CheckCapture(kind, terms, worker.Escrow, worker.RareEscrow, ReservedSite(worker));
 
         private bool RecoverOrder(Unit worker, int id, bool capture = false)
         {

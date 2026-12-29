@@ -20,6 +20,7 @@ namespace Crossing.Editor
 #endif
         public static void Verify()
         {
+            Capacity();
             HeldFramesDistinguishReplacementsLateReadersAndRewinds();
             MarchSeekUsesTheReportedStep();
             DenseMotionRetainsOnlyContinuousOccupants();
@@ -40,6 +41,25 @@ namespace Crossing.Editor
             ReassignedAndRevealedWalkersLoseTheirStride(0,Hull.Worker,0,true);
             OnlyContinuousFerryAndBerthCanCarryAStance();
             FittingsRejectTransferredOwnersAndSkippedFrames();
+        }
+
+        // Exercise real reservation arithmetic without allocating a roster.
+        // Retain this control while field and housed actors share pose rows.
+        internal static void Capacity()
+        {
+            int last=RidgeCapacity.Render.Contacts;
+            Check(RidgeMotion.StorageRows(0,last,0)==last &&
+                RidgeMotion.StorageRows(last-1,last-1,1)==last &&
+                RidgeMotion.StorageRows(last,0,0)==last,"last contact, resident or held reserve");
+            void Reject(int contacts,int residents)
+            {
+                try { RidgeMotion.StorageRows(last,contacts,residents); }
+                catch(InvalidOperationException) { return; }
+                throw new InvalidOperationException("Oversized contact or resident count accepted.");
+            }
+            Reject(last,1);
+            Reject(last+1,0);
+            Reject(1,int.MaxValue);
         }
 
         // Test the command lens at a standard wide aspect and a square crop.
@@ -572,7 +592,7 @@ namespace Crossing.Editor
         private static readonly RidgeMap Map=RidgeMap.Reference;
         private const int Tick=Duel.Rate;
         private static Contact Actor(int x=0,int seat=0,Hull kind=Hull.Worker,long sighting=0,int id=1) =>
-            new() { Id=id,Seat=seat,Kind=kind,X=RidgeLayout.OriginX+3*RidgeLayout.Bank+x,Y=Map.MainY,
+            new() { Id=id,Seat=seat,Kind=kind,X=RidgeLayout.OriginX+37500+x,Y=Map.MainY,
                 Health=1,Maximum=1,Sighting=sighting };
 
         // Deliberately give both seats the same faction. ID, role, paint and
@@ -858,9 +878,9 @@ namespace Crossing.Editor
         private static void KeyboardGroupsRespectDelegationAndCarriers()
         {
             var roster=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
-                new RidgeParticipant(1,0,Side.Custodians,RidgeController.Human,1),
-                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.Custodians,RidgeController.Human),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human));
             var view=Report(Tick,Actor(),Actor(seat:1,id:2),Actor(seat:2,id:3),
                 Actor(id:4,kind:Hull.Ferry),Actor(id:5,kind:Hull.Ferry,seat:1)).WithRoster(roster);
             // Deliberately include a bogus allied resident. A delegated

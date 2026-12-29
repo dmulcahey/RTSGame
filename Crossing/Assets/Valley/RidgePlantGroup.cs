@@ -250,7 +250,7 @@ namespace Crossing
                     }));
                 }
                 if(Count==0) area=settings.worldBounds;
-                else area.Encapsulate(settings.worldBounds);
+                else IncludePlant(ref area,settings.worldBounds);
                 for(int i=start;i<start+count;i++)
                 {
                     int local=selected[i];

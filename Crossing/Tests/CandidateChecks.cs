@@ -1013,10 +1013,26 @@ namespace Crossing
         internal void StageSensorReserve()
         {
             using var edit=new Scenario.Edit(this);
-            for (int seat=0;seat<SeatCount;++seat)
-            for (int i=0;i<32;++i)
-                RidgeAdd(seat,Hull.Patrol,(RidgeLayout.OriginX+(BankOf(seat)==0?-1:1)*(170000+i%8*2300),
-                    layout.Bottom-6000-i/8*2300));
+            // The reserve only activates the candidate grid. Place disjoint
+            // files on clear ground well away from the central sight controls.
+            const int columns=8,rows=4;
+            int step=Math.Max(2300,Scale.Gap(Hull.Patrol,Hull.Patrol));
+            int width=(columns-1)*step,depth=(rows-1)*step;
+            int separation=RidgeTactics.MaximumSight(Config,Config.Sight(Hull.Patrol))+step;
+            int next=0;
+            for(int y=layout.Bottom-6000-depth;y>=layout.Top+step && next<SeatCount;y-=depth+separation)
+            for(int dx=170000;dx+width+step<layout.Margin && next<SeatCount;dx+=width+separation)
+            for(int sign=-1;sign<=1 && next<SeatCount;sign+=2)
+            {
+                int x=RidgeLayout.OriginX+sign*dx;
+                if(!CurrentPassages.OpenTravel(Hull.Patrol,Math.Min(x,x+sign*width),y,
+                       Math.Max(x,x+sign*width),y+depth)) continue;
+                for(int row=0;row<rows;row++)
+                for(int col=0;col<columns;col++)
+                    RidgeAdd(next,Hull.Patrol,(x+sign*col*step,y+depth-row*step));
+                next++;
+            }
+            if(next!=SeatCount) throw new InvalidOperationException("Missing clear sensor reserve ground");
         }
 
         private int ObserverSight(Unit o,int x,int y) =>
@@ -1055,10 +1071,13 @@ namespace Crossing
 
         internal int StageServiceContact(int seat,bool relay)
         {
-            var p=relay ? layout.ServicePoint(seat) : works[seat].Point(layout,seat);
-            for (int dx=2000;dx<24000;dx+=1000)
+            var p=relay ? layout.ServicePoint(layout.ServiceId(homePads[seat])) : works[seat].Point(layout,seat);
+            for(int radius=2000;radius<24000;radius+=1000)
+            for(int dx=-1;dx<=1;dx++)
+            for(int dy=-1;dy<=1;dy++)
             {
-                int x=p.X+dx, y=p.Y;
+                if(dx==0 && dy==0) continue;
+                int x=p.X+dx*radius,y=p.Y+dy*radius;
                 if (!layout.Contains(x,y) || CurrentPassages.Blocked(x,y) ||
                     ServiceSight(seat,x,y)!=relay || ShopSight(seat,x,y)==relay ||
                     units.Any(u=>u.Seat==seat && RidgeSees(u,x,y,ObserverSight(u,x,y)))) continue;
@@ -1071,7 +1090,7 @@ namespace Crossing
         {
             const Hull kind=Hull.Worker;
             int gap=Scale.Gap(kind,kind),step=(Config.Speed(kind,sides[0])+Rate-1)/Rate;
-            for(int x=RidgeLayout.OriginX-layout.Margin+gap;x<RidgeLayout.OriginX-RidgeLayout.Bank;x+=gap)
+            for(int x=RidgeLayout.OriginX-layout.Margin+gap;x+2*step+gap<RidgeLayout.OriginX+layout.Margin;x+=gap)
             for(int y=layout.Top+gap;y<layout.Bottom-gap;y+=gap)
                 if(CurrentPassages.OpenTravel(kind,x-1,y-1,x+2*step+1,y+1)) return (x,y,step);
             throw new InvalidOperationException("No clear travel bounds");
@@ -3028,7 +3047,7 @@ namespace Crossing
             int gap=Scale.Gap(kind,kind),reach=3*gap;
             (int X,int Y) ClearGround()
             {
-                for(int x=RidgeLayout.OriginX+RidgeLayout.Bank+reach;x+(side-1)*gap+reach<RidgeLayout.OriginX+layout.Margin;x+=gap)
+                for(int x=RidgeLayout.OriginX-layout.Margin+reach;x+(side-1)*gap+reach<RidgeLayout.OriginX+layout.Margin;x+=gap)
                 for(int y=layout.Top+gap;y+side*gap<layout.Bottom;y+=gap)
                     if(CurrentPassages.OpenTravel(kind,x-reach,y-gap,x+(side-1)*gap+reach,y+side*gap))
                         return (x,y);
@@ -3059,24 +3078,23 @@ namespace Crossing
         // the sweep. Alternate owners only after finding a complete lane.
         internal const int MarchTravelMm=1300;
         private const int SpreadPitchMm=8000, DensePitchMm=2450;
-        private int MarchGoal(int seat,int x) => x+(BankOf(seat)==0 ? MarchTravelMm : -MarchTravelMm);
-
-        private IEnumerable<(int Seat,int X,int Y)> MarchingSlots(bool dense)
+        private IEnumerable<(int Seat,int X,int Y,int Goal)> MarchingSlots(bool dense)
         {
             int pitch=dense ? DensePitchMm : SpreadPitchMm;
             if(pitch<Scale.Gap(Hull.Patrol,Hull.Patrol))
                 throw new InvalidOperationException("Marching patrols would overlap at deployment");
-            int seat=0;
+            int rank=0;
             for(int y=layout.Bottom-4000; y>layout.Top+4000; y-=pitch)
             for(int x=dense ? RidgeLayout.OriginX+32000 : RidgeLayout.OriginX-layout.Margin+6000;
                 x<RidgeLayout.OriginX+layout.Margin-6000; x+=pitch)
             {
-                int goal=MarchGoal(seat,x);
+                int seat=rank%SeatCount;
+                int goal=x+((rank&1)==0 ? MarchTravelMm : -MarchTravelMm);
                 if(!RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,x,y) ||
                     !ClearWatchLane(seat,Hull.Patrol,x,y,goal,y) ||
                     !RidgeConvoy.Fits(CurrentPassages,Hull.Patrol,goal,y)) continue;
-                yield return (seat,x,y);
-                seat=(seat+1)%SeatCount;
+                yield return (seat,x,y,goal);
+                rank++;
             }
         }
 
@@ -3090,13 +3108,19 @@ namespace Crossing
             if(slots.Length!=crew)
                 throw new ArgumentOutOfRangeException(nameof(crew),crew,
                     $"Only {slots.Length} clear patrol lanes, dense={dense}");
+            var ids=new int[slots.Length];
             using(var edit=new Scenario.Edit(this))
-                foreach(var slot in slots) RidgeAdd(slot.Seat,Hull.Patrol,(slot.X,slot.Y));
+                for(int i=0;i<slots.Length;i++)
+                {
+                    var slot=slots[i];
+                    ids[i]=RidgeAdd(slot.Seat,Hull.Patrol,(slot.X,slot.Y)).Id;
+                }
             int accepted=0;
-            foreach(var c in units.Where(u=>u.Kind==Hull.Patrol))
+            for(int i=0;i<slots.Length;i++)
             {
-                var order=new Directive(Maneuver.March,c.Id,MarchGoal(c.Seat,Round(c.X)),Round(c.Y));
-                if(Apply(c.Seat,order)) ++accepted;
+                var slot=slots[i];
+                var order=new Directive(Maneuver.March,ids[i],slot.Goal,slot.Y);
+                if(Apply(slot.Seat,order)) ++accepted;
             }
             return accepted;
         }
@@ -3181,6 +3205,16 @@ namespace Crossing
 
         // Unstaged match. Both headquarters pay for their scouts, dispatch
         // them through real doors and rally on opposite approaches.
+        // Use the same public deck for the meeting, with an approach
+        // determined by the occupied HQ in each independent player report.
+        private static (int X,int Y) SensorApproach(DuelView view)
+        {
+            var baseUnit=view.Units.First(c=>c.Seat==view.Seat && c.Kind==Hull.Base);
+            int span=Enumerable.Range(0,view.Layout.SpanCount).First(view.Layout.Open);
+            int end=RidgeBridgePermit.EndOf(view.Layout,span,baseUnit.X,baseUnit.Y);
+            return view.Layout.Approach(span,end);
+        }
+
         private static RecordedMatch PlayedSensors()
         {
             var cfg=CapacityRules(("fog",1),("startAlloy",2000),("Scout.ticks",30),("Scout.speedMm",3000),
@@ -3198,7 +3232,7 @@ namespace Crossing
                 {
                     var v=game.View(seat);
                     int hq=v.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Base).Id;
-                    var point=v.Layout.Approach(0,v.BankOf(seat));
+                    var point=SensorApproach(v);
                     Scenario.Order(game,seat,new Directive(Maneuver.Rally,hq,point.X,point.Y));
                     Scenario.Order(game,seat,new Directive(Maneuver.Train,hq,(int)Hull.Scout));
                 }
@@ -3210,7 +3244,7 @@ namespace Crossing
                 .Select(_=>(Direct:new SeatReceiver(),Split:new SeatReceiver())).ToArray();
             int expected=one.ActorMembership.Field+2*scouts+1;
             int contacts=0, moving=0;
-            // Send a paid scout ahead from each bank. Size the march from
+            // Send a paid scout ahead from each HQ. Size the march from
             // the issued routes, including turns. Queue the full reserve
             // before the longer column enters sight of its approach.
             int hire=cfg.Duration(Hull.Scout), muster=scouts*hire;
@@ -3223,7 +3257,7 @@ namespace Crossing
                     for(int seat=0;seat<one.SeatCount;++seat)
                     {
                         var scout=Own(one,seat,Hull.Scout);
-                        var goal=one.View(seat).Layout.Approach(0,one.BankOf(seat));
+                        var goal=SensorApproach(one.View(seat));
                         int turns=one.OrderedNorth(scout.Id).Length;
                         int travel=OrderedTravelTicks(one,seat,scout.Id,goal);
                         longest=Math.Max(longest,travel+turns);
@@ -3370,7 +3404,7 @@ namespace Crossing
             var game=opening.Fork(opening.EndTick);
             using var capture=game.Record(8,4,watch:true,seed:opening.Seed);
             int hq=Own(game,0,Hull.Base).Id;
-            var goal=game.View(0).Layout.Approach(0,game.BankOf(0));
+            var goal=SensorApproach(game.View(0));
             Order(game,0,Maneuver.Rally,hq,goal.X,goal.Y);
             Advance(game,2);
             int faultTick=game.Tick;
@@ -3519,13 +3553,13 @@ namespace Crossing
             setup.StageSensorReserve();
             int reach=rules.Sight(Hull.Heavy);
             var lot=ScaleLot(setup,Hull.Base,reach+1);
-            var wing=CampusReport.Service(1,setup.View(1).Layout);
             (int X,int Y) Position(int gap)=>lot.ToWorld(-lot.LocalHalfX-gap,0);
             int house=setup.StageScaleActor(1,Hull.Base,(lot.X,lot.Y),hold:true);
             int eye=setup.StageScaleActor(0,Hull.Heavy,Position(reach+1),hold:true);
             // Sample one actual wing face on both sides of the sight
             // boundary. Its east stand can be wet or hidden by the hall.
             var owner=setup.View(1);
+            var wing=owner.HomeWorks.Service(1,owner.Layout);
             var hall=owner.WorksFor(1).Footprint(1,Side.Custodians);
             bool WingStand(int index,int gap)
             {
@@ -3842,7 +3876,10 @@ namespace Crossing
             slope.CheckGradeBand(lookout);
             Require(CompareSensors(slope,0).Units.All(c=>c.Id!=low),"Night kept a daylight sighting");
 
-            var works=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,false,RidgeMap.Generate(68231));
+            // A station must be the only observer in this control. Keep
+            // HQs in place, but shorten their independent local optics.
+            var isolated=CapacityRules(("fog",1),("sightPercent",50),("highSight",0));
+            var works=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,isolated,false,RidgeMap.Generate(68231));
             CapacityStart(works);
             works.StageScaleDuel();
             works.StageSensorReserve();
@@ -3955,9 +3992,11 @@ namespace Crossing
             using var history=Scenario.Record(game,watch:true);
             CommitRoster(game);
             game.StageScaleDuel();
-            int bank=game.BankOf(donor);
-            int eye=game.AtScreen(bank,donor,Hull.Scout,game.Config.ScanRadius,0);
-            int target=game.AtScreen(bank,enemy,Hull.Scout,game.Config.EdgeDepth,0);
+            // Both actors share one tested woodland face, unrelated to ownership.
+            const int sector=0;
+            var lane=game.ScreenFace(sector);
+            int eye=game.AtScreen(sector,donor,Hull.Scout,game.Config.ScanRadius,0,lane:lane);
+            int target=game.AtScreen(sector,enemy,Hull.Scout,game.Config.EdgeDepth,0,lane:lane);
             int crew=game.SeatCount*((Duel.IndexedRoster+1)/2);
             Require(game.StageMarchingLines(crew,true)==crew,"Incomplete march through a sight change");
             var start=history.Capture();
@@ -4114,9 +4153,9 @@ namespace Crossing
                 SensorTrace();
                 SensorChecks();
                 var scale=RidgeScale.Default;
-                var survey=RidgeMap.Generate(68231);
+                var survey=RidgeMap.Generate(68231).WithPrivateDeposits();
                 var setup=new RidgeFixture(scale,s =>
-                    new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:survey.WithScale(s)));
+                    new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,survey:FixtureDeposits(survey,survey.Survey.WithScale(s))));
                 Require(setup.Current.CheckSweepMembership(),"Missed moving blocker, stale row or lost sweep");
                 var body=scale.For(Side.Custodians,Hull.Patrol);
                 setup.Replace(scale.With(new RidgeScaleEdit(body.Key,width:body.Width+1600)),0);

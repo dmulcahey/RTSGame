@@ -29,23 +29,12 @@ namespace Crossing
             var rules=RidgeConfig.Standard;
             Require(RidgeMap.TryRollBoard(seed,false,rules.CoverCount,null,out var board) &&
                 board.SourceSeed==seed && board.Playable(rules),$"Rejected fresh private survey {seed}");
-            var fields=RidgeMap.DrawSurvey(seed,false,rules.CoverCount,true,true,RidgeMap.MaxStarts);
+            var fields=RidgeMap.DrawSurvey(seed,false,rules.CoverCount,true,true,0);
             Require(Enumerable.Range(0,RidgeMap.Fields).All(i=>board[i]==fields[i]),"Changed private survey draw");
-            var field=board.ForDeployment();
             int paths=0;
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
-            for(int slot=0;slot<RidgeMap.StartsPerBank;slot++)
-            {
-                var opening=RidgeHomestead.Opening(field,bank,Candidate(bank,slot),rules);
-                Require(opening.Allowed && opening.Site.Foundation(field).Supported,"Unsupported private opening");
-                var land=field.WithSites(new[]{opening.Site});
-                string label=$"private seed {seed} bank {bank} slot {slot}";
-                CheckHomeAccess(land,opening,Candidate(bank,slot),label,false);
-                ScoutApproach(field,opening,slot,seed,label,ref paths);
-            }
-            for(int a=0;a<RidgeMap.StartsPerBank;a++)
-            for(int b=0;b<RidgeMap.StartsPerBank;b++)
-                CheckOpeningDistance(board,Candidate(0,a),Candidate(1,b));
+            double minSpacing=double.MaxValue,longest=0;
+            bool curved=false;
+            CheckSurveyPairs(board.WithPrivateDeposits(),seed,ref paths,ref minSpacing,ref longest,ref curved);
             Console.WriteLine($"PASS fresh private survey {seed} board={board.Code} scoutRoutes={paths}");
         }
     }
@@ -174,7 +163,8 @@ internal static partial class NetworkChecks
                     throw;
                 }
             }
-            Until(v => v.Tick == 0, "recorded opening");
+            WaitForOpenings("recorded opening",links);
+            Require(links.All(l=>l.Latest!.Tick==0),"recorded opening moved before consent");
             // The first live packet supplies the complete board. Avoid
             // paying for the unrelated default landscape on this path.
             Require(rematch || RidgeMap.ReferenceCreated == defaultReady,

@@ -515,7 +515,7 @@ namespace Crossing
                 ui.Label(x, y + 80, $"{cfg.Name.ToUpperInvariant()}    /    V{RidgeConfig.Version}    /    REV {revision}    /    {cfg.Digest}", Mint, 600);
                 ui.Text(new Rect(x,y+101,610,20),
                     "Untimed   •   Keep at least one completed HQ, depot or tower to survive.",16,White);
-                string disabled = v == null || v.Tick == 0 ? RidgeAdvance.SetupExclusions(cfg) : "";
+                string disabled = v == null || v.Tick == 0 ? RidgeAdvance.SetupExclusions(cfg,v?.Paired??true) : "";
                 if (disabled.Length != 0)
                     ui.Text(new Rect(x,y+121,610,20), "Disabled by these rules    ·    " + disabled, 15, Amber);
             }
@@ -927,12 +927,10 @@ namespace Crossing
             else
             {
                 ui.Label(x, y + 432, "SIDES   /   SHARED RULES", Mint, 605);
-                Side west = v.FactionOf(0);
-                Side east = v.FactionOf(1);
-                ui.Text(new Rect(x, y + 467, 600, 34), $"West    {NameOf(west)}{(v.Seat == 0 ? "   • You" : "")}", 19, White, true);
-                ui.Text(new Rect(x, y + 502, 600, 34), $"East     {NameOf(east)}{(v.Seat == 1 ? "   • You" : "")}", 19, White, true);
+                ui.Text(new Rect(x, y + 467, 600, 34), $"Player 1    {NameOf(v.FactionOf(0))}{(v.Seat == 0 ? "   • You" : "")}", 19, White, true);
+                ui.Text(new Rect(x, y + 502, 600, 34), $"Player 2    {NameOf(v.FactionOf(1))}{(v.Seat == 1 ? "   • You" : "")}", 19, White, true);
                 ui.Text(new Rect(x, y + 542, 600, 62),
-                    $"Fog of war    {(cfg.Fog ? "On" : "Off")}     /     Unit limit    {cfg.Capacity} per side\n" +
+                    $"Fog of war    {(cfg.Fog ? "On" : "Off")}     /     Per side    {cfg.Capacity} units · {cfg.SiteLimit} sites\n" +
                     $"Starting resources    {cfg.StartAlloy} alloy    {cfg.StartRare} rare per side", 17, Quiet);
                 if (live) AdminButton(new Rect(x, y + 614, 602, 45), "Back to unit inspection", () => adminMenu = false);
                 else ui.Label(x, y + 624, $"RULES   {cfg.Digest}     /     MAP   {v.Layout.Code}   ·   {v.Layout.Width} m", Mint, 592);
@@ -947,11 +945,11 @@ namespace Crossing
             {
                 return field.Stat switch
                 {
-                    RidgeStat.BuildingLimit when cfg.BuildingLimit(hull) == RidgeCapacity.Sites => "Shared site pool",
+                    RidgeStat.BuildingLimit when cfg.ConfiguredBuildingLimit(hull)==RidgeConfig.SharedPool => $"Shared pool · {cfg.SiteLimit}",
                     RidgeStat.BuildingLimit when hull == Hull.Base => "Includes starting HQ",
                     RidgeStat.BuildingLimit when hull == Hull.Depot && cfg.Progression && cfg.BuildingLimit(hull) == 1 => "Links need 2 depots",
-                    RidgeStat.BuildingLimit when hull == Hull.Substation && cfg.BuildingLimit(hull) == 1 => "Procession needs 2",
-                    RidgeStat.BuildingLimit when hull == Hull.Crane && cfg.BuildingLimit(hull) == 1 => "House mover needs 2",
+                    RidgeStat.BuildingLimit when hull==Hull.Substation && cfg.BuildingLimit(hull)<RidgeDesigns.LandmarkProducers => $"Procession needs {RidgeDesigns.LandmarkProducers}",
+                    RidgeStat.BuildingLimit when hull==Hull.Crane && cfg.BuildingLimit(hull)<RidgeDesigns.LandmarkProducers => $"House mover needs {RidgeDesigns.LandmarkProducers}",
                     RidgeStat.BuildingLimit => "Paid orders count",
                     RidgeStat.Health => cfg.Hits(hull).ToString() + " HP",
                     RidgeStat.Damage => cfg.Damage(hull).ToString() + " per hit",
@@ -1002,7 +1000,8 @@ namespace Crossing
                 "sightPercent" => cfg.Fog ? $"Guard   {cfg.Sight(Hull.Patrol) * .001f:0.##} m" : "Fog disabled",
                 "fireRatePercent" => $"Guard   {cfg.Period(Hull.Patrol) / (float)Duel.Rate:0.##} s per shot",
                 "rangePercent" => $"Guard   {cfg.Reach(Hull.Patrol) * .001f:0.##} m",
-                "capacity" => cfg.Capacity == field.Max ? "Technical limit" : "Mobile slots per side",
+                "capacity" => "Mobile slots per side",
+                "siteLimit" => "Shared sites per side",
                 "queueLimit" => cfg.QueueLimit >= cfg.Capacity ? "Uses mobile slots" : "Per production site",
                 "clinicPower" => $"{cfg.ClinicPower} MW idle · {2*cfg.ClinicPower} staffed",
                 "kilnDuty" => $"{cfg.KilnDuty/(float)Duel.Rate:0.##} s base hot batch",
@@ -1043,8 +1042,9 @@ namespace Crossing
         private static string AdminTiming(RidgeSetting field)
         {
             if (!field.Live) return "Only at match start.";
-            if (field.Stat == RidgeStat.BuildingLimit) return "New builds only. Paid work stays.";
+            if (field.Stat == RidgeStat.BuildingLimit) return "0 shares the site pool. Paid work stays.";
             string key = field.Key;
+            if (key is "capacity" or "siteLimit") return "New work only. Existing claims stay.";
             if (key == "reactionTicks") return "Home patrols only. Zero follows planning. Automatic fire stays unchanged.";
             if (key == "thinkTicks") return "Sets planning in game ticks. Watch speed stays separate.";
             if (key == "outerLimit") return "Paid jobs, footings and repairs stay.";
@@ -1060,7 +1060,7 @@ namespace Crossing
             if (field.Group == "Density") return "Now. Loaded workers finish delivery.";
             if (field.Group == "Deposits" || field.Group == "Inland") return "Total budget minus ore already mined.";
             if (field.Group == "Doctrine" || field.Group == "Siege") return "New research only. Paid terms stay.";
-            if (key=="deployTicks" || key=="capacity" || key=="queueLimit") return "New orders only. Paid work stays.";
+            if (key=="deployTicks" || key=="queueLimit") return "New orders only. Paid work stays.";
             if (field.Group == "Service") return "From the next repair cycle.";
             if (field.Group == "Processing") return "Next delivery. Fractions carry over.";
             if (field.Group == "Harvest" || key == "yieldPercent" || key == "gatherPercent")
@@ -1161,6 +1161,12 @@ namespace Crossing
                     source == null || locked ? Quiet : shown[k] != field.Initial ? Amber : Mint, true, TextAnchor.MiddleCenter);
                 string result = source == null && scope==EditScope.Future ? "No new leads" : source == null ? "Choose a matching unit" :
                     scope == EditScope.Actor ? ActorExample(AdminActor(soloView!,id)!, field) : AdminExample(shown, field);
+                if(soloView!=null && !soloView.PublicAudience && (field.Key is "capacity" or "siteLimit"))
+                {
+                    var roster=Overview(soloView).Roster;
+                    result=field.Key=="capacity" ? $"Claimed {roster.Occupied}/{roster.MobileLimit}" :
+                        SiteLedger(roster);
+                }
                 ui.Text(new Rect(x + 425, top, 184, 43), result, 15, Quiet);
             }
             string help = adminNaming ? "Press Enter to confirm or click Cancel to keep the current value." :
@@ -1168,7 +1174,7 @@ namespace Crossing
                 live && adminPending != null ? "Values shown here come from the last confirmed match state." :
                 live && !canEdit ? "Setup values stay locked for this match." :
                 outerPage ? "Shared outer limit. Middle is separate. Paid jobs, footings and repairs stay." :
-                buildingPage ? $"{RidgeCapacity.Sites} total sites per side. Lower limits keep paid work and existing sites." :
+                buildingPage ? $"{cfg.SiteLimit} shared sites per side. Type limit 0 uses the pool. Paid work stays." :
                 adminGroups[adminGroup] == "Forces" ?
                     $"{cfg.Capacity} mobile slots per side ({RidgeConfig.Setting(RidgeConfig.IndexOf("capacity")).Max} max) include riders and paid jobs." :
                 adminGroups[adminGroup] == "Solo opponent" ? "Home patrols check for raiders. Zero follows planning under Opening." :
@@ -1342,7 +1348,8 @@ namespace Crossing
                 string progress=c.State==Work.Breach || p.Left==p.Total ? "" : $"   ·   {p.Left}/{p.Total} ticks left";
                 return $"{job} {name} (#{c.Span}){progress}";
             }
-            if (c.NodeId >= 0) return $"{c.State}   ·   Deposit #{c.NodeId}   ·   {c.WorkTicks} work ticks";
+            if (c.NodeId >= 0) return RidgeSelection.KnownPosition(v,c.NodeId,out _) ?
+                $"{c.State}   ·   Deposit #{c.NodeId}   ·   {c.WorkTicks} work ticks" : c.State.ToString();
             if (c.State == Work.Move)
             {
                 var point = RidgeField.World(c.TargetX, c.TargetY, v.Layout.Station);

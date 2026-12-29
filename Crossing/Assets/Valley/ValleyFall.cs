@@ -34,100 +34,77 @@ namespace Crossing
             internal readonly Quaternion Rotation;
             internal readonly float Width, Length, Duration;
             internal readonly bool FieldShoes;
-            private readonly float drop, time, cosine, sine, cart;
-            // The sloping centre retains the original five independently
-            // movable panels. Fixed approaches start at their outside edges.
-            internal readonly float Extension;
+            private readonly float drop, time, cart, shoulderScale;
+            private const float KitLeaf = ValleyCollapse.HalfSteel / ValleyCollapse.Sections;
+            // Extension is expressed in the outer bay's local coordinates.
+            // The hinge and the falling tracks stay in the original kit frame.
+            internal readonly float Extension, SillScale;
+            private static float HalfGap(bool field) => field ? ValleyCollapse.HalfSteel : KitLeaf;
+            internal float Gap => HalfGap(FieldShoes);
             internal Vector3 Scale => new(Length, 1, Width);
+            internal Vector3 ScaleAt(int section) =>
+                section == ValleyCollapse.Sections / 2 ? Scale : new Vector3(shoulderScale, 1, Width);
 
-            private Deck(Vector3 origin, float width, bool fieldShoes, int delta,
-                float rise=0, float extension=0)
+            private Deck(Vector3 origin, float width, bool field, Vector3 run, float gapFraction)
             {
+                if (!(run.x>0 && width>0 && gapFraction>0 && gapFraction<1 && origin.y>Water))
+                    throw new System.InvalidOperationException("Invalid bearing, break or clearance in surveyed span.");
                 Origin = origin;
                 Width = width;
-                FieldShoes = fieldShoes;
-                float slope = delta / (2f * RidgeLayout.Bank);
-                float stretch = Mathf.Sqrt(1 + slope * slope);
-                cosine = 1 / stretch;
-                sine = slope * cosine;
-                Length = fieldShoes ? stretch * (RidgeMap.ThirdHalf * .001f / ValleyCollapse.HalfSteel) : 1;
-                Extension = extension;
-                cart = fieldShoes ? ValleyWorks.SillCentre :
-                    (RidgeMap.ThirdHalf + RidgeLayout.Bank - RidgeLayout.Clearance) * .0005f;
-                // Ground Y increases southward. A positive yaw carries
-                // local +X towards Unity -Z, the same direction.
-                float half = .5f * Mathf.Atan(slope);
-                Rotation = new Quaternion(0, Mathf.Sin(half), 0, Mathf.Cos(half));
-                if (extension>0)
-                {
-                    // Only the centre panels tilt. Their projected run stays
-                    // exactly four metres, including the missing middle leaf.
-                    half = .5f * Mathf.Atan(rise);
-                    Rotation = new Quaternion(0, 0, Mathf.Sin(half), Mathf.Cos(half));
-                    Length = Mathf.Sqrt(1 + rise * rise);
-                    cart = extension + ValleyCollapse.HalfSteel - RidgeLayout.Clearance * .001f;
-                }
-                // Stretch time by the square root of the drop ratio so
-                // an upper shelf does not increase apparent gravity.
+                FieldShoes = field;
+                // Local +X follows the surveyed deck. The transverse axis is
+                // level, so sideways walk clearance remains normal to it.
+                Rotation = Quaternion.LookRotation(Vector3.Cross(run,Vector3.up), Vector3.up) *
+                    Quaternion.AngleAxis(Mathf.Atan2(run.y, new Vector2(run.x,run.z).magnitude)*Mathf.Rad2Deg,
+                        Vector3.forward);
+                float half = .5f * run.magnitude;
+                Length = half * gapFraction / HalfGap(field);
+                // Short crossings keep their true break. Only the four
+                // shoulders contract to meet the actual end bearings.
+                float arms = half * (1 - gapFraction);
+                shoulderScale = field ? Length : Mathf.Min(1, arms / (ValleyCollapse.HalfSteel - KitLeaf));
+                Extension = field ? 0 : Mathf.Max(0, arms - (ValleyCollapse.HalfSteel - KitLeaf));
+                SillScale = field ? arms : 0;
+                cart = field ? half - .5f * arms : Mathf.Max(0, half - RidgeLayout.Clearance * .001f);
                 drop = (origin.y - Water) / -Water;
                 time = Mathf.Sqrt(drop);
                 Duration = (float)Steps / Hz * time;
             }
 
             internal static int Lane(RidgeMap map, int span, in RidgePassage site, DuelView? view) =>
-                // A builder can carry a different kit on repair. It must
-                // not resize the existing bed or the loose steel in flight.
-                view == null || map.FreePlacement && site.Built ? map.LaneClearance(span) : site.ReportedClearance(view);
+                view == null || site.Built ? map.LaneClearance(span) : site.ReportedClearance(view,span);
 
             internal static Deck Survey(RidgeMap map, int span, in RidgePassage site, int lane)
             {
-                bool proposal = site.Builder > 0 && !map.Open(span) && !site.Built;
-                bool field = map.FreePlacement && span >= 2;
-                int west = proposal ? site.Y : map.SpanNearY(span);
-                int east = !field ? west : proposal ? site.FarY : map.SpanFarY(span);
-                int x = map.SpanX(span);
-                Vector3 origin = RidgeField.SpanPoint(map,span,x,west);
-                if (span == RidgeMap.Upstream)
-                {
-                    var bridge = map.UpstreamDeck;
-                    float overhang = map.SpanHalfLength(span)*.001f - ValleyCollapse.HalfSteel;
-                    if (overhang<=0 || bridge.Y!=bridge.TY || bridge.TX<=bridge.X || bridge.HalfWidth<=0)
-                        throw new System.InvalidOperationException("Invalid upstream bridge seats.");
-                    float rise = (bridge.EndHeight-bridge.StartHeight)/(float)(bridge.TX-bridge.X);
-                    return new Deck(origin,ValleyWorks.TidalScale(bridge),false,0,rise,overhang);
-                }
-                // Odd-millimetre end pairs have a half-millimetre midpoint.
-                origin.z -= (east - west) * .0005f;
-                if (field) origin.y += ValleyWorks.SillRise;
-                float width = field ? lane * .001f / ValleyWorks.SourceLane : lane / (float)RidgeLayout.LaneHalfWidth;
-                return new Deck(origin, width, field, east - west);
+                bool field = map.IsField(span);
+                bool proposed = field && site.Builder > 0 && !map.Open(span) && !site.Built;
+                var a = map.BridgeAnchor(span,0);
+                var b = map.BridgeAnchor(span,1);
+                int y = proposed ? site.Y : a.Y, ty = proposed ? site.FarY : b.Y;
+                var start = RidgeField.SpanPoint(map,span,a.X,y);
+                var finish = RidgeField.SpanPoint(map,span,b.X,ty);
+                float width = field ? lane*.001f / ValleyWorks.SourceLane : ValleyWorks.TidalScale(map.Spans[span]);
+                return new Deck((start+finish)*.5f, width, field, finish-start, 2f*map.GapHalf(span)/(b.X-a.X));
             }
 
-            internal static Deck Straight => new(Vector3.zero, 1, false, 0);
-            internal float Along(float projected) => projected / cosine;
-            internal float ServiceOffset(int lane) =>
-                // A tidal repair occupies one side of the closed lane.
-                // No standing strip exists beyond its outer rail.
-                Extension>0 ? (lane + RidgeLayout.Clearance) * .0005f :
-                FieldShoes ? (lane + RidgeMap.BridgeHalfWidth) * .0005f :
-                (lane + RidgeLayout.Clearance) * .001f;
+            // Reference describes only the standalone rescue rig.
+            internal static Deck Straight => new(Vector3.zero, 1, false,
+                Vector3.right*(2*ValleyCollapse.HalfSteel), 1f/ValleyCollapse.Sections);
+            internal float ServiceOffset(int lane) => FieldShoes ?
+                (lane + RidgeMap.BridgeHalfWidth) * .0005f : (lane + RidgeLayout.Clearance) * .0005f;
 
-            internal Vector3 ServicePoint(int bank, float lateral) =>
-                Origin + Rotation * new Vector3(bank*(Extension>0 ? cart*Length : Along(cart)),0,lateral);
+            internal Vector3 InspectionPoint(int side) => Origin+Rotation*
+                new Vector3(side*.85f*Length,.139f,side*ValleyWorks.TidalLane*Width);
 
-            internal bool Supports(float x, float z, float halfWidth)
-            {
-                x -= Origin.x;
-                float dz = z - Origin.z;
-                float half = FieldShoes ? RidgeLayout.Bank * .001f : RidgeMap.ThirdHalf * .001f;
-                return Mathf.Abs(x * cosine - dz * sine) <= Along(half) + .001f &&
-                    Mathf.Abs(x * sine + dz * cosine) <= halfWidth + .001f;
-            }
+            internal Vector3 ServicePoint(int end, float lateral) =>
+                Origin + Rotation * new Vector3(end*cart,0,lateral);
 
-            // Turn the replacement leaf about the installed hinge at its
-            // true grade. Water-entry scaling applies only to falling steel.
+            // Rotate the replacement about the installed hinge on the true
+            // grade. A fall is always relative to the movable centre bay.
             internal Pose Seat(Vector3 centre, Quaternion turn, float hinge)
             {
+                if (!FieldShoes && Mathf.Abs(centre.x)>KitLeaf)
+                    centre.x = Mathf.Sign(centre.x) * (KitLeaf + (Mathf.Abs(centre.x)-KitLeaf)*shoulderScale/Length);
                 var seated=Place(new Pose(centre,turn));
                 if (hinge!=0)
                 {

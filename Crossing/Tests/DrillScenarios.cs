@@ -43,6 +43,7 @@ internal static class DrillScenarios
     {
         RouteChecks.Run();
         Rules rules = LoadRules();
+        DrillRuleChecks.Run(rules);
         CorridorChecks.Run(rules);
         FormationChecks.Run(rules);
         DrillCase.Check("Rescue", run =>
@@ -135,8 +136,12 @@ internal static class DrillScenarios
         Reject(new Order(Command.Move, 0, 0, 0));
         Reject(new Order(Command.Move, int.MinValue, 0, 0));
         Reject(new Order(Command.Stop, 0, 0, 42));
-        WaitUntil(() => link.Rejected == 3, "three rejections");
+        Reject(new Order(Command.Spacing, DrillSetting.Spacing.Min-1));
+        WaitUntil(() => link.Rejected == 4, "four rejections");
         Require(acknowledgments == 1, "Rejected server order produced a successful acknowledgment");
+        Send(DrillSetting.Speed.Adjust(rules.speed, true));
+        Send(new Order(Command.Speed, rules.speed));
+        Verify();
         Send(new Order(Command.Collapse));
         Verify();
         Require(!replica.KnownDown && replica.WarningCount == 0, "Hidden state leaked to observer");

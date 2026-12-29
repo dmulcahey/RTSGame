@@ -145,7 +145,7 @@ namespace Crossing
                 !old.Jobs[0].Returning && !unit.Jobs[0].Returning && unit.Jobs[0].Id==old.Jobs[0].Id &&
                 (unit.QueueTicks<old.QueueTicks || unit.DeployTicks<old.DeployTicks);
             if (!build && !working) return;
-            var site=new RidgeSite(unit,bank:view.BankOf(unit.Seat));
+            var site=new RidgeSite(unit);
             var p=build ? site.Approach(0) : site.Exit(0);
             Stamp(view,Point(view.Layout,p.X,p.Y),build ? 1.85f : 1.32f,build ? 22 : 10);
         }
@@ -211,7 +211,7 @@ namespace Crossing
                         if (u.Kind!=Hull.Dock && RidgeDesigns.Building(u.Kind)) Workyard(view,old,u);
                         else if (u.WorkTicks>0 && u.WorkTicks<old.WorkTicks && u.State==old.State &&
                             (u.Kind is Hull.Worker or Hull.Sluice or Hull.Sifter or Hull.Thimble) &&
-                            (u.State==Work.Gather && u.NodeId==old.NodeId && prior.Observed(u.NodeId) && view.Observed(u.NodeId) ||
+                            (u.State==Work.Gather && u.NodeId==old.NodeId && RidgeEffects.WorkingOre(prior,view,u.NodeId,out _) ||
                              u.State==Work.Build && u.FoundationId>0 && old.FoundationId==u.FoundationId))
                             Stamp(view,Point(view.Layout,u.X,u.Y),u.Kind==Hull.Worker ? .8f : 1.4f,18);
                     }

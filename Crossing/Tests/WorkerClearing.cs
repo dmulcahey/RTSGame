@@ -82,7 +82,8 @@ namespace Crossing
                     !map.FireLine(x+3900,y+1900,x,stand) || !map.FireLine(x,stand,x,y+1) ||
                     !map.FireLine(x,y+2100,x,y+1) || RidgeFeature.Point(map,id,x,stand)!=(x,y+1)) continue;
                 open??=map.WithClearings(1UL<<id);
-                var depot=new RidgeSite(0,RidgeFeature.Bank(id),Hull.Depot,x+137,body.Y-219,scale:map.Scale);
+                // This is a detached footprint, without territorial ownership.
+                var depot=new RidgeSite(0,0,Hull.Depot,x+137,body.Y-219,scale:map.Scale);
                 if(open.Clear(x,y+2100,x,body.Y) && RidgeConvoy.Clear(open,Hull.Patrol,x,y+2100,x,body.Y) &&
                     RidgeConvoy.Fits(open,Hull.Scout,x+1700,body.Y) &&
                     !map.SiteObstaclesClear(depot) && open.Fits(depot)) return (x,body.Y,body.Depth);
@@ -93,12 +94,18 @@ namespace Crossing
         private static int CuttingStand(RidgeMap survey,int seat,int exclude=-1)
         {
             var map=survey.WithSites(Array.Empty<RidgeSite>());
-            for(int i=0;i<map.GroveCount;i++)
-            {
-                int id=RidgeFeature.Grove(seat,i);
-                if(id!=exclude && WorkingFace(map,id).HasValue) return id;
-            }
-            throw new InvalidOperationException($"No exposed compound stand for worker controls on {map.Code} bank {seat}");
+            int pad=map.PairedHome(0,seat);
+            var origin=map.Pad(pad);
+            var stands=Enumerable.Range(RidgeFeature.Fixed,RidgeFeature.WoodLimit-RidgeFeature.Fixed)
+                .Where(id=>id!=exclude && RidgeFeature.Exists(map,id))
+                .OrderBy(id=>
+                {
+                    var wood=RidgeFeature.Woodlot(map,id);
+                    return Battlefield.Length(wood.X-origin.X,wood.Y-origin.Y);
+                });
+            foreach(int id in stands)
+                if(WorkingFace(map,id).HasValue) return id;
+            throw new InvalidOperationException($"No exposed compound stand for worker controls on {map.Code} seat {seat}");
         }
 
         private static (int X,int Y,int Depth) CuttingPoint(RidgeMap survey,int id) =>
@@ -114,16 +121,18 @@ namespace Crossing
             int x=g.X+dx, y=g.Y+g.Depth+outside;
             Require(!d.View(seat).Layout.Blocked(x,y) && d.OpenProjectStand(kind,x,y),
                 $"Wood {id} needs a free {kind} approach {x} {y}");
-            var map=d.View(seat).Layout;
-            return d.SpanFixture(seat,kind,0,x-map.SpanX(0),y-map.SpanY(0),loaded);
+            return d.StageCrossingActor(seat,kind,x,y,loaded);
         }
 
         private static void FellAndBuild(RidgeMap survey,int seat,int id)
         {
             var g=CuttingPoint(survey,id);
             int rival=1-seat, edge=g.Y+g.Depth;
-            var d=CutBoard(survey);
-            var quiet=CutBoard(survey);
+            var host=survey.WithPrivateDeposits();
+            var d=CutBoard(host);
+            var quiet=CutBoard(host);
+            Require(d.ResourceFixtureMap.SameDeposits(quiet.ResourceFixtureMap),
+                "Fog controls did not share the same private realization");
             int worker=AtWood(d,survey,seat,id,2100);
             Require(worker==AtWood(quiet,survey,seat,id,2100),"Paired worker identity");
             var start=ShelterPacket(d,seat);
@@ -135,7 +144,7 @@ namespace Crossing
             var clear=new Directive(Maneuver.ClearSite,worker,id);
             Require(!d.Apply(seat,build) && !d.Apply(rival,clear) &&
                 !d.Apply(rival,new Directive(Maneuver.ClearSite,Own(d,rival,Hull.Worker).Id,id)) &&
-                !d.Apply(seat,new Directive(Maneuver.ClearSite,worker,RidgeFeature.Service(rival))) &&
+                !d.Apply(seat,new Directive(Maneuver.ClearSite,worker,start.Layout.ServiceId(d.View(rival).HomePad))) &&
                 !d.Apply(seat,new Directive(Maneuver.ClearSite,worker,seat*RidgeFeature.PerBank)) &&
                 !d.Apply(seat,new Directive(Maneuver.ClearSite,worker,id,1)),
                 "A standing wood, unknown target, rock or relay accepted the wrong order");
@@ -264,7 +273,8 @@ namespace Crossing
 
         private static void HiddenFelling()
         {
-            var survey=ClearingSurvey(false);
+            var survey=ClearingSurvey(false).WithPrivateDeposits();
+            // Keep the same private deposits across the two fog comparisons.
             // Start normally. A rival guard cannot deploy into our homeland.
             // Stage only the late encounter on physically open ground, and
             // let normal seat sight and orders resolve the unseen clearance.
@@ -286,11 +296,11 @@ namespace Crossing
                         if(RidgeFeature.Point(map,wood,x,start)!=(x,y+1) ||
                             !map.FireLine(x,y+RidgeSite.Access,x,y+1) || !map.FireLine(x,guardY,x,y+1) ||
                             !RidgeConvoy.Clear(map,Hull.Worker,x,start,x,y+RidgeSite.Access) ||
-                            map.InHomeland(other.BankOf(1),other.HomePad,x,guardY) ||
+                            map.InHomeland(other.HomePad,x,guardY) ||
                             !d.OpenProjectStand(Hull.Worker,x,start) || !d.OpenProjectStand(Hull.Patrol,x,guardY))
                             continue;
-                        int worker=d.SpanFixture(0,Hull.Worker,0,x-map.SpanX(0),start-map.SpanY(0));
-                        int guard=d.SpanFixture(1,Hull.Patrol,0,x-map.SpanX(0),guardY-map.SpanY(0));
+                        int worker=d.StageCrossingActor(0,Hull.Worker,x,start);
+                        int guard=d.StageCrossingActor(1,Hull.Patrol,x,guardY);
                         return (d,wood,worker,guard);
                     }
                 }

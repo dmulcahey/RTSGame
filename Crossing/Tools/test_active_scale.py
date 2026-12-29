@@ -47,7 +47,8 @@ class IntegratedRoster(unittest.TestCase):
                     self.assertEqual(max(rosters), capacity)
                     self.assertLessEqual(capacity - min(rosters), 1)
                     self.assertEqual(rosters, sorted(rosters, reverse=True))
-                    contacts = seats * (capacity + cap["sites"])
+                    contacts = seats * (capacity + bounds["initialSites"])
+                    self.assertLessEqual(seats * capacity, bounds["players"] * cap["mobile"])
                     self.assertLessEqual(contacts, bounds["contacts"])
                     self.assertLessEqual(contacts, bounds["backlog"])
                     self.assertLessEqual(capacity * bounds["ordersPerActor"], bounds["orders"])
@@ -55,12 +56,12 @@ class IntegratedRoster(unittest.TestCase):
                         reserve = cap[channel]
                         self.assertLessEqual(contacts, bounds["players"] * (reserve["mobile"] + reserve["sites"]))
                     self.assertLessEqual(seats * capacity, bounds["apertures"])
-                # At the upper edge of the enlarged profile a single extra
-                # mobile per participant exceeds the shared contact budget.
-                if cap["mobile"] > self.base["capacity"]["mobile"]:
-                    last = trials[-1]
-                    self.assertGreater(last["participants"] * (last["capacity"] + 1 + cap["sites"]),
-                                       bounds["contacts"])
+                needed = scale.trial_mobile(cap, bounds)
+                self.assertEqual(cap["mobile"], max(needed, self.base["capacity"]["mobile"]))
+                # Compute the minimum independently of spare installed slots.
+                self.assertTrue(any(row["participants"] * row["capacity"] > bounds["players"]*(needed-1)
+                    or row["participants"]*(row["capacity"]+bounds["initialSites"]) >
+                    bounds["players"]*(needed-1+cap["sites"]) for row in trials))
 
     def test_combined_openings_and_mobile_controls(self):
         # These are the specified workloads. Changing storage or tuning the live
@@ -76,23 +77,25 @@ class IntegratedRoster(unittest.TestCase):
                 self.assertEqual(mobile["combined"], total + seats)
 
     def test_unequal_combined_shares_reserve_largest_seat_and_reject_stale_storage(self):
-        shares = active_scale.seat_counts("24000,26000")
+        shares = active_scale.seat_counts("30000,20000")
         total = sum(shares)
         cap = self.profile(total, shares)["capacity"]
         _, bounds, _ = scale.inspect_capacity(scale.ROOT, cap)
         row = scale.trial_rosters(total, bounds, bounds["combinedShares"])[-1]
-        self.assertEqual((row["kind"], row["shares"], row["capacity"]), ("combined-roster", shares, 25999))
-        self.assertEqual(row["rosters"], [23999, 25999])
-        self.assertEqual(cap["mobile"], row["capacity"])
+        self.assertEqual((row["kind"], row["shares"], row["capacity"]), ("combined-roster", shares, 29999))
+        self.assertEqual(row["rosters"], [29999, 19999])
+        self.assertGreaterEqual(cap["mobile"], row["capacity"])
         self.assertGreaterEqual(bounds["apertures"], len(shares) * row["capacity"])
         # A split preserving the total can still exceed the per-seat policy.
-        cap["combinedShares"] = [shares[0] - 1, shares[1] + 1]
+        excess = cap["mobile"] + 2  # one founding site and one unsupported mobile
+        cap["combinedShares"] = [excess, total-excess]
         with self.assertRaisesRegex(ValueError, "mobile slots"):
             scale.inspect_capacity(scale.ROOT, cap)
-        eight = [6000] * 7 + [8000]
+        eight = [8000,7000,7000,6000,6000,6000,5000,5000]
         cap = self.profile(total, eight)["capacity"]
         _, bounds, _ = scale.inspect_capacity(scale.ROOT, cap)
-        self.assertEqual(bounds["contacts"], len(eight) * (max(eight) - 1 + cap["sites"]))
+        self.assertLessEqual(len(eight) * (max(eight)-1+bounds["initialSites"]), bounds["contacts"])
+        self.assertEqual(scale.trial_mobile(cap, bounds), len(eight)*(max(eight)-1)//bounds["players"])
         # An excessive skew would overflow shared selection and order encodings.
         for split in ([10000, 40000], [14999, 35000], [25000, 25000, 0], [True, 49999],
                       [10000, 30000, 10000], [1, 49999], "25000,25000"):
@@ -109,20 +112,16 @@ class IntegratedRoster(unittest.TestCase):
 
     def test_site_readers_cover_live_rows(self):
         # Two full seats cross the old aggregate byte boundary at 128 sites.
-        # Live placement still uses a per-seat byte. ROSTER_WIRE covers
-        # independently growing observations and the packed reader bounds.
-        last = (1 << 8) - 1
-        for sites in (last // 2, last // 2 + 1, last, last + 1):
+        # Include both byte crossings and the installed per-seat maximum.
+        # ROSTER_WIRE separately covers identity and packed reader bounds.
+        last = self.base["capacity"]["sites"]
+        for sites in (127, 128, 255, 256, last):
             doc = scale.decode(self.source)
             cap = doc["capacity"]
             cap["sites"] = sites
             readers = ("save", "wire", "render")
             for channel in readers:
                 cap[channel]["sites"] = sites
-            if sites > last:
-                with self.assertRaisesRegex(ValueError, "simulation profile"):
-                    scale.decode(scale.encode(doc))
-                continue
             _, bounds, _ = scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(doc))["capacity"])
             self.assertEqual(bounds["contacts"], bounds["players"] * (cap["mobile"] + sites))
             for channel in readers:
@@ -135,14 +134,15 @@ class IntegratedRoster(unittest.TestCase):
     def test_last_slot_and_rejections(self):
         doc = self.profile()
         cap = doc["capacity"]
-        self.assertEqual(cap["mobile"], scale.trial_mobile(cap, self.limits))
+        minimum = scale.trial_mobile(cap, self.limits)
+        self.assertGreaterEqual(cap["mobile"], minimum)
         for group, field in ((None, "mobile"), ("save", "mobile"), ("wire", "mobile"),
                              ("render", "mobile"), ("render", "apertures"), ("command", "orders"),
                              ("save", "orders"), ("wire", "orders")):
             with self.subTest(group=group, field=field):
                 other = self.profile()["capacity"]
                 reader = other[group] if group else other
-                reader[field] -= 1
+                reader[field] = minimum-1 if group is None else reader[field]-1
                 with self.assertRaises(ValueError):
                     changed = scale.decode(scale.encode(dict(doc, capacity=other)))
                     scale.inspect_capacity(scale.ROOT, changed["capacity"])
@@ -173,7 +173,12 @@ class IntegratedRoster(unittest.TestCase):
             self.assertEqual(json.loads((out / "qualification.json").read_bytes())["overlay"], scale.digest(overlay))
             rows = json.loads(overlay)
             catalogue = scale.SOURCE.relative_to(scale.ROOT).as_posix()
-            self.assertEqual(set(rows), {catalogue, scale.STORAGE, scale.APERTURES, scale.limits.GRAPH})
+            expected = {catalogue, scale.STORAGE}
+            if graph != (scale.ROOT / scale.limits.GRAPH).read_bytes():
+                expected.add(scale.limits.GRAPH)
+            if doc["capacity"]["render"]["apertures"] != self.base["capacity"]["render"]["apertures"]:
+                expected.add(scale.APERTURES)
+            self.assertEqual(set(rows), expected)
             for key, row in rows.items():
                 self.assertEqual(row, dict(file=key, before=scale.digest((scale.ROOT / key).read_bytes()),
                                            after=scale.digest((out / key).read_bytes())))

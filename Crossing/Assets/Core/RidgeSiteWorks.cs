@@ -132,7 +132,7 @@ namespace Crossing
                 return true;
             }
             if((Tick+crew.Id)%(Rate/2)==0 && (!(crew.Path?.Count>0) || crew.Stalled>=Rate))
-                AssignWorksFace(crew,lot,k.CrewGoal(layout,BankOf(crew.Seat),
+                AssignWorksFace(crew,lot,k.CrewGoal(layout,crew.Seat,
                     sides[crew.Seat],WorksAction.Rebuild));
             return false;
         }
@@ -161,9 +161,8 @@ namespace Crossing
             {
                 bool inPlace=k.X==x && k.Y==y;
                 if(order.Unit!=0 || inPlace && k.Heading==lot.Heading ||
-                    (x<OriginX)!=(k.X<OriginX) && !CampusReport.CanCross(known,lot.Heading) ||
                     k.Phase==SitePhase.Moving && k.TargetX==x && k.TargetY==y && k.TargetHeading==lot.Heading) return false;
-                var turns=inPlace ? new Stack<(int X,int Y)>() : ShopRoute(known,lot,k.X,k.Y);
+                var turns=inPlace ? new Stack<(int X,int Y)>() : ShopRoute(known,lot,k.X,k.Y,this);
                 if(turns==null) return false;
                 shopTrips[seat]=new ShopTrip(k.X,k.Y,turns);
                 k.TargetX=x;k.TargetY=y;k.TargetHeading=lot.Heading;k.Phase=SitePhase.Moving;
@@ -202,7 +201,7 @@ namespace Crossing
         // Search the same public obstacle corner graph as ordinary movement.
         // Inflate every obstacle by the folded body's actual half extents.
         // A wide body cannot take a walker-sized bridge or cut across a gate.
-        private Stack<(int X,int Y)>? ShopRoute(RidgeMap known,RidgeSite target,int x,int y)
+        internal static Stack<(int X,int Y)>? ShopRoute(RidgeMap known,RidgeSite target,int x,int y,Duel? game=null)
         {
             var other=known.Supports.Where(p=>p.Id!=target.Id).ToArray();
             var map=known.WithSites(known.Structures,other);
@@ -234,7 +233,7 @@ namespace Crossing
             Add(left-1,top,left-1,bottom);Add(right+1,top,right+1,bottom);
             Add(left,top-1,right,top-1);Add(left,bottom+1,right,bottom+1);
             return Battlefield.Route(x,y,target.X,target.Y,null,map,walls,
-                halfX:target.HalfX,halfY:target.HalfY,game:this);
+                halfX:target.HalfX,halfY:target.HalfY,game:game);
         }
 
         private bool ReverseShop(int seat)

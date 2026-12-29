@@ -22,7 +22,7 @@ GRAPH = 'Crossing/Assets/Resources/RidgeTrace.vfx'
 CHANNELS = {
     'Mobile': 'ActorState RidgeConfig RidgeStanding DuelTransport DuelLink',
     'Queue': 'RidgeConfig',
-    'Sites': 'RidgeAdmin RidgeConfig RidgeGrid DuelTransport',
+    'Sites': 'RidgeConfig RidgeGrid DuelTransport',
     'InitialMobile': 'RidgeConfig ScaleOpenings',
     'Walkers': 'MatchStream MatchState RidgeArmyGesture RidgeFormation RidgeFlightLedger '
                'RidgeFlightState RidgeOrders DuelOrders',
@@ -35,7 +35,7 @@ CHANNELS = {
     'Wire.Mobile': 'DuelOrders',
     'Wire.Contacts': 'DuelTypes DuelTransport DuelLink TransitWireChecks',
     'Wire.Orders': 'RidgeArmyGesture DuelTransport DuelOrders DuelLink',
-    'Render.Walkers': 'RidgeCompany RidgeIntent RidgeRoles',
+    'Render.Walkers': 'RidgeCompany RidgeIntent RidgeRoles RidgeWalkerCompute',
     'Render.Contacts': 'RidgeFleetView RidgeMotion',
     'Render.SiteCapacity': 'RidgeIndustry RidgeEffects RidgeShroud',
     'Render.DrawBatch': 'RidgeCompany',
@@ -45,6 +45,9 @@ CHANNELS = {
     'Save.MarkRows': 'MatchFile',
     'Save.MarkBytes': 'MatchFile',
     'Wire.SiteBytes': 'DuelTransport DuelLink',
+    'Map.MaxPassages': 'RidgeCapacity RidgeCrossings MatchStream RidgeStanding DuelLink DeckShelter RidgeInfrastructureCues',
+    'Outer': 'RidgeConfig RidgeAdmin',
+    'Layout.MaxSites': 'MatchTerrain MatchDirective RidgeGrid RidgeAI RidgeStanding RidgeIndustry RidgePanel DuelLink',
 }
 
 # Include indirect readers in preflight, the digest seal and sparse KitTransfer
@@ -52,8 +55,9 @@ CHANNELS = {
 # groups describe who must be rechecked when a boundary changes.
 GROUPS = {
     'Core': '''
-        RidgeCapacity RidgeConfig RidgeDeployment RidgeParticipants RidgeDocks RidgeSites
-        RidgeScaleSnapshot RidgeSiting RidgeBoard RidgeFelling RidgeLayout RidgeFrontier
+        RidgeCapacity RidgeConfig RidgeDeployment RidgeParticipants RidgeDocks RidgeSites RidgeRecruitment
+        RidgeScaleSnapshot RidgeSiting RidgeBoard RidgeFelling RidgeLayout RidgeFrontier RidgeCoast
+        RidgeCrossings RidgeCauseways RidgeEngineering
         RidgeGrid RidgeAdvance RidgeAI RidgeAIPlacement RidgeStanding Duel DuelTypes
         RidgeArmyGesture RidgeFormation RidgeWatch RidgeWatchLedger RidgeWatchWorkload
         ActorState OpponentState MatchDirective MatchStream MatchInputs MatchPlayback
@@ -63,11 +67,13 @@ GROUPS = {
         RidgeCombat RidgeRules LandscapeAudience''',
     'Link': 'ReportChanges DuelTransport DuelOrders DuelLink',
     'Client': '''
-        RidgeAdmin RidgeCompany RidgeMetalWalkers RidgeMetalTable RidgeOrders RidgePlans
+        RidgeInfrastructureCues RidgePassageDesk RidgeSpanControls
+        RidgeAdmin RidgeCompany RidgeMetalWalkers RidgeMetalTable RidgeOrders RidgePlans RidgePanel
+        RidgeCommandBar RidgeSpecialists RidgeWalkerCompute
         RidgeFleetView RidgeSelection RidgeIndustry RidgeRoles RidgeCollectors RidgeEffects
         RidgeRemains RidgeShroud RidgeProjection RidgeMotion RidgeIntent ViewRig RidgeImpulses
         RidgeTraceBatch RidgeTraceGraph WatchDiagnostics WatchReplayDiagnostics''',
-    'Valley': 'DeckShelter',
+    'Valley': 'DeckShelter ValleyCollapse ValleyScene',
     'Editor': 'Package',
     'Crossing/Diagnostics': 'Probe',
     'Crossing/Tools/Atlas/inspection': 'WatchSequence',
@@ -84,6 +90,7 @@ SOURCES = tuple(sorted(
     ['Crossing/' + folder + '/' + name + suffix for folder, suffix, names in (
         ('Tools', '.py', 'watch_stops watch positions watch_experiment'),
         ('Diagnostics', '.py', 'compare verify discovery pairs'),
+        ('Assets/Valley/Resources/Valley', '.shader', 'ValleyRiver'),
         ('Assets/Valley/Resources/Valley', '.hlsl', 'RidgeWeather RidgeAperture'))
      for name in names.split()]))
 
@@ -121,6 +128,7 @@ def declarations(values):
     demand(set(CHANNELS) <= values.keys(), 'undeclared reader dimension')
     demand(all(name in CS for names in CHANNELS.values() for name in names.split()), 'unregistered reader')
     return {name: {'bound': size, 'unit': 'bytes per row' if name.endswith('Bytes') else 'slots',
+                   'symbol': 'Ridge' + name if name.startswith(('Layout.', 'Map.')) else 'RidgeCapacity.' + name,
                    'readers': sorted(CS[key] for key in CHANNELS.get(name, '').split())}
             for name, size in sorted(values.items())}
 
@@ -225,7 +233,7 @@ def projected_fields(source, cap, seats, participants):
 OMIT = re.compile(r'//[^\n]*|/\*.*?\*/|@"(?:""|[^"])*"|"(?:\\.|[^"\\])*"|'
                   r"'(?:\\.|[^'\\])*'|^\s*#if\s+(?:false|0)\b.*?^\s*#endif\b", re.S | re.M)
 CHANNEL = re.compile(r'\bRidgeCapacity\.((?:Command|Save|Wire|Render)\.\w+|'
-                     r'Mobile|Walkers|Sites|Queue|Contacts|InitialMobile)\b')
+                     r'Mobile|Walkers|Sites|Queue|Contacts|InitialMobile|Outer)\b')
 
 
 @lru_cache(maxsize=192)
@@ -234,7 +242,8 @@ def source_code(raw):
 
 
 def uses(raw):
-    return set(CHANNEL.findall(source_code(raw)))
+    source = source_code(raw)
+    return set(CHANNEL.findall(source)) | set(re.findall(r'\bRidge(Layout\.MaxSites|Map\.MaxPassages)\b', source))
 
 
 def validate_readers(readers):
@@ -243,23 +252,31 @@ def validate_readers(readers):
         missing = set(methods.split()) - watch_calls(readers[source], source)
         demand(not missing, f'{name} missing participant readers {sorted(missing)}')
     for key, expected in READERS.items():
-        if key == CS['RidgeCapacity']:
-            continue
         actual = uses(readers[key])
+        if key == CS['RidgeCapacity']:
+            # Internal aliases share their owner. External map bounds still
+            # have to come from the actual survey definition.
+            actual = {k for k in actual if k.startswith(('Map.', 'Layout.'))}
         demand(actual == expected, f'{key} unregistered or missing capacity reads {sorted(actual ^ expected)}')
 
 
 def check_admission(core, values):
     """Solve a small set of real per-seat bounds with one constrained channel at a time."""
     key = 'RidgeCapacity.MobilePerSeat'
-    seats, profile = one(core, r'intMobilePerSeat\(int(\w+),RidgeCapacityProfile(\w+)\)', key)
+    seats, profile, allowance = one(core, r'intMobilePerSeat\(int(\w+),RidgeCapacityProfile(\w+),int(\w+)\)', key)
     body = block(core, r'intMobilePerSeat\([^{}]*\)', key)
+    combined = block(core, r'intCombinedPerSeat\([^{}]*\)', key)
+    joint_n, joint_p = one(core, r'intCombinedPerSeat\(int(\w+),RidgeCapacityProfile(\w+)\)', key)
+    joint_vars = re.findall(r'(?:int|var)(\w+)=([^;]+);', combined)
+    joint_result = one(combined, r'return([^;]+);', key)
+    body = body.replace(f'CombinedPerSeat({seats},{profile})', 'joint')
     locals_ = re.findall(r'(?:int|var)(\w+)=([^;]+);', body)
     result = one(body, r'return([^;]+);', key)
     guards = one(core, r'boolAdmits\(int(\w+),RidgeConfig(\w+),RidgeCapacityProfile(\w+)\)=>([^;]+);', 'Admits')
     n, config, basis, guard = guards
     # Evaluate admission independently of the local names or operand order.
-    guard = re.sub(r'(OpeningMobiles|MobilePerSeat)\([^)]+\)', r'\1', guard)
+    guard = guard.replace(f'MobilePerSeat({n},{basis},{config}.SiteLimit)', 'MobilePerSeat')
+    guard = guard.replace(f'OpeningMobiles({config})', 'OpeningMobiles')
     total = ('Contacts', 'Save.Contacts', 'Wire.Contacts', 'Render.Contacts', profile + '.Contacts')
     mobiles = ('Walkers', 'Render.Walkers', profile + '.Walkers')
     for count in range(values['PairedSeats'], values['Participants'] + 1):
@@ -270,10 +287,16 @@ def check_admission(core, values):
             env = dict(base)
             if shorter:
                 env[shorter] = count * (7 + (sites if shorter in total else 0)) - 1
-            for name, expression in locals_:
-                env[name] = integer(expression, env, key)
-            expected = min(*(env[v] // count for v in mobiles), *(env[v] // count - sites for v in total))
-            quantity(result, env, expected, key)
+            joint = min(env[v] // count for v in total)
+            both = {**env, joint_n: count, joint_p + '.Contacts': env[profile + '.Contacts']}
+            for name, expression in joint_vars:
+                both[name] = integer(expression, both, key)
+            quantity(joint_result, both, joint, key)
+            for reserved in (0, 1, sites // 2, sites):
+                args = {**env, 'joint': joint, allowance: reserved}
+                for name, expression in locals_:
+                    args[name] = integer(expression, args, key)
+                quantity(result, args, min(*(env[v] // count for v in mobiles), joint-reserved), key)
         # Admission is independent of the policy's chosen maximum.
         for delta in (0, 1):
             env = {**values, n: count, 'OpeningMobiles': 4, 'MobilePerSeat': 17, basis + '.Sites': sites,
@@ -350,6 +373,95 @@ def endpoints(body, symbol, maximum, where, *, count=1, refuse=True, used=0):
         for n in (maximum - used, maximum - used + 1):
             result = integer(str(n) + op + expression, inputs, where)
             demand(result == ((n + used > maximum) == refuse), f'{where} wrong {symbol} boundary at {n}')
+
+
+def deposit_readers(readers, values):
+    """A deposit row is a survey ID, not a remembered building or a live contact."""
+    def code(name):
+        return ''.join(source_code(readers[CS[name]]).split())
+
+    def fields(name, owner):
+        return constants(block(source_code(readers[CS[name]]), r'\bclass\s+' + owner + r'\b', name))
+
+    # Derive the physical envelope independently from the unclipped inland,
+    # shore and shoal allotments. Check the actual maximum against the public
+    # mask. A paired survey may occupy just the first word of that mask.
+    layout = fields('RidgeLayout', 'RidgeLayout')
+    frontier = fields('RidgeFrontier', 'RidgeMap')
+    env = {'RidgeCapacity.Participants': values['Participants']}
+    for name, owner, names in (('RidgeBoard', 'RidgeMap', ('MaxHomelands',)),
+                               ('RidgeCoast', 'RidgeCoast', ('SeamCount', 'ShoalCount')),
+                               ('RidgeLayout', 'RidgeMap', ('CatchmentBelts',))):
+        source = fields(name, owner)
+        for key in names:
+            env[owner + '.' + key] = integer(source[key], env, name)
+    env['CatchmentBelts'] = env['RidgeMap.CatchmentBelts']
+    for key in ('MaxShoreSeams', 'MaxWaterShoals'):
+        env['RidgeMap.' + key] = integer(frontier[key], env, 'RidgeFrontier')
+    env['MaxInlandSites'] = integer(layout['MaxInlandSites'], env, 'RidgeLayout')
+    demand(env['MaxInlandSites'] >= 16 + env['RidgeMap.MaxHomelands'], 'Short homeland site inventory')
+    quantity(layout['PadCount'], env, 8 + 2*env['RidgeMap.MaxHomelands'], 'RidgeLayout.PadCount')
+    maximum = env['MaxInlandSites'] + env['RidgeMap.MaxShoreSeams'] + env['RidgeMap.MaxWaterShoals']
+    quantity(layout['MaxSites'], env, maximum, 'RidgeLayout.MaxSites')
+    demand(0 < maximum <= struct.calcsize('<QQ') * 8, 'RidgeLayout exceeds the observation mask')
+    values['Layout.MaxSites'] = maximum
+
+    # Recovery reads the complete private table. Its fourth Int32 is the yield
+    # code. A seat instead receives only observed (id, x, y) rows and no yield.
+    terrain = code('MatchTerrain')
+    owner = CS['MatchTerrain']
+    scope = block(terrain, r'intDepositCount\([^;{}]*\)', owner)
+    parameter = one(terrain, r'intDepositCount\(MatchStream\w+,int(\w+)=0\)', owner)
+    n, source, limit, stride = one(scope, r'(?:var|int)(\w+)=\w+\.FixedRows\(([^,]+),([^,]+),([^;]+)\);', owner)
+    quantity(limit, {'RidgeLayout.MaxSites': maximum}, maximum, owner)
+    quantity(stride, {}, struct.calcsize('<4i'), owner)
+    result = one(scope, r'return([^;]+);', owner)
+    for size in (1, maximum, maximum + 1):
+        quantity(source, {parameter: size}, size, owner)
+        quantity(result, {n: size}, size, owner)
+    demand(re.search(r'MatchStream.Check\(' + n + r'>0,', scope), owner + ' accepts empty deposits')
+    host = block(terrain, r'Origin\(MatchStream[^;{}]*\)', owner)
+    reader = one(host, r'(?:int|var)(\w+)=DepositCount\(\w+\);', owner)
+    targets = re.findall(r'new(?:\(int,int,int\)|ushort)\[([^]]+)\]', host)
+    demand(len(targets) == 2, owner + ' requires private locations and yields')
+    for target in targets:
+        quantity(target, {reader: maximum}, maximum, owner)
+
+    # Check each actual table and loop independently. The public subset may
+    # be smaller, but the final ID must remain addressable once discovered.
+    for name, method, columns in (('RidgeFrontier', 'WithPrivateDeposits', 2),
+                                   ('RidgeLayout', 'WithDisclosedDeposits', 1),
+                                   ('DuelLink', 'ReadDeposits', 1), ('DuelLink', 'WriteDeposits', 0)):
+        label = CS[name] + ' ' + method
+        body = block(code(name), r'(?:RidgeMap|void)' + method + r'\([^;{}]*\)', label)
+        bounds = re.findall(r'new(?:\(int\w*,int\w*,int\w*\)|ushort)\[([^]]+)\]', body)
+        leased = re.findall(r'usingvar(\w+)=newRidgeCapacity\.Scratch<\(int\w*,int\w*,int\w*\)>\(([^;]+)\);'
+                            r'var\w+=\1\.Items;', body)
+        bounds.extend(size for _, size in leased)
+        demand(len(bounds) == columns, label + ' missing deposit storage')
+        inputs = {'SiteTotal': maximum}
+        if method == 'ReadDeposits':
+            count, survey, count_expr = one(body, r'(?:int|var)(\w+)=((?:\w+\.)+SiteTotal)([^;]*);', label)
+            inputs[count] = integer(survey + count_expr, {survey: maximum}, label)
+            quantity(one(body, r'ReadSeams\([^,]+,([^)]+)\)', label), inputs, maximum, label)
+        if method == 'WriteDeposits':
+            symbol = one(body, r'WriteSeams\([^,]+,[^,]+,(\w+\.SiteTotal)\);', label)
+            inputs[symbol] = maximum
+        for expression in bounds:
+            quantity(expression, inputs, maximum, label)
+        # Ignore inner search loops over placement attempts.
+        limit = count if method == 'ReadDeposits' else 'SiteTotal'
+        index, test = one(body, r'for\(int(\w+)=0;([^;]*\b' + re.escape(limit) +
+                          r'\b[^;]*);(?:\1\+\+|\+\+\1)\)', label)
+        for slot in (maximum - 1, maximum):
+            quantity(test, {**inputs, index: slot}, slot < maximum, label)
+    restore = block(code('RidgeLayout'), r'RidgeMapWithDeposits\([^;{}]*\)', 'RidgeLayout')
+    endpoints(one(restore, r'\.Length([<>]=?SiteTotal(?:[-+]\d+)?)', 'RidgeLayout'),
+              'SiteTotal', maximum, CS['RidgeLayout'])
+    reject = one(restore, r'\.Id([<>]=?SiteTotal(?:[-+]\d+)?)', 'RidgeLayout')
+    for slot in (maximum - 1, maximum):
+        quantity(str(slot) + reject, {'SiteTotal': maximum}, slot == maximum, CS['RidgeLayout'])
+    demand(len(re.findall(r'\.Length!=SiteTotal\b', restore)) == 2, 'RidgeLayout incomplete host deposit rows')
 
 
 def live_readers(readers, values):
@@ -514,6 +626,14 @@ def live_readers(readers, values):
     field, assign = one(trays, r'this\.(\w+)=(' + arg + r'[^;]*);', 'RidgeCollectors')
     work = one(trays, r'newNativeArray<Work>\(([^,]+),', 'RidgeCollectors')
     extent = values['Render.Walkers']
+    # A retained buffer can be longer than the admitted population. A
+    # larger backing allocation cannot authorize an additional visible row.
+    walker = code('RidgeWalkerCompute')
+    owner = CS['RidgeWalkerCompute']
+    n = one(walker, r'voidValidate\(int(\w+),int\w+,int\w+,int\w+,int\w+,int\w+\)', owner)
+    guard = one(walker, n + r'([<>]=?RidgeCapacity\.Render\.Walkers(?:[-+]\d+)?)', owner)
+    for count in (extent,extent+1):
+        quantity(str(count)+guard, {'RidgeCapacity.Render.Walkers': extent}, count>extent, owner)
     quantity(assign, {arg: extent}, extent, 'RidgeCollectors constructor')
     quantity(work, {field: extent}, extent, 'RidgeCollectors jobs')
     for symbol in ('Count', 'Limit'):
@@ -530,15 +650,92 @@ def live_readers(readers, values):
     for column in columns:
         count = re.sub(r'RidgeCompany.PropertyRows\(Limit\)', 'rows', column)
         quantity(count, {'rows': 19}, 19, 'RidgeCollectors property rows')
-    deck = code('DeckShelter')
-    pixels = one(deck, r'newVector4\[([^]]+)\]', 'DeckShelter')
-    width, height = one(deck, r'newTexture2D\(([^,]+),([^,]+),TextureFormat\.RGBAFloat,', 'DeckShelter')
-    env = {'Columns': 2, 'Capacity': 41}
-    for value, required in ((pixels, 82), (width, 2), (height, 41)):
-        quantity(value, env, required, 'DeckShelter')
 
 
-def check_deck_readers(weather):
+def passage_limit(raw):
+    """Wire zero means no order. Every other byte is an actual slot plus one."""
+    source = source_code(raw)
+    demand(re.findall(r'\bnamespace\s+([\w.]+)', source) == ['Crossing'], 'RidgeMap namespace')
+    owner = block(source, r'\bclass\s+RidgeMap\b', 'RidgeMap')
+    limit = (1 << (8 * SIZE['byte'])) - 1
+    quantity(constants(owner).get('MaxPassages', ''), {'byte.MaxValue': limit}, limit, 'RidgeMap.MaxPassages')
+    return limit
+
+
+def passage_readers(sources, readers, values):
+    """Verify storage for every possible surveyed count, independent of balance."""
+    limit = passage_limit(sources[CS['RidgeCrossings']])
+    values['Map.MaxPassages'] = values['Outer'] = limit
+    env = {'RidgeMap.MaxPassages': limit, 'MaxPassages': limit}
+    permit = one(readers[CS['RidgeCapacity']], r'constintOuter=([^;]+);', 'Field permit maximum')
+    quantity(permit, env, limit, 'RidgeCapacity.Outer')
+    survey = readers[CS['RidgeCauseways']]
+    endpoints(block(survey, r'voidInitializeSpans\(\)', 'Crossing survey'),
+              'MaxPassages', limit, 'Crossing survey')
+    # One saved word for each nonempty group of 64 IDs, including the
+    # partially filled final word. Recheck all boundaries without a map run.
+    source = readers[CS['RidgeCrossings']]
+    slots = one(source, r'intWordCount\(int(\w+)\)', 'PassageSet')
+    words = block(source, r'intWordCount\(int\w+\)', 'PassageSet')
+    endpoints(words, 'RidgeMap.MaxPassages', limit, 'PassageSet')
+    width = one(words, r'return([^;]+);', 'PassageSet')
+    for n in range(limit + 1):
+        quantity(width, {slots: n}, (n + 63) // 64, 'PassageSet.WordCount')
+    # The transmitted slot and the actual survey length are different
+    # domains. A shorter map also has a smaller last legal ID.
+    wire = readers[CS['DuelLink']]
+    count, index = one(wire, r'intCheckSpanId\(int(\w+),int(\w+)\)', 'DuelLink')
+    guard = block(wire, r'intCheckSpanId\(int\w+,int\w+\)', 'DuelLink')
+    endpoints(guard, 'RidgeMap.MaxPassages', limit, 'DuelLink')
+    test = one(guard, index + r'([<>]=?' + count + r'(?:[-+]\d+)?)', 'DuelLink crossing ID')
+    for n in (0, 1, 32, 64, limit):
+        for i in (n - 1, n):
+            quantity(index + test, {index: i, count: n}, i >= n, 'DuelLink crossing ID')
+    check_deck_uploads(sources, readers, limit)
+
+
+def check_deck_uploads(sources, readers, limit):
+    # Two ordered wakes per collapse and one roof per independently
+    # posed panel. Zero active rows must never require a shader read.
+    parts = constants(block(source_code(sources[CS['ValleyCollapse']]),
+                            r'\bclass\s+ValleyCollapse\b', 'ValleyCollapse'))
+    sections = integer(parts['Sections'], {}, 'ValleyCollapse')
+    crests = integer(parts['CrestsPerSpan'], {}, 'ValleyCollapse')
+    demand(sections > 0 and crests == 2, 'ValleyCollapse section or crest capacity')
+    deck = readers[CS['DeckShelter']]
+    shell = block(readers[CS['RidgeInfrastructureCues']], r'classCrestSheet:[^{]+', 'CrestSheet')
+    for where, body, columns, stride in (('DeckShelter', deck, 2, sections), ('CrestSheet', shell, 1, crests)):
+        param = one(body, where + r'\(int(\w+)\)', where)
+        init = block(body, where + r'\(int\w+\)', where)
+        endpoints(init, 'RidgeMap.MaxPassages', limit, where)
+        row, pixels = one(init, r'(\w+)=newVector4\[([^]]+)\]', where)
+        width, height = one(body, r'newTexture2D\(([^,]+),([^,]+),TextureFormat\.RGBAFloat,', where)
+        for count in (0, 1, 41, limit):
+            expected = count * stride
+            env = {param: count, 'ValleyCollapse.Sections': sections, 'ValleyCollapse.CrestsPerSpan': crests}
+            if where == 'DeckShelter':
+                capacity, expression = one(init, r'(\w+)=([^;]*ValleyCollapse\.Sections[^;]*);', where)
+                env[capacity] = integer(expression, env, where)
+                env['Columns'] = integer(one(deck, r'constintColumns=([^;]+);', where), {}, where)
+                demand(env[capacity] == expected, where + ' wrong section budget')
+            env[row + '.Length'] = integer(pixels, env, where)
+            demand(env[row + '.Length'] == expected * columns, where + ' wrong pixel budget')
+            quantity(width, env, columns, where)
+            quantity(height, env, expected, where)
+    river = readers['Valley/Resources/Valley/ValleyRiver.shader']
+    row, condition = one(river, r'for\(int(\w+)=0;([^;]*_RidgeWaterCount[^;]*);(?:\1\+\+|\+\+\1)\)', 'River crests')
+    col, sample = one(river, r'LOAD_TEXTURE2D\(_RidgeWaterHits,int2\(([^,]+),([^)]*)\)\)', 'River crests')
+    for count in (0, 1, limit * crests):
+        for i in (max(0, count - 1), count):
+            env = {row: i, '_RidgeWaterCount': count}
+            quantity(condition.replace('(int)', ''), env, i < count, 'River crests')
+            if i < count:
+                quantity(col, env, 0, 'River crests')
+                quantity(sample, env, i, 'River crests')
+    check_deck_readers(readers['Valley/Resources/Valley/RidgeWeather.hlsl'], limit * sections)
+
+
+def check_deck_readers(weather, rows):
     # Each shader function must reach both columns on its own last row.
     # Extract local names and evaluate the active loop or adjacent-row guard.
     for name in ('DeckRain', 'DeckLight', 'DeckOverlap'):
@@ -558,7 +755,7 @@ def check_deck_readers(weather):
         loads = list(re.finditer(r'LOAD_TEXTURE2D\(_DeckRoofs,int2\((\d+),([^)]*)\)\)', body))
         demand(sorted(m[1] for m in loads) == ['0', '1'] and all(m.start() >= start for m in loads),
                where + ' must guard both reads')
-        for count in (1, 41):
+        for count in (1, 41, rows):
             for i in (count - 1, count):
                 env = {row: i, '_DeckBounds.x': count}
                 quantity(condition.replace('(int)', ''), env, (i >= count) == outside, where)
@@ -569,6 +766,47 @@ def check_deck_readers(weather):
             index, overlap = one(body, r'DeckOverlap\((\w+),[^;]+,(\w+)\);', where)
             demand(index == row and re.search(r'(\w+)=max\(0,\1-' + overlap + r'\);', body),
                    where + ' must remove the shared overlap')
+
+
+def check_seat_claims(readers):
+    # A paired envelope can be several times a deployed seat's share. Probe
+    # the calculation independently, then require both readers to apply it
+    # before allocating their paid queues. Exercise real rows in ROSTER_WIRE.
+    core = readers[CS['RidgeCapacity']]
+    source = 'RidgeCapacity.SeatClaims'
+    limit, combined, room = one(core, r'intFreeMobile\(int(\w+),int(\w+)\)\{long\w+=([^;]+);', source)
+    sites, counts = one(core, r'boolSitesFit\(int(\w+)\)=>([^;]+);', source)
+    for n in (10, 2048, (1 << 31) - 1):
+        for delta in (-1, 0, 1):
+            for extra in (-1, 0, 1):
+                bound = min(n, (1 << 31)-11)
+                actual = {limit: bound, combined: bound+10+extra, 'Field': bound-5,
+                          'Paid': 3, 'Housed': 2+delta, 'Complete': 3, 'Foundations': 3, 'Reserved': 4}
+                quantity(room.replace('(long)', ''), actual, min(0, extra)-delta, source)
+            actual = {sites: n, 'Complete': n-7, 'Foundations': 3, 'Reserved': 4+delta}
+            demand(all(integer(test.replace('(long)', ''), actual, source) for test in counts.split('&&')) ==
+                   (delta <= 0), source + ' site reservations')
+    for name in ('ActorState', 'DuelLink'):
+        rows = readers[CS[name]]
+        key = name + ' per-seat allocation'
+        scope = block(rows, r'DuelViewReadView\(BinaryReader[^;{}]*\)', key) if name == 'DuelLink' else rows
+        declaration = r'(?:int|var)' if name == 'DuelLink' else ''
+        local, expression = one(scope, declaration+r'(\w+)=((?:checked\()?RidgeCapacity\.MobilePerSeat\([^;]+);', key)
+        joint, both = one(scope, declaration+r'(\w+)=((?:checked\()?RidgeCapacity\.CombinedPerSeat\([^;]+);', key)
+        seats = r'\w+.SeatCount' if name == 'ActorState' else r'\w+'
+        budget = re.sub(r'RidgeCapacity\.MobilePerSeat\('+seats+r',[\w.]+\.Profile,0\)', 'limit', expression)
+        quantity(budget, {'limit': 317}, 317, key)
+        combined = re.sub(r'RidgeCapacity\.CombinedPerSeat\('+seats+r',[\w.]+\.Profile\)', 'limit', both)
+        quantity(combined, {'limit': 461}, 461, key)
+        demand('.AddLive(' in rows and re.search(local+r',[\w.]+\.Sites,'+joint+r'\)', scope),
+               key + ' live or reserved quota disconnected')
+        if name == 'ActorState':
+            demand(f'.FreeMobile({local},{joint})' in scope and '.Fits(' in scope, key + ' paid jobs')
+        else:
+            demand('.Fits(' in block(rows, r'voidChargeContact\([^{}]*\)', key)
+                   and '.Fits(' in block(rows, r'voidCheckOwner\([^{}]*\)', key), key + ' site claims')
+        demand(re.search(r'\.Paid=checked\([^;]+\.(?:Queued|Training\.Count)\)', rows),
+               key + ' unpaid queue rows')
 
 
 def check_abi(readers):
@@ -583,17 +821,13 @@ def check_abi(readers):
     for field in (r'\w+\.Contacts\.Length', r'\w+\.Residents\.Length', events):
         demand(re.search(r'\.Write\(' + field + r'\);', wire), 'DuelLink int32 ' + field)
     for guard in (r'\(uint\)\w+>Math\.Min\(RidgeCapacity\.Wire\.Contacts',
-                  r'\w+<0\|\|\w+>\w+\.Layout\.Scale\.Profile\.Mobile',
+                  r'\w+<0\|\|\w+>RidgeCapacity\.MobilePerSeat\(\w+\.SeatCount,\w+\.Layout\.Scale\.Profile,0\)-\w+',
                   r'\(uint\)\w+>BattleEvent\.NetworkLimit'):
         demand(re.search(r'int\w+=\w+\.ReadInt32\(\);if\(' + guard, wire), 'DuelLink int32 bounded count')
     demand(re.search(r'\.Write\(checked\(\(ushort\)\w+.Length\)\);', wire)
            and re.search(r'ReadCutRows\([^;{}]+\)\{int\w+=\w+\.ReadUInt16\(\);', wire),
            'DuelLink clearings require unsigned 16-bit lengths')
-    for label in ('Mobile', 'Sites'):
-        demand(re.search(r'\+\+\w+\[\w+\.Seat\]>\w+\.Profile\.' + label, wire),
-               'DuelLink missing per-seat count ' + label)
-    demand(re.search(r'\[\w+\.Seat\]\+=\w+\.Queued\)>\w+\.Profile\.Mobile', wire),
-           'DuelLink missing paid reservations')
+    check_seat_claims(readers)
     for owner, width in (('WordBits', 64), ('Capacity', 128)):
         quantity(one(readers[CS['DuelTypes']], 'constint' + owner + r'=([^;]+);', CS['DuelTypes']),
                  {'WordBits': 64}, width, CS['DuelTypes'])
@@ -709,7 +943,8 @@ def check_work(sources, values):
     cap = one(opening, r'int(\w+)=RidgeCapacity\.MobilePerSeat\(' + seats + ',', owner)
     test = one(opening, n + r'([<>]=?)\(long\)([^;]+?)\)thrownewArgumentOutOfRangeException', owner)
     for count in (values['PairedSeats'], values['Participants']):
-        maximum = min(values['Walkers'] // count, values['Contacts'] // count - values['Sites'])
+        initial = int(one(source_code(sources[CS['RidgeConfig']]), r'\bInitialSites\s*=\s*(\d+)', 'RidgeConfig'))
+        maximum = min(values['Walkers'] // count, values['Contacts'] // count - initial)
         if maximum <= 0:  # A reduced two-seat fixture need not admit eight seats.
             continue
         for size in (count * maximum, count * maximum + 1):
@@ -734,12 +969,13 @@ def check_work(sources, values):
     quantity(bound, {'RidgeWatchWorkload.MovementLegs': legs}, legs, 'CheckMovementRows')
     quantity(final, {limit: end}, end, 'CheckMovementRows')
     reads = re.findall(r'\.Input\(([^)]+)\)', scope)
-    demand(len(reads) == 2, 'CheckMovementRows expected home and movement inputs')
+    demand(len(reads) == 3, 'CheckMovementRows expected home, outbound and movement inputs')
     for index in (0, legs - 1):
         for offset in (0, end - 1):
             args = {limit: end, row: offset, leg: index}
             quantity(reads[0], args, end + offset, 'CheckMovementRows home')
-            quantity(reads[1], args, index * end + offset, 'CheckMovementRows leg')
+            quantity(reads[1], args, offset, 'CheckMovementRows outbound')
+            quantity(reads[2], args, index * end + offset, 'CheckMovementRows leg')
 
 
 
@@ -789,8 +1025,6 @@ def inspect(root, capacity):
                if not name.endswith('.py')}
     readers[CS['RidgeConfig']] = ''.join(re.sub(r'//[^\n]*|/\*.*?\*/', '', sources[CS['RidgeConfig']], flags=re.S).split())
 
-    check_deck_readers(readers['Valley/Resources/Valley/RidgeWeather.hlsl'])
-
     def number(name, field):
         values = re.findall(r'(?:constint|,)' + field + r'=([0-9_]+)[,;]', readers['Core/' + name + '.cs'])
         demand(len(values) == 1, f'expected one integer {name}.{field}')
@@ -807,6 +1041,8 @@ def inspect(root, capacity):
            'paired storage and signed participant mask must cover admitted seats')
     values = projected_fields(source_code(sources[CS['RidgeCapacity']]), cap, seats, participants)
     check_admission(core, values)
+    deposit_readers(sources, values)
+    passage_readers(sources, readers, values)
     live_readers(sources, values)
     check_abi(readers)
     check_work(sources, values)

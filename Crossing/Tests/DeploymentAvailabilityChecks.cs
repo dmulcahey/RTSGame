@@ -1,27 +1,18 @@
 #nullable enable
 using System;
 using System.Linq;
+using System.Collections;
 
 namespace Crossing
 {
-    public sealed partial class RidgeDeployment
-    {
-        static partial void DeferOverlap(ref bool early)
-        {
-            if(RidgeHomestead.LateOverlap) early=false;
-        }
-    }
-
     public sealed partial class RidgeHomestead
     {
         [ThreadStatic] private static SearchSample? sample;
 
-        internal static bool LateOverlap => sample is { Late:true };
-
         internal sealed class SearchSample : IDisposable
         {
-            internal bool Direct,Late;
-            internal int Fields,OverlapTrials;
+            internal bool Direct;
+            internal int Fields;
             internal readonly System.Collections.Generic.List<(int Seat,int X,int Y,bool Accepted)> Trials=new();
             internal (int Grounds,int Fields,int Points) Work => (Grounds,Fields,Points);
             internal Hull Previous;
@@ -53,11 +44,6 @@ namespace Crossing
         static partial void TrialProbe(int seat,int x,int y,bool accepted) =>
             sample?.Trials.Add((seat,x,y,accepted));
 
-        static partial void OverlapProbe()
-        {
-            if(sample!=null) sample.OverlapTrials++;
-        }
-
         static partial void FieldProbe(RidgeMap land,RidgeMap field)
         {
             if(sample!=null && !ReferenceEquals(land,field)) sample.Fields++;
@@ -71,6 +57,9 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        internal int CrewBlocker(int id,int x,int y) =>
+            ConflictRows(Find(id)!,x,y,false,default,null)?.Id??0;
+
         // Deliberate invalid control. A normal private order cannot move
         // this far. Check joint rejection independently of that earlier gate.
         internal void StageCrowdedFounder(int id,int x,int y)
@@ -91,20 +80,18 @@ namespace Crossing
             var roster=deployment.Roster;
             var map=deployment.Map;
             var seats=Enumerable.Range(0,roster.Count).ToArray();
-            int largest=seats.GroupBy(i=>roster[i].Bank).Max(g=>g.Count());
-            int districts=Math.Max(RidgeMap.StartsPerBank,largest);
-            Require(map.SurveyBasins==districts &&
-                Enumerable.Range(0,RidgeMap.Banks).All(bank=>map.Slots(bank)==districts),
-                $"Expected {districts} public options on each bank, found {map.SurveyBasins}");
-            var nodes=seats.Select(i=>RidgeLayout.HomeNode(RidgeLayout.Candidate(roster[i].Bank,deployment[i].Basin))).ToArray();
+            Require(map.AutomaticDistricts && map.Capacity>=roster.Count &&
+                map.Homelands.ToArray().Distinct().Count()==map.Capacity,
+                $"Missing independent opportunities for {roster.Count} seats");
+            var nodes=seats.Select(i=>RidgeLayout.HomeNode(deployment[i].Pad)).ToArray();
             Require(nodes.Distinct().Count()==roster.Count && nodes.Select(id=>map.Site(id)).Select(s=>(s.X,s.Y))
                 .Distinct().Count()==roster.Count,$"Automatic founders share starting ore in {string.Join(",",nodes)}");
             foreach(int i in seats)
             {
                 int node=nodes[i];
                 var site=map.Site(node);
-                Require(deployment[i].Bank==roster[i].Bank && site.Seat==roster[i].Bank && site.Type==0 &&
-                    map.Deposit(deployment.Config,node,roster.Count)>0 && Enumerable.Range(0,RidgeLayout.SlotCount)
+                Require(map.AcceptsHome(deployment[i].Pad) && site.Type==0 &&
+                    Duel.InitialDeposit(map,deployment.Config,node,roster.Count)>0 && Enumerable.Range(0,RidgeLayout.SlotCount)
                         .Any(slot=>map.PickupAt(node,slot)==deployment.Home(i).Pickup),
                     $"Seat {i} lacks a working pickup at its starting deposit {node}");
             }
@@ -113,15 +100,9 @@ namespace Crossing
         // A crowded deployment once trapped six crew members despite valid
         // single-HQ rehearsals. Keep the occupied shared-district control
         // separate from the ordinary independent starts on this draw.
-        private static void OpeningTravelClearance()
+        private static void OpeningTravelClearance(RidgeDeployment deployment)
         {
-            const int count=RidgeCapacity.Participants;
-            var opening=RosterOpening(count*RidgeCapacity.MobilePerSeat(count,RidgeCapacity.Default),count,
-                computers:false,bankTeams:false);
-            var independent=opening.Deployment!;
-            CheckIndependentDistricts(independent);
-            var deployment=new RidgeDeployment(independent.Roster,
-                independent.Map.Survey.WithCapacity(RidgeMap.MaxStarts),independent.Config);
+            int count=deployment.Roster.Count;
             var game=new Duel(deployment);
             game.OpenAudience();
             var roster=deployment.Roster;
@@ -141,6 +122,52 @@ namespace Crossing
                 }
             }
 
+            // The nearest pickup can be clear to the infantry survey but
+            // too tight for a worker. Isolate one blocked edge in a copy and
+            // require the same neighbouring lane the live order can reach.
+            bool AlternateLane()
+            {
+                var rules=deployment.Config;
+                if(!rules.TrySet(RidgeConfig.IndexOf("startingWorkers"),1,out var solo) ||
+                    !solo.TrySet(RidgeConfig.IndexOf("startingGuards"),0,out var crewRules))
+                    throw new Exception("Missing single-worker opening rules");
+                // On the stock profile the generic and worker walls are
+                // equal. Rebuild the survey for a deliberately wider worker.
+                var role=field.Scale.For(Side.FarShore,Hull.Worker);
+                var wider=field.Scale.With(new RidgeScaleEdit(role.Key,width:2*RidgeLayout.Clearance));
+                int wall=wider.Wall(Hull.Worker);
+                Require(wall>RidgeLayout.Clearance,"No independent worker sweep in the staged profile");
+                var survey=field.Survey.WithScale(wider).ForDeployment();
+                foreach(int pad in survey.Homelands)
+                foreach(int edge in new[]{0,RidgeLayout.SlotCount-1})
+                {
+                    var home=RidgeHomestead.Opening(survey,0,pad,crewRules);
+                    if(!home.Allowed) continue;
+                    var occupied=survey.WithSites(new[]{home.Site},survey.Supports);
+                    int node=RidgeLayout.HomeNode(pad);
+                    var point=occupied.PickupAt(node,edge);
+                    int next=edge==0 ? 1 : edge-1;
+                    var second=occupied.PickupAt(node,next);
+                    int outward=Math.Sign(point.X-second.X);
+                    // Use the exact outer turn boundary. One millimetre
+                    // towards the row leaves a viable worker position.
+                    int x=point.X-outward,y=point.Y;
+                    var crew=((int X,int Y)[])home.Crew.Clone();
+                    crew[1]=(x,y);
+                    if(!RidgeHomestead.WorkingLane(occupied,home.Site,node,crewRules,crew,out var first,out _) ||
+                        first!=point) continue;
+                    int post=wider.Site(Hull.Tower).HalfX;
+                    var barrier=new RidgeSite(0,home.Site.Seat,Hull.Tower,point.X+outward*(post+wall),y,scale:wider);
+                    var cut=occupied.WithSites(new[]{home.Site,barrier},occupied.Supports);
+                    if(cut.Blocked(point.X,y) || RidgeConvoy.Fits(cut,Hull.Worker,point.X,y) ||
+                        !RidgeConvoy.Clear(cut,Hull.Worker,x,y,second.X,second.Y)) continue;
+                    if(RidgeHomestead.WorkingLane(cut,home.Site,node,crewRules,crew,out var choice,out _) &&
+                        choice==second) return true;
+                }
+                return false;
+            }
+            Require(AlternateLane(),"A blocked worker turn hid the neighbouring pickup");
+
             // Find a real pair of supported sites at the worker's clearance
             // boundary. A new survey can move either side of this witness.
             (int Seat,RidgeStart Blocked) Neighbor()
@@ -148,9 +175,9 @@ namespace Crossing
                 foreach(int first in seats)
                 {
                     var anchor=starts[first];
-                    int next=Array.FindLastIndex(starts,s=>s.Bank==anchor.Bank && s.Basin==anchor.Basin);
+                    int next=Array.FindLastIndex(starts,s=>s.Pad==anchor.Pad);
                     if(first==next) continue;
-                    int pad=RidgeLayout.Candidate(anchor.Bank,anchor.Basin);
+                    int pad=anchor.Pad;
                     var prior=deployment.Home(first).Site;
                     int gap=Math.Abs(prior.Muster(0).X-anchor.X)+prior.HalfX+map.Scale.Wall(Hull.Worker);
                     foreach(int sign in new[]{1,-1})
@@ -159,14 +186,14 @@ namespace Crossing
                     {
                         int x=anchor.X+sign*gap,y=anchor.Y+side*dy;
                         var alone=RidgeHomestead.Survey(map,next,pad,deployment.Config,x,y,0,
-                            RidgeHomestead.InitialHQ(next,false),anchor.Bank);
+                            RidgeHomestead.InitialHQ(next,false));
                         if(!alone.Allowed || prior.Overlaps(alone.Site)) continue;
                         var pair=map.WithSites(new[]{prior,alone.Site},map.Supports);
                         if(Enumerable.Range(0,alone.Crew.Length).Any(i=>
                             RidgeHomestead.Included(deployment.Config,i) && RidgeHomestead.Role(i)==Hull.Worker &&
                             !Duel.IndustryOverlap(prior,roster[next].Faction,Hull.Worker,alone.Crew[i].X,alone.Crew[i].Y,0) &&
                             !RidgeConvoy.Fits(pair,Hull.Worker,alone.Crew[i].X,alone.Crew[i].Y)))
-                            return (next,new RidgeStart(anchor.Bank,anchor.Basin,x,y));
+                            return (next,new RidgeStart(anchor.Pad,x,y));
                     }
                 }
                 throw new Exception("Lost the clear-body, blocked-movement witness");
@@ -180,12 +207,12 @@ namespace Crossing
 
             CommitRoster(game);
             Require(game.GuardRoundsForCheck()==0 && seats.All(i=>!game.View(i).Events.Any(e=>e.Tick==game.Tick)),
-                "Automatic eight-seat starts exchanged fire before the first player order.");
+                "Constrained starts exchanged fire before the first player order.");
             int accepted=0;
             foreach(int seat in seats)
             {
                 var home=deployment[seat];
-                int node=RidgeLayout.HomeNode(RidgeLayout.Candidate(home.Bank,home.Basin));
+                int node=RidgeLayout.HomeNode(home.Pad);
                 foreach(var worker in game.View(seat).Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker))
                 {
                     Require(game.Apply(seat,new Directive(Maneuver.Gather,worker.Id,node,flags:OrderFlags.Direct)),
@@ -194,6 +221,49 @@ namespace Crossing
                 }
             }
             Require(accepted==count*deployment.Config.StartingWorkers,"Missing initial workers");
+        }
+
+        // A Watch opening rejected a staged body inside a worker's
+        // sweep. The actual deployment order must use that same boundary
+        // without reading a rival's private position in its preview.
+        private static void CrewStandClearance()
+        {
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,RidgeConfig.Standard,
+                survey:RidgeMap.Generate(47));
+            game.OpenAudience();
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var own=game.View(seat);
+                var scale=own.Layout.Scale;
+                int gap=scale.Gap(Hull.Patrol,Hull.Worker);
+                foreach(var guard in own.Units.Where(c=>c.Kind==Hull.Patrol))
+                foreach(var worker in own.Units.Where(c=>c.Kind==Hull.Worker))
+                foreach(var (dx,dy) in new[]{(1,0),(-1,0),(0,1),(0,-1)})
+                {
+                    int x=worker.X+dx*gap,y=worker.Y+dy*gap;
+                    int nearX=x-dx,nearY=y-dy;
+                    if(game.CrewBlocker(guard.Id,x,y)!=0 ||
+                        game.CrewBlocker(guard.Id,nearX,nearY)!=worker.Id ||
+                        !RidgeConvoy.Fits(own.Layout,Hull.Patrol,nearX,nearY) ||
+                        !RidgeHomestead.CanPlaceCrew(own,guard.Id,x,y)) continue;
+                    Directive Stand(int a,int b)=>new Directive(Maneuver.FoundHome,guard.Id,a,b,flags:OrderFlags.Exact);
+                    var prior=SeatPacket(own);
+                    bool offered=RidgeHomestead.CanPlaceCrew(own,guard.Id,nearX,nearY);
+                    bool accepted=game.Apply(seat,Stand(nearX,nearY));
+                    int blocker=game.CrewBlocker(guard.Id,nearX,nearY);
+                    Console.WriteLine($"crew {own.Layout.Code} seat={seat} Patrol={guard.Id} Worker={worker.Id} "+
+                        $"at=({nearX},{nearY}) gap={gap} distance={gap-1} blockedBy={blocker} preview={offered} applied={accepted}");
+                    Require(!offered && !accepted && blocker==worker.Id &&
+                        prior.SequenceEqual(SeatPacket(game.View(seat))),
+                        "A blocked crew destination was offered, committed or changed the private opening");
+                    Require(game.Apply(seat,Stand(x,y)) && game.CrewBlocker(guard.Id,x,y)==0 &&
+                        game.View(seat).Units.Any(c=>c.Id==guard.Id && c.X==x && c.Y==y) &&
+                        game.Apply(seat,Ready) && game.Apply(1-seat,Ready) && game.BothReady,
+                        "An exactly clear crew position could not deploy");
+                    return;
+                }
+            }
+            throw new InvalidOperationException("Missing a physically open Patrol / Worker clearance boundary");
         }
 
         // The opponent's unseen HQ cannot influence the private rehearsal.
@@ -267,14 +337,9 @@ namespace Crossing
         // invalid change is the relationship, never a fabricated collision.
         private static void OpeningFireSeparation()
         {
-            var map=RidgeMap.Reference;
+            var map=RidgeMap.Reference.WithCapacity(3).WithPrivateDeposits();
             var rules=MatchFixtures.Rules(3);
             var people=MatchFixtures.People(3);
-            for(int i=0;i<people.Length;++i)
-            {
-                var p=people[i];
-                people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,i<2 ? 0 : 1);
-            }
             foreach(int count in new[]{2,3})
             {
                 var host=new RidgeDeployment(new RidgeRoster(people[..count]),map,rules);
@@ -284,31 +349,45 @@ namespace Crossing
                 Require(exact.Select((p,i)=>p.Equals(restored[i])).All(s=>s),"A valid restore relocated an HQ");
             }
 
-            var allied=(RidgeParticipant[])people.Clone();
+            var allied=MatchFixtures.People(3,teamSize:2);
             var neutral=(RidgeParticipant[])people.Clone();
             for(int i=0;i<2;i++)
             {
                 var p=people[i];
-                allied[i]=new RidgeParticipant(i,0,p.Faction,p.Controller,p.Bank);
-                neutral[i]=new RidgeParticipant(i,i,p.Faction,p.Controller,p.Bank,neutral:1<<(1-i));
+                neutral[i]=new RidgeParticipant(i,i,p.Faction,p.Controller,neutral:1<<(1-i));
             }
             var friends=new RidgeRoster(allied);
             var close=new RidgeDeployment(friends,map,rules);
             var sites=Enumerable.Range(0,3).Select(i=>close[i]).ToArray();
             var anchor=sites[0];
-            int pad=RidgeLayout.Candidate(anchor.Bank,anchor.Basin);
+            int pad=anchor.Pad;
             bool Witness(RidgeHomestead home)
             {
                 long dx=(long)home.Site.X-anchor.X,dy=(long)home.Site.Y-anchor.Y;
                 long diameter=2*rules.Sight(Hull.Base);
                 if(dx*dx+dy*dy>diameter*diameter) return false;
-                sites[1]=new RidgeStart(anchor.Bank,anchor.Basin,home.Site.X,home.Site.Y,home.Site.Heading);
+                sites[1]=new RidgeStart(anchor.Pad,home.Site.X,home.Site.Y,home.Site.Heading);
                 try { _=RidgeDeployment.Restore(friends,map,rules,sites); }
                 catch(ArgumentException) { return false; }
                 return true;
             }
-            Require(RidgeHomestead.TryAssign(close.Map,1,pad,rules,Witness,close.Home(0).Site.Overlaps)!=null,
-                "Missing two legal nearby allied sites");
+            bool Nearby()
+            {
+                // Probe supported physical sites independently of the
+                // recommendation order. An exact restore is authoritative.
+                int step=RidgeLayout.Clearance;
+                for(int ring=step;ring<=2*rules.Sight(Hull.Base);ring+=step)
+                for(int t=0;t<ring;t+=step)
+                foreach(var (dx,dy) in new[]{(t,ring-t),(ring-t,-t),(-t,t-ring),(t-ring,t)})
+                {
+                    int x=anchor.X+dx,y=anchor.Y+dy;
+                    if(close.Home(0).Site.Overlaps(new RidgeSite(0,1,Hull.Base,x,y,scale:map.Scale))) continue;
+                    var candidate=RidgeHomestead.Survey(close.Map,1,pad,rules,x,y,0,RidgeHomestead.InitialHQ(1,false));
+                    if(candidate.Allowed && Witness(candidate)) return true;
+                }
+                return false;
+            }
+            Require(Nearby(),"Missing two legal nearby allied sites");
             CheckHostileStarts(RidgeDeployment.Restore(new RidgeRoster(neutral),map,rules,sites));
             CheckHostileStarts(RidgeDeployment.Restore(friends,map,rules,sites));
             foreach(int count in new[]{2,3})
@@ -321,6 +400,13 @@ namespace Crossing
 
             // A rotated HQ presents a different face. Keep the actual edge
             // inclusive at configured range, and preserve the next millimetre.
+            int sight=RidgeConfig.IndexOf("sightPercent");
+            Require(rules.TrySet(sight,RidgeConfig.Setting(sight).Max,out var longer),
+                "Cannot exercise configured sight");
+            int edgeMm=2*Math.Max(Math.Max(rules.Sight(Hull.Base),RidgeHomestead.Radius),map.Scale.Sweep(Hull.Base))+1;
+            Require(RidgeDeployment.Separated(map,rules,0,0,edgeMm,0) &&
+                !RidgeDeployment.Separated(map,longer,0,0,edgeMm,0),
+                "A standard-only separation was accepted at the current sight radius");
             int distance=rules.Range(Hull.Base);
             foreach(int heading in new[]{0,900})
             {
@@ -335,100 +421,123 @@ namespace Crossing
             }
         }
 
+        // Exercise the production reservation walk independently of terrain.
+        // A different survey must never turn this adversarial case vacuous.
+        private static void OpeningReservations()
+        {
+            var selected=new int[2];
+            var wide=new BitArray(new[]{true,true});
+            var confined=new BitArray(new[]{true,false});
+            bool Distinct(int a,int x,int b,int y)=>x!=y;
+            (int,long,int) PreferFirst(int seat,int k)=>(0,0L,k);
+            const int all=2*2*2; // two founders and every ordered pair
+            int first=-1;
+            var valid=RidgeDeployment.Reserve(new[]{wide,confined},selected,all,
+                (a,x,b,y)=>{ if(first<0) first=a; return Distinct(a,x,b,y); },()=>true,PreferFirst);
+            Require(valid==RidgeDeployment.SearchResult.Found && first==1 &&
+                selected.SequenceEqual(new[]{1,0}) && wide[0] && wide[1] && confined[0],
+                "A flexible founder took the only legal site of another");
+            int commits=0;
+            var retried=RidgeDeployment.Reserve(new[]{wide,wide},selected,all,Distinct,
+                ()=>{ commits++;return selected[0]==1; },PreferFirst);
+            Require(retried==RidgeDeployment.SearchResult.Found && commits==2 &&
+                selected.SequenceEqual(new[]{1,0}),"A blocked joint haul retained an earlier reservation");
+            var impossible=RidgeDeployment.Reserve(new[]{confined,confined},selected,all,Distinct,
+                ()=>throw new Exception("A dead branch escaped the forward check"),PreferFirst);
+            Require(impossible==RidgeDeployment.SearchResult.Impossible && selected.All(k=>k<0),
+                "A proven conflict leaked a reservation or was reported as search exhaustion");
+            var limited=RidgeDeployment.Reserve(new[]{wide,wide},selected,1,Distinct,()=>true,PreferFirst);
+            Require(limited==RidgeDeployment.SearchResult.Exhausted && selected.All(k=>k<0),
+                "An incomplete search was called impossible or silently assigned a site");
+            foreach(var reason in new[]{impossible,limited})
+            {
+                var unavailable=new RidgeDeployment.Unavailable(reason);
+                Require(RidgeMap.IsUnavailable(unavailable) && unavailable.Result==reason,
+                    "The host lost the reason an opening was unavailable");
+            }
+            Console.WriteLine("PASS constrained first, alternate after blocked haul, impossible and unproved distinguished");
+        }
+
         internal static void DeploymentAvailability()
         {
+            OpeningReservations();
             OpeningFireSeparation();
-            OpeningTravelClearance();
+            CrewStandClearance();
             CrewCommitClearance();
-            // Exercise current authored capacity against recorded choices,
-            // independent of which districts this survey can pack tightly.
-            int[] banks={0,1,1,0,0,1,0,1};
-            int count=banks.Length, last=count-1, bank=banks[last];
+            // Force sharing only on an explicitly constrained survey.
+            const int count=RidgeCapacity.Participants,last=count-1;
             var people=MatchFixtures.People(count);
-            for(int i=0;i<count;i++)
-            {
-                var p=people[i];
-                people[i]=new RidgeParticipant(i,p.Team,p.Faction,p.Controller,banks[i]);
-            }
             var roster=new RidgeRoster(people);
             var rules=MatchFixtures.Rules(count);
             var land=RidgeMap.Reference;
             var scale=land.Scale;
+            var pair=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+            bool bad=false;
+            try { _=RidgeDeployment.CreatePair(pair,land,RidgeConfig.Standard,land.PairedDrawCount); }
+            catch(ArgumentException e) when(!RidgeMap.IsUnavailable(e)) { bad=true; }
+            Require(bad,"Invalid draw was searched, remapped or called an unavailable landscape");
             RidgeMap Authored(int capacity)
             {
                 var board=land.WithCapacity(capacity);
                 Require(RidgeMap.TryBlueprint(board.Blueprint(),out var loaded) && board.SameSurvey(loaded),
-                    $"Rejected authored survey with {capacity} basins");
-                return loaded.WithScale(scale);
+                    $"Rejected authored survey with {capacity} homelands");
+                return loaded.WithScale(scale).WithPrivateDeposits();
             }
-            var full=Authored(RidgeMap.MaxStarts);
+            var full=Authored(count-1);
             var reduced=Authored(full.Capacity-1);
             Require(reduced.WithCapacity(full.Capacity).SameSurvey(full) &&
-                reduced.Slots(bank)==full.Slots(bank)-1 && RidgeCapacity.Admits(count,rules,scale.Profile),
+                reduced.Capacity==full.Capacity-1 && RidgeCapacity.Admits(count,rules,scale.Profile),
                 "Survey or roster capacity changed unexpectedly");
-
-            // One bank is busier than the other. Round up from its actual
-            // headcount, never the average or the size of the first bank.
-            // The same paired draw with a deliberate limit must retain it
-            // across blueprint loading, deployment and exact restoration.
-            var uneven=(RidgeParticipant[])people.Clone();
-            var first=uneven[0];
-            uneven[0]=new RidgeParticipant(first.Id,first.Team,first.Faction,first.Controller,bank);
-            var asymmetric=new RidgeRoster(uneven);
-            var automatic=new RidgeDeployment(asymmetric,land,rules);
+            var automatic=new RidgeDeployment(roster,land,rules);
             CheckIndependentDistricts(automatic);
             CheckHostileStarts(automatic);
-            Require(land.ForRoster(asymmetric).SameSurvey(automatic.Map) &&
-                full.ForRoster(asymmetric).SameSurvey(full) && !automatic.Map.SameSurvey(full) &&
-                land.SurveyBasins==RidgeMap.StartsPerBank,
+            Require(land.ForRoster(roster).SameSurvey(automatic.Map) &&
+                full.ForRoster(roster).SameSurvey(full) && !automatic.Map.SameSurvey(full),
                 "Automatic and explicitly limited surveys lost their distinction");
 
-            RidgeDeployment Search(bool direct,bool late,out RidgeHomestead.SearchSample trace)
+            RidgeDeployment Search(bool direct,out RidgeHomestead.SearchSample trace)
             {
-                using var sample=new RidgeHomestead.SearchSample { Direct=direct,Late=late };
+                using var sample=new RidgeHomestead.SearchSample { Direct=direct };
                 trace=sample;
                 return new RidgeDeployment(roster,full,rules);
             }
-            // Reset the ground and berth scans separately from deferring HQ
-            // overlap, so a saving in one cannot hide a loss in the other.
-            var reference=Search(true,true,out var original)!;
-            var deferred=Search(false,true,out var priorWork)!;
-            var admitted=Search(false,false,out var cold)!;
-            var repeated=Search(false,false,out var warm)!;
+            // Recompute the same private geometry and compare all accepted
+            // and refused proposals. The solver must not mutate the survey.
+            var reference=Search(true,out var original);
+            var admitted=Search(false,out var cold);
+            var repeated=Search(false,out var warm);
             Require(Enumerable.Range(0,count).All(i=>cold.Trials.Any(t=>t.Seat==i && t.Accepted &&
                     t.X==admitted[i].X && t.Y==admitted[i].Y)) && cold.Trials.Any(t=>!t.Accepted),
                 "Missing an assigned HQ proposal or the rejected candidate control");
-            Require(original.Trials.SequenceEqual(priorWork.Trials) && priorWork.Trials.SequenceEqual(cold.Trials) &&
-                cold.Trials.SequenceEqual(warm.Trials),"Deployment proposal or rejection order changed");
-            Require(cold.OverlapTrials==priorWork.Fields && warm.OverlapTrials==priorWork.Fields,
-                $"Checked prior HQs for {cold.OverlapTrials} and {warm.OverlapTrials} proposals on {priorWork.Fields} viable lots");
-            Require(cold.Work==warm.Work && cold.Grounds>=count && cold.Grounds==priorWork.Grounds &&
-                priorWork.Grounds<original.Grounds && priorWork.Fields==original.Fields &&
-                cold.Fields>=count && cold.Fields<priorWork.Fields && cold.Points>0 &&
-                cold.Points<priorWork.Points && priorWork.Points<original.Points,
-                $"Deployment work {original.Work} -> {priorWork.Work} -> {cold.Work} -> {warm.Work}");
+            Require(original.Trials.SequenceEqual(cold.Trials) && cold.Trials.SequenceEqual(warm.Trials),
+                "Deployment proposal or rejection order changed");
+            Require(cold.Work==warm.Work && cold.Grounds>0 && cold.Grounds<original.Grounds &&
+                cold.Fields==original.Fields && cold.Fields>=count && cold.Points>0 && cold.Points<original.Points,
+                $"Deployment work {original.Work} -> {cold.Work} -> {warm.Work}");
             for(int i=0;i<count;i++)
             {
                 var expected=reference.Home(i);
-                foreach(var trial in new[]{deferred,admitted,repeated})
+                foreach(var trial in new[]{admitted,repeated})
                 {
                     var home=trial.Home(i);
-                    Require(trial[i].Equals(reference[i]) && home.Pickup==expected.Pickup &&
+                    Require(trial[i].Equals(reference[i]) && home.Hauler==expected.Hauler &&
+                        home.Haul==expected.Haul && home.Pickup==expected.Pickup &&
                         home.Receiver==expected.Receiver && home.Crew.SequenceEqual(expected.Crew),
                         $"Deployment order changed for {i}");
                 }
             }
-            Console.WriteLine($"Deployment ground builds, fields and crew probes {original.Work} -> {priorWork.Work} -> {cold.Work} -> {warm.Work}");
+            Console.WriteLine($"Deployment ground builds, fields and crew probes {original.Work} -> {cold.Work} -> {warm.Work}");
+            OpeningTravelClearance(admitted);
             var starts=Enumerable.Range(0,count).Select(i=>admitted[i]).ToArray();
             var site=starts[last];
             // A valid prefix does not entitle the last founder to a site
             // which works in isolation but is already occupied. Likewise a
             // withdrawn district cannot silently reassign a recorded HQ.
             var prefix=RidgeDeployment.Restore(new RidgeRoster(people[..last]),full,rules,starts[..last]);
-            int prior=Array.FindIndex(starts,s=>s.Bank==bank);
+            const int prior=0;
             var before=prefix[prior];
-            var alone=RidgeHomestead.Survey(prefix.Map,last,RidgeLayout.Candidate(bank,before.Basin),rules,
-                before.X,before.Y,before.Heading,RidgeHomestead.InitialHQ(last,false),bank);
+            var alone=RidgeHomestead.Survey(prefix.Map,last,before.Pad,rules,
+                before.X,before.Y,before.Heading,RidgeHomestead.InitialHQ(last,false));
             Require(alone.Allowed && alone.Site.Overlaps(prefix.Home(prior).Site),
                 "Missing individually viable occupied site");
             void Reject(RidgeMap survey,int i,RidgeStart invalid,string reason)
@@ -440,27 +549,27 @@ namespace Crossing
                 throw new Exception($"Admitted a recorded deployment with invalid {reason}");
             }
             Reject(full,last,before,"footprints overlap");
-            int lost=Array.FindIndex(starts,s=>s.Bank==bank && s.Basin>=reduced.Slots(bank));
-            Require(lost>=0,"Missing a recorded choice in the withdrawn district");
-            Reject(reduced,lost,starts[lost],"district");
-            Reject(full,last,new RidgeStart(bank,site.Basin,RidgeLayout.OriginX+full.Margin,site.Y),"district");
+            int lost=full.Homelands.ToArray().First(pad=>!reduced.AcceptsHome(pad));
+            var withdrawn=full.Pad(lost);
+            Reject(reduced,0,new RidgeStart(lost,withdrawn.X,withdrawn.Y),"district");
+            Reject(full,last,new RidgeStart(site.Pad,RidgeLayout.OriginX+full.Margin,site.Y),"district");
 
             // Find an actual supported centre where only the rotated body
             // leaves its foundation. A moved district can move this witness.
             RidgeStart UnsupportedRotation()
             {
                 var ground=admitted.Map.WithSites(Array.Empty<RidgeSite>(),admitted.Map.Supports);
-                foreach(var origin in starts.Where(s=>s.Bank==bank))
+                foreach(var origin in starts)
                 for(int distance=0;distance<=RidgeHomestead.Radius;distance+=RidgeLayout.Clearance)
                 foreach(var (dx,dy) in new[]{(distance,0),(-distance,0),(0,distance),(0,-distance)})
                 {
                     int x=origin.X+dx,y=origin.Y+dy;
                     RidgeSite Footprint(int heading)=>new RidgeSite(RidgeHomestead.InitialHQ(last,false),last,
-                        Hull.Base,x,y,heading,scale,bank:bank);
-                    if(!ground.InHomeland(bank,RidgeLayout.Candidate(bank,origin.Basin),x,y) ||
+                        Hull.Base,x,y,heading,scale);
+                    if(!ground.InHomeland(origin.Pad,x,y) ||
                         !ground.Fits(Footprint(0))) continue;
                     foreach(int heading in new[]{450,900,1350})
-                        if(!ground.Fits(Footprint(heading))) return new RidgeStart(bank,origin.Basin,x,y,heading);
+                        if(!ground.Fits(Footprint(heading))) return new RidgeStart(origin.Pad,x,y,heading);
                 }
                 throw new Exception("No supported HQ lost support when rotated.");
             }
@@ -496,7 +605,7 @@ namespace Crossing
             {
                 foreach(int heading in new[]{31,3599,1800})
                 {
-                    starts[last]=new RidgeStart(bank,site.Basin,site.X,site.Y,heading);
+                    starts[last]=new RidgeStart(site.Pad,site.X,site.Y,heading);
                     try { return RidgeDeployment.Restore(roster,full,rules,starts); }
                     catch(ArgumentException) { }
                 }
@@ -504,7 +613,7 @@ namespace Crossing
             }
             // Only this deliberately limited host must share an ore body.
             // Compare the private crews here, outside every player's view.
-            Require(admitted.Map.SameSurvey(full) && admitted.Map.SurveyBasins==RidgeMap.StartsPerBank,
+            Require(admitted.Map.SameSurvey(full) && !admitted.Map.AutomaticDistricts && admitted.Map.Capacity==count-1,
                 "A deliberate shared-district limit expanded during assignment");
             var rehearsal=new Duel(admitted);
             int rivals=0;
@@ -513,8 +622,7 @@ namespace Crossing
                 var owner=rehearsal.View(i);
                 for(int j=0;j<count;j++)
                 {
-                    if(!owner.Hostile(j) || admitted[i].Bank!=admitted[j].Bank ||
-                        admitted[i].Basin!=admitted[j].Basin) continue;
+                    if(!owner.Hostile(j) || admitted[i].Pad!=admitted[j].Pad) continue;
                     var pickup=admitted.Home(j).Pickup;
                     int speed=rules.Speed(Hull.Worker,roster[j].Faction);
                     foreach(var weapon in owner.Units.Where(c=>c.Seat==i && c.Damage>0))
@@ -530,14 +638,14 @@ namespace Crossing
             var host=Rotated();
             var facing=host.Home(last);
             var rotated=host.Map.WithSites(Enumerable.Range(0,count).Select(i=>host.Home(i).Site).ToArray(),host.Map.Supports);
-            int deposit=RidgeLayout.HomeNode(RidgeLayout.Candidate(bank,site.Basin));
+            int deposit=RidgeLayout.HomeNode(site.Pad);
             Require(facing.Site.Heading==starts[last].Heading && OpeningFaces(facing,rotated,deposit) &&
                 !facing.Crew.SequenceEqual(admitted.Home(last).Crew),"Reused an unrotated HQ approach");
 
             // Deliberately obstruct the pickup lanes on a private copy.
             // An unoccupied rehearsal must not survive a blocked loading face.
             var seam=rotated.Site(deposit);
-            var plug=new RidgeSite(0,last,Hull.Base,seam.X,seam.Y,scale:scale,bank:bank);
+            var plug=new RidgeSite(0,last,Hull.Base,seam.X,seam.Y,scale:scale);
             var blocked=rotated.WithSites(rotated.Structures.Append(plug).ToArray(),rotated.Supports);
             Require(Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>blocked.PickupAt(deposit,i))
                     .All(p=>!RidgeConvoy.Fits(blocked,Hull.Worker,p.X,p.Y)) &&
@@ -551,7 +659,8 @@ namespace Crossing
             CommitRoster(run);
             var opening=run.View(last);
             Require(opening.HomeWorks.Phase==SitePhase.None,"A paired campus leaked into the roster");
-            var hand=opening.Units.First(c=>c.Seat==last && c.Kind==Hull.Worker);
+            var hand=opening.Units.Single(c=>c.Seat==last && c.Kind==Hull.Worker &&
+                (c.X,c.Y)==facing.Crew[facing.Hauler]);
             Require(run.Apply(last,new Directive(Maneuver.Gather,hand.Id,deposit)),"Rotated opening refused freight");
             int Journey()
             {
@@ -575,8 +684,8 @@ namespace Crossing
                 game.CheckViewerRows(view);
                 var hq=RidgeHomestead.FoundingHQ(view,i) ?? throw new Exception($"Missing HQ for {i}");
                 var home=RidgeHomestead.Survey(view,hq.X,hq.Y,hq.Heading);
-                int node=RidgeLayout.HomeNode(RidgeLayout.Candidate(banks[i],admitted[i].Basin));
-                Require(RidgeLayout.HomeNode(view.HomePad)==node && view.Remaining[node]==admitted.Map.Deposit(rules,node,view.SeatCount) &&
+                int node=RidgeLayout.HomeNode(admitted[i].Pad);
+                Require(RidgeLayout.HomeNode(view.HomePad)==node && view.Remaining[node]==Duel.InitialDeposit(admitted.Map,rules,node,view.SeatCount) &&
                     view.Stock==rules.StartAlloy && view.Rare==rules.StartRare &&
                     OpeningFaces(home,view.Layout,node),$"Wrong starting resources for {i}");
                 Require(home.Allowed && home.Site.SameOccupancy(admitted.Home(i).Site) &&

@@ -475,10 +475,10 @@ namespace Crossing.Editor
             FootprintStrokes();
             SiteCondition();
             var roster=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,neutral:1<<3),
-                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
-                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,0),
-                new RidgeParticipant(3,2,Side.FarShore,RidgeController.Human,1,neutral:1<<0));
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,neutral:1<<3),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human),
+                new RidgeParticipant(3,2,Side.FarShore,RidgeController.Human,neutral:1<<0));
             var report=DuelView.EditorAudience(roster,0,Array.Empty<Contact>());
             var own=DuelDesk.ContactMarker(report,0);
             var ally=DuelDesk.ContactMarker(report,1);
@@ -535,9 +535,9 @@ namespace Crossing.Editor
         private static void MobileRecipients()
         {
             var roster=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
-                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
-                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human));
             Contact Actor(int id,int seat,Hull kind,int health=30) =>
                 new Contact { Id=id, Seat=seat, Kind=kind, Health=health, Sighting=1 };
             DuelView Report(params Contact[] rows) =>
@@ -968,9 +968,9 @@ namespace Crossing.Editor
         private static void DigitalContactControls()
         {
             var roster=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
-                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
-                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human));
             Contact Actor(int id,int seat,long sighting=1) =>
                 new Contact { Id=id, Seat=seat, Kind=Hull.Worker, Health=30, Sighting=sighting };
             DuelView Report(params Contact[] actors) =>
@@ -1224,9 +1224,9 @@ namespace Crossing.Editor
             // Synthetic selection and delayed activation controls. A visible
             // ally appears first but cannot supply owner-only actions.
             var roster=new RidgeRoster(
-                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,0,sight:2,control:2),
-                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human,1),
-                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human,1));
+                new RidgeParticipant(0,0,Side.Custodians,RidgeController.Human,sight:2,control:2),
+                new RidgeParticipant(1,0,Side.FarShore,RidgeController.Human),
+                new RidgeParticipant(2,1,Side.Custodians,RidgeController.Human));
             var mine=Dot(3,0);
             var ally=Dot(4,1);
             var report=new DuelView { Map=Arena.Ridge,Tick=1,Units=new[] { ally,mine,Dot(5,2) } }.WithRoster(roster);
@@ -1286,6 +1286,28 @@ namespace Crossing.Editor
 #endif
         public static void VerifyManaged()
         {
+            // Numeric feature and passage IDs overlap. Retiring a hidden
+            // high-slot crossing must not remove a low slot or a relay.
+            var decks=default(PassageSet);
+            int last=RidgeMap.MaxPassages-1;
+            foreach(int id in new[]{32,64,128,RidgeFeature.WoodLimit,last}) decks=decks.With(id);
+            Check(RidgeEffects.LostSite((uint)last,0,0,decks) &&
+                RidgeEffects.LostSite(32,0,0,decks) && RidgeEffects.LostSite(64,0,0,decks) &&
+                RidgeEffects.LostSite(128,0,0,decks) && RidgeEffects.LostSite(RidgeFeature.WoodLimit,0,0,decks) &&
+                !RidgeEffects.LostSite(0,0,0,decks) && !RidgeEffects.LostSite((uint)(last%32),0,0,decks) &&
+                !RidgeEffects.LostSite((uint)last,0,0,decks.Without(last)) &&
+                !RidgeEffects.LostSite(RidgeMap.MaxPassages,0,0,decks) &&
+                RidgeEffects.LostSite(RidgeFeature.WoodLimit,0,1,default),
+                "Spray culling mixed bridge slots or treated a deck as a signal.");
+            Reject<ArgumentOutOfRangeException>(()=>new DeckShelter(RidgeMap.MaxPassages+1));
+            Reject<ArgumentOutOfRangeException>(()=>new RidgeEffects.CrestSheet(RidgeMap.MaxPassages+1));
+            using(var dry=new DeckShelter(0))
+            using(var quiet=new RidgeEffects.CrestSheet(0))
+            {
+                Check(dry.Capacity==0 && quiet.rows.Length==0,"Dry terrain reserved bridge rows.");
+                Reject<InvalidOperationException>(()=>dry.Add(Vector3.zero,Vector3.right,1));
+                Reject<ArgumentOutOfRangeException>(()=>quiet.Publish(1));
+            }
             // Exercise the production factory. A Light keeps its authored bias
             // even when URP ignores it, so checking the two floats alone misses this.
             static bool LocalBias(Light key) =>
@@ -1864,7 +1886,7 @@ namespace Crossing.Editor
             {
                 cover.Begin();
                 // Make the last legal row the only one near this receiver.
-                for(int j=stub ? 2 : 1;j<DeckShelter.Capacity;j++)
+                for(int j=stub ? 2 : 1;j<cover.Capacity;j++)
                     cover.Add(Vector3.forward*(4*ValleyCollapse.HalfSteel+j),Vector3.right,1);
                 Vector3 stubCentre=new Vector3(-6,0,0);
                 Vector3 stubAxis=Vector3.right*4;
@@ -1934,13 +1956,52 @@ namespace Crossing.Editor
             }
         }
 
+        // Exercise the same point-loaded texture used by the water pass.
+        // A shrinking survey and the first row beyond the grant must
+        // neither preserve an old viewer's pulse nor alias another slot.
+        private static void ReportedCrests()
+        {
+            int key=RidgeEffects.WaterHits;
+            int age=Shader.PropertyToID("_RidgeWaterLifetime");
+            var saved=Shader.GetGlobalTexture(key);
+            float count=Shader.GetGlobalFloat(RidgeEffects.WaterCount),lifetime=Shader.GetGlobalFloat(age);
+            try
+            {
+                foreach(int slots in new[]{RidgeMap.MaxPassages,1})
+                {
+                    using var waves=new RidgeEffects.CrestSheet(slots);
+                    int limit=2*slots;
+                    Check(waves.rows.Length==limit,"Two distinct wet rails per span were not retained.");
+                    waves.rows[limit-1]=new Vector4(-17,23,.5f,1);
+                    waves.Publish(limit);
+                    var field=(Texture2D)Shader.GetGlobalTexture(key);
+                    Check(field.width==1 && field.height==limit &&
+                        ((Vector4)field.GetPixel(0,limit-1)).Equals(waves.rows[limit-1]) &&
+                        Shader.GetGlobalFloat(RidgeEffects.WaterCount)==limit,"Last wet rail not exposed.");
+                    Reject<ArgumentOutOfRangeException>(()=>waves.Publish(limit+1));
+                    waves.Publish(1);
+                    Check(field.GetPixel(0,limit-1)==Color.clear &&
+                        Shader.GetGlobalFloat(RidgeEffects.WaterCount)==1,"Lost crossing kept a water pulse.");
+                    waves.Publish(0);
+                    Check(Shader.GetGlobalTexture(key)==null && Shader.GetGlobalFloat(RidgeEffects.WaterCount)==0,
+                        "Water pulse survived loss of sight.");
+                }
+            }
+            finally
+            {
+                Shader.SetGlobalTexture(key,saved);
+                Shader.SetGlobalFloat(RidgeEffects.WaterCount,count);
+                Shader.SetGlobalFloat(age,lifetime);
+            }
+        }
+
         // Every seat can report every panel separately. Check the actual
         // point-loaded bytes at both ends and after losing the last grant.
         private static void ReportedShelter()
         {
             var saved=Shader.GetGlobalTexture(DeckShelter.RowsId);
             var bounds=Shader.GetGlobalVector(DeckShelter.BoundsId);
-            var cover=new DeckShelter();
+            var cover=new DeckShelter(RidgeMap.MaxPassages);
             var root=new GameObject("Reported shelter test");
             try
             {
@@ -2023,6 +2084,7 @@ namespace Crossing.Editor
             VerifyManaged();
             ArcadeSkyBake.Verify();
             ReportedShelter();
+            ReportedCrests();
             River(false);
         }
 

@@ -92,11 +92,18 @@ namespace Crossing
             Order(d,seat,Maneuver.Recover,worker,wreck.Id);
             Until(d,1000,()=>Builder().Scrap!=0,"Wreck never reached the strip crew");
             var salvager=Builder();
-            Require(salvager.Scrap==scrap && AtFace(post,(salvager.TargetX,salvager.TargetY)) &&
+            // The wreck and ore have different approaches. Pin the actual
+            // unloading face at dispatch. Only the rebuilt depot or its
+            // still-operating reserve can satisfy this local recovery.
+            int receiver=d.HarvestSample(worker).Receiver;
+            var siteForScrap=V().Units.Single(c=>c.Id==receiver && (c.Id==lab || c.Id==post.Id) &&
+                c.Seat==seat && c.Kind==Hull.Depot && c.Health>0 && c.BuildTicks==0);
+            var destination=(salvager.TargetX,salvager.TargetY);
+            Require(salvager.Scrap==scrap && AtFace(siteForScrap,destination) &&
                 V().Stock==before.Stock && V().Wrecks.All(w=>w.Id!=attacker),"Premature credit or wrong receiver");
             Until(d,500,()=>V().Salvaged>before.Salvaged,"Scrap never reached the outpost");
             var paid=ShelterPacket(d,seat);
-            Require(AtFace(post,(Builder().X,Builder().Y)) && Builder().Scrap==0 &&
+            Require(At(Builder(),destination) && Builder().Scrap==0 &&
                 paid.Stock==before.Stock+scrap && paid.Salvaged==before.Salvaged+scrap &&
                 paid.AlloyFraction==before.AlloyFraction && paid.Delivered==before.Delivered &&
                 !d.Apply(seat,new Directive(Maneuver.Recover,worker,wreck.Id)),"Recycled metal settled incorrectly");
@@ -110,7 +117,7 @@ namespace Crossing
             Until(d,1000,()=>Runner().Cargo==0,"Replacement never reached a receiver");
             Require(AtFace(post,(Runner().X,Runner().Y)) && V().Remaining[node]==paid.Remaining[node]-take &&
                 V().Delivered>paid.Delivered,"Rallied worker did not resume local extraction");
-            Console.WriteLine($"PASS rebuilt depot {id} siege, last round, pack, {cycles} repair cycles, patrol wreck {scrap}, rally to node {node}");
+            Console.WriteLine($"PASS rebuilt depot {id} siege, last round, pack, {cycles} repair cycles, patrol wreck {scrap} to {receiver}, rally to node {node}");
         }
     }
 }

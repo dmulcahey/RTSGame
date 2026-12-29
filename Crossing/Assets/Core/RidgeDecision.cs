@@ -214,25 +214,24 @@ namespace Crossing
                     int style=view.Config.AIStyle;
                     Shift=style==1 ? -2 : style==2 ? 2 : 0;
                     Opening=Math.Max(1,view.Config.AttackStrength+(siege ? 0 : 2)+Shift);
-                    int bank=view.BankOf(view.Seat);
                     foreach(var gun in Guns)
-                        if(!RidgeStats.Marine(gun.Kind) && HomeBank(view.Layout,bank,gun.X,gun.Y)) Pressure++;
+                        if(!RidgeStats.Marine(gun.Kind) && view.Layout.InHomeland(view.HomePad,gun.X,gun.Y)) Pressure++;
                     for(int i=0;i<view.Layout.SpanCount;i++)
                         if(view.Layout.Open(i) && view.Passages[i].Warning==0) Fronts++;
                     Fronts=Math.Max(1,Fronts);
                     int active=Math.Min(Fronts,Math.Max(1,Works));
                     int muster=Math.Max(Opening,Guns.Length+active-1);
-                    Strength=Math.Min(muster,Math.Max(Opening,view.Config.Capacity-Workers.Length));
+                    Roster=RidgeRecruitment.From(view);
+                    Strength=Math.Min(muster,Math.Max(Opening,Roster.MobileLimit-Workers.Length));
                     CanPowerTower=view.PowerSupply>=view.Config.TowerPower;
                     patrolWait=view.Config.ReactionTicks!=0 && !view.Config.PatrolDue(view.Tick);
                     indexedSight=scratch?.Sight.Prepare(view)==true;
-                    Roster=RidgeRecruitment.From(view);
                     Alloy=view.Stock;
                     Rare=view.Rare;
                 }
 
                 // A worker has no command callback and no controller memory.
-                // Precompute one likely role per actor from the current bank.
+                // Precompute one likely role per actor from the seat's actual homeland.
                 // Formation, escorts, boarding and accepted purchases still
                 // determine the actual assignment on the writer.
                 internal void Prepare()
@@ -242,9 +241,8 @@ namespace Crossing
                     if(CanPowerTower) tower=TowerContact();
                     if(Seen.Length==0) return;
                     var picks=scratch.Picks.Span;
-                    int bank=View.BankOf(View.Seat);
                     bool Plans(Contact unit) => unit.Detail.Mode!=FieldOp.Sweep && !WaitForPatrol(unit);
-                    bool Defends(Contact unit) => Army.Length<Strength && HomeBank(View.Layout,bank,unit.X,unit.Y);
+                    bool Defends(Contact unit) => Army.Length<Strength && View.Layout.InHomeland(View.HomePad,unit.X,unit.Y);
 
                     // A group with enough confirmed searches already pays for
                     // the tree. Use it from the first pick. A defender without
@@ -497,7 +495,7 @@ namespace Crossing
                 {
                     if(raid.HasValue) return raid.Value;
                     foreach(var c in Guns)
-                        if(HomeBank(View.Layout,View.BankOf(View.Seat),c.X,c.Y) && !RidgeStats.Marine(c.Kind)) return true;
+                        if(View.Layout.InHomeland(View.HomePad,c.X,c.Y) && !RidgeStats.Marine(c.Kind)) return true;
                     if(View.Layout.FreePlacement && Guns.Length>0)
                         foreach(ref readonly var zone in Alerts)
                         {
@@ -534,7 +532,7 @@ namespace Crossing
                     for(int i=0;i<Seen.Length;i++)
                     {
                         ClassifiedTarget();
-                        if(!HomeBank(View.Layout,View.BankOf(View.Seat),Seen[i].X,Seen[i].Y)) continue;
+                        if(!View.Layout.InHomeland(View.HomePad,Seen[i].X,Seen[i].Y)) continue;
                         mask[i>>5]|=1u<<(i&31);
                         nearby++;
                     }
@@ -626,6 +624,9 @@ namespace Crossing
                         Spend(kind);
                         Roster.AddJob(kind);
                     }
+                    else if(RidgeSiting.IsPlacement(order.Action) &&
+                        View.ReportedContact(order.Unit) is not { Placement:true, FoundationId:0 })
+                        Roster.ReserveSite();
                     return true;
                 }
             }

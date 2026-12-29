@@ -113,7 +113,7 @@ namespace Crossing
             invalid=second; invalid.Tick=first.Tick-1; Reject(invalid,"out of launch order");
             invalid=second; invalid.Source=first.Source; Reject(invalid,"duplicate launch");
             invalid=second; invalid.Seat=SeatCount; Reject(invalid,"outside the roster");
-            invalid=second; invalid.Fringe=RidgeFeature.Service(0); Reject(invalid,"with relay cover");
+            invalid=second; invalid.Fringe=layout.ServiceId(homePads[0]); Reject(invalid,"with relay cover");
             invalid=second; invalid.Reach=RidgeConfig.MaximumGuardReach+1; Reject(invalid,"beyond catalogued reach");
             invalid=second; invalid.StationX=int.MaxValue; Reject(invalid,"outside the survey");
             foreach(int height in new[]{int.MinValue,int.MaxValue})
@@ -384,20 +384,23 @@ namespace Crossing
         {
             const int seed=ScenarioRules.DefaultSeed,west=17,east=16;
             var map=RidgeMap.Generate(seed);
-            var config=CapacityRules(("startAlloy",310),("weatherTicks",40*Duel.Rate));
+            var speedSetting=Enumerable.Range(0,RidgeConfig.Count).Select(i=>RidgeConfig.Setting(i))
+                .Single(setting=>setting.Key=="speedPercent");
+            var config=CapacityRules(("startAlloy",310),("weatherTicks",0),("speedPercent",speedSetting.Max));
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:map,
                 guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
+            // Preserve every order of the paid approach. Only the short
+            // post-contact window needs a checkpoint on every tick.
+            using(var approach=Scenario.Record(game,watch:true,seed:seed))
+            {
+                GuardEncounter.Approach(game,west,east);
+                var opening=approach.Capture();
+                Require(!opening.Staged && opening.StartTick==0 && opening.EndTick==game.Tick &&
+                    opening.InputCount==6 && opening.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted),
+                    "Guard approach was staged or not fully accepted");
+            }
+            int contact=game.Tick;
             using var history=Scenario.Record(game,1,1,watch:true,seed:seed);
-            // Anchor the two shots to the surveyed main crossing. Preserve
-            // the 7.4 m separation without depending on a retired coastline.
-            const int halfSeparation=3700;
-            int y=map.SpanY(0);
-            PlaceBridgeCrew(game,1,east,RidgeLayout.OriginX+halfSeparation,y);
-            PlaceBridgeCrew(game,0,west,RidgeLayout.OriginX-halfSeparation,y);
-            Scenario.Order(game,0,Ready);
-            Scenario.Order(game,1,Ready);
-            Order(game,1,Maneuver.Stance,east,(int)FirePolicy.Hold);
-            Order(game,0,Maneuver.Stance,west,(int)FirePolicy.Hold);
             Order(game,0,Maneuver.Attack,west,east);
             Order(game,1,Maneuver.Attack,east,west);
             // One launch, a level shot's full range and two quiet ticks.
@@ -409,10 +412,10 @@ namespace Crossing
                 observe?.Invoke(game);
             }
             var tape=history.Capture();
-            Require(!tape.Staged && tape.InputCount==2*4 && tape.EndTick==ticks &&
+            Require(!tape.Staged && tape.InputCount==2 && tape.StartTick==contact && tape.EndTick==contact+ticks &&
                 tape.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted) &&
                 game.BoardCode==map.Code && game.Config.Equals(config),
-                $"Unexpected crossing opening {game.BoardCode}/{game.Config.Digest}, {tape.InputCount} inputs, tick {game.Tick}");
+                $"Unexpected Guard contact {game.BoardCode}/{game.Config.Digest}, {tape.InputCount} inputs, tick {game.Tick}");
             return tape;
         }
 

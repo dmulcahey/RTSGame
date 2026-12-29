@@ -35,8 +35,8 @@ namespace Crossing
         private long lastFrame;
         private double sampledAt, achieved;
         private int sampledTick;
-        private string SeatName(int seat) => watch?.SeatCount!=RidgeCapacity.PairedSeats ? $"P{seat+1}" :
-            watch?.Playback==true ? seat==0 ? "West" : "East" : seat==0 ? "AI A" : "AI B";
+        private string SeatName(int seat) => watch is { SeatCount:RidgeCapacity.PairedSeats, Playback:false } ?
+            seat==0 ? "AI A" : "AI B" : $"P{seat+1}";
 
         private void BeginWatch()
         {
@@ -45,15 +45,16 @@ namespace Crossing
             {
                 var rules=HostOptions();
                 var survey=BoardOptions();
-                var occupancy=new System.Random(FreshDraw());
-                int Draw(int bank) => survey.StartBasin(bank,occupancy.Next(survey.Slots(bank)),occupancy.Next(RidgeMap.StartsPerBank*2));
-                watch=new RidgeWatch(side,rules,survey,Draw(0)+RidgeMap.StartsPerBank*Draw(1));
+                // Draw exactly once from the survey's full set of legal pairs.
+                // The match assigns the pads and publishes each viewer's reports.
+                int draw=new System.Random(FreshDraw()).Next(survey.PairedDrawCount);
+                watch=new RidgeWatch(side,rules,survey,draw);
                 if(library!=null) audienceCapture=watch.StartRecording();
                 boardOpen=solo=false;
                 lastFrame=0;
                 watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate);
                 SwitchReport(RidgeWatch.All);
-                // Start live observation at the actual west yard, with both
+                // Start live observation at the first player’s yard, with both
                 // reports still available. Home fits the complete map.
                 WatchBase(0,opening:true);
             }
@@ -96,13 +97,13 @@ namespace Crossing
             view=next;
         }
 
-        private void SwitchReport(int bank)
+        private void SwitchReport(int seat)
         {
-            if (watch==null || !watch.CanObserve(bank)) return;
+            if (watch==null || !watch.CanObserve(seat)) return;
             bool opening=view==null;
-            if (!opening && watchPov==bank) return;
+            if (!opening && watchPov==seat) return;
             flight.Reset();
-            watchPov=bank;
+            watchPov=seat;
             ReadWatch(cut:true);
             // Retire even the audience → A transition, where both snapshots
             // have seat 0. Do not replay any old events on a newly opened view.
@@ -123,20 +124,20 @@ namespace Crossing
         // Changing perspective deliberately leaves the camera in place.
         // Resolve a jump against the currently authorized reports only, even
         // if an old header click arrives after a change of perspective.
-        private void WatchBase(int bank,bool opening=false)
+        private void WatchBase(int seat,bool opening=false)
         {
             if (watch==null || ridge==null || view==null) return;
-            if (!view.Player(bank) || watchPov!=RidgeWatch.All && bank!=watchPov) return;
-            var candidate=bank==view.Seat ? activeLedger : secondLedger;
-            if (!(candidate is RidgeWatchLedger report) || report.Seat!=bank || report.HomePad<0) return;
+            if (!view.Player(seat) || watchPov!=RidgeWatch.All && seat!=watchPov) return;
+            var candidate=seat==view.Seat ? activeLedger : secondLedger;
+            if (!(candidate is RidgeWatchLedger report) || report.Seat!=seat || report.HomePad<0) return;
             int x=report.HomeX,y=report.HomeY;
             if(!report.HasHome)
             {
-                var ore=view.Layout.Site(RidgeLayout.HomeNode(report.HomePad));
+                if(!RidgeIndustry.TryAssay(view,RidgeLayout.HomeNode(report.HomePad),out var ore)) return;
                 x=ore.X; y=ore.Y;
             }
             if(opening) ridge.OpenAt(x,y);
-            else if(report.HasHome) ridge.CameraPath.SurveyHome(bank,x,y);
+            else if(report.HasHome) ridge.CameraPath.SurveyHome(seat,x,y);
             else ridge.CameraPath.SurveyFocus(x,y);
         }
 
@@ -200,7 +201,6 @@ namespace Crossing
             // for its visible contact count even at the minimum font size.
             string caption=SeatName(report.Seat);
             if(secondLedger==null && watchPov!=RidgeWatch.All) caption+=" · "+seen+(seen==1 ? " contact" : " contacts");
-            else if(watch?.Playback!=true) caption+=report.Bank==0 ? " · West" : " · East";
             // Keep the home button still as the contact count changes.
             float extra=secondLedger==null ? 108 : 0;
             var area=new Rect(x,HeaderY,474+extra,HeaderHeight);
@@ -226,7 +226,7 @@ namespace Crossing
                 binding:new HudTarget(owner,report.HomePad,report.HasHome ? 1 : 0));
             string subject=!report.HasHome ? "Alloy" : "Base";
             ui.Fit(new Rect(home.x,area.y+4,home.width,22),subject,15,baseInk,true,TextAnchor.MiddleCenter);
-            ui.Text(new Rect(home.x,area.y+26,home.width,22),owner switch { 0=>"4", 1=>"5", _=>"" },14,accent,true,TextAnchor.MiddleCenter,true);
+            ui.Fit(new Rect(home.x,area.y+26,home.width,22),owner switch { 0=>Shortcut(RidgeKey.WestBase), 1=>Shortcut(RidgeKey.EastBase), _=>"" },14,accent,true,TextAnchor.MiddleCenter);
         }
 
         private void DrawWatch(DuelView v)
@@ -236,7 +236,7 @@ namespace Crossing
             string? survey=DrawInset(v);
 
             // A seat gets only its own filtered ledger. The comparison and its
-            // second bank disappear atomically when leaving the audience view.
+            // second ledger disappear atomically when leaving the audience view.
             var identity=new Rect(FieldMargin,HeaderY,194,HeaderHeight);
             ui.Surface(identity);
             string result=v.Winner<0 ? (watch.Playback ? "Replay " : watch.Reviewing ? "Review " : "Live ")+ElapsedPlay(v.Tick) : v.Outcome.Finish==RidgeFinish.Draw ? "Draw" : SeatName(v.Outcome.Seat)+" wins";
@@ -258,12 +258,12 @@ namespace Crossing
             ui.Surface(playback);
             ui.Fit(new Rect(left+12,pov.y+2,360,24),$"{PanKeys} pan · Shift faster · {Shortcut(RidgeKey.Rise)}{Shortcut(RidgeKey.Lower)} tilt · {Shortcut(RidgeKey.Lead)} follow",
                 15,Quiet,align:TextAnchor.MiddleCenter);
-            void Lens(int bank,int dx,int width,string key,string name)
+            void Lens(int seat,int dx,int width,string key,string name)
             {
                 var cell=new Rect(left+dx,y-18,width,45);
                 if(dx>8) Divider(cell);
-                CommandKey(cell,name,key,()=>SwitchReport(bank),enabled:watch.CanObserve(bank),active:watchPov==bank,
-                    binding:new HudTarget(bank));
+                CommandKey(cell,name,key,()=>SwitchReport(seat),enabled:watch.CanObserve(seat),active:watchPov==seat,
+                    binding:new HudTarget(seat));
             }
             if(watch.SeatCount==RidgeCapacity.PairedSeats)
             {

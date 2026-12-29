@@ -358,7 +358,8 @@ namespace Crossing
         // No target ID, owner projection, sighting or pointer to a roster.
         internal struct Appearance
         {
-            internal int Id, Seat, Health, Maximum, Heading, BuildTicks, FieldStage;
+            internal int Id, Seat, Health, Maximum, Heading, BuildTicks;
+            internal DepotState FieldStage;
             internal Hull Kind;
             internal Side? Faction;
             internal bool Same(in Appearance other) =>
@@ -587,7 +588,7 @@ namespace Crossing
         public int FaceX { get => picture.Pose.FaceX; set => Move.FaceX=value; }
         public int FaceY { get => picture.Pose.FaceY; set => Move.FaceY=value; }
         public int BuildTicks { get => picture.Body.Data.BuildTicks; set => Write.BuildTicks=value; }
-        public int FieldStage { get => picture.Body.Data.FieldStage; set => Write.FieldStage=value; }
+        public DepotState FieldStage { get => picture.Body.Data.FieldStage; set => Write.FieldStage=value; }
         public Hull Kind { get => picture.Body.Data.Kind; set => Write.Kind=value; }
 
         // Derived from the public seat assignment, never a separate wire value.
@@ -1784,23 +1785,59 @@ namespace Crossing
         public int SeamSurveyRange(int id) => SeamSurveyRange(Layout,Config,id);
         internal static int SeamSurveyRange(RidgeMap map,RidgeConfig rules,int id)
         {
-            var size=map.WetNode(id) ? map.Scale.WetOre : map.Scale.DryOre(map.Site(id).Type);
+            var size=map.WetNode(id) ? map.Scale.WetOre : map.Scale.DryOre(map.DepositClass(id).Type);
             return checked(rules.CloseDetect+Math.Max(size.HalfX,size.HalfY));
         }
 
-        public bool KnownSeam(int id)
+        public bool KnownSeam(int id) => KnownSeam(Layout,id);
+
+        // A held approach alone says nothing about the cause. A player can
+        // abandon a paid site deliberately. A controller may do so only for
+        // a solid deposit its own report locates inside the unfounded lot.
+        public bool DepositBlocksPlan(int workerId)
         {
-            if((uint)id>=Layout.SiteTotal || (uint)id>=Remaining.Length ||
-                !Layout.Active(Config,id)) return false;
-            if(Layout.Site(id).Type!=0)
-                return Observed(id) || (uint)id<SurveyTicks.Length && SurveyTicks[id]>=0;
-            if(Remaining[id]<0) return false;
-            // A surveyed zero could be an unused basin. Only declared homes
-            // or a positive observation identify a real starter deposit.
-            if(Remaining[id]>0 && SurveyTick(id)>=0) return true;
-            foreach(int pad in HomePads)
-                if(pad>=0 && RidgeLayout.HomeNode(pad)==id) return true;
+            var worker=ReportedContact(workerId);
+            if(worker==null || worker.Seat!=Seat || worker.Health<=0 || worker.Kind!=Hull.Worker ||
+                !worker.Placement || !worker.RouteHeld || worker.FoundationId!=0 || worker.State!=Work.Build)
+                return false;
+            var lot=RidgeSiting.Site(Layout,0,Seat,worker.PlannedKind,worker.PlannedX,worker.PlannedY,
+                worker.PlannedHeading);
+            return DepositOverlaps(lot);
+        }
+
+        internal bool DepositOverlaps(RidgeSite lot)
+        {
+            for(int id=0;id<Layout.DrySites;id++)
+            {
+                if(!KnownSeam(id) || !Layout.TrySite(id,out var p)) continue;
+                var body=Layout.Scale.DryOre(p.Type);
+                if(lot.OverlapsBox(p.X-body.HalfX,p.Y-body.HalfY,p.X+body.HalfX,p.Y+body.HalfY))
+                    return true;
+            }
             return false;
+        }
+
+        private bool KnownSeam(RidgeMap terrain,int id)
+        {
+            if((uint)id>=terrain.SiteTotal || (uint)id>=Remaining.Length ||
+                !terrain.Active(Config,id)) return false;
+            // A first sighting identifies the place. Stock requires a close
+            // survey. A surveyed zero remains known, even after sight ends.
+            // Never infer a deposit from another player's starting choices.
+            return ObservedSeams.Contains(id) || (uint)id<SurveyTicks.Length && SurveyTicks[id]>=0 ||
+                HomePad>=0 && id==RidgeLayout.HomeNode(HomePad) && Remaining[id]>=0;
+        }
+
+        // The unprojected authority and the network reader derive the same
+        // disclosure from the lawful report. Never ask the map for a hidden
+        // coordinate while deciding whether it may be sent to this viewer.
+        internal SeamMask DisclosedSeams() => DisclosedSeams(Layout);
+        internal SeamMask DisclosedSeams(RidgeMap terrain)
+        {
+            SeamMask disclosed=default;
+            for(int id=0;id<terrain.SiteTotal;id++)
+                if(KnownSeam(terrain,id)) disclosed=disclosed.With(id);
+            return disclosed;
         }
 
         // Public geological indications have the precision of one 16 by 16
@@ -1811,24 +1848,14 @@ namespace Crossing
         {
             area=default;
             if((uint)id>=Layout.SiteTotal || !Layout.Active(Config,id)) return false;
-            var p=Layout.Site(id);
-            if(p.Type==0) return false;
-            area=ProspectArea(p.X,p.Y);
+            if(Layout.DepositClass(id).Type==0) return false;
+            area=Layout.ProspectArea(id);
             return true;
         }
 
         // Use the same survey tile for any public search area. A centre
         // does not disclose presence, exact position, ownership or stock.
-        internal (int X,int Y) ProspectArea(int x,int y)
-        {
-            static int Centre(int value,int start,int last)
-            {
-                int low=start+((value-start)/(2*ProspectHalfWidth))*(2*ProspectHalfWidth);
-                return Math.Min(low+ProspectHalfWidth-1,last);
-            }
-            return (Centre(x,RidgeLayout.OriginX-Layout.Margin,RidgeLayout.OriginX+Layout.Margin),
-                Centre(y,Layout.Top,Layout.Bottom));
-        }
+        internal (int X,int Y) ProspectArea(int x,int y) => Layout.ProspectArea(x,y);
 
         private SeamMask storedObservedSeams;
         public SeamMask ObservedSeams { get => storedObservedSeams; set { RequireWriter(); storedObservedSeams=value; } }

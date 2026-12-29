@@ -51,7 +51,7 @@ namespace Crossing
                 CoastSweep(sea,(x,mid),m.Code);
             }
             Require(!sea.Navigable(OriginX,m.MainY) && !sea.TryLanding(OriginX,m.MainY,out _),
-                m.Code+" vessel under a fixed span");
+                m.Code+" vessel on the inland survey");
             foreach(bool northern in new[]{false,true})
             {
                 // Close one side of the island. A detour must pass through
@@ -96,13 +96,14 @@ namespace Crossing
             Require(!clear,map.Code+" no central work face on clear dock");
         }
 
-        private static void CoastBanks(RidgeMap m,RidgeCoast sea,int seat)
+        private static void CoastGeometry(RidgeMap m,RidgeCoast sea,int section)
         {
             // Exercise actual usable anchors, including the normal, offset,
             // service stand and turning clearance on the deployed chart.
             bool landed=false,docked=false;
-            var home=m.Pad(Candidate(seat,0));
-            foreach(var p in sea.Beaches(seat,home.X,home.Y,false).Concat(sea.Beaches(seat,home.X,home.Y,true)))
+            const int seat=0; // Bare geometry. OccupiedPort checks each actual owner.
+            foreach(var p in sea.Beaches(section,OriginX,sea.ShelfTop,false)
+                .Concat(sea.Beaches(section,OriginX,sea.ShelfTop,true)))
             {
                 if(landed && docked) break;
                 if(!landed && RidgeFleet.TryLanding(m,p.X,p.Y,out var beach))
@@ -146,24 +147,30 @@ namespace Crossing
                     m.Code+" dock anchor, moored vessel or intervening dock");
                 docked=true;
             }
-            Require(landed && docked,$"{m.Code} bank {seat} landing={landed} dock={docked}");
-            for(int i=seat;i<sea.Seams.Length;i+=RidgeMap.Banks)
+            Require(landed && docked,$"{m.Code} shore {section} landing={landed} dock={docked}");
+        }
+
+        // One-to-one chart binding, independent of survey order and seating.
+        private static void CoastalDeposits(RidgeMap m,RidgeCoast sea)
+        {
+            var seams=sea.Seams.ToArray().ToHashSet();
+            var shoals=sea.Shoals.ToArray().ToHashSet();
+            Require(seams.Count==sea.Seams.Length && shoals.Count==sea.Shoals.Length,m.Code+" duplicate deposits");
+            for(int id=0;id<m.SiteTotal;id++)
             {
-                var seam=sea.Seams[i];
-                int node=m.DrySites-RidgeMap.MaxShoreSeams+i/RidgeCoast.SeamCount*RidgeCoast.SeamCount+
-                    seat*2+(i%RidgeCoast.SeamCount)/RidgeMap.Banks;
-                var p=m.Site(node);
+                if(!m.CoastNode(id))continue;
+                var p=m.Site(id);
+                if(m.WetNode(id))
+                {
+                    Require(shoals.Remove((p.X,p.Y)) && sea.Navigable(p.X,p.Y) &&
+                        sea.Depth(p.X,p.Y)>=RidgeCoast.Draft && m.Blocked(p.X,p.Y),m.Code+" stranded shoal");
+                    continue;
+                }
                 var size=m.Scale.DryOre(p.Type);
-                Require((p.X,p.Y)==seam && p.Seat==seat && sea.Dry(p.X,p.Y,size.HalfX,size.HalfY) &&
+                Require(seams.Remove((p.X,p.Y)) && sea.Dry(p.X,p.Y,size.HalfX,size.HalfY) &&
                     m.Grade(p.X,p.Y)>RidgeCoast.Water,m.Code+" wet or unbound coastal resource");
             }
-            for(int i=seat;i<sea.Shoals.Length;i+=RidgeMap.Banks)
-            {
-                var patch=sea.Shoals[i];
-                var p=m.Site(m.DrySites+i);
-                Require((p.X,p.Y)==patch && p.Seat==seat && sea.Navigable(p.X,p.Y) &&
-                    sea.Depth(p.X,p.Y)>=RidgeCoast.Draft && m.Blocked(p.X,p.Y),m.Code+" stranded shoal");
-            }
+            Require(seams.Count==0 && shoals.Count==0,m.Code+" unbound coastal deposits");
         }
 
         // Independent closed-box oracle. A one-millimetre strip along a
@@ -171,7 +178,6 @@ namespace Crossing
         // change both sight and travel without moving the camera.
         private static void ShoreIndexChecks(RidgeCoast sea,RidgeCoast? prior=null)
         {
-            CoastConnectivity(sea);
             // Static survey only. Compare every closed tile directly with the
             // original geometry, including the partial last row and column.
             int pitch=1<<RidgeTileRanges.Shift;
@@ -370,12 +376,14 @@ namespace Crossing
             foreach(var p in sea.Shoals) Require(sea.OpenWater(p.X,p.Y,p.X,p.Y),"Missing open water");
         }
 
-        // Independent terrain oracle. Compress only at water edges and the
-        // river cut, then flood the remaining cells with diagonal steps. No
-        // tile candidates, generated island IDs or movement queries are used.
-        private static void CoastConnectivity(RidgeCoast sea)
+        // Flood the complement of the actual shipping walls. Diagonal
+        // contact is enough to keep a possible route in play. The inland
+        // ground belongs to the walking survey, never a second sea barrier.
+        private static void CoastConnectivity(RidgeMap map)
         {
-            var xs=new SortedSet<int>{sea.Left,OriginX,OriginX+1,sea.Right+1};
+            var sea=map.Coast;
+            Require(DryJunction(sea.Cuts,OriginX),map.Code+" wet triangle crossed a dry shore junction");
+            var xs=new SortedSet<int>{sea.Left,sea.Right+1};
             var ys=new SortedSet<int>{sea.Top,sea.ShelfTop,sea.Bottom+1};
             foreach(var w in sea.WaterBoxes)
             {
@@ -389,14 +397,12 @@ namespace Crossing
                 int i=Array.BinarySearch(cuts,p);
                 return i>=0 ? i : ~i-1;
             }
-            int[,] Flood(bool closed)
+            int[,] Flood()
             {
                 var labels=new int[width,height];
                 foreach(var w in sea.WaterBoxes)
                     for(int i=Cell(cols,w.L);cols[i]<=w.R;i++)
                     for(int j=Cell(rows,w.T);rows[j]<=w.B;j++) labels[i,j]=-1;
-                if(closed)
-                    for(int j=Cell(rows,sea.ShelfTop);j<height;j++) labels[Cell(cols,OriginX),j]=-1;
                 int part=0;
                 var queue=new Queue<(int X,int Y)>();
                 for(int i=0;i<width;i++)
@@ -415,36 +421,52 @@ namespace Crossing
                 }
                 return labels;
             }
-            var open=Flood(false); var cut=Flood(true);
-            int shore=open[Cell(cols,OriginX),Cell(rows,sea.Bottom)];
-            var anchors=new List<(int X,int Y)>{(OriginX-Bank,sea.Bottom),(OriginX+Bank,sea.Bottom)};
-            foreach(var island in sea.Islands) anchors.Add(((island.L+island.R)/2,(island.T+island.B)/2));
-            // A headland reaching across the axis can belong to the
-            // opposite bank. Sign alone cannot reject travel there. Use
-            // the open flood to distinguish such a spur from an island.
-            bool overhang=false;
-            foreach(var part in sea.Land)
-                if(part.T<sea.ShelfTop && part.L<=OriginX && part.R>=OriginX &&
-                    open[Cell(cols,OriginX),Cell(rows,part.T)]==shore) overhang=true;
-            int separate=0,divided=0;
-            void Check(int x,int y)
+            var open=Flood();
+            int Ground(int x,int y)
             {
                 int i=Cell(cols,x),j=Cell(rows,y);
-                int half=y==sea.ShelfTop ? RidgeCoast.MouthHalf : RidgeMap.ThirdHalf;
-                bool known=i>=0 && i<width && j>=0 && j<height && open[i,j]>0 &&
-                    (y<sea.ShelfTop || x<OriginX-half || x>OriginX+half);
-                foreach(var (tx,ty) in anchors)
+                if(i<0 || i>=width || j<0 || j>=height || open[i,j]<=0)return 0;
+                // A cut owns its whole bounding cell in the broad phase.
+                // Its submerged half and the surveyed river are unknown.
+                if(y>=sea.ShelfTop && map.RiverWet(x,y))return 0;
+                bool In((int L,int T,int R,int B) p)=>x>=p.L && x<=p.R && y>=p.T && y<=p.B;
+                bool patch=false;
+                foreach(var cut in sea.Cuts)
                 {
-                    int u=Cell(cols,tx),v=Cell(rows,ty);
-                    bool island=known && open[i,j]!=open[u,v];
-                    bool banks=known && open[i,j]==shore && open[u,v]==shore && cut[i,j]!=cut[u,v];
+                    if(!In(cut.Bounds))continue;
+                    long cross=(long)(cut.EndX-cut.X)*(y-cut.Y)-(long)(cut.EndY-cut.Y)*(x-cut.X);
+                    if(cross>=0)return open[i,j];
+                    patch=true;
+                }
+                // A dry rectangle can share an edge with the submerged
+                // half of the other lip at an enclosed northern cove.
+                if(patch)
+                {
+                    foreach(var land in sea.Land)if(In(land))return open[i,j];
+                    return 0;
+                }
+                return open[i,j];
+            }
+            var anchors=new List<(int X,int Y,int Label)>();
+            void Anchor(int x,int y)
+            {
+                int label=Ground(x,y);
+                if(label>0 && !anchors.Any(p=>p.Label==label))anchors.Add((x,y,label));
+            }
+            foreach(var s in sea.Shores)Anchor(s.X,s.Y);
+            foreach(var island in sea.Islands)Anchor((island.L+island.R)/2,(island.T+island.B)/2);
+            int separate=0,shared=0;
+            void Check(int x,int y)
+            {
+                int label=Ground(x,y);
+                foreach(var (tx,ty,other) in anchors)
+                {
+                    bool known=label>0 && (y<sea.ShelfTop || ty<sea.ShelfTop);
+                    bool island=known && label!=other;
                     Require(sea.Disconnected(x,y,tx,ty)==island && sea.Disconnected(tx,ty,x,y)==island,
-                        "Island separation disagrees with open-river water complement");
-                    bool reject=banks && !overhang;
-                    Require(sea.RiverDivides(x,y,tx,ty)==reject && sea.RiverDivides(tx,ty,x,y)==reject,
-                        $"Closed bank {x},{y} to {tx},{ty} expected exclusion={reject} split={banks} headland={overhang}");
-                    if(island) separate++;
-                    if(banks) divided++;
+                        $"Shore separation disagrees with wet cells at {x},{y} to {tx},{ty}");
+                    if(island)separate++;
+                    else if(known && (x!=tx || y!=ty))shared++;
                 }
             }
             foreach(var b in sea.Land)
@@ -454,28 +476,51 @@ namespace Crossing
             foreach(var w in sea.WaterBoxes) Check(w.R,w.B);
             foreach(int d in new[]{-1,1})
             {
-                Check(OriginX+d*RidgeCoast.MouthHalf,sea.ShelfTop);
-                Check(OriginX+d*(RidgeCoast.MouthHalf+1),sea.ShelfTop);
-                Check(OriginX+d*RidgeMap.ThirdHalf,sea.ShelfTop+1);
-                Check(OriginX+d*Bank,sea.Bottom);
-                Check(OriginX+d*Bank,sea.Bottom+1);
+                int north=OriginX+d*map.NorthOutletHalf,south=OriginX+d*map.SouthOutletHalf;
+                Check(north,sea.ShelfTop);
+                Check(north+d,sea.ShelfTop);
+                Check(south,map.MainY);
+                Check(south+d,map.MainY);
+                Check(south,sea.Bottom);
+                Check(south,sea.Bottom+1);
             }
             Check(OriginX,sea.ShelfTop); Check(sea.Right+1,sea.Top); Check(sea.Left-1,sea.Bottom);
-            Require(separate>0 && divided>0,"Missing island or closed-river bank controls on a coastal survey");
+            Require(separate>0 && shared>0,"Missing island or connected land control on a coastal survey");
         }
 
-        // Deliberately close a one-cell channel at just the two diagonal
-        // corners of an island over the river. Neither rejection is safe
-        // when the dry superset can cross above the shelf.
+        // A dry terminal cannot also lie inside the facing wet half.
+        // Different toe elevations once disagreed along the closed seam.
+        private static bool DryJunction(ReadOnlySpan<ShoreCut> faces,int x)
+        {
+            foreach(var a in faces)
+            {
+                if(a.X!=x && a.EndX!=x)continue;
+                int y=a.X==x ? a.Y : a.EndY;
+                foreach(var b in faces)
+                {
+                    var p=b.Bounds;
+                    if(x>=p.L && x<=p.R && y>=p.T && y<=p.B &&
+                        (long)(b.EndX-b.X)*(y-b.Y)<(long)(b.EndY-b.Y)*(x-b.X))return false;
+                }
+            }
+            return true;
+        }
+
+        // One millimetre of diagonal contact joins the whole chain.
+        // A real intervening wet cell must leave the chain offshore.
         private static void DiagonalCoast()
         {
             const int x=OriginX;
+            var faces=new[]{new ShoreCut(x-2,-4,x,0,0),new ShoreCut(x,0,x+2,-4,1)};
+            Require(DryJunction(faces,x),"Rejected a shared dry toe");
+            faces[1]=new ShoreCut(x,-1,x+2,-4,1);
+            Require(!DryJunction(faces,x),"A one-millimetre overlap passed a closed sound");
             foreach(int gap in new[]{1,2})
             {
                 var land=new[]{(x-4,0,x-2,4),(x+2,0,x+4,4),(x-1,-3,x,-gap),(x,-3,x+1,-gap)};
                 var tiles=new RidgeTileRanges(x-4,-3,x+4,4,land);
-                var (labels,divided)=RidgeCoast.ConnectLand(tiles,2,2,4);
-                Require(labels[0]==labels[1] && (labels[0]==0)==(gap==1) && divided==(gap==2),
+                var labels=RidgeCoast.ConnectLand(tiles,2,2,4);
+                Require(labels[0]==labels[1] && (labels[0]==0)==(gap==1),
                     "Lost diagonal shore contact or joined across a wet cell");
             }
         }
@@ -491,13 +536,22 @@ namespace Crossing
             const Hull kind=Hull.Worker;
             int r=map.Scale.Wall(kind);
             var installed=map.ConvoyWalls(kind);
-            int left=OriginX-Bank-2*r,right=OriginX+Bank+2*r,y=map.MainY;
+            // Pick a real usable approach, independent of orientation or id.
+            // Breaching the deck must stop the direct leg. A longer route
+            // can still exist, and must agree with a full search.
+            var leg=Enumerable.Range(0,map.SpanCount).Where(i=>map.PublicSpan(i) && map.Open(i))
+                .Select(id=>(A:map.Approach(id,0),B:map.Approach(id,1)))
+                .First(p=>RidgeConvoy.Fits(closed,kind,p.A.X,p.A.Y) &&
+                    RidgeConvoy.Fits(closed,kind,p.B.X,p.B.Y) &&
+                    RidgeConvoy.Clear(opened,kind,p.A.X,p.A.Y,p.B.X,p.B.Y) &&
+                    !RidgeConvoy.Clear(closed,kind,p.A.X,p.A.Y,p.B.X,p.B.Y));
+            int left=leg.A.X,y=leg.A.Y;
             var section=sea.Islands.ToArray().OrderByDescending(b=>(long)(b.R-b.L)*(b.B-b.T))
                 .Select(b=>(X:(b.L+b.R)/2,Y:(b.T+b.B)/2)).First(p=>
                     RidgeConvoy.Fits(map,kind,p.X,p.Y) && RidgeConvoy.Fits(map,kind,p.X+r,p.Y));
             int ix=section.X,isle=section.Y;
             Require(map.FreePlacement && sea.Island(ix,isle) && !map.Blocked(ix,isle) &&
-                !map.Blocked(left,y) && !map.Blocked(right,y),"Coast route controls need dry endpoints");
+                !map.Blocked(left,y) && !map.Blocked(leg.B.X,leg.B.Y),"Coast route controls need dry endpoints");
             void Compare(RidgeMap shape,double x,int sy,int tx,int ty,bool possible,bool cut)
             {
                 var layer=shape.ConvoyWalls(kind);
@@ -518,18 +572,37 @@ namespace Crossing
                 Compare(map,left,y,ix,isle,false,true);
                 Compare(map,ix+.25,isle,left,y,false,false);
                 Compare(closed,ix,isle,ix+r,isle,true,false);
-                Compare(closed,left,y,right,y,false,true);
-                Compare(opened,right,y,left,y,true,false);
+                var layer=closed.ConvoyWalls(kind);
+                Battlefield.ColdRoutes();
+                var reference=Battlefield.Route(left,y,leg.B.X,leg.B.Y,null,closed,layer.Boxes,
+                    halfX:r,halfY:r,index:layer.Index);
+                Battlefield.ColdRoutes();
+                var detour=closed.TurnRoute(kind,left,y,leg.B.X,leg.B.Y,null);
+                Require(Battlefield.DirectPortals==0 && (reference==null ? detour==null :
+                    detour!=null && detour.SequenceEqual(reference)),"Changed access after a breach");
+                Compare(opened,leg.B.X,leg.B.Y,left,y,true,false);
                 Battlefield.ColdRoutes();
                 Require(map.Route(ix,isle,left,y)==null && Battlefield.CompiledPortals==0 &&
                     Battlefield.DirectPortals==0,"Pedestrian route missed a disconnected island");
                 var dry=Array.Empty<(int,int,int,int)>();
-                var other=map.WithClearings(1UL<<RidgeFeature.Grove(0,0));
                 Require(map.LandPortals(installed.Boxes,r,r,installed)==installed.Portals &&
-                    other.LandPortals(installed.Boxes,r,r,installed)==null &&
-                    map.LandPortals(dry,r,r,installed)==null &&
-                    Battlefield.Route(ix,isle,left,y,null,map,dry,halfX:r,halfY:r,land:installed)!=null,
-                    "Partial water walls or another survey borrowed an island rejection");
+                    closed.LandPortals(installed.Boxes,r,r,installed)==null &&
+                    map.LandPortals(dry,r,r,installed)==null,
+                    "Incomplete or stale water walls licensed an island rejection");
+                // Removing the chart boxes never removes the actual
+                // cliffs, timber or diagonal cuts. Compare the same subset
+                // without a layer. A refusal still owes a real search.
+                Battlefield.ColdRoutes();
+                var bare=Battlefield.Route(ix,isle,left,y,null,map,dry,halfX:r,halfY:r);
+                Require(bare!=null || Battlefield.DirectPortals==1,"Missing independent incomplete-wall search");
+                Battlefield.ColdRoutes();
+                var supplied=Battlefield.Route(ix,isle,left,y,null,map,dry,halfX:r,halfY:r,land:installed);
+                Require(Battlefield.CompiledPortals==0 && (bare==null ?
+                    supplied==null && Battlefield.DirectPortals==1 :
+                    supplied!=null && supplied.SequenceEqual(bare)),
+                    "Incomplete geometry borrowed an island rejection");
+                Require(Battlefield.Route(ix,isle,ix+r,isle,null,map,dry,halfX:r,halfY:r,land:installed)!=null,
+                    "Incomplete geometry blocked a clear island step");
             }
             finally { Battlefield.ColdRoutes(); }
         }
@@ -696,6 +769,8 @@ namespace Crossing
                     survey.Code+" changed shore on reopen");
                 Require(ReferenceEquals(survey.WithPassages(0).Coast,sea),survey.Code+" private shore drift");
                 ShoreIndexChecks(sea,previous);
+                CoastConnectivity(survey);
+                OutletContact(survey);
                 previous=sea;
                 var m=survey.ForDeployment();
                 if(seed==68231)
@@ -713,7 +788,8 @@ namespace Crossing
                 var first=sea.Cuts[0];
                 fronts.Add((first.X,first.Y-sea.ShelfTop));
                 profiles++;
-                for(int seat=0;seat<RidgeMap.Banks;seat++) CoastBanks(m,sea,seat);
+                for(int section=0;section<RidgeMap.Banks;section++) CoastGeometry(m,sea,section);
+                CoastalDeposits(m,sea);
             }
             Require(fronts.Count>=3,"coast repeated");
             Console.WriteLine($"PASS coast v{RidgeMap.Version} {profiles} surveys, {fronts.Count} outer contours, "+

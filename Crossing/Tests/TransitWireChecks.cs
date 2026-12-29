@@ -15,7 +15,9 @@ namespace Crossing
         // ceiling cheaply. Replay and shot resolution have separate controls.
         private static void TransitWire()
         {
-            var survey=RidgeMap.Generate(ScenarioRules.DefaultSeed);
+            // The direct opening and the independent publisher below must
+            // use one actual deposit draw, including positions and yields.
+            var survey=RidgeMap.Generate(ScenarioRules.DefaultSeed).WithPrivateDeposits();
             Require(RidgeConfig.Standard.TrySet(RidgeConfig.IndexOf("fog"),0,out var config),"Projectile wire sight");
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:survey);
             var ready=new Directive(Maneuver.Commit,1);
@@ -29,7 +31,7 @@ namespace Crossing
             Require(GeometryOffset(quiet)==geometry,"Projectile packet changed its recorded fit");
             Require(live.Events.Length==0 &&
                 staged.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
-                quiet[map]==(0xB8|(byte)Arena.Ridge) &&
+                quiet[map]==(0xD0|(byte)Arena.Ridge) &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(profile))==RidgeMountGeometry.AimRevision &&
                 BinaryPrimitives.ReadInt32LittleEndian(quiet.AsSpan(speed))==staged.GuardSpeedMmPerSecond,
                 "Projectile wire lost active profile");
@@ -51,7 +53,7 @@ namespace Crossing
                 changed[offset]=value;
                 RefusePacket(changed,reason);
             }
-            foreach(byte tag in new byte[]{0x00,0x08,0x80,0x88,0x90,0xa0,0xc0,0x98,0xa8,0xc8,0x8c})
+            foreach(byte tag in new byte[]{0x00,0x08,0x80,0x88,0x90,0xa0,0xc0,0x98,0xa8,0xc8,0x8c,0xb8})
                 Bad(quiet,map,(byte)(tag|(byte)Arena.Ridge),$"retired or mixed report tag {tag:X2}");
             foreach(int invalid in new[]{PreviousAimRevision,RidgeMountGeometry.AimRevision+1})
             {

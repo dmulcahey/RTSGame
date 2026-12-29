@@ -19,6 +19,15 @@ namespace Crossing
             using var writer = new BinaryWriter(buffer);
             writer.Write((int)code);
         }
+
+        internal static int DepositHeader(byte[] state,RidgeScaleSnapshot scale)
+        {
+            using var input=new BinaryReader(new MemoryStream(state,false));
+            var io=new MatchStream(input);
+            Header(io,null,scale,out _,out _);
+            Setup(io,null,out _,out _,out _);
+            return checked((int)input.BaseStream.Position+RidgeMap.Fields*sizeof(int)+sizeof(ulong));
+        }
     }
 
     public static partial class DuelChecks
@@ -30,10 +39,15 @@ namespace Crossing
             var hints=original.TravelApproaches.ToArray();
             var roads=hints.Where(r=>!r.Natural).ToArray();
             Require(original.SurveyStamp==restored.SurveyStamp && hints.SequenceEqual(restored.TravelApproaches.ToArray()) &&
-                original.UpstreamDeck.Equals(restored.UpstreamDeck) &&
-                original.Open(RidgeMap.Upstream)==restored.Open(RidgeMap.Upstream) &&
-                original.BridgeAnchor(RidgeMap.Upstream,0)==restored.BridgeAnchor(RidgeMap.Upstream,0) &&
-                original.BridgeAnchor(RidgeMap.Upstream,1)==restored.BridgeAnchor(RidgeMap.Upstream,1) &&
+                original.Homelands.SequenceEqual(restored.Homelands) &&
+                original.PairedDrawCount==restored.PairedDrawCount &&
+                Enumerable.Range(0,original.PairedDrawCount).All(i=>original.PairedHomes(i)==restored.PairedHomes(i)) &&
+                original.Spans.ToArray().SequenceEqual(restored.Spans.ToArray()) &&
+                (original.PublicCount,original.OpenMask,original.BuiltMask,original.CableMask)==
+                    (restored.PublicCount,restored.OpenMask,restored.BuiltMask,restored.CableMask) &&
+                Enumerable.Range(0,original.SpanCount).All(i=>
+                    original.BridgeAnchor(i,0)==restored.BridgeAnchor(i,0) &&
+                    original.BridgeAnchor(i,1)==restored.BridgeAnchor(i,1)) &&
                 original.TidalSpans.ToArray().SequenceEqual(restored.TidalSpans.ToArray()) &&
                 roads.SequenceEqual(original.CrossingApproaches.ToArray()) &&
                 roads.SequenceEqual(restored.CrossingApproaches.ToArray()) &&
@@ -45,45 +59,149 @@ namespace Crossing
                 $"Restored crossing, tidal span, shore, forest or resource geometry changed on {original.Code}");
         }
 
-        // Only dry natural legs exercise the meadow route. Fixed tidal
-        // decks also carry ungraded hints and must not satisfy that control.
-        private static RidgeMap ApproachReplay()
+        // The archive grows at 64-slot boundaries, independently of the
+        // seat packet. Exercise the production codec at the representable
+        // limit without manufacturing a larger match or extra terrain.
+        private static void CheckPassageWords()
         {
-            ReplayApproaches(-1241888511,false,"3C47545621EC6BBB7FD54F0F4F60EF031072F97A9DF7DB215017E444C33126D6");
-            ReplayApproaches(RidgeMap.ShelfVariants-1,true,WideSurveyWitness);
-            return ReplayApproaches(68231,true,"045B4571F2A7013F407060AB408C100ED60E9407A36088804EBFFF45153C4D2D");
+            static byte[] Write(int slots,PassageSet value)
+            {
+                using var stream=new MemoryStream();
+                using var writer=new BinaryWriter(stream);
+                Require(new MatchStream(writer).Passages(slots,value)==value,"Writer changed a crossing set");
+                return stream.ToArray();
+            }
+            static PassageSet Read(int slots,byte[] bytes)
+            {
+                using var reader=new BinaryReader(new MemoryStream(bytes,false));
+                var value=new MatchStream(reader).Passages(slots);
+                Require(reader.BaseStream.Position==bytes.Length,"Crossing word count disagrees with the survey");
+                return value;
+            }
+            const int last=byte.MaxValue;
+            Require(RidgeMap.MaxPassages==last,"Crossing count differs from the seat order width");
+            foreach(int count in new[]{0,1,31,32,33,63,64,65,127,128,129,191,192,193,last})
+            {
+                var expected=new byte[((count+63)/64)*sizeof(ulong)];
+                PassageSet set=default;
+                for(int id=0;id<count;id++)
+                    if(id==count-1 || id%11==3)
+                    {
+                        expected[id/8]|=(byte)(1<<(id%8));
+                        set=set.With(id);
+                    }
+                var encoded=Write(count,set);
+                Require(encoded.SequenceEqual(expected) && Read(count,expected)==set,
+                    $"Lost or aliased crossing in a {count}-slot survey");
+                if(count>0)
+                    RejectRecording(()=>Read(count,encoded[..^1]),"truncated crossing set");
+                if(count<last)
+                    RejectRecording(()=>Write(count,set.With(count)),"crossing beyond a narrow survey");
+                if(count%64==0) continue;
+                expected[count/8]|=(byte)(1<<(count%8));
+                RejectRecording(()=>Read(count,expected),"crossing padding bit");
+            }
+            RejectRecording(()=>Write(last+1,default),"oversized crossing count");
+            RejectRecording(()=>Read(last+1,new byte[4*sizeof(ulong)]),"oversized saved survey");
         }
 
-        private static RidgeMap ReplayApproaches(int seed,bool switchback,string expected)
+        // Exercise the same layer reader as save, seek and checkpoint restore.
+        // An unrelated clearing forces validation without an explicit deck array.
+        internal static void CheckCrossingHistory(Duel live)
+        {
+            var host=live.CheckpointTerrain;
+            var field=host.ForDeployment();
+            ulong cleared=Enumerable.Range(0,RidgeFeature.Limit).Where(RidgeFeature.IsGrove)
+                .Select(id=>RidgeFeature.CrownBit(field,id)).FirstOrDefault(bit=>bit!=0);
+            var open=field.OpenMask;
+            if(field.PublicCount>0) open=open.Without(field.PublicCount-1);
+            var changed=field.WithPassages(open).WithClearings(cleared);
+            using var buffer=new MemoryStream();
+            using var output=new BinaryWriter(buffer);
+            var writer=new RidgeMap.Layers(new MatchStream(output),host,live.Scale,live.Participants);
+            int layer=checked((int)buffer.Position);
+            writer.Transfer(changed);
+            output.Flush();
+            byte[] data=buffer.ToArray();
+            RidgeMap Read(byte[] bytes)
+            {
+                using var input=new BinaryReader(new MemoryStream(bytes,false));
+                var reader=new RidgeMap.Layers(new MatchStream(input),null,live.Scale,live.Participants,host);
+                var value=reader.Transfer(null);
+                Require(value!=null && input.BaseStream.Position==bytes.Length,"Incomplete crossing layer");
+                return value!;
+            }
+            var restored=Read(data);
+            Require(changed.SameDeposits(restored) && changed.ClearedMask==restored.ClearedMask &&
+                changed.OpenMask==restored.OpenMask && changed.BuiltMask==restored.BuiltMask &&
+                changed.CableMask==restored.CableMask &&
+                changed.TidalSpans.ToArray().SequenceEqual(restored.TidalSpans.ToArray()) &&
+                Enumerable.Range(0,changed.SpanCount).All(i=>
+                    changed.BridgeAnchor(i,0)==restored.BridgeAnchor(i,0) &&
+                    changed.BridgeAnchor(i,1)==restored.BridgeAnchor(i,1)),
+                $"Bridge ends, public breach or private terrain changed on {host.Code}");
+            // Layer presence and reference precede the three masks.
+            int start=layer+sizeof(byte)+sizeof(int);
+            int words=(field.SpanCount+63)/64;
+            void Reject(int slot,int id,PassageSet before,string reason)
+            {
+                var bytes=(byte[])data.Clone();
+                int index=id/64;
+                var word=bytes.AsSpan(start+(slot*words+index)*sizeof(ulong),sizeof(ulong));
+                ulong prior=BinaryPrimitives.ReadUInt64LittleEndian(word);
+                Require(index<words && prior==before.Word(index),$"Wrong mask in crossing control {reason}");
+                BinaryPrimitives.WriteUInt64LittleEndian(word,prior^(1UL<<(id%64)));
+                RejectRecording(()=>Read(bytes),reason);
+            }
+            if(field.SpanCount%64!=0)
+                Reject(1,field.SpanCount,field.BuiltMask,"unsurveyed crossing");
+            if(field.PublicCount>0)
+            {
+                int id=field.PublicCount-1;
+                Reject(1,id,field.BuiltMask,"missing public footings at breach");
+                Reject(2,id,field.CableMask,"public crossing with cable");
+            }
+            if(field.FieldCount>0) Reject(0,field.SpanCount-1,open,"unbuilt field crossing open");
+        }
+
+        // A public crossing may meet two naturally usable banks without
+        // needing an engineered approach or a supplementary viaduct.
+        private static RidgeMap ApproachReplay()
+        {
+            var mainland=ReplayApproaches(-1241888511,"B7AC4086B124805087768205ACC69D6B245AFD99E25A360AF38EF6DA7651C93F");
+            var shelf=ReplayApproaches(RidgeMap.ShelfVariants-1,WideSurveyWitness);
+            var coast=ReplayApproaches(68231,"698B5489ADBE590815DA69E294CA2BD66F1C9F5DAEB18E234BE3C4286429F23F");
+            var controls=new[]{mainland,shelf,coast};
+            Require(controls.Any(HasNaturalGround),
+                "No two-way dry approaches at both ends of an installed crossing");
+            bool wheel=false;
+            foreach(var survey in controls)
+            {
+                var field=survey.ForDeployment();
+                if(!field.TidalSpans.IsEmpty) ApproachCover(field);
+                if(!wheel) wheel=field.TidalSpans.ToArray().Any(deck=>CheckTidalWheel(field,deck));
+            }
+            Require(wheel,"Replay controls lost the wet tidal wheel-width regression");
+            return coast;
+        }
+
+        private static RidgeMap ReplayApproaches(int seed,string expected)
         {
             var config=RidgeConfig.Standard;
             Require(RidgeMap.TryRollBoard(seed,false,config.CoverCount,null,out var survey) &&
-                survey.SourceSeed==(seed&int.MaxValue) && !survey.CrossingApproaches.IsEmpty &&
-                HasNaturalGround(survey),
-                $"Changed natural and built approaches for draw {seed}");
+                survey.SourceSeed==(seed&int.MaxValue),$"Changed replay draw {seed}");
             if(survey.SourceSeed is 905595137 or 68231)
                 Require(DuelView.AdmittedLandscape(survey,seed&int.MaxValue),
                     $"Wide Watch landscape drifted from the admitted survey for draw {seed}");
-            // The upstream bridge spans the actual channel. The engineered
-            // approaches on the primary crossing and permanent switchbacks
-            // are distinct witnesses and cannot stand in for one another.
-            var roads=survey.CrossingApproaches.ToArray().Where(r=>r.Span==0).ToArray();
-            var fixedDecks=survey.TidalSpans.ToArray().Where(s=>!s.Equals(survey.UpstreamDeck)).ToArray();
-            Require(roads.Select(r=>r.Bank).Distinct().Count()==RidgeMap.Banks &&
-                roads.SequenceEqual(survey.TravelApproaches.ToArray().Where(r=>r.Span==0 && !r.Natural)) &&
-                (fixedDecks.Length>0)==switchback,
-                $"Lost an engineered approach or changed fixed switchbacks for draw {seed}");
+            Require(survey.CrossingApproaches.ToArray().SequenceEqual(
+                    survey.TravelApproaches.ToArray().Where(r=>!r.Natural)),
+                $"Lost an engineered approach for draw {seed}");
             CheckTidalSpans(survey);
-            if(switchback)
-            {
-                var field=survey.ForDeployment();
-                CheckTidalWheel(field,fixedDecks[0]);
-                ApproachCover(field);
-            }
             string witness=SurveyWitness(survey);
             Require(witness==expected,
                 $"Crossing survey changed for v{RidgeMap.Version} {survey.Code}: {witness}");
             var live=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,survey:survey);
+            CheckCrossingHistory(live);
             using var journal=Scenario.Record(live,1,1,watch:true);
             live.WatchTick();
             var match=RecordedMatch.Decode(journal.Capture().Encode());
@@ -99,8 +217,186 @@ namespace Crossing
             return survey;
         }
 
+        // Pin the realized geology when comparing a different scale or
+        // testing authored yields. A public seed is not a match identity.
+        private static RidgeMap FixtureDeposits(RidgeMap source,RidgeMap target,ushort[]? yields=null)
+        {
+            var ids=Enumerable.Range(0,source.SiteTotal);
+            var rows=ids.Select(id=>(id,source.Site(id).X,source.Site(id).Y)).ToArray();
+            return target.WithDeposits(rows,true,yields ?? ids.Select(source.DepositYield).ToArray());
+        }
+
+        // The largest asymmetric production survey reaches the second
+        // resource word. Supply the full extra row so rejection cannot
+        // succeed merely because the stream runs out of bytes.
+        private static void PrivateDepositLimit()
+        {
+            var owners=Enumerable.Range(0,RidgeCapacity.Participants).Select(i=>
+                new RidgeParticipant(i,i,Side.Custodians,RidgeController.Human)).ToArray();
+            var roster=new RidgeRoster(owners);
+            var source=RidgeMap.Reference.WithCapacity(RidgeMap.MaxHomelands).ForRoster(roster).WithPrivateDeposits();
+            Require(source.SiteTotal==RidgeLayout.MaxSites,"Missing largest private survey");
+            using var data=new MemoryStream();
+            using var output=new BinaryWriter(data);
+            _=new RidgeMap.Layers(new MatchStream(output),source,source.Scale,roster);
+            output.Flush();
+            data.Position=0;
+            using var input=new BinaryReader(data);
+            var restored=new RidgeMap.Layers(new MatchStream(input),null,source.Scale,roster).Survey;
+            int last=source.SiteTotal-1;
+            Require(data.Position==data.Length && source.SameDeposits(restored) &&
+                restored.Site(last)==source.Site(last) && restored.DepositYield(last)==source.DepositYield(last),
+                "Final private deposit changed in the checkpoint");
+            output.Write(last+1);
+            output.Write(source.Site(last).X);
+            output.Write(source.Site(last).Y);
+            output.Write((int)source.DepositYield(last));
+            data.Position=RidgeMap.Fields*sizeof(int)+sizeof(ulong)+sizeof(int);
+            output.Write(source.SiteTotal+1);
+            output.Flush();
+            data.Position=0;
+            RejectRecording(()=>new RidgeMap.Layers.Origin(new MatchStream(input)),
+                "one extra complete private deposit");
+        }
+
+        internal static void PrivateDepositHistory()
+        {
+            PrivateDepositLimit();
+            var ground=RidgeMap.Reference;
+            Duel Open(RidgeMap map)=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:map);
+            var live=Open(ground);
+            var host=live.CheckpointTerrain;
+            var ids=Enumerable.Range(0,host.SiteTotal);
+            var held=live.View(0);
+            var knowledge=live.CaptureKnowledge();
+            var opening=live.SaveState();
+            int header=Duel.DepositHeader(opening,live.Scale);
+            int count=header+sizeof(int), first=count+sizeof(int);
+            Require(BinaryPrimitives.ReadInt32LittleEndian(opening.AsSpan(header))==RidgeMap.DepositVersion &&
+                BinaryPrimitives.ReadInt32LittleEndian(opening.AsSpan(count))==host.SiteTotal &&
+                BinaryPrimitives.ReadInt32LittleEndian(opening.AsSpan(first+sizeof(int)))==host.Site(0).X,
+                "Missing private deposit input at the recorded survey boundary");
+            foreach(var (at,invalid) in new[]{(header,RidgeMap.DepositVersion-1),(count,0),
+                (count,RidgeLayout.MaxSites+1),(first,1),(first+sizeof(int),int.MaxValue),
+                (first+3*sizeof(int),ushort.MaxValue+1)})
+            {
+                var malformed=opening.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(malformed.AsSpan(at),invalid);
+                RejectRecording(()=>Duel.CheckpointFormat(malformed,live.Scale),"malformed private deposit header");
+                RejectRecording(()=>Duel.RestoreState(malformed,live.Scale),"malformed private deposit restore");
+            }
+            int pair=checked(first+host.SiteTotal*4*sizeof(int));
+            Require(BinaryPrimitives.ReadInt32LittleEndian(opening.AsSpan(pair))==live.StartDraw,
+                "Missing assigned opening in private terrain origin");
+            foreach(int invalid in new[]{-1,host.PairedDrawCount})
+            {
+                var outside=opening.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(outside.AsSpan(pair),invalid);
+                RejectRecording(()=>Duel.RestoreState(outside,live.Scale),"unoffered paired opening");
+            }
+            Require(host.PairedDrawCount>1,"Missing alternate opening control");
+            var switched=opening.ToArray();
+            int otherPair=(live.StartDraw+1)%host.PairedDrawCount;
+            BinaryPrimitives.WriteInt32LittleEndian(switched.AsSpan(pair),otherPair);
+            Duel.CheckpointIdentity pairIdentity=default;
+            Duel.InspectCheckpoint(opening,live.Scale,null,ref pairIdentity);
+            RejectRecording(()=>Duel.InspectCheckpoint(switched,live.Scale,null,ref pairIdentity),
+                "different legal pair at a later checkpoint");
+            RejectRecording(()=>Duel.RestoreState(switched,live.Scale),
+                "changed assignment with original occupied pads");
+            var restored=live.CaptureCheckpoint().Restore();
+            void Same(Duel game)
+            {
+                var map=game.CheckpointTerrain;
+                Require(game.StartDraw==live.StartDraw && map.HasPrivateDeposits && !map.Survey.HasPrivateDeposits &&
+                    ids.All(id=>map.Site(id)==host.Site(id) && map.DepositYield(id)==host.DepositYield(id)),
+                    "Restore regenerated a hidden position or yield");
+            }
+            Same(restored);
+            restored.RestoreKnowledge(knowledge);
+            Require(opening.SequenceEqual(restored.SaveState()) && live.SameFixture(restored),
+                "Restored private checkpoint drifted");
+            RejectAuthority(()=>Open(held.Layout),"seat report used as host input");
+            RejectAuthority(()=>Open(host.WithDisclosedDeposits(default)),"empty report used as host input");
+            var codes=ids.Select(host.DepositYield).ToArray();
+            Require(codes.All(y=>y!=0),"Missing private yield code");
+            var moved=FixtureDeposits(ground.WithPrivateDeposits(),ground,codes);
+            Require(ids.Any(id=>moved.Site(id)!=host.Site(id)), "Public draw reconstructed the host locations");
+            Array.Clear(codes,0,codes.Length); // Deliberately authored, unmodified amounts.
+            var changed=FixtureDeposits(host,ground,codes);
+            var authored=Open(changed);
+            var owned=authored.CaptureCheckpoint().Restore();
+            Require(owned.CheckpointTerrain.DepositYield(codes.Length-1)==0 &&
+                owned.SaveState().SequenceEqual(authored.SaveState()),"Authored yield changed during restore");
+            // Pick two starter fields from one actual yield pool. The old
+            // amounts cannot survive an otherwise valid change to the draw.
+            var stale=authored.SaveState();
+            var pool=ids.Where(id=>host.DepositClass(id).Type==0 && host.Active(authored.Config,id))
+                .GroupBy(id=>(host.DepositClass(id).Seat,host.Deposit(authored.Config,id,authored.SeatCount)))
+                .First(g=>g.Count()>=2).Take(2).ToArray();
+            void ChangeCode(int id,int value)=>
+                BinaryPrimitives.WriteInt32LittleEndian(stale.AsSpan(first+(4*id+3)*sizeof(int)),value);
+            ChangeCode(pool[0],1);
+            ChangeCode(pool[1],ushort.MaxValue);
+            RejectRecording(()=>Duel.RestoreState(stale,live.Scale),"private yield with stale amounts");
+            Duel.CheckpointIdentity identity=default;
+            Duel.InspectCheckpoint(opening,live.Scale,null,ref identity);
+            using var journal=live.Record(1,1,watch:true);
+            live.WatchTick();
+            live.WatchTick();
+            var match=RecordedMatch.Decode(journal.Capture().Encode());
+            match.Verify();
+            var cursor=match.Open(match.EndTick);
+            Same(cursor.Game);
+            var terrain=cursor.Game.CheckpointSurvey;
+            cursor.Seek(match.StartTick,0);
+            Same(cursor.Game);
+            cursor.Seek(match.EndTick);
+            Require(ReferenceEquals(terrain,cursor.Game.CheckpointSurvey) &&
+                cursor.Game.SaveState().SequenceEqual(live.SaveState()),"Private replay cursor lost its origin");
+            foreach(var other in new[]{Open(moved),authored})
+            {
+                var state=other.SaveState();
+                Require(other.CheckpointSurvey.SameSurvey(ground) && !restored.SameFixture(other),
+                    "A different deposit realization survived fixture comparison");
+                RejectRecording(()=>Duel.InspectCheckpoint(state,other.Scale,null,ref identity),
+                    "private deposits changed in skipped checkpoint");
+                RejectRecording(()=>Duel.RestoreCheckpoint(match.Timeline,0,other.CheckpointTerrain),
+                    "private deposits changed at warm seek");
+                RejectAuthority(()=>other.RestoreKnowledge(knowledge),"mismatched knowledge snapshot");
+                Require(state.SequenceEqual(other.SaveState()),"Rejected history changed active play");
+            }
+            Require(!held.Layout.HasPrivateDeposits && !held.Layout.Survey.HasPrivateDeposits,
+                "Held seat received private deposits after replay");
+            var folder=Directory.CreateTempSubdirectory("crossing-private-save-");
+            try
+            {
+                string path=PhysicalFolder(folder);
+                var solo=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:host);
+                using var save=solo.Record(1,1,watch:true);
+                Require(solo.Apply(0,Ready) && solo.Apply(1,Ready),"Private Solo save deployment");
+                solo.Step();
+                var row=new MatchLibrary(path).Store("Private geology",save.Capture());
+                var reopened=new MatchLibrary(path).Read(row.Id);
+                reopened.Verify();
+                var resumed=reopened.Fork(solo.Tick);
+                Same(resumed);
+                Require(resumed.SaveState().SequenceEqual(solo.SaveState()) &&
+                    SeatPacket(resumed.View(0)).SequenceEqual(SeatPacket(solo.View(0))),
+                    "Stored match changed private host or Solo seat");
+            }
+            finally { folder.Delete(true); }
+            var roster=MatchFixtures.Create(3);
+            var after=roster.CaptureCheckpoint().Restore();
+            Require(after.Deployment!.Map.SameDeposits(roster.Deployment!.Map) &&
+                after.SaveState().SequenceEqual(roster.SaveState()),"Host deployment regenerated private deposits");
+            Console.WriteLine("PASS private deposits, authored yields, held seat, Solo save, paired and roster recovery, seek and mismatch refusal");
+        }
+
         internal static void MatchStateChecks()
         {
+            CheckPassageWords();
+            PrivateDepositHistory();
             var survey=ApproachReplay();
             void Test(Duel d, string label, int ticks, bool watch)
             {

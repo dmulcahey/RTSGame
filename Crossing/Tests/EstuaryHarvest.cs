@@ -6,6 +6,8 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        internal bool HarvestStandOpen(int actor,(int X,int Y) at) => RidgeOpen(Find(actor)!,at.X,at.Y);
+
         // Start a short trip beside an almost exhausted shoal. Launch,
         // construction and dock denial have separate paid-order checks.
         internal int HarvestBoat(int seat,int node,ShoreSite site)
@@ -14,8 +16,13 @@ namespace Crossing
             var p=layout.Site(node);
             RidgeAdd(seat,Hull.Dock,(site.X,site.Y),heading:site.Heading);
             RefreshBuildings();
-            mined[node]=453;
+            // One complete pickup and a final seven-unit fragment.
+            int raw=Config.SkimmerLoad+7;
+            int initial=InitialDeposit(layout,Config,node,SeatCount);
+            if(initial<raw) throw new InvalidOperationException("Insufficient shoal for the partial-load control");
+            mined[node]=initial-raw;
             RefreshSeams();
+            if(remaining[node]!=raw) throw new InvalidOperationException("Staged shoal did not retain the two loads");
             return RidgeAdd(seat,Hull.Skimmer,(p.X,p.Y)).Id;
         }
     }
@@ -26,26 +33,32 @@ namespace Crossing
 
         // The pair switch must remove the source. HullPriority also needs
         // space for a two-leg return still over 40 m out after two ticks.
-        private static (int Node,ShoreSite Shore) HarvestLane(DuelView start)
+        private static (int Node,ShoreSite Shore) HarvestLane(Duel game,DuelView start)
         {
             int seat=start.Seat;
             var m=start.Layout;
+            // Locate a physical fixture on the host. Neither fogged seat
+            // may know the shoal before the collector is actually staged.
+            var host=game.ResourceFixtureMap;
+            var physical=game.OccupiedFixtureGround;
+            var other=game.View(1-seat);
             var sea=m.Coast;
+            var regions=sea.Shores.ToArray().Select(edge=>edge.Region).Distinct().ToArray();
             var reduced=Preset((GridField("shoalPairs"),1));
             int speed=start.Config.Speed(Hull.Skimmer,start.Own);
             // The second receipt must include the round trip and reload.
             double roundTrip=(HarvestTripSeconds-(double)start.Config.SkimmerTicks/Duel.Rate)*speed;
             for(int node=m.DrySites;node<m.SiteTotal;node++)
             {
-                var p=m.Site(node);
-                if(p.Seat!=seat || !m.Active(start.Config,node) || m.Active(reduced,node) ||
-                   start.Observed(node) || !sea.Navigable(p.X,p.Y)) continue;
+                var p=host.Site(node);
+                if(!m.Active(start.Config,node) || m.Active(reduced,node) || start.KnownSeam(node) ||
+                   other.KnownSeam(node) || !sea.Navigable(p.X,p.Y)) continue;
                 // A coarse beach sample can leave the apron behind a
                 // cliff. Probe adjacent lip stations with the same public
                 // snap, then require exact fit for the returned heading.
                 const int step=RidgeMap.ReliefPitch/2;
                 int radius=sea.DockFrontHalf/step;
-                var beaches=sea.Beaches(seat,p.X,p.Y,true)
+                var beaches=regions.SelectMany(region=>sea.Beaches(region,p.X,p.Y,true))
                     .Where(q=>Battlefield.Length(p.X-q.X,p.Y-q.Y)<=
                         roundTrip/2+q.Pier.BerthDistance+sea.DockFrontHalf+step)
                     .OrderBy(q=>Battlefield.Length(p.X-q.Exit.X,p.Y-q.Exit.Y)).ToArray();
@@ -53,7 +66,7 @@ namespace Crossing
                 foreach(var lip in beaches)
                 {
                     var at=lip.At(0,shift*step);
-                    if(!sea.TryDock(at.X,at.Y,out var site,shift==0 ? 0 : step) || site.Region!=seat) continue;
+                    if(!sea.TryDock(at.X,at.Y,out var site,shift==0 ? 0 : step)) continue;
                     // Keep the inbound leg outside the slip. The near
                     // claim alone must delay the launch, not a collision.
                     double distance=Battlefield.Length(p.X-site.Exit.X,p.Y-site.Exit.Y);
@@ -61,30 +74,33 @@ namespace Crossing
                        2*(distance+site.Pier.ExitDistance-site.Pier.BerthDistance)>=roundTrip ||
                        site.Along(p.X,p.Y)<=site.Pier.ExitDistance || Math.Abs(site.Across(p.X,p.Y))<=1) continue;
                     var lot=RidgeSiting.Site(m,0,seat,Hull.Dock,site.X,site.Y,site.Heading);
-                    if(!m.Fits(lot) || !RidgeSiting.WorkFaces(m,lot).Any()) continue;
-                    var built=m.WithSites(m.Structures.Append(lot).ToArray(),m.Supports);
+                    if(!m.Fits(lot) || !physical.Fits(lot) || !RidgeSiting.WorkFaces(physical,lot).Any()) continue;
+                    var built=physical.WithSites(physical.Structures.Append(lot).ToArray(),physical.Supports);
                     if(!RidgeFleet.CanLaunch(built,site,seat) ||
                        !RidgeFleet.Clear(built,seat,p.X,p.Y,site.Exit.X,site.Exit.Y)) continue;
                     Console.WriteLine($"Harvest berth {seat} node {node} shore {site.X},{site.Y} heading {site.Heading} approach {distance:F0} mm");
                     return (node,site);
                 }
             }
-            throw new InvalidOperationException($"No clear returning workboat berth on {m.Code} bank {seat}");
+            throw new InvalidOperationException($"No clear returning workboat berth on {m.Code} for seat {seat}");
         }
 
         internal static void EstuaryHarvest()
         {
             foreach(int seat in new[]{0,1})
             {
-                var m=RidgeMap.Generate(615,seat==1);
+                var m=DirectedFrontage(RidgeMap.Generate(615,seat==1));
                 var stock=RidgeConfig.Standard;
-                Require(m.DrySites==RidgeLayout.PairedInlandSites+RidgeMap.MaxShoreSeams &&
-                    m.SiteTotal==RidgeLayout.PairedMaxSites &&
-                    Enumerable.Range(0,RidgeLayout.PairedInlandSites).All(i=>!m.CoastNode(i)) &&
-                    Enumerable.Range(RidgeLayout.PairedInlandSites,RidgeMap.MaxShoreSeams).All(i=>
+                int inland=RidgeLayout.MaxInlandSites-(RidgeMap.MaxHomelands-m.Homelands.Length);
+                Require(m.Rich && m.Expanded && m.DrySites==inland+RidgeMap.MaxShoreSeams &&
+                    m.SiteTotal==m.DrySites+RidgeMap.MaxWaterShoals &&
+                    Enumerable.Range(0,inland).All(i=>!m.CoastNode(i)) &&
+                    Enumerable.Range(inland,RidgeMap.MaxShoreSeams).All(i=>
                         m.CoastNode(i) && !m.WetNode(i) && m.Deposit(stock,i,RidgeCapacity.PairedSeats)==
                             ExpectedShore(stock,RidgeLayout.IsRare(m.Site(i).Type))),
                     "Coastal resources diluted inland seams or changed dry budgets");
+                // Nominal material classes alternate in storage. They do
+                // not describe discovery, geography or a harvesting right.
                 Require(Enumerable.Range(m.DrySites,RidgeMap.MaxWaterShoals).All(i=>
                     m.WetNode(i) && m.Deposit(stock,i,RidgeCapacity.PairedSeats)==ExpectedShoal(stock) &&
                     m.Site(i).Seat==(i-m.DrySites)%RidgeMap.Banks && !RidgeLayout.IsRare(m.Site(i).Type)),
@@ -104,20 +120,28 @@ namespace Crossing
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Harvest readiness");
                 var start=d.View(seat);
                 int worker=Own(d,seat,Hull.Worker).Id;
-                int rare=Enumerable.Range(RidgeLayout.PairedInlandSites,RidgeMap.MaxShoreSeams)
-                    .First(i=>m.Site(i).Seat==seat && RidgeLayout.IsRare(m.Site(i).Type) && !start.Observed(i));
-                var (wet,shore)=HarvestLane(start);
+                Require(d.ResourceFixtureMap.SameDeposits(m),"Staged control changed the realized deposits");
+                const int middle=RidgeLayout.SlotCount/2;
+                int rare=Enumerable.Range(inland,RidgeMap.MaxShoreSeams)
+                    .First(i=>m.Active(cfg,i) && RidgeLayout.IsRare(m.Site(i).Type) && !start.KnownSeam(i) &&
+                        d.HarvestStandOpen(worker,m.PickupAt(i,middle)));
+                var (wet,shore)=HarvestLane(d,start);
                 Require(!start.Observed(rare) && !start.Observed(wet) &&
+                    !start.Layout.TrySite(rare,out _) && !start.Layout.TrySite(wet,out _) &&
                     start.Remaining[rare]==-1 && start.Remaining[wet]==-1 &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,worker,rare)),
                     "An unobserved coast became a private seam");
-                d.StageReach(worker,m.PickupAt(rare,2));
+                d.StageReach(worker,m.PickupAt(rare,middle));
                 int boat=d.HarvestBoat(seat,wet,shore);
                 Contact Ship()=>Actor(d,seat,boat);
                 int Cargo()=>d.CrewStepSample(boat,worker).Cargo;
+                var discovered=d.View(seat);
                 int hidden=Enumerable.Range(m.DrySites,RidgeMap.MaxWaterShoals)
-                    .First(i=>m.Site(i).Seat==seat && !d.View(seat).Observed(i));
-                Require(d.View(seat).Observed(rare) && d.View(seat).Observed(wet) &&
+                    .First(i=>m.Active(cfg,i) && !discovered.KnownSeam(i));
+                Require(!discovered.Layout.TrySite(hidden,out _) && discovered.Remaining[hidden]==-1,
+                    "An undiscovered active shoal disclosed its geometry or reserve");
+                Require(discovered.Observed(rare) && discovered.Observed(wet) &&
+                    discovered.Layout.Site(wet)==m.Site(wet) && discovered.Layout.Site(rare)==m.Site(rare) &&
                     d.View(1-seat).Remaining[wet]==-1 &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,worker,wet)) &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,boat,rare)) &&
@@ -129,8 +153,11 @@ namespace Crossing
                 Require(Ship().WorkTicks==14 && Actor(d,seat,worker).WorkTicks>0,"No work started");
                 Adjust(d,GridField("coastSeams"),1);
                 Adjust(d,GridField("shoalPairs"),1);
+                var closed=d.View(seat);
                 Require(Ship().NodeId<0 && Actor(d,seat,worker).NodeId<0 &&
-                    d.View(seat).Remaining[wet]==0 && d.View(seat).Remaining[rare]==0,
+                    d.SeamStock(wet)==0 && d.SeamStock(rare)==0 &&
+                    closed.Remaining[wet]==-1 && closed.Remaining[rare]==-1 &&
+                    !closed.Layout.TrySite(wet,out _) && !closed.Layout.TrySite(rare,out _),
                     "A disabled site kept an empty claimant");
                 Adjust(d,GridField("coastSeams"),2);
                 Adjust(d,GridField("shoalPairs"),3);
@@ -198,7 +225,7 @@ namespace Crossing
                     Ship().NodeId<0 && (seat==0 || At(Ship(),shore.Berth)) &&
                     !d.Apply(seat,new Directive(Maneuver.Gather,boat,wet)),
                     "Exhausted shoal paid or reopened");
-                Console.WriteLine($"PASS Estuary harvest bank {seat} {m.SiteTotal} sites, dry renewal, finite sea, quoted 40+7 at berth");
+                Console.WriteLine($"PASS Estuary harvest seat {seat} {m.SiteTotal} sites, dry renewal, finite sea, quoted 40+7 at berth");
             }
         }
     }

@@ -3,11 +3,26 @@ using System;
 
 namespace Crossing
 {
+    // Public on a visible depot. The research ticket, payer and elapsed
+    // progress never travel in this byte. These are frozen wire values.
+    public enum DepotState : byte
+    {
+        None=0, Linking=1, LinkHeld=2, Linked=3, Offline=4
+    }
+
     // Project 1 or 2 fits the first depot. Project 3 uses that doctrine for
     // siege production. An individual match never mutates a shared preset.
     public static class RidgeAdvance
     {
         public const int Optics=4, Tools=5, Network=6, LastProject=Network;
+
+        public static bool ValidDepotState(DepotState state,Hull kind,int buildTicks) => state switch
+        {
+            DepotState.None => true,
+            DepotState.Linking or DepotState.LinkHeld or DepotState.Linked or DepotState.Offline
+                => kind==Hull.Depot && buildTicks==0,
+            _ => false
+        };
 
         // Only these three modifiers change a hull's sensor. A stationary
         // scout gains exactly one optics fitting, including its rounding.
@@ -93,23 +108,30 @@ namespace Crossing
         public static bool CanTrain(DuelView v,Hull producer,Hull kind) =>
             Train(v.Config, v.Siege, producer, kind);
 
-        // Reserve the founding HQ and one laboratory, then use the remaining
-        // site allowance for the larger source first. Only these two kinds
-        // supply compute in GridBudgetFor. A depot alone covers StudyPower
-        // across its legal range. This is a rules ceiling, not current output.
-        private static int StudyCeiling(RidgeConfig c,int heldBases=1,int heldDepots=0)
+        // Only HQs and depots supply compute. Maximize the specified output
+        // within one pool, counting grandfathered facilities before new ones.
+        private static int SupplyCeiling(RidgeConfig c,int sites,int baseYield,int depotYield,
+            int heldBases,int heldDepots,int requiredDepots)
         {
-            int slots=Math.Max(c.SiteLimit,heldBases+heldDepots);
-            int labs=Math.Max(1,heldDepots);
-            if (slots<heldBases+labs) return -1;
+            int slots=Math.Max(sites,heldBases+heldDepots);
+            int labs=Math.Max(requiredDepots,heldDepots);
+            if (slots<heldBases+labs || labs>Math.Max(heldDepots,c.BuildingLimit(Hull.Depot))) return -1;
             int spare=slots-heldBases-labs;
             int moreBases=Math.Max(0,c.BuildingLimit(Hull.Base)-heldBases);
             int moreLabs=Math.Max(0,c.BuildingLimit(Hull.Depot)-labs);
-            int bases=c.BaseCompute>c.DepotCompute ? Math.Min(spare,moreBases) :
+            int bases=baseYield>depotYield ? Math.Min(spare,moreBases) :
                 Math.Min(moreBases,Math.Max(0,spare-moreLabs));
             int depots=Math.Min(spare-bases,moreLabs);
-            return checked((heldBases+bases)*c.BaseCompute+(labs+depots)*c.DepotCompute);
+            return checked((heldBases+bases)*baseYield+(labs+depots)*depotYield);
         }
+
+        // Founding research needs a depot alongside the opening HQ. A link
+        // can also operate after losing that HQ, since a depot sustains a
+        // seat. A depot covers StudyPower over its permitted range.
+        private const int LinkDepots=2;
+        private static int StudyCeiling(RidgeConfig c,bool link=false,int? heldBases=null,int heldDepots=0) =>
+            SupplyCeiling(c,c.SiteLimit,c.BaseCompute,c.DepotCompute,
+                heldBases??(link ? 0 : 1),heldDepots,link ? LinkDepots : 1);
 
         public static string StudySetupIssue(RidgeConfig c)
         {
@@ -119,20 +141,39 @@ namespace Crossing
             return ceiling<c.StudyCompute ? $"Research needs {c.StudyCompute} compute · rules allow {ceiling}" : "";
         }
 
+        private static bool LandmarkPossible(RidgeConfig c,Hull kind,bool paired)
+        {
+            // A support plant and both assembly stations must coexist with
+            // a surviving HQ, tower or depot. An HQ or depot can sustain the
+            // seat and supply the recruit's compute in every legal preset.
+            bool civic=kind==Hull.Procession;
+            Hull support=civic ? Hull.Clinic : Hull.Radiator;
+            Hull station=civic ? Hull.Substation : Hull.Crane;
+            int remaining=c.SiteLimit-1-RidgeDesigns.LandmarkProducers;
+            if(remaining<1 || c.BuildingLimit(support)<1 ||
+                c.BuildingLimit(station)<RidgeDesigns.LandmarkProducers) return false;
+            int power=SupplyCeiling(c,remaining,c.BasePower,c.DepotPower,0,0,0);
+            // An isolated commissioned works can supply its full output.
+            // Do not assume siting, current outages or competing loads persist.
+            if(CampusReport.Enabled(paired,c)) power=checked(power+c.WorksPower);
+            if(!civic) return power>=c.TrainPower;
+            // Local reserve can charge while production is paused. It still
+            // requires surplus above the clinic's own draw to store any power.
+            return power>=c.TrainPower+c.ClinicPower ||
+                c.Progression && power>c.ClinicPower && power>=c.TrainPower;
+        }
+
         // Report exclusions before starting. Live changes preserve paid work.
-        public static string SetupExclusions(RidgeConfig config)
+        public static string SetupExclusions(RidgeConfig config,bool paired)
         {
             string text = "";
             void Add(string name) => text += (text.Length == 0 ? "" : " · ") + name;
+            string issue=StudySetupIssue(config);
             if (!config.Progression) Add("Research");
-            else if (StudySetupIssue(config) is { Length: >0 } issue) Add(issue);
-            else if (config.BuildingLimit(Hull.Depot) < 2) Add("Depot links");
-            var support = new RidgeDesigns.Support();
+            else if (issue.Length!=0) Add(issue);
+            else if (StudyCeiling(config,link:true)<config.StudyCompute) Add("Depot links");
             foreach (var design in RidgeDesigns.All)
-                for (int i = 0; i < config.BuildingLimit(design.Kind); i++)
-                    support.Add(design.Kind, true);
-            foreach (var design in RidgeDesigns.All)
-                if (RidgeDesigns.Landmark(design.Kind) && support.Reason(design.Kind, default, true) != "")
+                if (RidgeDesigns.Landmark(design.Kind) && (issue.Length!=0 || !LandmarkPossible(config,design.Kind,paired)))
                     Add(design.Name);
             return text;
         }
@@ -156,8 +197,8 @@ namespace Crossing
         {
             if (v.NetworkReady) return "";
             int cap=v.Config.BuildingLimit(Hull.Depot);
-            if (v.Layout.FreePlacement && cap<2 && RidgeSiting.Count(v,Hull.Depot)<2)
-                return $"Needs 2 depots · limit {cap}";
+            if (v.Layout.FreePlacement && cap<LinkDepots && RidgeSiting.Count(v,Hull.Depot)<LinkDepots)
+                return $"Needs {LinkDepots} depots · limit {cap}";
             return "Complete two depots";
         }
         public static bool CanStudy(DuelView v,Contact site,int project) => Need(v,site,project).Length == 0;
@@ -182,9 +223,10 @@ namespace Crossing
             // Solo can deliberately lower limits during play. Count retained
             // buildings, foundations and paid dispatches before refusing a new
             // project. A recoverable shortage still allows a held ticket.
-            if (StudyCeiling(c)<c.StudyCompute &&
-                StudyCeiling(c,RidgeSiting.Count(v,Hull.Base),RidgeSiting.Count(v,Hull.Depot))<c.StudyCompute)
-                return StudySetupIssue(c);
+            bool link=project==Network;
+            if (StudyCeiling(c,link)<c.StudyCompute &&
+                StudyCeiling(c,link,RidgeSiting.Count(v,Hull.Base),RidgeSiting.Count(v,Hull.Depot))<c.StudyCompute)
+                return link ? $"Depot links need {c.StudyCompute} compute" : StudySetupIssue(c);
             if (v.Delivered<c.RequiredAlloy(project) || v.DeliveredRare<c.RequiredRare(project))
                 return $"Deliver {c.RequiredAlloy(project)} alloy and {c.RequiredRare(project)} rare";
             if (alloy<c.ProjectAlloy(project) || rare<c.ProjectRare(project))
@@ -265,11 +307,11 @@ namespace Crossing
 
         private bool NetworkOn(int seat,SurveyCost? cost=null) => study[seat].Linked && LinkedSites(seat,cost);
 
-        private int FieldStatus(Unit site,SurveyCost? cost=null)
+        private DepotState FieldStatus(Unit site,SurveyCost? cost=null)
         {
-            if(site.Kind!=Hull.Depot || site.BuildTicks!=0) return 0;
-            if(cost!=null && cost.DepotStage>=0) return cost.DepotStage;
-            int stage=NetworkStage(site.Seat,cost);
+            if(site.Kind!=Hull.Depot || site.BuildTicks!=0) return DepotState.None;
+            if(cost?.DepotStage is DepotState cached) return cached;
+            var stage=NetworkStage(site.Seat,cost);
             if(cost!=null)
             {
                 CountQuery(ref cost.Queries.Stages);
@@ -279,18 +321,18 @@ namespace Crossing
         }
 
         // Every finished depot of the same owner reports the same network.
-        private int NetworkStage(int seat,SurveyCost? cost)
+        private DepotState NetworkStage(int seat,SurveyCost? cost)
         {
             var s=study[seat];
-            if(s.Linked) return NetworkOn(seat,cost) ? 3 : 4;
-            if(s.Id==0) return 0;
+            if(s.Linked) return NetworkOn(seat,cost) ? DepotState.Linked : DepotState.Offline;
+            if(s.Id==0) return DepotState.None;
             foreach(var other in units.ForSeat(seat,cost).Depots)
             {
                 if(cost!=null) CountQuery(ref cost.Queries.LabRows);
                 if(other.Lab.Id==RidgeAdvance.Network)
-                    return LinkedSites(seat,cost) && GridRuns(other) ? 1 : 2;
+                    return LinkedSites(seat,cost) && GridRuns(other) ? DepotState.Linking : DepotState.LinkHeld;
             }
-            return 0;
+            return DepotState.None;
         }
 
         private RidgeAdvance.Sensor FieldSensor(Unit observer,bool fullDay=false,SurveyCost? cost=null) =>

@@ -17,6 +17,34 @@ namespace Crossing
         // the public poses out of both gameplay lenses and their mirrors.
         internal const int SurveyLayer = 15;
         internal const float WindMargin = .16f;
+
+        // Float centre/extent conversion can round either end inward on
+        // kilometre-wide maps. Keep every original bound, including when
+        // public cells or split batches recombine. A failed round trip
+        // needs just the next representable non-negative half span.
+        private static float Outward(float low,float centre,float high)
+        {
+            float half=Mathf.Max(centre-low,high-centre);
+            if(centre-half<=low && centre+half>=high) return half;
+            return System.BitConverter.Int32BitsToSingle(System.BitConverter.SingleToInt32Bits(half)+1);
+        }
+
+        private static Bounds Enclosing(Vector3 low,Vector3 high)
+        {
+            Vector3 centre=low+(high-low)*.5f;
+            var half=new Vector3(Outward(low.x,centre.x,high.x),Outward(low.y,centre.y,high.y),
+                Outward(low.z,centre.z,high.z));
+            return new Bounds(centre,2*half);
+        }
+
+        private static void IncludePlant(ref Bounds target,Bounds added)
+        {
+            Vector3 a=target.min,b=target.max;
+            var low=Vector3.Min(a,added.min);
+            var high=Vector3.Max(b,added.max);
+            if(!low.Equals(a) || !high.Equals(b)) target=Enclosing(low,high);
+        }
+
         private readonly Dictionary<(string key,Material material,int sector,Mesh[]? strata), Stand> stands = new();
         // Levels flush in stand order. Keep the chosen site indices so a
         // change of lens never needs to copy or invert an unchanged pose.
@@ -477,6 +505,10 @@ namespace Crossing
         internal void Occupied(DuelView state,System.Span<float> cutting)
         {
             var map=state.Layout;
+            // The receiver can gain or lose a disclosed working face without
+            // moving a wall. Keep an unoccupied layer, never the live report.
+            var ground=plantedSurvey is { } held && ValleyScene.SameSurvey(held,map)
+                ? held : map.DepositGround();
             ObserveCuts(map);
             clear ??= new List<Rect>();
             proposed ??= new List<Rect>();
@@ -495,7 +527,7 @@ namespace Crossing
                 // The HQ rectangle only finds candidates. Resolve each
                 // herb against its oriented work faces below.
                 float margin=site.Kind==Hull.Base
-                    ? Mathf.Max(RidgeFootingCuts.ApronReach(site),new RidgeFootingCuts.Receiver(map.Survey,site).Margin)
+                    ? Mathf.Max(RidgeFootingCuts.ApronReach(site),new RidgeFootingCuts.Receiver(ground,site).Margin)
                     : ValleyTerrain.GroveApron*.001f;
                 float dx = halfX * .001f + margin, dz = halfY * .001f + margin;
                 areas.Add(Rect.MinMaxRect(p.x-dx,p.z-dz,p.x+dx,p.z+dz));
@@ -509,27 +541,26 @@ namespace Crossing
                 if (u.State==Work.Fell && u.WorkTicks>0 && RidgeFelling.Visible(state,u.AimSite))
                     cutting[u.AimSite]=Mathf.Max(cutting[u.AimSite],1-u.WorkTicks/(2f*Duel.Rate));
                 if (!map.FreePlacement || RidgeStats.Mobile(u.Kind)) continue;
-                Reserve(RidgeSiting.Site(map,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading,state.BankOf(u.Seat)));
+                Reserve(RidgeSiting.Site(map,u.Id,u.Seat,u.Kind,u.X,u.Y,u.Heading));
             }
             for (int seat=0; map.FreePlacement && seat<state.SeatCount; seat++)
             {
                 var report = state.WorksFor(seat);
                 if (report.Phase == SitePhase.None) continue;
                 var side = state.FactionOf(seat);
-                int bank = state.BankOf(seat);
                 Reserve(report.Footprint(seat,side));
                 if (side != Side.Custodians || report.Independent) continue;
-                Reserve(CampusReport.Service(bank,map));
+                if(report.TryService(seat,map,out var service)) Reserve(service);
             }
             if(!observed && cover!=null) { observed=true; reusable=false; cover.Dirty=true; }
             // Two opposite rotations can share the same enclosing rectangle.
             // Compare the actual plates before reusing the visibility mask.
             occupiedSites??=new List<RidgeSite>();
-            // Two empty districts can still have different upstream decks
+            // Two empty districts can still have different crossings
             // at the same latitude. A seat change on one survey can reuse
             // its known trims, a different survey must recalculate them.
             bool sameSites=surveyY==map.MainY && occupiedSites.Count==next.Count && clear.Count==areas.Count &&
-                ReferenceEquals(plantedSurvey,map.Survey);
+                ReferenceEquals(plantedSurvey,ground);
             for(int i=0;sameSites && i<next.Count;i++) sameSites=occupiedSites[i].SameOccupancy(next[i]);
             var decks=proposedDecks??=new List<(int Id,int West,int East,bool Open)>();
             decks.Clear();
@@ -544,15 +575,16 @@ namespace Crossing
             roots.Clear();
             wallFit?.Clear();
             observedPlates.Clear();
-            plantedSurvey=map.Survey;
+            plantedSurvey=ground;
             foreach(var site in next)
             {
                 map.TrimRoots(site,roots);
-                var plate=new TreePlate(map.Survey,site);
+                var plate=new TreePlate(ground,site);
                 observedPlates.Add(plate);
                 foreach(var stand in stands.Values)
-                    if(stand.Timber) stand.Brush(plate,map.Survey,roots,this);
+                    if(stand.Timber) stand.Brush(plate,ground,roots,this);
             }
+            map.TrimSpurRoots(roots);
             foreach(var deck in decks) RidgeMap.ReportedTimberDeck(state,deck.Id)!.TrimDeckRoots(deck.Id,roots);
             bool changed=trimmed==null ? roots.Count>0 : !trimmed.SetEquals(roots);
             surveyY=map.MainY;
@@ -591,24 +623,27 @@ namespace Crossing
 
         // Hold the observed service arc with the strand's occupancy, never
         // with the public map. Cache closed runs too: testing the shoulders
-        // belongs to a change of dock geometry, not every ferry report.
+        // belongs to a change of dock geometry or disclosed obstacles.
         internal readonly struct ServiceLane
         {
+            private readonly RidgeMap ground;
             private readonly int x,y,heading;
             private readonly Vector2 sill,right;
             private readonly float reach,bend;
 
             internal ServiceLane(RidgeMap map,ShoreSite site)
             {
+                ground=map.DepositGround();
                 x=site.X; y=site.Y; heading=site.Heading;
                 var p=site.At(-site.Pier.DryLength);
                 var origin=RidgeField.World(p.X,p.Y,map.Station);
                 sill=new Vector2(origin.x,origin.z);
                 right=new Vector2((float)site.Across(x+1,y),(float)site.Across(x,y-1));
-                RidgeFootingCuts.TryService(map,site,out reach,out bend);
+                RidgeFootingCuts.TryService(ground,site,out reach,out bend);
             }
 
-            internal bool Matches(ShoreSite site) => x==site.X && y==site.Y && heading==site.Heading;
+            internal bool Matches(RidgeMap map,ShoreSite site) =>
+                x==site.X && y==site.Y && heading==site.Heading && ValleyScene.SameSurvey(ground,map);
 
             internal bool Contains(Vector2 foot,float margin)
             {
@@ -640,7 +675,7 @@ namespace Crossing
         // patchy grass on the flanks and open the actual delivery faces.
         // The coherent threshold depends on the planted root, never time,
         // unobserved work, an order destination or a possible starting site.
-        private static bool WorkedBed(in RidgeSite site,in RidgeFootingCuts.Receiver bay,
+        private static bool WorkedBed(in RidgeSite site,in TreePlate plate,
                                       Vector2 foot,int mainY,float reach,bool herb,out bool testCrown)
         {
             var p=site.ToLocal(RidgeLayout.OriginX+foot.x*1000,mainY-foot.y*1000);
@@ -653,6 +688,7 @@ namespace Crossing
             testCrown=mm<=ValleyTerrain.GroveApron;
             if(mm<1) return true;
             if(!herb || mm>=reach*1000) return false;
+            var bay=plate.Bay;
             // Outside the wind margin only clear low stems on an actual
             // work face. Keep patches reaching up to each of the corners.
             float side=(x-site.LocalHalfX)*.001f, end=(y-site.LocalHalfY)*.001f;
@@ -667,7 +703,8 @@ namespace Crossing
             float turn=mm*.001f-bay.Offset*1.50f;
             bool returning=loaded && x*.001f>bay.Half && y*.001f>bay.Pitch &&
                 Mathf.Abs(turn)<.19f+.38f*patch;
-            return returning || gap<bay.Offset*(.24f+.73f*patch);
+            return returning || gap<bay.Offset*(.24f+.73f*patch) ||
+                plate.MusterGap(side,y*.001f)<bay.Offset*(.32f*patch-.11f);
         }
 
         // Separate field and shore batches supply their own observed areas.
@@ -800,12 +837,14 @@ namespace Crossing
             private readonly Vector3 min,max;
             private readonly int mainY;
             internal readonly RidgeFootingCuts.Receiver Bay;
+            private readonly float rank,halfLine,passing;
 
             internal TreePlate(RidgeMap map,in RidgeSite site)
             {
                 this.site=site;
                 mainY=map.MainY;
                 Bay=new RidgeFootingCuts.Receiver(map,site);
+                rank=halfLine=passing=0;
                 // The operating stockpile occupies the end of a matched
                 // transfer. Only non-solid nurse roots within this short
                 // strip may be displaced outside the physical foundation.
@@ -817,11 +856,49 @@ namespace Crossing
                     (mainY-site.Y+site.HalfY)*.001f);
                 if(site.Kind==Hull.Base)
                 {
-                    float reach=Mathf.Max(Bay.Margin,3*Bay.Offset);
+                    // A turned headquarters has the same first assembly
+                    // line on either flank. Sample the actual local sockets
+                    // once per reported structure. No occupant, order or
+                    // choice of starting berth enters the planting.
+                    var side=site.Muster(0);
+                    var next=site.Muster(4);
+                    rank=(float)site.Distance(side.X,side.Y)*.001f;
+                    halfLine=Mathf.Abs((float)site.ToLocal(next.X,next.Y).Y)*.001f;
+                    passing=Mathf.Max(site.Scale.Wall(Hull.Lead),site.Scale.Wall(Hull.Patrol))*.001f+WindMargin;
+                    float reach=Mathf.Max(Bay.Margin,Mathf.Max(3*Bay.Offset,RidgeFootingCuts.ApronReach(site)));
                     var apron=new Vector3(reach,0,reach);
                     min-=apron;
                     max+=apron;
                 }
+            }
+
+            // Rounded side bays preserve the scrub between the outer
+            // parties and the wall. Coordinates are local metres measured
+            // from the side face and the centre of the assembly line.
+            internal float MusterGap(float side,float along)
+            {
+                float u=side-rank,v=Mathf.Max(0,along-halfLine);
+                return Mathf.Sqrt(u*u+v*v)-passing;
+            }
+
+            // Fit overhanging arms back toward the root. A solid stem stays
+            // on its real socket with the same height, wood/leaf pairing and
+            // public silhouette. Only the current observer gets this fit.
+            internal Vector2 MusterFit(Vector3 root,Bounds envelope)
+            {
+                if(site.Kind!=Hull.Base || !Near(root,root)) return Vector2.one;
+                var p=site.ToLocal(RidgeLayout.OriginX+root.x*1000d,mainY-root.z*1000d);
+                float side=.001f*(Mathf.Abs((float)p.X)-site.LocalHalfX);
+                // The inner two thirds belong to the wall adjustment.
+                // A long branch reaching only the wall keeps its full
+                // transverse span, even when a shorter LOD misses it.
+                if(side<rank*(2f/3f)) return Vector2.one;
+                float gap=MusterGap(side,.001f*Mathf.Abs((float)p.Y));
+                var lo=root-envelope.min;
+                var hi=envelope.max-root;
+                float spread=Mathf.Max(Mathf.Max(lo.x,hi.x),Mathf.Max(lo.z,hi.z));
+                if(gap>=spread || spread<=WindMargin) return Vector2.one;
+                return Vector2.one*Mathf.Clamp((gap-WindMargin)/(spread-WindMargin),.63f,1);
             }
 
             internal bool WorkFace(Vector3 root)
@@ -838,7 +915,8 @@ namespace Crossing
                 float turn=new Vector2(Mathf.Max(0,dx),Mathf.Max(0,dy)).magnitude;
                 bool corner=loaded && x>Bay.Half && y>Bay.Pitch &&
                     Mathf.Abs(turn-1.50f*Bay.Offset)<.52f*Bay.Offset;
-                return corner || dy>=0 && dy<=extent && verge<=Bay.Offset ||
+                return corner || MusterGap(dx,y)<.42f*halfLine ||
+                       dy>=0 && dy<=extent && verge<=Bay.Offset ||
                        dx>=0 && dx<=3*Bay.Offset && y<=Bay.Pitch+Bay.Offset;
             }
 
@@ -1317,7 +1395,7 @@ namespace Crossing
                 int face=Face(area.center-owner.surveyOrigin);
                 int n=counts[face];
                 if(n==0) bounds[face]=area;
-                else bounds[face].Encapsulate(area);
+                else IncludePlant(ref bounds[face],area);
                 rows[face*Capacity+n]=local;
                 if(++counts[face]==Capacity) Emit(owner,level,face);
             }
@@ -1766,7 +1844,7 @@ namespace Crossing
                 var proof=planes.Shadows;
                 if(proof==null || !proof.Active || cameras==0) return false;
                 var union=box;
-                union.Encapsulate(replacement);
+                IncludePlant(ref union,replacement);
                 var terrain=planes.Terrain;
                 // Camera-only selection has no occlusion proof. Require both
                 // wind-expanded meshes to leave every active colour frustum.
@@ -1890,11 +1968,13 @@ namespace Crossing
                 foreach(var level in levels)
                 {
                     var area=level.Box(index);
-                    if(!plate.Intersects(area)) continue;
+                    if(!plate.Near(area.min,area.max)) continue;
+                    bool wall=plate.Intersects(area);
+                    var fit=wall ? plate.Fit(pose.GetColumn(3),area) : plate.MusterFit(pose.GetColumn(3),area);
+                    if(!wall && fit.x>=1 && fit.y>=1) continue;
                     var point=Socket(pose,survey.MainY);
                     if(roots.Contains(point)) return false;
-                    if(!survey.HighlandRoot(point.X,point.Y)) return roots.Add(point);
-                    var fit=plate.Fit(pose.GetColumn(3),area);
+                    if(wall && !survey.HighlandRoot(point.X,point.Y)) return roots.Add(point);
                     if(fit.x>=1 && fit.y>=1) continue;
                     var limits=owner.wallFit??=new Dictionary<(int,int),Vector2>();
                     limits[point]=limits.TryGetValue(point,out var prior) ? Vector2.Min(fit,prior) : fit;
@@ -1997,7 +2077,7 @@ namespace Crossing
                     var site=owner.occupiedSites[i];
                     if(site.Kind!=Hull.Base) return true;
                     var plate=owner.observedPlates[i];
-                    if(WorkedBed(site,plate.Bay,foot,owner.surveyY,
+                    if(WorkedBed(site,plate,foot,owner.surveyY,
                         .5f*area.width-site.HalfX*.001f,herb,out bool testCrown)) return true;
                     if(testCrown)
                         foreach(var tier in levels)
@@ -2421,7 +2501,7 @@ namespace Crossing
             {
                 if(patches!=null) return patches[local].Bounds;
                 var area=boxes[local];
-                if(shadowShape!=null) area.Encapsulate(shadowShape.boxes[local]);
+                if(shadowShape!=null) IncludePlant(ref area,shadowShape.boxes[local]);
                 return area;
             }
 
@@ -2430,25 +2510,36 @@ namespace Crossing
                 // Bounds follow the actual rotated, scaled mesh. Account for
                 // wind even if the foliage pivot is on a narrow trunk.
                 var b=Mesh.bounds;
-                Vector3 span=b.extents;
-                Vector3 Axis(Vector3 axis)
+                // Use the supporting mesh corner on each world axis.
+                // Applying the margin after translation preserves the same
+                // rounding order as a transformed vertex moving in wind.
+                var bmin=b.min;
+                var bmax=b.max;
+                static void Ends(float x,float y,float z,float offset,Vector3 lo,Vector3 hi,
+                    out float low,out float high)
                 {
-                    var v=matrix.MultiplyVector(axis);
-                    return new Vector3(Mathf.Abs(v.x),Mathf.Abs(v.y),Mathf.Abs(v.z));
+                    low=x*(x<0 ? hi.x : lo.x)+y*(y<0 ? hi.y : lo.y)+z*(z<0 ? hi.z : lo.z)+offset;
+                    high=x*(x<0 ? lo.x : hi.x)+y*(y<0 ? lo.y : hi.y)+z*(z<0 ? lo.z : hi.z)+offset;
                 }
-                Vector3 e=Axis(Vector3.right*span.x) + Axis(Vector3.up*span.y)
-                    + Axis(Vector3.forward*span.z);
-                var area=new Bounds(matrix.MultiplyPoint3x4(b.center),2*e+Vector3.one*(2*WindMargin));
-                // Include the stem in the horizontal envelope even when a
-                // separate leaf tier grows entirely to one side. Pulling
-                // branches inwards can then never exceed the cached bounds.
-                if(Source.Timber && (e.x<Mathf.Abs(area.center.x-matrix.m03) ||
-                    e.z<Mathf.Abs(area.center.z-matrix.m23)))
+                Vector3 min=default,max=default;
+                Ends(matrix.m00,matrix.m01,matrix.m02,matrix.m03,bmin,bmax,out min.x,out max.x);
+                Ends(matrix.m10,matrix.m11,matrix.m12,matrix.m13,bmin,bmax,out min.y,out max.y);
+                Ends(matrix.m20,matrix.m21,matrix.m22,matrix.m23,bmin,bmax,out min.z,out max.z);
+                // Round the transformed endpoints into world vectors
+                // before displacement. Folding wind into the dot product
+                // can miss the translated vertex by a representable step.
+                var wind=Vector3.one*WindMargin;
+                min-=wind;
+                max+=wind;
+                // Pulled-in arms still share the real horizontal stem.
+                if(Source.Timber)
                 {
-                    var foot=new Vector3(matrix.m03,area.center.y,matrix.m23);
-                    area.Encapsulate(foot-new Vector3(WindMargin,0,WindMargin));
-                    area.Encapsulate(foot+new Vector3(WindMargin,0,WindMargin));
+                    min.x=Mathf.Min(min.x,matrix.m03-WindMargin);
+                    max.x=Mathf.Max(max.x,matrix.m03+WindMargin);
+                    min.z=Mathf.Min(min.z,matrix.m23-WindMargin);
+                    max.z=Mathf.Max(max.z,matrix.m23+WindMargin);
                 }
+                var area=Enclosing(min,max);
                 boxes.Add(area);
                 return area;
             }
@@ -2479,7 +2570,7 @@ namespace Crossing
                     return;
                 }
                 if (count==0) bounds=area;
-                else bounds.Encapsulate(area);
+                else IncludePlant(ref bounds,area);
                 indices[count++] = index;
                 if (count==Capacity) Flush(owner);
             }
@@ -2489,7 +2580,7 @@ namespace Crossing
                 int length=end-first;
                 // A split may interleave full submissions from different LODs.
                 if (count+length>Capacity) return false;
-                // Bounds.Encapsulate rounds after each site. Only reuse the
+                // Float bounds round after each site. Only reuse the
                 // exact ordered result when the incoming bound also matches.
                 bool same=block.Retained==this && block.HasPrefix==(count!=0)
                     && (count==0 || block.Prefix.Equals(bounds));
@@ -2501,7 +2592,7 @@ namespace Crossing
                     block.Prefix=bounds;
                     int i=first;
                     if (count==0) bounds=boxes[i++];
-                    for (;i<end;i++) bounds.Encapsulate(boxes[i]);
+                    for (;i<end;i++) IncludePlant(ref bounds,boxes[i]);
                     block.Result=bounds;
                 }
 #if UNITY_EDITOR || CROSSING_DIAGNOSTICS

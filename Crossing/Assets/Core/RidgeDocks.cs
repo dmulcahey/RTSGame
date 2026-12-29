@@ -1,5 +1,7 @@
 #nullable enable
 using System.Collections.Generic;
+using System;
+using System.Linq;
 
 namespace Crossing
 {
@@ -7,13 +9,13 @@ namespace Crossing
     {
         // Orders and contacts use the waterline. Navigation and collision
         // use the centre of the complete structure, including its dry apron.
-        public static RidgeSite Site(RidgeMap map,int id,int seat,Hull kind,int x,int y,int heading=0,int? bank=null)
+        public static RidgeSite Site(RidgeMap map,int id,int seat,Hull kind,int x,int y,int heading=0)
         {
-            if(kind!=Hull.Dock) return new RidgeSite(id,seat,kind,x,y,heading,map.Scale,bank);
+            if(kind!=Hull.Dock) return new RidgeSite(id,seat,kind,x,y,heading,map.Scale);
             if(!DirectiveCodec.Bearing(heading) || !map.Coast.TryDock(x,y,out var pier,heading:heading))
-                return new RidgeSite(id,seat,kind,x,y,0,0,scale:map.Scale,bank:bank);
+                return new RidgeSite(id,seat,kind,x,y,0,0,scale:map.Scale);
             var center=pier.At(pier.Pier.Offset);
-            return new RidgeSite(id,seat,kind,center.X,center.Y,heading,map.Scale,bank);
+            return new RidgeSite(id,seat,kind,center.X,center.Y,heading,map.Scale);
         }
 
         // Packet readers know only the remembered centre. Validate the
@@ -31,10 +33,33 @@ namespace Crossing
         public static bool FitsDock(RidgeMap map,RidgeSite site)
         {
             if(!map.FreePlacement || (uint)site.Seat>=RidgeCapacity.Participants ||
-                !TryShore(map,site,out _)) return false;
+                !TryShore(map,site,out var shore)) return false;
             var size=map.Scale.Site(Hull.Dock);
             return site.LocalHalfX==size.HalfX && site.LocalHalfY==size.HalfY &&
-                map.SiteObstaclesClear(site);
+                map.SiteObstaclesClear(site) && RidgeFleet.ServiceSlip(map,shore,site) &&
+                DryApron(map,shore) && WorkFaces(map,site).Any();
+        }
+
+        // Both shells occupy the same dry sill. Their deck is tied to the
+        // tide, not the natural height of a lot centre in the wet slip.
+        // Bound the entire clipped plate, including interior ridge vertices.
+        internal static bool DryApron(RidgeMap map,ShoreSite shore)
+        {
+            var pier=shore.Pier;
+            var sill=shore.Strip(-pier.DryLength,-1,pier.DockHalf);
+            return sill.Grade(map).High<=RidgeCoast.BankHeight;
+        }
+
+        // Price a work stand on the finished footprint: it must stay dry
+        // beyond the new wall and admit a worker's full turn at the sill.
+        internal static bool DockStand(RidgeMap map,RidgeSite lot,(int X,int Y) q)
+        {
+            int radius=map.Scale.Wall(Hull.Worker);
+            int grade=map.Grade(q.X,q.Y);
+            return grade>RidgeCoast.Water && Math.Abs(grade-RidgeCoast.BankHeight)<=RidgeSite.MaxRelief &&
+                !lot.IntersectsPath(q.X,q.Y,q.X,q.Y,radius,radius,false) &&
+                map.Coast.Dry(q.X,q.Y,radius,radius) &&
+                map.GroundPassage(q.X,q.Y,q.X,q.Y,radius,radius,map.TurnGrade(Hull.Worker));
         }
 
         // Common dry work faces, from the central service point to
@@ -63,6 +88,20 @@ namespace Crossing
                     yield return shore.At(-back,sign*side);
         }
 
+        // Check the same surveyed lip at the ordinary one-degree aiming
+        // increment. The crew, clearance and launch remain caller checks.
+        internal static IEnumerable<ShoreSite> ObliqueDocks(RidgeMap map,ShoreSite pier)
+        {
+            const int degree=RidgeHeading.Turn/360;
+            for(int delta=degree;delta<RidgeHeading.QuarterTurn;delta+=degree)
+                for(int side=-1;side<=1;side+=2)
+                {
+                    int heading=(pier.Heading+side*delta+RidgeHeading.Turn)%RidgeHeading.Turn;
+                    if(map.Coast.TryDock(pier.X,pier.Y,out var turned,heading:heading) &&
+                        turned.Region==pier.Region) yield return turned;
+                }
+        }
+
         // Dispatch and preview must agree on the same reachable work face.
         internal static IEnumerable<(int X,int Y)> WorkFaces(RidgeMap map,RidgeSite site)
         {
@@ -71,7 +110,8 @@ namespace Crossing
                 if(TryShore(map,site,out var shore))
                 {
                     foreach(var p in DockFaces(shore,site.LocalHalfX))
-                        if(!map.Blocked(p.X,p.Y) && map.Visible(p.X,p.Y,shore.X,shore.Y)) yield return p;
+                        if(DockStand(map,site,p) && RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y) &&
+                            map.Visible(p.X,p.Y,shore.X,shore.Y)) yield return p;
                 }
                 yield break;
             }

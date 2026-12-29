@@ -34,10 +34,10 @@ namespace Crossing
             {
                 var field = RidgeConfig.Setting(slot);
                 Require(field.Key == key && field.Group == "Buildings" && field.Live &&
-                    field.Min == 1 && field.Step == 1 && field.Max == max && field.Initial == RidgeConfig.InitialSites &&
+                    field.Min == 0 && field.Step == 1 && field.Max == max && field.Initial == 0 && field.Format(0)=="Shared" &&
                     standard.BuildingLimit(role) == RidgeConfig.InitialSites, $"Building control {key}");
                 string line = $"{key}={field.Initial}";
-                foreach (var invalid in new[] { "", $"{key}=0", $"{key}={max + 1}", $"{line}\n{line}" })
+                foreach (var invalid in new[] { "", $"{key}=-1", $"{key}={max + 1}", $"{line}\n{line}" })
                     Require(!RidgeConfig.TryImportText(text.Replace(line, invalid), out _, out var error) &&
                         error.Length > 0, $"Malformed {key} loaded");
 
@@ -47,7 +47,7 @@ namespace Crossing
                 Require(!pvp.Apply(0, network) && !pvp.Apply(1, network) && !solo.Apply(1, change) &&
                     !solo.Apply(0, new Directive(Maneuver.TuneActor, hq, RidgeScope.Pack(slot, 1), revision)) &&
                     !solo.Apply(0, new Directive(Maneuver.TuneFuture, slot, 1, revision)) &&
-                    !solo.Apply(0, new Directive(Maneuver.Tune, slot, 0, revision)) &&
+                    !solo.Apply(0, new Directive(Maneuver.Tune, slot, -1, revision)) &&
                     !solo.Apply(0, new Directive(Maneuver.Tune, slot, max + 1, revision)) &&
                     solo.ConfigRevision == revision, $"Invalid or unauthorized {key} edit");
                 Adjust(solo, slot, 1);
@@ -59,11 +59,14 @@ namespace Crossing
             foreach (var limit in limits)
             {
                 Adjust(solo, limit.Slot, max);
-                Require(solo.Config.BuildingLimit(limit.Role)==max, "Last legal building allowance denied");
-                if(max!=RidgeConfig.InitialSites) Adjust(solo, limit.Slot, RidgeConfig.InitialSites);
+                Require(solo.Config.ConfiguredBuildingLimit(limit.Role)==max &&
+                    solo.Config.BuildingLimit(limit.Role)==solo.Config.SiteLimit, "Last legal building allowance denied");
+                Adjust(solo, limit.Slot, 0);
+                Require(solo.Config.ConfiguredBuildingLimit(limit.Role)==0 &&
+                    solo.Config.BuildingLimit(limit.Role)==solo.Config.SiteLimit,"Removed type cap still active");
             }
             var after = Actor(solo, 0, hq);
-            int changes=limits.Length*(max==RidgeConfig.InitialSites ? 2 : 3);
+            int changes=limits.Length*3;
             Require(solo.Tick == 1 && solo.ConfigRevision == changes && pvp.Config.Equals(standard) &&
                 solo.Config.Equals(standard) &&
                 after.Jobs.Single().Id == job.Id && after.QueueTicks == paid.QueueTicks &&

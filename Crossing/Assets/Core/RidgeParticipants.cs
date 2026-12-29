@@ -9,15 +9,15 @@ namespace Crossing
     // the participant can use. They never grant another treasury or queue.
     public readonly struct RidgeParticipant
     {
-        public readonly int Id, Team, Bank;
+        public readonly int Id, Team;
         public readonly Side Faction;
         public readonly RidgeController Controller;
         public readonly int Neutral, Sight, Control;
 
-        public RidgeParticipant(int id, int team, Side faction, RidgeController controller, int bank,
+        public RidgeParticipant(int id, int team, Side faction, RidgeController controller,
             int neutral=0, int sight=0, int control=0)
         {
-            Id=id; Team=team; Faction=faction; Controller=controller; Bank=bank;
+            Id=id; Team=team; Faction=faction; Controller=controller;
             Neutral=neutral; Sight=sight; Control=control;
         }
     }
@@ -45,12 +45,12 @@ namespace Crossing
             if((uint)seat>=RidgeCapacity.PairedSeats) throw new ArgumentOutOfRangeException(nameof(seat));
             bool computer=solo && seat==1;
             return new RidgeParticipant(seat,seat,faction,
-                computer ? RidgeController.Computer : RidgeController.Human,seat);
+                computer ? RidgeController.Computer : RidgeController.Human);
         }
         public static RidgeRoster Pair(Side first,Side second,bool solo) =>
             new RidgeRoster(new[] {PairedParticipant(0,first,solo),PairedParticipant(1,second,solo)},true);
 
-        // Only the two-bank lobby assigns a guest the opposite faction if
+        // Only the paired lobby assigns a guest the opposite faction if
         // both players requested the same one. Private reports may be mixed.
         public static bool PairedLobby(DuelView v,Side requested,bool solo) =>
             PairedReport(v) && v.Solo==solo && (!solo || v.Seat==0) &&
@@ -67,7 +67,7 @@ namespace Crossing
             {
                 var row=v.Participants[seat];
                 var expected=PairedParticipant(seat,row.Faction,v.Solo);
-                if(row.Team!=expected.Team || row.Bank!=expected.Bank || row.Controller!=expected.Controller)
+                if(row.Team!=expected.Team || row.Controller!=expected.Controller)
                     return false;
             }
             int active=v.InPlay(v.Seat) ? v.ActiveMask : 0, self=1<<v.Seat;
@@ -87,7 +87,7 @@ namespace Crossing
             for(int i=0;i<Count;i++)
             {
                 var row=players[i];
-                if(row.Id!=i || (uint)row.Team>=Count || (uint)row.Bank>=RidgeMap.Banks ||
+                if(row.Id!=i || (uint)row.Team>=Count ||
                     row.Faction>Side.FarShore || row.Controller>RidgeController.Computer)
                     throw new ArgumentException("Invalid participant identity, team, geography or controller.");
                 for(int j=0;j<Count;j++)
@@ -171,12 +171,12 @@ namespace Crossing
     // this boundary. The public directory can outlive a simulation tick.
     public readonly struct RidgeIdentity
     {
-        public readonly int Team, Bank;
+        public readonly int Team;
         public readonly Side Faction;
         public readonly RidgeController Controller;
-        public RidgeIdentity(int team,int bank,Side faction,RidgeController controller)
+        public RidgeIdentity(int team,Side faction,RidgeController controller)
         {
-            Team=team; Bank=bank; Faction=faction; Controller=controller;
+            Team=team; Faction=faction; Controller=controller;
         }
     }
 
@@ -210,7 +210,7 @@ namespace Crossing
             for(int i=0;i<roster.Count;i++)
             {
                 var p=roster[i];
-                Participants[i]=new RidgeIdentity(p.Team,p.Bank,p.Faction,p.Controller);
+                Participants[i]=new RidgeIdentity(p.Team,p.Faction,p.Controller);
             }
             HomePads[Seat]=HomePad;
             Campuses[Seat]=HomeWorks;
@@ -236,7 +236,6 @@ namespace Crossing
         public bool Hostile(int seat) => InPlay(seat) && (HostileMask & (1<<seat))!=0;
         public bool Friendly(int seat) => InPlay(seat) && (FriendlyMask & (1<<seat))!=0;
         public bool Controls(int seat) => InPlay(seat) && (ControlMask & (1<<seat))!=0;
-        public int BankOf(int seat) => Participants[seat].Bank;
         public Side FactionOf(int seat) => Participants[seat].Faction;
         public CampusReport WorksFor(int seat) => Campuses[seat];
         public int HomeFor(int seat) => HomePads[seat];
@@ -258,7 +257,6 @@ namespace Crossing
         public int ActiveMask { get; private set; }
         public bool Player(int seat) => Participants.Contains(seat);
         public bool InPlay(int seat) => Player(seat) && (ActiveMask & (1<<seat))!=0;
-        public int BankOf(int seat) => Participants[seat].Bank;
         public int HostileMask(int seat) => InPlay(seat) ? Participants.HostileMask(seat)&ActiveMask : 0;
         public int SightMask(int seat) => InPlay(seat) ? Participants.SightMask(seat)&ActiveMask : 0;
         public bool Hostile(int seat,int other) => Player(other) && (HostileMask(seat)&(1<<other))!=0;

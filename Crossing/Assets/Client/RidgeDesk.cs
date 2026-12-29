@@ -469,7 +469,7 @@ namespace Crossing
         {
             if (ChoosingWoodland) return WoodlandInstruction();
             if (PlacingCampus) return CampusSiteHint;
-            if (PlacingBridge) return v.Layout.FreePlacement ? FreeBridgeHint : BridgeSiteHint;
+            if (PlacingBridge) return BridgeSiteHint;
             var pixel=FieldPixel;
             if (dragging || !ridge!.Lens.pixelRect.Contains(pixel) || ui.Hit(Pointer,false))
                 return "Shift + right-click queues    Alt moves    "+Shortcut(RidgeKey.AttackMove)+" attack-moves    "+Shortcut(RidgeKey.Orders)+" order options";
@@ -604,7 +604,7 @@ namespace Crossing
             ui.Blur();
             painted=Sheet.None;
             clean=!clean;
-            if(!clean && bridgeNudge.HasValue) bridgePointer=FieldPixel;
+            if(!clean && pinnedSpan.HasValue) bridgePointer=FieldPixel;
             return true;
         }
 

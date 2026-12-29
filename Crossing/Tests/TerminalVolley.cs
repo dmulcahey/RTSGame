@@ -27,7 +27,7 @@ namespace Crossing
                     int builder=Own(d,seat,Hull.Worker).Id;
                     var lot=LotPoint(d,seat,builder,Hull.Depot,seat==0?1:-1);
                     var view=d.View(seat);
-                    var depot=RidgeSiting.Site(view.Layout,0,seat,Hull.Depot,lot.X,lot.Y,bank:view.BankOf(seat));
+                    var depot=RidgeSiting.Site(view.Layout,0,seat,Hull.Depot,lot.X,lot.Y);
                     d.StageReach(builder,depot.WorkFrontage(view.Layout).First(p=>d.OpenForStage(builder,p.X,p.Y)));
                     Order(d,seat,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
                     int lead=work-travel[seat];

@@ -73,6 +73,30 @@ namespace Crossing
             return value;
         }
 
+        // The verified survey supplies the width, never the sender.
+        // No words are stored on terrain without surveyed crossings.
+        internal PassageSet Passages(int slots,PassageSet value=default)
+        {
+            Check((uint)slots<=RidgeMap.MaxPassages,"Invalid saved crossing count.");
+            int count=PassageSet.WordCount(slots);
+            if(!Reading)
+            {
+                Check(value.IsSubsetOf(PassageSet.Prefix(slots)),"Crossing outside the saved survey.");
+                for(int i=0;i<count;i++) Bits(value.Word(i));
+                return value;
+            }
+            Span<ulong> words=stackalloc ulong[count];
+            try
+            {
+                for(int i=0;i<count;i++) words[i]=Bits();
+                return PassageSet.Read(words,slots);
+            }
+            catch(EndOfStreamException error)
+            { throw new InvalidDataException("Truncated crossing set.",error); }
+            catch(ArgumentException error)
+            { throw new InvalidDataException("Crossing outside the saved survey.",error); }
+        }
+
         internal double Real(double value = 0)
         {
             if (input != null) value = input.ReadDouble();

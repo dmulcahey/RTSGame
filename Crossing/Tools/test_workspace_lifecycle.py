@@ -834,7 +834,7 @@ class Ownership(unittest.TestCase):
         compile_dir = 'Library/Bee/artifacts/200b0aE.dag/'
         nuget = 'Builds/Tools/.local/share/NuGet/http-cache/'+'a'*40+'$ps:_api.nuget.org_v3_index.json/'
         retained = ('Builds/Tools/native-host.json', 'Builds/Tools/scale-verified.json',
-                    'Builds/Diagnostics/paired-draws.txt', 'Builds/Preflight/Release/checks/result.json',
+                    'Builds/Diagnostics/pointer.sha', 'Builds/Preflight/Release/checks/result.json',
                     'Builds/Diagnostics/unknown.bin', 'Temp/local.cs', 'Temp/screenshot.png',
                     'Library/LastBuild.buildreport', 'Library/BuildHistory/first',
                     'Library/BuildProfiles/active.asset', 'Library/Bee/annotation.txt',

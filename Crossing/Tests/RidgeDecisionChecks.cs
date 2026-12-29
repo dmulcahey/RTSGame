@@ -275,31 +275,28 @@ namespace Crossing
 
         private sealed partial class RidgeOpponent
         {
-            static partial void CheckLanes(DuelView view,int[] assigned,int total,int alloy,int home,int reserve,int mine)
+            static partial void CheckLanes(DuelView view,int[] assigned,int total,int alloy)
             {
                 if(!auditRoles) return;
-                int ore=view.Layout.FreePlacement ?
-                    Enumerable.Range(0,assigned.Length).Where(i=>!RidgeLayout.IsRare(view.Layout.Site(i).Type)).Sum(i=>assigned[i]) :
-                    assigned[home]+assigned[reserve]+assigned[mine];
+                for(int id=0;id<assigned.Length;id++)
+                    if(assigned[id]>0 && !view.Layout.TrySite(id,out _))
+                        throw new Exception($"Haul assigned to undiscovered deposit {id}");
+                int ore=Enumerable.Range(0,assigned.Length)
+                    .Where(i=>!RidgeLayout.IsRare(view.Layout.DepositClass(i).Type)).Sum(i=>assigned[i]);
                 if(assigned.Any(n=>n<0) || total!=assigned.Sum() || ore!=alloy)
                     throw new Exception("Committed lane counts changed the hauling objective");
             }
 
             [ThreadStatic] internal static bool auditRoles;
             [ThreadStatic] internal static int waveMembers;
-            private static bool OnOwnBank(DuelView view,Contact actor)
-            {
-                var map=view.Layout;
-                var deck=map.UpstreamDeck;
-                int centre=deck.Contains(actor.X,actor.Y) ? (deck.X+deck.TX)/2 : map.MainCourse(actor.Y);
-                return Math.Sign(actor.X-centre)==(view.BankOf(view.Seat)==0 ? -1 : 1);
-            }
+            private static bool InHomeRegion(DuelView view,Contact actor)=>
+                view.Layout.InHomeland(view.HomePad,actor.X,actor.Y);
 
             static partial void CheckWave(DuelView view,Contact[] army,ReadOnlySpan<byte> roles,int screen,
                 int reinforce,(int X,int Y) fallback,Contact? site,bool incoming,bool advancing)
             {
                 if(!auditRoles) return;
-                bool Here(Contact c) => OnOwnBank(view,c);
+                bool Here(Contact c) => InHomeRegion(view,c);
                 bool Eligible(Contact c) => c.Kind==Hull.Patrol &&
                     (Here(c) || view.Layout.FreePlacement && site!=null && !Here(site));
                 if(reinforce>0) screen=Math.Max(screen,Math.Min(screen+reinforce,(army.Count(Eligible)+1)/2));
@@ -521,9 +518,9 @@ namespace Crossing
                     var slots=new SupplyRank[map.SiteTotal];
                     var assigned=new int[map.SiteTotal];
                     for(int id=0;id<assigned.Length;id++)
-                        if(map.Site(id).Seat!=view.BankOf(view.Seat) || RidgeLayout.IsRare(map.Site(id).Type))
+                        if(!view.KnownSeam(id) || RidgeLayout.IsRare(map.DepositClass(id).Type))
                             assigned[id]=RidgeLayout.SlotCount;
-                    int Alloy() => Enumerable.Range(0,assigned.Length).Where(i=>!RidgeLayout.IsRare(map.Site(i).Type))
+                    int Alloy() => Enumerable.Range(0,assigned.Length).Where(i=>!RidgeLayout.IsRare(map.DepositClass(i).Type))
                         .Sum(i=>assigned[i]);
                     int[] order=seams.Where(id=>assigned[id]==0)
                         .OrderBy(id=>Math.Sqrt(Distance(worker,map.Site(id).X,map.Site(id).Y))+2.0*local)
@@ -580,7 +577,8 @@ namespace Crossing
                     var supply=new SupplyMap(plan,memory.exhausted,(_,_)=>false,memory.reconsider,null,new PlanWriter(game));
                     supply.CheckEstimate(courier,node,remaining==0 ? home : null);
                 }
-                var far=map.ServicePoint((1-view.Seat));
+                var far=map.Homelands.ToArray().Select(map.Pad)
+                    .OrderByDescending(q=>RidgeSpan(q.X,q.Y,obstructed.X,obstructed.Y)).First();
                 foreach(int count in new[]{CandidateGrid.MinRoster-1,CandidateGrid.MinRoster})
                 {
                     var ai=new RidgeOpponent();
@@ -718,7 +716,7 @@ namespace Crossing
 
             internal static void CheckRoundedAlerts(DuelView view,Contact a,Contact b)
             {
-                if(!view.Layout.FreePlacement || OnOwnBank(view,b) ||
+                if(!view.Layout.FreePlacement || InHomeRegion(view,b) ||
                     CombatGap(a,b)>Squared(AlertRange))
                     throw new Exception("Missing rotated base alert control");
                 using var plan=new Decision(view,(_,_)=>false);
@@ -730,7 +728,7 @@ namespace Crossing
             internal static void CheckAlertReport(DuelView view)
             {
                 using var plan=new Decision(view,(_,_)=>false);
-                bool home(Contact c) => OnOwnBank(view,c);
+                bool home(Contact c) => InHomeRegion(view,c);
                 bool near(Contact a,Contact b) => CombatGap(a,b)<=Squared(AlertRange);
                 bool free=view.Layout.FreePlacement;
                 bool raid=plan.Guns.Any(c=>home(c) && !RidgeStats.Marine(c.Kind) ||
@@ -1088,8 +1086,9 @@ namespace Crossing
             (int X,int Y) front=default;
             for(int id=0;id<map.SiteTotal;id++)
             {
-                if(map.WetNode(id) || map.Site(id).Seat!=view.BankOf(seat) || view.Remaining[id]<=0) continue;
-                var points=Open(map.Site(id).X,map.Site(id).Y,legal:Flank,count:attackers+1);
+                if(map.WetNode(id) || view.Remaining[id]<=0 || !map.TrySite(id,out var supply) ||
+                    !map.MainlandAccess(view.HomePad,supply.X,supply.Y)) continue;
+                var points=Open(supply.X,supply.Y,legal:Flank,count:attackers+1);
                 if(points.Length<2) continue;
                 game.StageLandmarkActor(seat,Hull.Patrol,points[0].X,points[0].Y);
                 foreach(var p in points.Skip(1)) game.StageLandmarkActor(other,Hull.Patrol,p.X,p.Y);
@@ -1167,12 +1166,12 @@ namespace Crossing
             var game=CapacityGame(cfg,solo:false);
             CapacityStart(game);
             var hq=Own(game,seat,Hull.Base);
-            int last=0,operatorId=0,bank=game.BankOf(seat);
+            int last=0,operatorId=0;
             var view=game.View(seat);
             // Search the HQ's connected mainland nearest first. Three staffed
             // foundations need not fit within a few relay radii of the HQ.
             int Distance((int X,int Y) p)=>Math.Max(Math.Abs(p.X-hq.X),Math.Abs(p.Y-hq.Y));
-            var points=view.Layout.MainlandSites(bank).OrderBy(Distance).ToArray();
+            var points=view.Layout.MainlandSites(view.HomePad).OrderBy(Distance).ToArray();
             // Two quiet full passes precede the active clinic. Require
             // non-overlapping service areas and free operator access.
             var size=game.Scale.Site(Hull.Clinic);
@@ -1184,7 +1183,7 @@ namespace Crossing
                     sites.Any(p=>Math.Abs(p.X-point.X)<=2*(size.HalfX+reach) &&
                         Math.Abs(p.Y-point.Y)<=2*(size.HalfY+reach)))
                     continue;
-                var lot=new RidgeSite(0,seat,Hull.Clinic,point.X,point.Y,scale:game.Scale,bank:bank);
+                var lot=new RidgeSite(0,seat,Hull.Clinic,point.X,point.Y,scale:game.Scale);
                 if(!view.Layout.Fits(lot) || RidgeSiting.InUse(view,lot,-1)) continue;
                 foreach(var stand in lot.WorkFrontage(view.Layout))
                 {

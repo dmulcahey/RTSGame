@@ -26,9 +26,9 @@ namespace Crossing
             study[seat].Delivered = Config.RequiredAlloy(project);
             study[seat].Rare = Config.RequiredRare(project);
             int last=RidgeLayout.HomeNode(homePads[seat]);
-            // The public survey allocates inland shares and additional coastal
-            // stocks. Config only quotes the underlying commodity settings.
-            for (int i=0; i<layout.SiteTotal; i++) mined[i]=layout.Deposit(Config,i,SeatCount);
+            // Exhaust the exact host draw, including its private yields.
+            for (int i=0; i<layout.SiteTotal; i++) mined[i]=InitialDeposit(layout,Config,i,SeatCount);
+            if(mined[last]<=0) throw new InvalidOperationException("Missing viable home deposit");
             mined[last]--;
             RefreshSeams();
             if (remaining.Length!=layout.SiteTotal || remaining[last]!=1 || remaining.Sum()!=1)

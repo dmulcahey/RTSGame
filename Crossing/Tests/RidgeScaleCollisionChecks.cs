@@ -125,73 +125,94 @@ namespace Crossing
                 !RidgeConvoy.Fits(field,Hull.Heavy,close.X,close.Y) &&
                 RidgeConvoy.Plan(field,Hull.Heavy,x+ScalePadRadius,y,close.X,close.Y)==null,
                 "A Heavy used a worker-only stand.");
-            // The two turning areas and the oblique steel must all fit.
-            // A denied cable route is only meaningful from usable ground.
+            // Choose a real diagonal crossing with usable approaches. A
+            // legal dry detour says nothing about a particular cable's rating.
             var survey=BridgeSurvey(true);
             var empty=survey.ForDeployment();
-            int west=empty.BridgeRanges(2).First(run=>run.Max<empty.MainY).Min+347;
-            int east=west+ObliqueRise;
-            Require(empty.CanBridge(2,west,east),"Unsupported oblique clearance control");
+            var (slot,west,east)=SkewLanding(empty);
             var (padX,padY)=ScaleContactPad(empty,(u,v)=>empty.OpenTravel(Hull.Procession,u,v,u,v));
-            var steel=empty.WithGround(4,2,west,0,farY:east);
-            var cable=empty.WithGround(4,2,west,0,true,east);
-            int deckHeading=RidgeConvoy.Bearing(Bank*2,east-west);
-            int startY=west+6000,endY=east+12000;
-            // Keep the original offset and separate the test of a
-            // blocked shoe from the test of an oversize hull. Big rigs
-            // sometimes need a wider turning pad farther up the bank.
-            int Stand(Hull kind,int side)
+            int opened=empty.OpenMask|(1<<slot);
+            var steel=empty.WithGround(opened,slot,west,0,farY:east);
+            var cable=empty.WithGround(opened,slot,west,0,true,east);
+            var deck=steel.Deck(slot);
+            int deckHeading=RidgeConvoy.Bearing(deck.TX-deck.X,east-west);
+            int centre=steel.SpanX(slot);
+            var centreY=steel.SpanYAt(slot,centre);
+            (int X,int Y) Stand(Hull kind,int end)
             {
-                int z=side<0 ? startY : endY;
-                for(int arm=24000;arm<empty.LandMargin;arm+=RidgeMap.ReliefPitch)
+                var shoe=steel.BridgeAnchor(slot,end);
+                int sign=end==0 ? -1 : 1;
+                for(int arm=steel.Scale.Wall(kind)+Battlefield.CornerPad;arm<=empty.LandMargin;arm+=RidgeMap.ReliefPitch)
                 {
-                    int u=OriginX+side*arm;
-                    if(RidgeConvoy.Fits(steel,kind,u,z) && RidgeConvoy.Fits(cable,kind,u,z)) return u;
+                    int u=shoe.X+sign*arm,z=(int)Math.Round(steel.SpanYAt(slot,u));
+                    if(!empty.Contains(u,z))break;
+                    if(RidgeConvoy.Fits(empty,kind,u,z) && RidgeConvoy.Fits(steel,kind,u,z) &&
+                        RidgeConvoy.Fits(cable,kind,u,z)) return (u,z);
                 }
-                throw new InvalidOperationException($"No {kind} stand on bank {side} of {empty.Code}.");
+                throw new InvalidOperationException($"No {kind} stand at {empty.Code} crossing {slot}, end {end}.");
             }
-            foreach (var design in RidgeDesigns.All)
+            foreach(var design in RidgeDesigns.All)
             {
-                if (design.Speed<=0) continue;
+                if(design.Speed<=0)continue;
                 var offset=RidgeConvoy.Door(host,design.Kind,0);
                 Require(Math.Abs(host.Distance(offset.X,offset.Y)-RidgeScale.Service(design.Kind))<1 &&
                     !RidgeConvoy.Blocks(host,design.Kind,offset.X,offset.Y),
                     $"{design.Kind} service point no longer follows the rotated bay.");
                 Require(RidgeConvoy.Fits(empty,design.Kind,padX,padY,0),
                     $"{design.Kind} failed a clear stationary placement.");
-                int from=Stand(design.Kind,-1),to=Stand(design.Kind,1);
-                foreach (var span in new[]{steel,cable})
+                var from=Stand(design.Kind,0);
+                var to=Stand(design.Kind,1);
+                foreach(var span in new[]{steel,cable})
                 {
-                    bool fits=design.Width<=span.LaneClearance(2)*2;
-                    Require(span.RiverClear(OriginX-Bank,west,OriginX+Bank,east,
-                        RidgeConvoy.Half(design.Width),RidgeConvoy.Half(design.Depth),deckHeading)==fits,
+                    var surface=span.Deck(slot);
+                    double enter=0,leave=1;
+                    int half=RidgeConvoy.Half(design.Width);
+                    bool fits=half<=span.LaneClearance(slot);
+                    bool aligned=surface.Clip(deck.X,west,deck.TX,east,half,RidgeConvoy.Half(design.Depth),
+                        ref enter,ref leave,heading:deckHeading);
+                    Require(aligned==fits && (!aligned || enter<=.5 && leave>=.5),
                         $"Physical opening disagrees with the rating for {design.Kind}.");
-                    var route=RidgeConvoy.Plan(span,design.Kind,from,startY,to,endY);
-                    Require((route!=null)==fits,$"{design.Kind} got the wrong aligned route on {span.LaneClearance(2)*2} mm.");
-                    if (route==null) continue;
-                    int px=from,py=startY,heading=-1;
-                    foreach (var p in route)
+                    var route=RidgeConvoy.Plan(span,design.Kind,from.X,from.Y,to.X,to.Y);
+                    Require(!fits || route!=null,$"{design.Kind} lost its supported route on {span.LaneClearance(slot)*2} mm.");
+                    if(route==null)continue;
+                    int px=from.X,py=from.Y,heading=-1;
+                    foreach(var p in route)
                     {
                         Require(RidgeConvoy.Clear(span,design.Kind,px,py,p.X,p.Y,heading),
                             $"{design.Kind} could not turn or traverse its planned segment at {px},{py}.");
+                        // A legal alternative cannot cross the centre line
+                        // of a deck too narrow for this hull.
+                        if(!fits && (px<=centre && p.X>=centre || px>=centre && p.X<=centre))
+                        {
+                            double fraction=p.X==px ? 0 : (centre-(double)px)/(p.X-px);
+                            double at=py+fraction*(p.Y-py);
+                            Require(!surface.Contains(centre,at),$"{design.Kind} used a forbidden cable.");
+                        }
                         heading=RidgeConvoy.Bearing(p.X-px,p.Y-py);
                         (px,py)=p;
                     }
-                    Require((px,py)==(to,endY),"Aligned route lost its exact goal.");
+                    Require((px,py)==to,"Aligned route lost its exact goal.");
                 }
             }
-            var twoDecks=steel.WithGround(12,3,FieldSites(survey).Extra,0,true);
+            int next=FieldSlot(steel,i=>i!=slot);
+            Require(next>=0,"Missing independent cable for the alternate-route control");
+            var twoDecks=steel.WithGround(opened|(1<<next),next,steel.SpanNearY(next),0,true,steel.SpanFarY(next));
             double ShuttleCost(RidgeMap map)
             {
-                int from=Stand(Hull.Shuttle,-1),to=Stand(Hull.Shuttle,1);
-                var route=RidgeConvoy.Plan(map,Hull.Shuttle,from,startY,to,endY);
-                return route==null ? double.PositiveInfinity : RidgeStanding.RouteLength(from,startY,route);
+                var from=Stand(Hull.Shuttle,0);
+                var to=Stand(Hull.Shuttle,1);
+                var route=RidgeConvoy.Plan(map,Hull.Shuttle,from.X,from.Y,to.X,to.Y);
+                return route==null ? double.PositiveInfinity : RidgeStanding.RouteLength(from.X,from.Y,route);
             }
-            Require(ShuttleCost(twoDecks)<=ShuttleCost(steel)+1,"An extra cable diverted a Shuttle off a nearer road.");
-            foreach (int side in new[]{-1,1})
-                Require(RidgeConvoy.Plan(steel,Hull.Ward,OriginX,steel.SpanYAt(2,OriginX),
-                    OriginX+side*24000,west+3000,heading:deckHeading)!=null,
+            double direct=ShuttleCost(steel);
+            Require(!double.IsInfinity(direct) && ShuttleCost(twoDecks)<=direct+1,
+                "An extra cable diverted a Shuttle off a nearer road.");
+            foreach(int end in new[]{0,1})
+            {
+                var exit=Stand(Hull.Ward,end);
+                Require(RidgeConvoy.Plan(steel,Hull.Ward,centre,centreY,exit.X,exit.Y,heading:deckHeading)!=null,
                     "An interrupted Ward could neither continue nor back off the skew deck.");
+            }
             // A 5.2 m mouth admits a straight Sifter. Six degrees of yaw
             // projects over 5.22 m of its actual width and length.
             const Hull rig=Hull.Sifter;

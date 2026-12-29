@@ -30,7 +30,7 @@ namespace Crossing
                     long dx=(long)x-tx,dy=(long)y-ty;
                     return dx*dx+dy*dy;
                 }
-                int bank=v.BankOf(seat);
+                int pad=v.HomePad;
                 var layout=v.Layout;
                 // Place the observer on a supported work face with an
                 // actual sight line to a body in the apron. The six-metre
@@ -41,7 +41,7 @@ namespace Crossing
                     int sight=RidgeAdvance.Sight(v,Hull.Worker);
                     foreach(var face in DockStations(layout,p,site))
                     {
-                        if(!layout.MainlandAccess(p.Region,face.X,face.Y)) continue;
+                        if(!layout.MainlandAccess(pad,face.X,face.Y)) continue;
                         foreach(var q in ApronStands(v,p,site))
                         {
                             long d=Distance(face.X,face.Y,q.X,q.Y);
@@ -57,7 +57,7 @@ namespace Crossing
                 // Select the contest together: a connected face, buildable
                 // land and an isolated worker closer to both than the mainland
                 // hand. A good berth by the home need not admit that contest.
-                var land=layout.MainlandSites(bank).ToArray();
+                var land=layout.MainlandSites(pad).ToArray();
                 var islands=sea.Islands.ToArray()
                     .Select(a=>(X:(a.L+a.R)/2,Y:(a.T+a.B)/2))
                     .Where(q=>sea.Disconnected(q.X,q.Y,mainland.X,mainland.Y) &&
@@ -67,12 +67,11 @@ namespace Crossing
                     (int X,int Y) Island,(int X,int Y) Far) Choices()
                 {
                     long Nearest(ShoreSite p)=>islands.Min(q=>Distance(q.X,q.Y,p.X,p.Y));
-                    var homePiers=DockCandidates(v,mainland).OrderBy(Nearest);
-                    var otherPiers=sea.Beaches(1-bank,mainland.X,mainland.Y,true)
-                        .Where(p=>DockAvailable(v,mainland.Id,p)).OrderBy(Nearest);
-                    foreach(var p in homePiers.Concat(otherPiers))
+                    bool Reach((int X,int Y) from,(int X,int Y) to)=>from==to ||
+                        RidgeConvoy.Plan(layout,Hull.Worker,from.X,from.Y,to.X,to.Y)!=null;
+                    foreach(var p in DockCandidates(v,mainland).OrderBy(Nearest))
                     {
-                        var dockSite=RidgeSiting.Site(layout,0,seat,Hull.Dock,p.X,p.Y,p.Heading,bank);
+                        var dockSite=RidgeSiting.Site(layout,0,seat,Hull.Dock,p.X,p.Y,p.Heading);
                         if(!Apron(p,dockSite,out var walk,out var plug)) continue;
                         var near=islands.OrderBy(q=>Distance(q.X,q.Y,p.X,p.Y)).First();
                         long gap=Distance(near.X,near.Y,p.X,p.Y);
@@ -82,18 +81,18 @@ namespace Crossing
                             // A farther recommendation must still lie in
                             // this seat's permitted founding region.
                             stand=land
-                                .Where(q=>layout.InHomeland(bank,v.HomePad,q.X,q.Y) && Distance(q.X,q.Y,p.X,p.Y)>gap)
+                                .Where(q=>layout.InHomeland(pad,q.X,q.Y) && Distance(q.X,q.Y,p.X,p.Y)>gap)
                                 .OrderBy(q=>Distance(q.X,q.Y,mainland.X,mainland.Y))
                                 .FirstOrDefault(q=>RidgeHomestead.CanPlaceCrew(v,ids[1],q.X,q.Y));
                             if(stand==default) continue;
                         }
-                        var district=p.Region==bank ? land : layout.MainlandSites(p.Region);
-                        foreach(var q in district.OrderBy(q=>Distance(q.X,q.Y,p.X,p.Y)))
+                        if(!Reach(stand,walk)) continue;
+                        foreach(var q in land.OrderBy(q=>Distance(q.X,q.Y,p.X,p.Y)))
                         {
                             if(Distance(near.X,near.Y,q.X,q.Y)>=Distance(stand.X,stand.Y,q.X,q.Y))continue;
-                            var site=RidgeSiting.Site(layout,0,seat,Hull.Depot,q.X,q.Y,bank:bank);
+                            var site=RidgeSiting.Site(layout,0,seat,Hull.Depot,q.X,q.Y);
                             if(!site.Overlaps(dockSite) && RidgeSiting.Probe(v,mainland.Id,Hull.Depot,q.X,q.Y)=="" &&
-                                RidgeSiting.WorkFaces(layout,site).Any(face=>layout.MainlandAccess(p.Region,face.X,face.Y)))
+                                RidgeSiting.WorkFaces(layout,site).Any(face=>Reach(stand,face)))
                                 return (p,q,walk,plug,near,stand);
                         }
                     }
@@ -118,7 +117,7 @@ namespace Crossing
                 }
                 var (ix,iy)=islandStand;
                 Require(At(before.ReportedContact(ids[1])!,far),"Mainland crew moved off the selected stand");
-                Require(!layout.MainlandAccess(bank,ix,iy) && !layout.InHomeland(bank,before.HomePad,ix,iy) &&
+                Require(!layout.MainlandAccess(pad,ix,iy) && !layout.InHomeland(pad,ix,iy) &&
                     !RidgeHomestead.CanPlaceCrew(before,ids[0],ix,iy) &&
                     !game.Apply(seat,new Directive(Maneuver.FoundHome,ids[0],ix,iy,flags:OrderFlags.Exact)) &&
                     own.SequenceEqual(mine.ReadSnapshot(game.View(seat))) &&
@@ -170,7 +169,7 @@ namespace Crossing
                             $"held={worker.RouteHeld}/{worker.Standby}, planned={worker.PlannedX}/{worker.PlannedY}/{worker.PlannedHeading}");
                         if(!island)
                         {
-                            var site=RidgeSiting.Site(paid.Layout,0,seat,kind,x,y,heading,bank);
+                            var site=RidgeSiting.Site(paid.Layout,0,seat,kind,x,y,heading);
                             var target=(worker.TargetX,worker.TargetY);
                             Require(RidgeSiting.WorkFaces(paid.Layout,site).Contains(target) &&
                                 OrderedTravelTicks(game,seat,id,target)>0,
@@ -196,7 +195,7 @@ namespace Crossing
                 }
                 Choose(Hull.Depot,Maneuver.PlaceDepot,lot.X,lot.Y);
                 Choose(Hull.Dock,Maneuver.PlaceDock,dock.X,dock.Y,dock.Heading);
-                var pier=RidgeSiting.Site(v.Layout,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading,bank);
+                var pier=RidgeSiting.Site(v.Layout,0,seat,Hull.Dock,dock.X,dock.Y,dock.Heading);
                 CheckArmClearance(v,pier,dock);
                 // Stage the obstruction and then its observer. Compare
                 // reports before and after the observer can see the apron.

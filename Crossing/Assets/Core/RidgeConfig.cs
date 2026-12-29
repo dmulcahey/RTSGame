@@ -58,7 +58,7 @@ namespace Crossing
         // A side's building allowance belongs to the rules, never to an
         // individual actor or a future trainee's quoted stats.
         internal RidgeSetting(Hull building, string key, string label)
-            : this("Buildings", key, label, RidgeConfig.InitialSites, 1, RidgeCapacity.Sites, 1, "")
+            : this("Buildings", key, label, RidgeConfig.SharedPool, RidgeConfig.SharedPool, RidgeCapacity.Sites, 1, "")
         {
             Role = building;
             Stat = RidgeStat.BuildingLimit;
@@ -80,12 +80,12 @@ namespace Crossing
                 "capacity" => new RidgeSetting(this, profile.Mobile, RidgeCapacity.InitialMobile),
                 "queueLimit" => new RidgeSetting(this, profile.Queue, RidgeCapacity.InitialMobile),
                 "siteLimit" => new RidgeSetting(this, profile.Sites, Initial),
-                "outerLimit" => new RidgeSetting(this, RidgeCapacity.Outer),
                 _ => this
             };
 
         internal bool Accepts(int n) => n >= Min && n <= Max && (n - Min) % Step == 0;
-        public string Format(int value) => Key=="aiStyle" ? RidgeConfig.Style(value) : Min == 0 && Max == 1
+        public string Format(int value) => Stat==RidgeStat.BuildingLimit && value==RidgeConfig.SharedPool ? "Shared" :
+            Key=="aiStyle" ? RidgeConfig.Style(value) : Min == 0 && Max == 1
             ? (value == 1 ? "On" : "Off")
             : value.ToString(CultureInfo.InvariantCulture) + Suffix;
     }
@@ -144,9 +144,10 @@ namespace Crossing
     // change, including changes to the base stats from which percentages derive.
     public sealed class RidgeConfig : IEquatable<RidgeConfig>
     {
-        public const int MagazineLimit = 60, Version = 19, CoverIndex=106;
+        public const int MagazineLimit = 60, Version = 20, CoverIndex=106;
         // Aggregate and per-kind host defaults stay fixed when site storage grows.
-        public const int InitialSites = 64;
+        public const int InitialSites = 64, InitialFieldPermits = 27;
+        public const int SharedPool = 0;
         public static int Count => settings.Length;
         public const int MaxFerryCapacity = 8, MaxCoastAlloy = 10000;
         public const int MaxCoastSeams = RidgeCoast.SeamCount / RidgeMap.Banks;
@@ -353,7 +354,7 @@ namespace Crossing
             new RidgeSetting("Terrace supply","worksPrime","Front deposit",200,10,1500,10," raw"),
             new RidgeSetting("Terrace supply","worksRelease","Rack draw per return",2,1,10,1," raw"),
             new RidgeSetting("Terrace supply","worksBuildPrice","Independent price",260,0,1000,10," alloy"),
-            new RidgeSetting("Crossings","outerLimit","Outer bridge limit",RidgeCapacity.Outer,1,RidgeCapacity.Outer,1,""),
+            new RidgeSetting("Crossings","outerLimit","Field bridge permits",InitialFieldPermits,1,RidgeCapacity.Outer,1,""),
             new RidgeSetting(Hull.Base, "hqLimit", "HQs per side"),
             new RidgeSetting(Hull.Depot, "depotLimit", "Depots per side"),
             new RidgeSetting(Hull.Tower, "towerLimit", "Towers per side"),
@@ -404,9 +405,9 @@ namespace Crossing
                 rows.Add(PriceField(label, role, group));
                 if (design.Rare > 0) rows.Add(RareField(label, role, group));
                 rows.Add(TimeField(label, role, group));
-                if (design.Limit > 0)
+                if (design.Class==RidgeDesignClass.Building)
                     rows.Add(new RidgeSetting(role, RidgeStat.BuildingLimit, group, "limit",
-                        label + " limit", InitialSites, 1, RidgeCapacity.Sites, 1, ""));
+                        label + " limit", SharedPool, SharedPool, RidgeCapacity.Sites, 1, ""));
                 if (design.Speed > 0) rows.Add(SpeedField(label, role, group));
                 if (design.Damage > 0)
                 {
@@ -1009,10 +1010,10 @@ namespace Crossing
             text.AppendLine("# Ridge match rules. Use whole numbers. A switch is 1 for on, 0 for off.");
             text.AppendLine("# Each accepted order locks its fee, training and deployment. Cancel before exit to recover payment.");
             text.AppendLine("# Bridge jobs reserve alloy on dispatch. Stop before arrival for a refund. Assembly and evacuation use their original quotes.");
-            text.AppendLine("# outerLimit is shared across the map. Middle is separate. Lower limits preserve paid work, footings and repairs.");
+            text.AppendLine("# outerLimit is the shared field bridge budget for the map. Lower limits preserve paid work, footings and repairs.");
             text.AppendLine($"# siteLimit allows up to {RidgeCapacity.Sites} sites per side. Existing buildings and paid reservations survive a reduction.");
-            text.AppendLine("# Each new building must also fit its type limit. Mobile crews and building sites have separate allowances.");
-            text.AppendLine($"# Each side starts with a limit of {RidgeCapacity.InitialMobile} mobile crews, including paid jobs and garrisons. The maximum is {RidgeCapacity.Mobile}.");
+            text.AppendLine("# Each new building must also fit its type limit. Paid crews and site reservations count toward capacity.");
+            text.AppendLine($"# Units start at a limit of {RidgeCapacity.InitialMobile} per side. Each match shares up to {RidgeCapacity.Walkers} unit places and {RidgeCapacity.Contacts} total unit and site places across its players.");
             text.AppendLine("# Salvage is the share of a destroyed enemy guard or heavy available for worker recovery.");
             text.AppendLine("# Renewal adds one raw unit per active depleted land deposit per interval. Zero disables it. Shoals never renew.");
             text.AppendLine("# Power is continuous. Compute is simultaneous capacity. A shortage pauses the affected job.");
@@ -1039,7 +1040,8 @@ namespace Crossing
             text.AppendLine("# frontierReserve is a percentage of each seat's mobile and site allowances at their mean catalogue costs.");
             text.AppendLine("# Costs, limits and deposit edits recalculate that raw reserve less ore already mined. Density only changes availability.");
             text.AppendLine("# Population and queue limits govern new orders. Paid research keeps the original duration and refund.");
-            text.AppendLine("# Building limits count paid orders, foundations and completed sites per side. Lower limits block new orders only.");
+            text.AppendLine("# A building limit of 0 shares siteLimit. A positive value adds a per-type cap within that pool.");
+            text.AppendLine("# Paid orders, foundations and completed sites count per side. Lower limits block new orders only.");
             text.AppendLine("# Coastal stocks are per site. Skimmer pickups use gather and yield percentages. Felling time is per grove.");
             text.AppendLine("# Recovery pays stock per 100 raw delivered. Each seat carries separate hundredths, including after rate changes.");
             text.AppendLine("# Research counts credited stock. The fee and training gates apply when the order is placed.");
@@ -1277,7 +1279,15 @@ namespace Crossing
             return draft==null ? this : new RidgeConfig(draft,this,role);
         }
 
-        public int BuildingLimit(Hull kind) => (int)kind<RoleCount ? Profile(kind).Limit : 0;
+        // Keep the explicit host choice even while a smaller shared pool
+        // binds it. Raising the pool must not restore a removed type cap.
+        public int ConfiguredBuildingLimit(Hull kind) => (int)kind<RoleCount ? Profile(kind).Limit : SharedPool;
+        public int BuildingLimit(Hull kind)
+        {
+            if(!RidgeDesigns.Building(kind)) return 0;
+            int cap=ConfiguredBuildingLimit(kind);
+            return cap==SharedPool ? SiteLimit : Math.Min(SiteLimit,cap);
+        }
         public int Price(Hull kind) => Profile(kind).Price;
         public int RareCost(Hull kind) => (int)kind<RoleCount ? Profile(kind).Rare : 0;
         public int Duration(Hull kind) => Profile(kind).Duration;

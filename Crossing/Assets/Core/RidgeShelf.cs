@@ -21,14 +21,17 @@ namespace Crossing
         public int Height=>(Bottom-Top)/1000;
         public int Spine=>200000+(ShelfShape-3)*500;
         public (int X,int Y) SurveyPoint(int seat,int radialMm,int northMm)=>At(seat,radialMm,northMm);
-        // Find the public industrial sites on the completed survey. A seat's
-        // live buildings, observations and cleared trees cannot move them.
+        // Public industrial opportunities belong to physical homelands.
+        // A detached plant, observations or later occupancy cannot move them.
         public const int CampusSites=4;
-        public (int X,int Y) Campus(int seat,int index)
+        public bool TryCampusForHome(int pad,int index,out (int X,int Y) point)=>
+            Survey.access.TrySite(pad,index,out point);
+        public (int X,int Y) CampusForHome(int pad,int index)
         {
-            if((uint)seat>=Banks) throw new ArgumentOutOfRangeException(nameof(seat));
-            if((uint)index>=CampusSites) throw new ArgumentOutOfRangeException(nameof(index));
-            return Survey.access.Site(seat,index);
+            if((uint)index>=CampusSites)throw new ArgumentOutOfRangeException(nameof(index));
+            if(!AcceptsHome(pad))throw new ArgumentOutOfRangeException(nameof(pad));
+            return TryCampusForHome(pad,index,out var point) ? point :
+                throw new InvalidOperationException("Missing physical campus site for this homeland.");
         }
 
         public bool SurveyedDrainage(int y)=>y>=ShelfTop && y<=MainY-DrainageStart;
@@ -36,7 +39,7 @@ namespace Crossing
         {
             // The head of the estuary has one bed shared by the sea and
             // river meshes.
-            if(y==ShelfTop && Math.Abs(x-OriginX)<=RidgeCoast.MouthHalf) return Coast.Bed(x,y);
+            if(y==ShelfTop && NorthOutletHalf>0 && Math.Abs(x-OriginX)<=NorthOutletHalf) return Coast.Bed(x,y);
             if(y<=ShelfTop || OnReturn(x)) return Coast.Grade(x,y);
             return InlandGrade(x,y);
         }
@@ -232,9 +235,14 @@ namespace Crossing
                 // The broken flank stands off the primary cape, separating
                 // a tight sheltered passage from the larger mouth.
                 int axis=trench-(lee ? 1 : -1)*width/4+lean/3;
-                int stack=Landform.Blend(19000,54500,Landform.Ramp(folds+shelf,-83000,71000));
+                // Low glacial cuts can drown the smaller remnants entirely.
+                // Where a harder bed resurfaces, the same toe continues
+                // out to the islet, with the leeward flank eroded first.
+                int lift=(backbone+rock+Landform.Ramp(folds+shelf,-83000,71000))/3;
+                int stack=Landform.Blend(-12500,71300,lift);
                 int remnant=stack-Radius(axis*2/3,tide+64000+phase/2+axis/4);
-                int islet=23200-Radius(axis+89000,tide+19000-joint);
+                int calved=Landform.Blend(-26000,40900,lift);
+                int islet=calved-Radius(axis+width/3,tide+19000-joint);
                 int ledges=Math.Max(point,Math.Max(remnant,islet));
                 int face=Landform.Ramp(ledges-beach,-9000,28000);
                 exposure=Math.Max(exposure,face);

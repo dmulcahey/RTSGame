@@ -119,9 +119,25 @@ namespace Crossing
             var participants = summary.GetProperty("participants");
             Require(!summary.GetProperty("paired").GetBoolean() && participants.GetArrayLength() == game.SeatCount &&
                 summary.GetProperty("StartDraw").ValueKind == JsonValueKind.Null &&
-                participants[last].GetProperty("Bank").GetInt32() == game.BankOf(last) &&
-                participants[last].GetProperty("X").GetInt32() == game.Deployment![last].X,
-                "Missing roster identity or start in summary");
+                game.Deployment != null, "Missing roster or unexpected paired draw in summary");
+            for (int seat = 0; seat < game.SeatCount; seat++)
+            {
+                var member = game.Participants[seat];
+                var assigned = game.Deployment![seat];
+                var item = participants[seat];
+                Require(item.GetProperty("Id").GetInt32() == member.Id &&
+                    item.GetProperty("Team").GetInt32() == member.Team &&
+                    item.GetProperty("faction").GetString() == member.Faction.ToString() &&
+                    item.GetProperty("controller").GetString() == member.Controller.ToString() &&
+                    item.GetProperty("Neutral").GetInt32() == member.Neutral &&
+                    item.GetProperty("Sight").GetInt32() == member.Sight &&
+                    item.GetProperty("Control").GetInt32() == member.Control &&
+                    item.GetProperty("Pad").GetInt32() == assigned.Pad &&
+                    item.GetProperty("X").GetInt32() == assigned.X &&
+                    item.GetProperty("Y").GetInt32() == assigned.Y &&
+                    item.GetProperty("Heading").GetInt32() == assigned.Heading,
+                    $"Missing roster identity or deployment for seat {seat}");
+            }
             var recent = Query(null, "replay", path).GetProperty("observations");
             Require(recent.GetProperty("seats")[last].GetProperty("seat").GetInt32() == last &&
                 recent.GetProperty("ActiveMask").GetInt32() == game.ActiveMask, "Recent report lost a participant");

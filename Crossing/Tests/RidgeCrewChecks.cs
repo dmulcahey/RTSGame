@@ -1,11 +1,25 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
+using System.IO;
 using System.Linq;
 
 namespace Crossing
 {
     public sealed partial class Duel
     {
+        // A replay seek checks the complete origin and private deposit set
+        // against its retained survey before decoding the same actor table.
+        internal Duel ReadCrewCheckpoint(byte[] state) =>
+            RestoreState(state,Scale,state.Length,null,null,layout);
+
+        internal void StageCrewLosses(int lost,int rescued)
+        {
+            using var edit=new Scenario.Edit(this);
+            lostCrew[0]=lost;
+            evacuated[0]=rescued;
+        }
+
         // Put the participants in an isolated main-span lane. Only the test
         // sets initial positions. Combat, repairs and refits use real orders.
         internal void CrewLane(int actor, int offset)
@@ -37,6 +51,100 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        // Keep the two binary oracles independent of the shared domain
+        // check. Look up a unique, real crew row before changing one field.
+        private static void CrewReceipt(Duel game,CrewInfo row,bool retired=false,bool resident=false)
+        {
+            var save=game.SaveState();
+            var resumed=Duel.RestoreState(save,game.Scale);
+            var view=game.View(0);
+            var packet=SeatPacket(view,out var read);
+            Require(resumed.SaveState().SequenceEqual(save) && SeatPacket(resumed.View(0)).SequenceEqual(packet),
+                "Crew restore changed authority or private report");
+            var away=game.View(1);
+            // The other Solo seat is an AI observer, never a human peer.
+            if(view.Solo) RejectSeat(()=>SeatPacket(away),"second player on a Solo link");
+            else SeatPacket(away,out away);
+            Require(!away.Units.Any(c=>c.Crew.Lineage==row.Lineage) && !away.Residents.Any(c=>c.Crew.Lineage==row.Lineage) &&
+                !away.HonourRoll.Any(c=>c.Lineage==row.Lineage),"Crew summary escaped its seat");
+            var decoded=retired ? read.HonourRoll.Single() : resident ? read.Residents.Single().Crew :
+                read.Units.Single(c=>c.Crew.Lineage==row.Lineage).Crew;
+            Require(decoded.Equals(row),"Crew summary changed in transit");
+
+            int Locate(byte[] data,bool wire)
+            {
+                using var bytes=new MemoryStream();
+                using var w=new BinaryWriter(bytes);
+                void Small(int value) { if(wire) w.Write(checked((byte)value)); else w.Write(value); }
+                w.Write(row.Lineage); Small(row.Members); Small(row.Originals);
+                w.Write(row.Replacements); w.Write(row.Credits); Small(row.Honours); Small(row.Rank);
+                var expected=bytes.ToArray();
+                int pos=data.AsSpan().IndexOf(expected);
+                Require(pos>0 && pos==data.AsSpan().LastIndexOf(expected),
+                    $"Crew row missing or ambiguous, wire={wire}, resident={resident}, retired={retired}");
+                return pos;
+            }
+            int raw=Locate(packet,true);
+            DuelView Decode(byte[] data)
+            {
+                using var r=new BinaryReader(new MemoryStream(data,false));
+                Require(r.ReadByte()==DuelWire.Playing,"Crew marker");
+                var result=DuelWire.ReadView(r,null,game.Scale,view.Layout);
+                Require(r.BaseStream.Position==data.Length,"Trailing crew report bytes");
+                return result;
+            }
+            Require(Decode(packet).Seat==view.Seat,"Prepared crew report lost its seat");
+            void BadWire(int offset,int value,string label,bool word=false)
+            {
+                var damaged=packet.ToArray();
+                if(word) BinaryPrimitives.WriteInt32LittleEndian(damaged.AsSpan(raw+offset),value);
+                else damaged[raw+offset]=checked((byte)value);
+                RejectSeat(()=>Decode(damaged),"crew packet "+label);
+            }
+            if(resident)
+            {
+                BadWire(15,0,"rank differs from embarked veteran");
+                return; // An initial crew need not have allocated stations.
+            }
+            int state=Locate(save,false);
+            Require(game.ReadCrewCheckpoint(save).SaveState().SequenceEqual(save),"Prepared crew checkpoint changed");
+            void BadSave(int field,int value,string label)
+            {
+                var damaged=save.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(damaged.AsSpan(state+field*sizeof(int)),value);
+                RejectRecording(()=>game.ReadCrewCheckpoint(damaged),"crew checkpoint "+label);
+            }
+            BadSave(3,-1,"negative replacements"); BadWire(6,-1,"negative replacements",true);
+            BadSave(4,-1,"negative credits"); BadWire(10,-1,"negative credits",true);
+            if(retired)
+            {
+                BadSave(1,1,"retired member"); BadWire(4,1,"retired member");
+                BadSave(6,1,"retired rank"); BadWire(15,1,"retired rank");
+                BadSave(-1,CrewInfo.RollLimit+1,"roll length"); BadWire(-1,CrewInfo.RollLimit+1,"roll length");
+                // Corrupt only the detached copy. Neither writer may turn
+                // a negative counter into a valid save or seat report.
+                foreach(var (lost,rescued) in new[]{(-1,0),(0,-1)})
+                {
+                    resumed.StageCrewLosses(lost,rescued);
+                    RejectRecording(()=>resumed.SaveState(),"negative crew loss or rescue");
+                    var invalid=view.WithEvents(view.Events);
+                    invalid.LostCrew=lost;
+                    invalid.Evacuated=rescued;
+                    using var writer=new BinaryWriter(Stream.Null);
+                    RejectSeat(()=>DuelWire.WriteView(writer,invalid),"negative crew loss or rescue");
+                }
+                return;
+            }
+            BadSave(5,0,"rank above honours"); BadWire(14,0,"rank above honours");
+            BadSave(1,0,"empty active crew"); BadWire(4,0,"empty active crew");
+            BadSave(1,CrewInfo.Size+1,"excess members"); BadWire(4,CrewInfo.Size+1,"excess members");
+            BadSave(7,row.Members,"short casualty ring");
+            BadSave(7,CrewInfo.Size+1,"long casualty ring");
+            BadSave(8,CrewInfo.Size,"casualty cursor");
+            BadSave(9,CrewInfo.TopRank+1,"station rank");
+            BadSave(10,-1,"negative station service");
+        }
+
         private static void CrewChecks()
         {
             var cfg = Preset((GridField("fog"), 0), (GridField("startAlloy"), 10),
@@ -67,6 +175,7 @@ namespace Crossing
             Require(last.Health == 24 && last.Crew.Members == 1 && last.Crew.Originals == 1 &&
                 last.Crew.Honours == 2 && last.Crew.Rank == 1 && last.Veteran == 1 &&
                 Actor(d, 1, guard).Crew.Lineage == 0, "A surviving veteran lost identity or leaked to opponent");
+            CrewReceipt(d,last.Crew);
 
             Order(d, 0, Maneuver.Pause, 1);
             Adjust(d, GridField("healthPercent"), 150);
@@ -143,11 +252,13 @@ namespace Crossing
             var resident = ShelterPacket(d, 0).Residents.Single();
             Require(resident.Crew.Lineage == guard && resident.Crew.Rank == 1 &&
                 ShelterPacket(d, 1).Residents.Length == 0, "Resident identity or privacy lost");
+            CrewReceipt(d,resident.Crew,resident:true);
             d.StrikeSite(depot);
             d.Step();
             var roll = ShelterPacket(d, 0).HonourRoll.Single();
             Require(roll.Lineage == guard && roll.Members == 0 && roll.Honours == 1 &&
                 ShelterPacket(d, 1).HonourRoll.Length == 0, "Lost shelter failed to retire its crew privately");
+            CrewReceipt(d,roll,retired:true);
 
             d = Match(cfg);
             d.ExtraWorks(0);

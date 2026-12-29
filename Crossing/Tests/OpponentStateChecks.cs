@@ -95,15 +95,20 @@ namespace Crossing
     {
         internal static void OpponentStateChecks()
         {
-            int paired=Duel.ScoutMemoryBytes(RidgeLayout.PairedPadCount,RidgeLayout.PairedMaxSites);
+            var map=RidgeMap.Generate(68231,false).WithPrivateDeposits();
+            var narrow=map.Survey.WithCapacity(RidgeCapacity.PairedSeats);
+            int active=Duel.ScoutMemoryBytes(narrow.ActivePads,narrow.SiteTotal);
             int full=Duel.ScoutMemoryBytes(RidgeLayout.PadCount,RidgeLayout.MaxSites);
-            Require(full-paired==(RidgeLayout.PadCount-RidgeLayout.PairedPadCount)*(sizeof(int)+sizeof(byte))+
-                (RidgeLayout.MaxSites-RidgeLayout.PairedMaxSites)*sizeof(byte),"Inactive rows changed paired opponent bytes");
+            Require(narrow.ActivePads<RidgeLayout.PadCount && narrow.SiteTotal<RidgeLayout.MaxSites &&
+                full-active==(RidgeLayout.PadCount-narrow.ActivePads)*(sizeof(int)+sizeof(byte))+
+                (RidgeLayout.MaxSites-narrow.SiteTotal)*sizeof(byte),"Inactive rows changed opponent memory length");
             var rules = Preset((GridField("thinkTicks"), 15));
-            Duel Open() => new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,
-                survey: RidgeMap.Generate(68231, false));
+            // Compare controller state on one realized world, including all hidden yields.
+            Duel Open() => new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,survey:map);
             var uninterrupted = Open();
             var branch = Open();
+            Require(uninterrupted.ResourceFixtureMap.SameDeposits(branch.ResourceFixtureMap) &&
+                uninterrupted.SaveState().SequenceEqual(branch.SaveState()),"Opponent branches differ at opening");
             var absent = branch.OpponentBytes(0);
             branch.StageOpponent();
             var sample = branch.OpponentBytes(0);

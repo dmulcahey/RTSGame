@@ -71,6 +71,7 @@ namespace Crossing
             foreach (int seat in new[] { 0, 1 })
             {
                 var brain = Duel.TrialOpponent();
+                var board=RidgeMap.Reference.WithPrivateDeposits();
                 // Separate two occupied depots by 32 m so a raid can
                 // threaten the inland one alone. Reuse the same physical
                 // ground across the style, sighting and hidden-start draws.
@@ -94,8 +95,26 @@ namespace Crossing
                 {
                     var c = Preset((GridField("aiStyle"), style), (GridField("aiMemory"), memory),
                         (GridField("attackStrength"), 7), (GridField("weatherTicks"), 0));
-                    int pair = otherStart ? (seat == 0 ? RidgeMap.StartsPerBank : 1) : 0;
-                    var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, c, false, RidgeMap.Reference, pair);
+                    int pair=0;
+                    if(otherStart)
+                    {
+                        var side=RidgeRoster.Pair(Side.FarShore,Side.Custodians,false);
+                        var control=RidgeDeployment.CreatePair(side,board,c,0);
+                        int pivot=control[seat].Pad;
+                        var found=false;
+                        foreach(int pad in board.Homelands)
+                        {
+                            if(pad==pivot || pad==control[1-seat].Pad) continue;
+                            pair=seat==0 ? RidgeDeployment.PairedDraw(board,pivot,pad) :
+                                RidgeDeployment.PairedDraw(board,pad,pivot);
+                            var trial=RidgeDeployment.CreatePair(side,board,c,pair);
+                            if(trial[seat].Pad!=pivot || trial[1-seat].Pad==control[1-seat].Pad) continue;
+                            found=true;
+                            break;
+                        }
+                        Require(found,"No independent hidden rival start");
+                    }
+                    var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, c, false, board, pair);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Opponent readiness");
                     field??=ReserveGround(d.View(seat).Layout);
                     var posts=d.StaffTrial(seat, force, tick, sightings,field.Value,offset);

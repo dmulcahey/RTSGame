@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
@@ -8,13 +9,84 @@ using System.Text;
 
 namespace Crossing
 {
+    public sealed partial class RidgeMap
+    {
+        // Before the HQ and civic service were solid, the public approach
+        // crossed both. Empty-land acceptance must not certify that pocket.
+        internal void CheckOccupiedSeam(int pad)
+        {
+            int id=RidgeLayout.HomeNode(pad);
+            var kind=DepositClass(id);
+            var size=Scale.DryOre(kind.Type);
+            var hq=PadSite(pad);
+            // Put a hypothetical worker loading face inside the proposed HQ.
+            // Bare-ground access can succeed but the occupied route must fail.
+            int x=hq.X,y=hq.Y-size.HalfY-Scale.Service(Hull.Worker);
+            var service=SurveyPickup((kind.Seat,kind.Type,x,y),RidgeLayout.SlotCount/2,id);
+            int r=Scale.Wall(Hull.Worker);
+            if(!hq.IntersectsPath(service.X,service.Y,service.X,service.Y,r,r,false) ||
+                !MainlandAccess(pad,service.X,service.Y) ||
+                access.SuppliesHome(id,x,y,service.Y,size.HalfX,size.HalfY))
+                throw new InvalidOperationException("Empty-land access was not distinguished from occupied service.");
+        }
+
+        // 68231 compact admitted a public ore seam and then placed a
+        // campus over its loading clearance. Inspect the final footprint
+        // and service row before the authority draws a private position.
+        internal void CheckOpeningGround()
+        {
+            var size=Scale.DryOre(0);
+            foreach(int pad in Homelands)
+            {
+                int id=RidgeLayout.HomeNode(pad);
+                var p=PreferredSite(id);
+                var edge=OpeningPickup(id,0);
+                int reach=Math.Abs(p.X-edge.X);
+                if(access.Worksite(p.X,p.Y,size.HalfX+RidgeLayout.Clearance,size.HalfY+RidgeLayout.Clearance) ||
+                   access.Worksite(p.X,edge.Y,reach+RidgeLayout.Clearance,RidgeLayout.Clearance) ||
+                   WoodedEdge(size.HalfX+size.HalfY+RidgeLayout.Clearance,p.X,p.Y,static _=>true)>=0)
+                    throw new InvalidOperationException($"Campus or canopy displaced opening ore on {Code} pad {pad}.");
+                for(int slot=0;slot<CampusSites;slot++)
+                    if(TryCampusForHome(pad,slot,out var site) && !access.Worksite(site.X,site.Y,0,0))
+                        throw new InvalidOperationException("Missing occupied worksite witness.");
+            }
+        }
+
+        // Staged pair-clearance only. Either first choice fits alone, but one
+        // prevents every landing at the second site. No game state is edited.
+        internal void CheckSharedFrontage()
+        {
+            var near=Site(0);
+            var far=Site(3);
+            var points=new List<(int Id,int X,int Y)>[]
+            {
+                new(){(0,near.X,near.Y),(0,far.X,far.Y)},
+                new(){(1,near.X-1,near.Y),(1,near.X+1,near.Y)}
+            };
+            var rows=new (int Id,int X,int Y)[points.Length];
+            if(FitDeposits(points,rows,1,out bool exhausted) || !exhausted ||
+                !FitDeposits(points,rows,4,out exhausted) || exhausted ||
+                rows[0]!=points[0][1] || rows[1]!=points[1][0])
+                throw new InvalidOperationException("Joint siting failed to revisit the conflicting candidate.");
+            points[0].RemoveAt(1);
+            if(FitDeposits(points,rows,4,out exhausted) || exhausted)
+                throw new InvalidOperationException("A shared mineral frontage passed an impossible assignment.");
+        }
+    }
+
+    public sealed partial class Duel
+    {
+        internal RidgeMap TestPhysicalDeposits=>CurrentPassages;
+        internal RidgeMap TestTravelDeposits(int seat)=>TravelFor(seat);
+    }
+
     public static partial class DuelChecks
     {
         // Reopening a blueprint runs the same generator twice. Pin its
         // physical result alongside the peer identity on the shelf and
         // the existing mixed-route replay draw. A changed physical survey
         // requires a version change and independently verified witnesses.
-        private static string SurveyWitness(RidgeMap map)
+        internal static string SurveyWitness(RidgeMap map)
         {
             using var bytes=new MemoryStream();
             using var writer=new BinaryWriter(bytes);
@@ -40,6 +112,16 @@ namespace Crossing
             // Start coordinates and route classifications can change without
             // touching the coarse relief samples. Include order and widths
             // for both the traversable hints and the actual engineered cuts.
+            writer.Write(map.ActivePads);
+            writer.Write(map.Capacity);
+            foreach(int pad in map.Homelands) writer.Write(pad);
+            writer.Write(map.PairedDrawCount);
+            for(int i=0;i<map.PairedDrawCount;i++)
+            {
+                var pair=map.PairedHomes(i);
+                writer.Write(pair.First);
+                writer.Write(pair.Second);
+            }
             for(int index=0;index<map.ActivePads;index++)
             {
                 var pad=map.Pad(index);
@@ -47,12 +129,16 @@ namespace Crossing
                 writer.Write(pad.Y);
             }
             writer.Write(RidgeMap.CampusSites);
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            foreach(int pad in map.Homelands)
             for(int slot=0;slot<RidgeMap.CampusSites;slot++)
             {
-                var site=map.Campus(bank,slot);
-                writer.Write(site.X);
-                writer.Write(site.Y);
+                bool available=map.TryCampusForHome(pad,slot,out var site);
+                writer.Write(available);
+                if(available)
+                {
+                    writer.Write(site.X);
+                    writer.Write(site.Y);
+                }
             }
             void Legs(ReadOnlySpan<RidgeMap.CrossingApproach> legs)
             {
@@ -60,6 +146,7 @@ namespace Crossing
                 foreach(var leg in legs)
                 {
                     writer.Write(leg.Span);
+                    writer.Write(leg.Bank);
                     writer.Write(leg.X);
                     writer.Write(leg.Y);
                     writer.Write(leg.TX);
@@ -71,17 +158,23 @@ namespace Crossing
             Legs(map.TravelApproaches);
             Legs(map.CrossingApproaches);
             // A travel hint alone cannot establish a deck or its grade.
-            writer.Write(map.TidalSpans.Length);
-            foreach(var span in map.TidalSpans)
+            void Spans(ReadOnlySpan<RidgeMap.TidalSpan> spans)
             {
-                writer.Write(span.X);
-                writer.Write(span.Y);
-                writer.Write(span.TX);
-                writer.Write(span.TY);
-                writer.Write(span.HalfWidth);
-                writer.Write(span.StartHeight);
-                writer.Write(span.EndHeight);
+                writer.Write(spans.Length);
+                foreach(var span in spans)
+                {
+                    writer.Write(span.X);
+                    writer.Write(span.Y);
+                    writer.Write(span.TX);
+                    writer.Write(span.TY);
+                    writer.Write(span.HalfWidth);
+                    writer.Write(span.StartHeight);
+                    writer.Write(span.EndHeight);
+                }
             }
+            writer.Write(map.PublicCount);
+            Spans(map.Spans);
+            Spans(map.TidalSpans);
             // A shifted sea edge or missing rock apron can leave the public
             // fields, inland relief grid and every crossing unchanged.
             writer.Write(map.Coast.Cuts.Length);
@@ -125,15 +218,32 @@ namespace Crossing
 
         private static bool HasNaturalGround(RidgeMap map)
         {
-            var spans=map.TidalSpans.ToArray();
-            return map.TravelApproaches.ToArray().Any(leg=>leg.Natural && !spans.Any(span=>TidalLink(leg,span)));
+            // A usable dry bank requires no road or route hint. Independently
+            // sweep the two real landings out and back onto surveyed ground.
+            int radius=map.Scale.Wall(Hull.Worker);
+            int distance=radius+RidgeMap.ReliefPitch;
+            foreach(var deck in map.TidalSpans.ToArray())
+            {
+                int dx=(int)Math.Round(distance*deck.Cos),dy=(int)Math.Round(distance*deck.Sin);
+                bool Walk(int x,int y,int tx,int ty)=>
+                    !map.CrossesWake(x,y,tx,ty,radius,radius) &&
+                    map.DryTidalSweep(x,y,tx,ty,radius,radius) &&
+                    RidgeConvoy.Clear(map,Hull.Worker,x,y,tx,ty) &&
+                    RidgeConvoy.Clear(map,Hull.Worker,tx,ty,x,y);
+                if(Walk(deck.X,deck.Y,deck.X-dx,deck.Y-dy) &&
+                    Walk(deck.TX,deck.TY,deck.TX+dx,deck.TY+dy)) return true;
+            }
+            return false;
         }
 
         // A Thimble wheel could overhang the wet edge by one millimetre
         // when the water clip used the parked width during translation.
         // Test the clip itself so an unrelated later blockage cannot pass.
-        private static void CheckTidalWheel(RidgeMap field,RidgeMap.TidalSpan deck)
+        private static bool CheckTidalWheel(RidgeMap field,RidgeMap.TidalSpan deck)
         {
+            // This narrow regression exercises a straight wheel run. The
+            // oblique rail and its true oriented footprint are checked below.
+            if(deck.X!=deck.TX && deck.Y!=deck.TY) return false;
             const Hull kind=Hull.Thimble;
             int dx=Math.Sign(deck.TX-deck.X),dy=Math.Sign(deck.TY-deck.Y);
             int heading=RidgeConvoy.Bearing(dx,dy);
@@ -145,108 +255,200 @@ namespace Crossing
                 var body=RidgeConvoy.SweepBody(kind,x,y,tx,ty,heading,field.Scale);
                 return field.SiteObstaclesClear(body,(x,y,tx,ty));
             }
-            Require(edge>0 && Clear(edge) && !Clear(edge+1),
-                $"Tidal wheel clearance changed at the surveyed edge on {field.Code}");
+            // A dry shoulder can support an overhanging tyre. Isolate an
+            // actual tidal run where both margins encounter the wet bed.
+            bool Wet(int offset)
+            {
+                int x=deck.X+dy*offset,y=deck.Y+dx*offset;
+                int tx=deck.TX+dy*offset,ty=deck.TY+dx*offset;
+                var size=field.Scale.Site(kind);
+                return !field.DryTidalSweep(x,y,tx,ty,size.HalfX,size.HalfY,heading:heading);
+            }
+            if(edge<=0 || !Wet(edge) || !Wet(edge+1) || !Clear(edge))return false;
+            Require(!Clear(edge+1),$"Thimble overhung wet steel by 1 mm on {field.Code}");
+            return true;
+        }
+
+        // Geometry control only. Do not require a diagonal site on any
+        // generated board. Fit all four corners independently of the clip.
+        internal static void CheckObliqueDeck(RidgeMap map)
+        {
+            var origin=map.Pad(map.Homelands[0]);
+            foreach(int sign in new[]{-1,1})
+            {
+                int heading=RidgeConvoy.Bearing(1,sign);
+                var body=RidgeConvoy.SweepBody(Hull.Thimble,0,0,0,0,heading,map.Scale);
+                int width=Math.Max(RidgeLayout.LaneHalfWidth,body.LocalHalfX+1);
+                int run=2*Math.Max(width,body.LocalHalfY);
+                var road=new RidgeMap.TidalSpan(map,origin.X-run,origin.Y-sign*run,
+                    origin.X+run,origin.Y+sign*run,width);
+                int dx=road.TX-road.X,dy=road.TY-road.Y;
+                double norm=(double)dx*dx+(double)dy*dy;
+                double angle=heading*Math.PI/1800;
+                bool Fits(double x,double y)
+                {
+                    for(int i=-1;i<=1;i+=2)
+                    for(int j=-1;j<=1;j+=2)
+                    {
+                        double px=x-road.X+i*body.LocalHalfX*Math.Cos(angle)-j*body.LocalHalfY*Math.Sin(angle);
+                        double py=y-road.Y+i*body.LocalHalfX*Math.Sin(angle)+j*body.LocalHalfY*Math.Cos(angle);
+                        double area=px*dy-py*dx,along=px*dx+py*dy;
+                        if(area*area>norm*width*width || along<0 || along>norm) return false;
+                    }
+                    return true;
+                }
+                bool Clear(double x,double y,int hx,int hy,int turn)
+                {
+                    double enter=0,leave=1;
+                    return road.Clip(x,y,x,y,hx,hy,ref enter,ref leave,heading:turn);
+                }
+                double margin=width-body.LocalHalfX-.1;
+                double tx=dx/Math.Sqrt(norm),ty=dy/Math.Sqrt(norm);
+                double x=origin.X-ty*margin,y=origin.Y+tx*margin;
+                Require(Fits(x,y) && !Fits(x-ty,y+tx) &&
+                    Clear(x,y,body.LocalHalfX,body.LocalHalfY,heading) &&
+                    !Clear(x-ty,y+tx,body.LocalHalfX,body.LocalHalfY,heading) &&
+                    !Clear(x,y,body.HalfX,body.HalfY,0),
+                    $"Incorrect wheel clearance at the diagonal rail on {map.Code} heading {heading}");
+            }
         }
 
         // Use real survey contacts independently of the route solver. A
         // straight hint must not grade the bed or admit other wet footprints.
         private static void CheckTidalSpans(RidgeMap map)
         {
-            // The active upstream crossing belongs to the main river. Its
-            // two ends can lie on the same side of the chart origin. Only
-            // permanent switchbacks follow a single bank's natural hints.
-            const int id=RidgeMap.Upstream;
-            var deck=map.UpstreamDeck;
-            int centre=map.SpanX(id),y0=map.SpanY(id),half=map.SpanHalfLength(id);
-            Require(map.Open(id) && map.TidalSpans.ToArray().Count(s=>s.Equals(deck))==1 &&
-                half>RidgeMap.GapHalf(id) && (deck.X,deck.Y)==(centre-half,y0) &&
-                (deck.TX,deck.TY)==(centre+half,y0) && map.BridgeAnchor(id,0)==(deck.X,deck.Y) &&
-                map.BridgeAnchor(id,1)==(deck.TX,deck.TY) &&
-                deck.X<map.MainCourse(y0) && map.MainCourse(y0)<deck.TX && map.TributaryWet(map.MainCourse(y0),y0),
-                $"Lost the surveyed upstream crossing on {map.Code}");
-            var closed=map.WithPassages(map.OpenMask&~(1<<id));
-            Require(!closed.TidalSupport(centre,y0,out _) &&
-                !RidgeConvoy.Clear(closed,Hull.Worker,deck.X,deck.Y,deck.TX,deck.TY) &&
-                closed.TidalSpans.ToArray().Where(s=>!closed.UpstreamSection(s))
-                    .SequenceEqual(map.TidalSpans.ToArray().Where(s=>!s.Equals(deck))),
-                $"Upstream breach left a crossing or changed a permanent deck on {map.Code}");
-            // Both approaches may cross tributaries on the same bank.
-            // Two decks with slightly different seats can overlap and disagree
-            // on the running height. Compare physical extents independently.
-            static bool Separate(ReadOnlySpan<RidgeMap.TidalSpan> spans)
+            var decks=map.TidalSpans.ToArray();
+            Require(map.SpanCount<=RidgeMap.MaxPassages && map.PublicCount<=map.SpanCount &&
+                map.PublicCount<=decks.Length && map.OpenMask==map.PublicMask &&
+                map.BuiltMask==map.PublicMask && map.CableMask.IsEmpty,
+                $"Invalid surveyed public crossings on {map.Code}");
+            for(int i=0;i<map.SpanCount;i++)
             {
-                for(int i=1;i<spans.Length;i++)
-                for(int j=0;j<i;j++)
-                {
-                    var a=spans[i];
-                    var b=spans[j];
-                    if(Math.Max(a.Left,b.Left)<=Math.Min(a.Right,b.Right) &&
-                        Math.Max(a.Top,b.Top)<=Math.Min(a.Bottom,b.Bottom)) return false;
-                }
-                return true;
+                var deck=map.Spans[i];
+                bool active=i<map.PublicCount;
+                Require(map.PublicSpan(i)==active && map.IsField(i)!=active && map.Open(i)==active &&
+                    deck.X<deck.TX && map.BridgeAnchor(i,0)==(deck.X,deck.Y) &&
+                    map.BridgeAnchor(i,1)==(deck.TX,deck.TY),
+                    $"Lost a surveyed crossing endpoint on {map.Code} slot {i}");
+                if(!active) continue;
+                Require(decks[i].Equals(deck) && map.SpanHalfLength(i)>map.GapHalf(i),
+                    $"Lost the installed public deck on {map.Code} slot {i}");
+                var closed=map.WithPassages(map.OpenMask.Without(i));
+                int centre=map.SpanX(i),y=(int)Math.Round(map.SpanYAt(i,centre));
+                Require(!closed.TidalSupport(centre,y,out _) &&
+                    !RidgeConvoy.Clear(closed,Hull.Worker,deck.X,deck.Y,deck.TX,deck.TY) &&
+                    closed.TidalSpans.ToArray().Where(s=>closed.DeckSection(s)!=i)
+                        .SequenceEqual(decks.Where((s,j)=>j!=i)),
+                    $"Breach at {i} left support or displaced another deck on {map.Code}");
             }
-            var inset=new RidgeMap.TidalSpan(deck,deck.X+1,deck.TX-1);
-            Require(!Separate(new[]{deck,inset}) && Separate(map.TidalSpans),
-                $"Overlapping surveyed deck footprints on {map.Code}");
-            foreach(var span in map.TidalSpans)
+            // Axis-aligned bounds of distinct oblique spans can overlap.
+            // Compare projected footprints on each bed's two axes instead.
+            static bool Separate(RidgeMap.TidalSpan a,RidgeMap.TidalSpan b)
             {
-                int bank=RidgeBridgePermit.BankOf(span.X);
+                static double Radius(RidgeMap.TidalSpan s,double x,double y)
+                {
+                    double dx=s.TX-s.X,dy=s.TY-s.Y;
+                    return Math.Abs(x*dx+y*dy)/2+s.HalfWidth*Math.Abs(x*dy-y*dx)/Math.Sqrt(dx*dx+dy*dy);
+                }
+                bool Gap(double x,double y)=>Math.Abs((a.X+a.TX-b.X-b.TX)*x+(a.Y+a.TY-b.Y-b.TY)*y)/2>
+                    Radius(a,x,y)+Radius(b,x,y);
+                bool Axis(RidgeMap.TidalSpan s)=>Gap(s.TX-s.X,s.TY-s.Y) || Gap(s.Y-s.TY,s.TX-s.X);
+                return Axis(a) || Axis(b);
+            }
+            for(int i=0;i<decks.Length;i++)
+            {
+                Require(!Separate(decks[i],decks[i]),"Coincident decks passed overlap control");
+                for(int j=0;j<i;j++) Require(Separate(decks[i],decks[j]),
+                    $"Overlapping surveyed decks on {map.Code} rows {j},{i}");
+            }
+            for(int index=0;index<decks.Length;index++)
+            {
+                var span=decks[index];
                 var links=map.TravelApproaches.ToArray().Where(leg=>TidalLink(leg,span)).ToArray();
-                bool upstream=span.Equals(deck);
-                Require(map.UpstreamSection(span)==upstream &&
-                    (span.X==span.TX)!=(span.Y==span.TY) && span.HalfWidth>=RidgeLayout.LaneHalfWidth &&
-                    (upstream || RidgeBridgePermit.BankOf(span.TX)==bank &&
-                        links.Length==1 && links[0].Bank==bank && links[0].Natural && links[0].HalfWidth==span.HalfWidth) &&
+                bool installed=index<map.PublicCount;
+                Require(map.PublicSection(span)==installed &&
+                    (span.X!=span.TX || span.Y!=span.TY) && span.HalfWidth>=RidgeLayout.LaneHalfWidth &&
+                    (installed || links.Length==1 && links[0].Natural && links[0].HalfWidth==span.HalfWidth) &&
                     !map.CrossingApproaches.ToArray().Any(leg=>TidalLink(leg,span)),
-                    $"Missing, duplicate or graded tidal route on {map.Code} bank {bank}");
+                    $"Missing, duplicate or graded tidal route on {map.Code} row {index}");
                 bool Landing(int x,int y,int height)=>height==map.InlandGrade(x,y) &&
                     span.Height(x,y)==height && height-RidgeMap.TidalSpan.Thickness>RidgeCoast.Water &&
                     !map.RiverWet(x,y) && map.DryTidalSweep(x,y,x,y,span.HalfWidth,span.HalfWidth);
                 Require(Landing(span.X,span.Y,span.StartHeight) && Landing(span.TX,span.TY,span.EndHeight) &&
                     RidgeConvoy.Clear(map,Hull.Worker,span.X,span.Y,span.TX,span.TY) &&
                     RidgeConvoy.Clear(map,Hull.Worker,span.TX,span.TY,span.X,span.Y),
-                    $"Unsupported tidal landing or blocked worker on {map.Code} bank {bank}");
-                int dx=Math.Sign(span.TX-span.X),dy=Math.Sign(span.TY-span.Y);
-                int run=Math.Abs(span.TX-span.X)+Math.Abs(span.TY-span.Y);
+                    $"Unsupported tidal landing or blocked worker on {map.Code} row {index}");
+                int dx=span.TX-span.X,dy=span.TY-span.Y;
+                // A diagonal deck does not occlude the open corners of its chart bounds.
+                if(dx!=0 && dy!=0)
+                foreach(int px in new[]{span.Left,span.Right})
+                foreach(int py in new[]{span.Top,span.Bottom})
+                {
+                    if(!map.InlandBounds(px,py,px,py) || map.TidalSupport(px,py,out _)) continue;
+                    int surface=RidgeTactics.Surface(map.SupportGrade(px,py));
+                    Require(map.FanHeight(px,py,px,py)==(surface,surface),
+                        $"Sight found a phantom deck on {map.Code} at {px},{py}");
+                }
+                int run=Math.Max(Math.Abs(dx),Math.Abs(dy));
+                long square=(long)dx*dx+(long)dy*dy;
+                double length=Math.Sqrt(square);
                 bool crossed=false;
+                Require(map.CrossesWake(span.X,span.Y,span.TX,span.TY,0,0) ||
+                    !map.DryTidalSweep(span.X,span.Y,span.TX,span.TY,0,0),
+                    $"No channel under installed crossing {map.Code} row {index}");
                 for(int step=RidgeMap.ReliefPitch/2;step<run;step+=RidgeMap.ReliefPitch/2)
                 {
-                    int x=span.X+dx*step,y=span.Y+dy*step;
-                    if(!map.TributaryWet(x,y)) continue;
-                    long rise=(long)(span.EndHeight-span.StartHeight)*step;
-                    long plane=(long)span.StartHeight*run+rise;
-                    int top=(int)Math.Round((decimal)plane/run,MidpointRounding.AwayFromZero);
+                    int x=span.X+(int)((long)dx*step/run),y=span.Y+(int)((long)dy*step/run);
+                    bool tidal=map.TributaryWet(x,y);
+                    if(!tidal && !map.RiverWet(x,y) && map.InlandGrade(x,y)>RidgeCoast.Water) continue;
+                    long along=(long)dx*(x-span.X)+(long)dy*(y-span.Y);
+                    decimal plane=(decimal)span.StartHeight*square+(decimal)(span.EndHeight-span.StartHeight)*along;
+                    int top=(int)Math.Round(plane/square,MidpointRounding.AwayFromZero);
                     // Visibility uses the continuous plane. Integer actor
                     // support can round below it on an inclined deck.
                     var bound=map.FanHeight(x,y,x,y);
                     Require(bound.Low<=top && bound.High>=top &&
-                        (long)bound.Low*run<=plane && (long)bound.High*run>=plane,
+                        (decimal)bound.Low*square<=plane && (decimal)bound.High*square>=plane,
                         $"Visibility clipped the tidal deck on {map.Code} at {x},{y}");
-                    Require(map.RiverWet(x,y) && map.InlandGrade(x,y)<=RidgeCoast.Water &&
-                        top==span.Height(x,y) && top-RidgeMap.TidalSpan.Thickness>RidgeCoast.Water &&
+                    Require(top==span.Height(x,y) && top-RidgeMap.TidalSpan.Thickness>RidgeCoast.Water &&
                         map.TidalSupport(x,y,out int support) && support==top && map.SupportGrade(x,y)==top,
                         $"Missing water or submerged girder on {map.Code} at {x},{y}");
                     if(crossed) continue;
+                    if(!tidal)
+                    {
+                        // The outlet has a water corridor distinct from the
+                        // inland tidal-wall index. Crossing it still requires steel.
+                        int wall=map.Scale.Wall(Hull.Worker);
+                        Require(map.CrossesWake(x,y,x,y,0,0) && map.RiverClear(x,y,x,y,wall,wall),
+                            $"Unsupported outlet on {map.Code} row {index}");
+                        crossed=true;
+                        continue;
+                    }
                     for(int row=0;row<map.TidalWalls.Length;row++)
                     {
                         var box=map.TidalWalls[row];
                         if(x<box.L || x>box.R || y<box.T || y>box.B) continue;
                         int wall=map.WaterWallStart+map.Coast.WaterBoxes.Length+row;
-                        bool Pass(int r,int offset=0,int error=0)=>
+                        double side=((long)dx*(y-span.Y)-(long)dy*(x-span.X))/length;
+                        double nx=-dy/length,ny=dx/length;
+                        bool Pass(int r,double offset=0,int error=0)=>
                             map.DryTidalMargin(wall,(box.L-r+error,box.T-r,box.R+r,box.B+r),
-                                x+dy*offset,y+dx*offset,x+dy*offset,y+dx*offset,r,r,0,1);
+                                x+nx*offset,y+ny*offset,x+nx*offset,y+ny*offset,r,r,0,1);
                         int worker=map.Scale.Wall(Hull.Worker);
-                        int outside=span.HalfWidth+1;
-                        Require(!map.TidalSupport(x+dy*outside,y+dx*outside,out _) &&
+                        double rail=span.HalfWidth-worker*(Math.Abs(dx)+Math.Abs(dy))/length-side;
+                        double outside=span.HalfWidth+1-side;
+                        double rx=x+nx*(rail+1),ry=y+ny*(rail+1),enter=0,leave=1;
+                        bool dry=map.DryTidalSweep(rx,ry,rx,ry,worker,worker);
+                        Require(!map.TidalSupport((int)Math.Round(x+nx*outside),(int)Math.Round(y+ny*outside),out _) &&
                             Pass(worker) && !Pass(worker,error:1) && !Pass(span.HalfWidth+1) &&
-                            !Pass(span.HalfWidth-1,offset:2),
+                            !span.Clip(rx,ry,rx,ry,worker,worker,ref enter,ref leave) &&
+                            Pass(worker,rail+1)==dry,
                             $"Tidal support or wall identity changed on {map.Code} at {x},{y}");
                         crossed=true;
                         break;
                     }
                 }
-                Require(crossed,$"Tidal span has no wet channel on {map.Code} bank {bank}");
+                Require(crossed,$"Tidal span has no wet channel on {map.Code} row {index}");
             }
         }
 
@@ -335,7 +537,7 @@ namespace Crossing
                 "Asymmetric bay check accepted a mirrored or clipped coast");
         }
 
-        private const string WideSurveyWitness="12589C21652696DCD6C76356FC42590DB0D0B7CCEE79D0CCCD8B505B031D7F41";
+        private const string WideSurveyWitness="9B8BEC4F5918EC22B4A1CD38576B29D2F39B0562A3F1FEB74EE55F014499B032";
 
         // The public blueprint, raw survey and deployed view must agree.
         // Reject an obsolete header even when the fields and checksum are valid.
@@ -344,6 +546,7 @@ namespace Crossing
             int extension=RidgeMap.Fields-1;
             var first=RidgeMap.Generate(0,true,expanded:false,rich:false);
             var last=RidgeMap.Generate(RidgeMap.ShelfVariants-1,false);
+            CheckObliqueDeck(last);
             static void CheckPhysical(RidgeMap map,string expected)
             {
                 CheckTidalSpans(map);
@@ -352,13 +555,13 @@ namespace Crossing
                     $"Physical survey changed for v{RidgeMap.Version} {map.Code}: {actual}");
             }
             // A physically dry approach can lose its exit after grading.
-            // Check all six founding sites on the finished wide survey.
+            // Check the offered founding sites on the finished wide survey.
             Require(last.Playable(),$"Unusable crossing approaches on {last.Code}");
             CheckPhysical(last,WideSurveyWitness);
             // The compact opening also exercises a deposit near a workshop
             // whose swept footprint must clear the earlier ore sites.
             var compactControl=RidgeMap.Generate(68231,true);
-            CheckPhysical(compactControl,"AD537B4149CEB299C78E43982353536ED07AF25D73D4C897BBEF4CEF15B9A004");
+            CheckPhysical(compactControl,"7774BC7A42D01CC6295CEFAA325DC7CB4EB4742B8234D918AB2391C3CD05A7F6");
             // The diagnostic workload admits 68231 wide only. A copied
             // compact stamp can defeat every camera for the same draw.
             Require(!DuelView.AdmittedLandscape(compactControl,68231),
@@ -374,11 +577,15 @@ namespace Crossing
                 var wire=new RidgeMap(raw);
                 Require(line.StartsWith(RidgeMap.Version.ToString(CultureInfo.InvariantCulture)+",0,",StringComparison.Ordinal) &&
                     survey.AutomaticDistricts && survey[RidgeMap.LandFields]==0 &&
-                    survey.ActivePads==RidgeLayout.PairedPadCount &&
+                    survey.Capacity==survey.Homelands.Length && survey.Capacity<=survey.ActivePads &&
+                    survey.Homelands.ToArray().Distinct().Count()==survey.Capacity &&
+                    survey.Homelands.ToArray().All(survey.AcceptsHome) &&
+                    survey.Homelands.SequenceEqual(wire.Homelands) && survey.Spans.ToArray().SequenceEqual(wire.Spans.ToArray()) &&
                     wire.SameSurvey(survey) && wire.Code==survey.Code && wire.SurveyStamp==survey.SurveyStamp &&
                     wire.TidalSpans.ToArray().SequenceEqual(survey.TidalSpans.ToArray()) &&
                     wire.HighlandForest().SequenceEqual(survey.HighlandForest()) &&
                     RidgeMap.TryBlueprint(line,out var copy) && copy.SameSurvey(survey) && copy.SurveyStamp==survey.SurveyStamp && copy.Blueprint()==line &&
+                    survey.Homelands.SequenceEqual(copy.Homelands) && survey.Spans.ToArray().SequenceEqual(copy.Spans.ToArray()) &&
                     copy.TidalSpans.ToArray().SequenceEqual(survey.TidalSpans.ToArray()) &&
                     copy.HighlandForest().SequenceEqual(survey.HighlandForest()) &&
                     copy.Coast.Cuts.ToArray().SequenceEqual(survey.Coast.Cuts.ToArray()) && copy.Coast.Seams.SequenceEqual(survey.Coast.Seams) &&
@@ -424,8 +631,7 @@ namespace Crossing
                 // A stale stamp alone cannot prove the district field was
                 // rejected. Exercise the same malformed counts on raw input.
                 raw[extension]=survey[extension];
-                foreach(int capacity in new[]{RidgeMap.Banks-1,RidgeMap.MaxStarts+1,
-                    RidgeMap.Banks*(RidgeCapacity.Participants+1)})
+                foreach(int capacity in new[]{-1,RidgeCapacity.PairedSeats-1,RidgeMap.MaxHomelands+1,int.MaxValue})
                 {
                     raw[RidgeMap.LandFields]=capacity;
                     bool rejected=false;
@@ -469,7 +675,8 @@ namespace Crossing
             foreach(bool compact in new[]{false,true})
             {
                 Require(RidgeMap.TryRollBoard(seed,compact,cover,null,out var map) &&
-                    map.Expanded && map.Rich && map.AutomaticDistricts && map.Capacity==RidgeMap.MaxStarts &&
+                    map.Expanded && map.Rich && map.AutomaticDistricts && map.AcceptsRoster(RidgeCapacity.PairedSeats) &&
+                    map.Capacity==map.Homelands.Length && map.Capacity<=RidgeMap.MaxHomelands && map.PairedDrawCount>0 &&
                     (map.Width,map.Height)==RidgeMap.SurveyDimensions(compact) &&
                     map.Coast.Right-map.Coast.Left==map.Width*1000 &&
                     map.Coast.Bottom-map.Coast.Top==map.Height*1000 && map.CoverCount==cover &&
@@ -484,14 +691,14 @@ namespace Crossing
                 // Seed zero previously put a headquarters on unsupported ground.
                 if(map.SourceSeed==0)
                 {
-                    foreach(int draw in new[]{0,RidgeMap.PairedDrawCount-1})
+                    foreach(int draw in new[]{0,map.PairedDrawCount-1}.Distinct())
                     {
                         var watch=Scenario.Watch(Side.Custodians,RidgeConfig.Standard,map,draw);
-                        for(int seat=0;seat<RidgeMap.Banks;seat++)
+                        var pair=map.PairedHomes(watch.AssignedOpening);
+                        for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                         {
                             var report=watch.Observe(seat);
-                            int slot=seat==0 ? draw%RidgeMap.StartsPerBank : draw/RidgeMap.StartsPerBank;
-                            int pad=RidgeLayout.Candidate(seat,slot);
+                            int pad=seat==0 ? pair.First : pair.Second;
                             var hq=RidgeHomestead.FoundingHQ(report,seat);
                             Require(report.HomePad==pad && report.HomeFor(1-seat)<0 &&
                                 report.Layout.SameSurvey(map) && report.Layout.FreePlacement &&
@@ -514,8 +721,248 @@ namespace Crossing
             }
         }
 
+        // The public survey and a seat's filtered layers outlive individual
+        // reports. Hidden ore must affect neither their site rows nor routes.
+        internal static void PrivateDepositGeometry()
+        {
+            static void Reject(Action bad)
+            {
+                try { bad(); }
+                catch(ArgumentException) { return; }
+                catch(InvalidOperationException) { return; }
+                throw new InvalidOperationException("Invalid or hidden deposit accepted.");
+            }
+
+            RidgeMap.Reference.CheckSharedFrontage();
+            var enlarged=RidgeMap.Generate(68231,true).ForRoster(new RidgeRoster(MatchFixtures.People(RidgeCapacity.Participants)));
+            Require(enlarged.SiteTotal>SeamMask.WordBits,"Need a second-word mineral identity.");
+            foreach(var survey in new[]{RidgeMap.Reference,RidgeMap.Generate(615,true),enlarged})
+            {
+                survey.CheckOpeningGround();
+                var authority=survey.WithPrivateDeposits();
+                var other=survey.WithPrivateDeposits();
+                Require(authority.HasPrivateDeposits && ReferenceEquals(authority,authority.WithPrivateDeposits()) &&
+                    !authority.SameDeposits(other) && authority.SameSurvey(other) &&
+                    authority.SurveyStamp==survey.SurveyStamp && authority.Blueprint()==survey.Blueprint() &&
+                    other.Blueprint()==survey.Blueprint() && ReferenceEquals(authority.Survey,survey),
+                    "A private outcome was published or a match was rerolled.");
+                var original=authority.ForDeployment();
+                var held=original.WithDisclosedDeposits(default);
+                var hidden=other.ForDeployment().WithDisclosedDeposits(default);
+                Require(!held.HasPrivateDeposits && held.SameDeposits(hidden) &&
+                    held.DisclosedDeposits==default && held.LotRows.SequenceEqual(hidden.LotRows) &&
+                    !held.Survey.HasPrivateDeposits && held.SameSurvey(original),
+                    "Authority leaked through a seat or physical layer.");
+                var rows=new (int Id,int X,int Y)[survey.SiteTotal];
+                var yields=new ushort[rows.Length];
+                int changedDry=0,changedWet=0,changedStarts=0;
+                for(int i=0;i<rows.Length;i++)
+                {
+                    var p=authority.Site(i);
+                    var q=other.Site(i);
+                    rows[i]=(i,p.X,p.Y);
+                    yields[i]=authority.DepositYield(i);
+                    Require(yields[i]!=0 && !held.TrySite(i,out _) &&
+                        authority.ProspectArea(i)==hidden.ProspectArea(i) &&
+                        authority.ProspectArea(p.X,p.Y)==survey.ProspectArea(i) &&
+                        held.Blocked(p.X,p.Y)==hidden.Blocked(p.X,p.Y),
+                        "A public clue, hidden footprint or yield depended on undiscovered geometry.");
+                    if(p!=q)
+                    {
+                        if(survey.WetNode(i)) changedWet++;
+                        else if(p.Type==0) changedStarts++;
+                        else changedDry++;
+                    }
+                }
+                Require(changedDry>0 && changedWet>0 && changedStarts>0,
+                    "Deposit positions reconstructed by the public survey.");
+                var known=default(SeamMask).With(0).With(survey.SiteTotal-1);
+                var seat=original.WithDisclosedDeposits(known);
+                var read=survey.WithDeposits(new[]{rows[0],rows[^1]},false).ForDeployment();
+                Require(seat.SameDeposits(read) && !seat.SameDeposits(held) &&
+                    seat.LotRows.Length==held.LotRows.Length+1 && seat.LotRows.SequenceEqual(read.LotRows) &&
+                    seat.DisclosedDeposits==known && seat.DepositGround().SameDeposits(seat) &&
+                    seat.PickupAt(0,0)==authority.PickupAt(0,0) && !seat.TrySite(1,out _) &&
+                    seat.TrySite(rows.Length-1,out var bar) && bar==authority.Site(rows.Length-1),
+                    "Disclosed rows did not survive publication.");
+                var restore=survey.WithDeposits(rows,true,yields);
+                Require(authority.SameDeposits(restore) && !restore.SameDeposits(read),
+                    "Private restore changed site identity.");
+                foreach(int pad in survey.Homelands)
+                    Require(Enumerable.Range(0,RidgeCapacity.PairedSeats).Any(seat=>
+                        RidgeHomestead.Opening(original,seat,pad,RidgeConfig.Standard).Allowed),
+                        "Private placement prevented a supported opening.");
+                Reject(()=>seat.Site(1));
+                Reject(()=>held.PickupAt(0,0));
+                Reject(()=>seat.DepositYield(0));
+                Reject(()=>seat.WithPrivateDeposits());
+                Reject(()=>seat.WithDisclosedDeposits(known.With(1)));
+                Reject(()=>survey.WithDeposits(rows,false,yields));
+                Reject(()=>survey.WithDeposits(rows,true));
+                Reject(()=>survey.WithDeposits(new[]{rows[0],rows[0]},false));
+                Reject(()=>survey.WithDeposits(new[]{(0,int.MaxValue,0)},false));
+                Reject(()=>survey.WithDeposits(new[]{(rows.Length,0,0)},false));
+                rows[0]=default; yields[0]=0;
+                Require(!held.TrySite(0,out _) && restore.SameDeposits(authority) &&
+                    seat.Site(0)==authority.Site(0) && seat.SameDeposits(read),
+                    "Held reader changed with another viewer or caller-owned data.");
+                Console.WriteLine($"PASS private terrain {survey.Code} openings {changedStarts}, dry {changedDry}, " +
+                    $"wet {changedWet}, hidden twins and owner-only restore");
+            }
+        }
+
+        // Exercise the public producer and the private draw on the real
+        // occupied opening. This is geometry evidence, never a seat order to
+        // a deposit it has not seen. Observation and payment run separately.
+        internal static void OccupiedDepositAccess()
+        {
+            const int draw=-288792590;
+            var config=RidgeConfig.Standard;
+            Require(RidgeMap.TryRollBoard(draw,false,config.CoverCount,null,out var survey),
+                "Occupied frontage regression failed to generate.");
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,true,survey);
+            game.ThinkControllers();
+            Require(game.Apply(0,Ready) && game.BothReady,"Occupied frontage did not start.");
+            game.Step();
+            var seat=game.View(0);
+            var physical=game.TestPhysicalDeposits;
+            var baseSite=physical.Structures.Single(p=>p.Seat==0 && p.Kind==Hull.Base);
+            int node=RidgeLayout.HomeNode(seat.HomePad);
+            survey.CheckOccupiedSeam(seat.HomePad);
+            var service=seat.HomeWorks.Service(seat.Seat,physical);
+            Require((baseSite.X,baseSite.Y)==survey.Pad(seat.HomePad) &&
+                physical.Supports.Any(s=>s.SameOccupancy(service)),"Opening lost the occupied HQ or civic wing.");
+            bool Reach((int X,int Y) load)
+            {
+                foreach(var worker in seat.Units)
+                {
+                    if(worker.Seat!=0 || worker.Kind!=Hull.Worker ||
+                        RidgeConvoy.Plan(physical,Hull.Worker,worker.X,worker.Y,load.X,load.Y)==null) continue;
+                    for(int i=0;i<2*RidgeLayout.SlotCount;i++)
+                    {
+                        var unload=baseSite.Delivery(i/2,(i&1)!=0);
+                        if(RidgeConvoy.Plan(physical,Hull.Worker,load.X,load.Y,unload.X,unload.Y)!=null)
+                            return true;
+                    }
+                }
+                return false;
+            }
+            Require(Enumerable.Range(0,RidgeLayout.SlotCount).Any(i=>Reach(physical.PickupAt(node,i))),
+                $"No two-way worker service to occupied starter deposit on {physical.Code}.");
+            Console.WriteLine($"PASS occupied supply {physical.Code} {physical.SurveyStamp:X16} rejected sealed frontage");
+        }
+
+        internal static void PrivateTravelGeometry()
+        {
+            const int player=0;
+            var authority=RidgeMap.Reference.WithPrivateDeposits();
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:authority);
+            CommitRoster(game);
+            game.Step();
+            var initial=game.View(player);
+            var held=game.TestTravelDeposits(player);
+            Require(!held.HasPrivateDeposits && ReferenceEquals(held,game.TestTravelDeposits(player)) &&
+                held.SameDeposits(initial.Layout),"Route reader was not bound to the lawful seat.");
+            int walker=Own(game,player,Hull.Worker).Id;
+            int node=-1;
+            foreach(int i in Enumerable.Range(0,authority.DrySites))
+            {
+                var p=authority.Site(i);
+                if(!authority.Active(game.Config,i) || initial.KnownSeam(i) ||
+                    held.Blocked(p.X,p.Y) || !RidgeConvoy.Fits(held,Hull.Worker,p.X,p.Y)) continue;
+                if(game.Apply(player,new Directive(Maneuver.March,walker,p.X,p.Y)))
+                { node=i;break; }
+            }
+            Require(node>=0,"A hidden obstacle rejected every prospective route.");
+            var site=authority.Site(node);
+            Require(authority.Blocked(site.X,site.Y) && !held.TrySite(node,out _),
+                "Missing private collision control.");
+            game.SetObserverFixture(walker,authority.PickupAt(node,RidgeLayout.SlotCount/2));
+            game.Step();
+            var revealed=game.TestTravelDeposits(player);
+            Require(game.View(player).Observed(node) && revealed.TrySite(node,out var actual) && actual==site &&
+                !held.TrySite(node,out _) && !held.Blocked(site.X,site.Y) && revealed.Blocked(site.X,site.Y) &&
+                !game.Apply(player,new Directive(Maneuver.March,walker,site.X,site.Y)),
+                "Discovery did not invalidate only the newly known movement obstacle.");
+            var restored=game.CaptureCheckpoint().Restore();
+            Require(restored.TestTravelDeposits(player).SameDeposits(revealed) &&
+                !restored.Apply(player,new Directive(Maneuver.March,walker,site.X,site.Y)),
+                "Restored route lost its observed obstruction.");
+            Console.WriteLine("PASS hidden march accepted, discovered obstruction refused, held reader and restore");
+        }
+
+
+        // Stage only the initial approach. Move by a real order, then edit
+        // the live Solo rules. A missing wall cannot survive on restore and
+        // a reactivated one must never enclose an already occupied square.
+        internal static void PrivateDepositActivation()
+        {
+            int fronts=GridField("alloyFronts");
+            var rules=Preset((fronts,1),(GridField("alloyRegion"),1),(GridField("fog"),0));
+            var field=RidgeMap.Reference.WithPrivateDeposits();
+            var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,field);
+            CommitRoster(game);
+            game.Step();
+            var initial=game.View(0);
+            var held=game.TestPhysicalDeposits;
+            Require(held.HasPrivateDeposits && held.SameDeposits(field),
+                "Deactivation changed the recorded deposit table.");
+            int id=-1;
+            (int X,int Y) approach=default;
+            foreach(int i in Enumerable.Range(0,field.DrySites))
+            {
+                var p=field.Site(i);
+                if(field.Active(rules,i)) continue;
+                var entry=field.PickupAt(i,RidgeLayout.SlotCount/2);
+                if(!RidgeConvoy.Fits(field,Hull.Worker,entry.X,entry.Y) ||
+                    !RidgeConvoy.Clear(held,Hull.Worker,entry.X,entry.Y,p.X,p.Y)) continue;
+                id=i;
+                approach=entry;
+                break;
+            }
+            Require(id>=0,"No passable disabled alloy approach.");
+            var site=field.Site(id);
+            Require(!initial.Layout.TrySite(id,out _) && !initial.Layout.Blocked(site.X,site.Y) &&
+                !game.TestTravelDeposits(0).Blocked(site.X,site.Y) && !held.Blocked(site.X,site.Y) && field.Blocked(site.X,site.Y),
+                "An inactive field still has a hidden physical obstacle.");
+            int worker=Own(game,0,Hull.Worker).Id;
+            game.SetObserverFixture(worker,approach);
+            Order(game,0,Maneuver.March,worker,site.X,site.Y);
+            for(int i=0;i<15*Duel.Rate;i++)
+            {
+                var unit=game.View(0).ReportedContact(worker)!;
+                if(unit.X==site.X && unit.Y==site.Y) break;
+                game.Step();
+            }
+            var arrived=game.View(0).ReportedContact(worker)!;
+            Require(arrived.X==site.X && arrived.Y==site.Y,"A disabled seam still stopped legal travel.");
+            var restore=game.CaptureCheckpoint().Restore();
+            Require(game.SaveState().SequenceEqual(restore.SaveState()),
+                "Inactive terrain changed saved layer ownership across restore.");
+            int revision=game.ConfigRevision;
+            var command=new Directive(Maneuver.Tune,fronts,2,revision);
+            Require(!restore.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
+                !game.Apply(0,command) && game.ConfigRevision==revision && !restore.Apply(0,command) &&
+                !game.TestPhysicalDeposits.Blocked(site.X,site.Y),
+                "An occupied field reactivated or changed a rejected revision.");
+            game.SetObserverFixture(worker,approach);
+            Require(game.Apply(0,command) && game.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
+                game.CaptureCheckpoint().Restore().TestPhysicalDeposits.Blocked(site.X,site.Y) &&
+                game.TestTravelDeposits(0).Blocked(site.X,site.Y) && game.View(0).Layout.TrySite(id,out var known) && known==site &&
+                !held.Blocked(site.X,site.Y) && !initial.Layout.TrySite(id,out _),
+                "A cleared field failed to reactivate exactly or mutated a held reader.");
+            Order(game,0,Maneuver.Tune,fronts,1,game.ConfigRevision);
+            Require(!game.TestPhysicalDeposits.Blocked(site.X,site.Y) &&
+                !game.TestTravelDeposits(0).Blocked(site.X,site.Y) && !game.View(0).Layout.TrySite(id,out _),
+                "Disabling a live field left a collision or an observable position.");
+            Console.WriteLine("PASS disabled crossing, occupied activation refused, cleared reactivation, both restores");
+        }
         public static void BoardLibraryChecks()
         {
+            PrivateDepositGeometry();
+            OccupiedDepositAccess();
+            PrivateTravelGeometry();
+            PrivateDepositActivation();
             var root=Directory.CreateTempSubdirectory("RidgeBoardLibrary-");
             try
             {
@@ -556,7 +1003,7 @@ namespace Crossing
                     !RidgeMap.TryBlueprint(fixedLine[..fixedLine.LastIndexOf(',')]+","+
                         regular.SurveyStamp.ToString("X16",CultureInfo.InvariantCulture),out _),
                     "Automatic and explicit districts merged or accepted a stale survey stamp");
-                var a=regular.WithCapacity(RidgeMap.MaxStarts-1);
+                var a=regular.WithCapacity(Math.Max(RidgeCapacity.PairedSeats,regular.Capacity-1));
                 // Only this private lens is calibrated to an exact survey.
                 // Check that it still crosses a real cliff before capture.
                 var compact=RidgeMap.Generate(615,true,initial.CoverCount);
@@ -579,13 +1026,13 @@ namespace Crossing
                     compact.Coast.Fans.ToArray().All(p=>p.Height>RidgeCoast.Water &&
                         rebuilt.Coast.CoastalVertex(p.X,p.Y)==p.Height),
                     $"Missing or displaced coastal landing on {compact.Code}");
-                Require(regular.TidalSpans.ToArray().Any(s=>!regular.UpstreamSection(s)) ||
-                        compact.TidalSpans.ToArray().Any(s=>!compact.UpstreamSection(s)),
-                    "No fixed tidal crossing on either production control");
-                const int x=RidgeLayout.OriginX-583000,run=4*RidgeMap.ReliefPitch;
-                int y=compact.MainY-610000;
+                Require(regular.TidalSpans.ToArray().Concat(compact.TidalSpans.ToArray())
+                    .Any(s=>s.X!=s.TX && s.Y!=s.TY),
+                    "No actual oblique service crossing on either production control");
+                const int x=RidgeLayout.OriginX+381000,run=4*RidgeMap.ReliefPitch;
+                int y=compact.MainY-405000;
                 int near=compact.Grade(x,y),far=compact.Grade(x,y-run);
-                Require(far-near>run && compact.CliffBank(x,y-run/2,0,run/2) && near==21545 && far==37186,
+                Require(far-near>run && compact.CliffBank(x,y-run/2,0,run/2) && near==9933 && far==37663,
                     $"Compact cliff ground changed on {compact.Code}: {near}/{far} mm. Recheck Watch motion witnesses.");
                 Require(RidgeMap.TryRollBoard(615,true,initial.CoverCount,a,out var b) &&
                     b.Expanded==a.Expanded && b.Rich==a.Rich && !b.AutomaticDistricts && b.Capacity==a.Capacity &&
@@ -645,9 +1092,14 @@ namespace Crossing
                         Enumerable.Range(0,a.GroveCount).All(i=>a.GroveBodies(seat,i).SequenceEqual(loadedA.Map.GroveBodies(seat,i))) &&
                         Enumerable.Range(0,a.SiteTotal).All(i=>a.Site(i)==loadedA.Map.Site(i)),
                         "A after B changed the public terrain, cover or sites");
-                    var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,loadedA.Map,0);
-                    var other=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,loadedA.Map,
-                        seat==0 ? 1 : RidgeMap.StartsPerBank);
+                    // Change the hidden participant alone on exactly the same
+                    // private geology. Draw arithmetic cannot establish that.
+                    var shared=loadedA.Map.WithPrivateDeposits();
+                    var alternatives=Enumerable.Range(0,shared.PairedDrawCount)
+                        .GroupBy(i=>seat==0 ? shared.PairedHomes(i).Second : shared.PairedHomes(i).First)
+                        .First(g=>g.Count()>=2).Take(2).ToArray();
+                    var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,shared,alternatives[0]);
+                    var other=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,shared,alternatives[1]);
                     Require(game.View(seat).HomePad!=other.View(seat).HomePad &&
                         game.View(1-seat).HomeFor(seat)<0 &&
                         SeatPacket(game.View(1-seat)).SequenceEqual(SeatPacket(other.View(1-seat))) &&

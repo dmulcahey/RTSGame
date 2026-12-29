@@ -88,28 +88,27 @@ namespace Crossing.Editor
             var draft = RidgeConfig.Standard.ToArray();
             int Index(string key) => Enumerable.Range(0, RidgeConfig.Count).Single(i => RidgeConfig.Setting(i).Key == key);
             draft[Index("startAlloy")] = 310;
-            draft[Index("weatherTicks")] = 40 * Duel.Rate;
+            draft[Index("weatherTicks")] = 0;
+            int movement=Index("speedPercent");
+            draft[movement]=RidgeConfig.Setting(movement).Max;
             int health = Index("Patrol.hp"), damage = Index("Patrol.damage");
             draft[health] = RidgeConfig.Setting(health).Min;
             draft[damage] = RidgeConfig.Setting(damage).Max;
             Check(RidgeConfig.TryCreate(draft, out var rules), "Invalid Transit loss preset.");
             var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, survey: map,
                 guardProjectileSpeed: Duel.GuardProjectileSpeed.Min);
-            using var journal = game.Record(snapshotEvery: 1, watch: true, seed: seed);
-            void Place(int seat, int id, int x, int y) =>
-                Check(game.Apply(seat, new Directive(Maneuver.FoundHome, id, x, y, flags: OrderFlags.Exact)),
-                    "Guard deployment refused " + id);
-            const int halfSeparation = 3700;
-            int crossing = map.SpanY(0);
-            Place(1,east,RidgeLayout.OriginX+halfSeparation,crossing);
-            Place(0,west,RidgeLayout.OriginX-halfSeparation,crossing);
-            Check(game.Apply(0, new Directive(Maneuver.Commit, 1)) &&
-                  game.Apply(1, new Directive(Maneuver.Commit, 1)) &&
-                  game.Apply(1, new Directive(Maneuver.Stance, east, (int)FirePolicy.Hold)) &&
-                  game.Apply(0, new Directive(Maneuver.Stance, west, (int)FirePolicy.Hold)) &&
-                  game.Apply(0, new Directive(Maneuver.Attack, west, east)), "Guard exchange refused.");
+            using(var approach=game.Record(watch:true,seed:seed))
+            {
+                GuardEncounter.Approach(game,west,east);
+                var opening=approach.Capture();
+                Check(!opening.Staged && opening.StartTick==0 && opening.EndTick==game.Tick &&
+                    opening.InputCount==6 && Enumerable.Range(0,opening.InputCount).Select(opening.Input).All(i=>i.Origin==InputOrigin.Player && i.Accepted),
+                    "Unpaid or incomplete Guard approach.");
+            }
+            using var journal=game.Record(snapshotEvery:1,watch:true,seed:seed);
+            Check(game.Apply(0,new Directive(Maneuver.Attack,west,east)), "Guard exchange refused.");
             int speed = game.GuardSpeedMmPerSecond;
-            int limit = 1 + (game.Config.Range(Hull.Patrol) * Duel.Rate + speed - 1) / speed;
+            int limit = game.Tick + 1 + (game.Config.Range(Hull.Patrol) * Duel.Rate + speed - 1) / speed;
             while (game.Tick < limit && game.Winner < 0)
             {
                 game.Step();
@@ -189,10 +188,10 @@ namespace Crossing.Editor
             var map=RidgeMap.Reference;
             Contact Body(int id)
             {
-                int front=id<=2 ? RidgeMap.Upstream : 0;
+                int front=id<=2 ? map.MainY-2*RidgeIncidents.Radius : map.MainY;
                 return new Contact { Id=id, Kind=Hull.Heavy, Seat=(id-1)%2,
-                    X=map.SpanX(front)+(id%2==1 ? -3700 : 3700),
-                    Y=map.SpanY(front), Health=id>4 ? 1 : 2, Maximum=2 };
+                    X=RidgeLayout.OriginX+(id%2==1 ? -3700 : 3700),
+                    Y=front, Health=id>4 ? 1 : 2, Maximum=2 };
             }
             var bodies=Enumerable.Range(1,6).Select(Body).ToArray();
             var before=new DuelView { Tick=tick-1, Map=Arena.Ridge, Layout=map, Units=bodies }.PairedView();
@@ -294,7 +293,7 @@ namespace Crossing.Editor
             Check(!active.ChangeSession(motion.Frame.Session) && Heard(launch, visible) && !Heard(launch, hidden),
                 "A held report restarted or accepted an unsampled view.");
             var moving = new Contact { Id = 1, Kind = Hull.Cutter, Health = 1, Seat = 1, Sighting = 1,
-                X = RidgeLayout.OriginX + RidgeLayout.Bank };
+                X = RidgeLayout.OriginX + RidgeIncidents.Radius };
             var moved = Report(true, moving, body);
             Observe(moved);
             Check(active.Refresh(launch, true, moved, motion) && active[launch] == Vector3.zero &&

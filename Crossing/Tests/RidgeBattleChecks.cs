@@ -7,6 +7,10 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // This control needs two different usable public crossings.
+        // The second test site is the most northerly other open reach.
+        internal static int OtherReach(RidgeMap map)=>Enumerable.Range(1,map.PublicCount-1)
+            .Where(map.Open).OrderBy(map.SpanY).First();
         internal static bool LandingRelease(DuelView view)=>RidgeOpponent.LandingRelease(view);
 
         private sealed partial class RidgeOpponent
@@ -59,22 +63,30 @@ namespace Crossing
             // can only commit it to a crossing still in the current pair.
             private static bool ApproachCommitment(DuelView view)
             {
-                int bank=view.BankOf(view.Seat),wing=RidgeMap.Upstream;
                 var map=view.Layout;
-                var a=map.BridgeAnchor(0,1-bank);
-                var b=map.BridgeAnchor(wing,1-bank);
+                int home=view.HomePad,wing=OtherReach(map);
+                var start=map.Pad(home);
+                (int X,int Y) Outside(int span)
+                {
+                    var first=map.BridgeAnchor(span,0);
+                    var last=map.BridgeAnchor(span,1);
+                    long DistanceTo((int X,int Y) p)=>Squared(p.X-start.X)+Squared(p.Y-start.Y);
+                    return DistanceTo(first)<DistanceTo(last) ? last : first;
+                }
+                var a=Outside(0);
+                var b=Outside(wing);
                 var c=new Contact { Seat=view.Seat,Kind=Hull.Patrol,State=Work.Idle,
                     X=(a.X+b.X)/2,Y=(a.Y+b.Y)/2 };
-                if(PatrolEntry(map,bank,c,0,0,wing)!=a || PatrolEntry(map,bank,c,1,0,wing)!=b ||
-                    PatrolEntry(map,bank,c,0,wing,0)!=a || PatrolEntry(map,bank,c,1,wing,0)!=b) return false;
+                if(PatrolEntry(map,home,c,0,0,wing)!=a || PatrolEntry(map,home,c,1,0,wing)!=b ||
+                    PatrolEntry(map,home,c,0,wing,0)!=a || PatrolEntry(map,home,c,1,wing,0)!=b) return false;
                 c.State=Work.Move;
                 c.TargetX=(c.X+b.X)/2;
                 c.TargetY=(c.Y+b.Y)/2;
-                if(PatrolEntry(map,bank,c,0,0,wing)!=b || PatrolEntry(map,bank,c,0,0,-1)!=a) return false;
+                if(PatrolEntry(map,home,c,0,0,wing)!=b || PatrolEntry(map,home,c,0,0,-1)!=a) return false;
                 c.TargetX=a.X; c.TargetY=a.Y;
-                if(PatrolEntry(map,bank,c,1,wing,0)!=a || PatrolEntry(map,bank,c,1,wing,-1)!=b) return false;
+                if(PatrolEntry(map,home,c,1,wing,0)!=a || PatrolEntry(map,home,c,1,wing,-1)!=b) return false;
                 c.State=Work.Idle;
-                return PatrolEntry(map,bank,c,1,0,wing)==b;
+                return PatrolEntry(map,home,c,1,0,wing)==b;
             }
 
             // Deliberate report transitions. A distant observer can confirm
@@ -82,7 +94,8 @@ namespace Crossing
             private static bool SiteApproachControls(DuelView view)
             {
                 int seat=1-view.Seat;
-                var p=view.Layout.BridgeAnchor(RidgeMap.Upstream,view.BankOf(seat));
+                int wing=OtherReach(view.Layout);
+                var p=view.Layout.BridgeAnchor(wing,1-HomeEnd(view.Layout,view.HomePad,wing));
                 var site=new RidgeSite(17,seat,Hull.Tower,p.X,p.Y,scale:view.Layout.Scale);
                 var c=new Contact(view.Layout.Scale) { Id=1,Seat=view.Seat,Kind=Hull.Patrol,AttackId=-1,
                     X=view.Layout.SpanX(0),Y=view.Layout.SpanY(0),Health=1,Reach=view.Config.Reach(Hull.Patrol) };
@@ -167,30 +180,30 @@ namespace Crossing
             internal static bool LandingRelease(DuelView view)
             {
                 if(!StopSpacing(view) || !ApproachCommitment(view) || !SiteApproachControls(view)) return false;
-                int bank=view.BankOf(view.Seat),dir=bank==0 ? 1 : -1;
                 var map=view.Layout;
-                var exit=map.BridgeAnchor(0,1-bank);
+                int end=HomeEnd(map,view.HomePad,0),dir=end==0 ? 1 : -1;
+                var exit=map.BridgeAnchor(0,1-end);
                 int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
                 var c=new Contact { Seat=view.Seat,Kind=Hull.Patrol,State=Work.Move,
                     X=exit.X-2*dir*gap,Y=exit.Y,TargetX=exit.X,TargetY=exit.Y };
-                if(!CrossingMarch(view,c,bank,out bool leaving) || leaving ||
-                    !DeckLeg(view,c,bank,out var leg) || leg!=(exit.X+dir*gap,exit.Y)) return false;
+                if(!CrossingMarch(view,c,out bool leaving) || leaving ||
+                    !DeckLeg(view,c,out var leg) || leg!=(exit.X+dir*gap,exit.Y)) return false;
                 c.X=exit.X-dir*gap;
-                if(!CrossingMarch(view,c,bank,out leaving) || !leaving) return false;
+                if(!CrossingMarch(view,c,out leaving) || !leaving) return false;
                 c.TargetX=leg.X;
-                if(!CrossingMarch(view,c,bank,out leaving) || leaving) return false;
+                if(!CrossingMarch(view,c,out leaving) || leaving) return false;
                 c.X=exit.X;
-                if(!CrossingMarch(view,c,bank,out leaving) || !leaving) return false;
+                if(!CrossingMarch(view,c,out leaving) || !leaving) return false;
                 c.TargetY++;
-                if(CrossingMarch(view,c,bank,out _)) return false;
+                if(CrossingMarch(view,c,out _)) return false;
                 // A granted inland route can still have a corner on
                 // the deck. Keep it, but let an idle patrol move on.
                 c.X=exit.X-dir*gap;
                 c.TargetX=exit.X+2*dir*gap;
                 c.TargetY=exit.Y;
-                if(!DeckLeg(view,c,bank,out leg) || leg!=(c.TargetX,c.TargetY)) return false;
+                if(!DeckLeg(view,c,out leg) || leg!=(c.TargetX,c.TargetY)) return false;
                 c.State=Work.Idle;
-                return DeckLeg(view,c,bank,out leg) && leg==exit;
+                return DeckLeg(view,c,out leg) && leg==exit;
             }
         }
     }
@@ -248,8 +261,9 @@ namespace Crossing
             guard = Own(d, 0, Hull.Patrol).Id;
             int left = Own(d, 0, Hull.Worker).Id, right = Own(d, 1, Hull.Worker).Id;
             var north = d.View(0).Layout;
-            var west = north.Approach(RidgeMap.Upstream, 0);
-            var east = north.Approach(RidgeMap.Upstream, 1);
+            int crossingId=Duel.OtherReach(north);
+            var west = north.Approach(crossingId, 0);
+            var east = north.Approach(crossingId, 1);
             d.StageReach(left, west);
             d.StageReach(right, east);
             March(d, 0, left, east);
@@ -264,8 +278,8 @@ namespace Crossing
                 CheckGap(a, b);
                 Require(!north.Blocked(a.X, a.Y) &&
                     !north.Blocked(b.X, b.Y), "North deck grounding");
-                if (Math.Abs(a.X - north.SpanX(RidgeMap.Upstream)) < 100 &&
-                    Math.Abs(a.Y - north.SpanY(RidgeMap.Upstream)) <= north.UpstreamDeck.HalfWidth) crossed = true;
+                if(Math.Abs(a.X-north.SpanX(crossingId))<100 &&
+                    north.Deck(crossingId).Contains(a.X,a.Y)) crossed=true;
                 var seen = d.View(0).Units.SingleOrDefault(u => u.Id == right);
                 if (seen == null || b.State != Work.Move) continue;
                 sighted = true;
@@ -295,7 +309,10 @@ namespace Crossing
         private static int RecruitHeavy(Duel d, int seat)
         {
             int hq = Own(d, seat, Hull.Base).Id;
-            var p = d.View(seat).Layout.Approach(RidgeMap.Upstream, seat);
+            var chart=d.View(seat).Layout;
+            int span=Duel.OtherReach(chart);
+            var baseUnit=Actor(d,seat,hq);
+            var p=chart.Approach(span,RidgeBridgePermit.EndOf(chart,span,baseUnit.X,baseUnit.Y));
             Scenario.Order(d, seat, new Directive(Maneuver.Rally, hq, p.X, p.Y, flags: OrderFlags.Exact));
             Order(d, seat, Maneuver.Train, hq, (int)Hull.Heavy);
             Advance(d, d.Config.Duration(Hull.Heavy));
@@ -386,8 +403,8 @@ namespace Crossing
                     "Resuming the paid foundation lost work or spent twice");
             }
 
-            var west = d.View(0).Layout.Approach(RidgeMap.Upstream, 0);
-            var east = d.View(0).Layout.Approach(RidgeMap.Upstream, 1);
+            var west = d.View(0).Layout.Approach(Duel.OtherReach(d.View(0).Layout), 0);
+            var east = d.View(0).Layout.Approach(Duel.OtherReach(d.View(0).Layout), 1);
             int heavy = RecruitHeavy(d, 0);
             Until(d, OrderedTravelTicks(d, 0, heavy, west) + 1000, () => At(Actor(d, 0, heavy), west), "Heavy failed to rally");
             Require(!d.Apply(0, new Directive(Maneuver.Attack, heavy, hq)), "Target acquired through fog");
@@ -459,8 +476,8 @@ namespace Crossing
             var d = OpenUpstream(SiegeRules(), solo: true);
             int left = RecruitHeavy(d, 0), right = RecruitHeavy(d, 1);
             int west = Own(d, 0, Hull.Base).Id, east = Own(d, 1, Hull.Base).Id;
-            var leftBank = d.View(0).Layout.Approach(RidgeMap.Upstream, 0);
-            var rightBank = d.View(1).Layout.Approach(RidgeMap.Upstream, 1);
+            var leftBank = d.View(0).Layout.Approach(Duel.OtherReach(d.View(0).Layout), 0);
+            var rightBank = d.View(1).Layout.Approach(Duel.OtherReach(d.View(1).Layout), 1);
             int rally = Math.Max(OrderedTravelTicks(d, 0, left, leftBank), OrderedTravelTicks(d, 1, right, rightBank));
             Until(d, rally + 1000, () => At(Actor(d, 0, left), leftBank) && At(Actor(d, 1, right), rightBank),
                 "Paired rallies");
@@ -501,7 +518,23 @@ namespace Crossing
             // normal forces. Neither controller receives the opposing draw.
             Require(RidgeMap.TryRollBoard(615,false,RidgeConfig.Standard.CoverCount,null,out var map),
                 "Opponent survey refused in the paired lobby");
-            int draw=RidgeMap.PairedDrawCount-1;
+            map=map.WithPrivateDeposits();
+            // Select the same legal home for the observer and a different
+            // hidden home on the other seat. Draw ordering is not geography.
+            (int Draw,int Other) Contrast(int seat)
+            {
+                var choices=new Dictionary<int,(int Draw,int Rival)>();
+                for(int i=map.PairedDrawCount-1;i>=0;i--)
+                {
+                    var pair=map.PairedHomes(i);
+                    int own=seat==0 ? pair.First : pair.Second;
+                    int rival=seat==0 ? pair.Second : pair.First;
+                    if(choices.TryGetValue(own,out var prior) && prior.Rival!=rival)
+                        return (prior.Draw,i);
+                    choices[own]=(i,rival);
+                }
+                throw new Exception("Missing a current paired draw with a distinct private rival.");
+            }
             Duel Start(int seat,int assignment)
             {
                 var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,solo:true,
@@ -511,7 +544,8 @@ namespace Crossing
             }
             foreach(int seat in new[] { 1, 0 })
             {
-                var twin=Start(seat,draw-(seat==0 ? RidgeMap.StartsPerBank : 1));
+                var (draw,otherDraw)=Contrast(seat);
+                var twin=Start(seat,otherDraw);
                 var d=Start(seat,draw);
                 var journal=d.Recording ?? throw new InvalidOperationException("Solo needs a live recording");
                 var alternate=twin.Recording ?? throw new InvalidOperationException("Missing the hidden draw");
@@ -618,7 +652,7 @@ namespace Crossing
                 d.Step();
                 Require(d.Tick == end && !d.Apply(seat, new Directive(Maneuver.Concede)) && d.Winner == seat,
                     "AI victory changed after the final volley");
-                Console.WriteLine($"PASS Ridge AI bank {seat} harvested, delivered, produced and won at tick {d.Tick}");
+                Console.WriteLine($"PASS Ridge AI seat {seat} harvested, delivered, produced and won at tick {d.Tick}");
             }
         }
     }

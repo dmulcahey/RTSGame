@@ -89,10 +89,10 @@ def instrument(project):
          ('BuildLeg(side, -1);','Aft leg')]))
     patch('Walkers/WalkerOptics.cs',('BuildBearing();',prefix+'"Bearing"); BuildBearing(); '+prefix+'"Station");',2))
     patch('Valley/ValleyWorks.cs',
-          mark('body','Headwall(body, bank, route, lane == 0);','Headwall'),
-          mark('body','if (lane == 0) JackTower','Tower'),
-          mark('body','Margin(body, bank, route, rail,','Margin'),
-          mark('work','Inlet(work, bank);','Inlet'),
+          mark('work','Headwall(work,bank,route,lane==0);','Headwall'),
+          mark('work','if(lane==0) JackTower','Tower'),
+          mark('work','Margin(work,bank,route,rail,','Margin'),
+          mark('work','Inlet(work,bank);','Inlet'),
           mark('north','float sag = height - 1.94f;','Stays'),
           mark('span','span.Box(0, -.225f, 0, 3.98f','Core'),
           mark('span','float x = sign * 1.793f;','Joists'),
@@ -228,7 +228,7 @@ def execute(base, temp, input_dir, edits, wait, assemblies, reopen):
     if input_dir:
         token='GENERATED REOPEN ' if reopen else 'GENERATED NATIVE '
         if reopen:
-            require(current.splitlines().count(f'GENERATED BINDINGS {bindings} SHORE 5')==1,
+            require(current.splitlines().count(f'GENERATED BINDINGS {bindings} SHORE 1')==1,
                     'Missing renderer or shoreline checks')
         require(current.splitlines().count(token+str(len(outputs)))==1 and
                 sorted(p.name for p in input_dir.glob('*.mesh'))==sorted(p.name for p in result.glob('*.mesh')),

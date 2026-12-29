@@ -12,7 +12,7 @@ namespace Crossing
         {
             var depth=RidgeConfig.Setting(RidgeConfig.IndexOf("edgeDepth"));
             int n=map.CoverCount+map.GroveCount;
-            for(int bank=0;bank<RidgeCapacity.PairedSeats;++bank)
+            for(int bank=0;bank<RidgeMap.Banks;++bank)
             for(int i=0;i<n;++i)
             {
                 int g=i-map.CoverCount;
@@ -70,12 +70,11 @@ namespace Crossing
             return (cells.Count,cells.Values.Count(n=>n>=WoodlandCrownRadius),flank,opening,mature,bodies);
         }
 
-        // A valid forest edge can be cut from this bank with the crossings
-        // shut. Exercise an actual path and clear line to an external lip.
-        private static (int X,int Y)? WoodlandApproach(RidgeMap map,int seat,int index)
+        // Start from an actual pickup, independent of the stand's storage
+        // order. An external lip needs both clearance and a worker route.
+        private static (int X,int Y)? WoodlandApproach(RidgeMap map,int pad,int id)
         {
-            int id=RidgeFeature.Grove(seat,index);
-            var start=map.PickupAt(HomeNode(Candidate(seat,0)),SlotCount/2);
+            var start=map.PickupAt(HomeNode(pad),SlotCount/2);
             bool Face(int x,int y)
             {
                 if(map.Blocked(x,y) || !RidgeConvoy.Fits(map,Hull.Worker,x,y)) return false;
@@ -83,7 +82,7 @@ namespace Crossing
                 return map.Clear(x,y,p.X,p.Y) && map.FireLine(x,y,p.X,p.Y) &&
                     RidgeConvoy.Plan(map,Hull.Worker,start.X,start.Y,x,y)!=null;
             }
-            foreach(var p in map.GroveBodies(seat,index))
+            foreach(var p in RidgeFeature.WoodlotBodies(map,id))
             {
                 int w=p.Width+RidgeSite.Access,d=p.Depth+RidgeSite.Access;
                 if(Face(p.X,p.Y+d)) return (p.X,p.Y+d);
@@ -104,44 +103,58 @@ namespace Crossing
             return null;
         }
 
-        // With crossings closed and the forest intact, reach an actual
-        // launchable dock from the home pickup on each bank. An eroded
-        // shore need not have any due-north face or straight rear edge.
-        private static void WoodlandDocks(RidgeMap map,int bank)
+        // Close public crossings and test both occupied homes against
+        // every shoreline section. A pad is neither a seat nor a coast.
+        private static void WoodlandDocks(RidgeMap map,int seat,int pad)
         {
-            var start=map.PickupAt(HomeNode(Candidate(bank,0)),SlotCount/2);
+            var start=map.PickupAt(HomeNode(pad),SlotCount/2);
             Require(map.ClearedMask==0 && map.GroveCount>0,"Woodland dock needs intact stands");
-            var ports=map.Coast.Beaches(bank,start.X,start.Y,true)
-                .Where(p=>RidgeFleet.CanLaunch(map,p,bank))
-                .Select(p=>(p,lot:RidgeSiting.Site(map,0,bank,Hull.Dock,p.X,p.Y,p.Heading,bank)))
-                .Where(c=>RidgeSiting.FitsDock(map,c.lot))
-                .OrderBy(c=>Battlefield.Length(c.p.X-start.X,c.p.Y-start.Y));
+            var ports=ChartBeaches(map.Coast,start.X,start.Y,true)
+                .OrderBy(p=>Battlefield.Length(p.X-start.X,p.Y-start.Y))
+                .Where(p=>RidgeFleet.CanLaunch(map,p,seat))
+                .Select(p=>(p,lot:RidgeSiting.Site(map,0,seat,Hull.Dock,p.X,p.Y,p.Heading)))
+                .Where(c=>RidgeSiting.FitsDock(map,c.lot));
             foreach(var (pier,lot) in ports)
             foreach(var face in DockStations(map,pier,lot))
             {
-                if(!map.MainlandAccess(bank,face.X,face.Y) ||
+                if(!map.MainlandAccess(pad,face.X,face.Y) ||
                     RidgeConvoy.Plan(map,Hull.Worker,start.X,start.Y,face.X,face.Y)==null) continue;
                 Require(RidgeSiting.TryShore(map,lot,out var shore) && shore.Berth==pier.Berth &&
                     map.Visible(face.X,face.Y,pier.X,pier.Y) &&
                     !map.Coast.Wet(face.X,face.Y) && map.Coast.Wet(pier.Berth.X,pier.Berth.Y),
-                    $"Bad woodland dock {map.Code} bank {bank} at {pier.X}/{pier.Y} face {face}");
+                    $"Bad woodland dock {map.Code} home {pad} at {pier.X}/{pier.Y} face {face}");
                 return;
             }
-            throw new InvalidOperationException($"No reachable woodland dock {map.Code} bank {bank} from {start}");
+            throw new InvalidOperationException($"No reachable woodland dock {map.Code} home {pad} from {start}");
+        }
+
+        private static bool ReachedStand(RidgeMap map,int id)
+        {
+            var stand=RidgeFeature.Woodlot(map,id);
+            // The index ranks plausible access. Only the exact route can
+            // prove it, including where an intervening bridge has closed.
+            var pads=map.Homelands.ToArray().OrderBy(pad=>
+            {
+                var start=map.Pad(pad);
+                return Battlefield.Length(start.X-stand.X,start.Y-stand.Y);
+            });
+            return pads.Any(pad=>WoodlandApproach(map,pad,id).HasValue);
         }
 
         private static void ForestAccess(RidgeMap survey,int seat)
         {
-            var closed=survey.WithSites(Array.Empty<RidgeSite>()).WithPassages(0);
+            var game=CutBoard(survey);
+            var closed=game.ResourceFixtureMap.WithSites(Array.Empty<RidgeSite>()).WithPassages(0);
             Require(!closed.TidalWalls.IsEmpty,"No active tributary on "+closed.Code);
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int owner=0;owner<game.SeatCount;owner++)
+                WoodlandDocks(closed,owner,game.View(owner).HomePad);
+            for(int section=0;section<RidgeMap.Banks;section++)
+            for(int i=0;i<closed.GroveCount;i++)
             {
-                WoodlandDocks(closed,bank);
-                for(int i=0;i<closed.GroveCount;i++)
-                    Require(WoodlandApproach(closed,bank,i).HasValue,
-                        $"Lost woodland access {closed.Code} bank {bank} grove {i}");
+                int id=RidgeFeature.Grove(section,i);
+                Require(ReachedStand(closed,id),$"Lost woodland access {closed.Code} stand {id}");
             }
-            CutSurveyStand(survey,seat);
+            CutSurveyStand(game,seat);
         }
 
         // A centre may be dry but leave too little room to turn. Find
@@ -158,7 +171,7 @@ namespace Crossing
                 int x=body.X,y=body.Y+direction*(body.Depth+RidgeSite.Access);
                 if(map.Blocked(x,y) || RidgeConvoy.Fits(map,Hull.Worker,x,y)) continue;
                 int id=RidgeFeature.Grove(0,i);
-                int worker=d.SpanFixture(0,Hull.Worker,0,x-OriginX,y-map.MainY);
+                int worker=d.StageCrossingActor(0,Hull.Worker,x,y);
                 var view=ShelterPacket(d,0);
                 Require(RidgeFelling.Visible(view,id),$"Shallow woodland control was hidden {map.Code} {id}");
                 var offer=RidgeFelling.Preview(view,worker,id);
@@ -297,24 +310,59 @@ namespace Crossing
                     Require(!bare.Cleared(id) && bare.Blocked(rock.X,rock.Y) &&
                         bare.TerrainRows.SequenceEqual(map.TerrainRows),"Crown loss removed solid stone");
                 }
+                // Only a real tree may address the clearing mask.
+                int empty=bank*RidgeFeature.PerBank+RidgeMap.Breaks;
                 bool rejected=false;
-                try { map.WithClearings(1UL<<RidgeFeature.Service(bank)); }
+                try { map.WithClearings(1UL<<empty); }
                 catch(ArgumentException) { rejected=true; }
-                Require(rejected,"Civil relay accepted as a woodland screen");
+                Require(rejected,"Unplanted cover accepted as a woodland screen");
+            }
+            var stations=new HashSet<int>();
+            foreach(int pad in map.Homelands)
+            {
+                int id=map.ServiceId(pad);
+                Require(stations.Add(id) && id>=RidgeFeature.WoodLimit && id<RidgeFeature.Limit &&
+                    RidgeFeature.Exists(map,id) && RidgeFeature.Relay(id) && !RidgeFeature.IsGrove(id) &&
+                    RidgeFeature.CrownBit(map,id)==0 &&
+                    RidgeFeature.Point(map,id,0,0)==map.ServicePoint(id),"A station collided with a wood or another station");
+            }
+            Require(map.ServiceId(-1)<0 && !RidgeFeature.Exists(map,RidgeFeature.Limit) &&
+                !RidgeFeature.Relay(RidgeFeature.WoodLimit-1) && !RidgeFeature.Relay(RidgeFeature.Limit),
+                "Unknown home or out-of-range signal accepted");
+            foreach(int id in new[]{RidgeFeature.WoodLimit-1,RidgeFeature.WoodLimit+map.Homelands.Length})
+            {
+                try { map.ServicePoint(id); }
+                catch(ArgumentOutOfRangeException) { continue; }
+                throw new InvalidOperationException("A wood or missing post supplied relay geometry");
             }
         }
 
         // Stage one worker at a reachable opening or hill stand.
         // Use ordinary orders and decoded packets for the cut and fog checks.
-        private static void CutSurveyStand(RidgeMap survey,int seat)
+        private static void CutSurveyStand(Duel d,int seat)
         {
-            var d=CutBoard(survey);
-            int id=RidgeFeature.Grove(seat,0);
-            var map=d.View(seat).Layout;
+            var view=d.View(seat);
+            var other=d.View(1-seat);
+            int home=view.HomePad;
+            var map=view.Layout;
+            var origin=map.Pad(home);
+            (int Id,int X,int Y) Select()
+            {
+                var stands=Enumerable.Range(RidgeFeature.Fixed,RidgeFeature.WoodLimit-RidgeFeature.Fixed)
+                    .Where(id=>RidgeFeature.Exists(map,id) && !RidgeFelling.Visible(other,id))
+                    .OrderBy(id=>
+                    {
+                        var q=RidgeFeature.Woodlot(map,id);
+                        return Battlefield.Length(q.X-origin.X,q.Y-origin.Y);
+                    });
+                foreach(int id in stands)
+                    if(WoodlandApproach(map,home,id) is {} p && d.OpenProjectStand(Hull.Worker,p.X,p.Y))
+                        return (id,p.X,p.Y);
+                throw new InvalidOperationException($"No working stand on {map.Code} for home {home}");
+            }
+            var (id,x,y)=Select();
             var bodies=RidgeFeature.WoodlotBodies(map,id);
-            var (x,y)=WoodlandApproach(map,seat,0) ??
-                throw new InvalidOperationException("No opening stand cutting face "+map.Code);
-            int worker=d.SpanFixture(seat,Hull.Worker,0,x-OriginX,y-map.MainY);
+            int worker=d.StageCrossingActor(seat,Hull.Worker,x,y);
             var start=ShelterPacket(d,seat);
             var offer=RidgeFelling.Preview(start,worker,id);
             Require(!map.Blocked(x,y) && offer.Allowed && (offer.X,offer.Y)==(x,y) &&
@@ -339,8 +387,21 @@ namespace Crossing
         public static void WoodlandChecks()
         {
             Require(RidgeFeature.Grove(0,0)==10 && RidgeFeature.Grove(1,0)==18 &&
-                RidgeFeature.Grove(1,7)==25 && RidgeFeature.Grove(1,RidgeFeature.GroveSlots-1)==RidgeFeature.Limit-1,
+                RidgeFeature.Grove(1,7)==25 && RidgeFeature.Grove(1,RidgeFeature.GroveSlots-1)==RidgeFeature.WoodLimit-1,
                 "Grove identities outside the report or clearing mask");
+            // The first unallocated grove would be the first real relay if
+            // the two address spaces were joined by unchecked arithmetic.
+            static void RejectWood(Func<int> read)
+            {
+                try { read(); }
+                catch(ArgumentOutOfRangeException) { return; }
+                throw new InvalidOperationException("A woodland lookup aliased another feature");
+            }
+            RejectWood(()=>RidgeFeature.Grove(0,RidgeFeature.GroveSlots));
+            RejectWood(()=>RidgeFeature.Grove(RidgeMap.Banks,0));
+            RejectWood(()=>RidgeFeature.Grove(0,-1));
+            RejectWood(()=>RidgeFeature.Bank(RidgeFeature.WoodLimit));
+            RejectWood(()=>RidgeFeature.GroveIndex(RidgeFeature.WoodLimit));
             CheckWoodEdges(RidgeMap.Reference);
             int boards=0,cells=0,deep=0;
             foreach(int seed in new[]{68231,615})
@@ -372,8 +433,8 @@ namespace Crossing
                 direct.SameSurvey(rolled) && !direct.SameSurvey(RidgeMap.Generate(pocket,false)),
                 "Signed seed must resolve to the same compact forest in the lobby and the direct generator");
             var inlet=direct.WithSites(Array.Empty<RidgeSite>()).WithPassages(0);
-            Require(!inlet.TidalWalls.IsEmpty && WoodlandApproach(inlet,1,6).HasValue,
-                "Tidal arms enclosed eastern woodland "+inlet.Code);
+            Require(!inlet.TidalWalls.IsEmpty && ReachedStand(inlet,RidgeFeature.Grove(1,6)),
+                "Tidal arms enclosed the surveyed stand "+inlet.Code);
             var wide=RidgeMap.Generate(68231);
             ForestAccess(wide,0);
             ForestAccess(RidgeMap.Generate(615,true),1);

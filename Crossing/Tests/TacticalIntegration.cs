@@ -336,13 +336,16 @@ namespace Crossing
             settings[GridField("rainSight")]=50;
             settings[GridField("magazine")]=3;
             Require(RidgeConfig.TryCreate(settings,out var cfg),"Detour settings");
-            var d=Match(cfg);
+            var survey=PassageBoard(m=>SurveyedTrip.TryDetour(m,out _,out _),"veteran detour");
+            var d=CrossingMatch(survey,cfg);
             var map=d.View(bank).Layout;
+            Require(SurveyedTrip.TryDetour(map,out int entry,out int remote),"No occupied veteran bypass");
             int direction=bank==0?-1:1;
             int guard=Own(d,bank,Hull.Patrol).Id;
             d.CrewLane(guard,-direction*19500);
             for(int i=0;i<cfg.VeteranKills;i++)
                 EarnGuardCredit(d,bank);
+            d.StageReach(guard,(map.SpanX(entry)-direction*19500,map.SpanY(entry)));
             var start=Actor(d,bank,guard).Crew;
             string name=start.Name(d.View(bank).Own);
             Require(start.Rank>0 && start.Lineage==guard && start.Credits==cfg.VeteranKills,"No veteran");
@@ -353,17 +356,18 @@ namespace Crossing
             Advance(d,breach-d.Tick);
             Require(d.Tick==breach && d.View(bank).Events.All(e=>e.Source!=guard),
                 "Earlier veteran shots survived until the breach");
-            int gun=d.SpanFixture(bank,Hull.Heavy,0,-direction*6000);
-            int enemy=d.SpanFixture(1-bank,Hull.Heavy,0,direction*6000);
-            int fitter=d.SpanFixture(bank,Hull.Worker,0,-direction*RidgeMap.ApproachOffset);
-            int load=d.SpanFixture(bank,Hull.Worker,0,-direction*17000,0,true);
-            var home=map.BridgeAnchor(0,bank);
+            int gun=d.SpanFixture(bank,Hull.Heavy,entry,-direction*6000);
+            int enemy=d.SpanFixture(1-bank,Hull.Heavy,entry,direction*6000);
+            var stand=CrewStand(map,entry,bank);
+            int fitter=d.StageCrossingActor(bank,Hull.Worker,stand.X,stand.Y);
+            int load=d.SpanFixture(bank,Hull.Worker,entry,-direction*17000,0,true);
+            var home=map.BridgeAnchor(entry,bank);
             var goal=(home.X+direction*7500,home.Y);
             Order(d,bank,Maneuver.Escort,guard,load);
             March(d,bank,load,goal);
             Order(d,bank,Maneuver.Attack,gun,enemy);
-            Order(d,1-bank,Maneuver.Breach,enemy,0);
-            Until(d,2*Duel.Rate,()=>d.View(bank).Passages[0].Warning>0,"Bridge did not close");
+            Order(d,1-bank,Maneuver.Breach,enemy,entry);
+            Until(d,2*Duel.Rate,()=>d.View(bank).Passages[entry].Warning>0,"Bridge did not close");
             var warning=ShelterPacket(d,bank);
             Require(warning.Units.Single(c=>c.Id==load).RouteHeld==fog &&
                 warning.Units.Single(c=>c.Id==guard).EscortId==load,"Private hold lost the assignment");
@@ -376,23 +380,22 @@ namespace Crossing
                 (!fog || rain.Units.Single(c=>c.Id==gun).AttackId<0),"Rain left an illegal target");
             Order(d,bank,Maneuver.Stop,gun);
             Order(d,bank,Maneuver.Stance,gun,(int)FirePolicy.Hold);
-            Advance(d,warning.Passages[0].Warning-1);
+            Advance(d,warning.Passages[entry].Warning-1);
             Order(d,bank,Maneuver.Gather,load,HomeNode(warning.HomePad));
             int guardCross=0,loadCross=0,arrival=0,stalls=0;
-            const int remote=RidgeMap.Upstream;
-            bool OnDeck(int x,int y,int span) => Math.Abs(x-map.SpanX(span))<1000 &&
-                Math.Abs(y-map.SpanY(span))<=(span==remote ? map.UpstreamDeck.HalfWidth : map.LaneClearance(span));
+            bool OnDeck(int x,int y,int span) => map.Deck(span).Contains(x,y) &&
+                Math.Abs(map.Deck(span).Along(x,y)-map.Deck(span).Length*.5)<1000;
             int Approach(int side)
             {
                 var far=map.BridgeAnchor(remote,side);
-                var near=map.BridgeAnchor(0,side);
+                var near=map.BridgeAnchor(entry,side);
                 return Math.Abs(far.X-near.X)+Math.Abs(far.Y-near.Y);
             }
             // Keep the original local work allowance. Add travel to the
             // surveyed crossing and back only for the closed-span leg.
             int speed=cfg.Speed(Hull.Worker,warning.Own);
             int budget=400000*Duel.Rate/speed;
-            long detour=Approach(0)+Approach(1)+2L*map.SpanHalfLength(remote);
+            long detour=Approach(0)+Approach(1)+(long)Math.Ceiling(map.Deck(remote).Length);
             long outbound=budget+detour*Duel.Rate/speed;
             for(int tick=0;tick<outbound;tick++)
             {
@@ -417,8 +420,8 @@ namespace Crossing
             Order(d,bank,Maneuver.Stop,guard);
             Order(d,bank,Maneuver.Stop,load);
             var stop=d.PassageLocation(guard);
-            Order(d,bank,Maneuver.Engineer,fitter,0);
-            Until(d,10*Duel.Rate,()=>d.View(bank).Layout.Open(0),"Bridge did not reopen");
+            Order(d,bank,Maneuver.Engineer,fitter,entry);
+            Until(d,10*Duel.Rate,()=>d.View(bank).Layout.Open(entry),"Bridge did not reopen");
             var release=ShelterPacket(d,bank);
             var final=release.Units.Single(c=>c.Crew.Lineage==guard);
             Require(final.Id==guard && final.Crew.Equals(start) && final.Crew.Name(release.Own)==name &&
@@ -444,9 +447,9 @@ namespace Crossing
             {
                 d.Step();
                 var carrier=d.PassageLocation(load);
-                if(!main && Math.Abs(carrier.X-map.SpanX(0))<1000)
+                if(!main && Math.Abs(carrier.X-map.SpanX(entry))<1000)
                 {
-                    Require(OnDeck(carrier.X,carrier.Y,0) &&
+                    Require(OnDeck(carrier.X,carrier.Y,entry) &&
                         Actor(d,bank,load).AmmoPack==cfg.Magazine,"No pack over the repaired bridge");
                     main=true;
                 }

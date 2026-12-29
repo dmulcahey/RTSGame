@@ -11,8 +11,22 @@ namespace Crossing
         {
             // This opening sends a main patrol past an already paid tower.
             // Reuse its legal orders and endpoint checks, including the rival.
-            var crossing=RidgeMap.Generate(615,true);
-            OpportunityJourney(crossing,RidgeMap.StartsPerBank,true,"compact crossing",crossing:true);
+            var crossing=RidgeMap.Generate(615,true).WithPrivateDeposits();
+            // Preserve the real tower/patrol conflict on the new physical
+            // footprint. A draw is only a request until both crews fit.
+            int crossingDraw=-1;
+            for(int draw=0;draw<crossing.PairedDrawCount;draw++)
+            {
+                var trial=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:crossing,deployments:draw);
+                var view=trial.View(1);
+                var patrol=view.Units.Where(c=>c.Seat==1 && c.Kind==Hull.Patrol).OrderBy(c=>c.Id).First();
+                if(!OpportunityTower(view,RidgeHomestead.FoundingHQ(view,1)!,RidgeHomestead.OpeningId(1,SlotCount),
+                    patrol,out _).HasValue) continue;
+                crossingDraw=trial.Deployment!.AssignedDraw;
+                break;
+            }
+            Require(crossingDraw>=0,"No compact legal tower and patrol pairing");
+            OpportunityJourney(crossing,crossingDraw,true,"compact crossing",crossing:true);
             HaulFrontage();
             DisplacedPickup();
             FreeSites();
@@ -33,14 +47,15 @@ namespace Crossing
             for(int seat=0;seat<2;seat++) Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             var initial=game.View(0);
             var hq=RidgeHomestead.FoundingHQ(initial,0)!;
-            int hauler=RidgeHomestead.OpeningId(0,1),builder=RidgeHomestead.OpeningId(0,SlotCount);
+            int hauler=RidgeHomestead.OpeningId(0,game.Deployment!.Home(0).Hauler);
+            int builder=initial.Units.Last(c=>c.Seat==0 && c.Kind==Hull.Worker && c.Id!=hauler).Id;
             int mine=HomeNode(initial.HomePad);
             Order(game,0,Maneuver.Gather,hauler,mine);
             Until(game,OpeningLimit,()=>game.View(0).Delivered>0,"Tower traffic never started");
             var paid=game.View(0);
             int first=paid.Delivered;
-            // The recorded 615W pad is 12 metres from the HQ on each axis.
-            var lot=(X:hq.X+12000,Y:hq.Y-12000);
+            var lot=OpportunityTower(paid,hq,builder,null,out _)
+                ?? throw new InvalidOperationException("No supported tower alongside the 615W haul");
             Require(!game.Apply(0,new Directive(Maneuver.PlaceTower,builder,hq.X,hq.Y)) &&
                 game.View(0).Stock==paid.Stock,"An overlapping tower took payment");
             Order(game,0,Maneuver.PlaceTower,builder,lot.X,lot.Y);
@@ -69,23 +84,61 @@ namespace Crossing
             for(int seat=0;seat<2;seat++) Scenario.Order(game,seat,Ready);
             for(int seat=0;seat<2;seat++) Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             var initial=game.View(0);
-            var hq=RidgeHomestead.FoundingHQ(initial,0)!;
-            int hauler=RidgeHomestead.OpeningId(0,1),builder=RidgeHomestead.OpeningId(0,SlotCount);
+            int hauler=RidgeHomestead.OpeningId(0,game.Deployment!.Home(0).Hauler);
+            int builder=initial.Units.Last(c=>c.Seat==0 && c.Kind==Hull.Worker && c.Id!=hauler).Id;
             int mine=HomeNode(initial.HomePad);
             Order(game,0,Maneuver.Gather,hauler,mine);
             var inbound=Actor(game,0,hauler);
             var first=(X:inbound.TargetX,Y:inbound.TargetY);
             var patrol=initial.Units.Where(u=>u.Seat==0 && u.Kind==Hull.Patrol).OrderBy(u=>u.Id).ToArray();
             var map=initial.Layout;
-            var bench=Enumerable.Range(SiteCount,map.DrySites-SiteCount)
-                .Where(i=>map.Site(i).Seat==0 && map.Site(i).Type==3)
-                .Select(i=>map.PickupAt(i,SlotCount/2)).OrderByDescending(p=>map.Grade(p.X,p.Y)).First();
-            var goals=new[]{map.Approach(0,0),map.Approach(RidgeMap.Upstream,0),bench};
+            // Keep all three patrols in motion. Their orders use public
+            // approaches and a prospect indication, never undisclosed ore.
+            var goals=new (int X,int Y)[3];
+            bool Reached(int i,(int X,int Y) p)=>!goals.Take(i).Contains(p) && !At(patrol[i],p) &&
+                RidgeConvoy.Fits(map,patrol[i].Kind,p.X,p.Y) &&
+                Duel.FieldRoute(patrol[i].X,patrol[i].Y,p.X,p.Y,map,patrol[i].Kind)!=null;
+            var decks=Enumerable.Range(0,map.SpanCount).Where(map.PublicSpan).Where(map.Open)
+                .SelectMany(i=>new[]{map.Approach(i,0),map.Approach(i,1)}).ToArray();
+            for(int i=0;i<2;i++)
+                goals[i]=decks.OrderBy(p=>Battlefield.Length(p.X-patrol[i].X,p.Y-patrol[i].Y))
+                    .Concat(map.MainlandSites(initial.HomePad).Where(p=>!RidgeVision.Current(initial,p.X,p.Y)))
+                    .First(p=>Reached(i,p));
+            goals[2]=Enumerable.Range(0,map.DrySites)
+                .Where(i=>initial.TryProspect(i,out _) && !initial.KnownSeam(i) && map.DepositClass(i).Type==3)
+                .Select(i=>Duel.ChartTarget(initial,i)).Where(p=>p.HasValue).Select(p=>p!.Value)
+                .OrderByDescending(p=>map.Grade(p.X,p.Y)).First(p=>Reached(2,p));
             for(int i=0;i<goals.Length;i++)
                 Scenario.Order(game,0,new Directive(Maneuver.March,patrol[i].Id,goals[i].X,goals[i].Y,
                     flags:OrderFlags.Direct|OrderFlags.Exact));
             Until(game,OpeningLimit,()=>game.View(0).Delivered>0,"No first load before deliberate obstruction");
-            var lot=(X:hq.X+6000,Y:hq.Y+16000);
+            // Search the actual working face. Reject a non-blocking lot,
+            // a sealed row, and a site the builder cannot reach.
+            var paidView=game.View(0);
+            var handAt=paidView.ReportedContact(builder)!;
+            (int X,int Y) Obstruction()
+            {
+                var size=map.Scale.Site(Hull.Tower);
+                int wall=map.Scale.Wall(Hull.Worker);
+                const int pitch=RidgeMap.ReliefPitch/4;
+                for(int dx=-size.HalfX-wall;dx<=size.HalfX+wall;dx+=pitch)
+                for(int dy=-size.HalfY-wall;dy<=size.HalfY+wall;dy+=pitch)
+                {
+                    int x=first.X+dx,y=first.Y+dy;
+                    var site=RidgeSiting.Site(map,0,0,Hull.Tower,x,y);
+                    if(!RidgeConvoy.Blocks(site,Hull.Worker,first.X,first.Y) ||
+                        RidgeSiting.Probe(paidView,builder,Hull.Tower,x,y)!="" ||
+                        RidgeSiting.InUse(paidView,site,builder)) continue;
+                    var after=map.WithSites(map.Structures.Append(site).ToArray(),map.Supports);
+                    if(RidgeConvoy.Fits(after,Hull.Worker,first.X,first.Y) ||
+                        !Enumerable.Range(0,SlotCount).Select(i=>map.PickupAt(mine,i))
+                            .Any(p=>RidgeConvoy.Fits(after,Hull.Worker,p.X,p.Y))) continue;
+                    if(RidgeSiting.WorkFaces(map,site).Any(face=>
+                        Duel.FieldRoute(handAt.X,handAt.Y,face.X,face.Y,map,Hull.Worker)!=null)) return (x,y);
+                }
+                throw new InvalidOperationException($"No legal partial obstruction for 68231C pickup {first}");
+            }
+            var lot=Obstruction();
             Order(game,0,Maneuver.PlaceTower,builder,lot.X,lot.Y);
             var crew=Actor(game,0,builder);
             int walk=OrderedTravelTicks(game,0,builder,(crew.TargetX,crew.TargetY));
@@ -125,10 +178,10 @@ namespace Crossing
             FreeDeployment();
             PaidDeploymentLots();
             AutonomousSites();
-            foreach(int bank in new[]{0,1})
+            foreach(int seat in new[]{0,1})
             {
-                FreeReservations(bank);
-                FreeMemory(bank);
+                FreeReservations(seat);
+                FreeMemory(seat);
             }
         }
 
@@ -162,8 +215,9 @@ namespace Crossing
                         "Saved layout refused or changed resource settings");
                     // Paired surveys stop at the last real post, even when
                     // the storage envelope can accommodate a larger roster.
-                    int last=HomePost(Candidate(RidgeMap.Banks-1,restored.SurveyBasins-1));
-                    Require(restored.ActivePads==PairedPadCount && last+1==restored.ActivePads &&
+                    int last=restored.Homelands.ToArray().Max(HomePost);
+                    Require(restored.Homelands.SequenceEqual(chart.Homelands) &&
+                        restored.ActivePads==chart.ActivePads && last+1==restored.ActivePads &&
                         restored.Pad(last)==chart.Pad(last),"Invalid paired pad boundary after reopening");
                     try
                     {
@@ -182,7 +236,7 @@ namespace Crossing
                             lots.Skip(restored.ActivePads).SequenceEqual(free),
                             $"Vacating lots on {restored.Code} changed non-building footprints at margin {margin}");
                     }
-                    for(int start=0;start<RidgeMap.PairedDrawCount;start++)
+                    for(int start=0;start<restored.PairedDrawCount;start++)
                     {
                         var game=Scenario.Open(Arena.Ridge,start%2==0?Side.FarShore:Side.Custodians,Side.Custodians,
                             null,false,restored,start);
@@ -200,11 +254,11 @@ namespace Crossing
                             var hidden=streams[1-seat].Read(game.View(1-seat));
                             var (x,y)=PersonalHome(v);
                             var choose=new Directive(Maneuver.FoundHome,0,x,y);
-                            var other=restored.Pad(Candidate(1-seat,0));
+                            var other=restored.Pad(restored.Homelands.ToArray().First(p=>p!=v.HomePad));
                             Require(!RidgeHomestead.Survey(v,other.X,other.Y).Allowed &&
                                 !game.Apply(seat,new Directive(Maneuver.FoundHome,0,other.X,other.Y)) &&
                                 !game.Apply(seat,new Directive(Maneuver.FoundHome,home.Id,x,y)) &&
-                                game.Apply(seat,choose),$"No exact personal HQ change board={chart.Code} start={start} bank={seat} {x}/{y}");
+                                game.Apply(seat,choose),$"No exact personal HQ change board={chart.Code} start={start} seat={seat} {x}/{y}");
                             streams[seat].Read(game.View(seat),out var fresh);
                             var changed=fresh.Units.Single(c=>c.Id==home.Id);
                             Require(changed.X==x && changed.Y==y && fresh.Layout.Structures.Single().X==x &&
@@ -216,7 +270,7 @@ namespace Crossing
                     }
                 }
             }
-            Console.WriteLine($"PASS {reports} exact personal HQ changes, private preview and commitment on reloaded resource settings, both widths, banks and all nine paired allocations");
+            Console.WriteLine($"PASS {reports} exact personal HQ changes, private preview and commitment on reloaded resource settings, both widths, seats and every requested pairing");
         }
 
         private static void PaidDeploymentLots()
@@ -229,8 +283,9 @@ namespace Crossing
                     string save=survey.Blueprint();
                     Require(RidgeMap.TryBlueprint(save,out var restored) && restored.Blueprint()==save &&
                         restored.Code==survey.Code && restored.SameSurvey(survey) &&
-                        restored.BridgeAnchor(RidgeMap.Upstream,0)==survey.BridgeAnchor(RidgeMap.Upstream,0) &&
-                        restored.BridgeAnchor(RidgeMap.Upstream,1)==survey.BridgeAnchor(RidgeMap.Upstream,1),"Survey identity changed");
+                        restored.SpanCount==survey.SpanCount && Enumerable.Range(0,survey.SpanCount).All(i=>
+                            restored.BridgeAnchor(i,0)==survey.BridgeAnchor(i,0) &&
+                            restored.BridgeAnchor(i,1)==survey.BridgeAnchor(i,1)),"Survey identity changed");
                     var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
                         Preset((GridField("startAlloy"),1800)),false,restored);
                     var streams=new[]{new SeatReceiver(),new SeatReceiver()};
@@ -264,7 +319,7 @@ namespace Crossing
                     }
                     // Time the approach from the actual ordered turns.
                     // Once both builders arrive, require the exact remaining
-                    // paid work, even when one bank reached the site first.
+                    // paid work, even when one seat reached the site first.
                     var seats=new[]{0,1};
                     Until(game,journey+10*Duel.Rate,()=>seats.All(seat=>game.View(seat).Units.Any(c=>
                         c.Seat==seat && c.Kind==Hull.Depot && c.Pad==-1)),"Depot foundations on "+survey.Code);
@@ -275,7 +330,7 @@ namespace Crossing
                         Require(built.Layout.Structures.Length==2 && built.Units.Any(c=>c.Seat==seat &&
                             c.Kind==Hull.Depot && c.BuildTicks==0 && c.Pad==-1),"Completed walls must match built sites");
                     }
-                    Console.WriteLine($"PASS seed {seed} {survey.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each bank");
+                    Console.WriteLine($"PASS seed {seed} {survey.Code} compact={compact} real reloaded HQ and paid off-lot depot built by workers on each seat");
                 }
             }
         }
@@ -289,7 +344,7 @@ namespace Crossing
                     compact?Side.Custodians:Side.FarShore,Preset((GridField("startAlloy"),1500)),false,board);
                 var starts=new int[2];var reached=new int[2];
                 // A paid harbor expedition is a different job. Each
-                // bank must dispatch its own land builder promptly. Measure
+                // seat must dispatch its own land builder promptly. Measure
                 // its ordered approach and the quoted construction separately.
                 const int openingWindow=Duel.Rate*90;
                 var deadline=new[]{openingWindow,openingWindow};
@@ -315,16 +370,16 @@ namespace Crossing
                         if(post==null) continue;
                         Require(post.Pad==-1 && !Enumerable.Range(0,v.Layout.ActivePads).Any(i=>v.Layout.Pad(i)==(post.X,post.Y)) &&
                             ShelterPacket(game,seat).Layout.Structures.Any(s=>s.Id==post.Id),"CPU built on a historical pad");
-                        Require(v.Delivered>0,$"Funded {board.Code} bank {seat} completed {post.Kind} without delivering any alloy by {v.Tick}");
+                        Require(v.Delivered>0,$"Funded {board.Code} seat {seat} completed {post.Kind} without delivering any alloy by {v.Tick}");
                         reached[seat]=game.Tick;
-                        Console.WriteLine($"AI {board.Code} {v.Own} bank {seat} actual {post.Kind} #{post.Id} at {post.X},{post.Y} ordered by {starts[seat]} completed by {reached[seat]}, freight {v.Delivered}");
+                        Console.WriteLine($"AI {board.Code} {v.Own} seat {seat} actual {post.Kind} #{post.Id} at {post.X},{post.Y} ordered by {starts[seat]} completed by {reached[seat]}, freight {v.Delivered}");
                     }
                     if(reached.All(t=>t>0))break;
                 }
                 Require(starts.All(t=>t>0) && reached.All(t=>t>0),
                     $"Autonomous physical opening {board.Code} dispatch {string.Join("/",starts)} built {string.Join("/",reached)}");
             }
-            Console.WriteLine("PASS both funded unassisted CPU openings through first free structure on both widths and banks");
+            Console.WriteLine("PASS both funded unassisted CPU openings through first free structure on both widths and seats");
         }
 
         private static Duel LotGame(int seat,bool solo,int count)
@@ -349,7 +404,7 @@ namespace Crossing
 
             bool Open(int x,int y)
             {
-                var site=RidgeSiting.Site(v.Layout,0,seat,type,x,y,bank:v.BankOf(seat));
+                var site=RidgeSiting.Site(v.Layout,0,seat,type,x,y);
                 return !v.Units.Any(c=>site.Blocks(c.X,c.Y) || site.Blocks(c.TargetX,c.TargetY) ||
                         c.Seat==seat && Duel.BlocksFoundation(site,v.Own,c.Kind,c.X,c.Y,c.Heading)) &&
                     !Enumerable.Range(0,v.Layout.ActivePads).Any(i=>v.Layout.Pad(i)==(x,y)) &&
@@ -364,7 +419,7 @@ namespace Crossing
                 int x=centre.X+direction*offset, y=centre.Y+shift-847;
                 if(Open(x,y)) return (x,y);
             }
-            // Recovery on the east bank can leave usable strips between
+            // Recovery on a narrow shelf can leave usable strips between
             // samples. Search the same flank at survey pitch, near first.
             const int pitch=RidgeMap.ReliefPitch;
             for(int ring=1;ring<=radius/pitch;ring++)
@@ -400,8 +455,9 @@ namespace Crossing
                 return bytes.ToArray();
             }
             var visible=RivalReport();
-            Require(!d.Apply(1-seat,paid) && !d.Apply(seat,new Directive(Maneuver.Build,a,Yard(seat),(int)Hull.Depot)) &&
-                !d.Apply(seat,new Directive(Maneuver.PlaceTower,a,before.Layout.SpanX(0),before.Layout.SpanY(0))) &&
+            var occupied=Own(d,seat,Hull.Base);
+            Require(!d.Apply(1-seat,paid) && !d.Apply(seat,new Directive(Maneuver.Build,a,Yard(0),(int)Hull.Depot)) &&
+                !d.Apply(seat,new Directive(Maneuver.PlaceTower,a,occupied.X,occupied.Y)) &&
                 d.Apply(seat,paid) && d.Apply(seat,paid) && d.Apply(seat,other) &&
                 !d.Apply(seat,new Directive(Maneuver.PlaceTower,c,first.X,first.Y)) &&
                 RivalReport().SequenceEqual(visible),"Denied or duplicated dispatch changed the rival report");
@@ -455,11 +511,11 @@ namespace Crossing
             var oldHQ=Own(d,seat,Hull.Base);
             d.StrikeSite(oldHQ.Id);
             d.Step();
-            var newHome=LotPoint(d,seat,c,Hull.Base,seat==0 ? 1 : -1,oldHQ);
+            var newHome=LotPoint(d,seat,c,Hull.Base,0,oldHQ);
             Order(d,seat,Maneuver.PlaceBase,c,newHome.X,newHome.Y);
             Until(d,1600,()=>Read().Units.Any(u=>u.Kind==Hull.Base && At(u,newHome) && u.BuildTicks==0),
                 "Headquarters did not rebuild at the new point");
-            Console.WriteLine($"PASS bank {seat} exact {first}/{second}, paid reserves and foundations survive live 6→1, re-quote, stop, resume and rally, replacement HQ {newHome}");
+            Console.WriteLine($"PASS seat {seat} exact {first}/{second}, paid reserves and foundations survive live 6→1, re-quote, stop, resume and rally, replacement HQ {newHome}");
         }
 
         private static void FreeMemory(int seat)
@@ -483,7 +539,7 @@ namespace Crossing
             var lost=ShelterPacket(d,rival);
             Require(lost.Units.All(u=>u.Id!=home.Id) && lost.Layout.Blocked(home.X,home.Y) &&
                 lost.Layout.Structures.Any(s=>s.Id==home.Id),"Stale report lost or live opponent retained");
-            Console.WriteLine($"PASS bank {seat} unseen → visible → remembered actor {home.Id}, exact footprint via seat wire");
+            Console.WriteLine($"PASS seat {seat} unseen → visible → remembered actor {home.Id}, exact footprint via seat wire");
         }
     }
 }

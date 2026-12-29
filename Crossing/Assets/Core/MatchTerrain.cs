@@ -13,57 +13,142 @@ namespace Crossing
             private readonly MatchStream io;
             private readonly List<RidgeMap> maps = new();
             private readonly RidgeRoster roster;
-            internal RidgeMap Survey => maps[0];
+            internal RidgeMap Survey { get; }
 
             internal Layers(MatchStream stream, RidgeMap? source, RidgeScaleSnapshot scale, RidgeRoster roster,
                 RidgeMap? survey=null)
             {
                 io = stream;
                 this.roster = roster;
-                if(survey!=null)
+                if(io.Reading)
                 {
-                    MatchStream.Check(io.Reading && source==null && survey.Survey==survey &&
-                        ReferenceEquals(survey.Scale,scale), "Invalid checkpoint survey source.");
-                    // Share public geography only. Transfer below reconstructs
-                    // every occupied, cleared, destroyed and remembered layer.
-                    CheckSurvey(io,survey);
-                    maps.Add(survey);
+                    Survey=new Origin(io,survey).Restore(scale,survey);
                     return;
                 }
-                int[] values = source?.plan ?? new int[Fields];
-                io.Fixed(values);
-                try { maps.Add(source?.Survey ?? new RidgeMap(values, scale)); }
-                catch (ArgumentException error) when (io.Reading)
-                { throw new System.IO.InvalidDataException("Invalid saved survey.",error); }
-                // The same public parameters can produce different terrain.
-                // Verify the generated survey before restoring any occupancy.
-                SurveyIdentity(io,Survey.SurveyStamp);
+                Survey=source ?? throw new ArgumentNullException(nameof(source));
+                MatchStream.Check(Survey.HasPrivateDeposits,"A player report cannot create a checkpoint.");
+                io.Fixed(Survey.plan);
+                io.Bits(Survey.SurveyStamp);
+                int count=DepositCount(io,Survey.SiteTotal);
+                for(int id=0;id<count;id++)
+                {
+                    var site=Survey.Site(id);
+                    Deposit(io,id,site.X,site.Y,Survey.DepositYield(id));
+                }
             }
 
-            private static void SurveyIdentity(MatchStream io,ulong stamp) =>
-                MatchStream.Check(io.Bits(stamp)==stamp,"Generated survey changed during replay.");
-
-            // Reading a journal header must not materialize a whole landscape.
-            // Retain both identities for skipped marks and fixtures. Cold
-            // restoration compares that stamp with real regenerated content.
-            internal static (int[] Plan,ulong Stamp) ReadPlan(MatchStream io)
+            // A retained knowledge mark must not pin an occupied map,
+            // route indexes or visibility buffers from an earlier seek.
+            // These arrays are immutable. Charge their full size even
+            // when several marks share a single recorded origin.
+            internal readonly struct KnowledgeOrigin
             {
-                var values=new int[Fields];
-                io.Fixed(values);
-                try { ValidatePlan(values); }
-                catch (ArgumentException error)
-                { throw new System.IO.InvalidDataException("Invalid saved survey.",error); }
-                return (values,io.Bits());
+                private readonly int[] fields;
+                private readonly ulong stamp;
+                private readonly string revision;
+                private readonly (int Seat,int Type,int X,int Y)[] sites;
+                private readonly ushort[] yields;
+
+                internal KnowledgeOrigin(RidgeMap source)
+                {
+                    fields=source.plan;
+                    stamp=source.SurveyStamp;
+                    revision=source.Scale.PhysicalRevision;
+                    sites=source.resources.Sites;
+                    yields=source.resources.Yields ??
+                        throw new InvalidOperationException("A player report cannot supply knowledge history.");
+                }
+
+                internal long Bytes=>4L*IntPtr.Size+sizeof(ulong)+4L*24+2L*revision.Length+
+                    sizeof(int)*(long)fields.Length+(4*sizeof(int)+sizeof(ushort))*(long)sites.Length;
+
+                internal bool Matches(RidgeMap target)=>target.HasPrivateDeposits &&
+                    stamp==target.SurveyStamp && revision==target.Scale.PhysicalRevision &&
+                    fields.AsSpan().SequenceEqual(target.plan) &&
+                    sites.AsSpan().SequenceEqual(target.resources.Sites) &&
+                    yields.AsSpan().SequenceEqual(target.resources.Yields);
             }
 
-            internal static void CheckSurvey(MatchStream io, RidgeMap survey) =>
-                CheckSurvey(io,survey.plan,survey.SurveyStamp);
-
-            internal static void CheckSurvey(MatchStream io,int[] plan,ulong stamp)
+            // Host recovery only. Record the realized rows, never random
+            // generator state. Deposit IDs are stable and coordinates are mm.
+            private static int DepositCount(MatchStream io,int count=0)
             {
-                foreach (int value in plan)
-                    MatchStream.Check(io.Number() == value, "Deployment survey changed during replay.");
-                SurveyIdentity(io,stamp);
+                MatchStream.Check(io.Number(DepositVersion)==DepositVersion,"Incompatible private deposit version.");
+                int n=io.FixedRows(count,RidgeLayout.MaxSites,4*sizeof(int));
+                MatchStream.Check(n>0,"Missing private deposits.");
+                return n;
+            }
+
+            private static (int X,int Y,ushort Yield) Deposit(MatchStream io,int id,int x=0,int y=0,ushort code=0)
+            {
+                MatchStream.Check(io.Number(id)==id,"Invalid private deposit identity.");
+                x=io.Number(x);
+                y=io.Number(y);
+                int value=io.Number(code);
+                MatchStream.Check(DirectiveCodec.Point(x,y) && (uint)value<=ushort.MaxValue,
+                    "Invalid private deposit position or yield.");
+                return (x,y,(ushort)value);
+            }
+
+            // Check skipped checkpoints and fixture inputs against the entire
+            // opening without rebuilding the landscape for every journal mark.
+            internal sealed class Origin
+            {
+                private readonly int[] values=new int[Fields];
+                private readonly ulong stamp;
+                private readonly (int Id,int X,int Y)[] rows;
+                private readonly ushort[] yields;
+
+                internal Origin(MatchStream io,RidgeMap? prior=null)
+                {
+                    io.Fixed(values);
+                    if(prior!=null)
+                        MatchStream.Check(prior.HasPrivateDeposits && values.AsSpan().SequenceEqual(prior.plan),
+                            "Deployment survey changed during replay.");
+                    try { ValidatePlan(values); }
+                    catch(ArgumentException error)
+                    { throw new System.IO.InvalidDataException("Invalid saved survey.",error); }
+                    stamp=io.Bits();
+                    int count=DepositCount(io);
+                    rows=new (int,int,int)[count];
+                    yields=new ushort[count];
+                    for(int id=0;id<count;id++)
+                    {
+                        var row=Deposit(io,id);
+                        rows[id]=(id,row.X,row.Y);
+                        yields[id]=row.Yield;
+                    }
+                }
+
+                internal void Check(MatchStream io)
+                {
+                    foreach(int value in values)
+                        MatchStream.Check(io.Number()==value,"Deployment survey changed during replay.");
+                    MatchStream.Check(io.Bits()==stamp,"Generated survey changed during replay.");
+                    MatchStream.Check(DepositCount(io)==rows.Length,"Private deposit count changed during replay.");
+                    foreach(var row in rows)
+                        MatchStream.Check(Deposit(io,row.Id)==(row.X,row.Y,yields[row.Id]),
+                            "Private deposits changed during replay.");
+                }
+
+                internal RidgeMap Restore(RidgeScaleSnapshot scale,RidgeMap? prior=null)
+                {
+                    // A warm cursor may share the verified public geography.
+                    // Occupants, cuts, reports and private rows come from disk.
+                    MatchStream.Check(prior==null || ReferenceEquals(prior.Scale,scale),
+                        "Invalid checkpoint survey source.");
+                    try
+                    {
+                        var ground=prior?.Survey ?? new RidgeMap(values,scale);
+                        MatchStream.Check(ground.SurveyStamp==stamp,"Generated survey changed during replay.");
+                        var map=ground.WithDeposits(rows,true,yields);
+                        MatchStream.Check(map.HasPrivateDeposits && (prior==null || map.SameDeposits(prior)),
+                            "Private deposits changed during replay.");
+                        return map;
+                    }
+                    catch(ArgumentException error)
+                    { throw new System.IO.InvalidDataException("Invalid saved survey or private deposits.",error); }
+                }
             }
 
             // A roster's immutable starting layout is derived by RidgeDeployment.
@@ -71,24 +156,29 @@ namespace Crossing
             // directions, avoiding a second copy with a different reference ID.
             internal void RegisterDeployment(RidgeMap layout)
             {
-                if (layout != Survey) maps.Add(layout);
+                maps.Add(layout);
             }
 
-            internal RidgeMap? Transfer(RidgeMap? layer,bool observed=false)
+            internal RidgeMap? Transfer(RidgeMap? layer,bool observed=false,RidgeConfig? activeRules=null)
             {
                 // First-turn terrain on a newly constructed game is unrelated
                 // to the number of buildings and supports in the saved layer.
                 if (io.Reading) layer = null;
                 if (!io.Flag(layer != null)) return null;
-                MatchStream.Check(io.Reading || layer!.Scale.PhysicalRevision == maps[0].Scale.PhysicalRevision, "Mixed terrain scales.");
+                MatchStream.Check(io.Reading || layer!.SameSurvey(Survey) && layer.SameDeposits(Survey),
+                    "Mixed terrain or private deposit layers.");
                 int id = io.Reading ? 0 : maps.IndexOf(layer!);
                 id = io.Number(id < 0 ? maps.Count : id);
                 MatchStream.Check(id >= 0 && id <= maps.Count, "Invalid terrain reference.");
                 if (id < maps.Count) return maps[id];
-                var survey = maps[0];
-                int open = io.Number(layer?.OpenMask ?? 0);
-                int built = io.Number(layer?.BuiltMask ?? 0);
-                int cable = io.Number(layer?.CableMask ?? 0);
+                var survey = Survey;
+                var open=io.Passages(survey.SpanCount,layer?.OpenMask ?? default);
+                var built=io.Passages(survey.SpanCount,layer?.BuiltMask ?? default);
+                var cable=io.Passages(survey.SpanCount,layer?.CableMask ?? default);
+                // Public footings survive a breach. Only installed field
+                // spans can carry cable, and no bit names an unsurveyed site.
+                MatchStream.Check(open.IsSubsetOf(built) && survey.PublicMask.IsSubsetOf(built) &&
+                    cable.IsSubsetOf(built) && !cable.Overlaps(survey.PublicMask),"Invalid bridge masks.");
                 ulong cleared = io.Bits(layer?.ClearedMask ?? 0);
                 var cuts=TransferCuts(io,survey,layer?.Cuts.Cuts,false);
                 var wrecks=TransferWreckLayer(io,survey,layer);
@@ -107,22 +197,24 @@ namespace Crossing
                     roster.Paired ? roster.Count*RidgeSiting.EquipmentPerSeat : 0,equipment:true) : null;
                 if (io.Reading)
                 {
-                    int valid = (1 << survey.SpanCount) - 1;
-                    MatchStream.Check((built & ~valid) == 0 && (open & ~built) == 0 &&
-                        (built & OriginalPassages) == OriginalPassages && (cable & (~built | OriginalPassages)) == 0,
-                        "Invalid bridge masks.");
                     if (deck != null || built != survey.BuiltMask || cleared != 0)
                     {
                         // Replay the map's own footing checks without adding
                         // stale seat obstacles or replacing stored arrays.
                         var ground = free ? survey.WithSites(Array.Empty<RidgeSite>()) : survey;
                         int n = survey.SpanCount;
-                        Span<int> sites = stackalloc int[survey.SpanCount];
-                        for (int i=0; i<n; ++i) sites[i] = deck == null ? survey.SpanY(i) : deck[i];
+                        // An unchanged skew span has two distinct surveyed
+                        // endpoints even when there is no installed deck array.
+                        Span<int> ends=stackalloc int[survey.DeckSiteCount];
+                        if(deck!=null) deck.AsSpan().CopyTo(ends);
+                        else for(int i=0;i<n;i++)
+                        {
+                            ends[i]=survey.Spans[i].Y;
+                            ends[n+i]=survey.Spans[i].TY;
+                        }
                         try
                         {
-                            ground.WithWorks(open,sites,built,cleared,cable,
-                                deck != null && deck.Length > n ? deck.AsSpan(n) : default);
+                            ground.WithWorks(open,ends.Slice(0,n),built,cleared,cable,ends.Slice(n));
                         }
                         catch (ArgumentException e)
                         {
@@ -130,6 +222,9 @@ namespace Crossing
                         }
                     }
                     layer = new RidgeMap(survey, open, deck, built, cleared, structures, supports, cable, ReadCuts(cuts)){wreckLayer=wrecks};
+                    // Restore activity before registration so a wreck layer
+                    // sharing this terrain still resolves to the same object.
+                    if(activeRules!=null) layer=layer.WithActiveDeposits(activeRules);
                 }
                 maps.Add(layer!);
                 return layer;
@@ -157,10 +252,10 @@ namespace Crossing
                     int halfX = io.Number(site.LocalHalfX), halfY = io.Number(site.LocalHalfY);
                     int heading = io.Number(site.Heading);
                     MatchStream.Check(DirectiveCodec.Point(x,y) &&
-                        halfX > 0 && halfY > 0 && halfX <= maps[0].Margin && halfY <= maps[0].Margin &&
+                        halfX > 0 && halfY > 0 && halfX <= Survey.Margin && halfY <= Survey.Margin &&
                         DirectiveCodec.Bearing(heading), "Invalid oriented footprint.");
                     if (items != null) items[i] = new RidgeSite(id, seat, kind, x, y, halfX, halfY, heading,
-                        maps[0].Scale, bank:roster[seat].Bank);
+                        Survey.Scale);
                 }
                 return items != null ? new Rows<RidgeSite>(items) : source.GetValueOrDefault();
             }
