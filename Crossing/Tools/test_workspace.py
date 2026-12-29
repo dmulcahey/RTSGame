@@ -269,9 +269,11 @@ class Fixture(unittest.TestCase):
         self.marker = self.donor/ws.STAGED
         if not watch:
             self.marker.parent.mkdir()
-            self.marker.write_text(json.dumps({'Assets/X.cs':self.h}))
-            with ws.mutation(self.donor, old['owner']) as source:
-                life.register_watch(self.donor, source, ws.sha(self.marker))
+            payload = json.dumps({'Assets/X.cs':self.h}).encode()
+            import hashlib
+            with ws.mutation(self.donor, old['owner']) as source, \
+                    life.register_watch(self.donor, source, hashlib.sha256(payload).hexdigest()):
+                self.marker.write_bytes(payload)
         self.proof = dict(source=ws.sha(self.donor/ws.SEAL), imports={self.setting:ws.sha(setting)},
                           log=ws.sha(self.log), staged=ws.sha(self.marker))
         self.library = self.donor/'Crossing/Library'

@@ -1285,24 +1285,32 @@ def recover(parent=None):
     return result
 
 
-def _watch_registration(root, dest, seal, digest):
+def _watch_registration(root, dest, seal, digest, *, attaching=False):
     item = _load(_record(root, dest))
     require(item['id'] == _registration(root, seal) and item['owner'] == seal.get('owner')
             and item['status'] in ('active', 'ready', 'completed'), 'Unverified Watch workspace')
     _bind(dest, item)
     _require_pin(root, item)
-    require(ws.is_digest(digest) and ws.sha(ws.input_path(dest, ws.STAGED)) == digest,
-            'Changed staging receipt')
+    require(ws.is_digest(digest), 'Invalid staging digest')
+    marker = ws.input_path(dest, ws.STAGED)
+    if attaching:
+        require('watch' not in item and not marker.exists() and not item['consumers']
+                and item['status'] != 'active', 'Workspace already attached or in use')
+    else:
+        require(item.get('watch') == digest, 'No verified Watch attachment')
+        require(ws.sha(marker) == digest, 'Changed staging receipt')
     return item
 
 
+@contextmanager
 def register_watch(dest, seal, digest):
-    """Called by the composer under the exclusive source and mutation leases."""
+    """Validate before the composer writes. The mutation lease spans the transaction."""
     root = home(create=False)
     with _gate(root, create=False):
-        item = _watch_registration(root, dest, seal, digest)
-        require('watch' not in item and not item['consumers'] and item['status'] != 'active',
-                'Workspace already attached or in use')
+        item = _watch_registration(root, dest, seal, digest, attaching=True)
+        yield
+        _require_pin(root, item)
+        require(ws.sha(ws.input_path(dest, ws.STAGED)) == digest, 'Changed staging receipt')
         item['watch'] = digest
         _save(root, item)
 
@@ -1311,8 +1319,7 @@ def check_watch_attachment(dest, seal, digest):
     """Check an already exclusive donor without trying to lock it twice."""
     root = home(create=False)
     with _gate(root, create=False):
-        item = _watch_registration(root, dest, seal, digest)
-        require(item.get('watch') == digest, 'No verified Watch attachment')
+        _watch_registration(root, dest, seal, digest)
 
 
 @contextmanager
@@ -1321,7 +1328,6 @@ def watch_reader(dest, seal, digest):
     root = home(create=False)
     with _gate(root, create=False):
         item = _watch_registration(root, dest, seal, digest)
-        require(item.get('watch') == digest, 'No verified Watch attachment')
         pin = _pin(root, item, fcntl.LOCK_SH)
     with pin:
         yield

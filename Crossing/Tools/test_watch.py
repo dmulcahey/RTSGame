@@ -2060,13 +2060,24 @@ class WorkloadTests(unittest.TestCase):
             observe()
 
 
+def attached_sequence(case):
+    """Exercise the real source and attachment path with a test-only backend."""
+    from Atlas.inspection.test_harness import Overlay
+    fixture = Overlay()
+    case.addCleanup(fixture.doCleanups)
+    fixture.setUp()
+    fixture.prepare()
+    fixture.attach()
+    return fixture.root
+
+
 class RetryTests(unittest.TestCase):
     """Exercise packing, replay admission and completion with a fabricated diagnostics player."""
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(redirect_stdout(io.StringIO()))
         self.enterContext(patch.dict(os.environ, CROSSING_EXPERIMENT=""))
-        project = self.root / "project"
+        project = attached_sequence(self)
         self.player = project / "game.app/Contents/MacOS/game"
         self.player.parent.mkdir(parents=True)
         self.player.write_bytes(b"fixture")
@@ -2075,16 +2086,6 @@ class RetryTests(unittest.TestCase):
         managed.mkdir(parents=True)
         for name in ("Assembly-CSharp.dll", "Crossing.Core.dll", "Crossing.Link.dll", "Crossing.PlantCommands.dll"):
             (managed / name).write_bytes(b"ReplaySequence CheckStopAudiences WatchMetal ScaleSession StopFingerprint PlantCommands")
-        overlays = {}
-        from Atlas.inspection.stage import WATCH_SOURCES, WATCH_SHADERS
-        for name in (*WATCH_SOURCES, *WATCH_SHADERS, "Client/WatchDiagnostics.cs", "Client/WatchReplayDiagnostics.cs",
-                     "Client/WatchReadbacks.cs", "Client/WatchReadbackOrder.cs"):
-            path = project / "Crossing" / f"Assets/{name}"
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(name)
-            overlays[f"Assets/{name}"] = watch.digest(path)
-        (project / "AtlasInspection").mkdir()
-        (project / "AtlasInspection/staged.json").write_text(json.dumps(overlays))
         self.enterContext(patch.multiple(watch, ROOT=project, PLAYER=self.player,
                                          check_player=lambda _: None, capture=self.capture))
         self.enterContext(patch.multiple(watch.isolation, _inherited=lambda: False,

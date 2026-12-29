@@ -18,7 +18,7 @@ import watch_experiment
 import watch_stops as stops
 import compare_measurements as pairs
 from test_feature_evidence import BATCH
-from test_watch import NATIVE, scene_log
+from test_watch import NATIVE, attached_sequence, scene_log
 from test_watch_experiment import ROUTED_PLANTS
 
 
@@ -1138,22 +1138,13 @@ class StopTests(unittest.TestCase):
 
     def test_standalone_capture_pins_player_and_inputs_on_both_sides_of_comparison(self):
         root = self.out.resolve()
-        replay, project, first, repeat = root/'game.rcm', root/'project', root/'first', root/'repeat'
+        project = attached_sequence(self)
+        replay, first, repeat = root/'game.rcm', root/'first', root/'repeat'
         replay.write_bytes(b'synthetic')
         self.cursor['sourceSha256'] = self.source = watch.digest(replay)
         self.synthetic(NATIVE)
         player = project/'Diagnostics.app/Contents/MacOS/The Crossing'
         managed = player.parents[1]/'Resources/Data/Managed'
-        overlays = {}
-        from Atlas.inspection.stage import WATCH_SOURCES, WATCH_SHADERS
-        for path in (*WATCH_SOURCES, *WATCH_SHADERS, 'Client/WatchDiagnostics.cs', 'Client/WatchReplayDiagnostics.cs',
-                     'Client/WatchReadbacks.cs', 'Client/WatchReadbackOrder.cs'):
-            f = project/'Crossing/Assets'/path
-            f.parent.mkdir(parents=True, exist_ok=True)
-            f.write_text(path)
-            overlays['Assets/'+path] = watch.digest(f)
-        (project/'AtlasInspection').mkdir()
-        (project/'AtlasInspection/staged.json').write_bytes(stops.canonical(overlays))
         player.parent.mkdir(parents=True)
         player.write_bytes(b'test')
         player.chmod(0o700)

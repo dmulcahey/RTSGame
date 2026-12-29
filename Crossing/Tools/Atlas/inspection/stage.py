@@ -556,37 +556,53 @@ def attach_watch(project, prepared, owner, *, lod=False, mode='watch'):
             require(_read(prepared/key) == data, f'Changed diagnostic input {key}')
         require(bundle[ws.STAGED] == payload, 'Changed staging receipt')
         import workspace_lifecycle as life
-        _write_new(root/'AtlasInspection', {'staged.json':payload})
-        life.register_watch(root, seal, _hash(payload))
+        with life.register_watch(root, seal, _hash(payload)):
+            _write_new(root/'AtlasInspection', {'staged.json':payload})
     return root/ws.STAGED
+
+
+@contextmanager
+def verified_watch(root, payload, *, owner=None):
+    """Pin the verified transformation through each live reader, including post-import sequences."""
+    import workspace_lifecycle as life
+    rows = _json(payload)
+    require(isinstance(rows, dict), 'Invalid Watch overlay')
+    lod = any('Assets/'+hook in rows for hook in LOD_HOOKS)
+    missing = watch_paths(lod) - rows.keys()
+    require(not missing, f'Incomplete Watch overlay. Missing {sorted(missing)}')
+    with ws.lease(root, None, read_only=True) as seal:
+        require(owner is None or owner == seal['owner'], 'Wrong workspace owner')
+        with life.watch_reader(root, seal, _hash(payload)):
+            require(seal.get('privateSources') == ws.source_rights.inventory_id(), 'Changed project approval')
+            changes = _check_staged(root,seal,rows,set(rows))
+            for name in rows:
+                key = 'Crossing/'+name
+                require(name.startswith('Assets/') and ws.sha(ws.input_path(root,key)) == rows[name],
+                        f'Overlay changed {name}')
+                meta = key+'.meta'
+                require(meta in seal['files'] and ws.sha(ws.input_path(root,meta)) == seal['files'][meta],
+                        f'Changed Watch metadata {meta}')
+            for name in watch_scripts(lod):
+                key = ASSETS+name+'.meta'
+                require(changes.get(key) == (None,seal['files'][key]), f'Unsealed Watch metadata {key}')
+            yield seal, lod
 
 
 @contextmanager
 def attached_watch(project, owner):
     """Validate the complete attachment before the scale build runs from inside the copy."""
-    import workspace_lifecycle as life
     root = _workspace(project,owner)
-    # workspace.lease prohibits standalone writers in their own checkout. This reader
-    # keeps the shared source lock until the scheduled Editor and its last read finish.
-    with ws.lease(root,None,read_only=True) as seal:
-        require(owner == seal['owner'], 'Wrong workspace owner')
-        info = _private(root/'AtlasInspection')
-        payload = _read(root/ws.STAGED)
-        rows = _json(payload)
-        lod = isinstance(rows, dict) and 'Assets/'+LOD_DRIVER in rows
-        changes = _check_staged(root,seal,rows,watch_paths(lod))
-        for name in watch_scripts(lod):
-            key = ASSETS+name+'.meta'
-            require(key in seal['files'] and changes.get(key) == (None,seal['files'][key]),
-                    f'Unsealed Watch metadata {key}')
+    info = _private(root/'AtlasInspection')
+    payload = _read(root/ws.STAGED)
+    with verified_watch(root, payload, owner=owner) as (seal, lod):
+        require(_json(payload).keys() == watch_paths(lod), 'Wrong Watch composition for scale')
         ws.verify(root,seal,staged=_hash(payload))
-        with life.watch_reader(root, seal, _hash(payload)):
-            fd = os.open(root/'AtlasInspection', os.O_DIRECTORY | os.O_NOFOLLOW)
-            try:
-                require(os.path.samestat(info,os.fstat(fd)), 'Changed staging directory')
-                yield fd
-            finally:
-                os.close(fd)
+        fd = os.open(root/'AtlasInspection', os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            require(os.path.samestat(info,os.fstat(fd)), 'Changed staging directory')
+            yield fd
+        finally:
+            os.close(fd)
 
 
 def main(argv=None):

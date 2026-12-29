@@ -16,7 +16,10 @@ import unittest
 from unittest.mock import patch
 from uuid import uuid4
 
-import stage
+if __package__:
+    from . import stage
+else:
+    import stage
 import workspace as ws
 import workspace_lifecycle as life
 
@@ -53,6 +56,8 @@ class Overlay(unittest.TestCase):
         # checkout, Editor, scheduler, system process inspection or private registry.
         sources, templates, policy = stage.watch_inputs(lod,mode)
         keys = {*sources,*templates.values(),*policy,*stage.dependencies(mode)}
+        keys.update(stage.ASSETS+'Client/'+name+'.cs' for name in
+                    ('WatchDiagnostics','WatchReplayDiagnostics','WatchReadbacks','WatchReadbackOrder'))
         keys.update(k+'.meta' for k in tuple(keys) if k.startswith(stage.ASSETS))
         initial = {k:ws.sha(ws.ROOT/k) for k in keys if (ws.ROOT/k).is_file()}
         steps, files, _ = ws.source_plan([*layers,self.prepared/'overlay.json'],(),initial)
@@ -121,6 +126,33 @@ class Overlay(unittest.TestCase):
         for p in self.prepared.rglob('*'):
             if p.is_file():
                 self.assertEqual(p.read_bytes(),(again/p.relative_to(self.prepared)).read_bytes())
+
+    def test_live_sequence_checks_registration_and_imported_metadata(self):
+        import watch_stops
+        self.prepare()
+        player = self.base/'player'
+        player.write_bytes(b'test backend')
+        folder = self.base/'output'
+        folder.mkdir()
+        def bind():
+            return watch_stops.bind(folder,self.base/'request','b'*64,player,self.root,ws.sha(player))
+        marker = self.root/ws.STAGED
+        with patch.object(watch_stops, '_bind_sequence',return_value='validated') as begin:
+            marker.parent.mkdir(mode=0o700)
+            marker.write_bytes((self.prepared/ws.STAGED).read_bytes())
+            self.refuse(bind)
+            begin.assert_not_called()
+            marker.unlink()
+            marker.parent.rmdir()
+            self.attach()
+            self.assertEqual(bind(),'validated')
+            begin.assert_called_once()
+            begin.reset_mock()
+            meta = self.root/'Crossing/Assets/Client/WatchSequence.cs.meta'
+            meta.write_bytes(meta.read_bytes()+b'\n')
+            self.refuse(bind)
+            begin.assert_not_called()
+            self.assertFalse(list(folder.iterdir()))
 
     def test_shader_preimage_and_diagnostic_layers(self):
         # Inspect independent production anchors and their live diagnostic consumers.
@@ -291,6 +323,18 @@ class Overlay(unittest.TestCase):
         (self.root/ws.STAGED).write_bytes((self.prepared/ws.STAGED).read_bytes())
         with patch.object(ws,'ROOT',self.root):
             self.refuse(lambda: self.enterContext(stage.attached_watch(self.root/'Crossing',self.owner)))
+
+    def test_lost_marker_requires_a_fresh_owner_before_writing(self):
+        self.prepare()
+        marker = self.attach()
+        marker.unlink()
+        marker.parent.rmdir()
+        self.refuse(self.attach)
+        record = life._load(life._record(self.registry, self.root))
+        record['watch'] = '0'*64
+        life._save(self.registry, record)
+        self.refuse(self.attach)
+        self.assertFalse(marker.parent.exists())
 
     def test_pin_lifetime_and_replaced_pin(self):
         self.prepare()

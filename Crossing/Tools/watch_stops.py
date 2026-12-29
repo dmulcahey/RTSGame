@@ -437,32 +437,24 @@ def backend_inputs(contents):
 
 
 def bind(folder, request_path, source, player, root, player_hash):
-    # Only sequences require an installed inspection overlay.
-    import numpy
-    import PIL
-    from workspace import unique
+    from Atlas.inspection.stage import verified_watch
     require(player.is_file(), 'Build the disposable diagnostics player')
     require(valid_hash(player_hash), 'Missing diagnostic player identity')
     receipt = root / 'AtlasInspection/staged.json'
-    from Atlas.inspection.stage import LOD_HOOKS, watch_paths
     require(receipt.is_file(), 'Stage the Watch inspection overlay before building diagnostics')
-    overlays = json.loads(read(receipt), object_pairs_hook=unique)
-    lod = any('Assets/'+hook in overlays for hook in LOD_HOOKS)
-    missing = watch_paths(lod) - overlays.keys()
-    require(not missing, f'Incomplete Watch overlay. Missing {sorted(missing)}')
-    for path, digest in overlays.items():
-        candidate = root / 'Crossing' / path
-        require(candidate.resolve().is_relative_to(root / 'Crossing') and sha(read(candidate)) == digest,
-                f'Overlay changed {path}')
+    with verified_watch(root, read(receipt)) as (_, lod):
+        return _bind_sequence(folder, request_path, source, player, root, player_hash, receipt, lod)
+
+
+def _bind_sequence(folder, request_path, source, player, root, player_hash, receipt, lod):
+    import numpy
+    import PIL
+    from workspace import unique
     request = read(request_path)
     spec = json.loads(request, object_pairs_hook=unique)
     size = requested_size(folder)
     require(size == SIZE or not lod, 'Use the reference resolution for the LOD inspection overlay')
     plan = prepare(spec, source, size, lod=lod)
-    (folder/'request.json').write_bytes(request)
-    (folder/'sequence.json').write_bytes(canonical(plan))
-    if 'inspection' in spec:
-        (folder/'inspection.json').write_bytes(canonical(spec['inspection']))
     inputs = [player, receipt, Path(__file__), Path(__file__).with_name('watch.py'),
               Path(__file__).with_name('watch_graphics.py'), Path(__file__).with_name('feature_evidence.py'),
               Path(__file__).with_name('watch_metal.py'), Path(__file__).with_name('watch_defaults.py'),
@@ -483,6 +475,10 @@ def bind(folder, request_path, source, player, root, player_hash):
     identity = dict(player=player_hash, lod=lod, inputs={p.name:sha(read(p)) for p in inputs},
                     numpy=numpy.__version__, pillow=PIL.__version__, request=sha(request),
                     sequence=sha(canonical(plan)), source=source)
+    (folder/'request.json').write_bytes(request)
+    (folder/'sequence.json').write_bytes(canonical(plan))
+    if 'inspection' in spec:
+        (folder/'inspection.json').write_bytes(canonical(spec['inspection']))
     (folder/'identity.json').write_bytes(canonical(identity))
     return plan
 
