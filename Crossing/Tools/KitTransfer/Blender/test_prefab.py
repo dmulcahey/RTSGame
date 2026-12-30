@@ -319,18 +319,10 @@ class PrefabTests(unittest.TestCase):
         ankle, = [n for n in hierarchy(KITS, 'SweepShinFS')['nodes'] if n['name'] == 'Ankle']
         self.assertEqual(ankle['position'], [0., 0., .613])
 
-        # Both racks inherit commissioning scale and touch the bank at the
-        # minimum Y of the native frame. Leave the centre loading lane empty.
-        fleet = re.sub(r'\s+', '', (assets/'Client/RidgeFleetView.cs').read_text())
-        (right, forward), = re.findall(r'Rack\(intsign\)=>newVector3\(sign\*(\d+),Deck,(-?\d+)\)', fleet)
-        bank, = re.findall(r'BankHeight\s*=\s*Water\s*\+\s*(\d+)', (assets/'Core/RidgeCoast.cs').read_text())
-        self.assertIn("Deck=(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f;", fleet)
-        display = re.sub(r'\s+', '', (assets/'Client/RidgeVessels.cs').read_text())
-        self.assertIn('commissioning.localPosition=shell.localPosition;', display)
-        self.assertIn('commissioning.localScale=RidgeKit.Factor(scale.For(faction,kind));', display)
-        self.assertIn('RidgeKit.Place(commissioning,"FreightRack",Rack(sign),works)', display)
-        self.assertIn('rack.localPosition-=Vector3.up*frame.sharedMesh.bounds.min.y;', display)
-        rack = np.array([int(right)*1000, int(forward)*1000, int(bank)])
+        # Authored rack fit in dock-local right, forward and up millimetres.
+        # RidgeFootingCutsTests.DockRacksFollowTheObservedPier checks the
+        # same fit on the meshes actually presented at native and edited scale.
+        rack = np.array([6000, -4000, 750])
         catalogue = policies.read()
         for name, kit, count in (('PatrolFS', 'HeavyFS', 5), ('PatrolCU', 'PatrolCU', 3),
                                  ('DockCU', 'DockCU', 6), ('DockFS', 'DockFS', 6),

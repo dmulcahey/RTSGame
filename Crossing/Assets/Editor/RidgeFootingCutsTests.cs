@@ -99,6 +99,91 @@ namespace Crossing.Editor
 #if UNITY_INCLUDE_TESTS
         [NUnit.Framework.Test]
 #endif
+        public void DockRacksFollowTheObservedPier()
+        {
+            // Use the same native fit witness as test_prefab.test_flight_plates.
+            var source=RidgeKit.RequirePrefab("FreightRack").GetComponent<LODGroup>().GetLODs();
+            float bank=(RidgeCoast.BankHeight-RidgeCoast.Water)*.001f;
+            var works=Resources.Load<Material>("Valley/RidgeWorks");
+            foreach (Side side in new[]{Side.Custodians,Side.FarShore})
+            {
+                var ground=RidgeMap.Reference;
+                var native=ground.Scale.For(side,Hull.Dock);
+                var adapted=ground.Scale.With(new RidgeScaleEdit(native.Key,
+                    native.Width*11/10,native.Depth*12/10,native.Height*13/10));
+                string kit=side==Side.Custodians ? "DockCU" : "DockFS";
+                var owner=new GameObject("Rack face witness");
+                try
+                {
+                    using var motion=new RidgeMotion();
+                    using var fleet=new RidgeFleetView(owner.transform,new RidgeLocalSettings(new[]{"-batchmode"}));
+                    foreach (var chart in new[]{ground,ground.WithScale(adapted)})
+                    {
+                        var size=chart.Scale.For(side,Hull.Dock);
+                        var fit=new Vector3((float)size.Width/size.SourceWidth,(float)size.Height/size.SourceHeight,
+                            (float)size.Depth/size.SourceDepth);
+                        var offset=Vector3.back*(RidgePier.For(chart.Scale).Offset*.001f);
+                        var dock=new Contact { Id=1,Kind=Hull.Dock,Health=1,Maximum=1,
+                            X=RidgeLayout.OriginX,Y=chart.MainY,Heading=737,BuildTicks=1,Sighting=1 };
+                        var report=new DuelView { Seat=0,Map=Arena.Ridge,Layout=chart,Units=new[]{dock} }
+                            .PairedView(side,side==Side.Custodians ? Side.FarShore : Side.Custodians);
+                        LODGroup[] Active(string name)=>Array.FindAll(owner.GetComponentsInChildren<LODGroup>(),
+                            item=>item.name==name);
+                        void Present()
+                        {
+                            motion.Advance(report,null!,0,0,true);
+                            fleet.Present(report,motion);
+                        }
+                        void Inspect()
+                        {
+                            var racks=Active("FreightRack");
+                            Check(racks.Length==2 && Active(kit).Length==0,"Expected two racks on an unfinished dock.");
+                            var deck=motion[dock.Id];
+                            var inverse=Quaternion.Inverse(deck.Rotation);
+                            var sides=new HashSet<int>();
+                            foreach (var rack in racks)
+                            {
+                                int sign=Vector3.Dot(rack.transform.position-deck.Position,deck.Rotation*Vector3.right)<0 ? -1 : 1;
+                                Check(sides.Add(sign),"Both racks obstruct the same flank.");
+                                var levels=rack.GetLODs();
+                                Check(levels.Length==source.Length,"Missing rack LOD.");
+                                for (int level=0;level<levels.Length;level++)
+                                {
+                                    var renderer=levels[level].renderers[0];
+                                    var frame=renderer.GetComponent<MeshFilter>();
+                                    var mesh=source[level].renderers[0].GetComponent<MeshFilter>().sharedMesh;
+                                    Check(frame.sharedMesh==mesh && renderer.sharedMaterial==works,"Wrong freight rack native binding.");
+                                    var foot=new Vector3(0,mesh.bounds.min.y,0);
+                                    var seat=new Vector3(sign*6,bank,-4);
+                                    foreach (var point in new[]{foot,foot+Vector3.right,foot+Vector3.up,foot+Vector3.forward})
+                                    {
+                                        var actual=inverse*(frame.transform.TransformPoint(point)-deck.Position);
+                                        var expected=offset+Vector3.Scale(seat+point-foot,fit);
+                                        Check(Vector3.Distance(actual,expected)<.001f,
+                                            $"{side}/{mesh.name} rack fit expected {expected}, got {actual}.");
+                                    }
+                                }
+                            }
+                        }
+
+                        Present();
+                        Inspect();
+                        fleet.Clear();
+                        Present();
+                        Inspect();
+                        dock.BuildTicks=0;
+                        Present();
+                        Check(Active("FreightRack").Length==0 && Active(kit).Length==1,
+                            "Commissioning racks survived completion or hid the completed dock.");
+                    }
+                }
+                finally { UnityEngine.Object.DestroyImmediate(owner); }
+            }
+        }
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public void LandingFollowsInstalledDock()
         {
             // Use the production bank-cut fixture. Decode the surface record
