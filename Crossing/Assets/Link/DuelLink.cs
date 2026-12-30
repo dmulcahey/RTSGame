@@ -27,6 +27,7 @@ namespace Crossing
         // Reject stale or mixed layouts before reading variable-length fields.
         private const byte RidgeTag = 0xD0 | (byte)Arena.Ridge;
         public const byte Waiting = 1, Playing = 2, Denied = 3, EventFailure = 4, Pulse = 255;
+        public const byte OpeningUnavailable = 8;
 
         public static bool ValidToken(string token)
         {
@@ -1982,6 +1983,11 @@ namespace Crossing
                     if (message == DuelWire.Denied) { status = "Invite rejected"; return; }
                     if (message == DuelTransport.OrderFailure) { status = "Match disconnected. Order delivery failed."; return; }
                     if (message == DuelWire.EventFailure) { status = "Match disconnected. Combat delivery failed."; return; }
+                    if (message == DuelWire.OpeningUnavailable && latest == null && !restored)
+                    {
+                        status = "Could not find a playable opening. Choose another map or setup.";
+                        return;
+                    }
                     if (message == DuelWire.Waiting && latest == null)
                     {
                         deadline.NextFrame();

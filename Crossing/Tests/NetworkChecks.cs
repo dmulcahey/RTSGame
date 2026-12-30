@@ -2099,6 +2099,121 @@ internal static partial class NetworkChecks
         Invalid(invalid,"sent a truncated work directory");
     }
 
+    private static void OpeningAvailability()
+    {
+        const string unavailable = "Could not find a playable opening. Choose another map or setup.";
+        const byte refusal = 8;
+        var rules = RidgeConfig.Standard;
+        var authored = RidgeMap.Generate(0, false, rules.CoverCount).WithCapacity(RidgeCapacity.PairedSeats);
+        Require(DuelHost.TryPublicOpening(authored.Blueprint(), rules, out var survey) &&
+            survey.SameSurvey(authored), "The authored no-opening control failed public admission");
+        var deposits = Enumerable.Range(0, survey.SiteTotal).Select(id =>
+        {
+            var point = survey.Site(id);
+            return (Id: id, point.X, point.Y);
+        }).ToArray();
+        // The host accepts complete authored deposits through its recovery
+        // authority. Keeping these placements fixed isolates opening rules.
+        var authority = survey.WithDeposits(deposits, true, new ushort[deposits.Length]);
+        Require(rules.TrySet(RidgeConfig.IndexOf("worksEnabled"), 0, out var noWorks) && rules.WorksEnabled &&
+            DuelHost.TryPublicOpening(authored.Blueprint(), noWorks, out _), "The supported rules failed public admission");
+
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start(2);
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        string token = Guid.NewGuid().ToString("N");
+        byte[] invitation = Encoding.ASCII.GetBytes(token);
+        DuelLink Join(string key, Side side) => new("127.0.0.1", port, key, side, false, preparedSurvey:survey);
+        (TcpClient Socket, DuelHost.Peer Peer) Admit(bool accepted)
+        {
+            Wait(listener.Pending, "opening connection did not reach the host");
+            var socket = listener.AcceptTcpClient();
+            var peer = new DuelHost.Peer(socket);
+            try
+            {
+                bool? result = null;
+                Wait(() => (result = peer.CheckInvite(invitation)).HasValue,
+                    "opening authentication did not finish");
+                Require(result == accepted && peer.AwaitingOpening == accepted, "incorrect invite decision");
+                return (socket, peer);
+            }
+            catch
+            {
+                peer.Dispose();
+                throw;
+            }
+        }
+
+        string wrongToken = token[..^1] + (token[^1] == '0' ? '1' : '0');
+        using (var wrong = Join(wrongToken, Side.FarShore))
+        using (var denied = Admit(false).Peer)
+        {
+            Wait(() => wrong.Closed, "wrong invitation stayed connected");
+            Require(wrong.Status == "Invite rejected" && wrong.Latest == null,
+                "wrong invitation obtained an opening response or a report");
+        }
+
+        // This is the actual post-lobby authority with a fixed draw, reached
+        // only after both protocol hellos have been accepted.
+        using (var rejected = Join(token, Side.FarShore))
+        using (var first = Admit(true).Peer)
+        using (var raw = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = DuelLink.FrameTimeoutMs })
+        {
+            raw.Connect(IPAddress.Loopback, port);
+            using var hello = new BinaryWriter(raw.GetStream(), Encoding.ASCII, leaveOpen:true);
+            hello.Write(DuelWire.Version);
+            hello.Write(invitation);
+            hello.Write((byte)Side.Custodians);
+            DuelTransport.WriteCapabilities(hello);
+            hello.Flush();
+            using var second = Admit(true).Peer;
+            Require(first.Send(null), "authenticated lobby could not send its waiting pulse");
+            Wait(() => rejected.Status == "Waiting for opponent", "the waiting pulse was lost");
+            Require(DuelHost.FreshOpening(authority, rules, false, new[] { first, second }, 0) == null,
+                "the unserved occupied opening was admitted");
+            second.Dispose();
+            Require(raw.GetStream().ReadByte() == refusal && raw.GetStream().ReadByte() == -1,
+                "opening refusal did not end after its one-byte response");
+            Wait(() => rejected.Closed, "unavailable opening did not close the authenticated link");
+            Require(rejected.Status == unavailable && rejected.Latest == null,
+                "unavailable opening was hidden by another terminal status or published a report");
+        }
+
+        using var owner = Join(token, Side.FarShore);
+        var acceptedOwner = Admit(true);
+        using var ownerPeer = acceptedOwner.Peer;
+        using var guest = Join(token, Side.Custodians);
+        using var guestPeer = Admit(true).Peer;
+        var game = DuelHost.FreshOpening(authority, noWorks, false, new[] { ownerPeer, guestPeer }, 0)
+            ?? throw new InvalidOperationException("the supported occupied control was refused");
+        using var seats = new DuelHost.MatchPeers(game);
+        Require(seats.Bind(0, ownerPeer) && seats.Bind(1, guestPeer) &&
+            seats.Publish(new HostCadence(Stopwatch.Frequency, TextWriter.Null), Stopwatch.StartNew(), true),
+            "the supported host could not publish both seats");
+        WaitForOpenings("supported opening", owner, guest);
+        foreach (var (link, seat) in new[] { (owner, 0), (guest, 1) })
+        {
+            var view = link.Latest!;
+            Require(view.Seat == seat && view.Tick == 0 && view.Layout.SameSurvey(survey) &&
+                view.Config.Equals(noWorks) && view.Units.Single(u => u.Kind == Hull.Base).Seat == seat &&
+                view.HomeFor(1 - seat) == -1, "supported opening lost its own HQ or disclosed a rival start");
+        }
+
+        // A terminal sent after the first report is an invalid frame. It
+        // cannot publish another view or masquerade as an opening result.
+        var opening = owner.Latest;
+        bool refusedAfterBind = false;
+        try { ownerPeer.RefuseOpening(); }
+        catch (InvalidOperationException) { refusedAfterBind = true; }
+        Require(refusedAfterBind && ownerPeer.Disconnect.Length == 0 && !owner.Closed,
+            "a bound host peer accepted an opening refusal");
+        acceptedOwner.Socket.GetStream().WriteByte(refusal);
+        Wait(() => owner.Closed, "late opening terminal left the link running");
+        Require(owner.Status == "Match disconnected. Invalid data or missing combat events." &&
+            ReferenceEquals(owner.Latest, opening), "late refusal replaced the live opening or its status");
+        Console.WriteLine("PASS public admission, authenticated unavailable opening, invalid invite, private supported opening and late terminal refusal");
+    }
+
     private static void RidgeAdmission(string exe)
     {
         Require((byte)Arena.Ridge == 2 && DuelSession.RidgeArgument == "2", "Ridge map id changed");
@@ -2261,6 +2376,7 @@ internal static partial class NetworkChecks
             foreach (bool server in new[] { true, false })
                 VolleyConnection(Duel.RidgeVolleyFixture(), (game, link, stream) => EventOverflow(game, link, stream, server));
         });
+        yield return new(nameof(OpeningAvailability), OpeningAvailability);
         yield return new(nameof(RidgeAdmission), () => RidgeAdmission(exe));
         yield return new(nameof(PresetLimits), () => PresetLimits(exe));
         yield return new(nameof(Frontier), () => Frontier(exe));

@@ -29,7 +29,7 @@ namespace Crossing
             RidgeMap? board=null;
             if(args.Length>=7)
             {
-                if(!RidgeMap.TryBlueprint(args[6],out var specified) || !specified.Playable(config)) return 2;
+                if (!TryPublicOpening(args[6], config, out var specified)) return 2;
                 board=specified;
             }
             int? guardSpeed=null;
@@ -66,7 +66,6 @@ namespace Crossing
                 if (!Lobby(listener, Encoding.ASCII.GetBytes(args[3]), bot ? 1 : RidgeCapacity.PairedSeats, players)) return 3;
                 listener.Stop();
                 Side first = players[0].Side;
-                Side other = bot ? RidgeSeats.OtherFaction(first) : players[1].Side;
                 if (bot && owner != null && first != owner.West) return 3;
                 Duel game;
                 if (owner?.Restored != null)
@@ -80,8 +79,9 @@ namespace Crossing
                     var survey = board!;
                     if(survey.PairedDrawCount<=0) return 2;
                     int starts=RandomNumberGenerator.GetInt32(survey.PairedDrawCount);
-                    game = new Duel(Arena.Ridge, first, other, config, bot, survey, starts,
-                        guardProjectileSpeed:guardSpeed);
+                    if (FreshOpening(survey, config, bot, players, starts, guardSpeed) is not Duel opened)
+                        return 3;
+                    game = opened;
                 }
                 // Only the public paired lobby assigns seats by invitation order.
                 using var peers = new MatchPeers(game);
@@ -95,6 +95,34 @@ namespace Crossing
             }
             catch (Exception e) when (DuelWire.NetworkError(e)) { return 3; }
             finally { foreach (Peer p in players) p.Dispose(); }
+        }
+
+        internal static bool TryPublicOpening(string blueprint, RidgeConfig rules, out RidgeMap survey) =>
+            RidgeMap.TryBlueprint(blueprint, out survey) && survey.Playable(rules);
+
+        // Public survey admission happens before READY. The private authority
+        // resolves the actual opening only after the lobby authenticates its seats.
+        internal static Duel? FreshOpening(RidgeMap survey, RidgeConfig rules, bool solo,
+            IReadOnlyList<Peer> players, int draw, int? guardSpeed = null)
+        {
+            if (players.Count != (solo ? 1 : RidgeCapacity.PairedSeats))
+                throw new ArgumentException("Wrong number of authenticated participants.", nameof(players));
+            foreach (var player in players)
+                if (!player.AwaitingOpening)
+                    throw new InvalidOperationException("Opening requires an authenticated lobby participant.");
+
+            Side first = players[0].Side;
+            Side other = solo ? RidgeSeats.OtherFaction(first) : players[1].Side;
+            try
+            {
+                return new Duel(Arena.Ridge, first, other, rules, solo, survey, draw,
+                    guardProjectileSpeed:guardSpeed);
+            }
+            catch (ArgumentException error) when (RidgeMap.IsUnavailable(error))
+            {
+                foreach (var player in players) player.RefuseOpening();
+                return null;
+            }
         }
 
         // Do not let a half-written invitation block either seat. Only authenticated
@@ -351,6 +379,17 @@ namespace Crossing
             internal long LastCommand { get; private set; }
             internal long LastDecision { get; private set; }
             internal string Disconnect { get; private set; } = "";
+
+            internal bool AwaitingOpening =>
+                AdmittedAt != 0 && match == null && release == null && Disconnect.Length == 0;
+
+            internal void RefuseOpening()
+            {
+                if (!AwaitingOpening)
+                    throw new InvalidOperationException("Opening refusal requires an authenticated lobby participant.");
+                views.Fail(DuelWire.OpeningUnavailable);
+                Stop("opening unavailable");
+            }
 
             internal bool Bind(Duel game, int seat)
             {
@@ -643,7 +682,12 @@ namespace Crossing
                 {
                     if (failed == 0)
                     {
-                        Failure = error == DuelWire.EventFailure ? "combat delivery" : "order delivery";
+                        Failure = error switch
+                        {
+                            DuelWire.OpeningUnavailable => "opening unavailable",
+                            DuelWire.EventFailure => "combat delivery",
+                            _ => "order delivery"
+                        };
                         failed = error;
                         views.Writer.TryComplete();
                     }
