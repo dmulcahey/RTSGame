@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import argparse
 import collections
-from contextlib import contextmanager, ExitStack
+from contextlib import contextmanager, ExitStack, nullcontext
 import ctypes
 import fcntl
 import hashlib
@@ -388,13 +388,22 @@ def inspect(app, tools, *, bindings=None):
     return files, signature(app, tools), approval
 
 
-def signed(root, peer):
-    """Compare final signed scratch against the copied stage, including the current native inputs."""
+@contextmanager
+def _signed_stage(root, peer):
+    """Keep Stage stable through the comparison and any fixture snapshot."""
     root, peer = private(root), private(peer)
     import workspace
-    with workspace.package_inputs(root) as rights:
+    with workspace.package_inputs(root) as rights, stage_guard.hold(
+            root / "Crossing", inherited=stage_guard.inherited_descriptor(), shared=True) as stage:
         result = _compare_signed_payload(root, peer)
         require(result["productReview"] == rights, "Product approval changed while signing")
+        yield result
+        stage.check()
+
+
+def signed(root, peer):
+    """Compare final signed scratch against the copied stage, including the current native inputs."""
+    with _signed_stage(root, peer) as result:
         return result
 
 
@@ -409,7 +418,7 @@ def _compare_signed_payload(root, peer):
 
 
 def _inspect_signed_copies(project, stage, source, tools):
-    require(stage.resolve() != source.resolve(), "Need an independent signed copy")
+    require(not stage.samefile(source), "Need an independent signed copy")
     expected = inventory(source)
     actual, code, approval = inspect(stage, tools, bindings=player_native.Bindings(project))
     match(actual, expected, "Signed stage")
@@ -470,12 +479,25 @@ def validate_stage_receipt(receipt: object) -> StageReceipt:
     return cast(StageReceipt, receipt)
 
 
+def _is_project_stage(app: Path, project: Path) -> bool:
+    if tuple(part.casefold() for part in app.parts[-3:]) != ("builds", "stage", APP.casefold()):
+        return False
+    # The project identity survives a Stage exchange or a temporarily absent app.
+    return app.parents[2].samefile(project)
+
+
 def compare_local_app(app: Path, log: Path) -> StageReceipt:
     """Verify the supplied app against a retained Stage receipt without modifying it."""
     expected = read_stage_receipt(log)
-    actual = package_receipt(*inspect(app, toolchain.resolve("sign")["paths"]))
-    match(actual, expected, "Local app")
-    return actual
+    project = ROOT / "Crossing"
+    custody = (stage_guard.hold(project, inherited=stage_guard.inherited_descriptor(), shared=True)
+               if _is_project_stage(app, project) else nullcontext())
+    with custody as stage:
+        actual = package_receipt(*inspect(app, toolchain.resolve("sign")["paths"]))
+        match(actual, expected, "Local app")
+        if stage is not None:
+            stage.check()
+        return actual
 
 
 def owned_bytes(folder, name):
@@ -625,10 +647,11 @@ def exercise(root, helper, checks, *, purpose):
     root = private(root)
     project = root / "Crossing"
     app = project / "Builds/Stage" / APP
-    host = input_path(app / "Contents", HOST)
     isolation = scenario.isolation
     require(not isolation._inherited(), "Packaged helper tests require independent reservations")
-    with isolation.producer("signed-helper", root), workspace.lease(root, None, read_only=True) as seal:
+    with isolation.producer("signed-helper", root), workspace.lease(root, None, read_only=True) as seal, \
+            stage_guard.hold(project, inherited=stage_guard.inherited_descriptor(), shared=True) as stage:
+        host = input_path(app / "Contents", HOST)
         source = sha(root / workspace.SEAL)
         require(not seal["changes"], "Expected unmodified release inputs")
         require_stage_library(project)
@@ -678,6 +701,7 @@ def exercise(root, helper, checks, *, purpose):
             workspace.verify_stage_import(root, seal, source)
             require(export is not None and export == rule_export_hashes(read_rule_export(evidence / "export")),
                     "Changed or missing helper rule export")
+        stage.check()
         return dict(schema=1, purpose=purpose, revision=commit_id(seal["revision"]), source=source,
                     helper=helper, checks=checks, cdhash=code, signed=signed_stage,
                     evidence=str(evidence), passed=list(suites), export=export)

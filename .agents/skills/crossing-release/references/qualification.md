@@ -40,20 +40,18 @@ Verify the [project inventory and current decision](../../../../Crossing/Tools/K
 
 ### Compare the signed release package
 
-Compare the frozen signed package with a separately prepared signed fixture. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, the ARM64 game library, IL2CPP metadata, directory entries, modes and digests. The signed and helper checks discover `CrossingWindow` imports from the candidate’s `Crossing/Assets` sources. Keep those sources with the build. Each import from that module needs an exact plug-in export. Ordinary `CrossingWindow` imports must also appear in both the game library and metadata. The [shared binding check](../../../../Crossing/Tools/player_native.py) keeps GPU clock and Watch inspection hooks out of ordinary player code and metadata. The comparison independently signs copies of the built host and Mac plug-in and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
+Compare the frozen signed package with a separately prepared signed fixture. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, the ARM64 game library, IL2CPP metadata, directory entries, modes and digests. The signed and helper checks discover `CrossingWindow` imports from the candidate’s `Crossing/Assets` sources. Keep those sources with the build. Each import from that module needs an exact plug-in export. Ordinary `CrossingWindow` imports must also appear in both the game library and metadata. The [shared binding check](../../../../Crossing/Tools/player_native.py) keeps GPU clock and Watch inspection hooks out of ordinary player code and metadata. The `signed` comparison and its `--signed` fixture controls invoke ad hoc signing on disposable copies of the built host and Mac plug-in. Confirm current authority for that signing before running either command. Preserve the comparison JSON, including its packaged helper digest, with the build receipt.
 
 ```sh
 "$py" "$rel/release.py" signed "$copy" "$peer"
 "$py" -O "$rel/test_release.py" --signed "$copy" "$peer"
 ```
 
-On failure, retain both digest reports and use the read-only signature commands on the isolated build. Retire the copies after review and evidence retention.
+The `signed` and `helper` commands hold custody of the named Stage in `copy` while they read it. The custody coordinates with Stage builders and signers for that command and ends when the command returns. Establish the separately supplied peer's identity and custody independently.
 
-```sh
-app="$copy/Crossing/Builds/Stage/The Crossing.app"
-codesign --verify --deep --strict "$app"
-codesign -dv --verbose=4 "$app"
-```
+Preserve the first failed command, its output and any available receipts and digests. If Stage is busy, retry the guarded command only after its owner records clean completion for the intended project, source seal and signed payload. Hold when custody is unknown or a Stage exchange is unfinished. Preserve both payloads and the exchange journal for authorized recovery.
+
+Limit raw `codesign` diagnostics to a fixed candidate or replica acquired under verified custody. Independently check its identity and captured payload digest against the evidence under investigation, and preserve those bytes through diagnosis. If no such copy is available, keep signature diagnosis open.
 
 ### Verify the packaged helper and guide
 
@@ -89,14 +87,14 @@ Run the guide reader, then run its browser controls with Python optimizations en
 
 ## Compare a local app with the build receipt
 
-From the verified copy root set `proof` to the [Stage evidence](../SKILL.md#build-stage) directory for this payload. Set `app="$PWD/Crossing/Builds/Stage/The Crossing.app"` before replacement. After an authorized installation repeat with `app` set to the confirmed physical path of the installed app. This reads the app and helper without launching either.
+From the verified copy root set `proof` to the [Stage evidence](../SKILL.md#build-stage) directory for this payload. Set `app="$(pwd -P)/Crossing/Builds/Stage/The Crossing.app"` before replacement. After an authorized installation repeat with `app` set to the confirmed physical path of the installed app. This reads the app and helper without launching either. The command holds shared custody of the named Stage in the verifier’s own project, including equivalent path spellings. For a positively identified independent or installed copy, supply its confirmed physical path and establish custody separately.
 
 ```sh
 Crossing/Tools/python.sh -B .agents/skills/crossing-release/scripts/release.py \
   compare-local-app "${app:?}" "${proof:?}/sign.log"
 ```
 
-Require matching local signatures, helper, entries, file modes and digests. A missing receipt, unexpected owner, link or mismatch stops promotion. Keep the failure and identify both payloads before any recovery.
+Require matching local signatures, helper, entries, file modes and digests. A missing receipt, unexpected owner, link or mismatch stops promotion. Keep the failure and identify both payloads before any recovery. Recheck candidate identity and custody for [authorized replacement](#authorized-development-replacement) after the comparison returns.
 
 ## Authorized development replacement
 

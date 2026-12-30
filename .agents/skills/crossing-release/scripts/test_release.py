@@ -83,6 +83,47 @@ class LocalAppComparison(unittest.TestCase):
         self.assertEqual(rel.inventory(self.app), before)
         self.assertEqual(self.log.read_text(), self.valid_log)
 
+    def test_same_project_stage_requires_custody(self):
+        project = self.app.parent / "Crossing"
+        stage_app = project / "Builds/Stage" / rel.APP
+        stage_app.parent.mkdir(parents=True)
+        shutil.copytree(self.app, stage_app)
+        independent = self.app.parent / "replica/Crossing/Builds/Stage" / rel.APP
+        independent.parent.mkdir(parents=True)
+        shutil.copytree(self.app, independent)
+        with patch.object(rel, "ROOT", self.app.parent), patch.dict(os.environ):
+            os.environ.pop(rel.stage_guard.INHERITED, None)
+            with rel.stage_guard.hold(project):
+                with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                    rel.compare_local_app(stage_app, self.log)
+                self.inspect.assert_not_called()
+                self.assertEqual(rel.compare_local_app(independent, self.log), self.expected)
+                self.assertFalse((independent.parents[1] / "Tools").exists())
+            self.assertEqual(rel.compare_local_app(stage_app, self.log), self.expected)
+
+    def test_case_alias_stays_guarded_when_stage_moves(self):
+        project = self.app.parent / "Crossing"
+        stage_app = project / "Builds/Stage" / rel.APP
+        stage_app.parent.mkdir(parents=True)
+        shutil.copytree(self.app, stage_app)
+        alias = project.parent / "crossing/builds/stage/the crossing.app"
+        if not alias.exists() or not alias.samefile(stage_app):
+            self.skipTest("Case aliases require a case-insensitive fixture volume")
+        with patch.object(rel, "ROOT", self.app.parent), patch.dict(os.environ):
+            os.environ.pop(rel.stage_guard.INHERITED, None)
+            with rel.stage_guard.hold(project):
+                with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                    rel.compare_local_app(alias, self.log)
+                moved = stage_app.parent.rename(stage_app.parent.with_name("previous-stage"))
+                try:
+                    self.assertFalse(alias.exists())
+                    with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                        rel.compare_local_app(alias, self.log)
+                finally:
+                    moved.rename(stage_app.parent)
+                self.inspect.assert_not_called()
+            self.assertEqual(rel.compare_local_app(alias, self.log), self.expected)
+
     def test_reject_missing_or_ambiguous_receipt_before_inspection(self):
         self.log.unlink()
         with self.assertRaises(FileNotFoundError):
@@ -181,6 +222,7 @@ class HelperPurpose(unittest.TestCase):
         source = Example(grants)
         source.bind(self.enterContext(ExitStack()), workspace.source_rights)
         self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(parent / "registry")))
+        os.environ.pop(rel.stage_guard.INHERITED, None)
         self.root = parent / "sealed"
         def export(folder, _revision):
             csproj = folder / "Crossing/Tests/Checks.csproj"
@@ -229,6 +271,10 @@ class HelperPurpose(unittest.TestCase):
         for host, dll in (("wrong", self.checks), (self.host, "wrong")):
             with self.assertRaisesRegex(ValueError, "Wrong"):
                 rel.exercise(self.root, host, dll, purpose="official")
+        with rel.stage_guard.hold(self.root / "Crossing"), patch.object(rel, "input_path") as read:
+            with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                rel.exercise(*args, purpose="official")
+            read.assert_not_called()
         sealed = self.seal.read_bytes()
         self.seal.write_bytes(sealed + b"\n")
         with self.assertRaisesRegex(ValueError, "Changed workspace ownership"):
@@ -261,7 +307,23 @@ class HelperPurpose(unittest.TestCase):
             stdout.write(b"PASS control\n")
             return rel.subprocess.CompletedProcess(argv, 0)
         self.command.side_effect = run
-        result = rel.exercise(self.root, self.host, self.checks, purpose="official")
+        project = self.root / "Crossing"
+        stage_host = project / "Builds/Stage" / rel.APP / "Contents" / rel.HOST
+        stage_reads = []
+        sha = rel.sha
+
+        def read(path):
+            if path == stage_host:
+                with self.assertRaisesRegex(ValueError, "Another Stage operation"), rel.stage_guard.hold(project):
+                    self.fail("Stage writer admitted during helper verification")
+                stage_reads.append(path)
+            return sha(path)
+
+        with patch.object(rel, "sha", side_effect=read):
+            result = rel.exercise(self.root, self.host, self.checks, purpose="official")
+        self.assertEqual(stage_reads, [stage_host, stage_host])
+        with rel.stage_guard.hold(project):
+            self.assertEqual(sha(stage_host), self.host)
         self.assertEqual(set(result["passed"]), {"ROLE_HOST", "RECORDED_PAIR", "SAVE_HOST", "RIDGE_FOCUS"})
         self.assertEqual(set(result["passed"]), set(launched))
         self.assertEqual(result["source"], rel.sha(self.seal))
@@ -340,6 +402,49 @@ class ProductInputs(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "private source"):
                 rel.signed(self.root, self.peer)
             binary.assert_not_called()
+
+    def test_signed_comparison_requires_stage_custody(self):
+        receipt = {"productReview": rel.source_rights.inventory_id()}
+
+        def compare(*_args):
+            with self.assertRaisesRegex(ValueError, "Another Stage operation"), rel.stage_guard.hold(self.project):
+                self.fail("Stage writer admitted during signed comparison")
+            return receipt
+
+        with patch.object(rel, "_compare_signed_payload", side_effect=compare) as binary, patch.dict(os.environ):
+            os.environ.pop(rel.stage_guard.INHERITED, None)
+            self.assertEqual(rel.signed(self.root, self.peer), receipt)
+            binary.reset_mock()
+            with rel.stage_guard.hold(self.project) as writer:
+                with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                    rel.signed(self.root, self.peer)
+                binary.assert_not_called()
+                with patch.dict(os.environ, **{rel.stage_guard.INHERITED: str(writer.descriptor)}):
+                    self.assertEqual(rel.signed(self.root, self.peer), receipt)
+                with self.assertRaisesRegex(ValueError, "Another Stage operation"), rel.stage_guard.hold(self.project):
+                    self.fail("Signed comparison released the inherited owner's lock")
+            with tempfile.TemporaryFile(dir=self.base) as wrong, patch.dict(
+                    os.environ, **{rel.stage_guard.INHERITED: str(wrong.fileno())}):
+                with self.assertRaisesRegex(ValueError, "Wrong Stage lock identity"):
+                    rel.signed(self.root, self.peer)
+            recovery = self.project / "Builds/Stage/.stage-sign-test/exchange.json"
+            recovery.parent.mkdir()
+            recovery.write_text("{}")
+            with self.assertRaisesRegex(ValueError, "Unfinished Stage exchange"):
+                rel.signed(self.root, self.peer)
+            self.assertEqual(binary.call_count, 1)
+
+    def test_signed_comparison_rejects_stage_as_its_own_peer(self):
+        stage = self.project / "Builds/Stage" / rel.APP
+        alias = stage.parent.with_name("stage") / rel.APP
+        if not alias.exists() or not alias.samefile(stage):
+            self.skipTest("Case aliases require a case-insensitive fixture volume")
+        stage.parent.chmod(0o700)
+        with patch.object(rel.toolchain, "resolve", return_value={"paths": {}}), patch.object(
+                rel, "inventory", side_effect=AssertionError("inspected the Stage alias")) as inspect:
+            with self.assertRaisesRegex(ValueError, "independent signed copy"):
+                rel.signed(self.root, alias.parent)
+            inspect.assert_not_called()
 
     def test_presign_inventory(self):
         self.assets.write_bytes(self.source.permitted + self.source.image.read_bytes())
@@ -933,29 +1038,33 @@ class GuideProvenance(unittest.TestCase):
 
 def signed_tests(root, peer):
     """Corrupt only throwaway replicas of a signed build. Never touch the approved inputs."""
-    report = rel.signed(root, peer)
-    print("PASS signed build", json.dumps(report, sort_keys=True), flush=True)
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        copy = Path(tmp)
-        project = copy / "Crossing"
-        app = Path("Builds/Stage") / rel.APP
-        shutil.copytree(root / "Crossing" / app, project / app)
-        host = Path("Builds/Host/CrossingServer")
-        plugin = Path("Assets/Plugins/CrossingWindow.bundle")
-        for key in (host, plugin):
-            (project / key).parent.mkdir(parents=True)
-            shutil.copy2(root / "Crossing" / key, project / key)
-        # Native comparison rediscovers bindings. A replica has no source seal and cannot issue signed evidence.
-        for src in (root / "Crossing/Assets").rglob("*.cs"):
-            dest = project / src.relative_to(root / "Crossing")
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(src, dest)
+    from contextlib import ExitStack
+
+    with ExitStack() as scratch:
+        with rel._signed_stage(root, peer) as report:
+            copy = Path(scratch.enter_context(tempfile.TemporaryDirectory(dir=root.parent)))
+            project = copy / "Crossing"
+            app = Path("Builds/Stage") / rel.APP
+            shutil.copytree(root / "Crossing" / app, project / app)
+            host = Path("Builds/Host/CrossingServer")
+            plugin = Path("Assets/Plugins/CrossingWindow.bundle")
+            for key in (host, plugin):
+                (project / key).parent.mkdir(parents=True)
+                shutil.copy2(root / "Crossing" / key, project / key)
+            # Native comparison rediscovers bindings. A replica has no source seal and cannot issue signed evidence.
+            for src in (root / "Crossing/Assets").rglob("*.cs"):
+                dest = project / src.relative_to(root / "Crossing")
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src, dest)
+        print("PASS signed build", json.dumps(report, sort_keys=True), flush=True)
+        original = copy / "original-file"
         # Independent valid Mach-O bytes with the wrong identity.
         wrong = project / app / "Contents" / rel.PLAYER
         for key, cause in ((host, "Stale signed native input"), (plugin, "Stale signed native input"),
                            (app / "Contents" / rel.HOST, "failed"),
                            (app / "Contents/Resources/Data/boot.config", "Wrong release settings")):
             target = project / key
+            shutil.copy2(target, original)
             if target.name == "boot.config":
                 target.write_text("gfx-threading-mode=0")
             else:
@@ -968,7 +1077,7 @@ def signed_tests(root, peer):
                 print("PASS rejected", key, cause, flush=True)
             else:
                 raise ValueError(f"Missed changed input {key}")
-            shutil.copy2(root / "Crossing" / key, target)
+            shutil.copy2(original, target)
         try:
             rel.signed(copy, peer)
         except (FileNotFoundError, ValueError):
