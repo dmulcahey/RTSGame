@@ -1325,22 +1325,21 @@ namespace Crossing
                 throw new InvalidOperationException("Reinforcement inherited a distant clearance");
             units.Remove(rider);
             var room=new Quarters(RidgeAdd(1,Hull.Ferry,(x,y+2*gap)));
-            room.Guests.Add(new Guest(rider));
+            var passenger=new Guest(rider);
+            room.Guests.Add(passenger);
             quarters.Add(room);
             Build(); Build();
             if(!Alone()) throw new InvalidOperationException("Stowed rider blocked a march");
-            rider.WorkTicks=1;
+            passenger.RampMm=1;
             Build();
             if(!grid.Alone(0) || ConflictRows(a,x+2*step,y,true,default,grid,0)!=rider ||
                 ConflictRows(a,x+2*step,y,true,default,null)!=rider ||
                 grid.TrafficWork.DirectQueries!=1 || grid.TrafficWork.Fallback!=0)
                 throw new InvalidOperationException("Cached route ignored active ferry ramp");
-            rider.WorkTicks=0;
+            passenger.RampMm=0;
             Build();
             if(grid.Passengers!=0 || !Alone()) throw new InvalidOperationException("Reboarded rider kept a stale ramp");
-            int river=RidgeLayout.OriginX;
-            if(!CurrentPassages.FreePlacement || CurrentPassages.OpenTravel(kind,river-1,y,river+1,y))
-                throw new InvalidOperationException("March bypassed river clearance");
+            CheckWetTravelBounds(kind);
             var priorMap=physicalSpans;
             physicalSpans=CurrentPassages.WithSites(new[]{new RidgeSite(b.Id,1,Hull.Tower,a.MapX,y,scale:Scale)});
             Build();
@@ -1356,6 +1355,26 @@ namespace Crossing
             CheckSweepMasks(y,step);
             CheckHeldTravel(x,y,step);
             CheckBufferedTravel(x,y,step);
+        }
+
+        private void CheckWetTravelBounds(Hull kind)
+        {
+            var map=CurrentPassages;
+            if(!map.FreePlacement)
+                throw new InvalidOperationException("Expected an occupied free-placement survey");
+            // The dry lane can share its latitude with dry ground at OriginX.
+            // Select unsupported water from the survey before consulting travel.
+            foreach(var wall in map.TidalWalls)
+            {
+                int x=wall.L+(wall.R-wall.L)/2, y=wall.T+(wall.B-wall.T)/2;
+                if(!map.Contains(x-1,y) || !map.Contains(x+1,y) ||
+                    !map.TributaryWet(x,y) || map.TidalSupport(x,y,out _)) continue;
+                if(map.OpenTravel(kind,x-1,y,x+1,y) ||
+                    map.TurnClear(kind,x-1,y,x+1,y))
+                    throw new InvalidOperationException($"March bypassed unsupported survey water at {x},{y}");
+                return;
+            }
+            throw new InvalidOperationException("Missing unsupported survey water for march clearance control");
         }
 
         // Only the opposing-files control repeats each claimed proof
@@ -2600,15 +2619,15 @@ namespace Crossing
             CancelBoarding(peer);
             if(FerryCrossing(probe)) throw new InvalidOperationException("Canceled passenger retained priority");
 
-            Unit Rider(Unit host)
+            Guest Rider(Unit host)
             {
                 var crew=RidgeAdd(host.Seat,Hull.Worker,(x,y));
                 units.Remove(crew);
                 var room=new Quarters(host);
-                room.Guests.Add(new Guest(crew));
+                var rider=new Guest(crew){RampMm=1};
+                room.Guests.Add(rider);
                 quarters.Add(room);
-                crew.WorkTicks=1;
-                return crew;
+                return rider;
             }
             var first=Rider(other);
             var second=Rider(ship);
@@ -2635,12 +2654,12 @@ namespace Crossing
             Fill(Math.Min(summary,Limit.Contacts-2));
             Expect(peer);
             peer.Y=y+3*gap;
-            Expect(first);
-            first.WorkTicks=0;
-            Expect(second);
-            first.WorkTicks=1;
+            Expect(first.Crew);
+            first.RampMm=0;
+            Expect(second.Crew);
+            first.RampMm=1;
             Fill(Limit.Contacts-2);
-            Expect(first);
+            Expect(first.Crew);
             candidates=grid;
             EnterPhase(RidgePhase.Idle);
             if(grid.Passengers!=0) throw new InvalidOperationException("Travel retained passengers without a rebuild");

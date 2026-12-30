@@ -17,6 +17,11 @@ namespace Crossing
         {
             var source=new Unit(1,0,Hull.Scout,0,0,Side.FarShore);
             var target=new Unit(1,0,Hull.Scout,0,0,Side.FarShore);
+            // Signed survey centres use nearest millimetre, ties to even.
+            source.X=-1000.5; source.Y=1001.5;
+            if(source.MapX!=-1000 || source.MapY!=1002 || source.X!=-1000.5 || source.Y!=1001.5)
+                throw new InvalidOperationException("Changed a continuous position or its rounded query.");
+            source.X=source.Y=0;
             Directive Leg(int index) => new Directive(Maneuver.March,source.Id,RidgeLayout.OriginX,0,
                 index,OrderFlags.Append|OrderFlags.Cautious);
             byte[] Expected(Directive[]? legs)
@@ -683,7 +688,9 @@ namespace Crossing
             // State 10 stores surveyed crossing words, an endpoint, pads and
             // the assigned draw. The district index and haul estimates rebuild
             // from the survey and deployment. Keep them in the drift review.
-            const string expected = "C13DC7AE9A40B431DE33923DACA55D320177863B4BF7E1D3D8009B2A8E5FA03E";
+            // Guest.RampMm owns the existing Int32 at the work-progress
+            // position for ferry guests. ProfileGangway checks both roles.
+            const string expected = "E6ACADC107E2EDDDF58F1D65FCB31A0BF09E9BAAAB3C54CF99E836CE49E967C6";
             if (actual != expected)
                 throw new InvalidOperationException($"Match schema {actual} has {schema.Count} entries. Review new fields, compatibility and state coverage.");
             return schema.Count;

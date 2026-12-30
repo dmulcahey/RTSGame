@@ -98,12 +98,11 @@ namespace Crossing
 
     public sealed partial class Duel
     {
-        // WorkTicks is the path distance from the crew's berth, not an
-        // elapsed display clock. The same stored Crew record owns cargo,
-        // orders, damage and position during a seek, pause or reversal.
+        // The ferry guest owns distance from its berth until release.
+        // Its crew retains cargo, orders, damage and world position.
         private static Guest? CrossingGuest(Quarters room)
         {
-            foreach(var g in room.Guests) if(g.Crew.WorkTicks>0) return g;
+            foreach(var g in room.Guests) if(g.RampMm>0) return g;
             return null;
         }
 
@@ -179,9 +178,10 @@ namespace Crossing
             return -1;
         }
 
-        private void PositionRider(Unit ship,Unit crew)
+        private void PositionRider(Unit ship,Guest rider)
         {
-            var point=RidgeGangway.Point(sides[ship.Seat],crew.Slot,crew.WorkTicks,Scale);
+            var crew=rider.Crew;
+            var point=RidgeGangway.Point(sides[ship.Seat],crew.Slot,rider.RampMm,Scale);
             double dx=ship.FaceX,dy=ship.FaceY;
             double length=Math.Sqrt(dx*dx+dy*dy);
             if(length==0) return;
@@ -200,13 +200,13 @@ namespace Crossing
             CancelBoarding(crew);
             crew.FiringAt=-1;
             crew.Slot=slot;
-            crew.WorkTicks=RidgeGangway.Length(sides[ship.Seat],slot,Scale);
+            var rider=new Guest(crew){RampMm=RidgeGangway.Length(sides[ship.Seat],slot,Scale)};
             // RidgeTravel already spent this tick's movement reaching
             // the dry end. Start backing aboard on the next tick.
             crew.ServiceAt=Tick+1;
-            PositionRider(ship,crew);
+            PositionRider(ship,rider);
             units.Remove(crew);
-            room.Guests.Add(new Guest(crew));
+            room.Guests.Add(rider);
         }
 
         // Sailing can be ordered at any time. A rider already on the open
@@ -270,7 +270,7 @@ namespace Crossing
             var ship=room.Host;
             foreach(var rider in room.Guests)
             {
-                if(rider.Crew.WorkTicks==0) PositionRider(ship,rider.Crew);
+                if(rider.RampMm==0) PositionRider(ship,rider);
                 rider.Blocked=false;
             }
             var active=CrossingGuest(room);
@@ -299,25 +299,25 @@ namespace Crossing
             var side=sides[ship.Seat];
             int length=RidgeGangway.Length(side,crew.Slot,Scale);
             int step=(int)(((long)Tick*crew.Speed)/Rate-((long)(Tick-1)*crew.Speed)/Rate);
-            int prior=crew.WorkTicks;
-            crew.WorkTicks=active.Leaving ? Math.Min(length,prior+step) : Math.Max(0,prior-step);
-            PositionRider(ship,crew);
+            int prior=active.RampMm;
+            active.RampMm=active.Leaving ? Math.Min(length,prior+step) : Math.Max(0,prior-step);
+            PositionRider(ship,active);
             if(!active.Leaving) return;
             if(!Ramp(ship,out var landing)) { active.Manual=false; return; }
             var lip=landing.Landing;
             // The integer berth and dry socket were both measured from
             // the shore. Adding the full walk to a rounded oblique berth
             // can miss the validated handoff by a millimetre.
-            if(crew.WorkTicks==length) (crew.X,crew.Y)=lip;
+            if(active.RampMm==length) (crew.X,crew.Y)=lip;
             if(Conflict(crew,crew.MapX,crew.MapY,false)!=null ||
-               crew.WorkTicks==length && !RidgeOpen(crew,lip.X,lip.Y))
+               active.RampMm==length && !RidgeOpen(crew,lip.X,lip.Y))
             {
-                crew.WorkTicks=prior;
-                PositionRider(ship,crew);
+                active.RampMm=prior;
+                PositionRider(ship,active);
                 active.Blocked=true;
                 return;
             }
-            if(crew.WorkTicks==length) ReleaseRider(room,active,landing);
+            if(active.RampMm==length) ReleaseRider(room,active,landing);
         }
 
         private void ReleaseRider(Quarters room,Guest guest,ShoreSite shore)
@@ -327,7 +327,7 @@ namespace Crossing
             int tx=crew.TargetX,ty=crew.TargetY;
             room.Guests.Remove(guest);
             RidgeApplyStats(crew);
-            crew.WorkTicks=crew.ServiceAt=0;
+            crew.ServiceAt=0;
             crew.Slot=-1;
             crew.State=Work.Idle;
             RidgeStop(crew);

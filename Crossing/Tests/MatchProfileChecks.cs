@@ -7,6 +7,13 @@ using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Probe the live crew, independently of the seat report and codec.
+        internal int EmbarkedWorkTicks(int id) =>
+            quarters.SelectMany(q=>q.Guests).Single(g=>g.Crew.Id==id).Crew.WorkTicks;
+    }
+
     public static partial class DuelChecks
     {
         private static void RejectRecording(Action attempt, string label)
@@ -236,8 +243,10 @@ namespace Crossing
             int ship = game.StageEstuary(0,Hull.Ferry,beach.LandingBerth);
             int actor = Own(game,0,Hull.Lead).Id;
             game.StageReach(actor,beach.At(-5000));
+            int speed=game.View(0).Units.Single(c=>c.Id==actor).Speed;
             Order(game,0,Maneuver.Shelter,actor,ship);
             Until(game,350,()=>game.View(0).Residents.Any(r=>r.Id==actor && r.Ramp>0),"Long profile ramp");
+            Require(game.EmbarkedWorkTicks(actor)==0,"Ramp distance entered the crew work timer.");
             var bytes = game.SaveState();
             var copy = Duel.RestoreState(bytes,scale);
             var restored = copy.View(0);
@@ -246,6 +255,10 @@ namespace Crossing
                 restored.HomeWorks.Scale == scale && bytes.SequenceEqual(copy.SaveState()), "Saved berth, ramp or campus changed");
             game.Step();
             copy.Step();
+            int walked=ramp-copy.View(0).Residents.Single(r=>r.Id==actor).Ramp;
+            Require(copy.EmbarkedWorkTicks(actor)==0 && walked>=speed/Duel.Rate &&
+                walked<=(speed+Duel.Rate-1)/Duel.Rate && walked>0,
+                "Restored crossing consumed the wrong distance or a job tick.");
             Require(copy.SaveState().SequenceEqual(game.SaveState()), "Profile boarding diverged");
         }
 

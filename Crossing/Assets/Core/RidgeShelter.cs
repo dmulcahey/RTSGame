@@ -78,6 +78,9 @@ namespace Crossing
         {
             internal readonly Unit Crew;
             internal bool Manual, Automatic, Blocked;
+            // Nonnegative distance in millimetres from the
+            // assigned station, zero when stowed or in an inland shelter.
+            internal int RampMm;
             internal Guest(Unit crew) { Crew = crew; }
             internal bool Leaving => Manual || Automatic;
         }
@@ -484,7 +487,7 @@ namespace Crossing
                     {
                         Id = p.Id, Kind = p.Kind, Host = c.Id, Veteran = p.Veteran, Crew=CrewStatus(p),
                         DeckSlot = c.Kind==Hull.Ferry ? p.Slot+1 : 0,
-                        Ramp = c.Kind==Hull.Ferry ? p.WorkTicks : 0,
+                        Ramp = c.Kind==Hull.Ferry ? g.RampMm : 0,
                         Health = p.Health, Maximum = p.Maximum, Leaving = g.Leaving
                     };
                 }

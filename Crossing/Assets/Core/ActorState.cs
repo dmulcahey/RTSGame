@@ -102,6 +102,12 @@ namespace Crossing
             private Unit Actor(Unit? u, bool owned = false, bool historical = false,
                 bool field=false)
             {
+                int? rampMm=null;
+                return TransferActor(u,ref rampMm,owned,historical,field);
+            }
+
+            private Unit TransferActor(Unit? u,ref int? rampMm,bool owned,bool historical=false,bool field=false)
+            {
                 int id = u?.Id ?? 0;
                 if (!s.Reading)
                 {
@@ -124,7 +130,7 @@ namespace Crossing
                 s.Field(ref kind);
                 if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction);
                 seen.Add(id, u!);
-                Fields(u!);
+                Fields(u!,ref rampMm);
                 // Consume paid capacity before reading the tickets. An
                 // embarked crew, refit donor or historical reference never
                 // owns a queue. Its place is charged by its containing row.
@@ -150,7 +156,7 @@ namespace Crossing
                 return u;
             }
 
-            private void Fields(Unit u)
+            private void Fields(Unit u,ref int? rampMm)
             {
                 // Borrow no mutable column across a roster edit. Decode
                 // privately and publish the row only after it validates.
@@ -187,7 +193,15 @@ namespace Crossing
                 s.Field(ref row.Retry); s.Field(ref row.Stalled); s.Field(ref row.AvoidId); s.Field(ref row.Turn);
                 s.Field(ref row.AttackId); s.Field(ref row.PursueAt); s.Field(ref row.State);
                 s.Field(ref cold.Pad); s.Field(ref row.NodeId); s.Field(ref row.Cargo); s.Field(ref row.CargoKind);
-                s.Field(ref row.BuildTicks); s.Field(ref row.QueueTicks); s.Field(ref row.WorkTicks);
+                s.Field(ref row.BuildTicks); s.Field(ref row.QueueTicks);
+                // The current format gives this Int32 to the ferry passenger
+                // when the host is a ferry. Never load distance into a timer.
+                if(rampMm.HasValue)
+                {
+                    MatchStream.Check(row.WorkTicks==0,"Ferry passenger retained timed work.");
+                    rampMm=s.Number(rampMm.Value);
+                }
+                else s.Field(ref row.WorkTicks);
                 MatchStream.Check(DirectiveCodec.ValidStudy(u.Kind,row.BuildTicks,cold.GridMode,cold.Lab),
                     "Invalid actor power or research state.");
                 s.Field(ref u.SalvageBasis); s.Field(ref cold.WreckId); s.Field(ref cold.Scrap);
@@ -269,17 +283,20 @@ namespace Crossing
                 bool moving = false;
                 s.List(room!.Guests, guest =>
                 {
-                    var crew = Actor(guest?.Crew, owned: true);
+                    int? rampMm=host.Kind==Hull.Ferry ? (guest?.RampMm ?? 0) : null;
+                    MatchStream.Check(rampMm.HasValue || (guest?.RampMm ?? 0)==0,
+                        "Inland guest has a ferry position.");
+                    var crew = TransferActor(guest?.Crew,ref rampMm,owned:true);
                     MatchStream.Check(crew.Seat == host.Seat, "Foreign shelter guest.");
-                    if (host.Kind == Hull.Ferry)
+                    if (rampMm is int distance)
                     {
                         MatchStream.Check((uint)crew.Slot<RidgeGangway.Stations && (slots & (1<<crew.Slot))==0 &&
-                            (uint)crew.WorkTicks<=RidgeGangway.Length(game.Participants[host.Seat].Faction,crew.Slot,s.Scale) &&
-                            (!moving || crew.WorkTicks==0), "Invalid ferry crew position.");
+                            (uint)distance<=RidgeGangway.Length(game.Participants[host.Seat].Faction,crew.Slot,s.Scale) &&
+                            (!moving || distance==0), "Invalid ferry crew position.");
                         slots|=1<<crew.Slot;
-                        moving|=crew.WorkTicks>0;
+                        moving|=distance>0;
                     }
-                    if (s.Reading) guest = new Guest(crew);
+                    if (s.Reading) guest = new Guest(crew){RampMm=rampMm ?? 0};
                     s.Field(ref guest!.Manual); s.Field(ref guest.Automatic); s.Field(ref guest.Blocked);
                     return guest;
                 },available);
