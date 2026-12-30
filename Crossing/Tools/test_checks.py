@@ -2554,8 +2554,8 @@ class StageDefaults(unittest.TestCase):
                   "changed": "Changed Stage inputs", "bytes": "Runtime changed during preparation",
                   "killed": "Check worker stopped", "sensor": "full host counters",
                   "packet": "Incomplete or contradictory opening packet outcome",
-                  "missing-marker": "Missing or invalid Stage opening evidence",
-                  "missing-replay": "Missing or changed Stage opening replay",
+                  "missing-marker": "Missing or invalid opening evidence",
+                  "missing-replay": "Missing or changed opening replay",
                   "corrupt": "Changed Stage case assertions or histories",
                   "owner": "differ from the compiled owner"}
         for reuse_openings, fault in [(False, f) for f in (None, *faults, "stack")] + [(True, None)]:

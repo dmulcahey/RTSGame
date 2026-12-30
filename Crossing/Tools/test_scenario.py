@@ -1088,27 +1088,33 @@ class Batches(unittest.TestCase):
         names = {key: entry(key) for key in ("SCALE_OPENING", "SCALE")}
         control = "A" * 64
         modes = ("standalone", "paired", "paired-reverse", "failed-owner", "changed-control",
-                 "missing-marker", "borrowed-marker", "no-opening-history")
+                 "missing-marker", "borrowed-marker", "no-opening-history",
+                 "lost-one-paired", "lost-one-standalone", "lost-one-independent", "independent")
 
         def run(dll, args, native, *other, env, stdout, fragment, **kwargs):
             key = fragment["key"]
-            stdout.write(f"PASS {key} fixture\n".encode())
-            if mode == "failed-owner" and key.endswith(".B"):
+            name = key.split(".", 1)[1]
+            second = name.endswith(".slot-2")
+            stdout.write(f"PASS {name}\n".encode())
+            if mode == "failed-owner" and second:
                 stdout.write(b"FAILED original opening case\n")
                 return 3
-            if key.endswith("ScaleOpenings") or mode != "no-opening-history":
+            if fragment["openings"]:
+                slot = 2 if second else 1
+                stdout.write((f"OPENING CASE case:r55/delivery/68231W/request-0/slot-{slot} "
+                              "requested=0 assigned=0\n").encode())
+            if not fragment["openings"] or mode != "no-opening-history" and not (mode.startswith("lost-one") and second):
                 path = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
                 path.mkdir(parents=True)
                 (path / "actual.rcm").write_bytes(key.encode())
-                title = "ScaleOpenings" if key.endswith("ScaleOpenings") else key
-                stdout.write(f"RECORDED {title} 1 verified, 0 staged\n".encode())
+                stdout.write(f"RECORDED {name} 1 verified, 0 staged\n".encode())
             if fragment["openings"]:
-                if mode != "missing-marker" or not key.endswith(".B"):
-                    identity = "B" * 64 if mode == "changed-control" and key.endswith(".B") else control
+                if mode != "missing-marker" or not second:
+                    identity = "B" * 64 if mode == "changed-control" and second else control
                     stdout.write(f"OPENINGS verified {identity}\n".encode())
             elif mode == "borrowed-marker":
                 stdout.write(f"OPENINGS verified {control}\n".encode())
-            elif mode != "standalone":
+            elif not mode.endswith("standalone"):
                 stdout.write(f"OPENINGS shared {control}\n".encode())
             stdout.write(f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {fragment['ticket']}\n".encode())
             return 0
@@ -1124,16 +1130,19 @@ class Batches(unittest.TestCase):
                 with self.subTest(mode=mode):
                     out = self.root / mode
                     out.mkdir()
-                    paired = mode not in ("standalone", "borrowed-marker")
-                    selectors = ("SCALE", "SCALE_OPENING") if paired else ("SCALE",)
+                    paired = not mode.endswith(("standalone", "independent", "borrowed-marker"))
+                    selectors = ("SCALE", "SCALE_OPENING") if paired else (
+                        ("SCALE_OPENING",) if mode.endswith("independent") else ("SCALE",))
                     opts = Namespace(purpose="official", timeout=1, wait=0, jobs=1)
                     rows, families, items = [], {}, []
                     for suite in selectors:
                         row = dict(key=suite, args=["suite", suite], inputs={})
                         cases = [("ScaleOpenings", False, "D")] if suite == "SCALE" else []
                         if suite == "SCALE_OPENING" or not paired:
-                            cases += [(f"OpeningDeliveries.{letter}", True, letter) for letter in "AB"]
+                            cases += [(f"OpeningDeliveries.delivery.68231W.request-0.slot-{i}", True, letter)
+                                      for i, letter in enumerate("AB", 1)]
                         jobs = [dict(key=f"{suite}.{key}", suite=suite, openings=opening, resource="managed",
+                                     survey="68231W" if opening else None,
                                      ticket=letter * 64, command=["--suite-jobs", suite])
                                 for key, opening, letter in cases]
                         families[suite] = jobs
@@ -1148,7 +1157,8 @@ class Batches(unittest.TestCase):
                         return scenario.execute(items, rows, state, receipt, None, time.monotonic(),
                                                 native_cases=set(), schedule=schedule)
 
-                    if mode in ("changed-control", "missing-marker", "borrowed-marker", "no-opening-history"):
+                    if mode.startswith("lost-one") or mode in (
+                            "changed-control", "missing-marker", "borrowed-marker", "no-opening-history"):
                         with self.assertRaisesRegex(ValueError, "[Oo]pening"):
                             execute()
                         continue
@@ -1393,7 +1403,7 @@ class Batches(unittest.TestCase):
                     scenario.stage_openings(receipt, dll, current)
             incomplete = assembled(due, missing=due[0]["key"])
             seal(incomplete, families={incomplete["key"]: due})
-            with self.assertRaisesRegex(ValueError, "Missing or changed Stage opening replay"):
+            with self.assertRaisesRegex(ValueError, "Missing or changed opening replay"):
                 scenario.stage_openings(receipt, dll, current)
 
             complete = assembled(due)
@@ -1455,12 +1465,12 @@ class Batches(unittest.TestCase):
         history.parent.mkdir(parents=True)
         history.write_bytes(b"distinct owned history")
         name = "OpeningDeliveries.opportunity.615C.request-0.walk"
-        job = dict(key="SCALE_OPENING." + name, survey="615C")
+        job = dict(key="SCALE_OPENING." + name, suite="SCALE_OPENING", survey="615C")
         recorded = [f"RECORDED {name} 1 verified, 0 staged"]
         control = "A" * 64
         log.write_text("\n".join(["OPENING CASE case:r55/opportunity/615C/request-0/walk requested=0 assigned=0",
                                    *recorded, f"PASS {name}", f"OPENINGS verified {control}"]) + "\n")
-        self.assertEqual(scenario.stage_opening_proof(log, job, recorded), control)
+        self.assertEqual(scenario.opening_case_proof(log, job, recorded), control)
         sibling = self.root / "other-case.rcm"
         history.rename(sibling)
         for hardlink in (True, False):
@@ -1470,12 +1480,12 @@ class Batches(unittest.TestCase):
                 else:
                     history.symlink_to(sibling)
                 try:
-                    with self.assertRaisesRegex(ValueError, "Missing or changed Stage opening replay"):
-                        scenario.stage_opening_proof(log, job, recorded)
+                    with self.assertRaisesRegex(ValueError, "Missing or changed opening replay"):
+                        scenario.opening_case_proof(log, job, recorded)
                 finally:
                     history.unlink()
         sibling.rename(history)
-        self.assertEqual(scenario.stage_opening_proof(log, job, recorded), control)
+        self.assertEqual(scenario.opening_case_proof(log, job, recorded), control)
 
     def test_rotation_cannot_hide_a_regression(self):
         folder = self.root / "records/simulator/completed"
@@ -1589,6 +1599,26 @@ class Batches(unittest.TestCase):
                     self.assertNotIn("synthetic", json.dumps(event))
                 else:
                     self.assertIsNone(known)
+
+    def test_submitted_stage_links_use_the_actual_case_folder(self):
+        def collect(_, take, width):
+            self.assertEqual(width, 1)
+            while take() is not None:
+                pass
+            return iter(())
+
+        cases = []
+        for command, parent in ((scenario.STAGE_DEFAULTS, "LAYOUT.FilmChecks"),
+                                (scenario.STAGE_REUSE, "LAYOUT.FilmChecks"),
+                                (["--suite-jobs", "LAYOUT"], "LAYOUT")):
+            job = dict(key="LAYOUT.FilmChecks", command=command)
+            row = dict(key=parent, args=["suite", "LAYOUT"])
+            cases.append((None, row, self.root, None, {}, {}, row["args"], job))
+        with patch.object(scenario.submissions, "completed", side_effect=collect), patch("builtins.print") as printed:
+            self.assertEqual(list(scenario.direct_cases(list(enumerate(cases)), 1)), [])
+        self.assertEqual([event["evidence"] for event in status_events(printed)],
+                         ["LAYOUT.FilmChecks/output.log", "LAYOUT.FilmChecks/output.log",
+                          "LAYOUT/parts/LAYOUT.FilmChecks/output.log"])
 
     def test_status_marks_reuse_and_the_first_real_failure_with_known_input(self):
         rows = [dict(key=key, args=["suite", key], inputs={"Tests/rules.json": "new"}) for key in ("M", "N")]

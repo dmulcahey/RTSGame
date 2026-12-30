@@ -745,7 +745,7 @@ def opening_witness(row, root, role, jobs=None):
         if (not opening_jobs or role == "verified" and len(opening_jobs) != len(jobs)
                 or role == "standalone" and (probes.count("ScaleOpenings") != 1 or "OpeningDeliveries" in probes)):
             raise ValueError(f"Missing or invalid {role} opening cases")
-        return partitioned_opening_controls(folder, opening_jobs, marks)
+        return partitioned_opening_controls(folder, opening_jobs, marks, row["args"][1])
     match = re.fullmatch(rf"OPENINGS {role} ([0-9A-F]{{64}})", marks[0]) if len(marks) == 1 else None
     required = {"verified": ["SCALE_OPENING"], "shared": ["ScaleOpenings"],
                 "standalone": ["ScaleOpenings", "OpeningDeliveries"]}[role]
@@ -755,20 +755,15 @@ def opening_witness(row, root, role, jobs=None):
     return match[1] if match else None
 
 
-def partitioned_opening_controls(folder, jobs, combined):
+def partitioned_opening_controls(folder, jobs, combined, suite):
     """Account for one control witness per actual opening case."""
     controls = []
-    recorded = False
     for job in jobs:
+        if job["suite"] != suite:
+            raise ValueError("Wrong opening case owner")
         log = folder / "parts" / job["key"] / "output.log"
-        require_case_log(log)
-        lines = log.read_text().splitlines()
-        marks = [line for line in lines if line.startswith("OPENINGS ")]
-        if len(marks) != 1 or not re.fullmatch(r"OPENINGS verified [0-9A-F]{64}", marks[0]):
-            raise ValueError(f"Missing or invalid opening case evidence for {job['key']}")
-        controls.extend(marks)
-        recorded |= any(re.fullmatch(r"RECORDED .+ [1-9][0-9]* verified, \d+ staged", line) for line in lines)
-    if not recorded or len(set(controls)) != 1 or controls != combined:
+        controls.append("OPENINGS verified " + opening_case_proof(log, job))
+    if len(set(controls)) != 1 or controls != combined:
         raise ValueError("Opening case controls or recordings differ")
     return controls[0].split()[-1]
 
@@ -820,16 +815,18 @@ def stage_opening_jobs(assembly, env):
     return [dict(job, command=command) for job in jobs]
 
 
-def stage_opening_proof(log, job, recorded):
+def opening_case_proof(log, job, recorded=None):
     """Account for each case's declared replay and its retained native-format file."""
     key = job["key"]
-    name = key.removeprefix("SCALE_OPENING.")
+    if job["suite"] not in OPENING_SUITES or not opening_survey(job):
+        raise ValueError(f"Invalid opening owner or survey for {key}")
+    name = key.removeprefix(job["suite"] + ".")
     board = re.escape(job["survey"])
     delivery = re.fullmatch(rf"OpeningDeliveries\.delivery\.{board}\.request-(\d+)\.slot-(\d+)", name)
     opportunity = re.fullmatch(rf"OpeningDeliveries\.opportunity\.{board}\.request-(\d+)\.(walk|journey)", name)
     header = name == f"OpeningDeliveries.opportunity.{job['survey']}.header"
     if key == name or not (delivery or opportunity or header):
-        raise ValueError(f"Invalid Stage opening case {key}")
+        raise ValueError(f"Invalid opening case {key}")
     identity = None
     if delivery:
         draw, slot = delivery.groups()
@@ -843,18 +840,20 @@ def stage_opening_proof(log, job, recorded):
     markers = [line for line in lines if line.startswith("OPENINGS ")]
     match = re.fullmatch(r"OPENINGS verified ([A-F0-9]{64})", markers[0]) if len(markers) == 1 else None
     if not match or lines.count(f"PASS {name}") != 1:
-        raise ValueError(f"Missing or invalid Stage opening evidence for {key}")
+        raise ValueError(f"Missing or invalid opening evidence for {key}")
     occupied = [line for line in lines if line.startswith("OPENING CASE ")]
+    declarations = [line for line in lines if line.startswith("RECORDED ")]
     try:
         records, drills = case_histories(log.parent)
     except ValueError as error:
-        raise ValueError(f"Missing or changed Stage opening replay for {key}") from error
+        raise ValueError(f"Missing or changed opening replay for {key}") from error
     if (len(records) != int(not header)
             or drills
-            or recorded != ([] if header else [f"RECORDED {name} 1 verified, 0 staged"])
+            or recorded is not None and declarations != recorded
+            or declarations != ([] if header else [f"RECORDED {name} 1 verified, 0 staged"])
             or (bool(occupied) if header else len(occupied) != 1 or not occupied[0].startswith(
                 f"OPENING CASE {identity} requested={draw} "))):
-        raise ValueError(f"Missing or changed Stage opening replay for {key}")
+        raise ValueError(f"Missing or changed opening replay for {key}")
     return match[1]
 
 
@@ -892,7 +891,7 @@ def stage_openings(receipt, dll, source):
     for job in due:
         log = folder / job["key"] / "output.log"
         evidence, _, _ = case_log(log)
-        controls.add(stage_opening_proof(log, job, evidence["recorded"]))
+        controls.add(opening_case_proof(log, job, evidence["recorded"]))
     if len(controls) != 1:
         raise ValueError("Stage opening controls differ")
     if (before != digest(receipt) or digest(receipt.parent / "build.json") != scope["build"]
@@ -1779,7 +1778,7 @@ def direct_cases(cases, width, *, official=False):
             jobs = item[-1].get("members", [item[-1]]) if len(item) == 8 else []
             if jobs:
                 for job in jobs:
-                    case_update(row, "submitted", Path(row["key"]) / "parts" / job["key"] / "output.log", case=job["key"])
+                    case_update(row, "submitted", case_folder(Path(), row, job) / "output.log", case=job["key"])
             else:
                 case_update(row, "submitted", Path(row["key"]) / "output.log")
         return item
@@ -1858,7 +1857,7 @@ def run_stage_cases(cases, width, compiled):
                             or result["simulation"] != simulation(folder, result["native"], evidence["recorded"])):
                         raise ValueError("Changed Stage case assertions or histories")
                     if job["suite"] == "SCALE_OPENING":
-                        opening_controls.add(stage_opening_proof(log, job, evidence["recorded"]))
+                        opening_controls.add(opening_case_proof(log, job, evidence["recorded"]))
                 accepted.add(ticket)
             if isinstance(completion, OpeningCompletion) and completion.status not in (0, 1):
                 raise RuntimeError(f"Opening packet stopped with status {completion.status}")
