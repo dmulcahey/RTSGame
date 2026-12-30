@@ -4109,14 +4109,23 @@ internal sealed class SharedRouteChecks
     private static void Passages()
     {
         var open=RidgeMap.Generate(68231,false).WithSites(Array.Empty<RidgeSite>());
-        var lane=SurveyedTrip.CornerLane(open);
-        var barrier=Enumerable.Repeat(lane.Box,10).ToArray();
-        Path? Across(RidgeMap board)=>Battlefield.Route(lane.From,lane.Row,lane.To,
-            lane.Row,null,board,barrier,halfX:0,halfY:0);
+        var lane=SurveyedTrip.CornerLane(open,exerciseCache:true);
+        var closed=open.WithPassages(default);
+        Battlefield.Leg Across(RidgeMap board)=>Battlefield.Resolve(lane.From,lane.Row,lane.To,
+            lane.Row,null,board,lane.Walls,null,0,0,null,null,null,null,null,null);
         Battlefield.ColdRoutes();
-        var initial=Across(open);
-        Require(initial!=null && Across(open)?.SequenceEqual(initial)==true && Across(open)?.SequenceEqual(initial)==true &&
-            Battlefield.RouteCopies>0 && Across(open.WithPassages(default))==null &&
-            Across(open)?.SequenceEqual(initial)==true,"Closed deck reused an open passage or changed another report");
+        Require(Across(closed).Resolution==Battlefield.RouteResolution.Unreachable,
+            "Closed deck corridor was not independently proven impassable");
+        Battlefield.ColdRoutes();
+        var initial=Across(open).AsStack() ?? throw new InvalidOperationException("Open deck route missing");
+        Require(initial.Count>1 && Duel.CrossesDeck(open,lane.Deck,lane.From,lane.Row,initial),
+            "Open detour missed the vulnerable section of the selected deck");
+        Require(Across(open).AsStack()?.SequenceEqual(initial)==true &&
+            Across(open).AsStack()?.SequenceEqual(initial)==true,"Ordered open deck detour changed");
+        Require(Battlefield.RouteCopies>0,"Open deck route was never copied");
+        Require(Across(closed).Resolution==Battlefield.RouteResolution.Unreachable,
+            "A warmed open passage survived closure");
+        Require(Across(open).AsStack()?.SequenceEqual(initial)==true,
+            "Closing a different snapshot changed the open deck detour");
     }
 }

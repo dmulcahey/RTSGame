@@ -31,12 +31,31 @@ namespace Crossing
             throw new InvalidOperationException($"No straight two-way {kind} control on {map.Code}");
         }
 
-        internal static (int From,int Row,int To,(int,int,int,int) Box) CornerLane(RidgeMap map)
+        // Closing a bridge need not disconnect the whole map. Isolate the
+        // failed section with real walls inside the deck width. The obstacle
+        // forces a turn onto the centreline, with both turn points on steel.
+        internal static (int Deck,int From,int Row,int To,(int,int,int,int)[] Walls)
+            CornerLane(RidgeMap map,bool exerciseCache=false)
         {
             int id=Straight(map,Hull.Worker);
-            int x=map.SpanX(id),y=map.SpanY(id);
-            int extent=map.GapHalf(id);
-            return (x-extent-1000,y+1000,x+extent+1000,(x-extent,y+8,x+extent,y+map.LaneClearance(id)+1000));
+            int x=map.SpanX(id),y=map.SpanY(id),gap=map.GapHalf(id);
+            int width=map.LaneClearance(id),offset=Math.Min(1000,width/2);
+            int left=OriginX-map.Margin,right=OriginX+map.Margin;
+            const int pad=Battlefield.CornerPad;
+            int start=x-gap-offset,end=x+gap+offset,row=y+offset;
+            // Each barrier contributes only the two centreline corners.
+            // The other two lie beyond the corridor. Include the goal.
+            int count=exerciseCache ? (Battlefield.SmallGraph+1)/2 : 1;
+            var walls=Enumerable.Repeat((x-gap,y+pad,x+gap,y+width+pad),count)
+                .Append((left,map.Top,right,y-width)).Append((left,y+width,right,map.Bottom))
+                .ToArray();
+            bool Clear(int a,int b,int c,int d) =>
+                Battlefield.Clear(walls,a,b,c,d,survey:map,halfX:0,halfY:0);
+            if(offset<=pad || Clear(start,row,end,row) ||
+                !Clear(start,row,x-gap-pad,y) || !Clear(x-gap-pad,y,x+gap+pad,y) ||
+                !Clear(x+gap+pad,y,end,row))
+                throw new InvalidOperationException($"Missing open bent lane over deck {id} on {map.Code}");
+            return (id,start,row,end,walls);
         }
 
         internal static bool TryDetour(RidgeMap map,out int entry,out int backup)
@@ -1122,11 +1141,12 @@ namespace Crossing
                 .WithSites(Array.Empty<RidgeSite>());
             Battlefield.CheckBridgeBasin(open);
             var lane=SurveyedTrip.CornerLane(open);
-            var barrier=new[] { lane.Box };
+            var barrier=lane.Walls;
             Stack<(int,int)>? Across(RidgeMap ground)=>Battlefield.Route(
                 lane.From,lane.Row,lane.To,lane.Row,null,ground,barrier,halfX:0,halfY:0);
             var first=Across(open);
-            Require(first!=null && Across(open)?.SequenceEqual(first)==true &&
+            Require(first!=null && Duel.CrossesDeck(open,lane.Deck,lane.From,lane.Row,first) &&
+                Across(open)?.SequenceEqual(first)==true &&
                 Across(open.WithPassages(default))==null && Across(open)?.SequenceEqual(first)==true,
                 "A blocked crossing reused another map's route");
             Console.WriteLine("PASS exact corner ties, traffic, clearance and immutable site replacements");
