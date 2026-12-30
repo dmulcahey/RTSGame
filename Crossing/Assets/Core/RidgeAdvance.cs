@@ -180,7 +180,10 @@ namespace Crossing
 
         public static RidgeStudy StudyAt(DuelView v, Contact site)
         {
-            if (site.Seat != v.Seat || site.Kind != Hull.Depot) return default;
+            // A held ticket stays valid in its own report after a newer
+            // publication cancels it. Never lend it to that new report.
+            if (site.Seat != v.Seat || site.Kind != Hull.Depot ||
+                !ReferenceEquals(site,v.ReportedContact(site.Id))) return default;
             return site.Lab;
         }
 

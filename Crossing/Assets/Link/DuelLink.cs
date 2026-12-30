@@ -155,6 +155,23 @@ namespace Crossing
                 throw new InvalidDataException("Occupied or reserved roster exceeds the capacity profile.");
         }
 
+        // DL43 carries a convenience summary of the first active depot in
+        // roster order. A viewer owns only their own paid tickets.
+        private static void ObserveStudy(ref Contact? first,DuelView v,Contact c)
+        {
+            if(first==null && c.Seat==v.Seat && c.Kind==Hull.Depot && c.Health>0 && c.Lab.Id!=0)
+                first=c;
+        }
+
+        private static void CheckStudySummary(DuelView v,Contact? first)
+        {
+            RidgeStudy ticket=first?.Lab ?? default;
+            if(v.ResearchSite!=(first?.Id ?? -1) || v.Research!=ticket.Id ||
+                v.ResearchTicks!=ticket.Left || v.ResearchTotal!=ticket.Total ||
+                v.StudyPaidAlloy!=ticket.Paid || v.StudyPaidRare!=ticket.PaidRare)
+                throw new InvalidDataException("Research summary does not match the first active depot.");
+        }
+
         private static void CheckPublishedRoster(DuelView v)
         {
             var profile=v.Layout.Scale.Profile;
@@ -162,11 +179,14 @@ namespace Crossing
             int combined=RidgeCapacity.CombinedPerSeat(v.SeatCount,profile);
             Span<RidgeCapacity.SeatClaims> claims=stackalloc RidgeCapacity.SeatClaims[RidgeCapacity.Participants];
             claims.Clear();
+            Contact? firstStudy=null;
             foreach(var c in v.Contacts)
             {
                 if(!v.InPlay(c.Seat)) throw new InvalidDataException("Invalid contact owner.");
                 ChargeContact(ref claims[c.Seat],c,c.Seat==v.Seat,limit,profile.Sites,combined);
+                ObserveStudy(ref firstStudy,v,c);
             }
+            CheckStudySummary(v,firstStudy);
             CheckOwner(v,claims[v.Seat],v.Residents.Length);
         }
 
@@ -1284,6 +1304,7 @@ namespace Crossing
             if (count > ContactLimit(scale,seats)) throw new InvalidDataException();
             v.Units = new Contact[count];
             var ids = new HashSet<int>();
+            Contact? firstStudy=null;
             // A partially observed enemy is charged only for disclosed rows.
             int mobile=RidgeCapacity.MobilePerSeat(seats,scale.Profile,0);
             int combined=RidgeCapacity.CombinedPerSeat(seats,scale.Profile);
@@ -1309,9 +1330,11 @@ namespace Crossing
                 // The physical allocation survives lower live policy limits.
                 // Check paid occupancy before allocating any job arrays.
                 ChargeContact(ref claims[c.Seat],c,own,mobile,scale.Profile.Sites,combined);
+                ObserveStudy(ref firstStudy,v,c);
                 v.Units[i] = c;
             }
             ReadRidgeState(r,v,previous,scale,claims[v.Seat],ids,preparedSurvey,deadline);
+            CheckStudySummary(v,firstStudy);
             v.BindWrecks();
             return v;
         }

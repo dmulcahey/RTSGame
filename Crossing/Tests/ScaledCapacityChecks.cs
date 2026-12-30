@@ -535,6 +535,55 @@ namespace Crossing
             Console.WriteLine("PASS forward tower wins a shortage, private mode restored, isolation releases the same supply");
         }
 
+        // Use a legal three-project opening. Probe the private codec with a
+        // coherent ticket attached to the wrong producer, independent of the
+        // world-side summary calculation. No ticket ID is created here.
+        private static void VerifyStudyOwner(DuelView v,int first,int second, DuelView cancelled)
+        {
+            var active=v.ReportedContact(first)!;
+            var other=v.ReportedContact(second)!;
+            Require(v.ResearchSite==first && v.Research==3 && active.Lab.Id==3 &&
+                other.Lab.Id==RidgeAdvance.Tools && RidgeAdvance.StudyAt(v,other).Id==RidgeAdvance.Tools &&
+                cancelled.ReportedContact(second)!.Lab.Id==0,"Missing producer-specific lab controls");
+            var wire=SeatPacket(v,out var decoded,preparedSurvey:v.Layout.Survey);
+            Require(decoded.ResearchSite==first && decoded.ReportedContact(first)!.Lab.Id==3 &&
+                decoded.ReportedContact(second)!.Lab.Id==RidgeAdvance.Tools,"Private labs did not round trip");
+            using var expected=new MemoryStream();
+            using(var fields=new BinaryWriter(expected,System.Text.Encoding.UTF8,true))
+            {
+                fields.Write(3); fields.Write(first); fields.Write(active.Lab.Left); fields.Write(active.Lab.Total);
+                fields.Write((byte)v.Fit); fields.Write(v.NetworkReady); fields.Write(v.NetworkBuilt);
+                fields.Write(active.Lab.Paid); fields.Write(active.Lab.PaidRare);
+            }
+            byte[] row=expected.ToArray();
+            int at=wire.AsSpan().IndexOf(row);
+            Require(at>0 && wire.AsSpan(at+1).IndexOf(row)<0 && DuelWire.Version==0x33344C44,
+                "Incorrect or ambiguous DL43 study summary");
+            var invalid=new System.Collections.Generic.List<string>();
+            void Refuse(Action test,string name)
+            {
+                try { test(); }
+                catch(InvalidDataException) { return; }
+                invalid.Add(name);
+            }
+            void ReadWrong(int offset,int value)
+            {
+                var wrong=(byte[])wire.Clone();
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(wrong.AsSpan(at+offset),value);
+                using var reader=new BinaryReader(new MemoryStream(wrong,false));
+                Require(reader.ReadByte()==2,"Unexpected report type");
+                DuelWire.ReadView(reader,scale:v.Layout.Scale,preparedSurvey:v.Layout.Survey);
+            }
+            Refuse(()=>ReadWrong(4,second),"wire producer");
+            Refuse(()=>ReadWrong(8,active.Lab.Left-1),"wire clock");
+            Refuse(()=>ReadWrong(19,active.Lab.Paid+1),"wire price");
+            decoded.ResearchSite=second;
+            using var sink=new BinaryWriter(Stream.Null);
+            Refuse(()=>DuelWire.WriteView(sink,decoded),"sender producer");
+            if(RidgeAdvance.StudyAt(cancelled,other).Id!=0) invalid.Add("retired ticket on current report");
+            Require(invalid.Count==0,"Unverified research state accepted: "+string.Join(", ",invalid));
+        }
+
         private static void CapacityLabs()
         {
             var c = CapacityRules(("startAlloy", 2000), ("startRare", 500), ("fog", 0),
@@ -572,6 +621,7 @@ namespace Crossing
             int stock = fork.View(0).Stock;
             Adjust(fork, GridField("fit.alloy"), 10);
             Order(fork,0,Maneuver.CancelResearch,labs[1]);
+            VerifyStudyOwner(current,labs[0],labs[1],fork.View(0));
             Require(!fork.Apply(0,new Directive(Maneuver.CancelResearch,labs[1])) &&
                 fork.View(0).Stock == stock + c.ProjectAlloy(RidgeAdvance.Tools) &&
                 Actor(fork,0,labs[0]).Lab.Left == 20, "Refund used the new quote or changed another lab");

@@ -496,13 +496,30 @@ namespace Crossing.Editor
             var p=new RidgeIntent();
             var orders=new List<Directive>();
             int opening=v.Stock;
-            int sent=RidgeOrders.Write(v,crew,RidgeLayout.OriginX,v.Layout.MainY,order=>
+            // Choose nearby land from the issued survey. A map origin can
+            // fall in water or beyond the reach of the starting column.
+            Assert.Greater(crew.Count,1);
+            var start=v.ReportedContact(System.Linq.Enumerable.Min(crew))!;
+            int stride=v.Layout.Scale.Gap(Hull.Worker,Hull.Worker);
+            (int X,int Y) destination=default;
+            bool found=false;
+            foreach(var (dx,dy) in new[]{(1,0),(0,1),(-1,0),(0,-1),(1,1),(-1,1),(1,-1),(-1,-1)})
+            {
+                int x=start.X+dx*4*stride,y=start.Y+dy*4*stride;
+                if(v.Layout.Blocked(x,y) || !RidgeConvoy.Fits(v.Layout,Hull.Worker,x,y) ||
+                    RidgeConvoy.Plan(v.Layout,Hull.Worker,start.X,start.Y,x,y)==null) continue;
+                destination=(x,y);
+                found=true;
+                break;
+            }
+            Assert.IsTrue(found,"No local command destination for the issued crew.");
+            int sent=RidgeOrders.Write(v,crew,destination.X,destination.Y,order=>
             {
                 orders.Add(order);
                 p.Submit(v,orders.Count,order,100,default);
                 return true;
             });
-            Assert.Greater(sent,1);
+            Assert.Greater(sent,1,$"Selected {crew.Count} workers at {start.X},{start.Y} to {destination}");
             Assert.AreEqual(sent,p.Pending);
             Assert.AreEqual(opening,d.View(0).Stock);
             // A held, published report may repeat between socket drains.
