@@ -13,6 +13,10 @@ namespace Crossing
         public static bool CanBoard(Hull guest,Hull host) =>
             RidgeFleet.Weight(guest)>0 && (host==Hull.Ferry || Post(host));
 
+        // Full Watch has every resident. A single-seat query still has one owner.
+        internal static bool HostedBySeat(DuelView view,in Resident guest) =>
+            !view.IsAllSeatsObserver || view.ReportedContact(guest.Host)?.Seat==view.Seat;
+
         public static bool ReadyPost(Contact host) =>
             host.Health>0 && host.BuildTicks==0 && Post(host.Kind);
 

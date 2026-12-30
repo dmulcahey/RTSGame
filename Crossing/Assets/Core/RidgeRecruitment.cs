@@ -87,7 +87,8 @@ namespace Crossing
                     overview?.ObserveJob(c,job);
                 }
             }
-            foreach (var guest in view.Residents) roster.AddResident(guest.Kind);
+            foreach (var guest in view.Residents)
+                if (RidgeShelter.HostedBySeat(view,guest)) roster.AddResident(guest.Kind);
             return roster;
         }
 

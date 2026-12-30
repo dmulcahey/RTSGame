@@ -39,15 +39,19 @@ namespace Crossing
         internal bool HasResident(int host,bool waiting=false)
         {
             if(game!=null) return game.HasResident(Seat,host,waiting);
-            foreach(var guest in view!.Residents)
-                if(guest.Host==host && (!waiting || !guest.Leaving)) return true;
+            var report=view!;
+            foreach(var guest in report.Residents)
+                if(guest.Host==host && (!waiting || !guest.Leaving) &&
+                    RidgeShelter.HostedBySeat(report,guest)) return true;
             return false;
         }
 
         internal bool Sheltered(Hull kind)
         {
             if(game!=null) return game.Sheltered(Seat,kind);
-            foreach(var guest in view!.Residents) if(guest.Kind==kind) return true;
+            var report=view!;
+            foreach(var guest in report.Residents)
+                if(guest.Kind==kind && RidgeShelter.HostedBySeat(report,guest)) return true;
             return false;
         }
     }

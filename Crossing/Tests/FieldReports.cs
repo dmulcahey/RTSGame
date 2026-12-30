@@ -11,7 +11,7 @@ namespace Crossing
         // unit details, residents and orders must never become interchangeable.
         public static void FieldReports()
         {
-            var d=Match(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1)));
+            var d=DeployedMatch(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1)));
             Scenario.Audience(d);
             int[] crew=new int[2], post=new int[2];
             for(int seat=0;seat<2;seat++)
@@ -42,6 +42,12 @@ namespace Crossing
             for(int step=0;step<200 && d.View(0).Residents.Length+d.View(1).Residents.Length<2;step++) d.Step();
             full=lens.Read(d,RidgeWatch.All);
             Require(full.Residents.Length==2,"Full Watch must show both residents");
+            // Full has both guest rows, but only its ledger owner's crew.
+            var claims=new RidgeSeatOverview(full).Roster;
+            var query=new RuleQuery(full);
+            Require(claims.Housed==1 && claims.LiveWorkers==d.Config.StartingWorkers &&
+                query.HasResident(post[0]) && !query.HasResident(post[1]) && query.Sheltered(Hull.Worker),
+                "Full Watch charged a foreign resident to the ledger owner");
             foreach(int index in new[]{1,0,1,0})
             {
                 var seat=lens.Read(d,index);
@@ -50,6 +56,36 @@ namespace Crossing
                 Require(!SeatPacket(seat).SequenceEqual(index==0?a:b),"Admission did not change the packet");
                 Require(lens.Read(d,RidgeWatch.All).Residents.Length==2,"Observer did not recover both post records");
             }
+
+            // A paid ticket occupies a slot while its body is still pending.
+            d.StartWatchActivity();
+            Order(d,0,Maneuver.Train,post[0],(int)Hull.Worker);
+            d.Step();
+            var population=d.WatchPopulation;
+            CheckPopulation(d,population);
+            var paid=population.Seats[0];
+            Require(paid.Housed==1 && paid.Queued==1 && paid.Buildings==1 &&
+                population.Housed==2 && population.Queued==1 && population.Live==population.Opening &&
+                Actor(d,0,post[0]).Jobs.Single().Kind==Hull.Worker,
+                "A guest or paid ticket changed the on-map population");
+            foreach(int pov in new[]{RidgeWatch.All,0,1})
+            {
+                var report=lens.Read(d,pov);
+                var row=RidgeRecruitment.From(report);
+                int jobs=pov==1 ? 0 : 1;
+                Require(row.Housed==1 && row.Mobile==population.Seats[report.Seat].Mobile &&
+                    row.Live==row.Mobile+1 && row.Queued==jobs && row.Occupied==row.Live+jobs,
+                    "A perspective switch changed a paid or housed seat claim");
+            }
+            Order(d,0,Maneuver.Evacuate,post[0],crew[0]);
+            Until(d,4*Rate,()=>d.View(0).Residents.Length==0,"Missing resident return");
+            full=lens.Read(d,RidgeWatch.All);
+            Require(full.Residents.Length==1 && full.Residents[0].Host==post[1] &&
+                !new RuleQuery(full).Sheltered(Hull.Worker) && RidgeRecruitment.From(full).Housed==0 &&
+                RidgeRecruitment.From(lens.Read(d,1)).Housed==1,
+                "The rival's remaining guest satisfied the owner's shelter query");
+            Require(Actor(d,0,crew[0]).Cargo>0 && !new RuleQuery(full).HasResident(post[1]),
+                "Evacuation lost the original crew or admitted the rival's shelter");
 
             // The issuing seat never gains access to the opposite faction's
             // training line. Nor may an untrusted byte enter any role lookup.

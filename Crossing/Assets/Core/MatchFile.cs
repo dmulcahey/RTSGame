@@ -140,18 +140,18 @@ namespace Crossing
             for(int i=0;i<count;i++)
             {
                 var b=io.Reading ? default : current[i];
-                int id=io.Number(b.Id),owner=io.Number(b.Owner);
+                int id=io.Number(b.Id),owner=io.Number(b.ObservedOwnerSeat);
                 var kind=b.Kind;
                 io.Field(ref kind);
-                int x=io.Number(b.X),y=io.Number(b.Y),tick=io.Number(b.Tick);
-                bool live=io.Flag(b.Live);
+                int x=io.Number(b.X),y=io.Number(b.Y),tick=io.Number(b.LastSeenTick);
+                bool live=io.Flag(b.VisibleNow);
                 if(!io.Reading) continue;
                 MatchStream.Check(id>0 && ids!.Add(id) && IsParticipantSeat(owner) && owner!=seat &&
                     RidgeDesigns.Building(kind) && layout.Contains(x,y) && tick>=-1 && tick<=Tick &&
                     (!live || tick==-1),"Invalid remembered clip site.");
                 if(expected!.TryGetValue(id,out var now))
                 {
-                    MatchStream.Check(now.Owner==owner && now.Kind==kind && now.X==x && now.Y==y && now.Live==live,
+                    MatchStream.Check(now.ObservedOwnerSeat==owner && now.Kind==kind && now.X==x && now.Y==y && now.VisibleNow==live,
                         "Clip changed a reported site.");
                     expected.Remove(id);
                 }

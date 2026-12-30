@@ -570,6 +570,7 @@ namespace Crossing
         private static void ReadRoster(BinaryReader r,DuelView v)
         {
             if(Flag(r)) v.Cancelled=ReadJob(r);
+            var paid=new PaidTicketSet();
             int count=r.ReadByte();
             if(count>CrewInfo.RollLimit) throw new InvalidDataException();
             if(count>0) v.HonourRoll=new CrewInfo[count];
@@ -597,7 +598,8 @@ namespace Crossing
                 for(int i=0;i<u.Jobs.Length;i++)
                 {
                     var job=ReadJob(r);
-                    if(!RidgeDesigns.Supports(v.Own,job.Kind) || !RidgeEconomy.CanTrain(u.Kind,job.Kind) || i>0 && job.Id<=u.Jobs[i-1].Id)
+                    if(!RidgeDesigns.Supports(v.Own,job.Kind) || !RidgeEconomy.CanTrain(u.Kind,job.Kind) ||
+                        !paid.Add(v.Seat,job.Id,i==0 ? 0 : u.Jobs[i-1].Id))
                         throw new InvalidDataException();
                     u.Jobs[i]=job;
                 }
@@ -825,18 +827,18 @@ namespace Crossing
             if(stale.Count==0) return;
             var dated=new Dictionary<int,RidgeExploration.Building>(stale.Count);
             foreach(var mark in v.KnownBuildings)
-                if(!mark.Live && stale.ContainsKey(mark.Id)) dated.Add(mark.Id,mark);
+                if(!mark.VisibleNow && stale.ContainsKey(mark.Id)) dated.Add(mark.Id,mark);
             foreach(var site in v.Layout.Structures)
             {
                 if(!stale.ContainsKey(site.Id)) continue;
                 int tick=-1;
                 if(dated.TryGetValue(site.Id,out var observation))
                 {
-                    if(site.Seat!=observation.Owner || site.Kind!=observation.Kind ||
+                    if(site.Seat!=observation.ObservedOwnerSeat || site.Kind!=observation.Kind ||
                         site.X!=observation.X || site.Y!=observation.Y ||
-                        observation.Tick< -1 || observation.Tick>v.Tick)
+                        observation.LastSeenTick< -1 || observation.LastSeenTick>v.Tick)
                         throw new InvalidDataException("Invalid building observation.");
-                    tick=observation.Tick;
+                    tick=observation.LastSeenTick;
                 }
                 w.Write(site.Id); w.Write((byte)site.Seat); w.Write((byte)site.Kind); w.Write(site.X); w.Write(site.Y);
                 WriteHeading(w,site.Heading);

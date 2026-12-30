@@ -638,7 +638,7 @@ namespace Crossing
             var pointer=Pointer/Scale;
             foreach(var record in scene.Survey.Reports(v))
             {
-                if(!record.Known || record.Live) continue;
+                if(!record.Known || record.VisibleNow) continue;
                 var dot=InsetPoint(v.Layout,box,record.X,record.Y);
                 OldFootprint(dot,large?6:4);
                 insetNotes.Add(Center(dot,large?14:10));
@@ -651,8 +651,8 @@ namespace Crossing
                 }
                 bool inspect=(pointer-dot).sqrMagnitude<=100;
                 if(!inspect && (!inFrame || (pointer-anchor).sqrMagnitude>225)) continue;
-                string age=RidgeExploration.Building.LastSeen(v.Tick,record.Tick);
-                string label=$"{RidgeTitle(record.Kind,v.FactionOf(record.Owner))} · {age}";
+                string age=RidgeExploration.Building.LastSeen(v.Tick,record.LastSeenTick);
+                string label=$"{RidgeTitle(record.Kind,v.FactionOf(record.ObservedOwnerSeat))} · {age}";
                 float width=Mathf.Min(300,ui.LabelWidth(label,16,true)+24);
                 var tip=inspect ? new Rect(box.center.x-width*.5f,box.y-SurveyHeader-40,width,30) :
                     new Rect(anchor.x-width*.5f,anchor.y-50,width,30);

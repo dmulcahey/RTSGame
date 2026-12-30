@@ -9,6 +9,45 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Stage a wounded, empty light machine at a current production
+        // exit. The field order, debit and identity transfer remain live.
+        internal (int Officer,int Worker) StagePopulationCapture()
+        {
+            const int seat=0,rival=1;
+            ((int X,int Y) Officer,(int X,int Y) Worker)? Stands(RidgeSite post)
+            {
+                var map=CurrentPassages;
+                const int pitch=RidgeSite.Access/2;
+                int reach=RidgeActions.RampReach+Scale.Radius(Hull.Bailiff)+Scale.Radius(Hull.Worker);
+                for(int slot=0;slot<RidgeSite.ExitCount;slot++)
+                {
+                    var door=RidgeConvoy.Door(post,Hull.Worker,slot);
+                    if(!OpenProjectStand(Hull.Worker,door.X,door.Y) ||
+                        !BlocksCivicDoor(map,post,Hull.Worker,Hull.Worker,door.X,door.Y)) continue;
+                    var worker=new RidgeSite(0,rival,Hull.Worker,door.X,door.Y,scale:Scale);
+                    for(int ring=1;ring*pitch<=reach;ring++)
+                    for(int dx=-ring;dx<=ring;dx++)
+                    for(int dy=-ring;dy<=ring;dy++)
+                    {
+                        if(Math.Max(Math.Abs(dx),Math.Abs(dy))!=ring) continue;
+                        int x=door.X+dx*pitch,y=door.Y+dy*pitch;
+                        if(TargetOverlap(Hull.Bailiff,x,y,Hull.Worker,door.X,door.Y,Scale) ||
+                            !OpenProjectStand(Hull.Bailiff,x,y)) continue;
+                        var officer=new RidgeSite(0,seat,Hull.Bailiff,x,y,scale:Scale);
+                        if(RidgeActions.CivicReach(map,officer,worker,RidgeActions.RampReach))
+                            return ((x,y),door);
+                    }
+                }
+                return null;
+            }
+
+            var home=SiteOf(Find(FoundingId(seat))!);
+            var scene=Stands(home) ?? Stands(FrontierDepot(seat)) ??
+                throw new InvalidOperationException($"No supported capture stands at an occupied exit on {layout.Code}");
+            return (CivicFixture(seat,Hull.Bailiff,scene.Officer.X,scene.Officer.Y),
+                CivicFixture(rival,Hull.Worker,scene.Worker.X,scene.Worker.Y,1));
+        }
+
         // Controlled player movement only. Keep the deployed buildings. A row
         // reserves its whole forward sweep, even if a neighbour has stopped.
         internal (int Seat,Directive Outward,Directive Home)[] StageMovementRoster(int active)
@@ -2161,27 +2200,65 @@ namespace Crossing
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,false,
                 RidgeMap.Generate(ScenarioRules.DefaultSeed,false));
             CommitRoster(game);
-            var p=CivicGround(game.View(0));
-            int post=game.CivicFixture(0,Hull.Depot,p.X,p.Y);
-            var door=new RidgeSite(Actor(game,0,post)).Exit(0);
-            int officer=game.CivicFixture(0,Hull.Bailiff,door.X+Math.Sign(door.X-p.X)*1800,door.Y+4000);
-            int worker=game.CivicFixture(1,Hull.Worker,door.X,door.Y,1);
+            var (officer,worker)=game.StagePopulationCapture();
             game.OpenAudience();
             using var history=Scenario.Record(game,watch:true);
+            // The intended transfer takes three ticks. A live opening guard
+            // previously killed the wounded target on the first one. Hold
+            // through normal orders recorded alongside the capture.
+            for(int seat=0;seat<game.SeatCount;seat++)
+                foreach(var c in game.View(seat).Units)
+                    if(c.Seat==seat && c.Health>0 && RidgeStanding.Armed(c.Kind) && c.Fire!=FirePolicy.Hold)
+                        Order(game,seat,Maneuver.Stance,c.Id,(int)FirePolicy.Hold);
+            var start=game.View(0);
+            var original=Actor(game,1,worker);
+            int alloy=RidgeGrid.CaptureCost(rules.Price(Hull.Worker),rules);
+            int rare=RidgeGrid.CaptureCost(rules.RareCost(Hull.Worker),rules);
+
+            void CheckCapture(bool ok,string message)
+            {
+                if(ok) return;
+                var owner=game.View(0);
+                var pilot=owner.ReportedContact(officer);
+                var target=game.View(1).ReportedContact(worker);
+                var impacts=owner.Events.Where(e=>e.Target==worker)
+                    .Select(e=>$"{e.Source}/{e.Tick}/{e.Damage}/lethal={e.Lethal}");
+                throw new InvalidOperationException($"{message} Tick {game.Tick}. " +
+                    $"Bailiff {officer}: state {pilot?.State}, mode {pilot?.Detail.Mode}, " +
+                    $"target {pilot?.Detail.Target}, ticks left {pilot?.Detail.Left}. Worker {worker}: " +
+                    $"health {target?.Health}, state {target?.State}, coordinates {(target?.X,target?.Y)}. " +
+                    $"Balance {owner.Stock}/{owner.Rare}. Impacts {string.Join(", ",impacts)}.");
+            }
+
             game.StartWatchActivity();
             CivicAction(game,0,officer,FieldOp.Dislodge,worker);
             Advance(game,rules.CaptureTicks-1);
             var before=game.WatchPopulation;
             CheckPopulation(game,before);
+            var pending=game.View(0);
+            var plant=pending.ReportedContact(officer);
+            var oldTarget=game.View(1).ReportedContact(worker);
+            CheckCapture(plant!=null && plant.Detail.Mode==FieldOp.Dislodge && plant.Detail.Target==worker &&
+                plant.Detail.Left==1 && oldTarget!=null && oldTarget.Seat==1 && oldTarget.Health==original.Health &&
+                pending.Stock==start.Stock && pending.Rare==start.Rare && before.Casualties==0,
+                "Transfer did not remain armed and unpaid through the last pending tick.");
+
             game.Step();
             var after=game.WatchPopulation;
             CheckPopulation(game,after);
-            var captured=game.View(0).Units.Single(c=>c.Crew.Lineage==worker);
-            Require(captured.Id!=worker && captured.Seat==0 && after.Live==before.Live &&
-                after.Mobile==before.Mobile && after.Seats[0].Mobile==before.Seats[0].Mobile+1 &&
+            var finish=game.View(0);
+            var transferred=finish.Units.Where(c=>c.Seat==0 && c.Crew.Lineage==worker).ToArray();
+            CheckCapture(transferred.Length==1,
+                $"Expected one transferred hull with the original lineage. Found {transferred.Length}.");
+            var captured=transferred[0];
+            CheckCapture(captured.Id!=worker && captured.Kind==original.Kind && captured.Health==original.Health &&
+                game.View(1).ReportedContact(worker)==null && finish.Stock==start.Stock-alloy &&
+                finish.Rare==start.Rare-rare && after.Live==before.Live && after.Mobile==before.Mobile &&
+                after.Seats[0].Mobile==before.Seats[0].Mobile+1 &&
                 after.Seats[1].Mobile==before.Seats[1].Mobile-1 && after.Seats[0].Arrivals==1 &&
-                after.Seats[1].Withdrawals==1 && after.Casualties==0,"Transfer duplicated or lost a live actor.");
+                after.Seats[1].Withdrawals==1 && after.Casualties==0,"Transfer duplicated, lost or mischarged a live actor.");
             history.Capture().Verify();
+            Console.WriteLine($"PASS paid transfer {worker} to {captured.Id}, live {before.Live}, zero casualties and verified replay.");
         }
 
         private static void CheckCombinedRosters()

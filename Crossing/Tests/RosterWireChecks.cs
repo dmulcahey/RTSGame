@@ -314,7 +314,7 @@ namespace Crossing
             // would incorrectly allow another six tickets per seat.
             var profile=RidgeCapacity.Resolve(16,2);
             var scale=RidgeScale.Default.WithProfile(profile);
-            var rules=profile.Settings(CapacityRules(("capacity",10),("siteLimit",2)));
+            var rules=profile.Settings(CapacityRules(("capacity",10),("siteLimit",2),("bunks",1)));
             var roster=new RidgeRoster(MatchFixtures.People(3));
             Require(RidgeCapacity.Admits(3,rules,profile) &&
                 rules.TrySet(GridField("capacity"),11,out var excess) && !RidgeCapacity.Admits(3,excess,profile),
@@ -323,20 +323,53 @@ namespace Crossing
             CommitRoster(d);
             int hq=Own(d,0,Hull.Base).Id;
             var train=new Directive(Maneuver.Train,hq,(int)Hull.Worker);
+            int passenger=Own(d,0,Hull.Worker).Id;
+            int[] fieldIds=d.View(0).Units.Where(c=>c.Seat==0 && RidgeStats.Mobile(c.Kind))
+                .Select(c=>c.Id).Where(id=>id!=passenger).OrderBy(id=>id).ToArray();
+            d.StageDoor(hq,passenger);
+            Order(d,0,Maneuver.HoldPost,hq,1);
+            Order(d,0,Maneuver.Shelter,passenger,hq);
+            Until(d,4*Rate,()=>d.View(0).Residents.Length==1,"Missing roster fixture passenger");
+
+            // A 14-per-side physical profile supplies nine mobile places
+            // on three seats. It can hold the live crew, not an added ticket.
+            var undersized=RidgeCapacity.Resolve(14,2);
+            Require(undersized.Fits(ShelterPacket(d,0)),"Smaller control lost the last live crew");
             d.StartWatchActivity();
             int stock=d.View(0).Stock;
             Require(d.Apply(0,train) && !d.Apply(0,train),"Last or first excess worker order");
             d.Step();
             var checkpoint=d.SaveState();
             var view=ShelterPacket(d,0);
-            var current=RidgeRecruitment.From(view);
+            void CheckMixed(DuelView owner)
+            {
+                var field=owner.Units.Where(c=>c.Seat==0 && RidgeStats.Mobile(c.Kind)).ToArray();
+                var resident=owner.Residents.Single();
+                var producer=owner.Units.Single(c=>c.Id==hq);
+                var job=producer.Jobs.Single();
+                var current=RidgeRecruitment.From(owner);
+                Require(field.Length==8 && field.Select(c=>c.Id).OrderBy(id=>id).SequenceEqual(fieldIds) &&
+                    resident.Id==passenger && resident.Host==hq && resident.Kind==Hull.Worker &&
+                    job.Kind==Hull.Worker && job.Id>0 && job.Alloy==rules.Price(Hull.Worker) &&
+                    job.Rare==rules.RareCost(Hull.Worker) &&
+                    current.Mobile==8 && current.Housed==1 && current.Live==9 && current.Queued==1 &&
+                    current.Occupied==10 && current.Full && current.SiteClaims==1 &&
+                    current.LiveWorkers==field.Count(c=>c.Kind==Hull.Worker)+1 &&
+                    current.Strength(Hull.Worker)==field.Count(c=>c.Kind==Hull.Worker)+2 &&
+                    owner.Stock==stock-job.Alloy && profile.Fits(owner) && !undersized.Fits(owner),
+                    "Owned field identities, sheltered worker or paid ticket changed at the claim limit");
+            }
+            CheckMixed(view);
             var paid=d.WatchPopulation.Seats[0];
-            Require(profile.Fits(view) && current.Live==9 && current.Queued==1 && current.Full &&
-                paid.Mobile==9 && paid.Buildings==1 && paid.Queued==1 && paid.Reserved==0 &&
-                paid.ProductionTicks==1 && paid.ActorTicks==1 && view.Stock==stock-rules.Price(Hull.Worker),
-                "Paid recruitment miscounted as live work or charged twice");
+            Require(paid.Mobile==8 && paid.Housed==1 && paid.Buildings==1 && paid.Foundations==0 &&
+                paid.Queued==1 && paid.Reserved==0 && paid.Complete==9 && paid.Live==9 &&
+                paid.ProductionTicks==1 && paid.ActorTicks==1,
+                "Paid or housed crew entered the on-map or activity denominator");
             var bad=Duel.RestoreState(checkpoint,scale);
-            Require(checkpoint.SequenceEqual(bad.SaveState()),"Last paid slot changed during restore");
+            CheckMixed(ShelterPacket(bad,0));
+            Require(checkpoint.SequenceEqual(bad.SaveState()) &&
+                SeatPacket(d.View(0)).SequenceEqual(SeatPacket(bad.View(0))),
+                "Last paid and housed claims changed during restore");
             bad.StageExcessTicket(hq);
             Require(!profile.Fits(bad.View(0)),"Paired allowance leaked into a three-seat roster");
             RejectRecording(()=>Duel.RestoreState(bad.SaveState(),scale),"one excess saved ticket");
@@ -347,12 +380,24 @@ namespace Crossing
             var lot=OpportunityTower(d.View(0),Own(d,0,Hull.Base),builder,null,out _)
                 ?? throw new InvalidOperationException("No reachable site for the paid dispatch");
             Order(d,0,Maneuver.PlaceTower,builder,lot.X,lot.Y);
-            Require(RidgeCapacity.SiteCount(ShelterPacket(d,0))==2,"Missing paid tower dispatch");
-            var dispatch=Duel.RestoreState(d.SaveState(),scale);
+            var reserved=ShelterPacket(d,0);
+            var buildingRows=reserved.Units.Where(c=>c.Seat==0 && !RidgeStats.Mobile(c.Kind)).ToArray();
+            var dispatched=reserved.Units.Single(c=>c.Id==builder);
+            Require(buildingRows.Length==1 && buildingRows[0].Id==hq && buildingRows[0].BuildTicks==0 &&
+                dispatched.Placement && dispatched.FoundationId==0 &&
+                RidgeCapacity.SiteCount(reserved)==2 && RidgeRecruitment.From(reserved).SiteClaims==2,
+                "Missing paid tower dispatch or counted an unbuilt foundation as a live site");
+            byte[] paidConstruction=d.SaveState();
+            var dispatch=Duel.RestoreState(paidConstruction,scale);
             dispatch.StageSiteRows();
             Require(RidgeCapacity.SiteCount(dispatch.View(0))==3,"Missing excess site control");
             RejectRecording(()=>Duel.RestoreState(dispatch.SaveState(),scale),"dispatch plus two saved sites");
             RejectRecording(()=>SeatPacket(dispatch.View(0)),"dispatch plus two published sites");
+            CheckTowerFoundation(Duel.RestoreState(checkpoint,scale),hq,builder);
+
+            Order(d,0,Maneuver.Evacuate,hq,passenger);
+            Until(d,4*Rate,()=>d.View(0).Units.Any(c=>c.Id==passenger),"Missing roster fixture return");
+            Console.WriteLine("PASS compact mixed roster: 8 field, 1 housed, 1 paid, 1 complete site; reserved site and undersized profile checked");
 
             // Stage one casualty, then pay for the replacement through
             // normal production. Neither the ticket nor its assigned
@@ -384,6 +429,59 @@ namespace Crossing
             read.Verify();
             Require(read.Encode().SequenceEqual(archive),"Paid roster changed on compact replay");
             Console.WriteLine("PASS per-seat paid roster, reserved sites, deployed replacement and restore");
+        }
+
+        // The original dispatch exercises reserved claims. Give the later
+        // foundation its own vacant lot and legal nearby construction stand
+        // without modifying the mixed cut or its blocked/excess controls.
+        private static void CheckTowerFoundation(Duel branch,int hq,int builder)
+        {
+            const int seat=0;
+            var before=branch.View(seat);
+            bool VacantFace(RidgeSite footprint,(int X,int Y) p) =>
+                branch.OpenForStage(builder,p.X,p.Y) &&
+                !Duel.BlocksFoundation(footprint,before.Own,Hull.Worker,p.X,p.Y,0);
+            var lot=LotPoint(branch,seat,builder,Hull.Tower,0,suitable:candidate=>
+                RidgeSiting.WorkFaces(before.Layout,candidate).Any(p=>VacantFace(candidate,p)));
+            var site=RidgeSiting.Site(before.Layout,0,seat,Hull.Tower,lot.X,lot.Y);
+            var stand=RidgeSiting.WorkFaces(before.Layout,site).First(p=>VacantFace(site,p));
+            branch.StageReach(builder,stand);
+
+            Order(branch,seat,Maneuver.PlaceTower,builder,lot.X,lot.Y);
+            var reserved=ShelterPacket(branch,seat);
+            var order=reserved.Units.Single(c=>c.Id==builder);
+            Require(order.Placement && order.FoundationId==0 && !order.RouteHeld &&
+                reserved.Stock==before.Stock-before.Config.Price(Hull.Tower) &&
+                RidgeCapacity.SiteCount(reserved)==2 && RidgeRecruitment.From(reserved).SiteClaims==2,
+                "Adjacent builder did not reserve and pay for the same legal tower lot");
+            bool Here(Contact c) => c.Seat==seat && c.Kind==Hull.Tower && At(c,lot);
+            branch.StartWatchActivity();
+            for(int elapsed=0;elapsed<Rate && !branch.View(seat).Units.Any(Here);elapsed++) branch.Step();
+            var last=Actor(branch,seat,builder);
+            Require(branch.View(seat).Units.Any(Here),
+                $"Paid adjacent builder did not found tower {lot} from {stand}: " +
+                $"position {(last.X,last.Y)}, target {(last.TargetX,last.TargetY)}, " +
+                $"state {last.State}, held {last.RouteHeld}, standby {last.Standby}, foundation {last.FoundationId}");
+            var view=ShelterPacket(branch,seat);
+            var shell=view.Units.Single(Here);
+            var siteRows=view.Units.Where(c=>c.Seat==seat && c.Health>0 && !RidgeStats.Mobile(c.Kind)).ToArray();
+            int tickets=view.Units.Single(c=>c.Id==hq).Jobs.Length;
+            var population=branch.WatchPopulation;
+            CheckPopulation(branch,population);
+            var owner=population.Seats[seat];
+            var claims=RidgeRecruitment.From(view);
+            Require(shell.BuildTicks>0 && shell.PaidAlloy==view.Config.Price(Hull.Tower) &&
+                view.Units.Single(c=>c.Id==builder).FoundationId==shell.Id && view.Stock==reserved.Stock &&
+                siteRows.Length==2 && siteRows.Single(c=>c.BuildTicks==0).Id==hq &&
+                owner.Buildings==1 && owner.Foundations==1 && owner.Reserved==0 &&
+                owner.Live==owner.Complete+1 && owner.Housed==1 && owner.Queued==tickets && owner.ActorTicks>0 &&
+                claims.SiteClaims==2 && RidgeCapacity.SiteCount(view)==2 && claims.Queued==tickets,
+                "A paid foundation was counted as a completed site, an unstarted reservation, or a second charge");
+            var cut=branch.SaveState();
+            var restored=Duel.RestoreState(cut,branch.Scale);
+            Require(SeatPacket(branch.View(seat)).SequenceEqual(SeatPacket(restored.View(seat))),
+                "Occupied foundation changed on restore");
+            Console.WriteLine("PASS paid tower foundation replaces its reservation; active, funded and restored claims agree");
         }
 
         // The production parser must validate the byte span before any
@@ -523,8 +621,10 @@ namespace Crossing
             var prior=game.View(viewer);
             byte[] held=SeatPacket(prior,out var joined);
             var storedIds=history.Select(row=>row.Id).ToHashSet();
+            var seen=joined.KnownBuildings.ToArray().Single(b=>b.Id==id);
             Require(game.CanSeeThrough(viewer,donor) && joined.ReportedContact(id)!=null &&
-                storedIds.SetEquals(joined.KnownBuildings.ToArray().Where(row=>!row.Live).Select(row=>row.Id)) &&
+                seen.VisibleNow && seen.ObservedOwnerSeat==owner && seen.LastSeenTick==-1 &&
+                storedIds.SetEquals(joined.KnownBuildings.ToArray().Where(row=>!row.VisibleNow).Select(row=>row.Id)) &&
                 joined.KnownBuildings.ToArray().ToHashSet().SetEquals(prior.KnownBuildings.ToArray()) &&
                 !game.View(donor).Layout.Structures.Any(row=>storedIds.Contains(row.Id)),
                 "Shared sight omitted a live witness or published another seat's private history");
@@ -538,10 +638,10 @@ namespace Crossing
             recording.Verify();
             var earlier=recording.Fork(game.Tick,before);
             var end=recording.Fork(game.Tick);
-            Require(!game.CanSeeThrough(viewer,donor) && !mark.Live && fresh.ReportedContact(id)==null,
+            Require(!game.CanSeeThrough(viewer,donor) && !mark.VisibleNow && fresh.ReportedContact(id)==null,
                 "Revoked observer still reports a live target");
-            Require(mark.Tick==prior.Tick && mark.Owner==owner && mark.X==lot.X && mark.Y==lot.Y,
-                $"Sighting changed from {prior.Tick} @ {owner} ({lot.X},{lot.Y}) to {mark.Tick} @ {mark.Owner} ({mark.X},{mark.Y})");
+            Require(mark.LastSeenTick==prior.Tick && mark.ObservedOwnerSeat==owner && mark.X==lot.X && mark.Y==lot.Y,
+                $"Sighting changed from {prior.Tick} @ {owner} ({lot.X},{lot.Y}) to {mark.LastSeenTick} @ {mark.ObservedOwnerSeat} ({mark.X},{mark.Y})");
             Require(fresh.KnownBuildings.ToArray().ToHashSet().SetEquals(lost.KnownBuildings.ToArray()) &&
                 storedIds.IsSubsetOf(lost.Layout.Structures.Select(s=>s.Id)),
                 $"Lost private reports at observer revocation. Received {fresh.KnownBuildings.Length} of {lost.KnownBuildings.Length}");
@@ -566,19 +666,23 @@ namespace Crossing
             var after=unseen.View(viewer);
             Require(unseen.View(owner).ReportedContact(arrival.Id)!=null &&
                 after.ReportedContact(arrival.Id)==null && after.ReportedContact(id)==null &&
-                after.KnownBuildings.ToArray().Single(b=>b.Id==id).Tick==prior.Tick,
+                after.KnownBuildings.ToArray().Single(b=>b.Id==id).LastSeenTick==prior.Tick,
                 "Departed donor revealed a new arrival or refreshed its older report");
             end.StrikeSite(id);
             game.Step();
             end.Step();
             Require(end.View(owner).ReportedContact(id)==null && game.View(owner).ReportedContact(id)!=null &&
-                SeatPacket(game.View(viewer)).SequenceEqual(SeatPacket(end.View(viewer))),
+                SeatPacket(game.View(viewer)).SequenceEqual(SeatPacket(end.View(viewer))) &&
+                game.View(viewer).KnownBuildings.ToArray().Single(b=>b.Id==id).Equals(mark) &&
+                end.View(viewer).KnownBuildings.ToArray().Single(b=>b.Id==id).Equals(mark),
                 "Secret demolition changed a private packet");
             game.StageReach(eye.Id,near);
             end.StageReach(eye.Id,near);
             game.Step();
             end.Step();
             Require(game.View(viewer).ReportedContact(id)!=null &&
+                game.View(viewer).KnownBuildings.ToArray().Any(b=>b.Id==id && b.VisibleNow) &&
+                !end.View(viewer).KnownBuildings.ToArray().Any(b=>b.Id==id) &&
                 !end.View(viewer).Layout.Structures.Any(row=>row.Id==id) &&
                 held.SequenceEqual(SeatPacket(prior)) && updated.SequenceEqual(SeatPacket(lost)),
                 "Lawful rescout failed to disprove a report or rewrote an earlier cut");

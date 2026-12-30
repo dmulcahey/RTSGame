@@ -46,6 +46,16 @@ namespace Crossing
         }
     }
 
+    // Per transfer, scoped to active paid jobs. A cancelled refit snapshot
+    // may still name its returning donor. It is not a second reservation.
+    internal struct PaidTicketSet
+    {
+        private HashSet<(int Seat,int Id)>? seen;
+
+        internal bool Add(int seat,int id,int previous,int issued=int.MaxValue) =>
+            id>previous && id<=issued && (seen??=new HashSet<(int,int)>()).Add((seat,id));
+    }
+
     public sealed partial class Duel
     {
         private void ActorState(MatchStream stream)
@@ -62,6 +72,7 @@ namespace Crossing
                 stream.Field(ref job.Id); stream.Field(ref job.Duration); stream.Field(ref job.Alloy);
                 stream.Field(ref job.Rare); stream.Field(ref job.DeployTicks); stream.Field(ref job.DonorId);
                 stream.Field(ref job.Kind); stream.Field(ref job.Returning);
+                MatchStream.Check(job.Id>=0 && job.Id<=lastJobId[i],"Invalid paid ticket cursor.");
             }
             for(int seat=0;seat<honourRoll.Length;seat++)
             {
@@ -79,6 +90,7 @@ namespace Crossing
             private readonly Duel game;
             private readonly Dictionary<int, Unit> seen;
             private readonly Func<TrainingOrder, TrainingOrder> ticket;
+            private PaidTicketSet paid;
             private readonly RidgeCapacity.SeatClaims[] claims;
             private readonly int mobile,combined;
 
@@ -151,8 +163,13 @@ namespace Crossing
                 }
                 u!.Training.Transfer(s,ticket,room);
                 if(field) claims[seat].Paid=checked(claims[seat].Paid+u.Training.Count);
+                int previous=0;
                 foreach (var order in u.Training)
+                {
+                    MatchStream.Check(paid.Add(seat,order.Id,previous,game.lastJobId[seat]),"Invalid paid ticket identity.");
+                    previous=order.Id;
                     MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
+                }
                 return u;
             }
 

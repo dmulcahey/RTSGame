@@ -3126,8 +3126,8 @@ namespace Crossing
                     return;
                 }
                 var point=RidgeExploration.BuildingCentre(map,actor.Kind,actor.MapX,actor.MapY,actor.Heading);
-                if(!known.TryGetValue(actor.Id,out var old) || !old.Live || old.X!=point.X ||
-                    old.Y!=point.Y || old.Kind!=actor.Kind || old.Owner!=actor.Seat)
+                if(!known.TryGetValue(actor.Id,out var old) || !old.VisibleNow || old.X!=point.X ||
+                    old.Y!=point.Y || old.Kind!=actor.Kind || old.ObservedOwnerSeat!=actor.Seat)
                 {
                     known[actor.Id]=new RidgeExploration.Building(actor.Id,actor.Seat,actor.Kind,point.X,point.Y,true,-1);
                     changed=true;
@@ -3143,10 +3143,10 @@ namespace Crossing
                 retained.Clear();
                 foreach(var site in known.Values)
                 {
-                    if(current.TryGetValue(site.Id,out var seen) && seen.Owner==site.Owner && seen.Kind==site.Kind)
+                    if(current.TryGetValue(site.Id,out var seen) && seen.Owner==site.ObservedOwnerSeat && seen.Kind==site.Kind)
                         retained.Add(site.Id,site);
                     else if(!map!.FreePlacement && !game.SeesPoint(seat,site.X,site.Y,eyes))
-                        retained.Add(site.Id,site.Live ? new RidgeExploration.Building(site.Id,site.Owner,
+                        retained.Add(site.Id,site.VisibleNow ? new RidgeExploration.Building(site.Id,site.ObservedOwnerSeat,
                             site.Kind,site.X,site.Y,false,last) : site);
                 }
                 // The private map is authoritative for remembered lots. The
@@ -3155,8 +3155,8 @@ namespace Crossing
                     foreach(var lot in map.Structures)
                     {
                         if(!game.IsParticipantSeat(lot.Seat) || lot.Seat==seat || retained.ContainsKey(lot.Id)) continue;
-                        int tick=known.TryGetValue(lot.Id,out var old) && old.Owner==lot.Seat && old.Kind==lot.Kind
-                            ? old.Live ? last : old.Tick : -1;
+                        int tick=known.TryGetValue(lot.Id,out var old) && old.ObservedOwnerSeat==lot.Seat && old.Kind==lot.Kind
+                            ? old.VisibleNow ? last : old.LastSeenTick : -1;
                         retained.Add(lot.Id,new RidgeExploration.Building(lot.Id,lot.Seat,lot.Kind,lot.X,lot.Y,false,tick));
                     }
                 (known,retained)=(retained,known);
@@ -3413,11 +3413,13 @@ namespace Crossing
         {
             // The ordinal ID is match-local and never reused. It identifies
             // the observed generation without leaking dense slot reuse.
-            public readonly int Id,Owner,X,Y,Tick;
+            // A hidden capture or demolition cannot update the observer's record.
+            // Visible rows use the report tick. A stored -1 gives no separate date.
+            public readonly int Id,ObservedOwnerSeat,X,Y,LastSeenTick;
             public readonly Hull Kind;
-            public readonly bool Live;
-            internal Building(int id,int owner,Hull kind,int x,int y,bool live,int tick)
-            { Id=id; Owner=owner; Kind=kind; X=x; Y=y; Live=live; Tick=tick; }
+            public readonly bool VisibleNow;
+            internal Building(int id,int observedOwnerSeat,Hull kind,int x,int y,bool visibleNow,int lastSeenTick)
+            { Id=id; ObservedOwnerSeat=observedOwnerSeat; Kind=kind; X=x; Y=y; VisibleNow=visibleNow; LastSeenTick=lastSeenTick; }
 
             // A current clock alone is never evidence of a recent sighting.
             public static string LastSeen(int now,int observed)

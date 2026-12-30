@@ -93,9 +93,9 @@ namespace Crossing
         // Neither remembered markers nor the overlay carry selectable actors.
         internal struct Footprint
         {
-            internal int X,Y,Tick,Owner;
+            internal int X,Y,LastSeenTick,ObservedOwnerSeat;
             internal Hull Kind;
-            internal bool Known,Live;
+            internal bool Known,VisibleNow;
         }
 
         private sealed class Survey
@@ -248,8 +248,8 @@ namespace Crossing
                 {
                     prior.Clear();
                     foreach(var site in cut.Buildings)
-                        Buildings.Add(new Footprint { Known=true,Live=site.Live,
-                            Tick=site.Live ? v.Tick : site.Tick,X=site.X,Y=site.Y,Kind=site.Kind,Owner=site.Owner });
+                        Buildings.Add(new Footprint { Known=true,VisibleNow=site.VisibleNow,
+                            LastSeenTick=site.VisibleNow ? v.Tick : site.LastSeenTick,X=site.X,Y=site.Y,Kind=site.Kind,ObservedOwnerSeat=site.ObservedOwnerSeat });
                     Last=v.Tick;
                     return;
                 }
@@ -261,7 +261,7 @@ namespace Crossing
                         var p=RidgeFleetView.FootprintCentre(v.Layout,c);
                         next[c.Id]=new Footprint
                         {
-                            Known=true,Live=true,Tick=v.Tick,X=p.X,Y=p.Y,Kind=c.Kind,Owner=c.Seat
+                            Known=true,VisibleNow=true,LastSeenTick=v.Tick,X=p.X,Y=p.Y,Kind=c.Kind,ObservedOwnerSeat=c.Seat
                         };
                     }
                 if(v.Layout.FreePlacement)
@@ -270,10 +270,10 @@ namespace Crossing
                     // frames can be missing, reordered or from a revoked lens.
                     foreach(var site in v.KnownBuildings)
                     {
-                        if(site.Live || site.Owner==v.Seat || next.ContainsKey(site.Id)) continue;
+                        if(site.VisibleNow || site.ObservedOwnerSeat==v.Seat || next.ContainsKey(site.Id)) continue;
                         next[site.Id]=new Footprint
                         {
-                            Known=true,Tick=site.Tick,X=site.X,Y=site.Y,Kind=site.Kind,Owner=site.Owner
+                            Known=true,LastSeenTick=site.LastSeenTick,X=site.X,Y=site.Y,Kind=site.Kind,ObservedOwnerSeat=site.ObservedOwnerSeat
                         };
                     }
                 }
@@ -282,7 +282,7 @@ namespace Crossing
                     {
                         var old=entry.Value;
                         if(next.ContainsKey(entry.Key) || Covered(v,old.X,old.Y)) continue;
-                        old.Live=false;
+                        old.VisibleNow=false;
                         next[entry.Key]=old;
                     }
                 (prior,next)=(next,prior);
@@ -659,7 +659,7 @@ namespace Crossing
             // An authorized building centre can lie in a cell whose sample
             // falls behind its own wall. Remember the centre only. Never
             // promote neighbouring cells or a mobile's aperture into history.
-            foreach(var site in sheet.Buildings) if(site.Live) {
+            foreach(var site in sheet.Buildings) if(site.VisibleNow) {
                 int i=Math.Min(width-1,(site.X-left)/Cell),j=Math.Min(height-1,(bottom-site.Y)/Cell);
                 if(i>=0&&j>=0) sheet.Seen[j*width+i]=255;
             }

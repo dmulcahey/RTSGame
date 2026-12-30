@@ -1573,15 +1573,15 @@ namespace Crossing
             game.Step();
             var held=game.View(0);
             var prior=held.Exploration!.Buildings.ToArray();
-            Require(home.Id<house && prior.Any(b=>b.Id==home.Id && b.Live) &&
-                prior.Any(b=>b.Id==house && b.Live),"Missing both live sites before withdrawal");
+            Require(home.Id<house && prior.Any(b=>b.Id==home.Id && b.VisibleNow) &&
+                prior.Any(b=>b.Id==house && b.VisibleNow),"Missing both live sites before withdrawal");
 
             game.LoseEyes(game.EyeRank(eye));
             game.Step();
             var live=game.View(0);
             var sites=live.Exploration!.Buildings.ToArray();
-            Require(sites.Length==2 && sites[0].Id==house && sites[0].Live && sites[1].Id==home.Id &&
-                !sites[1].Live && sites[1].Tick==held.Tick && live.ReportedContact(home.Id)==null &&
+            Require(sites.Length==2 && sites[0].Id==house && sites[0].VisibleNow && sites[1].Id==home.Id &&
+                !sites[1].VisibleNow && sites[1].LastSeenTick==held.Tick && live.ReportedContact(home.Id)==null &&
                 !game.View(1).Exploration!.Buildings.ToArray().Any(b=>b.Id==home.Id || b.Id==house),
                 "Window needs a visible site and an older remembered site exclusive to its viewer");
             CheckPrivateWindow(game,journal,"building sight loss");
@@ -1716,12 +1716,21 @@ namespace Crossing
         private static SeatReceiver[] SightReaders(Duel game) =>
             Enumerable.Range(0,game.SeatCount).Select(_=>new SeatReceiver()).ToArray();
 
+        private static void MatchSightOpening(Duel source,params Duel[] branches)
+        {
+            var state=source.SaveState();
+            foreach(var branch in branches)
+                Require(!ReferenceEquals(source,branch) && state.SequenceEqual(branch.SaveState()),
+                    "Sight comparison started with different authority state.");
+        }
+
         private static void IndependentKnowledge()
         {
             var cfg=CapacityRules(("fog",1),("weatherTicks",0));
+            var survey=RidgeMap.Reference.WithPrivateDeposits();
             Duel Setup()
             {
-                var d=ScaleBattle(cfg);
+                var d=ScaleBattle(cfg,map:survey);
                 d.StageSensorReserve();
                 d.PrepareKnowledge();
                 d.Step();
@@ -1729,6 +1738,7 @@ namespace Crossing
             }
             var game=Setup();
             var silent=Setup();
+            MatchSightOpening(game,silent);
             var state=game.SaveState();
             var old=game.KnowledgeWork;
             var readers=SightReaders(game);
@@ -1817,8 +1827,8 @@ namespace Crossing
             int seenAt=game.Tick;
             game.KnowledgePose(eye,observer.X,observer.Y);
             Require(!game.KnowsActor(0,house) && game.Exploration(0)!.Buildings.ToArray().Any(site=>
-                site.Id==house && !site.Live && site.Tick==seenAt) &&
-                active.Buildings.ToArray().Any(site=>site.Id==house && site.Live) &&
+                site.Id==house && !site.VisibleNow && site.LastSeenTick==seenAt) &&
+                active.Buildings.ToArray().Any(site=>site.Id==house && site.VisibleNow) &&
                 !game.Exploration(1)!.Buildings.ToArray().Any(site=>site.Id==house),
                 "A historical structure was lost, overwritten or shared with another seat");
             Console.WriteLine($"PASS knowledge work (visits, tests, full, local) start={old} quiet={quiet} local={local} dense={dense}");

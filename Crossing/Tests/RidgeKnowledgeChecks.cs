@@ -165,6 +165,77 @@ namespace Crossing
             Console.WriteLine($"PASS seat {seat} paused scout contact, stand-down, sight changes, rain and rewind");
         }
 
+        private static (RidgeSite Lot,(int X,int Y) Start,(int X,int Y) Near,
+            RidgeSite Relocation,(int X,int Y) Witness) HiddenWorkshopGround(Duel d,int seat,int builder,Contact eye)
+        {
+            const int heading=137, mirror=RidgeHeading.Turn-heading, witnessGap=5700;
+            var opening=d.View(seat);
+            var worker=opening.Units.Single(c=>c.Id==builder);
+            var ground=d.OccupiedFixtureGround;
+            var optics=opening.Units.Where(c=>c.Seat==seat && c.Health>0)
+                .Select(c=>(c.X,c.Y,Range:RidgeTactics.MaximumSight(opening.Config,RidgeAdvance.Sight(opening,c))))
+                .ToArray();
+            int safety=2*ground.Scale.Wall(Hull.Worker);
+            int hiddenGap=RidgeTactics.MaximumSight(opening.Config,RidgeAdvance.Sight(opening,worker))+safety;
+            int relay=ground.ServiceId(opening.HomePad);
+            var relayPoint=relay>=0 ? ground.ServicePoint(relay) : default;
+            int shopRange=RidgeActions.ShopVision(opening.Own,opening.HomeWorks,opening.Config,opening.Tick);
+            var shop=opening.HomeWorks.Point(ground,seat);
+            bool Remote(RidgeSite site) =>
+                optics.All(c=>site.Distance(c.X,c.Y)>c.Range+safety) &&
+                (relay<0 || site.Distance(relayPoint.X,relayPoint.Y)>opening.Config.RelaySight+safety) &&
+                (shopRange==0 || site.Distance(shop.X,shop.Y)>shopRange+safety);
+
+            bool Sightline(RidgeSite site,(int X,int Y) stand)
+            {
+                var edge=site.Nearest(stand.X,stand.Y);
+                return ground.FireLine(stand.X,stand.Y,edge.X,edge.Y);
+            }
+
+            bool WorksForWitness(RidgeSite site,(int X,int Y) stand) =>
+                d.OpenForStage(eye.Id,stand.X,stand.Y) && Sightline(site,stand);
+
+            // Search the occupied survey for independent physical controls.
+            // A supported plate does not prove that a Worker can march to it.
+            foreach(var p in SurveyStands(ground,(worker.X,worker.Y)))
+            {
+                var lot=RidgeSiting.Site(ground,0,1-seat,Hull.Workshop,p.X,p.Y,heading);
+                var depot=RidgeSiting.Site(ground,0,seat,Hull.Depot,p.X,p.Y);
+                if(!Remote(lot) || ground.Blocked(p.X,p.Y) || !ground.Fits(lot) || !ground.Fits(depot)) continue;
+                for(int face=0;face<4;face++)
+                {
+                    var start=lot.ExitAt(face,hiddenGap);
+                    var near=lot.ExitAt(face,witnessGap);
+                    if(!d.OpenForStage(builder,start.X,start.Y) || !WorksForWitness(lot,near) ||
+                        !RidgeConvoy.Clear(ground,Hull.Worker,start.X,start.Y,p.X,p.Y)) continue;
+
+                    // A relocated workshop must remain beyond the staged
+                    // builder's sight even while it executes the paid order.
+                    foreach(var q in SurveyStands(ground,p))
+                    {
+                        var away=RidgeSiting.Site(ground,0,1-seat,Hull.Workshop,q.X,q.Y,mirror);
+                        var turned=RidgeSiting.Site(ground,0,1-seat,Hull.Workshop,q.X,q.Y,heading);
+                        if(!Remote(away) || lot.Overlaps(away) || away.Distance(start.X,start.Y)<=hiddenGap ||
+                            !ground.Fits(away) || !ground.Fits(turned)) continue;
+                        var oldCorner=away.ToWorld(away.LocalHalfX-500,-away.LocalHalfY+500);
+                        var newCorner=turned.ToWorld(turned.LocalHalfX-500,turned.LocalHalfY-500);
+                        if(ground.Blocked(oldCorner.X,oldCorner.Y) || ground.Blocked(newCorner.X,newCorner.Y) ||
+                            !away.Blocks(oldCorner.X,oldCorner.Y) || away.Blocks(newCorner.X,newCorner.Y) ||
+                            turned.Blocks(oldCorner.X,oldCorner.Y) || !turned.Blocks(newCorner.X,newCorner.Y)) continue;
+                        for(int approach=0;approach<4;approach++)
+                        {
+                            var witness=away.ExitAt(approach,witnessGap);
+                            if(WorksForWitness(away,witness) && Sightline(turned,witness) &&
+                                !RidgeConvoy.Blocks(turned,Hull.Worker,witness.X,witness.Y))
+                                return (lot,start,near,away,witness);
+                        }
+                    }
+                    throw new InvalidOperationException($"No supported hidden relocation and exposed corners on {ground.Code} for seat {seat}");
+                }
+            }
+            throw new InvalidOperationException($"No supported hidden workshop and continuous worker approach on {ground.Code} for seat {seat}");
+        }
+
         private static void HiddenBranches(int seat)
         {
             int rival=1-seat;
@@ -175,11 +246,11 @@ namespace Crossing
             using var record=Scenario.Record(d,2,1,watch:true);
             CapacityStart(d);
             int builder=Own(d,seat,Hull.Worker).Id;
-            var eye=d.View(seat).Units.First(c=>c.Kind==Hull.Worker && c.Id!=builder);
-            var lot=ScaleLot(d,Hull.Workshop,5700,137,rival);
-            var near=lot.ToWorld(-lot.LocalHalfX-5700,0);
+            var eye=d.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Worker && c.Id!=builder);
+            var (lot,start,near,relocation,at)=HiddenWorkshopGround(d,seat,builder,eye);
+            d.StageReach(builder,start);
             var before=record.Capture();
-            var empty=before.Fork(1);
+            var empty=before.Fork(before.EndTick);
             using var control=Scenario.Record(empty,2,1,watch:true);
             int id=d.StageScaleActor(rival,Hull.Workshop,(lot.X,lot.Y),lot.Heading);
             bool Same(Duel x,Duel y) => SeatPacket(x.View(seat)).SequenceEqual(SeatPacket(y.View(seat))) &&
@@ -192,7 +263,7 @@ namespace Crossing
             // order, acceptance and the controller's recorded memory.
             MatchInput[] Decision(RecordedMatch match)
             {
-                var branch=match.Fork(1);
+                var branch=match.Fork(match.EndTick);
                 using var trace=Scenario.Record(branch,2,1,watch:true);
                 branch.Think(seat);
                 var inputs=trace.Capture();
@@ -208,10 +279,23 @@ namespace Crossing
                 "An unseen structure changed the controller's decisions");
 
             var move=new Directive(Maneuver.March,builder,lot.X,lot.Y);
-            bool Allowed(Duel game)=>RidgeSiting.Probe(game.View(seat),builder,Hull.Depot,lot.X,lot.Y)=="";
-            Require(Allowed(d) && Allowed(empty) && d.Apply(seat,move) && empty.Apply(seat,move) &&
-                d.KnowledgePath(builder).Length>0 && d.KnowledgePath(builder).SequenceEqual(empty.KnowledgePath(builder)) &&
-                Same(d,empty),"Unknown obstruction changed a placement cue, command or actual planned path");
+            string Cue(Duel game)=>RidgeSiting.Probe(game.View(seat),builder,Hull.Depot,lot.X,lot.Y);
+            bool Allowed(Duel game)=>Cue(game).Length==0;
+            Require(RidgeConvoy.Fits(empty.OccupiedFixtureGround,Hull.Worker,lot.X,lot.Y) &&
+                !RidgeConvoy.Fits(d.OccupiedFixtureGround,Hull.Worker,lot.X,lot.Y),
+                "Workshop did not create the intended physical-only obstruction");
+
+            string vacantCue=Cue(empty),occupiedCue=Cue(d);
+            bool vacantMove=empty.Apply(seat,move);
+            bool occupiedMove=d.Apply(seat,move);
+            var vacantPath=empty.KnowledgePath(builder);
+            var occupiedPath=d.KnowledgePath(builder);
+            Require(vacantCue==occupiedCue && vacantMove==occupiedMove &&
+                vacantPath.SequenceEqual(occupiedPath) && Same(d,empty),
+                $"Unseen workshop changed the authorized cue, March, path or report for seat {seat}");
+            Require(vacantCue.Length==0 && vacantMove && vacantPath.Length>0,
+                $"Unoccupied survey control did not admit a depot cue and a nonempty March for seat {seat}: "+
+                $"start={start}, lot={(lot.X,lot.Y)}, cue='{vacantCue}', March={vacantMove}, points={vacantPath.Length}");
             d.StageReach(eye.Id,near);
             d.Step();
             var sight=d.View(seat);
@@ -227,8 +311,8 @@ namespace Crossing
                 memory.Layout.Blocked(lot.X,lot.Y) && Allowed(d),"Live data survived loss or stale memory vetoed a probe");
             var heldPacket=SeatPacket(memory,out var rejoined);
             var marker=rejoined.KnownBuildings.ToArray().Single(b=>b.Id==id);
-            Require(!marker.Live && marker.Tick>=sight.Tick && marker.Tick<=memory.Tick &&
-                marker.Owner==rival && marker.Kind==Hull.Workshop && marker.X==lot.X && marker.Y==lot.Y &&
+            Require(!marker.VisibleNow && marker.LastSeenTick>=sight.Tick && marker.LastSeenTick<=memory.Tick &&
+                marker.ObservedOwnerSeat==rival && marker.Kind==Hull.Workshop && marker.X==lot.X && marker.Y==lot.Y &&
                 rejoined.ReportedContact(id)==null && heldPacket.SequenceEqual(SeatPacket(rejoined)),
                 "Rejoin revived a target or lost its authorized date or last position");
             var destroyed=lost.Fork(lost.EndTick);
@@ -236,8 +320,8 @@ namespace Crossing
             using var killed=Scenario.Record(destroyed,2,1,watch:true);
             using var shifted=Scenario.Record(moved,2,1,watch:true);
             destroyed.StrikeSite(id);
-            var away=new RidgeSite(id,rival,Hull.Workshop,2*RidgeLayout.OriginX-lot.X,lot.Y,3463);
-            var at=away.ToWorld(away.LocalHalfX+5700,0);
+            var away=RidgeSiting.Site(moved.OccupiedFixtureGround,id,rival,Hull.Workshop,
+                relocation.X,relocation.Y,relocation.Heading);
             moved.StageKnowledgeSite(id,away);
             d.Step();
             moved.Step();
@@ -269,7 +353,7 @@ namespace Crossing
                 !memory.Layout.Blocked(away.X,away.Y),"An observed change left two locations or rewrote an old snapshot");
             // A mirrored heading has identical broad bounds. Old corners
             // still have to clear and the new ones must obstruct immediately.
-            var rotated=new RidgeSite(id,rival,Hull.Workshop,away.X,away.Y,137);
+            var rotated=RidgeSiting.Site(moved.OccupiedFixtureGround,id,rival,Hull.Workshop,away.X,away.Y,lot.Heading);
             var oldCorner=away.ToWorld(away.LocalHalfX-500,-away.LocalHalfY+500);
             var newCorner=rotated.ToWorld(rotated.LocalHalfX-500,rotated.LocalHalfY-500);
             moved.StageKnowledgeSite(id,rotated);
@@ -285,7 +369,7 @@ namespace Crossing
                 var replay=history.Open(lost.EndTick);
                 Require(SeatPacket(replay.Game.View(seat)).SequenceEqual(SeatPacket(memory)),"Branch did not restore seat memory");
             }
-            Console.WriteLine($"PASS bank {seat} hidden workshop, full paths, AI, discovery, loss, unseen destruction, relocation and replay");
+            Console.WriteLine($"PASS seat {seat} hidden workshop, full paths, AI, discovery, loss, unseen destruction, relocation and replay");
         }
 
         private static void DeliberateObstruction(int seat)

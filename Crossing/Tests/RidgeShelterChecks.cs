@@ -84,9 +84,12 @@ namespace Crossing
             // this building, including on the opposite bank or a rotated lot.
             var site=SiteOf(host);
             var target=CombatBody(host);
+            // Keep the usual close shot first. Released crews can occupy
+            // that entire ring, so continue by one Heavy clearance to reach.
+            for(int distance=3500;distance<=Config.Reach(Hull.Heavy);distance+=Scale.Wall(Hull.Heavy))
             for(int i=0;i<RidgeSite.ExitCount;i++)
             {
-                var p=site.ExitAt(i,3500);
+                var p=site.ExitAt(i,distance);
                 if(!OpenProjectStand(Hull.Heavy,p.X,p.Y)) continue;
                 var edge=target.Nearest(p.X,p.Y);
                 var gun=RidgeBody.From(Hull.Heavy,p.X,p.Y,0,0,0,sides[1-host.Seat],Scale);

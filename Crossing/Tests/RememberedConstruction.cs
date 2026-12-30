@@ -122,7 +122,7 @@ namespace Crossing
             game.Step();
             var remembered=game.View(0);
             Require(remembered.ReportedContact(hostile)==null &&
-                remembered.KnownBuildings.ToArray().Any(b=>b.Id==hostile && !b.Live),
+                remembered.KnownBuildings.ToArray().Any(b=>b.Id==hostile && !b.VisibleNow),
                 "No stale hostile site after the worker left");
             var record=game.Recording!.Capture();
             // The matching tower has an accessible work position, unlike

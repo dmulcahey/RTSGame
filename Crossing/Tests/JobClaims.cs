@@ -1,22 +1,111 @@
 #nullable enable
 using System;
+using System.IO;
 using System.Linq;
 
 namespace Crossing
 {
     public static partial class DuelChecks
     {
+        // Use the genuine owner packets and checkpoint. Change just one active
+        // ticket number, leaving the full price, stage and other producer intact.
+        private static void TicketScope(Duel game,int seat,int site)
+        {
+            int rival=1-seat;
+            int home=Own(game,seat,Hull.Base).Id, other=Own(game,rival,Hull.Base).Id;
+            Order(game,seat,Maneuver.Train,home,(int)Hull.Worker);
+            Order(game,rival,Maneuver.Train,other,(int)Hull.Worker);
+            var view=game.View(seat);
+            var frame=SeatPacket(view,out var packet,preparedSurvey:view.Layout.Survey);
+            var job=packet.Units.Single(u=>u.Id==home).Jobs.Single();
+            var existing=packet.Units.Single(u=>u.Id==site).Jobs.First();
+            var saved=game.SaveState();
+            var restored=Duel.RestoreState(saved,game.Scale);
+            Require(existing.Id!=job.Id && Actor(restored,seat,home).Jobs.Single().Equals(job) &&
+                Actor(restored,seat,site).Jobs.First().Equals(existing) &&
+                Actor(restored,rival,other).Jobs.Single().Id==existing.Id,
+                "Different seats must be able to issue the same private ticket number");
+            byte[] Change(byte[] input,bool wire,int replacement)
+            {
+                using var row=new MemoryStream();
+                using var w=new BinaryWriter(row);
+                w.Write(job.Id);
+                if(wire)
+                {
+                    w.Write((byte)job.Kind); w.Write(job.Duration); w.Write(job.DeployTicks);
+                    w.Write(job.Alloy); w.Write(job.Rare); w.Write(job.DonorId); w.Write(job.Returning);
+                }
+                else
+                {
+                    w.Write((int)job.Kind); w.Write(job.Duration); w.Write(job.Alloy);
+                    w.Write(job.Rare); w.Write(job.DeployTicks); w.Write(false); // no donor
+                }
+                var probe=(byte[])input.Clone();
+                var find=row.ToArray();
+                int offset=probe.AsSpan().IndexOf(find);
+                Require(offset>=0 && offset==probe.AsSpan().LastIndexOf(find),"Ambiguous paid ticket field");
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(probe.AsSpan(offset),replacement);
+                return probe;
+            }
+            bool Refused(Action read)
+            {
+                try { read(); }
+                catch(InvalidDataException) { return true; }
+                return false;
+            }
+            bool duplicate=Refused(()=>Duel.RestoreState(Change(saved,false,existing.Id),game.Scale));
+            bool unissued=Refused(()=>Duel.RestoreState(Change(saved,false,checked(job.Id+1)),game.Scale));
+            using var bytes=new MemoryStream(Change(frame,true,existing.Id),false);
+            using var r=new BinaryReader(bytes);
+            Require(r.ReadByte()==DuelWire.Playing,"Wrong ticket packet");
+            bool wire=Refused(()=>DuelWire.ReadView(r,null,view.Layout.Scale,view.Layout.Survey));
+            Require(duplicate && unissued && wire,
+                $"Paid ticket rejection, duplicate checkpoint {duplicate}, unissued {unissued}, duplicate report {wire}");
+        }
+
         // A paid order is identified independently from the slot it now occupies.
-        // Use the same setup and shelter lane as the garrison checks.
         private static void JobClaims()
         {
             var setup = Preset((GridField("startAlloy"), 1200), (GridField("startRare"), 200),
                 (GridField("progression"), 0), (GridField("fog"), 0),
                 (GridField("deployTicks"), 15), (GridField("queueLimit"), 3));
+            // Share the realized deposits, not the mutable duel or either seat's report.
+            var survey=RidgeMap.Generate(68231).WithPrivateDeposits();
+            (Duel Game,int Depot) TicketPost(int owner,bool solo)
+            {
+                var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,setup,solo,survey);
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Siege readiness");
+                var opening=game.View(owner);
+                Require(survey.SameDeposits(game.ResourceFixtureMap) && !opening.Layout.HasPrivateDeposits &&
+                    opening.Layout.DisclosedDeposits==opening.DisclosedSeams(),"Ticket opening changed the draw or disclosure");
+                int worker=Own(game,owner,Hull.Worker).Id;
+                // PlugDoors puts a Patrol at the first usable door. Removing it
+                // must leave turn room for the paid Heavy at that same door.
+                bool Release(RidgeSite candidate)
+                {
+                    var ground=opening.Layout;
+                    var occupied=ground.WithSites(ground.Structures.Append(candidate).ToArray(),ground.Supports);
+                    bool Open(Hull kind,int index)
+                    {
+                        var p=RidgeConvoy.Door(candidate,kind,index);
+                        return game.OpenProjectStand(kind,p.X,p.Y) && RidgeConvoy.Fits(occupied,kind,p.X,p.Y);
+                    }
+                    for(int i=0;i<RidgeSite.ExitCount;i++)
+                        if(Open(Hull.Patrol,i)) return Open(Hull.Heavy,i);
+                    return false;
+                }
+                var lot=LotPoint(game,owner,worker,Hull.Depot,0,suitable:Release);
+                int id=game.StageLandmarkActor(owner,Hull.Depot,lot.X,lot.Y);
+                var placed=game.View(owner);
+                Require(RidgeSiting.Probe(placed,worker,Hull.Depot,lot.X,lot.Y,0,out var reason).Length!=0 &&
+                    reason==RidgeReason.Position && !RidgeConvoy.Fits(placed.Layout,Hull.Heavy,lot.X,lot.Y),
+                    "Occupied depot admitted another foundation or a Heavy turn");
+                return (game,id);
+            }
             foreach (int seat in new[] { 0, 1 })
             {
                 int rival = 1 - seat;
-                var (d,site)=SiegePost(setup,seat,solo:true);
+                var (d,site)=TicketPost(seat,solo:true);
                 int hq = Own(d, seat, Hull.Base).Id;
                 int alloy = d.View(seat).Stock, rare = d.View(seat).Rare;
                 int fee = setup.Price(Hull.Heavy), premium = setup.RareCost(Hull.Heavy);
@@ -25,10 +114,11 @@ namespace Crossing
                 Advance(d, 5);
                 // A solo helper cannot serialize seat 1. Read both wire views
                 // from identically issued jobs in a genuine two-seat game.
-                var (peer,peerSite)=SiegePost(setup,seat,solo:false);
+                var (peer,peerSite)=TicketPost(seat,solo:false);
                 for(int k=0;k<3;k++) Order(peer,seat,Maneuver.Train,peerSite,(int)Hull.Heavy);
                 Advance(peer,5);
-                Require(peerSite==site && Actor(d,seat,site).Jobs.SequenceEqual(Actor(peer,seat,site).Jobs),
+                Require(peerSite==site && Actor(d,seat,site).Jobs.SequenceEqual(Actor(peer,seat,site).Jobs) &&
+                    (Actor(d,seat,site).X,Actor(d,seat,site).Y)==(Actor(peer,seat,site).X,Actor(peer,seat,site).Y),
                     "Fixture must agree before applying solo tuning");
                 var first = ShelterPacket(peer, seat).Units.Single(u => u.Id == site);
                 var ids = first.Jobs.Select(j => j.Id).ToArray();
@@ -37,6 +127,7 @@ namespace Crossing
                         j.Duration == setup.Duration(j.Kind) && j.DeployTicks == 15) &&
                     !ShelterPacket(peer, rival).Units.Single(u => u.Id == site).Jobs.Any(),
                     "Duplicate orders lost identity, quote or privacy");
+                if(seat==0) TicketScope(peer,seat,peerSite);
                 Directive Cancel(int i) => new Directive(Maneuver.CancelJob, site, ids[i]);
                 var next = new Directive(Maneuver.Train, site, (int)Hull.Worker);
                 Require(!d.Apply(rival, Cancel(0)) && !d.Apply(seat,
