@@ -19,7 +19,8 @@ case "${1:-}" in
   final) folder="Release";;
   *) echo 'Choose check, controls, water, water-live, verify, relay, ridge, first, stage or final' >&2; exit 1;;
 esac
-[[ -x "Builds/$folder/The Crossing.app/Contents/MacOS/The Crossing" ]] || { echo "Missing playable build. Build this configuration first." >&2; exit 2; }
+app="Builds/$folder/The Crossing.app/Contents/MacOS/The Crossing"
+[[ -f "$app" && ! -L "$app" && -x "$app" ]] || { echo "Missing playable build. Build this configuration first." >&2; exit 2; }
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec ./Tools/python.sh ../benchmark/isolation.py --resource player --wait 600 ./Tools/playtest.sh "$@"
 fi
@@ -30,5 +31,5 @@ if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
   args+=(-job-worker-count "$MERIDIAN_JOB_WORKERS")
 fi
 ./Tools/python.sh ../benchmark/isolation.py owned-player \
-  "Builds/$folder/The Crossing.app/Contents/MacOS/The Crossing" "${args[@]}" \
+  "$app" "${args[@]}" \
   -logFile "$PWD/Logs/manual-$1.log" >"Logs/manual-$1-stdout.log" 2>&1

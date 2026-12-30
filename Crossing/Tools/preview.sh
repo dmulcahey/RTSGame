@@ -6,7 +6,7 @@ if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
 fi
 cd "$(dirname "$0")/.."
 app="Builds/Stage/The Crossing.app/Contents/MacOS/The Crossing"
-[[ -x "$app" ]] || { echo "Missing playable build. Build this configuration first." >&2; exit 2; }
+[[ -f "$app" && ! -L "$app" && -x "$app" ]] || { echo "Missing playable build. Build this configuration first." >&2; exit 2; }
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   exec ./Tools/python.sh ../benchmark/isolation.py --resource player --wait 600 ./Tools/preview.sh "$@"
 fi

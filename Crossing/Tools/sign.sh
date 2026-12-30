@@ -26,7 +26,7 @@ mkdir -p "$app/Contents/Helpers"
 cp Builds/Host/CrossingServer "$app/Contents/Helpers/"
 # Local review builds opened from Finder use the macOS performance overlay.
 # Apply before signing. Direct batch players do not use Launch Services.
-./Tools/review-hud.sh "$app"
+./Tools/review-hud.sh "$(cd -P "$scratch" && pwd -P)/The Crossing.app"
 for item in "$app"/Contents/Frameworks/*.dylib "$app"/Contents/PlugIns/*.bundle "$app/Contents/Helpers/CrossingServer"; do
   codesign --force --sign - "$item"
 done
