@@ -9,9 +9,10 @@ warm FRESH_DEST --owner ID --from IMPORTED_SOURCE --from-owner ID --receipt REVI
 verify PATH | reset PATH --owner ID
 remove PATH --owner ID [--approve-inputs REVIEWED.json]
 
-Default held copies require an explicit final release. Disposable is for a
-single scheduled workload (including any concurrently enrolled readers).
-Warm copies are eligible for budget eviction after successful use. Use an
+Disposable is the default for a single scheduled workload, including any
+concurrently enrolled readers. Use held for a named later consumer and
+release it explicitly after its last use. Warm copies are eligible for
+budget eviction after successful use. Use an
 absolute, private CROSSING_WORKSPACE_HOME outside all scratch trees to
 override ~/Library/Developer/Crossing/Workspaces. Reviewed changes map exact
 relative paths to current SHA-256 values or null for approved deletions.
@@ -46,6 +47,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import uuid
 
@@ -71,6 +73,8 @@ WARM_MARKER = '.crossing-diagnostic-import'
 IMPORT_WRITES = {'Crossing/ProjectSettings/ProjectSettings.asset',
                  'Crossing/Assets/Settings/PC_RPAsset.asset',
                  'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
+CLONE_UNAVAILABLE = (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL)
+ARCHIVE_BLOCK = 1024 * 1024
 
 
 def git(*args):
@@ -344,29 +348,161 @@ def unchanged(observed):
                 (sha(p) if p.exists() else None) == expected, f'Input changed during capture: {p}')
 
 
+def _checkout_candidates(folder, tree):
+    if not tree or sys.platform != 'darwin' or ROOT.stat().st_dev != folder.stat().st_dev:
+        return set()
+    try:
+        index = git('ls-files', '--stage', '-z', '--', *ROOTS, *ROOT_GUIDES).decode().split('\0')
+    except subprocess.CalledProcessError:
+        return set()
+    candidates = set()
+    for row in filter(None, index):
+        head, key = row.split('\t', 1)
+        mode, oid, stage = head.split()
+        if stage == '0' and tree.get(key) == (mode, oid):
+            candidates.add(key)
+    return candidates
+
+
+def _checkout_clone(api, source, output, entry):
+    # Open first so swapping a source path cannot change the file we clone.
+    # A private clone is only a candidate until compared with the archive.
+    try:
+        if source.resolve(strict=True) != source:
+            return False
+        fd = os.open(source, os.O_RDONLY | os.O_NOFOLLOW_ANY | os.O_NONBLOCK)
+    except OSError as error:
+        if error.errno in (errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.EACCES, errno.EPERM):
+            return False
+        raise
+    try:
+        info = os.fstat(fd)
+        canonical = fcntl.fcntl(fd, fcntl.F_GETPATH, bytes(1024)).split(b'\0', 1)[0]
+        if (canonical != os.fsencode(source) or not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1 or info.st_uid != os.getuid()
+                or info.st_size != entry.size or info.st_flags or info.st_mode & 0o7000
+                or bool(info.st_mode & stat.S_IXUSR) != bool(entry.mode & stat.S_IXUSR)
+                or api.flistxattr(fd, None, 0, 0) != 0):
+            return False
+        parent = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW_ANY)
+        try:
+            # CLONE_NOOWNERCOPY. The fd anchors the source and we omit CLONE_ACL.
+            if api.fclonefileat(fd, parent, os.fsencode(output.name), 0x0002) != 0:
+                error = ctypes.get_errno()
+                if error in CLONE_UNAVAILABLE:
+                    return False
+                raise OSError(error, os.strerror(error))
+        finally:
+            os.close(parent)
+        copied = output.lstat()
+        require(stat.S_ISREG(copied.st_mode) and copied.st_nlink == 1 and
+                not os.path.samestat(copied, info), 'Unexpected writable sharing')
+        try:
+            stable = (_entry_state(info) == _entry_state(os.fstat(fd)) == _entry_state(source.lstat()))
+        except (FileNotFoundError, NotADirectoryError):
+            stable = False
+        with output.open('rb') as cloned:
+            if stable and api.flistxattr(cloned.fileno(), None, 0, 0) == 0:
+                # A Git checkout can be read-only. The private temporary
+                # copy needs write permission if the archive differs.
+                if not copied.st_mode & stat.S_IWUSR:
+                    output.chmod(stat.S_IMODE(copied.st_mode) | stat.S_IWUSR)
+                return True
+        output.unlink()
+        return False
+    finally:
+        os.close(fd)
+
+
+def _archive_contents(archive, entry, output, cloned):
+    with archive.extractfile(entry) as payload, output.open('r+b' if cloned else 'xb') as target:
+        if cloned:
+            offset = 0
+            while chunk := payload.read(ARCHIVE_BLOCK):
+                if target.read(len(chunk)) != chunk:
+                    # The prefix is already equal byte for byte. Replace the
+                    # rest from the authoritative stream without staging it.
+                    target.seek(offset)
+                    target.truncate()
+                    target.write(chunk)
+                    break
+                offset += len(chunk)
+            else:
+                require(offset == entry.size and not target.read(1), 'Incomplete Git archive member')
+                return
+        shutil.copyfileobj(payload, target, ARCHIVE_BLOCK)
+        require(target.tell() == entry.size, 'Incomplete Git archive member')
+
+
+def _stream_archive(stream, folder, tree, candidates, api):
+    directories = {p.as_posix() for key in tree for p in Path(key).parents}
+    clock = {}
+    # Observe the creation mask without reading or changing the process umask.
+    probe = folder/'.archive-mode'
+    fd = os.open(probe, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o777)
+    try:
+        allowed = stat.S_IMODE(os.fstat(fd).st_mode)
+    finally:
+        os.close(fd)
+        probe.unlink()
+    with tarfile.open(fileobj=stream, mode='r|', bufsize=ARCHIVE_BLOCK) as archive:
+        seen = set()
+        for entry in archive:
+            key = relative(entry.name)
+            require(key not in seen and not entry.sparse and entry.mode & ~0o777 == 0,
+                    f'Unsupported Git archive member: {key}')
+            seen.add(key)
+            output = folder/key
+            stamp = int(entry.mtime * 1_000_000_000)
+            if entry.isdir():
+                require(key in directories, f'Unexpected Git archive directory: {key}')
+                output.mkdir(mode=entry.mode)
+                clock[output] = stamp
+                continue
+            require(entry.isreg() and key in tree, f'Unexpected Git archive member: {key}')
+            cloned = key in candidates and _checkout_clone(api, ROOT/key, output, entry)
+            _archive_contents(archive, entry, output, cloned)
+            output.chmod(entry.mode & allowed)
+            os.utime(output, ns=(stamp, stamp))
+        # Tar writers pad to a record boundary. Drain the remainder so the
+        # producer can finish even when those trailing bytes fill the pipe.
+        while stream.read(ARCHIVE_BLOCK):
+            pass
+    for path, stamp in reversed(clock.items()):
+        os.utime(path, ns=(stamp, stamp))
+
+
 def export(folder, revision):
     listing = git('ls-tree', '-r', '-z', revision, '--', *ROOTS, *ROOT_GUIDES).decode().split('\0')
     exports = list(ROOTS)
+    tree = {}
     for row in filter(None, listing):
         head, key = row.split('\t', 1)
         controlled(key)
         if key in ROOT_GUIDES:
             exports.append(key)
-        require(head.split()[0] in ('100644', '100755'), f'Unsupported git entry {key}')
+        mode, kind, oid = head.split()
+        require(mode in ('100644', '100755') and kind == 'blob', f'Unsupported git entry {key}')
+        tree[key] = (mode, oid)
+    candidates = _checkout_candidates(folder, tree)
+    api = ctypes.CDLL(None, use_errno=True) if candidates else None
     with subprocess.Popen(['git', '-C', ROOT, 'archive', revision, '--', *exports],
                           stdout=subprocess.PIPE) as proc:
         try:
-            subprocess.run(['tar', '-xf', '-', '-C', folder], stdin=proc.stdout, check=True)
+            if api is not None and hasattr(api, 'fclonefileat'):
+                _stream_archive(proc.stdout, folder, tree, candidates, api)
+            else:
+                subprocess.run(['tar', '-xf', '-', '-C', folder], stdin=proc.stdout, check=True)
             require(proc.wait() == 0, 'Unable to export revision')
         except BaseException:
-            # subprocess.run already reaped tar. Don't wait for an archive
-            # producer blocked on a full pipe when the owner is interrupted.
+            # If launched, subprocess.run already reaped tar. Don't wait for
+            # an archive producer blocked on a full pipe during interruption.
             if proc.poll() is None:
                 proc.kill()
             proc.wait()
             raise
     initial = files(folder)
-    require(len(initial) == len(listing) - 1 and 'Crossing/ProjectSettings/ProjectVersion.txt' in initial,
+    require(initial.keys() == tree.keys() and 'Crossing/ProjectSettings/ProjectVersion.txt' in initial,
             'Incomplete Git archive')
     source_rights.require_products(initial)
     return initial
@@ -382,7 +518,7 @@ def copy_isolated(source, output):
                     'Unexpected writable sharing')
             return True
         error = ctypes.get_errno()
-        if error not in (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS, errno.EINVAL):
+        if error not in CLONE_UNAVAILABLE:
             raise OSError(error, os.strerror(error))
     shutil.copy2(source, output, follow_symlinks=False)
     return False
@@ -1176,5 +1312,5 @@ if __name__ == '__main__':
             signal.signal(sig, interrupt)
         os.umask(0o077)
         sys.exit(command())
-    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError, tarfile.TarError) as error:
         sys.exit(f'Workspace: {error}')

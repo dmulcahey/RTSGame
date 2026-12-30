@@ -1,5 +1,7 @@
 """Offline contracts for staged sources and private per-user scheduling."""
 from contextlib import redirect_stdout
+import ctypes
+import errno
 import fcntl
 import io
 import json
@@ -7,8 +9,10 @@ import os
 from pathlib import Path
 import py_compile
 import signal
+import stat
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 import unittest
@@ -1458,6 +1462,155 @@ with patch.object(source_rights, '_reviewed_digest', return_value=reviewed):
                 self.assertEqual(self.original.read_text(), 'original')
                 self.assertFalse(self.dest.exists())
                 self.assertFalse(list(self.root.glob('.sealing-*')))
+
+
+class StreamingExport(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory(prefix='crossing-export-test-')
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.checkout = self.root/'checkout'
+        self.target = self.root/'target'
+        self.target.mkdir()
+        (self.checkout/'Crossing').mkdir(parents=True)
+        self.key = 'Crossing/example.sh'
+        self.source = self.checkout/self.key
+        self.binary = b'0123456789' * 7
+        self.source.write_bytes(self.binary)
+        self.source.chmod(0o755)
+        self.enterContext(mock.patch.object(ws, 'ROOT', self.checkout))
+
+    def archive(self, data, *, mode=0o775):
+        spool = io.BytesIO()
+        with tarfile.open(fileobj=spool, mode='w', format=tarfile.PAX_FORMAT,
+                          pax_headers={'comment': 'synthetic pinned revision'}) as tar:
+            directory = tarfile.TarInfo('Crossing/')
+            directory.type = tarfile.DIRTYPE
+            directory.mode = 0o775
+            directory.mtime = 1234567890
+            tar.addfile(directory)
+            entry = tarfile.TarInfo(self.key)
+            entry.size = len(data)
+            entry.mode = mode
+            entry.mtime = 1234567890
+            tar.addfile(entry, io.BytesIO(data))
+        spool.seek(0)
+        return spool
+
+    def test_only_matching_tracked_index_entries_supply_checkout_bytes(self):
+        oid = '1'*40
+        other = '2'*40
+        tree = {self.key: ('100755', oid), 'Crossing/untracked': ('100644', oid),
+                'Crossing/changed': ('100644', oid), 'Crossing/mode': ('100755', oid)}
+        records = (f'100755 {oid} 0\t{self.key}\0'
+                   f'100644 {other} 0\tCrossing/changed\0'
+                   f'100644 {oid} 0\tCrossing/mode\0').encode()
+        with mock.patch.object(ws, 'git', return_value=records):
+            self.assertEqual(ws._checkout_candidates(self.target, tree), {self.key})
+
+    def test_matching_clone_reads_the_archive_without_copying_payload(self):
+        def clone(api, source, output, entry):
+            self.assertEqual(source, self.source)
+            self.assertEqual(entry.mode, 0o775)
+            # Model a successful inode-isolating native clone. The Darwin
+            # primitive and its refusal paths are exercised separately.
+            output.write_bytes(source.read_bytes())
+            output.chmod(0o700)
+            return True
+
+        cold = self.root/'cold'
+        cold.mkdir()
+        payload = self.archive(self.binary)
+        subprocess.run(['tar', '-xf', '-', '-C', cold], input=payload.getvalue(), check=True)
+        tree = {self.key: ('100755', '1'*40)}
+        with mock.patch.object(ws, '_checkout_clone', side_effect=clone), \
+             mock.patch.object(ws.shutil, 'copyfileobj', side_effect=AssertionError('Unexpected payload copy')):
+            ws._stream_archive(payload, self.target, tree, {self.key}, None)
+        for key in ('Crossing', self.key):
+            got, expected = (self.target/key).stat(), (cold/key).stat()
+            self.assertEqual(stat.S_IMODE(got.st_mode), stat.S_IMODE(expected.st_mode))
+            self.assertEqual(got.st_mtime_ns, expected.st_mtime_ns)
+        self.assertEqual((self.target/self.key).read_bytes(), self.binary)
+        (self.target/self.key).write_bytes(b'mutated destination')
+        self.assertEqual(self.source.read_bytes(), self.binary)
+
+    def test_changed_clone_and_unsupported_clone_stream_exact_archive_bytes(self):
+        data = self.binary[:40] + b'different from checkout bytes!'
+        tree = {self.key: ('100755', '1'*40)}
+        def clone(api, source, output, entry):
+            output.write_bytes(self.binary)
+            return True
+        for name, action in (('diverged', clone), ('unsupported', lambda *args: False)):
+            with self.subTest(name=name):
+                target = self.root/name
+                target.mkdir()
+                with mock.patch.object(ws, 'ARCHIVE_BLOCK', 16), \
+                     mock.patch.object(ws, '_checkout_clone', side_effect=action):
+                    ws._stream_archive(self.archive(data), target, tree, {self.key}, None)
+                self.assertEqual((target/self.key).read_bytes(), data)
+        self.assertEqual(self.source.read_bytes(), self.binary)
+
+    def test_export_preserves_real_git_attributes_and_archive_modes(self):
+        version = self.checkout/'Crossing/ProjectSettings/ProjectVersion.txt'
+        skill = self.checkout/'.agents/skills/probe/SKILL.md'
+        bench = self.checkout/'benchmark/probe.py'
+        for path in (version, skill, bench):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('fixture\n')
+        (self.checkout/'.gitattributes').write_text(f'{self.key} export-subst\n')
+        self.source.write_text('$Format:%H$\n')
+        subprocess.run(['git', '-C', self.checkout, 'init', '-q'], check=True)
+        ws.git('add', '.')
+        ws.git('-c', 'user.name=Export Test', '-c', 'user.email=example@example.invalid',
+               '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Synthetic archive fixture')
+        revision = ws.git('rev-parse', 'HEAD').decode().strip()
+        cold = self.root/'cold'
+        cold.mkdir()
+        with mock.patch.object(ws.source_rights, 'require_products'):
+            actual = ws.export(self.target, revision)
+            with mock.patch.object(ws, '_checkout_candidates', return_value=set()):
+                self.assertEqual(ws.export(cold, revision), actual)
+        exported = self.target/self.key
+        self.assertEqual(exported.read_text(), revision+'\n')
+        self.assertEqual(stat.S_IMODE(exported.stat().st_mode), stat.S_IMODE((cold/self.key).stat().st_mode))
+        self.assertEqual(self.source.read_text(), '$Format:%H$\n')
+
+    def test_native_clone_rejects_wrong_mode_links_and_source_drift(self):
+        output = self.target/'exported'
+        entry = tarfile.TarInfo(self.key)
+        entry.size = len(self.binary)
+        entry.mode = 0o775
+        api = ctypes.CDLL(None, use_errno=True)
+        if ws._checkout_clone(api, self.source, output, entry):
+            self.assertNotEqual(output.stat().st_ino, self.source.stat().st_ino)
+            output.write_bytes(b'independent')
+            self.assertEqual(self.source.read_bytes(), self.binary)
+            output.unlink()
+        entry.mode = 0o664
+        self.assertFalse(ws._checkout_clone(api, self.source, output, entry))
+        entry.mode = 0o775
+        link = self.checkout/'alias'
+        link.symlink_to(self.source)
+        self.assertFalse(ws._checkout_clone(api, link, output, entry))
+        link.unlink()
+        link.hardlink_to(self.source)
+        self.assertFalse(ws._checkout_clone(api, self.source, output, entry))
+        link.unlink()
+
+        def replaced(fd, parent, name, flags):
+            output.write_bytes(self.binary)
+            self.source.write_bytes(b'replaced after cloning')
+            return 0
+        with mock.patch.object(api, 'fclonefileat', side_effect=replaced):
+            self.assertFalse(ws._checkout_clone(api, self.source, output, entry))
+            self.assertFalse(output.exists())
+        self.source.write_bytes(self.binary)
+        def unsupported(*args):
+            ctypes.set_errno(errno.ENOTSUP)
+            return -1
+        with mock.patch.object(api, 'fclonefileat', side_effect=unsupported):
+            self.assertFalse(ws._checkout_clone(api, self.source, output, entry))
+            self.assertFalse(output.exists())
 
 
 class Isolation(unittest.TestCase):

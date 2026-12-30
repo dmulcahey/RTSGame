@@ -12,6 +12,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import pwd
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -75,6 +77,8 @@ class Archive(unittest.TestCase):
         self.assertEqual((result['files'], result['objects'], result['git']), (4, 3, 0))
         self.assertEqual(result['manifest'], str(self.manifest))
         self.assertTrue(result['verified'])
+        data = json.loads(self.manifest.read_bytes())['archive']
+        self.assertTrue(all('flags' not in row for row in (data['files'] | data['dirs']).values()))
         self.assertEqual(self.store.stat().st_mode & 0o077, 0)
         self.assertEqual(self.manifest.stat().st_mode & 0o777, 0o400)
         self.assertEqual(self.obj.stat().st_mode & 0o777, 0o400)
@@ -102,6 +106,77 @@ class Archive(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.restore()
         self.assertEqual((self.dest/'run.sh').read_bytes(), b'modified')
+
+    def test_hidden_finder_metadata_and_a_flag_only_file_round_trip_exactly(self):
+        finder = self.source/'.DS_Store'
+        finder.write_bytes(b'\x00\x00\x00\x01Bud1\xff\x00synthetic Finder bytes')
+        finder_info = bytes.fromhex('5445585474747874400000000000000000000000000000000000000000000000')
+        subprocess.run(['xattr', '-wx', 'com.apple.FinderInfo', finder_info.hex(), finder], check=True)
+        os.chflags(self.a, stat.UF_HIDDEN)
+        files = (finder, self.a)
+        paths = {file.name: hashlib.sha256(file.read_bytes()).hexdigest() for file in files}
+        result = self.pack(paths=paths)
+        self.assertEqual(self.check(), result)
+        data = json.loads(self.manifest.read_bytes())['archive']
+        self.assertEqual({key: row['flags'] for key, row in data['files'].items()},
+                         {file.name: stat.UF_HIDDEN for file in files})
+        self.assertEqual(self.restore(), result)
+        for source in files:
+            recovered = self.dest/source.name
+            original_stat, recovered_stat = source.stat(), recovered.stat()
+            self.assertEqual(recovered.read_bytes(), source.read_bytes())
+            self.assertEqual((recovered_stat.st_flags, recovered_stat.st_mode, recovered_stat.st_mtime_ns),
+                             (stat.UF_HIDDEN, original_stat.st_mode, original_stat.st_mtime_ns))
+        recovered_info = subprocess.check_output(['xattr', '-px', 'com.apple.FinderInfo', self.dest/finder.name])
+        self.assertEqual(bytes.fromhex(recovered_info.decode()), finder_info)
+        self.assertEqual(subprocess.check_output(['xattr', self.dest/self.a.name]), b'')
+
+        # Finder metadata can drift while the approved selected byte hash holds.
+        os.chflags(finder, 0)
+        self.assertEqual(hashlib.sha256(finder.read_bytes()).hexdigest(), paths[finder.name])
+        with self.assertRaisesRegex(ValueError, 'Source contents or metadata changed'):
+            self.check()
+        self.assertEqual(archive.verify(self.store, 'first'), result)
+
+    def test_only_hidden_regular_file_flags_are_allowed_and_acl_refusals_remain(self):
+        for path, flags in ((self.a, stat.UF_HIDDEN | stat.UF_NODUMP), (self.source, stat.UF_HIDDEN)):
+            os.chflags(path, flags)
+            try:
+                with self.assertRaisesRegex(ValueError, 'Protect foreign, flagged or special-mode inputs'):
+                    self.pack()
+            finally:
+                os.chflags(path, 0)
+        self.assertFalse(self.manifest.exists())
+
+        os.chflags(self.a, stat.UF_HIDDEN)
+        user = pwd.getpwuid(os.getuid()).pw_name
+        subprocess.run(['/bin/chmod', '+a', f'user:{user} allow read', self.a], check=True)
+        with self.assertRaisesRegex(ValueError, 'custom access control lists'):
+            self.pack()
+        subprocess.run(['/bin/chmod', '-N', self.a], check=True)
+        with mock.patch.object(archive.libc, 'acl_get_fd', return_value=None), \
+                self.assertRaisesRegex(ValueError, 'Could not inspect access control list'):
+            ctypes.set_errno(errno.ENOENT)  # Unrelated prior errno is no proof.
+            self.pack()
+        self.assertFalse(self.manifest.exists())
+        self.assertTrue(self.pack()['verified'])
+
+    def test_manifest_flags_are_typed_and_only_encoded_on_regular_files(self):
+        self.pack()
+        raw = self.manifest.read_bytes()
+        for role, key, flags in (('dirs', '.', stat.UF_HIDDEN), ('files', 'run.sh', 0),
+                                 ('files', 'run.sh', True), ('files', 'run.sh', '32768'),
+                                 ('files', 'run.sh', stat.UF_HIDDEN | stat.UF_NODUMP)):
+            with self.subTest(role=role, flags=flags):
+                data = json.loads(raw)['archive']
+                data[role][key]['flags'] = flags
+                digest = hashlib.sha256(archive._encode(data)).hexdigest()
+                self.mutate(self.manifest, archive._encode(dict(archive=data, sha256=digest)))
+                with self.assertRaisesRegex(ValueError, 'Invalid (flags|metadata)'):
+                    self.restore()
+                self.assertFalse(self.dest.exists())
+        self.mutate(self.manifest, raw)
+        self.assertTrue(self.restore()['verified'])
 
     def test_cli_explicit_selection_and_same_name_retry(self):
         other = self.source/'irrelevant'

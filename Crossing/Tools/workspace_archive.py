@@ -42,6 +42,7 @@ from workspace import require, is_digest, unique
 libc = ctypes.CDLL(None, use_errno=True)
 libc.acl_get_fd.restype = ctypes.c_void_p
 libc.flistxattr.restype = libc.fgetxattr.restype = ctypes.c_ssize_t
+libc.fchflags.argtypes = (ctypes.c_int, ctypes.c_uint)
 RENAME_EXCL = 0x00000004  # sys/stdio.h
 CLONE_NOOWNERCOPY = 0x0002  # sys/clonefile.h
 READ = os.O_RDONLY | os.O_NOFOLLOW_ANY | os.O_NONBLOCK
@@ -139,6 +140,7 @@ def _read(path, *, private=False):
 
 
 def _attributes(fd):
+    ctypes.set_errno(0)
     acl = libc.acl_get_fd(fd)
     if acl:
         libc.acl_free(ctypes.c_void_p(acl))
@@ -158,10 +160,16 @@ def _attributes(fd):
 
 def _metadata(fd):
     st = os.fstat(fd)
-    require(st.st_uid == os.getuid() and not st.st_flags and not st.st_mode & 0o7000,
+    flags = st.st_flags
+    require(st.st_uid == os.getuid() and not st.st_mode & 0o7000
+            and (not flags or flags == stat.UF_HIDDEN and stat.S_ISREG(st.st_mode)),
             'Protect foreign, flagged or special-mode inputs')
-    return dict(mode=stat.S_IMODE(st.st_mode), gid=st.st_gid,
-                mtime_ns=st.st_mtime_ns, attrs=_attributes(fd))
+    row = dict(mode=stat.S_IMODE(st.st_mode), gid=st.st_gid,
+               mtime_ns=st.st_mtime_ns, attrs=_attributes(fd))
+    # Omit the default to preserve the original manifest and receipt bytes.
+    if flags:
+        row['flags'] = flags
+    return row
 
 
 def _scan(root, paths=None):
@@ -313,6 +321,10 @@ def _validate(data, name):
             fields.update(('sha256', 'size'))
             require(is_digest(row.get('sha256')) and type(row.get('size')) is int
                     and row['size'] >= 0, f'Invalid file entry {key}')
+            if 'flags' in row:
+                require(type(row['flags']) is int and row['flags'] == stat.UF_HIDDEN,
+                        f'Invalid flags for {key}')
+                fields.add('flags')
         require(set(row) == fields and type(row['mode']) is int and 0 <= row['mode'] <= 0o777
                 and type(row['gid']) is int and row['gid'] >= 0 and type(row['mtime_ns']) is int
                 and isinstance(row['attrs'], dict) and all(isinstance(v, str) for v in row['attrs'].values()),
@@ -347,6 +359,13 @@ def _apply(path, row):
             raw = base64.b64decode(value, validate=True)
             require(key and '\0' not in key, 'Invalid attribute name')
             _ok(libc.fsetxattr(fd, os.fsencode(key), raw, len(raw), 0, 0))
+        if 'flags' in row:
+            # FinderInfo can already have set UF_HIDDEN. Keep its exact bytes
+            # and avoid clearing unexpected flags on the fresh extraction.
+            flags = os.fstat(fd).st_flags
+            require(flags in (0, row['flags']), 'Unexpected flags during recovery')
+            if not flags:
+                _ok(libc.fchflags(fd, row['flags']))
         os.fchmod(fd, row['mode'])
         os.utime(fd, ns=(row['mtime_ns'], row['mtime_ns']))
     finally:
@@ -355,11 +374,12 @@ def _apply(path, row):
 
 def _clone_git_source(source, path, row):
     clone = getattr(libc, 'fclonefileat', None)
-    if clone is None or row['attrs']:
+    if clone is None or row['attrs'] or 'flags' in row:
         return False
     with _read(source) as donor:
         fd = donor.fileno()
-        if _metadata(fd)['attrs']:
+        metadata = _metadata(fd)
+        if metadata['attrs'] or 'flags' in metadata:
             return False
         before = os.fstat(fd)
         require(before.st_size == row['size'] and
@@ -378,8 +398,9 @@ def _clone_git_source(source, path, row):
         # The file must have independent metadata before applying the manifest.
         # fclonefileat shares data blocks, never an inode. ACLs are not copied.
         with _read(path) as output:
+            metadata = _metadata(output.fileno())
             require(not os.path.samestat(before, os.fstat(output.fileno())) and
-                    not _metadata(output.fileno())['attrs'], 'Unsafe Git clone')
+                    not metadata['attrs'] and 'flags' not in metadata, 'Unsafe Git clone')
     return True
 
 
