@@ -221,16 +221,54 @@ namespace Crossing
             if(!sea) CarryingRoutes(map,kind,gap);
         }
 
-        // Check access separately from deck rating. A wide rig can fit
-        // straight through but lack a turning route on either bank. If
-        // both turns are legal, a missing complete route is a failure.
+        // The two latitude samples can serve unrelated reaches. Even a
+        // light crew needs both approaches, in either physical orientation.
+        // Project this hull's actual turns before checking the separate legs.
         private static bool GroundLegs(RidgeMap map,Hull kind,int span,int west,int y,int east)
         {
-            if(!RidgeConvoy.Large(kind)) return true;
-            var a=map.Approach(span,0);
-            var b=map.Approach(span,1);
-            return RidgeConvoy.Clear(map,kind,a.X,a.Y,b.X,b.Y) &&
-                map.TurnRoute(kind,west,y,a.X,a.Y,null)!=null && map.TurnRoute(kind,b.X,b.Y,east,y,null)!=null;
+            var a=TurnAt(map,span,kind,0);
+            var b=TurnAt(map,span,kind,1);
+            bool Via((int X,int Y) enter,(int X,int Y) exit) =>
+                RidgeConvoy.Clear(map,kind,enter.X,enter.Y,exit.X,exit.Y) &&
+                map.TurnRoute(kind,west,y,enter.X,enter.Y,null)!=null &&
+                map.TurnRoute(kind,exit.X,exit.Y,east,y,null)!=null;
+            return Via(a,b) || Via(b,a);
+        }
+
+        // Retain a compulsory two-way diversion on the surviving public
+        // deck even if neither remote approach exists. Choose the offset by
+        // three independent sweeps before asking the planner for either route.
+        private static void PublicRelief(RidgeMap cut,Hull kind,int span)
+        {
+            int site=cut.SpanY(span),width=cut.LaneClearance(span);
+            // A freight chassis can run straight closer to the rail than
+            // its turn envelope permits. Start beyond its aligned clearance.
+            int half=RidgeConvoy.Large(kind) ? cut.Scale.Site(kind).HalfX : cut.Scale.Wall(kind);
+            int edge=width-half+Battlefield.CornerPad;
+            var lost=cut.WithPassages(default);
+            foreach(int direction in new[]{1,-1})
+            {
+                int y=site+direction*edge;
+                int west=TurnAt(cut,span,kind,0).X,east=TurnAt(cut,span,kind,1).X;
+                if(!cut.TurnClear(kind,west,y,west,site) || !cut.TurnClear(kind,east,y,east,site) ||
+                    !cut.TurnClear(kind,west,site,east,site) || RidgeConvoy.Clear(cut,kind,west,y,east,y))
+                    continue;
+                int centre=cut.SpanX(span);
+                Require(cut.OpenMask==PassageSet.Only(span) && cut.TidalSupport(centre,site,out _) &&
+                    !lost.TidalSupport(centre,site,out _) && lost.OnFailedSection(span,centre,site) &&
+                    !RidgeConvoy.Clear(lost,kind,west,site,east,site),
+                    $"{cut.Code} {kind} missing public breach on {span}");
+                foreach(var (x,tx) in new[]{(west,east),(east,west)})
+                {
+                    var path=RidgeConvoy.Plan(cut,kind,x,y,tx,y);
+                    CheckBypass(cut,kind,span,x,y,tx,path);
+                    CheckSurveySegments(cut,path!,(x,y),(tx,y),kind,"Public diversion ");
+                    CheckLastBreach(cut,lost,kind,span,x,y,tx);
+                }
+                Console.WriteLine($"PUBLIC {cut.Code} {kind} two-way diversion via {span} from={west}/{y} to={east}/{y}");
+                return;
+            }
+            throw new InvalidOperationException($"{cut.Code} {kind} missing usable turns at public span {span}");
         }
 
         private static void CheckBypass(RidgeMap map,Hull kind,int span,int x,int y,int goal,
@@ -249,9 +287,57 @@ namespace Crossing
             Require(x==goal && y==targetY,$"{map.Code} {kind} detour stopped short of its bank");
         }
 
+        // A breach removes the deck, not a dry road around its headwater.
+        // Test every turn on the closed report, including incoming heading,
+        // and reject even a partial intrusion into a missing span.
+        private static void CheckLandDetour(RidgeMap closed,Hull kind,int x,int y,int tx,
+            Stack<(int X,int Y)> path)
+        {
+            double length=CheckSurveySegments(closed,path,(x,y),(tx,y),kind,"After breach ");
+            Require(closed.OpenMask.IsEmpty && length>Math.Abs(tx-x),
+                $"{closed.Code} {kind} did not take a land detour");
+            var p=(X:x,Y:y);
+            foreach(var q in path)
+            {
+                Require(!closed.AffectedPassage(closed.BuiltMask,0,p.X,p.Y,q.X,q.Y),
+                    $"{closed.Code} {kind} crossed a failed section from {p} to {q}");
+                p=q;
+            }
+            Console.WriteLine($"LAND {closed.Code} {kind} survey={closed.SurveyStamp:X16} seed={closed.SourceSeed} "+
+                $"from={x}/{y} to={tx}/{y} turns={path.Count} lengthMm={length:F0}");
+        }
+
+        // Test actual loss on the same supported endpoints. A real land
+        // bypass requires a second matched pair with staged traffic closing
+        // both ends of the transverse cut. Its only opening is in the gap.
+        private static bool CheckLastBreach(RidgeMap built,RidgeMap lost,Hull kind,int span,int x,int y,int tx)
+        {
+            var alternate=RidgeConvoy.Plan(lost,kind,x,y,tx,y);
+            if(alternate==null) return false;
+            CheckLandDetour(lost,kind,x,y,tx,alternate);
+            int centre=built.SpanX(span),site=built.SpanY(span),width=built.LaneClearance(span);
+            var cordon=new List<(int,int,int,int)> {
+                (centre,built.Top,centre,site-width),
+                (centre,site+width,centre,built.Bottom)
+            };
+            var through=RidgeConvoy.Plan(built,kind,x,y,tx,y,cordon);
+            CheckBypass(built,kind,span,x,y,tx,through);
+            var walls=cordon.ToArray();
+            var p=(X:x,Y:y);
+            foreach(var q in through!)
+            {
+                Require(Battlefield.Clear(walls,p.X,p.Y,q.X,q.Y),
+                    $"{built.Code} {kind} crossed the cordon from {p} to {q}");
+                p=q;
+            }
+            Require(RidgeConvoy.Plan(lost,kind,x,y,tx,y,cordon)==null,
+                $"{built.Code} {kind} escaped the isolated breach on {span}");
+            return true;
+        }
+
         // Every vehicle narrow enough for the field deck must complete a
-        // real detour and lose it when the deck falls. Pick the starts
-        // by independent physical sweeps, before asking for a route.
+        // real crossing. Pick the starts by independent physical sweeps,
+        // before asking for a route.
         private static void FieldRelief(RidgeMap map)
         {
             foreach(var kind in Enum.GetValues<Hull>().Where(RidgeConvoy.Large))
@@ -277,14 +363,20 @@ namespace Crossing
                         if(!built.TurnClear(kind,west,y,west,site) || !built.TurnClear(kind,east,y,east,site) ||
                             RidgeConvoy.Clear(built,kind,west,y,east,y)) continue;
                         var lost=built.WithPassages(default);
+                        int centre=built.SpanX(field);
+                        Require(built.TidalSupport(centre,site,out _) && !lost.TidalSupport(centre,site,out _) &&
+                            lost.OnFailedSection(field,centre,site) && !RidgeConvoy.Clear(lost,kind,west,site,east,site),
+                            $"{map.Code} {kind} missing measured field breach at {centre}/{site}");
+                        int overland=0;
                         foreach(var (x,tx) in new[]{(west,east),(east,west)})
                         {
                             var path=RidgeConvoy.Plan(built,kind,x,y,tx,y);
                             CheckBypass(built,kind,field,x,y,tx,path);
-                            Require(RidgeConvoy.Plan(lost,kind,x,y,tx,y)==null,
-                                $"{map.Code} {kind} crossed after all known decks failed");
+                            if(CheckLastBreach(built,lost,kind,field,x,y,tx)) overland++;
                         }
-                        Console.WriteLine($"FIELD {map.Code} {kind} site={site} starts={west}/{y} to {east}/{y}");
+                        if(kind==Hull.Bailiff && map.Span==0)
+                            Require(overland>0,$"{map.Code} lost the Bailiff land bypass");
+                        Console.WriteLine($"FIELD {map.Code} {kind} site={site} starts={west}/{y} to {east}/{y} land={overland}");
                         return;
                     }
                 }
@@ -339,23 +431,31 @@ namespace Crossing
                 else if(fits)
                 {
                     Require(RidgeConvoy.Plan(cut,kind,east,y,west,y)==null &&
-                        RidgeConvoy.Clear(map,kind,west,y,east,y),
+                        !GroundLegs(cut,kind,backup,east,y,west) &&
+                        RidgeConvoy.Plan(map,kind,west,y,east,y) is { Count:1 } restored &&
+                        restored.Peek()==(east,y) && RidgeConvoy.Clear(map,kind,west,y,east,y),
                         $"{map.Code} {kind} false reverse detour or failed restored crossing");
-                    Console.WriteLine($"BLOCKED {map.Code} {kind} no verified approach to span {backup}");
+                    Console.WriteLine($"BLOCKED {map.Code} {kind} no paired approach from {span} to {backup}");
+                    if(!RidgeConvoy.Large(kind)) PublicRelief(cut,kind,backup);
                 }
-                // Keep a positive freight control even if both single-leg
-                // searches regress together. This surveyed approach needs a
-                // straight chassis sweep between turns beyond the main deck.
+                // The freight positive uses independently swept approaches
+                // on the surviving public span, even when the traffic pair
+                // serves different districts. Retain any remote round trip.
                 if(kind==Hull.Thimble && map.Span==0 && span==pair[1])
                 {
-                    var back=RidgeConvoy.Plan(cut,kind,east,y,west,y);
-                    Require(detour!=null && back!=null &&
-                        !Duel.CrossesDeck(cut,span,east,y,back) &&
-                        RidgeConvoy.Plan(cut.WithPassages(default),kind,east,y,west,y)==null,
-                        $"{map.Code} missing freight detour, or ignored loss of the last bridge");
-                    CheckBypass(cut,kind,backup,east,y,west,back);
-                    CheckSurveySegments(cut,detour!,(west,y),(east,y),kind,"Freight detour ");
-                    CheckSurveySegments(cut,back!,(east,y),(west,y),kind,"Freight return ");
+                    PublicRelief(cut,kind,backup);
+                    if(detour!=null)
+                    {
+                        var back=RidgeConvoy.Plan(cut,kind,east,y,west,y);
+                        Require(back!=null && !Duel.CrossesDeck(cut,span,east,y,back),
+                            $"{map.Code} missing freight return via {backup}");
+                        CheckBypass(cut,kind,backup,east,y,west,back);
+                        CheckSurveySegments(cut,detour,(west,y),(east,y),kind,"Freight detour ");
+                        CheckSurveySegments(cut,back!,(east,y),(west,y),kind,"Freight return ");
+                        var lost=cut.WithPassages(default);
+                        if(RidgeConvoy.Plan(lost,kind,east,y,west,y) is { } road)
+                            CheckLandDetour(lost,kind,east,y,west,road);
+                    }
                 }
                 commonLanes=Math.Min(commonLanes,lanes);
                 Console.WriteLine($"ROUTE {map.Code} {kind} span={span} straightLanes={lanes} afterLossMm={mm}");
@@ -429,8 +529,7 @@ namespace Crossing
                 survey:survey);
             CapacityStart(d);
             var map=d.View(0).Layout;
-            var pair=CarryingPair(map);
-            int entry=pair[0],backup=pair[1];
+            int entry=CarryingPair(map)[0];
             int reachMm=map.SpanHalfLength(entry)+MixedSetbackMm;
             int y=CarryingLine(map,entry,Hull.Worker,reachMm);
             var goal=(X:map.SpanX(entry)-reachMm,Y:y);
@@ -443,24 +542,58 @@ namespace Crossing
             if(reachMm-lip>map.Scale.Gap(Hull.Scout,Hull.Worker))
                 d.SpanFixture(0,Hull.Scout,entry,lip);
             d.CutObservedSpans(entry);
-            Require(!d.View(0).Layout.Open(entry) && d.View(0).Layout.Open(backup),$"{survey.Code} missing breach");
+            var cut=d.View(0).Layout;
+            Require(cut.OpenMask==map.OpenMask.Without(entry),$"{survey.Code} missing breach at {entry}");
             March(d,0,id,goal);
+            // The second horizontal traffic sample need not serve this
+            // evacuation. Follow each crossing in the actual issued order.
+            var order=d.OrderedNorth(id);
+            var via=Enumerable.Range(0,cut.PublicCount)
+                .Where(i=>cut.Open(i) && Duel.CrossesDeck(cut,i,origin,y,order)).ToArray();
+            Require(!Duel.CrossesDeck(cut,entry,origin,y,order),
+                $"{survey.Code} evacuation used the missing deck {entry}");
+            var severed=cut.WithPassages(default);
+            bool land=via.Length==0;
+            if(land)
+            {
+                // Keep the wide bridge evacuation mandatory. A compact
+                // headwater bypass must work even with every deck down.
+                Require(survey.Span!=0,$"{survey.Code} wide evacuation lost its alternate crossing");
+                CheckLandDetour(severed,Hull.Worker,origin,y,goal.X,new Stack<(int,int)>(order.Reverse()));
+            }
+            var missing=land ? severed.BuiltMask : PassageSet.Only(entry);
+            var entered=new int[cut.PublicCount];
+            PassageSet crossed=default;
+            var previous=(X:origin,Y:y);
             int crossing=0;
-            Require(Duel.CrossesDeck(map,backup,Actor(d,0,id).X,y,d.OrderedNorth(id)),
-                $"{survey.Code} lost the surveyed evacuation route");
             // Each separate leg can round up to its own arrival tick.
-            int turns=d.OrderedNorth(id).Length;
+            int turns=order.Length;
             int budget=OrderedTravelTicks(d,0,id,goal)+turns+Duel.Rate;
             int deadline=d.Tick+budget;
             Until(d,budget,()=>
             {
                 var crew=Actor(d,0,id);
-                Require(!map.OnFailedSection(entry,crew.X,crew.Y),$"{survey.Code} evacuation used lost lane at {d.Tick}");
-                if(Math.Abs(crew.X-map.SpanX(backup))<map.GapHalf(backup) &&
-                    Math.Abs(crew.Y-map.SpanY(backup))<=map.LaneClearance(backup))
+                Require(crew.Cargo==load && !cut.AffectedPassage(missing,0,
+                    previous.X,previous.Y,crew.X,crew.Y),$"{survey.Code} lost cargo or used failed lane at {d.Tick}");
+                if(land && crossing==0 && crew.X<=cut.SpanX(entry))
                 {
-                    Require(map.TidalSupport(crew.X,crew.Y,out int h) && h==survey.SpanDeckHeight(backup,crew.X),
-                        $"{survey.Code} evacuation lost physical support at {d.Tick}");
+                    Require(Math.Abs(crew.Y-cut.SpanY(entry))>cut.LaneClearance(entry) &&
+                        RidgeConvoy.Fits(severed,Hull.Worker,crew.X,crew.Y),
+                        $"{survey.Code} evacuation missed dry ground at {d.Tick}");
+                    crossing=d.Tick;
+                }
+                previous=(crew.X,crew.Y);
+                foreach(int i in via)
+                {
+                    if(!cut.OnFailedSection(i,crew.X,crew.Y)) { entered[i]=0; continue; }
+                    var now=d.TestTravelDeposits(0);
+                    var deck=now.Deck(i);
+                    Require(now.Open(i) && deck.Contains(crew.X,crew.Y) &&
+                        now.TidalSupport(crew.X,crew.Y,out int h) && h==deck.Height(crew.X,crew.Y),
+                        $"{survey.Code} evacuation lost support on {i} at {d.Tick}");
+                    int side=Math.Sign(deck.Along(crew.X,crew.Y)-deck.Length*.5);
+                    if(entered[i]==0) entered[i]=side;
+                    else if(side*entered[i]<0) crossed=crossed.With(i);
                     if(crossing==0) crossing=d.Tick;
                 }
                 if(!At(crew,goal) && d.Tick>=deadline)
@@ -468,26 +601,57 @@ namespace Crossing
                         $"state {crew.State}, turns {d.OrderedNorth(id).Length}/{turns}, crossing {crossing}");
                 return At(crew,goal);
             },$"{survey.Code} evacuation stalled");
-            Require(crossing>0 && load>0 && Actor(d,0,id).Cargo==load,$"{survey.Code} lost load or bypass");
-            // An unseen loss must not invalidate a legal order. Give the
-            // issuing seat a witness at the bypass before the negative control.
-            int reach=map.GapHalf(backup)+map.Scale.Wall(Hull.Scout)+Battlefield.CornerPad;
-            int far=CarryingLine(map,backup,Hull.Scout,reach);
-            d.SpanFixture(0,Hull.Scout,backup,-reach,far-map.SpanY(backup));
-            for(int i=0;i<map.PublicCount;i++)
+            Require(crossing>0 && via.All(crossed.Contains) && load>0 && Actor(d,0,id).Cargo==load,
+                $"{survey.Code} lost load or bypass, expected {string.Join(",",via)} crossed={crossed}");
+            // Witness each loss from a legal surviving ramp, including skew
+            // ones. Never issue the denial against private host knowledge.
+            foreach(int i in cut.OpenMask)
             {
-                if(i==entry || i==backup) continue;
-                int x=map.SpanX(i)+map.GapHalf(i)+map.Scale.Wall(Hull.Scout)+Battlefield.CornerPad;
-                int at=(int)Math.Round(map.SpanYAt(i,x));
-                Require(d.OpenProjectStand(Hull.Scout,x,at),"Missing legal witness for an additional span");
-                d.StageCrossingActor(0,Hull.Scout,x,at);
+                bool witness=false;
+                int wall=cut.Scale.Wall(Hull.Scout);
+                for(int offset=cut.GapHalf(i)+wall+Battlefield.CornerPad;
+                    !witness && offset<=cut.SpanHalfLength(i);offset+=RowPaddingMm)
+                foreach(int sign in new[]{1,-1})
+                {
+                    int x=cut.SpanX(i)+sign*offset,at=(int)Math.Round(cut.SpanYAt(i,x));
+                    if(!d.OpenProjectStand(Hull.Scout,x,at) || !RidgeConvoy.Fits(severed,Hull.Scout,x,at)) continue;
+                    d.StageCrossingActor(0,Hull.Scout,x,at);
+                    witness=true;
+                    break;
+                }
+                Require(witness,$"{survey.Code} no surviving witness at {i}");
             }
             d.CutPublicSpans();
             var broken=d.View(0).Layout;
             Require(broken.OpenMask.IsEmpty,$"{survey.Code} scout failed to observe breach, known={broken.OpenMask}");
-            Require(!Go(d,0,id,origin,y),
-                $"{survey.Code} expected a known, fully severed river");
-            Console.WriteLine($"EVAC {survey.Code} bypassTick={crossing} homeBankTick={d.Tick} cargo={load}");
+            // Isolate the horizontal opening with the same traffic limits
+            // on both reports. Keep both dry endpoints and the load fixed.
+            int cx=broken.SpanX(entry),cy=broken.SpanY(entry),width=broken.LaneClearance(entry);
+            var cordon=new List<(int,int,int,int)> {
+                (cx,broken.Top,cx,cy-width),(cx,cy+width,cx,broken.Bottom)
+            };
+            var restored=broken.WithPassages(PassageSet.Only(entry));
+            var through=RidgeConvoy.Plan(restored,Hull.Worker,goal.X,y,origin,y,cordon);
+            Require(RidgeConvoy.Fits(broken,Hull.Worker,goal.X,y) && RidgeConvoy.Fits(broken,Hull.Worker,origin,y) &&
+                through!=null && through.Count==1 && through.Peek()==(origin,y) &&
+                Duel.CrossesDeck(restored,entry,goal.X,y,through) &&
+                Battlefield.Clear(cordon.ToArray(),goal.X,y,origin,y) &&
+                RidgeConvoy.Plan(broken,Hull.Worker,goal.X,y,origin,y,cordon)==null,
+                $"{survey.Code} failed isolated return control at {entry}");
+            // Without the cordon a real land route must still be usable.
+            var back=RidgeConvoy.Plan(broken,Hull.Worker,goal.X,y,origin,y);
+            if(back==null)
+                Require(!Go(d,0,id,origin,y),$"{survey.Code} accepted a severed return");
+            else
+            {
+                CheckLandDetour(broken,Hull.Worker,goal.X,y,origin,back);
+                March(d,0,id,(origin,y));
+                CheckLandDetour(broken,Hull.Worker,goal.X,y,origin,new Stack<(int,int)>(d.OrderedNorth(id).Reverse()));
+                Require(!Go(d,0,id,cx,cy),$"{survey.Code} accepted the missing deck as a destination");
+            }
+            Require(Actor(d,0,id).Cargo==load,$"{survey.Code} lost cargo on refusal");
+            Console.WriteLine($"PASS EVAC {survey.Code} closed={entry} via={(land?"land":string.Join(",",via))} bypassTick={crossing} "+
+                $"homeBankTick={d.Tick} cargo={load} return={(back==null?"denied":"land")}");
         }
 
         private static void CarryingExits(RidgeMap survey)
