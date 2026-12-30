@@ -403,10 +403,27 @@ namespace Crossing
         // Quotes, rank names and fractional balances vary with the rules.
         // Measure with the same OS face and pixel size as the final label.
         private readonly GUIContent measure = new GUIContent();
-        internal float LabelWidth(string text,int size,bool bold,bool fixedWidth=false)
+        private float LabelPixels(string text,GUIStyle style)
         {
             measure.text=text;
-            return (Style(size,bold,TextAnchor.MiddleCenter,fixedWidth).CalcSize(measure).x+2)/scale;
+            return style.CalcSize(measure).x+2;
+        }
+        internal float LabelPixels(string text,int size,bool bold,bool fixedWidth=false) =>
+            LabelPixels(text,Style(size,bold,TextAnchor.MiddleCenter,fixedWidth));
+        internal float LabelWidth(string text,int size,bool bold,bool fixedWidth=false) =>
+            LabelPixels(text,size,bold,fixedWidth)/scale;
+
+        // Drawing, picking and marker reservations ask for the same width.
+        // Retain one immutable caption set at its actual rasterized font size.
+        private (System.Collections.ObjectModel.ReadOnlyCollection<string>? Labels,GUIStyle? Style,int Pixels) widest;
+        internal int WidestPixels(System.Collections.ObjectModel.ReadOnlyCollection<string> labels,int size)
+        {
+            var style=Style(size,false,TextAnchor.MiddleCenter,false);
+            if(ReferenceEquals(widest.Labels,labels) && ReferenceEquals(widest.Style,style)) return widest.Pixels;
+            float width=0;
+            foreach(string label in labels) width=Mathf.Max(width,LabelPixels(label,style));
+            widest=(labels,style,Mathf.CeilToInt(width));
+            return widest.Pixels;
         }
         public void Fit(Rect box,string text,int size,Color color,bool bold=false,
             TextAnchor align=TextAnchor.MiddleLeft,int minimum=13)

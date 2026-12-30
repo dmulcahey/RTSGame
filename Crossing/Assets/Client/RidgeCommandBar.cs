@@ -117,10 +117,6 @@ namespace Crossing
         internal enum CommandTool { Orders, Roster, Services, Crossings, Tactics, Works, Operations }
         private static readonly int[] ToolEdges={16,108,198,302,418,542,680,821};
         private static readonly int[] ShortTools={16,94,166,270,386};
-        // At the eight-pixel font floor, Dawn 100% needs 46 device pixels
-        // including Fit's padding. Move the following two tools together
-        // into spare space before the advisory. Never depend on live weather.
-        private const int WeatherCaptionPixels=46;
         internal static Rect ToolArea(CommandTool tool,FieldHud hud,bool shortcuts=false)
         {
             const int tactics=(int)CommandTool.Tactics;
@@ -131,10 +127,16 @@ namespace Crossing
             if(i>=tactics && hud.W>1440 && scale>0 && CompactAt(scale))
             {
                 float span=Mathf.Round(ToolEdges[tactics+1]*scale)-Mathf.Round(ToolEdges[tactics]*scale);
-                float need=WeatherCaptionPixels+2*StackMargin(scale);
-                float extra=Mathf.Clamp((need-span)/scale,0,hud.W-1440);
-                if(i>tactics) left+=extra;
-                right+=extra;
+                // A fractional glyph advance needs the next whole pixel.
+                // Translate the two adjacent tools by the same native offset
+                // so neither can lose a pixel when a half-edge rounds inward.
+                float need=hud.WidestPixels(weatherCaptions,TacticsType(hud))+2*StackMargin(scale);
+                float extra=Mathf.Min(need-span,Mathf.Floor((hud.W-1440)*scale));
+                if(extra>0)
+                {
+                    if(i>tactics) left=(Mathf.Round(left*scale)+extra)/scale;
+                    right=(Mathf.Round(right*scale)+extra)/scale;
+                }
             }
             return new Rect(left,ToolTop,right-left,ToolDepth);
         }

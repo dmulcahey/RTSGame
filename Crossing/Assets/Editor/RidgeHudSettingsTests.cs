@@ -571,34 +571,58 @@ namespace Crossing.Editor
             void HeaderWidths()
             {
                 HeaderPairs(weather);
-                weather.BeginLayout(640,480,default);
-                float scale=weather.PixelScale;
-                var tab=DuelDesk.CommandTool.Tactics;
-                var detail=weather.Actual(DuelDesk.ToolText(tab,weather).Detail);
-                var tactics=weather.Actual(DuelDesk.ToolArea(tab,weather));
-                var works=weather.Actual(DuelDesk.ToolArea(DuelDesk.CommandTool.Works,weather));
-                var ops=weather.Actual(DuelDesk.ToolArea(DuelDesk.CommandTool.Operations,weather));
-                var notice=weather.Actual(new DuelDesk.HeaderControls(weather.W,false,scale).Advisory);
-                Check(tactics.xMax==works.x && works.xMax==ops.x && ops.xMax<notice.x &&
-                    detail.x>tactics.x && detail.xMax<tactics.xMax,"weather stole a neighboring control");
                 const int priorImmersiveWidth=41;
                 bool rejectedLight=false,rejectedTime=false;
                 var rules=RidgeConfig.Standard;
+                Check(RidgeTactics.Phases==4 && RidgeTactics.Sky(3)=="Dawn" && RidgeTactics.Sky(0)=="Day",
+                    "weather cycle no longer covers Dawn to Day");
+                foreach(var (width,height) in new[]{(640,480),(641,481),(960,540),(1280,720),(1920,1080)})
                 foreach(int type in new[]{100,115,130,150})
-                for(int phase=0;phase<4;phase++)
-                foreach(int light in new[]{RidgeTactics.Light(rules,phase*rules.WeatherTicks),100})
-                foreach(int seconds in new[]{0,15})
                 {
                     weather.TextSize=type;
-                    string sky=RidgeTactics.Sky(phase),next=RidgeTactics.Sky((phase+1)%4);
-                    string label=DuelDesk.TacticsStatus(weather,sky,light,next,seconds);
-                    float needed=weather.LabelWidth(label,DuelDesk.ToolDetailSize,false)*scale;
-                    Check(needed<=detail.width+.001f && (seconds==0 ? label==$"{sky} {light}%" :
-                        label.EndsWith($"→{next} {seconds}s",StringComparison.Ordinal)),
-                        $"Tactics {settings.Profile} {type}% '{label}' needs {needed} of {detail.width}px");
-                    if(needed-2>priorImmersiveWidth)
+                    weather.BeginLayout(width,height,default);
+                    float scale=weather.PixelScale;
+                    var tab=DuelDesk.CommandTool.Tactics;
+                    var detail=weather.Actual(DuelDesk.ToolText(tab,weather).Detail);
+                    var tactics=weather.Actual(DuelDesk.ToolArea(tab,weather));
+                    var works=weather.Actual(DuelDesk.ToolArea(DuelDesk.CommandTool.Works,weather));
+                    var ops=weather.Actual(DuelDesk.ToolArea(DuelDesk.CommandTool.Operations,weather));
+                    var notice=weather.Actual(new DuelDesk.HeaderControls(weather.W,false,scale).Advisory);
+                    float rail=FieldHud.StackRail(scale)+1;
+                    string context=$"{settings.Profile} {width}×{height} {type}%";
+                    Check(tactics.xMax==works.x && works.xMax==ops.x && ops.xMax<notice.x &&
+                        detail.x>=tactics.x+rail && detail.xMax<=tactics.xMax-rail &&
+                        tactics==weather.Actual(DuelDesk.ToolArea(tab,weather,true)),
+                        $"weather stole a neighboring control or focus rail at {context}");
+                    int requested=Mathf.RoundToInt(DuelDesk.ToolDetailSize*type/(float)settings.ScalePercent);
+                    float Pixels(string text,int size)=>weather.LabelPixels(text,size,false);
+                    if(width==640 && type==100)
+                        Debug.Log($"Tactics layout only {context}, native pixels Dawn 100% needs " +
+                            $"{Pixels("Dawn 100%",DuelDesk.ToolDetailSize):R} in {detail.width}, rail={rail}");
+                    for(int phase=0;phase<4;phase++)
+                    foreach(int light in new[]{RidgeTactics.Light(rules,phase*rules.WeatherTicks),100})
+                    for(int seconds=0;seconds<=16;seconds++)
                     {
-                        if(seconds==0) rejectedLight=true; else rejectedTime=true;
+                        string sky=RidgeTactics.Sky(phase),next=RidgeTactics.Sky((phase+1)%4);
+                        string label=DuelDesk.TacticsStatus(weather,sky,light,DuelDesk.ForecastSky(phase),seconds);
+                        string current=$"{sky} {light}%";
+                        string expected=current;
+                        if(seconds>0 && seconds<=15)
+                        {
+                            string forecast=$"→{next} {seconds}s";
+                            expected=Pixels(current+forecast,requested)<=detail.width ? current+forecast :
+                                Pixels(sky+forecast,requested)<=detail.width ? sky+forecast : forecast;
+                        }
+                        float needed=Pixels(label,DuelDesk.ToolDetailSize);
+                        Check(needed<=detail.width && label==expected,
+                            $"Tactics {context} '{label}' needs {needed:R} of {detail.width}px, expected '{expected}'");
+                        if(width==640 && settings.ScalePercent<100)
+                            Check(Pixels(label,requested)<=detail.width,$"spare room lost for '{label}' at {context}");
+                        if(width==640 && needed-2>priorImmersiveWidth)
+                        {
+                            if(seconds==0) rejectedLight=true;
+                            if(seconds>0 && seconds<=15) rejectedTime=true;
+                        }
                     }
                 }
                 if(settings.Profile==HudProfile.Immersive)
@@ -672,7 +696,7 @@ namespace Crossing.Editor
                 Percent(HudSurface.Command,75); Percent(HudSurface.Map,95);
             }
             Custom();
-            HeaderPairs(weather);
+            HeaderWidths();
             Press(Cell.Contrast);
             Press(Cell.Opacity); Press(Cell.MapOpacity);
             foreach(HudSurface surface in Enum.GetValues(typeof(HudSurface))) Percent(surface,100);
@@ -681,7 +705,7 @@ namespace Crossing.Editor
             Press(Cell.HighContrast);
             Check(settings.HighContrast && settings.Profile==HudProfile.HighContrast && settings.ScalePercent==100,
                 "contrast preset");
-            HeaderPairs(weather);
+            HeaderWidths();
             Press(Cell.Balanced);
             Balanced();
             Check(File.ReadAllText(controls)==before,"HUD overwrote bindings");

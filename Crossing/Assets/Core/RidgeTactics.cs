@@ -9,7 +9,7 @@ namespace Crossing
     public static partial class RidgeTactics
     {
         public const int SensorHeight=600;
-        internal const int Phases=4;
+        public const int Phases=4;
         public static int Phase(RidgeConfig c,int tick) =>
             c.WeatherTicks==0 ? 0 : (tick/c.WeatherTicks)%Phases;
         public static int Light(RidgeConfig c,int tick) => PhaseLight(c,Phase(c,tick));

@@ -612,20 +612,44 @@ namespace Crossing
         }
         internal static readonly Rect TacticsCard=new(16,161,566,425);
 
+        private const int ForecastSeconds=15;
+        internal static string ForecastSky(int phase)=>RidgeTactics.Sky((phase+1)%RidgeTactics.Phases);
+        private static string LightCaption(string sky,int light)=>$"{sky} {light}%";
+        private static string ForecastCaption(string next,int seconds)=>$"→{next} {seconds}s";
+        private static int TacticsType(FieldHud hud)=>FieldHud.RequestedSize(
+            ToolDetailSize,Math.Max(100,hud.TextSize),hud.Display?.ScalePercent??100);
+
+        // The header is stable as the weather or remaining time changes.
+        // Reserve the longest required line. Current conditions are optional
+        // only during the forecast and may use the remaining room.
+        private static readonly System.Collections.ObjectModel.ReadOnlyCollection<string> weatherCaptions=WeatherCaptions();
+        private static System.Collections.ObjectModel.ReadOnlyCollection<string> WeatherCaptions()
+        {
+            var captions=new List<string>();
+            for(int phase=0;phase<RidgeTactics.Phases;phase++)
+            {
+                string sky=RidgeTactics.Sky(phase);
+                captions.Add(LightCaption(sky,100));
+                for(int seconds=1;seconds<=ForecastSeconds;seconds++)
+                    captions.Add(ForecastCaption(sky,seconds));
+            }
+            return captions.AsReadOnly();
+        }
+
         // Preserve the incoming weather and time. Spend the remaining
         // space on current conditions only when the requested type fits.
         internal static string TacticsStatus(FieldHud hud,string sky,int light,string next,int seconds)
         {
-            string current=$"{sky} {light}%";
-            if(seconds<=0 || seconds>15) return current;
+            string current=LightCaption(sky,light);
+            if(seconds<=0 || seconds>ForecastSeconds) return current;
             var box=ToolText(CommandTool.Tactics,hud).Detail;
-            float width=hud.Actual(box).width/hud.PixelScale;
-            int size=Mathf.RoundToInt(ToolDetailSize*Mathf.Max(100,hud.TextSize)*.01f);
-            string forecast=$"→{next} {seconds}s";
+            float width=hud.Actual(box).width;
+            int size=TacticsType(hud);
+            string forecast=ForecastCaption(next,seconds);
             string full=current+forecast;
-            if(hud.LabelWidth(full,size,false)<=width) return full;
+            if(hud.LabelPixels(full,size,false)<=width) return full;
             string brief=sky+forecast;
-            return hud.LabelWidth(brief,size,false)<=width ? brief : forecast;
+            return hud.LabelPixels(brief,size,false)<=width ? brief : forecast;
         }
 
         private void TacticalPanel(DuelView v)
@@ -635,7 +659,7 @@ namespace Crossing
             int stage=RidgeTactics.Phase(cfg,v.Tick),light=RidgeTactics.Light(cfg,v.Tick);
             int remains=cfg.WeatherTicks==0?0:cfg.WeatherTicks-v.Tick%cfg.WeatherTicks;
             string sky=RidgeTactics.Sky(stage);
-            string next=RidgeTactics.Sky((stage+1)%4);
+            string next=ForecastSky(stage);
             int seconds=(remains+Duel.Rate-1)/Duel.Rate;
             string status=TacticsStatus(ui,sky,light,next,seconds);
             CommandTab(CommandTool.Tactics,Shortcut(RidgeKey.Tactics),"Tactics",ToggleTactics,tacticsOpen,status);
