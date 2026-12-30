@@ -60,19 +60,19 @@ namespace Crossing.Editor
             // with the right seat and ID must never be treated as one.
             var opening=watch.Observe(RidgeWatch.All);
             var receiver=opening.Units.Find(c=>c.Seat!=opening.Seat && c.Kind!=Hull.Crane && c.Health>0) ??
-                throw new InvalidOperationException("Missing public control destination.");
+                throw new InvalidOperationException("Missing all-seats control destination.");
             var wrong=new Contact { Id=late.Id,Seat=receiver.Seat,Kind=Hull.Mover,Health=1,
                 Detail=new FieldDetail { Mode=FieldOp.Unload,Total=1,Destination=receiver.Id } };
             rows.Clear();
             rows.Add(opening,wrong,true);
             Check(opening.IsPublished && opening.IsAllSeatsObserver && opening.Reports(wrong) &&
-                rows.Lift(receiver,out _)==null,"Non-crane accepted a public transfer");
+                rows.Lift(receiver,out _)==null,"Non-crane accepted an all-seats transfer");
             var audience=DuelView.EditorAudience(RidgeRoster.Pair(view.FactionOf(0),view.FactionOf(1),false),
                 view.Seat,new[]{late,crane});
             rows.Clear();
             foreach(var u in audience.Units) rows.Add(audience,u,RidgeStats.Mobile(u.Kind));
             Check(audience.IsPublished && audience.Seat!=late.Seat &&
-                rows.Lift(crane,out bool publicHook)==late && publicHook,"Public view lost a current transfer");
+                rows.Lift(crane,out bool observerHook)==late && observerHook,"All-seats view lost a current transfer");
             bool rejected=false;
             try { audience.Units=new[]{crane}; }
             catch(InvalidOperationException) { rejected=true; }
@@ -271,7 +271,8 @@ namespace Crossing.Editor
 #endif
         public void GroundMarksRespectSightingAndFinalContact()
         {
-            const int x=RidgeLayout.OriginX-50000, y=RidgeLayout.SouthY;
+            var ground=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
+            var (x,y)=OpenGround(ground,(px,py)=>ground.FireLine(px,py,px,py));
             const int tick=10, through=5;
             var observer=new Contact { Id=1, Kind=Hull.Worker, Seat=0, Health=1, X=x, Y=y };
             var earlier=new Contact { Id=2, Kind=Hull.Worker, Seat=1, Health=1, X=x, Y=y, Sighting=1 };
@@ -285,7 +286,8 @@ namespace Crossing.Editor
                     var units=new List<Contact>();
                     if (visible) units.Add(observer);
                     if (unit!=null) units.Add(unit);
-                    return new DuelView { Map=Arena.Ridge, Tick=time, Seat=0, Units=units.ToArray(), EventSerial=last }.PairedView();
+                    return new DuelView { Map=Arena.Ridge, Layout=ground, Tick=time, Seat=0,
+                        Units=units.ToArray(), EventSerial=last }.PairedView();
                 }
                 var prior=View(tick-1,before,serial-1);
                 var current=View(tick,now,serial);
@@ -430,7 +432,15 @@ namespace Crossing.Editor
         {
             var rays=new RidgeMap.SurveyRays();
             const int step=RidgeShroud.Cell, reach=4*step, half=step/2;
-            const int x=RidgeLayout.OriginX-50000,y=RidgeLayout.SouthY;
+            var ground=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
+            var (x,y)=OpenGround(ground,(px,py)=>
+                ground.FireLine(px,py,px+reach-1,py) &&
+                ground.FireLine(px,py,px+reach-half,py) &&
+                ground.FireLine(px,py,px+reach,py) &&
+                ground.FireLine(px,py,px+reach+half,py) &&
+                ground.FireLine(px,py,px+reach+2*half,py) &&
+                ground.FireLine(px,py+half,px+2*reach,py+half) &&
+                ground.FireLine(px,py+half+1,px+2*reach,py+half+1));
             void CheckRay(RidgeMap map,int oy,int tx,int bound,bool clear,string label)
             {
                 rays.Begin(map,x,oy,bound);
@@ -438,11 +448,11 @@ namespace Crossing.Editor
                 Check(rays.FireLine(tx,oy)==clear,label+" differed from the complete wall set.");
             }
             int edge=x+reach;
-            var wall=RidgeMap.Reference.WithSites(new[]{new RidgeSite(1,1,Hull.Depot,edge+half,y,half,half)});
+            var wall=ground.WithSites(new[]{new RidgeSite(1,1,Hull.Depot,edge+half,y,half,half)});
             CheckRay(wall,y,edge,reach,true,"Legal near endpoint at reach");
             CheckRay(wall,y,edge-1,reach,true,"One millimetre short");
             CheckRay(wall,y,edge+2*half,reach-1,false,"Outside gathered region");
-            var scaled=RidgeMap.Reference.WithSites(new[]{
+            var scaled=ground.WithSites(new[]{
                 new RidgeSite(1,1,Hull.Depot,edge,y,half,half,0)
             });
             CheckRay(scaled,y,edge-half,reach,true,"Near face");
@@ -451,6 +461,17 @@ namespace Crossing.Editor
             CheckRay(scaled,y+half,x+2*reach,2*reach,false,"Parallel touch");
             CheckRay(scaled,y+half+1,x+2*reach,2*reach,true,"One millimetre outside");
             rays.Clear();
+        }
+
+        // Generator updates can replace a previously open coordinate with a
+        // slope or stand. Find bare ground before adding the authored stimulus.
+        private static (int X,int Y) OpenGround(RidgeMap map,Func<int,int,bool> clear)
+        {
+            const int step=RidgeShroud.Cell;
+            for(int y=RidgeLayout.SouthY;y>RidgeLayout.SouthY-20*step;y-=step)
+            for(int x=RidgeLayout.OriginX-50000;x>=RidgeLayout.OriginX-110000;x-=step)
+                if(!map.Blocked(x,y) && clear(x,y)) return (x,y);
+            throw new InvalidOperationException("No open ground for the authored sight control.");
         }
 
 #if UNITY_INCLUDE_TESTS
@@ -471,10 +492,13 @@ namespace Crossing.Editor
                 Seat=0, Paused=true, Units=new[]{scout,other} }.PairedView();
             int columns=(2*terrain.Margin+step-1)/step, rows=(terrain.Bottom-terrain.Top+step-1)/step;
             var states=new int[columns*rows];
-            void Sample(string label,bool change=true,bool advance=true)
+            void Sample(string label,bool change=true,bool advance=true,Contact[]? equivalentEyes=null)
             {
                 if(advance) report.Tick++;
                 shroud.Observe(report);
+                var points=equivalentEyes==null ? report :
+                    new DuelView { Map=report.Map, Layout=report.Layout, Config=report.Config,
+                        Tick=report.Tick, Seat=report.Seat, Units=equivalentEyes }.PairedView();
                 bool changed=false;
                 for(int row=0;row<rows;row++)
                 for(int col=0;col<columns;col++)
@@ -484,7 +508,7 @@ namespace Crossing.Editor
                     int k=col+row*columns;
                     // This point query has no observer windows, bounding
                     // squares, overlap elision or survey cache.
-                    int expected=RidgeVision.Current(report,tx,ty) ? 2 : states[k]==0 ? 0 : 1;
+                    int expected=RidgeVision.Current(points,tx,ty) ? 2 : states[k]==0 ? 0 : 1;
                     if(shroud.State(report,tx,ty)!=expected)
                         throw new InvalidOperationException($"{label} disagreed at {tx},{ty}.");
                     changed|=states[k]!=expected;
@@ -507,10 +531,50 @@ namespace Crossing.Editor
             other.X+=step/4;
             Sample("Motion within a cell");
             int key=RidgeConfig.IndexOf("highSight");
-            Check(report.Config.TrySet(key,RidgeConfig.Setting(key).Max,out var rules),"Invalid elevation control.");
-            report.Config=rules;
+            Check(report.Config.TrySet(key,RidgeConfig.Setting(key).Min,out var flat) &&
+                flat.HighSight==0,"Invalid no-bonus control.");
+            Check(report.Config.TrySet(key,RidgeConfig.Setting(key).Max,out var raised),"Invalid elevation control.");
+            int radius=RidgeAdvance.Sight(report,other);
+            int reach=(radius/step+2)*step;
+            Check(reach>radius && reach*100<=radius*(100+raised.HighSight),
+                "The sample is outside the independently expected fully raised range.");
+
+            // Pick one survey-cell centre downhill of a dry stand. A full
+            // rise earns the full bonus, so the fixed distance above proves
+            // the expected result without consulting a sight-range query.
+            (int X,int Y) Downhill()
+            {
+                int left=RidgeLayout.OriginX-terrain.Margin;
+                int right=RidgeLayout.OriginX+step;
+                int start=left+(right-left)/step*step+step/2;
+                for(int sy=terrain.Bottom-step/2;sy>=terrain.ShelfTop;sy-=4*step)
+                for(int sx=start+10*step;sx<start+160*step;sx+=4*step)
+                {
+                    int tx=sx-reach;
+                    int low=terrain.SupportGrade(tx,sy),high=terrain.SupportGrade(sx,sy);
+                    if(low>RidgeCoast.Water && high-low>=RidgeLayout.FirstRise &&
+                        !report.Layout.Blocked(sx,sy) && report.Layout.FireLine(sx,sy,tx,sy))
+                        return (sx,sy);
+                }
+                throw new InvalidOperationException("No open downhill sight sample with a full rise.");
+            }
+
+            int originalX=other.X,originalY=other.Y;
+            (other.X,other.Y)=Downhill();
+            int target=other.X-reach;
+            report.Config=flat;
             report.ConfigRevision++;
-            Sample("Downhill bonus");
+            Sample("Downhill without bonus");
+            Check(!RidgeVision.Current(report,target,other.Y) && shroud.State(report,target,other.Y)==0,
+                "An eye reached beyond its flat sight limit.");
+            report.Config=raised;
+            report.ConfigRevision++;
+            Sample("Downhill bonus",advance:false);
+            Check(RidgeVision.Current(report,target,other.Y) && shroud.State(report,target,other.Y)==2,
+                "The raised limit lost the downhill cell.");
+            other.X=originalX;
+            other.Y=originalY;
+            Sample("Return to the wall");
             other.Kind=Hull.Worker;
             Sample("Replacement observer at the same centre and tick",advance:false);
             other.Kind=Hull.Scout;
@@ -527,14 +591,19 @@ namespace Crossing.Editor
             Check(shroud.SurveyRays>0,"A prior survey survived teardown.");
             // Fill more local squares than fit on this sheet. The final
             // observer alone sees the opposite bank, including on a repeat.
-            int side=2*RidgeAdvance.Sight(report,other)/step;
+            int radiusWithOptics=RidgeAdvance.Sight(report,other);
+            int reachWithOptics=new RidgeTactics.SightRange(report.Config,radiusWithOptics).Limit;
+            int side=2*reachWithOptics/step+2;
             var crowd=new Contact[states.Length/(side*side)+2];
             for(int i=0;i<crowd.Length;i++)
                 crowd[i]=new Contact { Id=10+i, Seat=0, X=i==crowd.Length-1 ? 2*RidgeLayout.OriginX-x : x,
                     Y=y, Health=1, Kind=other.Kind, Detail=other.Detail };
             report.Units=crowd;
-            Sample("Overflow observer");
-            Sample("Repeated overflow",false);
+            // The repeated eyes differ only in ID, which cannot affect the
+            // point predicate. Check every cell with their two distinct poses.
+            var distinctEyes=new[]{crowd[0],crowd[^1]};
+            Sample("Overflow observer",equivalentEyes:distinctEyes);
+            Sample("Repeated overflow",false,equivalentEyes:distinctEyes);
             Check(shroud.SurveyRays>0,"Overflow control still fit the grid.");
         }
 
@@ -588,30 +657,45 @@ namespace Crossing.Editor
 #endif
         public void ViewerChangeSeekAndLostContactReplaceTheDisplayedMask()
         {
+            var elapsed=System.Diagnostics.Stopwatch.StartNew();
+            void Mark(string phase)
+            {
+                Debug.Log($"Viewer mask {phase}: {elapsed.ElapsedMilliseconds} ms");
+                elapsed.Restart();
+            }
             using var shroud=new RidgeShroud();
-            const int x=RidgeLayout.OriginX-50000,y=RidgeLayout.SouthY;
+            var ground=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
+            const int step=RidgeShroud.Cell;
+            int left=RidgeLayout.OriginX-ground.Margin,bottom=ground.Bottom;
+            var (x,y)=OpenGround(ground,(px,py)=>
+                ground.FireLine(px,py,px,py) &&
+                ground.FireLine(px,py,left+(px-left)/step*step+step/2,
+                    bottom-(bottom-py)/step*step-step/2));
             DuelView View(int tick,int seat,params Contact[] units) =>
-                new DuelView { Tick=tick,Seat=seat,Map=Arena.Ridge,Units=units }.PairedView();
+                new DuelView { Tick=tick,Seat=seat,Map=Arena.Ridge,Layout=ground,Units=units }.PairedView();
             var scout=new Contact { Kind=Hull.Scout,Seat=1,Health=1,Id=7,X=x,Y=y };
-            void Present(DuelView report,int state)
+            void Present(DuelView report,int state) => PresentAt(report,state,x,y);
+            void PresentAt(DuelView report,int state,int px,int py)
             {
                 shroud.Prepare(report,false);
                 var mask=shroud.Coverage(report);
                 Check(mask!=null && mask.mipmapCount>1 && mask.filterMode==FilterMode.Trilinear &&
                     mask.wrapMode==TextureWrapMode.Clamp,"Lost world filtering.");
-                Check(shroud.State(report,x,y)==state,"Stale observer or contact.");
-                int i=(x-RidgeLayout.OriginX+report.Layout.Margin)/2000;
-                int j=(report.Layout.Bottom-y)/2000;
+                Check(shroud.State(report,px,py)==state,"Stale observer or contact.");
+                int i=(px-RidgeLayout.OriginX+report.Layout.Margin)/RidgeShroud.Cell;
+                int j=(report.Layout.Bottom-py)/RidgeShroud.Cell;
                 var bytes=mask!.GetPixelData<byte>(0);
                 int index=(j*mask.width+i)*2;
                 Check(bytes[index]==(state==2?255:0) && bytes[index+1]==(state==0?255:0),
                     "Displayed mask disagreed with the authorized report.");
             }
             var first=View(10,0,scout);
+            Check(!RidgeVision.Current(first,x,y),"Enemy aperture granted terrain sight.");
             Present(first,2);
             Present(View(10,0),0); // Lost in the same paused tick.
             Check(shroud.Coverage(first)==null,"Retained a previous report.");
             var second=View(11,1,scout);
+            Check(RidgeVision.Current(second,x,y),"Owned eye has no terrain sight.");
             Present(second,2);
             Present(View(12,1),1);
             Present(View(12,0),0);
@@ -622,45 +706,98 @@ namespace Crossing.Editor
             Present(first,2);
             shroud.Prepare(null,false);
             Check(shroud.Coverage(first)==null,"Teardown retained a private sheet.");
-            WoodlotApertureAndPicks(shroud);
+            Mark("local projection and cuts");
+
+            // Use actual exploration from the authority for the remembered
+            // state. Shorten lawful sight without moving the actors.
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
+            var ready=new Directive(Maneuver.Commit,1);
+            Check(game.Apply(0,ready) && game.Apply(1,ready),"Exploration deployment failed.");
+            game.Step();
+            var seen=game.View(1);
+            Check(ground.SameSurvey(seen.Layout),"Opening changed the survey shared by the mask controls.");
+            Mark("occupied opening");
+            int sight=RidgeConfig.IndexOf("sightPercent");
+            Check(game.Apply(0,new Directive(Maneuver.Tune,sight,RidgeConfig.Setting(sight).Min,game.ConfigRevision)),
+                "Could not shorten lawful sight.");
+            var memory=game.View(1);
+            var rival=game.View(0);
+            (int X,int Y) Remembered()
+            {
+                const int cell=RidgeShroud.Cell;
+                int west=RidgeLayout.OriginX-seen.Layout.Margin,south=seen.Layout.Bottom;
+                var eyes=new RidgeVision.Observers(seen);
+                while(eyes.Next(out var eye))
+                {
+                    if(eye.Radius==0) continue;
+                    int sx=west+(eye.X-west)/cell*cell+cell/2;
+                    int sy=south-(south-eye.Y)/cell*cell-cell/2;
+                    int cells=(eye.Range(seen.Config).Limit+cell)/cell;
+                    for(int px=sx-cells*cell;px<=sx+cells*cell;px+=cell)
+                    for(int py=sy-cells*cell;py<=sy+cells*cell;py+=cell)
+                        if(seen.Exploration?.Explored(px,py)==true && RidgeVision.Current(seen,px,py) &&
+                            !RidgeVision.Current(memory,px,py) && rival.Exploration?.Explored(px,py)==false &&
+                            !RidgeVision.Current(rival,px,py))
+                            return (px,py);
+                }
+                throw new InvalidOperationException("No private explored cell lost sight after shortening range.");
+            }
+            var point=Remembered();
+            Check(memory.Exploration?.Explored(point.X,point.Y)==true,"Lost authoritative survey memory.");
+            Mark("shortened sight and private memory witness");
+            PresentAt(seen,2,point.X,point.Y);
+            PresentAt(memory,1,point.X,point.Y);
+            PresentAt(rival,0,point.X,point.Y);
+            Check(shroud.Coverage(memory)==null,"Switched viewer retained the remembered sheet.");
+            Mark("authority projection and lens switch");
+
+            // The isolated reports below exercise the shroud. The same
+            // occupied simulator supplies an independent, legal cut order.
+            int fog=RidgeConfig.IndexOf("fog");
+            Check(game.Apply(0,new Directive(Maneuver.Tune,fog,0,game.ConfigRevision)),
+                "Missing open survey control.");
+            WoodlotApertureAndPicks(shroud,game,Mark);
         }
 
         // A visible stand used to expose and select its whole enclosing box.
         // Isolate one report aperture with no sight sources, then exercise the
-        // same target through a real, fog-disabled game and worker dispatch.
-        private static void WoodlotApertureAndPicks(RidgeShroud shroud)
+        // same target through the ordinary worker order and command handler.
+        private static void WoodlotApertureAndPicks(RidgeShroud shroud,Duel game,Action<string> mark)
         {
             var rules=RidgeConfig.Standard;
-            Check(RidgeMap.TryRollBoard(68231,false,rules.CoverCount,null,out var board) && board.Coast.Cuts.Length>0,
-                "Missing ordinary estuary survey.");
-            Check(rules.TrySet(RidgeConfig.IndexOf("fog"),0,out var open),"Missing open survey control.");
-            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,open,survey:board);
-            var ready=new Directive(Maneuver.Commit,1);
-            Check(game.Apply(0,ready) && game.Apply(1,ready),"Woodland deployment failed.");
-            game.Step();
             var live=game.View(0);
+            Check(!live.Config.Fog,"The worker control must be allowed to see the grove.");
             var map=live.Layout;
             var worker=live.Units.Find(u=>u.Seat==live.Seat && u.Kind==Hull.Worker && RidgeFelling.Ready(u)) ??
                 throw new InvalidOperationException("Missing worker for woodlot command.");
             var crew=new[]{worker.Id};
             const int cell=RidgeShroud.Cell;
             int left=RidgeLayout.OriginX-map.Margin;
-            for(int i=0;i<map.GroveCount;i++)
+            var nearby=new List<(long Distance,int Bank,int Slot)>();
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            for(int slot=0;slot<map.GroveCount;slot++)
             {
-                var box=map.Grove(0,i);
-                var bodies=map.GroveBodies(0,i);
-                int id=RidgeFeature.Grove(0,i);
+                int id=RidgeFeature.Grove(bank,slot);
+                nearby.Add((RidgeOrders.GroveDistance2(live,worker,id),bank,slot));
+            }
+            nearby.Sort();
+            foreach(var (_,bank,slot) in nearby)
+            {
+                var box=map.Grove(bank,slot);
+                var bodies=map.GroveBodies(bank,slot);
+                int id=RidgeFeature.Grove(bank,slot);
                 (int X,int Y)? gap=null;
-                for(int x=left+(box.X-box.Width-left)/cell*cell+cell/2;x<=box.X+box.Width;x+=cell)
+                for(int x=left+(box.X-box.Width-left)/cell*cell+cell/2;x<=box.X+box.Width && gap==null;x+=cell)
                 for(int y=map.Bottom-(map.Bottom-box.Y-box.Depth)/cell*cell-cell/2;y>=box.Y-box.Depth;y-=cell)
                 {
                     if(x<box.X-box.Width || y>box.Y+box.Depth) continue;
                     bool inside=false;
                     foreach(var b in bodies)
                         if(Math.Abs(x-b.X)<=b.Width && Math.Abs(y-b.Y)<=b.Depth) inside=true;
-                    if(!inside && !map.Blocked(x,y)) gap=(x,y);
+                    if(!inside && !map.Blocked(x,y)) { gap=(x,y); break; }
                 }
                 if(gap is not { } path) continue;
+                mark($"open survey and gap for grove {id}");
                 DuelView Report(bool seen,int health)
                 {
                     var features=new RidgeFeature[live.Features.Length];
@@ -677,12 +814,14 @@ namespace Crossing.Editor
                 foreach(var b in bodies)
                     Check(RidgeOrders.GroveAt(shown,b.X,b.Y)==id && history.Grove(map,b.X,b.Y)==id &&
                         shroud.State(shown,b.X,b.Y)==2,"Woodlot body lost its reported identity or aperture.");
+                mark("standing woodlot projection and picks");
                 var tip=bodies[^1];
                 var target=new RidgeSelection.Target(RidgeSelection.Subject.Grove,id,tip.X,tip.Y);
                 var order=RidgeOrders.Resolve(live,crew,target);
                 Check(order.Allowed && order.Action==Maneuver.ClearSite && order.X==id && order.WorkerId==worker.Id &&
                     !RidgeOrders.Resolve(live,crew,new RidgeSelection.Target(RidgeSelection.Subject.Grove,id,path.X,path.Y)).Allowed,
                     "A gap accepted a cut or a standing body refused its worker.");
+                mark("woodlot order preview and gap refusal");
                 foreach(var lost in new[]{Report(false,1),Report(true,0)})
                 {
                     shroud.Prepare(lost,false);
@@ -697,13 +836,15 @@ namespace Crossing.Editor
                     Check(RidgeOrders.Issue(lost,crew,order,_=>throw new InvalidOperationException("Stale cut sent."))==0,
                         "Lost or felled woodlot retained an order.");
                 }
+                mark("lost and felled woodlot refusals");
                 int sent=0;
                 Check(RidgeOrders.Issue(live,crew,order,d=>{ sent++; return game.Apply(0,d); })==1 && sent==1 &&
                     game.View(0).ReportedContact(worker.Id) is { State:Work.Fell } cutting && cutting.AimSite==id,
                     "A real cut did not reach precisely the selected worker and woodlot.");
+                mark("woodlot command and authority report");
                 return;
             }
-            throw new InvalidOperationException("Missing traversable gap inside an estuary woodlot enclosure.");
+            throw new InvalidOperationException("Missing traversable gap inside the occupied survey's woodlots.");
         }
 
     }

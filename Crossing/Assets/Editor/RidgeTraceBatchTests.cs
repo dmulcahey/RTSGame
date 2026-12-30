@@ -149,55 +149,102 @@ namespace Crossing.Editor
             Assert.AreNotEqual(0u, seed);
         }
 
+        private static (int West, int East, DuelView First, DuelView Hidden, DuelView Again, RecordedMatch Clip)
+            ObserveReciprocalRetreat()
+        {
+            const int seed = 68231, west = 17, east = 16;
+            var values = RidgeConfig.Standard.ToArray();
+            void Set(string key, int value) => values[RidgeConfig.IndexOf(key)] = value;
+            Set("startAlloy", 310);
+            Set("sightPercent", 50);
+            Set("rangePercent", 110);
+            Set("weatherTicks", 0);
+            Set("highSight", 0);
+            int speed = RidgeConfig.IndexOf("speedPercent");
+            values[speed] = RidgeConfig.Setting(speed).Max;
+            if (!RidgeConfig.TryCreate(values, out var rules))
+                throw new InvalidOperationException("Invalid reciprocal Guard rules.");
+
+            var survey = RidgeMap.Generate(seed);
+            var (game, goals) = GuardEncounter.Opening(survey, rules, west, east);
+            GuardEncounter.Approach(game, west, east, chosen: goals);
+            bool Sees(int seat, int id) => game.View(seat).ReportedContact(id) != null;
+            void Need(bool ok, string reason)
+            {
+                if (!ok) throw new InvalidOperationException($"{reason} on {survey.Code} at tick {game.Tick}.");
+            }
+            bool Mutual() => Sees(0, east) && Sees(1, west);
+            bool Hidden() => !Sees(0, east) && !Sees(1, west);
+            void Order(int seat, Directive order) => Need(game.Apply(seat, order), $"Guard {order.Action} refused");
+            void March((int X, int Y) point) => Order(0, new Directive(Maneuver.March, west, point.X, point.Y));
+            void Until(Func<bool> condition, string reason)
+            {
+                int deadline = game.Tick + 12 * Duel.Rate;
+                while (game.Tick < deadline && !condition()) game.Step();
+                Need(condition(), reason);
+            }
+
+            // The approach has a retained contact from each actual seat. Put
+            // the west Guard just beyond that contact on the same legal ground.
+            Need(Mutual(), "Missing starting Guard contact");
+            var view = game.View(0);
+            var own = view.ReportedContact(west)!;
+            var rival = view.ReportedContact(east)!;
+            var map = view.Layout;
+            double dx = own.X - rival.X, dy = own.Y - rival.Y;
+            double separation = Math.Sqrt(dx * dx + dy * dy);
+            Need(separation > 0, "Overlapping Guard stands");
+            int reach = Math.Max(rules.Sight(Hull.Patrol), rules.Range(Hull.Patrol)) + map.Scale.Gap(Hull.Patrol, Hull.Patrol);
+            (int X, int Y) RetreatPoint()
+            {
+                // Check a small local fan. Both directions must be contiguous
+                // sweeps before the ordinary orders are submitted.
+                foreach (double turn in new[] { 0d, -.2, .2 })
+                {
+                    var x = rival.X + (int)Math.Round(reach * (dx * Math.Cos(turn) - dy * Math.Sin(turn)) / separation);
+                    var y = rival.Y + (int)Math.Round(reach * (dy * Math.Cos(turn) + dx * Math.Sin(turn)) / separation);
+                    if (!RidgeConvoy.Fits(map, Hull.Patrol, x, y)) continue;
+                    if (RidgeConvoy.Plan(map, Hull.Patrol, own.X, own.Y, x, y) is { Count: 1 } &&
+                        RidgeConvoy.Plan(map, Hull.Patrol, x, y, own.X, own.Y) is { Count: 1 })
+                        return (x, y);
+                }
+                throw new InvalidOperationException($"No local Guard retreat from {goals[0]} on {survey.Code}.");
+            }
+            March(RetreatPoint());
+            Until(Hidden, "Retreat did not break both contacts");
+            var outside = game.View(0).ReportedContact(west)!;
+
+            // Record only the short return, volley and physical retreat.
+            // At the saved origin both participants have real prior knowledge.
+            using var history = game.Record(snapshotEvery: 1, watch: true);
+            Order(0, new Directive(Maneuver.Stance, west, (int)FirePolicy.Free));
+            Order(1, new Directive(Maneuver.Stance, east, (int)FirePolicy.Free));
+            March(goals[0]);
+            Until(() => Sees(0, east), "No Guard sight on return");
+            Need(Mutual(), "Return sight is asymmetric");
+            var first = game.View(0);
+            var launches = first.Events.Where(e => e.Tick == first.Tick && e.Phase == RidgeEventPhase.Launch).ToArray();
+            Need(launches.Length == 2 && launches.Any(e => e.Source == west) && launches.Any(e => e.Source == east),
+                "Missing same-tick reciprocal launches");
+
+            March((outside.X, outside.Y));
+            game.Step();
+            var hidden = game.View(0);
+            Need(Hidden(), "The first retreat tick retained contact");
+            March(goals[0]);
+            game.Step();
+            var again = game.View(0);
+            Need(Mutual(), "The first return tick did not reacquire both contacts");
+            Need(again.ReportedContact(east) is { } reacquired &&
+                !reacquired.SameSighting(first.ReportedContact(east)), "Return retained the retired sighting");
+            return (west, east, first, hidden, again, history.Capture());
+        }
+
         [Test]
         public void RetreatDuringReciprocalFireRevokesBothBeamsAndSeekClearsTheBurst()
         {
-            // Play the south crossing from TransportChecks.SightShot. The
-            // authoritative patrols produce both the fire and the sight break.
-            int Index(string key) => Enumerable.Range(0, RidgeConfig.Count)
-                .Single(i => RidgeConfig.Setting(i).Key == key);
-            var values = RidgeConfig.Standard.ToArray();
-            int sight = Index("sightPercent");
-            values[sight] = RidgeConfig.Setting(sight).Min;
-            values[Index("rangePercent")] = 150;
-            values[Index("weatherTicks")] = 0;
-            Assert.IsTrue(RidgeConfig.TryCreate(values, out var rules));
-            var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, rules,
-                freePlacement: false);
-            using var history = game.Record();
-            for (int seat = 0; seat < game.SeatCount; seat++)
-                Assert.IsTrue(game.Apply(seat, new Directive(Maneuver.Commit, 1)));
-            int Guard(int seat) => game.View(seat).Units.First(u => u.Seat == seat && u.Kind == Hull.Patrol).Id;
-            int west = Guard(0), east = Guard(1);
-            const int approachMm = 6000;
-            const int left = RidgeLayout.OriginX - approachMm, right = RidgeLayout.OriginX + approachMm;
-            void March(int seat, int id, int x) =>
-                Assert.IsTrue(game.Apply(seat, new Directive(Maneuver.March, id, x, RidgeLayout.SouthY)));
-            void Until(Func<bool> condition, int seconds)
-            {
-                int deadline = game.Tick + seconds * Duel.Rate;
-                while (game.Tick < deadline && !condition()) game.Step();
-                Assert.IsTrue(condition(), "Patrol failed to reach the expected sight boundary at tick " + game.Tick);
-            }
-            bool At(int seat, int id, int x)
-            {
-                var unit = RidgeSelection.Find(game.View(seat), id);
-                return unit != null && unit.X == x && unit.Y == RidgeLayout.SouthY;
-            }
-            March(0, west, left);
-            March(1, east, right);
-            Until(() => At(0, west, left) && At(1, east, right), 110);
-            Assert.IsNull(RidgeSelection.Find(game.View(0), east));
-            March(0, west, RidgeLayout.OriginX);
-            Until(() => RidgeSelection.Find(game.View(0), east) != null, 12);
-            var first = game.View(0);
-            March(0, west, left);
-            game.Step();
-            var hidden = game.View(0);
+            var (west, east, first, hidden, again, clip) = ObserveReciprocalRetreat();
             Assert.IsNull(RidgeSelection.Find(hidden, east));
-            March(0, west, RidgeLayout.OriginX);
-            game.Step();
-            var again = game.View(0);
             var rival = RidgeSelection.Find(again, east)!;
             Assert.IsNotNull(rival);
             Assert.IsFalse(rival.SameSighting(RidgeSelection.Find(first, east)));
@@ -240,6 +287,16 @@ namespace Crossing.Editor
                     pool.Live.Slice(0, pool.Allocated).ToArray().Where(t => t.Until > 0).Select(t => t.Source));
                 Assert.AreEqual(2, batch.Count);
             }
+            // A held live cut still owns both endpoints. Clear these
+            // positive-control samples before exercising contact loss.
+            Launch(first);
+            var held = new HashSet<int>(first.Units.Where(u => u.Health > 0).Select(u => u.Id));
+            for (int i = 0; i < pool.Allocated; i++)
+                Assert.IsTrue(pool.Advance(i, 0, false, held));
+            batch.Gather(pool);
+            Assert.AreEqual(2, batch.Count);
+            pool.Clear();
+
             foreach (var report in new[] { hidden, again })
             {
                 Launch(first);
@@ -259,7 +316,6 @@ namespace Crossing.Editor
                 Assert.IsTrue(batch.Samples.All(s => s.Equals(default(RidgeTraceSample))));
             }
 
-            var clip = history.Capture();
             var watch = new RidgeWatch(clip);
             watch.Seek(first.Tick - 1);
             watch.SingleStep();
