@@ -2,6 +2,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
 using MarchPhase=Crossing.RidgeIntent.Phase;
@@ -19,6 +20,21 @@ namespace Crossing.Editor
         private static RidgeOrderResult Decision(RidgeOrderStage stage,int id=1,int tick=11,int seat=0) =>
             new RidgeOrderResult(tick,seat,id,stage);
         private static readonly Vector3 Moved=new Vector3(0,0,.2f);
+        private static readonly (int X,int Y)[] Compass=
+            { (1,0),(0,1),(-1,0),(0,-1),(1,1),(-1,1),(1,-1),(-1,-1) };
+
+        private static RidgeSelection.Target LocalMarchTarget(RidgeMap map,(int X,int Y) near,int spacing,
+            Func<int,int,bool> fits)
+        {
+            foreach(int distance in new[]{4,2,6,8,12})
+            foreach(var direction in Compass)
+            {
+                int x=near.X+direction.X*distance*spacing,y=near.Y+direction.Y*distance*spacing;
+                if(!map.Blocked(x,y) && fits(x,y))
+                    return new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,x,y);
+            }
+            throw new InvalidOperationException($"No local command ground on {map.Code} near {near}.");
+        }
 
         // A delayed HUD hit must not change recipients after a split, a
         // reacquired sighting, a viewer switch or a step back in the replay.
@@ -158,33 +174,32 @@ namespace Crossing.Editor
         [Test]
         public void WoodlandRouteSendsOnlyScoutsAfterASeparateSplitChoice()
         {
-            // Exercise the real opening survey and command resolver with a
-            // deliberately mixed pair at two occupied, known ground positions.
+            // Train actual scouts and use each controller's occupied opening survey.
             var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
             var deploy=new Directive(Maneuver.Commit,1);
             Assert.True(d.Apply(0,deploy) && d.Apply(1,deploy));
             d.Step();
             foreach(int seat in new[]{0,1})
             {
-                var live=d.View(seat);
-                var pair=new List<Contact>();
-                foreach(var unit in live.Units)
-                {
-                    if(unit.Seat!=seat || unit.Kind!=Hull.Worker) continue;
-                    var c=Actor(unit.Id,unit.X,seat);
-                    c.Kind=pair.Count==0 ? Hull.Worker : Hull.Scout;
-                    c.Y=c.TargetY=unit.Y;
-                    c.Speed=unit.Speed;
-                    pair.Add(c);
-                    if(pair.Count==2) break;
-                }
-                Assert.AreEqual(2,pair.Count);
-                var v=new DuelView { Tick=live.Tick,Seat=seat,Map=Arena.Ridge,Layout=live.Layout,
-                    Config=live.Config,Units=pair.ToArray() }.PairedView();
-                var ids=new HashSet<int>{pair[0].Id,pair[1].Id};
+                var hq=d.View(seat).Units.Single(u=>u.Seat==seat && u.Kind==Hull.Base);
+                Assert.True(d.Apply(seat,new Directive(Maneuver.Train,hq.Id,(int)Hull.Scout)));
+            }
+            int training=d.Config.Duration(Hull.Scout)+d.Config.DeployTicks+Duel.Rate;
+            for(int tick=0;tick<training;tick++) d.Step();
+            foreach(int seat in new[]{0,1})
+            {
+                var v=d.View(seat);
+                var worker=v.Units.First(u=>u.Seat==seat && u.Kind==Hull.Worker);
+                var scout=v.Units.Single(u=>u.Seat==seat && u.Kind==Hull.Scout);
+                var ids=new HashSet<int>{worker.Id,scout.Id};
+                var map=v.Layout;
+                var target=LocalMarchTarget(map,(worker.X,worker.Y),map.Scale.Gap(Hull.Worker,Hull.Scout),(x,y)=>
+                    RidgeConvoy.Fits(map,Hull.Worker,x,y) && RidgeConvoy.Fits(map,Hull.Scout,x,y) &&
+                    RidgeConvoy.Plan(map,Hull.Worker,worker.X,worker.Y,x,y)!=null &&
+                    RidgeConvoy.Plan(map,Hull.Scout,scout.X,scout.Y,x,y)!=null);
                 var g=new RidgeOrders.WoodlandGroup(v,ids);
                 var p=new RidgeOrders.WoodlandPlan(g,RidgeOrders.WoodlandTool.March,OrderFlags.Direct);
-                p.Mark(new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,RidgeLayout.OriginX,v.Layout.MainY));
+                p.Mark(target);
                 p.Quote(v,ids);
                 Assert.True(p.Allowed,p.Reason);
                 Assert.True(p.March.CanScout);
@@ -199,12 +214,13 @@ namespace Crossing.Editor
                 Assert.AreEqual(2,ids.Count);
                 Assert.AreEqual(0,issued.Count);
                 Assert.AreEqual(1,RidgeOrders.Issue(v,ids,p.Request,o=>{issued.Add(o);return true;},route:p.Route));
-                Assert.AreEqual(pair[1].Id,issued[0].Unit);
+                Assert.AreEqual(scout.Id,issued[0].Unit);
                 Assert.True(DirectiveCodec.RidgeFrame(issued[0],false));
                 Assert.AreEqual(0,RidgeOrders.Issue(v,ids,p.Request.WithIntent(OrderFlags.Exact),
                     o=>{issued.Add(o);return true;},route:p.Route));
                 Assert.AreEqual(1,issued.Count);
                 Assert.True(g.Matches(v,ids));
+                Assert.True(d.Apply(seat,issued[0]),"Authority refused the selected scout's order.");
             }
         }
 
@@ -405,12 +421,24 @@ namespace Crossing.Editor
             Assert.IsTrue(d.Apply(0,deploy) && d.Apply(1,deploy));
             d.Step();
             var v=d.View(0);
-            var crew=new HashSet<int>();
-            foreach(var u in v.Units)
-                if(u.Seat==v.Seat && u.Kind==Hull.Worker) crew.Add(u.Id);
-            var target=new RidgeSelection.Target(RidgeSelection.Subject.Ground,0,RidgeLayout.OriginX,v.Layout.MainY);
+            var workers=v.Units.Where(u=>u.Seat==v.Seat && u.Kind==Hull.Worker).ToArray();
+            Assert.Greater(workers.Length,1);
+            var crew=new HashSet<int>(workers.Select(u=>u.Id));
+            int pitch=2*RidgeFormation.DefaultPitch;
+            var map=v.Layout;
+            bool DiamondFits(int x,int y)
+            {
+                foreach(var (dx,dy) in Compass.Take(4))
+                {
+                    int tx=x+dx*pitch,ty=y+dy*pitch;
+                    if(map.Blocked(tx,ty) || !RidgeConvoy.Fits(map,Hull.Worker,tx,ty)) return false;
+                }
+                return RidgeConvoy.Fits(map,Hull.Worker,x,y) &&
+                    workers.All(u=>RidgeConvoy.Plan(map,u.Kind,u.X,u.Y,x,y)!=null);
+            }
+            var target=LocalMarchTarget(map,(workers[0].X,workers[0].Y),pitch,DiamondFits);
             var order=RidgeOrders.Resolve(v,crew,target);
-            Assert.Greater(order.Eligible,1);
+            Assert.Greater(order.Eligible,1,order.Hint);
             var prefs=new RidgeLocalSettings(Array.Empty<string>());
             var issued=new List<Directive>();
             RidgeFormation.Preview preview=default;
@@ -420,7 +448,7 @@ namespace Crossing.Editor
                 return RidgeOrders.Issue(v,crew,request,cmd=>{issued.Add(cmd);return true;},
                     p=>preview=p,preferences:prefs);
             }
-            Assert.IsTrue(prefs.TrySet("defaultPitch",2*RidgeFormation.DefaultPitch));
+            Assert.IsTrue(prefs.TrySet("defaultPitch",pitch));
             Assert.IsTrue(prefs.TrySet("diamondRings",1));
             Assert.Greater(Send(order),1);
             Assert.IsFalse(preview.Regional);
@@ -446,17 +474,22 @@ namespace Crossing.Editor
         public void DelegatedMarchRetainsTheOddMemberAndTheUnsentSuffix()
         {
             const int half=250;
+            var map=RidgeMap.Reference;
+            var target=LocalMarchTarget(map,map.Pad(RidgeLayout.HomelandPad(0)),map.Scale.Gap(Hull.Worker,Hull.Worker),
+                (x,y)=>RidgeConvoy.Fits(map,Hull.Worker,x,y));
             var rows=new Contact[2*half+1];
             var crew=new HashSet<int>();
             for(int i=0;i<rows.Length;i++)
             {
-                rows[i]=Actor(i+1,seat:i%2);
+                var row=Actor(i+1,x:target.X,seat:i%2);
+                row.Y=row.TargetY=target.Y;
+                rows[i]=row;
                 crew.Add(i+1);
             }
             var v=View(rows).WithRoster(DelegatedRoster());
-            var target=new RidgeSelection.Target(RidgeSelection.Subject.Ground,0,RidgeLayout.OriginX,v.Layout.MainY);
+            v.Layout=map;
             var order=RidgeOrders.Resolve(v,crew,target);
-            Assert.AreEqual(rows.Length,order.Eligible);
+            Assert.AreEqual(rows.Length,order.Eligible,order.Hint);
             RidgeFormation.Preview preview=default;
             var sent=new List<int>();
             int Send(int limit)

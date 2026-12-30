@@ -32,9 +32,8 @@ namespace Crossing.Editor
             Check(rows.Allocations>0 && rows.Allocations==rows.Releases && rows.LiveBytes==0 &&
                 rows.PeakBytes>0,"Unbalanced native actor ownership.");
 
-        private static RecordedMatch Solo(bool native)
+        private static RecordedMatch Solo(Duel game,bool native)
         {
-            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
             var storage=new RidgeNativeActors();
             if(native)
             {
@@ -46,10 +45,12 @@ namespace Crossing.Editor
             if(native) Reject<InvalidOperationException>(()=>game.OwnActorColumns(storage));
             using var history=game.Record(snapshotEvery:1,watch:true);
             var commit=new Directive(Maneuver.Commit,1);
-            Check(game.Apply(0,commit) && game.Apply(1,commit),"Failed solo commitment.");
+            Check(game.Apply(0,commit) && game.Apply(1,commit) && game.AllActiveSeatsReady,
+                "Failed solo commitment.");
             game.Step();
             game.Step();
             var saved=history.Capture();
+            Check(saved.EndTick==2 && saved.InputCount==2,"The solo journal did not advance through both steps.");
             if(lease!=null)
             {
                 history.Dispose();
@@ -89,8 +90,17 @@ namespace Crossing.Editor
                 Check(list.Rows.Length==1 && list.Rows[0]==5 && pool.Appends==3,"Stale native list prefix.");
             }
             Released(pool);
-            var control=Solo(false);
-            var native=Solo(true);
+            var managedGame=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
+            var opening=managedGame.Deployment ?? throw new InvalidOperationException("Missing paired deployment.");
+            // A fresh public survey can draw different private deposits. Give
+            // both independent worlds the same realized authority inputs.
+            var nativeGame=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,opening.Config,
+                solo:true,survey:opening.Map);
+            Check(nativeGame.Deployment is { } nativeOpening && opening.Map.SameSurvey(nativeOpening.Map) &&
+                opening.Map.SameDeposits(nativeOpening.Map) && opening.Config.Equals(nativeOpening.Config),
+                "The parity worlds have different authority inputs.");
+            var control=Solo(managedGame,false);
+            var native=Solo(nativeGame,true);
             Check(native.Encode().SequenceEqual(control.Encode()),"Native and managed journals differ.");
             native.Verify();
             var playback=new RidgeWatch(native);

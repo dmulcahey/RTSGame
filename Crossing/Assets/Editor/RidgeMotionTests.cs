@@ -21,6 +21,7 @@ namespace Crossing.Editor
         public static void Verify()
         {
             Capacity();
+            SurveyMetresUseTheMapStation();
             HeldFramesDistinguishReplacementsLateReadersAndRewinds();
             MarchSeekUsesTheReportedStep();
             DenseMotionRetainsOnlyContinuousOccupants();
@@ -41,6 +42,23 @@ namespace Crossing.Editor
             ReassignedAndRevealedWalkersLoseTheirStride(0,Hull.Worker,0,true);
             OnlyContinuousFerryAndBerthCanCarryAStance();
             FittingsRejectTransferredOwnersAndSkippedFrames();
+        }
+
+        internal static void SurveyMetresUseTheMapStation()
+        {
+            // The expected axes and metres are independent of the inverse
+            // picker. A second scale or a swapped axis must fail here.
+            const int origin=RidgeLayout.OriginX, south=RidgeLayout.SouthY;
+            foreach(int station in new[]{-RidgeMap.StationStep,0,RidgeMap.StationStep})
+            foreach(int sign in new[]{-1,1})
+            {
+                int y=south-station;
+                var xAxis=RidgeField.World(origin+sign*1000,y,station);
+                var zAxis=RidgeField.World(origin,y+sign*1000,station);
+                Check((xAxis-new Vector3(sign,0,0)).sqrMagnitude<1e-10f &&
+                    (zAxis-new Vector3(0,0,-sign)).sqrMagnitude<1e-10f,
+                    "A signed one-metre displacement changed scale, elevation or axis.");
+            }
         }
 
         // Exercise real reservation arithmetic without allocating a roster.
@@ -1384,6 +1402,9 @@ namespace Crossing.Editor
             Contact Scout(int x=0,int dx=step,int dy=0,Work state=Work.Move)
             {
                 var actor=Actor(x,east,Hull.Scout);
+                // Public appearance has a bearing even when no last
+                // movement vector was retained for this contact.
+                actor.Heading=2700;
                 actor.State=state;
                 actor.FaceX=dx;
                 actor.FaceY=dy;
@@ -1395,8 +1416,8 @@ namespace Crossing.Editor
                 report.SwitchPairedViewer(viewer);
                 motion.Advance(report,valley,0,0,true);
             }
-            bool Faces(float degrees) => Mathf.Approximately(motion[1].Heading,degrees) &&
-                Mathf.Approximately(motion[1].Facing,degrees);
+            bool Faces(float degrees) => Mathf.Abs(Mathf.DeltaAngle(motion[1].Heading,degrees))<.01f &&
+                Mathf.Abs(Mathf.DeltaAngle(motion[1].Facing,degrees))<.01f;
 
             Sample(Tick,Scout());
             Check(Faces(90) && motion[1].Travel==0,"March seek started at the bank default or inherited a stride.");
@@ -1410,13 +1431,19 @@ namespace Crossing.Editor
             Check(Faces(-90) && motion[1].Travel==0,"Missing face reused the hidden heading.");
             Sample(Tick,Scout(dx:0,dy:-step));
             Check(Faces(0),"A rewind lost the map-to-world bearing.");
-            Sample(Tick-1,Scout(state:Work.Idle));
+            Sample(Tick-1,Scout(dx:0,state:Work.Idle));
             Check(Faces(-90),"A stationary cut used a stale march.");
-            Sample(0,Scout());
-            Check(Faces(-90),"Deployment adopted a march bearing.");
-            // Invalid control: a foreign contact must not authorize a private move.
-            Sample(Tick,Scout(),viewer:0);
-            Check(Faces(-90),"An unreported order supplied the initial bearing.");
+            Sample(0,Scout(dx:-step,state:Work.Idle));
+            Check(Faces(-90),"Deployment lost its reported chassis bearing.");
+            // A visible foreign row carries pose but no private order. The
+            // public face may agree with or differ from the static heading.
+            Sample(Tick,Scout(state:Work.Idle),viewer:0);
+            Check(Faces(90) && motion[1].Travel==0,"A fresh foreign contact lost its public bearing.");
+            Sample(Tick+1,null,viewer:0);
+            var forged=Scout(dx:0);
+            forged.TargetX=forged.X+step;
+            Sample(Tick+2,forged,viewer:0);
+            Check(Faces(-90) && motion[1].Travel==0,"An unreported order supplied the initial bearing.");
 
             // Keep the original Patrol case. Its hull is independent of motion,
             // order and gun aim. Interpolation must reach the sampled bearing

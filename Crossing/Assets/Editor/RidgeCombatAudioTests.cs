@@ -95,11 +95,10 @@ namespace Crossing.Editor
             draft[health] = RidgeConfig.Setting(health).Min;
             draft[damage] = RidgeConfig.Setting(damage).Max;
             Check(RidgeConfig.TryCreate(draft, out var rules), "Invalid Transit loss preset.");
-            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, survey: map,
-                guardProjectileSpeed: Duel.GuardProjectileSpeed.Min);
+            var (game,stands) = GuardEncounter.Opening(map,rules,west,east);
             using(var approach=game.Record(watch:true,seed:seed))
             {
-                GuardEncounter.Approach(game,west,east);
+                GuardEncounter.Approach(game,west,east,chosen:stands);
                 var opening=approach.Capture();
                 Check(!opening.Staged && opening.StartTick==0 && opening.EndTick==game.Tick &&
                     opening.InputCount==6 && Enumerable.Range(0,opening.InputCount).Select(opening.Input).All(i=>i.Origin==InputOrigin.Player && i.Accepted),
@@ -542,17 +541,47 @@ namespace Crossing.Editor
 #endif
         public void PublicTerrainAttenuatesWithoutSilencingAndPanFollowsTheLens()
         {
-            // The near approach rises above this low sight line, while a higher
-            // lens clears the same ridge without moving the source.
+            // Find a broad, dry crest in the current survey without consulting
+            // the mixer. A metre profile checks the entire raised ray, while
+            // the low ray must be buried across the middle of the same 48 m.
             var map = RidgeMap.Reference;
-            var point = new Vector3(RidgeLayout.InnerToe * .001f, .1f, 0);
-            var eye = new Vector3(RidgeLayout.OuterToe * .001f, 2, 0);
+            const int lift = 20000;
+            (Vector3 Point, Vector3 Eye) Profile()
+            {
+                const int run = 48000, step = 1000;
+                for (int y = map.MainY - run; y > map.ShelfTop; y -= run / 2)
+                for (int x = RidgeLayout.OriginX - map.LandMargin; x + run <= RidgeLayout.OriginX + map.LandMargin; x += run / 4)
+                {
+                    int source = map.Grade(x, y) + 100, lens = map.Grade(x + run, y) + 2000;
+                    if (map.Grade(x + run / 2, y) <= (source + lens) / 2 + 100) continue;
+                    bool fits = true;
+                    for (int d = 0; d <= run; d += step)
+                    {
+                        int ground = map.Grade(x + d, y);
+                        double t = (double)d / run, lowRay = source + t * (lens - source);
+                        if (ground <= RidgeCoast.Water || map.TidalSupport(x + d, y, out _) ||
+                            ground >= lowRay + lift * t - 50 ||
+                            (Math.Abs(d - run / 2) <= 3000 && ground <= lowRay + 100))
+                        {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    if (fits)
+                        return (RidgeField.World(x, y, map.Station) + Vector3.up * (source * .001f),
+                            RidgeField.World(x + run, y, map.Station) + Vector3.up * (lens * .001f));
+                }
+                throw new InvalidOperationException($"No dry crest with a clear raised ray on {map.Code}.");
+            }
+            var (point, eye) = Profile();
             var projected = new Vector3(.25f, .5f, 35);
             var low = RidgeEffects.VoiceMix(map, point, eye, projected);
-            var high = RidgeEffects.VoiceMix(map, point, eye + Vector3.up * 20, projected);
-            var right = RidgeEffects.VoiceMix(map, point, eye + Vector3.up * 20, projected + Vector3.right * .5f);
+            var high = RidgeEffects.VoiceMix(map, point, eye + Vector3.up * (lift * .001f), projected);
+            var right = RidgeEffects.VoiceMix(map, point, eye + Vector3.up * (lift * .001f), projected + Vector3.right * .5f);
             var behind = RidgeEffects.VoiceMix(map, point, eye, new Vector3(.25f, .5f, -35));
-            Check(low.Gain > 0 && low.Gain < high.Gain && low.Gain == behind.Gain, "Terrain ignored or cue silenced.");
+            var reverse = RidgeEffects.VoiceMix(map, eye, point, projected);
+            Check(low.Gain > 0 && low.Gain < high.Gain && low.Gain == behind.Gain && reverse.Gain == low.Gain,
+                $"Public crest {map.Code} {point} to {eye}: low={low.Gain}, high={high.Gain}, behind={behind.Gain}, reverse={reverse.Gain}.");
             Check(high.Pan < 0 && right.Pan == -high.Pan && behind.Pan == right.Pan && high.Gain == right.Gain,
                 "Held cue did not follow the lens.");
         }

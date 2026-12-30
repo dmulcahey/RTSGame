@@ -117,8 +117,27 @@ namespace Crossing.Editor
         {
             var recorder=new DuelDesk.IssueFlight();
             object owner=new object();
-            var v=new DuelView { Map=Arena.Ridge, Solo=true, Tick=10, Paused=true,
-                Units=new[]{new Contact { Id=7 }}, EventSerial=13, EffectsThrough=12 }.PairedView();
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true);
+            var commit=new Directive(Maneuver.Commit,1);
+            if (!game.Apply(0,commit) || !game.Apply(1,commit))
+                throw new InvalidOperationException("Could not open the paired capture fixture.");
+            game.Step();
+            if (!game.Apply(0,new Directive(Maneuver.Pause,1)))
+                throw new InvalidOperationException("Could not pause the capture fixture.");
+
+            // Stage one contact and exact event cursors for the recorder.
+            // Each seat's deposit knowledge comes from its own published view.
+            DuelView FrameView(int seat)
+            {
+                var shown=game.View(seat);
+                return new DuelView {
+                    Map=shown.Map, Solo=shown.Solo, Tick=shown.Tick, Paused=shown.Paused,
+                    Seat=shown.Seat, Config=shown.Config, HomePad=shown.HomePad, Layout=shown.Layout,
+                    Remaining=shown.Remaining, SurveyTicks=shown.SurveyTicks, ObservedSeams=shown.ObservedSeams,
+                    Units=new[]{new Contact { Id=7 }}, EventSerial=13, EffectsThrough=12
+                }.WithRoster(game.Participants,shown.ActiveMask);
+            }
+            var v=FrameView(0);
             int frame=0;
             double wall=0;
             void Sample(bool paused=false,double gap=.015,int applied=-1,int viewer=0)
@@ -172,7 +191,7 @@ namespace Crossing.Editor
             var rewind=Capture(4);
             if (rewind.flight.Length!=1 || rewind.hitchFrame!=-1 || rewind.flight[0].applied!=4)
                 throw new InvalidOperationException("Same-tick rewind retained a later incident.");
-            v.SwitchPairedViewer(1);
+            v=FrameView(1);
             if (Capture(4,1).flight.Length!=0) throw new InvalidOperationException("Foreign viewer inherited a window.");
             Sample(applied:4,viewer:1);
             if (Capture(4,1).flight.Length!=1) throw new InvalidOperationException("New seat lost its own sample.");
@@ -184,7 +203,7 @@ namespace Crossing.Editor
                 before.flight[history-1].frame!=hitch-1)
                 throw new InvalidOperationException("A cut retained history or changed an in-flight export.");
 
-            v.SwitchPairedViewer(0);
+            v=FrameView(0);
             var settings=new RidgeLocalSettings(new[]{"-batchmode"});
             if (!settings.TrySet("historyFrames",3) || !settings.TrySet("recoveryFrames",1) ||
                 !settings.TrySet("hitchMs",50) || settings.TrySet("historyFrames",0) ||
