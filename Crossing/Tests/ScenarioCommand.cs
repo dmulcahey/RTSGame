@@ -12,6 +12,9 @@ namespace Crossing
     internal static class ScenarioCommand
     {
         private const string Usage = @"Tools/scenario.sh verify MATCH [--movement-roster TOTAL | --fresh-ai 1]
+                  fixture prepare (watch-clock|solo-admin) --output DIRECTORY
+                  fixture verify BUNDLE
+                  fixture checkout --output DIRECTORY
                   replay MATCH [--at T] [--applied N | --inputs N] [--case CASE]
                   replay MATCH --work-from T --seat ID [--at T] [--applied N | --inputs N] [--sample-forks N]
                   replay MATCH --why ACTOR --seat ID --field NAME [--change first|last]
@@ -63,7 +66,7 @@ Work digests and optional per-thread allocation samples are private checks, neve
 The default is the first change in the last second. Null means no reportable change.
 Fields include X, Y, Health, Heading and owner-only State, Jamming, RallyX, RallyY,
 TargetX, TargetY, Queued and QueueTicks. A preceding order alone does not establish a cause.
-All artifacts are private. Exports require new files. Each regression gets a new folder.";
+Keep run output private. Check required synthetic test inputs before staging. Exports require new files. Each regression gets a new folder.";
 
         private sealed class Arguments
         {
@@ -142,6 +145,32 @@ All artifacts are private. Exports require new files. Each regression gets a new
                         a.End();
                         foreach (var item in Checks.Suites) Console.WriteLine(item.Key);
                         break;
+                    case "fixture":
+                    {
+                        string action = a.Word();
+                        if (action == "prepare")
+                        {
+                            string subject = a.Word();
+                            string output = a.Flag("output") ?? throw new ArgumentException("Specify a new fixture output root.");
+                            a.End();
+                            Console.WriteLine(ScenarioCase.PrepareSynthetic(subject, Path.GetFullPath(output)));
+                        }
+                        else if (action == "verify")
+                        {
+                            string subject = a.Word();
+                            a.End();
+                            ScenarioCase.VerifySynthetic(subject);
+                            Console.WriteLine("Verified synthetic recipe, recording, companions and assertions.");
+                        }
+                        else if (action == "checkout")
+                        {
+                            string output = a.Flag("output") ?? throw new ArgumentException("Specify the existing private scenario output.");
+                            a.End();
+                            ScenarioCase.CopyCheckoutFixtures(output);
+                        }
+                        else throw new ArgumentException(Usage);
+                        break;
+                    }
                     case "suite":
                     {
                         string key = a.Word();

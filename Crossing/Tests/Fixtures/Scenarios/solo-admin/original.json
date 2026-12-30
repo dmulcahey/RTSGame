@@ -1,0 +1,7 @@
+{"version":3,"tick":0,"applied":0,"steps":[
+  {"advance":1},{"expect":{"view.ConfigRevision":0,"view.Rule.fog":1}},
+  {"order":{"action":"Pause","unit":1}},
+  {"order":{"action":"Tune","unit":"Rule.fog","x":0,"y":0}},
+  {"order":{"action":"Step"}},{"advance":1},
+  {"expect":{"view.Tick":2,"view.Paused":true,"view.ConfigRevision":1,"view.Rule.fog":0}}
+]}

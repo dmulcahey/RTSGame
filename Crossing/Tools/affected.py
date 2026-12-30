@@ -55,6 +55,8 @@ def repository_key(provider):
 
 def owner(path):
     # Exact routes precede shared-boundary checks.
+    if path.startswith("Tests/Fixtures/Scenarios/"):
+        return "synthetic"
     if path == EXAMPLES:
         return "examples"
     if path in (ROUTING, "Tools/checks.py", "Tools/check.sh", "Tools/test_affected.py", "Tools/test_checks.py"):
@@ -141,6 +143,8 @@ def owner_checks(area, paths):
             required.update(VISUAL.get(path, ()))
         needs.append("Recheck affected private Atlas recipes and dependent views against their declared inputs. "
                      "Dispatcher checks cannot approve artwork or authorize a player run.")
+    elif area == "synthetic":
+        required.update(("SYNTHETIC_INPUT", "scenario-examples", "Tools/test_checks.py"))
     elif area == "examples":
         required.update((EXAMPLES, "scenario-examples", "Tools/test_checks.py"))
     elif area in ("routing", "registry"):

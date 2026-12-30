@@ -97,6 +97,75 @@ namespace Crossing
             return result;
         }
 
+        internal static void CheckoutFixtures()
+        {
+            string root = Path.Combine(Directory.GetCurrentDirectory(), "Tests", "Fixtures", "Scenarios");
+            SyntheticScenarioFixtureChecks(Path.Combine(root, ScenarioCase.ClockFixture), Path.Combine(root, ScenarioCase.AdminFixture));
+        }
+
+        private static void SyntheticScenarioFixtureChecks(string clock, string admin)
+        {
+            ScenarioCase.VerifySynthetic(clock);
+            ScenarioCase.VerifySynthetic(admin);
+            var area = Directory.CreateTempSubdirectory("crossing-synthetic-admission-");
+            try
+            {
+                string root = PhysicalFolder(area);
+                string bundle = Path.Combine(root, ScenarioCase.ClockFixture);
+                Directory.CreateDirectory(bundle);
+                foreach (string name in new[] { "source.json", "original.json", "original.rcm", "wrong.json" })
+                    File.WriteAllBytes(Path.Combine(bundle, name), Read(Path.Combine(clock, name)));
+
+                void Reject(string detail)
+                {
+                    try { ScenarioCase.VerifySynthetic(bundle); }
+                    catch (InvalidDataException error) when (error.Message.Contains(detail, StringComparison.Ordinal))
+                    { return; }
+                    throw new InvalidOperationException("Synthetic fixture control passed the intended refusal edge.");
+                }
+
+                string provenance = Path.Combine(bundle, "source.json");
+                string source = File.ReadAllText(provenance);
+                foreach (string label in new[] { "unknown-provenance", "protected-synthetic-control" })
+                {
+                    File.WriteAllText(provenance, source.Replace("simulator-generated", label));
+                    Reject("provenance");
+                }
+                File.WriteAllText(provenance, source);
+
+                string script = Path.Combine(bundle, "original.json");
+                byte[] control = Read(script);
+                File.WriteAllText(script, "{\"input\":\"/synthetic-fixture-control\"}");
+                Reject("commands or expectations");
+                File.Delete(script);
+                Reject("Unexpected entries");
+                File.CreateSymbolicLink(script, Path.Combine(Path.GetFullPath(clock), "original.json"));
+                Reject("Unexpected entries");
+                File.Delete(script);
+                File.WriteAllBytes(script, control);
+                string extra = Path.Combine(bundle, "unexpected.json");
+                File.WriteAllText(extra, "{}");
+                Reject("Unexpected entries");
+                File.Delete(extra);
+
+                string archive = Path.Combine(bundle, "original.rcm");
+                byte[] bytes = Read(archive);
+                byte[] malformed = { 0, 1, 2, 3 };
+                RejectRecording(() => RecordedMatch.Read(malformed), "malformed synthetic fixture");
+                File.WriteAllBytes(archive, malformed);
+                Reject("does not match its tracked checksum");
+                File.WriteAllBytes(archive, Read(Path.Combine(admin, "original.rcm")));
+                Reject("does not match its tracked checksum");
+                File.WriteAllText(provenance, source.Replace(Hash(bytes).ToLowerInvariant(), Hash(Read(archive)).ToLowerInvariant()));
+                Reject("do not come from the synthetic scenario recipe");
+                File.WriteAllText(provenance, source);
+                File.WriteAllBytes(archive, bytes);
+                ScenarioCase.VerifySynthetic(bundle);
+            }
+            finally { area.Delete(true); }
+            Console.WriteLine("PASS exact synthetic producers, commands and independent assertions, including protected, linked, malformed and substituted controls");
+        }
+
         internal static void ScenarioCaseChecks()
         {
             // A preset's cover count controls the physical survey, not just

@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "watch-clock",
+  "seed": 68231,
+  "draw": 7,
+  "solo": false,
+  "through": 300,
+  "snapshotEvery": 60,
+  "fingerprintEvery": 15,
+  "archiveSha256": "6ccea3f1d76c047a7846b3b427a2499a60605d940e685417ce69737ab88ab4e0"
+}

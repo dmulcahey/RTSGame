@@ -70,6 +70,14 @@ class Routing(unittest.TestCase):
         self.assertLessEqual({"Tools/test_workspace.py", "Tools/Atlas/inspection/test_harness.py"},
                              set(mixed["checks"]))
         self.assertEqual(len(mixed["checks"]), len(set(mixed["checks"])))
+        fixtures = checks.inventory({"SYNTHETIC_INPUT": dict(execution="managed")})
+        for part in ("original.rcm", "original.json", "wrong.json", "source.json"):
+            path = f"Crossing/Tests/Fixtures/Scenarios/watch-clock/{part}"
+            plan = affected.selection([path], {}, fixtures)
+            self.assertEqual({"SYNTHETIC_INPUT", "scenario-examples", "Tools/test_checks.py"},
+                             set(plan["checks"]))
+            with self.assertRaisesRegex(ValueError, "Missing affected providers"):
+                affected.selection([path], {}, inventory)
 
     def test_private_authority_is_outside_the_public_dispatch(self):
         with self.assertRaisesRegex(ValueError, "private"):

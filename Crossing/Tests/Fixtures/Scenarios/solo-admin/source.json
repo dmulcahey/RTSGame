@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "origin": "simulator-generated",
+  "recipe": "solo-admin",
+  "seed": 68231,
+  "draw": 0,
+  "solo": true,
+  "through": 3,
+  "snapshotEvery": 60,
+  "fingerprintEvery": 15,
+  "archiveSha256": "9717133dbe027fead401c79474ccf3198c8244dc0c9a6d21c3644a8ccc799d8a"
+}

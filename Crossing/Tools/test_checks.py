@@ -546,6 +546,13 @@ cases="$TMPDIR/examples"
 [[ "$CROSSING_RECORD_SNAPSHOT" == 60 && "$CROSSING_RECORD_FINGERPRINT" == 15 ]]
 printf '%s\n' "$*" >> "$TMPDIR/trace"
 case "$1" in
+  fixture)
+    [[ "$*" == "fixture checkout --output $cases" ]]
+    cp "$BUNDLES/watch-clock/original.rcm" "$cases/game.rcm"
+    cp "$BUNDLES/solo-admin/original.rcm" "$cases/solo.rcm"
+    cp "$BUNDLES/watch-clock/original.json" "$cases/clock.json"
+    cp "$BUNDLES/solo-admin/original.json" "$cases/admin.json"
+    cp "$BUNDLES/watch-clock/wrong.json" "$cases/wrong.json";;
   record) printf 'history' > "${!#}";;
   run)
     if [[ "${!#}" == "$cases/first" ]]; then
@@ -593,7 +600,8 @@ esac
             work.mkdir(mode=0o700, exist_ok=True)
             return checks.runner.command(command, timeout=10, cwd=project,
                                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                         env=dict(os.environ, TMPDIR=str(work), fault=fault))
+                                         env=dict(os.environ, TMPDIR=str(work), fault=fault,
+                                                  BUNDLES=str(checks.PROJECT / "Tests/Fixtures/Scenarios")))
 
         for fault in ("good", "different-guide"):
             result = run(fault)
@@ -602,19 +610,19 @@ esac
             cases = work / "examples"
             calls = (work / "trace").read_text().splitlines()
             self.assertEqual([line.split()[0] for line in calls], (
-                "list suite rules rules local-settings local-settings record batch batch replay list "
+                "fixture list suite rules rules local-settings local-settings record batch batch replay list "
                 "batch batch run record run run regress batch batch").split())
             self.assertEqual(cases.stat().st_mode & 0o777, 0o700)
-            self.assertIn("--jobs 1", calls[12])
-            self.assertEqual(calls[11], "batch --no-build --plan comparison.json --out batch")
-            self.assertEqual(calls[12],
+            self.assertIn("--jobs 1", calls[13])
+            self.assertEqual(calls[12], "batch --no-build --plan comparison.json --out batch")
+            self.assertEqual(calls[13],
                              "batch --jobs 1 --no-build --plan comparison.json --compare batch/receipt.json --out again")
             self.assertEqual(calls.count("suite BOARD_LIBRARY"), 1)
             self.assertEqual(json.loads((cases / "comparison.json").read_text()), [
                 {"key": "layout", "args": ["suite", "LAYOUT"]},
                 {"key": "at-89", "args": ["replay", "game.rcm", "--at", "89"]},
             ])
-            self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[16])
+            self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[17])
             self.assertEqual(calls[-1], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
             self.assertEqual((work / "batches").read_text().splitlines(), ["failed 1", "retry 1"])
             rows = json.loads((cases / "branches.json").read_text())
@@ -665,7 +673,7 @@ esac
                         batch = cases / attempt
                         self.assertEqual((batch / "receipt.sha256").is_file(), fault != attempt + "-unsealed")
                         self.assertEqual((batch / "wrong-tick/output.log").is_file(), fault != attempt + "-missing")
-        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 20)
+        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 21)
 
     def example_comparison(self, history, point, name, prior=None, *, variant=None,
                            layout_log="PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n",

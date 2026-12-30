@@ -1,6 +1,8 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Linq;
+using System.Text;
 using System.Text.Json;
 using static Crossing.ScenarioFiles;
 
@@ -12,8 +14,197 @@ namespace Crossing
     {
         private const int ScriptLimit = 1 << 20;
         private const string Original = "original.json", Archive = "original.rcm", Baseline = "baseline.json";
+        private const string Source = "source.json", Wrong = "wrong.json";
+        private const int StarterFixtureByteLimit = 1 << 20;
+        internal const string ClockFixture = "watch-clock", AdminFixture = "solo-admin";
 
         private const int Format = 2;
+
+        // The input bundle never chooses code or establishes its origin.
+        // Every supported recipe is owned by the check assembly.
+        private sealed record SyntheticRecipe(string Id, int Draw, int End, bool Solo, string Script, string? Refusal = null)
+        {
+            private const int Seed = ScenarioRules.DefaultSeed, SnapshotEvery = 60, FingerprintEvery = 15;
+            internal byte[] SourceBytes(string digest) => Encoding.UTF8.GetBytes(Json(new
+            {
+                format = 1, origin = "simulator-generated", recipe = Id,
+                seed = Seed, draw = Draw, solo = Solo, through = End,
+                snapshotEvery = SnapshotEvery, fingerprintEvery = FingerprintEvery, archiveSha256 = digest
+            }));
+
+            internal static SyntheticRecipe Find(string id) => id switch
+            {
+                ClockFixture => new(id, 7, 300, false,
+                    @"{""version"":3,""tick"":89,""steps"":[
+  {""expect"":{""view.Tick"":89}},
+  {""remember"":{""start"":""view.Tick""}},
+  {""advance"":1},
+  {""waitUntil"":{""expect"":{""view.Tick"":91},""timeout"":30}},
+  {""expect"":{""view.Tick"":{""delta"":""$start"",""eq"":2}}}
+]}", @"{""version"":3,""tick"":89,""steps"":[{""expect"":{""view.Tick"":90}}]}"),
+                AdminFixture => new(id, 0, 3, true,
+                    @"{""version"":3,""tick"":0,""applied"":0,""steps"":[
+  {""advance"":1},{""expect"":{""view.ConfigRevision"":0,""view.Rule.fog"":1}},
+  {""order"":{""action"":""Pause"",""unit"":1}},
+  {""order"":{""action"":""Tune"",""unit"":""Rule.fog"",""x"":0,""y"":0}},
+  {""order"":{""action"":""Step""}},{""advance"":1},
+  {""expect"":{""view.Tick"":2,""view.Paused"":true,""view.ConfigRevision"":1,""view.Rule.fog"":0}}
+]}"),
+                _ => throw new InvalidDataException("Unknown synthetic scenario recipe.")
+            };
+
+            internal RecordedMatch Record()
+            {
+                var rules = RidgeConfig.Standard;
+                var ground = RidgeMap.Generate(Seed, coverCount: rules.CoverCount);
+                // Stock matches draw hidden geology once at setup. Use public
+                // proposals and synthetic yields through the authority's
+                // validating constructor so this test recipe is reproducible.
+                var rows = Enumerable.Range(0, ground.SiteTotal).Select(id =>
+                {
+                    var at = ground.Site(id);
+                    return (Id: id, at.X, at.Y);
+                }).ToArray();
+                var authority = ground.WithDeposits(rows, host: true, yields: new ushort[rows.Length]);
+                var game = Solo
+                    ? new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, rules, true, authority, Draw)
+                    : new RidgeWatch(Side.Custodians, rules, authority, Draw).WatchFixture;
+                using var recorder = game.Record(SnapshotEvery, FingerprintEvery);
+                if (Solo)
+                {
+                    using var host = new DuelHost.MatchPeers(game);
+                    Scenario.Order(game, 0, new Directive(Maneuver.Commit, 1));
+                    for (int t = 0; t < End; ++t) host.Advance(t == 0);
+                }
+                else for (int t = 0; t < End; ++t) game.WatchTick();
+                if (game.Tick != End || game.Winner >= 0)
+                    throw new InvalidDataException("The synthetic producer did not reach its expected cut.");
+                return recorder.Capture();
+            }
+
+            internal RecordedMatch Decode(byte[] archive)
+            {
+                var recording = RecordedMatch.Decode(archive, RidgeScale.Default, RidgeConfig.Standard);
+                if (recording.Seed != Seed || recording.StartTick != 0 || recording.EndTick != End ||
+                    recording.SnapshotEvery != SnapshotEvery || recording.FingerprintEvery != FingerprintEvery ||
+                    recording.Fork(0, 0).Solo != Solo)
+                    throw new InvalidDataException("Synthetic scenario recording identity changed.");
+                return recording;
+            }
+        }
+
+        internal static string PrepareSynthetic(string id, string? output = null)
+        {
+            var recipe = SyntheticRecipe.Find(id);
+            var recording = recipe.Record();
+            recording.Verify();
+            var archive = recording.Encode();
+            string folder = DirectoryFor(Path.Combine(NewFolder("fixture-candidates", output), id));
+            Save(Path.Combine(folder, Source), recipe.SourceBytes(Hash(archive).ToLowerInvariant()));
+            Save(Path.Combine(folder, Original), Encoding.UTF8.GetBytes(recipe.Script));
+            if (recipe.Refusal != null) Save(Path.Combine(folder, Wrong), Encoding.UTF8.GetBytes(recipe.Refusal));
+            Save(Path.Combine(folder, Archive), archive);
+            return folder;
+        }
+
+        private static void RequireUnlinked(DirectoryInfo folder)
+        {
+            for (DirectoryInfo? part = folder; part != null; part = part.Parent)
+                if (!part.Exists || (part.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("Missing or linked synthetic scenario directory.");
+        }
+
+        private static (SyntheticRecipe Recipe, byte[] Archive, byte[] Script, byte[]? Refusal) ReadSynthetic(string folder)
+        {
+            var bundle = new DirectoryInfo(Path.GetFullPath(folder));
+            var recipe = SyntheticRecipe.Find(bundle.Name);
+            RequireUnlinked(bundle);
+            var allowed = recipe.Refusal == null ? new[] { Archive, Original, Source } : new[] { Archive, Original, Source, Wrong };
+            var entries = bundle.EnumerateFileSystemInfos().ToArray();
+            if (entries.Length != allowed.Length || entries.Any(entry =>
+                !allowed.Contains(entry.Name, StringComparer.Ordinal) ||
+                (entry.Attributes & (FileAttributes.ReparsePoint | FileAttributes.Directory)) != 0))
+                throw new InvalidDataException("Unexpected entries in the synthetic scenario bundle.");
+
+            // Compare against the closed companion schemas with independently
+            // authored expectations before decoding any recording bytes.
+            byte[] source = Read(Path.Combine(bundle.FullName, Source), ScriptLimit);
+            string? digest = null;
+            try
+            {
+                using var doc = ScenarioScript.Document(Text(source));
+                if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+                    doc.RootElement.TryGetProperty("archiveSha256", out var pin) && pin.ValueKind == JsonValueKind.String)
+                    digest = pin.GetString();
+            }
+            catch (Exception error) when (error is InvalidDataException or DecoderFallbackException or InvalidOperationException)
+            {
+                throw new InvalidDataException("Synthetic scenario provenance is malformed.");
+            }
+            if (digest == null || digest.Length != 64 || digest.Any(c => c is not (>= '0' and <= '9' or >= 'a' and <= 'f')) ||
+                !source.AsSpan().SequenceEqual(recipe.SourceBytes(digest)))
+                throw new InvalidDataException("Synthetic scenario provenance is missing or unrecognized.");
+            byte[] ReadScript(string file, string expected)
+            {
+                byte[] script = Read(Path.Combine(bundle.FullName, file), ScriptLimit);
+                if (!script.AsSpan().SequenceEqual(Encoding.UTF8.GetBytes(expected)))
+                    throw new InvalidDataException("Synthetic scenario commands or expectations changed.");
+                return script;
+            }
+            byte[] good = ReadScript(Original, recipe.Script);
+            byte[]? refusal = recipe.Refusal == null ? null : ReadScript(Wrong, recipe.Refusal);
+            var archive = Read(Path.Combine(bundle.FullName, Archive), StarterFixtureByteLimit);
+            if (!string.Equals(digest, Hash(archive), StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Synthetic scenario recording does not match its tracked checksum.");
+            return (recipe, archive, good, refusal);
+        }
+
+        // Admission verifies the candidate against its producer before review
+        // and staging. A checksum declared by the candidate is insufficient.
+        internal static void VerifySynthetic(string folder)
+        {
+            var (recipe, archive, _, _) = ReadSynthetic(folder);
+            // Refuse unexpected compressed bytes before decoding arbitrary
+            // state. Exact reproduction also catches opaque payload changes.
+            if (!archive.AsSpan().SequenceEqual(recipe.Record().Encode()))
+                throw new InvalidDataException("Recording bytes do not come from the synthetic scenario recipe.");
+            var recording = recipe.Decode(archive);
+            recording.Verify();
+            ScenarioScript.Run(recipe.Script, recording).Verify();
+            if (recipe.Refusal != null)
+            {
+                try { ScenarioScript.Run(recipe.Refusal, recording); }
+                catch (InvalidOperationException error) when (error.Message.Contains("view.Tick expected eq 90, actual 89", StringComparison.Ordinal))
+                { return; }
+                throw new InvalidDataException("Synthetic wrong-tick control failed to reproduce.");
+            }
+        }
+
+        // The dispatcher supplies its sealed application checkout and an
+        // existing private scratch directory. Keep the copied bytes scoped to
+        // that invocation so batch freeze/retry retains the same inputs.
+        internal static void CopyCheckoutFixtures(string output)
+        {
+            string project = Directory.GetCurrentDirectory();
+            string root = Path.Combine(project, "Tests", "Fixtures", "Scenarios");
+            var folder = new DirectoryInfo(Path.GetFullPath(output));
+            RequireUnlinked(folder);
+            string relative = Path.GetRelativePath(Path.GetDirectoryName(project)!, folder.FullName);
+            if (!Path.IsPathRooted(relative) && relative != ".." &&
+                !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new InvalidDataException("Synthetic scenario output must be outside the checkout.");
+
+            var watch = ReadSynthetic(Path.Combine(root, ClockFixture));
+            var solo = ReadSynthetic(Path.Combine(root, AdminFixture));
+            watch.Recipe.Decode(watch.Archive);
+            solo.Recipe.Decode(solo.Archive);
+            string target = DirectoryFor(folder.FullName);
+            Save(Path.Combine(target, "game.rcm"), watch.Archive);
+            Save(Path.Combine(target, "clock.json"), watch.Script);
+            Save(Path.Combine(target, Wrong), watch.Refusal!);
+            Save(Path.Combine(target, "solo.rcm"), solo.Archive);
+            Save(Path.Combine(target, "admin.json"), solo.Script);
+        }
 
         private static void CheckFormat(JsonElement row)
         {

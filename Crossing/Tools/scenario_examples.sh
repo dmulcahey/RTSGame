@@ -16,7 +16,8 @@ export CROSSING_RECORD_DIR="$cases/evidence"
 export CROSSING_RECORD_SNAPSHOT=60 CROSSING_RECORD_FINGERPRINT=15
 printf 'Private cases in %s\n' "$cases"
 
-# 1. Record once. Only the two independent fork outputs feed the second batch.
+# 1. Admit both checkout inputs before running any test that consumes them.
+"$scenario" fixture checkout --output "$cases"
 "$scenario" list
 "$scenario" suite BOARD_LIBRARY
 "$scenario" rules --key capacity --output "$cases/control.txt" > "$cases/capacity.json"
@@ -24,7 +25,9 @@ printf 'Private cases in %s\n' "$cases"
 "$scenario" local-settings > "$cases/device.json"
 printf '%s\n' 'qualityFloor=90' 'previewMs=1200' > "$cases/local.txt"
 "$scenario" local-settings --batch 1 --file "$cases/local.txt" > "$cases/effective.json"
-"$scenario" record --seed 68231 --starts 7 --ticks 300 --rules "$cases/control.txt" --output "$cases/game.rcm"
+# Exercise the current producer and its codec round trip through one periodic
+# checkpoint. The subsequent forks use the longer, exact checkout input.
+"$scenario" record --seed 68231 --starts 7 --ticks 60 --rules "$cases/control.txt" --output "$cases/produced-watch.rcm"
 (
   cd "$cases"
   cat > branches.json <<'JSON'
@@ -66,31 +69,11 @@ JSON
 )
 
 # 4. Restore, wait and check the clock against the remembered tick.
-cat > "$cases/clock.json" <<'JSON'
-{
-  "version": 3,
-  "tick": 89,
-  "steps": [
-    {"expect":{"view.Tick":89}},
-    {"remember":{"start":"view.Tick"}},
-    {"advance":1},
-    {"waitUntil":{"expect":{"view.Tick":91},"timeout":30}},
-    {"expect":{"view.Tick":{"delta":"$start","eq":2}}}
-  ]
-}
-JSON
 "$scenario" run "$cases/clock.json" "$cases/game.rcm" --output "$cases/first"
 
-# 5. A separate Solo branch authorizes the paused Admin edit.
-"$scenario" record --solo 1 --rules "$cases/control.txt" --seed 68231 --starts 0 --ticks 3 --output "$cases/solo.rcm"
-cat > "$cases/admin.json" <<'JSON'
-{"version":3,"tick":0,"applied":0,"steps":[
-  {"advance":1},{"expect":{"view.ConfigRevision":0,"view.Rule.fog":1}},
-  {"order":{"action":"Pause","unit":1}},
-  {"order":{"action":"Tune","unit":"Rule.fog","x":0,"y":0}},
-  {"order":{"action":"Step"}},{"advance":1},
-  {"expect":{"view.Tick":2,"view.Paused":true,"view.ConfigRevision":1,"view.Rule.fog":0}}]}
-JSON
+# 5. Exercise the current Solo host producer, then branch the exact paused
+# Admin case from the checkout input.
+"$scenario" record --solo 1 --rules "$cases/control.txt" --seed 68231 --starts 0 --ticks 3 --output "$cases/produced-solo.rcm"
 "$scenario" run "$cases/admin.json" "$cases/solo.rcm" --output "$cases/edited"
 
 # 6. Pin the original clock result for both regression entrypoints.
@@ -105,9 +88,6 @@ first="$1"
 # sealed logs, exact assertion, recording and matching builds together.
 (
   cd "$cases"
-  cat > wrong.json <<'JSON'
-{"version":3,"tick":89,"steps":[{"expect":{"view.Tick":90}}]}
-JSON
   cat > plan.json <<'JSON'
 [{"key":"wrong-tick","args":["run","wrong.json","game.rcm"]}]
 JSON
