@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -9,7 +10,7 @@ namespace Crossing
     {
         // Stage the builder at a real work face. The chosen paid depot
         // may not consume the endpoint of the lane we are trying to test.
-        private static RidgeSite ReceivingYard(Duel d,int seat,int builder,int y,int near,int sign,int? lane=null)
+        private static RidgeSite ReceivingYard(Duel d,int seat,int builder,int y,int near,int sign)
         {
             var view=d.View(seat);
             var m=view.Layout;
@@ -19,23 +20,20 @@ namespace Crossing
                 int ux=near+sign*depth, uy=y+i*RidgeMap.ReliefPitch;
                 var site=RidgeSiting.Site(m,0,seat,Hull.Depot,ux,uy);
                 if(!m.Fits(site) || depth<=site.HalfX+Clearance) continue;
-                bool FaceClear((int X,int Y) stand)
-                {
-                    if(lane is not int slot) return true;
-                    foreach(bool upper in new[]{true,false})
-                    {
-                        var point=site.Delivery(slot,upper);
-                        int gap=m.Scale.Gap(Hull.Worker,Hull.Worker);
-                        if(Math.Abs(point.X-stand.X)+Math.Abs(point.Y-stand.Y)>=gap &&
-                            RidgeConvoy.Fits(m,Hull.Worker,point.X,point.Y) &&
-                            RidgeConvoy.Clear(m,Hull.Worker,near,point.Y,
-                                point.X,point.Y)) return true;
-                    }
-                    return false;
-                }
+                var occupied=m.WithSites(m.Structures.Append(site).ToArray(),m.Supports);
+                var receivingFaces=Enumerable.Range(0,SlotCount)
+                    .SelectMany(slot=>new[]{site.Delivery(slot,true),site.Delivery(slot,false)})
+                    .Concat(Enumerable.Range(0,RidgeSite.Faces).Select(site.Approach))
+                    .Distinct()
+                    .Where(p=>occupied.Visible(p.X,p.Y,ux,uy) &&
+                        RidgeConvoy.Clear(occupied,Hull.Worker,near,y,p.X,p.Y))
+                    .ToArray();
+                if(receivingFaces.Length==0) continue;
+                int gap=m.Scale.Gap(Hull.Worker,Hull.Worker);
                 foreach(var stand in site.WorkFrontage(m))
                 {
-                    if(!d.OpenForStage(builder,stand.X,stand.Y) || !FaceClear(stand) ||
+                    if(!d.OpenForStage(builder,stand.X,stand.Y) ||
+                        !receivingFaces.Any(p=>!RidgeFleet.Obstructs(stand.X,stand.Y,near,y,p.X,p.Y,gap)) ||
                         Math.Abs(stand.Y-y)<m.Scale.Gap(Hull.Worker,Hull.Patrol) &&
                         sign*(stand.X-near)<=0) continue;
                     d.StageReach(builder,stand);
@@ -45,8 +43,8 @@ namespace Crossing
             throw new InvalidOperationException($"No receiving yard on {m.Code} near ({near},{y}) for seat {seat}");
         }
 
-        // #280. Stage one inbound load and the people at the two landings.
-        // From readiness onwards both sides use the ordinary command path.
+        // #280. Commit both ordinary homesteads before staging the inbound
+        // load and ambush. Exercise the convoy through ordinary commands.
         public static void ConvoyDecision()
         {
             foreach (int seat in new[] { 0, 1 }) ConvoyDecision(seat, null);
@@ -63,10 +61,14 @@ namespace Crossing
             var survey=PassageBoard(m=>m.PublicCount>0 && FieldSlot(m,i=>
                 m.SpanNearY(i)==m.SpanFarY(i))>=0,"public and private convoy approaches",true,615);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey);
+            // Commit can accept both inputs and still refuse the pair. The
+            // remote builder and ambush actors are outside the opening setup.
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,
+                $"Convoy homesteads failed to commit on {survey.Code}");
             var initial=d.View(seat);
             var m=initial.Layout;
             var origin=Own(d,seat,Hull.Base);
-            // Use the real public deck for the defending patrol. A parallel
+            // Cover the real approach to the public deck with the patrol. A parallel
             // buildable reach must leave an independently clear reconnaissance
             // lane and a covered return across the new footing.
             (int Slot,int Y,int Sign,int Far,int Near,int Ambush,int ScoutX,int Main,int Approach,int Along) Footing()
@@ -104,6 +106,7 @@ namespace Crossing
                                     if(!RidgeConvoy.Clear(m,Hull.Scout,lookout,at,lookout,recon)) continue;
                                     var forward=new RidgeVision.Source(0,lookout,recon,
                                         RidgeAdvance.Observe(cfg,0,initial.Own,Hull.Scout,0,false));
+                                    if(!forward.Covers(initial,a,approach)) continue;
                                     for(int h=approach+along*cfg.Sight(Hull.Patrol);
                                         along*(h-at)>cfg.Sight(Hull.Scout);h-=along*pitch)
                                         if(m.FireLine(a,h,a,approach) && forward.Covers(initial,a,h) &&
@@ -117,7 +120,6 @@ namespace Crossing
                 throw new InvalidOperationException($"No convoy crossing and scout approach on {m.Code}, seat {seat}");
             }
             var (link,y,sign,far,near,ambush,scoutX,main,approach,along)=Footing();
-            int axis=m.SpanX(link),left=m.Spans[link].X,right=m.Spans[link].TX;
             int end=sign<0 ? 0 : 1;
             Require(m.CanBridge(link,y) && !m.CanBridge(link,approach) && m.Open(main),
                 $"Invalid field footing or public approach on {m.Code}");
@@ -138,7 +140,7 @@ namespace Crossing
             int gun=Stage(rival,Hull.Patrol,far,ambush);
             void Mark(string name) => capture?.Invoke(name, ShelterPacket(d,seat), ShelterPacket(d,rival));
             bool Knows(int s,int id) => d.View(s).Units.Any(c=>c.Id==id);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && cfg.Fog && !Knows(seat,gun) &&
+            Require(cfg.Fog && !Knows(seat,gun) &&
                 !Knows(rival,worker) && !m.Clear(far,y,near,y) && m.CanBridge(link,y),
                 "Convoy must start under fog with no middle route");
 
@@ -163,10 +165,16 @@ namespace Crossing
             Mark("last-work");
             d.Step();
             var open = ShelterPacket(d,seat);
+            var unobserved = ShelterPacket(d,rival);
+            Require(!unobserved.Layout.Open(link) && !unobserved.Passages[link].Seen &&
+                !unobserved.Passages[link].Built && unobserved.Passages[link].LastSeen<0 &&
+                unobserved.Passages[link].Y==m.SpanNearY(link) && unobserved.Passages[link].FarY==m.SpanFarY(link),
+                $"Installed crossing {link} disclosed before observation on {m.Code} to seat {rival}");
             Require(open.Layout.Open(link) && open.Layout.SpanY(link)==y && open.Layout.Clear(far,y,near,y) &&
-                open.Stock==balance && open.HomeWorks.Online && !d.View(rival).Layout.Open(link) &&
+                open.Stock==balance && open.HomeWorks.Online &&
                 open.Units.Any(c=>c.Seat==seat && c.Kind==Hull.Depot && c.X==yard.X && c.Y==yard.Y && c.BuildTicks==0),
-                $"Missing receiving works, hidden deck or paid footing {seat} on {m.Code} at {y}, open={open.Layout.Open(link)}, clear={open.Layout.Clear(far,y,near,y)}, rival={d.View(rival).Layout.Open(link)}, stock={open.Stock}/{balance}, works={open.HomeWorks.Online}");
+                $"Missing receiving works, hidden deck or paid footing {seat} on {m.Code} at {y}, open={open.Layout.Open(link)}, clear={open.Layout.Clear(far,y,near,y)}, rival={unobserved.Layout.Open(link)}, stock={open.Stock}/{balance}, works={open.HomeWorks.Online}");
+            var paidDeck=open.Layout.Deck(link);
             var entrance=Actor(d,seat,engineer);
             var rest=(from depth in Enumerable.Range(0,12)
                 from dir in new[]{1,-1}
@@ -188,11 +196,22 @@ namespace Crossing
             var prev = d.CrewStepSample(worker,guard);
             int extra = side==Side.Custodians ? Math.Min(open.HomeWorks.Rack,cfg.WorksRelease) : 0;
             int total = load+extra;
-            bool unloading = false;
+            bool unloading = false, takingField = false;
             static double Length(int x,int y) => Math.Sqrt((double)x*x+(double)y*y);
-            void Travel(string leg, Func<bool> arrived)
+            int ReturnBudget((int X,int Y) destination)
             {
-                int limit = d.Tick+40*Duel.Rate;
+                var route=d.OrderedNorth(worker);
+                Require(route.Length>0 && route[^1]==destination,
+                    $"Convoy {seat} has no accepted route from ({prev.X},{prev.Y}) to {destination} at {d.Tick}");
+                double mm=RidgeStanding.RouteLength(prev.X,prev.Y,new Stack<(int X,int Y)>(route.Reverse()));
+                int speed=Math.Min(cfg.Speed(Hull.Worker,side),cfg.Speed(Hull.Patrol,side));
+                // The slower convoy member sets the travel bound. Allow
+                // the same ten seconds as the occupied landing turn.
+                return checked((int)Math.Ceiling(mm*Duel.Rate/speed)+10*Duel.Rate);
+            }
+            void Travel(string leg, Func<bool> arrived, int budget=40*Duel.Rate)
+            {
+                int limit = d.Tick+budget;
                 while (!arrived())
                 {
                     Require(d.Tick<limit && d.Winner<0,$"Convoy {seat} {leg} stalled at {d.Tick}: {prev}");
@@ -208,9 +227,13 @@ namespace Crossing
                         throw new InvalidOperationException($"Convoy {seat} {leg} t={d.Tick} gap={gap} {prev} -> {s}");
                     void Deck(int x,int yy,ref int tick)
                     {
-                        if(x<left || x>right) return;
-                        Require(Math.Abs(yy-y)<=open.Layout.LaneClearance(link),"Convoy used the wrong bridge");
-                        if(tick<0 && (x-axis)*sign>=0) tick=d.Tick;
+                        if(!takingField) return;
+                        bool onDeck=paidDeck.Contains(x,yy);
+                        Require(onDeck || !m.RiverWet(x,yy),
+                            $"Convoy {seat} entered water off the paid deck {link} at ({x},{yy}), tick {d.Tick}");
+                        if(!onDeck || tick>0) return;
+                        double middle=paidDeck.Along(x,yy)-paidDeck.Length/2;
+                        if(sign*middle>=0 && Math.Abs(middle)<=RidgeMap.BreakHalf) tick=d.Tick;
                     }
                     Deck(s.X,s.Y,ref crossed);
                     Deck(s.GX,s.GY,ref followed);
@@ -234,61 +257,193 @@ namespace Crossing
             March(d,rival,gun,(far,approach-along*6300));
             Travel("approach",()=>At(Actor(d,rival,gun),(far,approach-along*6300)));
             var seen = ShelterPacket(d,rival);
-            var target = seen.Units.Single(c=>c.Id==worker);
-            Require(seen.Passages[link].Seen && seen.Passages[link].Y==y && target.Cargo==0 &&
-                seen.Units.Single(c=>c.Id==guard).EscortId==0 && target.TargetY==target.Y,
-                "Visible actors exposed cargo or escort policy");
+            if(seen.ReportedContact(worker)==null || seen.ReportedContact(guard)==null)
+            {
+                // The scout can pick up the rival much earlier on this bank,
+                // leaving the convoy outside the patrol's first observation.
+                // Sweep the known approach toward the public survey row.
+                // Stop only on simultaneous contacts and a legal carrier shot.
+                var observer=seen.Units.Single(c=>c.Id==gun);
+                int pitch=RidgeMap.ReliefPitch/4;
+                int surveyY=seen.Layout.SpanY(link);
+                int direction=Math.Sign(surveyY-observer.Y);
+                int sweepY=observer.Y;
+                for(int distance=pitch;distance<=Math.Abs(surveyY-observer.Y);distance+=pitch)
+                {
+                    int row=observer.Y+direction*distance;
+                    if(!RidgeConvoy.Clear(seen.Layout,Hull.Patrol,observer.X,observer.Y,observer.X,row)) break;
+                    sweepY=row;
+                }
+                Require(sweepY!=observer.Y,
+                    $"Convoy {seat} has no known patrol sweep from ({observer.X},{observer.Y}) toward survey {surveyY} on {m.Code}");
+                var sweep=(X:observer.X,Y:sweepY);
+                March(d,rival,gun,sweep);
+                bool contactInReach=false;
+                Travel("confirm convoy contact",()=>
+                {
+                    var present=d.View(rival);
+                    var patrol=present.Units.Single(c=>c.Id==gun);
+                    var carrier=present.ReportedContact(worker);
+                    contactInReach=carrier!=null && present.ReportedContact(guard)!=null &&
+                        RidgeTargeting.Shot(present,patrol,carrier).InReach;
+                    return contactInReach || At(patrol,sweep);
+                });
+                Require(contactInReach,
+                    $"Convoy {seat} patrol finished its sweep without a legal engagement at {sweep}, tick {d.Tick}, " +
+                    $"carrier visible={Knows(rival,worker)}, guard visible={Knows(rival,guard)}");
+                Order(d,rival,Maneuver.Stop,gun);
+                seen=ShelterPacket(d,rival);
+            }
+            var target = seen.ReportedContact(worker) ??
+                throw new InvalidOperationException($"Convoy {seat} carrier {worker} not visible to seat {rival} at {d.Tick}");
+            var observedGuard = seen.ReportedContact(guard) ??
+                throw new InvalidOperationException($"Convoy {seat} escort {guard} not visible to seat {rival} at {d.Tick}");
+            var convoy = ShelterPacket(d,seat);
+            Require(convoy.Units.Single(c=>c.Id==worker).Cargo==load &&
+                convoy.Units.Single(c=>c.Id==guard).EscortId==worker,
+                "Convoy owner lost the physical load or assigned escort");
+            Require(target.Cargo==0 && observedGuard.EscortId==0 &&
+                (target.TargetX,target.TargetY)==(target.X,target.Y) &&
+                (observedGuard.TargetX,observedGuard.TargetY)==(observedGuard.X,observedGuard.Y),
+                "Visible actors exposed cargo, escort or destinations to the rival");
+
+            // Contact on the Main approach need not put the paid bridge in
+            // sight. Check its disclosure with a scout at the installed shoe
+            // in a separate replayable branch, leaving the ambush intact.
+            var scouting = Scenario.Staged(d.CaptureCheckpoint().Restore());
+            var lookout = CrewStand(open.Layout,link,1-end,Hull.Scout);
+            TerrainStand(scouting,open.Layout,rival,Hull.Scout,lookout.X,lookout.Y);
+            var surveyed = ShelterPacket(scouting,rival);
+            var discovered = surveyed.Passages[link];
+            Require(discovered.Seen && discovered.Built && discovered.Open && discovered.LastSeen==scouting.Tick &&
+                discovered.Y==y && discovered.FarY==y && discovered.Builder==0 && discovered.Total==0 &&
+                surveyed.Layout.Open(link) && surveyed.Layout.SpanNearY(link)==y && surveyed.Layout.SpanFarY(link)==y,
+                $"Scout at {lookout} did not observe the finished crossing {link} at {y} on {m.Code}, " +
+                $"seat {rival}, seen={discovered.Seen}, built={discovered.Built}, shoes=({discovered.Y},{discovered.FarY})");
             Order(d,rival,Maneuver.Attack,gun,target.Id);
             Travel("fire",()=>prev.Status==Standby.Unsafe && Actor(d,seat,worker).Health<target.Health);
-            var fight = ShelterPacket(d,seat);
+            var interrupted = ShelterPacket(d,seat);
             // A physical impact discloses the target. The shooter is
             // reported on the matching launch, never inferred from aim.
-            bool Hit(int from,int to)
+            bool Hit(DuelView view,int from,int to)
             {
-                foreach(var shot in fight.Events)
+                foreach(var shot in view.Events)
                     if(shot.Source==from && shot.Phase==RidgeEventPhase.Launch &&
-                        fight.Events.Any(hit=>hit.Phase==RidgeEventPhase.Impact &&
+                        view.Events.Any(hit=>hit.Phase==RidgeEventPhase.Impact &&
                             hit.LaunchSerial==shot.Serial && hit.Target==to && hit.Damage>0))
-                        return GuardTrace(fight,from,to,shot.Serial).Damage>0;
+                        return GuardTrace(view,from,to,shot.Serial).Damage>0;
                 return false;
             }
-            Require(prev.Y==halt && prev.X==far && Hit(gun,worker) && Hit(guard,gun) &&
-                RidgeStanding.Support(fight,fight.Units.Single(c=>c.Id==guard)).Status.Contains("enemy"),
-                "Expected an interrupted haul and local counterfire");
+            var heldGuard=interrupted.Units.Single(c=>c.Id==guard);
+            string support=RidgeStanding.Support(interrupted,heldGuard).Status;
+            Require(prev.Y==halt && prev.X==far && Hit(interrupted,gun,worker) && support.Contains("enemy"),
+                $"Convoy {seat} lost interrupted haul proof at tick {d.Tick}: {prev}, " +
+                $"expected ({far},{halt}), support={support}");
+
+            // The first hit can land before a trailing escort has a shot.
+            // Have the rival press the attack through a clear flank visible
+            // in its own report, with room for the convoy guard to respond.
+            if(!Hit(interrupted,guard,gun))
+            {
+                var attack=ShelterPacket(d,rival);
+                var terrain=attack.Layout;
+                var attacker=attack.Units.Single(c=>c.Id==gun);
+                var carrier=attack.Units.Single(c=>c.Id==worker);
+                var screen=attack.Units.Single(c=>c.Id==guard);
+                int reach=cfg.Reach(Hull.Patrol);
+                int pitch=Clearance;
+                int steps=reach/pitch;
+                int patrolGap=terrain.Scale.Gap(Hull.Patrol,Hull.Patrol);
+                int shotGap=RidgeBody.Bound(Hull.Worker,terrain.Scale)+Clearance;
+                var positions=from i in Enumerable.Range(-steps,2*steps+1)
+                    from j in Enumerable.Range(1,steps)
+                    let x=carrier.X+i*pitch
+                    let at=carrier.Y+along*j*pitch
+                    where RidgeTargeting.Within(terrain,screen,x,at,reach) &&
+                        RidgeTargeting.Within(terrain,carrier,x,at,reach) &&
+                        !RidgeFleet.Obstructs(carrier.X,carrier.Y,screen.X,screen.Y,x,at,shotGap) &&
+                        !RidgeFleet.Obstructs(carrier.X,carrier.Y,attacker.X,attacker.Y,x,at,clearance) &&
+                        !RidgeFleet.Obstructs(screen.X,screen.Y,attacker.X,attacker.Y,x,at,patrolGap) &&
+                        RidgeConvoy.Clear(terrain,Hull.Patrol,attacker.X,attacker.Y,x,at)
+                    orderby Length(attacker.X-x,attacker.Y-at), x, at
+                    select (X:x,Y:at);
+                var flank=positions.Select(p=>((int X,int Y)?)p).FirstOrDefault() ??
+                    throw new InvalidOperationException($"Convoy {seat} has no reported counterfire flank at {d.Tick} " +
+                        $"on {m.Code}: attacker=({attacker.X},{attacker.Y}), carrier=({carrier.X},{carrier.Y}), " +
+                        $"escort=({screen.X},{screen.Y}), reach={reach}");
+                March(d,rival,gun,flank);
+                Travel("counterfire approach",()=>At(Actor(d,rival,gun),flank));
+                Require(Knows(seat,gun) && Knows(rival,worker),
+                    $"Convoy {seat} lost live contact at counterfire position {flank} at {d.Tick}");
+                Order(d,rival,Maneuver.Attack,gun,worker);
+                int volley=cfg.Period(Hull.Patrol)+RidgeFlightPath.LongestLife;
+                Travel($"counterfire at {flank}",()=>Actor(d,rival,gun).Health<attacker.Health,volley);
+            }
+            var fight = ShelterPacket(d,seat);
+            var rivalCombat = ShelterPacket(d,rival);
+            Require(prev.Y==halt && prev.X==far && Hit(fight,guard,gun) && Hit(rivalCombat,guard,gun) &&
+                prev.Cargo==load && prev.Stock==balance && fight.Delivered==0,
+                $"Convoy {seat} lost counterfire or premature credit control at {d.Tick}: {prev}, " +
+                $"guard={guard}, rival={gun}, first impact by {interrupted.Tick}, " +
+                $"owner events={string.Join(",",fight.Events.Select(e=>$"{e.Tick}/{e.Phase}/{e.Source}/{e.Target}/{e.Damage}"))}");
             Mark("under-fire");
-            March(d,rival,gun,(m.SpanX(main),approach));
-            Travel("guard Main",()=>At(Actor(d,rival,gun),(m.SpanX(main),approach)) && prev.Status==Standby.Ready);
-            Require(prev.Y==halt && Knows(seat,gun),"Main must be visibly defended at redirect");
-            int mouth=m.BridgeAnchor(link,1-end).X-sign*m.Scale.Wall(Hull.Worker);
-            March(d,seat,worker,(mouth,y));
+            // Deny the road the worker was ordered to use. A patrol at
+            // the bridge midpoint may be beyond sight across a wide reach.
+            var mainApproach=(X:far,Y:approach);
+            March(d,rival,gun,mainApproach);
+            Travel("guard Main",()=>At(Actor(d,rival,gun),mainApproach) && prev.Status==Standby.Ready);
+            var redirect=ShelterPacket(d,seat);
+            var blocker=redirect.ReportedContact(gun);
+            Require(prev.Y==halt && prev.X==far && blocker!=null && blocker.Seat==rival &&
+                blocker.Health>0 && blocker.Kind==Hull.Patrol && At(blocker,mainApproach) &&
+                RidgeVision.Current(redirect,mainApproach.X,mainApproach.Y),
+                $"Convoy {seat} cannot confirm the armed patrol on Main {main} at {mainApproach}, " +
+                $"tick {d.Tick}, carrier=({prev.X},{prev.Y}), halted=({far},{halt}), visible={blocker!=null}");
+            var mouth=(X:m.BridgeAnchor(link,1-end).X-sign*m.Scale.Wall(Hull.Worker),Y:y);
+            March(d,seat,worker,mouth);
             Mark("redirect");
-            Travel("turn",()=>prev.X==mouth && prev.Y==y);
-            March(d,seat,worker,(near,y));
-            Travel("deck",()=>crossed>0);
+            Travel("turn",()=>(prev.X,prev.Y)==mouth,ReturnBudget(mouth));
+            var exit=(X:near,Y:y);
+            March(d,seat,worker,exit);
+            takingField=true;
+            int deadline=d.Tick+ReturnBudget(exit);
+            Travel("deck",()=>crossed>0,deadline-d.Tick);
+            var transit=ShelterPacket(d,seat);
+            Require(transit.Delivered==0 && transit.Units.Single(c=>c.Id==worker).Cargo==load &&
+                !Knows(rival,worker),$"Convoy {seat} was revealed or paid on the deck at {d.Tick}");
             Mark("deck");
-            Travel("landing",()=>prev.X==near && prev.Y==y);
+            Travel("landing",()=>(prev.X,prev.Y)==exit,deadline-d.Tick);
             Require(followed>0 && sign*(prev.GX-m.BridgeAnchor(link,end).X)>0 && prev.Status==Standby.Ready,
-                "Escort failed to land");
+                $"Convoy {seat} escort failed to land at {d.Tick}: crossed={crossed}, escort={followed}, {prev}");
             var landing = ShelterPacket(d,seat);
-            Require(landing.Delivered==0,"Credit before reaching the depot");
-            Order(d,seat,Maneuver.Gather,worker,HomeNode(landing.HomePad));
+            var receiver=landing.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Depot &&
+                c.X==yard.X && c.Y==yard.Y && c.BuildTicks==0);
+            int sourceNode=HomeNode(landing.HomePad);
+            Require(landing.Delivered==0 && landing.KnownSeam(sourceNode) &&
+                d.HarvestSample(worker).Source==sourceNode,
+                $"Convoy {seat} landing has early credit or lost its known source {sourceNode} at {d.Tick}");
+            Order(d,seat,Maneuver.Gather,worker,sourceNode);
+            var order=Actor(d,seat,worker);
+            var drop=(X:order.TargetX,Y:order.TargetY);
+            int payee=d.HarvestSample(worker).Receiver;
+            Require(payee==receiver.Id && AtFace(receiver,drop),
+                $"Convoy {seat} expected paid depot {receiver.Id}, got {payee} at {drop}, " +
+                $"state={order.State}/{order.Standby}, tick={d.Tick}");
             unloading=true;
-            Travel("receive",()=>prev.Stock!=balance);
+            Travel("receive",()=>prev.Stock!=balance,ReturnBudget(drop));
             var receipt = ShelterPacket(d,seat);
-            var receiver=new RidgeSite(receipt.Units.Single(c=>c.Seat==seat && c.Kind==Hull.Depot &&
-                c.X==yard.X && c.Y==yard.Y && c.BuildTicks==0));
-            Require(Enumerable.Range(0,SlotCount).Any(i=>receiver.Delivery(i,true)==(prev.X,prev.Y) ||
-                receiver.Delivery(i,false)==(prev.X,prev.Y)) &&
-                prev.Cargo==0 && receipt.Delivered==total && receipt.Stock==balance+total &&
+            Require(AtFace(receiver,(prev.X,prev.Y)) && prev.Cargo==0 &&
+                receipt.Delivered==total && receipt.Stock==balance+total &&
                 receipt.HomeWorks.Rack==open.HomeWorks.Rack-extra && !Knows(rival,worker),
-                "Incorrect depot, private load, rack or credit");
+                $"Convoy {seat} incorrect depot, private load, rack or credit at {d.Tick}: {prev}, " +
+                $"delivered={receipt.Delivered}/{total}, rack={receipt.HomeWorks.Rack}/{open.HomeWorks.Rack-extra}");
             Mark("receipt");
             Order(d,seat,Maneuver.Stop,worker);
             int finish=d.Tick+Duel.Rate;
             Travel("settle",()=>d.Tick==finish);
             Require(prev.Status==Standby.Ready && d.View(seat).Delivered==total &&
                 d.View(rival).Stock==cfg.StartAlloy && d.View(rival).Delivered==0,"Duplicated or rival payment");
-            Console.WriteLine($"PASS convoy seat={seat} slot={link} approach={main} y={y} quote={price}/{duration} scout={spotted.Tick} hit={fight.Tick} worker={worker}@{crossed} guard={guard}@{followed} peak={peak} depot={yard.X}/{yard.Y}@{receipt.Tick} cargo={load} rack={extra} stock={balance}->{receipt.Stock}");
+            Console.WriteLine($"PASS convoy seat={seat} slot={link} approach={main} y={y} quote={price}/{duration} scout={spotted.Tick} interrupted={interrupted.Tick} counter={fight.Tick} worker={worker}@{crossed} guard={guard}@{followed} peak={peak} depot={yard.X}/{yard.Y}@{receipt.Tick} cargo={load} rack={extra} stock={balance}->{receipt.Stock}");
         }
     }
 }
