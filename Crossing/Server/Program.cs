@@ -114,10 +114,13 @@ namespace Crossing
             {
                 try
                 {
-                    while (orders.TryAdd(LinkProtocol.ReadOrder(input))) { }
-                    exitCode = 4; // Backlog limit reached. Never silently drop commands.
+                    while (LinkProtocol.TryReadOrder(input, out var order))
+                        if (!orders.TryAdd(order))
+                        {
+                            exitCode = 4; // Backlog limit reached. Never silently drop commands.
+                            return;
+                        }
                 }
-                catch (EndOfStreamException) { } // Parent closed stdin or exited.
                 catch (Exception error) when (IsPipeError(error))
                 {
                     exitCode = 3;

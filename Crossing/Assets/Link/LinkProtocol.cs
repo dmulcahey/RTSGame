@@ -53,9 +53,19 @@ namespace Crossing
             writer.Write(payload);
         }
 
-        public static Order ReadOrder(BinaryReader reader)
+        public static Order ReadOrder(BinaryReader reader) =>
+            TryReadOrder(reader, out var order) ? order : throw new EndOfStreamException();
+
+        public static bool TryReadOrder(BinaryReader reader, out Order order)
         {
-            int length = reader.ReadInt32();
+            // EOF is a normal shutdown only before the first byte of a frame.
+            int first = reader.BaseStream.ReadByte();
+            if (first < 0)
+            {
+                order = default;
+                return false;
+            }
+            int length = first | reader.ReadByte() << 8 | reader.ReadByte() << 16 | reader.ReadByte() << 24;
             if (length < 1 || length > MaxOrderBytes)
                 throw new InvalidDataException("Invalid order length.");
             byte[] payload = reader.ReadBytes(length);
@@ -63,10 +73,10 @@ namespace Crossing
                 throw new InvalidDataException("Incomplete order.");
             using var buffer = new MemoryStream(payload, false);
             using var source = new BinaryReader(buffer);
-            Order order = Order.Read(source);
+            order = Order.Read(source);
             if (buffer.Position != length)
                 throw new InvalidDataException("Unexpected bytes following order.");
-            return order;
+            return true;
         }
     }
 }

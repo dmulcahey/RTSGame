@@ -23,6 +23,7 @@ internal static class DrillScenarios
     internal static IEnumerable<Checks.Family> Families()
     {
         yield return new(nameof(Managed), Managed);
+        yield return new(nameof(CheckPipeBoundary), () => CheckPipeBoundary(LoadRules()));
         foreach (Passage north in Enum.GetValues<Passage>())
             yield return new($"{nameof(CheckLink)}.{north}", () =>
             {
@@ -58,6 +59,72 @@ internal static class DrillScenarios
             Require(copy.Digest() == drill.Digest(), "Replay changed the final state");
             Console.WriteLine("PASS replay determinism");
         });
+    }
+
+    private static void CheckPipeBoundary(Rules rules)
+    {
+        const uint version = 0x31475243; // CRG1
+        ulong initialDigest = new Drill(rules).Digest();
+
+        void Check(string name, uint hello, Rules? settings, byte[] tail, int expectedExit)
+        {
+            var start = new ProcessStartInfo(Path.GetFullPath("Builds/Host/CrossingServer"))
+            {
+                UseShellExecute = false, CreateNoWindow = true, ArgumentList = { "--stdio" },
+                RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true
+            };
+            using var child = Process.Start(start) ?? throw new IOException("Missing native drill worker.");
+            try
+            {
+                var error = child.StandardError.ReadToEndAsync();
+                using var result = new MemoryStream();
+                var output = child.StandardOutput.BaseStream.CopyToAsync(result);
+                using (var input = new BinaryWriter(child.StandardInput.BaseStream))
+                {
+                    input.Write(hello);
+                    settings?.Write(input);
+                    input.Write(tail);
+                }
+                Require(child.WaitForExit(5000), $"{name}: native drill worker did not exit.");
+                output.GetAwaiter().GetResult();
+                string details = error.GetAwaiter().GetResult();
+                Require(child.ExitCode == expectedExit, $"{name}: exit {child.ExitCode}, expected {expectedExit}. {details}");
+                if (settings == null)
+                {
+                    Require(result.Length == 0, $"{name}: helper replied before a valid opening.");
+                    return;
+                }
+
+                result.Position = 0;
+                using var reply = new BinaryReader(result);
+                Require(reply.ReadUInt32() == version && reply.ReadByte() == (byte)Reply.Checkpoint &&
+                    reply.ReadInt32() == 0 && reply.ReadUInt64() == initialDigest, $"{name}: opening checkpoint changed.");
+                while (result.Position < result.Length)
+                {
+                    byte kind = reply.ReadByte();
+                    if (kind == (byte)Reply.Advance) continue;
+                    Require(kind == (byte)Reply.Checkpoint, $"{name}: an incomplete order produced a decision.");
+                    _ = reply.ReadInt32();
+                    _ = reply.ReadUInt64();
+                }
+            }
+            finally
+            {
+                if (!child.HasExited)
+                {
+                    child.Kill();
+                    child.WaitForExit(2000);
+                }
+            }
+        }
+
+        Check("previous hello", 0x30475243, null, Array.Empty<byte>(), 3);
+        Check("missing rules", version, null, Array.Empty<byte>(), 3);
+        Check("truncated frame length", version, rules, new byte[] { 13 }, 3);
+        Check("truncated frame body", version, rules, new byte[] { 13, 0, 0, 0, 7 }, 3);
+        Check("truncated encoded order", version, rules, new byte[] { 1, 0, 0, 0, 7 }, 3);
+        Check("fresh clean EOF", version, rules, Array.Empty<byte>(), 0);
+        Console.WriteLine("PASS native drill refused incomplete input and recreated the original opening.");
     }
 
     private static void CheckLink(DrillCase run, Rules template, Passage north)
