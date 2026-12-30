@@ -66,15 +66,29 @@ namespace Crossing
             Advance(d, config.WorksSeat);
             Require(d.View(seat).HomeWorks.Online, "Commission project supply");
             d.StageProjectCharter(seat, seat + 1);
-            const Hull station=Hull.Crane;
+            if(custodians)
+            {
+                var home=d.View(seat);
+                return ConcourseRoad(d,seat,home.Layout,home.HomePad);
+            }
+            var (unit,near,far,lot)=FreightRoad(d,seat,payload,river,firstExit);
+            return (d,unit,near,far,lot);
+        }
+
+        private static (int Unit,int Near,int Far,int Lot) FreightRoad(Duel d,int seat,Hull payload,
+            bool river=false,bool firstExit=false)
+        {
+            const Hull station=Hull.Crane, kind=Hull.Mover;
             var initial=d.View(seat);
             var ground=initial.Layout;
             int pad=initial.HomePad,pitch=RidgeMap.ReliefPitch;
-            if(custodians) return ConcourseRoad(d,seat,ground,pad);
-            var home=ground.Pad(pad);
             var footing=river?FreightFooting(ground,seat,payload):default;
             // Translate the crane pair on actual ground assigned to this
             // player. Preserve the 50 m haul and both possible loading sides.
+            // Packing and reversal need a clear hook. The participant's
+            // starting district can lack room for both cranes and a yard.
+            foreach(var home in Enumerable.Range(0,firstExit && !river ? ground.ActivePads : 1)
+                .Select(i=>ground.Pad((pad+i)%ground.ActivePads)))
             for(int ring=0;ring<=HomeDepth/pitch;ring++)
             for(int dx=-ring;dx<=ring;dx++)
             for(int dy=-ring;dy<=ring;dy++)
@@ -106,7 +120,7 @@ namespace Crossing
                     int far=d.StageLandmarkActor(seat,station,b.X,b.Y);
                     int lot=d.StageLandmarkActor(seat,payload,lotSite.X,lotSite.Y);
                     int unit=d.StageLandmarkActor(seat,kind,point.X,point.Y);
-                    return (d,unit,near,far,lot);
+                    return (unit,near,far,lot);
                 }
             }
             throw new InvalidOperationException($"No {kind} test road at home {pad} for {ground.Code}");
@@ -484,7 +498,7 @@ namespace Crossing
 
         private static void LocalRecoveryCheck(int seat)
         {
-            var (d, id, near, _, lot) = ProjectRoad(seat, Hull.Mover);
+            var (d, id, near, far, lot) = ProjectRoad(seat, Hull.Mover);
             var crane = Actor(d, seat, near);
             ProjectOp(d, seat, id, FieldOp.MoveShop, lot);
             Advance(d, 24);
@@ -511,7 +525,7 @@ namespace Crossing
             // The roster retired the truck, but the active reverse lift
             // still owns its payload, pose and recovery countdown.
             var checkpoint=d.SaveState();
-            d.CheckRetiredLift(checkpoint,id);
+            d.CheckRetiredLift(checkpoint,id,near,far);
             var fork=Duel.RestoreState(checkpoint,d.Scale);
             Require(checkpoint.SequenceEqual(fork.SaveState()),"Lost the removed mover during a reverse lift");
             d.Step();
@@ -519,6 +533,100 @@ namespace Crossing
             Require(d.SaveState().SequenceEqual(fork.SaveState()),"Reversal diverged after restoring a retired mover");
             Require(!Actor(d, seat, lot).Detail.Offline && RidgeSiting.Count(d.View(seat), Hull.Radiator) == 1,
                 "Predeparture mover loss destroyed the separately targetable yard");
+        }
+
+        internal static void ConcurrentLiftRestoreCheck()
+        {
+            // The ordinary pair picks opposite factions. A supported custom
+            // roster lets both seats place and operate their own Far Shore lift.
+            var roster = new RidgeRoster(new RidgeParticipant(0, 0, Side.FarShore, RidgeController.Human),
+                new RidgeParticipant(1, 1, Side.FarShore, RidgeController.Human));
+            var config = Preset((GridField("fog"), 0), (GridField("weatherTicks"), 0));
+            var d = Scenario.Staged(new Duel(new RidgeDeployment(roster, RidgeMap.Generate(ProjectSeed), config)));
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Concurrent lift readiness");
+            var lifts = new[] { FreightRoad(d, 0, Hull.Radiator, firstExit: true),
+                FreightRoad(d, 1, Hull.Radiator, firstExit: true) };
+            for (int seat = 0; seat < lifts.Length; seat++)
+            {
+                d.StageProjectCharter(seat, seat + 1);
+                ProjectOp(d, seat, lifts[seat].Unit, FieldOp.MoveShop, lifts[seat].Lot);
+                Advance(d, 6);
+            }
+
+            var before = lifts.Select((lift, seat) => Actor(d, seat, lift.Unit).Detail).ToArray();
+            Require(before[0].Total - before[0].Left > before[1].Total - before[1].Left,
+                "Concurrent lifts need distinct amounts of completed work");
+            var state = d.SaveState();
+            var fork = Duel.RestoreState(state, d.Scale);
+            Require(state.SequenceEqual(fork.SaveState()), "Concurrent lift checkpoint changed on restore");
+            d.Step();
+            fork.Step();
+            Require(d.SaveState().SequenceEqual(fork.SaveState()), "Concurrent lifts diverged one tick after restore");
+
+            var reverseTicks = new int[lifts.Length];
+            for (int seat = 0; seat < lifts.Length; seat++)
+            {
+                var lift = lifts[seat];
+                var mover = Actor(fork, seat, lift.Unit).Detail;
+                var yard = Actor(fork, seat, lift.Lot).Detail;
+                Require(before[seat].Mode == FieldOp.Pack && before[seat].Left > 1 &&
+                    before[seat].Left < before[seat].Total && mover.Mode == FieldOp.Pack &&
+                    mover.Target == lift.Lot && mover.Partner == lift.Near && mover.Load == 0 &&
+                    mover.Total == before[seat].Total && mover.Left == before[seat].Left - 1 &&
+                    yard.Offline && yard.Partner == lift.Unit,
+                    $"Restored seat {seat} advanced the wrong yard, timer or carrier");
+                reverseTicks[seat] = before[seat].Total - before[seat].Left + 1;
+                ProjectOp(d, seat, lift.Unit, FieldOp.Return);
+                ProjectOp(fork, seat, lift.Unit, FieldOp.Return);
+                var returning = Actor(fork, seat, lift.Unit).Detail;
+                Require(returning.Mode == FieldOp.Unload && returning.Returning && returning.Left == reverseTicks[seat],
+                    $"Restored seat {seat} could not return its own lift");
+            }
+
+            Advance(d, reverseTicks.Max());
+            Advance(fork, reverseTicks.Max());
+            Require(d.SaveState().SequenceEqual(fork.SaveState()), "Concurrent reversals diverged after restore");
+            for (int seat = 0; seat < lifts.Length; seat++)
+            {
+                var lift = lifts[seat];
+                Require(Actor(fork, seat, lift.Unit).Detail.Mode == FieldOp.None &&
+                    !Actor(fork, seat, lift.Lot).Detail.Offline &&
+                    fork.View(seat).Layout.Structures.Count(site => site.Id == lift.Lot) == 1,
+                    $"Restored seat {seat} lost or duplicated its original yard");
+            }
+            Console.WriteLine("PASS both Far Shore seats restore, advance and reverse distinct lifts");
+        }
+
+        internal static void DestroyedLiftRestoreCheck()
+        {
+            var (d, id, _, _, lot) = ProjectRoad(0, Hull.Mover, firstExit: true);
+            ProjectOp(d, 0, id, FieldOp.MoveShop, lot);
+            Advance(d, 6);
+            var lifting = Actor(d, 0, id).Detail;
+            Require(lifting.Mode == FieldOp.Pack && lifting.Load == 0 && lifting.Left < lifting.Total &&
+                Actor(d, 0, lot).Detail.Offline, "No unpacked yard under active lift");
+
+            var terminal = Duel.RestoreState(d.SaveState(), d.Scale);
+            d.StageFatalHit(lot);
+            d.Step();
+            Require(d.Winner == RidgeOutcome.Playing && Actor(d, 0, id).Detail.Mode == FieldOp.None &&
+                !d.View(0).Units.Any(c => c.Id == lot), "Ordinary settlement retained a destroyed yard lift");
+
+            // Casualties retire both sites before victory can stop Economy.
+            // The remaining lift owns a dead, unpacked yard at this cut.
+            terminal.StageFatalHit(lot);
+            terminal.StageFatalHit(Own(terminal, 1, Hull.Base).Id);
+            terminal.Step();
+            Require(terminal.Winner == 0 && !terminal.View(0).Units.Any(c => c.Id == lot) &&
+                !terminal.View(0).Layout.Structures.Any(site => site.Id == lot) &&
+                Actor(terminal, 0, id).Detail.Equals(lifting), "Victory did not freeze the destroyed unpacked lift");
+            var state = terminal.SaveState();
+            var restored = Duel.RestoreState(state, terminal.Scale);
+            restored.Step();
+            Require(restored.Winner == 0 && restored.Tick == terminal.Tick &&
+                Actor(restored, 0, id).Detail.Equals(lifting) && !restored.View(0).Units.Any(c => c.Id == lot) &&
+                state.SequenceEqual(restored.SaveState()), "Restore lost or revived the terminal destroyed yard");
+            Console.WriteLine("PASS destroyed yard clears during ordinary play and restores at the terminal cut");
         }
 
         private static void BlockedLandingCheck(int seat)
@@ -619,6 +727,8 @@ namespace Crossing
         {
             FreightProfiles();
             UnsafeFreightCheck();
+            ConcurrentLiftRestoreCheck();
+            DestroyedLiftRestoreCheck();
             for (int seat = 0; seat < 2; seat++)
             {
                 ConcourseCheck(seat);

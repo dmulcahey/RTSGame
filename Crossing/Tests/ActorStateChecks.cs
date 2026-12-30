@@ -170,15 +170,96 @@ namespace Crossing
             return position+SavedPart(state.AsSpan(position),prefix)+prefix.Length-sizeof(int);
         }
 
-        internal void CheckRetiredLift(byte[] state,int id)
+        internal void CheckRetiredLift(byte[] state,int id,int other,int far)
         {
-            var truck=houseLifts.Single(lift=>lift.Mover.Id==id).Mover;
+            var lift=houseLifts.Single();
+            var truck=lift.Mover;
+            if(truck.Id!=id) throw new InvalidOperationException("Wrong retained carrier.");
             if(Find(id)!=null || truck.Health>0 || truck.Crew?.Info.Members!=0 || !truck.Detail.Returning)
                 throw new InvalidOperationException("Wrong reverse lift casualty state.");
             int offset=SavedActorOffset(state,truck,0,state.Length);
             var revived=state.ToArray();
             BinaryPrimitives.WriteInt32LittleEndian(revived.AsSpan(SavedHealth(state,offset,truck)),1);
             RejectSavedActorState(revived,"Invalid retired lift carrier.","revived lift carrier");
+
+            // The one live site is referenced after the retired truck row.
+            // Duplicate both references, keeping the exact paid work and
+            // leaving the independently observed field roster unchanged.
+            int count=offset-sizeof(int);
+            if(BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(count))!=1)
+                throw new InvalidOperationException("Wrong lift count in the reverse fixture.");
+            var before=lift.Before;
+            int site=offset+SavedPart(state.AsSpan(offset),SavedWords(
+                -lift.Lot.Id,(int)before.Mode,before.Target,before.Left,before.Total,before.Charge));
+            // The current FieldDetail payload has 15 Int32 values and four flags.
+            int tail=site+sizeof(int)+15*sizeof(int)+4*sizeof(byte);
+            var duplicate=state.AsSpan(0,tail).ToArray().Concat(SavedWords(-id)).Concat(state.AsSpan(site,tail-site).ToArray())
+                .Concat(state.AsSpan(tail).ToArray()).ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(duplicate.AsSpan(count),2);
+            RejectSavedActorState(duplicate,"Duplicate lift carrier.","duplicate carrier");
+
+            // Reuse an already retired ID for a distinct, complete second
+            // definition. Both trucks would now own the same live yard.
+            if(other==id || Find(other)!=null) throw new InvalidOperationException("Expected a retired test ID.");
+            var shared=state.AsSpan(0,tail).ToArray().Concat(state.AsSpan(offset,tail-offset).ToArray())
+                .Concat(state.AsSpan(tail).ToArray()).ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(shared.AsSpan(count),2);
+            BinaryPrimitives.WriteInt32LittleEndian(shared.AsSpan(tail),other);
+            RejectSavedActorState(shared,"Duplicate lift site.","duplicate lifted site");
+
+            // A valid yard starts online. Both handoff and reversal restore
+            // this original detail, so an offline or busy image strands it.
+            var invalidOrigin=state.ToArray();
+            int detail=site+sizeof(int);
+            int offline=tail-2*sizeof(int)-2*sizeof(byte); // Before.Offline, Returning, SurveyX, SurveyY
+            if(before.Offline || state[offline]!=0)
+                throw new InvalidOperationException("Expected an available original yard.");
+            invalidOrigin[offline]=1;
+            RejectSavedActorState(invalidOrigin,"Invalid saved lift origin.","offline origin");
+            foreach(var mode in new[]{FieldOp.Pack,FieldOp.Service})
+            {
+                invalidOrigin=state.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(invalidOrigin.AsSpan(detail),(int)mode);
+                RejectSavedActorState(invalidOrigin,"Invalid saved lift origin.","busy origin");
+            }
+
+            var accepted=new List<string>();
+            var orphan=state.AsSpan(0,offset).ToArray().Concat(state.AsSpan(tail).ToArray()).ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(orphan.AsSpan(count),0);
+            RejectSavedActorState(orphan,"Packing actor has no saved lift.","unclaimed yard",accepted);
+
+            // Identity and seat still agree when the wrong operation is named.
+            byte[] WrongLink(Unit actor,int index,int value)
+            {
+                var d=actor.Detail;
+                int at=SavedPart(state,SavedWords((int)d.Mode,d.Target,d.Left,d.Total,d.Charge,d.Partner,
+                    d.Load,d.OriginX,d.OriginY,d.Destination,d.Health,d.Maximum,(int)d.Payload));
+                var result=state.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(at+index*sizeof(int)),value);
+                return result;
+            }
+            if(LiftCrane(truck.Seat,far) is not Unit remote || AtHook(lift.Lot,remote))
+                throw new InvalidOperationException("Expected a live crane beyond hook reach.");
+            RejectSavedActorState(WrongLink(truck,5,far),"Invalid lift origin crane.","remote origin crane",accepted);
+            RejectSavedActorState(WrongLink(truck,1,other),"Invalid packing relationship.","swapped mover target",accepted);
+            RejectSavedActorState(WrongLink(lift.Lot,5,other),"Invalid packing relationship.","swapped yard partner",accepted);
+
+            // Move the original living site from the roster to the lift.
+            // Its identity, type, partner and complete operation all survive.
+            int actorTable=SavedPart(state,ActorBytes().AsSpan(0,64));
+            int begin=FieldOffset(state,lift.Lot);
+            using var storage=new MemoryStream();
+            using(var writer=new BinaryWriter(storage,System.Text.Encoding.UTF8,true))
+                new ActorTable(new MatchStream(writer),this).RosterEntry(lift.Lot);
+            var row=storage.ToArray();
+            int end=begin+row.Length;
+            if(!(actorTable<begin && end<offset) || !state.AsSpan(begin,row.Length).SequenceEqual(row))
+                throw new InvalidOperationException("Missing active yard row.");
+            var detached=state.AsSpan(0,begin).ToArray().Concat(state.AsSpan(end,site-end).ToArray())
+                .Concat(row).Concat(state.AsSpan(site+sizeof(int)).ToArray()).ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(detached.AsSpan(actorTable),units.Count-1);
+            RejectSavedActorState(detached,"Invalid packing relationship.","detached active yard",accepted);
+            if(accepted.Count!=0) throw new InvalidOperationException("Restored "+string.Join(", ",accepted));
         }
 
         internal void CheckSavedRefitTerms(int producerId,List<string> unexpectedlyAccepted)

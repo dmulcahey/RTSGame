@@ -42,14 +42,55 @@ namespace Crossing
     {
         internal void StageProbe(string fixture)
         {
-            for(int seat=0;seat<(fixture=="draw"?2:1);seat++)
-            {
-                var attacker=units.First(u=>u.Seat==seat && u.Kind==Hull.Patrol);
-                var target=units.First(u=>u.Seat!=seat && u.Kind==Hull.Base);
-                SetObserverFixture(attacker.Id,SiteExit(target,0));
-                if(!Apply(seat,new Directive(Maneuver.Attack,attacker.Id,target.Id)))
+            var attacks=Enumerable.Range(0,fixture=="draw"?RidgeCapacity.PairedSeats:1)
+                .Select(seat=>(Seat:seat, Attacker:units.First(u=>u.Seat==seat && u.Kind==Hull.Patrol),
+                    Target:units.First(u=>u.Seat!=seat && u.Kind==Hull.Base))).ToArray();
+            var stands=attacks.Select(a=>ProbeFiringStands(a.Attacker,a.Target)).ToArray();
+            int arrival=stands[0].Keys.Where(age=>stands.All(s=>s.ContainsKey(age))).DefaultIfEmpty().Min();
+            if(arrival==0) throw new InvalidOperationException("No clear staged Patrol volley with a common arrival tick");
+            for(int i=0;i<attacks.Length;i++) StageReach(attacks[i].Attacker.Id,stands[i][arrival]);
+            foreach(var attack in attacks)
+                if(!Apply(attack.Seat,new Directive(Maneuver.Attack,attack.Attacker.Id,attack.Target.Id)))
                     throw new InvalidOperationException("Staged attack rejected");
+        }
+
+        private Dictionary<int,(int X,int Y)> ProbeFiringStands(Unit attacker,Unit target)
+        {
+            var stands=new Dictionary<int,(int X,int Y)>();
+            var map=CurrentPassages;
+            var body=CombatBody(target);
+            var range=LiveFireRange(attacker);
+            int floor=map.SupportGrade(target.MapX,target.MapY);
+            int height=Scale.For(sides[target.Seat],target.Kind).Height;
+            // Match real flight intervals. A worker's service door is too
+            // close for the Patrol mount to elevate to an HQ's firing face.
+            int stride=GuardSpeedMmPerSecond/Rate;
+            for(int gap=stride;gap<=range.Limit;gap+=stride)
+            for(int i=0;i<RidgeSite.ExitCount;i++)
+            {
+                var stand=body.Core.ExitAt(i,gap);
+                if(!OpenForStage(attacker.Id,stand.X,stand.Y)) continue;
+                var line=AimSurface(attacker.Kind,RidgeBody.Point(stand.X,stand.Y),target,body,out _);
+                if(!range.Within(Config,map,stand.X,stand.Y,line) || units.Any(u=>
+                    u.Id!=attacker.Id && u.Id!=target.Id && u.Health>0 &&
+                    RidgeFleet.Obstructs(u.MapX,u.MapY,line.X,line.Y,line.TX,line.TY,Scale.Sweep(u.Kind)+2))) continue;
+                var round=new GuardRound{Seat=attacker.Seat,StationX=stand.X,StationY=stand.Y,
+                    FaceX=attacker.FaceX,FaceY=attacker.FaceY,AimX=line.TX,AimY=line.TY,AimZ=floor+height/2,
+                    Reach=range.Radius(Config,layout,stand.X,stand.Y,line)};
+                if(!FitGuard(map,round,out var path) || !path.AimInTravel(round.Reach,round.AimX,round.AimY,round.AimZ)) continue;
+                for(int age=1;path.Interval(age,out var step,out double duration);age++)
+                {
+                    if(RidgeFlightSweep.Terrain(step,map,out var ground)==RidgeFlightSweep.TerrainResult.Unsupported) break;
+                    if(RidgeFlightSweep.Actor(step,body,0,0,floor,floor,height,out var hit,duration) &&
+                        (!ground.Found || hit.Time<ground.Time))
+                    {
+                        stands.TryAdd(age,stand);
+                        break;
+                    }
+                    if(ground.Found) break;
+                }
             }
+            return stands;
         }
 
         private static readonly Dictionary<int,(int job,int remaining,int last,int age,string? wait)> diagnosticJobs=new();

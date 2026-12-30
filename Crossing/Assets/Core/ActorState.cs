@@ -101,7 +101,7 @@ namespace Crossing
             private PaidTicketSet paid;
             private readonly RidgeCapacity.SeatClaims[] claims;
             private readonly int mobile,combined;
-            private HashSet<int>? packedMovers;
+            private HashSet<int>? packedMovers, packing, liftActors;
 
             internal ActorTable(MatchStream stream, Duel game)
             {
@@ -171,6 +171,11 @@ namespace Crossing
                             (kind==Hull.Mover && u.Detail.Load>0)) ++used.Reserved;
                         if(kind==Hull.Mover && u.Detail.Load>0)
                             (packedMovers??=new HashSet<int>()).Add(u.Id);
+                        // The yard and truck remain on the field until transfer.
+                        // Neither may lose its operation at a checkpoint.
+                        if (u.Detail.Mode==FieldOp.Pack && u.Kind is (Hull.Mover or Hull.Workshop or Hull.Radiator) ||
+                            u.Kind==Hull.Mover && u.Detail.Load==0 && u.Detail.Mode==FieldOp.Unload)
+                            (packing??=new HashSet<int>()).Add(u.Id);
                     }
                     room=Math.Min(room,used.FreeMobile(mobile,combined));
                     MatchStream.Check(used.Fits(mobile,game.Scale.Profile.Sites,combined),
@@ -378,24 +383,50 @@ namespace Crossing
             internal HouseLift Lift(HouseLift? lift)
             {
                 var mover = Actor(lift?.Mover,Role.Carrier);
+                // Reversing a partially packed site can outlive the carrier.
+                // Each lift advances one timer and owns exactly one site.
+                liftActors??=new HashSet<int>();
+                MatchStream.Check(liftActors.Add(mover.Id),"Duplicate lift carrier.");
                 bool packed=mover.Detail.Load!=0;
                 // A packed lot is a separate definition. A live building or
                 // a lot already assigned to another lift cannot back this load.
                 var lot = Actor(lift?.Lot,packed ? Role.PackedSite : Role.Site);
                 MatchStream.Check(mover.Kind==Hull.Mover && lot.Kind is (Hull.Workshop or Hull.Radiator) &&
                     mover.Seat==lot.Seat, "Invalid lift actors.");
+                MatchStream.Check(liftActors.Add(lot.Id),"Duplicate lift site.");
+                if(!packed)
+                {
+                    // A final casualty can end the game before the lift pass.
+                    // Otherwise a live yard must still own its roster position.
+                    var crane=game.LiftCrane(mover.Seat,mover.Detail.Partner);
+                    MatchStream.Check(crane==null || AtHook(lot,crane),"Invalid lift origin crane.");
+                    bool live=lot.Health>0;
+                    MatchStream.Check(mover.Detail.Target==lot.Id && lot.Detail.Partner==mover.Id &&
+                        lot.Detail.Offline && lot.Detail.Mode==FieldOp.Pack &&
+                        (mover.Detail.Returning ? mover.Detail.Mode==FieldOp.Unload : mover.Detail.Mode==FieldOp.Pack) &&
+                        (mover.Health<=0 || packing?.Remove(mover.Id)==true) &&
+                        (live ? packing?.Remove(lot.Id)==true : game.Winner!=RidgeOutcome.Playing || !s.Reading),
+                        "Invalid packing relationship.");
+                }
                 if(packed && mover.Health>0)
                     MatchStream.Check(packedMovers?.Remove(mover.Id)==true,"Invalid saved lift carrier.");
                 var before = lift?.Before ?? default;
                 MatchStream.Check(before.DamagedBraces==GuardBrace.None,"Invalid brace condition on a lifted structure.");
                 Detail(ref before);
+                // PickupStep refuses occupied or offline yards. Reapply that
+                // constraint before a reversal can restore a stranded yard.
+                MatchStream.Check(!before.Offline && before.Mode is not (FieldOp.Pack or FieldOp.Service),
+                    "Invalid saved lift origin.");
                 MatchStream.Check(before.ValidOwnedLoad(lot.Kind) && (mover.Detail.Load==0 ||
                     mover.Detail.Load==lot.Id && mover.Detail.Payload==lot.Kind), "Invalid saved lift payload.");
                 return s.Reading ? new HouseLift(mover, lot, before) : lift!;
             }
 
-            internal void CheckPackedActors() =>
+            internal void CheckPackedActors()
+            {
                 MatchStream.Check((packedMovers?.Count ?? 0)==0,"Packed mover has no saved lift.");
+                MatchStream.Check((packing?.Count ?? 0)==0,"Packing actor has no saved lift.");
+            }
 
             internal ClinicFeed Feed(ClinicFeed feed)
             {
