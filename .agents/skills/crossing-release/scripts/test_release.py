@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import plistlib
 import shutil
+import signal
 import struct
 import sys
 import tempfile
@@ -51,6 +52,7 @@ class LocalAppComparison(unittest.TestCase):
         self.helper.chmod(0o700)
         self.cdhash = "b" * 40
         self.review = "c" * 64
+        self.inspected_review = self.review
         digest = hashlib.sha256(content).hexdigest()
         rows = {"Contents": ["directory"], "Contents/Helpers": ["directory"],
                 "Contents/Helpers/CrossingServer": ["file", len(content), digest, 0o700]}
@@ -63,10 +65,10 @@ class LocalAppComparison(unittest.TestCase):
                           "\nCrossing built\n")
         self.log.write_text(self.valid_log)
         self.resolve = self.enterContext(patch.object(rel.toolchain, "resolve", return_value={"paths": {}}))
-        self.enterContext(patch.object(rel.source_rights, "inventory_id", return_value=self.review))
+        self.enterContext(patch.object(rel.source_rights, "inventory_id", side_effect=lambda: self.review))
         # Retain real package inventory and mode checks. Stand in only for signed-package inspection.
         self.inspect = self.enterContext(patch.object(rel, "inspect",
-            side_effect=lambda app, _: (rel.inventory(app), self.cdhash)))
+            side_effect=lambda app, _: (rel.inventory(app), self.cdhash, self.inspected_review)))
 
     def compare(self):
         args = ["release.py", "compare-local-app", str(self.app), str(self.log)]
@@ -111,6 +113,15 @@ class LocalAppComparison(unittest.TestCase):
         self.helper.symlink_to(self.log)
         with self.assertRaisesRegex(ValueError, "Unexpected link"):
             self.compare()
+
+    def test_reject_approval_changed_after_inspection(self):
+        # The later review and receipt agree, but the package was checked under the earlier review.
+        self.review = "e" * 64
+        self.log.write_text(json.dumps(self.expected | {"productReview": self.review}))
+        with self.assertRaisesRegex(ValueError, "Product approval changed during package inspection"):
+            self.compare()
+        self.inspected_review = self.review
+        self.assertEqual(self.compare()["productReview"], self.review)
 
     def test_reject_malformed_receipt_before_inspection(self):
         invalid = [{key: value for key, value in self.expected.items() if key != missing}
@@ -159,12 +170,30 @@ class HelperPurpose(unittest.TestCase):
         parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(tempfile, "tempdir", str(parent)))
         self.enterContext(patch("sys.stderr", io.StringIO()))
+        # Exercise real lifecycle attachment within the fixture's registry.
+        # The sealed test runner is not a source for the synthetic helper.
+        checkout = parent / "checkout"
+        checkout.mkdir(mode=0o700)
+        self.enterContext(patch.object(workspace, "ROOT", checkout))
         grants = parent / "Quixel"
         grants.mkdir(mode=0o700)
         self.enterContext(patch.object(workspace.source_rights, "PRIVATE", grants))
-        Example(grants).bind(self.enterContext(ExitStack()), workspace.source_rights)
+        source = Example(grants)
+        source.bind(self.enterContext(ExitStack()), workspace.source_rights)
+        self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(parent / "registry")))
         self.root = parent / "sealed"
-        self.root.mkdir(mode=0o700)
+        def export(folder, _revision):
+            csproj = folder / "Crossing/Tests/Checks.csproj"
+            csproj.parent.mkdir(parents=True)
+            csproj.write_text("<Project><TargetFramework>net</TargetFramework></Project>")
+            for name, data in ((source.key, source.permitted), (source.key + ".meta", b"meta"),
+                               (workspace.source_rights.PRODUCT_KEY, source.project.read_bytes())):
+                target = folder / name
+                target.parent.mkdir(exist_ok=True, parents=True)
+                target.write_bytes(data)
+            return workspace.files(folder)
+        with patch.object(workspace, "git", return_value=b"a"*40), patch.object(workspace, "export", export):
+            workspace.create(self.root, "HEAD")
         project = self.root / "Crossing"
         host = project / "Builds/Stage" / rel.APP / "Contents" / rel.HOST
         host.parent.mkdir(parents=True)
@@ -176,15 +205,10 @@ class HelperPurpose(unittest.TestCase):
             dll.with_suffix(ext).write_text(ext)
         self.checks = rel.sha(dll)
         self.csproj = project / "Tests/Checks.csproj"
-        self.csproj.write_text("<Project><TargetFramework>net</TargetFramework></Project>")
-        info = self.root.stat()
         self.seal = self.root / workspace.SEAL
-        self.seal.write_text(json.dumps(dict(version=1, device=info.st_dev, inode=info.st_ino,
-            path=str(self.root), revision="a"*40, changes=[], files=workspace.files(self.root), executables=[],
-            privateSources=workspace.source_rights.inventory_id())))
+        approval = workspace.source_rights.inventory_id()
         for key in ("preflight", "require_counter_access", "_inherited"):
             self.enterContext(patch.object(scenario.isolation, key, return_value=False))
-        self.enterContext(patch.object(scenario.isolation, "producer", return_value=nullcontext()))
         self.slot = self.enterContext(patch.object(scenario.isolation, "slot",
             side_effect=lambda *a, **kw: nullcontext({"pressure": {"degraded": False}})))
         self.enterContext(patch.object(scenario.submissions, "width", return_value=1))
@@ -193,7 +217,7 @@ class HelperPurpose(unittest.TestCase):
         self.enterContext(patch.object(rel.toolchain, "run"))
         self.enterContext(patch.object(rel.player_native, "Bindings"))
         self.enterContext(patch.object(rel, "inspect",
-            return_value=({"Contents/" + rel.HOST: ["file", 0, self.host]}, "b" * 40)))
+            return_value=({"Contents/" + rel.HOST: ["file", 0, self.host]}, "b" * 40, approval)))
         self.command = self.enterContext(patch.object(scenario.runner, "command"))
         return scenario
 
@@ -205,6 +229,11 @@ class HelperPurpose(unittest.TestCase):
         for host, dll in (("wrong", self.checks), (self.host, "wrong")):
             with self.assertRaisesRegex(ValueError, "Wrong"):
                 rel.exercise(self.root, host, dll, purpose="official")
+        sealed = self.seal.read_bytes()
+        self.seal.write_bytes(sealed + b"\n")
+        with self.assertRaisesRegex(ValueError, "Changed workspace ownership"):
+            rel.exercise(*args, purpose="official")
+        self.seal.write_bytes(sealed)
         self.csproj.write_text("<Project/>")
         with self.assertRaisesRegex(ValueError, "Staged input changed"):
             rel.exercise(*args, purpose="official")
@@ -287,14 +316,16 @@ class ProductInputs(unittest.TestCase):
                 target.parent.mkdir(exist_ok=True, parents=True)
                 target.write_bytes(data)
             return workspace.files(folder)
+        self.export = export
         with patch.object(workspace, "git", return_value=b"a"*40), patch.object(workspace, "export", export):
             workspace.create(self.root, "HEAD")
         self.assets = self.root/"Crossing"/"Builds/Stage"/rel.APP/"Contents/Resources/Data/resources.assets"
         self.assets.parent.mkdir(parents=True)
         self.assets.write_bytes(self.source.permitted)
+        self.project = self.root / "Crossing"
+        (self.project / "Builds/Tools").mkdir()
 
     def test_presign_and_approval_change(self):
-        rel.check_unsigned_stage(self.root)
         receipt = {"productReview": rel.source_rights.inventory_id()}
         with patch.object(rel, "_compare_signed_payload", return_value=receipt) as binary:
             self.assertEqual(rel.signed(self.root, self.peer), receipt)
@@ -313,17 +344,175 @@ class ProductInputs(unittest.TestCase):
     def test_presign_inventory(self):
         self.assets.write_bytes(self.source.permitted + self.source.image.read_bytes())
         with self.assertRaisesRegex(ValueError, "Extractable"):
-            rel.check_unsigned_stage(self.root)
+            rel.sign_stage(self.root)
         self.assets.write_bytes(self.source.permitted)
         extra = self.assets.with_name("unknown.bin")
         extra.write_bytes(b"not commissioned")
         with self.assertRaisesRegex(ValueError, "unreviewed package"):
-            rel.check_unsigned_stage(self.root)
+            rel.sign_stage(self.root)
         extra.unlink()
-        rel.check_unsigned_stage(self.root)
         (self.root/self.source.key).write_bytes(b"wrong version")
         with self.assertRaisesRegex(ValueError, "product revision"):
-            rel.check_unsigned_stage(self.root)
+            rel.sign_stage(self.root)
+
+    def test_signing_revalidates_package_before_atomic_publication(self):
+        stage = self.project / "Builds/Stage" / rel.APP
+        native = self.project / "Assets/Plugins/CrossingWindow.bundle"
+        helper = self.project / "Builds/Host/CrossingServer"
+        for path in (native, helper, stage / "Contents" / rel.PLUGIN):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(path.name.encode())
+        signed_helper = hashlib.sha256(helper.read_bytes() + b" signed").hexdigest()
+        initial = rel.inventory(stage)
+        identity = stage.stat()
+        variant = "grant"
+
+        def signed_content(app):
+            paths = sorted(path for path in app.rglob("*") if path.is_file() and "_CodeSignature" not in path.parts)
+            hashes = [hashlib.sha256(path.read_bytes()).hexdigest() for path in paths]
+            return hashlib.sha256("".join(hashes).encode()).hexdigest()[:40]
+
+        def authenticate(app, _):
+            stamp = signed_content(app)
+            self.assertEqual((app / "Contents/_CodeSignature/CodeResources").read_text(), stamp)
+            return stamp
+
+        def sign(command, *args):
+            target = Path(args[-1])
+            if command == "fixture copy":
+                shutil.copytree(args[-2], target)
+            elif command == "fixture signer":
+                self.assertTrue(target.is_relative_to(self.base) or
+                                target.is_relative_to(Path(tempfile.gettempdir()).resolve()))
+                self.assertFalse(target.is_relative_to(self.project / "Builds/Stage"))
+                if target.is_dir():
+                    file = target / "Contents/_CodeSignature/CodeResources"
+                    file.parent.mkdir(exist_ok=True)
+                    if variant == "resources":
+                        resource = target / "Contents/Resources/Data/resources.assets"
+                        resource.write_bytes(b"changed package content")
+                    file.write_text(signed_content(target))
+                    if variant == "grant":
+                        self.source.review.write_text(json.dumps(self.source.approval | {"reviewer": "second fixture reviewer"}))
+                else:
+                    target.write_bytes(target.read_bytes() + b" signed")
+            else:
+                self.assertEqual(command, self.project / "Tools/review-hud.sh")
+
+        def inspect(app, tools, **_):
+            files, review = rel.product_files(app)
+            return files, authenticate(app, tools), review
+
+        real_exchange = rel.exchange
+        def revoke_on_exchange(current, pending, **options):
+            real_exchange(current, pending, **options)
+            if not os.path.samestat(current.stat(), identity):
+                self.source.review.write_text(json.dumps(self.source.approval | {"decision": "revoked"}))
+
+        def interrupt_exchange(current, pending, **options):
+            real_exchange(current, pending, **options)
+            if not os.path.samestat(current.stat(), identity):
+                signum = signal.SIGTERM if variant == "terminate" else signal.SIGHUP
+                os.kill(os.getpid(), signum)
+
+        with patch.object(rel.toolchain, "resolve", return_value={
+                    "paths": {"codesign": "fixture signer", "ditto": "fixture copy"}}), \
+                patch.object(rel.toolchain, "run", side_effect=sign), \
+                patch.object(rel.player_native, "Bindings"), \
+                patch.object(rel, "inspect", side_effect=inspect), \
+                patch.object(rel, "signature", side_effect=authenticate):
+            for variant, reason in (("grant", "Product approval changed"), ("resources", "Signed Stage resources")):
+                with self.subTest(variant=variant), patch.object(rel, "exchange") as swap:
+                    with self.assertRaisesRegex(ValueError, reason):
+                        rel.sign_stage(self.root)
+                    swap.assert_not_called()
+                    self.assertTrue(os.path.samestat(stage.stat(), identity))
+                    self.assertEqual(rel.inventory(stage), initial)
+                    self.source.review.write_text(json.dumps(self.source.approval))
+            variant = "late grant"
+            with patch.object(rel, "exchange", side_effect=revoke_on_exchange) as swap:
+                with self.assertRaisesRegex(ValueError, "private source"):
+                    rel.sign_stage(self.root)
+                self.assertEqual(swap.call_count, 2)
+                self.assertTrue(os.path.samestat(stage.stat(), identity))
+                self.assertEqual(rel.inventory(stage), initial)
+            self.source.review.write_text(json.dumps(self.source.approval))
+            for variant, signum in (("terminate", signal.SIGTERM), ("hangup", signal.SIGHUP)):
+                with self.subTest(variant=variant), patch.object(rel, "exchange", side_effect=interrupt_exchange) as swap:
+                    with self.assertRaises(SystemExit) as stopped:
+                        rel.sign_stage(self.root)
+                    self.assertEqual(stopped.exception.code, 128 + signum)
+                    self.assertEqual(swap.call_count, 2)
+                    self.assertTrue(os.path.samestat(stage.stat(), identity))
+                    self.assertEqual(rel.inventory(stage), initial)
+            variant = "valid"
+            failed = io.StringIO()
+            with patch.object(failed, "flush", side_effect=BrokenPipeError("receipt consumer closed")):
+                with self.assertRaisesRegex(BrokenPipeError, "receipt consumer closed"):
+                    rel.sign_stage(self.root, receipt_stream=failed)
+            self.assertTrue(os.path.samestat(stage.stat(), identity))
+            self.assertEqual(rel.inventory(stage), initial)
+            stream = io.StringIO()
+            result = rel.sign_stage(self.root, receipt_stream=stream)
+            self.assertEqual(json.loads(stream.getvalue()), result)
+            self.assertEqual(result["helper"], signed_helper)
+            self.assertEqual(result["cdhash"], authenticate(stage, {}))
+            self.assertEqual(result["productReview"], rel.source_rights.inventory_id())
+            self.assertEqual(self.assets.read_bytes(), self.source.permitted)
+            self.assertFalse(os.path.samestat(stage.stat(), identity))
+            self.assertEqual(list(stage.parent.iterdir()), [stage])
+
+    def test_stage_signing_destination_lock(self):
+        path = self.project / "Builds/Tools/stage.lock"
+        with path.open("a") as lock, tempfile.TemporaryFile(dir=self.base) as wrong:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with self.assertRaisesRegex(ValueError, "Another Stage operation"), \
+                    patch.object(rel, "_approved_stage") as inspect:
+                rel.sign_stage(self.root)
+            inspect.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "Wrong Stage lock identity"):
+                with rel.stage_guard.hold(self.project, inherited=wrong.fileno()):
+                    self.fail("Accepted a different file")
+            with rel.stage_guard.hold(self.project, inherited=lock.fileno()):
+                self.assertTrue(os.path.samestat(path.stat(), os.fstat(lock.fileno())))
+            with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                with rel.stage_guard.hold(self.project):
+                    self.fail("Dropped the build's lock")
+
+    def test_committed_input_copy_requires_registered_seal(self):
+        import subprocess
+        import workspace
+
+        repo = self.base / "source"
+        repo.mkdir()
+        files = self.export(repo, None)
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), "-c", "core.hooksPath=/dev/null",
+                                            "-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", *args])
+        env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+        env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
+        with patch.dict(os.environ, env, clear=True):
+            git("init", "-q", "--template=")
+            git("add", "--", "Crossing")
+            git("commit", "-qm", "Synthetic source")
+            revision = git("rev-parse", "HEAD").decode().strip()
+            manifest = self.base / "release-inputs.json"
+            manifest.write_text(json.dumps(files))
+            copy = self.base / "source-copy"
+            with patch.object(workspace, "git", return_value=revision.encode()), \
+                    patch.object(workspace, "export", self.export):
+                workspace.create(copy, revision)
+            expected = revision, len(files)
+            self.assertEqual(check_inputs.verify(manifest, repo, revision), expected)
+            self.assertEqual(check_inputs.verify(manifest, repo, revision, copy), expected)
+            seal = copy / workspace.SEAL
+            saved = seal.read_bytes()
+            seal.write_bytes(saved + b"\n")
+            with self.assertRaisesRegex(ValueError, "Changed workspace ownership"):
+                check_inputs.verify(manifest, repo, revision, copy)
+            seal.write_bytes(saved)
+            manifest.write_bytes(gzip.compress(json.dumps(files, indent=2, sort_keys=True).encode()))
+            self.assertEqual(check_inputs.verify(manifest, repo, revision, copy), expected)
 
 
 class StagePlayer(unittest.TestCase):

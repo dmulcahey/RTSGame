@@ -63,22 +63,25 @@ def slot(resource, **kwargs):
     record("slot " + resource)
     return nullcontext()
 
-def verify_lock(signing):
+def verify_lock():
     with open("Builds/Tools/stage.lock", "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            if signing:
-                return
-            raise
-        if signing:
-            raise RuntimeError("unlocked promotion")
+            return
+        raise RuntimeError("unlocked Stage")
 
-def command(args, *, check, env=None, stdout=None, stderr=None):
+def command(args, *, check, env=None, stdout=None, stderr=None, pass_fds=()):
     if not check:
         raise RuntimeError("unchecked child")
     signing = args[-1] == "./Tools/sign.sh"
-    verify_lock(signing)
+    verify_lock()
+    if signing or args == ["./Tools/editor.sh", "build"] or args[2:3] == ["Tools/stage_smoke.py"]:
+        if len(pass_fds) != 1 or env.get("CROSSING_STAGE_LOCK_FD") != str(pass_fds[0]) or not os.path.samestat(
+                os.fstat(pass_fds[0]), Path("Builds/Tools/stage.lock").stat()):
+            raise RuntimeError("wrong inherited Stage lock")
+    elif pass_fds:
+        raise RuntimeError("unexpected Stage lock outside signing")
     if signing:
         stdout.write(b"signed replica\n")
     helper = Path("Builds/Host/CrossingServer")
@@ -110,7 +113,12 @@ def command(args, *, check, env=None, stdout=None, stderr=None):
 
 @contextmanager
 def process(args, **kwargs):
-    verify_lock(False)
+    verify_lock()
+    if args == ["./Tools/editor.sh", "build"]:
+        fd, = kwargs["pass_fds"]
+        if kwargs["env"].get("CROSSING_STAGE_LOCK_FD") != str(fd) or not os.path.samestat(
+                os.fstat(fd), Path("Builds/Tools/stage.lock").stat()):
+            raise RuntimeError("wrong inherited Stage Editor lock")
     name = " ".join(args)
     class Job:
         def wait(self):
@@ -145,6 +153,7 @@ class StageBuild(unittest.TestCase):
         self.script = tools/"build.sh"
         shutil.copy(Path(__file__).with_name("build.sh"), self.script)
         shutil.copy(Path(workspace.__file__), tools/"workspace.py")
+        shutil.copy(Path(workspace.__file__).with_name("stage_guard.py"), tools/"stage_guard.py")
         (tools/"checks.py").write_text(
             f"UNIT_COMPLETED = {checks.UNIT_COMPLETED!r}\n" + inspect.getsource(checks.unit_completed))
         (tools/"test_stage_smoke.py").write_text("# inert Stage provider\n")

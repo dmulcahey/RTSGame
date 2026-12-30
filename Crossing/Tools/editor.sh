@@ -10,6 +10,12 @@ case "${1:-}" in
     [[ "${1:-}" == --help || "${1:-}" == -h ]] && exit 0
     exit 2;;
 esac
+if [[ "$1" == build ]]; then
+  if [[ -z "${CROSSING_STAGE_LOCK_FD+x}" ]]; then
+    exec ./Tools/python.sh -B Tools/stage_guard.py editor
+  fi
+  ./Tools/python.sh -B Tools/stage_guard.py editor
+fi
 if [[ -z "${MERIDIAN_OWNER:-}" ]]; then
   ./Tools/python.sh -B ../benchmark/isolation.py preflight editor
   operation=editor

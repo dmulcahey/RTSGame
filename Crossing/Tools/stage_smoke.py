@@ -1,5 +1,6 @@
 """Exercise one receipt-bound, ordinary signed Stage under a fresh offscreen profile."""
 import argparse
+from contextlib import nullcontext
 import csv
 import json
 import math
@@ -14,6 +15,7 @@ import tempfile
 import feature_evidence
 from measure import summary
 import player_native
+import stage_guard
 import toolchain
 import workspace
 from unity_log import check_shutdown
@@ -969,9 +971,13 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, contract
     data = app / "Contents"
     tools = toolchain.resolve("sign")["paths"]
     def verify():
+        if stage is not None:
+            stage.check()
         actual = release.package_receipt(*release.inspect(app, tools, bindings=bindings))
         release.match(actual, expected, "Signed Stage")
-    with isolation.slot("player", wait=wait, project=project), \
+    custody = nullcontext() if installed else stage_guard.hold(
+        project / "Crossing", inherited=stage_guard.inherited_descriptor(), shared=True)
+    with custody as stage, isolation.slot("player", wait=wait, project=project), \
             tempfile.TemporaryDirectory(prefix="crossing-stage-", dir="/private/tmp") as tmp:
         root = release.private(Path(tmp))
         bindings = player_native.Bindings(project / "Crossing")

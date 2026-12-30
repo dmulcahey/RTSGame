@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Reporting;
@@ -74,11 +75,51 @@ namespace Crossing.Editor
         public static void Build() => BuildPlayer(false);
         public static void BuildDiagnostics() => BuildPlayer(true);
 
+        // Darwin arm64 struct stat. These fields identify the same single-link
+        // file used by the Python Stage owner. The remaining fields are unused.
+        [StructLayout(LayoutKind.Explicit, Size = 144)]
+        private struct StageFile
+        {
+            [FieldOffset(0)] public int Device;
+            [FieldOffset(4)] public ushort Mode;
+            [FieldOffset(6)] public ushort Links;
+            [FieldOffset(8)] public ulong Inode;
+            [FieldOffset(16)] public uint Owner;
+        }
+
+        [DllImport("libc", EntryPoint = "fstat")]
+        private static extern int StageDescriptor(int descriptor, out StageFile file);
+
+        [DllImport("libc", EntryPoint = "lstat")]
+        private static extern int StagePath(string path, out StageFile file);
+
+        [DllImport("libc", EntryPoint = "flock")]
+        private static extern int StageFlock(int descriptor, int operation);
+
+        [DllImport("libc", EntryPoint = "getuid")]
+        private static extern uint StageOwner();
+
+        private static void CheckStageCustody()
+        {
+            const int FileType = 0xf000;
+            const int RegularFile = 0x8000;
+            const int ExclusiveNonBlocking = 6;
+            if (Application.platform != RuntimePlatform.OSXEditor ||
+                !int.TryParse(Environment.GetEnvironmentVariable("CROSSING_STAGE_LOCK_FD"), out int descriptor) ||
+                descriptor < 3 || StageDescriptor(descriptor, out var open) != 0 ||
+                StagePath(Path.GetFullPath("Builds/Tools/stage.lock"), out var current) != 0 ||
+                open.Device != current.Device || open.Inode != current.Inode ||
+                current.Owner != StageOwner() || (current.Mode & FileType) != RegularFile || current.Links != 1 ||
+                StageFlock(descriptor, ExclusiveNonBlocking) != 0)
+                throw new BuildFailedException("Stage requires the owned lock from Tools/editor.sh build.");
+        }
+
         private static void BuildPlayer(bool diagnostics)
         {
             // Direct Stage builds must enforce the same clean-import boundary as build.sh.
             if (!diagnostics)
             {
+                CheckStageCustody();
                 using var check = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
                 {
                     FileName = Path.GetFullPath("Tools/python.sh"), Arguments = "-B Tools/workspace.py check-stage-library",
@@ -105,6 +146,7 @@ namespace Crossing.Editor
             ArcadeSkyBake.Prepare();
             AssetDatabase.SaveAssets();
             string folder = diagnostics ? "Diagnostics" : "Stage";
+            if (!diagnostics) CheckStageCustody();
             Directory.CreateDirectory("Builds/" + folder);
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
             {

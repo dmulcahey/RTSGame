@@ -561,7 +561,17 @@ esac
         # Exercise the actual queue and lease with a fabricated host. A stale
         # owner or changing headroom must fail before any player starts.
         self.enterContext(patch.object(isolation, 'player_memory', return_value=PlayerMemory.healthy))
-        spawn = self.enterContext(patch.object(isolation.subprocess, 'Popen', side_effect=AssertionError('spawn')))
+        real_popen = isolation.subprocess.Popen
+        player = str(PlayerMemory.bundle)
+        spawn = Mock(side_effect=AssertionError('reached player creation'))
+
+        def popen(argv, *args, **options):
+            if player in (str(argv[0]), str(options.get('executable'))):
+                return spawn(argv, *args, **options)
+            # Let lease telemetry, including the Darwin boot query, run normally.
+            return real_popen(argv, *args, **options)
+
+        self.enterContext(patch.object(isolation.subprocess, 'Popen', side_effect=popen))
         with self.assertRaisesRegex(SystemExit, 'isolation owner'):
             isolation.command([PlayerMemory.bundle])
         with self.assertRaisesRegex(ValueError, 'directly'):
@@ -578,8 +588,12 @@ esac
                     self.fail('admitted a game without sufficient headroom')
                 self.outside()
             with isolation.slot(resource, project=self.project):
-                for bad in (busy, dict(busy, degraded=True), dict(busy, pressure_level=2)):
-                    with patch.object(isolation, 'sample', return_value=bad), self.assertRaises(RuntimeError):
+                for bad, reason in (
+                        (busy, '^Insufficient player memory headroom before launch$'),
+                        (dict(busy, degraded=True), '^Unsafe or unavailable player memory counters$'),
+                        (dict(busy, pressure_level=2), '^Unsafe or unavailable player memory counters$')):
+                    with patch.object(isolation, 'sample', return_value=bad), self.assertRaisesRegex(
+                            RuntimeError, reason):
                         isolation.command([PlayerMemory.bundle])
                 if resource != 'measure':
                     with patch.object(isolation, '_authenticate', return_value=dict(
@@ -588,6 +602,14 @@ esac
                         isolation.command([PlayerMemory.bundle])
             self.outside()
         spawn.assert_not_called()
+
+        # A healthy lease must reach the same creation boundary and trip the
+        # sentinel. An unexpected spawn in any refusal above fails the test.
+        with isolation.slot('player', project=self.project):
+            with self.assertRaisesRegex(AssertionError, '^reached player creation$'):
+                isolation.command([PlayerMemory.bundle])
+        spawn.assert_called_once()
+        self.outside()
 
     def test_signed_game_memory_stop_releases_for_recovery(self):
         # Same direct executable shape and private environment as Stage.

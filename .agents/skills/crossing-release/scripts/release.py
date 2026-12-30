@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from contextlib import contextmanager, ExitStack
 import ctypes
 import fcntl
 import hashlib
@@ -12,6 +13,7 @@ from pathlib import Path
 import plistlib
 import re
 import shutil
+import signal
 import stat
 import struct
 import subprocess
@@ -24,6 +26,7 @@ from check_inputs import read_manifest
 ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(ROOT / "Crossing/Tools"))
 import player_native
+import stage_guard
 import toolchain
 from KitTransfer import source_rights
 from workspace import input_path, is_digest, relative, require, require_stage_library, sha, unique
@@ -227,20 +230,141 @@ def product_files(app):
     return files, approval
 
 
-def check_unsigned_stage(root):
-    """A direct sign command must fail before copying any unreviewed inputs."""
+def _approved_stage(stage, review):
+    files, approval = product_files(stage)
+    require(approval == review, "Changed Stage approval")
+    return files
+
+
+@contextmanager
+def _signing_interrupts():
+    """Unwind the Stage transaction on ordinary launcher shutdown signals."""
+    received = None
+
+    def interrupt(signum, _):
+        nonlocal received
+        if received is None:
+            received = signum
+            raise SystemExit(128 + signum)
+
+    with ExitStack() as restore:
+        for signum in (signal.SIGTERM, signal.SIGHUP):
+            restore.callback(signal.signal, signum, signal.signal(signum, interrupt))
+        yield
+
+
+def _stage_exchange_record(stage, pending, original_id, pending_id, original, result, parents):
+    """Keep recoverable identities if a process exits without unwinding."""
+    original_sha = hashlib.sha256(json.dumps(original, sort_keys=True).encode()).hexdigest()
+    journal = pending.parent / "exchange.json"
+    with journal.open("x") as output:
+        os.fchmod(output.fileno(), 0o600)
+        json.dump({"version": 1, "stage": str(stage), "pending": str(pending),
+                   "prior": {"device": original_id.st_dev, "inode": original_id.st_ino,
+                             "payloadSHA256": original_sha},
+                   "incoming": {"device": pending_id.st_dev, "inode": pending_id.st_ino,
+                                "signed": result}}, output, sort_keys=True)
+        output.flush()
+        os.fsync(output.fileno())
+    for fd in parents:
+        os.fsync(fd)
+    print(f"Stage exchange recovery: {journal}", file=sys.stderr, flush=True)
+
+
+def sign_stage(root, *, inherited_lock=None, receipt_stream=None):
+    """Sign and independently verify disposable copies before replacing the owned Stage."""
     import workspace
     root = private(root)
-    with workspace.package_inputs(root) as review:
-        project = root / "Crossing"
-        require_stage_library(project)
-        _, approval = product_files(project / "Builds/Stage" / APP)
-        require(approval == review, "Changed Stage approval")
+    project = root / "Crossing"
+    stage = project / "Builds/Stage" / APP
+    with stage_guard.hold(project, inherited=inherited_lock) as lock, _signing_interrupts(), \
+            ExitStack() as scratch, ExitStack() as custody:
+        # Use the owned Stage filesystem for the final atomic exchange. Keep
+        # the original bundle in the hidden directory until readback succeeds.
+        with workspace.package_inputs(root) as review:
+            require_stage_library(project)
+            original = _approved_stage(stage, review)
+            original_id = stage.lstat()
+            directory = private(Path(tempfile.mkdtemp(prefix=".stage-sign-", dir=stage.parent)))
+            directory_id = directory.lstat()
+            scratch.callback(_remove_stage_scratch, directory, directory_id)
+            stage_parent = stage.parent.lstat()
+            pending = directory / APP
+            signed_dir = scratch.enter_context(tempfile.TemporaryDirectory(prefix="crossing-sign-"))
+            peer = private(Path(signed_dir).resolve()) / APP
+            tools = toolchain.resolve("sign", project)["paths"]
+            copy_flags = ("--noextattr", "--norsrc")
+            toolchain.run(tools["ditto"], *copy_flags, stage, peer)
+            match(inventory(peer), original, "Unsigned Stage copy")
+            helper = peer / "Contents" / HOST
+            helper.parent.mkdir(exist_ok=True)
+            shutil.copy2(input_path(project, "Builds/Host/CrossingServer"), helper)
+            toolchain.run(project / "Tools/review-hud.sh", peer)
+            for path in (*sorted((peer / "Contents/Frameworks").glob("*.dylib")),
+                         *sorted((peer / "Contents/PlugIns").glob("*.bundle")), helper, peer):
+                toolchain.run(tools["codesign"], "--force", "--sign", "-", path)
+            toolchain.run(tools["ditto"], *copy_flags, peer, pending)
+            payload, result = _inspect_signed_copies(project, pending, peer, tools)
+            require(result["productReview"] == review, "Product approval changed while signing")
+            resources = "Contents/Resources/"
+            match({k: v for k, v in payload.items() if k.startswith(resources)},
+                  {k: v for k, v in original.items() if k.startswith(resources)}, "Signed Stage resources")
+            pending_id = pending.lstat()
+
+        paths = ((stage.parent, stage_parent), (directory, directory_id))
+        parents = []
+        try:
+            # package_inputs has completed its end-of-lease source and
+            # registration checks. No Stage mutation can precede those checks.
+            for path, info in paths:
+                fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                custody.callback(os.close, fd)
+                require(os.path.samestat(os.fstat(fd), info), "Changed Stage custody")
+                parents.append(fd)
+            match(inventory(stage), original, "Original Stage")
+            match(inventory(pending), payload, "Pending Stage")
+            require(os.path.samestat(stage.lstat(), original_id) and
+                    os.path.samestat(pending.lstat(), pending_id), "Changed Stage identity")
+            _stage_exchange_record(stage, pending, original_id, pending_id, original, result, parents)
+            require(source_rights.inventory_id() == review, "Product approval changed before Stage publication")
+            lock.check()
+            exchange(stage, pending, parents=parents)
+            require(os.path.samestat(stage.lstat(), pending_id) and
+                    os.path.samestat(pending.lstat(), original_id), "Ambiguous Stage exchange")
+            require(source_rights.inventory_id() == review, "Product approval changed after Stage exchange")
+            lock.check()
+            if receipt_stream is not None:
+                print(json.dumps(result, sort_keys=True), file=receipt_stream, flush=True)
+        except BaseException:
+            recovery = scratch.pop_all()
+            try:
+                require(_same_stage_entry(stage.parent, stage_parent) and _same_stage_entry(directory, directory_id),
+                        "Changed Stage custody")
+                if _same_stage_entry(stage, pending_id) and _same_stage_entry(pending, original_id):
+                    exchange(stage, pending, parents=parents)
+                require(_same_stage_entry(stage, original_id), "Ambiguous Stage exchange")
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Preserve Stage recovery at {directory}: {exc}") from exc
+            recovery.close()
+            raise
+        return result
+
+
+def _same_stage_entry(path, info):
+    try:
+        return os.path.samestat(path.lstat(), info)
+    except FileNotFoundError:
+        return False
+
+
+def _remove_stage_scratch(directory, info):
+    if _same_stage_entry(directory, info):
+        shutil.rmtree(directory)
 
 
 def inspect(app, tools, *, bindings=None):
     data = app / "Contents"
-    files, _ = product_files(app)
+    files, approval = product_files(app)
     info = plistlib.loads((data / "Info.plist").read_bytes())
     require(info["CFBundleIdentifier"] == BUNDLE and info["CFBundleName"] == APP[:-4] and
             info["CFBundleExecutable"] == APP[:-4], "Wrong application identity")
@@ -261,7 +385,7 @@ def inspect(app, tools, *, bindings=None):
         bindings = player_native.Bindings()
     bindings.check_exports(data / PLUGIN)
     player_markers(native, metadata, bindings)
-    return files, signature(app, tools)
+    return files, signature(app, tools), approval
 
 
 def signed(root, peer):
@@ -280,20 +404,24 @@ def _compare_signed_payload(root, peer):
     require_stage_library(project)
     stage = project / "Builds/Stage" / APP
     source = peer / APP
-    require(stage.resolve() != source.resolve(), "Need an independent signed copy")
     tools = toolchain.resolve("sign")["paths"]
+    return _inspect_signed_copies(project, stage, source, tools)[1]
+
+
+def _inspect_signed_copies(project, stage, source, tools):
+    require(stage.resolve() != source.resolve(), "Need an independent signed copy")
     expected = inventory(source)
-    actual, code = inspect(stage, tools, bindings=player_native.Bindings(project))
+    actual, code, approval = inspect(stage, tools, bindings=player_native.Bindings(project))
     match(actual, expected, "Signed stage")
     require(code == signature(source, tools), "Different copied signature")
     # Re-sign independent copies, since the ad hoc signatures change the build bytes.
-    with tempfile.TemporaryDirectory(dir=root) as copy:
+    with tempfile.TemporaryDirectory(dir=project.parent) as copy:
         for native, key in (("Builds/Host/CrossingServer", HOST), ("Assets/Plugins/CrossingWindow.bundle", PLUGIN)):
             duplicate = Path(copy) / Path(key).name
             shutil.copy2(input_path(project, native), duplicate)
             toolchain.run(tools["codesign"], "--force", "--sign", "-", duplicate)
             require(sha(duplicate) == actual["Contents/" + key][2], f"Stale signed native input {key}")
-    return package_receipt(actual, code)
+    return actual, package_receipt(actual, code, approval)
 
 
 STAGE_RECEIPT_VERSION = 2
@@ -308,10 +436,11 @@ class StageReceipt(TypedDict):
     payloadSHA256: str
 
 
-def package_receipt(actual, code) -> StageReceipt:
+def package_receipt(actual, code, approval) -> StageReceipt:
+    require(approval == source_rights.inventory_id(), "Product approval changed during package inspection")
     return {"version": STAGE_RECEIPT_VERSION, "cdhash": code, "helper": actual["Contents/" + HOST][2],
             "entries": len(actual),
-            "productReview": source_rights.inventory_id(),
+            "productReview": approval,
             "payloadSHA256": hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest()}
 
 
@@ -344,8 +473,7 @@ def validate_stage_receipt(receipt: object) -> StageReceipt:
 def compare_local_app(app: Path, log: Path) -> StageReceipt:
     """Verify the supplied app against a retained Stage receipt without modifying it."""
     expected = read_stage_receipt(log)
-    files, code = inspect(app, toolchain.resolve("sign")["paths"])
-    actual = package_receipt(files, code)
+    actual = package_receipt(*inspect(app, toolchain.resolve("sign")["paths"]))
     match(actual, expected, "Local app")
     return actual
 
@@ -391,14 +519,20 @@ def read_reviewed_helper_receipt(path, digest):
     return receipt
 
 
-def exchange(first, second):
+def exchange(first, second, *, parents=None):
     # Rename both trees atomically. No unlink or destructive fallback.
     libc = ctypes.CDLL(None, use_errno=True)
     paths = os.fsencode(first), os.fsencode(second)
+    if parents is not None:
+        paths = os.fsencode(first.name), os.fsencode(second.name)
     if sys.platform == "darwin":
-        rc = libc.renamex_np(*paths, 2)  # RENAME_SWAP
+        if parents is None:
+            rc = libc.renamex_np(*paths, 2)  # RENAME_SWAP
+        else:
+            rc = libc.renameatx_np(parents[0], paths[0], parents[1], paths[1], 2)
     else:
-        rc = libc.renameat2(-100, paths[0], -100, paths[1], 2)  # AT_FDCWD, RENAME_EXCHANGE
+        old, new = parents if parents is not None else (-100, -100)  # AT_FDCWD
+        rc = libc.renameat2(old, paths[0], new, paths[1], 2)  # RENAME_EXCHANGE
     if rc:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error))
@@ -511,9 +645,10 @@ def exercise(root, helper, checks, *, purpose):
             with isolation.slot("native", wait=300, project=root):
                 tools = toolchain.resolve("sign")["paths"]
                 dotnet = toolchain.resolve("scenario", project)["paths"]
-                files, code = inspect(app, tools, bindings=player_native.Bindings(project))
+                files, code, approval = inspect(app, tools, bindings=player_native.Bindings(project))
                 require(files["Contents/" + HOST][2] == helper, "Wrong signed helper")
-                signed_stage = package_receipt(files, code)
+                require(approval == seal["privateSources"], "Wrong approval for sealed helper workspace")
+                signed_stage = package_receipt(files, code, approval)
                 scenario.freeze(host, runtime / "CrossingServer", helper, executable=True)
                 toolchain.run(tools["codesign"], "--verify", "--strict", runtime / "CrossingServer")
                 outputs = scenario.siblings(dll)

@@ -1185,23 +1185,52 @@ class StageSmoke(unittest.TestCase):
             metadata.write_bytes(b"\0StageMatch\0")
             log = root / "build.log"
             rows = {"Contents/"+smoke.release.HOST: ["file", 1, "a"*64, 0o700]}
-            stamp = smoke.release.package_receipt(rows, "b"*40)
+            review = "c"*64
+            receipt = (rows, "b"*40, review)
+            with patch.object(smoke.release.source_rights, "inventory_id", return_value=review):
+                stamp = smoke.release.package_receipt(*receipt)
             log.write_text(json.dumps(stamp)+"\n")
             self.assertEqual(smoke.release.read_stage_receipt(log), stamp)
             log.write_text(log.read_text()*2)
             with self.assertRaisesRegex(ValueError, "one signed comparison"):
                 smoke.release.read_stage_receipt(log)
+
+            def owned_launch(*args, **kwargs):
+                with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                    with smoke.stage_guard.hold(root / "Crossing"):
+                        self.fail("Stage destination became writable during receipt-bound launch")
+                raise TimeoutError
+
             with patch.object(smoke, "ROOT", root), patch.object(smoke.release, "private", side_effect=lambda p:p), \
                     patch.object(smoke.isolation, "slot"), patch.object(smoke, "controls") as controls, \
                     patch.object(smoke.player_native, "Bindings", return_value=self.bindings) as discover, \
                     patch.object(smoke.toolchain, "resolve", return_value={"paths": {}}), \
-                    patch.object(smoke.release, "inspect", return_value=(rows, "b"*40)), \
-                    patch.object(smoke.isolation, "command", side_effect=TimeoutError) as run, \
+                    patch.object(smoke.release, "inspect", return_value=receipt), \
+                    patch.object(smoke.release.source_rights, "inventory_id", return_value=review) as rights, \
+                    patch.object(smoke.isolation, "command", side_effect=owned_launch) as run, \
                     patch.dict(os.environ, MERIDIAN_JOB_WORKERS="2", CROSSING_WATCH_OUTPUT="/unused"):
                 with self.assertRaisesRegex(ValueError, "Signed Stage mismatch"):
                     smoke.exercise(root, dict(stamp, helper="other"), 0)
                 run.assert_not_called()
                 discover.assert_called_once_with(root / "Crossing")
+                discover.reset_mock()
+                rights.return_value = "d"*64
+                with self.assertRaisesRegex(ValueError, "Product approval changed during package inspection"):
+                    smoke.exercise(root, dict(stamp, productReview=rights.return_value), 0)
+                run.assert_not_called()
+                controls.assert_not_called()
+                rights.return_value = review
+                discover.reset_mock()
+                with smoke.stage_guard.hold(root / "Crossing") as writer:
+                    with self.assertRaisesRegex(ValueError, "Another Stage operation"):
+                        smoke.exercise(root, stamp, 0)
+                    run.assert_not_called()
+                    borrowed = root / "borrowed-stage"
+                    borrowed.mkdir()
+                    with patch.dict(os.environ, {smoke.stage_guard.INHERITED: str(writer.descriptor)}), \
+                            self.assertRaises(TimeoutError):
+                        smoke.exercise(borrowed, stamp, 0)
+                run.reset_mock()
                 discover.reset_mock()
                 with self.assertRaises(TimeoutError):
                     smoke.exercise(root, stamp, 0)

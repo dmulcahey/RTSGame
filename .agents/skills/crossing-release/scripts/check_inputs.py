@@ -69,9 +69,11 @@ def verify(manifest: Path, repo: Path, commit: str, copy: Path | None = None):
     if copy is not None:
         sys.path.insert(0, str(Path(__file__).resolve().parents[4] / "Crossing/Tools"))
         import workspace
+        import workspace_lifecycle
         # The workspace also contains project skills. Verify the seal, then
         # compare game and benchmark files to the independent release manifest.
-        with workspace.lease(copy, None) as seal:
+        with workspace.lease(copy, None, read_only=True) as seal:
+            workspace_lifecycle.check_seal(copy, seal)
             if seal["changes"] or seal["revision"] != rev:
                 raise ValueError("wrong workspace revision or overlays present")
             workspace.verify(copy, seal)

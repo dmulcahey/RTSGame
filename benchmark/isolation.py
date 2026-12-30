@@ -1383,7 +1383,17 @@ def command(argv, *, timeout=None, check=False, **options):
 def run(command, timeout=None):
     """Reap the owned process group before releasing its capacity."""
     try:
-        with process(command) as child:
+        with ExitStack() as owners:
+            options = {}
+            if (len(command) == 2 and command[1] == "build" and
+                    Path(command[0]).resolve() == Path.cwd() / "Tools/editor.sh"):
+                _lifecycle()  # Use the same project Tools import path as admission.
+                import stage_guard
+                inherited = stage_guard.inherited_descriptor()
+                if inherited is not None:
+                    lock = owners.enter_context(stage_guard.hold(Path.cwd(), inherited=inherited))
+                    options = lock.child_options()
+            child = owners.enter_context(process(command, **options))
             result = child.wait(timeout=timeout)
             return result if result >= 0 else 128 - result
     except subprocess.TimeoutExpired:

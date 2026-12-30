@@ -33,6 +33,7 @@ import time
 
 sys.path[:0] = ["Tools", "../benchmark"]
 import isolation
+import stage_guard
 import workspace
 from checks import unit_completed
 
@@ -57,13 +58,13 @@ def guard(name):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             sys.exit(f"Another Stage build is using this project ({name})")
-        yield
+        yield lock.fileno()
 
 
-def compile_player(log):
+def compile_player(log, stage):
     editor = ["./Tools/editor.sh", "build"]
     if purpose == "local":
-        isolation.command(editor, check=True)
+        isolation.command(editor, check=True, **stage.child_options())
         return
     # Only overlap the mutable Editor import with fully frozen official jobs.
     # Keep draining the other branch on an ordinary failure. The launchers
@@ -77,7 +78,7 @@ def compile_player(log):
             sys.stdout.flush()
             if line == b"Stage inputs frozen\n":
                 workspace.require(build is None, "Duplicate frozen Stage inputs")
-                build = stack.enter_context(isolation.process(editor))
+                build = stack.enter_context(isolation.process(editor, **stage.child_options()))
         status = checks.wait()
         editor_status = build.wait() if build is not None else None
         if status:
@@ -103,11 +104,8 @@ def build(seal):
         workspace.require(folder.resolve() == folder, f"Unexpected Stage directory {name}")
         folder.mkdir(parents=True, exist_ok=True)
 
-    # Each sealed project has just one mutable Library, host and player.
-    # Do not hold the signing lock while compiling, dispatching or playing.
-    with guard("stage-workspace.lock"):
-        with guard("stage.lock"):
-            pass  # Reject a busy destination before building anything.
+    # Share the same exclusive destination custody with each Stage child.
+    with guard("stage-workspace.lock"), stage_guard.hold(project) as stage:
         with workspace.input_path(project, "Logs/checks.log").open("wb", buffering=0) as log:
             with isolation.slot("light", wait=600, project=project):
                 isolation.command([*python, "Tools/test_scale.py", "RosterStorage.test_roster_size_never_sets_thread_stack_size"],
@@ -124,7 +122,7 @@ def build(seal):
             with workspace.input_path(project, "Logs/server-build.log").open("wb") as host:
                 isolation.command(["./Tools/host.sh"], stdout=host, check=True)
             helper = workspace.sha(workspace.input_path(project, "Builds/Host/CrossingServer"))
-            compile_player(log)
+            compile_player(log, stage)
 
         proof = Path(tempfile.mkdtemp(prefix="crossing-stage-proof.", dir="/private/tmp"))
         print("Stage evidence", proof, flush=True)
@@ -133,13 +131,13 @@ def build(seal):
             verify_import(seal, source, proof)
             workspace.require(workspace.sha(workspace.input_path(project, "Builds/Host/CrossingServer")) == helper,
                               "Changed native helper before signing")
-            with guard("stage.lock"), sign.open("xb") as stream:
-                isolation.command(["./Tools/sign.sh"], stdout=stream, check=True)
+            with sign.open("xb") as stream:
+                isolation.command(["./Tools/sign.sh"], stdout=stream, check=True, **stage.child_options())
         print(sign.read_text(), end="", flush=True)
         print(f"Stage signed in {time.monotonic()-started:.1f}s", flush=True)
         smoke = [*python, "Tools/stage_smoke.py", "--build-log", sign]
-        isolation.command([*smoke, "--out", proof/"smoke"], check=True)
-        isolation.command([*smoke, "--menu", "--out", proof/"menu"], check=True)
+        isolation.command([*smoke, "--out", proof/"smoke"], check=True, **stage.child_options())
+        isolation.command([*smoke, "--menu", "--out", proof/"menu"], check=True, **stage.child_options())
         print(f"Stage {purpose} build verified in {time.monotonic()-started:.1f}s", flush=True)
 
 
