@@ -530,6 +530,8 @@ namespace Crossing
                 string replay = suite == null ? reproduce : "Tools/scenario.sh regress " + Quote(folder);
                 if (suite == null) Write(folder, "case.json", new { name, reproduce, matches = count });
                 else Write(folder, "case.json", new { name, reproduce, suite, family, matches = count, hosts = hosts.Length,
+                    // Record the actual case origin separately from the requested runner family.
+                    origin = count == 1 && ordered.Length == 1 ? ordered[0].Origin : null,
                     format = 2, build = typeof(Checks).Module.ModuleVersionId, controls = ScenarioCommand.Controls(),
                     expected = error.Data["Expected"] as string, actual = error.Data["Actual"] ?? error.Message, message = error.Message, replay });
                 if (count == 0) Write(folder, "failure.json", new { name, failingTick = (int?)null,

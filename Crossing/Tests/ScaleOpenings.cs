@@ -1057,25 +1057,32 @@ namespace Crossing
 
         // Only the existing selected family may use a retained private
         // source. The runner owns the immutable inputs and their provenance.
-        internal sealed record OpeningDeliveryArchive(string Family,string Sha256,byte[] Bytes,
+        internal sealed record OpeningDeliveryArchive(string Family,string Origin,string Sha256,byte[] Bytes,
             ulong SurveyStamp,int AssignedDraw);
 
         // The automatic bundle reader already verified this whole history.
         // Reuse only its validated terrain and the exact readiness cut.
-        internal sealed record OpeningDeliveryReplay(string Family,string Sha256,RecordedMatch Source,
+        internal sealed record OpeningDeliveryReplay(string Family,string Origin,string Sha256,RecordedMatch Source,
             RidgeMap Terrain,int Readiness);
 
-        internal static OpeningDeliveryReplay? DeliveryReplay(string family,string digest,RecordedMatch source,
+        private static string CheckedDeliveryOrigin(string? origin,int draw,int slot) =>
+            origin!=null && origin==DeliveryIdentity(draw,slot) ? origin :
+                throw new InvalidDataException("Changed opening request or worker in recorded case.");
+
+        internal static OpeningDeliveryReplay? DeliveryReplay(string family,string? origin,string digest,RecordedMatch source,
             RidgeMap terrain)
         {
-            if(!ReadDeliveryFamily(family,out _,out _) || source.StartTick!=0) return null;
+            if(!ReadDeliveryFamily(family,out int draw,out int slot) || source.StartTick!=0) return null;
+            // The match stores the assigned homes. Distinct requests may legally
+            // resolve to those same homes, so recover the actual request from the trace.
+            origin=CheckedDeliveryOrigin(origin,draw,slot);
             int seats=RidgeCapacity.PairedSeats;
             if(source.InputCount==3*seats)
-                return new OpeningDeliveryReplay(family,digest,source,terrain,seats);
+                return new OpeningDeliveryReplay(family,origin,digest,source,terrain,seats);
             // A retry of this same case records from its ready cut. Earlier
             // readiness/commission failures still use their whole live path.
             if(source.InputCount==2*seats && source.Input(0).Order.Same(Commission))
-                return new OpeningDeliveryReplay(family,digest,source,terrain,0);
+                return new OpeningDeliveryReplay(family,origin,digest,source,terrain,0);
             return null;
         }
 
@@ -1083,7 +1090,7 @@ namespace Crossing
         {
             if(replay.Family!=family || !ReadDeliveryFamily(family,out int draw,out int slot))
                 throw new ArgumentException("The verified opening must belong to this exact delivery case.");
-            return OpeningFamily(family,()=>ContinueOpeningDelivery(replay.Source,replay.Sha256,draw,slot,
+            return OpeningFamily(family,()=>ContinueOpeningDelivery(replay.Source,replay.Origin,replay.Sha256,draw,slot,
                 replay.Readiness,replay.Terrain));
         }
 
@@ -1173,13 +1180,14 @@ namespace Crossing
             var bytes=(byte[])input.Bytes.Clone();
             Require(string.Equals(ScenarioFiles.Hash(bytes),input.Sha256,StringComparison.OrdinalIgnoreCase),
                 "The saved delivery differs from its qualified case input.");
-            return ContinueOpeningDelivery(RecordedMatch.Read(bytes),input.Sha256,draw,slot,
+            return ContinueOpeningDelivery(RecordedMatch.Read(bytes),input.Origin,input.Sha256,draw,slot,
                 RidgeCapacity.PairedSeats,stamp:input.SurveyStamp,assigned:input.AssignedDraw);
         }
 
-        private static Duel ContinueOpeningDelivery(RecordedMatch source,string digest,int draw,int slot,
+        private static Duel ContinueOpeningDelivery(RecordedMatch source,string origin,string digest,int draw,int slot,
             int readyCursor,RidgeMap? verifiedTerrain=null,ulong? stamp=null,int? assigned=null)
         {
+            string identity=CheckedDeliveryOrigin(origin,draw,slot);
             int seats=RidgeCapacity.PairedSeats;
             Require(!source.Staged && source.Seed==DeliverySeed && source.StartTick==0 &&
                 (readyCursor==0 || readyCursor==seats) && source.InputCount==readyCursor+2*seats,
@@ -1200,7 +1208,6 @@ namespace Crossing
                     Accepted(readyCursor+seats,new Directive(Maneuver.Gather,RidgeHomestead.OpeningId(seat,slot),gather.X)),
                     "The saved delivery changed readiness, commission or the selected worker.");
             }
-            string identity=DeliveryIdentity(draw,slot);
             var cut=source.Timeline.At(0,readyCursor);
             var game=source.Timeline.Open(cut,verifiedTerrain).VerifiedGame;
             var map=game.CheckpointTerrain;
@@ -1247,9 +1254,9 @@ namespace Crossing
                 reader.Advance(history.EndTick,history.InputCount);
 
                 string name=DeliveryName(draw,slot);
-                var verified=DeliveryReplay(name,digest,history,reader.VerifiedGame.CheckpointTerrain) ??
+                var verified=DeliveryReplay(name,identity,digest,history,reader.VerifiedGame.CheckpointTerrain) ??
                     throw new InvalidOperationException("The actual first loads lost their established readiness cut.");
-                var saved=ContinueOpeningDelivery(verified.Source,verified.Sha256,draw,slot,
+                var saved=ContinueOpeningDelivery(verified.Source,verified.Origin,verified.Sha256,draw,slot,
                     verified.Readiness,verified.Terrain);
                 Require(saved.Tick==natural.Tick && saved.StartDraw==natural.StartDraw &&
                     saved.SaveState().SequenceEqual(natural.SaveState()) &&
@@ -1257,7 +1264,7 @@ namespace Crossing
                         ObservationBytes(saved.View(seat)).SequenceEqual(ObservationBytes(natural.View(seat)))),
                     "The saved case changed the two independently observed first payments.");
                 var rebased=saved.Recording!.Capture();
-                Require(DeliveryReplay(name,ScenarioFiles.Hash(rebased.Encode()),rebased,saved.CheckpointTerrain)?.Readiness==0,
+                Require(DeliveryReplay(name,identity,ScenarioFiles.Hash(rebased.Encode()),rebased,saved.CheckpointTerrain)?.Readiness==0,
                     "Repeating this exact branch would reroll its occupied start.");
 
                 void Refuses(Action action,string message)
@@ -1267,8 +1274,15 @@ namespace Crossing
                         error.Message.Contains(message,StringComparison.Ordinal)) { return; }
                     throw new InvalidOperationException("Missing opening refusal: "+message);
                 }
+                string other=DeliveryName(draw+1,slot);
+                Require(draw+1<field.PairedDrawCount,"Missing second legal opening request.");
+                Refuses(()=>DeliveryReplay(other,identity,digest,history,verified.Terrain),"Changed opening request");
+                Refuses(ReplayOpeningDelivery(verified with { Family=other },other).Test,"Changed opening request");
+                var archive=new OpeningDeliveryArchive(other,identity,digest,bytes,field.SurveyStamp,natural.StartDraw);
+                Refuses(OpeningDeliveryFamilies(other,archive).Single().Test,"Changed opening request");
                 string wrong=DeliveryName(draw,slot+1);
-                Refuses(ReplayOpeningDelivery(verified with { Family=wrong },wrong).Test,"selected worker");
+                Refuses(ReplayOpeningDelivery(verified with { Family=wrong, Origin=DeliveryIdentity(draw,slot+1) },wrong).Test,
+                    "selected worker");
                 yields[0]=1;
                 var stale=survey.WithDeposits(rows,true,yields);
                 Refuses(ReplayOpeningDelivery(verified with { Terrain=stale },name).Test,
@@ -1281,7 +1295,7 @@ namespace Crossing
                 Refuses(()=>negative.Finish(),"checkout stopped worker seat 0 worker");
                 Require(interrupted.View(0).Delivered==0 && interrupted.View(1).Delivered>0,
                     "The failing delivery control never isolated the stopped worker.");
-                Console.WriteLine($"PASS exact saved first deliveries for both seats at tick {saved.Tick}; stale terrain, wrong worker and stopped delivery rejected");
+                Console.WriteLine($"PASS exact saved first deliveries for both seats at tick {saved.Tick}; wrong request, stale terrain, wrong worker and stopped delivery rejected");
             },"OpeningDeliveryReplay");
         }
 
