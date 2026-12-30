@@ -78,7 +78,7 @@ namespace Crossing
         private static void RecruitmentRules()
         {
             int yard = GridField("heavyYard"), progression = GridField("progression");
-            Duel Start(int research) => Match(Preset((yard, 0), (progression, research),
+            Duel Start(int research) => DeployedMatch(Preset((yard, 0), (progression, research),
                 (GridField("startAlloy"), 500), (GridField("startRare"), 100)), solo:true);
             var study = Start(1);
             var locked = new Directive(Maneuver.Train, Own(study, 0, Hull.Base).Id, (int)Hull.Heavy);
@@ -174,13 +174,21 @@ namespace Crossing
             Console.WriteLine("PASS combined crew/site claims and retained Solo paid work");
         }
 
+        // Start with a completed depot on a legal lot so only the orders
+        // under test can change the opening balance.
+        private static int RecruitmentDepot(Duel game, int seat, int worker)
+        {
+            var lot = LotPoint(game, seat, worker, Hull.Depot, 0);
+            return game.StageLandmarkActor(seat, Hull.Depot, lot.X, lot.Y);
+        }
+
         private static void RecruitmentFloor(int seat)
         {
             var setup = Preset((GridField("startAlloy"),500), (GridField("capacity"),12),
                 (GridField("queueLimit"),2));
-            var d = Match(setup,solo:true);
-            int yard=d.ExtraWorks(seat), home=Own(d,seat,Hull.Base).Id;
-            int worker=Own(d,seat,Hull.Worker).Id;
+            var d = DeployedMatch(setup,solo:true);
+            int home=Own(d,seat,Hull.Base).Id, worker=Own(d,seat,Hull.Worker).Id;
+            int yard=RecruitmentDepot(d,seat,worker);
             Contact Hq() => Actor(d,seat,home);
             Contact Yard() => Actor(d,seat,yard);
             RidgeRecruitment Roster() => RidgeRecruitment.From(d.View(seat));
@@ -235,9 +243,11 @@ namespace Crossing
             int capacity=GridField("capacity");
             var setup=Preset((GridField("startAlloy"),0),(capacity,RidgeConfig.Setting(capacity).Min),
                 (GridField("startingWorkers"),1),(GridField("fog"),0));
-            var d=Match(setup);
-            int home=Own(d,seat,Hull.Base).Id, yard=d.ExtraWorks(seat);
-            int worker=Own(d,seat,Hull.Worker).Id;
+            var d=DeployedMatch(setup);
+            int home=Own(d,seat,Hull.Base).Id, worker=Own(d,seat,Hull.Worker).Id;
+            // The last-worker control starts with zero stock and two producers.
+            var lot=ScaleLot(d,Hull.Depot,RidgeSite.Access,seat:seat);
+            int yard=d.StageLandmarkActor(seat,Hull.Depot,lot.X,lot.Y);
             int guard=Own(d,seat,Hull.Patrol).Id;
             d.StageDoor(home,worker);
             Order(d,seat,Maneuver.Shelter,worker,home);
@@ -294,9 +304,9 @@ namespace Crossing
 
         private static void RecruitmentStudy(int seat)
         {
-            var d=Match(Preset((GridField("startAlloy"),500),(GridField("startRare"),50),
+            var d=DeployedMatch(Preset((GridField("startAlloy"),500),(GridField("startRare"),50),
                 (GridField("doctrine.requiredAlloy"),0),(GridField("doctrine.requiredRare"),0)));
-            int lab=d.ExtraWorks(seat), home=Own(d,seat,Hull.Base).Id;
+            int lab=RecruitmentDepot(d,seat,Own(d,seat,Hull.Worker).Id), home=Own(d,seat,Hull.Base).Id;
             var begin=new Directive(Maneuver.Research,lab,1);
             var train=new Directive(Maneuver.Train,lab,(int)Hull.Worker);
             Require(d.Apply(seat,train) && !d.Apply(seat,begin),"Research displaced paid recruitment");
@@ -384,7 +394,7 @@ namespace Crossing
             Order(d,seat,Maneuver.Stop,worker);
             Held(0,260);
 
-            d=Match(cfg);
+            d=DeployedMatch(cfg);
             worker=Own(d,seat,Hull.Worker).Id;
             // This checks a paid pack at pickup. The separate interrupted
             // run needs an open retreat away from HQ. Any legal working face with
