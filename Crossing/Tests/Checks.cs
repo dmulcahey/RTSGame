@@ -180,7 +180,7 @@ internal static partial class Checks
         new("AUDIENCE_HANDOFFS", Policy.ExplicitRecorder, "network interface", DuelChecks.AudienceHandoffs),
         new("SURVEY_STORAGE", Policy.ExplicitRecorder, "movement harvest bridges network", DuelChecks.SurveyStorageChecks),
         new("CARGO_PROJECTION", Policy.ExplicitRecorder, "harvest network interface", DuelChecks.CargoProjection),
-        new("HARVEST_LANES", Policy.Managed, "movement harvest", DuelChecks.HarvestLaneChecks),
+        new("HARVEST_LANES", Policy.Managed, "movement harvest", DuelChecks.HarvestLaneChecks, DuelChecks.HarvestLaneFamilies),
         new("HARVEST_SIGHT", Policy.Managed, "movement combat interface", DuelChecks.HarvestSightChecks),
         new("SHELTER_REPORTS", Policy.Managed, "combat interface shelter", DuelChecks.ShelterReports),
         new("SIGHTING_GAP", Policy.Managed, "movement combat network", DuelChecks.SightingGapChecks),

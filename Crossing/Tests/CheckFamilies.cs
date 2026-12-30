@@ -91,6 +91,7 @@ internal static partial class Checks
             families.Count(f => f.Test == DuelChecks.ScaleOpenings) != 1 || Resolve("SCALE_OPENING").Test != ScaleOpening))
             throw new InvalidDataException("Expected one shared opening probe.");
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
+        if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
     }
 
     // Run at schema admission and on job listings, including when a caller
@@ -130,6 +131,21 @@ internal static partial class Checks
                     f with { Test = west.Test } : f).ToArray());
                 ValidateFamilies(suite, cases.Reverse().Select((f, i) => f with { Name = $"Equivalent.{i}" })
                     .Append(new Family("Added", () => { })).ToArray());
+            }
+            if (suite == "HARVEST_LANES")
+            {
+                var paid = cases.Single(item => item.Name == "PaidSite");
+                var west = cases.Single(item => item.Name == "DeliveryMisses.Seat0");
+                var split = cases.Single(item => item.Name == "RareCrewSupply.SplitSeams");
+                var fourthLot = cases.Single(item => item.Name == "ConstructionSupply.FourthLot");
+                Reject(suite, cases.Where(item => item != paid).ToArray());
+                Reject(suite, cases.Append(paid with { Name = "Repeated.Depot" }).ToArray());
+                Reject(suite, cases.Select(item => item.Name == "DeliveryMisses.Seat1" ? item with { Test = west.Test } : item).ToArray());
+                Reject(suite, cases.Select(item => item.Name == "RareCrewSupply.SingleSeam" ? item with { Test = split.Test } : item).ToArray());
+                Reject(suite, cases.Select(item => item.Name == "ConstructionSupply.ThirdCrew" ? item with { Test = fourthLot.Test } : item).ToArray());
+                Reject(suite, cases.Select(item => item == paid ? item with { Test = () => { } } : item).ToArray());
+                ValidateFamilies(suite, cases.Reverse().Select((item, i) => item with { Name = $"Equivalent.{i}" })
+                    .Append(new Family("Independent", () => { })).ToArray());
             }
         }
     }

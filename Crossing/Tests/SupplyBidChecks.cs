@@ -389,18 +389,7 @@ namespace Crossing
             }
         }
 
-        internal static void RareCrewSupply()
-        {
-            Require(RidgeMap.TryRollBoard(615,false,RidgeConfig.Standard.CoverCount,null,out var survey),
-                "Rare crew regression needs the admitted wide 615 survey");
-            var map=FreezeSupplyGeometry(survey);
-            Require(TryRareCrew(map),
-                "The verified inland alloy and rare pair could not be prepared.");
-            ConcentratedRareCrew(map);
-        }
         internal static void DistantSupply() => DistantService(SupplyBidSurvey());
-
-        internal static void ConstructionSupply() => ConstructionBids(SupplyBidSurvey());
 
         private static void ServiceFrontage(RidgeMap first)
         {
@@ -413,31 +402,6 @@ namespace Crossing
             }
             throw new InvalidOperationException("No validated short-haul depot frontage supported all four controls.");
         }
-        internal static void SupplyBidChecks()
-        {
-            PickupChoice();
-            RareCrewSupply();
-            DistantSupply();
-            ConstructionSupply();
-        }
-
-        private static void ConstructionBids(RidgeMap map)
-        {
-            ServiceFrontage(map);
-            var game=CapacityGame(CapacityRules(("startAlloy",2000)),solo:false,survey:map);
-            CapacityStart(game);
-            // Fork the actual occupied opening. Only the deliberately
-            // refused offers change between the two authority checks.
-            using(var source=Scenario.Record(game,Duel.Rate,1))
-            {
-                var opening=source.Capture();
-                opening.Verify();
-                opening.Fork(game.Tick).SiteBids(true);
-                opening.Fork(game.Tick).SiteBids(false);
-            }
-            PaidBidCheck(game);
-        }
-
         private static long ServiceDistance(int ax,int ay,int bx,int by)
         {
             long dx=(long)ax-bx,dy=(long)ay-by;
