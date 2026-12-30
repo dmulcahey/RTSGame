@@ -183,9 +183,9 @@ namespace Crossing
         private int skyFrames;
         private string arcDigest="";
         private DuelDesk.LandscapeCuts? regionCuts;
-        private bool settledMirror;
+        private bool settledMirror,requirePlantSubject;
         internal void ArmSkyCommand(string approvedDigest, RidgeMap approvedSurvey, bool materialTriad,
-            DuelDesk.LandscapeCuts? cuts)
+            DuelDesk.LandscapeCuts? cuts, bool requirePlantSubject)
         {
             if(pilotSurvey!=null || skyFrames!=0 || ProbeInFlight || surveyReflections.Attempted!=0 ||
                string.IsNullOrEmpty(approvedDigest) || Environment.GetEnvironmentVariable("CROSSING_WATCH_LANDSCAPE_SHA256")!=approvedDigest)
@@ -198,7 +198,7 @@ namespace Crossing
                !DuelView.AdmittedLandscape(approvedSurvey,905595137)))
                 throw new InvalidOperationException("Unqualified regional camera study.");
             regionCuts=cuts;
-            plants.AdmitCoverage(approvedDigest);
+            this.requirePlantSubject=requirePlantSubject;
             if(materialTriad || cuts!=null) skyLimit=5; // settle, original, two samples, restored original
             if(motion)
             {
@@ -229,8 +229,9 @@ namespace Crossing
         {
             if(!SkyCommandActive || plants.Deferred)
                 throw new InvalidOperationException("Missing sky-only viewer or unretired plants.");
-            plants.Submit();
-            if(plants.Deferred) throw new InvalidOperationException("Partial landscape viewer.");
+            plants.Submit(requirePlantSubject);
+            if(!plants.ViewerComplete || plants.Deferred)
+                throw new InvalidOperationException("Partial landscape viewer.");
             valley.DrawBlades(Lens);
         }
 #endif
@@ -1803,7 +1804,6 @@ namespace Crossing
                     // Include the first, uncaptured settle. Reject drift before staging any work.
                     int index=Math.Max(0,skyFrames-1);
                     var p=regionCuts?.Pose(index) ?? MotionPose(arcDigest,pilotSurvey,index);
-                    if(regionCuts!=null) plants.AdmitCoverage(DuelDesk.LandscapeCuts.Digest(index));
                     var orientation=Quaternion.Euler(p.pitch,p.yaw,0);
                     var eye=p.focus-orientation*Vector3.forward*p.range;
                     if(!((CameraPath.SurveyCentre-p.focus).sqrMagnitude<.000001f &&

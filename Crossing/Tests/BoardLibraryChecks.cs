@@ -562,10 +562,16 @@ namespace Crossing
             // whose swept footprint must clear the earlier ore sites.
             var compactControl=RidgeMap.Generate(68231,true);
             CheckPhysical(compactControl,"7774BC7A42D01CC6295CEFAA325DC7CB4EB4742B8234D918AB2391C3CD05A7F6");
-            // The diagnostic workload admits 68231 wide only. A copied
-            // compact stamp can defeat every camera for the same draw.
-            Require(!DuelView.AdmittedLandscape(compactControl,68231),
-                "Compact draw was admitted as the measured wide landscape");
+            // The old measured motion witness remains exact. A new still
+            // can use this actual compact draw, with no historical camera.
+            Require(!DuelView.AdmittedLandscape(compactControl,68231) &&
+                DuelView.CurrentLandscapeDraw(compactControl,68231,true),
+                "Current compact still or historical wide witness drifted");
+            Require(!DuelView.CurrentLandscapeDraw(compactControl,68231,false) &&
+                !DuelView.CurrentLandscapeDraw(compactControl,615,true) &&
+                !DuelView.CurrentLandscapeDraw(compactControl.ForDeployment(),68231,true) &&
+                !DuelView.CurrentLandscapeDraw(RidgeMap.Reference,0,false),
+                "Landscape admitted wrong geometry, altered audience or fallback");
             Require(!first.Expanded && !first.Rich && last.Expanded && last.Rich &&
                 last[extension]-first[extension]+1==4*RidgeMap.ShelfVariants,
                 "Missing resource settings or survey shapes");

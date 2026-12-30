@@ -26,11 +26,17 @@ namespace Crossing
                 (board.Width, board.Height) == RidgeMap.SurveyDimensions(compact);
         }
 
+        internal static bool CurrentLandscapeDraw(RidgeMap board, int draw, bool compact) =>
+            ReferenceEquals(board, board.Survey) && board.SourceSeed == (draw & int.MaxValue) &&
+            !ReferenceEquals(board, RidgeMap.Reference) && ReferenceEquals(board.Scale, RidgeScale.Default) &&
+            (board.Width, board.Height) == RidgeMap.SurveyDimensions(compact) &&
+            board.MatchesDraw(draw, compact, RidgeConfig.Standard.CoverCount);
+
 #if CROSSING_DIAGNOSTICS
         // A terrain-only diagnostic, with no match, deployment, commands or private state.
         // LiveBoard(lobby:true) supplies the ordinary map. Use its actual public layout
         // and normal detached report barrier. Do not deserialize a historic board.
-        public static DuelView LandscapeOnly(RidgeMap board, int draw, string lookSky = "Day")
+        public static DuelView LandscapeOnly(RidgeMap board, int draw, bool compact, string lookSky = "Day")
         {
             var config = RidgeConfig.Standard;
             // Sample one second into the public shower, beyond the ordinary
@@ -41,7 +47,7 @@ namespace Crossing
                 "Rain" when config.WeatherTicks > Duel.Rate => checked(config.WeatherTicks + Duel.Rate),
                 _ => throw new InvalidDataException("Unsupported landscape sky.")
             };
-            if (!AdmittedLandscape(board, draw))
+            if (!CurrentLandscapeDraw(board, draw, compact))
                 throw new InvalidDataException("Unexpected fresh survey.");
             var layout = board.ForDeployment();
             if (!ReferenceEquals(layout.Survey, board.Survey) || !layout.FreePlacement)

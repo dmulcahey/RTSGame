@@ -2304,8 +2304,8 @@ namespace Crossing
                 // Fixed input, no camera activation, no graphics and no second
                 // full-world selection. Verify that withdrawing this mirror
                 // cannot withdraw colour from any main-camera root.
-                bool checkColour=!region.HasValue && result.Total.Rows<=ViewerLimit.Rows &&
-                    result.Total.Batches<=ViewerLimit.Batches;
+                bool checkColour=!region.HasValue && result.Total.Rows<=DetailLimit.Rows &&
+                    result.Total.Batches<=DetailLimit.Batches;
                 if(checkColour && mirrorMask==0) result.Routes.RequireColour(false);
                 if(checkColour && mirrorMask!=0)
                 {
@@ -2461,17 +2461,6 @@ namespace Crossing
                     Math.Min(DetailLimit.Sites,MapLimit.Sites));
             }
 
-#if CROSSING_DIAGNOSTICS || UNITY_EDITOR
-            internal void AdmitCoverage(string digest)
-            {
-                ViewerLimit=Coverage(digest);
-            }
-            private static PlantPass.Limit Coverage(string digest)=>
-                digest=="c4f93363ad0cff28d69aa30139666feab5c304969547702eb5b274fee8cf65ea" ||
-                digest=="e9dbd0dab5bdcbc77acede3f41f62c73512537e550737aa7b65ef90fe86d3403" ||
-                digest=="809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16" ||
-                digest=="004e7d7061c014c029f13fe980f1c92b42098d3129f714a57fbaf1541241f3ee" ? MapLimit : DetailLimit;
-#endif
 #if UNITY_EDITOR
             // A seat change may select different roots at the same count.
             // Keep the source and ordering of each slice, including disjoint
@@ -2528,11 +2517,23 @@ namespace Crossing
                 pass.Total.Indices=42186004*3;
                 pass.Total.CasterIndices=4297644*3;
                 pass.Total.Batches=3637;
-                PlantPass.Limit whole=Coverage("809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16");
-                whole.Require(pass);
-                Coverage("c4f93363ad0cff28d69aa30139666feab5c304969547702eb5b274fee8cf65ea").Require(pass);
-                Coverage("e9dbd0dab5bdcbc77acede3f41f62c73512537e550737aa7b65ef90fe86d3403").Require(pass);
-                Coverage("004e7d7061c014c029f13fe980f1c92b42098d3129f714a57fbaf1541241f3ee").Require(pass);
+                // Historical whole-map work is admitted by its measured rows,
+                // indices and casters. The same admission works for any lens.
+                PlantPass.Limit whole=MapLimit;
+                void CheckWholeViewer()
+                {
+                    pass.Routes.Work=new SurveyPlantCount {
+                        Rows=pass.Total.Rows, Batches=pass.Total.Batches,
+                        Indices=pass.Total.Indices, CasterIndices=pass.Total.CasterIndices
+                    };
+                    pass.Routes.Main=pass.Total.Rows;
+                    pass.Routes.MainIndices=pass.Total.Indices;
+                    pass.Routes.MainShadow=pass.Total.CasterIndices;
+                    var limit=LiveCoverage(pass,false);
+                    limit.Require(pass);
+                    pass.Routes.Require(pass.Total.Rows,false,limit);
+                }
+                CheckWholeViewer();
                 void Reject(PlantPass.Limit bound)
                 {
                     try { bound.Require(pass); }
@@ -2543,9 +2544,15 @@ namespace Crossing
                 // geometry. No work is divided by the number of cameras.
                 pass.Total.Indices=3L*47212373;
                 pass.Total.CasterIndices=3L*7620415;
-                whole.Require(pass);
-                Reject(Coverage("wrong"));
-                Reject(Coverage("004e7d7061c014c029f13fe980f1c92b42098d3129f714a57fbaf1541241f3e0"));
+                CheckWholeViewer();
+                Reject(DetailLimit);
+                var empty=new PlantPass();
+                empty.Reset(false);
+                var openWater=LiveCoverage(empty,false);
+                openWater.Require(empty);
+                empty.Routes.Require(0,false,openWater);
+                RidgePlanting.Reject(()=>empty.Routes.RequireColour(false));
+
                 pass.Total.Rows=whole.Rows+1;
                 Reject(whole);
                 pass.Total.Rows=whole.Rows;
@@ -3795,7 +3802,7 @@ namespace Crossing
                 return false;
             }
 
-            internal void Submit()
+            internal void Submit(bool requirePlantSubject=false)
             {
                 ViewerComplete=false;
                 FittedRows=FittedIndices=0;
@@ -3810,16 +3817,12 @@ namespace Crossing
                     BeginRoutes(MapLimit);
                     for(int i=0;i<seen;i++) Inventory(inventory,owners[i],default,null);
                     EndRoutes(ref inventory.Routes);
-#if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    if(LandscapeEnvelope.Active) ViewerLimit.Require(inventory);
-                    else
-#endif
                     if(!AdmitLiveViewer()) return;
                     var selection=inventory.Total;
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR
-                    // The measured study promises a particular subject.
-                    // Ordinary play can legitimately face empty water.
-                    if(LandscapeEnvelope.Active)
+                    // The historical witness promises a particular subject.
+                    // Other lawful views can legitimately face open water.
+                    if(requirePlantSubject)
                     {
                         var colour=inventory.Routes.RequireColour(clippedMirror);
                         if(selection.Sites==0 || selection.Rows==0 || selection.Batches==0 ||
