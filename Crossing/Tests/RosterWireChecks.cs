@@ -37,6 +37,41 @@ internal static partial class NetworkChecks
         throw new InvalidOperationException("sent "+label);
     }
 
+    internal static void CheckRosterCapabilities()
+    {
+        CheckWireLabel();
+        bool Read(byte[] frame,bool gzip)
+        {
+            using var input=new BinaryReader(new MemoryStream(frame,false));
+            bool result=DuelTransport.Compatible(input,out bool compressed,out _);
+            Require(input.BaseStream.Position==frame.Length && compressed==gzip,
+                "Capability reader changed the frame layout or negotiated mode.");
+            return result;
+        }
+        foreach(bool gzip in new[]{false,true})
+        {
+            using var frame=new MemoryStream();
+            using var writer=new BinaryWriter(frame);
+            DuelTransport.WriteCapabilities(writer,gzip);
+            var current=frame.ToArray();
+            Require(current.Length==DuelTransport.CapabilityBytes && Read(current,gzip),
+                "Current capacity and survey versions were rejected.");
+            void Reject(int offset,int expected,string label)
+            {
+                var other=(byte[])current.Clone();
+                var field=other.AsSpan(offset,sizeof(int));
+                Require(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(field)==expected,
+                    "Wrong field in capability control: "+label);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(field,expected-1);
+                Require(!Read(other,gzip),"Accepted "+label+" with otherwise current capabilities.");
+            }
+            Reject(0,RidgeCapacity.Default.Version,"previous capacity version");
+            Reject(4*sizeof(int),RidgeCapacity.Participants,"undersized participant catalogue");
+            Reject(5*sizeof(int),RidgeMap.Version,"previous survey version");
+        }
+        Console.WriteLine("PASS current raw and gzip capability offers; older versions and short roster refused");
+    }
+
     internal static void RejectRememberedOwner(DuelView view,RidgeSite site)
     {
         using var marker=new MemoryStream();
@@ -853,10 +888,16 @@ namespace Crossing
 
         internal static void RosterWire()
         {
+            NetworkChecks.CheckRosterCapabilities();
             OutgoingQueueAdmission();
             SeatClaimBounds();
             SiteReaderBounds();
             SiteRows();
+            RosterWireReports();
+        }
+
+        private static void RosterWireReports()
+        {
             var game=MatchFixtures.Create(RidgeCapacity.Participants);
             CommitRoster(game);
             int viewer=game.SeatCount-1;
