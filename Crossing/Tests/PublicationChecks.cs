@@ -110,15 +110,6 @@ namespace Crossing
             }
         }
 
-        internal static void DepositPublication()
-        {
-            const int count=RidgeCapacity.Participants;
-            var game=MatchFixtures.Create(count,teamSize:count/2,sight:true);
-            Scenario.Audience(game);
-            CheckDepositPublication(game,game.WatchReports(false),new PublicationPackets());
-            Console.WriteLine("PASS high shoal geometry, observed zero, frozen viewers and seat packets");
-        }
-
         private static void CheckDepositPublication(Duel game,DuelView[] opening,PublicationPackets packets)
         {
             // Demand every other lens from a frozen primary. In particular

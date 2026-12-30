@@ -1153,12 +1153,17 @@ namespace Crossing
             return lanes;
         }
 
-        internal (int Target,int Eye) StageDensity((Hull Kind,int X,int Y,int Sight)[] lanes,int owners,bool spread)
+        internal (int Target,int Eye) StageDensity((Hull Kind,int X,int Y,int Sight)[] lanes,int owners,bool spread,
+            bool orderedFootprints=false)
         {
             using var edit=new Scenario.Edit(this);
             units.RemoveAll(u=>RidgeStats.Mobile(u.Kind));
             int target=0,eye=0;
-            for(int i=0;i<lanes.Length;i++)
+            var rows=Enumerable.Range(0,lanes.Length);
+            // Keep the same sites, roles and original ownership. The matrix
+            // needs adjacent matching Y cells even on asymmetric landings.
+            if(orderedFootprints) rows=rows.OrderBy(i=>lanes[i].Y).ThenBy(i=>lanes[i].X);
+            foreach(int i in rows)
             {
                 var lane=lanes[i];
                 int bank=i%RidgeMap.Banks,rank=i/RidgeMap.Banks;
@@ -1189,6 +1194,29 @@ namespace Crossing
         internal long DensityCut(int active,int owners,bool warm,string label)
         {
             var index=dependencies.Knowledge!;
+            int pitch=index.Grid.Pitch,left=RidgeLayout.OriginX-layout.Margin,top=layout.Top;
+            int rim=units.Max(actor=>RidgeBody.Bound(actor.Kind,Scale));
+            var movers=units.Where(u=>RidgeStats.Mobile(u.Kind)).OrderBy(u=>u.Row).ToArray();
+            long minimumCentres=0,minimumEdges=0;
+            int? previousTop=null,previousBottom=null;
+            // Count only in-range matches on one axis. This independent
+            // lower bound excludes clamping and never reads a cached cell.
+            bool SharesCell(int a,int b,int origin,int limit) =>
+                a>=origin && b>=origin && a<=limit && b<=limit && (a-origin)/pitch==(b-origin)/pitch;
+            foreach(var actor in movers)
+            {
+                int x=actor.MapX,y=actor.MapY;
+                if(SharesCell(x,x+1,left,RidgeLayout.OriginX+layout.Margin)) minimumCentres++;
+                int reach=FieldSensor(actor).Range.Limit+rim;
+                int first=y-reach,last=y+reach;
+                if(previousTop is int upper && SharesCell(upper,first,top,layout.Bottom)) minimumEdges++;
+                if(previousBottom is int lower && SharesCell(lower,last,top,layout.Bottom)) minimumEdges++;
+                previousTop=first;
+                previousBottom=last;
+            }
+            if(minimumCentres==0 || minimumEdges==0)
+                throw new InvalidOperationException($"Unexercised cell-reuse geometry {label}, centres={minimumCentres}, edges={minimumEdges}.");
+
             var before=KnowledgeWork;
             var start=KnowledgeRegions;
             long area=index.Grid.FootprintArea,probes=index.Grid.FootprintProbes,contained=index.Grid.Contained;
@@ -1213,8 +1241,10 @@ namespace Crossing
             Console.WriteLine($"Survey work {label} warm={warm} profiles={index.KeptProfiles-profiles} origins={index.Grid.KeptOrigins-retained} headerBytes={opened}/{available}");
             if(DirectSightMarks!=direct)
                 throw new InvalidOperationException($"Repeated a direct target mark under its own footprint {label}.");
-            if(index.Grid.ReusedCentres<=centres || index.Grid.ReusedEdges<=edges)
-                throw new InvalidOperationException($"Inactive cell reuse on the moving survey {label}.");
+            long usedCentres=index.Grid.ReusedCentres-centres,usedEdges=index.Grid.ReusedEdges-edges;
+            if(usedCentres<minimumCentres || usedEdges<minimumEdges)
+                throw new InvalidOperationException($"Inactive cell reuse on the moving survey {label}, "+
+                    $"centres={usedCentres}/{minimumCentres}, edges={usedEdges}/{minimumEdges}.");
             if(index.Grid.JoinedFootprints-joined!=active)
                 throw new InvalidOperationException($"Repeated aligned observer footprints {label}.");
             if(index.KeptProfiles-profiles!=active || index.Grid.KeptOrigins-retained!=active)
@@ -1841,19 +1871,62 @@ namespace Crossing
         private static void StationarySightings()
         {
             const int seats=RidgeCapacity.Participants,viewer=2,owner=0;
+            var people=MatchFixtures.People(seats);
+            var p=people[viewer];
+            people[viewer]=new RidgeParticipant(p.Id,people[owner].Team,p.Faction,p.Controller,sight:1<<owner);
+            // An authoritative deployment realizes private deposits once.
+            // Every test path builds separate actors and warmed sight state.
+            var deployment=new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(seats));
             (Duel Game,int Eye) Setup()
             {
-                var people=MatchFixtures.People(seats);
-                var p=people[viewer];
-                people[viewer]=new RidgeParticipant(p.Id,people[owner].Team,p.Faction,p.Controller,sight:1<<owner);
-                var game=MatchFixtures.Open(new RidgeRoster(people));
+                var game=new Duel(deployment);
                 CommitRoster(game);
-                var pair=game.StageDensity(game.DensityLanes(false),RidgeCapacity.PairedSeats,false);
+                var lanes=game.DensityLanes(false);
+                // Rank zero retains the original forward opponent. At rank
+                // one, the first column is the moving donor and the second
+                // is a stationary hostile. Keep the same rows and owners.
+                int donorIndex=RidgeMap.Banks,probeIndex=donorIndex+1;
+                var donor=lanes[donorIndex];
+                var probe=lanes[probeIndex];
+                var ground=game.OccupiedFixtureGround;
+                long reach=RidgeTactics.MaximumSight(game.Config,donor.Sight);
+                long limit=reach*reach;
+                bool Room(int x,int y)
+                {
+                    for(int i=0;i<lanes.Length;i++)
+                    {
+                        if(i==probeIndex) continue;
+                        var row=lanes[i];
+                        long dx=(long)x-row.X,dy=(long)y-row.Y;
+                        long gap=ground.Scale.Gap(probe.Kind,row.Kind)+2L;
+                        if(dx*dx+dy*dy<gap*gap) return false;
+                    }
+                    return game.ClearWatchLane(1,probe.Kind,x,y,x+2,y);
+                }
+
+                // Choose a real stand inside both rectangles and beyond
+                // both maximum sight circles. The result must not depend
+                // on grid cell alignment or another observer's current cue.
+                bool found=false;
+                foreach(var (x,y) in SurveyStands(ground,(donor.X,donor.Y)))
+                {
+                    long dx=(long)x-donor.X,dy=(long)y-donor.Y;
+                    if(Math.Max(Math.Abs(dx),Math.Abs(dy))>reach) break;
+                    long moved=dx-1;
+                    if(Math.Abs(moved)>reach || dx*dx+dy*dy<=limit || moved*moved+dy*dy<=limit ||
+                        !Room(x,y)) continue;
+                    lanes[probeIndex]=(probe.Kind,x,y,probe.Sight);
+                    found=true;
+                    break;
+                }
+                Require(found,$"No open stationary hostile in both sight rectangles outside both radii on {ground.Code}.");
+                var pair=game.StageDensity(lanes,RidgeCapacity.PairedSeats,false);
                 return (game,pair.Eye);
             }
             var (dirty,eye)=Setup();
             var remap=Setup().Game;
             var direct=Setup().Game;
+            MatchSightOpening(dirty,remap,direct);
             int rank=dirty.EyeRank(eye);
             var mark=dirty.KnownSighting(viewer,eye);
             Require(mark.Serial>0 && dirty.CanSeeThrough(viewer,owner),"Missing granted observer control.");
@@ -1904,8 +1977,8 @@ namespace Crossing
                 Require(game.DirectSightMarks-marks==(game==direct ? 0 : seats-recipients),
                     $"Wrong direct target marks on {path}.");
                 Require(game==direct ? tests==(long)rows*seats && skipped==0 && outside==0 :
-                    skipped>0 && outside>0 && tests>=seats && tests+outside<=seats+recipients*(rows-column),
-                    $"Repeated or missing grant work on {path}, tests {tests}, skipped {skipped}.");
+                    skipped>0 && outside>=recipients && tests>=seats && tests+outside<=seats+recipients*(rows-column),
+                    $"Repeated or missing grant work on {path}, tests {tests}, skipped {skipped}, outside {outside}, recipients {recipients}.");
                 game.CheckKnowledgeRows();
                 Require(game.KnownSighting(viewer,eye)==mark,"Unchanged donor cue restarted.");
             }
@@ -1930,9 +2003,11 @@ namespace Crossing
         private static void RemappedSightings()
         {
             const int seats=RidgeCapacity.Participants,width=Duel.PublicationWidth;
+            var deployment=new RidgeDeployment(new RidgeRoster(MatchFixtures.People(seats)),
+                RidgeMap.Reference,MatchFixtures.Rules(seats));
             (Duel Game,int Target,int Eye) Setup()
             {
-                var d=MatchFixtures.Create(seats);
+                var d=new Duel(deployment);
                 Scenario.Audience(d);
                 CommitRoster(d);
                 var pair=d.StageDensity(d.DensityLanes(false),RidgeCapacity.PairedSeats,false);
@@ -1940,6 +2015,7 @@ namespace Crossing
             }
             var (game,target,eye)=Setup();
             var oracle=Setup().Game;
+            MatchSightOpening(game,oracle);
             var allocator=new Duel.SightAllocator();
             Duel.WorldGeneration held;
             byte[] original;
@@ -2025,6 +2101,7 @@ namespace Crossing
         private static void MatchedSightDensity()
         {
             const int pair=RidgeCapacity.PairedSeats,all=RidgeCapacity.Participants,viewer=2;
+            var survey=RidgeMap.Reference.WithPrivateDeposits();
             Duel Open(int seats,bool grant=false)
             {
                 var people=MatchFixtures.People(seats);
@@ -2034,7 +2111,7 @@ namespace Crossing
                     people[viewer]=new RidgeParticipant(p.Id,people[0].Team,p.Faction,p.Controller,
                         sight:grant ? 1<<0 : 0);
                 }
-                var game=new Duel(new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(all)));
+                var game=new Duel(new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(all)));
                 CommitRoster(game);
                 return game;
             }
@@ -2055,7 +2132,7 @@ namespace Crossing
                     (all,pair,false,true)})
                 {
                     var game=baseline==0 ? source : Open(seats,grant);
-                    var (target,eye)=game.StageDensity(lanes,owners,spread);
+                    var (target,eye)=game.StageDensity(lanes,owners,spread,orderedFootprints:true);
                     string label=$"sparse={sparse} seats={seats} owners={owners} spread={spread} grant={grant}";
                     var first=game.DensityCut(lanes.Length,owners,false,label);
                     var next=game.DensityCut(lanes.Length,owners,true,label);
@@ -2099,12 +2176,13 @@ namespace Crossing
         private static void CheckDenseKnowledge(bool partial)
         {
             // Seat 1 may borrow seat 0. The reverse is deliberately absent.
+            var people=MatchFixtures.People(RidgeCapacity.Participants,teamSize:2);
+            var p=people[1];
+            people[1]=new RidgeParticipant(p.Id,p.Team,p.Faction,p.Controller,sight:1<<0);
+            var deployment=new RidgeDeployment(new RidgeRoster(people),RidgeMap.Reference,MatchFixtures.Rules(people.Length));
             (Duel Game,int Target) Setup()
             {
-                var people=MatchFixtures.People(RidgeCapacity.Participants,teamSize:2);
-                var p=people[1];
-                people[1]=new RidgeParticipant(p.Id,p.Team,p.Faction,p.Controller,sight:1<<0);
-                var game=MatchFixtures.Open(new RidgeRoster(people));
+                var game=new Duel(deployment);
                 CommitRoster(game);
                 game.StageSensorReserve();
                 game.StageRosterGun(0,0);
@@ -2122,6 +2200,7 @@ namespace Crossing
             var (live,target)=Setup();
             var (reference,other)=Setup();
             var (retry,failed)=Setup();
+            MatchSightOpening(live,reference,retry);
             var prior=live.KnownSighting(1,target);
             var readers=SightReaders(live);
             var checks=SightReaders(reference);
@@ -2266,9 +2345,9 @@ namespace Crossing
         // proofs for its observer, while the other seat retains its woods.
         private static void SurveyClearing()
         {
-            var map=RidgeMap.Generate(68231,false);
-            var game=FreeStart(map);
-            var scan=FreeStart(map);
+            var map=RidgeMap.Generate(68231,false).WithPrivateDeposits();
+            var game=CrossingMatch(map,RiverSettings());
+            var scan=CrossingMatch(map,RiverSettings());
             scan.ScanExploration();
             var (id,x,y,tx,ty)=SurveyStand(game,map);
             int Stage(Duel d) => TerrainStand(d,map,0,Hull.Patrol,x,y);
@@ -2350,9 +2429,9 @@ namespace Crossing
 
         // Both endpoints stay still. Inserting and retiring an intervening
         // structure must re-evaluate live rays even on fully explored land.
-        private static (long Tests,long Visits,long Sources) SurveyWall(bool reserve)
+        private static (long Tests,long Visits,long Sources) SurveyWall(RidgeMap survey,bool reserve)
         {
-            var game=ScaleBattle(CapacityRules(("fog",1)));
+            var game=ScaleBattle(CapacityRules(("fog",1)),map:survey);
             // The reserve is far from the changed wall. Keep both the
             // nearby rays and the distant witnesses on the same field.
             if(reserve) game.StageSensorReserve();
@@ -2973,7 +3052,8 @@ namespace Crossing
             IndependentKnowledge();
             SurveySaturation();
             SurveyClearing();
-            Require(SurveyWall(false)==SurveyWall(true),"A distant reserve amplified local wall repair");
+            var wallSurvey=RidgeMap.Reference.WithPrivateDeposits();
+            Require(SurveyWall(wallSurvey,false)==SurveyWall(wallSurvey,true),"A distant reserve amplified local wall repair");
             SurveyRelocation();
             SurveyDiscovery();
             SurveyContributors();
@@ -2991,7 +3071,9 @@ namespace Crossing
             Console.WriteLine("PASS unequal sight ranges, diagonal and grade ties, rejected stale distance");
             RemappedSightings();
             var live=Duel.RidgeVolleyFixture(repair:true);
-            var plain=Duel.RidgeVolleyFixture(repair:true);
+            var plain=live.CaptureCheckpoint().Restore();
+            plain.RestoreKnowledge(live.CaptureKnowledge());
+            MatchSightOpening(live,plain);
             WindowRankChecks(live);
             RecycledKnowledge(live);
             for(int seat=0;seat<live.SeatCount;seat++)
