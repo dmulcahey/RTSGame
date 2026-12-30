@@ -268,6 +268,55 @@ class Batches(unittest.TestCase):
         first.write_bytes(b"different")
         self.assertNotEqual(original, scenario.simulation(self.root, False, one))
 
+    def test_prebuild_suite_policy_and_local_scope(self):
+        # Independent release expectations. Review these when moving any
+        # suite into or out of the official run or changing family ownership.
+        official = {"SCALE", "SCALE_OPENING", "DUEL_MANAGED", "NETWORK", "STANDARD"}
+        sharded = {"SCALE", "DUEL_MANAGED", "NETWORK"}
+        self.assertEqual(scenario.suite_policy("OfficialSuites"), official)
+        self.assertEqual(scenario.suite_policy("ShardedSuites"), sharded)
+        for key in official:
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "purpose official"):
+                scenario.require_scope("local", scenario.requested_suites([["suite", key]]))
+        scenario.require_scope("local", {"BOARD_LIBRARY", "LAYOUT", "DRILL"})
+        with self.assertRaises(ValueError):
+            scenario.suite_policy("Unregistered")
+
+    def test_prebuild_requires_the_live_literal_pair(self):
+        # No compiler, host or jobs. A valid concatenation is deliberately
+        # outside this pre-build format, even beside a plausible decoy.
+        actual = scenario.SUITE_PROGRAM.read_text()
+        path = self.root / "Checks.cs"
+        with patch.object(scenario, "SUITE_PROGRAM", path):
+            for field in ("OfficialSuites", "ShardedSuites"):
+                start = actual.rindex("internal", 0, actual.index(field))
+                end = actual.index(";", actual.index(field)) + 1
+                original = actual[start:end]
+                keys = original.split('"')[1]
+                first, rest = keys.split(" ", 1)
+                split = original.replace(keys, first + ' " + "' + rest)
+                decoy = original.replace(keys, "LAYOUT")
+                formatted = original.replace("internal", "internal\n   ").replace("=", "\t=\n ")
+                path.write_text(actual[:start] + formatted + actual[end:])
+                self.assertEqual(scenario.suite_policy(field), set(keys.split()))
+                for bad in ("", original + "\n" + original, original.replace(keys, ""),
+                            original.replace(keys, keys + " " + first), original.replace(keys, keys.lower()),
+                            original.replace(keys, first + "  " + rest), original.replace("NETWORK", "NEWORK"),
+                            split, "// " + decoy + "\n" + split, "/*\n" + decoy + "\n*/\n" + split,
+                            "#if false\n" + decoy + "\n#endif\n" + split,
+                            'const string Decoy = """\n' + decoy + '\n""";\n' + split):
+                    path.write_text(actual[:start] + bad + actual[end:])
+                    with self.subTest(field=field, source=bad):
+                        with self.assertRaises(ValueError):
+                            scenario.suite_policy(field)
+                        with self.assertRaises(ValueError):
+                            scenario.require_scope("local", {"LAYOUT"})
+            # The owner can add a legitimate restriction without changing
+            # the Python reader or maintaining another list of restricted keys.
+            path.write_text(actual.replace('STANDARD";', 'STANDARD LAYOUT";', 1))
+            with self.assertRaisesRegex(ValueError, "purpose official"):
+                scenario.require_scope("local", {"LAYOUT"})
+
     def test_official_scope_and_seal_before_preparation(self):
         # A retry and a recorded regression can each reach an entire suite.
         # Keep malformed controls and exact sealed-input verification here,
@@ -307,6 +356,10 @@ class Batches(unittest.TestCase):
             runner.save(root/workspace.SEAL, dict(path=str(root), device=root.stat().st_dev,
                         inode=root.stat().st_ino, version=1, executables=[], revision="fixture", changes=[],
                         files=workspace.files(root)))
+            with self.assertRaisesRegex(ValueError, "private source inventory"):
+                scenario.main(official)
+            seal = runner.read(root/workspace.SEAL)
+            runner.save(root/workspace.SEAL, dict(seal, privateSources=workspace.source_rights.inventory_id()))
             with self.assertRaises(InterruptedError):
                 scenario.main(official)
             seal = runner.read(root/workspace.SEAL)

@@ -37,12 +37,30 @@ from batch import atomic, digest
 
 
 def suite_policy(name):
-    """Read the same release policy Main enforces, before reserving a compiler."""
-    rows = re.findall(r'\binternal\s+const\s+string\s+' + re.escape(name) +
-                      r'\s*=\s*"([A-Z0-9_ ]+)"\s*;', SUITE_PROGRAM.read_text())
-    if len(rows) != 1 or not rows[0].split():
-        raise ValueError(f"Missing or ambiguous Checks.{name}")
-    return set(rows[0].split())
+    """Read the two literal members of Checks before reserving a compiler."""
+    # Only accept a plain class header and the two declarations, in order.
+    # Searching the whole file for a literal can select an inactive branch,
+    # block comment or string when a live declaration changes format.
+    text = re.sub(r"(?m)^[ \t]*//[^\n\x85\u2028\u2029]*$", "", SUITE_PROGRAM.read_text())
+    header = re.match(r"\s*#nullable\s+enable\s+(?:using\s+[\w.]+\s*;\s*)*"
+                      r"internal\s+static\s+partial\s+class\s+Checks\s*\{", text)
+    if not header:
+        raise ValueError("Expected the plain Checks class header before suite policy")
+    offset = header.end()
+    policies = {}
+    for field in ("OfficialSuites", "ShardedSuites"):
+        declaration = rf"\binternal\s+const\s+string\s+{field}\b"
+        row = re.match(r"\s*" + declaration + r'\s*=\s*"([A-Z][A-Z0-9_]*(?: [A-Z][A-Z0-9_]*)*)"\s*;', text[offset:])
+        if not row or len(re.findall(declaration, text)) != 1:
+            raise ValueError(f"Expected one literal for Checks.{field} at the start of Checks.cs")
+        offset += row.end()
+        keys = row[1].split(" ")
+        if len(set(keys)) != len(keys):
+            raise ValueError(f"Duplicate key in Checks.{field}")
+        policies[field] = set(keys)
+    if name not in policies or not policies["ShardedSuites"] <= policies["OfficialSuites"]:
+        raise ValueError("Unknown or inconsistent Checks suite policy")
+    return policies[name]
 
 
 def purpose_options(parser):

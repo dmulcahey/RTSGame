@@ -7,6 +7,11 @@ using Crossing;
 
 internal static partial class Checks
 {
+    // The pre-build gate in Tools/scenario.py reads these first two members.
+    // Keep one ordinary literal per policy with unique, space-separated keys.
+    internal const string OfficialSuites = "SCALE SCALE_OPENING DUEL_MANAGED NETWORK STANDARD";
+    internal const string ShardedSuites = "SCALE DUEL_MANAGED NETWORK";
+
     // Each fixture owns its duel. Complete independent probes even when
     // another area fails, then return a failing process status to the wrapper.
     private static void Estuary()
@@ -34,8 +39,6 @@ internal static partial class Checks
         if (failures.Count != 0) throw new AggregateException(failures);
     }
 
-    internal const string OfficialSuites = "SCALE SCALE_OPENING DUEL_MANAGED NETWORK STANDARD";
-    internal const string ShardedSuites = "SCALE DUEL_MANAGED NETWORK";
     private static bool official;
 
     public static void Main(string[] args)
@@ -48,8 +51,19 @@ internal static partial class Checks
         }
     }
 
+    // Listing, admission and direct dispatch all depend on this same catalogue.
+    private static void CheckSuitePolicy()
+    {
+        string[] restricted = OfficialSuites.Split(' '), sharded = ShardedSuites.Split(' ');
+        foreach (string key in restricted) Resolve(key);
+        if (restricted.Distinct().Count() != restricted.Length || sharded.Distinct().Count() != sharded.Length ||
+            sharded.Except(restricted).Any() || sharded.Any(key => Resolve(key).Families == null))
+            throw new InvalidDataException("Invalid official or sharded suite policy.");
+    }
+
     private static void Launch(string[] args)
     {
+        CheckSuitePolicy();
         if (args.Length >= 2 && args[0] == "--purpose" && args[1] == "official")
         {
             official = true;
