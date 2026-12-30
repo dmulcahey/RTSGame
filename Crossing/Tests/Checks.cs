@@ -76,7 +76,8 @@ internal static partial class Checks
             (!official || args.Length != 3 || args[0] != "scenario" || args[1] != "suite" || args[2] != "RIDGE_FOCUS"))
             throw new ArgumentException("A rule reference requires --purpose official scenario suite RIDGE_FOCUS.");
         // Private launcher entries only. A paired batch seals both results together.
-        if (args[0] is "--stage-defaults" or "--suite-jobs")
+        if (args[0] == "--stage-defaults" ||
+            args[0] == "--suite-jobs" && (args.Length < 2 || !Resolve(args[1]).LocalFamilies))
             RequireOfficial(args[0]);
         // The dispatcher needs this guard before scheduling any managed
         // fixture. Return the frozen catalogue in this same process.
@@ -133,9 +134,13 @@ internal static partial class Checks
             _ => throw new InvalidOperationException("Unknown capture policy")
         };
         internal string Execution => NeedsHost ? "native" : "managed";
+        // Only independent managed fixtures may be split by a local batch.
+        // Official, host and drill jobs keep their separate admission rules.
+        internal bool LocalFamilies => Families != null && Recording is (Policy.Managed or Policy.ExplicitRecorder)
+            && !OfficialSuites.Split(' ').Contains(Key);
         internal object Description => new
         {
-            key = Key, execution = Execution, host = NeedsHost,
+            key = Key, execution = Execution, host = NeedsHost, localFamilies = LocalFamilies,
             recording = Recording.ToString(), capabilities = Tags.Split(' ')
         };
     }
@@ -159,7 +164,7 @@ internal static partial class Checks
         new("RULE_SITING", Policy.Managed, "construction movement bridges", DuelChecks.RuleSitingChecks),
         new("RULE_PREREQUISITES", Policy.Managed, "production research grid", DuelChecks.PrerequisiteChecks),
         new("REPORT_DEMAND", Policy.Managed, "network", NetworkChecks.ReportDemandChecks),
-        new("ACTION_QUERY", Policy.Managed, "movement harvest grid production", DuelChecks.ActionQueryChecks),
+        new("ACTION_QUERY", Policy.Managed, "movement harvest grid production", DuelChecks.ActionQueryChecks, DuelChecks.ActionQueryFamilies),
         new("PUBLICATION", Policy.Managed, "network interface", Crossing.PublicationChecks.Run),
         new("TERRAIN_REJECTION", Policy.Managed, "movement coast", TerrainRejectionChecks.Run),
         new("AUDIENCE_PROJECTION", Policy.ExplicitRecorder, "network interface", DuelChecks.AudienceProjection),
@@ -180,7 +185,7 @@ internal static partial class Checks
         new("SCRATCH", Policy.Managed, "movement interface", DuelChecks.ScratchChecks),
         new("CONTROLLER_INPUTS", Policy.ExplicitRecorder, "combat network interface", DuelChecks.ControllerInputs),
         new("ACTOR_COLUMNS", Policy.Managed, "movement production combat network", DuelChecks.ActorColumnsChecks),
-        new("ROSTER_SCHEMA", Policy.Managed, "network", MatchSchema.Check),
+        new("ROSTER_SCHEMA", Policy.Managed, "network", () => { CheckFamilyDiscovery(); MatchSchema.Check(); }),
         new("ROSTER_LIFETIME", Policy.Managed, "network combat", DuelChecks.EventLifetime),
         new("COMBAT_ARCHIVE", Policy.ExplicitRecorder, "combat network", DuelChecks.CombatArchive),
         new("COMBAT_WIRE", Policy.Managed, "combat network interface", DuelChecks.CombatWire),
@@ -213,7 +218,8 @@ internal static partial class Checks
                 DuelChecks.MatchStorageChecks, DuelChecks.MatchCapacityChecks,
                 DuelChecks.RecordedCrossings, DuelChecks.FactionDenial, DuelChecks.BayTraffic, DuelChecks.PowerCut,
                 DuelChecks.ScenarioScriptChecks, DuelChecks.ScenarioCaseChecks, ScenarioHarnessChecks.Run,
-                DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks)),
+                DuelChecks.ReplayWatchChecks, DuelChecks.MatchLibraryChecks,
+                Scenario.SituationChecks)),
         new("SCENARIO_LIMITS", Policy.ExplicitRecorder, "memory",
             () => RunProbes(DuelChecks.ScenarioLimits, DuelChecks.MatchStorageLimits)),
         new("HISTORY_HOST", Policy.PrivateHost, "network combat", () => DuelChecks.HistoryHost(Host)),

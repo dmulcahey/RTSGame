@@ -302,8 +302,15 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
            menu_digest=None, purpose="local", fragment=None, **options):
     args = list(args)
     require_scope(purpose, requested_suites([args]))
-    if fragment and purpose != "official":
-        raise ValueError("Private suite tickets require --purpose official")
+    if fragment is not None and purpose != "official":
+        # The compiled reader checks local eligibility and binds the ticket to
+        # its assembly and controls. Never take a worker command from a plan.
+        if (len(args) != 2 or args[0] != "suite" or native or menu_digest is not None
+                or not isinstance(fragment, dict) or fragment.get("suite") != args[1]
+                or fragment.get("command") != ["--suite-jobs", args[1]]
+                or fragment.get("resource") != "native" or fragment.get("openings") is not False
+                or not re.fullmatch("[A-F0-9]{64}", fragment.get("ticket", ""))):
+            raise ValueError("Invalid local suite ticket")
     cwd = Path.cwd()
     if project is not None:
         # Batch cases have an already qualified, private runtime and absolute inputs.
@@ -354,7 +361,7 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
                 resource = fragment["resource"] if fragment else "native"
                 lease = stack.enter_context(isolation.slot(resource, wait, project=project))
                 if fragment and lease and (lease.get("pressure") or {}).get("degraded") is not False:
-                    raise RuntimeError("Official checks require full host counters")
+                    raise RuntimeError("Family checks require full host counters")
             if lease:
                 # Group comparable completions without logging private paths.
                 # The batch receipt separately checks all input bytes.
@@ -414,25 +421,32 @@ def paths(args, prepare_file=None):
     return args, sorted(set(files))
 
 
-def reference(path, target):
-    """Only a completed, unmodified batch can authorize a comparison or retry."""
+def reference_stamp(path, target, *, interrupted=False):
+    """Read the durable batch identity without trusting its worker evidence."""
     parent = digest(path)
     data = runner.read(path)
-    rows = data["results"]
-    if not rows or not isinstance(rows, list):
-        raise ValueError("Empty reference")
     if data.get("schema") != BATCH_SCHEMA:
         raise ValueError("Unsupported scenario batch receipt schema")
     build_file = path.parent / "build.json"
     build = runner.read(build_file)
-    if (data.get("complete") is not True or data["requested"] != len(rows)
-            or data["failures"] != sum(bool(row["status"]) for row in rows)
-            or (path.parent / "receipt.sha256").read_text().strip() != parent
+    seal = path.parent / ("retry.sha256" if interrupted else "receipt.sha256")
+    if (data.get("complete") is not (not interrupted) or not seal.is_file() or seal.is_symlink()
+            or seal.read_text().strip() != parent
             or digest(build_file) != data["build"] or fingerprint(build["source"]) != data["source"]
             or data["target"] != target or build["outputs"].get(target) != data["assembly"]
             or not Path(build["source"]["profile"]["TargetPath"]).is_absolute()
             or not Path(build["source"]["profile"]["TargetPath"]).match(target)):
         raise ValueError("Incomplete, changed or incompatible batch receipt")
+    return parent, data, build
+
+
+def reference(path, target):
+    """Only a completed, unmodified batch can authorize a comparison or replay verdict."""
+    parent, data, _ = reference_stamp(path, target)
+    rows = data["results"]
+    if (not isinstance(rows, list) or not rows or data["requested"] != len(rows)
+            or data["failures"] != sum(bool(row["status"]) for row in rows)):
+        raise ValueError("Incomplete or invalid reference results")
     first = next((r["key"] for r in rows if r["status"]), None)
     if (not data.get("workload") or workload(rows) != data["workload"]
             or first != data.get("firstFailure")):
@@ -461,6 +475,52 @@ def reference(path, target):
     if parent != digest(path):
         raise ValueError("Reference changed during validation")
     return parent, rows
+
+
+def local_family_plan(data):
+    if data.get("purpose") != "local" or not data.get("families") or data.get("openingPair"):
+        return None
+    rows = data["results"] if data.get("complete") is True else data.get("familyPlan")
+    if rows and data["families"].keys() <= {r["key"] for r in rows if r["args"][:1] == ["suite"]}:
+        return rows
+
+
+def retry_rows(data):
+    rows = local_family_plan(data)
+    if rows is None:
+        return data["results"]
+    observed = {r["key"]: r["status"] for r in data["results"]}
+    # An interrupted dispatcher can resume its family cases. Whole-command
+    # retries retain the original selection rule for a completed batch.
+    return [dict(row, status=observed.get(row["key"], 1)) for row in rows
+            if data["complete"] or row["key"] in data["families"]]
+
+
+def local_family_reference(path, target, *, interrupted):
+    parent, data, build = reference_stamp(path, target, interrupted=interrupted)
+    plan = local_family_plan(data)
+    results = {r["key"]: r for r in data["results"]}
+    keys = [r["key"] for r in plan] if plan else []
+    if (not keys or len({k.casefold() for k in keys}) != len(keys) or not data["families"].keys() <= set(keys)
+            or len(keys) != data["requested"] or data["workload"] != workload(plan)
+            or len(results) != len(data["results"]) or list(results) != [k for k in keys if k in results]
+            or any(type(results[r["key"]]["status"]) is not int
+                   or any(results[r["key"]].get(k) != r[k] for k in ("key", "args", "inputs"))
+                   for r in plan if r["key"] in results)
+            or not interrupted and (len(results) != len(keys)
+                                    or data["failures"] != sum(bool(r["status"]) for r in results.values()))
+            or data.get("releaseSource") is not None or parent != digest(path)):
+        raise ValueError("Changed local family retry manifest")
+    if not interrupted:
+        # Whole-command retries keep their existing evidence checks. A stale
+        # owned family part is handled at its own boundary below.
+        for key, row in results.items():
+            if key not in data["families"]:
+                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", key):
+                    raise ValueError("Invalid reference case")
+                verify_settled_case(path.parent / key, None, row)
+                independent_openings(row, path.parent)
+    return parent, retry_rows(data), data, build
 
 
 def cohort(opts, names, prior=None):
@@ -512,9 +572,21 @@ def workload(rows):
 def simulation(folder, native, recorded):
     # .rcm includes the verified authoritative marks. Ignore random filenames
     # and preserve multiplicity. Live hosts draw fresh boards and start slots.
-    roots = [folder / "records", *folder.glob("parts/*/records")]
-    files = [file for root in roots for file in root.glob("simulator/completed/*.rcm")]
-    drills = [file for root in roots for file in root.glob("drill/completed/*.drill")]
+    parts = {p.name: p for p in (folder / "parts").glob("*")}
+    files, groups, retained = [], {}, 0
+    for key, directory in (parts.items() if parts else [(None, folder)]):
+        root = directory / "records"
+        records = list(root.glob("simulator/completed/*.rcm"))
+        drills = list(root.glob("drill/completed/*.drill"))
+        retained += len(records) + len(drills)
+        if not native:
+            records.extend(drills)
+        hashes = sorted(digest(f) for f in records)
+        files.extend(hashes)
+        if key is not None:
+            groups[key] = dict(count=len(hashes), sha256=fingerprint(hashes))
+    if parts and (folder / "records").exists():
+        raise ValueError("Unowned histories alongside check families")
     # A comparison of the last few files is not a comparison of the suite.
     # Count every occurrence, even when multiple runs wrote identical bytes.
     declared = 0
@@ -523,12 +595,12 @@ def simulation(folder, native, recorded):
         if not match or int(match[2]) > int(match[1]):
             raise ValueError(f"Invalid recording declaration {line}")
         declared += int(match[1])
-    retained = len(files) + len(drills)
     if declared != retained:
         raise ValueError(f"Expected {declared} verified histories, retained {retained}")
-    if not native:
-        files.extend(drills)
-    return dict(count=len(files), sha256=fingerprint(sorted(digest(f) for f in files)))
+    result = dict(count=len(files), sha256=fingerprint(sorted(files)))
+    if groups:
+        result["families"] = groups
+    return result
 
 
 def opening_pair(rows):
@@ -703,7 +775,7 @@ def passing_line(line):
     return line.startswith(("PASS ", "PASS\t")) or line.rstrip("\r\n") == "PASS"
 
 
-def case_log(path, *, copy_to=None):
+def case_log(path, *, copy_to=None, assertions=None):
     """Read assertion evidence and its byte identity together."""
     checksum = hashlib.sha256()
     passed, recorded, errors, tail = 0, [], [], []
@@ -713,7 +785,10 @@ def case_log(path, *, copy_to=None):
             if copy_to is not None:
                 copy_to.write(raw)
             for line in raw.decode(errors="replace").replace("\r\n", "\n").split("\r"):
-                passed += passing_line(line)
+                if passing_line(line):
+                    passed += 1
+                    if assertions is not None:
+                        assertions.append(line.rstrip("\r\n"))
                 if line.startswith("RECORDED "):
                     recorded.append(line.strip())
                 if line.startswith(("FAILED", "FAIL ", "ERROR", "Expected", "Unhandled", "Scenario failed.")):
@@ -723,10 +798,10 @@ def case_log(path, *, copy_to=None):
     return dict(log=checksum.hexdigest(), pass_lines=passed, recorded=recorded), errors, tail
 
 
-def check_case_log(path, result, *, copy_to=None):
+def check_case_log(path, result, *, copy_to=None, assertions=None):
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
         raise ValueError("Missing or substituted case output")
-    evidence, errors, _ = case_log(path, copy_to=copy_to)
+    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions)
     if not result.get("status") and any(line.startswith(("FAILED", "FAIL ", "Unhandled", "Scenario failed."))
                                         for line in errors):
         raise ValueError(f"Failure marker in passing case output for {path.parent.name}")
@@ -857,10 +932,15 @@ def submit(item):
 
 def suite_jobs(rows, frozen, names, opts):
     """Freeze the selected case list before launching any of its workers."""
-    if opts.purpose != "official":
-        return {}
-    sharded = suite_policy("ShardedSuites")
-    selected = [r for r in rows if r["args"][0] == "suite" and r["args"][1] in sharded]
+    official = opts.purpose == "official"
+    sharded = suite_policy("ShardedSuites") if official else set()
+    local = set() if official else {key for key, entry in names.items() if entry.get("localFamilies") is True}
+    if local:
+        require_scope("local", local)
+        if any(names[k]["host"] or names[k]["execution"] != "managed"
+               or names[k]["recording"] not in ("Managed", "ExplicitRecorder") for k in local):
+            raise ValueError("Invalid local family owner")
+    selected = [r for r in rows if r["args"][0] == "suite" and r["args"][1] in sharded | local]
     if not selected:
         return {}
     plans = {}
@@ -870,8 +950,10 @@ def suite_jobs(rows, frozen, names, opts):
             command = ["--suite-jobs", suite]
             if suite == "SCALE" and opts.opening_pair:
                 command.append("--paired")
-            jobs = discover_jobs(frozen, ["--purpose", "official", *command], env=case_environment())
-            if (any(job["resource"] != names[suite]["execution"] for job in jobs)
+            prefix = ["--purpose", "official"] if official else []
+            jobs = discover_jobs(frozen, [*prefix, *command], env=case_environment())
+            resource = names[suite]["execution"] if official else "native"
+            if (any(job["resource"] != resource for job in jobs)
                     or sum(job["openings"] for job in jobs) != int(suite == "SCALE" and not opts.opening_pair)):
                 raise ValueError("Changed suite resource or opening ownership")
             plans[row["key"]] = [dict(job, command=command) for job in jobs]
@@ -883,6 +965,7 @@ def joined_family(item, jobs, completed):
     _, row, out, _, names, _, _ = item
     folder = out / row["key"]
     results = [completed[job["ticket"]] for job in jobs]
+    assertions = {}
     log = folder / "output.log"
     with log.open("xb") as stream:
         for job, result in zip(jobs, results, strict=True):
@@ -892,7 +975,9 @@ def joined_family(item, jobs, completed):
                 raise ValueError("Changed check family result")
             if result.get("output") != str(part):
                 raise ValueError("Missing or substituted case output")
-            check_case_log(part, result, copy_to=stream)
+            passes = []
+            check_case_log(part, result, copy_to=stream, assertions=passes)
+            assertions[job["key"]] = fingerprint(passes)
     timings = [r["timing"] for r in results]
     timing = dict(nested=timings)
     if all("queue_s" in t and "run_s" in t for t in timings):
@@ -900,7 +985,7 @@ def joined_family(item, jobs, completed):
     merged = dict(row, timing=timing, native=results[0]["native"], log=digest(log), output=str(log),
                   seconds=max(r["ended"] for r in results)-min(r["started"] for r in results), status=0,
                   recorded=[line for r in results for line in r["recorded"]],
-                  pass_lines=sum(r["pass_lines"] for r in results),
+                  pass_lines=sum(r["pass_lines"] for r in results), assertions=assertions,
                   tickets=[{key: r[key] for key in ("ticket", "log", "status")} for r in results])
     if failure := next((r for r in results if r["status"]), None):
         merged.update(status=failure["status"], error=failure["error"],
@@ -909,18 +994,63 @@ def joined_family(item, jobs, completed):
         merged.update(status=1, error="The requested suite produced no passing assertions")
     else:
         merged["simulation"] = simulation(folder, merged["native"], merged["recorded"])
+        if merged["simulation"]["families"] != {j["key"]: r["simulation"] for j, r in zip(jobs, results, strict=True)}:
+            raise ValueError("Substituted family histories before publication")
+    if merged["status"]:
+        # A failed sibling owns its failure bundle. A completed sibling
+        # still owes exactly the histories it returned to the coordinator.
+        for ticket, result in zip(merged["tickets"], results, strict=True):
+            if not ticket["status"]:
+                ticket["simulation"] = result["simulation"]
+    for ticket, result in zip(merged["tickets"], results, strict=True):
+        if "reused" in result:
+            ticket["reused"] = result["reused"]
     verify_families(folder, jobs, merged)
     return CaseCompletion(merged["status"], merged["native"], merged)
+
+
+def family_log(part, job, status, expected, *, combined=None):
+    key, ticket = job["key"], job["ticket"]
+    if part.is_symlink() or part.parent.is_symlink() or not part.is_file():
+        raise ValueError("Missing or linked check family log")
+    checksum = hashlib.sha256()
+    markers, assertions, cases, recorded = [], [], [], []
+    with part.open("rb") as log:
+        for line in log:
+            checksum.update(line)
+            if combined is not None:
+                combined.update(line)
+            for text in line.decode(errors="replace").replace("\r\n", "\n").split("\r"):
+                if not status and text.startswith(("FAILED", "FAIL ", "Unhandled", "Scenario failed.")):
+                    raise ValueError("Failure marker in passing family output")
+                if text.startswith("RECORDED "):
+                    recorded.append(text.strip())
+                if passing_line(text):
+                    assertions.append(text.rstrip("\r\n"))
+            if line.startswith(b"STAGE verified "):
+                markers.append(line.rstrip())
+            if line.startswith(b"FAMILY " + key.encode() + b" "):
+                cases.append(line.rstrip())
+    if checksum.hexdigest() != expected:
+        raise ValueError("Changed check family log")
+    if not status and (len(cases) != 1 or
+            not re.fullmatch(b"FAMILY " + re.escape(key.encode()) + rb" passed elapsed_us=[0-9]+", cases[0])):
+        raise ValueError("Missing or duplicate executable case result")
+    if not status and markers != [f"STAGE verified {key} {ticket}".encode()]:
+        raise ValueError("Missing check family ticket")
+    return dict(log=expected, pass_lines=len(assertions), recorded=recorded), fingerprint(assertions)
 
 
 def verify_families(folder, jobs, result):
     """The logical log alone cannot prove a silent branch or its actual ticket."""
     if jobs is None:
-        if "tickets" in result or (folder / "parts").exists():
+        if "tickets" in result or "assertions" in result or (folder / "parts").exists():
             raise ValueError("Unowned check family result")
         return
     receipts = result["tickets"]
     parts = folder / "parts"
+    if set(result.get("assertions", {})) != {job["key"] for job in jobs}:
+        raise ValueError("Missing or substituted check family assertions")
     if (not jobs or len(jobs) != len(receipts) or len({j["ticket"] for j in jobs}) != len(jobs)
             or len({j["key"].casefold() for j in jobs}) != len(jobs)
             or folder.is_symlink() or parts.is_symlink() or not parts.is_dir()
@@ -934,26 +1064,89 @@ def verify_families(folder, jobs, result):
                 or type(row["status"]) is not int or row["status"] and not result["status"]):
             raise ValueError("Substituted check family")
         part = folder / "parts" / key / "output.log"
-        if part.is_symlink() or part.parent.is_symlink() or digest(part) != row["log"]:
-            raise ValueError("Changed check family log")
-        markers = []
-        with part.open("rb") as log:
-            for line in log:
-                combined.update(line)
-                if line.startswith(b"STAGE verified "):
-                    markers.append(line.rstrip())
-        if not row["status"] and markers != [f"STAGE verified {key} {ticket}".encode()]:
-            raise ValueError("Missing check family ticket")
+        report, assertions = family_log(part, job, row["status"], row["log"], combined=combined)
+        if result["status"] and not row["status"]:
+            if row.get("simulation") != simulation(part.parent, result["native"], report["recorded"]):
+                raise ValueError("Changed successful sibling histories")
+        elif "simulation" in row:
+            raise ValueError("Unexpected partial evidence")
+        if assertions != result["assertions"][key]:
+            raise ValueError("Changed check family assertions")
     if combined.hexdigest() != result["log"]:
         raise ValueError("Changed check family order or evidence")
 
 
-def run_families(cases, schedule):
+def archive_parts(data, row, jobs):
+    """Recover only admitted success evidence, never infer completion from files."""
+    key = row["key"]
+    result = next((r for r in data["results"] if r["key"] == key), None)
+    tickets = [job["ticket"] for job in jobs]
+    if result is None:
+        saved = data.get("familyProgress", {}).get(key, {})
+        if not saved.keys() <= set(tickets):
+            raise ValueError("Unexpected interrupted family ticket")
+        return saved
+    if (result.get("native") is not False or [r["ticket"] for r in result["tickets"]] != tickets
+            or set(result["assertions"]) != {j["key"] for j in jobs}
+            or any(type(r["status"]) is not int for r in result["tickets"])):
+        raise ValueError("Substituted or duplicate archived family ticket")
+    if result["status"] and not any(t["status"] for t in result["tickets"]):
+        return {}  # The logical assertion failed without a single failing ticket.
+    return {t["ticket"]: dict(log=t["log"], assertions=result["assertions"][job["key"]],
+                               simulation=(t["simulation"] if result["status"] else
+                                           result["simulation"]["families"][job["key"]]))
+            for job, t in zip(jobs, result["tickets"], strict=True) if t["status"] == 0}
+
+
+def restore_part(folder, archived, job, row, proof, parent):
+    """Copy only the verified part log and completed histories into this attempt."""
+    log = archived / "output.log"
+    try:
+        if archived.resolve(strict=True) != archived:
+            raise ValueError("Linked prior family folder")
+        evidence, assertions = family_log(log, job, 0, proof["log"])
+        records = archived / "records"
+        if assertions != proof["assertions"] or set(proof) != {"log", "assertions", "simulation"}:
+            raise ValueError("Changed prior family assertions")
+        histories = [file for directory, pattern in (("simulator", "*.rcm"), ("drill", "*.drill"))
+                     for file in (records / directory / "completed").glob(pattern)]
+        with tempfile.TemporaryDirectory(prefix=".retry-", dir=folder.parent) as temp:
+            part = Path(temp) / "part"
+            freeze(log, part / "output.log", proof["log"])
+            for file in histories:
+                if file.resolve(strict=True) != file:
+                    raise ValueError("Linked prior family history")
+                freeze(file, part / file.relative_to(archived), digest(file))
+            if proof["simulation"] != simulation(part, False, evidence["recorded"]):
+                raise ValueError("Changed prior family histories")
+            part.rename(folder)
+    except (FileNotFoundError, ValueError):
+        return None  # This ticket must run; its siblings may still qualify.
+    now = time.monotonic()
+    return dict(row, **evidence, native=False, status=0, simulation=proof["simulation"],
+                output=str(folder / "output.log"), ticket=job["ticket"], reused=parent,
+                started=now, ended=now, timing={})
+
+
+class UnfinishedFamily(ValueError):
+    pass
+
+
+@contextmanager
+def completion_stream(results):
+    try:
+        yield results
+    finally:
+        if close := getattr(results, "close", None):
+            close()
+
+
+def run_families(cases, schedule, *, restore=None, checkpoint=None):
     """Use one submission budget across suites, without a nested process pool."""
     if not any(isinstance(item, tuple) and len(item) == 8 for _, item in cases):
         yield from schedule(cases)
         return
-    pending, owners, seen = [], {}, set()
+    pending, owners, seen, restored = [], {}, set(), []
     serial = False
     for position, item in cases:
         if len(item) == 7:
@@ -964,12 +1157,26 @@ def run_families(cases, schedule):
         folder = base[2] / base[1]["key"]
         folder.mkdir(mode=0o700)
         (folder / "parts").mkdir(mode=0o700)
-        owners[position] = (base, jobs, {})
-        pending.extend((position, (*base, job)) for job in jobs)
+        done = restore(base, jobs) if restore else {}
+        owners[position] = (base, jobs, done)
+        if len(done) == len(jobs):
+            restored.append((position, base, jobs, done))
+        pending.extend((position, (*base, job)) for job in jobs if job["ticket"] not in done)
+    for position, base, jobs, done in restored:
+        yield position, joined_family(base, jobs, done)
     if not serial:
         pending = interleave(pending, lambda p: p[1][-1] if p[0] in owners else {"suite": None})
     failed = []
-    for index, completion in schedule([(i, item) for i, (_, item) in enumerate(pending)]):
+    with completion_stream(schedule([(i, item) for i, (_, item) in enumerate(pending)])) as completed:
+        yield from settle_families(completed, pending, owners, seen, failed, checkpoint)
+    if len(seen) != len(pending):
+        if failed:
+            raise UnfinishedFamily(f"Check family failure {failed}. {len(pending)-len(seen)} unfinished checks remain unsealed.")
+        raise UnfinishedFamily("Missing check family result")
+
+
+def settle_families(completed, pending, owners, seen, failed, checkpoint):
+    for index, completion in completed:
         if type(index) is not int:  # independent Python or shell provider
             yield index, completion
             continue
@@ -986,15 +1193,13 @@ def run_families(cases, schedule):
         if (ticket in done or result.get("ticket") != ticket or type(result.get("pass_lines")) is not int
                 or result["pass_lines"] < 0 or result["status"] and not isinstance(result.get("error"), str)):
             raise ValueError("Duplicate or substituted check ticket")
+        if checkpoint and not result["status"]:
+            checkpoint(base, item[-1], result)
         done[ticket] = result
         if result["status"]:
             failed.append(item[-1]["key"])
         if len(done) == len(jobs):
             yield position, joined_family(base, jobs, done)
-    if len(seen) != len(pending):
-        if failed:
-            raise ValueError(f"Check family failure {failed}. {len(pending)-len(seen)} unfinished checks remain unsealed.")
-        raise ValueError("Missing check family result")
 
 
 def stop_submissions(result, *, official=False):
@@ -1016,9 +1221,10 @@ def direct_cases(cases, width, *, official=False):
     stopped = False
     def take():
         return None if stopped else next(pending, None)
-    for index, result in submissions.completed(submit, take, width):
-        stopped = stop_submissions(result, official=official) or stopped
-        yield index, result
+    with completion_stream(submissions.completed(submit, take, width)) as completed:
+        for index, result in completed:
+            stopped = stop_submissions(result, official=official) or stopped
+            yield index, result
 
 
 def submission_order(rows, names, width, prior=None):
@@ -1040,7 +1246,8 @@ def submission_order(rows, names, width, prior=None):
     return sorted(order, key=live, reverse=True)
 
 
-def execute(items, rows, status, receipt, prior, start, order=None, *, native_cases, schedule=None, accepted=None):
+def execute(items, rows, status, receipt, prior, start, order=None, *, native_cases, schedule=None, accepted=None,
+            restore=None, checkpoint=None):
     """Persist completed cases in planned order even on an interrupted run."""
     if order is None:
         order = list(range(len(rows)))
@@ -1055,58 +1262,61 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
     # alongside other providers. Only this loop accepts and publishes cases.
     if schedule:
         ordered = zip((rows[i]["key"] for i in order), items, strict=True)
-        completed = schedule(ordered, status["jobs"])
+        completed = (schedule(ordered, status["jobs"], checkpoint=checkpoint) if checkpoint else
+                     schedule(ordered, status["jobs"]))
     else:
         official = status.get("purpose") == "official"
-        completed = run_families(list(enumerate(items)), lambda jobs: direct_cases(jobs, status["jobs"],
-                                                                                  official=official))
-    for position, completion in completed:
-        if type(position) is not int or not 0 <= position < len(order):
-            raise ValueError("Unexpected submission position")
-        i = order[position]
-        result = checked_completion(completion)
-        if result["native"] is not (rows[i]["key"] in native_cases):
-            raise ValueError("Substituted native activation for " + rows[i]["key"])
-        if (i in results or "openings" in result or "ticket" in result
-                or type(result.get("pass_lines")) is not int or result["pass_lines"] < 0
-                or result["status"] and not isinstance(result.get("error"), str)
-                or any(result.get(k) != v for k, v in rows[i].items())
-                or ("tickets" in result) != (result["key"] in status.get("families", {}))
-                or result["args"][0] == "suite" and not result["status"] and result["pass_lines"] < 1):
-            raise ValueError("Duplicate, unexpected or substituted case result")
-        folder = receipt.parent / result["key"]
-        if result.get("output") != str(folder / "output.log"):
-            raise ValueError("Missing or substituted case output")
-        verify_case_evidence(folder, result)
-        result = {key: value for key, value in result.items() if key != "output"}
-        if prior:
-            for field in ("status", "pass_lines", "recorded", "inputs", "outcome", "simulation"):
-                if field in prior[i] and result.get(field) != prior[i][field]:
-                    result.setdefault("error", f"{field} differs from reference")
-                    result["status"] = result["status"] or 1
-        if not pair:
-            independent_openings(result, receipt.parent)
-        if pair and result["key"] in pair:
-            available = {row["key"]: row for row in (*results.values(), result) if row["key"] in pair}
-            if len(available) == 2:
-                joined_openings(available, receipt.parent, pair)
-            elif result["key"] == pair[0] and not result["status"]:
-                opening_witness(result, receipt.parent, "verified")
-        results[i] = result
-        status["results"] = [results[k] for k in sorted(results) if settled(results[k])]
-        # --first always means the first failed selector, not the fastest one.
-        while prefix in results and settled(results[prefix]):
-            row = results[prefix]
-            if row["status"] and "firstFailure" not in status:
-                status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
-                log = receipt.parent / row["key"] / "output.log"
-                print(f"First failure {row['key']}: {row['error']}\n{log}", file=sys.stderr)
-            prefix += 1
-        atomic(receipt, status)
-        if accepted is not None:
-            accepted(status["results"], status.get("families", {}))
-        if settled(result):
-            print(result["key"], result["status"], result["pass_lines"], flush=True)
+        completed = run_families(list(enumerate(items)),
+                                 lambda jobs: direct_cases(jobs, status["jobs"], official=official),
+                                 restore=restore, checkpoint=checkpoint)
+    with completion_stream(completed) as results_stream:
+        for position, completion in results_stream:
+            if type(position) is not int or not 0 <= position < len(order):
+                raise ValueError("Unexpected submission position")
+            i = order[position]
+            result = checked_completion(completion)
+            if result["native"] is not (rows[i]["key"] in native_cases):
+                raise ValueError("Substituted native activation for " + rows[i]["key"])
+            if (i in results or "openings" in result or "ticket" in result
+                    or type(result.get("pass_lines")) is not int or result["pass_lines"] < 0
+                    or result["status"] and not isinstance(result.get("error"), str)
+                    or any(result.get(k) != v for k, v in rows[i].items())
+                    or ("tickets" in result) != (result["key"] in status.get("families", {}))
+                    or result["args"][0] == "suite" and not result["status"] and result["pass_lines"] < 1):
+                raise ValueError("Duplicate, unexpected or substituted case result")
+            folder = receipt.parent / result["key"]
+            if result.get("output") != str(folder / "output.log"):
+                raise ValueError("Missing or substituted case output")
+            verify_case_evidence(folder, result)
+            result = {key: value for key, value in result.items() if key != "output"}
+            if prior:
+                for field in ("status", "pass_lines", "recorded", "inputs", "outcome", "simulation", "assertions"):
+                    if (field in prior[i] or field == "assertions" and field in result) and result.get(field) != prior[i].get(field):
+                        result.setdefault("error", f"{field} differs from reference")
+                        result["status"] = result["status"] or 1
+            if not pair:
+                independent_openings(result, receipt.parent)
+            if pair and result["key"] in pair:
+                available = {row["key"]: row for row in (*results.values(), result) if row["key"] in pair}
+                if len(available) == 2:
+                    joined_openings(available, receipt.parent, pair)
+                elif result["key"] == pair[0] and not result["status"]:
+                    opening_witness(result, receipt.parent, "verified")
+            results[i] = result
+            status["results"] = [results[k] for k in sorted(results) if settled(results[k])]
+            # --first always means the first failed selector, not the fastest one.
+            while prefix in results and settled(results[prefix]):
+                row = results[prefix]
+                if row["status"] and "firstFailure" not in status:
+                    status.update(firstFailure=row["key"], firstFailureSeconds=time.monotonic()-start)
+                    log = receipt.parent / row["key"] / "output.log"
+                    print(f"First failure {row['key']}: {row['error']}\n{log}", file=sys.stderr)
+                prefix += 1
+            atomic(receipt, status)
+            if accepted is not None:
+                accepted(status["results"], status.get("families", {}))
+            if settled(result):
+                print(result["key"], result["status"], result["pass_lines"], flush=True)
     if prefix != len(rows) or workload(status["results"]) != status["workload"]:
         raise ValueError("Incomplete batch workload")
     return status["results"]
@@ -1117,7 +1327,7 @@ def batch(argv, *, schedule=None, registry=discovery.suites, accepted=None):
     purpose_options(parser)
     parser.add_argument("--out", required=True, type=Path, help="New private results directory")
     parser.add_argument("--plan", type=Path, help="JSON array of {key, args} scenario commands")
-    parser.add_argument("--retry", type=Path, help="Run failed commands from this receipt")
+    parser.add_argument("--retry", type=Path, help="Retry failed commands or unfinished local family cases")
     parser.add_argument("--first", action="store_true", help="Retry only the first failure")
     parser.add_argument("--compare", type=Path, help="Verify the same ordered cohort and outcomes")
     parser.add_argument("--allow-native", type=int, choices=(0, 1), default=0)
@@ -1134,13 +1344,19 @@ def batch(argv, *, schedule=None, registry=discovery.suites, accepted=None):
         if opts.plan:
             calls = [row["args"] for row in toolchain.read(opts.plan)]
         elif opts.retry:
-            calls = [row["args"] for row in runner.read(opts.retry)["results"] if row["status"]]
+            data = runner.read(opts.retry)
+            rows = retry_rows(data) if schedule is None else data["results"]
+            calls = [row["args"] for row in rows if row["status"]]
             if opts.first:
                 calls = calls[:1]
         else:
             calls = [["suite", key] for key in opts.keys]
         require_scope(opts.purpose, requested_suites(calls))
-    with isolation.output_producer("scenario-batch", opts.out) as owner, release_source(opts.purpose) as source:
+    with ExitStack() as stack:
+        owner = stack.enter_context(isolation.output_producer("scenario-batch", opts.out))
+        source = stack.enter_context(release_source(opts.purpose))
+        if opts.purpose == "local" and opts.retry and schedule is None and local_family_plan(data):
+            stack.enter_context(isolation.producer("scenario-family-retry", opts.retry.resolve().parent))
         opts.release_source = source
         owner["result"] = _batch(opts, schedule=schedule, registry=registry, accepted=accepted)
         return owner["result"]
@@ -1166,11 +1382,15 @@ def _batch(opts, *, schedule, registry, accepted):
 
 def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted=None):
     target = str(dll.relative_to(PROJECT))
+    purpose = getattr(opts, "purpose", "local")
     source = opts.retry or opts.compare
-    parent, prior = reference(source, target) if source else (None, None)
+    archived = old_build = None
+    if opts.retry and purpose == "local" and schedule is None and local_family_plan(data := runner.read(source)):
+        parent, prior, archived, old_build = local_family_reference(source, target, interrupted=not data["complete"])
+    else:
+        parent, prior = reference(source, target) if source else (None, None)
     plan = digest(opts.plan) if opts.plan else None
     rows = cohort(opts, names, prior)
-    purpose = getattr(opts, "purpose", "local")
     require_scope(purpose, requested_suites(row["args"] for row in rows))
     copies = {}
     commands = [freeze_inputs(row, frozen.parent.parent / "inputs", copies) for row in rows]
@@ -1187,6 +1407,10 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     receipt = out / "receipt.json"
     opts.opening_pair = opening_pair(rows)
     families = suite_jobs(rows, frozen, names, opts)
+    if opts.compare:
+        for row in prior:
+            if set(row.get("assertions", {})) != {job["key"] for job in families.get(row["key"], [])}:
+                raise ValueError("Changed executable cases for " + row["key"])
     units = sum(len(families.get(row["key"], (None,))) for row in rows)
     resources = {"native", *(j["resource"] for jobs in families.values() for j in jobs)}
     status = dict(schema=BATCH_SCHEMA, purpose=purpose, releaseSource=opts.release_source, families=families,
@@ -1201,6 +1425,9 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
         status["prior"] = dict(path=str(source.resolve()), sha256=parent, mode=mode)
     if HOST in runtime:
         status["host"] = pinned[HOST]
+    recovery = purpose == "local" and bool(families) and not opts.opening_pair
+    if recovery:
+        status.update(familyPlan=rows, familyProgress={})
     atomic(receipt, status)
     comparison = prior if opts.compare else None
     order = submission_order(rows, names, status["jobs"], comparison)
@@ -1210,32 +1437,84 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
         return (*base, families[key]) if key in families else base
     items = (item(i) for i in order)
     native_cases = frozenset(key for key, files in required.items() if HOST in files)
-    results = execute(items, rows, status, receipt, comparison, start, order, native_cases=native_cases,
-                      schedule=schedule, accepted=accepted)
-    if HOST in runtime:
-        managed.require_host(PROJECT)
-    if (inputs() != build["source"] or siblings(dll) != build["outputs"] or harness() != build["harness"]
-            or projections.check(PROJECT)[0] != build["catalogue"]
-            or source and parent != digest(source)
-            or opts.plan and plan != digest(opts.plan)
-            or digest(out / "build.json") != status["build"]
-            or hashes(runtime) != build["runtime"]
-            or any(projections.digest(file) != expected or projections.digest(copy) != expected
-                   for file, (copy, expected) in copies.items())
-            or any(digest(frozen.parent / (PROJECT / name).relative_to(dll.parent)) != expected
-                   for name, expected in build["outputs"].items())
-            or any(row["args"][0] == "regress" and case_inputs(row["args"]) != row["inputs"]
-                   or "simulation" in row and row["simulation"] != simulation(out / row["key"], row["native"], row["recorded"])
-                   or digest(out / row["key"] / "output.log") != row["log"] for row in results)):
-        raise ValueError("Source, input, log, profile or binary changed during batch. Results remain unsealed.")
+
+    def verify_scope():
+        if HOST in runtime:
+            managed.require_host(PROJECT)
+        if (inputs() != build["source"] or siblings(dll) != build["outputs"] or harness() != build["harness"]
+                or projections.check(PROJECT)[0] != build["catalogue"]
+                or source and parent != digest(source)
+                or opts.plan and plan != digest(opts.plan)
+                or digest(out / "build.json") != status["build"]
+                or hashes(runtime) != build["runtime"]
+                or any(projections.digest(file) != expected or projections.digest(copy) != expected
+                       for file, (copy, expected) in copies.items())
+                or any(digest(frozen.parent / (PROJECT / name).relative_to(dll.parent)) != expected
+                       for name, expected in build["outputs"].items())):
+            raise ValueError("Source, input, profile or binary changed during batch. Results remain unsealed.")
+
+    def checkpoint(base, job, result):
+        row = base[1]
+        path = out / row["key"] / "parts" / job["key"] / "output.log"
+        if (result["native"] is not False or result.get("output") != str(path)
+                or any(result.get(k) != v for k, v in row.items())):
+            raise ValueError("Changed local family result")
+        evidence, assertions = family_log(path, job, 0, result["log"])
+        histories = simulation(path.parent, False, evidence["recorded"])
+        if histories != result["simulation"] or any(result.get(k) != v for k, v in evidence.items()):
+            raise ValueError("Changed local family evidence")
+        status["familyProgress"].setdefault(row["key"], {})[job["ticket"]] = dict(
+            log=evidence["log"], assertions=assertions, simulation=histories)
+
+    def restore(base, jobs):
+        row = base[1]
+        key = row["key"]
+        if archived["families"].get(key) != jobs or any(
+                old_build["runtime"].get(str(file.relative_to(PROJECT))) != pinned[file] for file in required[key]):
+            return {}
+        prior_root = source.resolve().parent / key / "parts"
+        proofs = archive_parts(archived, row, jobs)
+        result = {}
+        for job in jobs:
+            ticket = job["ticket"]
+            if ticket not in proofs:
+                continue
+            folder = out / key / "parts" / job["key"]
+            reused = restore_part(folder, prior_root / job["key"], job, row, proofs[ticket], parent)
+            if reused is not None:
+                checkpoint(base, job, reused)
+                result[ticket] = reused
+        return result
+
+    compatible = recovery and old_build is not None and all(
+        old_build.get(key) == build[key] for key in ("source", "outputs", "harness", "catalogue"))
+    try:
+        results = execute(items, rows, status, receipt, comparison, start, order, native_cases=native_cases,
+                          schedule=schedule, accepted=accepted, restore=restore if compatible else None,
+                          checkpoint=checkpoint if recovery else None)
+    except (UnfinishedFamily, ChildProcessError, InterruptedError, RuntimeError, KeyboardInterrupt) as error:
+        if recovery and (schedule is None or status["familyProgress"]):
+            try:
+                verify_scope()
+                atomic(receipt, status)
+                (out / "retry.sha256").write_text(digest(receipt) + "\n")
+                print(f"Tools/scenario.sh batch --retry {shlex.quote(str(receipt))} --out NEW_FOLDER", file=sys.stderr)
+            except Exception as checkpoint_error:
+                error.add_note(f"No local retry checkpoint: {checkpoint_error}")
+        raise
+    verify_scope()
+    if any(row["args"][0] == "regress" and case_inputs(row["args"]) != row["inputs"]
+           or "simulation" in row and row["simulation"] != simulation(out / row["key"], row["native"], row["recorded"])
+           or digest(out / row["key"] / "output.log") != row["log"] for row in results):
+        raise ValueError("Case input, log or history changed during batch. Results remain unsealed.")
     for row in results:
         verify_families(out / row["key"], families.get(row["key"]), row)
+    status.pop("familyProgress", None)
     status.update(complete=True, seconds=time.monotonic()-start,
                   failures=sum(bool(r["status"]) for r in results))
     atomic(receipt, status)
     (out / "receipt.sha256").write_text(digest(receipt) + "\n")
-    # An admission failure can leave deliberate partial evidence. Offer a
-    # retry command only for a complete, sealed batch.
+    # A sealed failure authorizes retry without a partial verdict.
     if "firstFailure" in status:
         scope = " --purpose official" if purpose == "official" else ""
         print(f"Tools/scenario.sh batch{scope} --retry {shlex.quote(str(receipt))} --first --out NEW_FOLDER",

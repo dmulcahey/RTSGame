@@ -491,11 +491,14 @@ All artifacts are private. Exports require new files. Each regression gets a new
             int count = row.GetProperty("matches").GetInt32();
             string? key = row.GetProperty("suite").GetString();
             string? name = row.GetProperty("name").GetString();
-            if (row.GetProperty("format").GetInt32() != 1 || manifest.RootElement.GetProperty("format").GetInt32() != 1 ||
+            if (row.GetProperty("format").GetInt32() != 2 || manifest.RootElement.GetProperty("format").GetInt32() != 1 ||
                 count < 0 || string.IsNullOrEmpty(key) || string.IsNullOrEmpty(name) ||
                 !Checks.Suites.Any(item => item.Key == key) ||
                 row.GetProperty("reproduce").GetString() != "Tools/scenario.sh suite " + key)
                 throw new InvalidDataException("Unrecognized automatic suite or evidence format.");
+            string? family = row.GetProperty("family").GetString();
+            if (family is not null && (!Checks.Resolve(key).LocalFamilies || string.IsNullOrEmpty(family)))
+                throw new InvalidDataException("Unrecognized local scenario case.");
             if (Native(key) && !native)
                 throw new InvalidDataException($"Suite {key} uses a native helper. Supply --allow-native 1 explicitly to rerun it.");
             if (manifest.RootElement.GetProperty("evidence").GetString() != Evidence(folder, count, input, true))
@@ -519,13 +522,13 @@ All artifacts are private. Exports require new files. Each regression gets a new
             var previous = settings.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
             Guid build = row.GetProperty("build").GetGuid();
             void Report(string status, string? error) => Write(result, "rerun.json",
-                new { suite = key, name, histories = count, assertions = status, error, source = Hash(stamp),
+                new { suite = key, name, family, histories = count, assertions = status, error, source = Hash(stamp),
                     originalBuild = build, currentBuild = typeof(Checks).Module.ModuleVersionId });
             try
             {
                 foreach (var pair in settings) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
                 Console.WriteLine($"Verified {count} histories. Rerunning the {key} assertions for {name}.\n{result}");
-                try { Scenario.Rerun(key, name); }
+                try { Scenario.Rerun(key, name, family); }
                 catch (Exception error) { Report("failed", error.Message); throw; }
                 if (build != typeof(Checks).Module.ModuleVersionId)
                 {

@@ -1405,6 +1405,137 @@ while not (Path(root) / other).is_file():
             if fault != "swapped":
                 self.assertEqual(list(checks.runner.read(out / "results.json")), ["b.sh"])
 
+    def test_mixed_local_family_retry_keeps_verified_parts_without_sealing_the_parent(self):
+        scenario = checks.scenario
+        project = self.root / "project"
+        dll = project / "bin/Checks.dll"
+        dll.parent.mkdir(parents=True)
+        for suffix in (".dll", ".deps.json", ".runtimeconfig.json"):
+            path = dll.with_suffix(suffix)
+            path.write_text(path.name)
+        outputs = {str(path.relative_to(project)): scenario.digest(path) for path in dll.parent.iterdir()}
+        source = dict(profile=dict(TargetPath=str(dll)))
+        build = dict(source=source, outputs=outputs, builds=0)
+        layout, family, provider = "LAYOUT", "ACTION_QUERY", "sibling.sh"
+        suites = [dict(key=key, host=False, execution="managed", recording="Managed", capabilities=["interface"],
+                       localFamilies=key == family) for key in (layout, family)]
+        jobs = [dict(key=f"{family}.{letter}", suite=family, resource="native", ticket=letter * 64,
+                     openings=False) for letter in "ABC"]
+        names = {row["key"]: row for row in suites}
+        selected = [layout, family, provider]
+        plan = dict(profile="targeted", selected=selected, assembly=outputs["bin/Checks.dll"],
+                    build=checks.build_id(build), workspace="sealed", dependencies={"fixture": True},
+                    inventory={key: dict(provider="shell" if key == provider else "managed") for key in selected})
+        invoked = []
+        fault = None
+
+        def launch(dll, args, native, *rest, stdout, env, fragment, **kwargs):
+            self.assertFalse(native)
+            key = fragment["key"] if fragment else args[1]
+            invoked.append(key)
+            stdout.write(f"PASS actual {key} fixture\n".encode())
+            if fault == "failed" and key == jobs[1]["key"]:
+                stdout.write(b"FAILED actual branch\n")
+                return 3
+            if fragment:
+                records = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
+                records.mkdir(parents=True)
+                (records / "history.rcm").write_bytes(key.encode())
+                stdout.write((f"RECORDED {key} 1 verified, 0 staged\nFAMILY {key} passed elapsed_us=12\n"
+                              f"STAGE verified {key} {fragment['ticket']}\n").encode())
+            return 0
+
+        def command(argv, **kwargs):
+            if argv[-1] == "--admit-schema":
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(entries=1, suites=suites)).encode())
+            kwargs["stdout"].write(b"PASS independent shell\n")
+            return subprocess.CompletedProcess(argv, 0)
+
+        def workers(run, take, width):
+            self.assertEqual(width, 3)
+            queued = [job for _ in range(width) if (job := take()) is not None]
+            if run is scenario.submit:
+                for index, item in enumerate(queued):
+                    yield index, run(item)
+                return
+            self.assertIs(run, checks.submit_job)
+            ordinary, first, independent = queued
+            self.assertEqual((ordinary[1]["key"], first[-1]["key"], independent.name),
+                             (layout, jobs[0]["key"], provider))
+            yield 2, run(independent)
+            if fault != "lost-ordinary":
+                yield 0, run(ordinary)
+            if fault == "before-family":
+                raise RuntimeError("lost before any family result")
+            result = run(first)
+            yield 1, result
+            if fault == "duplicate":
+                yield 1, result
+                return
+            next_case = take()
+            if fault.startswith("lost"):
+                raise RuntimeError("lost mixed family worker")
+            last_case = take()
+            yield 3, run(next_case)
+            self.assertIsNone(take())
+            yield 4, run(last_case)
+
+        with patch("builtins.print"), patch.object(checks, "PROJECT", project), patch.object(scenario, "PROJECT", project), \
+                patch.object(scenario, "prepare", side_effect=lambda *_a, **_k: nullcontext((dll, dict(build)))), \
+                patch.object(scenario, "inputs", return_value=source), patch.object(scenario, "harness", return_value={}), \
+                patch.object(scenario.projections, "check", return_value=("rules",)), \
+                patch.object(scenario, "discover_jobs", return_value=jobs), \
+                patch.object(checks.affected, "workspace_id", return_value="sealed"), \
+                patch.object(checks.isolation, "require_counter_access"), \
+                patch.object(checks.isolation, "output_producer", return_value=nullcontext({})), \
+                patch.object(checks.isolation, "producer", return_value=nullcontext({})), \
+                patch.object(checks.isolation, "slot", return_value=nullcontext({})), \
+                patch.object(checks, "admission", return_value=nullcontext()), \
+                patch.object(checks.runner, "command", side_effect=command), patch.object(scenario, "invoke", launch), \
+                patch.object(checks.submissions, "width", return_value=3), patch.object(checks.submissions, "completed", workers):
+            for initial, expected in (("failed", ["B"]), ("lost", ["B", "C"]), ("lost-stale", ["A", "B", "C"]),
+                                      ("lost-ordinary", ["B", "C"]), ("duplicate", None), ("before-family", None)):
+                with self.subTest(initial=initial):
+                    fault = initial
+                    out = self.root / initial
+                    opts = checks.options(["targeted", "--jobs", "3", "--out", str(out)])
+                    if initial == "failed":
+                        self.assertEqual(checks.dispatch(opts, plan), 1)
+                    else:
+                        with self.assertRaises(ValueError if initial == "duplicate" else RuntimeError):
+                            checks.dispatch(opts, plan)
+                    receipt = out / "suites/receipt.json"
+                    if initial != "failed":
+                        self.assertFalse(checks.runner.read(out / "summary.json")["complete"])
+                        self.assertEqual(list(checks.runner.read(out / "results.json")),
+                                         [provider] if initial == "lost-ordinary" else [layout, provider])
+                        with self.assertRaisesRegex(ValueError, "Incomplete"):
+                            checks.affected.prior_run(out)
+                        self.assertFalse((receipt.parent / "receipt.sha256").exists())
+                        self.assertEqual((receipt.parent / "retry.sha256").is_file(), expected is not None)
+                    if initial == "lost-stale":
+                        (receipt.parent / family / "parts" / jobs[0]["key"] /
+                         "records/simulator/completed/history.rcm").write_bytes(b"different history")
+                    fault = "retry"
+                    invoked.clear()
+                    retry = self.root / (initial + "-retry")
+                    args = ["--out", str(retry), "--retry", str(receipt), "--no-build", "--jobs", "3"]
+                    if initial == "lost-ordinary":
+                        args.append("--first")
+                    if expected is None:
+                        with self.assertRaisesRegex(ValueError, "Incomplete"):
+                            scenario.batch(args, registry=lambda _: (names, {}))
+                        self.assertEqual(invoked, [])
+                        continue
+                    self.assertEqual(scenario.batch(args, registry=lambda _: (names, {})), 0)
+                    self.assertEqual(invoked, [family + "." + let for let in expected])
+                    _, rows = scenario.reference(retry / "receipt.json", "bin/Checks.dll")
+                    self.assertEqual([row["key"] for row in rows], [family])
+                    self.assertEqual(["reused" in row for row in rows[0]["tickets"]],
+                                     [letter not in expected for letter in "ABC"])
+                    if initial != "failed":
+                        self.assertFalse(checks.runner.read(out / "summary.json")["complete"])
+
     def test_mixed_dispatch_uses_owned_worker_completions(self):
         # Replay the single LAYOUT line from its real managed witness. The
         # fixture substitutes the launcher and transports, not the dispatch,

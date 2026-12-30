@@ -498,6 +498,49 @@ class Batches(unittest.TestCase):
             with self.assertRaises(InterruptedError):
                 scenario.main(["suite", "SITING"])
 
+    def test_only_compiled_managed_families_run_as_local_tickets(self):
+        names = {"M": dict(entry("M"), recording="Managed", localFamilies=True), "N": entry("N", True)}
+        opts = Namespace(purpose="local", wait=12, opening_pair=None)
+        rows = [{"args": ["suite", key], "key": key} for key in names]
+        job = dict(key="M.gather", suite="M", resource="native", ticket="C"*64, openings=False)
+        with patch.object(scenario.isolation, "slot", return_value=nullcontext()), \
+             patch.object(scenario, "discover_jobs", return_value=[job]) as discover:
+            plans = scenario.suite_jobs(rows, "sealed", names, opts)
+            self.assertEqual(set(plans), {"M"})
+            self.assertEqual(discover.call_args.args, ("sealed", ["--suite-jobs", "M"]))
+            exact, = plans["M"]
+            self.assertEqual(exact["command"], ["--suite-jobs", "M"])
+            official = Namespace(purpose="official", wait=12, opening_pair=None)
+            self.assertEqual(scenario.suite_jobs(rows, "sealed", names, official), {})
+            scale = dict(key="SCALE", args=["suite","SCALE"])
+            discover.return_value = [dict(job, suite="SCALE", key="SCALE.OpeningDeliveries",
+                                          resource="managed", openings=True)]
+            scopes = scenario.suite_jobs([*rows, scale], "sealed", dict(names, SCALE=entry("SCALE")), official)
+            self.assertEqual(set(scopes), {"SCALE"})
+            self.assertEqual(discover.call_args.args, ("sealed", ["--purpose", "official", "--suite-jobs", "SCALE"]))
+            for change in (dict(resource="managed"), dict(openings=True)):
+                discover.return_value = [dict(job, **change)]
+                with self.assertRaises(ValueError):
+                    scenario.suite_jobs(rows, "sealed", names, opts)
+            for key in ("N", "SCALE"):
+                bad = {key: dict(names["N"] if key == "N" else names["M"], key=key, localFamilies=True)}
+                with self.assertRaises(ValueError):
+                    scenario.suite_jobs(rows, "sealed", bad, opts)
+        with patch.object(scenario.isolation, "slot", return_value=nullcontext({"pressure":{"degraded":False}})), \
+             patch.object(scenario.runner, "command", return_value=Namespace(returncode=0)) as execute:
+            self.assertEqual(scenario.invoke("sealed", ["suite", "M"], False, fragment=exact), 0)
+            self.assertEqual(scenario.isolation.slot.call_args.args[0], "native")
+            self.assertEqual(execute.call_args.args[0], ["dotnet", "sealed", "--suite-jobs", "M", "C"*64])
+            for change in (dict(command=["--stage-defaults"]), dict(command=["--suite-jobs","M","--paired"]),
+                           dict(command=["--purpose","official"]), dict(ticket="invalid"), dict(suite="N"),
+                           dict(resource="managed"), dict(openings=True)):
+                with self.assertRaises(ValueError):
+                    scenario.invoke("sealed", ["suite", "M"], False, fragment=dict(exact, **change))
+            for args in (["suite","M","extra"], ["suite","SCALE"], ["regress","dummy"]):
+                with self.assertRaises(ValueError):
+                    scenario.invoke("sealed", args, False, fragment=exact)
+            execute.assert_called_once()
+
     def test_silent_family_and_omitted_ticket(self):
         # One Siege branch has no PASS line of its own. The batch runner must
         # reconcile both tickets and preserve serial history order. No SDK,
@@ -518,6 +561,10 @@ class Batches(unittest.TestCase):
             records.mkdir(parents=True)
             (records / "round.rcm").write_bytes(name.encode())
             stdout.write(f"RECORDED {name} 1 verified, 0 staged\n".encode())
+            if mode != "no case":
+                stdout.write(f"FAMILY {name} passed elapsed_us=12\n".encode())
+            if mode == "twice":
+                stdout.write(f"FAMILY {name} passed elapsed_us=13\n".encode())
             if mode != "marker" or fragment != jobs[0]:
                 stdout.write(f"STAGE verified {name} {fragment['ticket']}\n".encode())
             if mode in ("actual failure", "forged status") and fragment == jobs[1]:
@@ -544,13 +591,13 @@ class Batches(unittest.TestCase):
                     yield i, result._replace(row=dict(result.row, ticket=jobs[1-i]["ticket"]))
                 first = result
         with patch.object(scenario, "invoke", side_effect=run):
-            for mode in ("lost", "swapped", "relabeled", "invented", "duplicate", "marker", "complete",
+            for mode in ("lost", "swapped", "relabeled", "invented", "duplicate", "marker", "no case", "twice", "complete",
                          "actual failure", "forged status", "forged native"):
                 out = self.root / mode
                 out.mkdir()
                 item = (None, row, out, opts, names, {}, row["args"], jobs)
                 completed = scenario.run_families([(11, item)], schedule)
-                if mode in ("lost", "swapped", "relabeled", "invented", "duplicate", "forged status", "forged native"):
+                if mode in ("lost", "swapped", "relabeled", "invented", "duplicate", "forged status", "forged native", "no case", "twice"):
                     with self.assertRaisesRegex(ValueError, "Missing|substituted|assertion evidence|Unexpected|worker exit"):
                         list(completed)
                     continue
@@ -558,6 +605,16 @@ class Batches(unittest.TestCase):
                 result = outcome.row
                 self.assertEqual(index, 11)
                 self.assertEqual(result["status"], {"marker": 1, "actual failure": 3}.get(mode, 0))
+                if mode == "actual failure":
+                    folder = out / "all"
+                    scenario.verify_settled_case(folder, jobs, result)
+                    history = folder / "parts" / jobs[0]["key"] / "records/simulator/completed/round.rcm"
+                    original = history.read_bytes()
+                    history.write_bytes(b"wrong sibling")
+                    with self.assertRaisesRegex(ValueError, "successful sibling histories"):
+                        scenario.verify_settled_case(folder, jobs, result)
+                    history.write_bytes(original)
+                    scenario.verify_settled_case(folder, jobs, result)
                 if mode == "complete":
                     self.assertEqual(result["pass_lines"], 1)
                     self.assertEqual(result["simulation"]["count"], 2)
@@ -565,6 +622,29 @@ class Batches(unittest.TestCase):
                     for change in (jobs[1:], jobs[::-1]):
                         with self.assertRaisesRegex(ValueError, "Missing|Substituted"):
                             scenario.verify_families(out / "all", change, result)
+                    folder = out / "all"
+                    scenario.verify_settled_case(folder, jobs, result)
+                    # One Freight and one Service history can trade places with
+                    # no change in status, pass counts, or the combined hash.
+                    a, b = [folder / "parts" / j["key"] / "records/simulator/completed/round.rcm" for j in jobs]
+                    first, second = a.read_bytes(), b.read_bytes()
+                    a.write_bytes(second)
+                    b.write_bytes(first)
+                    swapped = scenario.simulation(folder, False, result["recorded"])
+                    self.assertEqual(swapped["sha256"], result["simulation"]["sha256"])
+                    self.assertNotEqual(swapped["families"], result["simulation"]["families"])
+                    with self.assertRaisesRegex(ValueError, "Changed simulated histories"):
+                        scenario.verify_settled_case(folder, jobs, result)
+                    a.write_bytes(first)
+                    b.write_bytes(second)
+                    scenario.verify_settled_case(folder, jobs, result)
+                    altered = dict(result["assertions"])
+                    altered[jobs[1]["key"]] = scenario.fingerprint(["PASS changed"])
+                    with self.assertRaisesRegex(ValueError, "Changed check family assertions"):
+                        scenario.verify_settled_case(folder, jobs, dict(result, assertions=altered))
+                    altered["other"] = altered.pop(jobs[0]["key"])
+                    with self.assertRaisesRegex(ValueError, "substituted check family assertions"):
+                        scenario.verify_settled_case(folder, jobs, dict(result, assertions=altered))
 
     def test_family_failure_drains_and_monitor_loss_stops(self):
         # Exercise the actual pull callback. The second job is already running
@@ -583,6 +663,118 @@ class Batches(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "worker stopped"):
                         list(running)
 
+    def test_local_family_retry_restores_verified_siblings_and_reconciles_loss(self):
+        project = self.root / "Crossing"
+        dll = project / "Tests/bin/Checks.dll"
+        dll.parent.mkdir(parents=True)
+        dll.write_bytes(b"same assembly")
+        target = str(dll.relative_to(project))
+        source = dict(profile=dict(TargetPath=str(dll)))
+        names = {"M": dict(entry("M"), localFamilies=True, recording="Managed")}
+        jobs = [dict(key=f"M.{letter}", suite="M", resource="native", ticket=letter * 64,
+                     command=["--suite-jobs", "M"], openings=False) for letter in "ABC"]
+        cleaned, invoked = [], []
+        mode = ""
+
+        def run(dll, args, native, *rest, env, stdout, fragment, purpose, **kwargs):
+            self.assertEqual((purpose, native), ("local", False))
+            key = fragment["key"]
+            invoked.append(key)
+            if mode in ("failed", "failed-stale", "failed-log", "failed-build") and key == "M.B":
+                stdout.write(b"PASS earlier assertion\nFAIL retained known failure\n")
+                return 3
+            folder = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
+            folder.mkdir(parents=True)
+            (folder / "history.rcm").write_bytes(key.encode())
+            stdout.write((f"PASS {key} outcome\nRECORDED {key} 1 verified, 0 staged\n"
+                          f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {fragment['ticket']}\n").encode())
+            return 0
+
+        def workers(fn, take, width):
+            jobs = [task for _ in range(width) if (task := take()) is not None]
+            try:
+                for i, task in enumerate(jobs):
+                    if i == 1 and mode == "lost":
+                        raise RuntimeError("Submission 1 exited without a result")
+                    result = fn(task)
+                    yield i, result
+                    if mode == "duplicate":
+                        yield i, result
+            finally:
+                cleaned.append(mode)
+
+        def batch(name, retry=None, *, changed=False):
+            nonlocal mode
+            mode = name
+            invoked.clear()
+            out = self.root / name
+            outputs = {target: scenario.digest(dll)}
+            args = ["--out", str(out), "--no-build", "--jobs", "3", "--timeout", "1", "--wait", "0",
+                    *(["--retry", str(retry)] if retry else ["M"])]
+            harness = {"verifier": "changed" if changed else "baseline"}
+            build = dict(source=source, outputs=outputs, builds=0)
+            with patch.object(scenario, "PROJECT", project), patch.object(scenario, "invoke", run), \
+                    patch.object(scenario, "suite_jobs", return_value={"M": jobs}), \
+                    patch.object(scenario, "prepare", return_value=nullcontext((dll, build))), \
+                    patch.object(scenario, "inputs", return_value=source), \
+                    patch.object(scenario, "siblings", return_value=outputs), \
+                    patch.object(scenario, "harness", return_value=harness), \
+                    patch.object(scenario.projections, "check", return_value=("rules",)), \
+                    patch.object(scenario.isolation, "output_producer", return_value=nullcontext({})), \
+                    patch.object(scenario.isolation, "producer", return_value=nullcontext({})) as pin_prior, \
+                    patch.object(scenario.isolation, "require_counter_access"), \
+                    patch.object(scenario.submissions, "width", return_value=3), \
+                    patch.object(scenario.submissions, "completed", workers), patch("builtins.print"):
+                status = scenario.batch(args, registry=lambda _: (names, None))
+                if retry:
+                    pin_prior.assert_called_once_with("scenario-family-retry", retry.parent)
+            return status, out / "receipt.json"
+
+        _, control = batch("fresh")
+        baseline = scenario.reference(control, target)[1][0]
+        for initial, retry, expected in (("failed", "resume-failed", ["M.B"]),
+                                         ("failed-stale", "resume-stale", ["M.A", "M.B"]),
+                                         ("failed-log", "resume-log", ["M.B", "M.C"]),
+                                         ("failed-build", "resume-build", ["M.A", "M.B", "M.C"]),
+                                         ("lost", "resume-lost", ["M.B", "M.C"])):
+            with self.subTest(initial=initial):
+                receipt = self.root / initial / "receipt.json"
+                if initial == "lost":
+                    with self.assertRaisesRegex(RuntimeError, "exited without"):
+                        batch(initial)
+                    self.assertEqual(cleaned[-1], "lost")
+                    self.assertEqual(runner.read(receipt)["results"], [])
+                    self.assertTrue((receipt.parent / "retry.sha256").is_file())
+                    self.assertFalse((receipt.parent / "receipt.sha256").exists())
+                    with self.assertRaisesRegex(ValueError, "Incomplete"):
+                        scenario.reference(receipt, target)
+                else:
+                    self.assertEqual(batch(initial)[0], 1)
+                    self.assertEqual(scenario.reference(receipt, target)[1][0]["status"], 3)
+                if initial == "failed-stale":
+                    (receipt.parent / "M/parts/M.A/records/simulator/completed/history.rcm").write_bytes(b"changed")
+                if initial == "failed-log":
+                    (receipt.parent / "M/parts/M.C/output.log").write_bytes(b"changed")
+                status, result = batch(retry, receipt, changed=initial == "failed-build")
+                self.assertEqual(status, 0)
+                self.assertEqual(invoked, expected)
+                row = scenario.reference(result, target)[1][0]
+                self.assertEqual((row["assertions"], row["simulation"]), (baseline["assertions"], baseline["simulation"]))
+                self.assertEqual(["reused" in t for t in row["tickets"]], [job["key"] not in expected for job in jobs])
+                self.assertTrue(all(t.get("reused", scenario.digest(receipt)) == scenario.digest(receipt)
+                                    for t in row["tickets"]))
+
+        with self.assertRaisesRegex(ValueError, "Unexpected check family completion"):
+            batch("duplicate")
+        duplicate = self.root / "duplicate" / "receipt.json"
+        self.assertFalse((duplicate.parent / "retry.sha256").exists())
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            batch("resume-duplicate", duplicate)
+        lost = self.root / "lost" / "receipt.json"
+        lost.write_bytes(lost.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "Incomplete"):
+            batch("resume-changed-receipt", lost)
+
     def test_only_the_paired_scale_process_uses_the_shared_entry(self):
         # Exercise the launcher's ticket and opening-owner choices without
         # admitting a compiler or starting Checks. A retry may lose its owner.
@@ -591,6 +783,7 @@ class Batches(unittest.TestCase):
         def managed(command, *, stdout, **kwargs):
             stdout.write(b"PASS dispatch\n")
             if "--suite-jobs" in command:
+                stdout.write(f"FAMILY {part['key']} passed elapsed_us=21\n".encode())
                 stdout.write(f"STAGE verified {part['key']} {part['ticket']}\n".encode())
             return Namespace(returncode=0)
         pair = ("owner", "all")

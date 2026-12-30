@@ -281,6 +281,48 @@ namespace Crossing
             finally { Console.SetError(stderr); }
         }
 
+        // Retention failure after the assertions must rerun this one real
+        // action (including its recording), without restarting its siblings.
+        private static void RegressOneCase(string root)
+        {
+            const string key = "ACTION_QUERY", id = "ServiceFieldAction";
+            string blocked = DirectoryFor(Path.Combine(root, "blocked"));
+            Save(Path.Combine(blocked, "simulator"), Array.Empty<byte>());
+            Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", blocked);
+            string bundle;
+            var stderr = Console.Error;
+            using var errors = new StringWriter();
+            try
+            {
+                Console.SetError(errors);
+                foreach (string invalid in new[] { "Unknown", "ACTION_QUERY." + id })
+                {
+                    try { Checks.RepeatCase(key, invalid); throw new Exception("Accepted an absent case."); }
+                    catch (InvalidDataException) { }
+                }
+                try { Checks.RepeatCase("RULE_PREREQUISITES", id); throw new Exception("Accepted another owner."); }
+                catch (InvalidDataException) { }
+                try { Checks.RepeatCase(key, id); throw new Exception("Expected a blocked recorder."); }
+                catch (IOException error) when (error.Data["ScenarioFolder"] is string folder) { bundle = folder; }
+            }
+            finally { Console.SetError(stderr); }
+            string original = Path.Combine(bundle, "case.json");
+            byte[] source = Read(original);
+            using var receipt = JsonDocument.Parse(source);
+            var data = receipt.RootElement;
+            Require(data.GetProperty("suite").GetString() == key && data.GetProperty("family").GetString() == id &&
+                data.GetProperty("matches").GetInt32() == 1, "Wrong failure case or recording group.");
+            string destination = DirectoryFor(Path.Combine(root, "result"));
+            Require(ScenarioCommand.Run(new[] { "regress", bundle, "--output", destination }) == 0,
+                "The individual case failed on a writable destination.");
+            var folderName = Directory.GetDirectories(Path.Combine(destination, "regressions")).Single();
+            using var result = JsonDocument.Parse(Read(Path.Combine(folderName, "rerun.json")));
+            Require(result.RootElement.GetProperty("family").GetString() == id &&
+                result.RootElement.GetProperty("assertions").GetString() == "passed" &&
+                Directory.GetFiles(Path.Combine(folderName, "simulator", "completed")).Length == 1 &&
+                Read(original).SequenceEqual(source) && Home == blocked, "Reran siblings or changed the original case.");
+        }
+
         internal static void Run()
         {
             // This probe itself must participate in the focused suite. The
@@ -350,6 +392,7 @@ namespace Crossing
                 for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], controls[i]);
                 Histories(temp.FullName);
                 Regress(temp.FullName);
+                RegressOneCase(DirectoryFor(Path.Combine(temp.FullName, "one")));
             }
             catch { Console.Error.WriteLine("Preserved harness checks in " + temp.FullName); throw; }
             finally { for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], prior[i]); }

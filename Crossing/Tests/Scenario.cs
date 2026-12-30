@@ -11,7 +11,7 @@ namespace Crossing
 {
     // One scope per case, including all seats and paired counterfactuals.
     // Only the checks assemblies compile fixture and failure operations.
-    internal sealed class Scenario
+    internal sealed partial class Scenario
     {
         private sealed class Trace
         {
@@ -19,6 +19,7 @@ namespace Crossing
             internal readonly MatchRecording Capture;
             internal readonly string Origin;
             internal RecordedMatch? Sealed;
+            internal RecordedMatch? VerifiedSetup;
             internal Exception? Error;
             internal Trace(Duel game, MatchRecording capture, string origin)
             { Game = game; Capture = capture; Origin = origin; }
@@ -34,6 +35,7 @@ namespace Crossing
         private static readonly AsyncLocal<Scenario?> current = new();
         private readonly string name, reproduce;
         private readonly string? suite;
+        private string? family;
         private static readonly AsyncLocal<Action<string, string>?> completed = new();
         private NativeCapture? native;
         private bool manualSources;
@@ -92,10 +94,17 @@ namespace Crossing
             else Run(recordedName ?? test.Method.Name, test, DefaultReproduction);
         }
 
+        internal static bool RunCase(string owner, string id, Action test)
+        {
+            if (current.Value?.suite != owner) return false;
+            Run(id, test, DefaultReproduction, ownedCase: id);
+            return true;
+        }
+
         internal static void Run(Action test) => Run(test.Method.Name, test, DefaultReproduction);
 
         internal static void Run(string title, Action test, string replay, string? destination = null, bool silent = false,
-            Action<int,int>? verification = null)
+            Action<int,int>? verification = null, string? ownedCase = null)
         {
             var outer = current.Value;
             // Only the actual registered delegate can establish a rerun target.
@@ -106,6 +115,7 @@ namespace Crossing
             {
                 // These probes take ownership of the recorder immediately
                 // after shared deployment. Observe the original streams.
+                family = key == null ? ownedCase ?? outer?.family : null,
                 reportVerification = verification,
                 manualSources = test == DuelChecks.ScenarioScriptChecks || test == DuelChecks.ReplayWatchChecks ||
                     test == DuelChecks.MatchLibraryChecks
@@ -140,14 +150,15 @@ namespace Crossing
             }
         }
 
-        internal static void Rerun(string key, string title)
+        internal static void Rerun(string key, string title, string? family)
         {
             var prior = completed.Value;
             bool reached = false;
             completed.Value = (suite, name) => reached |= key == suite && title == name;
             try
             {
-                Checks.Suite(key, recordedControls: true);
+                if (family == null) Checks.Suite(key, recordedControls: true);
+                else Checks.RepeatCase(key, family);
                 if (!reached) throw new InvalidDataException("The suite no longer exercises the failed case.");
             }
             finally { completed.Value = prior; }
@@ -222,11 +233,11 @@ namespace Crossing
             }
         }
 
-        private static Duel Track(Duel game, string origin)
+        private static Duel Track(Duel game, string origin, int? snapshotEvery = null, int? fingerprintEvery = null)
         {
             if (current.Value is Scenario active && !active.manualSources)
             {
-                var capture = game.Record(HostRecordings.SnapshotEvery, HostRecordings.FingerprintEvery);
+                var capture = game.Record(snapshotEvery ?? HostRecordings.SnapshotEvery, fingerprintEvery ?? HostRecordings.FingerprintEvery);
                 active.matches.Add(new Trace(game, capture, origin));
             }
             return game;
@@ -399,7 +410,7 @@ namespace Crossing
                 {
                     if (trace.Error != null) throw trace.Error;
                     var history = trace.Sealed ?? trace.Capture.Capture();
-                    VerifyTrace(history);
+                    if (!ReferenceEquals(history, trace.VerifiedSetup)) VerifyTrace(history);
                     if (history.Staged) staged++;
                     if (native == null) HostRecordings.Store(directory, history, false);
                     else native.StoreManaged(directory, history);
@@ -428,8 +439,8 @@ namespace Crossing
                 int count = ordered.Length + hosts.Length;
                 string replay = suite == null ? reproduce : "Tools/scenario.sh regress " + Quote(folder);
                 if (suite == null) Write(folder, "case.json", new { name, reproduce, matches = count });
-                else Write(folder, "case.json", new { name, reproduce, suite, matches = count, hosts = hosts.Length,
-                    format = 1, build = typeof(Checks).Module.ModuleVersionId, controls = ScenarioCommand.Controls(),
+                else Write(folder, "case.json", new { name, reproduce, suite, family, matches = count, hosts = hosts.Length,
+                    format = 2, build = typeof(Checks).Module.ModuleVersionId, controls = ScenarioCommand.Controls(),
                     expected = error.Data["Expected"] as string, actual = error.Data["Actual"] ?? error.Message, message = error.Message, replay });
                 if (count == 0) Write(folder, "failure.json", new { name, failingTick = (int?)null,
                     expected = error.Data["Expected"] as string, actual = error.Data["Actual"] ?? error.Message, message = error.Message, reason = error.GetType().Name, reproduce = replay });

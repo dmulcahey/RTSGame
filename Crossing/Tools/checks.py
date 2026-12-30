@@ -985,7 +985,7 @@ def execute_plan(opts, plan, out, order, keys, results):
              "--wait", str(opts.wait)], None)))
     folder = out / "suites"
 
-    def schedule(items, limit):
+    def schedule(items, limit, *, checkpoint=None):
         nonlocal diagnostic_proof
         # The batch has verified and frozen its runtime before any project
         # writer starts. Return original submission positions to its verifier.
@@ -995,7 +995,8 @@ def execute_plan(opts, plan, out, order, keys, results):
             group = [(i, item) for i, (key, item) in cases if (key in ADMISSION) == early]
             official = opts.purpose == "official"
             for index, row in scenario.run_families(group, lambda ready: mixed(opts.jobs, jobs, ready, limit,
-                                                                              official=official)):
+                                                                              official=official),
+                                                     checkpoint=checkpoint):
                 if isinstance(index, Check):
                     record([index.name], row, provider_log=index.log)
                 else:
