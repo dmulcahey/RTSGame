@@ -6,7 +6,7 @@ Stay on Revision 1. Film work is stopped.
 
 Before resuming coordinated work, read **Current authority** in the private Ridge Foundry waves index at `design/review/ridge-foundry/waves/README.md`. In an isolated copy, use the integrator’s verified instructions for that assignment. Verify the authorized scope, source revision, plan and checkpoint against the handoff. If a required input is missing or conflicts, hold the affected action and resolve it with the integrator. Archived boards, interviews and past approvals grant no fresh permission, even under a “Current” or “Active” heading.
 
-Keep private records, originals and QA evidence out of Git and publications. Leave user files and sessions untouched.
+Keep real player history, protected originals, rights records, credentials and private QA evidence out of Git and publications. Leave user files and sessions untouched.
 
 Use hands-off, offscreen verification. Never control the desktop, cursor or clipboard. Foreground testing, installation, rollback, remote pushes, publication and official release each require explicit authority for that action and target. Use [scheduled launchers](Crossing/Tools/Scheduling.md#player-memory-safety) and stop the game at 16,000,000,000 bytes in either resident memory or Darwin footprint, on pressure or on lost monitoring. Isolate benchmarks with `benchmark/run-comparison.sh`.
 
@@ -19,6 +19,12 @@ The game is unreleased. Replace each superseded system and remove its predecesso
 Before retiring any reader or dependency, prove protected recordings with a sealed version-matched reader, original settings and authorized views. Check known events, seek, final cursor and wrong-version refusal. Preserve or prove recreation of private playback outside the game. A gap blocks retirement.
 
 Preserve distinct current features, safety checks and independent assertions. Recreate affected fixtures through production. Reject obsolete inputs clearly without rewriting user files. Verify the replacement works and retired paths are unreachable. Search code, tools, skills and active plans for retired names, then resolve changed links and symbols against current source. Keep history in Git and private evidence.
+
+## Test inputs
+
+Commit every simulator recording used by a test or required control, including each `.rcm`, its required companions, versioned recipe and independent expectations. Verify origin, decoded content and all companions automatically before staging. Review the exact staged files with the change. No separate approval per recording. Use a verified synthetic reproduction for a private incident and preserve the protected original separately. Missing equivalence blocks the affected claim.
+
+Ordinary tests must run from a clean checkout with declared toolchain prerequisites. No prior receipts, private workspace, installed game or undeclared downloads. Require current machine-checked results for every selected case and assertion. Report missing prerequisites as blocked. Follow the [scenario workflow](Crossing/Tests/SCENARIOS.md#track-test-inputs).
 
 ## Project output retention
 
@@ -60,8 +66,8 @@ Define tunable game values once with a key, units, default, validated range, sco
 - When a pattern is prohibited, causes a defect or keeps recurring, add a verifier, regression test or lint at the earliest stage that can catch the class of error. Prove it rejects the bad case and accepts a valid control. Keep the risk, owner, dependencies, cost and reasons to revise a new check with its tests.
 - Use focused checks for private exploration and exercise the packaged path early for integrated changes. Before expensive runs, cheaply check equivalent inputs, declared differences, activation, workload, measurements and correctness for the intended claim. Continue independent work and bounded exploration. Before drawing conclusions, recheck the evidence and uncertainty. Record original failures, retain what diagnosis and regression require and distinguish expected negative controls.
 - Run independent cases in parallel within and across selected suites through project launchers. Share compilation and prepared inputs. Keep ordered sequences together. Drive eligible gameplay at ≥8× with all ticks, decisions, events and observations intact. Verify equivalence and report achieved speed. Keep real clocks for timing, responsiveness and live services.
-- Select the requested purpose before queuing. Default to a signed local build with focused preflight, affected checks, identity, launch and fresh menu proof. For an authorized install verify recovery, safe replacement, installed identity and gameplay parity. Reserve full regression, whole-match certification, long benchmarks and sustained scale qualification exclusively for an explicitly commissioned official release. Never start those jobs in the background for local delivery. Narrow unknown impact and exercise affected consumers directly.
-- Reuse private build and test outputs as receipts. Capture relevant source and configuration fingerprints, dependencies, harness version, scenario, seed and result automatically where applicable. Reuse evidence only when relevant inputs are verified unchanged.
+- Separate ordinary checkout regression from official certification. Run authorized affected checks locally and report any held coverage separately. A local build uses focused preflight, identity, launch and fresh menu proof. Reserve official release suites, certification, long benchmarks and sustained scale qualification for an explicit commission. Installation needs separate authorization, recovery, safe replacement and verified gameplay parity.
+- Keep invocation outputs scoped and disposable. Preserve useful build, source, configuration, harness and scenario identities. Reuse verified evidence only within its proven scope. A previous result cannot establish a fresh pass.
 - Share helpers for navigation, camera selection, deployment, synchronization, overlays and replay. Keep feature assertions local. Capture live simulation state on timeout.
 
 ## Wave checkpoints

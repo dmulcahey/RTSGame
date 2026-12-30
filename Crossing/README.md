@@ -240,7 +240,7 @@ Execution of the `integration` and `full` profiles, the official Stage suites an
 | Compile affected sources | `Tools/check.sh preflight --target checks` or `Tools/check.sh preflight --target diagnostic-client` with [matching references](Tools/dependencies/README.md#compile-before-an-engine-build). |
 | Repeat a failed case | `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` with a sealed failed batch and fresh absolute directory. See [retry and comparison](Tests/SCENARIOS.md#run-a-verified-batch). |
 
-**Choose by change.** Inspect `affected.checks`, `affected.followup` and the expanded `selected` list. Unknown paths and tags can select long checks. For a bounded selection keep the `--changed` paths and replace `--plan` with `--out "$run"` for a new absolute directory. Otherwise trace the actual dependencies, choose specific local selectors and test the changed path directly. Keep missing evidence open. Never change the purpose to bypass a refusal.
+**Choose by change.** Inspect `affected.checks`, `affected.followup` and `selected`. Use `--changed` for each affected path. Replace `--plan` with `--out "$run"` for a new absolute directory. Check the summary for `unclassified` inputs and trace their consumers directly. Keep `heldOfficial` and `heldNative` checks open until their prerequisites and authority are satisfied. Never change the purpose to bypass a refusal.
 
 **Plan, then run.** Save the plan outside the copy. Keep the baseline from before your change to detect lost coverage. This example also works on an unchanged copy.
 

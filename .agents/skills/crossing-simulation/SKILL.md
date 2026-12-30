@@ -7,9 +7,9 @@ description: Record, restore, branch and verify The Crossing's authoritative sce
 
 For [terrain changes](../../../AGENTS.md#world-generation), regenerate affected gameplay data and controls from the same production survey. Test traversal, clearing, construction, resource access, sight and elevated fire on legal and blocked approaches. Check AI choices and opportunity for both seats, including asymmetric terrain. Compare equivalent workloads and distinguish intended rule changes from regressions. Exercise multiplayer, saves and replay.
 
-Start with the failing bundle or original recording and receipt. Protect the executable, adjacent libraries, configuration and prior evidence through diagnosis and reproduction. Apply [project output retention](../../../AGENTS.md#project-output-retention) after final use. Preserve original inputs, required controls and the smallest verified reproduction. Keep exact binaries where a rebuild cannot reproduce the case. Histories can expose every participant, including private commands and sightings. Keep them private, outside Git, publications, player libraries and live messages.
+Start with the tracked case, commands and expected outcome. [Commit every simulator recording and companion used by a test](../../../Crossing/Tests/SCENARIOS.md#track-test-inputs) with its verified recipe. Verify origin and decoded contents before staging, then review the exact staged change. Keep actual player captures, source rights and unused run output private. Preserve each original failure until its synthetic equivalent is proved.
 
-Default to private recorded gameplay. When no history exists, use the [offscreen game and Admin recipes](../../../Crossing/Tests/SCENARIOS.md#declare-the-behavior-you-want-to-test). Verify the legal [setup, commissioning and receiver](references/gameplay.md#verify-a-working-economy), active controller, seat grants, tick and applied-command cursor before diagnosing a stall. Label staging and invalid controls. Assert outcomes independently.
+Prefer recorded production gameplay for reproduction. When no history exists, use the [offscreen game and Admin recipes](../../../Crossing/Tests/SCENARIOS.md#declare-the-behavior-you-want-to-test). Verify the legal [setup, commissioning and receiver](references/gameplay.md#verify-a-working-economy), active controller, seat grants, tick and applied-command cursor before diagnosing a stall. Label staging and invalid controls. Assert outcomes independently.
 
 For a local continuation, use [a recording checkpoint](../../../Crossing/Tests/SCENARIOS.md#run-a-first-case) to keep the seed and staging label. Fork a verified history when the test needs earlier inputs. Never infer legal play from raw state bytes.
 
@@ -37,7 +37,7 @@ Use exact `key` values from the suite list. Discovery lists registered suites on
 
 When a measurement delays admission, set [`--wait SECONDS`](../../../Crossing/Tools/Scheduling.md#run-and-diagnose) on the profile, preflight or batch. Each request gets that wait, including build preparation. Keep `--timeout` for command execution on profiles and batches.
 
-Review `affected.checks`, `affected.followup` and expanded providers before running. For a bounded local selection keep `--changed` and replace `--plan` with `--out "$run"`. If the plan selects long work, choose explicit focused keys, exercise the affected path directly and report missing coverage. Repair selector gaps. Never infer a pass from a plan or a refused suite.
+Review the affected owners and their authorized checks. Keep `--changed` and replace `--plan` with `--out "$run"` to execute the local selection. Report held official coverage separately. A plan, a blocked prerequisite or a missing case cannot count as a pass.
 
 The complete Stage check suite, `integration`, `full` and [official suites](../../../Crossing/Tests/Checks.cs) including `SCALE` require an explicit official release commission, sealed release inputs and `--purpose official`. This also applies to retries. Keep them out of [local delivery](../crossing-release/SKILL.md).
 

@@ -1,6 +1,14 @@
 # Reproduce a Ridge match
 
-Use a private recording of current production gameplay. For a failure, keep the inputs, configuration, receipt and any exact binary needed to reproduce it. Otherwise record one legal offscreen setup with the game and Admin rules. Verify it once before sharing it across independent cases. Restore the exact checkpoint and input position, then assert the intended effect with a separate expectation. A filtered report cannot restore the match. Reserve staged edits for named controls and label deliberate invalid calls.
+Reproduce a failure at its last known good cursor. Start from the tracked input and its commands, or use the game and Admin to author a legal state. Test the production transition against a separate expectation. Label staged setups and deliberately invalid controls. A filtered report cannot restore a match.
+
+## Track test inputs
+
+Commit every simulator-generated recording used by a test or required control. Keep the `.rcm`, all required companions, the versioned setup and independent expectations together under `Tests/Fixtures/Scenarios/<case-id>/`. Share inputs only when their state and scope match. Preserve the commands, seat, cursor and original assertions. Regenerate a stale checkpoint from its recipe.
+
+Check schema, origin, decoded content and the rights and data allowlist automatically before staging, sharing or writing CI artifacts. Apply those checks to every companion, even opaque files. Include deliberately invalid synthetic inputs only as explicit rejection controls. Limit shared diagnostics to sanitized failure details. Independently review the exact staged bundle with the change. No additional per-record approval is needed. Refuse unknown, protected or secret-bearing inputs. For an actual player incident, keep the original private and prove a synthetic regression reproduces the behavior. Keep the case open until it does.
+
+Run ordinary tests with checkout-relative inputs and declared tools. A current assertion determines the result. A prior run, private archive or installed game cannot be a prerequisite. Keep routine outputs in the run directory and retain only needed diagnoses. Genuine historical playback and official qualification keep their own authorization.
 
 ## Run a first case
 
@@ -168,7 +176,7 @@ Stage 7 uses the disposable recording from the first case. It expects `view.Tick
 3. Use `Tools/scenario.sh regress "$bundle" --output "$new"` only for a pinned suite (`managed.json`) or a declarative case with the original inputs and `baseline.json` or `review.json`. Keep the output in a fresh sibling directory. For a built-in suite, this checks the pinned evidence and reruns the original assertions. For trusted native suites verify the local helper and add `--allow-native 1`. If a changed build requires review, keep the refusal and run the identified suite separately. An unverified change must stay visible.
 4. Keep the bundle intact through diagnosis, correction and verification, and while any control or reader needs it. Preserve the first failure, the smallest passing control and the result of the original assertions. Use the [diagnostic runner](../Diagnostics/README.md) for hangs, process crashes or cases without a usable recording.
 
-Managed checks attach histories automatically. Set `CROSSING_RECORD_DIR` to an absolute owner-only directory outside the checkout for standalone tests and development hosts. Protect its `failed` directory through the checks above. Batch cases use their own `records` roots and clear inherited recording settings. `CROSSING_RECORD_KEEP` bounds the regular completed pool, default 16. Restore the recorded intervals for reproduction. `CROSSING_RECORD_SNAPSHOT` defaults to 900 ticks and `CROSSING_RECORD_FINGERPRINT` to 120. Review failed cases separately under [project output retention](../../AGENTS.md#project-output-retention). Explicit archives and player saves stay outside routine rotation. Keep recordings, reviews, logs and receipts out of Git.
+Managed checks attach histories automatically. Set `CROSSING_RECORD_DIR` to an absolute owner-only directory outside the checkout for standalone tests and development hosts. Protect its `failed` directory through the checks above. Batch cases use their own `records` roots and clear inherited recording settings. `CROSSING_RECORD_KEEP` bounds the regular completed pool, default 16. Restore the recorded intervals for reproduction. `CROSSING_RECORD_SNAPSHOT` defaults to 900 ticks and `CROSSING_RECORD_FINGERPRINT` to 120. Review failed cases separately under [project output retention](../../AGENTS.md#project-output-retention). Explicit archives and player saves stay outside routine rotation. Keep private archives, incidental recordings, logs and run receipts out of Git. [Track every required test input](#track-test-inputs).
 
 ## Verify in the player or compare runs
 

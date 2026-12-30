@@ -20,11 +20,10 @@ Set `revision` to the full frozen commit and `inputs` to the independently colle
 py=./Crossing/Tools/python.sh
 rel=.agents/skills/crossing-release/scripts
 "$py" "$rel/check_inputs.py" "$inputs" --commit "$revision" --copy "$copy"
-"$py" "$rel/test_release.py" -v
 "$py" -OO "$rel/test_release.py" -v
 ```
 
-Reuse exact signed evidence only for unchanged dependencies. For a new official build, use [compilation preflight](../../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) for changed sources with matching references. The official launcher freezes the Stage suite inputs before overlapping independent checks with the Editor build. Both must succeed before signing. Preserve build logs and the signed comparison. This verifier requires a local ad hoc signature and `MTL_HUD_ENABLED=1`. Establish the commissioned channel’s signing, entitlement, notarization, packaging and delivery requirements separately and verify its final artifact against them.
+Run the [ordinary release-tool tests](../SKILL.md#build-and-verify-the-mac-player) through the central runner. The separate optimized interpreter control above checks that enforcement survives removal of assertions and docstrings. Reuse exact signed evidence only for unchanged dependencies. For a new official build, use [compilation preflight](../../../../Crossing/Tools/dependencies/README.md#compile-before-an-engine-build) for changed sources with matching references. The official launcher freezes the Stage suite inputs before overlapping independent checks with the Editor build. Both must succeed before signing. Preserve build logs and the signed comparison. This verifier requires a local ad hoc signature and `MTL_HUD_ENABLED=1`. Establish the commissioned channel’s signing, entitlement, notarization, packaging and delivery requirements separately and verify its final artifact against them.
 
 ```sh
 "$copy/Crossing/Tools/build.sh" --purpose official > "${evidence:?}/build.log" 2>&1

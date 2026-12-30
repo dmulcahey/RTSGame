@@ -3,7 +3,7 @@
 `ScenarioScript.Run(json, source)` takes a version 3 JSON script and a private
 `RecordedMatch`. It returns a new recording. Use `result.Verify()` to replay
 that branch. The original match stays available for other alternatives.
-Keep recordings, private scripts and failure archives outside Git.
+[Track every simulator recording and companion used in tests](SCENARIOS.md#track-test-inputs). Keep actual player recordings, private scripts and incidental failure archives outside Git.
 
 ## Example
 

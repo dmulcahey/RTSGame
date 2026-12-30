@@ -388,11 +388,11 @@ Use [the diagnostic comparison command](../Diagnostics/README.md#normal-speed-ve
 
 #### Check crew orders under fire
 
-Start with a private [solo recording](../Tests/SCENARIOS.md) for West with a host-controlled opponent. Match the opening survey, factions, seats and starts. The example uses standard rules without `--lobby`, Custodians West, seed 68231 and starts 0.
+Start with a [solo recording](../Tests/SCENARIOS.md#track-test-inputs) for West with a host-controlled opponent. Match the opening survey, factions, seats and starts. The example uses standard rules without `--lobby`, Custodians West, seed 68231 and starts 0.
 
 For a scripted approach set `"ai": []` and issue legal East orders. Restore an unpaused, unstaged save after tick 1 with the opening West crew in the same positions and headings. Verify the recording and check West’s report independently. Choose a position that permits fresh, disclosed damage near the crew at selection and again after the drag. Earlier recorded March and pause commands belong to the verified history. Only the new West player orders count toward the gesture check.
 
-From the sealed root with the matching diagnostic player and native helper, set `pressure` to the absolute path of that private `.rcm` file. Use a fresh output path. Keep both outside Git. The recording must be owner-only (0600) in an owner-only directory (0700).
+Track the simulator fixture and required companions for a regression. Use an owner-only working copy of the `.rcm` (0600) in an owner-only directory (0700) for the run. Keep actual player captures and run output private. From the sealed root with the matching diagnostic player and native helper, set `pressure` to the copy’s absolute path and choose a fresh output path.
 
 ```sh
 benchmark/run-comparison.sh --watch --verify-field-orders --field-pressure "$pressure" --west Custodians --seed 68231 --starts 0 --speed 8 --warmup-ticks 120 --cycles 1 --ticks 300 --timeout 400 --output "$evidence/crew-pressure"
