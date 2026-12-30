@@ -70,13 +70,34 @@ namespace Crossing
 
             // Establish real events before a same-tick sight reduction. Keep
             // the event records while withdrawing transient presentation.
-            foreach (int seat in new[] { 0, 1 })
-                solo.SetObserverFixture(Own(solo, seat, Hull.Patrol).Id,
-                    (RidgeLayout.OriginX + (2 * seat - 1) * 3000, coast.MainY));
-            solo.Step();
+            var first = Own(solo,0,Hull.Patrol);
+            var second = Own(solo,1,Hull.Patrol);
+            var field = solo.View(0).Layout;
+            const int separation = 6000;
+            var stand = OpenStrip(field,separation,field.Scale.Wall(Hull.Patrol),across:true,
+                anchor:(first.X,first.Y),accept:(x,y)=>
+                    solo.OpenForStage(first.Id,x,y) && solo.OpenForStage(second.Id,x+separation,y) &&
+                    field.FireLine(x,y,x+separation,y) && field.FireLine(x+separation,y,x,y) &&
+                    Math.Abs(field.SupportGrade(x,y)-field.SupportGrade(x+separation,y))<=RidgeLayout.FirstRise);
+            var opposite=(X:stand.X+separation,Y:stand.Y);
+            solo.StageReach(first.Id,stand);
+            solo.StageReach(second.Id,opposite);
+            Order(solo,1,Maneuver.Stance,second.Id,(int)FirePolicy.Hold);
+            var ready=solo.View(0);
+            Require(ready.ReportedContact(second.Id) is { } target &&
+                RidgeTargeting.Shot(ready,Actor(solo,0,first.Id),target).InReach,
+                $"No visible Guard firing solution on {coast.Code}, {first.Id} at {stand} to {second.Id} at {opposite}");
+            long serial=ready.EventSerial;
+            Order(solo,0,Maneuver.Attack,first.Id,second.Id);
+            bool OrderedLaunch(BattleEvent e) =>
+                e.Serial>serial && e.Source==first.Id && e.Phase==RidgeEventPhase.Launch;
+            Until(solo,solo.Config.Period(Hull.Patrol),()=>solo.View(0).Events.Any(OrderedLaunch),
+                $"No ordered Guard launch on {coast.Code}, {first.Id} at {stand} to {second.Id} at {opposite}");
             Order(solo, 0, Maneuver.Pause, 1);
             var fire = solo.View(0);
-            Require(fire.EventSerial > fire.EffectsThrough, "No witnessed shot before sight change");
+            var launch=fire.Events.Single(OrderedLaunch);
+            Require(launch.ValidPayload() && launch.Target==-1 && launch.Serial>fire.EffectsThrough,
+                $"Guard launch {launch.Serial} was invalid or already retired at tick {fire.Tick}");
             Adjust(solo, GridField("fellTicks"), 3);
             Adjust(solo, GridField("skimmerTicks"), 600);
             Adjust(solo, GridField("skimmerLoad"), 1);
@@ -84,7 +105,8 @@ namespace Crossing
             Adjust(solo, GridField("Cutter.sightMm"), 20000);
             var report = ShelterPacket(solo, 0);
             Require(report.Paused && report.Tick == fire.Tick && report.EventSerial == fire.EventSerial &&
-                report.EffectsThrough == fire.EventSerial && report.Config.Reach(Hull.Cutter) == 20000 &&
+                report.EffectsThrough == fire.EventSerial && report.Events.Any(e=>e.Equals(launch)) &&
+                report.Config.Reach(Hull.Cutter) == 20000 &&
                 report.Config.FellTicks == 3 && report.Config.SkimmerTicks == 300 && report.Config.SkimmerLoad == 2 &&
                 report.Layout.Survey.SameSurvey(coast) && report.Config.Equals(solo.View(1).Config), "Paused coastal terms or sight cutoff");
             Console.WriteLine("PASS Estuary setup, four hulls, coastal ore, scaled terms, locked ferry slots and paused marine sight cutoff");

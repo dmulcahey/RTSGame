@@ -75,16 +75,36 @@ namespace Crossing
                 "0" + compact, "1,300,20,100,100,100,100,100,100,100,100",
                 $"{RidgeConfig.Version-2}," + string.Join(",", minima.SkipLast(1)) })
                 Require(!RidgeConfig.TryParse(invalid, out _), "Invalid compact preset accepted");
+            static string WithoutRule(string file, string rule) =>
+                string.Join("\n", file.Split('\n').Where(line => line.Split('=')[0].Trim() != rule));
             string key = RidgeConfig.Setting(10).Key;
-            string missing = string.Join("\n", text.Split('\n').Where(s => s.Split('=')[0].Trim() != key));
-            foreach (string invalid in new[] { missing, text + "\nunknown=1", text + $"\n{key}=1",
-                missing + $"\n{key}=2", missing + $"\n{key}=2147483648", lines,
-                named + "\n" + version, text.Replace(version, "version=99"),
-                text.Replace("outerLimit=1", ""), text.Replace("outerLimit=1", "outerLimit=0"),
-                text.Replace("outerLimit=1", $"outerLimit={RidgeCapacity.Outer + 1}"),
-                named.Replace("reactionTicks=0", ""), text + "\nattackStrength=6" })
+            string missing = WithoutRule(text, key);
+            string noOuterLimit = WithoutRule(text, "outerLimit");
+            Require(noOuterLimit != text &&
+                RidgeConfig.TryImportText(noOuterLimit + $"\nouterLimit={RidgeConfig.InitialFieldPermits}",
+                    out var defaultPermits, out error) && defaultPermits.OuterLimit == RidgeConfig.InitialFieldPermits,
+                $"A valid replacement for outerLimit failed to load ({error})");
+            foreach (var (caseName, invalid) in new[]
+            {
+                ($"missing {key}", missing),
+                ("unknown key", text + "\nunknown=1"),
+                ($"repeated {key}", text + $"\n{key}=1"),
+                ($"out-of-range {key}", missing + $"\n{key}=2"),
+                ($"overflowing {key}", missing + $"\n{key}=2147483648"),
+                ("missing version", lines),
+                ("repeated version", named + "\n" + version),
+                ("unsupported version", text.Replace(version, $"version={RidgeConfig.Version + 1}")),
+                ("missing outerLimit", noOuterLimit),
+                ("outerLimit below minimum", noOuterLimit + "\nouterLimit=0"),
+                ("outerLimit above maximum", noOuterLimit + $"\nouterLimit={RidgeCapacity.Outer + 1}"),
+                ("missing reactionTicks", WithoutRule(named, "reactionTicks")),
+                ("repeated attackStrength", text + "\nattackStrength=6")
+            })
+            {
+                Require(invalid != text && invalid != named, $"Fixture did not change the rules for {caseName}");
                 Require(!RidgeConfig.TryImportText(invalid, out _, out error) && error.Length > 0,
-                    "Malformed Ridge settings were accepted or lacked an explanation");
+                    $"Malformed Ridge settings ({caseName}) were accepted or lacked an explanation");
+            }
 
             // A personal draft, the chosen default and named history have separate lifetimes.
             var root = Directory.CreateTempSubdirectory("RidgeAdminChecks-");
@@ -176,13 +196,42 @@ namespace Crossing
                     Require(pairs.Count==count*(count-1),"missing ordered homeland pair");
                     try { checkedBoard.PairedHomes(pairs.Count); throw new Exception("Unissued draw accepted"); }
                     catch(ArgumentOutOfRangeException ex) when (ex.ParamName=="draw") { }
-                    var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,checkedBoard,pairs.Count-1);
+                    Duel Open(RidgeMap board) => Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,
+                        RidgeConfig.Standard,false,board,board.PairedDrawCount-1);
+                    Duel game;
+                    var occupiedSurvey=checkedBoard;
+                    try { game=Open(occupiedSurvey); }
+                    catch(RidgeDeployment.Unavailable rejection) when(rejection.Result==RidgeDeployment.SearchResult.Impossible)
+                    {
+                        // An authored district count describes public candidates. The
+                        // standard rules still require a jointly viable occupied pair.
+                        // Keep the public checks on the first map and require the
+                        // occupied control at the same count on the saved compact map.
+                        var compactDistricts=small.WithCapacity(count);
+                        Require(RidgeMap.TryBlueprint(compactDistricts.Blueprint(),out occupiedSurvey) &&
+                            occupiedSurvey.SameSurvey(compactDistricts) && !occupiedSurvey.AutomaticDistricts &&
+                            occupiedSurvey.Capacity==count &&
+                            occupiedSurvey.PairedDrawCount==pairs.Count,
+                            $"No equivalent authored compact control for {count} districts");
+                        Console.WriteLine($"{checkedBoard.Code} with {count} districts refused occupied admission. " +
+                            $"Checking {occupiedSurvey.Code} at the same district count with standard rules.");
+                        game=Open(occupiedSurvey);
+                    }
+                    var deployment=game.Deployment!;
+                    var assigned=occupiedSurvey.PairedHomes(deployment.AssignedDraw);
+                    Require(deployment.RequestedDraw==pairs.Count-1 &&
+                        deployment.Map.SameSurvey(occupiedSurvey) && game.Config.Equals(RidgeConfig.Standard) &&
+                        !game.AllActiveSeatsReady && assigned.First!=assigned.Second,
+                        $"Wrong pre-commit deployment on {occupiedSurvey.Code} with {count} districts");
                     for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                     {
                         var start=game.View(seat);
                         Require(start.Units.Count(u=>u.Kind==Hull.Base && u.Seat==seat)==1 &&
-                            checkedBoard.AcceptsHome(start.HomePad) && start.HomeFor(seat)==start.HomePad &&
-                            start.Units.All(u=>u.Seat==seat) && start.HomeFor(1-start.Seat)<0,"vacant starts or hidden deployment");
+                            occupiedSurvey.AcceptsHome(start.HomePad) &&
+                            start.HomePad==(seat==0 ? assigned.First : assigned.Second) &&
+                            start.HomeFor(seat)==start.HomePad && start.Units.All(u=>u.Seat==seat) &&
+                            start.HomeFor(1-start.Seat)<0,
+                            $"Vacant start or hidden deployment on {occupiedSurvey.Code}, {count} districts, seat {seat}");
                     }
                 }
                 Console.WriteLine("PASS paired participants at every supported starting capacity, distinct reservations, unused starts, private draws, agreement, prior version refused");
@@ -207,7 +256,7 @@ namespace Crossing
                     last == 3 && title == "Trial" && firstCopy.Equals(custom) &&
                     reopened.TryRead(0, out _, out _, out var latest, out error) && latest.Equals(boot),
                     $"History lost or defaults crossed profiles ({error})");
-                var running = Match(selected);
+                var running = DeployedMatch(selected);
                 Require(reopened.TryResetDefault(out error) && reopened.TryBoot(out var reset, out error) &&
                     reset.Equals(boot) && File.ReadAllText(reopened.EditablePath) == text &&
                     File.ReadAllText(snapshot) == original &&
@@ -229,9 +278,11 @@ namespace Crossing
         {
             int index = GridField("outerLimit");
             var field = RidgeConfig.Setting(index);
+            int openingLimit = RidgeConfig.InitialFieldPermits;
             Require(index == 183 && field.Group == "Crossings" && field.Live && field.Min == 1 &&
-                field.Max == RidgeCapacity.Outer && field.Step == 1 && RidgeConfig.Standard.OuterLimit == field.Max,
-                "Field construction limit must span the supported order range");
+                field.Max == RidgeCapacity.Outer && field.Step == 1 &&
+                field.Initial == openingLimit && RidgeConfig.Standard.OuterLimit == openingLimit,
+                "Field construction limit must span the supported order range and preserve the opening allowance");
             var lower = new Directive(Maneuver.Tune, index, 1, 0);
             var map = RidgeMap.Generate(68231);
             Duel Start(bool local)
@@ -251,10 +302,13 @@ namespace Crossing
             Require(solo.View(0).Config.OuterLimit == 1 &&
                 !solo.Apply(0, new Directive(Maneuver.Tune, index, field.Max, 0)), "Stale bridge limit revision");
             Order(solo, 0, Maneuver.Pause, 1);
+            int tick = solo.Tick;
             Adjust(solo, index, field.Max);
-            Require(solo.ConfigRevision == 2 && solo.View(0).Config.Equals(RidgeConfig.Standard) &&
-                pvp.ConfigRevision == 0 && pvp.View(1).Config.OuterLimit == field.Max, "Bridge limit reset or isolation");
-            Console.WriteLine("PASS outer limit reduced live and restored while paused, shared revisions, invalid, stale and PvP edits denied");
+            Require(solo.View(0).Config.OuterLimit == RidgeCapacity.Outer, "Last legal bridge allowance denied");
+            Adjust(solo, index, openingLimit);
+            Require(solo.Tick == tick && solo.ConfigRevision == 3 && solo.View(0).Config.Equals(RidgeConfig.Standard) &&
+                pvp.ConfigRevision == 0 && pvp.View(1).Config.OuterLimit == openingLimit, "Bridge limit reset or isolation");
+            Console.WriteLine("PASS outer limit reduced live, raised to the supported maximum and reset while paused");
         }
 
         private static void Adjust(Duel d, int field, int value)
@@ -271,7 +325,7 @@ namespace Crossing
             var setup = Preset((GridField("frontierReserve"), 0), (0, 800), (1, 80), (10, 0), (12, 700), (13, 600), (14, 80),
                 (15, 500), (16, 400), (17, 60), (18, 12), (19, 2),
                 (49, 60), (50, 300), (51, 90), (53, 19), (73, 1200), (74, 340), (75, 1400), (76, 480), (80, 0), (97, 0));
-            var d = Match(setup, solo: true);
+            var d = DeployedMatch(setup, solo: true);
             var hq = Own(d, 0, Hull.Base);
             Order(d, 0, Maneuver.Train, hq.Id, (int)Hull.Heavy);
             Order(d, 0, Maneuver.Train, hq.Id, (int)Hull.Patrol);
@@ -350,15 +404,65 @@ namespace Crossing
             return d;
         }
 
+        // Each ordered corner can round up separately. The local arrival
+        // allowance matches the ordinary surveyed travel regression.
+        private static int AdminTravelTicks(Duel game,int seat,int id)
+        {
+            var actor=Actor(game,seat,id);
+            return checked(WorkLegTicks(game,seat,actor)+game.OrderedNorth(id).Length+Duel.Rate);
+        }
+
         private static void RidgeActiveTimers()
         {
             var d = AdminEconomy(CapacityRules(("startAlloy",160)));
             var opening=d.View(0);
             int node=RidgeLayout.HomeNode(opening.HomePad);
             int supply=opening.Remaining[node];
-            int worker = Own(d, 0, Hull.Worker).Id;
+            var home = d.Deployment!.Home(0);
+            Require(home.Allowed && home.Hauler > 0 && supply >= 20, "No viable starting hauler or ore");
+            int worker = RidgeHomestead.OpeningId(0, home.Hauler);
+            var pickups=Enumerable.Range(0,RidgeLayout.SlotCount)
+                .Select(i=>opening.Layout.PickupAt(node,i)).ToArray();
+            string WorkerState()
+            {
+                var hand=Actor(d,0,worker);
+                return $"{opening.Layout.Code} tick {d.Tick}, worker {worker} {hand.State}/{hand.Standby} " +
+                    $"at {(hand.X,hand.Y)} to {(hand.TargetX,hand.TargetY)}, " +
+                    $"node {hand.NodeId}, cargo {hand.Cargo}, work {hand.WorkTicks}, " +
+                    $"route held {hand.RouteHeld}, corners {d.OrderedNorth(worker).Length}";
+            }
+            int HomeTravel()
+            {
+                // Use the surveyed home search envelope for this local
+                // witness, as in RecordedSupply. A parked unit can extend a
+                // route after issue, and unloading can choose another lane.
+                // Allow the home envelope once per leg. Time extraction
+                // from the actual work counter independently.
+                int speed=Actor(d,0,worker).Speed;
+                Require(speed>0,$"Opening hauler cannot move: {WorkerState()}");
+                int survey=checked((RidgeHomestead.SearchReach*Duel.Rate+speed-1)/speed);
+                var hand=Actor(d,0,worker);
+                var path=d.OrderedNorth(worker);
+                int issued=path.Length==0 ? 0 : OrderedTravelTicks(d,0,worker,(hand.TargetX,hand.TargetY))+path.Length;
+                return Math.Max(survey,issued);
+            }
+            void Await(int budget,Func<Contact,bool> reached,string expected)
+            {
+                int deadline=checked(d.Tick+budget);
+                Until(d,budget,()=>
+                {
+                    var hand=Actor(d,0,worker);
+                    if(reached(hand)) return true;
+                    if(d.Tick>=deadline || hand.NodeId!=node || hand.State is not (Work.Gather or Work.Return))
+                        throw Scenario.Assertion($"{expected}: {WorkerState()}",expected);
+                    return false;
+                },expected);
+            }
             Order(d, 0, Maneuver.Gather, worker, node);
-            Until(d, 240, () => Actor(d, 0, worker).WorkTicks == 1, "No final tick of first extraction");
+            Await(HomeTravel()+d.Config.GatherTicks, hand=>hand.WorkTicks==1, "No final tick of first extraction");
+            var first = Actor(d, 0, worker);
+            Require(first.NodeId == node && first.Cargo == 0 && pickups.Any(p=>At(first,p)),
+                $"Expected a real first pickup at the opening deposit: {WorkerState()}");
             Order(d, 0, Maneuver.Pause, 1);
             Adjust(d, GridField("gatherPercent"), 50);
             Adjust(d, GridField("yieldPercent"), 150);
@@ -369,32 +473,119 @@ namespace Crossing
             d.Step();
             Require(Actor(d, 0, worker).Cargo == 8 && d.View(0).Remaining[node] == supply - 8 &&
                 d.View(0).Stock == 160, "Last-tick edit altered the original load or paid before delivery");
+            int returnTrip = HomeTravel();
             Order(d, 0, Maneuver.Pause, 0);
-            Until(d, 360, () => Actor(d, 0, worker).WorkTicks > 0, "Next loading cycle never started");
-            Require(Actor(d, 0, worker).WorkTicks == 59 && d.View(0).Stock == 168,
-                "Second gather ignored new duration or first delivery paid incorrectly");
+            Await(returnTrip, _=>d.View(0).Delivered==8, "First load did not reach the occupied HQ");
+            var delivered = Actor(d, 0, worker);
+            Require(delivered.Cargo == 0 && ReceivingPoints(home.Site).Any(p=>At(delivered,p)),
+                $"First delivery paid away from an HQ receiving face: {WorkerState()}");
+            // Delivery and the next claim happen in the same Work step.
+            // An empty path at the old HQ goal cannot time a new extraction.
+            var pickup=(X:delivered.TargetX,Y:delivered.TargetY);
+            var returnToOre=d.OrderedNorth(worker);
+            Require(delivered.State==Work.Gather && delivered.NodeId==node &&
+                pickups.Contains(pickup) && returnToOre.Length>0 && returnToOre[^1]==pickup,
+                $"First delivery did not schedule the next pickup without a new order: {WorkerState()}");
+            Await(HomeTravel(), hand=>hand.WorkTicks>0, "Next loading cycle never started");
+            var second = Actor(d,0,worker);
+            Require(second.WorkTicks==59 && second.Cargo==0 && pickups.Any(p=>At(second,p)) &&
+                d.View(0).Stock==168 && d.SeamStock(node)==supply-8,
+                $"Second gather ignored new duration or first delivery paid incorrectly: {WorkerState()}");
             Advance(d, 59);
             d.Step();
             Order(d, 0, Maneuver.Pause, 1);
             Adjust(d, GridField("yieldPercent"), 50);
             Require(Actor(d, 0, worker).Cargo == 12 && d.View(0).Remaining[node] == supply - 20 &&
                 d.View(0).Stock == 168, "Next extraction ignored revised yield or cargo changed in transit");
+            int secondReturn = HomeTravel();
             Order(d, 0, Maneuver.Pause, 0);
-            Until(d, 180, () => d.View(0).Stock == 180, "Second load was not credited in full");
+            Await(secondReturn, _=>d.View(0).Delivered==20, "Second load was not credited in full");
+            var final = Actor(d, 0, worker);
+            Require(final.Cargo == 0 && d.View(0).Stock == 180 && ReceivingPoints(home.Site).Any(p=>At(final,p)),
+                "Second delivery paid the wrong stock or settled away from its HQ");
 
-            d = AdminEconomy(CapacityRules(("startAlloy",160),("buildPercent",50),("Depot.alloy",110),("Depot.ticks",480)));
-            int builder=Own(d,0,Hull.Worker).Id;
+            RidgeDepotTimer();
+            Console.WriteLine("PASS Ridge extraction, carried yield and active construction across live edits");
+        }
+
+        private static void RidgeDepotTimer()
+        {
+            var d=AdminEconomy(CapacityRules(("startAlloy",160),("buildPercent",50),("Depot.alloy",110),("Depot.ticks",480)));
+            Until(d,d.Config.WorksSeat,()=>d.View(0).HomeWorks.Online,"Timer fixture's commissioning did not settle");
+            var worker=Own(d,0,Hull.Worker);
+            int builder=worker.Id;
             var hq=Own(d,0,Hull.Base);
             Require(!d.Apply(0,new Directive(Maneuver.PlaceDepot,builder,hq.X,hq.Y)) && d.View(0).Stock==160,
                 "Overlap admitted or charged before construction");
-            var lot=LotPoint(d,0,builder,Hull.Depot,-1);
+
+            var opening=d.View(0);
+            var ground=d.TestPhysicalDeposits;
+            bool Clear((int X,int Y) from,(int X,int Y) to) =>
+                RidgeConvoy.Clear(ground,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
+                RidgeConvoy.Clear(opening.Layout,Hull.Worker,from.X,from.Y,to.X,to.Y) &&
+                !opening.Units.Any(c=>c.Id!=builder && c.Health>0 && RidgeStats.Mobile(c.Kind) &&
+                    !RidgeStats.Marine(c.Kind) && RidgeFleet.Obstructs(c.X,c.Y,from.X,from.Y,to.X,to.Y,
+                        ground.Scale.Gap(Hull.Worker,c.Kind)));
+            bool WorkingFace(RidgeSite site,(int X,int Y) face) =>
+                ground.Visible(face.X,face.Y,site.X,site.Y) &&
+                !Duel.BlocksFoundation(site,opening.Own,Hull.Worker,face.X,face.Y,0) &&
+                d.OpenForStage(builder,face.X,face.Y);
+            (int X,int Y) approach=default;
+            bool Service(RidgeSite site)
+            {
+                if(!ground.Fits(site) || !d.IndustrialFootprintClear(site) ||
+                    RidgeSiting.InUse(opening,site,builder)) return false;
+                // Select a short approach out from a real service face.
+                // Make the approach before purchasing so only the final
+                // paid leg overlaps the live build-speed edit.
+                foreach(var face in RidgeSiting.WorkFaces(opening.Layout,site))
+                {
+                    if(!WorkingFace(site,face)) continue;
+                    var edge=site.Nearest(face.X,face.Y);
+                    int dx=face.X-edge.X,dy=face.Y-edge.Y;
+                    double length=Battlefield.Length(dx,dy);
+                    if(length==0) continue;
+                    var start=(X:face.X+(int)Math.Round(RidgeSite.StandPitch*dx/length),
+                        Y:face.Y+(int)Math.Round(RidgeSite.StandPitch*dy/length));
+                    if(!d.OpenForStage(builder,start.X,start.Y) || !Clear((worker.X,worker.Y),start) ||
+                        !Clear(start,face)) continue;
+                    approach=start;
+                    return true;
+                }
+                return false;
+            }
+            var lot=LotPoint(d,0,builder,Hull.Depot,0,suitable:Service);
+            March(d,0,builder,approach);
+            Until(d,AdminTravelTicks(d,0,builder),()=>At(Actor(d,0,builder),approach),
+                $"Depot builder {builder} failed to reach {approach} on {ground.Code}");
+
             Order(d,0,Maneuver.PlaceDepot,builder,lot.X,lot.Y);
+            var claim=Actor(d,0,builder);
+            var orderedFace=(X:claim.TargetX,Y:claim.TargetY);
+            var planned=RidgeSiting.Site(ground,0,0,Hull.Depot,lot.X,lot.Y);
+            Require(claim.Placement && !claim.RouteHeld && claim.FoundationId==0 && claim.PaidAlloy==110 &&
+                d.View(0).Stock==50 && orderedFace!=approach && WorkingFace(planned,orderedFace) &&
+                Clear(approach,orderedFace),
+                $"Depot at {lot} on {ground.Code} did not reserve a clear paid approach from {approach} to {orderedFace}");
+            int arrival=checked(d.Tick+AdminTravelTicks(d,0,builder));
             d.Step();
+            Require(Actor(d,0,builder).FoundationId==0,"Work began before the in-travel rate edit");
             Order(d, 0, Maneuver.Pause, 1);
             Adjust(d, GridField("buildPercent"), 200);
             Order(d, 0, Maneuver.Pause, 0);
-            Until(d, 7500, () => d.View(0).Units.Any(u => u.Kind == Hull.Depot), "No depot foundation");
-            var site = Own(d, 0, Hull.Depot);
+            Until(d,arrival-d.Tick,()=>
+            {
+                var hand=Actor(d,0,builder);
+                if(hand.FoundationId>0) return true;
+                Require(d.Tick<arrival && hand.Placement && !hand.RouteHeld && hand.PaidAlloy==110,
+                    $"No depot at {lot} on {ground.Code} at tick {d.Tick}: builder {builder} " +
+                    $"{hand.State}/{hand.Standby} at {(hand.X,hand.Y)} to {(hand.TargetX,hand.TargetY)}, " +
+                    $"planned stand {orderedFace}, held {hand.RouteHeld}, paid {hand.PaidAlloy}");
+                return false;
+            },"Depot failed to begin on the paid work face");
+            var site=Actor(d,0,Actor(d,0,builder).FoundationId);
+            Require(site.Kind==Hull.Depot && At(Actor(d,0,builder),orderedFace),
+                $"Builder {builder} began construction away from the verified stand {orderedFace}");
             Order(d, 0, Maneuver.Pause, 1);
             Adjust(d, GridField("buildPercent"), 100);
             Order(d, 0, Maneuver.Pause, 0);
@@ -402,37 +593,107 @@ namespace Crossing
             Require(At(site,lot) && site.BuildTotal == 240 && site.BuildTicks == 239 && site.PaidAlloy == 110 &&
                 Actor(d, 0, site.Id).BuildTicks == 1, "Foundation lost its quote during travel or building");
             d.Step();
-            Require(Actor(d, 0, site.Id).Health == site.Maximum && d.View(0).Stock == 50,
-                "Construction HP or payment changed with build time");
-            Console.WriteLine("PASS Ridge extraction, carried yield and active construction across live edits");
+            Require(Actor(d, 0, site.Id).Health == site.Maximum && Actor(d,0,site.Id).BuildTicks==0 &&
+                d.View(0).Stock == 50,"Construction HP or payment changed with build time");
+            Console.WriteLine($"PASS depot {site.Id} at {lot} on {ground.Code}: paid approach and original construction quote");
         }
 
         private static void RidgeLastLoads()
         {
-            // Both crews arrive together. Their two 60-alloy loads exceed
-            // the remaining 100. Only extraction consumes the stock in the seam.
-            // One home per grant class prevents private yield exchange with
-            // another opening. Either actual assignment starts at exactly 100.
+            // Two occupied districts keep one starter seam per grant class,
+            // so private yield exchange cannot change the 100 available alloy.
+            const int cover = 3;
             var d = AdminEconomy(CapacityRules(("startAlloy",0),("west.home",100),("east.home",100),
-                ("gatherTicks",15),("alloyLoad",60),("startingWorkers",2)),
-                RidgeMap.Reference.WithCapacity(RidgeCapacity.PairedSeats));
-            int node=RidgeLayout.HomeNode(d.View(0).HomePad);
-            foreach (var u in d.View(0).Units.Where(c => c.Kind == Hull.Worker))
-                Order(d, 0, Maneuver.Gather, u.Id, node);
-            Until(d, 180, () => d.View(0).Units.Count(c => c.WorkTicks == 1) == 2,
-                "Workers failed to reach a simultaneous extraction");
+                ("gatherTicks",15),("alloyLoad",60),("startingWorkers",2),("coverCount",cover)),
+                RidgeMap.Generate(615,true,cover).WithCapacity(RidgeCapacity.PairedSeats));
+            // A Far Shore receiver may hold a legal delivery while its works
+            // is still cold. Settle commissioning before timing the haul.
+            Until(d,d.Config.WorksSeat,()=>d.View(0).HomeWorks.Online,"Last-load receiver's commissioning did not settle");
+            var opening=d.View(0);
+            int node=RidgeLayout.HomeNode(opening.HomePad);
+            var crews=opening.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).ToArray();
+            Require(crews.Length==2 && opening.Remaining[node]==100,"Expected two workers and exactly 100 raw alloy");
+            var map=opening.Layout;
+            var physical=d.TestPhysicalDeposits;
+            var home=d.Deployment!.Home(0).Site;
+            var receivers=ReceivingPoints(home)
+                .Where(p=>physical.Visible(p.X,p.Y,home.X,home.Y)).ToArray();
+            var pickups=Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>map.PickupAt(node,i)).ToArray();
+            var paths=pickups.Select(p=>receivers.Where(r=>
+                RidgeConvoy.Fits(physical,Hull.Worker,r.X,r.Y) &&
+                Duel.FieldRoute(p.X,p.Y,r.X,r.Y,physical,Hull.Worker)!=null).ToArray()).ToArray();
+            bool Separated((int X,int Y) a,(int X,int Y) b) =>
+                !Duel.TargetOverlap(Hull.Worker,a.X,a.Y,Hull.Worker,b.X,b.Y,map.Scale);
+            var faces=(from i in Enumerable.Range(0,pickups.Length)
+                       let first=pickups[i]
+                       where d.OpenForStage(crews[0].Id,first.X,first.Y)
+                       from j in Enumerable.Range(0,pickups.Length)
+                       let second=pickups[j]
+                       where Separated(first,second) && d.OpenForStage(crews[1].Id,second.X,second.Y) &&
+                           paths[i].Any(a=>paths[j].Any(b=>Separated(a,b)))
+                       orderby Battlefield.Length(first.X-second.X,first.Y-second.Y) descending
+                       select (First:first,Second:second)).FirstOrDefault();
+            Require(faces.First!=faces.Second,$"No separate pickups and HQ receiving faces on {map.Code}, node {node}");
+
+            string WorkerStates() => string.Join("; ",crews.Select(c=>
+            {
+                var hand=Actor(d,0,c.Id);
+                return $"#{hand.Id} {hand.State}/{hand.Standby} at {(hand.X,hand.Y)} to {(hand.TargetX,hand.TargetY)} " +
+                    $"node {hand.NodeId}, work {hand.WorkTicks}, cargo {hand.Cargo}, held {hand.RouteHeld}";
+            }));
+            // Author only the two empty workers at legal, separate pickups.
+            // The shared extraction clock and both loaded journeys use real orders.
+            d.StageReach(crews[0].Id,faces.First);
+            d.StageReach(crews[1].Id,faces.Second);
+            foreach(var crew in crews) Order(d,0,Maneuver.Gather,crew.Id,node);
+            var firstClaim=Actor(d,0,crews[0].Id);
+            var secondClaim=Actor(d,0,crews[1].Id);
+            Require(At(firstClaim,faces.First) && At(secondClaim,faces.Second) &&
+                (firstClaim.TargetX,firstClaim.TargetY)==faces.First &&
+                (secondClaim.TargetX,secondClaim.TargetY)==faces.Second &&
+                firstClaim.NodeId==node && secondClaim.NodeId==node,
+                $"Claims on {map.Code} node {node}, planned {faces.First} and {faces.Second}: {WorkerStates()}");
+            Advance(d,d.Config.GatherTicks-1);
+            Require(crews.All(c=>Actor(d,0,c.Id).WorkTicks==1),
+                $"No simultaneous final extraction tick on {map.Code}, node {node}, tick {d.Tick}: {WorkerStates()}");
             Order(d, 0, Maneuver.Pause, 1);
             Adjust(d, GridField("alloyLoad"), 1);
             Require(d.View(0).Remaining[node] == 100, "Worker reservations depleted the seam prematurely");
             Order(d, 0, Maneuver.Step, 0);
             d.Step();
             var loaded = d.View(0);
-            Require(loaded.Stock == 0 && loaded.Remaining[node] == 0 && loaded.Units
-                .Where(c => c.State == Work.Return).Select(c => c.Cargo).OrderBy(n => n)
-                .SequenceEqual(new[] { 40, 60 }), "Competing loads lost their quotes or overdrew the seam");
+            var carriers=crews.Select(c=>Actor(d,0,c.Id)).ToArray();
+            Require(loaded.Stock==0 && loaded.Remaining[node]==0 && d.SeamStock(node)==0 &&
+                carriers.All(c=>c.State==Work.Return && !c.RouteHeld) &&
+                carriers.Select(c=>c.Cargo).OrderBy(n=>n).SequenceEqual(new[]{40,60}),
+                $"Wrong concurrent extraction on {map.Code}, remaining {d.SeamStock(node)}, tick {d.Tick}: {WorkerStates()}");
+            var firstDoor=(X:carriers[0].TargetX,Y:carriers[0].TargetY);
+            var secondDoor=(X:carriers[1].TargetX,Y:carriers[1].TargetY);
+            Require(Separated(firstDoor,secondDoor) && receivers.Contains(firstDoor) && receivers.Contains(secondDoor) &&
+                carriers.All(c=>d.OrderedNorth(c.Id).Length>0),
+                $"No two distinct HQ return claims on {map.Code}, tick {d.Tick}: {WorkerStates()}");
+            // Either carrier can yield to the other for a full leg. Charge
+            // at most both issued lengths once, without extending a retry.
+            int deadline=checked(d.Tick+carriers.Sum(c=>AdminTravelTicks(d,0,c.Id)));
             Order(d, 0, Maneuver.Pause, 0);
-            Until(d, 180, () => d.View(0).Stock > 0, "Concurrent loads never reached home");
-            Require(d.View(0).Stock == 100, "Simultaneous delivery missed the partial load");
+            Until(d,deadline-d.Tick,()=>
+            {
+                int expected=0;
+                foreach(var original in carriers)
+                {
+                    var hand=Actor(d,0,original.Id);
+                    Require(hand.Cargo==original.Cargo || hand.Cargo==0 && receivers.Any(p=>At(hand,p)),
+                        $"Worker {hand.Id} lost cargo or unloaded away from its HQ on {map.Code}: {WorkerStates()}");
+                    if(hand.Cargo==0) expected+=original.Cargo;
+                }
+                var view=d.View(0);
+                Require(view.Stock==expected && view.Delivered==expected,
+                    $"Incorrect receipt at tick {d.Tick}: expected {expected}, stock {view.Stock}, delivered {view.Delivered}. {WorkerStates()}");
+                if(expected==100) return true;
+                Require(d.Tick<deadline,
+                    $"No full delivery by tick {deadline} on {map.Code}, received {expected}: {WorkerStates()}");
+                return false;
+            },"Concurrent loads never reached home");
             Advance(d, 180);
             var final = d.View(0);
             Require(final.Stock == 100 && final.Remaining[node] == 0 && final.Units.All(c => c.Cargo == 0),
@@ -442,37 +703,67 @@ namespace Crossing
 
         private static void RidgeSightAndFire()
         {
-            // March both opening Guards from real settlements onto the surveyed
-            // deck. Hold the sky fixed so only the Admin edits change sight.
+            // Author a local line on occupied production terrain. The
+            // opening settlements and their private resource surveys stay
+            // present, and both Guards make their last approach by live order.
             var d = OpenCrossingSettlement(Preset((11, 50), (GridField("weatherTicks"), 0)), solo: true);
-            int west = Own(d, 0, Hull.Patrol).Id, east = Own(d, 1, Hull.Patrol).Id;
-            var layout = d.View(0).Layout;
-            // Space the Guards along the actual deck axis, including on a
-            // sloping diagonal. Keep the same 12 m engagement envelope.
-            int span = Enumerable.Range(0, layout.PublicCount).Where(layout.Open)
-                .OrderByDescending(i => layout.Spans[i].Length).First();
-            (int X, int Y) Station(int offset)
+            var left = d.View(0);
+            var right = d.View(1);
+            var layout = left.Layout;
+            var first = Own(d, 0, Hull.Patrol);
+            var second = Own(d, 1, Hull.Patrol);
+            int west=first.Id,east=second.Id;
+            const int half=6000, walk=2000, relief=250;
+            Require(d.Config.TrySet(GridField("sightPercent"),100,out var normal) &&
+                RidgeTactics.MaximumSight(d.Config,d.Config.Sight(Hull.Patrol))<2*half &&
+                normal.Sight(Hull.Patrol)>2*half && normal.Range(Hull.Patrol)<2*half,
+                "Guard fixture must separate short sight, normal sight and normal weapon range");
+
+            bool Isolated(DuelView view,int guard,(int X,int Y) opponent)
             {
-                var deck = layout.Spans[span];
-                int x = layout.SpanX(span) + (int)Math.Round(offset * deck.Cos);
-                int y = (int)Math.Round(layout.SpanYAt(span, x));
-                Require(layout.Open(span) && layout.TidalSupport(x, y, out int height) &&
-                    height == layout.SpanDeckHeight(span, x) && height > RidgeCoast.Water &&
-                    RidgeConvoy.Fits(layout, Hull.Patrol, x, y), $"No Guard deck on {layout.Code} at {(x, y)}");
-                return (x, y);
+                var deposit=view.Layout.Site(RidgeLayout.HomeNode(view.HomePad));
+                return Battlefield.Length(opponent.X-deposit.X,opponent.Y-deposit.Y)>
+                    RidgeTactics.MaximumSight(normal,normal.Sight(Hull.Patrol)) &&
+                    view.Units.Where(c=>c.Seat==view.Seat && c.Id!=guard).All(c=>
+                        Battlefield.Length(opponent.X-c.X,opponent.Y-c.Y)>
+                            RidgeTactics.MaximumSight(normal,normal.Sight(c.Kind)));
             }
-            var a = Station(-6000);
-            var b = Station(6000);
-            Require(layout.FireLine(a.X, a.Y, b.X, b.Y) && layout.FireLine(b.X, b.Y, a.X, a.Y),
-                $"Obstructed Guard exchange on {layout.Code} at {a} and {b}");
+            bool StraightGround(int x,int y)
+            {
+                var near=(X:x-half,Y:y);
+                var far=(X:x+half,Y:y);
+                int datum=layout.SupportGrade(x,y);
+                for(int step=-2;step<=2;step++)
+                    if(Math.Abs(layout.SupportGrade(x+step*(half/2),y)-datum)>relief) return false;
+                return layout.Overhead(near.X,y)==RidgeMap.Canopy.Open &&
+                    layout.Overhead(far.X,y)==RidgeMap.Canopy.Open &&
+                    d.OpenForStage(west,near.X,y) && d.OpenForStage(east,far.X,y) &&
+                    d.OpenForStage(west,near.X-walk,y) && d.OpenForStage(east,far.X+walk,y) &&
+                    RidgeConvoy.Clear(layout,Hull.Patrol,near.X-walk,y,near.X,y) &&
+                    RidgeConvoy.Clear(right.Layout,Hull.Patrol,far.X+walk,y,far.X,y) &&
+                    layout.FireLine(near.X,y,far.X,y) && layout.FireLine(far.X,y,near.X,y) &&
+                    Isolated(left,west,far) && Isolated(right,east,near);
+            }
+            var anchor=((first.X+second.X)/2,(first.Y+second.Y)/2);
+            var centre=OpenStrip(layout,half+walk,layout.Scale.Wall(Hull.Patrol),across:true,
+                anchor:anchor,accept:StraightGround);
+            var a=(X:centre.X-half,Y:centre.Y);
+            var b=(X:centre.X+half,Y:centre.Y);
+            d.StageReach(west,(a.X-walk,a.Y));
+            d.StageReach(east,(b.X+walk,b.Y));
+            Order(d,0,Maneuver.Stance,west,(int)FirePolicy.Hold);
+            Order(d,1,Maneuver.Stance,east,(int)FirePolicy.Hold);
             March(d, 0, west, a);
             March(d, 1, east, b);
-            int approach = Math.Max(OrderedTravelTicks(d, 0, west, a), OrderedTravelTicks(d, 1, east, b));
-            Until(d, approach + 3300, () => At(Actor(d, 0, west), a) && At(Actor(d, 1, east), b), "Guard approach");
+            int approach = Math.Max(AdminTravelTicks(d,0,west),AdminTravelTicks(d,1,east));
+            Until(d, approach, () => At(Actor(d, 0, west), a) && At(Actor(d, 1, east), b),
+                $"Guard approach on {layout.Code}: {west} to {a}, {east} to {b}");
+            Order(d,0,Maneuver.Stance,west,(int)FirePolicy.Free);
+            Order(d,1,Maneuver.Stance,east,(int)FirePolicy.Free);
             Order(d, 0, Maneuver.Pause, 1);
             var attack = new Directive(Maneuver.Attack, west, east);
             Require(!d.Apply(0, attack) && d.View(0).Units.All(c => c.Seat == 0),
-                "Guard discovered a target beyond short sight");
+                $"Short sight on {layout.Code} at {a} and {b} disclosed a hostile Guard or a settlement");
             // Test discovery before the override. Disabling fog surveys active
             // deposits, and turning fog back on preserves that dated reading.
             int rival = RidgeLayout.HomeNode(d.View(1).HomePad);
@@ -500,7 +791,11 @@ namespace Crossing
             Require(d.Apply(0, attack), "Visible guard could not be targeted");
             Order(d, 0, Maneuver.Step, 0);
             d.Step();
-            var shot = d.View(0).Events.Single(e => e.Source == east && e.Phase == RidgeEventPhase.Launch);
+            var shots=d.View(0).Events.Where(e=>e.Phase==RidgeEventPhase.Launch).ToArray();
+            Require(shots.Length==2 && shots.Count(e=>e.Source==east)==1 && shots.Count(e=>e.Source==west)==1,
+                $"Guard launch pair on {layout.Code} at {a} and {b}, tick {d.Tick}: " +
+                string.Join(",",shots.Select(e=>$"{e.Source}/{e.Serial}")));
+            var shot = shots.Single(e => e.Source == east);
             Require(shot.Tick == d.Tick && shot.Damage == 0 && d.GuardRoundsForCheck() == 2 &&
                 Actor(d, 0, west).Health == 120 && Actor(d, 1, east).Health == 120,
                 "Extended range caused damage before contact");
@@ -604,16 +899,48 @@ namespace Crossing
 
         private static void RidgeHiddenShot()
         {
-            // Use a paid free foundation and send its crew home. Hold fire on
-            // approach so a passing shot or a second target cannot satisfy the check.
+            // Use a paid free foundation and send its crew home. Choose a
+            // shot from real dry ground without requiring a particular bridge.
             var cfg = CapacityRules(("startAlloy", 300), ("startRare", 40), ("sightPercent", 50),
                 ("heavyYard", 0), ("progression", 0), ("weatherTicks", 0));
             var d = OpenCrossingSettlement(cfg, solo: true);
             var builder = Own(d, 1, Hull.Worker);
-            var (lot, approach, gun) = CrossingDepot(d, builder.Id);
+            var home=d.View(1);
+            var attacking=d.View(0).Layout;
+            int sight=cfg.Sight(Hull.Heavy);
+            int advance=2*attacking.Scale.Gap(Hull.Heavy,Hull.Heavy);
+            var bearings=new[]{(1,0),(0,1),(-1,0),(0,-1),(1,1),(-1,1),(-1,-1),(1,-1)};
+            (int X,int Y) approach=default,gun=default;
+            bool FiringSite(RidgeSite site)
+            {
+                if(!site.WorkFrontage(home.Layout).Any(p=>d.OpenForStage(builder.Id,p.X,p.Y) &&
+                    Duel.FieldRoute(builder.X,builder.Y,p.X,p.Y,home.Layout,Hull.Worker)!=null)) return false;
+                foreach(var (dx,dy) in bearings)
+                {
+                    double length=Math.Sqrt(dx*dx+dy*dy);
+                    (int X,int Y) AtRange(int r) => (site.X+(int)Math.Round(dx*r/length),site.Y+(int)Math.Round(dy*r/length));
+                    var firing=AtRange(sight-1);
+                    var start=AtRange(sight-1+advance);
+                    var edge=site.Nearest(firing.X,firing.Y);
+                    if(!RidgeConvoy.Fits(attacking,Hull.Heavy,firing.X,firing.Y) ||
+                        !RidgeConvoy.Fits(attacking,Hull.Heavy,start.X,start.Y) ||
+                        !RidgeConvoy.Clear(attacking,Hull.Heavy,start.X,start.Y,firing.X,firing.Y) ||
+                        d.SurveyedNorth(1,firing.X,firing.Y) ||
+                        !attacking.FireLine(firing.X,firing.Y,site.X,site.Y) ||
+                        !attacking.FireLine(firing.X,firing.Y,edge.X,edge.Y) ||
+                        home.Units.Any(c=>c.Seat==1 &&
+                            Battlefield.Length(firing.X-c.X,firing.Y-c.Y)<=
+                                RidgeTactics.MaximumSight(cfg,sight) &&
+                            attacking.FireLine(firing.X,firing.Y,c.X,c.Y))) continue;
+                    (approach,gun)=(start,firing);
+                    return true;
+                }
+                return false;
+            }
+            var lot=LotPoint(d,1,builder.Id,Hull.Depot,0,suitable:FiringSite);
+            Require(approach!=gun,"No ground for the hidden shot and final approach");
             Order(d, 1, Maneuver.PlaceDepot, builder.Id, lot.X, lot.Y);
-            var claim = Actor(d, 1, builder.Id);
-            Until(d, OrderedTravelTicks(d, 1, builder.Id, (claim.TargetX, claim.TargetY)) + 1000,
+            Until(d, AdminTravelTicks(d,1,builder.Id),
                 () => Actor(d, 1, builder.Id).FoundationId > 0, "No exposed foundation");
             int target = Actor(d, 1, builder.Id).FoundationId;
             var site = Actor(d, 1, target);
@@ -621,24 +948,28 @@ namespace Crossing
             Require(site.Kind == Hull.Depot && site.BuildTicks > 0 && At(site, lot) && d.View(1).Stock == paid,
                 "Missing paid depot foundation");
             Order(d, 1, Maneuver.Stop, builder.Id);
-            March(d, 1, builder.Id, (builder.X, builder.Y));
+            var returnPoint=(builder.X,builder.Y);
+            March(d, 1, builder.Id, returnPoint);
+            Until(d,AdminTravelTicks(d,1,builder.Id),()=>At(Actor(d,1,builder.Id),returnPoint),
+                "Builder did not return to its original stand");
 
             int hq = Own(d, 0, Hull.Base).Id;
-            Scenario.Order(d, 0, new Directive(Maneuver.Rally, hq, approach.X, approach.Y, flags: OrderFlags.Exact));
             Order(d, 0, Maneuver.Train, hq, (int)Hull.Heavy);
             Advance(d, cfg.Duration(Hull.Heavy));
             int heavy = Own(d, 0, Hull.Heavy).Id;
             Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Hold);
-            Until(d, OrderedTravelTicks(d, 0, heavy, approach) + 1000, () => At(Actor(d, 0, heavy), approach),
-                "No heavy on the selected approach");
+            // Stage only the trained gun at a legal local approach. The
+            // march, acquisition, shot and later disclosure are real orders.
+            d.StageReach(heavy,approach);
             March(d, 0, heavy, gun);
-            Until(d, OrderedTravelTicks(d, 0, heavy, gun) + 1000, () => At(Actor(d, 0, heavy), gun),
+            Until(d, AdminTravelTicks(d,0,heavy), () => At(Actor(d, 0, heavy), gun),
                 "Heavy failed to reach the exposed depot");
             var defender = d.View(1);
             Require(cfg.Fog && defender.Units.All(c => c.Id != heavy) && defender.Stock == paid &&
                 Actor(d, 1, target).BuildTicks == site.BuildTicks && Actor(d, 1, target).Health == site.Health &&
-                Actor(d, 0, target).Kind == Hull.Depot && defender.Events.All(e => e.Target != target),
-                "Expected an unspotted heavy and an undamaged, stopped foundation");
+                Actor(d, 0, target).Kind == Hull.Depot && defender.Events.All(e => e.Target != target) &&
+                RidgeTargeting.Shot(d.View(0),Actor(d,0,heavy),Actor(d,0,target)).InReach,
+                "Expected an unspotted heavy with a firing solution on the undamaged, stopped foundation");
             Order(d, 0, Maneuver.Stance, heavy, (int)FirePolicy.Free);
             d.Step();
             var hit = d.View(1).Events.Single(e => e.Target == target);

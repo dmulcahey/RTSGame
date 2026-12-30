@@ -21,8 +21,8 @@ namespace Crossing
             var standard = RidgeConfig.Standard;
             Require(standard.BuildingLimit((Hull)255) == 0, "Unknown building role received an allowance");
             var text = standard.ExportText();
-            var solo = Match(solo: true);
-            var pvp = Match();
+            var solo = DeployedMatch(solo: true);
+            var pvp = DeployedMatch();
             solo.Step();
             pvp.Step();
             int hq = Own(solo, 0, Hull.Base).Id;

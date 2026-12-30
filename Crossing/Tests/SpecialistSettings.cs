@@ -122,7 +122,7 @@ namespace Crossing
             for (int i = 218; i < fields.Length; i++)
                 draft[i] = fields[i].Initial == fields[i].Max ? fields[i].Min : fields[i].Max;
             Require(RidgeConfig.TryCreate(draft, out var custom), "Specialist draft");
-            var hosted = Match(custom);
+            var hosted = DeployedMatch(custom);
             for (int seat = 0; seat < 2; seat++)
             {
                 var packet = ShelterPacket(hosted, seat);
@@ -133,7 +133,7 @@ namespace Crossing
 
             // Exercise indices on both sides of the old byte boundary, and
             // the last supported index, while the match clock stays paused.
-            var d = Match(solo: true);
+            var d = DeployedMatch(solo: true);
             d.Step();
             Order(d, 0, Maneuver.Pause, 1);
             int tick = d.Tick;
