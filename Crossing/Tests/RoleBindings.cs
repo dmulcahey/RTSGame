@@ -415,11 +415,14 @@ namespace Crossing
                 table.Append(FormattableString.Invariant(
                     $"{i}\t{f.Group}\t{f.Key}\t{f.Label}\t{f.Initial}\t{f.Min}\t{max}\t{f.Step}\t{f.Live}\t{f.Suffix}\n"));
             }
-            current = current.Replace($"The maximum is {RidgeCapacity.Mobile}.", "The maximum is *.")
+            string shared = FormattableString.Invariant(
+                $"{RidgeCapacity.Walkers} unit places and {RidgeCapacity.Contacts} total unit and site places");
+            Require(current.Contains(shared, StringComparison.Ordinal), "Wrong exported shared unit and site allowances");
+            current = current.Replace(shared, "* unit places and * total unit and site places", StringComparison.Ordinal)
                 .Replace($"siteLimit allows up to {RidgeCapacity.Sites} sites", "siteLimit allows up to * sites");
             var receipt=(Sha(table.ToString()),RidgeConfig.Standard.Digest,Sha(current));
-            Require(receipt == ("09AB122D6BCCA4E517E328E112302867B2A918B83727ED5595D7584AA6FF2036",
-                    "1A87CBB6","56463561694068BB9945BACC5B763AEC7573247C9CAD87E581FBAAB3AF72B503"),
+            Require(receipt == ("693AA06D45C11CD59BB8A72F0434E7AB6369A614D88223AA973516248B124842",
+                    "1A87CBB6","394F3BA73D6A27F4BB4D85841A348FEA8A0E92DD02EF8C0E8EEDC39372450075"),
                 $"Catalog, Standard or exported rules changed {receipt}");
         }
     }
