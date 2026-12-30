@@ -1,6 +1,8 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Linq;
+using System.Runtime.InteropServices;
 using UnityEngine;
 
 namespace Crossing.Editor
@@ -31,6 +33,24 @@ namespace Crossing.Editor
         private static void Released(RidgeNativeActors rows) =>
             Check(rows.Allocations>0 && rows.Allocations==rows.Releases && rows.LiveBytes==0 &&
                 rows.PeakBytes>0,"Unbalanced native actor ownership.");
+
+        private static void NativeColumnStride(RidgeNativeActors pool)
+        {
+            const int marker=unchecked((int)0x89abcdef);
+            var ids=pool.Allocate<int>(2);
+            using(ids)
+            using(var positions=pool.Allocate<double>(2))
+            {
+                ids.Span[1]=marker;
+                positions.Span[1]=-3.5;
+                var idBytes=MemoryMarshal.AsBytes(ids.Span);
+                var positionBytes=MemoryMarshal.AsBytes(positions.Span);
+                Check(idBytes.Length==8 && BinaryPrimitives.ReadInt32LittleEndian(idBytes.Slice(4))==marker &&
+                    positionBytes.Length==16 && BinaryPrimitives.ReadInt64LittleEndian(positionBytes.Slice(8))==
+                    BitConverter.DoubleToInt64Bits(-3.5),"The native ID or position column has the wrong byte stride.");
+            }
+            Reject<ObjectDisposedException>(()=>{ _=ids.Span.Length; });
+        }
 
         private static RecordedMatch Solo(Duel game,bool native)
         {
@@ -70,6 +90,7 @@ namespace Crossing.Editor
         public static void Run()
         {
             var pool=new RidgeNativeActors();
+            NativeColumnStride(pool);
             using(var words=pool.Allocate<uint>(3,true))
             using(var wide=pool.Allocate<ulong>(3,true))
             {
@@ -110,7 +131,7 @@ namespace Crossing.Editor
             playback.Seek(native.EndTick);
             int tick=playback.Tick;
             long releases=replay.Releases;
-            playback.Seek(native.StartTick);
+            playback.VerifyEditorActorKeysAfterRewind(native.StartTick);
             Check(replay.Releases>releases && replay.LiveBytes>0,"Rewind retained the prior world's columns.");
             playback.Seek(tick);
             Check(playback.Tick==tick,"Failed to restore native checkpoint.");
@@ -135,7 +156,7 @@ namespace Crossing.Editor
             Released(rows);
             Check(owner.Current==null && published.Tick==issued && published.Units.Length>0,
                 "A detached publication depended on retired columns.");
-            Debug.Log("Native actor ownership, failed enrollment, playback, worker drain and journals passed.");
+            Debug.Log("Native actor ownership, rewind keys, column strides, worker drain and journals passed.");
         }
     }
 }

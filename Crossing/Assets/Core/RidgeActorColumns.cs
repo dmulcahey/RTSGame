@@ -39,6 +39,13 @@ namespace Crossing
             return lease;
         }
 
+#if UNITY_EDITOR
+        // The Editor supplies the actual native allocator. Keep keys private
+        // to Core while the production cursor replaces the leased world.
+        public void VerifyEditorActorKeysAfterRewind(int tick) =>
+            Duel.VerifyEditorActorKeys(game,() => { Seek(tick); return game; });
+#endif
+
         internal void DetachColumns()
         {
             if(cursor!=null) cursor.Columns=null;
@@ -113,6 +120,30 @@ namespace Crossing
         }
 
         public ActorLease OwnActorColumns(IActorAllocator allocator) => new ActorLease(this,allocator,null);
+
+#if UNITY_EDITOR
+        internal static void VerifyEditorActorKeys(Duel previous,Func<Duel> rewind)
+        {
+            var old=previous.units.Hot;
+            var actor=previous.units[previous.units.Count-1];
+            var key=actor.Key;
+            int id=actor.Id;
+            if(old.Resolve(key)!=actor || previous.Find(id)!=actor ||
+                old.Resolve(new ActorKey(old,key.Slot,0))!=null)
+                throw new InvalidOperationException("The native lease did not distinguish a live key from a stale generation.");
+
+            var replacement=rewind();
+            var current=replacement.units.Hot;
+            var fresh=replacement.Find(id);
+            if(fresh==null || fresh==actor || current==old || current.Resolve(fresh.Key)!=fresh)
+                throw new InvalidOperationException("The restored native world lost the persistent actor identity.");
+            var foreign=new ActorKey(old,fresh.Key.Slot,fresh.Key.Generation);
+            if(old.Resolve(key)!=null || old.Resolve(fresh.Key)!=null ||
+                current.Resolve(key)!=null || current.Resolve(foreign)!=null ||
+                current.Resolve(new ActorKey(current,fresh.Key.Slot,0))!=null)
+                throw new InvalidOperationException("A closed owner, foreign owner or stale generation resolved after rewind.");
+        }
+#endif
 
         // Keys survive dense compaction. A newly attached actor always has a
         // fresh generation, even on re-entry with the same external ID. Keys

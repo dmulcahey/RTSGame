@@ -61,6 +61,68 @@ namespace Crossing.Editor
             }
         }
 
+        // Flat ground isolates the pointer adapter from terrain generation and
+        // collider availability. Unity still projects each physical pixel.
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
+        public static void VerifyInverseSurveyPointer()
+        {
+            var parameters=new int[RidgeMap.Fields];
+            for(int i=0;i<parameters.Length;i++) parameters[i]=Map[i];
+            parameters[RidgeMap.LandFields-1]=2;
+            var layout=new RidgeMap(parameters);
+            Check(layout.Station==2*RidgeMap.StationStep,"Inverse fixture lost its nonzero station.");
+
+            var owner=new GameObject("Inverse survey pointer");
+            try
+            {
+                var lens=owner.AddComponent<Camera>();
+                lens.orthographic=true;
+                lens.orthographicSize=8;
+                lens.aspect=640f/360f;
+                lens.transform.SetPositionAndRotation(new Vector3(4,20,7),Quaternion.Euler(90,0,0));
+                var valley=Empty<ValleyScene>();
+                typeof(ValleyScene).GetField("ridges",BindingFlags.Instance|BindingFlags.NonPublic)!
+                    .SetValue(valley,new List<(MeshCollider,Rect)>());
+                using var company=new RidgeCompany((draw,mesh,count)=>{});
+                var field=PickField(lens,new RidgeMotion(),valley,company,layout);
+
+                const int centreX=4000,centreZ=7000;
+                RidgeSelection.Target Pick(Vector3 world) =>
+                    RidgeSelection.SiteAt(field,lens.WorldToScreenPoint(world));
+                void CheckPoint(Vector3 world,int offsetX,int offsetZ)
+                {
+                    var hit=Pick(world);
+                    int expectedX=RidgeLayout.OriginX+offsetX;
+                    int expectedY=RidgeLayout.SouthY-layout.Station-offsetZ;
+                    Check(hit.What==RidgeSelection.Subject.Ground && hit.X==expectedX && hit.Y==expectedY,
+                        $"Pointer expected ({expectedX},{expectedY}), saw {hit.What} ({hit.X},{hit.Y}).");
+                }
+                foreach(int sign in new[]{-1,1})
+                {
+                    CheckPoint(new Vector3(4+sign,0,7),centreX+sign*1000,centreZ);
+                    CheckPoint(new Vector3(4,0,7+sign),centreX,centreZ+sign*1000);
+                }
+
+                // A changed lens must give the same answer for the same
+                // ground point. Compare with the independent mm oracle above.
+                var world=RidgeField.World(RidgeLayout.OriginX+5000,
+                    RidgeLayout.SouthY-layout.Station-6000,layout.Station);
+                lens.orthographicSize=10;
+                lens.transform.position+=new Vector3(2,0,-1);
+                CheckPoint(world,5000,6000);
+
+                var rect=lens.pixelRect;
+                Check(RidgeSelection.SiteAt(field,new Vector2(rect.xMax+1,rect.center.y)).What==
+                    RidgeSelection.Subject.None,"A pixel outside the lens picked ground.");
+                lens.transform.rotation=Quaternion.Euler(-90,0,0);
+                Check(RidgeSelection.SiteAt(field,rect.center).What==RidgeSelection.Subject.None,
+                    "An upward pointer picked a ground coordinate.");
+            }
+            finally { Object.DestroyImmediate(owner); }
+        }
+
         // Exercise real reservation arithmetic without allocating a roster.
         // Retain this control while field and housed actors share pose rows.
         internal static void Capacity()
@@ -924,7 +986,8 @@ namespace Crossing.Editor
                 "A grant change retained a private group.");
         }
 
-        private static RidgeField PickField(Camera lens,RidgeMotion motion,ValleyScene valley,RidgeCompany company)
+        private static RidgeField PickField(Camera lens,RidgeMotion motion,ValleyScene valley,RidgeCompany company,
+            RidgeMap? layout=null)
         {
             lens.enabled=false;
             lens.pixelRect=new Rect(0,0,640,360);
@@ -936,7 +999,7 @@ namespace Crossing.Editor
             typeof(RidgeField).GetField("rig",fields)!.SetValue(field,rig);
             typeof(RidgeField).GetField("motion",fields)!.SetValue(field,motion);
             typeof(RidgeField).GetField("valley",fields)!.SetValue(field,valley);
-            typeof(RidgeField).GetField("layout",fields)!.SetValue(field,Map);
+            typeof(RidgeField).GetField("layout",fields)!.SetValue(field,layout??Map);
             typeof(RidgeField).GetField("<Company>k__BackingField",fields)!.SetValue(field,company);
             typeof(RidgeField).GetField("<CameraPath>k__BackingField",fields)!.SetValue(field,
                 new RidgeCamera(rig,lens.transform,lens.transform,motion));

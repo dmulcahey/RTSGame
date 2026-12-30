@@ -244,8 +244,10 @@ namespace Crossing.Editor
             sluice.Cargo=4; sluice.CargoKind=1;
             var courier=Body(23,Hull.Worker);
             courier.AmmoPack=1;
-            var report=Frame(Tick,0,Array.Empty<BattleEvent>(),
-                guard,empty,rare,ore,scrap,opponent,idle,rill,sluice,courier);
+            const int delivered=19,deliveredRare=5;
+            var report=new DuelView { Tick=Tick, Map=Arena.Ridge, Layout=RidgeMap.Reference,
+                Delivered=delivered, DeliveredRare=deliveredRare,
+                Units=new[]{guard,empty,rare,ore,scrap,opponent,idle,rill,sluice,courier} }.PairedView();
             var owner=new GameObject("Grouped cargo control");
             owner.SetActive(false);
             try
@@ -285,6 +287,23 @@ namespace Crossing.Editor
                 Check(Group(empty,scrap,scrap,opponent)==grouped &&
                     Group(rare,empty,ore,scrap)=="3 raw alloy · 2 rare ore · 7 scrap",
                     "selection order, duplicate or foreign ID changed physical cargo");
+
+                const string threeCarriers="3 raw alloy · 7 scrap";
+                void CheckCarriers(params Contact[] selection)
+                {
+                    object totals=Select(selection);
+                    int count=(int)totals.GetType().GetProperty("Count")!.GetValue(totals);
+                    string label=(string)type.GetMethod("GroupLoad",shared)!.Invoke(null,new[]{totals});
+                    Check(count==3 && label==threeCarriers,$"expected three carriers, saw {count}: [{label}]");
+                }
+                CheckCarriers(scrap,empty,ore);
+                Check(Group(empty)=="Empty cargo","changing the group retained an earlier load");
+                CheckCarriers(ore,empty,scrap);
+                Check(Group(opponent,Body(31,Hull.Worker))=="Empty cargo",
+                    "foreign or unreported selection contributed a load");
+                CheckCarriers(ore,scrap,scrap,empty,opponent,Body(31,Hull.Worker));
+                Check((report.Delivered,report.DeliveredRare)==(delivered,deliveredRare),
+                    "displaying pending loads changed study delivery credit");
             }
             finally { UnityEngine.Object.DestroyImmediate(owner); }
             Debug.Log("RIDGE_CARGO_PASS single,group,mixed,empty,convoy,marching,private");
