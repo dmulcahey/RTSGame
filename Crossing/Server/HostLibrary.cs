@@ -20,8 +20,8 @@ namespace Crossing
         // One ordered private pipe. Apart from the active writer, allow
         // one pinned save. Until a slot reopens only a request descriptor
         // may be read ahead, never another copy of the match.
-        private readonly Channel<(string? Title,MatchTimeline? Frozen,PlanRow[] Draft,bool PositionOnly)> saves=
-            Channel.CreateBounded<(string?,MatchTimeline?,PlanRow[],bool)>(new BoundedChannelOptions(1)
+        private readonly Channel<(string? Title,MatchTimeline? Frozen,PlanRow[] Draft,bool PositionOnly,RidgeMap? Terrain)> saves=
+            Channel.CreateBounded<(string?,MatchTimeline?,PlanRow[],bool,RidgeMap?)>(new BoundedChannelOptions(1)
         {
             SingleReader=true, SingleWriter=true, FullMode=BoundedChannelFullMode.Wait,
             AllowSynchronousContinuations=false
@@ -157,20 +157,26 @@ namespace Crossing
                 catch(Exception e) when(HostRecordings.OptionalCaptureError(e)) { }
             }
             // Errors share the FIFO so replies cannot pass an earlier save.
-            if(!saves.Writer.TryWrite((title,frozen,draft,positionOnly)))
+            var terrain=frozen!=null && title!=null ? game.CheckpointTerrain : null;
+            if(!saves.Writer.TryWrite((title,frozen,draft,positionOnly,terrain)))
                 throw new InvalidOperationException("Lost private save admission.");
             admission=saves.Writer.WaitToWriteAsync().AsTask();
         }
 
         private async Task WriteSaves()
         {
-            await foreach(var (title,frozen,draft,positionOnly) in saves.Reader.ReadAllAsync().ConfigureAwait(false))
+            await foreach(var (title,frozen,draft,positionOnly,terrain) in saves.Reader.ReadAllAsync().ConfigureAwait(false))
             {
                 try
                 {
                     if(frozen==null) Reply("ERROR");
                     else if (title == null) Reply(Library.StageIssue(frozen.Export()));
-                    else { Library.Store(title, frozen, draft); Reply(positionOnly ? "POSITION" : "SAVED"); }
+                    else if (terrain==null) Reply("ERROR");
+                    else
+                    {
+                        Library.StoreOwnerPrefix(title,frozen,draft,terrain);
+                        Reply(positionOnly ? "POSITION" : "SAVED");
+                    }
                 }
                 catch (MatchLibrary.InsufficientSpace) { Reply("SPACE"); }
                 catch (ArgumentException) { Reply("TITLE"); }

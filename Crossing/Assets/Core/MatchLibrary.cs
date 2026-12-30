@@ -127,12 +127,12 @@ namespace Crossing
         }
 
         private static MatchEntry Describe(string id, string title, DateTime created, RecordedMatch match, IReadOnlyList<PlanRow>? draft,
-            out MatchCursor verified)
+            out MatchCursor verified, RidgeMap? checkpointTerrain = null)
         {
             MatchStream.Check(!match.Staged, "A staged match cannot enter the player library.");
             // Complete the final tick, including paused commands. The private
             // host can take ownership of this cursor after the header agrees.
-            verified = match.Open(match.EndTick);
+            verified = match.Timeline.Open(match.Timeline.At(match.EndTick),checkpointTerrain);
             var end = verified.VerifiedGame;
             MatchStream.Check(end.Map == Arena.Ridge && end.AllActiveSeatsReady, "All participants must have deployed on Ridge.");
             MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
@@ -341,7 +341,16 @@ namespace Crossing
         public MatchEntry Store(string title,MatchTimeline frozen,IReadOnlyList<PlanRow>? draft=null) =>
             Store(title,(frozen??throw new ArgumentNullException(nameof(frozen))).Export(),draft);
 
-        public MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft = null)
+        public MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft = null) =>
+            Store(title,match,draft,null);
+
+        // The local host captures the prefix and terrain together. Reuse
+        // only the immutable survey and still reconstruct and verify the cut.
+        internal MatchEntry StoreOwnerPrefix(string title, MatchTimeline frozen, IReadOnlyList<PlanRow>? draft,
+            RidgeMap checkpointTerrain) => Store(title,frozen.Export(),draft,
+                checkpointTerrain ?? throw new ArgumentNullException(nameof(checkpointTerrain)));
+
+        private MatchEntry Store(string title, RecordedMatch match, IReadOnlyList<PlanRow>? draft, RidgeMap? checkpointTerrain)
         {
             if (match == null) throw new ArgumentNullException(nameof(match));
             MatchStream.Check(match.Scale.PhysicalRevision == scale.PhysicalRevision, "Incompatible library physical profile.");
@@ -354,7 +363,7 @@ namespace Crossing
                     MatchStream.Check(mark.Inspect(scale,null,ref opening)==match.StateVersion &&
                         opening.Speed==match.GuardSpeedMmPerSecond,
                         "Incompatible checkpoint in match.");
-            var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft, out _);
+            var entry = Describe(Guid.NewGuid().ToString("N"), title, DateTime.UtcNow, match, draft, out _, checkpointTerrain);
             using var body=match.Compress();
             byte[] header=Header(entry,body,match);
             var directory = new DirectoryInfo(Folder);

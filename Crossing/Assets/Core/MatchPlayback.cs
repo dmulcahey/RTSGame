@@ -248,12 +248,10 @@ namespace Crossing
             _=At(point.Tick,point.Applied);
         }
 
-        public MatchCursor Open(MatchPosition point)
-        {
-            var cursor=new MatchCursor(this);
-            cursor.Seek(point);
-            return cursor;
-        }
+        public MatchCursor Open(MatchPosition point) => Open(point,null);
+
+        internal MatchCursor Open(MatchPosition point,RidgeMap? checkpointTerrain) =>
+            new MatchCursor(this,point,checkpointTerrain);
 
         // Only a displayed, unsealed issue prefix may lack a final digest.
         // Manual saves and terminal exports carry the owner's exact digest.
@@ -589,6 +587,13 @@ namespace Crossing
         internal MatchCursor(RecordedMatch source) : this(source.Timeline) { }
         internal MatchCursor(MatchTimeline source,IActorAllocator? storage=null)
         { match=source; this.storage=storage; }
+
+        internal MatchCursor(MatchTimeline source,MatchPosition point,RidgeMap? checkpointTerrain) : this(source)
+        {
+            source.Check(point);
+            SeekValidated(point,default,checkpointTerrain);
+        }
+
         public MatchPosition Position => match.Stamp(VerifiedGame.Tick,Applied);
         private readonly RidgeWatch.Reports reports=new RidgeWatch.Reports();
         public DuelView Observe(int pov) => reports.Read(VerifiedGame,pov);
@@ -624,16 +629,17 @@ namespace Crossing
             SeekValidated(point,default);
         }
 
-        private void SeekValidated(MatchPosition point,CancellationToken token)
+        private void SeekValidated(MatchPosition point,CancellationToken token,RidgeMap? checkpointTerrain=null)
         {
             int tick=point.Tick,applied=point.Applied;
             int checkpoint=match.Checkpoint(tick,applied);
             int mark=match.Checkpoints.Span[checkpoint];
-            if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick) Restore(checkpoint,token);
+            if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick)
+                Restore(checkpoint,token,checkpointTerrain);
             Advance(tick, applied,token);
         }
 
-        private void Restore(int checkpoint,CancellationToken token=default)
+        private void Restore(int checkpoint,CancellationToken token,RidgeMap? checkpointTerrain=null)
         {
             var candidates=match.Checkpoints.Span.Slice(0,checkpoint+1);
             int at=candidates[checkpoint];
@@ -645,21 +651,22 @@ namespace Crossing
                 // checking every intervening digest before using any result.
                 var mark=match.Marks[at];
                 if(!ready || Tick>mark.Tick || Applied>mark.Applied || match.Marks[start].Tick>Tick)
-                    LoadCheckpoint(start,snapshot);
+                    LoadCheckpoint(start,snapshot,checkpointTerrain);
                 Advance(mark.Tick,mark.Applied,token);
                 // Advance verified both canonical state and checkpoint bytes.
                 // Keep that exact world, its knowledge and its next mark.
                 RestoredTick=mark.Tick;
                 return;
             }
-            LoadCheckpoint(at,snapshot);
+            LoadCheckpoint(at,snapshot,checkpointTerrain);
         }
 
-        private void LoadCheckpoint(int at,Duel.KnowledgeSnapshot? snapshot)
+        private void LoadCheckpoint(int at,Duel.KnowledgeSnapshot? snapshot,RidgeMap? checkpointTerrain)
         {
-            // A valid cursor owns the only candidate for survey reuse. A
-            // failed seek, a separate cursor or another history starts cold.
-            var survey = ready ? game.CheckpointTerrain : null;
+            // A verified cursor can reuse its own terrain. An owner save can
+            // supply the same match's immutable terrain for its first restore.
+            // Both candidates pass the checkpoint origin and digest checks.
+            var survey = ready ? game.CheckpointTerrain : checkpointTerrain;
             ready = false;
             var mark=match.Marks[at];
             Install(Duel.RestoreCheckpoint(match,at,survey),mark.StateBytes);

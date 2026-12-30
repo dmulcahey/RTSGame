@@ -229,7 +229,7 @@ namespace Crossing
         private static void SurveySaves(string folder,int seed)
         {
             var library=new MatchLibrary(folder);
-            var games=new[]{RidgeMap.Generate(seed),RidgeMap.Generate(seed,true)}.Select(map=>
+            var games=new[]{RidgeMap.Generate(seed),RidgeMap.Generate(seed,true)}.Select((map,index)=>
             {
                 var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:true,survey:map);
                 using var record=game.Record(Duel.Rate,Duel.Rate,watch:true);
@@ -237,14 +237,18 @@ namespace Crossing
                 Advance(game,Duel.Rate);
                 Order(game,0,Maneuver.Pause,1);
                 Order(game,0,Maneuver.Step,0);
-                var match=record.Capture();
-                var entry=library.Store("Survey "+map.Code,match);
-                return (game,map,match,entry);
+                var frozen=record.Freeze();
+                var match=frozen.Export();
+                string title="Survey "+map.Code;
+                var entry=index==0 ? library.StoreOwnerPrefix(title,frozen,null,game.CheckpointTerrain) :
+                    library.Store(title,match);
+                return (game,map,match,entry,frozen);
             }).ToArray();
             Require(games.Select(row=>row.entry.Board).Distinct().Count()==games.Length,
                 "Two surveys share one save identity");
+            CheckOwnerPrefixAdmission(library,games[0].frozen,games[0].game,games[1].game.CheckpointTerrain);
             var reopened=new MatchLibrary(folder);
-            foreach(var (game,map,match,entry) in games)
+            foreach(var (game,map,match,entry,_) in games)
             {
                 var loaded=reopened.Read(entry.Id);
                 loaded.Verify();
@@ -284,6 +288,33 @@ namespace Crossing
                     "Restored survey changed the next tick, player packet or bot observation");
             }
             Console.WriteLine($"PASS shared seed {seed}, isolated solo saves {string.Join(", ",games.Select(row=>row.map.Code))}");
+        }
+
+        internal static void CheckOwnerPrefixAdmission(MatchLibrary library,MatchTimeline prefix,Duel owner,RidgeMap otherSurvey)
+        {
+            var terrain=owner.CheckpointTerrain;
+            var seat=owner.View(0).Layout;
+            var ids=Enumerable.Range(0,terrain.SiteTotal);
+            var rows=ids.Select(id =>
+            {
+                var site=terrain.Site(id);
+                return (id,site.X,site.Y);
+            }).ToArray();
+            var yields=ids.Select(terrain.DepositYield).ToArray();
+            yields[0]=(ushort)(yields[0]^1);
+            var changedDeposits=terrain.Survey.WithDeposits(rows,true,yields);
+            Require(!terrain.SameSurvey(otherSurvey) && !seat.HasPrivateDeposits &&
+                terrain.SameSurvey(changedDeposits) && !terrain.SameDeposits(changedDeposits),
+                "Owner save rejection controls do not differ as specified");
+
+            int count=library.List().Length;
+            RejectRecording(()=>library.StoreOwnerPrefix("Wrong survey",prefix,null,otherSurvey),
+                "different immutable survey in owner save");
+            RejectRecording(()=>library.StoreOwnerPrefix("Seat view",prefix,null,seat),
+                "public projection in owner save");
+            RejectRecording(()=>library.StoreOwnerPrefix("Wrong deposits",prefix,null,changedDeposits),
+                "different private deposits on the same owner survey");
+            Require(library.List().Length==count,"Rejected owner save published a slot");
         }
 
         // A mismatched simulation word alone invalidates an issue note.
