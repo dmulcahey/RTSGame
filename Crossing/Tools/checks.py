@@ -2,6 +2,7 @@
 import argparse
 from collections import deque
 from contextlib import ExitStack, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
 import importlib.util
@@ -540,6 +541,12 @@ class Suites:
     require_schema: bool
 
 
+@dataclass(frozen=True)
+class ProviderCompletion:
+    status: int
+    rows: list
+
+
 def admit_suites(assembly):
     result = runner.command(["dotnet", assembly, "--admit-schema"], timeout=30,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -563,18 +570,28 @@ def build_id(build):
     return scenario.fingerprint([build["source"], build["outputs"]])
 
 
-def execute(check, *, schedule=None):
+def execute(check, *, schedule=None, settled=None):
     """Workers own their command environment. Only the parent publishes results."""
     if isinstance(check, Suites):
+        if settled is None:
+            settled = {"rows": [], "families": {}}
+
+        def accepted(rows, families):
+            settled.update(rows=deepcopy(rows), families=deepcopy(families))
+
         code = scenario.batch(check.argv, schedule=schedule,
-                              registry=admit_suites if check.require_schema else discovery.suites)
-        receipt = runner.read(check.folder / "receipt.json")
+                              registry=admit_suites if check.require_schema else discovery.suites, accepted=accepted)
+        seal = check.folder / "receipt.sha256"
+        if seal.is_symlink() or not seal.is_file():
+            raise ValueError("Missing suite receipt seal")
+        receipt = runner.read(check.folder / "receipt.json", expected_sha256=seal.read_text().strip())
         rows = receipt["results"]
         frozen = check.folder / "build.json"
         if (receipt["builds"] != 0 or receipt["build"] != scenario.digest(frozen)
                 or build_id(runner.read(frozen)) != check.build):
             raise ValueError("Changed shared build inputs, configuration or outputs")
         if (receipt["complete"] is not True or receipt["assembly"] != check.assembly
+                or rows != settled["rows"] or receipt.get("families", {}) != settled["families"]
                 or [r["key"] for r in rows] != check.keys
                 or [r["args"] for r in rows] != [["suite", k] for k in check.keys]
                 or receipt["failures"] != sum(bool(r["status"]) for r in rows)
@@ -839,7 +856,17 @@ def dispatch(opts, plan):
 
 
 def submit_job(item):
-    return execute(item) if isinstance(item, Check) else scenario.submit(item)
+    if not isinstance(item, Check):
+        return scenario.submit(item)
+    rows = execute(item)
+    return ProviderCompletion(rows[0][1], rows)
+
+
+def provider_rows(result):
+    if (not isinstance(result, ProviderCompletion) or type(result.status) is not int
+            or len(result.rows) != 1 or type(result.rows[0][1]) is not int or result.rows[0][1] != result.status):
+        raise ValueError("Missing or substituted provider exit status")
+    return result.rows
 
 
 def mixed(requested, providers, cases, limit, *, official=False):
@@ -855,10 +882,10 @@ def mixed(requested, providers, cases, limit, *, official=False):
     # takes a descendant lease. Avoid queuing them against each other.
     shared = any(job.writes_project for job in providers) and any(job.name == "diagnostic-build" for job in providers)
     if not cases and not shared and not official:
-        for index, rows in submissions.completed(execute, providers, min(len(providers), width)):
+        for index, result in submissions.completed(submit_job, providers, min(len(providers), width)):
             if type(index) is not int or not 0 <= index < len(providers):
                 raise ValueError("Unexpected provider index")
-            yield providers[index], rows
+            yield providers[index], provider_rows(result)
         return
     pending, ready = deque(cases), deque(providers)
     submitted = []
@@ -891,26 +918,37 @@ def mixed(requested, providers, cases, limit, *, official=False):
             active -= 1
             stopped = scenario.stop_submissions(result, official=official) or stopped
         else:
+            rows = provider_rows(result)
             if key.writes_project:
                 writing = False
             if official:
-                for _, code, *_ in result:
-                    stopped = scenario.stop_submissions(dict(status=code), official=True) or stopped
+                stopped = scenario.stop_submissions(result.status, official=True) or stopped
+            result = rows
         yield key, result
 
 
 def execute_plan(opts, plan, out, order, keys, results):
     selected = plan["selected"]
+    settled = {"rows": [], "families": {}}
 
-    def record(expected, rows):
+    def record(expected, rows, *, provider_log=None):
         if [row[0] for row in rows] != expected:
             raise ValueError(f"Missing or substituted results for {expected}")
+        accepted = {row["key"]: row for row in settled["rows"]} if provider_log is None else {}
+        changed = []
         for key, code, evidence, timing, error in rows:
             if key not in order or key in results:
                 raise ValueError(f"Unexpected or duplicate execution {key}")
-            if type(code) is not int or evidence.is_symlink() or not evidence.is_file():
+            if provider_log is not None and evidence != provider_log:
+                raise ValueError(f"Unexpected evidence path for {key}")
+            log = scenario.digest(evidence) if not evidence.is_symlink() and evidence.is_file() else None
+            if provider_log is None and (log, code, error) != (accepted[key]["log"], accepted[key]["status"],
+                                                               accepted[key].get("error")):
+                changed.append(key)
+                continue
+            if type(code) is not int or log is None:
                 raise ValueError(f"Invalid status or missing evidence for {key}")
-            row = dict(status=code, evidence=str(evidence), log=scenario.digest(evidence))
+            row = dict(status=code, evidence=str(evidence), log=log)
             row.update({k: timing[k] for k in ("queue_s", "run_s", "started_s", "ended_s", "nested") if k in timing})
             if key in ("diagnostic-build", "scenario-examples"):
                 row["nested"] = list(nested_leases(evidence))
@@ -919,6 +957,8 @@ def execute_plan(opts, plan, out, order, keys, results):
             results[key] = row
             print("PASS" if code == 0 else "FAIL", key, evidence, flush=True)
         atomic(out / "results.json", {k: results[k] for k in order if k in results})
+        if changed:
+            raise ValueError(f"Changed suite evidence for {', '.join(changed)}")
 
     diagnostic_proof = None
 
@@ -944,7 +984,6 @@ def execute_plan(opts, plan, out, order, keys, results):
             [TOOLS / "check.sh", "preflight", "--target", "diagnostics", "--output", out / "preflight",
              "--wait", str(opts.wait)], None)))
     folder = out / "suites"
-    observed = {}
 
     def schedule(items, limit):
         nonlocal diagnostic_proof
@@ -958,14 +997,13 @@ def execute_plan(opts, plan, out, order, keys, results):
             for index, row in scenario.run_families(group, lambda ready: mixed(opts.jobs, jobs, ready, limit,
                                                                               official=official)):
                 if isinstance(index, Check):
-                    record([index.name], row)
+                    record([index.name], row, provider_log=index.log)
                 else:
                     yield index, row
-                    observed[row["key"]] = row
             if early:
                 # The batch validates each yielded row before we resume here.
                 # Keep partial evidence but never seal an incomplete workload.
-                checked = results | observed
+                checked = results | {row["key"]: row for row in settled["rows"]}
                 missing = [k for k in order if k in ADMISSION and k not in checked]
                 failures = [k for k in order if k in checked and checked[k]["status"]]
                 if missing or (failures and set(order) - checked.keys()):
@@ -984,14 +1022,29 @@ def execute_plan(opts, plan, out, order, keys, results):
             plan["inventory"][key]["provider"] == "managed" for key in keys)
         batch = Suites(keys, folder, argv, plan["assembly"], plan["build"], require_schema)
         try:
-            rows = execute(batch, schedule=schedule)
+            rows = execute(batch, schedule=schedule, settled=settled)
         except BaseException as error:
-            # Only rows accepted by scenario.execute reached observed. Account
-            # for both phases without sealing or making this attempt reusable.
-            if observed:
-                completed = [k for k in keys if k in observed]
+            # Recheck accepted outcomes after the interruption. Keep valid
+            # siblings even when another case's history or shard has changed.
+            verified = {}
+            for row in settled["rows"]:
+                key = row["key"]
                 try:
-                    record(completed, suite_results(folder, [observed[k] for k in completed]))
+                    scenario.verify_settled_case(folder / key, settled["families"].get(key), row)
+                except (OSError, ValueError) as evidence:
+                    error.add_note(f"Changed suite evidence for {key}: {evidence}")
+                else:
+                    verified[key] = row
+            completed = []
+            for row in verified.values():
+                opening = row.get("openings")
+                if opening and opening["owner"] not in verified:
+                    error.add_note(f"Changed opening prerequisite for {row['key']}: {opening['owner']}")
+                else:
+                    completed.append(row)
+            if completed:
+                try:
+                    record([row["key"] for row in completed], suite_results(folder, completed))
                 except Exception as publication:
                     error.add_note(f"Could not publish partial suite results: {publication}")
             raise
@@ -1003,7 +1056,7 @@ def execute_plan(opts, plan, out, order, keys, results):
         raise ValueError("Official checks failed. Remaining checks were not run.")
     for i, spec in enumerate(deferred(opts, out, selected, results, diagnostic_proof), deferred_index):
         job = task(i + int(prepare_worker and spec[0] != "scenario-examples"), spec)
-        record([job.name], execute(job))
+        record([job.name], execute(job), provider_log=job.log)
     if set(results) != set(order):
         raise ValueError("Mandatory checks were not dispatched")
 

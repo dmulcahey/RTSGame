@@ -357,20 +357,11 @@ def validate_suites(folder, plan, summary, results):
     for row in rows:
         key = row["key"]
         log = folder / "suites" / key / "output.log"
-        recorded = []
-        passes = 0
-        with log.open(errors="replace") as stream:
-            for line in stream:
-                if not row["status"] and line.startswith(("FAILED", "FAIL ", "ERROR", "Unhandled", "Scenario failed.")):
-                    raise ValueError(f"Failure in retained passing log for {key}")
-                passes += line.startswith("PASS")
-                if line.startswith("RECORDED "):
-                    recorded.append(line.strip())
+        # reference() has checked the log, assertion markers, histories
+        # and ticket set. Bind those results to the requested provider.
         if (row["args"] != ["suite", key] or row["inputs"] or row["status"] != results[key]["status"]
                 or row["log"] != results[key]["log"] or str(log) != results[key]["evidence"]
-                or row["native"] is not (plan["inventory"][key]["provider"] == "native")
-                or row["pass_lines"] != passes or recorded != row["recorded"]
-                or not row["status"] and (not passes or "simulation" not in row)):
+                or row["native"] is not (plan["inventory"][key]["provider"] == "native")):
             raise ValueError(f"Inconsistent raw suite evidence for {key}")
 
 

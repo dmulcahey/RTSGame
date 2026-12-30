@@ -52,6 +52,19 @@ def diagnostic_fixture(out, payload=b"assembly"):
     return worker
 
 
+def suite_completion(folder, key, timing, *, failed=False):
+    log = folder / key / "output.log"
+    log.parent.mkdir()
+    log.write_text("FAIL deliberate fault\n" if failed else "PASS fixture\n")
+    row = dict(key=key, args=["suite", key], inputs={}, status=int(failed), pass_lines=int(not failed),
+               recorded=[], native=False, log=checks.scenario.digest(log), output=str(log), timing=timing)
+    if failed:
+        row["error"] = "deliberate fault"
+    else:
+        row["simulation"] = checks.scenario.simulation(log.parent, False, [])
+    return checks.scenario.CaseCompletion(row["status"], row["native"], row)
+
+
 class ProviderInventory(unittest.TestCase):
     def setUp(self):
         scratch = self.enterContext(tempfile.TemporaryDirectory())
@@ -634,7 +647,9 @@ esac
         for variant in ("omit", "suite", "point", "assembly", "prior", "jobs", "purpose", "built", "native", "count",
                         "replay-pass", "replay-recorded"):
             self.example_comparison(history, point, "again", prior, variant=variant)
-            with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "example comparison"):
+            reason = ("Changed case log or assertion evidence" if variant in ("count", "replay-pass", "replay-recorded")
+                      else "example comparison")
+            with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, reason):
                 checks.verify_example_comparison(self.root, history, point)
         self.example_comparison(history, point, "again", prior)
         history.write_bytes(b"changed archive")
@@ -649,19 +664,20 @@ esac
         point = dict(Tick=89, Applied=11, fingerprint="expected")
         passed = "PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n"
         recorded = "RECORDED LAYOUT 0 verified, 0 staged"
-        for log, declarations in (
-            ("FAIL actual layout checks\n", ()),
-            ("No assertions ran\n", ()),
-            ("PASSIVE output\n", ()),
-            (passed + "FAIL contradictory outcome\n", ()),
-            (passed + recorded + "\n", ()),
-            (passed, (recorded,)),
+        changed = "Changed case log or assertion evidence"
+        for log, declarations, reason in (
+            ("FAIL actual layout checks\n", (), "Failure marker"),
+            ("No assertions ran\n", (), changed),
+            ("PASSIVE output\n", (), changed),
+            (passed + "FAIL contradictory outcome\n", (), "Failure marker"),
+            (passed + recorded + "\n", (), changed),
+            (passed, (recorded,), changed),
         ):
             with self.subTest(log=log, declarations=declarations):
                 # Both receipts agree and their seals match the altered logs.
                 prior = self.example_comparison(history, point, "batch", layout_log=log, recorded=declarations)
                 self.example_comparison(history, point, "again", prior, layout_log=log, recorded=declarations)
-                with self.assertRaisesRegex(ValueError, "example comparison"):
+                with self.assertRaisesRegex(ValueError, reason):
                     checks.verify_example_comparison(self.root, history, point)
 
         prior = self.example_comparison(history, point, "batch")
@@ -904,11 +920,15 @@ while not (Path(root) / other).is_file():
                     native = sum(isinstance(job, str) for _, job in running)
                     self.assertLessEqual(native, 2)
                     peaks.append((native, len(running)-native))
-                    yield running.pop()
+                    index, job = running.pop()
+                    if isinstance(job, checks.Check):
+                        yield index, checks.ProviderCompletion(0, [(job.name, 0, job.log, {}, None)])
+                    else:
+                        yield index, checks.scenario.CaseCompletion(0, True, dict(status=0, native=True, key=job))
             with self.subTest(limit=limit), patch.object(checks.submissions, "width", return_value=limit), \
                     patch.object(checks.submissions, "completed", reverse):
                 results = list(checks.mixed(limit, providers, cases, 2))
-                self.assertCountEqual(results, cases + [(job, job) for job in providers])
+                self.assertCountEqual((key for key, _ in results), [key for key, _ in cases] + providers)
                 self.assertEqual(peaks[0], (min(2, max(1, limit-1)), limit-min(2, max(1, limit-1))))
 
     def test_preflight_does_not_queue_behind_its_own_project_writer(self):
@@ -920,11 +940,11 @@ while not (Path(root) / other).is_file():
             self.assertIs(pull(), jobs[0])
             self.assertIs(pull(), jobs[1])
             self.assertIsNone(pull())
-            yield 1, "catalogue done"
+            yield 1, checks.ProviderCompletion(0, [(jobs[1].name, 0, jobs[1].log, {}, None)])
             self.assertIsNone(pull())
-            yield 0, "scale done"
+            yield 0, checks.ProviderCompletion(0, [(jobs[0].name, 0, jobs[0].log, {}, None)])
             self.assertIs(pull(), jobs[2])
-            yield 2, "build done"
+            yield 2, checks.ProviderCompletion(0, [(jobs[2].name, 0, jobs[2].log, {}, None)])
         with patch.object(checks.submissions, "width", return_value=3), \
                 patch.object(checks.submissions, "completed", overlap):
             self.assertEqual([job for job, _ in checks.mixed(3, jobs, [], 0)], [jobs[1], jobs[0], jobs[2]])
@@ -937,7 +957,10 @@ while not (Path(root) / other).is_file():
         cases = [(0, "native"), (1, fragment)]
         def complete(fn, take, width):
             self.assertEqual((take(), take()), ("native", provider))
-            first = [(0, dict(status=int(source == 0))), (1, [(provider.name, int(source == 1), None, {}, None)])]
+            status = int(source == 0)
+            case = checks.scenario.CaseCompletion(status, True, dict(status=status, native=True, error="fault"))
+            status = int(source == 1)
+            first = [(0, case), (1, checks.ProviderCompletion(status, [(provider.name, status, None, {}, None)]))]
             yield first[source]
             self.assertIsNone(take())
             yield first[1-source]
@@ -1061,7 +1084,7 @@ while not (Path(root) / other).is_file():
             attempted = []
             opts = checks.options(["integration", "--jobs", "1", "--allow-native", "1", "--out", str(out),
                                    "--wait", "2700", "--timeout", "13"])
-            def batch(argv, *, schedule, registry):
+            def batch(argv, *, schedule, registry, accepted):
                 self.assertIs(registry, checks.discovery.suites)
                 self.assertIn("--no-build", argv)
                 for option, value in (("--wait", 2700), ("--timeout", 13), ("--jobs", 1)):
@@ -1074,15 +1097,14 @@ while not (Path(root) / other).is_file():
                               workload=checks.scenario.workload(rows), build=checks.scenario.digest(folder / "build.json"))
                 receipt = folder / "receipt.json"
                 checks.scenario.execute(list(reversed(suites)), rows, status, receipt, None, checks.time.monotonic(),
-                                        list(reversed(range(len(rows)))), schedule=schedule)
+                                        list(reversed(range(len(rows)))), native_cases=set(),
+                                        schedule=schedule, accepted=accepted)
                 checks.atomic(receipt, dict(status, complete=True, failures=0))
+                (folder / "receipt.sha256").write_text(checks.scenario.digest(receipt) + "\n")
                 return 0
             def submit(key):
                 attempted.append(key)
-                (folder / key).mkdir()
-                (folder / key / "output.log").write_text("fixture")
-                return dict(key=key, args=["suite", key], inputs={}, status=int(key == bad), pass_lines=1, native=False,
-                            timing=dict(queue_s=1, run_s=2), error="deliberate fault" if key == bad else None)
+                return suite_completion(folder, key, dict(queue_s=1, run_s=2), failed=key == bad)
             def provider(job, **options):
                 if isinstance(job, checks.Suites):
                     return real_execute(job, **options)
@@ -1130,19 +1152,16 @@ while not (Path(root) / other).is_file():
                         inventory={**{k: dict(provider="managed") for k in suites},
                                    provider: dict(provider="diagnostic" if missing_worker else "shell")})
             opts = checks.options(["targeted", "--jobs", "1", "--out", str(out)])
-            def batch(argv, *, schedule, registry):
+            def batch(argv, *, schedule, registry, accepted):
                 self.assertIs(registry, checks.discovery.suites)
                 folder.mkdir()
                 rows = [dict(key=k, args=["suite", k], inputs={}) for k in suites]
                 state = dict(jobs=1, results=[], complete=False, workload=checks.scenario.workload(rows))
                 checks.scenario.execute(suites, rows, state, folder / "receipt.json", None,
-                                        checks.time.monotonic(), schedule=schedule)
+                                        checks.time.monotonic(), native_cases=set(), schedule=schedule, accepted=accepted)
                 self.fail("A partial batch cannot finish")
             def submit(key):
-                (folder / key).mkdir()
-                (folder / key / "output.log").write_text("PASS fixture")
-                return dict(key=key, args=["suite", key], inputs={}, status=0, pass_lines=1,
-                            timing=dict(queue_s=3, run_s=2))
+                return suite_completion(folder, key, dict(queue_s=3, run_s=2))
             def command(*args, **kwargs):
                 if missing_worker:
                     return subprocess.CompletedProcess([], 0)
@@ -1166,6 +1185,44 @@ while not (Path(root) / other).is_file():
             self.assertFalse((folder / "receipt.sha256").exists())
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 checks.affected.prior_run(out)
+
+    def test_partial_batch_withholds_a_case_whose_opening_evidence_changed(self):
+        keys = ["SCALE", "SCALE_OPENING", "LAYOUT"]
+        plan = dict(selected=keys, assembly="fixture", build="fixture",
+                    inventory={key: dict(provider="managed") for key in keys})
+        for changed in (False, True):
+            out = self.root / f"opening-{changed}"
+            folder = out / "suites"
+
+            def batch(argv, *, schedule, registry, accepted):
+                folder.mkdir()
+                rows = [suite_completion(folder, key, {}).row for key in keys]
+                for row in rows:
+                    row.pop("output")
+                opener = rows[1]
+                case = folder / opener["key"]
+                history = case / "records/simulator/completed/opening.rcm"
+                history.parent.mkdir(parents=True)
+                history.write_text("committed history")
+                log = case / "output.log"
+                recorded = ["RECORDED SCALE_OPENING 1 verified, 0 staged"]
+                log.write_text(log.read_text() + recorded[0] + "\n")
+                opener.update(recorded=recorded, log=checks.scenario.digest(log),
+                              simulation=checks.scenario.simulation(case, False, recorded))
+                rows[0]["openings"] = dict(owner=opener["key"], log=opener["log"], controls="A" * 64)
+                accepted(rows, {})
+                if changed:
+                    history.write_text("replaced history")
+                raise InterruptedError("lost after joining the opening")
+
+            opts = checks.options(["targeted", "--jobs", "1", "--out", str(out)])
+            with self.subTest(changed=changed), patch.object(checks.scenario, "batch", side_effect=batch), \
+                    patch("builtins.print"), self.assertRaises(InterruptedError) as failure:
+                checks.dispatch(opts, plan)
+            expected = ["LAYOUT"] if changed else keys
+            self.assertEqual(list(checks.runner.read(out / "results.json")), expected)
+            if changed:
+                self.assertIn("Changed opening prerequisite for SCALE: SCALE_OPENING", failure.exception.__notes__)
 
     def test_scorecard_requires_official_scope_before_dispatch(self):
         with patch.object(checks.isolation, "producer") as producer:
@@ -1269,22 +1326,46 @@ while not (Path(root) / other).is_file():
         a, b = [dict(key=k, args=["suite", k], status=0) for k in batch.keys]
         receipt = dict(complete=True, assembly=batch.assembly, results=[a, b], failures=0,
                        builds=0, build=checks.scenario.digest(frozen))
-        with patch.object(checks.scenario, "batch", return_value=0):
-            checks.atomic(self.root / "receipt.json", receipt)
+        path = self.root / "receipt.json"
+        settled = [a, b]
+
+        def run_batch(argv, *, schedule, registry, accepted):
+            accepted(settled, {})
+            return int(any(row["status"] for row in settled))
+
+        def seal(data):
+            checks.atomic(path, data)
+            (self.root / "receipt.sha256").write_text(checks.scenario.digest(path) + "\n")
+
+        with patch.object(checks.scenario, "batch", side_effect=run_batch):
+            seal(receipt)
             self.assertEqual([r[0] for r in checks.execute(batch)], batch.keys)
             for edit in (dict(complete=False), dict(assembly="changed"), dict(failures=1),
                          dict(results=[]), dict(results=[a]), dict(results=[a, a]),
                          dict(results=[b, a]), dict(results=[a, dict(b, args=["suite", "A"])])):
-                checks.atomic(self.root / "receipt.json", {**receipt, **edit})
+                seal({**receipt, **edit})
                 with self.assertRaisesRegex(ValueError, "suite receipt"):
                     checks.execute(batch)
-            checks.atomic(self.root / "receipt.json", dict(receipt, builds=1))
+            seal(receipt)
+            checks.atomic(path, dict(receipt, complete=False))
+            with self.assertRaisesRegex(ValueError, "Changed diagnostic receipt"):
+                checks.execute(batch)
+            seal(dict(receipt, builds=1))
             with self.assertRaisesRegex(ValueError, "shared build"):
                 checks.execute(batch)
             for source in (dict(build["source"], profile="Debug"), dict(build["source"], files={"source.cs": "changed"})):
                 checks.atomic(frozen, dict(build, source=source))
-                checks.atomic(self.root / "receipt.json", dict(receipt, build=checks.scenario.digest(frozen)))
+                seal(dict(receipt, build=checks.scenario.digest(frozen)))
                 with self.assertRaisesRegex(ValueError, "shared build"):
+                    checks.execute(batch)
+            checks.atomic(frozen, build)
+            settled = [dict(a, status=1, error="known failure", log="first"), dict(b, log="second")]
+            seal(dict(receipt, results=settled, failures=1))
+            self.assertEqual([(row[0], row[1]) for row in checks.execute(batch)], [("A", 1), ("B", 0)])
+            swapped = [dict(a, log="first"), dict(b, status=1, error="known failure", log="second")]
+            for changed in (swapped, [dict(settled[0], error="another failure"), settled[1]]):
+                seal(dict(receipt, results=changed, failures=1))
+                with self.assertRaisesRegex(ValueError, "suite receipt"):
                     checks.execute(batch)
 
     def test_setup_failure_stops_dependents_even_with_leftover_outputs(self):
@@ -1309,7 +1390,7 @@ while not (Path(root) / other).is_file():
         for fault in ("interrupted", "missing", "duplicate", "swapped"):
             def partial(execute, jobs, width):
                 jobs[1].log.touch()
-                result = [(jobs[1].name, 0, jobs[1].log, {}, None)]
+                result = checks.ProviderCompletion(0, [(jobs[1].name, 0, jobs[1].log, {}, None)])
                 yield int(fault != "swapped"), result
                 if fault == "interrupted":
                     raise KeyboardInterrupt
@@ -1323,6 +1404,197 @@ while not (Path(root) / other).is_file():
             self.assertFalse(checks.runner.read(out / "summary.json")["complete"])
             if fault != "swapped":
                 self.assertEqual(list(checks.runner.read(out / "results.json")), ["b.sh"])
+
+    def test_mixed_dispatch_uses_owned_worker_completions(self):
+        # Replay the single LAYOUT line from its real managed witness. The
+        # fixture substitutes the launcher and transports, not the dispatch,
+        # scenario worker, ordered receipt or check publication code.
+        passed = b"PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n"
+        caught = b"ERROR deliberate refusal caught and verified by the suite\n"
+        fatal = b"FAILED actual probe\n"
+        project = self.root / "fixture"
+        dll = project / "bin/Checks.dll"
+        dll.parent.mkdir(parents=True)
+        binaries = [dll.with_suffix(suffix) for suffix in (".dll", ".deps.json", ".runtimeconfig.json")]
+        for path in binaries:
+            path.write_text(path.name)
+        source = dict(profile=dict(TargetPath=str(dll)))
+        build = dict(source=source, builds=0,
+                     outputs={str(p.relative_to(project)): checks.scenario.digest(p) for p in binaries})
+        assembly = build["outputs"]["bin/Checks.dll"]
+        layout = dict(key="LAYOUT", host=False, execution="managed", recording="Managed", capabilities=["interface"])
+        selected = ["first.sh", "LAYOUT", "sibling.sh", "queued.sh"]
+        plan = dict(selected=selected, assembly=assembly, build=checks.build_id(build),
+                    inventory={key: dict(provider="managed" if key == "LAYOUT" else "shell") for key in selected})
+        for fault, kept, error in (
+                (None, selected, None),
+                ("caught-refusal", selected, None),
+                ("fatal-output", ["sibling.sh"], ValueError),
+                ("exit-after-pass", selected, None),
+                ("forged-exit", ["LAYOUT", "sibling.sh"], ValueError),
+                ("forged-suite-exit", ["sibling.sh"], ValueError),
+                ("forged-suite-native", ["sibling.sh"], ValueError),
+                ("wrong-case", ["sibling.sh"], ValueError),
+                ("no-assertion", ["sibling.sh"], ValueError),
+                ("duplicate", ["LAYOUT", "sibling.sh"], ValueError),
+                ("missing", ["sibling.sh"], ValueError),
+                ("lost", ["sibling.sh"], RuntimeError),
+                ("foreign-log", ["LAYOUT", "sibling.sh"], ValueError),
+                ("changed-log", ["sibling.sh"], InterruptedError),
+                ("changed-history", ["sibling.sh"], InterruptedError),
+                ("changed-history-before-seal", ["first.sh", "sibling.sh", "queued.sh"], ValueError),
+                ("drain", ["first.sh", "LAYOUT", "sibling.sh"], ValueError)):
+            out = self.root / str(fault)
+            folder = out / "suites"
+            case = folder / "LAYOUT"
+            history = case / "records/simulator/completed/layout.rcm"
+            opts = checks.options(["targeted", "--jobs", "3", "--out", str(out),
+                                   "--purpose", "official" if fault == "drain" else "local"])
+
+            def command(argv, **kwargs):
+                if argv[-1] == "--admit-schema":
+                    self.assertNotEqual(argv[1], dll)
+                    self.assertEqual(argv[1].read_bytes(), dll.read_bytes())
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(dict(entries=1, suites=[layout])).encode())
+                name = argv[-1].name
+                rejected = fault in ("drain", "exit-after-pass", "forged-exit") and name == "first.sh"
+                kwargs["stdout"].write(f"{'FAIL:' if rejected and fault == 'drain' else 'PASS'} {name}\n".encode())
+                return subprocess.CompletedProcess(argv, int(rejected))
+
+            def launch(assembly_path, args, native, *_args, stdout, **_kwargs):
+                self.assertEqual(args, ["suite", "LAYOUT"])
+                self.assertFalse(native)
+                self.assertEqual(checks.scenario.digest(assembly_path), assembly)
+                stdout.write(passed)
+                if fault in ("caught-refusal", "fatal-output"):
+                    stdout.write(caught)
+                if fault == "fatal-output":
+                    stdout.write(fatal)
+                if fault in ("changed-history", "changed-history-before-seal"):
+                    history.parent.mkdir(parents=True)
+                    history.write_bytes(b"original history")
+                    stdout.write(b"RECORDED LAYOUT 1 verified, 0 staged\n")
+                return 3 if fault == "forged-suite-exit" else 0
+
+            def completions(run, take, width):
+                self.assertIs(run, checks.submit_job)
+                self.assertEqual(width, 3)
+                suite, first, sibling = (take() for _ in range(3))
+                self.assertEqual((suite[1]["key"], first.name, sibling.name), ("LAYOUT", "first.sh", "sibling.sh"))
+                if fault == "drain":
+                    yield 1, run(first)
+                    self.assertIsNone(take())
+                yield 2, run(sibling)
+                if fault == "missing":
+                    return
+                if fault == "lost":
+                    raise RuntimeError("Submission 0 exited without a result")
+                result = run(suite)
+                if fault == "wrong-case":
+                    result.row["key"] = "substituted"
+                if fault == "no-assertion":
+                    result.row["pass_lines"] += 1
+                if fault == "forged-suite-exit":
+                    result.row.update(status=0, simulation=checks.scenario.simulation(case, False, []))
+                    result.row.pop("error")
+                if fault == "forged-suite-native":
+                    result = result._replace(native=True, row=dict(result.row, native=True))
+                yield 0, result
+                if fault == "duplicate":
+                    yield 0, result
+                if fault == "changed-log":
+                    (folder / "LAYOUT/output.log").write_text("PASS substituted later\n")
+                    raise InterruptedError("worker lost after LAYOUT")
+                if fault == "changed-history":
+                    history.write_bytes(b"changed history")
+                    raise InterruptedError("worker lost after LAYOUT")
+                if fault != "drain":
+                    result = run(first)
+                    row = result.rows[0]
+                    if fault == "foreign-log":
+                        row = (*row[:2], sibling.log, *row[3:])
+                    if fault == "forged-exit":
+                        row = (row[0], 0, *row[2:])
+                    yield 1, checks.ProviderCompletion(result.status, [row])
+                    queued = take()
+                    self.assertEqual(queued.name, "queued.sh")
+                    yield 3, run(queued)
+                if fault == "changed-history-before-seal":
+                    history.write_bytes(b"changed history")
+                self.assertIsNone(take())
+
+            with self.subTest(fault=fault), patch("builtins.print"), \
+                    patch.object(checks, "PROJECT", project), patch.object(checks.scenario, "PROJECT", project), \
+                    patch.object(checks.scenario, "prepare", side_effect=lambda *_a, **_kw: nullcontext((dll, dict(build)))), \
+                    patch.object(checks.scenario, "inputs", return_value=source), \
+                    patch.object(checks.scenario, "harness", return_value={}), \
+                    patch.object(checks.scenario, "suite_policy", return_value=set()), \
+                    patch.object(checks.scenario, "release_source", return_value=nullcontext("fixture")), \
+                    patch.object(checks.scenario.projections, "check", return_value=("rules",)), \
+                    patch.object(checks.isolation, "require_counter_access"), \
+                    patch.object(checks.isolation, "output_producer", return_value=nullcontext({})), \
+                    patch.object(checks, "admission", return_value=nullcontext()), \
+                    patch.object(checks.runner, "command", side_effect=command), \
+                    patch.object(checks.scenario, "invoke", side_effect=launch), \
+                    patch.object(checks.submissions, "width", return_value=3), \
+                    patch.object(checks.submissions, "completed", completions):
+                if error:
+                    with self.assertRaises(error) as failure:
+                        checks.dispatch(opts, plan)
+                    if fault == "foreign-log":
+                        self.assertIn("Unexpected evidence path for first.sh", str(failure.exception))
+                    if fault == "forged-exit":
+                        self.assertIn("substituted provider exit status", str(failure.exception))
+                    if fault == "forged-suite-exit":
+                        self.assertIn("worker exit status", str(failure.exception))
+                    if fault == "forged-suite-native":
+                        self.assertIn("native", str(failure.exception))
+                    if fault == "fatal-output":
+                        self.assertIn("Failure marker in passing case output for LAYOUT", str(failure.exception))
+                    if fault == "changed-history-before-seal":
+                        self.assertIn("remain unsealed", str(failure.exception))
+                        self.assertFalse(checks.runner.read(folder / "receipt.json")["complete"])
+                    if fault in ("changed-log", "changed-history", "changed-history-before-seal"):
+                        self.assertIn("Changed suite evidence for LAYOUT", failure.exception.__notes__[0])
+                else:
+                    self.assertEqual(checks.dispatch(opts, plan), int(fault == "exit-after-pass"))
+                    _, rows = checks.scenario.reference(folder / "receipt.json", "bin/Checks.dll")
+                    self.assertEqual((rows[0]["key"], rows[0]["pass_lines"]), ("LAYOUT", 1))
+                    self.assertEqual((folder / "LAYOUT/output.log").read_bytes(),
+                                     passed + caught if fault == "caught-refusal" else passed)
+            summary = checks.runner.read(out / "summary.json")
+            self.assertEqual(summary["complete"], error is None)
+            self.assertEqual(summary["missing"], [key for key in selected if key not in kept])
+            results = checks.runner.read(out / "results.json")
+            self.assertEqual(list(results), kept)
+            if fault == "exit-after-pass":
+                self.assertEqual(results["first.sh"]["status"], 1)
+                self.assertEqual((out / "check-001.log").read_bytes(), b"PASS first.sh\n")
+            self.assertEqual((folder / "receipt.sha256").exists(),
+                             fault in (None, "caught-refusal", "exit-after-pass", "drain"))
+            if fault == "caught-refusal":
+                checks.affected.validate_suites(out, plan, summary, results)
+                for edit in (dict(status=1), dict(evidence=results["sibling.sh"]["evidence"])):
+                    changed = dict(results, LAYOUT=dict(results["LAYOUT"], **edit))
+                    with self.assertRaisesRegex(ValueError, "raw suite evidence"):
+                        checks.affected.validate_suites(out, plan, summary, changed)
+                inventory = dict(plan["inventory"], LAYOUT=dict(provider="native"))
+                with self.assertRaisesRegex(ValueError, "raw suite evidence"):
+                    checks.affected.validate_suites(out, dict(plan, inventory=inventory), summary, results)
+
+                # Keep all hashes and selector bindings consistent after adding
+                # the fatal marker. Receipt consistency alone can't qualify it.
+                receipt = folder / "receipt.json"
+                sealed = checks.runner.read(receipt)
+                log = folder / "LAYOUT/output.log"
+                log.write_bytes(passed + caught + fatal)
+                digest = checks.scenario.digest(log)
+                sealed["results"][0]["log"] = results["LAYOUT"]["log"] = digest
+                checks.atomic(receipt, sealed)
+                stamp = checks.scenario.digest(receipt)
+                (folder / "receipt.sha256").write_text(stamp + "\n")
+                with self.assertRaisesRegex(ValueError, "Failure marker in passing case output for LAYOUT"):
+                    checks.affected.validate_suites(out, plan, dict(summary, suiteReceipt=stamp), results)
 
     def test_unit_loads_the_named_file_beside_a_package_with_the_same_name(self):
         project = self.root / "checkout/Crossing"

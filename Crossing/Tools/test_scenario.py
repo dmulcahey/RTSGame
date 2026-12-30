@@ -24,6 +24,10 @@ def entry(key, host=False):
                 capabilities=["network"])
 
 
+def completion(row):
+    return scenario.CaseCompletion(row["status"], row["native"], row)
+
+
 class Batches(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -160,13 +164,20 @@ class Batches(unittest.TestCase):
 
     def test_completion_order_cannot_change_coverage_or_retry(self):
         rows = [dict(row, inputs={}) for row in self.plan("M", "N", allow_native=1)]
-        failed = [dict(row, status=2, error="expected", pass_lines=0, native=i == 1)
-                  for i, row in enumerate(rows)]
         receipt = self.root / "receipt.json"
+        def evidence(row, passed):
+            folder = self.root / row["key"]
+            folder.mkdir(exist_ok=True)
+            log = folder / "output.log"
+            log.write_text("PASS expected\n" if passed else "FAILED expected\n")
+            return dict(row, status=0 if passed else 2, error="expected", pass_lines=int(passed),
+                        native=row["key"] == "N", log=scenario.digest(log), recorded=[])
         def collect(*responses, prior=None):
             status = dict(jobs=2, results=[], complete=False, workload=scenario.workload(rows))
-            with patch.object(scenario.submissions, "completed", return_value=responses), patch("builtins.print"):
-                return scenario.execute([], rows, status, receipt, prior, time.monotonic())
+            returns = [(i, completion(dict(r, output=str(self.root / r["key"] / "output.log")))) for i, r in responses]
+            with patch.object(scenario.submissions, "completed", return_value=returns), patch("builtins.print"):
+                return scenario.execute([], rows, status, receipt, prior, time.monotonic(), native_cases={"N"})
+        failed = [evidence(row, False) for row in rows]
         self.assertEqual(collect((1, failed[1]), (0, failed[0])), failed)
         self.assertEqual(runner.read(receipt)["firstFailure"], "M")
         self.assertEqual(self.plan(retry=receipt, first=True), self.plan("M"))
@@ -175,7 +186,8 @@ class Batches(unittest.TestCase):
                       ((0, dict(failed[0], inputs={"game": "changed"})), (1, failed[1]))):
             with self.assertRaises(ValueError):
                 collect(*calls)
-        current = [dict(row, status=0, pass_lines=1, simulation={"sha256": "same"}) for row in failed]
+        current = [dict(evidence(row, True), simulation=scenario.simulation(self.root / row["key"], False, []))
+                   for row in rows]
         prior = [current[0], dict(current[1], simulation={"sha256": "different"})]
         self.assertEqual([r["status"] for r in collect(*enumerate(current), prior=prior)], [0, 1])
 
@@ -192,13 +204,126 @@ class Batches(unittest.TestCase):
         self.assertEqual(order, [1,0,2])
         for row in rows:
             row["inputs"] = {}
-        answers = [dict(r, status=1, error="failed", pass_lines=0, native=i == 1) for i,r in enumerate(rows)]
+        answers = []
+        for i, row in enumerate(rows):
+            folder = self.root / row["key"]
+            folder.mkdir()
+            log = folder / "output.log"
+            log.write_text("FAILED fixture\n")
+            answers.append(dict(row, status=1, error="failed", pass_lines=0, native=i == 1,
+                                log=scenario.digest(log), recorded=[]))
         status = dict(jobs=2, results=[], complete=False, workload=scenario.workload(rows))
-        completed = [(i, answers[j]) for i,j in enumerate(order)]
+        completed = [(i, completion(dict(answers[j], output=str(self.root / rows[j]["key"] / "output.log"))))
+                     for i, j in enumerate(order)]
         with patch.object(scenario.submissions, "completed", return_value=completed), patch("builtins.print"):
-            posted = scenario.execute([], rows, status, self.root / "receipt.json", None, time.monotonic(), order)
+            posted = scenario.execute([], rows, status, self.root / "receipt.json", None, time.monotonic(), order,
+                                      native_cases={"N"})
         self.assertEqual(posted, answers)
         self.assertEqual(status["firstFailure"], "M")
+
+    def test_live_case_returns_require_owned_evidence_before_partial_receipt(self):
+        rows = [dict(row, inputs={}) for row in self.plan("M", "N", allow_native=1)]
+        opts = Namespace(allow_native=1, purpose="local", timeout=1, wait=0)
+
+        def run(dll, args, native, *rest, env, stdout, **kwargs):
+            records = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
+            records.mkdir(parents=True)
+            (records / "case.rcm").write_bytes(b"same history")
+            stdout.write(b"PASS real assertion\r\nRECORDED case 1 verified, 0 staged\r\n")
+            if native and mode in ("actual failure", "forged status"):
+                stdout.write(b"FAILED after an earlier passing assertion\n")
+                return 3
+            if mode == "caught refusal":
+                stdout.write(b"ERROR deliberate refusal caught and verified by the suite\n")
+            return 0
+
+        def cases(out):
+            return [(None, row, out, opts, self.names, {}, row["args"]) for row in rows]
+
+        previous = self.root / "previous"
+        previous.mkdir()
+        with patch.object(scenario, "invoke", side_effect=run), patch("builtins.print"):
+            mode = "previous"
+            stale = scenario.submit(cases(previous)[1])
+            for mode in ("ordered", "reordered", "missing", "lost", "duplicate", "swapped", "relabeled",
+                         "stale", "changed log", "invented assertion", "invented declaration", "changed history",
+                         "caught refusal", "actual failure", "forged status", "forged native", "forged envelope"):
+                with self.subTest(mode=mode):
+                    out = self.root / mode
+                    out.mkdir()
+                    receipt = out / "receipt.json"
+                    state = dict(jobs=2, results=[], complete=False, workload=scenario.workload(rows))
+
+                    def schedule(items, width):
+                        first, second = [scenario.submit(item) for _, item in items]
+                        if mode == "reordered":
+                            yield 1, second
+                            yield 0, first
+                            return
+                        yield 0, first
+                        if mode == "missing":
+                            return
+                        if mode == "lost":
+                            raise ChildProcessError("worker vanished")
+                        if mode == "duplicate":
+                            second.row.update(key="M", args=["suite", "M"])
+                            yield 0, second
+                            return
+                        if mode == "swapped":
+                            second = first
+                        if mode == "relabeled":
+                            second = first._replace(row=dict(first.row, key="N", args=["suite", "N"]))
+                        if mode == "stale":
+                            second = stale
+                        if mode == "changed log":
+                            (out / "N/output.log").write_text("PASS changed assertion\n")
+                        if mode == "invented assertion":
+                            (out / "N/output.log").write_text("RECORDED case 1 verified, 0 staged\n")
+                            second.row["log"] = scenario.digest(out / "N/output.log")
+                        if mode == "invented declaration":
+                            second.row["recorded"] = ["RECORDED other 1 verified, 0 staged"]
+                        if mode == "changed history":
+                            (out / "N/records/simulator/completed/case.rcm").write_bytes(b"changed history")
+                        if mode == "forged status":
+                            evidence = second.row
+                            evidence.update(status=0, simulation=scenario.simulation(out / "N", True, evidence["recorded"]))
+                        if mode == "forged envelope":
+                            second = second._replace(native=False, row=dict(second.row,native=False))
+                        if mode == "forged native":
+                            second.row["native"] = False
+                        yield 1, second
+
+                    def collect():
+                        return scenario.execute(cases(out), rows, state, receipt, None, time.monotonic(),
+                                                native_cases={"N"}, schedule=schedule)
+
+                    if mode in ("ordered", "reordered", "caught refusal", "actual failure"):
+                        code = 3 if mode == "actual failure" else 0
+                        self.assertEqual([(r["key"], r["status"], r["pass_lines"]) for r in collect()],
+                                         [("M", 0, 1), ("N", code, 1)])
+                        expected = ["M", "N"]
+                    else:
+                        error = ChildProcessError if mode == "lost" else ValueError
+                        with self.assertRaises(error):
+                            collect()
+                        expected = ["M"]
+                    saved = runner.read(receipt)
+                    self.assertEqual([r["key"] for r in saved["results"]], expected)
+                    self.assertTrue(all("output" not in r for r in saved["results"]))
+                    self.assertFalse(saved["complete"])
+                    self.assertFalse((out / "receipt.sha256").exists())
+
+    def test_assertion_markers_and_positive_log_agree(self):
+        path = self.root / "output.log"
+        path.write_bytes(b"PASSIVE\nPASSING fake\nPASS valid\r\nPASS\tvalid\nPASS\n")
+        evidence, _, _ = scenario.case_log(path)
+        self.assertEqual(evidence["pass_lines"], 3)
+        scenario.check_case_log(path, dict(evidence, status=0))
+        path.write_text("PASS valid\nFAILED last probe\n")
+        evidence, _, _ = scenario.case_log(path)
+        with self.assertRaisesRegex(ValueError, "Failure marker"):
+            scenario.check_case_log(path, dict(evidence, status=0))
+        scenario.check_case_log(path, dict(evidence, status=1))
 
     def test_frozen_runtime_and_private_writes(self):
         original = self.root / "original"
@@ -229,7 +354,7 @@ class Batches(unittest.TestCase):
             for key in ("one", "two"):
                 item = (frozen, dict(key=key, args=["suite", "M"]), self.root,
                         Namespace(timeout=3, wait=5), self.names, {}, ["suite", "M"])
-                self.assertEqual(scenario.submit(item)["status"], 0)
+                self.assertEqual(scenario.submit(item).status, 0)
         self.assertNotEqual(projects[0], projects[1])
         self.assertFalse(any(p.exists() for p in projects))
 
@@ -395,28 +520,44 @@ class Batches(unittest.TestCase):
             stdout.write(f"RECORDED {name} 1 verified, 0 staged\n".encode())
             if mode != "marker" or fragment != jobs[0]:
                 stdout.write(f"STAGE verified {name} {fragment['ticket']}\n".encode())
+            if mode in ("actual failure", "forged status") and fragment == jobs[1]:
+                return 3
             return 0
         def schedule(cases):
+            first = None
             for i, case in reversed(cases):
                 result = scenario.submit(case)
                 if mode == "lost" and i == 0:
                     continue
                 if mode == "swapped":
-                    result["ticket"] = jobs[1-i]["ticket"]
+                    result.row["ticket"] = jobs[1-i]["ticket"]
+                if mode == "relabeled" and first:
+                    result = first._replace(row=dict(first.row, ticket=jobs[i]["ticket"]))
+                if mode == "invented" and not i:
+                    result.row["pass_lines"] = 1
+                if mode == "forged status" and i:
+                    result.row["status"] = 0
+                if mode == "forged native":
+                    result.row["native"] = True
                 yield i, result
+                if mode == "duplicate":
+                    yield i, result._replace(row=dict(result.row, ticket=jobs[1-i]["ticket"]))
+                first = result
         with patch.object(scenario, "invoke", side_effect=run):
-            for mode in ("lost", "swapped", "marker", "complete"):
+            for mode in ("lost", "swapped", "relabeled", "invented", "duplicate", "marker", "complete",
+                         "actual failure", "forged status", "forged native"):
                 out = self.root / mode
                 out.mkdir()
                 item = (None, row, out, opts, names, {}, row["args"], jobs)
                 completed = scenario.run_families([(11, item)], schedule)
-                if mode in ("lost", "swapped"):
-                    with self.assertRaisesRegex(ValueError, "Missing|substituted"):
+                if mode in ("lost", "swapped", "relabeled", "invented", "duplicate", "forged status", "forged native"):
+                    with self.assertRaisesRegex(ValueError, "Missing|substituted|assertion evidence|Unexpected|worker exit"):
                         list(completed)
                     continue
-                (index, result), = completed
+                (index, outcome), = completed
+                result = outcome.row
                 self.assertEqual(index, 11)
-                self.assertEqual(result["status"], int(mode == "marker"))
+                self.assertEqual(result["status"], {"marker": 1, "actual failure": 3}.get(mode, 0))
                 if mode == "complete":
                     self.assertEqual(result["pass_lines"], 1)
                     self.assertEqual(result["simulation"]["count"], 2)
@@ -430,9 +571,9 @@ class Batches(unittest.TestCase):
         # when the first fails. An ordinary error cannot discard its evidence.
         def scheduler(fn, take, width):
             self.assertEqual((take(), take()), ("one", "two"))
-            yield 0, {"ticket": "a", "status": status}
+            yield 0, completion(dict(ticket="a", status=status, native=False))
             self.assertIsNone(take())
-            yield 1, {"ticket": "b", "status": 0}
+            yield 1, completion(dict(ticket="b", status=0, native=False))
         for status in (1, 134, 124, -9):
             with self.subTest(status=status), patch.object(scenario.submissions, "completed", scheduler):
                 running = scenario.direct_cases(list(enumerate(("one", "two", "three"))), 2)
@@ -471,7 +612,7 @@ class Batches(unittest.TestCase):
                     item = (*item, part)
                     (self.root / key / "parts").mkdir(parents=True)
                     route = ["--suite-jobs", "SCALE", *(["--paired"] if linked else []), part["ticket"]]
-                self.assertEqual(scenario.submit(item)["status"], 0)
+                self.assertEqual(scenario.submit(item).status, 0)
                 self.assertEqual(run.call_args.args[0], ["dotnet", dll, "--purpose", "official", *route])
 
     def test_opening_ownership_and_controls(self):
@@ -506,8 +647,9 @@ class Batches(unittest.TestCase):
         receipt = self.root / "receipt.json"
         def collect(*responses):
             state = dict(jobs=2, complete=False, openingPair=list(pair), workload=scenario.workload(rows))
-            with patch.object(scenario.submissions, "completed", return_value=responses), patch("builtins.print"):
-                return scenario.execute([], rows, state, receipt, None, time.monotonic())
+            returns = [(i, completion(dict(r, output=str(self.root / r["key"] / "output.log")))) for i, r in responses]
+            with patch.object(scenario.submissions, "completed", return_value=returns), patch("builtins.print"):
+                return scenario.execute([], rows, state, receipt, None, time.monotonic(), native_cases=set())
         for reverse in (True, False):
             cases = [(0, dict(remainder)), (1, dict(opening))]
             result = collect(*(cases[::-1] if reverse else cases))
@@ -518,9 +660,39 @@ class Batches(unittest.TestCase):
         self.assertEqual(runner.read(receipt)["firstFailure"], "all")
         with self.assertRaisesRegex(ValueError, "Incomplete"):
             collect((0, dict(remainder)))
+        self.assertEqual(runner.read(receipt)["results"], [])
+        self.assertTrue((self.root / "all/output.log").is_file())
+
+        witness_folder = self.root / "witness"
+        witness_folder.mkdir()
+        witness_log = witness_folder / "output.log"
+        witness_log.write_text("PASS independent witness\n")
+        witness = dict(key="witness", args=["suite", "M"], inputs={}, status=0, native=False,
+                       pass_lines=1, recorded=[], log=scenario.digest(witness_log),
+                       simulation=scenario.simulation(witness_folder, False, []))
+        joined_rows = [*rows, {k: witness[k] for k in ("key", "args", "inputs")}]
+        for index, first, expected in ((0, remainder, ["witness"]),
+                                       (1, opening, ["deliveries", "witness"])):
+            state = dict(jobs=2, complete=False, openingPair=list(pair), workload=scenario.workload(joined_rows))
+            accepted = []
+
+            def schedule(items, width):
+                for position, row in ((index, first), (2, witness)):
+                    yield position, completion(dict(row, output=str(self.root / row["key"] / "output.log")))
+                raise ChildProcessError("missing paired worker")
+
+            def capture(rows, families):
+                accepted.append([row["key"] for row in rows])
+
+            with patch("builtins.print"), self.assertRaisesRegex(ChildProcessError, "missing paired worker"):
+                scenario.execute([None] * len(joined_rows), joined_rows, state, receipt, None, time.monotonic(),
+                                 native_cases=set(), schedule=schedule, accepted=capture)
+            self.assertEqual(accepted[-1], expected)
+            self.assertEqual([row["key"] for row in runner.read(receipt)["results"]], expected)
+
         with self.assertRaisesRegex(ValueError, "substituted"):
             collect((0, dict(remainder, openings={"owner": "unverified"})), (1, dict(opening)))
-        with self.assertRaisesRegex(ValueError, "invalid verified"):
+        with self.assertRaisesRegex(ValueError, "Changed simulated histories for deliveries"):
             collect((0, dict(remainder)), (1, dict(opening, simulation={})))
         wrong = outcome("deliveries", "SCALE_OPENING", "verified", "B"*64)
         with self.assertRaisesRegex(ValueError, "controls differ"):
@@ -670,7 +842,7 @@ class Batches(unittest.TestCase):
         with patch.object(scenario, "invoke", side_effect=observe):
             result = scenario.run_case(None, self.plan("M")[0], self.root,
                                        Namespace(timeout=1, wait=0), self.names)
-        self.assertEqual(result["status"], 0, result)
+        self.assertEqual(result.status, 0, result)
         self.assertFalse(held[0].exists())
         self.assertTrue((self.root / "output.log").is_file())
 
@@ -680,8 +852,8 @@ class Batches(unittest.TestCase):
         with patch.object(scenario, "invoke", return_value=0):
             result = scenario.run_case(None, self.plan("M")[0], self.root,
                                        Namespace(timeout=1, wait=0), self.names)
-        self.assertIn("no passing assertions", result["error"])
-        self.assertNotEqual(result["status"], 0)
+        self.assertIn("no passing assertions", result.row["error"])
+        self.assertNotEqual(result.status, 0)
 
     def test_feedback_distinguishes_work_without_logging_private_arguments(self):
         def issue(args):
