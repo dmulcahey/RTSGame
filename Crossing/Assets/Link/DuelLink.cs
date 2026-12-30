@@ -329,7 +329,7 @@ namespace Crossing
 
         public static void WriteView(BinaryWriter w, DuelView v, int sentRevision = -1, BattleEvent[]? batch = null)
         {
-            if(v.PublicAudience) throw new InvalidDataException("A local spectator report is not a player packet");
+            if(v.IsAllSeatsObserver) throw new InvalidDataException("A local spectator report is not a player packet");
             if (v.Map != Arena.Ridge) throw new InvalidDataException("Unknown match map.");
             if (!Duel.ValidDeploymentCommitment(v.Plan)) throw new InvalidDataException("Invalid deployment commitment.");
             CheckProjectile(v.Layout.Scale,v.GuardSpeedMmPerSecond);
@@ -793,7 +793,7 @@ namespace Crossing
             {
                 stale=new Dictionary<int,int>(sites.Length);
                 foreach(var site in sites)
-                    if(!v.Player(site.Seat) || site.Id<=0 || site.Id>limits.IdLimit || !stale.TryAdd(site.Id,site.Seat))
+                    if(!v.IsParticipantSeat(site.Seat) || site.Id<=0 || site.Id>limits.IdLimit || !stale.TryAdd(site.Id,site.Seat))
                         throw new InvalidDataException("Invalid structure owner or repeated site.");
                 live=0;
                 Span<int> buildings=stackalloc int[RidgeCapacity.Participants];
@@ -877,7 +877,7 @@ namespace Crossing
             {
                 int id=r.ReadInt32(), owner=r.ReadByte(); Hull kind=(Hull)r.ReadByte();
                 int x=r.ReadInt32(),y=r.ReadInt32();
-                if(id<=0 || id>limits.IdLimit || !ids.Add(id) || !v.Player(owner) || owner==v.Seat || !Building(kind) ||
+                if(id<=0 || id>limits.IdLimit || !ids.Add(id) || !v.IsParticipantSeat(owner) || owner==v.Seat || !Building(kind) ||
                     !RidgeDesigns.Supports(v.FactionOf(owner),kind) || !SurveyPoint(v.Layout,x,y))
                     throw new InvalidDataException();
                 int heading=ReadHeading(r);
@@ -1015,7 +1015,7 @@ namespace Crossing
                 if(!f.Seen && f.Health!=0 || (f.HostileRelay || f.RelaySight) && (!f.Seen || f.Health==0) ||
                     f.HostileRelay && (f.RelaySight || own || v.HostileMask==0) ||
                     f.RelaySight && (own ? !v.InPlay(v.Seat) : peers==0) ||
-                    !v.PublicAudience && own && v.InPlay(v.Seat) && f.Health>0 && !f.RelaySight)
+                    !v.IsAllSeatsObserver && own && v.InPlay(v.Seat) && f.Health>0 && !f.RelaySight)
                     throw new InvalidDataException("Invalid relay disclosure.");
             }
             else if(f.HostileRelay || f.RelaySight)

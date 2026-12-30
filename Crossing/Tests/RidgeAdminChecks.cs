@@ -345,7 +345,7 @@ namespace Crossing
         private static Duel AdminEconomy(RidgeConfig config, RidgeMap? survey=null)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo:true,survey:survey);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Timer fixture readiness");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Timer fixture readiness");
             Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission);
             return d;
         }
@@ -553,7 +553,7 @@ namespace Crossing
         {
             var map = RidgeMap.Generate(615, true, cfg.CoverCount);
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, cfg, solo, map, deployments: 0);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Crossing deployment");
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Crossing deployment");
             return d;
         }
 

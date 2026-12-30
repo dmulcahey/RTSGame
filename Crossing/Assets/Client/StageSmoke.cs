@@ -678,7 +678,7 @@ namespace Crossing
             }
             var first=view;
             RequireStage(session?.Link!=null && watch==null && board==null && menuDraw==1 &&
-                first is {Solo:true,Seat:0,Tick:0,Plan:0,PublicAudience:false} &&
+                first is {Solo:true,Seat:0,Tick:0,Plan:0,IsAllSeatsObserver:false} &&
                 first.Config.Digest==RidgeConfig.Standard.Digest &&
                 first.GuardSpeedMmPerSecond==Duel.GuardProjectileSpeed.Initial &&
                 first.Layout.FreePlacement && first.Layout.AutomaticDistricts && first.Layout.PairedDrawCount>0 &&
@@ -894,10 +894,10 @@ namespace Crossing
             {
                 var current=view ?? throw new InvalidDataException("Lost supplier report.");
                 RequireStage(CanCommand && !current.Paused && current.Solo && current.Seat==0 &&
-                    !current.PublicAudience && current.Own==Side.Custodians && current.Tick>=log.Last &&
+                    !current.IsAllSeatsObserver && current.Own==Side.Custodians && current.Tick>=log.Last &&
                     current.Tick<=SupplyTicks && current.Config.Digest==RidgeConfig.Standard.Digest,
                     $"supply report tick={current.Tick} command={CanCommand} paused={current.Paused} "+
-                    $"solo={current.Solo} seat={current.Seat} public={current.PublicAudience} own={current.Own} "+
+                    $"solo={current.Solo} seat={current.Seat} allSeats={current.IsAllSeatsObserver} own={current.Own} "+
                     $"rules={current.Config.Digest} preceding={log.Last} build={route.BuiltTick} sea={route.BoatReturnTick} "+
                     $"credit={route.DeliveredTick} paid={route.PaidTick} use={route.UsedTick} recovery={route.RecoveredTick}");
                 if(log.First<0)log.First=current.Tick;
@@ -1010,7 +1010,7 @@ namespace Crossing
             {
                 cursor.Seek(tick,count);
                 var report=cursor.Observe(0);
-                RequireStage(report.Seat==0 && report.Tick==tick && !report.PublicAudience && report.Own==Side.Custodians,
+                RequireStage(report.Seat==0 && report.Tick==tick && !report.IsAllSeatsObserver && report.Own==Side.Custodians,
                     "supply replay viewpoint");
                 return report;
             }
@@ -1389,11 +1389,11 @@ namespace Crossing
                 RequireStage(complete && hud && actors>0 && current.Config.Fog && sequence!=0 &&
                     (Last<0 || frame==Last+1 && sequence==previous+1) &&
                     Time.captureDeltaTime==0 && Time.timeScale==1 &&
-                    (watch==null ? current.Solo && !current.PublicAudience && current.Seat==0 :
+                    (watch==null ? current.Solo && !current.IsAllSeatsObserver && current.Seat==0 :
                      current.Tick==watch.Tick && !watch.Playback && !watch.Reviewing &&
                      watch.SpeedTenths==RidgeWatch.Scale && desk.audienceCapture!=null &&
-                     (pov==RidgeWatch.All ? current.PublicAudience && desk.secondLedger!=null :
-                      !current.PublicAudience && current.Seat==pov && current.SightMask==(1<<pov) &&
+                     (pov==RidgeWatch.All ? current.IsAllSeatsObserver && desk.secondLedger!=null :
+                      !current.IsAllSeatsObserver && current.Seat==pov && current.SightMask==(1<<pov) &&
                       desk.activeLedger.Seat==pov && desk.secondLedger==null)),
                     $"real-time {Phase} frame={frame} tick={current.Tick} input={sequence} complete={complete} HUD={hud}");
                 Last=frame;
@@ -1680,7 +1680,7 @@ namespace Crossing
                 Press(ui.W-248,225,"Watch AI vs AI hit");
                 ui.LayoutOnly=false;
                 RequireStage(watch!=null && watchPov==RidgeWatch.All && !watch.Playback &&
-                    view!=null && view.PublicAudience && session==null &&
+                    view!=null && view.IsAllSeatsObserver && session==null &&
                     (stageCompact ? board!=null && view.Layout.Span==RidgeMap.CompactInset &&
                         view.Layout.SameSurvey(board) : board==null && view.Layout.Span==0) &&
                     view.Layout.AutomaticDistricts && view.Layout.PairedDrawCount>0 &&
@@ -1701,7 +1701,7 @@ namespace Crossing
                     $"width={map.Width} height={map.Height} relief={relief} pov={watchPov} rules={view.Config.Digest} "+
                     $"sky={RidgeTactics.Sky(RidgeTactics.Phase(view.Config,view.Tick))} quality={QualitySettings.names[QualitySettings.GetQualityLevel()]}");
                 var camera=ridge.CameraPath;
-                RequireStage(view.PublicAudience,"public Watch survey for landmark checks");
+                RequireStage(view.IsAllSeatsObserver,"all-seat Watch survey for landmark checks");
                 var (grove,quay)=SurveyShots.Route(map);
                 if (live!=null)
                 {

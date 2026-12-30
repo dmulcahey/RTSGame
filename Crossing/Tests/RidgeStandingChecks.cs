@@ -303,7 +303,7 @@ namespace Crossing
     {
         private static void StandingYard(Duel d)
         {
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Standing order opening");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Standing order opening");
             int worker=Own(d,0,Hull.Worker).Id;
             // The threatened worker stands beyond the HQ guard's weapon.
             // Pay for a genuinely more distant receiver on the same flank.
@@ -326,7 +326,7 @@ namespace Crossing
         private static Duel StandingObserver(int deployment)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",1)),deployments:deployment);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"policy ready");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"policy ready");
             var v=d.View(0);
             int guard=Own(d,0,Hull.Patrol).Id;
             var home=new RidgeSite(Own(d,0,Hull.Base));
@@ -438,7 +438,7 @@ namespace Crossing
                     "known deposit beyond sight corridor should hold irrespective of hidden enemy start");
             }
             d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startingGuards",0)));
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"hidden test ready");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"hidden test ready");
             Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission); // Far Shore needs a live kiln to unload.
             worker=Own(d,0,Hull.Worker).Id;
             Require(!d.SeesRare(0),"test needs hidden deposit");

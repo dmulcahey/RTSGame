@@ -32,13 +32,13 @@ namespace Crossing
 #if CROSSING_CHECKS || UNITY_EDITOR
             Visits=0;
 #endif
-            if(!view.Player(view.Seat)) { Clear(); return true; }
+            if(!view.IsParticipantSeat(view.Seat)) { Clear(); return true; }
             var prior=Report;
             if(ReferenceEquals(prior,view)) return false;
             Report=view.IsPublished ? view : null;
             var rows=view.Units;
             if(prior!=null && view.IsPublished && prior.Seat==view.Seat &&
-                prior.PublicAudience==view.PublicAudience && prior.Units.Length==rows.Length)
+                prior.IsAllSeatsObserver==view.IsAllSeatsObserver && prior.Units.Length==rows.Length)
             {
                 if(ReferenceEquals(prior.Units,rows)) return false;
                 var changes=rows.ChangesFrom(prior.Units);
@@ -214,7 +214,7 @@ namespace Crossing
         {
             // The recruitment pass already visits the owner's rows once.
             // A seek, replacement report or new seat gets a new reduction.
-            if(!View.PublicAudience)
+            if(!View.IsAllSeatsObserver)
             {
                 int service=ServiceTarget(u);
                 if(service>0) (repairs??=new HashSet<int>()).Add(service);

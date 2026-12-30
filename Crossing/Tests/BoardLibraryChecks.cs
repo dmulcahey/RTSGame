@@ -816,6 +816,30 @@ namespace Crossing
         // Exercise the public producer and the private draw on the real
         // occupied opening. This is geometry evidence, never a seat order to
         // a deposit it has not seen. Observation and payment run separately.
+        // A private roll on compact 68231 put a worker on a legal footprint
+        // behind the HQ. All five loaded lanes worked, but that worker could
+        // not reach the ore. Keep only the row needed to reproduce the fault.
+        internal static void OccupiedCrewAccess()
+        {
+            var survey=RidgeMap.Generate(68231,true).ForRoster(new RidgeRoster(MatchFixtures.People(RidgeCapacity.Participants)));
+            const int pad=36;
+            int node=RidgeLayout.HomeNode(pad);
+            var field=survey.WithDeposits(new[]{(node,1233073,-234699)},false).ForDeployment();
+            var rules=RidgeConfig.Standard;
+            var opening=RidgeHomestead.Opening(field,0,pad,rules);
+            Require(opening.Allowed,$"Stranded worker at {pad} on {survey.Code}. {opening.Reason}");
+            var occupied=field.DepositGround().WithSites(new[]{opening.Site},field.Supports);
+            bool Connected((int X,int Y) p,(int X,int Y) q) =>
+                RidgeConvoy.Plan(occupied,Hull.Worker,p.X,p.Y,q.X,q.Y)!=null;
+            var stranded=(X:1217100,Y:-247300);
+            Require(RidgeConvoy.Fits(occupied,Hull.Worker,stranded.X,stranded.Y) &&
+                !Connected(stranded,opening.Pickup),"Blocked muster control did not distinguish fit from travel.");
+            for(int hand=1;hand<=rules.StartingWorkers;hand++)
+                Require(Connected(opening.Crew[hand],opening.Pickup),$"Missing approach for worker {hand}");
+            Require(Connected(opening.Pickup,opening.Receiver),"No loaded return from the private seam.");
+            Console.WriteLine($"PASS occupied muster {survey.Code} pad={pad} workers={rules.StartingWorkers} pickup={opening.Pickup} door={opening.Receiver}");
+        }
+
         internal static void OccupiedDepositAccess()
         {
             const int draw=-288792590;
@@ -838,7 +862,7 @@ namespace Crossing
             }
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,true,survey);
             game.ThinkControllers();
-            Require(game.Apply(0,Ready) && game.BothReady,"Occupied frontage did not start.");
+            Require(game.Apply(0,Ready) && game.AllActiveSeatsReady,"Occupied frontage did not start.");
             game.Step();
             var seat=game.View(0);
             var physical=game.TestPhysicalDeposits;
@@ -977,6 +1001,7 @@ namespace Crossing
         {
             PrivateDepositGeometry();
             OccupiedDepositAccess();
+            OccupiedCrewAccess();
             PrivateTravelGeometry();
             PrivateDepositActivation();
             SurveyRecords();

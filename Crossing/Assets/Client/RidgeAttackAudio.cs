@@ -25,7 +25,7 @@ namespace Crossing
 
             internal readonly bool Allows(DuelView? current, DuelView report, IncidentUrgency urgency,
                 bool muted, double now) =>
-                !muted && ReferenceEquals(current, report) && !report.PublicAudience &&
+                !muted && ReferenceEquals(current, report) && !report.IsAllSeatsObserver &&
                 report.Map == Arena.Ridge && report.InPlay(report.Seat) &&
                 urgency is IncidentUrgency.Moderate or IncidentUrgency.High or IncidentUrgency.Critical &&
                 (now >= through || urgency > peak);

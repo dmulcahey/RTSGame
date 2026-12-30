@@ -11,7 +11,7 @@ namespace Crossing
     {
         internal static (string? problem, object evidence) Check(Duel game, RidgeMap[] fields)
         {
-            if(game.Tick!=1 || !game.BothReady)
+            if(game.Tick!=1 || !game.AllActiveSeatsReady)
                 throw new InvalidOperationException("Opening audit requires the first deployed tick");
             var west=game.AuditOpening(0,fields[0]);
             var east=game.AuditOpening(1,fields[1]);

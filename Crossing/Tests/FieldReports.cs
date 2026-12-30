@@ -24,14 +24,14 @@ namespace Crossing
             }
             var lens=new RidgeWatch.Lens();
             var full=lens.Read(d,RidgeWatch.All);
-            Require(full.PublicAudience && full.Units.All(full.Reports),"Missing full observer rights");
+            Require(full.IsAllSeatsObserver && full.Units.All(full.Reports),"Missing full observer rights");
             foreach(int index in new[]{0,1})
             {
                 var rider=full.Units.Single(c=>c.Id==crew[index]);
                 Require(rider.BoardingId==post[index] && rider.Cargo>0,"Observer lost reporting bank");
                 var rival=lens.Read(d,1-index);
                 var visible=rival.Units.Single(c=>c.Id==rider.Id);
-                Require(!rival.PublicAudience && !rival.Reports(visible) && visible.Cargo==0 &&
+                Require(!rival.IsAllSeatsObserver && !rival.Reports(visible) && visible.Cargo==0 &&
                     visible.BoardingId==0 && visible.Detail.Target==0,"Exposed private passenger information");
             }
             var a=SeatPacket(d.View(0));
@@ -46,7 +46,7 @@ namespace Crossing
             {
                 var seat=lens.Read(d,index);
                 Require(seat.Residents.Length==1 && seat.Residents[0].Id==crew[index] &&
-                    seat.Residents[0].Host==post[index] && !seat.PublicAudience,"Wrong passenger after perspective switch");
+                    seat.Residents[0].Host==post[index] && !seat.IsAllSeatsObserver,"Wrong passenger after perspective switch");
                 Require(!SeatPacket(seat).SequenceEqual(index==0?a:b),"Admission did not change the packet");
                 Require(lens.Read(d,RidgeWatch.All).Residents.Length==2,"Observer did not recover both post records");
             }

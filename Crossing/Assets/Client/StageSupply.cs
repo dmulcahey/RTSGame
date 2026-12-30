@@ -326,7 +326,7 @@ namespace Crossing
         public Directive? Next(DuelView v)
         {
             if(pending.HasValue || Complete || v.Tick<=last || v.Tick>12600 || v.Paused ||
-               !v.Solo || v.PublicAudience || v.Seat!=0 || v.Own!=Side.Custodians || !v.InPlay(v.Seat))return null;
+               !v.Solo || v.IsAllSeatsObserver || v.Seat!=0 || v.Own!=Side.Custodians || !v.InPlay(v.Seat))return null;
             last=v.Tick;
             var own=v.Units.Where(u=>u.Seat==v.Seat && u.Health>0).ToArray();
             Contact? Actor(int id)=>own.FirstOrDefault(u=>u.Id==id);

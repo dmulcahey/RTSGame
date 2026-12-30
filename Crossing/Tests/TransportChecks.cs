@@ -124,7 +124,7 @@ internal static partial class NetworkChecks
                 DuelTransport.Changes => receiver.Update(reader, prior),
                 _ => throw new InvalidDataException($"Unexpected mixed report {tag}")
             };
-            Require(view != null && view.IsPublished && view.Seat == seat && !view.PublicAudience && !view.Paired &&
+            Require(view != null && view.IsPublished && view.Seat == seat && !view.IsAllSeatsObserver && !view.Paired &&
                 (tag == DuelTransport.Changes) == delta && results.Select(x => x.Sequence).SequenceEqual(sequences) &&
                 results.All(x => x.Result.Seat == seat && x.Result.Stage != RidgeOrderStage.Refused),
                 $"Wrong viewer, delta or receipt sequence for {seat} at revision {receiver.Revision}");
@@ -187,7 +187,7 @@ internal static partial class NetworkChecks
         low.Write(1, commit);
         Require(peers.Receive() && log.InputCount == 2 && high.Peer.ReceivedOrders == 1, "duplicate mixed commit");
         peers.Advance(true);
-        Require(game.Tick == 1 && game.BothReady && log.InputCount == count, "missing host controller");
+        Require(game.Tick == 1 && game.AllActiveSeatsReady && log.InputCount == count, "missing host controller");
         Publish();
         var active = high.Read(false, 1, 1);
         low.Read(false, 1);
@@ -1132,7 +1132,7 @@ namespace Crossing
                 survey:RidgeMap.Generate(615,true,config.CoverCount));
             var map=d.View(0).Layout;
             int west=Own(d,0,Hull.Patrol).Id, east=Own(d,1,Hull.Patrol).Id;
-            // Public Watch accepts only recorded play. Both Guards start in
+            // The Watch menu accepts only recorded play. Both Guards start in
             // their own territories and reach the actual deck by marching.
             int half=(config.Sight(Hull.Patrol)+config.Range(Hull.Patrol))/4;
             var lane=NetworkChecks.FiringLane(map,Hull.Patrol,half,crossing:true);
@@ -1151,7 +1151,7 @@ namespace Crossing
             }
             Deploy(0,west);
             Deploy(1,east);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Guard deployment failed");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Guard deployment failed");
             int budget=Math.Max(NetworkChecks.GuardMarchTicks(d.View(0),west,left.X,left.Y),
                 NetworkChecks.GuardMarchTicks(d.View(1),east,right.X,right.Y));
             March(d,0,west,left);
@@ -1306,7 +1306,7 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo:true);
             // Train on the two home sites. Stage only the later encounter,
             // after commitment, on an actual covered edge with a clear scan.
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Scout deployment conflict");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Scout deployment conflict");
             for(int seat=0;seat<2;seat++)
             {
                 int hq=Own(d,seat,Hull.Base).Id;

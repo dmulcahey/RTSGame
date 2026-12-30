@@ -6,7 +6,7 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        // Exercise the same public observer entry point as the player. The
+        // Exercise the same Watch entry point as the player. The
         // reference consumes neither playback time nor observer requests.
         internal static void WatchParity()
         {
@@ -41,7 +41,7 @@ namespace Crossing
                     {
                         reference.Think(0);
                         reference.Think(1);
-                        Require(reference.BothReady && reference.Winner < 0, label + " reference stopped");
+                        Require(reference.AllActiveSeatsReady && reference.Winner < 0, label + " reference stopped");
                         reference.Step();
                     }
                     if (expected == 0) return;
@@ -54,7 +54,7 @@ namespace Crossing
                     Require(second.HasValue,label+" missing paired ledger");
                     CheckLedger(b,second.GetValueOrDefault());
                     Require(all.Tick == expected && all.Units.Any(c => c.Seat == 0) &&
-                        all.Units.Any(c => c.Seat == 1), label + " incomplete public view");
+                        all.Units.Any(c => c.Seat == 1), label + " incomplete all-seat view");
                     foreach (var v in new[] { a, b })
                     {
                         int seat = ReferenceEquals(v, a) ? 0 : 1;
@@ -138,7 +138,7 @@ namespace Crossing
             var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
             DuelView Publish(DuelView.ContactRows rows,int seat=0,bool audience=false)
             {
-                var view=new DuelView { Seat=seat,PublicAudience=audience }.WithRoster(roster);
+                var view=new DuelView { Seat=seat,IsAllSeatsObserver=audience }.WithRoster(roster);
                 view.Publish(rows);
                 return view;
             }

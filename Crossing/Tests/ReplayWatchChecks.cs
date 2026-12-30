@@ -77,13 +77,13 @@ namespace Crossing
                     SeatPacket(restored).SequenceEqual(SeatPacket(past)) &&
                     restored.Exploration!.SameCoverage(past.Exploration) &&
                     restored.ActiveMask!=watch.Observe(seat).ActiveMask && !watch.PauseForIssue(record) &&
-                    watch.Display(RidgeWatch.All).PublicAudience && !watch.Display(0).PublicAudience &&
+                    watch.Display(RidgeWatch.All).IsAllSeatsObserver && !watch.Display(0).IsAllSeatsObserver &&
                     pinned.Export().Encode().SequenceEqual(expected),"Mixed future inputs, authority or historical knowledge");
                 int readers=started;
                 watch.Rewind(tail.Tick,tail.Applied,continuous:true);
                 Read();
                 var selected=watch.Display(0);
-                Require(watch.DirectReview && selected.Seat==0 && !selected.PublicAudience,
+                Require(watch.DirectReview && selected.Seat==0 && !selected.IsAllSeatsObserver,
                     "Playback failed to follow the historical seat switch");
                 Require(watch.DisplayApplied==tail.Applied && watch.DisplayTick==opening.Tick &&
                     watch.Display(seat).ActiveMask==watch.Observe(seat).ActiveMask,
@@ -171,7 +171,7 @@ namespace Crossing
                 "Overlapping readers shared a same-tick result");
             later.Seek(opening);
             Require(SeatPacket(later.Observe(last)).SequenceEqual(SeatPacket(early)) &&
-                later.Observe(RidgeWatch.All).PublicAudience && !later.Observe(0).PublicAudience,
+                later.Observe(RidgeWatch.All).IsAllSeatsObserver && !later.Observe(0).IsAllSeatsObserver,
                 "Rewind borrowed a future permission or mixed Full with seat zero");
             for(int i=0;i<4;i++) game.Step();
             var current=watch.Observe(last);
@@ -479,7 +479,7 @@ namespace Crossing
             foreach (int seat in new[] { 0, 1 })
                 Require(SeatPacket(player.Observe(seat)).SequenceEqual(SeatPacket(live.Observe(seat))), "Report drift");
             var all = player.Display(RidgeWatch.All);
-            Require(all.PublicAudience && all.Units.Any(u => u.Seat == 0) && all.Units.Any(u => u.Seat == 1),
+            Require(all.IsAllSeatsObserver && all.Units.Any(u => u.Seat == 0) && all.Units.Any(u => u.Seat == 1),
                 "Missing local field");
             Refuse<InvalidDataException>(() => SeatPacket(all));
             player.Seek(12);
@@ -532,7 +532,7 @@ namespace Crossing
             {
                 var bank = quiet.Display(seat);
                 var expected = solo.View(seat);
-                Require(!bank.PublicAudience && bank.Seat == seat && bank.Own == expected.Own &&
+                Require(!bank.IsAllSeatsObserver && bank.Seat == seat && bank.Own == expected.Own &&
                     bank.Units.Select(u => u.Id).SequenceEqual(expected.Units.Select(u => u.Id)), $"Seat-only report {seat}");
             }
 
@@ -924,7 +924,7 @@ namespace Crossing
                 var p=NetworkChecks.GuardStart(game.View(seat),patrols[seat],goals[seat].X,goals[seat].Y);
                 Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,patrols[seat],p.X,p.Y,flags:OrderFlags.Exact));
             }
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Volley readiness");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Volley readiness");
             int travel=0;
             for(int seat=0;seat<patrols.Length;seat++)
             {

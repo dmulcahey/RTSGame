@@ -110,7 +110,7 @@ namespace Crossing
                 "Crew inside the HQ");
             CheckFoundingRange(d.View(0),d.View(1));
             Require(SeatPacket(d.View(1-seat)).SequenceEqual(hidden) && d.Apply(seat,Ready) &&
-                d.Apply(1-seat,Ready) && d.BothReady && !d.View(seat).DeploymentConflict,
+                d.Apply(1-seat,Ready) && d.AllActiveSeatsReady && !d.View(seat).DeploymentConflict,
                 "Independent deployments leaked or did not start");
             d.Step();
             var fork=RecordedMatch.Decode(recording.Capture().Encode());
@@ -535,7 +535,7 @@ namespace Crossing
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey,deployments:draw);
             var seats=Enumerable.Range(0,game.SeatCount).ToArray();
             foreach(int seat in seats) Require(game.Apply(seat,Ready),"Sea readiness "+label);
-            Require(game.BothReady,"Opening conflict "+label);
+            Require(game.AllActiveSeatsReady,"Opening conflict "+label);
             foreach(int seat in seats) Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             // Only the private planning proof is reusable. Its complete
             // seat report must match within this one immutable survey.
@@ -740,7 +740,7 @@ namespace Crossing
                 Require(v.Remaining[home]>0 && (home==other || v.Remaining[other]==-1) && v.SightMask==(1<<seat)
                     && v.ControlMask==(1<<seat) && game.Apply(seat,Ready),$"Opening sight/resources {seat}");
             }
-            Require(game.BothReady,"Paired starts failed");
+            Require(game.AllActiveSeatsReady,"Paired starts failed");
             // Same legal opening as OpeningDeliveries. ColdShop holds the Far
             // Shore return before commission. Civic stores supplement the
             // Custodian load, so compare delivery time separately from yield.
@@ -1030,7 +1030,7 @@ namespace Crossing
             {
                 var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,
                     survey:survey,deployments:draw);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Default delivery readiness");
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Default delivery readiness");
                 CheckFirstLoads(d,slot,$"{survey.Code} draw {draw} worker {slot}");
                 total+=d.SeatCount;
             }
@@ -1123,7 +1123,7 @@ namespace Crossing
                         "Map shrank at deployment");
                 }
                 CheckFoundingRange(d.View(0),d.View(1));
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,
                     $"Suggested homes in conflict on {map.Code} draw {starts}");
                 d.Step();
             }

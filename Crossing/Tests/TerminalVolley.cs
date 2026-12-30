@@ -20,7 +20,7 @@ namespace Crossing
             foreach(int work in new[]{0,build-1,build})
             {
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Terminal volley readiness");
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Terminal volley readiness");
                 int other=1-seat;
                 if(work!=0)
                 {

@@ -129,7 +129,7 @@ namespace Crossing
         {
             var cfg=Preset((GridField("startAlloy"),RidgeConfig.Standard.Price(Hull.Depot)),(GridField("Depot.ticks"),30));
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,RidgeMap.Generate(68231));
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Depot raid readiness");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Depot raid readiness");
             int other=1-seat;
             int worker=Own(d,other,Hull.Worker).Id;
             int gun=Own(d,seat,Hull.Patrol).Id;

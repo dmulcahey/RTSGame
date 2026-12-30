@@ -90,7 +90,7 @@ namespace Crossing
         {
             if (!PlaybackPaused || Tick != tick || Applied != applied || archive?.Staged == true ||
                 archive == null && !CanCaptureLiveIssue(game.Recording) ||
-                !(game.Player(viewer) || viewer == All && CanWatchAll))
+                !(game.IsParticipantSeat(viewer) || viewer == All && CanWatchAll))
                 return Task.FromResult<string?>(null);
             RecordedMatch source;
             // The player can close the draft and resume before disk I/O ends.
@@ -236,8 +236,8 @@ namespace Crossing
         {
             replay = replayApplied >= 0;
             if (view.Map != Arena.Ridge || replayApplied < -1 ||
-                !(view.Player(viewer) && !view.PublicAudience && viewer == view.Seat ||
-                  viewer == RidgeWatch.All && view.PublicAudience && replay && test == IssueTest.None) ||
+                !(view.IsParticipantSeat(viewer) && !view.IsAllSeatsObserver && viewer == view.Seat ||
+                  viewer == RidgeWatch.All && view.IsAllSeatsObserver && replay && test == IssueTest.None) ||
                 !replay && (!view.Solo || viewer != 0 || view.Tick <= 0 || !view.Paused || view.Winner >= 0))
                 throw new InvalidDataException("Unavailable capture perspective.");
             this.viewer = viewer;
@@ -282,7 +282,7 @@ namespace Crossing
             var game = cursor.Game;
             stepPending = game.StepPending;
             if (!replay && (!game.Solo || viewer != 0 || !game.Paused || game.StepPending ||
-                game.Winner >= 0 || !game.BothReady) || !(game.Player(viewer) || viewer == RidgeWatch.All && game.CanWatch))
+                game.Winner >= 0 || !game.AllActiveSeatsReady) || !(game.IsParticipantSeat(viewer) || viewer == RidgeWatch.All && game.CanWatch))
                 throw new InvalidDataException("Capture permission changed.");
             var v = cursor.Observe(viewer);
             if(grants!=(viewer,v.ActiveMask,v.SightMask,v.ControlMask) || !readings.SequenceEqual(Deposits(v)))
@@ -346,7 +346,7 @@ namespace Crossing
         public static bool Allowed(IssueTest test, DuelView view, Contact? actor)
         {
             if (test == IssueTest.None) return true;
-            if (view.PublicAudience) return false;
+            if (view.IsAllSeatsObserver) return false;
             if (test == IssueTest.Position) return true;
             if (actor == null) return false;
             if (test == IssueTest.Actor) return true;

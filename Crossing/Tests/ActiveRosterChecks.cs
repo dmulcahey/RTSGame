@@ -607,7 +607,7 @@ namespace Crossing
 
         private static void CheckCombinedOpening(DuelView full,int[] shares)
         {
-            if(!full.PublicAudience || full.SeatCount!=shares.Length)
+            if(!full.IsAllSeatsObserver || full.SeatCount!=shares.Length)
                 throw new InvalidDataException("Combined staging requires a complete authority view.");
             var mobile=new int[shares.Length];
             var buildings=new int[shares.Length];
@@ -923,7 +923,7 @@ namespace Crossing
             int seats=game.SeatCount;
             CheckRosterSeats(seats);
             if(!history.StagedAtStart || history.StartTick!=1 ||
-                history.Marks[0].Applied!=0 || game.Participants.Paired || !game.CanWatch || !game.BothReady ||
+                history.Marks[0].Applied!=0 || game.Participants.Paired || !game.CanWatch || !game.AllActiveSeatsReady ||
                 game.Config.Capacity!=RidgeWatchWorkload.MobileAt(active,seats,0))
                 throw new InvalidDataException("Expected a staged mixed opening at the first tick.");
             var jobs=new Renewals(game,active,ticks);
@@ -2395,7 +2395,7 @@ namespace Crossing
                 RejectRecording(()=>_ = watch.WorkloadActivity,"empty activity interval");
                 var initial=watch.Observe(RidgeWatch.All);
                 var crews=initial.Units.Where(c=>RidgeStats.Mobile(c.Kind)).ToDictionary(c=>c.Id);
-                Require(initial.PublicAudience && crews.Count==active && watch.SeatCount==participants &&
+                Require(initial.IsAllSeatsObserver && crews.Count==active && watch.SeatCount==participants &&
                     initial.Config.Capacity==(active+participants-1)/participants &&
                     crews.Values.All(c=>c.Health>0),"Incorrect active opening.");
                 var lanes=crews.Values.ToArray();

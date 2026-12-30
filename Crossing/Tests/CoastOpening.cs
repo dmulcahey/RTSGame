@@ -913,7 +913,7 @@ namespace Crossing
             var map=RidgeMap.Generate(615,false);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             d.Think(seat);
-            Require(d.Apply(1-seat,Ready) && d.BothReady,"Default coastal readiness");
+            Require(d.Apply(1-seat,Ready) && d.AllActiveSeatsReady,"Default coastal readiness");
             d.Step();
             var start=d.View(seat);
             string label=$"Coast {map.Code} seat {seat} {start.Own}";

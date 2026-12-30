@@ -110,7 +110,7 @@ namespace Crossing
         public static MarchReport Chart(DuelView view,IReadOnlyList<Contact> pending,
             int x,int y,RouteChoice choice,OrderFlags flags=OrderFlags.None)
         {
-            if(view.PublicAudience || view.Map!=Arena.Ridge || !view.InPlay(view.Seat) ||
+            if(view.IsAllSeatsObserver || view.Map!=Arena.Ridge || !view.InPlay(view.Seat) ||
                 pending.Count==0 || pending.Count>RidgeCapacity.Walkers || pending.Count>view.Contacts.Length) return default;
             using var scratch=new RidgeCapacity.Scratch<Member>(pending.Count);
             var members=scratch.Items.Slice(0,pending.Count);
@@ -369,7 +369,7 @@ namespace Crossing
             int x,int y,int minimumPitch,int quarterTurns=0,int searchRings=DiamondRings)
         {
             if (searchRings<1) throw new ArgumentOutOfRangeException(nameof(searchRings));
-            if (view.PublicAudience || !view.InPlay(view.Seat) || view.Map!=Arena.Ridge || eligible.Count==0)
+            if (view.IsAllSeatsObserver || !view.InPlay(view.Seat) || view.Map!=Arena.Ridge || eligible.Count==0)
                 throw new ArgumentException("Expected a player land formation.");
             var contacts=view.Contacts;
             int count=eligible.Count;
@@ -691,7 +691,7 @@ namespace Crossing
                 blocked.Unassigned.Sort();
                 return blocked;
             }
-            bool opening=layout.FreePlacement && !BothReady;
+            bool opening=layout.FreePlacement && !AllActiveSeatsReady;
             int next=count;
             foreach(var u in roster)
             {

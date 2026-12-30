@@ -1622,11 +1622,11 @@ namespace Crossing
         public bool DeadPosition { get => storedDeadPosition; set { RequireWriter(); storedDeadPosition=value; } }
         private bool storedDeploymentConflict;
         public bool DeploymentConflict { get => storedDeploymentConflict; set { RequireWriter(); storedDeploymentConflict=value; } }
-        // Only the local all-seats Watch report has this privilege. A paired
-        // client cannot request or receive it over the wire.
-        private bool storedPublicAudience;
-        public bool PublicAudience { get => storedPublicAudience; internal set { RequireWriter(); storedPublicAudience=value; } }
-        public bool Reports(Contact actor) => PublicAudience || actor.Seat==Seat;
+        // Local Watch and authorized playback may inspect every seat.
+        // Participant channels cannot request or receive this projection.
+        private bool storedAllSeatsObserver;
+        public bool IsAllSeatsObserver { get => storedAllSeatsObserver; internal set { RequireWriter(); storedAllSeatsObserver=value; } }
+        public bool Reports(Contact actor) => IsAllSeatsObserver || actor.Seat==Seat;
         private ReportRows<Resident> storedResidents=Array.Empty<Resident>();
         public ReportRows<Resident> Residents { get => storedResidents; set { RequireWriter(); storedResidents=value; } }
         private ReportRows<CrewInfo> storedHonourRoll=Array.Empty<CrewInfo>();
@@ -1727,7 +1727,7 @@ namespace Crossing
         // No live report or private history can be granted a different viewer.
         public static DuelView EditorAudience(RidgeRoster roster,int seat,Contact[] actors)
         {
-            var view=new DuelView { Seat=seat, PublicAudience=true }.WithRoster(roster);
+            var view=new DuelView { Seat=seat, IsAllSeatsObserver=true }.WithRoster(roster);
             view.Units=actors;
             return view.PublishDetached();
         }

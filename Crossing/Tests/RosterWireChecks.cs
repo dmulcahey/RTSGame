@@ -808,7 +808,7 @@ namespace Crossing
             Require(full[0]==DuelTransport.Gzip && receiver.Acknowledge==1 &&
                 bytes.SequenceEqual(SeatPacket(first)),"last seat anchor changed disclosure");
             var all=new RidgeWatch(game).Observe(RidgeWatch.All);
-            Require(all.PublicAudience,"missing local full report");
+            Require(all.IsAllSeatsObserver,"missing local full report");
             Reject(()=>Frame(all,2),"local full observation");
             Reject(()=>Frame(foreign,2,sender,1),"sender changed participant");
             Reject(()=>Read(Frame(foreign,2),first),"receiver changed participant");
@@ -845,7 +845,7 @@ namespace Crossing
             Require(game.Apply(other,new Directive(Maneuver.Concede)) && game.Winner==RidgeOutcome.Playing,"early victory");
             var recovered=Read(Frame(game.View(viewer),6,sender,receiver.Acknowledge,current),current)!;
             Require(receiver.Acknowledge==6 && recovered.ActiveMask==game.ActiveMask &&
-                recovered.Player(other) && !recovered.InPlay(other) && !recovered.Hostile(other) &&
+                recovered.IsParticipantSeat(other) && !recovered.InPlay(other) && !recovered.Hostile(other) &&
                 recovered.Participants.SequenceEqual(first.Participants),"recovery restored a lost participant");
             var stale=Frame(changed,7,prior:current);
             Reject(()=>Read(stale,recovered),"restored eliminated participant");

@@ -73,7 +73,7 @@ namespace Crossing
             // report. Keep the seat's actual crossing warnings and terrain.
             int seat=v.Seat,rival=1-seat,next=0;
             var chart=v.Layout;
-            Require(!v.PublicAudience && v.Passages.Length==chart.SpanCount,"Incomplete coastal planning report");
+            Require(!v.IsAllSeatsObserver && v.Passages.Length==chart.SpanCount,"Incomplete coastal planning report");
             Contact Row(int owner,Hull kind,int offset) => new Contact(chart.Scale)
             {
                 Id=++next,Seat=owner,Kind=kind,Health=1,State=Work.Move,Reach=v.Config.Reach(kind),

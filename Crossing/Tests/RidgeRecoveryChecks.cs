@@ -87,7 +87,7 @@ namespace Crossing
         // service, reporting and the economy all run on the match clock.
         private static void ServiceStand(Duel d,int id,int x,int y)
         {
-            Require(d.BothReady && d.OpenForStage(id,x,y),$"Blocked service stand for {id} at {x},{y}");
+            Require(d.AllActiveSeatsReady && d.OpenForStage(id,x,y),$"Blocked service stand for {id} at {x},{y}");
             d.KnowledgePose(id,x,y);
         }
 
@@ -101,7 +101,7 @@ namespace Crossing
             int lead = Own(d, 0, Hull.Lead).Id, rival = Own(d, 1, Hull.Lead).Id;
             int worker = Own(d, 0, Hull.Worker).Id;
             int row = d.View(0).Layout.MainY;
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Lead repair deployment");
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Lead repair deployment");
             ServiceStand(d,lead,-8000,row);
             ServiceStand(d,rival,20000,row);
             ServiceStand(d,worker,-12000,row);
@@ -194,7 +194,7 @@ namespace Crossing
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians);
             // Place both patrols near the pickup so the loaded worker can
             // take over service without an unrelated cross-map march.
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Patrol deployment");
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Patrol deployment");
             var view = d.View(0);
             var field = view.Layout;
             int source = RidgeLayout.HomeNode(view.HomePad);

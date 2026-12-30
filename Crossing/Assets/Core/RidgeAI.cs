@@ -199,7 +199,7 @@ namespace Crossing
             view.RedactTargets(true);
             if(!patrol)
             {
-                var ground=new GroundSurvey(this,seat,false,layout.FreePlacement && !BothReady,sight);
+                var ground=new GroundSurvey(this,seat,false,layout.FreePlacement && !AllActiveSeatsReady,sight);
                 ground.Resolve(this,seat,false,sight,units,view);
                 ground.Apply(view,clock);
                 new GridForecast(this,seat,null,false).Apply(view,true);
@@ -223,7 +223,7 @@ namespace Crossing
             int mask = 0;
             foreach (int seat in seats)
             {
-                if (!Player(seat) || (mask & (1 << seat)) != 0)
+                if (!IsParticipantSeat(seat) || (mask & (1 << seat)) != 0)
                     throw new ArgumentException("Expected distinct participant IDs.", nameof(seats));
                 mask |= 1 << seat;
             }
@@ -495,7 +495,7 @@ namespace Crossing
         private void RidgeThink(ControllerInput input,ControllerBatch.Work? prepared=null)
         {
             var view=input.Rules;
-            if (!view.Player(view.Seat)) throw new ArgumentOutOfRangeException(nameof(view));
+            if (!view.IsParticipantSeat(view.Seat)) throw new ArgumentOutOfRangeException(nameof(view));
             if (!view.InPlay(view.Seat)) return;
             var opponent = opponents[view.Seat] ??= new RidgeOpponent();
 #if CROSSING_PROBE

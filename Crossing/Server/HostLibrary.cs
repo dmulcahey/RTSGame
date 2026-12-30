@@ -102,7 +102,7 @@ namespace Crossing
                     ContinueFrom = source;
                 }
                 if (Restored.West != West || !Restored.Solo || Restored.Map != Arena.Ridge ||
-                    Restored.Tick == 0 || !Restored.BothReady || Restored.Winner != -1)
+                    Restored.Tick == 0 || !Restored.AllActiveSeatsReady || Restored.Winner != -1)
                     throw new InvalidDataException();
             }
             writing=WriteSaves();
@@ -149,7 +149,7 @@ namespace Crossing
             request = through<0 ? null : Task.Run(Next);
             bool positionOnly=game.Recording==null;
             MatchTimeline? frozen=null;
-            if(through>=0 && game.Solo && game.BothReady && game.Tick>0 && game.Winner==RidgeOutcome.Playing &&
+            if(through>=0 && game.Solo && game.AllActiveSeatsReady && game.Tick>0 && game.Winner==RidgeOutcome.Playing &&
                 (title!=null || game.Paused && !game.StepPending && through==received &&
                     game.Tick==tick && game.ConfigRevision==revision && !positionOnly))
             {
@@ -193,7 +193,7 @@ namespace Crossing
             if (game.Recording != null) return game.Recording.Freeze();
             // After exhaustion a manual solo save can still preserve the
             // exact current position. Do not splice in an unrecorded gap.
-            if (!game.Solo || !game.BothReady || game.Tick == 0 || game.Winner != -1)
+            if (!game.Solo || !game.AllActiveSeatsReady || game.Tick == 0 || game.Winner != -1)
                 throw new InvalidOperationException("A position save requires an active solo game.");
             using var current = game.Record();
             return current.Freeze();

@@ -121,7 +121,7 @@ namespace Crossing
         internal void Submit(DuelView v,long sequence,Directive order,long inputAt,Vector3 origin,
             RidgeLocalSettings? settings=null,double pointerQueueMs=-1)
         {
-            if(sequence<=0 || order.Action!=Maneuver.March || v.Winner>=0 || v.PublicAudience ||
+            if(sequence<=0 || order.Action!=Maneuver.March || v.Winner>=0 || v.IsAllSeatsObserver ||
                 v.Tick<=0 || RidgeSelection.Find(v,order.Unit) is not Contact u ||
                 !RidgeSelection.CanSelect(v,u) || !RidgeStats.Mobile(u.Kind)) return;
             Remove(u.Id);
@@ -179,7 +179,7 @@ namespace Crossing
             // reuse the immutable roster and route checks. A decision can
             // change the route check and restart the lifetime on this report.
             if(Count==0 || ReferenceEquals(v,checkedReport) && now<nextExpiry) return;
-            if(v.PublicAudience || v.Winner>=0) { Clear(); return; }
+            if(v.IsAllSeatsObserver || v.Winner>=0) { Clear(); return; }
             long next=long.MaxValue;
             foreach(int i in Active)
             {
@@ -236,7 +236,7 @@ namespace Crossing
         internal void Movement(int i,DuelView v,Contact u,Vector3 pose,bool visible,long now)
         {
             ref var s=ref slots[i];
-            if(!visible || v.Paused || v.PublicAudience || v.Winner>=0 || v.Seat!=u.Seat ||
+            if(!visible || v.Paused || v.IsAllSeatsObserver || v.Winner>=0 || v.Seat!=u.Seat ||
                 s.Stage is not (Phase.Accepted or Phase.Adjusted) || s.MovementAt!=0 ||
                 v.Tick<=s.InputTick || v.Tick<s.DecisionTick || !s.Start.SameSighting(u) ||
                 s.Start.State==Work.Move || u.X==s.Start.X && u.Y==s.Start.Y ||
@@ -250,7 +250,7 @@ namespace Crossing
         internal bool RecordTiming(DuelView v,ref MatchIssue.FlightFrame sample)
         {
             ref readonly var s=ref slots[latest];
-            if (s.Sequence==0 || v.PublicAudience || !v.Solo || v.Winner>=0 ||
+            if (s.Sequence==0 || v.IsAllSeatsObserver || !v.Solo || v.Winner>=0 ||
                 v.Seat!=s.Issuer || v.Seat!=s.Start.Seat || v.Tick<s.InputTick || v.Tick<s.DecisionTick ||
                 RidgeSelection.Find(v,s.Start.Id) is not Contact u || !s.Start.SameSighting(u))
                 return false;
@@ -315,7 +315,7 @@ namespace Crossing
         // camera history, new controls, simulation writes or speculative route.
         private void DrawMarchIntent(DuelView v,MarkerLayout? field=null)
         {
-            if(marchIntent.Count==0 || v.Paused || v.PublicAudience || watch!=null || ridge==null) return;
+            if(marchIntent.Count==0 || v.Paused || v.IsAllSeatsObserver || watch!=null || ridge==null) return;
             var lens=ridge.Lens;
             var frame=new MarchFrame(ridge,v);
             long now=Clock.GetTimestamp();

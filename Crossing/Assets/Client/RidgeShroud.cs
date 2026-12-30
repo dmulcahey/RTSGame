@@ -596,7 +596,7 @@ namespace Crossing
         {
             // Full shares the west seat number. It must never enter a sheet,
             // even if a replay cut arrives out of order.
-            if(v.PublicAudience || !v.Config.Fog || !v.Player(v.Seat)) return;
+            if(v.IsAllSeatsObserver || !v.Config.Fog || !v.IsParticipantSeat(v.Seat)) return;
             if(surveys.Length!=v.SeatCount)
             {
                 surveys=new Survey[v.SeatCount];
@@ -667,7 +667,7 @@ namespace Crossing
 
         internal int State(DuelView v,int x,int y)
         {
-            if(!bound || v.PublicAudience || !v.Config.Fog || !v.Layout.SameSurvey(survey) ||
+            if(!bound || v.IsAllSeatsObserver || !v.Config.Fog || !v.Layout.SameSurvey(survey) ||
                 (uint)v.Seat>=surveys.Length ||
                 x<left || x>OriginX+v.Layout.Margin || y>bottom || y<v.Layout.Top) return 0;
             int i=Math.Min(width-1,(x-left)/Cell),j=Math.Min(height-1,(bottom-y)/Cell);
@@ -701,7 +701,7 @@ namespace Crossing
             displayed==v ? surveys[v.Seat].Buildings : Array.Empty<Footprint>();
 
         internal static bool Required(DuelView state,bool fullMap) =>
-            !fullMap && !state.PublicAudience && state.Config.Fog && state.Player(state.Seat);
+            !fullMap && !state.IsAllSeatsObserver && state.Config.Fog && state.IsParticipantSeat(state.Seat);
 
         // A live seat receives contacts, not the replay's exploration plane.
         // Both use the same local survey, before transient contact apertures.

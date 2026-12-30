@@ -65,7 +65,7 @@ namespace Crossing.Editor
                 Detail=new FieldDetail { Mode=FieldOp.Unload,Total=1,Destination=receiver.Id } };
             rows.Clear();
             rows.Add(opening,wrong,true);
-            Check(opening.IsPublished && opening.PublicAudience && opening.Reports(wrong) &&
+            Check(opening.IsPublished && opening.IsAllSeatsObserver && opening.Reports(wrong) &&
                 rows.Lift(receiver,out _)==null,"Non-crane accepted a public transfer");
             var audience=DuelView.EditorAudience(RidgeRoster.Pair(view.FactionOf(0),view.FactionOf(1),false),
                 view.Seat,new[]{late,crane});

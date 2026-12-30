@@ -171,7 +171,7 @@ namespace Crossing
                 if (u.Seat==v.Seat && u.Kind==Hull.Worker && u.Health>0) selected.Add(u.Id);
         }
 
-        private bool CanCommand => watch==null && view!=null && !view.PublicAudience && view.InPlay(view.Seat) && view.Tick>0 && view.Winner<0 && !confirming && !adminOpen &&
+        private bool CanCommand => watch==null && view!=null && !view.IsAllSeatsObserver && view.InPlay(view.Seat) && view.Tick>0 && view.Winner<0 && !confirming && !adminOpen &&
             (!planning || (view.Paused && adminPending==null));
 
         private void ShowAdmin()

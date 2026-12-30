@@ -523,7 +523,7 @@ namespace Crossing
                     "Omniscient display prepared private ground or looked up hidden rows");
                 var remote=game.NetworkPublisher()(1<<1).View(1);
                 Require(remote.Events.Length==0 && remote.EventSerial==current.EventSerial &&
-                    !remote.PublicAudience && remote.Seat==1,"Invalid network authorization boundary");
+                    !remote.IsAllSeatsObserver && remote.Seat==1,"Invalid network authorization boundary");
             }
             foreach(int seats in new[]{RidgeCapacity.PairedSeats,RidgeCapacity.Participants})
             {
@@ -1348,11 +1348,11 @@ namespace Crossing
                 old.SequenceEqual(SeatPacket(prior)),"A shifted queue was opened twice or mutated a held view");
             game.StageObservedTransfer(ally,tail);
             var revoked=publish(1<<ally);
-            var publicView=revoked.View(ally);
+            var scopedAlly=revoked.View(ally);
             bool denied=false;
             try { revoked.View(owner); } catch(InvalidOperationException) { denied=true; }
-            Require(denied && publicView.ReportedContact(held) is {HasOwnerFacts:false,Orders:{Length:0}} &&
-                Direct(ally).SequenceEqual(SeatPacket(publicView)),"A switched viewer inherited a private route");
+            Require(denied && scopedAlly.ReportedContact(held) is {HasOwnerFacts:false,Orders:{Length:0}} &&
+                Direct(ally).SequenceEqual(SeatPacket(scopedAlly)),"A switched viewer inherited a private route");
             game.StageObservedTransfer(owner,front);
             var rejoined=publish(1<<owner);
             var returned=rejoined.View(owner);
@@ -1397,7 +1397,7 @@ namespace Crossing
                 var report=cut.View(seat);
                 var direct=game.View(seat);
                 Require(!game.CanWatch && report==cut.View(seat) && report.Seat==seat &&
-                    !report.PublicAudience && PrivateRows(report) && report.Events.Length==0 &&
+                    !report.IsAllSeatsObserver && PrivateRows(report) && report.Events.Length==0 &&
                     report.EventSerial==direct.EventSerial && report.EffectsThrough==direct.EffectsThrough &&
                     SeatPacket(report).SequenceEqual(SeatPacket(direct.WithEvents(Array.Empty<BattleEvent>()))),
                     "An admitted report differs from its authorized seat");

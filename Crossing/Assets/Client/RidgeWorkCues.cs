@@ -39,7 +39,7 @@ namespace Crossing
                 var jammer=EmitterInSight(view,u);
                 // Both ends of interference depend on this observation of
                 // the broadcaster. Its ID and mode can survive a sight cut.
-                if (jammer!=null && !view.PublicAudience) signals[jammer.Id]=(Signal.Broadcast,jammer.Sighting);
+                if (jammer!=null && !view.IsAllSeatsObserver) signals[jammer.Id]=(Signal.Broadcast,jammer.Sighting);
                 var status=u.Jamming ? Signal.Broadcast : jammer!=null ? Signal.Interference :
                     u.Concealed ? Signal.Sheltered : u.Detail.Deployed ? Signal.Sweep : Signal.Listen;
                 signals[u.Id]=(status,jammer?.Sighting ?? u.Sighting);

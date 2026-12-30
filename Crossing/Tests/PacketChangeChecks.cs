@@ -175,7 +175,7 @@ namespace Crossing
         {
             for(int seat=0;seat<game.SeatCount;seat++) Scenario.Order(game,seat,new Directive(Maneuver.Commit,1));
             game.Step();
-            Require(game.Tick==1 && game.BothReady,"deployment failed");
+            Require(game.Tick==1 && game.AllActiveSeatsReady,"deployment failed");
         }
 
         private static void Replay(Duel game)

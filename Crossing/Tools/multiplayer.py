@@ -19,7 +19,7 @@ PATH = rf'(?:\w+\s*\.\s*)*{PERSON}'
 INDEX = re.compile(r'\b(\w+)\s*\[([^\[\]{};]+)\]')
 BY_PERSON = re.compile(PERSON, re.I)
 DIRECT_INDEX = re.compile(rf'(?:\(\s*(?:u?int|byte)\s*\)\s*)?{PATH}', re.I)
-OWNER_METHOD = re.compile(r'\b(?:int|uint|byte|bool)\s+(?:Get)?(?:Seat|Owner|Player)(?:Of|FromId|FromActor|ForId)?\s*\(')
+OWNER_METHOD = re.compile(r'\b(?:int|uint|byte|bool)\s+(?:IsParticipantSeat|(?:Get)?(?:Seat|Owner|Player)(?:Of|FromId|FromActor|ForId)?)\s*\(')
 OTHER_INDEX = re.compile(r'\b(?:bank|buffer|frame|tick|phase|axis)\b|(?:&\s*1|%\s*2)\b', re.I)
 SEAT_ARRAY = re.compile(r'\b(?:per(?:Player|Seat|Owner)\w*|\w*(?:Players|Seats|Participants|BySeat|ByOwner|ByPlayer)|'
                         r'(?:seat|player|owner|participant)(?:Data|State|Scores?|Counts?|Stock|Views?|Reports?|Cache)|'
@@ -105,7 +105,7 @@ def violation(scope, owner_method, code):
     if BANK.search(code) or re.search(r'\.\s*SurveyPoint\s*\(\s*[\w.]+\s*\.\s*Seat\s*,', code):
         return 'bank inferred from participant ID (query physical terrain)'
     if BOUND.search(code) and not geography:
-        return 'hardcoded participant bound (use SeatCount or Player)'
+        return 'hardcoded participant bound (use SeatCount or IsParticipantSeat)'
     if ZERO_MASK.search(code):
         return 'binary owner cache'
     if EQUALITY.search(code):

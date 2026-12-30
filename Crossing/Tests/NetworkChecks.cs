@@ -202,7 +202,7 @@ internal static partial class NetworkChecks
 
     private static int PairedOpponent(DuelView view)
     {
-        Require(view.SeatCount==RidgeCapacity.PairedSeats && view.Player(view.Seat),"missing paired viewer");
+        Require(view.SeatCount==RidgeCapacity.PairedSeats && view.IsParticipantSeat(view.Seat),"missing paired viewer");
         for(int seat=0;seat<view.SeatCount;seat++)
             if(seat!=view.Seat) return seat;
         throw new InvalidDataException();
@@ -1010,7 +1010,7 @@ internal static partial class NetworkChecks
             Require(loaded && returned.Cargo==0 && received.Stock==expected && received.Delivered==expected &&
                 received.Remaining[node]==opening.Remaining[node]-d.Config.Load(false) && d.Winner<0,
                 $"Seat {seat} tick {d.Tick}, expected {expected}, stock {received.Stock}, delivered {received.Delivered}");
-            Require(d.Apply(seat,new Directive(Maneuver.Concede)) && d.Player(d.Winner) && d.Winner!=seat,"No concession");
+            Require(d.Apply(seat,new Directive(Maneuver.Concede)) && d.IsParticipantSeat(d.Winner) && d.Winner!=seat,"No concession");
             foreach(var role in new[]{Hull.Worker,Hull.Lead,Hull.Heavy,Hull.Patrol})
             {
                 d=Duel.NoForces(seat,true,role); d.Step();
@@ -2287,7 +2287,7 @@ namespace Crossing
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians);
             foreach(int seat in new[]{0,1}) Scenario.Order(d,seat,new Directive(Maneuver.Commit,1));
-            if(!d.BothReady) throw new InvalidOperationException("Recovery opening conflict");
+            if(!d.AllActiveSeatsReady) throw new InvalidOperationException("Recovery opening conflict");
             using var edit=new Scenario.Edit(d);
             var lead=survivor.HasValue ? d.Find(RidgeHomestead.OpeningId(capable,0)) : null;
             var position=lead==null ? default : (lead.MapX,lead.MapY);
@@ -2327,7 +2327,7 @@ namespace Crossing
         {
             var game = new Duel(Arena.Ridge, Side.FarShore, Side.Custodians, config);
             var ready = new Directive(Maneuver.Commit, 1);
-            if (!game.Apply(0, ready) || !game.Apply(1, ready) || !game.BothReady)
+            if (!game.Apply(0, ready) || !game.Apply(1, ready) || !game.AllActiveSeatsReady)
                 throw new InvalidOperationException("volley fixture failed readiness");
             int pitch = game.Scale.Gap(Hull.Patrol,Hull.Patrol);
             game.units.RemoveAll(u => u.Kind != Hull.Base);

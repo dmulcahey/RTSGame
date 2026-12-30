@@ -331,7 +331,7 @@ namespace Crossing
         private IEnumerable VerifyIssuePanel(RidgeWatch player, StopShot stop)
         {
             var report = view;
-            if (watch != player || !IssueAvailable || report == null || report.PublicAudience ||
+            if (watch != player || !IssueAvailable || report == null || report.IsAllSeatsObserver ||
                 report.Units.Length == 0 || watchPov != stop.pov || player.Tick != stop.tick || player.Applied != stop.applied)
                 throw new InvalidDataException("Issue check requires a settled, paused seat with a visible subject.");
             var fingerprint = player.StopFingerprint();
@@ -548,7 +548,7 @@ namespace Crossing
                 }
                 if (watch != player || view == null || !player.PlaybackPaused || player.Tick != shot.tick ||
                     player.Applied != shot.applied || view.Tick != shot.tick || watchPov != shot.pov ||
-                    view.PublicAudience != (shot.pov == RidgeWatch.All) || shot.pov >= 0 && view.Seat != shot.pov)
+                    view.IsAllSeatsObserver != (shot.pov == RidgeWatch.All) || shot.pov >= 0 && view.Seat != shot.pov)
                     throw new InvalidDataException("Unexpected replay position or perspective " + pending);
                 var report = view;
                 var actor = shot.actor == 0 ? null : report.Units.SingleOrDefault(u =>
@@ -663,19 +663,19 @@ namespace Crossing
                     var row = new StopRow {
                         name = label, plan = planHash, sourceSha256 = plan.sourceSha256,
                         authority = player.StopFingerprint(),
-                        packet = report.PublicAudience ? "" : PacketHash(report),
+                        packet = report.IsAllSeatsObserver ? "" : PacketHash(report),
                         board = report.Layout.Code,
                         surveyStamp = report.Layout.SurveyStamp.ToString("X16", System.Globalization.CultureInfo.InvariantCulture),
                         rules = report.Config.Digest, tick = player.Tick,
                         first = player.FirstAtTick, applied = player.Applied, last = player.LastAtTick,
-                        pov = watchPov, audience = report.PublicAudience, held = player.PlaybackPaused, paused = report.Paused,
+                        pov = watchPov, audience = report.IsAllSeatsObserver, held = player.PlaybackPaused, paused = report.Paused,
                         seats = player.SeatCount, paired = player.Paired,
                         through = report.EffectsThrough, serial = report.EventSerial, cue = effects.StopCues(),
                         plumes = shot.action is "seek" or "switch" ? effects.StopPlumes(report) : Array.Empty<int>(),
                         events = report.Events.Select(e => e.Serial).ToArray(),
                         contacts = report.Units.Select(u => u.Id).ToArray(),
                         owners = report.Units.Select(u => u.Seat).ToArray(),
-                        sight = report.Units.Select(u => report.PublicAudience ? -1 : field.SurveyState(report, u.X, u.Y)).ToArray(),
+                        sight = report.Units.Select(u => report.IsAllSeatsObserver ? -1 : field.SurveyState(report, u.X, u.Y)).ToArray(),
                         frame = draw, readback = Time.frameCount, rendered = submitted, settled = stable,
                         seconds = field.UnitTime, camera = shot.camera, focus = camera.FocusId,
                         distance = camera.Distance, eye = lens.transform.position, rotation = lens.transform.rotation,

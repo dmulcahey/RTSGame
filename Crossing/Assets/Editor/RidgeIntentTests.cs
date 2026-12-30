@@ -531,7 +531,7 @@ namespace Crossing.Editor
                 return replay;
             }
             var held=PublishedReports().Observe(0);
-            Assert.IsTrue(held.IsPublished && held.Tick==d.Tick && !held.PublicAudience);
+            Assert.IsTrue(held.IsPublished && held.Tick==d.Tick && !held.IsAllSeatsObserver);
             p.Refresh(held,101);
             p.Refresh(held,102);
             Assert.AreEqual(sent,p.RefreshVisits);
@@ -599,7 +599,7 @@ namespace Crossing.Editor
             Assert.AreEqual(1,p.Pending);
             var other=reports.Observe(1);
             Assert.IsTrue(held.IsPublished && other.IsPublished && held.Tick==other.Tick &&
-                held.Seat!=other.Seat && !held.PublicAudience && !other.PublicAudience);
+                held.Seat!=other.Seat && !held.IsAllSeatsObserver && !other.IsAllSeatsObserver);
             p.Refresh(other,now+3);
             Assert.AreEqual(0,p.Count);
             Assert.AreEqual(0,p.Pending);

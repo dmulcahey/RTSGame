@@ -106,7 +106,7 @@ namespace Crossing
         {
             var cue = RidgeEffects.ListenerEvent.Hit(view, previous, row);
             if (cue.Allows(view)) Add(view, cue);
-            else if (previous != null && !view.PublicAudience && (uint)row < (uint)view.Events.Length)
+            else if (previous != null && !view.IsAllSeatsObserver && (uint)row < (uint)view.Events.Length)
             {
                 var shot = view.Events[row];
                 if (!shot.Lethal && !shot.IsRepair &&

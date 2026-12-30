@@ -284,7 +284,7 @@ namespace Crossing
                 var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,map,guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
                 using var recording=Scenario.Record(game,seed:ScenarioRules.DefaultSeed);
                 Scenario.Order(game,0,Ready);
-                if(!game.BothReady) Scenario.Order(game,1,Ready);
+                if(!game.AllActiveSeatsReady) Scenario.Order(game,1,Ready);
                 game.StageScaleDuel();
                 game.Step(); // Personal live settings open after tick zero.
                 int target=game.SpanFixture(1,Hull.Scout,0,0);

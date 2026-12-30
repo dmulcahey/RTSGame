@@ -13,14 +13,14 @@ namespace Crossing
         {
             var mixed=MatchFixtures.Open(new RidgeRoster(MatchFixtures.People(3,mixed:true)));
             using var journal=Scenario.Record(mixed);
-            Require(!mixed.BothReady && !mixed.Player(-1) && !mixed.Player(3) &&
-                mixed.Player(1) && mixed.InPlay(1) && mixed.Apply(0,Ready),"Mixed opening");
+            Require(!mixed.AllActiveSeatsReady && !mixed.IsParticipantSeat(-1) && !mixed.IsParticipantSeat(3) &&
+                mixed.IsParticipantSeat(1) && mixed.InPlay(1) && mixed.Apply(0,Ready),"Mixed opening");
             mixed.ThinkControllers();
             Require(mixed.View(0).Plan==1 && mixed.View(1).Plan==1 && mixed.View(2).Plan==0 &&
-                !mixed.BothReady && journal.InputCount==2 && journal.Input(1).Seat==1 &&
+                !mixed.AllActiveSeatsReady && journal.InputCount==2 && journal.Input(1).Seat==1 &&
                 journal.Input(1).Origin==InputOrigin.Controller,"Two commitments admitted a third unready seat");
             mixed.Step();
-            Require(mixed.Tick==0 && mixed.Apply(2,Ready) && mixed.BothReady,"Third commitment ignored");
+            Require(mixed.Tick==0 && mixed.Apply(2,Ready) && mixed.AllActiveSeatsReady,"Third commitment ignored");
             mixed.Step();
             Require(mixed.Tick==1,"Three active seats did not enter play");
             var restricted=new RidgeWatch(journal.Capture());
@@ -30,16 +30,16 @@ namespace Crossing
 
             var game=MatchFixtures.Create(4);
             using var log=Scenario.Record(game);
-            Require(game.Apply(1,new Directive(Maneuver.Concede)) && game.Player(1) && !game.InPlay(1) &&
+            Require(game.Apply(1,new Directive(Maneuver.Concede)) && game.IsParticipantSeat(1) && !game.InPlay(1) &&
                 !game.Apply(1,Ready) && game.Apply(3,Ready) && game.Apply(0,Ready) &&
-                !game.BothReady && game.View(1).Plan==0,"An inactive middle seat counted toward readiness");
+                !game.AllActiveSeatsReady && game.View(1).Plan==0,"An inactive middle seat counted toward readiness");
             game.Step();
-            Require(game.Tick==0 && game.Apply(2,Ready) && game.BothReady,
+            Require(game.Tick==0 && game.Apply(2,Ready) && game.AllActiveSeatsReady,
                 "A retired slot blocked the remaining three");
             game.Step();
             var restored=Duel.RestoreState(game.SaveState());
-            Require(game.Tick==1 && restored.BothReady && restored.ActiveMask==0b1101 &&
-                restored.Player(1) && !restored.InPlay(1) && !restored.Apply(1,Ready),
+            Require(game.Tick==1 && restored.AllActiveSeatsReady && restored.ActiveMask==0b1101 &&
+                restored.IsParticipantSeat(1) && !restored.InPlay(1) && !restored.Apply(1,Ready),
                 "Restore changed active readiness");
             Console.WriteLine("PASS active commitments, controller, seat-only replay and inactive middle slot");
         }
@@ -61,7 +61,7 @@ namespace Crossing
             DenyObservation(()=>game.AudienceView(),"ungranted observer");
             DenyObservation(()=>narrow.View(-1),"Full on a player publication");
             DenyObservation(()=>narrow.View(1),"unrequested foreign seat");
-            Require(narrow.View(0).IsPublished && !narrow.View(0).PublicAudience,
+            Require(narrow.View(0).IsPublished && !narrow.View(0).IsAllSeatsObserver,
                 "Invalid player publication");
             using var record=Scenario.Record(game,watch:true);
             var watch=new RidgeWatch(game);
@@ -73,7 +73,7 @@ namespace Crossing
             var seat=watch.Observe(0);
             var ally=watch.Observe(1);
             var enemy=watch.Observe(2);
-            Require(full.IsPublished && seat.IsPublished && full.PublicAudience && !seat.PublicAudience &&
+            Require(full.IsPublished && seat.IsPublished && full.IsAllSeatsObserver && !seat.IsAllSeatsObserver &&
                 full.Seat==0 && seat.Seat==0 && seat.Config.Fog && full.Participants.SequenceEqual(seat.Participants) &&
                 full.Units.All(c=>c.HasOwnerFacts) && PrivateRows(seat) && PrivateRows(ally) && PrivateRows(enemy),
                 "Ledger zero bypassed participant privacy");
@@ -91,7 +91,7 @@ namespace Crossing
             DenyObservation(()=>lens.Cut(full,0),"Full as seat zero");
             DenyObservation(()=>lens.Cut(seat,-1),"seat zero as Full");
             DenyObservation(()=>lens.Cut(ally,0),"another seat as self");
-            DenyObservation(()=>seat.PublicAudience=true,"promotion of a sealed seat");
+            DenyObservation(()=>seat.IsAllSeatsObserver=true,"promotion of a sealed seat");
             RejectRecording(()=>new MatchIssue(full,0,Array.Empty<int>(),0,IssueTest.None,record.InputCount),
                 "Full issue attributed to seat zero");
             RejectRecording(()=>new MatchIssue(seat,-1,Array.Empty<int>(),0,IssueTest.None,record.InputCount),
@@ -111,7 +111,7 @@ namespace Crossing
                 header.ReadInt32()==4 && !header.ReadBoolean() && header.ReadInt32()==15 &&
                 header.ReadInt32()==3 && header.ReadInt32()==12 && header.ReadInt32()==3 &&
                 header.ReadInt32()==3 && header.ReadBytes(12).SequenceEqual(new byte[]{0,0,0,0,1,0,1,0,0,1,0,0}) &&
-                !decoded.PublicAudience && decoded.Seat==0 && decoded.SightMask==3 && decoded.ControlMask==3 &&
+                !decoded.IsAllSeatsObserver && decoded.Seat==0 && decoded.SightMask==3 && decoded.ControlMask==3 &&
                 decoded.ReportedContact(unseen.Id)==null && decoded.ReportedContact(friend.Id)?.HasOwnerFacts==false,
                 "DL43 private directory, grants or decoded contacts changed");
             int before=record.InputCount;
@@ -127,7 +127,7 @@ namespace Crossing
                 replay.Observe(-1).ReportedContact(unseen.Id)?.HasOwnerFacts==true,"Prior replay grants drifted");
             replay.Seek(game.Tick);
             var lost=replay.Observe(0);
-            Require(!lost.PublicAudience && lost.ControlMask==1 && lost.SightMask==1 &&
+            Require(!lost.IsAllSeatsObserver && lost.ControlMask==1 && lost.SightMask==1 &&
                 lost.ReportedContact(friend.Id)==null && lost.ReportedContact(unseen.Id)==null &&
                 replay.Observe(-1).ReportedContact(friend.Id)==null,"Revoked or hidden rows returned on seek");
             Console.WriteLine("PASS public roster, private sight, Full, command and same-tick grant revocation");
@@ -140,7 +140,7 @@ namespace Crossing
             var game=MatchFixtures.Create(4,teamSize:2,sight:true,control:true);
             using var log=Scenario.Record(game,watch:true);
             for(int i=0;i<4;i++) Require(game.Apply(i,Ready),"Missing commitment");
-            Require(game.BothReady && game.Tick==0,"Invalid pre-step publication");
+            Require(game.AllActiveSeatsReady && game.Tick==0,"Invalid pre-step publication");
             var publish=game.NetworkPublisher();
             var held=publish(3);
             var old=held.View(0);
@@ -245,7 +245,7 @@ namespace Crossing
             const int last=2, wire=1+4*sizeof(int);
             var game=MatchFixtures.Create(3);
             using var journal=Scenario.Record(game);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && !game.BothReady,"Two pending commitments");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && !game.AllActiveSeatsReady,"Two pending commitments");
             var state=game.SaveState();
             var isolated=Duel.RestoreState(state);
             int first=game.CommitmentOffset(state);
@@ -253,7 +253,7 @@ namespace Crossing
             var bytes=SeatPacket(view,out var decoded,preparedSurvey:view.Layout.Survey);
             Require(Duel.StateFormat==10 && DuelWire.Version==0x33344C44 && bytes[0]==2 &&
                 state.AsSpan(first,12).SequenceEqual(new byte[]{1,0,0,0,1,0,0,0,0,0,0,0}) &&
-                BitConverter.ToInt32(bytes,wire)==0 && decoded.Plan==0 && !isolated.BothReady,
+                BitConverter.ToInt32(bytes,wire)==0 && decoded.Plan==0 && !isolated.AllActiveSeatsReady,
                 "Pending commitment bytes or meaning changed");
 
             var failures=new System.Collections.Generic.List<string>();
@@ -277,11 +277,11 @@ namespace Crossing
                 using var writer=new BinaryWriter(Stream.Null);
                 Refuse(()=>{ decoded.Plan=wrong; DuelWire.WriteView(writer,decoded); },"wire write "+wrong);
             }
-            Require(game.Apply(last,Ready) && game.BothReady,"Legal final commitment refused");
+            Require(game.Apply(last,Ready) && game.AllActiveSeatsReady,"Legal final commitment refused");
             var ready=game.SaveState();
             var accepted=SeatPacket(game.View(last),out var peer,preparedSurvey:view.Layout.Survey);
             Require(BitConverter.ToInt32(accepted,wire)==1 && peer.Plan==1 &&
-                BitConverter.ToInt32(ready,first+last*sizeof(int))==1 && Duel.RestoreState(ready).BothReady,
+                BitConverter.ToInt32(ready,first+last*sizeof(int))==1 && Duel.RestoreState(ready).AllActiveSeatsReady,
                 "Legal commitment did not survive both formats");
             Require(failures.Count==0,"Invalid readiness accepted by "+string.Join(", ",failures));
             Console.WriteLine("PASS binary deployment commitments, independent checkpoint and DL43 refusals");

@@ -48,7 +48,7 @@ namespace Crossing
             for (int seat = 0; seat < RidgeCapacity.PairedSeats; seat++)
             {
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Last-yard readiness");
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Last-yard readiness");
                 var tower=LotPoint(d,seat,Own(d,seat,Hull.Worker).Id,Hull.Tower,seat==0?1:-1);
                 int lab=d.StageLastYard(seat,project,tower);
                 int node=RidgeLayout.HomeNode(d.View(seat).HomePad);

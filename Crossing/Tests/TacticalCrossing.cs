@@ -60,7 +60,7 @@ namespace Crossing
             // The staged crossing also supplies offscreen inspection of the
             // breach, collapse and repair. Enroll its audience before staging.
             using var recording=Scenario.Record(d,snapshotEvery:cfg.WeatherTicks,watch:true);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Crossing deployment");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Crossing deployment");
             var live=d.View(bank);
             var map=live.Layout;
             const int goods=7;

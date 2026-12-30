@@ -945,7 +945,7 @@ namespace Crossing
             private ListenerEvent(DuelView view, in BattleEvent shot, Contact? source, Contact? target, int feature)
             {
                 report = view;
-                Viewer = view.PublicAudience ? RidgeWatch.All : view.Seat;
+                Viewer = view.IsAllSeatsObserver ? RidgeWatch.All : view.Seat;
                 Shot = shot;
                 Source = source;
                 Target = target;
@@ -982,7 +982,7 @@ namespace Crossing
                     ? new ListenerEvent(view, default, null, null, id) : default;
 
             internal bool Allows(DuelView view, bool launch = false) =>
-                ReferenceEquals(report, view) && Viewer == (view.PublicAudience ? RidgeWatch.All : view.Seat) &&
+                ReferenceEquals(report, view) && Viewer == (view.IsAllSeatsObserver ? RidgeWatch.All : view.Seat) &&
                 (launch ? Source != null : Shot.Phase != RidgeEventPhase.Launch);
 
             internal bool ContactOnly => Shot.Outcome == RidgeImpactOutcome.ZeroHull;
@@ -1028,7 +1028,7 @@ namespace Crossing
             }
 
             internal static bool Owned(DuelView view, int seat) =>
-                !view.PublicAudience && view.Seat == seat;
+                !view.IsAllSeatsObserver && view.Seat == seat;
 
             internal bool Visible(DuelView view) =>
                 Serial > view.EffectsThrough && Serial <= view.EventSerial &&

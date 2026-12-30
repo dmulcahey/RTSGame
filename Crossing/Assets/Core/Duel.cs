@@ -49,7 +49,8 @@ namespace Crossing
         // Only zero (pending) or one (committed) can arise from deployment.
         internal static bool ValidDeploymentCommitment(int value) => value is 0 or 1;
 
-        public bool BothReady
+        // Only active participant seats vote. Human and AI commitments count equally.
+        public bool AllActiveSeatsReady
         {
             get
             {
@@ -730,7 +731,7 @@ namespace Crossing
             if(RidgeActions.Delegable(order.Action) && order.Unit>0 &&
                 OrderActor(order.Unit,ref decision) is Unit source && source.Seat!=seat)
             {
-                if(!BothReady || !Controls(seat,source.Seat) || !RidgeVisible(seat,source) ||
+                if(!AllActiveSeatsReady || !Controls(seat,source.Seat) || !RidgeVisible(seat,source) ||
                     order.Action==Maneuver.Attack && (Find(order.X) is not Unit target ||
                         !Hostile(seat,target.Seat) || !RidgeVisible(seat,target)))
                     return decision.Refuse(RidgeReason.Unavailable);
@@ -779,7 +780,7 @@ namespace Crossing
         private void AdvanceClock()
         {
             if (Winner >= 0) return;
-            if (BothReady && RidgeCanStep())
+            if (AllActiveSeatsReady && RidgeCanStep())
             {
                 try { RidgeStep(); }
                 finally { EnterPhase(RidgePhase.Idle); }
@@ -800,7 +801,7 @@ namespace Crossing
 
         public DuelView View(int seat)
         {
-            if (!Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+            if (!IsParticipantSeat(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
             return PublishedRidgeView(seat);
         }
 

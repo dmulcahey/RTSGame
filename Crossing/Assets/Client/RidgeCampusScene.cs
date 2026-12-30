@@ -199,7 +199,7 @@ namespace Crossing
         internal bool Obstructs(DuelView view,int seat,Ray ray,float range,float focal)
         {
             if(!Reported(view) || !root.gameObject.activeInHierarchy ||
-               !(view.PublicAudience || seat==view.Seat)) return false;
+               !(view.IsAllSeatsObserver || seat==view.Seat)) return false;
             var k=view.WorksFor(seat);
             if(k.Phase==SitePhase.None || poses[seat] is not { } pose ||
                pose.survey!=view.Layout.Fingerprint || pose.revision!=view.Layout.Scale.PhysicalRevision ||

@@ -41,7 +41,7 @@ namespace Crossing
             internal static MoveRequest? Bind(DuelView v,RidgeOrders.Order order,long before,long through,
                 int sent,int selection,int lastUnit,string notice,int unassigned=0)
             {
-                if (v.PublicAudience || v.Paused || order.Action!=Maneuver.March ||
+                if (v.IsAllSeatsObserver || v.Paused || order.Action!=Maneuver.March ||
                     order.Target.What!=RidgeSelection.Subject.Ground || sent<=0 || sent>order.Eligible ||
                     order.Eligible>selection || before<0 || through-before!=sent || unassigned<0 || unassigned>order.Eligible-sent || lastUnit<=0) return null;
                 string action=CommandLabel(order);
@@ -169,7 +169,7 @@ namespace Crossing
             internal bool ReceiveOrder(DuelView v,OrderReceipt receipt,float now,ref string message,out long inputAt)
             {
                 inputAt=0;
-                if (v.PublicAudience || receipt.Result.Seat!=v.Seat) return false;
+                if (v.IsAllSeatsObserver || receipt.Result.Seat!=v.Seat) return false;
                 MoveRequest? move=null;
                 if (receipt.Decision)
                 {
@@ -207,7 +207,7 @@ namespace Crossing
                 remedy="";
                 displayed=null;
                 preview=false;
-                if (v.PublicAudience) return null;
+                if (v.IsAllSeatsObserver) return null;
                 string? summary=v.Paused ? null : latest?.Pending(v.Seat);
                 if (summary!=null || !v.Paused && pending>0 && (!current.HasValue || now>=currentUntil))
                 {
@@ -363,7 +363,7 @@ namespace Crossing
                 out remedy,out var displayed,out bool preview);
             if (preview) marchIntent.PaintedSummary(Clock.GetTimestamp());
             if (displayed is OrderReceipt receipt) OrderDisplayed(receipt,Clock.GetTimestamp());
-            if (line!=null || v.PublicAudience) return line;
+            if (line!=null || v.IsAllSeatsObserver) return line;
             return LiveOrderLine(v,blocked,selectedActor,out remedy) ??
                 (issued.Count>0 ? $"{issued.Count} awaiting a decision" : null);
         }
@@ -374,7 +374,7 @@ namespace Crossing
         {
             remedy="";
             var subject=blocked??selectedActor;
-            if(!v.PublicAudience && subject!=null && subject.Seat==v.Seat)
+            if(!v.IsAllSeatsObserver && subject!=null && subject.Seat==v.Seat)
             {
                 var live=RidgeOrderResult.Current(v,subject.Id);
                 if(live.Stage is RidgeOrderStage.Blocked or RidgeOrderStage.Interrupted ||

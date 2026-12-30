@@ -112,7 +112,7 @@ namespace Crossing
                         var c=contacts[i];
                         if(c.Seat!=view.Seat)
                         {
-                            if(!view.Player(c.Seat)) throw new ArgumentException("Invalid seat in an opponent report.");
+                            if(!view.IsParticipantSeat(c.Seat)) throw new ArgumentException("Invalid seat in an opponent report.");
                             // Teammates and neutral contacts can block a lane, but
                             // neither supply this seat's economy nor threaten it.
                             if(!view.Hostile(c.Seat)) { groups[i]=0; continue; }

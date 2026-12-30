@@ -234,7 +234,7 @@ namespace Crossing
                     RidgePhase.Shelter => BoardingGroup,
                     RidgePhase.Work => WorkGroup,
                     RidgePhase.Standing => StandingGroup,
-                    RidgePhase.Economy when game.Player(seat) => FarGroups+seat+(harvest ? game.SeatCount : 0),
+                    RidgePhase.Economy when game.IsParticipantSeat(seat) => FarGroups+seat+(harvest ? game.SeatCount : 0),
                     _ => throw new ArgumentOutOfRangeException(nameof(phase))
                 };
                 return new Rows(bits.Span,group*words,(scheduled&(1UL<<group))==0 ? 0 : words);

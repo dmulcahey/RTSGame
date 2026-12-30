@@ -258,7 +258,7 @@ namespace Crossing
                         "A blocked crew destination was offered, committed or changed the private opening");
                     Require(game.Apply(seat,Stand(x,y)) && game.CrewBlocker(guard.Id,x,y)==0 &&
                         game.View(seat).Units.Any(c=>c.Id==guard.Id && c.X==x && c.Y==y) &&
-                        game.Apply(seat,Ready) && game.Apply(1-seat,Ready) && game.BothReady,
+                        game.Apply(seat,Ready) && game.Apply(1-seat,Ready) && game.AllActiveSeatsReady,
                         "An exactly clear crew position could not deploy");
                     return;
                 }
@@ -290,9 +290,9 @@ namespace Crossing
                 preview.SequenceEqual(SeatPacket(game.View(0))),"A remote crew proposal escaped the public homeland");
             game.StageCrowdedFounder(worker.Id,x,y);
             Require(game.Apply(0,Ready) && !game.View(0).DeploymentConflict &&
-                game.Apply(1,Ready) && !game.BothReady && game.View(0).DeploymentConflict && game.View(1).DeploymentConflict,
+                game.Apply(1,Ready) && !game.AllActiveSeatsReady && game.View(0).DeploymentConflict && game.View(1).DeploymentConflict,
                 "A joint clearance conflict leaked early or accepted trapped crew");
-            Require(game.Apply(0,Place(worker.X,worker.Y)) && game.Apply(1,Ready) && game.Apply(0,Ready) && game.BothReady,
+            Require(game.Apply(0,Place(worker.X,worker.Y)) && game.Apply(1,Ready) && game.Apply(0,Ready) && game.AllActiveSeatsReady,
                 "Restored crew position failed to commit");
         }
 

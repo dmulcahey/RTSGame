@@ -116,7 +116,7 @@ namespace Crossing
         // terrain layer. The physical map still checks simultaneous conflicts.
         // The last commit activates physical sight before the first step.
         private RidgeMap? ProposalTerrain(int seat) =>
-            Tick==0 && layout.FreePlacement && !BothReady ? TravelFor(seat) : null;
+            Tick==0 && layout.FreePlacement && !AllActiveSeatsReady ? TravelFor(seat) : null;
 
         // The grade bonus is nonnegative and capped at one full rise.
         // Only points between the two radii need the terrain profile.

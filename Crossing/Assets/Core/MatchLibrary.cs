@@ -134,7 +134,7 @@ namespace Crossing
             // host can take ownership of this cursor after the header agrees.
             verified = match.Open(match.EndTick);
             var end = verified.VerifiedGame;
-            MatchStream.Check(end.Map == Arena.Ridge && end.BothReady, "All participants must have deployed on Ridge.");
+            MatchStream.Check(end.Map == Arena.Ridge && end.AllActiveSeatsReady, "All participants must have deployed on Ridge.");
             MatchStream.Check(end.Solo || end.Winner >= 0, "A multiplayer match must finish before it can be saved.");
             if (draft != null && draft.Count>0)
                 MatchStream.Check(end.Paused && draft.Sum(row=>row.Orders.Count) <= match.Scale.Profile.PlanBudget &&

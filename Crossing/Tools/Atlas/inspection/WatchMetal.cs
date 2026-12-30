@@ -297,7 +297,7 @@ namespace Crossing
                 nativeContext = null;
                 jitter = Vector2.zero;
                 PrepareEvidence(shot,index);
-                proof.packet=report.PublicAudience ? "" : PacketHash(report);
+                proof.packet=report.IsAllSeatsObserver ? "" : PacketHash(report);
                 proof.projection=StopMatrix(projection);
                 proof.worldToCamera=StopMatrix(pose);
                 armed = true;

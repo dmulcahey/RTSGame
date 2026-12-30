@@ -186,7 +186,7 @@ namespace Crossing
             }
             if (!player.PlaybackPaused || player.Tick != tick || player.Applied != applied ||
                 player.FirstAtTick != first || player.LastAtTick != last || view.Tick != tick ||
-                watchPov != pov || view.PublicAudience != (pov == RidgeWatch.All) || (pov >= 0 && view.Seat != pov))
+                watchPov != pov || view.IsAllSeatsObserver != (pov == RidgeWatch.All) || (pov >= 0 && view.Seat != pov))
                 throw new InvalidDataException("Requested Watch position or viewpoint was not displayed.");
 
             var lens = ridge.Lens;

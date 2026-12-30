@@ -123,7 +123,7 @@ namespace Crossing
                     own.SequenceEqual(mine.ReadSnapshot(game.View(seat))) &&
                     otherOpening.SequenceEqual(theirs.ReadSnapshot(game.View(1-seat))),
                     $"Invalid island opening accepted or disclosed on {map.Code} seat {seat}");
-                Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Placement selection readiness");
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Placement selection readiness");
                 game.Step();
                 // Stage an isolated survivor after a legal opening. The
                 // position must be physically free, and cannot have a

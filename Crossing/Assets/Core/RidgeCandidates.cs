@@ -431,7 +431,7 @@ namespace Crossing
 
             internal void BuildSensors(Duel game,int? seat)
             {
-                if(seat.HasValue && !game.Player(seat.Value))
+                if(seat.HasValue && !game.IsParticipantSeat(seat.Value))
                     throw new ArgumentOutOfRangeException(nameof(seat));
                 Enroll(game);
                 if(CurrentSensors(game,seat))

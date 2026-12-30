@@ -128,7 +128,7 @@ namespace Crossing
                     // Both destinations share the complete capture. The
                     // first consumer expands the retained inputs off-clock.
                     var frozen=new Lazy<RecordedMatch>(match.Export);
-                    if (owner != null && game.BothReady && game.Tick > 0 && !AbandonedSolo(match))
+                    if (owner != null && game.AllActiveSeatsReady && game.Tick > 0 && !AbandonedSolo(match))
                     {
                         string mode = !game.Solo ? "Two players" : match.StartTick > 0 ? "Practice" : "Solo";
                         string result = game.Winner == RidgeOutcome.Draw ? "Draw" : game.Winner == 0 ? "West won" : "East won";

@@ -346,7 +346,7 @@ namespace Crossing
                     var v=game.View(seat);
                     var map=v.Layout;
                     var sea=map.Coast;
-                    Require(!v.PublicAudience && v.Seat==seat && map.AcceptsHome(v.HomePad) && v.Passages.Length==map.SpanCount,
+                    Require(!v.IsAllSeatsObserver && v.Seat==seat && map.AcceptsHome(v.HomePad) && v.Passages.Length==map.SpanCount,
                         $"Incomplete private coastal report {seed}/{compact}/{seat}");
                     var home=RidgeHomestead.FoundingHQ(v,seat) ??
                         throw new InvalidOperationException($"Missing occupied HQ on {map.Code} seat {seat}");

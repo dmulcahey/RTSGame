@@ -1196,7 +1196,7 @@ namespace Crossing.Editor
             marks.Transition(all,seat,false);
             Check(marks.Rows.Report==null && marks.Marks.Count==0,"public marks retained before private repaint");
             Paint(seat);
-            Check(all.Seat==seat.Seat && all.PublicAudience && !seat.PublicAudience && marks.Projected>0 &&
+            Check(all.Seat==seat.Seat && all.IsAllSeatsObserver && !seat.IsAllSeatsObserver && marks.Projected>0 &&
                 marks.Marks.TrueForAll(m=>seat.Units[m.Row].Seat==seat.Seat),"public to private inset");
             Check(watch.Advance((1000000L+Duel.Rate-1)/Duel.Rate)==1,"Watch inset tick");
             var forward=watch.Display(0);

@@ -615,7 +615,7 @@ All artifacts are private. Exports require new files. Each regression gets a new
             foreach (string name in policy.Split(','))
             {
                 if (!int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out int seat) ||
-                    !game.Player(seat) || ids.Contains(seat))
+                    !game.IsParticipantSeat(seat) || ids.Contains(seat))
                     throw new ArgumentException("Use --ai recorded, none, all or distinct seat IDs from this recording.");
                 ids.Add(seat);
             }

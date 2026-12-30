@@ -998,7 +998,7 @@ namespace Crossing
             ShelterAdmissionChecks();
             var game=MatchFixtures.Create(RidgeCapacity.Participants,computers:true);
             game.WatchTick();
-            Require(game.BothReady && game.Tick==1,"Missing committed shelter reports");
+            Require(game.AllActiveSeatsReady && game.Tick==1,"Missing committed shelter reports");
             for(int seat=0;seat<game.SeatCount;seat++) Duel.CheckShelterReport(game.View(seat));
             Console.WriteLine($"PASS {game.SeatCount} seats, ordered shelter retries, door checks and same-tick reservations");
         }

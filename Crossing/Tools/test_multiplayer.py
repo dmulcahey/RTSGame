@@ -36,6 +36,7 @@ class Multiplayer(unittest.TestCase):
                 'var owner = (entityId - 1) & 1;',
                 'return actor.Id % 2 == view.Seat;',
                 'int SeatFromId(int id) { return id & 1; }',
+                'bool IsParticipantSeat(int id) { return (id & 1) == 0; }',
                 'nextId[seat] += 2;'),
             'hardcoded participant bound': (
                 'if ((uint) contact.Seat > 1) throw new Exception();',
@@ -107,13 +108,13 @@ class Multiplayer(unittest.TestCase):
                     if (Solo && view.Seat == 0) AllowAdmin();
                     if ((activeMask & (activeMask-1)) != 0) Continue();
                     if (Winner == RidgeOutcome.Draw) Finish();
-                    if (!view.Player(contact.Seat)) Reject();
+                    if (!view.IsParticipantSeat(contact.Seat)) Reject();
                     var phase = (unit.Id & 1) == 0 ? 1 : -1;
                     var direction = bank == 0 ? 1 : -1;
                     var oppositeBank = 1 - bank;
                     lane[bank] = axis[1];
                     map.SurveyPoint(road.Bank, x, y);
-                    if (view.Player(actor.Seat)) {
+                    if (view.IsParticipantSeat(actor.Seat)) {
                         int pad = view.HomeFor(actor.Seat);
                         if (map.AcceptsHome(pad)) Visit(map.Pad(pad));
                     }

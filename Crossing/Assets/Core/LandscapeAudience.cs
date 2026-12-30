@@ -61,7 +61,7 @@ namespace Crossing
                 }
             return new DuelView
             {
-                Layout = layout, Map = Arena.Ridge, Seat = 0, PublicAudience = true,
+                Layout = layout, Map = Arena.Ridge, Seat = 0, IsAllSeatsObserver = true,
                 Tick = tick, Paused = true, Config = config, FutureStats = config,
                 Features = features, Remaining = amounts, ObservedSeams = seams
             }.WithRoster(RidgeRoster.Pair(Side.Custodians, Side.FarShore, false)).PublishDetached();

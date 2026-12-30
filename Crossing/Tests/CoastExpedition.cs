@@ -235,7 +235,7 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,board);
             d.Think(0);
             d.Think(1);
-            Require(d.BothReady && cfg.Fog && cfg.ThinkTicks<=BattleEvent.RetentionTicks,"Coast expedition setup");
+            Require(d.AllActiveSeatsReady && cfg.Fog && cfg.ThinkTicks<=BattleEvent.RetentionTicks,"Coast expedition setup");
             var evidence=new[]{new Expedition(),new Expedition()};
             d.Step();
             for(int seat=0;seat<2;seat++)

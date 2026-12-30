@@ -315,6 +315,11 @@ namespace Crossing
                     long a=(long)p.X-crew[j].X,b=(long)p.Y-crew[j].Y,gap=field.Scale.Gap(Role(i),Role(j));
                     if(a*a+b*b<gap*gap) return false;
                 }
+                // An empty berth can be cut off behind the HQ. On automatic
+                // muster, check the approach before committing a worker to it.
+                // The occupied trip still validates the actual load and return.
+                if(!assembled && Role(i)==Hull.Worker &&
+                    double.IsInfinity(WorkerRoute(field,p,centre))) return false;
                 crew[i]=p;
                 return true;
             }
@@ -478,7 +483,7 @@ namespace Crossing
 
         private bool ChooseHome(int seat,int x,int y,int heading)
         {
-            if(!layout.FreePlacement || Tick!=0 || Winner>=0 || !Participants.Paired || !Player(seat) || plans[seat]!=0)
+            if(!layout.FreePlacement || Tick!=0 || Winner>=0 || !Participants.Paired || !IsParticipantSeat(seat) || plans[seat]!=0)
                 return false;
             var plan=RidgeHomestead.Survey(TravelFor(seat),seat,homePads[seat],Config,x,y,heading,
                 RidgeHomestead.InitialHQ(seat,true),true);

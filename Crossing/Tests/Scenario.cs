@@ -357,7 +357,7 @@ namespace Crossing
                 return $"seat {seat} stock {view.Stock}/{view.Rare} power {view.PowerSupply}/{view.PowerDemand} " + string.Join(", ", lines);
             });
             var error = new InvalidOperationException($"Expected {expected}. Actual {game.Map} tick {game.Tick}, " +
-                $"winner {game.Winner}, ready {game.BothReady}, paused {game.Paused}, " + string.Join(", ", states));
+                $"winner {game.Winner}, ready {game.AllActiveSeatsReady}, paused {game.Paused}, " + string.Join(", ", states));
             error.Data["Expected"] = expected;
             error.Data["Match"] = game;
             return error;

@@ -301,7 +301,7 @@ namespace Crossing
             // later order must use the seat's real dated observations.
             int other=Mine(seat)+(far ? 0 : 1);
             d.StageReach(worker,occupied.PickupAt(other,SlotCount/2));
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady &&
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady &&
                 d.View(seat).Observed(other),$"Collector readiness or survey of {other}");
             d.StageReach(worker,berth);
             d.Step();

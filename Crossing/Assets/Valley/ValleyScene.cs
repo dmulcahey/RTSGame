@@ -428,7 +428,7 @@ namespace Crossing
         internal static bool InstalledApron(DuelView v,Contact c,out ShoreSite site)
         {
             site=default;
-            return c.Kind==Hull.Dock && c.Health>0 && v.Player(c.Seat) &&
+            return c.Kind==Hull.Dock && c.Health>0 && v.IsParticipantSeat(c.Seat) &&
                 RidgeFleetView.Assembled(c) &&
                 v.Layout.Coast.TryDock(c.X,c.Y,out site,heading:c.Heading);
         }
@@ -494,7 +494,7 @@ namespace Crossing
         {
             ObserveAprons(report,observed);
             if(!ValleyComposite.Supervised || !ReferenceEquals(report.Layout,chart) ||
-               !report.IsPublished || !report.PublicAudience || report.Units.Length!=0 ||
+               !report.IsPublished || !report.IsAllSeatsObserver || report.Units.Length!=0 ||
                occupied.Count!=0 || observed.Count!=0 || dockBank is not { } bank ||
                bank.filter.sharedMesh!=bank.original || bank.surface==null)
                 throw new InvalidOperationException("Only a static unoccupied survey can release its apron source.");

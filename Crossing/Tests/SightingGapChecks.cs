@@ -1462,7 +1462,7 @@ namespace Crossing
             for(int i=0;i<units.Count;i++)
             {
                 var u=units[i];
-                bool expected=(!layout.FreePlacement || BothReady || u.Seat==seat) && RidgeVisible(seat,u);
+                bool expected=(!layout.FreePlacement || AllActiveSeatsReady || u.Seat==seat) && RidgeVisible(seat,u);
                 bool masked=(KnownMembers(seat,i/PublicationWidth)&(1UL<<(i%PublicationWidth)))!=0;
                 if(expected!=masked || expected!=KnowsActor(seat,u.Id))
                     throw new InvalidOperationException($"Disclosure disagreement at {Tick}, seat {seat}, actor {u.Id}.");

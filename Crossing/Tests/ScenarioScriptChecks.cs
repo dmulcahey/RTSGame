@@ -65,11 +65,11 @@ namespace Crossing
         {
             var setup = ScenarioRules.Capture(RidgeConfig.Standard, ScenarioRules.DefaultSeed, 0, 0, solo:true);
             setup.Verify();
-            Require(setup.InputCount == 0 && !setup.Fork(0).BothReady, "Solo zero-tick predeployment changed");
+            Require(setup.InputCount == 0 && !setup.Fork(0).AllActiveSeatsReady, "Solo zero-tick predeployment changed");
             var source = ScenarioRules.Capture(RidgeConfig.Standard, ScenarioRules.DefaultSeed, 0, 3, solo:true);
             source.Verify();
             Require(!source.Staged && source.Input(0).Origin == InputOrigin.Player &&
-                source.Input(1).Origin == InputOrigin.Controller && source.Fork(1).BothReady,
+                source.Input(1).Origin == InputOrigin.Controller && source.Fork(1).AllActiveSeatsReady,
                 "Solo setup did not record human and host deployment");
             const string edit = @"{""version"":3,""tick"":0,""applied"":0,""steps"":[
                 {""advance"":1},{""expect"":{""view.ConfigRevision"":0,""view.Rule.fog"":1}},

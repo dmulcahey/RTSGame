@@ -137,7 +137,7 @@ namespace Crossing
                 ("progression", 0), ("worksEnabled", 0));
             var exact = DirectedFrontage(RidgeMap.Reference);
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, survey:exact);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Partial load readiness");
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Partial load readiness");
             CheckReserveEnvelope(d.View(0).Layout);
             var nodes = new[] { RidgeLayout.HomeNode(d.View(0).HomePad), RidgeLayout.HomeNode(d.View(1).HomePad) };
             int amount = config.Deposit(nodes[0]), load = config.Load(false);

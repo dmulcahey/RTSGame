@@ -212,7 +212,7 @@ namespace Crossing
         private static (Duel Game,int Depot) SiegePost(RidgeConfig config,int seat,bool solo)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,RidgeMap.Generate(68231));
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Siege readiness");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Siege readiness");
             var lot=LotPoint(d,seat,Own(d,seat,Hull.Worker).Id,Hull.Depot,seat==0?1:-1);
             return (d,d.StageLandmarkActor(seat,Hull.Depot,lot.X,lot.Y));
         }

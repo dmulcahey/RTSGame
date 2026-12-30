@@ -79,7 +79,7 @@ namespace Crossing
             RejectRecording(() => SeatPacket(after.View(1)), "solo AI as a live seat");
             var watch = new RidgeWatch(match);
             watch.Seek(1,held);
-            Require(!watch.WatchFixture.StepPending && watch.Display(RidgeWatch.All).PublicAudience, "Watch before step");
+            Require(!watch.WatchFixture.StepPending && watch.Display(RidgeWatch.All).IsAllSeatsObserver, "Watch before step");
             watch.Seek(1,held+1);
             Require(watch.WatchFixture.StepPending && watch.WatchFixture.Scale == cosmetic, "Watch after step");
             using (var continuation = after.Continue(match))

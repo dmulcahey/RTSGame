@@ -242,7 +242,7 @@ namespace Crossing
                 long through,(long Sequence,RidgeOrderResult Result)[] outcomes,long source)
             {
                 if(disposed) throw new ObjectDisposedException(nameof(ReportBody));
-                if(staging!=null || epoch<=0 || revision<=published || view.PublicAudience ||
+                if(staging!=null || epoch<=0 || revision<=published || view.IsAllSeatsObserver ||
                     source<0 || (source!=0 || generation!=0) && source<=generation ||
                     viewer!=-1 && (epoch!=session || viewer!=view.Seat ||
                         view.GuardSpeedMmPerSecond!=speed || view.Tick<tick || view.EventSerial<serial))

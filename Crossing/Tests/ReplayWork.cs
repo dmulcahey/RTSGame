@@ -27,7 +27,7 @@ namespace Crossing
                 throw new ArgumentException("Choose a shorter interval near a retained checkpoint.");
 
             var cursor = timeline.Open(opening);
-            if (!cursor.Game.Player(seat)) throw new ArgumentException("Select a seat in this recording.");
+            if (!cursor.Game.IsParticipantSeat(seat)) throw new ArgumentException("Select a seat in this recording.");
             if (cursor.Tick != from || cursor.Applied != start || cursor.RestoredTick != mark.Tick ||
                 cursor.LoadedMark > checkpoint || cursor.VerifiedMarks <= checkpoint - cursor.LoadedMark)
                 throw new InvalidDataException("The requested checkpoint was not verified through the opening cursor.");

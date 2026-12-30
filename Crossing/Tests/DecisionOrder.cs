@@ -257,7 +257,7 @@ namespace Crossing
             {
                 var d = Scenario.Watch(west, cfg, sameDraw, 0).WatchFixture;
                 d.WatchTick(reverse);
-                Require(d.Tick == 1 && d.BothReady, label + " deployment");
+                Require(d.Tick == 1 && d.AllActiveSeatsReady, label + " deployment");
                 stage(d);
                 return d;
             }

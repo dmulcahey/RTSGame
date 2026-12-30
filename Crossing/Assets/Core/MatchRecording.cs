@@ -560,7 +560,7 @@ namespace Crossing
 
         private byte[] Retain(int seat,ReadOnlySpan<byte> next)
         {
-            MatchStream.Check(game.Player(seat) && next.Length != 0 && next[0] <= 1,
+            MatchStream.Check(game.IsParticipantSeat(seat) && next.Length != 0 && next[0] <= 1,
                 "Invalid decision state.");
             controllers ??= new (int, int)[game.SeatCount];
             ref var row = ref controllers[seat];

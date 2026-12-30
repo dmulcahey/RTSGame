@@ -113,7 +113,7 @@ namespace Crossing
         public DuelView Display(int pov,out RidgeWatchLedger selected,out RidgeWatchLedger? second)
         {
             var view=Display(pov);
-            bool compare=view.PublicAudience && view.SeatCount==RidgeCapacity.PairedSeats;
+            bool compare=view.IsAllSeatsObserver && view.SeatCount==RidgeCapacity.PairedSeats;
             var tally=view.Units.Counts(view.Seat,compare);
             selected=new RidgeWatchLedger(view,view.Seat,tally.Owner,
                 new RidgeSeatStock(view.Stock,view.Rare,view.AlloyFraction,view.RareFraction));

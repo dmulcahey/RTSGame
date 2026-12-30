@@ -58,7 +58,7 @@ namespace Crossing
                 Source=source;
                 Rules=game.Config;
                 Home=RidgeLayout.HomeNode(game.homePads[seat]);
-                Ready=game.BothReady;
+                Ready=game.AllActiveSeatsReady;
                 var known=default(SeamMask).With(Home);
                 for(int i=0;Ready && i<source.SiteTotal;i++)
                     if(game.seamHistory[seat,i].Tick>=0 && source.Active(Rules,i)) known=known.With(i);
@@ -75,7 +75,7 @@ namespace Crossing
             var source=HostRoute(seat);
             var cache=System.Threading.Volatile.Read(ref travelDeposits[seat]);
             if(cache==null || cache.Source!=source || cache.Rules!=Config ||
-                cache.Home!=RidgeLayout.HomeNode(homePads[seat]) || cache.Ready!=BothReady)
+                cache.Home!=RidgeLayout.HomeNode(homePads[seat]) || cache.Ready!=AllActiveSeatsReady)
             {
                 cache=new TravelDeposits(this,seat,source);
                 System.Threading.Volatile.Write(ref travelDeposits[seat],cache);

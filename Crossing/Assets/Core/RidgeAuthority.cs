@@ -206,7 +206,7 @@ namespace Crossing
             layout.SameDeposits(other.layout) && layout.FreePlacement == other.layout.FreePlacement &&
             Participants.SameAs(other.Participants) && SameStarts(other) && ActiveMask == other.ActiveMask &&
             Solo == other.Solo && Tick == other.Tick &&
-            Paused == other.Paused && BothReady == other.BothReady;
+            Paused == other.Paused && AllActiveSeatsReady == other.AllActiveSeatsReady;
 
         private bool SameStarts(Duel other)
         {
@@ -1903,7 +1903,7 @@ namespace Crossing
             private bool Full(Duel game)
             {
                 int now=RidgeTactics.Light(game.Config,game.Tick);
-                bool proposal=game.layout.FreePlacement && !game.BothReady;
+                bool proposal=game.layout.FreePlacement && !game.AllActiveSeatsReady;
                 // SensorStamp still admits every revision. Only changes to
                 // live shared optics force all eyes to refresh here. Future
                 // quotes leave Config alone and actor changes use dirty rows.
@@ -2594,7 +2594,7 @@ namespace Crossing
                 signals!=game.units.SignalVersion || concealment!=game.dependencies.Concealment ||
                 grants!=game.ObservationMask(seat) || Through!=game.shotSerial[seat] ||
                 versions!=game.units.Hot.KnowledgeVersion || layer!=game.TravelFor(seat) ||
-                opening!=(game.layout.FreePlacement && !game.BothReady);
+                opening!=(game.layout.FreePlacement && !game.AllActiveSeatsReady);
 
             // The live viewer owns the list across resets. A changed exposure
             // appears once in the journal and at most once in each selection.
@@ -2652,7 +2652,7 @@ namespace Crossing
                 int mask=game.ObservationMask(seat);
                 bool review=full || index.Blockers.Any || !changes.IsEmpty || grants!=mask || layer!=game.TravelFor(seat);
                 full|=grants!=mask || layer==null;
-                opening=game.layout.FreePlacement && !game.BothReady;
+                opening=game.layout.FreePlacement && !game.AllActiveSeatsReady;
                 grants=mask;
                 if(review)
                 {
@@ -2973,9 +2973,9 @@ namespace Crossing
                     prior.FreePlacement!=map.FreePlacement || !prior.SameDeposits(map);
                 if(!reray && !full && prior!=map &&
                     (!prior!.Structures.SameStorage(map.Structures) || !prior.SameWrecks(map)))
-                    reray=!game.BothReady || !SightBlockers.Between(prior,map,out blockers);
+                    reray=!game.AllActiveSeatsReady || !SightBlockers.Between(prior,map,out blockers);
                 high=game.Config.HighSight;
-                bool reset=game.Tick==0 && last==0 && !game.BothReady;
+                bool reset=game.Tick==0 && last==0 && !game.AllActiveSeatsReady;
                 if(replacement || cells.Length==0 || game.Tick<last || reset)
                 {
                     ForgetSites();
@@ -3154,7 +3154,7 @@ namespace Crossing
                 if(map!.FreePlacement)
                     foreach(var lot in map.Structures)
                     {
-                        if(!game.Player(lot.Seat) || lot.Seat==seat || retained.ContainsKey(lot.Id)) continue;
+                        if(!game.IsParticipantSeat(lot.Seat) || lot.Seat==seat || retained.ContainsKey(lot.Id)) continue;
                         int tick=known.TryGetValue(lot.Id,out var old) && old.Owner==lot.Seat && old.Kind==lot.Kind
                             ? old.Live ? last : old.Tick : -1;
                         retained.Add(lot.Id,new RidgeExploration.Building(lot.Id,lot.Seat,lot.Kind,lot.X,lot.Y,false,tick));

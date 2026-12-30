@@ -25,7 +25,7 @@ namespace Crossing
                     RidgeLensFit.PublicHeight(.25f,map.Scale),65,39,16f/9);
                 near=RidgeLensFit.Body(map.Scale.For(west.Own,zoom?Hull.Scout:Hull.Patrol),1,41,39,16f/9);
             }
-            Require(initial.Seat==1 && west.Seat==0 && !west.PublicAudience &&
+            Require(initial.Seat==1 && west.Seat==0 && !west.IsAllSeatsObserver &&
                 west.EffectsThrough==west.EventSerial && west.Units.Select(c=>c.Id)
                     .SequenceEqual(d.View(0).Units.Select(c=>c.Id)), "Cut carried prior seat's cues or roster");
             Require(far>near && near>0, "Camera travel");

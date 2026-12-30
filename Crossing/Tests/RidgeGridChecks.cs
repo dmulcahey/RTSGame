@@ -119,7 +119,7 @@ namespace Crossing
         private static Duel RecoveryOpening(RidgeConfig config)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo:true);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady &&
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady &&
                 d.View(0).Layout.FreePlacement,"Current recovery opening");
             return d;
         }

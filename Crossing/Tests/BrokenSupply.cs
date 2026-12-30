@@ -93,7 +93,7 @@ namespace Crossing
                 var cfg=Preset((GridField("startAlloy"),10),(GridField("packCost"),8),
                     (GridField("packTicks"),6),(GridField("magazine"),4));
                 var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,RidgeMap.Generate(68231));
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Supply readiness");
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Supply readiness");
                 int worker=Own(d,seat,Hull.Worker).Id,hq=Own(d,seat,Hull.Base).Id;
                 var (yard,gun,attack)=d.StageDepotSupply(seat,hq,worker);
                 Order(d,seat,Maneuver.Stance,gun,(int)FirePolicy.Hold);

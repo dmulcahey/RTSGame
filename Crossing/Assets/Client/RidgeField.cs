@@ -430,7 +430,7 @@ namespace Crossing
         internal void ConfirmSurvey(int cycle=-1,int pov=-1,RidgeMap? expected=null)
         {
             var audience=presented;
-            int actual=audience==null || audience.PublicAudience ? RidgeWatch.All : audience.Seat;
+            int actual=audience==null || audience.IsAllSeatsObserver ? RidgeWatch.All : audience.Seat;
             bool matches=expected==null || (audience!=null && actual==pov &&
                 expected.SameSurvey(layout) && expected.SameSurvey(audience.Layout));
             bool ready=matches && ProbeAllowed && !SurveyPending;

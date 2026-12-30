@@ -2397,7 +2397,7 @@ namespace Crossing
             static void Open(Duel game)
             {
                 ReadyHumans(game);
-                Require(game.BothReady,"Simultaneous deployment conflict");
+                Require(game.AllActiveSeatsReady,"Simultaneous deployment conflict");
                 var guards=Enumerable.Range(0,game.SeatCount)
                     .SelectMany(seat=>game.View(seat).Units.Where(u=>u.Seat==seat && u.Kind==Hull.Patrol))
                     .ToArray();

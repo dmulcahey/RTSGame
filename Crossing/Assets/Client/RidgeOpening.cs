@@ -110,7 +110,7 @@ namespace Crossing
         // A new report, selection, perspective or seek needs no retained contact or timer.
         internal static (int Id,string Title,string Detail)? RepairAdvice(DuelView v,HashSet<int> selection,int assigned)
         {
-            if(selection.Count==0 || v.PublicAudience || !v.Player(v.Seat)) return null;
+            if(selection.Count==0 || v.IsAllSeatsObserver || !v.IsParticipantSeat(v.Seat)) return null;
             var last=LatestRepair(v);
             bool paid=last.IsRepair;
             int source=assigned>0 ? assigned : paid ? last.Source : 0;
@@ -237,7 +237,7 @@ namespace Crossing
 
         private void ObserveIncidents()
         {
-            if(ridge==null || view==null || watch!=null || view.PublicAudience ||
+            if(ridge==null || view==null || watch!=null || view.IsAllSeatsObserver ||
                 view.Winner>=0 || !view.InPlay(view.Seat))
             {
                 if(incidentCut!=0 || incidentReturn.HasValue) ClearIncidents();

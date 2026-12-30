@@ -208,7 +208,7 @@ namespace Crossing
             // Zero aggregate alone cannot prove the gun fired.
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,settings,
                 survey:RidgeMap.Reference,freePlacement:true);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Span readiness");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Span readiness");
             int gun=game.SpanFixture(0,Hull.Patrol,0,-6000);
             Order(game,0,Maneuver.Breach,gun,0);
             game.Step();
@@ -224,7 +224,7 @@ namespace Crossing
             var config=CapacityRules(("fog",0),("progression",1),("Patrol.damage",1),
                 ("guardVsHeavy",50),("frontalGuard",60));
             var game=GuardSetup(config);
-            Require(game.Config.Progression && game.BothReady,"Progression-enabled impact opening");
+            Require(game.Config.Progression && game.AllActiveSeatsReady,"Progression-enabled impact opening");
             int tank=game.SpanFixture(0,Hull.Heavy,0,0);
             const int gap=7000; // Equal flight distances on the central span.
             int first=game.SpanFixture(1,Hull.Patrol,0,zeroFirst ? gap : -gap);

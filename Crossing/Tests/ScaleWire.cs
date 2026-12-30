@@ -195,7 +195,7 @@ namespace Crossing
                         report.Units.All(c=>c.Seat==seat) && report.Layout.Structures.All(s=>s.Seat==seat),
                         "Refused crew move altered or disclosed private deployment");
                 }
-                Require(openingGame.Apply(0,Ready) && openingGame.Apply(1,Ready) && openingGame.BothReady,
+                Require(openingGame.Apply(0,Ready) && openingGame.Apply(1,Ready) && openingGame.AllActiveSeatsReady,
                     "Refused crew move blocked a legal start");
             }
 
@@ -220,7 +220,7 @@ namespace Crossing
             Require(field>=0,"Missing surveyed field project for the deployment refusal");
             var span=RidgeBridgePermit.Place(chart,crew.Id,field,chart.SpanNearY(field),chart.SpanFarY(field));
             Require(!game.Apply(0,span),"Crossing constructed before deployment");
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Scaled deployment");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Scaled deployment");
             game.Step();
             var worker=game.View(0).Units.First(c=>c.Seat==0 && c.Kind==Hull.Worker);
             var march=new Directive(Maneuver.March,worker.Id,worker.X+2100,worker.Y,183,OrderFlags.Direct|OrderFlags.Exact);

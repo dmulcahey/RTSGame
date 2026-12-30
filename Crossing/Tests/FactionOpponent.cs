@@ -365,7 +365,7 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,west,west==Side.FarShore ? Side.Custodians : Side.FarShore,cfg,false,map);
             d.Think(0);
             d.Think(1);
-            Require(d.BothReady && cfg.Fog,"Faction opening must use two committed, screened opponents");
+            Require(d.AllActiveSeatsReady && cfg.Fog,"Faction opening must use two committed, screened opponents");
             d.Step();
             var reports=new[]{new FactionReport(d.View(0),guided),new FactionReport(d.View(1),guided)};
             string mode=guided ? "guided" : "autonomous";

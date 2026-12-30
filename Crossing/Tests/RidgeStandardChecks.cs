@@ -342,7 +342,7 @@ namespace Crossing
                 var request=survey.PairedHomes(draw);
                 if(reached.Contains(request.First) && reached.Contains(request.Second)) continue;
                 var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:host,deployments:draw);
-                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Opening delivery readiness");
+                Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Opening delivery readiness");
                 offAxis+=CheckFirstLoads(d,null,$"{survey.Code} requested {draw} assigned {d.Deployment!.AssignedDraw}");
                 // Observe the old centreline only after both real loads
                 // were paid. It must never participate in start selection.
@@ -643,7 +643,7 @@ namespace Crossing
         private static void SurveyTravel(RidgeMap layout,bool compact,int seat,int slot)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,null,false,layout,slot);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Scout readiness");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Scout readiness");
             // The host checks both actual sites. The traveller still aims
             // at the public request even when the opponent was reassigned.
             CheckOpeningDistance(layout,d.View(0).HomePad,d.View(1).HomePad);
@@ -933,7 +933,7 @@ namespace Crossing
             var receiver=new SeatReceiver();
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,RidgeMap.Reference);
             var start=d.View(0);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Inland home deployment");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Inland home deployment");
             Order(d,0,Maneuver.Found,0,(int)WorksAction.Commission);
             d.Step();
             int w=Own(d,0,Hull.Worker).Id;

@@ -530,7 +530,7 @@ namespace Crossing
                 // selection. The independent direct reader still computes
                 // sight. Opening proposals use a different personal map.
                 if(cost==null) return RidgeVisible(observer.Seat,e);
-                if(layout.FreePlacement && !BothReady)
+                if(layout.FreePlacement && !AllActiveSeatsReady)
                 {
                     CountQuery(ref cost.Queries.OpeningChecks);
                     return RidgeVisible(observer.Seat,e,new MapSight(null,default,cost:cost));
@@ -646,7 +646,7 @@ namespace Crossing
         private static int ProjectEyes(int seat,int grants,bool personal) =>
             personal ? grants&(1<<seat) : grants;
         internal int ObservationMask(int seat) =>
-            ProjectEyes(seat,SightMask(seat),layout.FreePlacement && !BothReady);
+            ProjectEyes(seat,SightMask(seat),layout.FreePlacement && !AllActiveSeatsReady);
 
         private (int X,int Y,int Radius)? ServiceSensor(int seat,bool fullDay)
         {
@@ -665,7 +665,7 @@ namespace Crossing
             if(RidgeFeature.Relay(id))
             {
                 int owners=layout.ServiceOwners(id,homePads);
-                if(layout.FreePlacement && !BothReady) return (owners&(1<<seat))!=0;
+                if(layout.FreePlacement && !AllActiveSeatsReady) return (owners&(1<<seat))!=0;
                 if((owners&ObservationMask(seat))!=0) return true;
             }
             if(!Config.Fog) return true;

@@ -27,7 +27,7 @@ namespace Crossing
 
             internal Perspective(DuelView a,bool retain)
             {
-                seat=a.Seat; audience=a.PublicAudience; paired=a.Paired;
+                seat=a.Seat; audience=a.IsAllSeatsObserver; paired=a.Paired;
                 active=a.ActiveMask; friendly=a.FriendlyMask; hostile=a.HostileMask;
                 sight=a.SightMask; control=a.ControlMask;
                 // The published public directory is immutable. A writer can
@@ -43,7 +43,7 @@ namespace Crossing
 
             internal bool Matches(DuelView b)
             {
-                if(directory==null || seat!=b.Seat || audience!=b.PublicAudience || paired!=b.Paired ||
+                if(directory==null || seat!=b.Seat || audience!=b.IsAllSeatsObserver || paired!=b.Paired ||
                     directory.Length!=b.SeatCount || active!=b.ActiveMask || friendly!=b.FriendlyMask ||
                     hostile!=b.HostileMask || sight!=b.SightMask || control!=b.ControlMask)
                     return false;

@@ -131,7 +131,7 @@ namespace Crossing.Editor
             var replay = watch.Display(1);
             var audience = watch.Observe(RidgeWatch.All);
             Check(watch.Finished && watch.Applied == journal.InputCount && replay.Tick == live.Tick &&
-                replay.Seat == 1 && !replay.PublicAudience && audience.PublicAudience && !cursor.Begin(replay) &&
+                replay.Seat == 1 && !replay.IsAllSeatsObserver && audience.IsAllSeatsObserver && !cursor.Begin(replay) &&
                 replay.EventSerial == live.EventSerial && replay.Events.SequenceEqual(live.Events),
                 "Watch changed the seated impact history.");
             var current = cursor.Unread(replay, BattleEvent.PresentationTicks);
@@ -215,7 +215,7 @@ namespace Crossing.Editor
             var warnings = new DuelDesk.AttackWindow();
             Check(warnings.Allows(view, view, IncidentUrgency.High, false, 0) &&
                 !warnings.Allows(other, other, IncidentUrgency.High, false, 0),
-                "A public observer received a private warning or the seated warning was missing.");
+                "An all-seat observer received a private warning or the seated warning was missing.");
             int pair = RidgeEffects.VoicesPerClass;
             var bank = new RidgeEffects.VoiceSet(3 * pair, _ => throw new InvalidOperationException("Stole a voice."));
             var expected = new Vector3[3 * pair];
@@ -377,7 +377,7 @@ namespace Crossing.Editor
                 sources[i].Gated = sources[i].Playing = true;
                 return i;
             }
-            Check(!Switch(first) && !first.PublicAudience && first.Seat != other.Seat, "Missing private controls.");
+            Check(!Switch(first) && !first.IsAllSeatsObserver && first.Seat != other.Seat, "Missing private controls.");
             int launch = Admit(first), site = Admit(first, true);
             pool.Observe(sources, false, 2);
             Check(pool.CombatGates == 1 && pool.SiteGates == 1 && !pool.Invalid, "Site became combat.");

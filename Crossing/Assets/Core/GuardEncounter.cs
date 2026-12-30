@@ -111,7 +111,7 @@ namespace Crossing
             if(!game.Participants.Paired)
                 throw new InvalidOperationException("The recorded Guard approach requires a paired lobby.");
             for(int seat=0;seat<game.SeatCount;seat++)Issue(seat,new Directive(Maneuver.Commit,1));
-            if(!game.BothReady)throw new InvalidOperationException("Guard deployment did not commit.");
+            if(!game.AllActiveSeatsReady)throw new InvalidOperationException("Guard deployment did not commit.");
             var goals=Goals(game,first,second);
             int firstOwner=Owner(game,first).Seat,secondOwner=Owner(game,second).Seat;
             int travel=0;

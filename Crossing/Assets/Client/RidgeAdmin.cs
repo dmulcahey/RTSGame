@@ -1161,7 +1161,7 @@ namespace Crossing
                     source == null || locked ? Quiet : shown[k] != field.Initial ? Amber : Mint, true, TextAnchor.MiddleCenter);
                 string result = source == null && scope==EditScope.Future ? "No new leads" : source == null ? "Choose a matching unit" :
                     scope == EditScope.Actor ? ActorExample(AdminActor(soloView!,id)!, field) : AdminExample(shown, field);
-                if(soloView!=null && !soloView.PublicAudience && (field.Key is "capacity" or "siteLimit"))
+                if(soloView!=null && !soloView.IsAllSeatsObserver && (field.Key is "capacity" or "siteLimit"))
                 {
                     var roster=Overview(soloView).Roster;
                     result=field.Key=="capacity" ? $"Claimed {roster.Occupied}/{roster.MobileLimit}" :

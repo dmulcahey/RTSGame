@@ -99,7 +99,7 @@ namespace Crossing
                 Require(d.Tick == start + t && d.Winner < 0, $"Pair {pair} lost step {t} after {start}");
                 foreach (var view in new[]{west,east})
                 {
-                    Require(!view.PublicAudience && view.Units.Where(c => c.Seat != view.Seat)
+                    Require(!view.IsAllSeatsObserver && view.Units.Where(c => c.Seat != view.Seat)
                         .All(c => c.Sighting > 0 && c.Orders.Length == 0 && c.Jobs.Length == 0),
                         $"Pair {pair} private plan leaked at {d.Tick}");
                     foreach(var e in view.Events.Where(e => e.Tick == d.Tick))

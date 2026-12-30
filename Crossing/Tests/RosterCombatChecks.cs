@@ -154,7 +154,7 @@ namespace Crossing
                 {
                     var spectator=new RidgeWatch(d).Observe(RidgeWatch.All);
                     Require(RidgeActions.Need(spectator,spectator.ReportedContact(operatorId)!,order)!="",
-                        "The public audience could order an operation");
+                        "The all-seat observer could order an operation");
                 }
                 Require(!d.Apply(ally,order,out var denied) && denied.Stage==RidgeOrderStage.Refused &&
                     denied.Reason==RidgeReason.Unavailable && denied.Actor==0 && before.SequenceEqual(d.SaveState()),

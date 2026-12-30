@@ -72,7 +72,7 @@ namespace Crossing
         private static Duel ScaleDoorMatch()
         {
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,SiegeRules());
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady &&
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady &&
                 ReferenceEquals(game.View(0).Layout.Scale,game.Scale),"Scaled collision fixture did not start.");
             return game;
         }

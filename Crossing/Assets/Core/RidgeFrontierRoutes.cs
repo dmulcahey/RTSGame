@@ -541,7 +541,7 @@ namespace Crossing
 
         private Contact[] AuthorizedWeapons(int seat)
         {
-            if(!BothReady || candidates?.Sensors==false ||
+            if(!AllActiveSeatsReady || candidates?.Sensors==false ||
                 Phase is not (RidgePhase.Command or RidgePhase.Work or RidgePhase.Travel or RidgePhase.Economy or
                     RidgePhase.Intents or RidgePhase.Idle)) return NorthWeapons(seat,null);
             // Borrow the idle pursuit grid. The collision grid still owns the
@@ -562,7 +562,7 @@ namespace Crossing
         }
 
         internal bool HarvestSafe(int seat,RidgeMap roads,int speed,int x,int y,Stack<(int X,int Y)> path) =>
-            layout.FreePlacement && !BothReady ||
+            layout.FreePlacement && !AllActiveSeatsReady ||
             FrontierCampus.Safe(roads,Config,HostileMask(seat),AuthorizedWeapons(seat),speed,x,y,path,this);
 
         private FrontierCampus.Survey NorthReport(Unit worker,RidgeMap? roads=null) =>

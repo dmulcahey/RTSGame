@@ -526,7 +526,7 @@ namespace Crossing
         internal static string? BraceStatus(DuelView v,Contact u)
         {
             if(u.Kind!=Hull.Patrol ||
-                v.PublicAudience || u.Seat!=v.Seat || !v.Player(v.Seat)) return null;
+                v.IsAllSeatsObserver || u.Seat!=v.Seat || !v.IsParticipantSeat(v.Seat)) return null;
             // Other sources of cover remain valid. Packing cannot restore
             // a failed part and a single refit cannot clear two failures.
             if(u.Detail.DamagedBraces!=GuardBrace.None)
@@ -548,7 +548,7 @@ namespace Crossing
         internal static string? HeldPlacement(DuelView v,Contact u)
         {
             if(!u.RouteHeld || !u.Placement || u.FoundationId!=0 || u.Kind!=Hull.Worker ||
-                u.Seat!=v.Seat || v.PublicAudience || !ReferenceEquals(v.ReportedContact(u.Id),u)) return null;
+                u.Seat!=v.Seat || v.IsAllSeatsObserver || !ReferenceEquals(v.ReportedContact(u.Id),u)) return null;
             if(!v.DepositBlocksPlan(u.Id)) return "Build route held";
             return u.PaidAlloy>0 || u.PaidRare>0 ? "Ore blocks site · Stop for refund" : "Ore blocks site";
         }
@@ -2037,7 +2037,7 @@ namespace Crossing
                 Rail.Reserve(ridgePins,ui);
                 ReserveCommandCards(v);
             }
-            if (!crossingsOpen && v.Player(v.Seat)) ReserveInset(v,projects);
+            if (!crossingsOpen && v.IsParticipantSeat(v.Seat)) ReserveInset(v,projects);
             if (projects.width>0) ridgePins.Add(projects);
             ridgePins.EndControls();
             bool inspect=!dragging && !PlacingBridge && !PlacingCampus && ridgePins.OnField(Center(pointer,1));

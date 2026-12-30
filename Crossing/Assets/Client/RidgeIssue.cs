@@ -73,7 +73,7 @@ namespace Crossing
             internal void Observe(object source,int viewer,DuelView v,int applied,bool paused,MatchIssue.FlightFrame sample)
             {
                 if (v.Map!=Arena.Ridge || (applied<0 && (!v.Solo || viewer!=0)) ||
-                    !(viewer==RidgeWatch.All ? v.PublicAudience : v.Player(viewer) && !v.PublicAudience && viewer==v.Seat))
+                    !(viewer==RidgeWatch.All ? v.IsAllSeatsObserver : v.IsParticipantSeat(viewer) && !v.IsAllSeatsObserver && viewer==v.Seat))
                 { Reset(); return; }
                 var prior=recent[(next+history-1)%history];
                 if (owner!=source || prior.viewer!=viewer || v.Tick<prior.tick || applied<prior.applied ||
@@ -129,8 +129,8 @@ namespace Crossing
             player.Tick==v.Tick && player.CanObserve(watchPov) &&
             (player.Playback ? playingEntry?.CanWatch==true :
                 playingEntry==null && player.CanCaptureLiveIssue(audienceCapture)) &&
-            (watchPov==RidgeWatch.All ? player.CanWatchAll && v.PublicAudience :
-                v.Player(watchPov) && !v.PublicAudience && v.Seat==watchPov);
+            (watchPov==RidgeWatch.All ? player.CanWatchAll && v.IsAllSeatsObserver :
+                v.IsParticipantSeat(watchPov) && !v.IsAllSeatsObserver && v.Seat==watchPov);
 
         private void ObserveIssue()
         {
@@ -191,7 +191,7 @@ namespace Crossing
             internal bool SamePosition(DuelSession? owner, RidgeWatch? player, int viewer, DuelView? v) =>
                 Owner==owner && Player==player && Viewer==viewer && Applied==(player?.Applied ?? -1) &&
                 v!=null && Tick==v.Tick && Revision==v.ConfigRevision && RidgeSelection.SamePerspective(snapshot,v) &&
-                (viewer==RidgeWatch.All ? v.PublicAudience : v.Player(viewer) && !v.PublicAudience && v.Seat==viewer);
+                (viewer==RidgeWatch.All ? v.IsAllSeatsObserver : v.IsParticipantSeat(viewer) && !v.IsAllSeatsObserver && v.Seat==viewer);
 
             internal void Edit(RidgeBindings keys,string input)
             {
@@ -227,7 +227,7 @@ namespace Crossing
             {
                 if (!enabled || !CanOpenIssue || view==null || issueDraft!=null || session!=owner || watch!=player ||
                     IssueViewer!=viewer || applied!=(watch?.Applied ?? -1) || view.Tick!=v.Tick ||
-                    view.ConfigRevision!=v.ConfigRevision || epoch!=adminEpoch || test && v.PublicAudience) return;
+                    view.ConfigRevision!=v.ConfigRevision || epoch!=adminEpoch || test && v.IsAllSeatsObserver) return;
                 if (player is { Playback:false } && !player.PauseForIssue(audienceCapture)) return;
                 if (test && player!=null && v.Units.Length!=0) actor=v.Units[0].Id;
                 issueDraft=new IssueDraft(owner,player,viewer,v,actor,test);
@@ -239,8 +239,8 @@ namespace Crossing
             bool live=player is { Playback:false };
             var source=new HudTarget(actor,viewer,live ? 0 : applied,epoch,v.ConfigRevision,live ? 0 : v.Tick);
             ui.Button(new Rect(x,y,110,43),"Capture issue",()=>Open(false),enabled:enabled,size:14,binding:source);
-            ui.Button(new Rect(x+116,y,159,43),v.PublicAudience ? "Choose seat for test" : "Create test from here",
-                ()=>Open(true),enabled:enabled && !v.PublicAudience,size:14,binding:source);
+            ui.Button(new Rect(x+116,y,159,43),v.IsAllSeatsObserver ? "Choose seat for test" : "Create test from here",
+                ()=>Open(true),enabled:enabled && !v.IsAllSeatsObserver,size:14,binding:source);
         }
 
         private void ForgetIssue()
@@ -556,7 +556,7 @@ namespace Crossing
                     yield return null;
                 }
                 SwitchReport(0);
-                if(view!.Tick!=frozen-1 || view.Seat!=0 || view.PublicAudience || CanOpenIssue)
+                if(view!.Tick!=frozen-1 || view.Seat!=0 || view.IsAllSeatsObserver || CanOpenIssue)
                     throw new InvalidDataException("Historical cut retained a live or foreign report.");
                 render();
                 yield return null;
@@ -565,7 +565,7 @@ namespace Crossing
                 int reviewed=view.Tick,returned=player.Tick;
                 HitReview(961);
                 if(player.ReviewPending || player.Reviewing || view!.Tick!=returned || view.Seat!=0 ||
-                    view.PublicAudience || !CanOpenIssue || player.DisplayApplied!=player.Applied ||
+                    view.IsAllSeatsObserver || !CanOpenIssue || player.DisplayApplied!=player.Applied ||
                     player.SpeedTenths!=speed || !ReferenceEquals(recorder,audienceCapture))
                     throw new InvalidDataException("Return to live lost the writer or display cursor.");
                 Debug.Log($"Live history verified held={frozen} rewind={reviewed} live={returned} viewer={view.Seat}");

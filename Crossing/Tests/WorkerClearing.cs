@@ -46,7 +46,7 @@ namespace Crossing
                 (GridField("Depot.ticks"),30),(GridField("startAlloy"),1000),(GridField("weatherTicks"),0),
                 (GridField("fog"),fog?1:0));
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo,map,freePlacement:true);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Woodland readiness");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Woodland readiness");
             return game;
         }
 

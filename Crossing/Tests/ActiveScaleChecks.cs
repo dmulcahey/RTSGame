@@ -142,7 +142,7 @@ namespace Crossing
                 Require(d.Tick == tick + elapsed && d.Winner < 0, $"Simulation stopped at {d.Tick}");
                 Require(d.CanWatch, $"Missing inspection audience at {d.Tick}");
                 var all = d.WatchReport(RidgeWatch.All);
-                Require(all.PublicAudience && all.Units.Count(c => c.Kind == Hull.Worker) == count*RidgeCapacity.PairedSeats,
+                Require(all.IsAllSeatsObserver && all.Units.Count(c => c.Kind == Hull.Worker) == count*RidgeCapacity.PairedSeats,
                     "Incomplete local observer roster");
                 RejectRecording(() => SeatPacket(all), "omniscient observer report on the seat wire");
                 var packets = new byte[RidgeCapacity.PairedSeats][];

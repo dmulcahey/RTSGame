@@ -12,7 +12,7 @@ namespace Crossing
         private static Duel SupplyMatch(RidgeConfig cfg,RidgeMap survey,int draw=0)
         {
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,true,survey,deployments:draw);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady &&
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady &&
                 game.View(0).Layout.FreePlacement,"Supply scenario did not deploy");
             return game;
         }

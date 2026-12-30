@@ -74,10 +74,10 @@ namespace Crossing.Editor
             var hidden=Frame(hit,concealed);
             Check(!empty.Observe(hidden,RidgeEffects.ListenerEvent.Hit(hidden,null,0)).Visible(hidden),
                 "stale sighting admitted");
-            var publicView=DuelView.EditorAudience(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false),
+            var allSeats=DuelView.EditorAudience(RidgeRoster.Pair(Side.Custodians,Side.FarShore,false),
                 0,new[]{Unit(0)});
-            Check(publicView.PublicAudience && !RidgeEffects.OwnImpact.Owned(publicView,0) &&
-                !notice.Visible(publicView),"public audience gained a player alert");
+            Check(allSeats.IsAllSeatsObserver && !RidgeEffects.OwnImpact.Owned(allSeats,0) &&
+                !notice.Visible(allSeats),"all-seat observer gained a player alert");
             var loss=Shot(2,source:-1);
             loss.Lethal=true;
             var after=Frame(loss);
@@ -437,7 +437,9 @@ namespace Crossing.Editor
                 Bind(rig, "commandMirror", mirror);
                 var valley = Empty<ValleyScene>();
                 Bind(valley, "features", new Transform?[RidgeFeature.Limit]);
+                using var shroud = new RidgeShroud();
                 var field = Empty<RidgeField>();
+                Bind(field, "shroud", shroud);
                 Bind(field, "valley", valley);
                 Bind(field, "settings", local);
                 Bind(field, "rig", rig);
@@ -485,6 +487,9 @@ namespace Crossing.Editor
                         Set(first);
                         var held = Frame(source,target);
                         Show(held);
+                        Check(Read<Material>("ink").renderQueue == shroud.ExposureQueue &&
+                            Read<Material>("contact").renderQueue == shroud.ExposureQueue,
+                            "impact materials ignored the observer shroud");
                         var receipt = effects.Incidents(held);
                         Check(pool.Count == 1 && Submitted() && receipt.Count == 1, "missing Cutwater at onset");
                         var trace = pool.Live[0];

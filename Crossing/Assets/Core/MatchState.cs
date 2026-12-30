@@ -427,7 +427,7 @@ namespace Crossing
                         "Home pad disagrees with deployment.");
             }
             io.Field(ref deploymentConflict);
-            MatchStream.Check(!deploymentConflict || Tick==0 && !BothReady, "Invalid deployment conflict.");
+            MatchStream.Check(!deploymentConflict || Tick==0 && !AllActiveSeatsReady, "Invalid deployment conflict.");
             io.Fixed(stock); io.Fixed(rare); io.Fixed(remaining); io.Fixed(mined);
             // A rule change can lower today's budget below past extraction.
             // Bind spendable stock to this exact private origin on recovery.

@@ -89,7 +89,7 @@ namespace Crossing
         private static Duel ScaleBattle(RidgeConfig cfg,bool solo=false,RidgeMap? map=null)
         {
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,solo,map);
-            Require(d.Apply(0,Ready) && (d.BothReady || d.Apply(1,Ready)) && d.BothReady,"Scale combat admission");
+            Require(d.Apply(0,Ready) && (d.AllActiveSeatsReady || d.Apply(1,Ready)) && d.AllActiveSeatsReady,"Scale combat admission");
             d.StageScaleDuel();
             return d;
         }

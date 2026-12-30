@@ -160,7 +160,7 @@ namespace Crossing
                 var actors = v.Units.Where(u => Actors.ContainsValue(u.Id)).Take(8)
                     .Select(u => $"{u.Kind}#{u.Id} {u.State} hp={u.Health} queue={u.Queued} ticks={u.QueueTicks} paid={u.PaidAlloy}");
                 return new InvalidOperationException($"Scenario step {Step}, tick {v.Tick}, seat {v.Seat}: {detail}. " +
-                    $"Stock={v.Stock} Rare={v.Rare} Paused={v.Paused} Ready={Game.BothReady} Winner={v.Winner} " +
+                    $"Stock={v.Stock} Rare={v.Rare} Paused={v.Paused} Ready={Game.AllActiveSeatsReady} Winner={v.Winner} " +
                     string.Join(", ", actors));
             }
 
@@ -213,7 +213,7 @@ namespace Crossing
                 // reference at setup, before even the first order can run.
                 Steps.Add(b =>
                 {
-                    if (!b.Game.Player(highestSeat)) throw Invalid($"seat {highestSeat} is outside the recording.");
+                    if (!b.Game.IsParticipantSeat(highestSeat)) throw Invalid($"seat {highestSeat} is outside the recording.");
                     b.Perspective = seat;
                     if (ai != null) b.Controllers(ai);
                     select?.Invoke(b);

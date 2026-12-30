@@ -158,7 +158,7 @@ namespace Crossing
                 (1,victim,(target,east.Y)));
             using var history=Scenario.Record(game,seed:seed,watch:true);
             var start=game.View(0);
-            Require(game.BothReady && start.ReportedContact(victim)==null &&
+            Require(game.AllActiveSeatsReady && start.ReportedContact(victim)==null &&
                 !game.Apply(0,new Directive(Maneuver.Attack,ids[0],victim)),"Unseen bridge target accepted");
 
             var host=new DuelHost.Commands();

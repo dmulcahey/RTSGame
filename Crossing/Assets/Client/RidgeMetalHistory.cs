@@ -149,7 +149,7 @@ namespace Crossing
                 throw new InvalidOperationException("Stale or overlapping camera history.");
             var next=new LensTarget(lens);
             bool reset=state.Pending || cut || previous==null || !RidgeSelection.SameSession(previous,report) ||
-                previous.PublicAudience!=report.PublicAudience || previous.Seat!=report.Seat ||
+                previous.IsAllSeatsObserver!=report.IsAllSeatsObserver || previous.Seat!=report.Seat ||
                 previous.Tick>report.Tick || !next.Same(target) ||
                 requestedScale!=scale || LostVisible(previous,report);
             previous=report;

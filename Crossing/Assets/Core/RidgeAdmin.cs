@@ -111,7 +111,7 @@ namespace Crossing
 
         private bool RidgeAdmin(int seat, Directive order)
         {
-            if (!Solo || seat != 0 || !BothReady || Tick == 0 || RidgeWillStep ||
+            if (!Solo || seat != 0 || !AllActiveSeatsReady || Tick == 0 || RidgeWillStep ||
                 DirectiveCodec.Extended(order)) return false;
             switch (order.Action)
             {

@@ -346,7 +346,7 @@ namespace Crossing
                     game.Participants[seat].Controller==RidgeController.Computer).ToArray();
                 for(int i=0;i<game.Config.ThinkTicks;i++) game.ThinkControllers();
                 var waiting=history.Capture();
-                Require(!game.BothReady && bots.Length>0 && waiting.Inputs.Select(i=>i.Seat).SequenceEqual(bots) &&
+                Require(!game.AllActiveSeatsReady && bots.Length>0 && waiting.Inputs.Select(i=>i.Seat).SequenceEqual(bots) &&
                     waiting.Inputs.All(i=>i.Tick==0 && i.Origin==InputOrigin.Controller &&
                         i.Order.Action==Maneuver.Commit && i.Accepted),"Repeated or missing AI readiness during deployment");
                 var restored=waiting.Fork(0);
@@ -360,7 +360,7 @@ namespace Crossing
                     !history.Input(bots.Length).Accepted,"An explicit refused order disappeared from the journal");
                 ReadyHumans(game);
                 game.ThinkControllers();
-                Require(game.BothReady && history.InputCount==game.SeatCount+1,
+                Require(game.AllActiveSeatsReady && history.InputCount==game.SeatCount+1,
                     "Ready controllers resubmitted before the first live step");
                 game.Step();
                 if(game.Solo)
@@ -387,12 +387,12 @@ namespace Crossing
             conflict.StageCrowdedFounder(worker.Id,hq.X+hq.HalfX+hq.Scale.Wall(worker.Kind),hq.Y);
             conflict.ThinkControllers();
             Scenario.Order(conflict,0,Ready);
-            Require(!conflict.BothReady && conflict.View(0).DeploymentConflict && conflict.View(1).Plan==0,
+            Require(!conflict.AllActiveSeatsReady && conflict.View(0).DeploymentConflict && conflict.View(1).Plan==0,
                 "Joint conflict failed to release readiness");
             Scenario.Order(conflict,0,new Directive(Maneuver.FoundHome,worker.Id,worker.X,worker.Y,flags:OrderFlags.Exact));
             conflict.ThinkControllers();
             Scenario.Order(conflict,0,Ready);
-            Require(conflict.BothReady,"AI failed to recommit after a joint conflict");
+            Require(conflict.AllActiveSeatsReady,"AI failed to recommit after a joint conflict");
         }
 
         internal static void RosterAIOrders()
@@ -807,7 +807,7 @@ namespace Crossing
             int tick=match.Inputs.First(i=>i.Origin==InputOrigin.Decision).Tick;
             var before=match.Fork(tick,match.Position(tick,true));
             var after=match.Fork(tick);
-            Require(tick>0 && before.BothReady && !before.Participants.Paired &&
+            Require(tick>0 && before.AllActiveSeatsReady && !before.Participants.Paired &&
                 before.SeatCount==RidgeCapacity.Participants,"Missing live roster decision");
             int bots=0;
             for(int seat=0;seat<before.SeatCount;seat++)

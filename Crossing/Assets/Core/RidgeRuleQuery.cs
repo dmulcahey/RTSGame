@@ -13,7 +13,7 @@ namespace Crossing
 
         internal RuleQuery(Duel game,int seat)
         {
-            if(!game.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+            if(!game.IsParticipantSeat(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
             this.game=game;
             this.view=null;
             Layout=game.RuleMap(seat);
@@ -121,7 +121,7 @@ namespace Crossing
             // Position checks may see only the same survey as a direct
             // player preview. A failed placement cannot probe hidden ore.
             SeamMask fields=default;
-            bool opening=layout.FreePlacement && !BothReady;
+            bool opening=layout.FreePlacement && !AllActiveSeatsReady;
             for(int id=0;id<layout.SiteTotal;id++)
             {
                 var reading=ReportedReading(seat,id,opening,false,out _,eyes);
@@ -138,7 +138,7 @@ namespace Crossing
         internal ReportRows<Wreck> RuleWrecks(int seat) => VisibleWrecks(seat,false,default);
 
         private bool RuleVisible(int seat,Unit u) =>
-            (!layout.FreePlacement || BothReady || u.Seat==seat) && RidgeVisible(seat,u);
+            (!layout.FreePlacement || AllActiveSeatsReady || u.Seat==seat) && RidgeVisible(seat,u);
 
         internal Contact? RuleContact(int seat,int id)
         {

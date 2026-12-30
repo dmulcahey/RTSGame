@@ -127,7 +127,7 @@ namespace Crossing
         private void WatchBase(int seat,bool opening=false)
         {
             if (watch==null || ridge==null || view==null) return;
-            if (!view.Player(seat) || watchPov!=RidgeWatch.All && seat!=watchPov) return;
+            if (!view.IsParticipantSeat(seat) || watchPov!=RidgeWatch.All && seat!=watchPov) return;
             var candidate=seat==view.Seat ? activeLedger : secondLedger;
             if (!(candidate is RidgeWatchLedger report) || report.Seat!=seat || report.HomePad<0) return;
             int x=report.HomeX,y=report.HomeY;

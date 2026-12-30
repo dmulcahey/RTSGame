@@ -189,7 +189,7 @@ namespace Crossing
 
         internal RidgeHarvestFacts HarvestFacts(int seat,int node=-1,int carrier=0)
         {
-            bool opening=layout.FreePlacement && !BothReady;
+            bool opening=layout.FreePlacement && !AllActiveSeatsReady;
             bool observed=false;
             var sensors=PrepareSensors(redirect:true);
             var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);

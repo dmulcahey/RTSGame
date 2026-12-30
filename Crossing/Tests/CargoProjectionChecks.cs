@@ -121,7 +121,7 @@ namespace Crossing
         private static Duel CargoOpening(RidgeMap estate,RidgeConfig config,bool solo,out int victim)
         {
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,solo:solo,survey:estate);
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Cargo opening");
+            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Cargo opening");
             victim=game.GridYardTarget();
             var first=Own(game,0,Hull.Worker);
             Require(game.CargoLaneClear(victim,first.Id),"Occupied or invalid recovery staging");

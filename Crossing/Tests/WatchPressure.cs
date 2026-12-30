@@ -89,8 +89,8 @@ namespace Crossing
             Scenario.Order(game,1,new Directive(Maneuver.Grid,home.Id,RidgeGrid.Suspended));
             const int all=0, west=1, east=2;
             var first=game.WatchReports();
-            Require(first.Length==1+game.SeatCount && first[all].PublicAudience &&
-                first[west].Seat==0 && !first[west].PublicAudience && first[east].Seat==1 && !first[east].PublicAudience,
+            Require(first.Length==1+game.SeatCount && first[all].IsAllSeatsObserver &&
+                first[west].Seat==0 && !first[west].IsAllSeatsObserver && first[east].Seat==1 && !first[east].IsAllSeatsObserver,
                 "Full and seat reports were not published in audience order");
             Contact Row(DuelView view,int id) => view.ReportedContact(id) ??
                 throw new InvalidOperationException($"Missing contact {id} on Watch seat {view.Seat}");

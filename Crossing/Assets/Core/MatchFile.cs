@@ -146,7 +146,7 @@ namespace Crossing
                 int x=io.Number(b.X),y=io.Number(b.Y),tick=io.Number(b.Tick);
                 bool live=io.Flag(b.Live);
                 if(!io.Reading) continue;
-                MatchStream.Check(id>0 && ids!.Add(id) && Player(owner) && owner!=seat &&
+                MatchStream.Check(id>0 && ids!.Add(id) && IsParticipantSeat(owner) && owner!=seat &&
                     RidgeDesigns.Building(kind) && layout.Contains(x,y) && tick>=-1 && tick<=Tick &&
                     (!live || tick==-1),"Invalid remembered clip site.");
                 if(expected!.TryGetValue(id,out var now))

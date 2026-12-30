@@ -119,7 +119,7 @@ namespace Crossing
                 MatchStream.Check(id > 0 && seen.Count < 200_000 && !seen.ContainsKey(id), "Invalid actor definition.");
                 MatchStream.Check(game.Participants.Paired || id < game.nextId[0], "Unissued actor identity.");
                 int seat = s.Number(u?.Seat ?? 0);
-                MatchStream.Check(historical ? game.Player(seat) : game.InPlay(seat), "Invalid actor seat.");
+                MatchStream.Check(historical ? game.IsParticipantSeat(seat) : game.InPlay(seat), "Invalid actor seat.");
                 Hull kind = u?.Kind ?? default;
                 s.Field(ref kind);
                 if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction);

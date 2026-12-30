@@ -451,7 +451,7 @@ internal static partial class NetworkChecks
                             if(lag[seat]>0) {lag[seat]--;continue;}
                             while(orders[seat].TryDequeue(out var order)) d.Apply(seat,order);
                         }
-                        if(d.BothReady && d.Winner<0) d.Step();
+                        if(d.AllActiveSeatsReady && d.Winner<0) d.Step();
                     }
                 }
                 RoleOrders(map,rules,west,View,Send,WaitFor);

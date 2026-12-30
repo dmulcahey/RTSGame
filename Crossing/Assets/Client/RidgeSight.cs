@@ -59,7 +59,7 @@ namespace Crossing
         // explicit follow before the ordinary lead marker.
         private Vector4 PlantWindow(DuelView report,HashSet<int>? selection,bool watch)
         {
-            if(!ReferenceEquals(motion.Frame.Report,report) || !watch && (report.PublicAudience || selection==null))
+            if(!ReferenceEquals(motion.Frame.Report,report) || !watch && (report.IsAllSeatsObserver || selection==null))
                 return default;
             if(TrackingBody)
             {
@@ -83,7 +83,7 @@ namespace Crossing
             // With no explicit interest, use the same on-foot lead and
             // current pose as the seat's named marker. Only all-seats Watch
             // can choose between leads. Never scan a private simulation.
-            if(!report.PublicAudience)
+            if(!report.IsAllSeatsObserver)
                 return PlantFootprint(report,motion.Lead(report.Seat),watch,lead:true);
             Vector4 best=default;
             float nearest=float.PositiveInfinity;
@@ -149,7 +149,7 @@ namespace Crossing
         private void CrewWindows(DuelView report,HashSet<int>? selection,bool watch)
         {
             if(company==null || !ReferenceEquals(motion.Frame.Report,report) ||
-                !watch && (report.PublicAudience || selection==null) ||
+                !watch && (report.IsAllSeatsObserver || selection==null) ||
                 company.Close+company.Medium+company.Far==0 || lens.orthographic) return;
 
             var camera=lens.worldToCameraMatrix;
@@ -213,7 +213,7 @@ namespace Crossing
             if(report==null || !ReferenceEquals(report,view) || report.Seat!=Seat) return;
             rig.PlantAperture=PlantWindow(report,selection,watch);
             if(!TrackingBody) CrewWindows(report,selection,watch);
-            if(selection==null || watch || report.PublicAudience) return;
+            if(selection==null || watch || report.IsAllSeatsObserver) return;
             coverageReport=report;
             foreach(var c in report.Contacts)
                 if(c.Health>0 && RidgeDesigns.Qualifies(c.Kind) && motion.Visible(c.Id)) foreground.Add(c);
@@ -250,7 +250,7 @@ namespace Crossing
 
         // Picking through a live cutaway must agree with the shader. The
         // central clear region uses the same radius and front-depth test.
-        internal bool Cuts(DuelView report) => rig.Apertures>0 && coverageReport!=null && !report.PublicAudience &&
+        internal bool Cuts(DuelView report) => rig.Apertures>0 && coverageReport!=null && !report.IsAllSeatsObserver &&
             RidgeSelection.SamePerspective(coverageReport,report) && coverageReport.Tick<=report.Tick &&
             coverageReport.Layout.Survey==report.Layout.Survey;
 

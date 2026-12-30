@@ -14,7 +14,7 @@ namespace Crossing.Editor
         {
             if (!view.Paired || view.SeatCount!=RidgeCapacity.PairedSeats)
                 throw new InvalidOperationException("Expected a paired fixture.");
-            if (!view.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+            if (!view.IsParticipantSeat(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
             view.Seat=seat;
             view.HomePad=view.HomeFor(seat);
             view.HomeWorks=view.WorksFor(seat);

@@ -15,7 +15,7 @@ namespace Crossing
         // A control grant alone never supplies a contact. An allied actor must
         // come from the issuer's current report, even when vision is shared.
         public static bool CanDirect(DuelView view,Contact actor) =>
-            !view.PublicAudience && view.InPlay(view.Seat) && actor.Health>0 && view.Controls(actor.Seat) &&
+            !view.IsAllSeatsObserver && view.InPlay(view.Seat) && actor.Health>0 && view.Controls(actor.Seat) &&
             (actor.Seat==view.Seat || ReferenceEquals(actor,view.ReportedContact(actor.Id)));
     }
 
@@ -39,7 +39,7 @@ namespace Crossing
         // before activation. The real order handler makes the final decision.
         private bool CanAppend(Unit u, Directive d)
         {
-            if (!BothReady || !RidgeStats.Mobile(u.Kind) || u.Speed <= 0 || u.BuildTicks > 0 ||
+            if (!AllActiveSeatsReady || !RidgeStats.Mobile(u.Kind) || u.Speed <= 0 || u.BuildTicks > 0 ||
                 !DirectiveCodec.Queued(d, u.Id)) return false;
             switch (d.Action)
             {

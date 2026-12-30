@@ -84,7 +84,7 @@ namespace Crossing
             Duel Open()
             {
                 var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,survey:host);
-                Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Deployment readiness");
+                Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Deployment readiness");
                 return game;
             }
             for(int seat=0;seat<2;seat++)
@@ -282,7 +282,7 @@ namespace Crossing
             int costs=RidgeConfig.Standard.Price(Hull.Depot)+2*RidgeConfig.Standard.Price(Hull.Scout);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startAlloy",costs)),
                 survey:map,deployments:map.PairedDrawCount-1);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Prospecting readiness");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Prospecting readiness");
             for(int i=0;i<2;i++)
             {
                 for(int seat=0;seat<2;seat++)
@@ -343,7 +343,7 @@ namespace Crossing
             int price=RidgeConfig.Standard.Price(Hull.Depot);
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,CapacityRules(("startAlloy",price)),
                 survey:map,deployments:map.PairedDrawCount-1);
-            Require(d.Apply(0,Ready) && d.Apply(seat,Ready) && d.BothReady,"Side frontage readiness");
+            Require(d.Apply(0,Ready) && d.Apply(seat,Ready) && d.AllActiveSeatsReady,"Side frontage readiness");
             var before=d.View(seat);
             Require(!before.KnownSeam(node) && !Duel.InspectFrontage(before,node,false).HasValue,
                 "Lateral depot inferred a hidden survey");

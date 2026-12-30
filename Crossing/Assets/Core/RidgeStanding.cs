@@ -68,7 +68,7 @@ namespace Crossing
         // No layout reservation, sponsor or bank confers a mining right.
         public static string SupplyReason(DuelView view,int id)
         {
-            if(view.PublicAudience || !view.InPlay(view.Seat) || !view.KnownSeam(id)) return "Bring this deposit into sight.";
+            if(view.IsAllSeatsObserver || !view.InPlay(view.Seat) || !view.KnownSeam(id)) return "Bring this deposit into sight.";
             return SupplyReason(view.Layout,id,view.Remaining[id],view.Observed(id));
         }
 
@@ -77,7 +77,7 @@ namespace Crossing
         // replace either. A preview never holds a work face or ore.
         public static string WorkerGatherEligibility(DuelView view,Contact worker,int id)
         {
-            if(view.PublicAudience || !view.InPlay(view.Seat) || worker.Seat!=view.Seat ||
+            if(view.IsAllSeatsObserver || !view.InPlay(view.Seat) || worker.Seat!=view.Seat ||
                 worker.Kind!=Hull.Worker || worker.Health<=0 || worker.BuildTicks!=0 ||
                 !ReferenceEquals(view.ReportedContact(worker.Id),worker)) return "Select your worker.";
             if(!view.KnownSeam(id)) return "Bring this deposit into sight.";
@@ -274,7 +274,7 @@ namespace Crossing
         private bool SupplyKnown(int seat,int id,Unit? worker=null)
         {
             if(!InPlay(seat) || (uint)id>=layout.DrySites || !layout.Active(Config,id)) return false;
-            int amount=ReportedSeam(seat,id,layout.FreePlacement && !BothReady,false,out bool observed);
+            int amount=ReportedSeam(seat,id,layout.FreePlacement && !AllActiveSeatsReady,false,out bool observed);
             return worker==null ?
                 RidgeStanding.SupplyReason(layout,id,amount,observed).Length==0 :
                 worker.Seat==seat && worker.Kind==Hull.Worker && worker.Health>0 && worker.BuildTicks==0 &&
@@ -289,7 +289,7 @@ namespace Crossing
         private CandidateGrid? ThreatIndex()
         {
             if(Phase is not (RidgePhase.Standing or RidgePhase.Command or RidgePhase.Work) ||
-                !BothReady || units.Count<CandidateGrid.MinRoster ||
+                !AllActiveSeatsReady || units.Count<CandidateGrid.MinRoster ||
                 !FitsCandidateGrid(units.Count) || candidates?.Sensors==false) return null;
             if(candidates!=null && candidates.SharedOrigins(this)) return candidates;
             if(Phase!=RidgePhase.Standing && !pendingThreat.Matches(this))

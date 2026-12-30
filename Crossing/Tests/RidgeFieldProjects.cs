@@ -214,7 +214,7 @@ namespace Crossing
                 (Duel Game,int Lab) Start()
                 {
                     var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
-                    Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.BothReady,"Field readiness");
+                    Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Field readiness");
                     Order(game,seat,Maneuver.Found,0,(int)WorksAction.Commission);
                     Advance(game,cfg.WorksSeat);
                     Require(game.View(seat).HomeWorks.Online,"Field supply not commissioned");

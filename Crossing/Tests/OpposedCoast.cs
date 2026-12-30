@@ -300,7 +300,7 @@ namespace Crossing
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
             // Combatants already in weapon range are an in-play fixture.
             // Commit the unmodified opening first, then stage the incident.
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Port recovery readiness");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Port recovery readiness");
             var field=d.View(seat).Layout;
             // Only fixture placement uses the host's occupied deposits.
             // The controller receives its usual seat report.
@@ -391,7 +391,7 @@ namespace Crossing
             // A closer idle enemy should not distract the escort from an
             // actual shot on the full workboat. Stage only the opening hulls.
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,map);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Convoy readiness");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Convoy readiness");
             var field=d.View(seat).Layout;
             int rival=1-seat;
             var deposits=d.CheckpointTerrain;

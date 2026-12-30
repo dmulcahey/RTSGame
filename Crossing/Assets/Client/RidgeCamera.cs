@@ -513,7 +513,7 @@ namespace Crossing
         // A seat switch, free pan or ordinary survey jump never reframes it.
         internal void SurveyHome(int seat,int x,int y)
         {
-            if(!active || view==null || !view.Player(seat) || !(view.PublicAudience || view.Seat==seat)) return;
+            if(!active || view==null || !view.IsParticipantSeat(seat) || !(view.IsAllSeatsObserver || view.Seat==seat)) return;
             SurveyFocus(x,y);
             var home=RidgeHomestead.FoundingHQ(view,seat);
             if(home==null || home.X!=x || home.Y!=y) return;
@@ -786,7 +786,7 @@ namespace Crossing
             float window=opening*Mathf.Tan(.5f*lens.fieldOfView*Mathf.Deg2Rad)*lens.aspect;
             float bearing=0;
             if(!whole && home!=null)
-                (centre,opening,bearing)=entry.PublicAudience ? FrameYard(entry,home,window,opening,0) :
+                (centre,opening,bearing)=entry.IsAllSeatsObserver ? FrameYard(entry,home,window,opening,0) :
                     YardPose(entry,home,centre,opening,0,window);
             else
             {
@@ -804,7 +804,7 @@ namespace Crossing
             wheel = 0;
             if(!whole || watchYard is not { } yard) return;
             SurveyFocus(yard.X,yard.Y,direct:true);
-            if(!entry.PublicAudience || home==null || home.X!=yard.X || home.Y!=yard.Y) return;
+            if(!entry.IsAllSeatsObserver || home==null || home.X!=yard.X || home.Y!=yard.Y) return;
             targetYaw=yaw=YardPose(entry,home,centre,distance,yaw).Yaw;
         }
 

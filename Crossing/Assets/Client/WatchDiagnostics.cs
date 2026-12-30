@@ -70,7 +70,7 @@ namespace Crossing
             void CheckView(int seat)
             {
                 if (!ReferenceEquals(watch, live) || live.Playback || live.Tick != tick || live.Applied != applied ||
-                    watchPov != seat || view == null || view.PublicAudience || view.Tick != tick || view.Seat != seat ||
+                    watchPov != seat || view == null || view.IsAllSeatsObserver || view.Tick != tick || view.Seat != seat ||
                     !RidgeSelection.SamePerspective(view, live.PrivateReport(seat)) ||
                     (view.SightMask != sight) != (seat != pov) || (view.ControlMask != control) != (seat != pov))
                     throw new InvalidDataException("Listener audience, grants or live position changed unexpectedly.");
@@ -177,7 +177,7 @@ namespace Crossing
         {
             var live = watch ?? throw new InvalidOperationException("Missing live Watch.");
             if (watchPov != pov || view == null || view.Tick != live.Tick ||
-                (view.PublicAudience ? RidgeWatch.All : view.Seat) != pov)
+                (view.IsAllSeatsObserver ? RidgeWatch.All : view.Seat) != pov)
                 throw new InvalidDataException("The displayed live perspective changed.");
             PreserveWatch($"cycle-{cycle}.rcm", verify: (saved, bytes) =>
             {
@@ -199,7 +199,7 @@ namespace Crossing
             var live = watch ?? throw new InvalidOperationException("Missing staged Watch.");
             var journal = audienceCapture ?? throw new InvalidOperationException("Missing staged journal.");
             if (live.Playback || watchPov != pov || view == null || view.Tick != live.Tick ||
-                (view.PublicAudience ? RidgeWatch.All : view.Seat) != pov)
+                (view.IsAllSeatsObserver ? RidgeWatch.All : view.Seat) != pov)
                 throw new InvalidDataException("The displayed staged perspective changed.");
             // The same validator compares the live journal's canonical body, including
             // all decisions and their acceptance, with the .NET cut. DEFLATE may differ.
@@ -283,7 +283,7 @@ namespace Crossing
             }
             finally { ui.LayoutOnly=false; }
             if(observedDraw!=2 || watch==null || watch.Playback || watch.SpeedTenths!=RidgeWatch.Minimum ||
-               watch.Tick!=1 || watchPov!=RidgeWatch.All || view==null || !view.PublicAudience ||
+               watch.Tick!=1 || watchPov!=RidgeWatch.All || view==null || !view.IsAllSeatsObserver ||
                session!=null || board!=null || audienceCapture==null || !watch.Paired ||
                view.Config.Digest!=RidgeConfig.Standard.Digest || !view.Config.Fog ||
                view.GuardSpeedMmPerSecond!=Duel.GuardProjectileSpeed.Initial)
@@ -976,8 +976,8 @@ namespace Crossing
                                 // A decorated recording or a pending sky fallback cannot qualify
                                 // the live desk. Keep the actual seat, lens, report and plant owner.
                                 if(clock!=null || watch.Playback || watchPov!=pov || view==null ||
-                                   view.PublicAudience!=(freshMenu && pov==RidgeWatch.All) ||
-                                   !view.PublicAudience && view.Seat!=pov || view.Tick!=watch.Tick ||
+                                   view.IsAllSeatsObserver!=(freshMenu && pov==RidgeWatch.All) ||
+                                   !view.IsAllSeatsObserver && view.Seat!=pov || view.Tick!=watch.Tick ||
                                    view.Contacts.Length==0 || !RidgeField.ProbeAllowed || ValleyComposite.Outstanding ||
                                    !ridge!.AppliedQuality || ridge.CameraPath.DiagnosticPose.HasValue)
                                     throw new InvalidOperationException("Live desk lost its active camera, viewer or ground.");
@@ -1053,7 +1053,7 @@ namespace Crossing
                         for (int seat = 0; seat < watch.SeatCount; ++seat)
                         {
                             var report = watch.PrivateReport(seat);
-                            if (report.PublicAudience || report.Seat != seat || report.Tick != watch.Tick ||
+                            if (report.IsAllSeatsObserver || report.Seat != seat || report.Tick != watch.Tick ||
                                 report.Winner != watch.Winner || report.SeatCount != watch.SeatCount)
                                 throw new InvalidDataException("Mismatched final Watch report.");
                             string hash = PacketHash(report);

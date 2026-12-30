@@ -161,7 +161,7 @@ class StageSmoke(unittest.TestCase):
                     smoke.verify_menu_recording(smoke.ROOT, path, report)
 
     def test_host_needs_two_private_seats_and_completed_orders(self):
-        # A Solo helper or the public Watch game can report the same map
+        # A Solo helper or the ordinary Watch game can report the same map
         # label. Exercise rejection here without launching either client.
         survey = smoke.fresh_survey(smoke.ROOT)
         log = self.menu_log(survey)

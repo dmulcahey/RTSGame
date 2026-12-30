@@ -787,7 +787,7 @@ namespace Crossing
                 open=true;
                 try
                 {
-                    if(hints.Length<2 || !game.Player(owner)) return;
+                    if(hints.Length<2 || !game.IsParticipantSeat(owner)) return;
                     seat=owner;
                     tick=game.Tick;
                     var map=game.TravelFor(owner);

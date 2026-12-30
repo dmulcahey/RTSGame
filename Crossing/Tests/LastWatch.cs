@@ -54,7 +54,7 @@ namespace Crossing
             while(d.Tick<dawn-1)
             {
                 d.Step();
-                Require(d.Winner<0 && d.BothReady,"Temporary darkness forced a dead-position draw");
+                Require(d.Winner<0 && d.AllActiveSeatsReady,"Temporary darkness forced a dead-position draw");
                 for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 {
                     var v=ShelterPacket(d,seat);

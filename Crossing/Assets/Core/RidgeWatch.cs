@@ -68,7 +68,7 @@ namespace Crossing
         public bool CanObserve(int pov) => pov==All ? CanWatchAll : (uint)pov<(uint)SeatCount;
         public int FirstAtTick => archive?.Position(Tick,true) ?? Applied;
         public int LastAtTick => archive?.Position(Tick) ?? Applied;
-        public bool CanPractice => archive?.Staged == false && game.Participants.Paired && game.BothReady && game.Tick>0 && game.Winner<0;
+        public bool CanPractice => archive?.Staged == false && game.Participants.Paired && game.AllActiveSeatsReady && game.Tick>0 && game.Winner<0;
         public bool Finished => archive == null ? Winner >= 0 :
             Tick == archive.EndTick && Applied == archive.InputCount;
         // This local clock is independent of the recorded player's pause orders.
@@ -526,8 +526,8 @@ namespace Crossing
             {
                 // Serial numbers are local to the incoming stream. Full and
                 // seat zero share report.Seat but can have different histories.
-                if (!report.IsPublished || !report.Player(report.Seat) ||
-                    pov != (report.PublicAudience ? All : report.Seat))
+                if (!report.IsPublished || !report.IsParticipantSeat(report.Seat) ||
+                    pov != (report.IsAllSeatsObserver ? All : report.Seat))
                     throw new InvalidOperationException("Watch report belongs to another audience.");
                 if (current != pov)
                 {
@@ -572,7 +572,7 @@ namespace Crossing
 #if CROSSING_PROBE
             Probe.StepBoundary(Tick);
 #endif
-            if(!BothReady) throw new InvalidOperationException("The participants could not deploy.");
+            if(!AllActiveSeatsReady) throw new InvalidOperationException("The participants could not deploy.");
             Step();
         }
 
@@ -656,7 +656,7 @@ namespace Crossing
         {
             var log=audience![RidgeWatch.Index(pov,SeatCount)];
             v.Events=log.Snapshot();
-            if(v.PublicAudience)
+            if(v.IsAllSeatsObserver)
             {
                 v.EventSerial=audienceSerial;
                 v.EffectsThrough=0;

@@ -413,7 +413,7 @@ namespace Crossing
             {
                 if(Rows.Report is { } prior) Transition(prior,view,false);
                 if(Rows.Read(view)) Invalidate();
-                if(!view.Player(view.Seat)) { selection.Clear(); return true; }
+                if(!view.IsParticipantSeat(view.Seat)) { selection.Clear(); return true; }
                 if(selection.SetEquals(selected)) return false;
                 selection.Clear();
                 foreach(int id in selected) selection.Add(id);
@@ -468,7 +468,7 @@ namespace Crossing
                 if(ready && ReferenceEquals(Rows.Report,view) && box.Equals(area) && zoom==scale &&
                     enlarged==large && opaque==solid) return;
                 Invalidate();
-                if(!view.Player(view.Seat) || view.IsPublished && !ReferenceEquals(Rows.Report,view))
+                if(!view.IsParticipantSeat(view.Seat) || view.IsPublished && !ReferenceEquals(Rows.Report,view))
                 { Clear(); return; }
                 area=box;
                 scale=zoom;
@@ -554,7 +554,7 @@ namespace Crossing
         internal static bool InsetProspect(DuelView view,int id,Rect box,out Vector2 point)
         {
             point=default;
-            if(!view.Player(view.Seat) || view.KnownSeam(id) || !view.TryProspect(id,out var area)) return false;
+            if(!view.IsParticipantSeat(view.Seat) || view.KnownSeam(id) || !view.TryProspect(id,out var area)) return false;
             point=InsetPoint(view.Layout,box,area.X,area.Y);
             return true;
         }
@@ -804,7 +804,7 @@ namespace Crossing
 
         private string? DrawInset(DuelView v)
         {
-            if(!v.Player(v.Seat)) { insetMarks.Clear(); return null; }
+            if(!v.IsParticipantSeat(v.Seat)) { insetMarks.Clear(); return null; }
             var frame=InsetFrame(v.Layout);
             if(frame.width<=0) return null;
             var map = v.Layout;
@@ -860,7 +860,7 @@ namespace Crossing
                 insetNotes.Add(Rect.MinMaxRect(Mathf.Min(from.x,to.x)-half,Mathf.Min(from.y,to.y)-half,
                     Mathf.Max(from.x,to.x)+half,Mathf.Max(from.y,to.y)+half));
             }
-            bool fog=!v.PublicAudience && v.Config.Fog;
+            bool fog=!v.IsAllSeatsObserver && v.Config.Fog;
             bool covered=ridge!.Survey.DrawOverlay(v,pixels);
             if(!covered && fog) ui.Fill(box,RidgeShroud.Unknown);
             // Keep indications beneath tactical information. Only the larger

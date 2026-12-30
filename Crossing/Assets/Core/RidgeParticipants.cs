@@ -60,7 +60,7 @@ namespace Crossing
         // lobby and incoming network stream still require a human viewer.
         public static bool PairedReport(DuelView v)
         {
-            if(v.PublicAudience || !v.Paired || v.SeatCount!=RidgeCapacity.PairedSeats || !v.Player(v.Seat) ||
+            if(v.IsAllSeatsObserver || !v.Paired || v.SeatCount!=RidgeCapacity.PairedSeats || !v.IsParticipantSeat(v.Seat) ||
                 v.Own!=v.FactionOf(v.Seat) || v.FactionOf(0)>Side.FarShore ||
                 v.FactionOf(1)!=RidgeSeats.OtherFaction(v.FactionOf(0))) return false;
             for(int seat=0;seat<v.SeatCount;seat++)
@@ -231,8 +231,8 @@ namespace Crossing
         public ReportRows<int> HomePads { get => storedHomePads; set { RequireWriter(); storedHomePads=value; } }
         private ReportRows<CampusReport> storedCampuses=Array.Empty<CampusReport>();
         public ReportRows<CampusReport> Campuses { get => storedCampuses; set { RequireWriter(); storedCampuses=value; } }
-        public bool Player(int seat) => (uint)seat<(uint)SeatCount;
-        public bool InPlay(int seat) => Player(seat) && (ActiveMask & (1<<seat))!=0;
+        public bool IsParticipantSeat(int seat) => (uint)seat<(uint)SeatCount;
+        public bool InPlay(int seat) => IsParticipantSeat(seat) && (ActiveMask & (1<<seat))!=0;
         public bool Hostile(int seat) => InPlay(seat) && (HostileMask & (1<<seat))!=0;
         public bool Friendly(int seat) => InPlay(seat) && (FriendlyMask & (1<<seat))!=0;
         public bool Controls(int seat) => InPlay(seat) && (ControlMask & (1<<seat))!=0;
@@ -247,7 +247,7 @@ namespace Crossing
             return members;
         }
         public bool HasValidOutcome => RidgeOutcome.Valid(this,Paired,SeatCount,ActiveMask,Winner,DeadPosition);
-        public RidgeOutcome Outcome => new RidgeOutcome(Winner,Player(Winner) ? Participants[Winner].Team : -1);
+        public RidgeOutcome Outcome => new RidgeOutcome(Winner,IsParticipantSeat(Winner) ? Participants[Winner].Team : -1);
     }
 
     public sealed partial class Duel
@@ -255,15 +255,15 @@ namespace Crossing
         public RidgeRoster Participants { get; private set; }
         public int SeatCount => Participants.Count;
         public int ActiveMask { get; private set; }
-        public bool Player(int seat) => Participants.Contains(seat);
-        public bool InPlay(int seat) => Player(seat) && (ActiveMask & (1<<seat))!=0;
+        public bool IsParticipantSeat(int seat) => Participants.Contains(seat);
+        public bool InPlay(int seat) => IsParticipantSeat(seat) && (ActiveMask & (1<<seat))!=0;
         public int HostileMask(int seat) => InPlay(seat) ? Participants.HostileMask(seat)&ActiveMask : 0;
         public int SightMask(int seat) => InPlay(seat) ? Participants.SightMask(seat)&ActiveMask : 0;
-        public bool Hostile(int seat,int other) => Player(other) && (HostileMask(seat)&(1<<other))!=0;
-        public bool CanSeeThrough(int seat,int owner) => Player(owner) && (SightMask(seat)&(1<<owner))!=0;
+        public bool Hostile(int seat,int other) => IsParticipantSeat(other) && (HostileMask(seat)&(1<<other))!=0;
+        public bool CanSeeThrough(int seat,int owner) => IsParticipantSeat(owner) && (SightMask(seat)&(1<<owner))!=0;
         public bool Controls(int seat,int owner) => InPlay(seat) && InPlay(owner) &&
             (Participants.ControlMask(seat)&(1<<owner))!=0;
-        public RidgeOutcome Outcome => new RidgeOutcome(Winner,Player(Winner) ? Participants[Winner].Team : -1);
+        public RidgeOutcome Outcome => new RidgeOutcome(Winner,IsParticipantSeat(Winner) ? Participants[Winner].Team : -1);
 
         private (CampusReport Works,int Pad)[] KnownHomes(int seat,bool opening,bool all,MapSight sight)
         {

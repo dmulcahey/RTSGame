@@ -190,7 +190,7 @@ namespace Crossing
             {
                 if (plans[seat] != 0 || order.Unit != 1 || order.X != 0 || order.Y != 0) return false;
                 plans[seat] = 1;
-                if(BothReady)
+                if(AllActiveSeatsReady)
                 {
                     // Resolve simultaneous private choices as a pair. Neither
                     // a speculative command nor command order can claim land.
@@ -214,7 +214,7 @@ namespace Crossing
                 RefreshBuildings();
                 return true;
             }
-            if (!BothReady) return false;
+            if (!AllActiveSeatsReady) return false;
             if(order.Action==Maneuver.SiteWorks)
                 return layout.FreePlacement && RidgeStanding.Valid(order.Action,order.Unit,order.X,order.Y) && SiteWorks(seat,order);
             if(order.Action==Maneuver.Found) return WorksOrder(seat,order);
@@ -1155,7 +1155,7 @@ namespace Crossing
         // camera or AI request. Keep private placement proposals out.
         private void ObserveSeams()
         {
-            if(!BothReady) return;
+            if(!AllActiveSeatsReady) return;
             var sensors=PrepareSensors(redirect:true);
             var eyes=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             for(int seat=0;seat<SeatCount;seat++)
@@ -1408,7 +1408,7 @@ namespace Crossing
         // hidden source, range, timestamp or targetable position.
         private ReportRows<ForestCue> Listen(int seat,SurveyCost? cost=null)
         {
-            if(!Config.Fog || !InPlay(seat) || !BothReady || Winner>=0)
+            if(!Config.Fog || !InPlay(seat) || !AllActiveSeatsReady || Winner>=0)
                 return Array.Empty<ForestCue>();
             var audience=sightings![seat]!;
             // An independent read must not consume a pending signal rebuild.
@@ -1528,7 +1528,7 @@ namespace Crossing
             {
                 var report=balance.Rules(clock);
                 if(!all) report.SetForestCues(bearings);
-                report.PublicAudience=all; report.Winner=clock.Winner;
+                report.IsAllSeatsObserver=all; report.Winner=clock.Winner;
                 report.DeploymentConflict=clock.Conflict;
                 report.EventSerial=serial; report.EffectsThrough=retired;
                 report.Solo=clock.Solo; report.Paused=clock.Paused;
@@ -2109,7 +2109,7 @@ namespace Crossing
                     work.CueBytes=CueBytes-(prior?.CueBytes??0);
                     Map=game.layout;
                     Physical=game.CurrentPassages;
-                    Opening=Map.FreePlacement && !game.BothReady;
+                    Opening=Map.FreePlacement && !game.AllActiveSeatsReady;
                     Works=(CampusReport[])game.works.Clone();
                     Pads=(int[])game.homePads.Clone();
                     Discovered=(int[])game.discovered.Clone();
@@ -2443,7 +2443,7 @@ namespace Crossing
                     int seat=all ? 0 : pov;
                     var old=previous==null ? null : System.Threading.Volatile.Read(ref previous.lenses[pov+1]);
                     Prior=old==null ? null : System.Threading.Volatile.Read(ref old.Opened)?.Selection;
-                    Ground=new GroundSurvey(game,seat,all,!all && game.layout.FreePlacement && !game.BothReady,sight);
+                    Ground=new GroundSurvey(game,seat,all,!all && game.layout.FreePlacement && !game.AllActiveSeatsReady,sight);
                     Events=world.transport ? (ReportRows<BattleEvent>)Array.Empty<BattleEvent>() :
                         game.audience==null ? game.recentShots[seat].Snapshot() : game.audience[pov+1].Snapshot();
                     Serial=game.WatchSerial(pov);
@@ -2630,7 +2630,7 @@ namespace Crossing
                 var oldKeys=previous?.attachments;
                 attachments=oldKeys!=null && oldKeys.Length==pages.Length ? oldKeys :
                     new ReportPages<ulong>(pages.Length,oldKeys);
-                var sensors=game.layout.FreePlacement && !game.BothReady || !game.Config.Fog ||
+                var sensors=game.layout.FreePlacement && !game.AllActiveSeatsReady || !game.Config.Fog ||
                     !origins.Sensors || game.candidates?.Sensors==false ? null : origins;
                 int words=sensors?.Words??0;
                 using var workspace=game.dependencies.Knowledge.Publication.Begin(game,pages.Length,words,seats);
@@ -3173,7 +3173,7 @@ namespace Crossing
         private DuelView RidgeView(int seat,bool all=false,bool watch=false)
         {
             CountDirectReport();
-            bool opening=layout.FreePlacement && !BothReady && !all;
+            bool opening=layout.FreePlacement && !AllActiveSeatsReady && !all;
             var sensors=all || opening ? null : PublicationSensors(seat);
             var sight=new MapSight(sensors,stackalloc uint[sensors?.Words ?? 0]);
             Contact[] contacts;

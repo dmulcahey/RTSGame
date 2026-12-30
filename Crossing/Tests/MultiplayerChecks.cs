@@ -70,9 +70,9 @@ namespace Crossing
         internal void CheckViewerRows(DuelView view)
         {
             int seat=view.Seat;
-            var expected=units.Where(u=>BothReady ? RidgeVisible(seat,u) : u.Seat==seat)
+            var expected=units.Where(u=>AllActiveSeatsReady ? RidgeVisible(seat,u) : u.Seat==seat)
                 .Select(u=>u.Id).ToArray();
-            if(view.PublicAudience || !view.Units.Select(u=>u.Id).SequenceEqual(expected))
+            if(view.IsAllSeatsObserver || !view.Units.Select(u=>u.Id).SequenceEqual(expected))
                 throw new Exception($"Wrong private projection for {seat} at tick {Tick}");
             foreach(var row in view.Units)
                 if(row.Seat!=seat && (row.Orders.Length!=0 || row.Jobs.Length!=0 || row.HasRally ||
@@ -86,7 +86,7 @@ namespace Crossing
         private static void CommitRoster(Duel game)
         {
             for(int i=0;i<game.SeatCount;i++) Require(game.Apply(i,Ready),$"Rejected participant {i}");
-            Require(game.BothReady,"Simultaneous deployment conflict");
+            Require(game.AllActiveSeatsReady,"Simultaneous deployment conflict");
             game.Step();
             Require(game.Tick==1 && game.Winner==RidgeOutcome.Playing,"Roster did not enter play");
         }
@@ -99,7 +99,7 @@ namespace Crossing
                 CommitRoster(game);
                 var before=Enumerable.Range(0,game.SeatCount).Select(i=>game.View(i)).ToArray();
                 var order=new Directive(Maneuver.Concede);
-                Require(game.Apply(loser,order) && game.Player(game.Winner) && game.Winner!=loser,"Wrong paired result");
+                Require(game.Apply(loser,order) && game.IsParticipantSeat(game.Winner) && game.Winner!=loser,"Wrong paired result");
                 var restored=Duel.RestoreState(game.SaveState());
                 for(int i=0;i<game.SeatCount;i++)
                 {
@@ -142,7 +142,7 @@ namespace Crossing
             using var record=game.Record(2,1,watch:true);
             game.WatchTick();
             game.WatchTick();
-            Require(game.BothReady && game.Tick==2 && game.Winner<0,"Coastal roster did not advance");
+            Require(game.AllActiveSeatsReady && game.Tick==2 && game.Winner<0,"Coastal roster did not advance");
             var playback=RecordedMatch.Read(record.Capture().Encode());
             playback.Verify();
             var restored=playback.Fork(game.Tick);
@@ -264,7 +264,7 @@ namespace Crossing
             Require(pair.Apply(other,new Directive(Maneuver.FoundHome,0,hq.X,hq.Y,rotated)) &&
                 pair.View(other).Layout.Structures.Single().Heading==rotated,"Rival HQ proposal rejected");
             Same(clear,Preview(pair),"Rival proposal");
-            Require(pair.Apply(other,Ready) && pair.BothReady &&
+            Require(pair.Apply(other,Ready) && pair.AllActiveSeatsReady &&
                 RidgeHomestead.FoundingHQ(pair.View(other),other)?.Heading==rotated &&
                 RidgeHomestead.FoundingHQ(pair.View(viewer),other)==null,
                 "Private rival choice leaked or failed to commit");
@@ -299,7 +299,7 @@ namespace Crossing
             foreach(var game in new[]{distant,adjacent})
             {
                 for(int i=1;i<count;i++) Require(game.Apply(i,Ready),"Rejected legal allied deployment");
-                Require(game.BothReady,"Allied deployment conflict");
+                Require(game.AllActiveSeatsReady,"Allied deployment conflict");
             }
             Require(RidgeHomestead.FoundingHQ(distant.View(viewer),other)?.Heading==prior.Heading &&
                 RidgeHomestead.FoundingHQ(adjacent.View(viewer),other)?.Heading==starts[other].Heading,
@@ -362,7 +362,7 @@ namespace Crossing
                 Require(rules.TrySet(key,cap+1,out var excess),"Legal individual rule");
                 Reject(()=>new RidgeDeployment(roster,map,excess),"aggregate overflow");
             }
-            Require(game.Player(count-1) && !game.Player(count) && !game.Apply(count,Ready) &&
+            Require(game.IsParticipantSeat(count-1) && !game.IsParticipantSeat(count) && !game.Apply(count,Ready) &&
                 !game.Apply(-1,Ready),"Signed seat boundaries");
             for(int viewer=0;viewer<count;viewer++)
             {
@@ -373,12 +373,12 @@ namespace Crossing
             }
             CommitRoster(game);
             var watch=new RidgeWatch(game);
-            Require(watch.Observe(RidgeWatch.All).PublicAudience,"Missing local observer");
+            Require(watch.Observe(RidgeWatch.All).IsAllSeatsObserver,"Missing local observer");
             for(int viewer=0;viewer<count;viewer++)
             {
                 var report=watch.Observe(viewer);
                 game.CheckViewerRows(report);
-                Require(report.Seat==viewer && !report.PublicAudience && report.SeatCount==count &&
+                Require(report.Seat==viewer && !report.IsAllSeatsObserver && report.SeatCount==count &&
                     report.SightMask==(1<<viewer) && report.ControlMask==(1<<viewer) &&
                     report.HomePad==game.Deployment![viewer].Pad &&
                     report.HomePads.Where((_,i)=>i!=viewer).All(x=>x<0),
@@ -685,7 +685,7 @@ namespace Crossing
                     if(roster[seat].Controller==RidgeController.Human)
                         Require(game.Apply(seat,Ready),"Human readiness");
                 game.WatchTick();
-                Require(game.Tick==1 && game.BothReady,"Controller readiness");
+                Require(game.Tick==1 && game.AllActiveSeatsReady,"Controller readiness");
                 int before=record.InputCount;
                 game.WatchTick();
                 var expected=game.SaveState();

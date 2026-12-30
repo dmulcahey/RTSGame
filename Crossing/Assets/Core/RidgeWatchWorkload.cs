@@ -368,7 +368,7 @@ namespace Crossing
             foreach(var u in units)
             {
                 if(!RidgeStats.Mobile(u.Kind)) continue;
-                Check(Player(u.Seat) && u.Health>0 && !RidgeStats.Marine(u.Kind) &&
+                Check(IsParticipantSeat(u.Seat) && u.Health>0 && !RidgeStats.Marine(u.Kind) &&
                     RidgeConvoy.Fits(CurrentPassages,u.Kind,u.MapX,u.MapY) &&
                     ConflictRows(u,u.X,u.Y,false,default,grid)==null,
                     $"Obstructed mobile {u.Id} in workload opening.");
@@ -489,7 +489,7 @@ namespace Crossing
             int committed=0, planned=0;
             foreach(var input in saved.Inputs)
             {
-                Check(replay.Player(input.Seat) && input.Tick<Tick &&
+                Check(replay.IsParticipantSeat(input.Seat) && input.Tick<Tick &&
                     input.Origin is InputOrigin.Controller or InputOrigin.Decision,
                     "Unexpected live Watch input.");
                 if(input.Tick==0)
@@ -636,7 +636,7 @@ namespace Crossing
             var game=cursor.Game;
             SeatCount=game.SeatCount;
             Paired=game.Participants.Paired;
-            Check(SeatCount==participants && !Paired && game.CanWatch && game.BothReady &&
+            Check(SeatCount==participants && !Paired && game.CanWatch && game.AllActiveSeatsReady &&
                 game.Map==Arena.Ridge && !game.Solo && game.Winner==RidgeOutcome.Playing &&
                 game.Config.Capacity==RequiredCapacity(active,participants,shares),
                 "Wrong deployment, capacity or Watch audience.");
@@ -780,7 +780,7 @@ namespace Crossing
 
         private void RequireFull(DuelView full)
         {
-            Check(full.PublicAudience && full.Tick==EndTick && full.SeatCount==SeatCount &&
+            Check(full.IsAllSeatsObserver && full.Tick==EndTick && full.SeatCount==SeatCount &&
                 full.Winner==Winner && full.Paired==Paired && full.Layout.Code==Board &&
                 full.Layout.Survey.SurveyStamp.ToString("X16",CultureInfo.InvariantCulture)==SurveyStamp &&
                 RidgeMap.Version==Survey && full.Config.Digest==Rules &&
@@ -832,7 +832,7 @@ namespace Crossing
 
         internal static string ObservationHash(DuelView full)
         {
-            Check(full.PublicAudience,"Expected a Full Watch observation.");
+            Check(full.IsAllSeatsObserver,"Expected a Full Watch observation.");
             // Bind even a quiet observation to its launch speed and mount geometry.
             Check(Duel.GuardProjectileSpeed.Accepts(full.GuardSpeedMmPerSecond),
                 "Invalid projectile speed in Full observation.");

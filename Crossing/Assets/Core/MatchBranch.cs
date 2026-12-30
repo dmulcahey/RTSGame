@@ -147,7 +147,7 @@ namespace Crossing
     {
         internal void TakeCommand()
         {
-            if (!Participants.Paired || StagedSource || Map != Arena.Ridge || Tick == 0 || !BothReady || Winner >= 0)
+            if (!Participants.Paired || StagedSource || Map != Arena.Ridge || Tick == 0 || !AllActiveSeatsReady || Winner >= 0)
                 throw new InvalidOperationException("Choose a position during a Ridge match.");
             if (Solo) return;
             Solo = true;

@@ -31,7 +31,7 @@ namespace Crossing
                 new Order(Target,Action,X,Y,Eligible,Hint,WorkerId,Revision,Heading,flags);
         }
 
-        private static bool Active(DuelView v) => v.Map==Arena.Ridge && v.Tick>0 && v.Winner<0 && !v.PublicAudience && v.InPlay(v.Seat);
+        private static bool Active(DuelView v) => v.Map==Arena.Ridge && v.Tick>0 && v.Winner<0 && !v.IsAllSeatsObserver && v.InPlay(v.Seat);
         private static bool Includes(IReadOnlyCollection<int> ids,int id)
         {
             if (ids is HashSet<int> set) return set.Contains(id);
@@ -53,7 +53,7 @@ namespace Crossing
         // Orders, stale labels and world picks all resolve against the
         // current public survey and the viewer's own building rights.
         internal static bool OfferedPad(DuelView v,int pad) =>
-            !v.Layout.FreePlacement && (uint)pad<v.Layout.ActivePads && v.Player(v.Seat) &&
+            !v.Layout.FreePlacement && (uint)pad<v.Layout.ActivePads && v.IsParticipantSeat(v.Seat) &&
             RidgeLayout.Allowed(v.HomePad,pad);
 
         // Placement mode represents a kind. The final click resolves the

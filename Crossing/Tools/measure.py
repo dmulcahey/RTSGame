@@ -426,7 +426,7 @@ def _binding(row, plan):
     """Seat, actor lifetime and visible world at the original input."""
     seat, actor, generation, world = (row[k] for k in ("seat", "actor", "generation", "visibleGeneration"))
     untargeted = row["action"] in plan.get("untargeted", ())
-    # RidgeWatch.All is a public audience for observer controls only.
+    # RidgeWatch.All selects privileged local observation for these controls.
     minimum = -1 if untargeted and plan["mode"] == "Watch" else 0
     if type(seat) is not int or not minimum <= seat < plan["seats"] or type(world) is not int or world < 0:
         raise ValueError("Invalid input seat or visible generation")

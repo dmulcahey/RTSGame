@@ -35,7 +35,7 @@ namespace Crossing
 
         private static void IndustrialReady(Duel d,int seat,bool commissioned)
         {
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.BothReady,"Industrial deployment conflict");
+            Require(d.Apply(0,Ready) && d.Apply(1,Ready) && d.AllActiveSeatsReady,"Industrial deployment conflict");
             if(!commissioned) return;
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,d.Config.WorksSeat);

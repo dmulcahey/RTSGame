@@ -467,7 +467,7 @@ namespace Crossing
                 watch==live && !live.Playback && !live.Reviewing && live.Tick==tick &&
                 (endpoint ? tick==live.LiveStop : !freshMenu && cycle==1 && pov==0 && tick>0 && tick<live.LiveStop) &&
                 live.Applied==applied && !live.Finished && session==null && !CanCommand &&
-                view==shown && watchPov==pov && shown.PublicAudience==audience && shown.Tick==tick &&
+                view==shown && watchPov==pov && shown.IsAllSeatsObserver==audience && shown.Tick==tick &&
                 (audience ? activeLedger.Seat==0 && secondLedger?.Seat==1 :
                     (pov==0 || freshMenu && pov==1) && shown.Seat==pov && shown.SightMask==(1<<pov) &&
                     shown.ControlMask==(1<<pov) && activeLedger.Seat==pov && secondLedger==null) &&
@@ -547,7 +547,7 @@ namespace Crossing
                     build=Application.buildGUID,cycle=cycle,poll=poll,frame=frame,pov=pov,tick=tick,applied=applied,
                     packet=packet,board=shown.Layout.Code,surveyStamp=shown.Layout.SurveyStamp.ToString("X16",System.Globalization.CultureInfo.InvariantCulture),
                     rules=shown.Config.Digest,sight=shown.SightMask,
-                    control=shown.ControlMask,audience=shown.PublicAudience,fog=shown.Config.Fog,
+                    control=shown.ControlMask,audience=shown.IsAllSeatsObserver,fog=shown.Config.Fog,
                     contacts=shown.Contacts.Length,events=shown.Events.Length,profile=hudSettings.Profile.ToString(),
                     sheet=painted.ToString(),submission=checked((long)stamp),sent=submitted,decisions=decided,
                     calls=calls,repaints=repaints,width=target.width,height=target.height,blocks=boxes.ToArray(),

@@ -238,7 +238,7 @@ namespace Crossing
             var v=input.Rules;
             var a=v.Layout;
             var b=full.Layout;
-            if(v.PublicAudience || v.Seat!=full.Seat || v.Tick!=full.Tick || v.Config!=full.Config ||
+            if(v.IsAllSeatsObserver || v.Seat!=full.Seat || v.Tick!=full.Tick || v.Config!=full.Config ||
                 v.Map!=full.Map || v.Own!=full.Own || v.Fit!=full.Fit || v.NetworkActive!=full.NetworkActive ||
                 v.Paired!=full.Paired || v.ActiveMask!=full.ActiveMask || v.FriendlyMask!=full.FriendlyMask ||
                 v.HostileMask!=full.HostileMask || v.ControlMask!=full.ControlMask || v.SightMask!=full.SightMask ||

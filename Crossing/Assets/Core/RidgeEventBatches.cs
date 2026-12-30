@@ -183,7 +183,7 @@ namespace Crossing
     {
         // Read at a committed writer boundary. A cursor belongs to a single
         // match and seat. A lens switch or seek establishes a new fence.
-        public long EventsRetired(int seat) => Player(seat) ? retiredEffects[seat]
+        public long EventsRetired(int seat) => IsParticipantSeat(seat) ? retiredEffects[seat]
             : throw new ArgumentOutOfRangeException(nameof(seat));
 
         public BattleEventBatch EventsSince(int seat,long after)

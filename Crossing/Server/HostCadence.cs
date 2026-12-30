@@ -85,7 +85,7 @@ namespace Crossing
         // writer failures. Use simulation tick offsets, never wall-clock phase.
         internal bool CanWait(Duel duel, int seat, long now, bool changed)
         {
-            if (!duel.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+            if (!duel.IsParticipantSeat(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
             // A private rival order must not pull this seat off its cadence.
             // Each issuing peer independently fences its own command results.
             if ((changed && duel.Solo) || duel.Winner != RidgeOutcome.Playing ||

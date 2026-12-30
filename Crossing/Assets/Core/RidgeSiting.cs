@@ -321,7 +321,7 @@ namespace Crossing
                 if(report.Phase==SitePhase.None) continue;
                 if(observer>=0 && observer!=owner)
                 {
-                    if(!BothReady) continue;
+                    if(!AllActiveSeatsReady) continue;
                     report=ReportWorks(observer,owner,sight);
                     if(report.Phase==SitePhase.None) continue;
                 }
@@ -363,7 +363,7 @@ namespace Crossing
         private void ObserveBuildings()
         {
             if(!layout.FreePlacement) return;
-            var sensors=BothReady ? PrepareSensors() : null;
+            var sensors=AllActiveSeatsReady ? PrepareSensors() : null;
             for(int seat=0;seat<SeatCount;seat++)
                 if(InPlay(seat)) Observe(seat);
 
@@ -374,7 +374,7 @@ namespace Crossing
                 siteBuffer.Clear();
                 foreach(var site in CurrentPassages.Structures)
                 {
-                    if(site.Seat!=seat && (!BothReady || !CanSeeThrough(seat,site.Seat) && !SiteVisible(seat,site,sight))) continue;
+                    if(site.Seat!=seat && (!AllActiveSeatsReady || !CanSeeThrough(seat,site.Seat) && !SiteVisible(seat,site,sight))) continue;
                     siteBuffer.Add(site);
                     if(Participants.Paired && site.Seat!=seat && Config.Fog &&
                         site.Id==FoundingId(site.Seat))
@@ -382,7 +382,7 @@ namespace Crossing
                 }
                 // A previously spotted building out of sight persists at
                 // its last reported position, even if destroyed remotely.
-                if(BothReady && Config.Fog)
+                if(AllActiveSeatsReady && Config.Fog)
                 {
                     // Only this seat's currently observed sites count as live.
                     // Keep them all, then retain earlier reports in order. No
@@ -406,7 +406,7 @@ namespace Crossing
                 }
                 var next=WithObservedSites(known,seat,sight);
                 reports[seat]=next;
-                if(next!=known && BothReady && Tick>0) ReplanSites(seat,known,TravelFor(seat));
+                if(next!=known && AllActiveSeatsReady && Tick>0) ReplanSites(seat,known,TravelFor(seat));
             }
         }
 

@@ -88,7 +88,7 @@ namespace Crossing
                     Require(!absent.Observe(pov).Units.Any(c=>c.Kind==Hull.Depot) &&
                         present.Observe(pov).Units.Any(c=>c.Kind==Hull.Depot && c.Seat==rival),
                         "Missing positive control for hidden change");
-                Require(!present.Display(seat).PublicAudience && present.Display(RidgeWatch.All).PublicAudience &&
+                Require(!present.Display(seat).IsAllSeatsObserver && present.Display(RidgeWatch.All).IsAllSeatsObserver &&
                     present.Display(rival).Seat==rival && !present.Display(seat).Units.Any(c=>c.Kind==Hull.Depot),
                     "Switching through All exposed private units");
             }

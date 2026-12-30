@@ -21,7 +21,7 @@ namespace Crossing
 
             internal ScenarioPoll(Duel game,int seat)
             {
-                if (!game.Player(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
+                if (!game.IsParticipantSeat(seat)) throw new ArgumentOutOfRangeException(nameof(seat));
                 this.game=game;
                 this.seat=seat;
             }
@@ -180,7 +180,7 @@ namespace Crossing
         private static Duel Match(RidgeConfig? config = null, bool solo = false)
         {
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo, freePlacement:false);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Ridge readiness");
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Ridge readiness");
             return d;
         }
 
@@ -188,7 +188,7 @@ namespace Crossing
         private static Duel DeployedMatch(RidgeConfig? config = null, bool solo = false)
         {
             var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, config, solo);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Deployment readiness");
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Deployment readiness");
             return d;
         }
 

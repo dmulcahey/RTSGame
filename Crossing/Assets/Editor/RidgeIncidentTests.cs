@@ -122,7 +122,7 @@ namespace Crossing.Editor
             Check(active.Count==1 && active.TryTop(out var front) && front.Impact.Id==victim &&
                 front.Impact.Lost && front.Losses==1 && front.Hits==1 && active.TakeAlert(out _) &&
                 !seat.Show(view).TakeAlert(out _),"Recorded impact warning lost or duplicated.");
-            Check(other.PublicAudience && new Reader().Show(other).Count==0 &&
+            Check(other.IsAllSeatsObserver && new Reader().Show(other).Count==0 &&
                 seat.Show(other).Count==0 && active.Count==0,"Observer acquired the victim warning.");
         }
 
@@ -138,8 +138,8 @@ namespace Crossing.Editor
                 first.Hits == 1 && second.Hits == 1, "staged casualties or fronts changed");
             Check(active.TakeAlert(out _) && active.TakeAlert(out _) && !seat.Show(view).TakeAlert(out _),
                 "simultaneous warnings missing or repeated");
-            Check(other.PublicAudience && new Reader().Show(other).Count == 0 &&
-                seat.Show(other).Count == 0 && active.Count == 0, "public audience received a command warning");
+            Check(other.IsAllSeatsObserver && new Reader().Show(other).Count == 0 &&
+                seat.Show(other).Count == 0 && active.Count == 0, "all-seat observer received a command warning");
         }
 
         // Staged timing, locality, disclosure and stale input controls. The

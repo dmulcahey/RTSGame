@@ -86,7 +86,7 @@ namespace Crossing
         }
 
         private static bool PrivateRows(DuelView report) =>
-            !report.PublicAudience && report.Units.All(c=>c.HasOwnerFacts==(c.Seat==report.Seat));
+            !report.IsAllSeatsObserver && report.Units.All(c=>c.HasOwnerFacts==(c.Seat==report.Seat));
 
         // One independently decoded public survey for this match. Each
         // packet still decodes in full, with no previous viewer or mutable
@@ -200,7 +200,7 @@ namespace Crossing
                         prepared[1].HomePads[0]!=int.MinValue,"Failed viewer was reused or published");
                 var serial=game.WatchReports(false);
                 Require(seen.All(x=>x==1 || fault && x==2) && prepared.Length==count+1 &&
-                    prepared[0].PublicAudience && !prepared.Skip(1).Any(r=>r.PublicAudience),
+                    prepared[0].IsAllSeatsObserver && !prepared.Skip(1).Any(r=>r.IsAllSeatsObserver),
                     $"Wrong audience set at {label}");
                 for(int i=0;i<prepared.Length;++i)
                 {
@@ -280,7 +280,7 @@ namespace Crossing
             Console.WriteLine($"PASS {count} viewers, {workers} off-thread projections, serial, direct, withheld, persistent and fatal faults, single retry, transfer and held packets");
         }
 
-        // The public Watch must accept this history. Commit the real homes
+        // The ordinary Watch route must accept this history. Commit the real homes
         // and march both workers under continuous fog, without fixture edits.
         private static void PublicationChecks()
         {
@@ -305,7 +305,7 @@ namespace Crossing
             for(int seat=0;seat<count;++seat)
             {
                 var report=watch.Observe(seat);
-                Require(watch.CanObserve(seat) && !report.PublicAudience && report.Seat==seat &&
+                Require(watch.CanObserve(seat) && !report.IsAllSeatsObserver && report.Seat==seat &&
                     report.Tick==watch.Tick,"Watch selected another seat or generation");
             }
             foreach(int invalid in new[] { int.MinValue, RidgeWatch.All-1, count, int.MaxValue })
@@ -452,7 +452,7 @@ namespace Crossing
                 watch.Seek(stop.Tick,stop.Applied);
                 var all=watch.Display(RidgeWatch.All);
                 Ground(all,true,stop.Cut,stop.Name);
-                Require(watch.Tick==stop.Tick && watch.Applied==stop.Applied && all.PublicAudience &&
+                Require(watch.Tick==stop.Tick && watch.Applied==stop.Applied && all.IsAllSeatsObserver &&
                     all.Units.Any(u=>u.Id==hand) &&
                     SeatPacket(watch.Display(seat)).SequenceEqual(stop.Rival) &&
                     SeatPacket(watch.Display(bank)).SequenceEqual(stop.Owner) &&

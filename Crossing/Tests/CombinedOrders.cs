@@ -83,7 +83,7 @@ namespace Crossing
                 Require(!d.Apply(s, new Directive(Maneuver.FoundHome, raider[s], from.X, from.Y, flags: OrderFlags.Exact)),
                     $"seat {s} deployed a hostile-bank raider");
             }
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.BothReady, "Combined deployment");
+            Require(d.Apply(0, Ready) && d.Apply(1, Ready) && d.AllActiveSeatsReady, "Combined deployment");
             foreach (int s in seats)
             {
                 d.StageReach(builder[s], m.PickupAt(sites[s].Seam, SlotCount / 2));

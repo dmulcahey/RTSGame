@@ -340,7 +340,7 @@ namespace Crossing
             }
             field.ArmSkyCommand(input, board.Survey, materials != null, cuts);
             var sky = RidgeTactics.Sky(RidgeTactics.Phase(survey.Config, survey.Tick));
-            if (sky != (look.sky == "Rain" ? "Rain" : "Day") || !survey.IsPublished || !survey.PublicAudience || survey.Units.Length != 0)
+            if (sky != (look.sky == "Rain" ? "Rain" : "Day") || !survey.IsPublished || !survey.IsAllSeatsObserver || survey.Units.Length != 0)
                 throw new InvalidDataException("Unexpected terrain audience.");
             var centre = first.focus;
             var rotation = Quaternion.Euler(p[4], p[5], 0);

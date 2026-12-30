@@ -169,14 +169,14 @@ namespace Crossing
 
             internal bool Bind(int seat, Peer peer)
             {
-                if (!game.Player(seat) || bySeat[seat] != null || !peer.Bind(game, seat)) return false;
+                if (!game.IsParticipantSeat(seat) || bySeat[seat] != null || !peer.Bind(game, seat)) return false;
                 bySeat[seat] = peer;
                 return true;
             }
 
             private void Changed(RidgeOrderResult result)
             {
-                if (game.Player(result.Seat)) bySeat[result.Seat]?.Notify(result);
+                if (game.IsParticipantSeat(result.Seat)) bySeat[result.Seat]?.Notify(result);
             }
 
             private bool Depart(int seat, Peer peer)
@@ -239,7 +239,7 @@ namespace Crossing
             {
                 if (game.Winner != RidgeOutcome.Playing || game.Paused && !changed && !game.StepPending) return;
                 game.ThinkControllers();
-                if (game.BothReady) game.Step();
+                if (game.AllActiveSeatsReady) game.Step();
             }
 
             internal void Play(HostRecordings? recording, Action? pollOwner)
@@ -524,7 +524,7 @@ namespace Crossing
             {
                 if (release != null || Disconnect.Length != 0) return false;
                 if ((view == null) != (match == null) || view != null &&
-                    (view.PublicAudience || view.Seat != viewer || view.SeatCount != match!.SeatCount ||
+                    (view.IsAllSeatsObserver || view.Seat != viewer || view.SeatCount != match!.SeatCount ||
                      view.Paired != match.Participants.Paired || view.Own != match.Participants[viewer].Faction ||
                      view.ActiveMask != match.ActiveMask || view.Winner != match.Winner ||
                      view.SightMask != match.SightMask(viewer) ||
@@ -670,7 +670,7 @@ namespace Crossing
             internal bool Request(Duel game, int seat, out bool due)
             {
                 due = false;
-                if (!game.Player(seat) || issuer != null && issuer != game.ReportIdentity ||
+                if (!game.IsParticipantSeat(seat) || issuer != null && issuer != game.ReportIdentity ||
                     viewer >= 0 && (seat != viewer || game.GuardSpeedMmPerSecond != speed))
                     return Fail(DuelWire.EventFailure);
                 long serial = game.WatchSerial(seat), retired = game.EventsRetired(seat);
@@ -710,7 +710,7 @@ namespace Crossing
             // It cannot restore a retired participant or change its issuer.
             private bool Requested(DuelView view)
             {
-                if (view.Seat != viewer || view.PublicAudience || (view.ActiveMask & ~active) != 0) return false;
+                if (view.Seat != viewer || view.IsAllSeatsObserver || (view.ActiveMask & ~active) != 0) return false;
                 int live = view.InPlay(viewer) ? view.ActiveMask : 0;
                 return view.SightMask == (sight & live) && view.ControlMask == (control & live);
             }
@@ -728,7 +728,7 @@ namespace Crossing
                         source == 0 && lastSource != 0) return false;
                     if (view != null)
                     {
-                        if (view.PublicAudience || viewer >= 0 && (view.Seat != viewer ||
+                        if (view.IsAllSeatsObserver || viewer >= 0 && (view.Seat != viewer ||
                             view.GuardSpeedMmPerSecond != speed) ||
                             view.EffectsThrough < revoked ||
                             !Append(view.Tick, view.EventSerial, view.EffectsThrough, view.Events, now))
