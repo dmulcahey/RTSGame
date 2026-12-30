@@ -35,6 +35,29 @@ class Batches(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
 
+    def test_fixture_worker_freezes_each_input_and_refuses_links(self):
+        names = {**self.names, "SYNTHETIC_INPUT": entry("SYNTHETIC_INPUT")}
+        args = ["suite", "SYNTHETIC_INPUT"]
+        fixtures = self.root / "Tests/Fixtures/Scenarios"
+        with patch.object(scenario, "PROJECT", self.root):
+            with self.assertRaisesRegex(ValueError, "case directory"):
+                list(scenario.runtime_files(args, names, False))
+            expected = []
+            for name in ("solo-admin", "watch-clock"):
+                bundle = fixtures / name
+                bundle.mkdir(parents=True)
+                for leaf in ("original.rcm", "source.json", "original.json"):
+                    expected.append(bundle / leaf)
+            expected.append(fixtures / "watch-clock/wrong.json")
+            for path in expected:
+                path.write_bytes(b"routing input")
+            self.assertEqual(list(scenario.runtime_files(args, names, False)), sorted(expected))
+            self.assertEqual(list(scenario.runtime_files(["suite", "M"], names, False)), [])
+            expected[-1].unlink()
+            expected[-1].symlink_to(expected[0])
+            with self.assertRaisesRegex(ValueError, "linked"):
+                list(scenario.runtime_files(args, names, False))
+
     def plan(self, *keys, **opts):
         defaults = dict(keys=list(keys), plan=None, compare=None, retry=None, first=False, allow_native=0)
         source = opts.get("retry") or opts.get("compare")

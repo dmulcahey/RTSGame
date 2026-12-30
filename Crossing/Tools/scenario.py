@@ -12,6 +12,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -569,6 +570,26 @@ def workload(rows):
     return fingerprint([{k: r[k] for k in ("key", "args", "inputs")} for r in rows])
 
 
+def require_case_directory(path, *, optional=False):
+    """A case must own its entire path to evidence, including its ancestors."""
+    try:
+        linked = path.resolve() != Path(os.path.abspath(path))
+    except (OSError, RuntimeError) as error:
+        raise ValueError(f"Missing or linked case directory: {path.name}") from error
+    if linked or (not optional or path.exists()) and not path.is_dir():
+        raise ValueError(f"Missing or linked case directory: {path.name}")
+
+
+def require_case_file(path, *, nonempty=True):
+    """Check a file beneath an already-verified case directory."""
+    try:
+        info = path.stat(follow_symlinks=False)
+    except OSError as error:
+        raise ValueError(f"Missing case evidence file: {path.name}") from error
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or nonempty and not info.st_size:
+        raise ValueError(f"Empty, linked or substituted case evidence file: {path.name}")
+
+
 def simulation(folder, native, recorded):
     # .rcm includes the verified authoritative marks. Ignore random filenames
     # and preserve multiplicity. Live hosts draw fresh boards and start slots.
@@ -753,11 +774,21 @@ def automatic(args):
 
 
 def runtime_files(args, names, allow_native):
-    """Only the Drill profiles read loose rules. Other suites use compiled data."""
+    """Freeze only the production helper, rule and fixture inputs consumed by this case."""
     suite = args[1] if args[0] == "suite" else None
     bundle = automatic(args)
     if host_for(args, names) or bundle and allow_native:
         yield HOST
+    if suite == "SYNTHETIC_INPUT":
+        # The case runs outside the checkout. Bind all companions, including
+        # refusal inputs, to the existing runtime hash and retry checks.
+        root = PROJECT / "Tests/Fixtures/Scenarios"
+        require_case_directory(root)
+        for directory in sorted(root.iterdir()):
+            require_case_directory(directory)
+            for path in sorted(directory.iterdir()):
+                require_case_file(path)
+                yield path
     # Leave the private bundle's suite resolution to the original verifier.
     if (suite in names and names[suite]["recording"] in ("ManagedDrill", "NativeDrill")
             or bundle and (PROJECT / FIELD_RULES).exists()):
