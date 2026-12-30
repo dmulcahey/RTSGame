@@ -63,6 +63,8 @@ def owner(path):
         return "examples"
     if path in (ROUTING, "Tools/checks.py", "Tools/check.sh", "Tools/test_affected.py", "Tools/test_checks.py"):
         return "routing"
+    if path in ("Tools/watch-landscape.json", "Tools/watch.py"):
+        return "watch"
     if path in VISUAL:
         return "visual"
     if path == "Diagnostics/registry.json":
@@ -111,7 +113,7 @@ def owner_checks(area, paths):
     required = set()
     tags = []
     gameplay = ("formation", "sight", "codec", "admin")
-    views = ("walker", "water", "sight", "admin", "formation")
+    views = ("watch", "walker", "water", "sight", "admin", "formation")
     if area in gameplay + views:
         required.add("spelling")
     if area in gameplay:

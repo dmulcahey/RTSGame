@@ -42,6 +42,8 @@ class Routing(unittest.TestCase):
                 ("Tools/KitTransfer/products.json", {"Tools/KitTransfer/test_source_rights.py",
                                                       "Tools/test_affected.py", "Tools/test_stage_build.py",
                                                       "Tools/Atlas/library/test_uses.py"}),
+                ("Tools/watch-landscape.json", {"Tools/test_watch.py", "Tools/test_watch_stops.py"}),
+                ("Tools/watch.py", {"Tools/test_watch.py", "Tools/test_watch_stops.py"}),
                 ("Tools/dependencies/stage-imports.json", {"Tools/test_workspace.py",
                                                           "Tools/test_stage_build.py"}),
                 ("Tools/Atlas/inspection/stage.py", {"Tools/Atlas/inspection/test_harness.py",

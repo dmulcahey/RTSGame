@@ -3,6 +3,7 @@ from contextlib import redirect_stderr, redirect_stdout
 import io
 import json
 import os
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -2066,6 +2067,186 @@ class WorkloadTests(unittest.TestCase):
             observe()
 
 
+class LandscapeCaseManifest(unittest.TestCase):
+    def test_manifest_changes_a_still_expectation_without_a_verifier_edit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            camera = root / "camera.json"
+            camera.write_text('{"name":"overview","seed":68231,"pose":[20,0,50,80,45,0],"lift":0}\n')
+            signature = watch.digest(camera)
+            pose, admitted = watch.landscape_camera(camera.read_bytes(), 68231, False)
+            self.assertEqual(admitted, signature)
+            self.assertEqual(pose["pose"][0], 20)
+
+            data = json.loads(watch.LANDSCAPE_CASES.read_bytes())
+            data["stills"].append(dict(seed=68231, digest=signature))
+            data["waterReflection"].append(signature)
+            program = root / "watch.py"
+            program.write_bytes(Path(watch.__file__).read_bytes())
+            program.with_name(watch.LANDSCAPE_CASES.name).write_bytes(watch.stops.canonical(data))
+            updated = runpy.run_path(str(program))
+            self.assertEqual((updated["MOTION"], updated["CUT_INPUTS"], updated["LANDSCAPE_SURVEYS"]),
+                             (watch.MOTION, watch.CUT_INPUTS, watch.LANDSCAPE_SURVEYS))
+            verify = updated["landscape_receipt"]
+            lines = []
+            for frame in (1, 3):
+                for slot, mirror in ((3, True), (0, False)):
+                    lines.extend((f"PILOT CAMERA slot={slot} mirror={mirror} begin frame={frame}",
+                                  f"PILOT CAMERA slot={slot} marker=sent frame={frame}"))
+                lines.extend(f"PILOT CAMERA slot={slot} proven=True frame={frame+1}" for slot in (3, 0))
+            log = "\n".join(lines)
+            self.assertEqual(verify(log, True, signature), [(1, 2), (3, 4)])
+            with self.assertRaisesRegex(ValueError, "expected water reflection"):
+                verify(log, False, signature)
+        for update in (dict(version=True), dict(regionalCuts=data["regionalCuts"][:2]),
+                       dict(waterReflection=[*data["waterReflection"], signature]),
+                       dict(stills=[*data["stills"], data["stills"][0]]),
+                       dict(motion=dict(data["motion"], unknown=signature)),
+                       dict(surveys=[dict(seed=1, compact=False, stamp="BAD")])):
+            with self.subTest(change=list(update)), self.assertRaises(ValueError):
+                watch.landscape_cases(watch.stops.canonical(dict(data, **update)))
+
+    def test_new_camera_matches_the_requested_draw_and_compiled_geometry(self):
+        new_seed = 181
+        lens = dict(name="command", seed=new_seed, pose=[37, 0, 19, 90, 42, -18], lift=1.25)
+        raw = watch.stops.canonical(lens)
+        admitted, digest = watch.landscape_camera(raw, new_seed, True)
+        self.assertNotIn(digest, watch.LANDSCAPE_STILLS)
+        self.assertEqual(admitted, lens)
+        intended = dict(version=34, width=3026, height=1442)
+        watch.landscape_lens_extent(lens, intended)
+        for bad in (dict(lens, seed=new_seed+1), dict(lens, lift=0), dict(lens, arc="reveal-east-37"),
+                    dict(lens, pose=[37, 0, 19, 90, float("inf"), -18])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                watch.landscape_camera(json.dumps(bad).encode(), new_seed, True)
+        with self.assertRaisesRegex(ValueError, "oversized"):
+            watch.landscape_camera(raw + b" " * watch.LANDSCAPE_LENS_BYTES, new_seed, True)
+        with self.assertRaisesRegex(ValueError, "survey extent"):
+            watch.landscape_lens_extent(dict(lens, pose=[37, 0, 19, 10_000, 42, -18]), intended)
+        stamp = "11223344AABBCCDD"
+        row = dict(version=34, mapWidth=3026, mapHeight=1442, surveyStamp=stamp,
+                   board=watch.survey_code(stamp))
+        watch.landscape_identity(row, new_seed, True, digest, intended)
+        for delta in (dict(mapWidth=3506), dict(mapWidth=0), dict(mapHeight=0), dict(version=33),
+                      dict(board="FA11BACF"), dict(surveyStamp="0"*16, board="0"*8)):
+            with self.subTest(delta=delta), self.assertRaisesRegex(ValueError, "generated landscape"):
+                watch.landscape_identity(dict(row, **delta), new_seed, True, digest, intended)
+        with self.assertRaisesRegex(ValueError, "historical survey"):
+            watch.landscape_identity(row, 615, True, watch.CLIFF, intended)
+        old_stamp = watch.LANDSCAPE_SURVEYS[615, True]
+        watch.landscape_identity(dict(row, surveyStamp=old_stamp, board=watch.survey_code(old_stamp)),
+                                 615, True, watch.CLIFF, intended)
+
+    def test_static_admission_uses_the_normal_cli_and_preserves_the_guard(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            camera = folder / "camera.json"
+            camera.write_bytes(watch.stops.canonical(
+                dict(name="overview", seed=833, pose=[21, 0, 19, 103, 42, -18], lift=0)))
+            camera.chmod(0o600)
+            request = ["--lobby", "--configuration", "defaults", "--resolution", "1920", "1080",
+                       "--no-record", "--cycles", "1", "--seed", "833", "--compact",
+                       "--landscape", str(camera), "--output", str(folder / "capture")]
+            with patch.object(watch.isolation, "_player_budget_valid", return_value=True):
+                parsed = watch.parse_case(request)
+                self.assertEqual(parsed.landscape_sha256, watch.digest(camera))
+                self.assertFalse(getattr(parsed, "landscape_plant_subject", False))
+            with patch.object(watch.isolation, "_player_budget_valid", return_value=False), \
+                    self.assertRaisesRegex(ValueError, "memory guard"):
+                watch.parse_case(request)
+
+
+class OfflineBatchPinTests(unittest.TestCase):
+    def setUp(self):
+        from test_watch_stops import StopTests
+        fixture = StopTests()
+        self.addCleanup(fixture.doCleanups)
+        fixture.setUp()
+        self.command = fixture.stored_batch()
+        self.folder = fixture.out
+        self.root = self.folder.parents[1]
+        self.source = self.root / "game.rcm"
+        self.plan = self.root / "batch.json"
+        self.capture = self.folder.parent
+        self.receipt = self.capture / "receipt.json"
+        self.sidecar = self.capture / "receipt.sha256"
+        request = self.root / "request.json"
+        request.write_bytes((self.folder / "request.json").read_bytes())
+        plan = json.loads(self.plan.read_bytes())
+        plan["cases"][0]["sequence"] = request.name
+        self.plan.write_bytes(watch.stops.canonical(plan))
+        baseline = json.loads(self.receipt.read_bytes())
+        identity = self.folder / "identity.json"
+        identity.write_bytes(watch.stops.canonical(dict(json.loads(identity.read_bytes()), player=baseline["player"])))
+        report = fixture.check()
+        summary = watch.save_summary(self.folder, report)
+        baseline["results"][0].update(identity=watch.digest(identity), summary=watch.digest(summary))
+        baseline.update(batch=watch.digest(self.plan), harness=watch.harness())
+        self.seal(baseline)
+        self.expected = self.sidecar.read_text().strip()
+        self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch.object(watch, "capture", side_effect=AssertionError("offline check launched a player")))
+        self.enterContext(patch.multiple(watch.isolation, _inherited=lambda: False, preflight=lambda _: None,
+                                         owned=lambda *_: "light"))
+        self.enterContext(patch.object(watch.isolation, "slot")).return_value.__enter__.return_value = {}
+        self.enterContext(patch.object(watch.submissions, "width", return_value=1))
+
+    def seal(self, receipt):
+        self.receipt.write_bytes(watch.stops.canonical(receipt))
+        self.sidecar.write_text(watch.digest(self.receipt) + "\n")
+
+    def verify(self, name, *flags):
+        argv = ["watch.py", *self.command, str(self.root / name), "--expect-receipt", self.expected, *flags]
+        with patch("sys.argv", argv):
+            return watch.main()
+
+    def test_independent_pin_rejects_resealed_receipt_and_wrong_current_inputs(self):
+        self.assertEqual(self.verify("valid"), 0)
+        result = json.loads((self.root / "valid/receipt.json").read_bytes())
+        self.assertEqual((result["verify"], result["failures"]), (self.expected, 0))
+        baseline = json.loads(self.receipt.read_bytes())
+        self.seal(dict(baseline, player="d" * 64))
+        with self.assertRaisesRegex(ValueError, "independent pin"):
+            self.verify("repinned")
+        self.seal(baseline)
+        self.assertEqual(watch.digest(self.receipt), self.expected)
+        good_plan = self.plan.read_bytes()
+        changed = json.loads(good_plan)
+        changed["cases"][0]["gpu"] = True
+        self.plan.write_bytes(watch.stops.canonical(changed))
+        with self.assertRaisesRegex(ValueError, "different batch plan"):
+            self.verify("wrong-route")
+        self.plan.write_bytes(good_plan)
+        with patch.object(watch, "harness", return_value={}), self.assertRaisesRegex(ValueError, "different harness"):
+            self.verify("stale-harness")
+        self.source.write_bytes(b"replacement")
+        with self.assertRaisesRegex(ValueError, "cursor"):
+            self.verify("stale-recording")
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            self.verify("dry", "--dry-run")
+
+    def test_pinned_receipt_still_requires_actual_lifecycle_view_and_frames(self):
+        for name, file, replacement, error in (
+            ("missing-completion", "progress.jsonl", b"", "missing final acknowledgement"),
+            ("wrong-view", "frames.jsonl", lambda raw: raw.replace(b'"pov": 0', b'"pov": 1'), "pov"),
+            ("missing-frame", "west-absent.png", None, "unexpected frame"),
+        ):
+            path = self.folder / file
+            original = path.read_bytes()
+            try:
+                if replacement is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(replacement(original) if callable(replacement) else replacement)
+                with self.subTest(case=name):
+                    self.assertEqual(self.verify(name), 1)
+                    failure = json.loads((self.root / name / "visibility/failure.json").read_bytes())
+                    self.assertIn(error, failure["error"])
+            finally:
+                path.write_bytes(original)
+        self.assertEqual(self.verify("restored"), 0)
+
+
 def attached_sequence(case):
     """Exercise the real source and attachment path with a test-only backend."""
     from Atlas.inspection.test_harness import Overlay
@@ -2074,6 +2255,8 @@ def attached_sequence(case):
     fixture.setUp()
     fixture.prepare()
     fixture.attach()
+    life = watch.isolation._lifecycle()
+    case.enterContext(patch.object(life.ws, "ROOT", fixture.root))
     return fixture.root
 
 
@@ -2275,6 +2458,30 @@ class WatchTests(unittest.TestCase):
                 watch.main()
                 source.assert_called_once_with("official", after_import=True)
             self.assertEqual(run.call_count, 2)
+
+    def test_watch_admission_tracks_live_work_and_replay_cursor_separately(self):
+        with tempfile.TemporaryDirectory() as temp:
+            folder = Path(temp).resolve()
+            live = ["--lobby", "--output", str(folder / "live")]
+            admitted = watch.parse_case([*live, "--cycles", "101", "--ticks", "60"])
+            self.assertEqual((admitted.cycles, admitted.ticks, admitted.warmup_ticks), (101, 60, 60))
+            with self.assertRaisesRegex(ValueError, "purpose official"):
+                watch.parse_case([*live, "--cycles", "210", "--ticks", "60"])
+            long = ["--purpose", "official", "--cycles", "1", "--warmup-ticks", "60",
+                    "--ticks", "108001", "--speed", "8"]
+            self.assertEqual(watch.parse_case([*live, *long]).ticks, 108001)
+            with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                watch.parse_case([*live, *long, "--timeout", "1"])
+            self.assertIn("selected speed", stderr.getvalue())
+            replay = folder / "saved.rcm"
+            replay.write_bytes(b"synthetic admission only")
+            stop = ["--replay", str(replay), "--output", str(folder / "stop")]
+            saved = watch.parse_case([*stop, "--stop", "late", "200000"])
+            self.assertEqual(saved.tick, 200000)
+            self.assertEqual(saved.timeout, 600)
+            with redirect_stderr(io.StringIO()) as stderr, self.assertRaises(SystemExit):
+                watch.parse_case([*stop, "--stop", "overflow", str(2**31)])
+            self.assertIn("Invalid tick", stderr.getvalue())
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

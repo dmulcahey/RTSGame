@@ -4,7 +4,7 @@ import csv
 from dataclasses import dataclass
 import hashlib
 import json
-from math import isclose, isfinite
+from math import hypot, isclose, isfinite
 import os
 from pathlib import Path
 import re
@@ -28,6 +28,9 @@ from watch_stops import require, survey_code
 PLAYER = ROOT / "Crossing/Builds/Diagnostics/The Crossing.app/Contents/MacOS/The Crossing"
 HOST = ROOT / "Crossing/Builds/Host/CrossingServer"
 MIN_TIMING_TICKS = 60
+# Watch passes signed Int32 ticks to the player and iterates through cycle zero.
+WATCH_INT_MAX = 2**31 - 1
+LANDSCAPE_LENS_BYTES = 1024
 # Queue admission is independent of the running player's --timeout. A
 # previous view and the headroom recheck can outlast a short capture.
 WATCH_QUEUE_SECONDS = 5400
@@ -802,10 +805,55 @@ def check_ordinary(folder, args, fields, seats, recordings):
     return rows
 
 
-CONFLUENCE = "8601c29c9e65e2b2c2af41d193c913ebe6e920a68dd8bfc23ef92193732f7627"
-REVEAL = "58fa6119da6ced47a4d2c3c860dab4185d57c6a35199c776302ff017e2cb58b5"
-CLIFF = "fbae39bc3ade8b49cfd7855a0bbc8a2608d138ac58b39bc49933d618341a9ea5"
-MOTION = {CONFLUENCE: "confluence-37", REVEAL: "reveal-east-37", CLIFF: "cliff-return-37"}
+LANDSCAPE_CASES = Path(__file__).with_name("watch-landscape.json")
+ARC_KINDS = ("confluence-37", "reveal-east-37", "cliff-return-37")
+
+
+def landscape_cases(raw):
+    from workspace import unique
+    data = json.loads(raw, object_pairs_hook=unique)
+    fields = {"version", "motion", "regionalCuts", "waterReflection", "surveys", "stills"}
+    require(isinstance(data, dict) and set(data) == fields
+            and type(data["version"]) is int and data["version"] == 2
+            and isinstance(data["motion"], dict) and set(data["motion"]) == set(ARC_KINDS),
+            "Invalid Watch landscape case manifest")
+    motion, cuts, water = (data[key] for key in ("motion", "regionalCuts", "waterReflection"))
+    for hashes in (list(motion.values()), cuts, water):
+        require(isinstance(hashes, list) and all(isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value)
+                                                  for value in hashes)
+                and len(hashes) == len(set(hashes)), "Invalid or repeated Watch landscape case hash")
+    require(len(cuts) == 3 and not set(cuts).intersection(motion.values())
+            and set(motion.values()).intersection(water) == {motion["confluence-37"]},
+            "Inconsistent Watch landscape case roles")
+    rows = data["surveys"]
+    require(isinstance(rows, list) and rows, "Missing Watch landscape surveys")
+    surveys = {}
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {"seed", "compact", "stamp"}
+                and type(row["seed"]) is int and 0 <= row["seed"] < 2**31 and type(row["compact"]) is bool,
+                "Invalid Watch landscape survey")
+        key = row["seed"], row["compact"]
+        survey_code(row["stamp"])
+        require(key not in surveys, "Repeated Watch landscape survey")
+        surveys[key] = row["stamp"]
+    stills = {}
+    require(isinstance(data["stills"], list) and data["stills"], "Missing historical landscape stills")
+    for row in data["stills"]:
+        require(isinstance(row, dict) and set(row) == {"seed", "digest"} and
+                type(row["seed"]) is int and any(seed == row["seed"] for seed, _ in surveys) and
+                isinstance(row["digest"], str) and re.fullmatch("[a-f0-9]{64}", row["digest"]) and
+                row["digest"] not in stills and row["digest"] not in motion.values(), "Invalid or repeated landscape still")
+        stills[row["digest"]] = row["seed"]
+    require(set(cuts) <= stills.keys() and set(water) - set(motion.values()) <= stills.keys(),
+            "Historical camera roles must reference registered cases")
+    return motion, tuple(cuts), frozenset(water), surveys, stills
+
+
+_landscape_bytes = stops.read(LANDSCAPE_CASES)
+LANDSCAPE_CASES_SHA256 = stops.sha(_landscape_bytes)
+_motion_cases, CUT_INPUTS, WATER_REFLECTION, LANDSCAPE_SURVEYS, LANDSCAPE_STILLS = landscape_cases(_landscape_bytes)
+CONFLUENCE, REVEAL, CLIFF = (_motion_cases[kind] for kind in ARC_KINDS)
+MOTION = {value: kind for kind, value in _motion_cases.items()}
 VARIABLE_MIRRORS = (REVEAL, CLIFF)
 ARC_FRAMES = 37
 MATERIAL_FRAMES = 4  # original, two alternatives, restoration
@@ -814,39 +862,66 @@ CUT_NAMES = ("command", "tideland-heath", "full-overview", "command-return")
 PLANT_COMMAND_ROWS = 72 * 1024
 PLANT_MAP_ROWS = 22 * 65536
 PLANT_MATRIX_BYTES = 16 * 4
-CUT_INPUTS = ("a6166993b03224c7ed19ea82bcac71d00dd34f428845fe9cf0063d7c359b5aaf",
-              "9d92337e5092aacc4f36983b9ca86c1118c8bfa0208daf5e2208927fbb680348",
-              "809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16")
 
 
 def landscape_stamp(seed, compact):
-    surveys = {(905595137, False): "ADE8A30DAC3B23FB", (615, True): "5A981683302AD0B2",
-               (68231, False): "C707320596B5D5A0", (249806689, True): "9C42D41D774880C8"}
     require(type(seed) is int and type(compact) is bool and
-            (seed, compact) in surveys, "Unexpected landscape seed or width")
-    return surveys[seed, compact]
+            (seed, compact) in LANDSCAPE_SURVEYS, "Unexpected landscape seed or width")
+    return LANDSCAPE_SURVEYS[seed, compact]
 
 
 def landscape_board(seed, compact):
     return survey_code(landscape_stamp(seed, compact)), 3026 if compact else 3506, 1442
 
 
-def surveyed_camera(project, seed, digest):
-    """The private player owns the still table. Reject drift before launching."""
-    if type(seed) is not int or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        return False
-    if digest in MOTION:
-        return seed == (615 if digest == CLIFF else 905595137)
-    source = project / "Crossing/Assets/Client/WatchLandscape.cs"
-    require(source.is_file() and source.resolve() == source, "Missing player camera table")
-    data = source.read_text().split('private const string StillSurvey = @"\n')
-    require(len(data) == 2, "Missing or ambiguous player camera table")
-    rows, end, _ = data[1].partition('\n";')
-    views = rows.splitlines()
-    require(end and views and len(views) == len(set(views)) and
-            all(re.fullmatch(r"[0-9]+ [0-9a-f]{64}", row) for row in views),
-            "Malformed player camera table")
-    return f"{seed} {digest}" in views
+def read_landscape_camera(path):
+    require(path.is_file() and not path.is_symlink(), "Missing regular landscape lens")
+    with path.open("rb") as stream:
+        raw = stream.read(LANDSCAPE_LENS_BYTES + 1)
+    require(0 < len(raw) <= LANDSCAPE_LENS_BYTES, "Missing or oversized landscape lens")
+    return raw
+
+
+def landscape_camera(raw, seed, compact):
+    """Check a bounded private lens. Exact digests activate historical controls."""
+    from workspace import unique
+    require(0 < len(raw) <= LANDSCAPE_LENS_BYTES, "Missing or oversized landscape lens")
+    entry = json.loads(raw, object_pairs_hook=unique)
+    digest = stops.sha(raw)
+    moving = digest in MOTION
+    fields = {"name", "seed", "pose", "lift"}
+    require(isinstance(entry, dict) and set(entry) == (fields | {"arc"} if moving else fields) and
+            type(entry["seed"]) is int and entry["seed"] == seed and 0 <= seed <= WATCH_INT_MAX and
+            entry["name"] in ("command", "overview") and
+            isinstance(entry["pose"], list) and len(entry["pose"]) == 6 and
+            all(type(n) in (int, float) and -3.4e38 < n < 3.4e38 for n in (*entry["pose"], entry["lift"])),
+            "Unexpected landscape camera or draw")
+    _, _, _, distance, pitch, yaw = entry["pose"]
+    require(distance > 0 and 0 < pitch < 90 and abs(yaw) <= 360 and
+            (0 < entry["lift"] < distance if entry["name"] == "command" else entry["lift"] == 0),
+            "Invalid landscape pose")
+    if moving:
+        require(motion_source(entry, digest, seed, compact), "Unexpected historical landscape motion")
+    if digest in LANDSCAPE_STILLS:
+        require(LANDSCAPE_STILLS[digest] == seed and (seed, compact) in LANDSCAPE_SURVEYS,
+                "Unexpected historical landscape draw or width")
+    return entry, digest
+
+
+def landscape_lens_extent(entry, intended):
+    x, y, z, distance, _, _ = entry["pose"]
+    require(max(abs(x), abs(y), abs(z), distance) <= hypot(intended["width"], intended["height"]),
+            "Landscape lens exceeds the survey extent")
+
+
+def landscape_identity(row, seed, compact, digest, intended):
+    stamp = row.get("surveyStamp")
+    require(stamp != "0"*16 and row["board"] == survey_code(stamp) and
+            (row["version"], row["mapWidth"], row["mapHeight"]) ==
+            (intended["version"], intended["width"], intended["height"]),
+            "Unexpected generated landscape geometry")
+    if digest in MOTION or digest in LANDSCAPE_STILLS:
+        require(stamp == landscape_stamp(seed, compact), "Unexpected historical survey stamp")
 
 
 # Independent origin oracle for the seven mounted RidgeField.PublicProbe
@@ -1395,28 +1470,10 @@ def live_viewer_waits(log, pairs, allocation_only):
 
 def landscape_receipt(log, planar, digest, *, materials=False, cuts=False):
     require(not materials or digest not in MOTION, "Cannot mix motion and material treatments")
-    wet = (
-        CONFLUENCE,
-        "52d189e0ca78bf0b2f5f870507f87ffc605c2f83f214cc10c365e26a19d3b671",
-        "c4f93363ad0cff28d69aa30139666feab5c304969547702eb5b274fee8cf65ea",
-        "e9dbd0dab5bdcbc77acede3f41f62c73512537e550737aa7b65ef90fe86d3403",
-        "29aa70cb9888576435df0b4972142fe50572e92d13da36de2cb76dec097d3a36",
-        "809ec25739ae426ee02998ba374635dd3aa6d1555102d3c6962cd98c4756bc16",
-        "004e7d7061c014c029f13fe980f1c92b42098d3129f714a57fbaf1541241f3ee",
-        "9a959b24192df1c4c5c39714c0f137b458314ff8a35a4fe447daaad8aade67ff",
-        "bd574263a6d6a772d10b710eaaa173c387a119c380affbbb403cd11f2728a596",
-        "f5f40e34e07b81bc6e246824ad6ac49148f064464f0b677f78a3db32045974ee",
-        "854e9e785c987b2a56a1b25a4423645ff0a9500ebc8d2168e6fe0e1f1e771389",
-        "c67638fd9d4836f193e0a8923eeb4844d5983aeb70bc6fea6c81479eebaad9ce",
-        "a55417c25ee72eccb2d6900dddf7cc12f18887b9f44167245b1db2bdb2c55940",
-        "2bdc45d4a6a2f59c45be049c152dd793e7f9850f27995033096b197e19008e87",
-        "f15962f514a5f45100b9001ac8fad21f1e8a9899d5f63cfaa7701ea4775731cd",
-        "8883f02e4438418e0ced81c74c57a4e914d9cb559657d99e185dad80b685b2bc",
-    )
     if cuts:
         require(not materials and digest == CUT_INPUTS[0] and isinstance(planar, list) and
                 len(planar) == len(CUT_NAMES) and all(type(v) is bool for v in planar) and
-                planar[0] == planar[-1] and all(key not in wet or flag for key, flag in zip(CUT_INPUTS, planar)),
+                planar[0] == planar[-1] and all(key not in WATER_REFLECTION or flag for key, flag in zip(CUT_INPUTS, planar)),
                 "Missing regional mirror history or return")
         mirrors = (planar[0], *planar)
     elif digest in VARIABLE_MIRRORS:
@@ -1431,7 +1488,7 @@ def landscape_receipt(log, planar, digest, *, materials=False, cuts=False):
             require(planar[-1], "Missing reveal mirror history or wet endpoint")
         mirrors = (planar[0], *planar)
     else:
-        require(type(planar) is bool and (digest not in wet or planar), "Missing expected water reflection")
+        require(type(planar) is bool and (digest not in WATER_REFLECTION or planar), "Missing expected water reflection")
         mirrors = (planar,) * (ARC_FRAMES + 1 if digest == CONFLUENCE else MATERIAL_FRAMES + 1 if materials else 2)
     pairs = viewer_markers(log, mirrors)
     if digest in MOTION or materials or cuts:
@@ -1655,7 +1712,7 @@ def checked_study(raw):
 
 def check_cut_origin(seed, compact, digest):
     require(seed == 905595137 and compact is False and digest == CUT_INPUTS[0] and
-            all(surveyed_camera(ROOT, seed, key) for key in CUT_INPUTS), "Unapproved regional camera sequence")
+            all(LANDSCAPE_STILLS[key] == seed for key in CUT_INPUTS), "Unapproved regional camera sequence")
 
 
 def locked_study(args):
@@ -1770,22 +1827,18 @@ def landscape_frames(folder, entry, record, args, intended, size, log):
                 (row["width"], row["height"]) == size and row["sun"] > 0 and
                 row["build"] and row["build"] == rows[0]["build"] and row["board"] and abs(row["fov"] - 39) < .001,
                 "Unconfirmed landscape activation " + name)
-        require(row["version"] == intended["version"] and
-                row.get("surveyStamp") == landscape_stamp(args.seed, args.compact) and
-                (intended["width"], intended["height"]) == landscape_board(905595137, False)[1:] and
-                (row["board"], row["mapWidth"], row["mapHeight"]) == landscape_board(args.seed, args.compact),
-                "Unexpected generated landscape")
+        landscape_identity(row, args.seed, args.compact, source, intended)
         observed_study(row, treatments[index] if materials else look, getattr(args,"study_sha256",""))
         if moving:
             p, eye = arc_camera(index, digest)
         else:
-            p = (cameras[index] if cuts else entry)["pose"]
-            if cuts:
-                eye = landscape_eye(p[0], row["centre"]["y"], *p[2:])
-        if moving or cuts:
-            require(all(abs(row["eye"][a]-e) < .002 for a,e in zip("xyz",eye)), "Landscape eye drift " + name)
+            lens = cameras[index] if cuts else entry
+            p = lens["pose"]
+            landscape_lens_extent(lens, intended)
+            eye = landscape_eye(p[0], row["centre"]["y"], *p[2:])
+        require(all(abs(row["eye"][a]-e) < .002 for a,e in zip("xyz",eye)), "Landscape eye drift " + name)
         require(all(abs(row["centre"][a]-p[i]) < .002 for i,a in enumerate("xyz")
-                    if moving or a != "y" or entry["name"] == "overview") and
+                    if moving or a != "y" or lens["name"] == "overview") and
                 abs(row["distance"]-p[3]) < .002 and abs(row["pitch"]-p[4]) < .002 and
                 abs((row["yaw"]-p[5]+180) % 360-180) < .002, "Landscape pose drift " + name)
         shots.append(dict(name=name, action="seek" if cuts or index == 0 else "continue"))
@@ -1829,18 +1882,22 @@ def _verify_landscape_parity(paths, *, cuts):
         args = argparse.Namespace(**config)
         run, extras = watch_defaults.launched(folder, args)
         require(args.output == str(folder) and args.landscape == str(folder/"landscape-input.json") and
-                digest(Path(args.landscape)) == args.landscape_sha256 and args.landscape_sha256 not in MOTION and
-                surveyed_camera(ROOT, args.seed, args.landscape_sha256) and
+                stops.sha(read_landscape_camera(Path(args.landscape))) == args.landscape_sha256 and args.landscape_sha256 not in MOTION and
                 getattr(args,"material_triad",False) is (not cuts and index == 0) and
                 getattr(args,"landscape_study",None) == (None if not cuts and index == 1 else str(folder/"landscape-study.json")) and
+                getattr(args, "landscape_cases_sha256", None) == LANDSCAPE_CASES_SHA256 and
+                stops.sha(stops.read(LANDSCAPE_CASES)) == LANDSCAPE_CASES_SHA256 and
                 digest(folder/"case.json") == summary["case"] and record == summary["landscape"],
                 "Missing landscape control or changed case")
         log = stops.read(folder/"unity.log").decode(errors="replace")
         size = args.width, args.height
         if contract is None:
             contract = survey_contract(ROOT)
-        intended = fresh_survey(ROOT, contract=contract)
-        audit = landscape_frames(folder, load("landscape-input.json"), record, args, intended, size, log)
+        intended = fresh_survey(ROOT, compact=args.compact, contract=contract)
+        entry, _ = landscape_camera(read_landscape_camera(Path(args.landscape)), args.seed, args.compact)
+        require(getattr(args, "landscape_plant_subject", False) is (args.landscape_sha256 in LANDSCAPE_STILLS),
+                "Changed historical landscape subject")
+        audit = landscape_frames(folder, entry, record, args, intended, size, log)
         _, scenes = watch_defaults.scene_targets(log, size)
         require(scenes and all((s["width"],s["height"]) == size and s["scale"] == 1 for s in scenes) and
                 audit["mode"] == "async" and audit == summary["readback"] and scenes == summary["scenes"],
@@ -2229,6 +2286,8 @@ def parse_case(argv=None):
         resolution_option(parser)
         parser.add_argument("--jobs", type=submissions.jobs, help="Bound submissions. Use 1 for serial replay.")
         parser.add_argument("--verify-batch", type=Path, metavar="RUN", help="Recheck retained captures without Unity")
+        parser.add_argument("--expect-receipt", metavar="SHA256",
+                            help="Bind offline verification to an independently retained capture receipt hash")
         parser.add_argument("--retry", type=Path, metavar="RUN",
                             help="Write retry.json for failed sequences of a completed capture. No player launch.")
         parser.add_argument("--compare", type=Path, metavar="BASE", help="Compare against an earlier captured batch")
@@ -2236,6 +2295,10 @@ def parse_case(argv=None):
         parser.add_argument("--timeout", type=int, default=600, help="Seconds per player after admission")
         args = parser.parse_args(argv)
         parse_resolution(parser, args)
+        if args.expect_receipt is not None and (not args.verify_batch or not re.fullmatch("[a-f0-9]{64}", args.expect_receipt)):
+            parser.error("Use --expect-receipt SHA256 with --verify-batch")
+        if args.verify_batch and args.dry_run:
+            parser.error("Offline Watch verification requires executing the assertions. Omit --dry-run.")
         if args.retry and (args.jobs or args.compare or args.verify_batch or args.dry_run or args.resolution):
             parser.error("Use --batch PLAN --retry RUN --output NEW to plan a retry")
         if not 0 < args.timeout <= 86400:
@@ -2385,13 +2448,20 @@ def parse_case(argv=None):
     if bool(args.output) == bool(args.verify_sequence):
         parser.error("Choose a fresh --output directory or --verify-sequence FOLDER")
     minimum = 1 if args.workload else MIN_TIMING_TICKS
-    if not (1 <= args.cycles <= 100 and minimum <= args.warmup_ticks <= args.ticks <= 108000 and
-            0 < args.timeout <= 86400 and (args.workload or 0 <= args.seed <= 2147483647)):
+    if not (1 <= args.cycles < WATCH_INT_MAX and minimum <= args.warmup_ticks <= args.ticks <= WATCH_INT_MAX and
+            0 < args.timeout <= 86400 and (args.workload or 0 <= args.seed <= WATCH_INT_MAX)):
         parser.error("Invalid cycle count, tick window, timeout or seed")
     scenario.parse_purpose(args)
     del args.release_source
-    if not args.replay and not args.dry_run:
-        scenario.require_duration(args.purpose, args.warmup_ticks + args.cycles * args.ticks)
+    if not args.replay and not args.dry_run and not hasattr(args, "landscape"):
+        # These are executed ticks, including the complete warmup. A fresh
+        # menu run has only cycle zero; a replay names a cursor instead.
+        executed_ticks = args.warmup_ticks
+        if not getattr(args, "fresh_menu", False):
+            executed_ticks += args.cycles * args.ticks
+        scenario.require_duration(args.purpose, executed_ticks)
+        if executed_ticks * 10 > args.timeout * args.speed * measure.TICKS_PER_SECOND:
+            parser.error("Requested live cycles exceed the player timeout even at the selected speed")
     if args.purpose == "local":
         del args.purpose
     if not args.sequence and (args.dry_run and not args.workload or args.compare and not args.verify_sequence):
@@ -2441,7 +2511,6 @@ def parse_case(argv=None):
         args.landscape_study = str(study.resolve(strict=True))
         args.study_sha256 = stops.sha(raw)
     if hasattr(args, "landscape"):
-        landscape_board(args.seed, args.compact)
         if (not args.lobby or args.replay or args.workload or args.view != "all" or
                 args.record or args.configuration != "defaults" or args.timing or args.gpu or
                 args.graphics != "native" or args.metal_walkers != "production" or
@@ -2450,27 +2519,18 @@ def parse_case(argv=None):
             parser.error("Use a single surveyed --lobby --no-record --configuration defaults 1920x1080 view")
         request = Path(args.landscape)
         private_file(request)
-        raw = stops.read(request)
-        from workspace import unique
-        lock = json.loads(raw, object_pairs_hook=unique)
-        camera_digest = stops.sha(raw)
+        _, camera_digest = landscape_camera(read_landscape_camera(request), args.seed, args.compact)
         moving = camera_digest in MOTION
         if hasattr(args,"landscape_study") and "cuts" in study_data:
             check_cut_origin(args.seed, args.compact, camera_digest)
         require(not (getattr(args,"material_triad",False) and moving), "Use a static camera for material comparisons")
-        require(surveyed_camera(ROOT, args.seed, camera_digest) and
-                set(lock) == ({"name", "seed", "pose", "lift", "arc"} if moving else {"name", "seed", "pose", "lift"}) and
-                (not moving or motion_source(lock, camera_digest, args.seed, args.compact)) and
-                lock["seed"] == args.seed and
-                lock["name"] in ("command", "overview") and stops.numbers(lock["pose"], 6) and
-                stops.numbers([lock["lift"]], 1) and 0 < lock["pose"][3] and 0 < lock["pose"][4] < 90 and
-                abs(lock["pose"][5]) <= 360 and type(lock["seed"]) is int and
-                (0 < lock["lift"] < lock["pose"][3] if lock["name"] == "command" else not lock["lift"]),
-                "Unexpected landscape camera or draw")
+        if moving or camera_digest in LANDSCAPE_STILLS:
+            args.landscape_plant_subject = True
         require(isolation._player_budget_valid(),
                 "Missing private landscape memory guard")
         args.landscape = str(request.resolve(strict=True))
         args.landscape_sha256 = camera_digest
+        args.landscape_cases_sha256 = LANDSCAPE_CASES_SHA256
     if args.replay is None:
         if any(v is not None for v in (args.stop, args.inputs, args.camera, args.pose)):
             parser.error("Stop and camera options require --replay")
@@ -2491,8 +2551,8 @@ def parse_case(argv=None):
     if not args.stop or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", args.stop[0]):
         parser.error("--replay requires --stop NAME TICK with a simple file name")
     args.stop, tick = args.stop
-    if (not re.fullmatch(r"[0-9]{1,10}", tick) or int(tick) > 2147483647 or
-            args.inputs is not None and not 0 <= args.inputs <= 2147483647):
+    if (not re.fullmatch(r"[0-9]{1,10}", tick) or int(tick) > WATCH_INT_MAX or
+            args.inputs is not None and not 0 <= args.inputs <= WATCH_INT_MAX):
         parser.error("Invalid tick or within-tick input count")
     args.replay, args.tick, args.record = str(source), int(tick), False
     args.inputs = -1 if args.inputs is None else args.inputs
@@ -2568,7 +2628,7 @@ def prepare_case(args, folder, recording, player_hash, issue_endings=None):
     if args.workload:
         bind_workload(args, folder, prepare=True)
     if hasattr(args, "landscape"):
-        payload = stops.read(Path(args.landscape))
+        payload = read_landscape_camera(Path(args.landscape))
         require(stops.sha(payload) == args.landscape_sha256, "Landscape camera changed at preparation")
         path = folder / "landscape-input.json"
         with path.open("xb") as stream:
@@ -2675,7 +2735,9 @@ def capture(args, folder, config, plan, available, leases=None):
     if args.replay or hasattr(args,"landscape"):
         plants = watch_experiment.routed_plants(text)
         if hasattr(args,"landscape"):
-            require(plants["viewerRows"] > 0 and plants["emptyPasses"] == 0 and plants["probeRows"] == 0,
+            subject = getattr(args, "landscape_plant_subject", False)
+            require(plants["passes"] >= 2 and plants["probeRows"] == 0 and
+                    (not subject or plants["viewerRows"] > 0 and plants["emptyPasses"] == 0),
                     "Missing viewer plant coverage or unexpected public cube in landscape study")
     if settings is not None:
         watch_experiment.confirm(folder, settings, timing=timed_replay)
@@ -2828,14 +2890,21 @@ def retry_control(data, output, manifest):
     return prior
 
 
-def reference(root, keys):
-    """Only successful captures are controls. Recheck their actual pixels in the analysis slot."""
+def reference(root, keys, expected_receipt=None):
+    """Check capture bindings. The analysis slot checks the raw evidence."""
     data = stops.batch_receipt(root)
-    require(data["complete"] is True and data["failures"] == 0 and data["expected"] == keys,
+    if expected_receipt is not None:
+        raw = stops.read(root / "receipt.json")
+        require(stops.sha(raw) == expected_receipt and stops.canonical(json.loads(raw)) == stops.canonical(data),
+                "Watch capture receipt differs from the independent pin")
+    require(type(data["version"]) is int and data["complete"] is True
+            and type(data["failures"]) is int and data["failures"] == 0 and data["expected"] == keys
+            and all(type(row["status"]) is int and row["status"] == 0 for row in data["results"]),
             "Incomplete or mismatched Watch control")
     for result in data["results"]:
-        folder = root / result["key"]
-        stops.retained(folder, data)
+        report, _ = stops.retained(root / result["key"], data)
+        if expected_receipt is not None:
+            require(report["version"] == 2, "Independent Watch verification requires a pinned sequence identity")
     return data
 
 
@@ -2869,6 +2938,9 @@ def prepare_sequence(row, opts, stamp, player, issue_endings):
     key, out = row["key"], opts.output / row["key"]
     replay = (opts.batch.parent / row["replay"]).resolve(strict=True)
     request = (opts.batch.parent / row["sequence"]).resolve(strict=True)
+    if opts.expect_receipt:
+        require(not replay.is_relative_to(opts.verify_batch) and not request.is_relative_to(opts.verify_batch),
+                f"{key} needs replay and expected sequence inputs independent of the capture")
     flags = ["--replay", str(replay), "--sequence", str(request), "--output", str(out),
              "--timeout", str(opts.timeout), "--resolution", *map(str, opts.resolution)]
     if row.get("gpu"):
@@ -2960,7 +3032,12 @@ def _batch(opts):
         return 0
     data = inventory(opts.batch)
     keys = data["expected"]
+    batch_sha = stops.sha(stops.canonical(data))
     controls = {}
+
+    def checked_reference(root):
+        return reference(root, keys, opts.expect_receipt if root == opts.verify_batch else None)
+
     for field in ("verify_batch", "compare"):
         path = getattr(opts, field)
         if path:
@@ -2968,7 +3045,13 @@ def _batch(opts):
             require(root not in controls and not opts.output.is_relative_to(root),
                     "Keep controls and output independent")
             setattr(opts, field, root)
-            controls[root] = reference(root, keys)
+            controls[root] = checked_reference(root)
+    current_harness = harness()
+    if opts.expect_receipt:
+        require(not opts.batch.is_relative_to(opts.verify_batch), "Use a batch plan independent of the capture")
+        verified = controls[opts.verify_batch]
+        require(verified.get("batch") == batch_sha, "Watch capture was bound to a different batch plan")
+        require(verified.get("harness") == current_harness, "Watch capture was bound to a different harness")
     # Offline replay uses the sealed capture's settings even when the shell names another experiment.
     manifest = controls[opts.verify_batch].get("experiment") if opts.verify_batch else experiment_input()
     parent = retry_control(data, opts.output, manifest) if "retry" in data else None
@@ -3012,9 +3095,9 @@ def _batch(opts):
     results = [dict(key=job.key, **job.inputs, status=None) for job in jobs]
     status = dict(version=1, expected=keys, results=results, complete=False, width=width, resolution=list(opts.resolution),
                   mode="dry-run" if opts.dry_run else "verify" if opts.verify_batch else "capture",
-                  player=player, batch=stops.sha(stops.canonical(data)),
-                  verify=digest(opts.verify_batch / "receipt.json") if opts.verify_batch else None,
-                  compare=digest(opts.compare / "receipt.json") if opts.compare else None, harness=harness())
+                  player=player, batch=batch_sha,
+                  verify=(opts.expect_receipt or digest(opts.verify_batch / "receipt.json")) if opts.verify_batch else None,
+                  compare=digest(opts.compare / "receipt.json") if opts.compare else None, harness=current_harness)
     if parent:
         status["retryOf"] = data["retry"]["receipt"]
     if manifest:
@@ -3027,7 +3110,8 @@ def _batch(opts):
         isolation.preflight(resource)
     for index, result in submissions.completed(run_sequence, jobs, width):
         require(0 <= index < len(jobs) and results[index]["status"] is None and result["key"] == keys[index]
-                and type(result["status"]) is int and all(result[k] == v for k,v in jobs[index].inputs.items()),
+                and type(result["status"]) is int and result["status"] in (0, 1)
+                and all(result[k] == v for k,v in jobs[index].inputs.items()),
                 "Unexpected or repeated Watch result")
         results[index] = result
         atomic(receipt, status)
@@ -3036,7 +3120,7 @@ def _batch(opts):
             and (not parent or parent == retry_control(data, opts.output, manifest))
             and (opts.verify_batch or manifest == experiment_input())
             and harness() == status["harness"] and (not stamp or player_stamp() == stamp)
-            and all(reference(root, keys) == prior for root, prior in controls.items()),
+            and all(checked_reference(root) == prior for root, prior in controls.items()),
             "Incomplete Watch batch or changed inputs")
     for index, (job, result) in enumerate(zip(jobs, results)):
         job.ready()
@@ -3126,9 +3210,11 @@ def _single(args):
         if getattr(args,"live_desk",False):
             required += (3 if getattr(args,"fresh_menu",False) else args.cycles+1)*args.width*args.height*4*2
         if hasattr(args, "landscape"):
+            require(args.landscape_cases_sha256 == stops.sha(stops.read(LANDSCAPE_CASES)),
+                    "Changed landscape case manifest")
             if contract is not None:
                 require(survey_owner(ROOT) == contract[0], "Survey changed during landscape admission")
-            require(stops.sha(stops.read(Path(args.landscape))) == args.landscape_sha256,
+            require(stops.sha(read_landscape_camera(Path(args.landscape))) == args.landscape_sha256,
                     "Landscape camera changed during admission")
             study = locked_study(args)
             materials = "groveAlternatives" in study
@@ -3158,9 +3244,10 @@ def _single(args):
     if hasattr(args, "landscape"):
         from stage_smoke import fresh_survey, survey_contract, survey_owner
         contract = survey_contract(ROOT)
-        intended = fresh_survey(ROOT, contract=contract)
-        require((intended["width"], intended["height"]) == landscape_board(905595137, False)[1:],
-                "Wrong production survey dimensions before landscape launch")
+        intended = fresh_survey(ROOT, compact=args.compact, contract=contract)
+        entry, camera_digest = landscape_camera(read_landscape_camera(Path(args.landscape)), args.seed, args.compact)
+        require(camera_digest == args.landscape_sha256, "Landscape camera changed before launch")
+        landscape_lens_extent(entry, intended)
     try:
         features = capture(args, folder, config, plan, available)
         if args.sequence:
@@ -3176,7 +3263,7 @@ def _single(args):
         elif hasattr(args, "landscape"):
             available()
             from workspace import unique
-            entry = json.loads(stops.read(Path(args.landscape)), object_pairs_hook=unique)
+            entry, _ = landscape_camera(read_landscape_camera(Path(args.landscape)), args.seed, args.compact)
             row = json.loads(stops.read(folder / "landscape.json"), object_pairs_hook=unique)
             size = args.width, args.height
             log = stops.read(folder/"unity.log").decode(errors="replace")
