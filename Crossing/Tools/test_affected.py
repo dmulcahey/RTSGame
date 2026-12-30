@@ -42,6 +42,11 @@ class Routing(unittest.TestCase):
                 ("Tools/KitTransfer/products.json", {"Tools/KitTransfer/test_source_rights.py",
                                                       "Tools/test_affected.py", "Tools/test_stage_build.py",
                                                       "Tools/Atlas/library/test_uses.py"}),
+                ("Tools/dependencies/stage-imports.json", {"Tools/test_workspace.py",
+                                                          "Tools/test_stage_build.py"}),
+                ("Tools/Atlas/inspection/stage.py", {"Tools/Atlas/inspection/test_harness.py",
+                                                     "Tools/Atlas/inspection/test_inspection.py",
+                                                     "Tools/Atlas/inspection/test_lod_views.py"}),
                 ("Tools/affected.py", {"Tools/test_checks.py", "Tools/test_affected.py"})):
             with self.subTest(path=path):
                 plan = affected.selection(["Crossing/" + path], {}, inventory)
@@ -58,6 +63,13 @@ class Routing(unittest.TestCase):
         both = affected.selection(["Tests/SCENARIOS.md", "Tools/scenario_examples.sh"], {}, inventory)
         self.assertNotEqual(both["area"], "full")
         self.assertLessEqual({"skill-shell", "scenario-examples"}, set(both["checks"]))
+        # Neither the Atlas owner nor the package owner covers the other's reader.
+        mixed = affected.selection(["Crossing/Tools/Atlas/inspection/stage.py",
+                                    "Crossing/Tools/dependencies/stage-imports.json"], {}, inventory)
+        self.assertFalse(mixed["unclassified"])
+        self.assertLessEqual({"Tools/test_workspace.py", "Tools/Atlas/inspection/test_harness.py"},
+                             set(mixed["checks"]))
+        self.assertEqual(len(mixed["checks"]), len(set(mixed["checks"])))
 
     def test_private_authority_is_outside_the_public_dispatch(self):
         with self.assertRaisesRegex(ValueError, "private"):

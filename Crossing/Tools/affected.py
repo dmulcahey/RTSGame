@@ -33,6 +33,8 @@ VISUAL = {
     ATLAS+"preflight.py": (BLENDER+"test_atlas_preflight.py",),
     "Tools/"+revisions.STAGE: (BLENDER+"test_atlas_compare.py",),
     ATLAS+"atlas_cli.py": (),
+    ATLAS+"inspection/stage.py": (ATLAS+"inspection/test_harness.py", ATLAS+"inspection/test_inspection.py",
+                                  ATLAS+"inspection/test_lod_views.py"),
     BLENDER+"heavy_stage.py": (BLENDER+"test_atlas_compare.py",),
     BLENDER+"test_atlas_compare.py": (BLENDER+"test_atlas_compare.py",),
     "Tools/"+revisions.OBSERVATIONS: (ATLAS+"inspection/test_observations.py",),
@@ -61,6 +63,8 @@ def owner(path):
         return "visual"
     if path == "Diagnostics/registry.json":
         return "registry"
+    if path == workspace.STAGE_IMPORTS.removeprefix("Crossing/"):
+        return "stage imports"
     if path == workspace.source_rights.PRODUCT_KEY.removeprefix("Crossing/"):
         return "products"
     if path in ("Assets/Core/FormationSlots.cs", "Assets/Core/RidgeFormation.cs",
@@ -148,6 +152,8 @@ def owner_checks(area, paths):
         required.update(("Tools/KitTransfer/test_source_rights.py", "Tools/test_affected.py",
                          "Tools/test_workspace.py", "Tools/test_stage_build.py", ATLAS+"library/test_uses.py"))
         needs.append("Verify the complete product set and release package separately against current approvals.")
+    elif area == "stage imports":
+        required.update(("Tools/test_workspace.py", "Tools/test_stage_build.py"))
     elif area == "guides":
         required.update(("skill-shell", "Tools/test_workflow.py"))
         needs.append("Review guidance and exercise affected examples. Spelling covers source.")
