@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.Serialization;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using Local = Crossing.RidgeLocalSettings;
 using UnityEngine;
 using Object = UnityEngine.Object;
@@ -148,10 +149,15 @@ namespace Crossing.Editor
                 var selected=RidgeMap.Generate(68231,false,RidgeConfig.Standard.CoverCount).Blueprint();
                 using (var host = desk.CreateSession(false))
                 {
-                    Wait(host, () => host.Link?.Status == "Waiting for opponent");
+                    var owner = WaitForReady(host);
+                    WaitForLobby(owner);
                     using var guest = desk.CreateSession(false, host.Invite);
-                    var east = Opening(guest, false);
-                    var west = Opening(host, false);
+                    var peer = guest.Link ?? throw new InvalidOperationException("Missing guest link.");
+                    var elapsed = WaitForOpenings(owner, peer);
+                    Debug.Log($"Ridge invitation opening: host {elapsed.First} ms, guest {elapsed.Second} ms, " +
+                        $"survey reconstruction {peer.OpeningSurveyMs} ms.");
+                    var east = ReadOpening(peer, false);
+                    var west = ReadOpening(owner, false);
                     Check(west.Seat != east.Seat, "Ridge seats coincide");
                     Check(west.Layout.Blueprint() == selected && east.Layout.Blueprint() == selected,
                         "Invitation replaced the selected terrain or disagreed across seats");
@@ -181,8 +187,14 @@ namespace Crossing.Editor
 
             static DuelView Opening(DuelSession session, bool solo)
             {
-                Wait(session, () => session.Link?.Latest != null);
-                var view = session.Link!.Consume()!;
+                var link = WaitForReady(session);
+                WaitForOpenings(link);
+                return ReadOpening(link, solo);
+            }
+
+            static DuelView ReadOpening(DuelLink link, bool solo)
+            {
+                var view = link.Consume()!;
                 Check(view.Map == Arena.Ridge && view.Layout.Coast.Cuts.Length>0 && view.Solo == solo, "Wrong Ridge session");
                 // The opening crew is on its own bank. Use level ground as in the aperture
                 // tests to exercise real 3D poses without changing the Editor's scene.
@@ -199,15 +211,56 @@ namespace Crossing.Editor
                 return view;
             }
 
-            static void Wait(DuelSession session, Func<bool> ready)
+            static DuelLink WaitForReady(DuelSession session)
             {
-                var clock = System.Diagnostics.Stopwatch.StartNew();
-                while (!ready())
+                // Poll owns the helper startup deadline and refusal reasons.
+                while (session.Link == null)
                 {
+                    if (session.HostExit != null) throw new InvalidOperationException("Ridge host retired before READY.");
                     session.Poll();
-                    if (session.Link?.Closed == true || clock.Elapsed.TotalSeconds > 15)
-                        throw new InvalidOperationException("Ridge session failed. " + session.Link?.Status);
+                    if (session.Link == null) System.Threading.Thread.Sleep(5);
+                }
+                return session.Link;
+            }
+
+            static void WaitForLobby(DuelLink owner)
+            {
+                var clock = Stopwatch.StartNew();
+                while (owner.Status != "Waiting for opponent")
+                {
+                    if (owner.Closed || clock.ElapsedMilliseconds >= DuelLink.FrameTimeoutMs)
+                        throw new InvalidOperationException($"Ridge lobby after {clock.ElapsedMilliseconds} ms: {owner.Status}.");
                     System.Threading.Thread.Sleep(5);
+                }
+            }
+
+            static (long First, long Second) WaitForOpenings(DuelLink first, DuelLink? second = null)
+            {
+                // DuelLink enforces the frame and local survey deadlines.
+                // Use one observation clock with a watchdog for a missing callback.
+                var clock = Stopwatch.StartNew();
+                long firstMs = -1, secondMs = -1;
+                while (firstMs < 0 || second != null && secondMs < 0)
+                {
+                    if (firstMs < 0) firstMs = Observe(first);
+                    if (second != null && secondMs < 0) secondMs = Observe(second);
+                    if (firstMs < 0 || second != null && secondMs < 0) System.Threading.Thread.Sleep(5);
+                }
+                return (firstMs, secondMs);
+
+                long Observe(DuelLink link)
+                {
+                    bool published = link.Latest != null;
+                    long elapsed = clock.ElapsedMilliseconds;
+                    if (link.Closed || elapsed >= DuelLink.FrameTimeoutMs + DuelSession.StartupTimeoutMs)
+                    {
+                        string host = $"first {first.Status}, closed {first.Closed}, report {firstMs} ms, " +
+                            $"survey {first.OpeningSurveyMs} ms";
+                        string guest = second == null ? "" : $"; guest {second.Status}, closed {second.Closed}, " +
+                            $"report {secondMs} ms, survey {second.OpeningSurveyMs} ms";
+                        throw new InvalidOperationException($"Ridge opening after {elapsed} ms: {host}{guest}.");
+                    }
+                    return published ? elapsed : -1;
                 }
             }
         }
