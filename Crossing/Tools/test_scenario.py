@@ -891,6 +891,51 @@ class Batches(unittest.TestCase):
                 self.assertEqual(scenario.submit(item).status, 0)
                 self.assertEqual(run.call_args.args[0], ["dotnet", dll, "--purpose", "official", *route])
 
+    def test_case_evidence_refuses_linked_histories_logs_and_ancestors(self):
+        case = self.root / "case"
+        managed = case / "records/simulator/completed/history.rcm"
+        drill = case / "records/drill/completed/history.drill"
+        log = case / "output.log"
+        for file in (managed, drill):
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"same valid case bytes")
+        recorded = ["RECORDED mixed case 2 verified, 0 staged"]
+        log.write_text("PASS mixed case\n" + recorded[0] + "\n")
+        evidence, _, _ = scenario.case_log(log)
+        # In a native suite, drill evidence contributes to the retention count
+        # even though it is omitted from the deterministic comparison digest.
+        row = dict(evidence, args=["suite", "N"], status=0, native=True,
+                   simulation=scenario.simulation(case, True, recorded))
+        scenario.verify_case_evidence(case, row)
+
+        foreign = self.root / "other-case"
+        foreign.mkdir()
+        for original in (case, managed.parent, managed.parent.parent, drill.parent, case / "records",
+                         managed, drill, log):
+            with self.subTest(path=original.relative_to(self.root)):
+                saved = foreign / original.name
+                original.rename(saved)
+                is_directory = saved.is_dir()
+                for hardlink in (False,) if is_directory else (False, True):
+                    if hardlink:
+                        os.link(saved, original)
+                    else:
+                        original.symlink_to(saved, target_is_directory=is_directory)
+                    try:
+                        with self.assertRaisesRegex(ValueError, "linked"):
+                            scenario.verify_case_evidence(case, row)
+                    finally:
+                        original.unlink()
+                saved.rename(original)
+                scenario.verify_case_evidence(case, row)
+
+        grouped = self.root / "grouped"
+        parts = grouped / "parts"
+        parts.mkdir(parents=True)
+        (parts / "member").symlink_to(case, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "linked"):
+            scenario.simulation(grouped, True, recorded)
+
     def test_opening_ownership_and_controls(self):
         # Checks and the batch launcher own this contract. Keep these cheap
         # controls beside the receipt verifier if either probe is renamed or

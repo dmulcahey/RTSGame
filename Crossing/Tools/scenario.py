@@ -590,15 +590,36 @@ def require_case_file(path, *, nonempty=True):
         raise ValueError(f"Empty, linked or substituted case evidence file: {path.name}")
 
 
+def require_case_log(path):
+    require_case_directory(path.parent)
+    require_case_file(path, nonempty=False)
+
+
+def case_histories(folder):
+    root = folder / "records"
+    require_case_directory(root, optional=True)
+    records, drills = [], []
+    for kind, pattern, files in (("simulator", "*.rcm", records), ("drill", "*.drill", drills)):
+        directory = root / kind / "completed"
+        require_case_directory(directory.parent, optional=True)
+        require_case_directory(directory, optional=True)
+        for path in directory.glob(pattern):
+            require_case_file(path)
+            files.append(path)
+    return records, drills
+
+
 def simulation(folder, native, recorded):
     # .rcm includes the verified authoritative marks. Ignore random filenames
     # and preserve multiplicity. Live hosts draw fresh boards and start slots.
-    parts = {p.name: p for p in (folder / "parts").glob("*")}
+    require_case_directory(folder)
+    parts_dir = folder / "parts"
+    require_case_directory(parts_dir, optional=True)
+    parts = {p.name: p for p in parts_dir.glob("*")}
     files, groups, retained = [], {}, 0
     for key, directory in (parts.items() if parts else [(None, folder)]):
-        root = directory / "records"
-        records = list(root.glob("simulator/completed/*.rcm"))
-        drills = list(root.glob("drill/completed/*.drill"))
+        require_case_directory(directory)
+        records, drills = case_histories(directory)
         retained += len(records) + len(drills)
         if not native:
             records.extend(drills)
@@ -606,8 +627,11 @@ def simulation(folder, native, recorded):
         files.extend(hashes)
         if key is not None:
             groups[key] = dict(count=len(hashes), sha256=fingerprint(hashes))
-    if parts and (folder / "records").exists():
-        raise ValueError("Unowned histories alongside check families")
+    if parts:
+        records = folder / "records"
+        require_case_directory(records, optional=True)
+        if records.exists():
+            raise ValueError("Unowned histories alongside check families")
     # A comparison of the last few files is not a comparison of the suite.
     # Count every occurrence, even when multiple runs wrote identical bytes.
     declared = 0
@@ -808,6 +832,7 @@ def passing_line(line):
 
 def case_log(path, *, copy_to=None, assertions=None):
     """Read assertion evidence and its byte identity together."""
+    require_case_log(path)
     checksum = hashlib.sha256()
     passed, recorded, errors, tail = 0, [], [], []
     with path.open("rb") as stream:
@@ -830,8 +855,6 @@ def case_log(path, *, copy_to=None, assertions=None):
 
 
 def check_case_log(path, result, *, copy_to=None, assertions=None):
-    if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
-        raise ValueError("Missing or substituted case output")
     evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions)
     if not result.get("status") and any(line.startswith(("FAILED", "FAIL ", "Unhandled", "Scenario failed."))
                                         for line in errors):
