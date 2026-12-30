@@ -352,7 +352,7 @@ class Pipeline(unittest.TestCase):
                 saved_report.write_text("existing")
             scratch_report = account / "owned-results.xml"
             with patch.object(editor_pipeline.pwd, "getpwuid", return_value=Mock(pw_dir=str(account))):
-                protection = editor_pipeline.test_write_protection(toolchain.PROJECT)
+                protection = editor_pipeline.editor_write_protection(toolchain.PROJECT)
             writer = """
                 report() { /bin/sh -c 'printf "%s" fresh > "$1"' report-writer "$1"; }
                 report "$1" || exit 3
@@ -472,6 +472,166 @@ class BatchEditor(unittest.TestCase):
         previous = self.xml.parent
         Editor(self.project).test(self.selected)
         self.assertNotEqual(previous, self.xml.parent)
+
+    pipeline_teardown = "[Pipeline] Pipeline stopped\nCleanup mono\nCodeReloadManager destroyed\n"
+
+    def pipeline_startup(self, editor):
+        return ("Batch mode:              YES\n"
+                f"-logFile\n{editor.log}\nSuccessfully changed project path to: {self.project}\n"
+                "Initialize engine version: 6000.7.1f1 (abc)\n"
+                "[Pipeline] Pipeline started (HTTP port 7800, protocol transport port 52742)\n")
+
+    def test_pipeline_uses_guarded_editor_and_scoped_cli_until_teardown(self):
+        editor = Editor(self.project)
+        self.child.poll.return_value = None
+        editor.descriptor.parent.mkdir(parents=True)
+        descriptor = dict(pid=123, projectPath=str(self.project), mode="batchmode", unityVersion=editor.version)
+        instance = dict(pid=123, projectPath=str(self.project), batchmode=True, editorVersion=editor.version,
+                        state="ready", role="main")
+        commands = ("script recompile", "editor status", "console status", "editor quit")
+        replies = iter((dict(success=True, data=dict(count=1, instances=[instance])),
+                        dict(commands=[dict(command=command) for command in commands]),
+                        dict(quitting=True, exitCode=0)))
+
+        def launch(command, *, cwd, stdin):
+            self.assertEqual((cwd, stdin), (self.project, subprocess.DEVNULL))
+            self.assertEqual(command[0], "/usr/bin/sandbox-exec")
+            self.assertIn(f"PLAYER_DATA_0={self.account}/Library/Application Support/Meridian", command)
+            self.assertEqual(command[command.index("-p") + 2:],
+                             ["/pinned/Unity", "-batchmode", "-nographics", "-noaudio", "-job-worker-count", "3",
+                              "-projectPath", self.project, "-logFile", editor.log])
+            self.assertEqual(editor.log.parent.parent, self.logs)
+            self.assertTrue(editor.log.parent.name.startswith("pipeline-editor-"))
+            editor.descriptor.write_text(json.dumps(descriptor))
+            editor.log.with_name("editor_old.log").write_text(self.pipeline_startup(editor) + self.pipeline_teardown)
+            editor.log.write_text("VBCSCompilerPreWarmer: requested VBCSCompiler shutdown\n")
+            return self.child
+
+        def invoke(command, **options):
+            self.assertEqual(command[0], "/pinned/unity-cli")
+            self.assertEqual(command[command.index("--project-path") + 1], self.project)
+            self.assertEqual(options["cwd"], self.project)
+            self.assertEqual(options["env"]["HOME"], str(self.project / "Builds/Tools/UnityCLI"))
+            if command[1:4] == ["command", "editor", "quit"]:
+                self.child.poll.return_value = 0
+            return Mock(returncode=0, stdout=json.dumps(next(replies)))
+
+        self.launch.side_effect = launch
+        with patch.object(subprocess, "run", side_effect=invoke) as cli, \
+                patch.object(editor_pipeline, "package_manager", side_effect=[[456], [457], [458]]) as helpers, \
+                patch.object(editor_pipeline, "wait_for_exit") as wait:
+            editor.start()
+            editor.stop()
+        self.assertEqual(cli.call_count, 3)
+        self.assertEqual(cli.call_args.args[0][1:4], ["command", "editor", "quit"])
+        self.assertEqual([call.args for call in helpers.call_args_list], [(123,), (123,), ()])
+        self.assertEqual([call.args for call in wait.call_args_list], [([456, 457],), ([458],)])
+        self.child.terminate.assert_not_called()
+
+    def test_pipeline_refuses_unsafe_storage_or_descriptor_before_cli(self):
+        editor = Editor(self.project)
+        with patch.object(self.account_lookup.return_value, "pw_dir", "relative-home"), \
+                self.assertRaisesRegex(ValueError, "absolute account home"):
+            editor.start()
+        editor.descriptor.parent.parent.mkdir()
+        editor.descriptor.parent.symlink_to(self.account, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Link in"):
+            editor.start()
+        self.launch.assert_not_called()
+        self.assertFalse((self.project / "Builds").exists())
+        editor.descriptor.parent.unlink()
+        self.launch.side_effect = FileNotFoundError("/usr/bin/sandbox-exec")
+        with self.assertRaises(FileNotFoundError):
+            editor.start()
+        self.launch.assert_called_once()
+        self.assertEqual(self.launch.call_args.args[0][0], "/usr/bin/sandbox-exec")
+
+        editor.process = self.child
+        self.child.poll.return_value = None
+        editor.descriptor.parent.mkdir()
+        other = self.account / "another-descriptor"
+        other.write_text("{}")
+        editor.descriptor.symlink_to(other)
+        with patch.object(subprocess, "run") as cli, self.assertRaisesRegex(ValueError, "Link in"):
+            editor.invoke("command", "editor", "quit")
+        cli.assert_not_called()
+        editor.descriptor.unlink()
+        editor.descriptor.write_text("[]")
+        with patch.object(subprocess, "run") as cli, self.assertRaisesRegex(ValueError, "Pipeline descriptor"):
+            editor.invoke("command", "editor", "quit")
+        cli.assert_not_called()
+
+    def test_pipeline_rejects_incomplete_or_foreign_shutdown(self):
+        for case, error in (("split", None), ("whole", None), ("startup", "Incomplete Editor shutdown"),
+                            ("reload", "Incomplete Editor shutdown"), ("restart", "Incomplete Editor shutdown"),
+                            ("missing", "Missing fresh Pipeline"),
+                            ("wrong project", "Wrong engine, project or Editor mode"),
+                            ("wrong run", "different invocation"), ("stale", "Stale or foreign Pipeline log"),
+                            ("foreign directory", "Replaced or foreign"),
+                            ("rotated leak", "outstanding resource"), ("current leak", "rejected object destruction"),
+                            ("failed child", "Editor failed")):
+            editor = Editor(self.project)
+            folder = self.logs / case
+            folder.mkdir(mode=0o700)
+            editor.log = folder / "editor.log"
+            editor.log_owner = folder.stat()
+            editor.started = editor_pipeline.time.time_ns()
+            editor.process = self.child
+            state = 6 if case == "failed child" else 0
+            self.child.poll.return_value = self.child.wait.return_value = state
+            startup, teardown = self.pipeline_startup(editor), self.pipeline_teardown
+            if case == "wrong project":
+                startup = startup.replace(f"changed project path to: {self.project}", "changed project path to: /other")
+            if case == "wrong run":
+                startup = startup.replace(str(editor.log), str(self.logs / "different run/editor.log"))
+            rotated = None
+            if case in {"split", "stale", "rotated leak"}:
+                rotated = folder / "editor_old.log"
+                rotated.write_text(startup + ("A Native Collection has not been disposed\n" if case == "rotated leak" else ""))
+                startup = ""
+            if case == "stale":
+                os.utime(rotated, (1, 1))
+            if case == "startup":
+                teardown = ""
+            if case == "reload":
+                teardown = "[Pipeline] Pipeline stopped\n"
+            if case == "restart":
+                restart = "[Pipeline] Pipeline started (HTTP port 7800, protocol transport port 52742)\n"
+                teardown = teardown.replace("Cleanup mono\n", restart + "Cleanup mono\n")
+            if case == "current leak":
+                teardown += "Mesh: Destroy may not be called from edit mode\n"
+            if case != "missing":
+                editor.log.write_text(startup + teardown)
+            if case == "foreign directory":
+                folder.rename(self.logs / "former")
+                folder.mkdir(mode=0o700)
+                editor.log.write_text(startup + teardown)
+            with self.subTest(case=case), patch.object(editor_pipeline, "package_manager", return_value=[]), \
+                    patch.object(editor_pipeline, "wait_for_exit") as wait:
+                if error:
+                    with self.assertRaisesRegex(ValueError, error):
+                        editor.stop()
+                else:
+                    editor.stop()
+                self.assertEqual(wait.call_count, 2)
+        self.child.terminate.assert_not_called()
+
+    def test_pipeline_early_failure_still_observes_helpers_before_releasing_lease(self):
+        self.child.poll.side_effect = [None, None, None]
+        self.child.wait.return_value = 1
+        editor = Editor(self.project)
+        editor.process = self.child
+        editor.descriptor.parent.mkdir(parents=True)
+        editor.descriptor.write_text(json.dumps(dict(pid=123, projectPath=str(self.project), mode="batchmode",
+                                                     unityVersion=editor.version)))
+        with patch.object(subprocess, "run", return_value=Mock(returncode=0, stdout=b"[]")), \
+                patch.object(editor_pipeline, "package_manager", side_effect=[[456], [457]]) as helpers, \
+                patch.object(editor_pipeline, "wait_for_exit") as wait, \
+                self.assertRaisesRegex(ValueError, "Malformed Pipeline reply"):
+            editor.stop()
+        self.assertEqual([call.args for call in helpers.call_args_list], [(123,), ()])
+        self.assertEqual([call.args for call in wait.call_args_list], [([456],), ([457],)])
+        self.child.terminate.assert_called_once()
 
     def test_bad_selectors_and_output_overrides_before_admission(self):
         with patch.object(subprocess, "run") as slot:

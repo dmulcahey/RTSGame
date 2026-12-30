@@ -24,13 +24,13 @@ def worker_args():
     return ["-job-worker-count", workers] if workers else []
 
 
-def test_player_identity(project):
+def editor_player_identity(project):
     settings = workspace.input_path(project, "ProjectSettings/ProjectSettings.asset")
     source = settings.read_text(encoding="utf-8")
     lines = source.split("\n")
     header = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:", "--- !u!129 &1", "PlayerSettings:"]
     require(lines[:4] == header and not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", source),
-            "Editor tests require canonical Unity PlayerSettings.")
+            "Editor launch requires canonical Unity PlayerSettings.")
     expected = dict(companyName="Meridian", productName="The Crossing")
     identity = {}
     # Unity writes one top-level PlayerSettings mapping with plain keys.
@@ -39,22 +39,22 @@ def test_player_identity(project):
         if not line or line.startswith(("   ", "  - ")):
             continue
         member = re.fullmatch(r"  ([A-Za-z0-9_]+(?: [A-Za-z0-9_]+)*):(?: (.*))?", line)
-        require(member, "Editor tests require canonical Unity PlayerSettings.")
+        require(member, "Editor launch requires canonical Unity PlayerSettings.")
         key, value = member.groups()
         if key in expected:
-            require(key not in identity, f"Duplicate Editor test player identity key: {key}")
+            require(key not in identity, f"Duplicate Editor player identity key: {key}")
             identity[key] = value
-    require(identity == expected, "Editor tests require the Meridian / The Crossing player identity.")
+    require(identity == expected, "Editor launch requires the Meridian / The Crossing player identity.")
     return identity["companyName"], identity["productName"]
 
 
-def test_write_protection(project):
-    require(sys.platform == "darwin", "Editor test write protection requires macOS.")
-    company, product = test_player_identity(project)
+def editor_write_protection(project):
+    require(sys.platform == "darwin", "Editor write protection requires macOS.")
+    company, product = editor_player_identity(project)
     home = Path(pwd.getpwuid(os.getuid()).pw_dir)
-    require(home.is_absolute(), "Editor test write protection requires an absolute account home.")
+    require(home.is_absolute(), "Editor write protection requires an absolute account home.")
     home = home.resolve(strict=True)
-    require(home.is_dir() and home != home.parent, "Invalid Editor test account home.")
+    require(home.is_dir() and home != home.parent, "Invalid Editor account home.")
     locations = (home / "Library/Application Support", home / "Library/Caches")
     roots = []
     # The Editor can read persistent data from any of these macOS locations.
@@ -62,7 +62,7 @@ def test_write_protection(project):
         data = location / company / product
         alternate = location / f"unity.{company}.{product}"
         require(data.resolve() == data and alternate.resolve() == alternate,
-                "Redirected macOS player data. Editor test launch refused.")
+                "Redirected macOS player data. Editor launch refused.")
         roots.extend((data.parent, alternate))
     profile = "(version 1)(allow default)"
     command = ["/usr/bin/sandbox-exec"]
@@ -73,10 +73,23 @@ def test_write_protection(project):
     return [*command, "-p", profile]
 
 
-def package_manager(editor_pid):
-    # UPM is a separate process. Its parent can exit before it releases the
-    # build slot. Observe this Editor's child, never other users' processes.
-    result = subprocess.run(["/usr/bin/pgrep", "-P", str(editor_pid), "-x", "UnityPackageManager"],
+def run_folder(project, prefix):
+    logs = project / "Logs"
+    scratch(logs)
+    require(logs.resolve(strict=True) == logs, "Redirected Editor log directory.")
+    folder = Path(tempfile.mkdtemp(prefix=prefix, dir=logs))
+    scratch(folder)
+    require(folder.parent == logs and folder.resolve(strict=True) == folder
+            and not (folder.stat().st_mode & 0o077) and not any(folder.iterdir()),
+            "Expected a fresh Editor run directory inside this copy.")
+    return folder
+
+
+def package_manager(editor_pid=None):
+    # A late UPM helper can outlive its parent. After Editor exit inspect only
+    # this authenticated scheduler group, which the child and its helpers inherit.
+    scope = ("-P", str(editor_pid)) if editor_pid is not None else ("-g", str(os.getpgrp()))
+    result = subprocess.run(["/usr/bin/pgrep", *scope, "-x", "UnityPackageManager"],
                             capture_output=True, text=True, timeout=5)
     require(result.returncode in (0, 1), "Unable to identify this Editor's package manager.")
     return [int(pid) for pid in result.stdout.split()]
@@ -94,7 +107,7 @@ def wait_for_exit(pids):
 
 
 def identity(payload, project, pid, version):
-    require(payload.get("pid") == pid and payload.get("mode") == "batchmode"
+    require(isinstance(payload, dict) and payload.get("pid") == pid and payload.get("mode") == "batchmode"
             and payload.get("projectPath") == str(project) and payload.get("unityVersion") == version,
             "Foreign, interactive or stale Pipeline descriptor. No command sent.")
 
@@ -195,7 +208,19 @@ def verify_writers(text, xml, perf):
                         for row in data["Results"]), "Invalid Editor performance result.")
 
 
+def verify_editor_log(text, project, version, revision):
+    lines = text.splitlines()
+    engine = f"Initialize engine version: {version} ({revision})"
+    directory = f"Successfully changed project path to: {project}"
+    require([line for line in lines if line.startswith("Initialize engine version:")] == [engine]
+            and [line for line in lines if line.startswith("Successfully changed project path to:")] == [directory]
+            and [line.split() for line in lines if line.startswith("Batch mode:")] == [["Batch", "mode:", "YES"]],
+            "Wrong engine, project or Editor mode.")
+    return lines
+
+
 class Editor:
+    descriptor_name = "Library/Pipeline/.unity-pipeline-port"
     def __init__(self, project):
         tools = resolve("pipeline", project)
         require(tools["project"] == str(project), "Wrong resolved Editor project.")
@@ -204,16 +229,20 @@ class Editor:
         self.revision = tools["versions"]["revision"]
         self.cli = tools["paths"]["unity"]
         self.engine = tools["paths"]["editor"]
-        self.descriptor = project / "Library/Pipeline/.unity-pipeline-port"
-        self.log = project / "Logs/pipeline.log"
+        self.descriptor = project / self.descriptor_name
         self.process = None
         self.helpers = []
         self.environment = dict(os.environ, **CLI_ENV)
 
+    def descriptor_path(self):
+        path = workspace.input_path(self.project, self.descriptor_name)
+        if path.exists():
+            require(path.stat().st_uid == os.getuid(), "Foreign Pipeline descriptor. No command sent.")
+        return path
+
     def check_target(self):
-        require(self.process.poll() is None and not self.descriptor.is_symlink(),
-                "Owned Editor exited or descriptor is a link.")
-        identity(json.loads(self.descriptor.read_bytes()), self.project, self.process.pid, self.version)
+        require(self.process.poll() is None, "Owned Editor exited. No command sent.")
+        identity(read(self.descriptor_path()), self.project, self.process.pid, self.version)
 
     def invoke(self, *command, timeout=30):
         require(command in (("status", "--until-ready"), ("command", "--detail", "compact"),
@@ -237,7 +266,9 @@ class Editor:
                 detail = (result.stderr or result.stdout).decode(errors="replace")
             print(detail[:2048], file=sys.stderr)
             raise SystemExit(result.returncode)
-        return json.loads(result.stdout)
+        reply = json.loads(result.stdout)
+        require(isinstance(reply, dict), "Malformed Pipeline reply.")
+        return reply
 
     def command(self):
         require(not (os.path.lexists(self.descriptor) or os.path.lexists(self.project / "Temp/UnityLockfile")),
@@ -246,15 +277,24 @@ class Editor:
                 "-projectPath", self.project, "-logFile", self.log]
 
     def start(self):
+        protection = editor_write_protection(self.project)
+        self.descriptor_path()
         # Keep CLI settings, project selection and notifications local to this copy.
         home = self.project / "Builds/Tools/UnityCLI"
+        require(home.resolve() == home, "Redirected Pipeline CLI home.")
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.environment["HOME"] = str(home)
-        self.process = subprocess.Popen(self.command(), cwd=self.project, stdin=subprocess.DEVNULL)
+        folder = run_folder(self.project, "pipeline-editor-")
+        self.log = folder / "editor.log"
+        self.log_owner = folder.stat()
+        command = [*protection, *self.command()]
+        print(f"Pipeline Editor log: {self.log}", file=sys.stderr, flush=True)
+        self.started = time.time_ns()
+        self.process = subprocess.Popen(command, cwd=self.project, stdin=subprocess.DEVNULL)
         # On cold import an absent descriptor is normal. Do not let CLI discovery
         # query any running instances until the child has published its identity.
         deadline = time.monotonic() + 300
-        while not self.descriptor.exists():
+        while not self.descriptor_path().exists():
             require(self.process.poll() is None and time.monotonic() < deadline,
                     f"Pipeline startup failed or timed out. Inspect {self.log}")
             time.sleep(.5)
@@ -283,15 +323,8 @@ class Editor:
 
     def test(self, value):
         selection = test_name(value)
-        protection = test_write_protection(self.project)
-        logs = self.project / "Logs"
-        scratch(logs)
-        require(logs.resolve(strict=True) == logs, "Redirected Editor log directory.")
-        folder = Path(tempfile.mkdtemp(prefix="pipeline-test-", dir=logs))
-        scratch(folder)
-        require(folder.parent == logs and folder.resolve(strict=True) == folder
-                and not (folder.stat().st_mode & 0o077) and not any(folder.iterdir()),
-                "Expected a fresh Editor test directory inside this copy.")
+        protection = editor_write_protection(self.project)
+        folder = run_folder(self.project, "pipeline-test-")
         self.log = folder / "editor.log"
         xml, perf = folder / "tests.xml", folder / "performance.json"
         # Both test packages register callbacks. Without -runTests AND
@@ -321,10 +354,7 @@ class Editor:
             summary = verify_nunit(xml, selection, self.project, child.pid)
             text = "\n".join(path.read_text(errors="replace") for path in (folder / "editor_old.log", self.log)
                              if path.exists())
-            lines = text.splitlines()
-            require(f"Initialize engine version: {self.version} ({self.revision})" in lines
-                    and f"Successfully changed project path to: {self.project}" in lines
-                    and re.search(r"^Batch mode:\s+YES$", text, re.M), "Wrong engine, project or Editor mode.")
+            verify_editor_log(text, self.project, self.version, self.revision)
             verify_writers(text, xml, perf)
             check_shutdown(text)
         except (OSError, ValueError) as error:
@@ -350,17 +380,52 @@ class Editor:
                 child.wait()
         wait_for_exit(self.helpers)
 
+    def verify_pipeline_exit(self):
+        folder = self.log.parent
+        owner = folder.stat()
+        require(folder.resolve(strict=True) == folder and os.path.samestat(owner, self.log_owner)
+                and owner.st_uid == os.getuid() and not (owner.st_mode & 0o077),
+                f"Replaced or foreign Pipeline log directory {folder}")
+        logs = []
+        for name in ("editor_old.log", self.log.name):
+            path = workspace.input_path(folder, name)
+            if path.exists():
+                info = path.stat()
+                require(info.st_uid == os.getuid() and info.st_mtime_ns >= self.started,
+                        f"Stale or foreign Pipeline log {path}")
+                logs.append(path.read_text(errors="replace"))
+        require(any(logs), f"Missing fresh Pipeline shutdown log. Inspect {self.log}")
+        text = "\n".join(logs)
+        lines = verify_editor_log(text, self.project, self.version, self.revision)
+        require([path for option, path in zip(lines, lines[1:]) if option == "-logFile"] == [str(self.log)],
+                "Editor log belongs to a different invocation.")
+        # Pipeline can stop for a domain reload. Native cleanup and destruction
+        # of the reload manager, plus the child exit, establish real shutdown.
+        milestones = (f"Initialize engine version: {self.version} ({self.revision})",
+                      "[Pipeline] Pipeline stopped", "Cleanup mono", "CodeReloadManager destroyed")
+        positions = {line: offset for offset, line in enumerate(lines) if line in milestones}
+        started = max((offset for offset, line in enumerate(lines) if line.startswith("[Pipeline] Pipeline started (")),
+                      default=-1)
+        engine, stopped, cleanup, destroyed = (positions.get(marker, -1) for marker in milestones)
+        require(0 <= engine < started < stopped < cleanup < destroyed,
+                f"Incomplete Editor shutdown. Inspect {self.log}")
+        check_shutdown(text)
+
     def stop(self):
         child = self.process
         if child is None:
             return
         try:
             if child.poll() is None:
+                self.helpers = sorted(set(self.helpers).union(package_manager(child.pid)))
                 reply = self.invoke("command", "editor", "quit")
-                require(reply.get("quitting") and reply.get("exitCode") == 0, "Editor refused clean shutdown.")
+                require(reply.get("quitting") is True and type(reply.get("exitCode")) is int and reply["exitCode"] == 0,
+                        "Editor refused clean shutdown.")
             require(child.wait(timeout=45) == 0, f"Editor failed. Inspect {self.log}")
         finally:
             self.reap()
+            wait_for_exit(package_manager())
+        self.verify_pipeline_exit()
 
 
 def main():
@@ -388,7 +453,13 @@ def main():
                 require(editor.process.wait(timeout=1800) == 0, "Editor exited with an error.")
             else:
                 editor.run()
-        finally:
+        except BaseException:
+            try:
+                editor.stop()
+            except (KeyError, OSError, ValueError, subprocess.SubprocessError, SystemExit) as error:
+                print(f"Pipeline shutdown also failed: {error}", file=sys.stderr)
+            raise
+        else:
             editor.stop()
 
 
@@ -396,6 +467,6 @@ if __name__ == "__main__":
     try:
         main()
     except subprocess.TimeoutExpired:
-        sys.exit("Owned Editor operation timed out. Inspect the run directory or Logs/pipeline.log before retrying.")
+        sys.exit("Owned Editor operation timed out. Inspect the printed Editor log before retrying.")
     except (KeyError, OSError, ValueError, subprocess.SubprocessError) as error:
         sys.exit(f"Pipeline failed: {error}")
