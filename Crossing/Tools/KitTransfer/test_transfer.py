@@ -397,6 +397,25 @@ class Guard(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'LOD inventory mismatch'):
             self.invoke('inspect')
 
+    def test_cutwater_binds_marine_clearances(self):
+        self.mock_engines()
+        path = 'Crossing/Assets/Core/RidgeCoast.cs'
+        coast = self.source/path
+        coast.parent.mkdir(parents=True,exist_ok=True)
+        coast.write_text('class RidgeCoast { public const int FerryDistance=10250; }')
+        reseal(self)
+        plan = self.invoke('inspect')
+        self.assertEqual(plan['inputs']['dependencies'][path],t.sha(coast))
+        exported = self.invoke('export','--expect',plan['request'])
+        coast.write_text('class RidgeCoast { public const int FerryDistance=10000; }')
+        reseal(self)
+        current = self.invoke('inspect')
+        self.assertNotEqual(current['geometry'],plan['geometry'])
+        with self.assertRaisesRegex(ValueError,'Wrong request digest'):
+            self.invoke('recover','--expect',plan['request'],'--receipt',exported['receipt'])
+        with self.assertRaisesRegex(ValueError,'Different geometry'):
+            self.invoke('recover','--expect',current['request'],'--receipt',exported['receipt'])
+
     def test_mixed_count_cutwater_recovery_and_profile_scope(self):
         self.resize('Cutwater',8)
         reseal(self)

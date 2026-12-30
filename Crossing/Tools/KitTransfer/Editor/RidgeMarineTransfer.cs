@@ -67,7 +67,7 @@ namespace Crossing.Editor
             // .meta), reads every socket back and inspects each native LOD link.
             // The false branch never calls Take, ImportAsset or SaveAssets.
             Kit.Process(write,families.ToArray());
-            var audit=new Audit();
+            var audit=new Audit(fromGeometry:write);
             foreach(string key in yards.Concat(fleet)) audit.Read(key);
             int meshes=keys.Sum(RidgeLod.Count);
             audit.Assemblies(keys.Count+meshes);
@@ -164,6 +164,9 @@ namespace Crossing.Editor
             private readonly Dictionary<string,Transform> roots=new();
             private readonly Dictionary<string,Shape[]> geometry=new();
             private readonly HashSet<string> ids=new(StringComparer.OrdinalIgnoreCase);
+            private readonly bool fromGeometry;
+            internal Audit(bool fromGeometry) => this.fromGeometry=fromGeometry;
+
             private float projected;
             private Shape ShapeOf(string key)
             {
@@ -215,14 +218,16 @@ namespace Crossing.Editor
                         AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(renderer.sharedMaterial))==
                         (glass?GlassGuid:WorksGuid),key+" material identity");
                     shapes[i]=new Shape(mesh);
-                    CheckStreams(mesh,key,i,glass);
+                    // The initial geometry writer emits a plain band. Verify reads
+                    // the fitted, double-sided BluewayGlass Blender master.
+                    CheckStreams(mesh,key,i,glass,shapes[i]);
                 }
                 geometry.Add(key,shapes);
                 string vertices=string.Join("/",shapes.Select(shape=>shape.Points.Length));
                 Debug.Log($"MARINE MASTER {key} sockets={mounts} verts={vertices} size={group.size:F2}");
             }
 
-            private static void CheckStreams(Mesh mesh,string key,int index,bool glass)
+            internal void CheckStreams(Mesh mesh,string key,int index,bool glass,Shape shape)
             {
                 var edges=new List<Vector4>();
                 mesh.GetUVs(0,edges);
@@ -247,8 +252,12 @@ namespace Crossing.Editor
                         Require(bands>0,mesh.name+" missing opaque plate edges");
                     return;
                 }
-                // Curved heel/visor/saloon strips intentionally have no
-                // per-facet gasket. Only actual planar dock lights carry it.
+                if(!fromGeometry && key=="BluewayGlass")
+                {
+                    CheckSaloon(shape,normals,colour,edges);
+                    return;
+                }
+                // Dock lights are gasketed. The visor and heel strips stay unmarked.
                 bool dock=key=="DockGlassCU";
                 Require(bands==(dock?edges.Count:0),mesh.name+" unintended pane seam");
                 if(dock)
@@ -261,6 +270,88 @@ namespace Crossing.Editor
                             throw new InvalidOperationException(mesh.name+" dock pane face "+i);
                     }
                 }
+            }
+
+            // Blueway's sloping inner and outer panes carry opposing distances in
+            // metres. The horizontal caps and vertical door returns have no seal.
+            private static void CheckSaloon(Shape shape,Vector3[] normals,Color32[] colour,List<Vector4> edges)
+            {
+                bool rim=false;
+                for(int i=0;i<edges.Count;i++)
+                {
+                    var d=edges[i];
+                    var tint=colour[i];
+                    Require(tint.b>tint.g && tint.g>tint.r,shape.Label+" lost cobalt tint at "+i);
+                    float up=normals[i].normalized.y;
+                    float vertical=Mathf.Sqrt(Mathf.Max(0,1-up*up));
+                    if(Mathf.Abs(up)<Vector3.kEpsilon || vertical<Vector3.kEpsilon)
+                    {
+                        Require(d.sqrMagnitude==0,shape.Label+" unintended rim seam at "+i);
+                        rim=true;
+                        continue;
+                    }
+                    // RidgeGlass.Fragment marks spans from 40 mm. Project the two
+                    // slant distances back to the measured sill and head.
+                    float y=shape.Points[i].y;
+                    Require(d.x+d.z>=.04f && d.y+d.w>=.04f &&
+                        Mathf.Abs(y-d.y*vertical-shape.Bounds.min.y)<=Tolerance &&
+                        Mathf.Abs(y+d.w*vertical-shape.Bounds.max.y)<=Tolerance,
+                        shape.Label+" missing or misplaced pane seal at "+i);
+                }
+                Require(rim,shape.Label+" incomplete saloon glazing");
+                CheckRails(shape,normals,edges);
+            }
+
+            // Each sloping triangle has one horizontal edge on the head or sill.
+            // Its winding reverses on the inside. Distances to the left and right
+            // joints must change by the measured chord, in opposite directions.
+            private static void CheckRails(Shape shape,Vector3[] normals,List<Vector4> edges)
+            {
+                var points=shape.Points;
+                var faces=shape.Faces;
+                var ends=new Dictionary<Vector3,Vector4>();
+                var seen=new HashSet<(bool outer,bool head,bool joint)>();
+                void Meet(int index,bool outer,bool head)
+                {
+                    var p=points[index];
+                    var d=edges[index];
+                    if(!ends.TryGetValue(p,out var prev)) { ends.Add(p,d); return; }
+                    ends.Remove(p);
+                    // Adjacent facets either continue a curved pane or meet at
+                    // opposite zeroes of a split joint. Don't weld their UVs.
+                    bool joint=(d.x<=Tolerance && prev.z<=Tolerance) ||
+                               (d.z<=Tolerance && prev.x<=Tolerance);
+                    bool continuous=d.x>Tolerance && d.z>Tolerance &&
+                        Mathf.Abs(prev.x-d.x)<=Tolerance && Mathf.Abs(prev.z-d.z)<=Tolerance;
+                    Require(joint || continuous,shape.Label+" broken pane joint at "+index);
+                    seen.Add((outer,head,joint));
+                }
+                for(int i=0;i<faces.Length;i+=3)
+                {
+                    int a=faces[i],b=faces[i+1],c=faces[i+2];
+                    var face=Vector3.Cross(points[b]-points[a],points[c]-points[a]).normalized;
+                    bool pane=Mathf.Abs(face.y)>Vector3.kEpsilon && face.x*face.x+face.z*face.z>1e-10f;
+                    bool Facing(int v)=>Vector3.Dot(face,normals[v])>0 && (!pane || face.y*normals[v].y>0);
+                    Require(Facing(a) && Facing(b) && Facing(c),shape.Label+" wrong pane face at "+i/3);
+                    if(!pane)continue; // Physical caps and door returns are unmarked.
+                    if(Mathf.Abs(points[a].y-points[b].y)>Tolerance)
+                    {
+                        if(Mathf.Abs(points[b].y-points[c].y)<=Tolerance)(a,b,c)=(b,c,a);
+                        else (a,b,c)=(c,a,b);
+                    }
+                    bool outer=face.y>0,head=points[a].y>points[c].y;
+                    float chord=Vector3.Distance(points[a],points[b])*(outer==head ? -1 : 1);
+                    Require(Mathf.Abs(points[a].y-points[b].y)<=Tolerance &&
+                            Mathf.Abs(edges[b].x-edges[a].x-chord)<=Tolerance &&
+                            Mathf.Abs(edges[a].z-edges[b].z-chord)<=Tolerance,
+                            shape.Label+" wrong pane rail distances at "+i/3);
+                    Meet(a,outer,head);
+                    Meet(b,outer,head);
+                }
+                // Both rails of both skins have a split and an interior facet.
+                // The remaining ends meet the open door, not another pane.
+                Require(seen.Count==8 && ends.Values.All(d=>Mathf.Min(d.x,d.z)<=Tolerance),
+                    shape.Label+" incomplete pane joints");
             }
 
             private Vector3 At(string key,string name)
@@ -293,6 +384,27 @@ namespace Crossing.Editor
                 }
             }
 
+            internal void ClearSlip(string key,Shape dock)
+            {
+                const float lane=2.4999f;
+                float start=.0001f;
+                bool fitted=!fromGeometry && key=="DockFS";
+                if(fitted)
+                {
+                    // DockBearing allows the transfer sill to cantilever. At
+                    // native scale keep the full slip clear even for the
+                    // turning disc at minimum stand-off, and the entire
+                    // gangway clear back to the bank for the ramp sweep.
+                    int bow=RidgeCoast.BerthDistance-RidgeCoast.HullLength/2;
+                    int turn=RidgeCoast.StandOff-RidgeCoast.HullRadius;
+                    start=Mathf.Min(bow,turn)*.001f-Tolerance;
+                }
+                dock.Clear(P(-5.4999f,-10,start),P(5.4999f,20,21.01f),"11 m wet slip");
+                if(fitted)dock.Clear(P(-lane,-10,.0001f),P(lane,20,21.01f),"5 m wet gangway");
+                // Overlap the wet check so a wall exactly on z=0 cannot slip through.
+                dock.Clear(P(-lane,.7621f,-9.001f),P(lane,3.45f,Tolerance),"5 m landing");
+            }
+
             private void Docks()
             {
                 foreach(string key in new[]{"DockCU","DockFS","DockGlassCU"})
@@ -301,8 +413,7 @@ namespace Crossing.Editor
                     var bounds=dock.Bounds;
                     Require(bounds.min.x>=-12.001f && bounds.max.x<=12.001f &&
                         bounds.min.z>=-9.001f && bounds.max.z<=21.001f,dock.Label+" outside permit");
-                    dock.Clear(P(-5.4999f,-10,.0001f),P(5.4999f,20,21.01f),"11 m wet slip");
-                    dock.Clear(P(-2.4999f,.7621f,-9.001f),P(2.4999f,3.45f,0),"5 m landing");
+                    ClearSlip(key,dock);
                     if(key=="DockGlassCU")continue;
                     Expect(key,"Transfer",P(0,.75f,0));
                     Expect(key,"LandAccess",P(0,.75f,-9));
@@ -573,6 +684,85 @@ namespace Crossing.Editor
                 }
             }
         }
+
+#if UNITY_INCLUDE_TESTS
+        internal static void CheckCopy(Mesh copy,string key,bool historical=false)
+        {
+            var audit=new Audit(fromGeometry:historical);
+            var shape=new Shape(copy);
+            if(key=="BluewayGlass") audit.CheckStreams(copy,key,0,true,shape);
+            else audit.ClearSlip(key,shape);
+        }
+#endif
     }
+
+#if UNITY_INCLUDE_TESTS
+    // Run in the staged Cutwater Editor copy. The native owner is read-only,
+    // mutations use detached meshes and no graphics or authored output.
+    internal sealed class RidgeMarineTransferTests
+    {
+        private static void Reject(Action check,string reason)
+        {
+            var error=NUnit.Framework.Assert.Throws<InvalidOperationException>(()=>check());
+            NUnit.Framework.StringAssert.Contains(reason,error!.Message);
+        }
+
+        [NUnit.Framework.Test]
+        public static void FittedStreamsAndSlip()
+        {
+            RidgeMarineTransfer.Verify();
+            const string glass="BluewayGlass";
+            var source=AssetDatabase.LoadAssetAtPath<Mesh>(Kit.Asset(glass,0));
+            var copy=UnityEngine.Object.Instantiate(source);
+            try
+            {
+                var native=new List<Vector4>();
+                source.GetUVs(0,native);
+                void Read()=>RidgeMarineTransfer.CheckCopy(copy,glass);
+                void Edit(Func<Vector4,Vector4> change,string reason)
+                {
+                    copy.SetUVs(0,native.Select(d=>d.sqrMagnitude==0?d:change(d)).ToList());
+                    Reject(Read,reason);
+                }
+                Read();
+                Edit(d=>new Vector4(.1f,d.y,.1f,d.w),"pane rail distances");
+                Edit(d=>new Vector4(d.z,d.y,d.x,d.w),"pane rail distances");
+                // Preserve every horizontal delta but remove the zero endpoints.
+                Edit(d=>new Vector4(d.x+.1f,d.y,d.z+.1f,d.w),"broken pane joint");
+                copy.SetUVs(0,native.Select(d=>d.sqrMagnitude==0?Vector4.one:d).ToList());
+                Reject(Read,"rim seam");
+                copy.SetUVs(0,native);
+                var n=source.normals;
+                int first=native.FindIndex(d=>d.sqrMagnitude>0);
+                n[first]=-n[first];
+                copy.normals=n;
+                Reject(Read,"wrong pane face");
+                copy.normals=source.normals;
+                Reject(()=>RidgeMarineTransfer.CheckCopy(copy,glass,true),"unintended pane seam");
+                copy.SetUVs(0,Enumerable.Repeat(Vector4.zero,native.Count).ToList());
+                RidgeMarineTransfer.CheckCopy(copy,glass,true);
+                Reject(Read,"pane seal");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(copy); }
+
+            var wall=new Mesh();
+            try
+            {
+                void Across(float half,float z,string reason)
+                {
+                    wall.vertices=new[]{new Vector3(-half,1,z),new Vector3(half,1,z),new Vector3(half,2,z)};
+                    wall.triangles=new[]{0,1,2};
+                    wall.RecalculateBounds();
+                    Reject(()=>RidgeMarineTransfer.CheckCopy(wall,"DockFS"),reason);
+                }
+                Across(6,10.5f,"11 m wet slip");
+                Across(3,.3f,"5 m wet gangway");
+                Across(3,-1,"5 m landing");
+                Across(1,0,"5 m landing");
+            }
+            finally { UnityEngine.Object.DestroyImmediate(wall); }
+        }
+    }
+#endif
 }
 #endif

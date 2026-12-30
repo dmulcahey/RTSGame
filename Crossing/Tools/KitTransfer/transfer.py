@@ -217,6 +217,8 @@ def dependencies(source, family, seal):
         selected.add('Crossing/Assets/Valley/ValleyMesh.cs')
         selected.update(valley+p for p in ('RidgeGlass.mat','RidgeWorks.mat','RidgeGlass.shader','ValleySurface.shader'))
     if family=='Cutwater':
+        # Marine.Verify consumes Coast's native berth, landing and ramp clearances.
+        selected.add('Crossing/Assets/Core/RidgeCoast.cs')
         # Marine.Verify follows both C# inventories beyond the direct edit.
         # Read those names from the two existing C# inventories.
         for name,num in [('Vessel',18),('Dock',3)]:
