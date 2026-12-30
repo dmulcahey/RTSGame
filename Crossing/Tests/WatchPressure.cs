@@ -7,8 +7,11 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
+        private const int RequiredDamagingWindows = 16;
+
         internal static void WatchPressure()
         {
+            WatchPressureBoundary();
             ProducerAllocationChecks();
             // One authority draw supplies both branches. A public survey can
             // produce different private deposits and occupied home districts.
@@ -236,6 +239,41 @@ namespace Crossing
             ObserveVolleys(WatchEnduranceRules(), installed: true);
         }
 
+        private static bool SustainedPressure(long[] seen, int[] deaths, int[] hitWindows, int threshold) =>
+            seen.Min() > threshold && deaths.Min() >= 1 && hitWindows.Min() >= RequiredDamagingWindows;
+
+        private static void WatchPressureBoundary()
+        {
+            // These earlier live runs saw the events below. Replay their
+            // aggregate counts independently of damage, terrain and arrival
+            // timing. The live fixture still has to cross the installed limit.
+            const int historicalThreshold = 73_726;
+            var deaths = new[] { 1, 1, 1 };
+            var windows = new[] { RequiredDamagingWindows, RequiredDamagingWindows, RequiredDamagingWindows };
+            var seen = new long[] { historicalThreshold + 1, historicalThreshold + 1, historicalThreshold + 1 };
+            Require(SustainedPressure(seen, deaths, windows, historicalThreshold),
+                "First complete Watch pressure control refused");
+            foreach (int incomplete in new[] { 64_760, 64_734, historicalThreshold })
+            {
+                seen[2] = incomplete;
+                Require(!SustainedPressure(seen, deaths, windows, historicalThreshold),
+                    $"Incomplete Watch pressure control ({incomplete}) accepted");
+            }
+            Array.Fill(seen, (long)BattleEvent.Limit);
+            Require(!SustainedPressure(seen, deaths, windows, BattleEvent.Limit),
+                "Watch pressure did not have to cross the installed limit");
+            Array.Fill(seen, (long)BattleEvent.Limit + 1);
+            Require(SustainedPressure(seen, deaths, windows, BattleEvent.Limit),
+                "First complete installed Watch pressure control refused");
+            deaths[1] = 0;
+            Require(!SustainedPressure(seen, deaths, windows, BattleEvent.Limit),
+                "Watch pressure accepted a stream without a lethal event in every view");
+            deaths[1] = 1;
+            windows[1]--;
+            Require(!SustainedPressure(seen, deaths, windows, BattleEvent.Limit),
+                "Watch pressure accepted insufficient damaging windows");
+        }
+
         private static RidgeConfig WatchEnduranceRules()
         {
             int damage = Math.Max(RidgeConfig.Setting(GridField("Patrol.damage")).Min,
@@ -267,7 +305,7 @@ namespace Crossing
             int threshold = installed ? BattleEvent.Limit : BattleEvent.ObserverWindow(rules, skipped.Participants);
             // Require damaging impacts across separate windows as well as
             // serial pressure. Empty ticks and flight segments alone fail.
-            const int minimum=16;
+            const int minimum = RequiredDamagingWindows;
             int volleys=skipped.Config.Hits(Hull.Patrol) / skipped.Config.Damage(Hull.Patrol) + 1;
             int maximum=checked(minimum + volleys * skipped.Config.Period(Hull.Patrol) / window);
             Scenario.Audience(frequent);
@@ -331,7 +369,7 @@ namespace Crossing
                         "Viewing the same tick reissued an event");
                 }
             }
-            Require(seen.Min() > threshold && deaths.Min() >= 1 && hitWindows.Min() >= minimum,
+            Require(SustainedPressure(seen, deaths, hitWindows, threshold),
                 $"No sustained pressure or lethal event, target >{threshold}, seen {seen.Min()}, lethal {deaths.Min()}, damaging windows {hitWindows.Min()}");
             Require(retired.All(value => value), "A Watch view did not retire any older combat events");
             Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
