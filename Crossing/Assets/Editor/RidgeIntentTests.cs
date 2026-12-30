@@ -20,21 +20,6 @@ namespace Crossing.Editor
         private static RidgeOrderResult Decision(RidgeOrderStage stage,int id=1,int tick=11,int seat=0) =>
             new RidgeOrderResult(tick,seat,id,stage);
         private static readonly Vector3 Moved=new Vector3(0,0,.2f);
-        private static readonly (int X,int Y)[] Compass=
-            { (1,0),(0,1),(-1,0),(0,-1),(1,1),(-1,1),(1,-1),(-1,-1) };
-
-        private static RidgeSelection.Target LocalMarchTarget(RidgeMap map,(int X,int Y) near,int spacing,
-            Func<int,int,bool> fits)
-        {
-            foreach(int distance in new[]{4,2,6,8,12})
-            foreach(var direction in Compass)
-            {
-                int x=near.X+direction.X*distance*spacing,y=near.Y+direction.Y*distance*spacing;
-                if(!map.Blocked(x,y) && fits(x,y))
-                    return new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,x,y);
-            }
-            throw new InvalidOperationException($"No local command ground on {map.Code} near {near}.");
-        }
 
         // A delayed HUD hit must not change recipients after a split, a
         // reacquired sighting, a viewer switch or a step back in the replay.
@@ -193,7 +178,7 @@ namespace Crossing.Editor
                 var scout=v.Units.Single(u=>u.Seat==seat && u.Kind==Hull.Scout);
                 var ids=new HashSet<int>{worker.Id,scout.Id};
                 var map=v.Layout;
-                var target=LocalMarchTarget(map,(worker.X,worker.Y),map.Scale.Gap(Hull.Worker,Hull.Scout),(x,y)=>
+                var target=RidgeEditorViews.LocalMarchTarget(map,(worker.X,worker.Y),map.Scale.Gap(Hull.Worker,Hull.Scout),(x,y)=>
                     RidgeConvoy.Fits(map,Hull.Worker,x,y) && RidgeConvoy.Fits(map,Hull.Scout,x,y) &&
                     RidgeConvoy.Plan(map,Hull.Worker,worker.X,worker.Y,x,y)!=null &&
                     RidgeConvoy.Plan(map,Hull.Scout,scout.X,scout.Y,x,y)!=null);
@@ -428,7 +413,7 @@ namespace Crossing.Editor
             var map=v.Layout;
             bool DiamondFits(int x,int y)
             {
-                foreach(var (dx,dy) in Compass.Take(4))
+                foreach(var (dx,dy) in RidgeEditorViews.Compass.Take(4))
                 {
                     int tx=x+dx*pitch,ty=y+dy*pitch;
                     if(map.Blocked(tx,ty) || !RidgeConvoy.Fits(map,Hull.Worker,tx,ty)) return false;
@@ -436,7 +421,7 @@ namespace Crossing.Editor
                 return RidgeConvoy.Fits(map,Hull.Worker,x,y) &&
                     workers.All(u=>RidgeConvoy.Plan(map,u.Kind,u.X,u.Y,x,y)!=null);
             }
-            var target=LocalMarchTarget(map,(workers[0].X,workers[0].Y),pitch,DiamondFits);
+            var target=RidgeEditorViews.LocalMarchTarget(map,(workers[0].X,workers[0].Y),pitch,DiamondFits);
             var order=RidgeOrders.Resolve(v,crew,target);
             Assert.Greater(order.Eligible,1,order.Hint);
             var prefs=new RidgeLocalSettings(Array.Empty<string>());
@@ -475,7 +460,7 @@ namespace Crossing.Editor
         {
             const int half=250;
             var map=RidgeMap.Reference;
-            var target=LocalMarchTarget(map,map.Pad(RidgeLayout.HomelandPad(0)),map.Scale.Gap(Hull.Worker,Hull.Worker),
+            var target=RidgeEditorViews.LocalMarchTarget(map,map.Pad(RidgeLayout.HomelandPad(0)),map.Scale.Gap(Hull.Worker,Hull.Worker),
                 (x,y)=>RidgeConvoy.Fits(map,Hull.Worker,x,y));
             var rows=new Contact[2*half+1];
             var crew=new HashSet<int>();

@@ -946,7 +946,7 @@ namespace Crossing
             {
                 SiteHeading=default;
                 Grouped=false;
-                const float gap=6;
+                const float gap=6,coin=15,coinGap=2;
                 var clear=ClearSideRule(area,area,hud.PixelScale);
                 float left=Mathf.Max(area.x+gap,clear.x),right=Mathf.Min(area.xMax-gap,clear.xMax);
                 float split=area.y+Mathf.Floor(area.height*.53f);
@@ -975,30 +975,56 @@ namespace Crossing
                     // Reserve the full counter before the first site is built.
                     // A wider count needs room below the emblem, but the name
                     // above the fee only has to clear the emblem itself.
-                    float sites=Mathf.Max(minimumSites,Minimum(used<maximum ? $"{maximum}/{maximum}" : quantity,13)+1);
+                    string full=used<maximum ? $"{maximum}/{maximum}" : quantity;
+                    float sites=Mathf.Max(minimumSites,Minimum(full,13)+1);
                     float column=left+(first ? heading+2 : 10);
                     float gutter=first ? 3 : 10;
                     float text=column+sites+gutter;
                     var top=Rect.MinMaxRect(left,area.y+2,right,split);
                     var lower=Rect.MinMaxRect(left,split,right,area.yMax-3);
                     var slots=new Rect(column,split,sites,lower.height);
-                    float name=Mathf.Max(column+minimumSites+gutter,slots.center.x+stamp*.5f+3);
-                    var role=Rect.MinMaxRect(name,top.y,right-latch-2,split);
                     var fee=Rect.MinMaxRect(text+21,split,right,lower.yMax);
+                    var currency=Center(new Vector2(text+9,lower.center.y),18);
                     var action=new Rect(left,top.y,heading,top.height);
                     var sitesKey=new Rect(left,split,heading,lower.height);
                     bool Fits(Rect rect,string word,int size,bool bold=false)=>
                         hud.LabelWidth(word,size,bold)*hud.PixelScale<=hud.Actual(rect).width;
-                    if(top.height>=stamp && Fits(role,label,16,true) && Fits(fee,price,16,true) &&
-                        Fits(slots,quantity,13) && (!first || Fits(action,verb,13) && Fits(sitesKey,"Sites",13)))
+                    float name=Mathf.Max(column+minimumSites+gutter,slots.center.x+stamp*.5f+3);
+                    var role=Rect.MinMaxRect(name,top.y,right-latch-2,split);
+                    var emblem=Center(new Vector2(slots.center.x,top.center.y),stamp);
+                    bool Readable()=>Fits(role,label,16,true) && Fits(fee,price,16,true) &&
+                        Fits(slots,full,13) && (full==quantity || Fits(slots,quantity,13)) &&
+                        (!first || Fits(action,verb,13) && Fits(sitesKey,"Sites",13));
+                    // The leading button has two headings. A wider count must
+                    // not push the emblem into the name above it. Fit the two
+                    // rows independently inside the same snapped focus rails.
+                    bool readable=Readable();
+                    if(first && !readable)
+                    {
+                        float scale=hud.PixelScale;
+                        float Width(string word,int size,bool bold=false)=>
+                            Mathf.Ceil(hud.LabelWidth(word,size,bold)*scale)/scale;
+                        float space=1/scale;
+                        action=new Rect(clear.x,top.y,Width(verb,13),top.height);
+                        sitesKey=new Rect(clear.x,split,Width("Sites",13),lower.height);
+                        slots=new Rect(sitesKey.xMax+space,split,Mathf.Max(minimumSites,Width(full,13)),lower.height);
+                        currency=new Rect(slots.xMax+space,lower.center.y-coin*.5f,coin,coin);
+                        fee=Rect.MinMaxRect(currency.xMax+space,split,clear.xMax,lower.yMax);
+                        float end=right-latch-2;
+                        float latest=end-Width(label,16,true)-stamp-coinGap;
+                        emblem.x=Mathf.Max(action.xMax+coinGap,Mathf.Min(slots.center.x-stamp*.5f,latest));
+                        role=Rect.MinMaxRect(emblem.xMax+coinGap,top.y,end,split);
+                        readable=Readable();
+                    }
+                    if(top.height>=stamp && readable)
                     {
                         Grouped=true;
                         Verb=first ? action : default;
                         SiteHeading=first ? sitesKey : default;
-                        Emblem=Center(new Vector2(slots.center.x,top.center.y),stamp);
+                        Emblem=emblem;
                         Title=role;
                         seal=Center(new Vector2(right-latch*.5f,top.center.y),latch);
-                        Currency=Center(new Vector2(text+9,lower.center.y),18);
+                        Currency=currency;
                         Terms=fee;
                         Amount=quantity;
                         Limit=slots;
@@ -1006,7 +1032,7 @@ namespace Crossing
                     }
                 }
                 string caption=maximum>0 ? "Sites "+quantity : "";
-                const float mark=30,coin=15,coinGap=2;
+                const float mark=30;
                 float lane=0;
                 if(!CompactAt(hud.PixelScale) && CompactStrip(hud,shortcuts))
                 {
@@ -1015,6 +1041,18 @@ namespace Crossing
                     float need=Minimum(price,12);
                     if(maximum>0) need+=gap+Minimum(caption,12)+(alloy ? coin+coinGap : 0);
                     if(need<=lineWidth) lane=span;
+                    else if(alloy && maximum>0)
+                    {
+                        // The full caption takes precedence over spare padding
+                        // beside the stamp. Keep both labels and the mark.
+                        float tight=Mathf.Max(mark,Minimum(verb,13));
+                        if(need<=Mathf.Floor(clear.width-tight-4))
+                        {
+                            left=clear.x;
+                            right=clear.xMax;
+                            lane=tight;
+                        }
+                    }
                 }
                 // Reserve the entire lower line for cost and capacity when
                 // the action fits on one line. Keep the stacked variant for

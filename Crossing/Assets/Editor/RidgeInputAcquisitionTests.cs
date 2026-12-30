@@ -97,8 +97,30 @@ namespace Crossing.Editor
             foreach (var actor in v.Units)
                 if (actor.Seat==v.Seat && actor.Kind==Hull.Worker) workers.Add(actor.Id);
             Require(workers.Count>=3,"receipt crew");
+            workers.Sort(); // Exact moves submit in ID order, regardless of report order.
             int first=workers[0],second=workers[1],other=workers[2];
-            var target=new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,RidgeLayout.OriginX,v.Layout.MainY);
+            // No tick passes before the guard uses the same point. Keep one
+            // unoccupied destination reachable on this seat's actual ground.
+            var map=v.Layout;
+            var lead=v.ReportedContact(first)!;
+            var guard=v.Units.Find(u=>u.Seat==v.Seat && u.Kind==Hull.Patrol)!;
+            var movers=new[]{lead,v.ReportedContact(second)!,v.ReportedContact(other)!,guard};
+            bool Reachable(int x,int y)
+            {
+                foreach(var u in v.Units)
+                {
+                    if(!RidgeStats.Mobile(u.Kind)) continue;
+                    long gap=Math.Max(map.Scale.Gap(u.Kind,Hull.Worker),map.Scale.Gap(u.Kind,guard.Kind));
+                    long dx=(long)x-u.X,dy=(long)y-u.Y;
+                    if(dx*dx+dy*dy<gap*gap) return false;
+                }
+                foreach(var u in movers)
+                    if(!RidgeConvoy.Fits(map,u.Kind,x,y) ||
+                        RidgeConvoy.Plan(map,u.Kind,u.X,u.Y,x,y)==null) return false;
+                return true;
+            }
+            var target=RidgeEditorViews.LocalMarchTarget(map,(lead.X,lead.Y),
+                map.Scale.Gap(lead.Kind,lead.Kind),Reachable);
             var selected=new HashSet<int>();
             var sent=new List<Directive>();
             var journal=new DuelDesk.OrderJournal();
@@ -137,6 +159,8 @@ namespace Crossing.Editor
                 Require(ok==(expected!=RidgeOrderStage.Refused) && result.Stage==expected &&
                     result.Unit==unit && result.Seat==v.Seat,"wrong authority decision");
                 var receipt=Envelope(seq,result);
+                if(seq==1) Require(!journal.ReceiveOrder(game.View(1),receipt,now,ref message,out _) &&
+                    journal.Count==0 && journal.Decided==0,"foreign seat consumed the decision");
                 Require(journal.ReceiveOrder(v,receipt,now,ref message,out long at) && at==seq &&
                     !journal.ReceiveOrder(v,receipt,now,ref message,out _) && journal.Count==seq,
                     "receipt admission or duplicate history");
@@ -149,7 +173,16 @@ namespace Crossing.Editor
                 return DuelDesk.OrderRows(summary!,remedy,preview,null,"Select a worker",remedy.Length!=0);
             }
             var move=new Directive(Maneuver.March,first,target.X,target.Y,flags:OrderFlags.Append|OrderFlags.Exact);
-            Require(game.Apply(0,new Directive(Maneuver.March,first,target.X,target.Y)),"opening move");
+            Require(game.Apply(v.Seat,new Directive(Maneuver.March,first,target.X,target.Y),out var opening) &&
+                opening.Stage==RidgeOrderStage.Accepted,"opening move");
+            var hq=v.Units.Find(u=>u.Seat==v.Seat && u.Kind==Hull.Base)!;
+            var occupied=new RidgeSelection.Target(RidgeSelection.Subject.Ground,-1,hq.X,hq.Y);
+            Require(!RidgeOrders.Resolve(v,new[]{first},occupied).Allowed &&
+                !game.Apply(v.Seat,new Directive(Maneuver.March,first,hq.X,hq.Y),out var denied) &&
+                denied.Stage==RidgeOrderStage.Refused,"occupied headquarters admitted a move");
+            var active=game.View(v.Seat).ReportedContact(first)!;
+            Require(active.State==Work.Move && active.TargetX==target.X && active.TargetY==target.Y &&
+                active.Orders.Length==0,"refused replacement changed the active move");
             for (int i=0;i<DirectiveCodec.QueueLimit;i++) Require(game.Apply(0,move),"fill route");
             Send(1,first);
             Decide(1,first,RidgeOrderStage.Refused,1);
@@ -805,11 +838,33 @@ namespace Crossing.Editor
                             true,label:role,buildColumn:slot);
                         var stock=new DuelDesk.OrderFace(hud,cell,"Build","500",RidgeConfig.InitialSites,
                             RidgeConfig.InitialSites,true,label:role,buildColumn:slot);
-                        Require(entry.Grouped && depot.Grouped && empty.Grouped && stock.Grouped,
-                            $"normal works ledger missing in slot {slot}/{count}");
+                        if(count==3 && slot==count-1)
+                        {
+                            float Need(string text,int size,bool bold=false)=>
+                                Mathf.Ceil(hud.LabelWidth(text,size,bold)*hud.PixelScale);
+                            string full=$"{RidgeCapacity.Sites}/{RidgeCapacity.Sites}";
+                            Debug.Log($"Works ledger fit, layout only {width}x{height} Balanced, native pixels " +
+                                $"cell={hud.Actual(probe)} rail={pad} grouped={depot.Grouped} " +
+                                $"Build={Need("Build",13)} Depot={Need("Depot",16,true)} Sites={Need("Sites",13)} " +
+                                $"full={Need(full,13)} " +
+                                $"260={Need("260",16,true)} 500={Need("500",16,true)}");
+                        }
+                        Require(depot.Grouped,"shared Build and Sites headings lost at maximum depot capacity");
+                        Require(stock.Grouped && stock.Amount==$"{RidgeConfig.InitialSites}/{RidgeConfig.InitialSites}",
+                            $"ordinary works ledger missing in slot {slot}/{count}");
+                        Require(entry.Grouped && empty.Grouped && empty.Amount==$"0/{RidgeCapacity.Sites}",
+                            $"capacity works ledger in slot {slot}/{count} full={entry.Grouped} empty={empty.Grouped}");
                         Require(empty.Limit==entry.Limit && empty.Title==entry.Title && empty.Terms==entry.Terms &&
                             empty.Emblem==entry.Emblem && empty.Currency==entry.Currency,
                             $"works ledger moved as sites filled in slot {slot}/{count}");
+                        if(count==4 && slot==0)
+                        {
+                            float Need(string text,int size,bool bold)=>hud.LabelWidth(text,size,bold)*hud.PixelScale;
+                            Debug.Log($"Works ledger layout only {width}x{height} Balanced, native pixels " +
+                                $"cell={area} stock={stock.Amount} empty={empty.Amount} full={entry.Amount} " +
+                                $"sites={hud.Actual(entry.Limit)} need={Need(entry.Amount,13,false)} " +
+                                $"alloy={hud.Actual(entry.Currency)} price={hud.Actual(entry.Terms)} need={Need("500",16,true)}");
+                        }
                     }
                     if(entry.Grouped)
                     {
@@ -862,14 +917,24 @@ namespace Crossing.Editor
                         room.Limit.width>=hud.LabelWidth("Sites 0/64",15,false) &&
                         overflow.Currency.x>overflow.Emblem.xMax && overflow.Verb.y>=overflow.Emblem.yMax,
                         "compact caption squeezed the cost or displaced a long name");
-                    Require(!new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,true,"Depot",0).Grouped &&
-                        !new DuelDesk.OrderFace(hud,probe,"Build","120 A + 8 R",0,64,label:"Depot",buildColumn:0).Grouped &&
-                        !new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,label:"Long structure name",buildColumn:0).Grouped,
-                        "works grouping sacrificed shortcuts, a rare quote or the name");
+                    Require(!new DuelDesk.OrderFace(hud,probe,"Build","260",0,RidgeConfig.InitialSites,true,true,"Depot",0).Grouped,
+                        "works grouping displaced a shortcut");
+                    Require(!new DuelDesk.OrderFace(hud,probe,"Build","120 A + 8 R",0,RidgeConfig.InitialSites,label:"Depot",buildColumn:0).Grouped,
+                        "works grouping hid a rare quote");
+                    Require(!new DuelDesk.OrderFace(hud,probe,"Build","260",0,RidgeConfig.InitialSites,true,label:"Long structure name",buildColumn:0).Grouped,
+                        "works grouping clipped a long name");
+                    var shortCell=probe;
+                    shortCell.width*=.75f;
+                    Require(!new DuelDesk.OrderFace(hud,shortCell,"Build","500",RidgeCapacity.Sites,RidgeCapacity.Sites,
+                        true,label:"Depot",buildColumn:0).Grouped,"works grouping overran a narrow cell");
                     var withKeys=new DuelDesk.OrderFace(hud,probe,"Build","260",0,64,true,true);
                     var crowdedOffer=new DuelDesk.OrderFace(hud,probe,"Build","260 alloy",64,64);
-                    Require(denied.Verb.width>0 && withKeys.Verb==default && crowdedOffer.Verb==default &&
-                        crowdedOffer.Terms.width>=hud.LabelWidth("260 alloy",12,false) &&
+                    Require(denied.Verb.width>0 && denied.Amount==$"Sites 0/{RidgeCapacity.Sites}" &&
+                        hud.Actual(denied.Terms).width>=hud.LabelWidth("260",12,false)*hud.PixelScale &&
+                        hud.Actual(denied.Limit).width>=hud.LabelWidth(denied.Amount,12,false)*hud.PixelScale,
+                        $"maximum site caption displaced the verb or price '{denied.Amount}'");
+                    Require(withKeys.Verb==default,"shortcut displaced by a command stamp");
+                    Require(crowdedOffer.Verb==default && crowdedOffer.Terms.width>=hud.LabelWidth("260 alloy",12,false) &&
                         crowdedOffer.Amount=="Sites 64/64","narrow quote displaced the price or the site count");
                 }
                 // At the Balanced 1:1 scale a half-pixel edge can lose one
