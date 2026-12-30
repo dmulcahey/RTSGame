@@ -1,12 +1,12 @@
 """Run without user applications or network dependencies. Supply --browser for a real copied guide."""
 import fcntl
 import gzip
+import hashlib
 import io
 import json
 import os
 from pathlib import Path
 import plistlib
-import re
 import shutil
 import struct
 import sys
@@ -17,6 +17,116 @@ from unittest.mock import patch
 import check_guide
 import check_inputs
 import release as rel
+
+
+def fixture_rule_export(folder):
+    """Independent compiled-export stand-in for focused Python controls."""
+    header = "index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit\n"
+    catalogue = header + (
+        "0\tCrossings\touterLimit\tOuter bridge limit\t4\t1\t9\t1\tTrue\t\n"
+        "1\tScale\tcapacity\tMobile crews\t128\t1\t512\t1\tFalse\t\n"
+        "2\tScale\tsiteLimit\tGround sites\t64\t1\t128\t1\tFalse\t\n")
+    rules = ("version=37\n# Outer bridge limit [1..9] step 1 live\nouterLimit=4\n"
+             "# Mobile crews [1..512] step 1 setup only\ncapacity=128\n"
+             "# Ground sites [1..128] step 1 setup only\nsiteLimit=64\n")
+    (folder / "catalogue.tsv").write_text(catalogue)
+    (folder / "rules.txt").write_text(rules)
+    receipt = dict(schema=1, version=37, protocol="DL77", count=3,
+                   catalogue=hashlib.sha256(catalogue.encode()).hexdigest(),
+                   rules=hashlib.sha256(rules.encode()).hexdigest())
+    (folder / "reference.json").write_text(json.dumps(receipt))
+
+
+class LocalAppComparison(unittest.TestCase):
+    """Exercise the read-only CLI with independently specified package and receipt data."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.app = root / rel.APP
+        self.log = root / "sign.log"
+        self.helper = self.app / "Contents" / rel.HOST
+        self.helper.parent.mkdir(parents=True)
+        content = b"signed helper fixture"
+        self.helper.write_bytes(content)
+        self.helper.chmod(0o700)
+        self.cdhash = "b" * 40
+        self.review = "c" * 64
+        digest = hashlib.sha256(content).hexdigest()
+        rows = {"Contents": ["directory"], "Contents/Helpers": ["directory"],
+                "Contents/Helpers/CrossingServer": ["file", len(content), digest, 0o700]}
+        self.expected: dict[str, str | int] = {
+            "version": 2, "cdhash": self.cdhash, "helper": digest, "entries": 3,
+            "productReview": self.review,
+            "payloadSHA256": hashlib.sha256(json.dumps(rows, sort_keys=True).encode()).hexdigest(),
+        }
+        self.valid_log = ('Stage signing output\n{"stage":"sign"}\n  ' + json.dumps(self.expected) +
+                          "\nCrossing built\n")
+        self.log.write_text(self.valid_log)
+        self.resolve = self.enterContext(patch.object(rel.toolchain, "resolve", return_value={"paths": {}}))
+        self.enterContext(patch.object(rel.source_rights, "inventory_id", return_value=self.review))
+        # Retain real package inventory and mode checks. Stand in only for signed-package inspection.
+        self.inspect = self.enterContext(patch.object(rel, "inspect",
+            side_effect=lambda app, _: (rel.inventory(app), self.cdhash)))
+
+    def compare(self):
+        args = ["release.py", "compare-local-app", str(self.app), str(self.log)]
+        with patch("sys.argv", args), patch("sys.stdout", io.StringIO()) as output:
+            rel.main()
+            return json.loads(output.getvalue())
+
+    def test_read_only_comparison(self):
+        before = rel.inventory(self.app)
+        self.assertEqual(self.compare(), self.expected)
+        self.inspect.assert_called_once_with(self.app, {})
+        self.assertEqual(rel.inventory(self.app), before)
+        self.assertEqual(self.log.read_text(), self.valid_log)
+
+    def test_reject_missing_or_ambiguous_receipt_before_inspection(self):
+        self.log.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.compare()
+        for bad, reason in (("No receipt\n", "one signed comparison"),
+                            (self.valid_log * 2, "one signed comparison"),
+                            ('{"payloadSHA256":"x","payloadSHA256":"y"}', "Duplicate payloadSHA256")):
+            with self.subTest(reason=reason):
+                self.log.write_text(bad)
+                with self.assertRaisesRegex(ValueError, reason):
+                    self.compare()
+        original = self.log.rename(self.log.with_suffix(".txt"))
+        self.log.symlink_to(original)
+        with self.assertRaisesRegex(ValueError, "Link in"):
+            self.compare()
+        self.resolve.assert_not_called()
+        self.inspect.assert_not_called()
+
+    def test_reject_current_package_mismatch(self):
+        self.helper.chmod(0o600)
+        with self.assertRaisesRegex(ValueError, "Local app mismatch.*payloadSHA256"):
+            self.compare()
+        self.helper.chmod(0o700)
+        self.cdhash = "d" * 40
+        with self.assertRaisesRegex(ValueError, "Local app mismatch.*cdhash"):
+            self.compare()
+        self.helper.unlink()
+        self.helper.symlink_to(self.log)
+        with self.assertRaisesRegex(ValueError, "Unexpected link"):
+            self.compare()
+
+    def test_reject_malformed_receipt_before_inspection(self):
+        invalid = [{key: value for key, value in self.expected.items() if key != missing}
+                   for missing in self.expected if missing != "payloadSHA256"]
+        changed = (dict(version=2.0), dict(version=3), dict(entries=3.0), dict(entries=True),
+                   dict(entries=0), dict(cdhash=17), dict(cdhash="b" * 39),
+                   dict(helper="a" * 63), dict(productReview="C" * 64), dict(payloadSHA256=[]),
+                   dict(extra=None))
+        invalid.extend(self.expected | change for change in changed)
+        for record in invalid:
+            with self.subTest(record=record):
+                self.log.write_text(json.dumps(record))
+                with self.assertRaisesRegex(ValueError, "Invalid signed Stage receipt"):
+                    self.compare()
+        self.resolve.assert_not_called()
+        self.inspect.assert_not_called()
 
 
 class HelperPurpose(unittest.TestCase):
@@ -43,11 +153,16 @@ class HelperPurpose(unittest.TestCase):
     def fixture(self):
         import scenario
         import workspace
-        from contextlib import nullcontext
+        from contextlib import ExitStack, nullcontext
+        from KitTransfer.test_source_rights import Example
 
         parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.enterContext(patch.object(tempfile, "tempdir", str(parent)))
         self.enterContext(patch("sys.stderr", io.StringIO()))
+        grants = parent / "Quixel"
+        grants.mkdir(mode=0o700)
+        self.enterContext(patch.object(workspace.source_rights, "PRIVATE", grants))
+        Example(grants).bind(self.enterContext(ExitStack()), workspace.source_rights)
         self.root = parent / "sealed"
         self.root.mkdir(mode=0o700)
         project = self.root / "Crossing"
@@ -78,7 +193,7 @@ class HelperPurpose(unittest.TestCase):
         self.enterContext(patch.object(rel.toolchain, "run"))
         self.enterContext(patch.object(rel.player_native, "Bindings"))
         self.enterContext(patch.object(rel, "inspect",
-            return_value=({"Contents/" + rel.HOST: ["file", 0, self.host]}, "signature")))
+            return_value=({"Contents/" + rel.HOST: ["file", 0, self.host]}, "b" * 40)))
         self.command = self.enterContext(patch.object(scenario.runner, "command"))
         return scenario
 
@@ -107,6 +222,12 @@ class HelperPurpose(unittest.TestCase):
             self.assertEqual(Path(env["HOME"]), cwd)
             self.assertEqual(rel.sha(cwd / "Builds/Host/CrossingServer"), self.host)
             self.assertEqual(rel.sha(argv[1]), self.checks)
+            self.assertEqual("CROSSING_RULE_REFERENCE" in env, argv[-1] == "RIDGE_FOCUS")
+            if argv[-1] == "RIDGE_FOCUS":
+                target = rel.private(Path(env["CROSSING_RULE_REFERENCE"]))
+                self.assertFalse(any(target.iterdir()))
+                self.assertFalse(target.is_relative_to(self.root))
+                fixture_rule_export(target)
             launched[argv[-1]] = (cwd, env["HOME"], env["CROSSING_RECORD_DIR"])
             stdout.write(b"PASS control\n")
             return rel.subprocess.CompletedProcess(argv, 0)
@@ -115,7 +236,17 @@ class HelperPurpose(unittest.TestCase):
         self.assertEqual(set(result["passed"]), {"ROLE_HOST", "RECORDED_PAIR", "SAVE_HOST", "RIDGE_FOCUS"})
         self.assertEqual(set(result["passed"]), set(launched))
         self.assertEqual(result["source"], rel.sha(self.seal))
+        self.assertEqual(result["revision"], "a" * 40)
+        self.assertEqual((result["helper"], result["checks"]), (self.host, self.checks))
+        self.assertEqual(result["signed"]["helper"], self.host)
+        self.assertEqual(result["signed"]["cdhash"], "b" * 40)
         self.assertFalse(Path(result["evidence"]).is_relative_to(self.root))
+        export = Path(result["evidence"]) / "export"
+        self.assertEqual(result["export"], {name: rel.sha(export / name) for name in
+                                           ("catalogue.tsv", "reference.json", "rules.txt")})
+        proof = self.root.parent / "reviewed-helper.json"
+        proof.write_text(json.dumps(result))
+        self.assertEqual(rel.read_reviewed_helper_receipt(proof, rel.sha(proof)), result)
         for paths in zip(*launched.values()):
             self.assertEqual(len(set(paths)), 4)
         self.assertTrue(all(not cwd.exists() for cwd, _, _ in launched.values()))
@@ -478,31 +609,137 @@ class Fixtures(unittest.TestCase):
                     "/private/tmp", "design/review/QA", "file:///profile"):
             with self.assertRaisesRegex(ValueError, "Private"):
                 check_guide.safe_text(bad)
-        catalogue = self.root / "catalogue.tsv"
-        rules = self.root / "rules.txt"
+        export = self.folder("rule-export")
+        catalogue = export / "catalogue.tsv"
+        rules = export / "rules.txt"
         good = ("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit\n"
                 "0\tCrossings\touterLimit\tOuter bridge limit\t4\t1\t9\t1\tTrue\t\n")
-        source = (rel.ROOT / "Crossing/Assets/Core/RidgeConfig.cs").read_text()
-        version, = re.findall(r"public\s+const\s+int\s+[^;{}]*?\bVersion\s*=\s*(\d+)", source)
+        # Synthetic export. Its independently declared versions are not production constants.
+        version = 37
         rows = "# Outer bridge limit [1..9] step 1 live\nouterLimit=4\n"
         rules.write_text(f"version={version}\n" + rows)
         catalogue.write_text(good)
-        self.assertEqual(check_guide.reference(self.root)[1][0][4], "4")
+        manifest = export / "reference.json"
+        receipt = dict(schema=1, version=version, protocol="DL77", count=1,
+                       catalogue=rel.sha(catalogue), rules=rel.sha(rules))
+        with self.assertRaisesRegex(ValueError, "Missing or unexpected rule export"):
+            check_guide.reference(export)
+        for altered in (dict(schema=True), dict(schema=2), dict(count=2), dict(protocol="DL7"),
+                        dict(version=version + 1), dict(rules="0"*64), dict(catalogue="0"*64)):
+            manifest.write_text(json.dumps(receipt | altered))
+            with self.assertRaises(ValueError):
+                check_guide.reference(export)
+        manifest.write_text(json.dumps(receipt))
+        self.assertEqual(check_guide.reference(export)[1][0][4], "4")
+        self.assertEqual(check_guide.reference(export, with_receipt=True)[2], "DL77")
+        rules.write_text("# later edit\n" + f"version={version}\n" + rows)
+        with self.assertRaisesRegex(ValueError, "Changed compiled export"):
+            check_guide.reference(export)
+        rules.write_text(f"version={version}\n" + rows)
         for invalid in (good.replace("4", "10"), good.replace("4", "3"), good.replace("True", "False"),
                         good.replace("0\t", "1\t"), good + good):
             catalogue.write_text(invalid)
             with self.assertRaises(ValueError):
-                check_guide.reference(self.root)
+                check_guide.reference(export)
         catalogue.write_text(good)
         for wrong in ("0", str(int(version) + 1), "unknown"):
             rules.write_text(f"version={wrong}\n" + rows)
             with self.assertRaisesRegex(ValueError, "version"):
-                check_guide.reference(self.root)
+                check_guide.reference(export)
 
     def test_missing_browser(self):
         with patch.dict(os.environ, PLAYWRIGHT_BROWSERS_PATH=str(self.root / "absent")):
             with self.assertRaisesRegex(ValueError, "Chromium|Playwright|Node|node|arm64|Apple silicon"):
                 rel.toolchain.resolve("browser")
+
+
+class GuideProvenance(unittest.TestCase):
+    """Check the production guide input boundary with synthetic official evidence."""
+
+    def setUp(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.export, self.guide = root / "export", root / "guide"
+        self.export.mkdir(mode=0o700)
+        self.guide.mkdir(mode=0o700)
+        self.revision = "0123456789" * 4
+        self.label = self.revision[:7]
+        fixture_rule_export(self.export)
+        for name in ("catalogue.tsv", "rules.txt"):
+            shutil.copyfile(self.export / name, self.guide / name)
+        (self.guide / "review.html").write_text(f"<p>DL77 {self.label}</p>")
+        (self.guide / "settings.html").write_text(f"<p>{self.label}</p>")
+        signed = dict(version=2, cdhash="a" * 40, helper="b" * 64, entries=72, productReview="c" * 64,
+                      payloadSHA256="d" * 64)
+        self.receipt = dict(schema=1, purpose="official", revision=self.revision, source="e" * 64,
+                            helper="b" * 64, checks="f" * 64, cdhash="a" * 40, signed=signed,
+                            evidence="informational", passed=["RIDGE_FOCUS", "SAVE_HOST", "RECORDED_PAIR", "ROLE_HOST"],
+                            export={name: rel.sha(self.export / name) for name in
+                                    ("catalogue.tsv", "reference.json", "rules.txt")})
+        self.proof = root / "helper.json"
+        self.proof.write_text(json.dumps(self.receipt))
+        self.reviewed_digest = rel.sha(self.proof)
+
+    def check_copy(self, *, label=None, digest=None):
+        return check_guide.check_copy(self.guide, self.export, label or self.label, helper_receipt=self.proof,
+                                      helper_receipt_sha256=digest or self.reviewed_digest)
+
+    def test_matching_reviewed_export_and_visible_revision_input(self):
+        report = self.check_copy()
+        self.assertEqual(report["protocol"], "DL77")
+        self.assertEqual(report["commit"], self.label)
+        self.assertEqual(report["provenance"], {
+            "revision": self.revision, "sourceSealSHA256": "e" * 64, "payloadSHA256": "d" * 64,
+            "helperSHA256": "b" * 64, "checksSHA256": "f" * 64, "helperReceiptSHA256": self.reviewed_digest,
+        })
+
+    def test_reject_coherent_wrong_revision_or_source_with_same_rules(self):
+        wrong_revision = "abcdef0123" * 4
+        wrong_label = wrong_revision[:7]
+        for page in ("review.html", "settings.html"):
+            path = self.guide / page
+            path.write_text(path.read_text().replace(self.label, wrong_label))
+        with self.assertRaisesRegex(ValueError, "Guide commit does not match"):
+            self.check_copy(label=wrong_label)
+        self.proof.write_text(json.dumps(self.receipt | {"revision": wrong_revision, "source": "7" * 64}))
+        with self.assertRaisesRegex(ValueError, "wrong reviewed helper receipt"):
+            self.check_copy(label=wrong_label)
+        self.proof.write_text(json.dumps(self.receipt | {"source": "7" * 64}))
+        with self.assertRaisesRegex(ValueError, "wrong reviewed helper receipt"):
+            self.check_copy()
+
+    def test_reject_replaced_missing_or_spurious_export_before_browser(self):
+        ref = self.export / "reference.json"
+        before = ref.read_text()
+        ref.write_text(before.replace("DL77", "DL78"))
+        self.assertEqual(check_guide.reference(self.export, with_receipt=True)[2], "DL78")
+        with patch.object(rel.toolchain, "resolve") as browser:
+            with self.assertRaisesRegex(ValueError, "Reviewed helper export mismatch.*reference.json"):
+                check_guide.check(self.guide, self.export, self.label, helper_receipt=self.proof,
+                                  helper_receipt_sha256=self.reviewed_digest)
+            browser.assert_not_called()
+        ref.unlink()
+        with self.assertRaisesRegex(ValueError, "Missing or unexpected rule export"):
+            self.check_copy()
+        ref.write_text(before)
+        extra = self.export / "private.txt"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "Missing or unexpected rule export"):
+            self.check_copy()
+        extra.unlink()
+        (self.guide / "reference.json").write_text(before)
+        with self.assertRaisesRegex(ValueError, "Unexpected guide files"):
+            self.check_copy()
+
+    def test_reject_missing_or_incomplete_helper_evidence(self):
+        self.proof.unlink()
+        with self.assertRaises(FileNotFoundError):
+            self.check_copy()
+        self.proof.write_text(json.dumps(self.receipt | {"passed": ["RIDGE_FOCUS"]}))
+        with self.assertRaisesRegex(ValueError, "Incomplete|incomplete"):
+            self.check_copy(digest=rel.sha(self.proof))
+        self.proof.write_text(json.dumps(self.receipt | {"helper": "7" * 64}))
+        with self.assertRaisesRegex(ValueError, "Signed payload disagrees"):
+            self.check_copy(digest=rel.sha(self.proof))
 
 
 def signed_tests(root, peer):
@@ -554,10 +791,48 @@ def signed_tests(root, peer):
         print("PASS restored signed replica")
 
 
-def browser_tests(directory, export, commit):
+def browser_tests(directory, export, commit, helper_receipt, helper_receipt_sha256):
     """Operate on copies of actual pages. Retain only diagnostics, never a persistent profile."""
-    data = check_guide.check(directory, export, commit)
+    def checked(copy):
+        return check_guide.check(copy, export, commit, helper_receipt=helper_receipt,
+                                 helper_receipt_sha256=helper_receipt_sha256)
+
+    data = checked(directory)
     print("PASS", json.dumps(data, sort_keys=True), flush=True)
+    _, rows = check_guide.reference(export)
+    settings = {row[2]: row for row in rows}
+
+    def change_rule(key, text):
+        selector = json.dumps(f'[data-crossing-rule="{key}"]')
+        return f"<script>document.querySelector({selector}).textContent = {json.dumps(text)}</script>"
+
+    def add_build_statement(text):
+        statement = json.dumps("\n" + text)
+        return ('<script>document.querySelector("#build-on-the-ground-you-choose")'
+                f'.append({statement})</script>')
+
+    permits = int(settings["outerLimit"][4])
+    capacity = int(settings["capacity"][4])
+    sites = int(settings["siteLimit"][4])
+    equivalent = {
+        "outerLimit": f"The standard allows at most {permits:,} field bridge permits across the map.",
+        "capacity": f"The standard allows no more than {capacity:,} mobile units for each seat.",
+        "siteLimit": f"Standard maximum: {sites:,} ground sites per side.",
+    }
+
+    with tempfile.TemporaryDirectory(dir=directory.parent) as tmp:
+        fixture = Path(tmp) / "equivalent"
+        shutil.copytree(directory, fixture)
+        for name in ("settings.html", "review.html"):
+            p = fixture / name
+            markup = p.read_text().replace("<section ", "<section  ")
+            shown = equivalent if name == "review.html" else {"outerLimit": equivalent["outerLimit"]}
+            p.write_text(markup + "".join(change_rule(key, text.replace(" ", "\u00a0", 1)) for key, text in shown.items()))
+        review = fixture / "review.html"
+        with review.open("a") as out:
+            cap = int(settings["capacity"][6])
+            out.write(add_build_statement(f"The production profile caps the setting at {cap:,} mobile slots per seat."))
+        rel.require(checked(fixture) == data, "Equivalent guide changed the verdict")
     cases = [
         ("review.html", '<a href="#does-not-exist">bad</a>', "Broken or escaping link"),
         ("settings.html", '<style>body{min-width:4100px}</style>', "layout"),
@@ -565,6 +840,32 @@ def browser_tests(directory, export, commit):
         ("review.html", '<a href="../private">escape</a>', "escaping"),
         ("settings.html", '<!-- /Users/private/log -->', "Private"),
         ("settings.html", '<script>items[0][4]="999"</script>', "Embedded catalogue"),
+        ("review.html", '<script>document.querySelector("#save-and-replay-a-match").append(" Practice · West")</script>',
+         "Wrong practice label"),
+        ("review.html", change_rule("capacity", "Standard allows up to 0 mobile crews per player."),
+         "Wrong visible guide rule for capacity"),
+        ("review.html", change_rule("siteLimit", "Standard allows up to 0 ground sites per player."),
+         "Wrong visible guide rule for siteLimit"),
+        ("review.html", '<script>document.body.append(" DL" + "000")</script>', "Wrong visible protocol"),
+        ("review.html", '<section id="unlisted">Unexpected</section>', "guide sections"),
+        ("review.html", change_rule("outerLimit", "Standard allows up to 0 outer permits per match."),
+         "Wrong visible guide rule for outerLimit"),
+        ("settings.html", change_rule("outerLimit", "Standard limit: 0 field bridge permits across the map."),
+         "Wrong visible guide rule for outerLimit"),
+        ("settings.html", change_rule("outerLimit", f"There is no limit on outer permits. See {permits} examples."),
+         "Wrong visible guide rule for outerLimit"),
+        ("settings.html", change_rule("outerLimit", f"The shared cap is fewer than {permits} outer permits."),
+         "Wrong visible guide rule for outerLimit"),
+        ("review.html", change_rule("outerLimit", f"Standard allows {permits} outer permits for every player."),
+         "Wrong visible guide rule for outerLimit"),
+        ("review.html", change_rule("capacity", f"Standard allows fewer than {capacity:,} mobile crews per player."),
+         "Wrong visible guide rule for capacity"),
+        ("review.html", change_rule("capacity", "Standard allows up to 0 mobile crews per player.") +
+         add_build_statement(f"The production profile supports {capacity:,} mobile slots per match."),
+         "Wrong visible guide rule for capacity"),
+        ("review.html", '<script>document.querySelector("[data-crossing-rule=siteLimit]").remove()</script>',
+         "Missing, duplicate or unexpected guide rule fields"),
+        ("settings.html", '<p>Rules v0</p>', "Wrong settings summary: version"),
         ("rules.txt", "outerLimit=2", "independent"),
     ]
     for name, addition, expected in cases:
@@ -574,7 +875,7 @@ def browser_tests(directory, export, commit):
             with (fixture / name).open("a") as out:
                 out.write(addition)
             try:
-                check_guide.check(fixture, export, commit)
+                checked(fixture)
             except ValueError as exc:
                 if expected not in str(exc):
                     raise
@@ -587,6 +888,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["--signed"]:
         signed_tests(Path(sys.argv[2]), Path(sys.argv[3]))
     elif sys.argv[1:2] == ["--browser"]:
-        browser_tests(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4])
+        rel.require(len(sys.argv) == 7, "Use --browser GUIDE EXPORT LABEL HELPER_RECEIPT HELPER_RECEIPT_SHA256")
+        browser_tests(Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4], Path(sys.argv[5]), sys.argv[6])
     else:
         unittest.main()

@@ -778,7 +778,7 @@ def command(args, path):
         recover(path)
         print("Restored the original catalogue and projections.")
         return
-    require(not journal(path).exists(), "An interrupted scale edit needs scale.py recover.")
+    require(not os.path.lexists(journal(path)), "An interrupted scale edit needs scale.py recover.")
     original = snapshot(path)
     doc = decode(original)
     if args.action == "check":

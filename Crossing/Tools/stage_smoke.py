@@ -1,6 +1,5 @@
 """Exercise one receipt-bound, ordinary signed Stage under a fresh offscreen profile."""
 import argparse
-import ast
 import csv
 import json
 import math
@@ -14,7 +13,6 @@ import tempfile
 
 import feature_evidence
 from measure import summary
-from multiplayer import TRIVIA
 import player_native
 import toolchain
 import workspace
@@ -59,9 +57,14 @@ REALTIME_SIZES = {"3472x2266": (3472, 2266), "4128x2586": (4128, 2586)}
 REALTIME_FRAMES = 600  # Same short functional envelope as StageRealtime.
 REALTIME_COLUMNS = ("frame unity phase pov tick applied sent decided submission time x y z qx qy qz qw "
                     "fov range scale width height actors fog complete hud pollMicros").split()
-MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
+SURVEY_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, LOCAL, *DEFAULTS.values(),
+                 "Crossing/Assets/Core/RidgeConfig.cs", "Crossing/Tests/ScenarioFiles.cs",
+                 "Crossing/Tests/ScenarioCommand.cs", "Crossing/Tests/ScenarioLocalSettings.cs",
+                 "Crossing/Tests/CheckSources.props", "Crossing/Tests/Checks.csproj",
+                 SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh")
+MENU_INPUTS = (*SURVEY_INPUTS, STAGE,
                "Crossing/Assets/Client/RidgeWeather.cs", "Crossing/Assets/Valley/RidgePlantShadow.cs",
-               "Crossing/Assets/Core/RidgeShelf.cs", "Crossing/Assets/Core/RidgeConfig.cs",
+               "Crossing/Assets/Core/RidgeShelf.cs",
                "Crossing/Assets/Core/RidgeBridgeAnchors.cs", "Crossing/Assets/Core/RidgeCauseways.cs",
                "Crossing/Assets/Core/RidgeTidalTravel.cs", "Crossing/Assets/Core/RidgeCrossings.cs",
                "Crossing/Assets/Core/RidgeRiver.cs", "Crossing/Assets/Core/RidgeRelief.cs",
@@ -74,7 +77,6 @@ MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Client/RidgeCamera.cs", "Crossing/Assets/Client/RidgeInputAcquisition.cs",
                "Crossing/Assets/Client/FieldHud.cs", "Crossing/Assets/Client/RidgeMotion.cs",
                "Crossing/Assets/Client/ViewRig.cs", "Crossing/Assets/Client/RidgeUpscaling.cs",
-               LOCAL, *DEFAULTS.values(),
                "Crossing/Assets/Client/DuelDesk.cs", "Crossing/Assets/Client/RidgeDesk.cs",
                "Crossing/Assets/Client/RidgeIssue.cs", "Crossing/Assets/Client/RidgeSelection.cs",
                "Crossing/Assets/Client/RidgeOrders.cs", "Crossing/Assets/Client/RidgeLibrary.cs",
@@ -83,17 +85,9 @@ MENU_INPUTS = (BOARD, LAYOUT, FRONTIER, COAST, DUEL, MOUNT, SCALE_DATA, STAGE,
                "Crossing/Assets/Link/DuelLink.cs", "Crossing/Assets/Link/DuelOrders.cs", "Crossing/Server/HostLibrary.cs",
                "Crossing/Assets/Link/DuelSession.cs", "Crossing/Server/DuelHost.cs", "Crossing/Server/HostRecordings.cs",
                "Crossing/Assets/Client/RidgeBoardMenu.cs", "Crossing/Assets/Client/RidgeSpectator.cs",
-               "Crossing/Tests/ScenarioFiles.cs", "Crossing/Tests/ScenarioCommand.cs",
-               SCENARIO, "Crossing/Tools/scenario.py", "Crossing/Tools/python.sh", "Crossing/Tools/watch_stops.py",
+               "Crossing/Tools/watch_stops.py",
                "Crossing/Tools/stage_smoke.py", "Crossing/Tools/watch.py", "Crossing/Tools/measure.py",
                "benchmark/isolation.py")
-
-
-def built(log):
-    rows = [json.loads(line, object_pairs_hook=unique) for line in log.read_text().splitlines()
-            if line.startswith("{") and '"payloadSHA256"' in line]
-    require(len(rows) == 1, "Need one signed comparison from the Stage signing command")
-    return rows[0]
 
 
 def dependencies(helper, plugin, bindings):
@@ -171,40 +165,17 @@ def results(text):
                 display=feature_evidence.display(text, scope="offscreen"))
 
 
-def survey_bounds(*sources, compact=False):
-    # Public wire limits are independent of Width, Height and the player's
-    # SurveyDimensions helper. Resolve only the integer arithmetic they use.
-    terms = {}
-    for declaration in re.findall(r"constint([^;]+);", "".join(sources)):
-        for field in declaration.split(","):
-            key, _, expression = field.partition("=")
-            terms.setdefault(key, []).append(expression)
-
-    def value(key, path=()):
-        require(key not in path and len(terms.get(key, ())) == 1, f"Unresolved survey limit {key}")
-        expression = re.sub(r"\b(?:RidgeMap|RidgeCoast|RidgeLayout)\.", "", terms[key][0])
-        def integer(node):
-            if isinstance(node, ast.Name):
-                return value(node.id, path + (key,))
-            if isinstance(node, ast.Constant) and type(node.value) is int:
-                return node.value
-            if isinstance(node, ast.BinOp):
-                a, b = integer(node.left), integer(node.right)
-                if isinstance(node.op, ast.Add):
-                    return a + b
-                if isinstance(node.op, ast.Sub):
-                    return a - b
-                if isinstance(node.op, ast.Mult):
-                    return a * b
-                # Physical dimensions are nonnegative. C# integer division
-                # rounds a partial survey step down before adding clearance.
-                if isinstance(node.op, ast.Div) and a >= 0 and b > 0:
-                    return a // b
-            raise ValueError(f"Unsupported survey limit {key}")
-        try:
-            return integer(ast.parse(expression, mode="eval").body)
-        except SyntaxError as error:
-            raise ValueError(f"Invalid survey limit {key}") from error
+def survey_bounds(limits, compact=False):
+    # Raw limits come from the compiled wire and coastal chart. Do not ask
+    # the player's SurveyDimensions helper for the expected result.
+    keys = ("Version LandFields Extension Fields MinX MaxX OriginX LowestY MaxY BasinEnd "
+            "StationStep MaxStation CompactInset CatchmentBelts WidestLand ShelfReach "
+            "FlankReach Offing Reach ReturnWidth StandOff SoundingMargin").split()
+    require(isinstance(limits, dict) and set(limits) == set(keys) and
+            all(type(v) is int and -(2**31) <= v < 2**31 for v in limits.values()) and
+            min(limits["Version"], limits["LandFields"], limits["StandOff"], limits["SoundingMargin"]) > 0,
+            "Invalid compiled survey limits")
+    value = limits.__getitem__
 
     # The only fields following the land draw are capacity and resources.
     # A labelled fallback can otherwise retain a separate crossing control.
@@ -217,7 +188,8 @@ def survey_bounds(*sources, compact=False):
             value("StationStep") > 0, "Invalid standard survey bounds")
     if compact:
         inset = value("CompactInset") * value("CatchmentBelts")
-        require(0 < inset < value("WidestLand") and inset % 500 == 0, "Invalid Compact inset")
+        require(min(value("CompactInset"), value("CatchmentBelts")) > 0 and
+                inset < value("WidestLand") and inset % 500 == 0 and 2 * inset < width - 1000, "Invalid Compact inset")
         width -= inset * 2
     # A falsely labelled survey with the unextended limits strands
     # skimmers when a headland fills its shelf. Check the chart itself.
@@ -232,56 +204,53 @@ def survey_bounds(*sources, compact=False):
                 basinEndMm=value("BasinEnd"), stationStepMm=value("StationStep"), maxStationMm=value("MaxStation"))
 
 
-def fresh_survey(project, *, compact=False):
-    """Bind an ordinary fresh roll and its physical replay profile to the sealed build."""
-    def source(name):
-        path = project / name
-        require(path.is_file() and path.resolve() == path, f"Missing or linked survey source: {name}")
-        # The same C# token filter as preflight. Ignore examples in strings
-        # and comments. Keep only the identity and catalogue key literals.
-        def literal(m):
-            if m[0].startswith("/"):
-                return " "
-            if name == LOCAL and re.fullmatch(r'"\w+"', m[0]):
-                return m[0]
-            return m[0] if name == SCALE_DATA and re.fullmatch(r'"[a-f0-9]{64}"', m[0]) else '""'
-        return "".join(TRIVIA.sub(literal, path.read_text(encoding="utf-8-sig")).split())
+def compiled_settings(project):
+    # The existing scenario launcher validates the Checks assembly and its
+    # inputs. Acquire once before reserving a player, never inside that slot.
+    launcher = workspace.input_path(project, SCENARIO)
+    env = os.environ.copy()
+    env.pop("CROSSING_MENU_REPLAY_SHA256", None)
+    return subprocess.check_output([launcher, "local-settings"], cwd=project, env=env)
 
-    def one(code, pattern, field):
-        found = re.findall(pattern, code)
-        require(len(found) == 1, f"Need one current {field} declaration")
-        return found[0]
 
-    # Bind constants to sealed sources. StageGeometry checks actual draw
-    # identity, refusal, playability and the live survey in the signed game.
-    layout = source(LAYOUT)
-    version = one(layout.partition("publicsealedpartialclassRidgeMap{")[2],
-                  r"publicconstintVersion=([1-9]\d*)[,;]", "RidgeMap.Version")
-    speed = one(source(DUEL), r'GuardProjectileSpeed=newRidgeSetting\("","","",([1-9][\d_]*),',
-                "Duel.GuardProjectileSpeed")
-    mount = source(MOUNT)
-    aim = one(mount, r"internalconstintAimRevision=([1-9]\d*);", "RidgeMountGeometry.AimRevision")
-    require("Identity()=>RidgeScaleData.GroundedGeometry;" in mount, "Missing Grounded mount identity")
-    geometry = one(source(SCALE_DATA), r'internalconststringGroundedGeometry="([a-f0-9]{64})";',
-                   "RidgeScaleData.GroundedGeometry")
-    # Compare the printed catalogue and effective profile to the sealed
-    # defaults. Reading only those two observations permits coordinated drift.
-    local = source(LOCAL)
-    owners = {owner: source(path) for owner, path in DEFAULTS.items()}
-    def initial(value):
-        if value == "(int)HdrPreference.Auto":
-            return int(one(local, r"enumHdrPreference\{Auto=(\d+),", value))
-        if value.isdecimal():
-            return int(value)
-        owner, _, key = value.partition(".")
-        require(owner in owners and key.isidentifier(), f"Unknown local default {value}")
-        return int(one(owners[owner], r"(?:constint|,)" + key + r"=(\d+)[,;]", value))
-    fields = re.findall(r'=Define\("(\w+)","[^"]*",([^,]+),', local)
-    require(fields and len(fields) == local.count("=Define("), "Incomplete local defaults")
-    defaults = unique((key, initial(value)) for key, value in fields)
-    return dict(version=int(version), guardSpeedMmPerSecond=int(speed), aimRevision=int(aim),
-                patrolGeometry=geometry, localDefaults=defaults,
-                **survey_bounds(layout, source(FRONTIER), source(COAST), compact=compact))
+def survey_owner(project):
+    info = project.stat()
+    return project, info.st_dev, info.st_ino, tuple(sha(workspace.input_path(project, k)) for k in SURVEY_INPUTS)
+
+
+def survey_contract(project):
+    # Owned by one launch or comparison. Keep raw immutable bytes local to
+    # that call and recheck the workspace on each consumption.
+    return survey_owner(project), compiled_settings(project)
+
+
+def fresh_survey(project, *, compact=False, contract=None):
+    """Validate the selected workspace's compiled declarations independently of player observations."""
+    owner, raw = survey_contract(project) if contract is None else contract
+    require(survey_owner(project) == owner, "Changed compiled survey inputs or workspace")
+    data = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(data, dict) and data.get("batch") is False and data.get("ordinaryDefaults") is False
+            and isinstance(data.get("stage"), dict) and isinstance(data.get("fields"), list),
+            "Expected unmodified non-batch settings from Checks")
+    stage = data["stage"]
+    bounds = survey_bounds(stage.get("limits"), compact)
+    speed, aim, geometry = (stage.get(k) for k in ("guardSpeedMmPerSecond", "aimRevision", "patrolGeometry"))
+    rules = stage.get("standardRules")
+    require(all(type(v) is int and 0 < v < 2**31 for v in (speed, aim)) and
+            isinstance(geometry, str) and re.fullmatch(r"[a-f0-9]{64}", geometry)
+            and geometry == stage.get("groundedGeometry") and
+            isinstance(rules, str) and re.fullmatch(r"[A-F0-9]{8}", rules), "Invalid compiled Stage profile")
+    fields = data["fields"]
+    require(fields and all(isinstance(f, dict) and isinstance(f.get("key"), str) and f["key"].isidentifier()
+                           and type(f.get("initial")) is int and type(f.get("value")) is int
+                           and f["value"] == f["initial"] and f.get("locked") is False for f in fields),
+            "Invalid or overridden local defaults")
+    defaults = unique((f["key"], f["initial"]) for f in fields)
+    require({"quality", "dynamicResolution", "workload", "qualityFloor"} <= defaults.keys() and
+            data.get("effective") == "".join(f"{k}={v}\n" for k,v in defaults.items()),
+            "Inconsistent effective local settings")
+    return dict(version=stage["limits"]["Version"], guardSpeedMmPerSecond=speed, aimRevision=aim,
+                patrolGeometry=geometry, standardRules=rules, localDefaults=defaults, **bounds)
 
 
 def route_size(size):
@@ -326,7 +295,7 @@ def supply_result(one, moved, tick, applied, live):
                 feedback=True, replay=True, stills=stills, scope="offscreen functional")
 
 
-def menu_result(text, draws=None, *, project=None, solo=False, host=False, realtime=None, supply=False, compact=False,
+def menu_result(text, draws=None, *, project=None, contract=None, solo=False, host=False, realtime=None, supply=False, compact=False,
                 diagnostic_repeat=False):
     require(not host or (not solo and draws is None), "Host needs a fresh roll")
     check_routes(realtime, not (solo or host), solo, host, draws, False, supply, compact, diagnostic_repeat)
@@ -375,7 +344,7 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
                                  routing=dict(submittedIndices=total, mainIndices=direct, mirrorIndices=mirror,
                                               savedIndices=saved, fittedRows=fitted, pixels=None),
                                  audioOutput="unverified", presentation="offscreen", physicalLatency="unverified")
-    expected = fresh_survey(project or ROOT, compact=compact)
+    expected = fresh_survey(project or ROOT, compact=compact, contract=contract)
     if solo or host:
         route = "host" if host else "solo"
         entropy, repeat, board, stamp, survey, width, height, rules = one(
@@ -440,7 +409,7 @@ def menu_result(text, draws=None, *, project=None, solo=False, host=False, realt
     standard, speed, catalogue = one(
         r"Stage defaults ordinary=True defaults=True standardRules=([A-F0-9]{8}) guardSpeedMmPerSecond=(\d+) local=(\S+)")
     defaults = settings_map(catalogue)
-    require(standard == rules and int(speed) == expected["guardSpeedMmPerSecond"] and defaults == expected["localDefaults"],
+    require(standard == rules == expected["standardRules"] and int(speed) == expected["guardSpeedMmPerSecond"] and defaults == expected["localDefaults"],
             "Wrong menu rules, speed or defaults")
     if host:
         guest_stamp, guest_rules, issued, paid, alloy, reserved, guest_tick, tick, applied, digest = one(
@@ -876,7 +845,7 @@ def supply_replay(project, path, result, digest, env):
     return outputs["verify"]
 
 
-def verify_menu_recording(project, path, report, *, compact=False, diagnostic_repeat=False):
+def verify_menu_recording(project, path, report, *, compact=False, diagnostic_repeat=False, contract=None):
     # Independent decoder and replay in the selected build workspace. A
     # relabelled menu log or inherited terrain flag cannot establish identity.
     require(path.is_file() and path.resolve() == path, "Missing or linked menu recording")
@@ -904,8 +873,8 @@ def verify_menu_recording(project, path, report, *, compact=False, diagnostic_re
         raw = subprocess.check_output([project / SCENARIO, "verify", path], cwd=project, env=env)
         replay = json.loads(raw, object_pairs_hook=unique)
     require(sha(path) == digest and isinstance(replay, dict), "Invalid or changed menu recording")
-    expected = fresh_survey(project, compact=compact)
-    require(result["survey"] == expected["version"] and
+    expected = fresh_survey(project, compact=compact, contract=contract)
+    require(result["survey"] == expected["version"] and result["rules"] == expected["standardRules"] and
             all(result.get(key) == expected[key] for key in ("width", "height", "localDefaults")),
             "Changed fresh survey contract")
     # Solo and Host transport the validated blueprint to the helper. The
@@ -963,8 +932,10 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
         if realtime or supply:
             require(sha(Path(__file__)) == seal["files"]["Crossing/Tools/stage_smoke.py"],
                     "Run the requested harness from the sealed build")
-        fresh_survey(project, compact=compact)  # Refuse an obsolete roll or profile before player admission.
-        report = run_player(out, expected, wait, menu, draws, project, installed, solo=solo, host=host,
+        contract = survey_contract(project)
+        fresh_survey(project, compact=compact, contract=contract)
+        verify_inputs()
+        report = run_player(out, expected, wait, menu, draws, project, installed, contract=contract, solo=solo, host=host,
                             realtime=realtime, supply=supply, compact=compact, diagnostic_repeat=diagnostic_repeat)
         verify_inputs()
         require(report["result"].get("solo", False) is solo and report["result"].get("host", False) is host and
@@ -977,7 +948,7 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
         name = "host" if host else "solo" if solo else "menu"
         # A controlled repeat can prove parity, never a fresh roll.
         key = "diagnosticSurvey" if diagnostic_repeat else "repeatedSurvey" if draws is not None else "freshSurvey"
-        report[key] = verify_menu_recording(project, out/name/(name+".rcm"), report, compact=compact,
+        report[key] = verify_menu_recording(project, out/name/(name+".rcm"), report, compact=compact, contract=contract,
                                             diagnostic_repeat=diagnostic_repeat)
         verify_inputs()
         report[key]["sourceSealSHA256"] = source
@@ -985,11 +956,14 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
         return report
 
 
-def run_player(out, expected, wait, menu, draws, project, installed, *, solo=False, host=False, realtime=None,
+def run_player(out, expected, wait, menu, draws, project, installed, *, contract=None, solo=False, host=False, realtime=None,
                supply=False, compact=False, diagnostic_repeat=False):
     check_routes(realtime, menu, solo, host, draws, installed, supply, compact, diagnostic_repeat)
     require(not host or (not menu and not solo and draws is None and not installed), "Host needs a fresh Stage profile")
     require(not solo or (not menu and (draws is None or len(draws) == 1) and not installed), "Solo needs a fresh Stage profile")
+    if contract is None and (menu or solo or host):
+        contract = survey_contract(project)
+        fresh_survey(project, compact=compact, contract=contract)
     app = (Path.home() / "Library/Application Support/The Crossing/Current" if installed else
            project / "Crossing/Builds/Stage") / release.APP
     data = app / "Contents"
@@ -1058,7 +1032,7 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
         check_errors(process_log.read_text(errors="replace"))
         if menu or solo or host:
             verify()
-            result = menu_result(log.read_text(errors="replace"), draws, project=project, solo=solo, host=host,
+            result = menu_result(log.read_text(errors="replace"), draws, project=project, contract=contract, solo=solo, host=host,
                                  realtime=realtime, supply=supply, compact=compact, diagnostic_repeat=diagnostic_repeat)
             if realtime or supply:
                 from watch import live_memory
@@ -1076,7 +1050,7 @@ def run_player(out, expected, wait, menu, draws, project, installed, *, solo=Fal
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--build-log", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--wait", type=int, default=600)
@@ -1104,7 +1078,7 @@ def main():
     require(all(-(2**31) <= n < 2**31 for n in args.draws or []), "Invalid random draw")
     require(args.wait >= 0 and args.out.is_absolute() and ROOT not in args.out.parents,
             "Use nonnegative wait and a fresh absolute private output outside the checkout")
-    expected = built(args.build_log)
+    expected = release.read_stage_receipt(args.build_log)
     release.private(args.out.parent)
     args.out.mkdir(mode=0o700)
     target = release.private(args.out)

@@ -38,7 +38,9 @@ Verify the exact approved content and rights against the sealed import, payload 
 
 Verify the [project inventory and current decision](../../../../Crossing/Tools/KitTransfer/README.md#check-product-inputs) against the source seal before signing. Match the product review digest again on the signed copy. For Quixel, keep the [private listing inventory](../../crossing-atlas-mesh/SKILL.md#check-external-sources) available from sealing through export. Run `Crossing/Tools/python.sh -B Crossing/Tools/KitTransfer/test_source_rights.py` for the [intake and export controls](../../../../Crossing/Tools/KitTransfer/source_rights.py). Check transformed content against the permitted uses separately. Matching intact source bytes cannot identify every reusable conversion.
 
-To repeat the comparison with a separately prepared fixture, use the following check. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, the ARM64 game library, IL2CPP metadata, directory entries, modes and digests. The signed and helper checks discover `CrossingWindow` imports from the candidate’s `Crossing/Assets` sources. Keep those sources with the build. Each import from that module needs an exact plug-in export. Ordinary `CrossingWindow` imports must also appear in both the game library and metadata. The [shared binding check](../../../../Crossing/Tools/player_native.py) keeps GPU clock and Watch inspection hooks out of ordinary player code and metadata. The comparison independently signs copies of the built host and Mac plug-in and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
+### Compare the signed release package
+
+Compare the frozen signed package with a separately prepared signed fixture. `peer` is the physical parent of the scratch app. The command verifies strict ad hoc signatures, release settings, native identities, the ARM64 game library, IL2CPP metadata, directory entries, modes and digests. The signed and helper checks discover `CrossingWindow` imports from the candidate’s `Crossing/Assets` sources. Keep those sources with the build. Each import from that module needs an exact plug-in export. Ordinary `CrossingWindow` imports must also appear in both the game library and metadata. The [shared binding check](../../../../Crossing/Tools/player_native.py) keeps GPU clock and Watch inspection hooks out of ordinary player code and metadata. The comparison independently signs copies of the built host and Mac plug-in and reports the packaged helper digest. Preserve the JSON with the build receipt. The failure controls below affect new replicas only.
 
 ```sh
 "$py" "$rel/release.py" signed "$copy" "$peer"
@@ -53,17 +55,36 @@ codesign --verify --deep --strict "$app"
 codesign -dv --verbose=4 "$app"
 ```
 
-Use the helper digest from the signed comparison and the independently recorded SHA-256 of this build’s Release Checks.dll. Run the packaged helper checks from outside any reservation. They require an unmodified sealed release copy with only reviewed import writes. ROLE_HOST, RECORDED_PAIR, SAVE_HOST and RIDGE_FOCUS each use an independent native reservation, isolated home and byte-identical helper copy. Verify all four results, source seal and signed identity. Preserve the reported private evidence outside the project and set `export` below to its `export` subfolder from CROSSING_RULE_REFERENCE. Keep the signed player smoke evidence separate.
+### Verify the packaged helper and guide
+
+Set `helperDigest` to the `helper` field from the [signed release package comparison](#compare-the-signed-release-package). Set `checksDigest` to the independently recorded SHA-256 of this build’s Release Checks.dll. Run the packaged helper checks from outside any reservation. They require an unmodified sealed release copy with only reviewed import writes. ROLE_HOST, RECORDED_PAIR, SAVE_HOST and RIDGE_FOCUS each use an independent native reservation, isolated home and byte-identical helper copy. The command writes the official helper receipt to `${evidence}/helper.json`. Keep that receipt and its export private and outside the project. Keep the signed player smoke evidence separate.
 
 ```sh
-"$py" "$rel/release.py" helper "$copy" --purpose official --helper-sha256 "$helperDigest" --checks-sha256 "$checksDigest"
+helperReceipt="${evidence:?}/helper.json"
+"$py" "$rel/release.py" helper "$copy" --purpose official --helper-sha256 "$helperDigest" \
+  --checks-sha256 "$checksDigest" > "$helperReceipt"
 ```
 
-Obtain separately authored `review.html` and `settings.html` for the frozen revision and its game export. These commands verify supplied pages. They read player instructions from `Crossing/README.md` and the protocol from `Crossing/Assets/Link/DuelLink.cs` in the verifier’s own checkout. If either page is missing, leave reader verification open. Set `guide` to a private directory containing only those pages and independent copies of `catalogue.tsv` and `rules.txt` from the export. Use the exact displayed commit label. The reader uses the local Node, Playwright and Chromium resolved by `Crossing/Tools/python.sh Crossing/Tools/toolchain.py browser`. Keep the dependency locks together. A missing browser fails before playback. Both pages and local links run offline in a clean temporary context with external requests blocked. Keep logs and any traces private.
+Independently review `${evidence}/helper.json` against the full frozen revision, the SHA-256 of the exact source seal, the [signed release package comparison](#compare-the-signed-release-package) and the separately recorded Checks.dll digest. Verify all four suite results. In the run directory named by the receipt’s `evidence` field, locate the `export/` subfolder and verify `reference.json`, `catalogue.tsv` and `rules.txt` against the expected hashes in the receipt. Record the SHA-256 of the reviewed `helper.json` separately. Set `export` to that `export/` path and set `helperReceiptSHA256` to the digest from the independent review record. A missing or mismatched receipt, independently recorded digest or export file holds guide verification. The reader checks the rules version, peer label and settings count against the reviewed export.
+
+Obtain separately authored `review.html` and `settings.html`. Set `label` to the full frozen revision or its unambiguous prefix of at least seven hex characters as displayed on both pages. Show the compiled peer label on the player guide. Set `guide` to a private directory containing only those pages and independent copies of `catalogue.tsv` and `rules.txt`. Verify the rendered navigation, controls and settings summary. Check **Practice · P1** against the [replay control](../../../../Crossing/Assets/Client/RidgeReplay.cs). If either page or the pinned browser is missing, leave reader verification open. The reader uses the local Node, Playwright and Chromium resolved by `Crossing/Tools/python.sh Crossing/Tools/toolchain.py browser` and runs both pages and local links offline in a clean temporary context. Keep the dependency locks together and retain logs and traces privately.
+
+Use one visible `p` with a `data-crossing-rule` key for each required rule. Put one `outerLimit` on each page outside the settings catalogue. In the review page’s **Build on the ground you choose** section (`build-on-the-ground-you-choose`), put one `capacity` and one `siteLimit`. Take each count from the `value` column of `catalogue.tsv`, which records the compiled standard setting. The `max` column records the configurable upper bound. The counts below are examples of the format.
+
+```html
+<p data-crossing-rule="outerLimit">Standard allows up to 27 outer bridge permits per match.</p>
+<p data-crossing-rule="capacity">Standard allows up to 2,000 mobile crews per player.</p>
+<p data-crossing-rule="siteLimit">Standard allows up to 64 ground sites per player.</p>
+```
+
+Keep each marked claim complete, with a standard inclusive limit, quantity, unit and scope. Equivalent wording includes “at most,” “no more than,” and “standard maximum,” with “across the map” for permits and “per side” for per-player allowances. Independently review surrounding prose for accuracy and consistency, including separate profile ceilings and effective match allowances.
+
+Run the guide reader, then run its browser controls with Python optimizations enabled.
 
 ```sh
-"$py" "$rel/check_guide.py" "$guide" --export "$export" --commit "$label"
-"$py" -O "$rel/test_release.py" --browser "$guide" "$export" "$label"
+"$py" "$rel/check_guide.py" "$guide" --export "$export" --commit "$label" \
+  --helper-receipt "$helperReceipt" --helper-receipt-sha256 "$helperReceiptSHA256"
+"$py" -O "$rel/test_release.py" --browser "$guide" "$export" "$label" "$helperReceipt" "$helperReceiptSHA256"
 ```
 
 ## Compare a local app with the build receipt
@@ -71,22 +92,8 @@ Obtain separately authored `review.html` and `settings.html` for the frozen revi
 From the verified copy root set `proof` to the [Stage evidence](../SKILL.md#build-stage) directory for this payload. Set `app="$PWD/Crossing/Builds/Stage/The Crossing.app"` before replacement. After an authorized installation repeat with `app` set to the confirmed physical path of the installed app. This reads the app and helper without launching either.
 
 ```sh
-Crossing/Tools/python.sh -B - "${app:?}" "${proof:?}/sign.log" <<'PY'
-import json, sys
-from pathlib import Path
-sys.path.insert(0, ".agents/skills/crossing-release/scripts")
-import release as rel
-
-lines = Path(sys.argv[2]).read_text().splitlines()
-receipts = [json.loads(line, object_pairs_hook=rel.unique) for line in lines
-            if line.startswith("{") and '"payloadSHA256"' in line]
-rel.require(len(receipts) == 1, "Need exactly one signed comparison")
-# Resolve ordinary imports from this frozen checkout.
-files, code = rel.inspect(Path(sys.argv[1]), rel.toolchain.resolve("sign")["paths"])
-actual = rel.package_receipt(files, code)
-rel.match(actual, receipts[0], "Local app")
-print(json.dumps(actual, sort_keys=True))
-PY
+Crossing/Tools/python.sh -B .agents/skills/crossing-release/scripts/release.py \
+  compare-local-app "${app:?}" "${proof:?}/sign.log"
 ```
 
 Require matching local signatures, helper, entries, file modes and digests. A missing receipt, unexpected owner, link or mismatch stops promotion. Keep the failure and identify both payloads before any recovery.

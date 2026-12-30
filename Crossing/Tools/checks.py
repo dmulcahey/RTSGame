@@ -21,6 +21,8 @@ import scenario
 from scenario import PROJECT, atomic, discovery, isolation, runner
 import coverage_registry
 import submissions
+import workspace
+import workspace_lifecycle
 
 TOOLS = PROJECT / "Tools"
 BENCH = PROJECT.parent / "benchmark/run-comparison.sh"
@@ -60,20 +62,42 @@ def unit_checks(paths):
     return int(not result.wasSuccessful())
 
 
-def files():
-    candidates = {path.relative_to(PROJECT).as_posix() for root in ROOTS
-                  for pattern in ("test_*.py", "*.sh") for path in (PROJECT / root).rglob(pattern)
-                  if not {"bin", "obj", "__pycache__", ".venv"}.intersection(path.parts)}
-    # Also check archived workspaces with --expect PLAN. Never infer that a
-    # removed test was intentionally retired just because discovery lost it.
-    if (PROJECT.parent / ".git").exists():
-        tracked = runner.command(["git", "ls-files", "-z", "--", *ROOTS], cwd=PROJECT,
-                                 timeout=15, stdout=subprocess.PIPE)
-        tracked.check_returncode()
-        for path in tracked.stdout.decode().split("\0"):
-            if path and (Path(path).match("test_*.py") or path.endswith(".sh")) and path not in candidates:
-                raise ValueError(f"Missing tracked check {path}")
+def provider_files(entries, *, sealed):
+    candidates = set()
+    for name, expected in entries:
+        parts = Path(name).parts
+        if len(parts) < 2 or parts[0] not in ROOTS:
+            continue
+        if {"bin", "obj", "__pycache__", ".venv"}.intersection(parts):
+            continue
+        if not (Path(name).match("test_*.py") or name.endswith(".sh")):
+            continue
+        path = workspace.input_path(PROJECT, name)
+        if not path.is_file():
+            raise ValueError(f"Missing declared check {name}")
+        if sealed and (not workspace.is_digest(expected) or workspace.sha(path) != expected):
+            raise ValueError(f"Changed sealed check {name}")
+        candidates.add(name)
     return sorted(candidates)
+
+
+def files():
+    root = PROJECT.parent
+    if os.path.lexists(root / workspace.SEAL):
+        # A registered workspace records explicit --take and --overlay inputs
+        # in its seal and has the same authority in a Git-less export.
+        with workspace.lease(root, None, read_only=True) as seal:
+            workspace_lifecycle.check_seal(root, seal)
+            return provider_files(((key.removeprefix("Crossing/"), digest)
+                                   for key, digest in seal["files"].items()
+                                   if key.startswith("Crossing/")), sealed=True)
+    if not (root / ".git").exists():
+        raise ValueError("Check discovery requires a Git checkout or a registered source seal")
+    tracked = runner.command(["git", "ls-files", "-z", "--", *ROOTS], cwd=PROJECT,
+                             timeout=15, stdout=subprocess.PIPE)
+    tracked.check_returncode()
+    return provider_files(((key, None) for key in os.fsdecode(tracked.stdout).split("\0")),
+                          sealed=False)
 
 
 def controls():
@@ -151,8 +175,6 @@ def inventory(names):
     items = {key: dict(provider=row["execution"], **row) for key, row in names.items()}
     for name in files():
         path = PROJECT / name
-        if path.is_symlink() or not path.is_file():
-            raise ValueError(f"Missing or linked check {name}")
         provider = "python"
         if name.endswith(".sh"):
             provider = "shell"

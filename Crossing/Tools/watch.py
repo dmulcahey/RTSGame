@@ -1817,7 +1817,8 @@ def verify_cut_parity(batch, command, heath, bank):
 def _verify_landscape_parity(paths, *, cuts):
     """Only matching, separately launched current controls qualify this static comparison."""
     from workspace import unique
-    from stage_smoke import fresh_survey
+    from stage_smoke import fresh_survey, survey_contract
+    contract = None
     folders = [Path(p).resolve(strict=True) for p in paths]
     require(len(set(folders)) == 4, "Need independent launch folders")
     rows, shared = [], None
@@ -1836,7 +1837,10 @@ def _verify_landscape_parity(paths, *, cuts):
                 "Missing landscape control or changed case")
         log = stops.read(folder/"unity.log").decode(errors="replace")
         size = args.width, args.height
-        audit = landscape_frames(folder, load("landscape-input.json"), record, args, fresh_survey(ROOT), size, log)
+        if contract is None:
+            contract = survey_contract(ROOT)
+        intended = fresh_survey(ROOT, contract=contract)
+        audit = landscape_frames(folder, load("landscape-input.json"), record, args, intended, size, log)
         _, scenes = watch_defaults.scene_targets(log, size)
         require(scenes and all((s["width"],s["height"]) == size and s["scale"] == 1 for s in scenes) and
                 audit["mode"] == "async" and audit == summary["readback"] and scenes == summary["scenes"],
@@ -2018,8 +2022,9 @@ def live_result(folder, args, player):
     if getattr(args,"live_desk",False):
         log=(folder/"unity.log").read_text(errors="replace")
         if fresh:
-            from stage_smoke import fresh_survey, verify_menu_recording
-            contract=fresh_survey(ROOT)
+            from stage_smoke import fresh_survey, survey_contract, verify_menu_recording
+            snapshot=survey_contract(ROOT)
+            contract=fresh_survey(ROOT, contract=snapshot)
             menu=menu_roll(log,fields,contract)
             require(watch_defaults.profile(log,True)[0]==contract["localDefaults"],
                     "Live menu settings differ from sealed production defaults")
@@ -2096,7 +2101,7 @@ def live_result(folder, args, player):
             report=dict(result=dict(**menu,localDefaults=contract["localDefaults"],tick=ticks,
                                     replay=row["finalFingerprint"],applied=int(row["applied"])),
                         evidence={"menu.rcm":row["recordingSha256"]})
-            menu["replayCheck"]=verify_menu_recording(ROOT,folder/"cycle-0.rcm",report)
+            menu["replayCheck"]=verify_menu_recording(ROOT,folder/"cycle-0.rcm",report,contract=snapshot)
             result["freshMenu"]=menu
             result["notes"].append("One fresh click. Audience and both private desks share a terminal tick. Not a signed or installed check.")
         result["harness"]["inputs"]["watch_desk.py"] = digest(Path(watch_desk.__file__))
@@ -2436,11 +2441,7 @@ def parse_case(argv=None):
         args.landscape_study = str(study.resolve(strict=True))
         args.study_sha256 = stops.sha(raw)
     if hasattr(args, "landscape"):
-        from stage_smoke import fresh_survey
         landscape_board(args.seed, args.compact)
-        intended = fresh_survey(ROOT)
-        require((intended["width"], intended["height"]) == landscape_board(905595137, False)[1:],
-                "Wrong production survey dimensions before landscape launch")
         if (not args.lobby or args.replay or args.workload or args.view != "all" or
                 args.record or args.configuration != "defaults" or args.timing or args.gpu or
                 args.graphics != "native" or args.metal_walkers != "production" or
@@ -3113,6 +3114,7 @@ def _single(args):
     binding = digest(folder / "identity.json") if args.sequence else None
     case = digest(folder / "case.json")
     frames = len(json.loads(stops.read(folder / "request.json"))["expected"]) if args.sequence else 1
+    contract = None
     def available():
         if args.verify_live_issues:
             require(not HOST.is_symlink() and digest(HOST) == native_host, "Input host changed during capture")
@@ -3124,6 +3126,8 @@ def _single(args):
         if getattr(args,"live_desk",False):
             required += (3 if getattr(args,"fresh_menu",False) else args.cycles+1)*args.width*args.height*4*2
         if hasattr(args, "landscape"):
+            if contract is not None:
+                require(survey_owner(ROOT) == contract[0], "Survey changed during landscape admission")
             require(stops.sha(stops.read(Path(args.landscape))) == args.landscape_sha256,
                     "Landscape camera changed during admission")
             study = locked_study(args)
@@ -3151,6 +3155,12 @@ def _single(args):
         # once the exact same player bundle and case have been confirmed.
         return architecture
     available()
+    if hasattr(args, "landscape"):
+        from stage_smoke import fresh_survey, survey_contract, survey_owner
+        contract = survey_contract(ROOT)
+        intended = fresh_survey(ROOT, contract=contract)
+        require((intended["width"], intended["height"]) == landscape_board(905595137, False)[1:],
+                "Wrong production survey dimensions before landscape launch")
     try:
         features = capture(args, folder, config, plan, available)
         if args.sequence:
@@ -3169,9 +3179,8 @@ def _single(args):
             entry = json.loads(stops.read(Path(args.landscape)), object_pairs_hook=unique)
             row = json.loads(stops.read(folder / "landscape.json"), object_pairs_hook=unique)
             size = args.width, args.height
-            from stage_smoke import fresh_survey
             log = stops.read(folder/"unity.log").decode(errors="replace")
-            evidence = landscape_frames(folder, entry, row, args, fresh_survey(ROOT), size, log)
+            evidence = landscape_frames(folder, entry, row, args, intended, size, log)
             trace = stops.read(folder/"player-memory.jsonl").splitlines()
             river_queue = getattr(args,"river_queue",None)
             stop = isolation.PLAYER_STOP_BYTES

@@ -11,7 +11,9 @@ import hashlib
 import operator
 import re
 import struct
+from collections import Counter
 from functools import lru_cache
+from math import gcd
 
 
 GRAPH = 'Crossing/Assets/Resources/RidgeTrace.vfx'
@@ -375,6 +377,124 @@ def endpoints(body, symbol, maximum, where, *, count=1, refuse=True, used=0):
             demand(result == ((n + used > maximum) == refuse), f'{where} wrong {symbol} boundary at {n}')
 
 
+def order_admission(order_queue, path, values):
+    """Check the queue guards and prove their arithmetic fits signed C# widths."""
+    where = path + ' outgoing Fits'
+    count, fits = one(order_queue, r'\bbool\s+Fits\(\s*int\s+(\w+)\s*\)\s*=>\s*([^;]+);', where)
+    int_min, int_max = -(1 << 31), (1 << 31) - 1
+    long_max = (1 << 63) - 1
+    orders = values['Wire.Orders']
+    fixed = {'RidgeCapacity.Wire.Orders': orders, 'RidgeCapacity.Wire.Mobile': values['Wire.Mobile']}
+    fields = constants(order_queue)
+    for name in ('Window', 'DecisionLimit', 'TransitionReserve', 'OutcomeLimit'):
+        demand(name in fields, f'{where} missing queue limit {name}')
+        fixed[name] = integer(fields[name], fixed, where)
+        demand(0 < fixed[name] <= int_max, f'{where} invalid queue limit {name}')
+    fixed['long.MaxValue'] = long_max
+    window = fixed['Window']
+    dynamic = {'Count': orders, 'unreadDecisions': fixed['DecisionLimit'], 'receipts.Count': fixed['OutcomeLimit']}
+    wide = {'Submitted', 'received', 'long.MaxValue'}
+    symbols = fixed.keys() | dynamic.keys() | wide
+    demand(count not in symbols, f'{where} request parameter shadows a queue operand')
+    symbols.add(count)
+
+    def verify_width(terms, bits, requests):
+        bias = terms[''] + sum(terms[name] * value for name, value in fixed.items())
+        # received = Submitted - outstanding, with 0 <= outstanding <= Window
+        # and outstanding <= Submitted. The four corners bound every affine value.
+        submitted = terms['Submitted'] + terms['received']
+        outstanding = -terms['received']
+        ends = (0, window * (submitted + outstanding), long_max * submitted,
+                long_max * submitted + window * outstanding)
+        ranges = [(terms[name] * size, 0) for name, size in dynamic.items()]
+        ranges.append(tuple(terms[count] * request for request in requests))
+        width = 1 << (bits - 1)
+        demand(-width <= bias + min(ends) + sum(map(min, ranges)) and
+               bias + max(ends) + sum(map(max, ranges)) < width,
+               f'{where} arithmetic can overflow signed Int{bits}')
+
+    def coefficients(node, arithmetic):
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            demand(0 <= node.value <= int_max, f'{where} unsupported integer literal')
+            return Counter({'': node.value}), 32
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            name = ast.unparse(node)
+            demand(name in symbols, f'{where} unknown operand {name}')
+            return Counter({name: 1}), 64 if name in wide else 32
+        if isinstance(node, ast.BinOp):
+            left, left_bits = coefficients(node.left, arithmetic)
+            right, right_bits = coefficients(node.right, arithmetic)
+            bits = max(left_bits, right_bits)
+            terms = left.copy()
+            if isinstance(node.op, (ast.Add, ast.Sub)):
+                sign = 1 if isinstance(node.op, ast.Add) else -1
+                terms.update({name: sign * value for name, value in right.items()})
+            elif isinstance(node.op, ast.Mult):
+                if right.keys() <= {''}:
+                    left, right = right, left
+                demand(left.keys() <= {''}, f'{where} expected a linear integer bound')
+                terms = Counter({name: left[''] * value for name, value in right.items()})
+            else:
+                raise ValueError(f'Capacity contract: {where} expected a linear integer bound')
+            arithmetic.append((terms, bits))
+            return terms, bits
+        raise ValueError(f'Capacity contract: {where} expected a linear integer bound')
+
+    def bound(left, right, strict=False, arithmetic=None):
+        if arithmetic is None:
+            arithmetic = []
+        left_terms, _ = coefficients(left, arithmetic)
+        right_terms, _ = coefficients(right, arithmetic)
+        terms = left_terms.copy()
+        terms.update({name: -value for name, value in right_terms.items()})
+        # Normalize integer comparisons to sum(terms) <= 0. Divide out a
+        # common positive factor and round the constant toward rejection.
+        factor = gcd(*(value for name, value in terms.items() if name)) or 1
+        normalized = {name: value // factor for name, value in terms.items() if name}
+        normalized[''] = -(-(terms[''] + strict) // factor)
+        return frozenset((name, value) for name, value in normalized.items() if value)
+
+    def guards(node):
+        if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
+            for part in node.values:
+                yield from guards(part)
+            return
+        demand(isinstance(node, ast.Compare) and len(node.ops) == 1 and
+               isinstance(node.ops[0], (ast.Lt, ast.LtE, ast.Gt, ast.GtE)),
+               f'{where} expected a conjunction of capacity comparisons')
+        op, left, right = node.ops[0], node.left, node.comparators[0]
+        if isinstance(op, (ast.Gt, ast.GtE)):
+            left, right = right, left
+        arithmetic = []
+        condition = bound(left, right, isinstance(op, (ast.Lt, ast.Gt)), arithmetic)
+        # The sign test must work for any Int32. Real callers request either
+        # a single order, a pair, or a plan with its resume slot. Also cover
+        # one past the wire limit, which the owner must refuse.
+        requests = (int_min, int_max) if condition == positive else (1, orders + 1)
+        for terms, bits in arithmetic:
+            verify_width(terms, bits, requests)
+        yield condition
+
+    # Count additions against each independently limited resource. In
+    # particular, a correct outgoing bound cannot hide an extra admission cap.
+    positive = bound(parse('1'), parse(count))
+    expected = {bound(parse(used), parse(limit)) for used, limit in (
+        (f'{count} + Count', 'RidgeCapacity.Wire.Orders'),
+        (f'{count} + Submitted - received', 'Window'),
+        (f'{count} + Submitted', 'long.MaxValue'),
+        (f'{count} + Submitted - received + unreadDecisions', 'DecisionLimit'),
+        (f'2 * ({count} + Submitted - received) + receipts.Count', 'OutcomeLimit - TransitionReserve'),
+    )}
+    try:
+        # Unlike the shared expression parser, this must not erase C# type
+        # suffixes. Unsupported syntax cannot certify arithmetic width.
+        predicate = ast.parse('(' + fits.replace('&&', ' and ') + ')', mode='eval').body
+        actual = set(guards(predicate))
+    except SyntaxError as exc:
+        raise ValueError(f'Capacity contract: {where} unsupported predicate') from exc
+    demand(actual == (expected | {positive}), f'{where} changes an admission bound')
+
+
 def deposit_readers(readers, values):
     """A deposit row is a survey ID, not a remembered building or a live contact."""
     def code(name):
@@ -472,6 +592,11 @@ def live_readers(readers, values):
     walkers = values['Walkers']
     for name, count in (('RidgeOrders', 1), ('RidgeFormation', 3), ('DuelOrders', 1)):
         endpoints(code(name), 'RidgeCapacity.Walkers', walkers, CS[name], count=count)
+    # The real queue admission is independent of the shared formation bound.
+    # Other references to Wire.Orders cannot prove that Fits can enqueue it.
+    path = CS['DuelOrders']
+    order_queue = block(source_code(readers[path]), r'\bclass\s+DuelOrders\b', path)
+    order_admission(order_queue, path, values)
     name = 'RidgeCandidates'
     endpoints(code(name), 'RidgeCapacity.Contacts', values['Contacts'], CS[name], refuse=False)
     for name, owner in (('RidgeCandidates', 'Contacts'), ('RidgeOrders', 'Walkers')):

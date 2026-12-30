@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from typing import TypedDict, cast
 
 from check_inputs import read_manifest
 
@@ -25,10 +26,12 @@ sys.path.insert(0, str(ROOT / "Crossing/Tools"))
 import player_native
 import toolchain
 from KitTransfer import source_rights
-from workspace import input_path, relative, require, require_stage_library, sha, unique
+from workspace import input_path, is_digest, relative, require, require_stage_library, sha, unique
 
 APP = "The Crossing.app"
 GUIDE = {"settings.html", "review.html", "rules.txt", "catalogue.tsv"}
+RULE_EXPORT = {"reference.json", "catalogue.tsv", "rules.txt"}
+HELPER_SUITES = ("RIDGE_FOCUS", "SAVE_HOST", "RECORDED_PAIR", "ROLE_HOST")
 PLAYER, HOST, PLUGIN = "MacOS/The Crossing", "Helpers/CrossingServer", "PlugIns/CrossingWindow.bundle"
 BINARIES = (PLAYER, HOST, PLUGIN)
 BUNDLE = "games.meridian.crossing"
@@ -293,10 +296,99 @@ def _compare_signed_payload(root, peer):
     return package_receipt(actual, code)
 
 
-def package_receipt(actual, code):
-    return {"version": 2, "cdhash": code, "helper": actual["Contents/" + HOST][2], "entries": len(actual),
+STAGE_RECEIPT_VERSION = 2
+
+
+class StageReceipt(TypedDict):
+    version: int
+    cdhash: str
+    helper: str
+    entries: int
+    productReview: str
+    payloadSHA256: str
+
+
+def package_receipt(actual, code) -> StageReceipt:
+    return {"version": STAGE_RECEIPT_VERSION, "cdhash": code, "helper": actual["Contents/" + HOST][2],
+            "entries": len(actual),
             "productReview": source_rights.inventory_id(),
             "payloadSHA256": hashlib.sha256(json.dumps(actual, sort_keys=True).encode()).hexdigest()}
+
+
+def read_stage_receipt(log: Path) -> StageReceipt:
+    """Read the single signed package receipt from Stage's mixed signing log."""
+    log = log.absolute()
+    receipts = []
+    for line in input_path(log.parent, log.name).read_text().splitlines():
+        if line.lstrip().startswith("{"):
+            record = json.loads(line, object_pairs_hook=unique)
+            if "payloadSHA256" in record:
+                receipts.append(record)
+    require(len(receipts) == 1, "Need one signed comparison from the Stage signing command")
+    return validate_stage_receipt(receipts[0])
+
+
+def validate_stage_receipt(receipt: object) -> StageReceipt:
+    require(isinstance(receipt, dict) and receipt.keys() == StageReceipt.__required_keys__,
+            "Invalid signed Stage receipt fields")
+    require(type(receipt["version"]) is int and receipt["version"] == STAGE_RECEIPT_VERSION,
+            "Invalid signed Stage receipt version")
+    require(type(receipt["entries"]) is int and receipt["entries"] > 0, "Invalid signed Stage receipt entries")
+    require(isinstance(receipt["cdhash"], str) and re.fullmatch(r"[0-9a-f]{40}", receipt["cdhash"]),
+            "Invalid signed Stage receipt cdhash")
+    for field in ("helper", "productReview", "payloadSHA256"):
+        require(is_digest(receipt[field]), f"Invalid signed Stage receipt {field}")
+    return cast(StageReceipt, receipt)
+
+
+def compare_local_app(app: Path, log: Path) -> StageReceipt:
+    """Verify the supplied app against a retained Stage receipt without modifying it."""
+    expected = read_stage_receipt(log)
+    files, code = inspect(app, toolchain.resolve("sign")["paths"])
+    actual = package_receipt(files, code)
+    match(actual, expected, "Local app")
+    return actual
+
+
+def owned_bytes(folder, name):
+    path = input_path(folder, name)
+    require(path.stat().st_uid == os.getuid(), f"Unexpected owner for {name}")
+    return path.read_bytes()
+
+
+def read_rule_export(folder):
+    folder = private(folder)
+    require({path.name for path in folder.iterdir()} == RULE_EXPORT, "Missing or unexpected rule export files")
+    return {name: owned_bytes(folder, name) for name in sorted(RULE_EXPORT)}
+
+
+def rule_export_hashes(files):
+    return {name: hashlib.sha256(data).hexdigest() for name, data in files.items()}
+
+
+def read_reviewed_helper_receipt(path, digest):
+    """Read the result independently reviewed and pinned for this guide."""
+    require(is_digest(digest), "Expected the reviewed helper receipt SHA-256")
+    raw = owned_bytes(private(path.absolute().parent), path.name)
+    require(hashlib.sha256(raw).hexdigest() == digest, "Changed or wrong reviewed helper receipt")
+    receipt = json.loads(raw, object_pairs_hook=unique)
+    require(isinstance(receipt, dict) and set(receipt) == {
+        "schema", "purpose", "revision", "source", "helper", "checks", "cdhash", "signed",
+        "evidence", "passed", "export"
+    } and type(receipt["schema"]) is int and receipt["schema"] == 1 and
+        receipt["purpose"] == "official" and receipt["passed"] == list(HELPER_SUITES) and
+        isinstance(receipt["evidence"], str) and receipt["evidence"],
+        "Invalid or incomplete official helper receipt")
+    commit_id(receipt["revision"])
+    require(all(is_digest(receipt[key]) for key in ("source", "helper", "checks")), "Invalid helper input identity")
+    signed = validate_stage_receipt(receipt["signed"])
+    require(receipt["helper"] == signed["helper"] and receipt["cdhash"] == signed["cdhash"],
+            "Signed payload disagrees with helper receipt")
+    export = receipt["export"]
+    require(isinstance(export, dict) and export.keys() == RULE_EXPORT and all(map(is_digest, export.values())),
+            "Invalid helper rule export identity")
+    # The recorded evidence path is informational. It never selects input files.
+    return receipt
 
 
 def exchange(first, second):
@@ -382,8 +474,11 @@ def _helper_case(item):
         require(sha(host) == helper and sha(dll) == checks, "Helper or checks changed")
         status = proc.returncode or int(not any(line.startswith("PASS ") for line in
                                               (work / "test.log").read_text().splitlines()))
+        result = dict(ticket=suite, status=status)
+        if suite == "RIDGE_FOCUS" and status == 0:
+            result["export"] = rule_export_hashes(read_rule_export(evidence / "export"))
         lease["result"] = status if status >= 0 else 128-status
-    return dict(ticket=suite, status=status)
+    return result
 
 
 def exercise(root, helper, checks, *, purpose):
@@ -410,7 +505,7 @@ def exercise(root, helper, checks, *, purpose):
         require(sha(dll) == checks, "Wrong test assembly")
         isolation.preflight("native", descendants=True)
         isolation.require_counter_access("native")
-        suites = ("RIDGE_FOCUS", "SAVE_HOST", "RECORDED_PAIR", "ROLE_HOST")
+        suites = HELPER_SUITES
         with tempfile.TemporaryDirectory(prefix="helper-runtime-") as scratch:
             runtime = Path(scratch).resolve()
             with isolation.slot("native", wait=300, project=root):
@@ -418,6 +513,7 @@ def exercise(root, helper, checks, *, purpose):
                 dotnet = toolchain.resolve("scenario", project)["paths"]
                 files, code = inspect(app, tools, bindings=player_native.Bindings(project))
                 require(files["Contents/" + HOST][2] == helper, "Wrong signed helper")
+                signed_stage = package_receipt(files, code)
                 scenario.freeze(host, runtime / "CrossingServer", helper, executable=True)
                 toolchain.run(tools["codesign"], "--verify", "--strict", runtime / "CrossingServer")
                 outputs = scenario.siblings(dll)
@@ -429,6 +525,7 @@ def exercise(root, helper, checks, *, purpose):
             print(f"Private helper evidence: {evidence}", file=sys.stderr)
             items = iter((suite, evidence, runtime, dotnet, helper, checks) for suite in suites)
             results = {}
+            export = None
             stopped = False
             def take():
                 return None if stopped else next(items, None)
@@ -437,13 +534,18 @@ def exercise(root, helper, checks, *, purpose):
                 require(type(index) is int and 0 <= index < len(suites) and index not in results and
                         result["ticket"] == suites[index] and type(result["status"]) is int, "Wrong helper result")
                 results[index] = result["status"]
+                if result["ticket"] == "RIDGE_FOCUS" and result["status"] == 0:
+                    export = result.get("export")
                 stopped = scenario.stop_submissions(result) or stopped
             unresolved = [suite for i, suite in enumerate(suites) if results.get(i) != 0]
             require(not unresolved, f"Failed or missing signed helper checks {unresolved}")
             require(sha(host) == helper and scenario.siblings(dll) == outputs, "Helper or checks changed")
             workspace.verify_stage_import(root, seal, source)
-        return dict(purpose=purpose, source=source, helper=helper, checks=checks,
-                    cdhash=code, evidence=str(evidence), passed=list(suites))
+            require(export is not None and export == rule_export_hashes(read_rule_export(evidence / "export")),
+                    "Changed or missing helper rule export")
+        return dict(schema=1, purpose=purpose, revision=commit_id(seal["revision"]), source=source,
+                    helper=helper, checks=checks, cdhash=code, signed=signed_stage,
+                    evidence=str(evidence), passed=list(suites), export=export)
 
 
 def rehearse(old, new, old_manifest, new_manifest):
@@ -486,6 +588,9 @@ def main():
     verify = actions.add_parser("signed", help="Check a disposable build against the signed scratch directory")
     verify.add_argument("root", type=Path)
     verify.add_argument("peer", type=Path)
+    compare = actions.add_parser("compare-local-app", help="Check an app read-only against a Stage signing log")
+    compare.add_argument("app", type=Path)
+    compare.add_argument("sign_log", type=Path)
     native = actions.add_parser("helper", help="Official signed helper suites in fresh private homes",
                                 allow_abbrev=False)
     native.add_argument("root", type=Path)
@@ -498,6 +603,8 @@ def main():
     args = cli.parse_args()
     if args.action == "history":
         result = history(args.folder, args.commit, args.build, args.staged)
+    elif args.action == "compare-local-app":
+        result = compare_local_app(args.app, args.sign_log)
     elif args.action == "helper":
         require(len(args.purpose) == 1, "Choose one helper purpose")
         result = exercise(args.root, args.helper_sha256, args.checks_sha256, purpose=args.purpose[0])

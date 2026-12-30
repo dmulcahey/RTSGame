@@ -811,6 +811,42 @@ class ScaleEdits(unittest.TestCase):
             path.write_bytes(data)
         self.invoke("check")
 
+    def test_outgoing_queue_checks_complete_admission(self):
+        reader = self.root / "Crossing/Assets/Link/DuelOrders.cs"
+        source = reader.read_text()
+        guard = "count <= RidgeCapacity.Wire.Orders - Count"
+        self.assertEqual(source.count(guard), 1)
+        self.assertEqual(self.invoke("check"), "Scale projections match.\n")
+        for equivalent in ("count + Count <= RidgeCapacity.Wire.Orders",
+                           "(RidgeCapacity.Wire.Orders + 1 > Count + count)",
+                           "2 * count <= 2 * (RidgeCapacity.Wire.Orders - Count)"):
+            with self.subTest(equivalent=equivalent):
+                reader.write_text(source.replace(guard, equivalent))
+                self.assertEqual(self.invoke("check"), "Scale projections match.\n")
+        for bad in ("count <= 1 && " + guard,
+                    guard + " && unreadDecisions < 3",
+                    guard.replace("<=", "<"),
+                    guard + " - 2",
+                    guard + " + 1"):
+            with self.subTest(bad=bad):
+                reader.write_text(source.replace(guard, bad))
+                with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as stopped:
+                    self.invoke("check")
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn("DuelOrders.cs outgoing Fits", error.getvalue())
+
+        for original, hostile, width in (
+                (guard, "65536 * count <= 65536 * (RidgeCapacity.Wire.Orders - Count)", 32),
+                ("Submitted <= long.MaxValue - count", "Submitted + count <= long.MaxValue", 64),
+                ("count > 0", "2 * count > 0", 32)):
+            with self.subTest(hostile=hostile):
+                self.assertEqual(source.count(original), 1)
+                reader.write_text(source.replace(original, hostile))
+                with contextlib.redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit) as stopped:
+                    self.invoke("check")
+                self.assertEqual(stopped.exception.code, 2)
+                self.assertIn(f"arithmetic can overflow signed Int{width}", error.getvalue())
+
     def test_opening_and_direct_capacity_bindings(self):
         current = self.doc["capacity"]
         # The smallest complete profile must not inherit a larger order floor.
@@ -1178,6 +1214,18 @@ class ScaleEdits(unittest.TestCase):
         self.refused("check")
         self.invoke("recover")
         self.assertEqual(self.before, self.contents())
+
+    def test_linked_transaction_blocks_catalogue_commands(self):
+        pending = scale.journal(self.path)
+        pending.symlink_to(pending.with_suffix(".missing"))
+        try:
+            self.refused("check")
+            self.refused("generate", "--apply")
+            self.refused("recover")
+            self.assertTrue(pending.is_symlink())
+        finally:
+            pending.unlink()
+        self.assertEqual(self.invoke("check"), "Scale projections match.\n")
 
     def test_preserve_concurrent_edit(self):
         original = self.before[self.path]

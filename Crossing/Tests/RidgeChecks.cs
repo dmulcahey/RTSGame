@@ -71,21 +71,32 @@ namespace Crossing
 
         private static void SaveRuleReference()
         {
-            string? dir=Environment.GetEnvironmentVariable("CROSSING_RULE_REFERENCE");
-            if(string.IsNullOrWhiteSpace(dir)) return;
-            Directory.CreateDirectory(dir);
-            var settings=RidgeConfig.Standard;
-            using(var catalogue=new StreamWriter(dir+"/catalogue.tsv")){
-                catalogue.WriteLine("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit");
-                for(int i=0;i<RidgeConfig.Count;i++){
-                    var field=RidgeConfig.Setting(i);
-                    catalogue.WriteLine($"{i}\t{field.Group}\t{field.Key}\t{field.Label}\t{settings[i]}\t{field.Min}\t{field.Max}\t{field.Step}\t{field.Live}\t{field.Suffix}");
-                }
+            string? target = Environment.GetEnvironmentVariable("CROSSING_RULE_REFERENCE");
+            if (string.IsNullOrEmpty(target)) return;
+            if (!Path.IsPathFullyQualified(target)) throw new ArgumentException("Expected an absolute rule export directory.");
+            string dir = ScenarioFiles.DirectoryFor(target);
+            if (Directory.EnumerateFileSystemEntries(dir).Any()) throw new IOException("Rule export directory must be empty.");
+            NetworkChecks.CheckWireLabel();
+            var settings = RidgeConfig.Standard;
+            var catalogue = new System.Text.StringBuilder();
+            catalogue.AppendLine("index\tgroup\tkey\tlabel\tvalue\tmin\tmax\tstep\tlive\tunit");
+            for (int i = 0; i < RidgeConfig.Count; i++)
+            {
+                var field = RidgeConfig.Setting(i);
+                catalogue.AppendLine($"{i}\t{field.Group}\t{field.Key}\t{field.Label}\t{settings[i]}\t{field.Min}\t{field.Max}\t{field.Step}\t{field.Live}\t{field.Suffix}");
             }
-            File.WriteAllText(dir+"/rules.txt",settings.ExportText());
-            Require(RidgeConfig.TryImportText(File.ReadAllText(dir+"/rules.txt"), out var read, out _) &&
-                read.Digest==settings.Digest && read.Encode()==settings.Encode() &&
-                read.Equals(settings),"Exported rule reference disagrees with gameplay");
+            byte[] table = System.Text.Encoding.UTF8.GetBytes(catalogue.ToString());
+            byte[] rules = System.Text.Encoding.UTF8.GetBytes(settings.ExportText());
+            ScenarioFiles.Save(Path.Combine(dir, "catalogue.tsv"), table);
+            ScenarioFiles.Save(Path.Combine(dir, "rules.txt"), rules);
+            Require(RidgeConfig.TryImportText(File.ReadAllText(Path.Combine(dir, "rules.txt")), out var read, out _) &&
+                read.Digest == settings.Digest && read.Encode() == settings.Encode() &&
+                read.Equals(settings), "Exported rule reference disagrees with gameplay");
+            // Private receipt last. Only the two player-facing files belong in a guide.
+            ScenarioFiles.Write(dir, "reference.json", new {
+                schema = 1, version = RidgeConfig.Version, protocol = NetworkChecks.WireLabel, count = RidgeConfig.Count,
+                catalogue = ScenarioFiles.Hash(table).ToLowerInvariant(), rules = ScenarioFiles.Hash(rules).ToLowerInvariant()
+            });
         }
 
         internal static void RidgeFocus()

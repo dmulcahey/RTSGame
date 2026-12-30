@@ -868,6 +868,10 @@ class ServerProcess {{
                 ("Client/RidgeOrders.cs", "pending.Count>RidgeCapacity.Walkers", "pending.Count>RidgeCapacity.Mobile"),
                 ("Core/RidgeFormation.cs", "eligible>RidgeCapacity.Walkers", "eligible>RidgeCapacity.Walkers-1"),
                 ("Link/DuelOrders.cs", "orders.Count > RidgeCapacity.Walkers", "orders.Count > RidgeCapacity.Mobile"),
+                ("Link/DuelOrders.cs", "count <= RidgeCapacity.Wire.Orders - Count",
+                 "count <= 255 - Count"),
+                ("Link/DuelOrders.cs", "count <= RidgeCapacity.Wire.Orders - Count",
+                 "count < RidgeCapacity.Wire.Orders - Count"),
                 ("Core/RidgeArmyGesture.cs", "writer.Write(frame.Length)", "writer.Write((ushort)frame.Length)"),
                 ("Core/RidgeArmyGesture.cs", "length=reader.ReadInt32()", "length=reader.ReadUInt16()"),
                 ("Core/RidgeArmyGesture.cs", "Math.Min(RidgeCapacity.Walkers,", "Math.Min(RidgeCapacity.Mobile,"),
@@ -1253,6 +1257,28 @@ class ServerProcess {{
         damaged["outputs"].popitem()
         receipt.write_text(json.dumps(damaged))
         self.assertEqual((proof, "verified"), projections.check(self.project))
+        receipt_data = json.loads(receipt.read_bytes())
+        shader = "Crossing/Assets/Valley/Resources/Valley/RidgeCapacity.hlsl"
+        projection = self.project.parent/shader
+        authentic = projection.read_bytes()
+        try:
+            projection.write_bytes(authentic + b" ")
+            for outputs in ({name: value for name, value in proof["outputs"].items() if name != shader},
+                            dict(proof["outputs"], **{shader: dict(proof["outputs"][shader],
+                                 sha256=projections.digest(projection))})):
+                receipt_key = projections.identity([proof["inputs"], proof["limits"]], outputs)
+                altered = dict(proof, outputs=outputs, key=receipt_key)
+                readers = receipt_data["readers"]
+                altered.update(readers=readers, readerKey=projections.identity(altered, readers))
+                receipt.write_text(json.dumps(altered))
+                for cache in (None, False):
+                    with self.assertRaisesRegex(ValueError, "Missing or stale projection"):
+                        projections.check(self.project, cache=cache)
+        finally:
+            projection.write_bytes(authentic)
+        self.assertEqual((proof, "verified"), projections.check(self.project))
+        self.assertEqual((proof, "verified"), projections.check(self.project, cache=False))
+        self.assertEqual((proof, "unchanged"), projections.check(self.project))
         (self.project/"Rules/RidgeScale.json").unlink()
         with self.assertRaisesRegex(ValueError, "regular input"):
             projections.check(self.project)

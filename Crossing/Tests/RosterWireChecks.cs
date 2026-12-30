@@ -730,8 +730,26 @@ namespace Crossing
             CheckResult(fog);
         }
 
+        internal static void OutgoingQueueAdmission()
+        {
+            int limit = RidgeCapacity.Wire.Orders;
+            var pending = new DuelOrders();
+            Require(pending.Fits(2) && pending.Fits(1) && pending.Fits(limit) && !pending.Fits(limit + 1) &&
+                !pending.Fits(0) && !pending.Fits(int.MinValue), "incorrect empty outgoing queue admission");
+
+            var order = new Directive(Maneuver.Pause, 0);
+            for (int i = 0; i < limit - 1; i++) pending.Enqueue(order);
+            Require(pending.Count == limit - 1 && pending.Fits(1) && !pending.Fits(2) &&
+                !pending.Fits(int.MaxValue), "incorrect outgoing queue admission with one slot left");
+            Require(pending.Enqueue(order) == limit && pending.Count == limit && !pending.Fits(1),
+                "last outgoing queue slot or first refusal incorrect");
+            Require(pending.Dequeue().Sequence == 1 && pending.Fits(1) && !pending.Fits(2),
+                "draining one outgoing slot did not restore exactly one place");
+        }
+
         internal static void RosterWire()
         {
+            OutgoingQueueAdmission();
             SeatClaimBounds();
             SiteReaderBounds();
             SiteRows();

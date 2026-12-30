@@ -104,7 +104,7 @@ Grounded uses 64-bit observation cursors. Check both Patrol mounts, the recorded
 
 ### Verify capacity across systems
 
-Run `Tools/python.sh -B Tools/scale.py check --json` from `Crossing` before a build. Review `limits` and the named `readers`. Workspace creation, command-line builds and compilation preflight check these relationships automatically. A previously successful check is reused only if the reader files and generated outputs still match.
+Run `Tools/python.sh -B Tools/scale.py check --json` from `Crossing` before a build. Review `limits` and the named `readers`. Workspace creation, command-line builds and compilation preflight check these relationships automatically. Preflight checks the current reader files and generated outputs before reporting success. The verifier keeps an existing receipt only when the workspace, current inputs and result still match.
 
 Read `limits.archiveBytes` for the checkpoint, raw body and compressed file ceilings in bytes. The original 64 MiB checkpoint budget includes 1,000 full mobile queues. Each additional installed mobile reserves a four-byte count and 255 pending directives of 26 bytes each. The raw archive allows two checkpoint budgets in total for states, marks and inputs. Its compressed envelope allows another 1 MiB. Plans, controller records, clip knowledge and the cache for later observer checkpoints keep their separate bounds. Only pending directives can spend the additional collection allowance.
 

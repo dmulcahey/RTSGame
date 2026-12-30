@@ -71,6 +71,10 @@ internal static partial class Checks
         }
         if (args.Length == 0 || args[0] == "--purpose")
             throw new ArgumentException("Select a scenario or an explicit official check.");
+        // RidgeFocus also runs inside unrelated suites. Never export a guide from those jobs.
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("CROSSING_RULE_REFERENCE")) &&
+            (!official || args.Length != 3 || args[0] != "scenario" || args[1] != "suite" || args[2] != "RIDGE_FOCUS"))
+            throw new ArgumentException("A rule reference requires --purpose official scenario suite RIDGE_FOCUS.");
         // Private launcher entries only. A paired batch seals both results together.
         if (args[0] is "--stage-defaults" or "--suite-jobs")
             RequireOfficial(args[0]);

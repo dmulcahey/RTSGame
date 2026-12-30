@@ -27,6 +27,81 @@ def diagnostic_fixture(out, payload=b"assembly"):
     return worker
 
 
+class ProviderInventory(unittest.TestCase):
+    def setUp(self):
+        scratch = self.enterContext(tempfile.TemporaryDirectory())
+        self.root = Path(scratch).resolve()
+        self.project = self.root / "Crossing"
+        self.tools = self.project / "Tools"
+        self.tools.mkdir(parents=True)
+        self.enterContext(patch.object(checks, "PROJECT", self.project))
+        self.test = self.tools / "test_declared.py"
+        self.test.write_text("# edited tracked test\n")
+        self.shell = self.tools / "declared.sh"
+        self.shell.write_text("exit 42\n")
+        (self.tools / "test_undeclared.py").write_text("raise AssertionError()\n")
+        (self.tools / "undeclared.sh").write_text("exit 19\n")
+
+    def test_checkout_uses_the_git_index_and_allows_source_edits(self):
+        (self.root / ".git").mkdir()
+        listing = b"Tools/declared.sh\0Tools/test_declared.py\0"
+        with patch.object(checks.runner, "command",
+                          return_value=subprocess.CompletedProcess([], 0, listing)) as git:
+            items = checks.inventory({})
+            git.assert_called_once_with(
+                ["git", "ls-files", "-z", "--", "Tools", "Diagnostics", "Tests"],
+                cwd=self.project, timeout=15, stdout=subprocess.PIPE)
+            self.assertEqual({k: v["provider"] for k, v in items.items() if k.startswith("Tools/")},
+                             {"Tools/declared.sh": "shell", "Tools/test_declared.py": "python"})
+            self.test.write_text("# further tracked edit\n")
+            self.assertIn("Tools/test_declared.py", checks.files())
+            self.test.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing declared check Tools/test_declared.py"):
+                checks.inventory({})
+            target = self.root / "external.py"
+            target.write_text("raise AssertionError()\n")
+            self.test.symlink_to(target)
+            with self.assertRaisesRegex(ValueError, "Link in .*test_declared.py"):
+                checks.inventory({})
+
+    def test_gitless_export_uses_the_registered_seal(self):
+        with self.assertRaisesRegex(ValueError, "Git checkout or a registered source seal"):
+            checks.inventory({})
+        metadata = self.root.stat()
+        files = {path.relative_to(self.root).as_posix(): checks.scenario.digest(path)
+                 for path in (self.test, self.shell)}
+        seal = dict(version=1, path=str(self.root), device=metadata.st_dev, inode=metadata.st_ino,
+                    files=files)
+        (self.root / checks.workspace.SEAL).write_text(json.dumps(seal))
+        with patch.object(checks.workspace_lifecycle, "check_seal",
+                          side_effect=ValueError("Unregistered source seal")):
+            with self.assertRaisesRegex(ValueError, "Unregistered source seal"):
+                checks.inventory({})
+        with patch.object(checks.workspace_lifecycle, "check_seal") as registered, \
+                patch.object(checks.runner, "command", side_effect=AssertionError("Unexpected Git command")):
+            self.assertEqual(checks.files(), ["Tools/declared.sh", "Tools/test_declared.py"])
+            registered.assert_called_once_with(self.root, seal)
+            self.shell.write_text("exit 13\n")
+            with self.assertRaisesRegex(ValueError, "Changed sealed check Tools/declared.sh"):
+                checks.inventory({})
+            self.shell.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing declared check Tools/declared.sh"):
+                checks.inventory({})
+
+    def test_sealed_provider_cannot_resolve_through_an_external_directory(self):
+        metadata = self.root.stat()
+        export = self.root / "external"
+        self.tools.rename(export)
+        self.tools.symlink_to(export, target_is_directory=True)
+        files = {"Crossing/Tools/declared.sh": checks.scenario.digest(export / self.shell.name)}
+        seal = dict(version=1, path=str(self.root), device=metadata.st_dev, inode=metadata.st_ino,
+                    files=files)
+        (self.root / checks.workspace.SEAL).write_text(json.dumps(seal))
+        with patch.object(checks.workspace_lifecycle, "check_seal"):
+            with self.assertRaisesRegex(ValueError, "Link in .*declared.sh"):
+                checks.inventory({})
+
+
 class Dispatch(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
@@ -340,6 +415,7 @@ case "$1" in
     elif [[ "$*" == *"plan.json"* || "$2" == "--retry" ]]; then
       attempt=failed
       if [[ "$2" == "--retry" ]]; then attempt=retry; fi
+      trap 'printf "%s %s\n" "$attempt" "$?" >> "$TMPDIR/batches"' EXIT
       if [[ "$fault" == "$attempt-success" ]]; then exit 0; fi
       if [[ "$fault" == interrupt ]]; then exit 130; fi
       mkdir -p "$cases/$attempt/wrong-tick"
@@ -377,6 +453,7 @@ esac
             self.assertIn(f"--compare {cases}/batch/receipt.json BOARD_LIBRARY LAYOUT", calls[12])
             self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[16])
             self.assertEqual(calls[-1], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
+            self.assertEqual((work / "batches").read_text().splitlines(), ["failed 1", "retry 1"])
             rows = json.loads((cases / "branches.json").read_text())
             self.assertEqual([r["key"] for r in rows], ["history", "at-89", "west-window", "control", "fresh"])
             self.assertEqual([r["args"][-1] for r in rows[-2:]], ["recorded", "both"])
@@ -390,7 +467,30 @@ esac
         for fault in ("good", "interrupt", "duplicate", "failed-success", "failed-unsealed", "failed-missing",
                       "retry-success", "retry-unsealed", "retry-missing"):
             with self.subTest(fault=fault):
-                self.assertNotEqual(run(fault).returncode, 0)
+                work = self.root / fault
+                cases = work / "examples"
+                result = run(fault)
+                self.assertEqual(result.returncode, 1, result.stdout)
+                if fault == "good":
+                    # The second use must stop at creation, before any new calls.
+                    self.assertIn(b"mkdir:", result.stdout)
+                    self.assertIn(os.fsencode(cases), result.stdout)
+                    continue
+                if fault == "duplicate":
+                    self.assertTrue((cases / "first/regressions/run-2").is_dir())
+                    self.assertNotIn("--baseline", (work / "trace").read_text())
+                    self.assertFalse((work / "batches").exists())
+                    continue
+                expected = {"interrupt": ["failed 130"], "failed-success": ["failed 0"],
+                            "retry-success": ["failed 1", "retry 0"]}
+                self.assertTrue((work / "batches").is_file(), result.stdout)
+                self.assertEqual((work / "batches").read_text().splitlines(),
+                                 expected.get(fault, ["failed 1", "retry 1"]))
+                if fault not in expected:
+                    for attempt in ("failed", "retry"):
+                        batch = cases / attempt
+                        self.assertEqual((batch / "receipt.sha256").is_file(), fault != attempt + "-unsealed")
+                        self.assertEqual((batch / "wrong-tick/output.log").is_file(), fault != attempt + "-missing")
         self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 20)
 
     def test_scenario_examples_require_the_sampled_view_and_sealed_failed_case(self):
@@ -1013,15 +1113,42 @@ while not (Path(root) / other).is_file():
                 self.assertEqual(list(checks.runner.read(out / "results.json")), ["b.sh"])
 
     def test_empty_skipped_failed_and_missing_providers(self):
+        # The launcher can exit 1 before importing a provider. Prove which
+        # fixture ran and why it failed, with the same working path on both sides.
         file = self.root / "test_external.py"
-        for body in (None, "pass", "import not_a_real_test_requirement",
-                     "import unittest\nclass T(unittest.TestCase):\n def test_x(self): self.skipTest('missing')",
-                     "import unittest\nclass T(unittest.TestCase):\n def test_x(self): self.fail('failure')"):
-            if body is not None:
-                file.write_text(body)
+        test = ("import unittest\nclass T(unittest.TestCase):\n"
+                "    def test_x(self):\n        print(__file__)\n        {}\n")
+
+        def invoke(status, *, ran=False):
             result = subprocess.run([sys.executable, "-B", checks.__file__, "_unit", file],
-                                    capture_output=True, timeout=15)
-            self.assertNotEqual(result.returncode, 0, result.stdout)
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, status, result.stderr)
+            self.assertEqual(result.stdout, f"{file}\n" if ran else "", result.stderr)
+            if ran:
+                self.assertIn("Ran 1 test in ", result.stderr)
+            return result.stderr.strip()
+
+        def passing():
+            file.write_text(test.format("self.assertEqual(2 + 3, 5)"))
+            self.assertEqual(invoke(0, ran=True).splitlines()[-1], "OK")
+
+        passing()
+        file.unlink()
+        self.assertEqual(invoke(1), f"Checks failed. ModuleNotFoundError No module named '{file.stem}'")
+        file.write_text("pass\n")
+        self.assertEqual(invoke(1), f"Checks failed. ValueError No tests in {file}")
+        file.write_text("import not_a_real_test_requirement\n")
+        self.assertEqual(invoke(1), "Checks failed. ModuleNotFoundError No module named 'not_a_real_test_requirement'")
+        file.write_text(test.format("self.skipTest('provider skip sentinel')"))
+        skipped = invoke(1, ran=True)
+        self.assertIn("OK (skipped=1)", skipped.splitlines())
+        self.assertIn("Checks failed. ValueError Mandatory assertions missing, skipped or expected to fail:", skipped)
+        self.assertIn("provider skip sentinel", skipped)
+        file.write_text(test.format("self.fail('provider sentinel')"))
+        failed = invoke(1, ran=True).splitlines()
+        self.assertIn("AssertionError: provider sentinel", failed)
+        self.assertEqual(failed[-1], "FAILED (failures=1)")
+        passing()
 
 
 class Reuse(unittest.TestCase):

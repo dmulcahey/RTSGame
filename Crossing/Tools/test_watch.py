@@ -306,7 +306,12 @@ class FreshMenuAdmission(unittest.TestCase):
         class BeforeChild(Exception):
             pass
 
+        def process_surveys():
+            return sum(call.args == (["/bin/ps", "-axo", "pid=,ppid=,comm="],)
+                       for call in scan.call_args_list)
+
         def check(*argv, env, **options):
+            self.assertEqual(process_surveys(), 1)
             job = iso._authenticate()
             self.assertEqual((job["resource"], job["cost"][1:], job["limit"]), ("player", [15259, 1], 1))
             self.assertEqual(iso._desk_limit(job, iso.PLAYER_STOP_BYTES, env), 16_000_000_000)
@@ -322,7 +327,8 @@ class FreshMenuAdmission(unittest.TestCase):
         with patch.object(iso.subprocess, "Popen", side_effect=check), redirect_stderr(io.StringIO()), \
                 self.assertRaises(BeforeChild):
             watch.capture(args, self.folder, config, plan, lambda: "arm64")
-        self.assertEqual(scan.call_count, 2)
+        # Boot metadata also uses check_output and is outside both process guards.
+        self.assertEqual(process_surveys(), 2)
         with iso._registry() as state:
             self.assertEqual(state["jobs"], [])
 

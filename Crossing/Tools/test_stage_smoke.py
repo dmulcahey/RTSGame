@@ -20,6 +20,44 @@ class StageSmoke(unittest.TestCase):
     def setUpClass(cls):
         cls.bindings = smoke.player_native.Bindings()
 
+    def setUp(self):
+        # Independent, synthetic local-settings output. No managed build,
+        # player or personal settings access in the light preflight.
+        self.limits = dict(Version=52, LandFields=64, Extension=65, Fields=66,
+                           MinX=-1747000, MaxX=1759000, OriginX=6000, LowestY=-1397000,
+                           MaxY=45000, BasinEnd=1047000, StationStep=2000, MaxStation=12000,
+                           CompactInset=40000, CatchmentBelts=6, WidestLand=1147000,
+                           ShelfReach=348000, FlankReach=600000, Offing=6000, Reach=354000,
+                           ReturnWidth=606000, StandOff=10200, SoundingMargin=16000)
+        self.stage = dict(limits=self.limits, guardSpeedMmPerSecond=120000, aimRevision=3,
+                          patrolGeometry="7"*64, groundedGeometry="7"*64, standardRules="DEF01234")
+        defaults = dict(hdr=0, pacing=0, quality=1, dynamicResolution=1, workload=3, qualityFloor=75)
+        self.authority = dict(stage=self.stage, batch=False, ordinaryDefaults=False,
+                              fields=[dict(key=k, initial=v, value=v, locked=False) for k,v in defaults.items()],
+                              effective="".join(f"{k}={v}\n" for k,v in defaults.items()))
+        self.export = smoke.compiled_settings
+        self.inspect = self.enterContext(patch.object(smoke, "compiled_settings",
+                                                      side_effect=lambda project: json.dumps(self.authority)))
+
+    def test_stage_route_requires_explicit_options(self):
+        import contextlib
+        import io
+        with tempfile.TemporaryDirectory() as temp:
+            options = ["stage_smoke.py", "--build-log", "unused", "--out", str(Path(temp).resolve()/"new")]
+            with patch.object(smoke.release, "read_stage_receipt", side_effect=RuntimeError("receipt boundary")) as built:
+                for args in (["--menu", "--inst"], ["--men"], ["--sol"]):
+                    errors = io.StringIO()
+                    with patch.object(smoke.sys, "argv", options + args), \
+                            contextlib.redirect_stderr(errors), self.assertRaises(SystemExit) as rejected:
+                        smoke.main()
+                    self.assertEqual(rejected.exception.code, 2)
+                    self.assertIn("unrecognized arguments", errors.getvalue())
+                built.assert_not_called()
+                with patch.object(smoke.sys, "argv", options + ["--menu", "--installed"]), \
+                        self.assertRaisesRegex(RuntimeError, "receipt boundary"):
+                    smoke.main()
+                built.assert_called_once_with(Path("unused"))
+
     def test_dependencies(self):
         with tempfile.TemporaryDirectory() as tmp:
             host = Path(tmp) / "CrossingServer"
@@ -444,7 +482,7 @@ class StageSmoke(unittest.TestCase):
             out = root/"repeat"
             args = ["stage_smoke.py","--build-log","unused","--out",str(out),"--menu","--realtime",size,
                     "--diagnostic-repeat","--draws","-7","1"]
-            with patch.object(smoke.sys, "argv", args), patch.object(smoke, "built", return_value={}), \
+            with patch.object(smoke.sys, "argv", args), patch.object(smoke.release, "read_stage_receipt", return_value={}), \
                     patch.object(smoke.release, "private", side_effect=lambda p:p), \
                     patch.object(smoke, "exercise", return_value=report) as run, patch("builtins.print"):
                 smoke.main()
@@ -713,7 +751,7 @@ class StageSmoke(unittest.TestCase):
                 raise TimeoutError("synthetic expiry")
             with patch.object(smoke.sys, "argv", ["stage_smoke.py", "--build-log", "unused", "--solo",
                                                   "--supply", "--out", str(out)]), \
-                    patch.object(smoke, "built", return_value={"signature":"test"}), \
+                    patch.object(smoke.release, "read_stage_receipt", return_value={"signature":"test"}), \
                     patch.object(smoke.release, "private", side_effect=lambda p:p), \
                     patch.object(smoke, "exercise", side_effect=expired), self.assertRaises(TimeoutError):
                 smoke.main()
@@ -826,13 +864,9 @@ class StageSmoke(unittest.TestCase):
             smoke.menu_result(log, project=project)
             with self.assertRaisesRegex(ValueError, "Stage geometry"):
                 smoke.menu_result(log.replace(" sameCrossing=True", ""), project=project)
-            layout = project / smoke.LAYOUT
-            original = layout.read_text()
             for key in ("Extension", "Fields"):
-                code, count = re.subn(rf"\b({key}\s*=\s*)([^,;]+)", r"\1(\2)+1", original)
-                self.assertEqual(count, 1)
-                layout.write_text(code)
-                with self.subTest(key=key), self.assertRaisesRegex(ValueError, "public survey fields"):
+                with self.subTest(key=key), patch.dict(self.limits, {key:self.limits[key]+1}), \
+                        self.assertRaisesRegex(ValueError, "public survey fields"):
                     smoke.menu_result(log, project=project)
 
     def test_current_label_needs_indexed_terrain(self):
@@ -874,75 +908,143 @@ class StageSmoke(unittest.TestCase):
                     smoke.menu_settings(settings, result)
 
     def test_standard_dimensions_follow_the_sealed_world_limits(self):
-        # Exercise a changed width and height without retaining a predecessor
-        # map, reconstructing generation, or pinning a particular profile.
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp).resolve()
-            self.copy_menu_inputs(project)
-            original = smoke.fresh_survey(project)
-            for path, field in ((smoke.LAYOUT, "HomeDepth"), (smoke.FRONTIER, "BasinDepth")):
-                target = project / path
-                code, count = re.subn(rf"\b({field}\s*=\s*)([^,;]+)", r"\1(\2)+1000", target.read_text())
-                self.assertEqual(count, 1)
-                target.write_text(code)
-            changed = smoke.fresh_survey(project)
-            for key in ("width", "height"):
-                self.assertGreater(changed[key], original[key])
-            smoke.menu_result(self.menu_log(changed), project=project)
+        original = smoke.fresh_survey(smoke.ROOT)
+        self.assertEqual((original["width"], original["height"], smoke.fresh_survey(smoke.ROOT, compact=True)["width"]),
+                         (3506, 1442, 3026))
+        with patch.dict(self.limits, MinX=-1748000, MaxX=1760000, WidestLand=1148000, LowestY=-1398000,
+                        BasinEnd=1048000):
+            changed = smoke.fresh_survey(smoke.ROOT)
+            self.assertEqual((changed["width"], changed["height"]), (3508, 1443))
+            smoke.menu_result(self.menu_log(changed))
             with self.assertRaisesRegex(ValueError, "menu map"):
-                smoke.menu_result(self.menu_log(original), project=project)
+                smoke.menu_result(self.menu_log(original))
 
     def test_current_label_cannot_hide_a_pinched_seaway(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp).resolve()
-            self.copy_menu_inputs(project)
-            expected = smoke.fresh_survey(project)
-            coast = project / smoke.COAST
-            original = coast.read_text()
-            for field, value in (("Offing", "0"), ("ReturnWidth", "FlankReach"), ("Reach", "ShelfReach")):
-                with self.subTest(field=field):
-                    code, count = re.subn(rf"\b({field}\s*=\s*)([^,;]+)", rf"\g<1>{value}", original)
-                    self.assertEqual(count, 1)
-                    coast.write_text(code)
-                    with self.assertRaisesRegex(ValueError, "turning clearance"):
-                        smoke.fresh_survey(project)
-            coast.write_text(original)
-            self.assertEqual(smoke.fresh_survey(project), expected)
+        expected = smoke.fresh_survey(smoke.ROOT)
+        for key, value in (("Offing", 0), ("ReturnWidth", self.limits["FlankReach"]),
+                           ("Reach", self.limits["ShelfReach"])):
+            with self.subTest(key=key), patch.dict(self.limits, {key:value}), \
+                    self.assertRaisesRegex(ValueError, "turning clearance"):
+                smoke.fresh_survey(smoke.ROOT)
+        self.assertEqual(smoke.fresh_survey(smoke.ROOT), expected)
 
     def test_fresh_draw_uses_sealed_version_and_live_outcomes(self):
-        # A harmless refactor cannot invalidate a current draw. A fallback
-        # labelled with the current version and a matching code must still fail.
-        with tempfile.TemporaryDirectory() as tmp:
-            project = Path(tmp).resolve()
-            self.copy_menu_inputs(project)
-            expected = smoke.fresh_survey(project)
-            board = project / smoke.BOARD
-            layout = project / smoke.LAYOUT
-            original = board.read_text()
-            code = layout.read_text()
-            promoted = expected["version"] + 1
-            updated, count = re.subn(r"(public const int Version\s*=\s*)\d+",
-                                     rf"\g<1>{promoted}", code)
-            self.assertEqual(count, 1)
-            layout.write_text("/* public const int Version = 1; */\n"+updated)
-            self.assertEqual(smoke.fresh_survey(project), {**expected, "version": promoted})
+        expected = smoke.fresh_survey(smoke.ROOT)
+        promoted = expected["version"] + 1
+        with patch.dict(self.limits, Version=promoted):
+            self.assertEqual(smoke.fresh_survey(smoke.ROOT), {**expected, "version": promoted})
             promoted_log = self.menu_log({**expected, "version": promoted})
-            self.assertEqual(smoke.menu_result(promoted_log, project=project)["survey"], promoted)
+            self.assertEqual(smoke.menu_result(promoted_log)["survey"], promoted)
             with self.assertRaisesRegex(ValueError, "menu map"):
-                smoke.menu_result(self.menu_log(expected), project=project)
-            board.write_text(original.replace("GenerateSurvey(", "GenerateSurvey /* normal roll */ ("))
-            layout.write_text(updated.replace("sourceSeed=seed", "sourceSeed = seed")
-                                      .replace("parameters", "surveyFields"))
-            self.assertEqual(smoke.menu_result(promoted_log, project=project)["survey"], promoted)
+                smoke.menu_result(self.menu_log(expected))
             for flag in ("directDraw", "rejectInvalid", "playable", "sameSurvey", "sameLots", "sameRoots",
                          "sameCrossing"):
                 for result in ("", f"{flag}=False "):
                     with self.subTest(flag=flag, result=result), self.assertRaises(ValueError):
-                        smoke.menu_result(promoted_log.replace(f"{flag}=True ", result), project=project)
-            for bad in (updated + "\npublic const int Version = 1;", ""):
-                layout.write_text(bad)
-                with self.assertRaises(ValueError):
-                    smoke.fresh_survey(project)
+                        smoke.menu_result(promoted_log.replace(f"{flag}=True ", result))
+        with self.assertRaisesRegex(ValueError, "menu rules"):
+            smoke.menu_result(self.menu_log(expected).replace("DEF01234", "DEAA1234"))
+
+    def test_compiled_survey_does_not_depend_on_csharp_spelling(self):
+        # Simulate equivalent compiled results. A changed or missing
+        # declaration must fail at the compiled owner or its typed consumer.
+        expected = smoke.fresh_survey(smoke.ROOT)
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            self.copy_menu_inputs(project)
+            mount = project / smoke.MOUNT
+            mount.write_text("internal static string Identity() { return RidgeScaleData.GroundedGeometry; }")
+            self.assertEqual(smoke.fresh_survey(project), expected)
+        for value in (False, 0, 1.5, None, "38"):
+            with self.subTest(value=value), patch.dict(self.limits, Version=value), self.assertRaises(ValueError):
+                smoke.fresh_survey(smoke.ROOT)
+        for key in self.limits:
+            with self.subTest(key=key), patch.dict(self.stage, limits={k:v for k,v in self.limits.items() if k!=key}), \
+                    self.assertRaisesRegex(ValueError, "survey limits"):
+                smoke.fresh_survey(smoke.ROOT)
+        for key, changed in (("groundedGeometry", "9"*64), ("patrolGeometry", None),
+                             ("guardSpeedMmPerSecond", True), ("aimRevision", 0), ("standardRules", None)):
+            with self.subTest(key=key), patch.dict(self.stage, {key:changed}), self.assertRaisesRegex(ValueError,"profile"):
+                smoke.fresh_survey(smoke.ROOT)
+        for change in (dict(batch=True), dict(effective=""), dict(fields=[]),
+                       dict(fields=self.authority["fields"]*2), dict(fields=[dict(self.authority["fields"][0], locked=True)])):
+            with self.subTest(change=change), patch.dict(self.authority, change), self.assertRaises(ValueError):
+                smoke.fresh_survey(smoke.ROOT)
+        duplicate = json.dumps(self.authority).replace('"Version":', '"Version": 9, "Version":')
+        with patch.object(smoke,"compiled_settings",return_value=duplicate), self.assertRaises(ValueError):
+            smoke.fresh_survey(smoke.ROOT)
+
+    def test_compiled_settings_uses_selected_scenario_and_refuses_failure(self):
+        self.inspect.side_effect = self.export
+        with patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.authority)) as read, \
+                patch.dict(os.environ, CROSSING_MENU_REPLAY_SHA256="e"*64):
+            self.assertEqual(smoke.fresh_survey(smoke.ROOT)["version"], self.limits["Version"])
+            read.assert_called_once_with([smoke.ROOT/smoke.SCENARIO, "local-settings"], cwd=smoke.ROOT,
+                                         env={k:v for k,v in os.environ.items() if k != "CROSSING_MENU_REPLAY_SHA256"})
+            read.side_effect = smoke.subprocess.CalledProcessError(1, "local-settings")
+            with self.assertRaises(smoke.subprocess.CalledProcessError):
+                smoke.fresh_survey(smoke.ROOT)
+
+    def test_contract_binds_compiled_owners_and_the_requested_workspace(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp).resolve()
+            self.copy_menu_inputs(project)
+            snapshot = smoke.survey_contract(project)
+            with self.assertRaisesRegex(ValueError, "workspace"):
+                smoke.fresh_survey(smoke.ROOT, contract=snapshot)
+            active = smoke.fresh_survey(project, contract=snapshot)
+            mount = project / smoke.MOUNT
+            mount.write_bytes(mount.read_bytes()+b"\n")
+            with self.assertRaisesRegex(ValueError, "Changed compiled"):
+                smoke.fresh_survey(project, contract=snapshot)
+            self.assertEqual(smoke.fresh_survey(project), active)
+            self.assertEqual(self.inspect.call_count, 2)
+
+    def test_watch_defers_contract_until_an_admissible_request(self):
+        import watch
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            camera = home/"camera.json"
+            camera.write_text(json.dumps(dict(name="command", seed=905595137, pose=[0,0,0,35,20,0], lift=2)))
+            camera.chmod(0o600)
+            out = home/"run"
+            out.mkdir()
+            for name in ("case.json", "landscape.json", "unity.log"):
+                (out/name).write_text("{}")
+            args = ["--output",str(out),"--landscape",str(camera),"--lobby","--no-record",
+                    "--configuration","defaults","--resolution","1920","1080","--cycles","1","--seed","905595137"]
+            project = home/"project"
+            self.copy_menu_inputs(project)
+            self.enterContext(patch.object(watch, "ROOT", project))
+            self.enterContext(patch.object(watch.isolation, "_player_budget_valid", return_value=True))
+            with patch.object(watch, "surveyed_camera", return_value=False), self.assertRaisesRegex(ValueError,"camera"):
+                watch.parse_case(args)
+            with patch.object(watch, "surveyed_camera", return_value=True):
+                job = watch.parse_case(args)
+            self.inspect.assert_not_called()
+            self.enterContext(patch.object(watch, "PLAYER", camera))
+            self.enterContext(patch.object(watch.os, "access", return_value=True))
+            self.enterContext(patch.object(watch.toolchain, "scratch"))
+            self.enterContext(patch.object(watch, "check_player", return_value="fixture"))
+            self.enterContext(patch.object(watch, "player_stamp", return_value="sealed"))
+            self.enterContext(patch.object(watch, "prepare_case", return_value=({}, None)))
+            capture = self.enterContext(patch.object(watch, "capture", return_value={}))
+            with patch.dict(self.limits, LowestY=-1398000), self.assertRaisesRegex(ValueError, "survey dimensions"):
+                watch._single(job)
+            capture.assert_not_called()
+            self.inspect.reset_mock()
+            with patch.object(watch, "landscape_frames", side_effect=RuntimeError("at readback")) as frames, \
+                    self.assertRaisesRegex(RuntimeError, "at readback"):
+                watch._single(job)
+            self.inspect.assert_called_once_with(project)
+            capture.assert_called_once()
+            self.assertEqual(frames.call_args.args[4]["version"], self.limits["Version"])
+            def changed_while_queued(args, folder, config, plan, available):
+                (project / smoke.MOUNT).write_bytes(b"other geometry")
+                available()
+            capture.side_effect = changed_while_queued
+            with self.assertRaisesRegex(ValueError, "Survey changed"):
+                watch._single(job)
 
     def test_menu_exercise_binds_workspace_through_replay(self):
         # The package signature cannot detect drift in the independent
@@ -965,7 +1067,10 @@ class StageSmoke(unittest.TestCase):
             with patch.object(smoke, "ROOT", project), patch.object(smoke.release, "private", side_effect=lambda p:p), \
                     patch.object(smoke.isolation, "producer"), patch.object(smoke, "run_player", return_value=report) as run, \
                     patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.recorded_menu(survey))) as verify:
+                self.inspect.reset_mock()
                 receipt = smoke.exercise(project, {}, 0, menu=True)
+                self.inspect.assert_called_once_with(project)
+                self.assertEqual(smoke.fresh_survey(project, contract=run.call_args.kwargs["contract"]), survey)
                 self.assertEqual(receipt["freshSurvey"]["sourceSealSHA256"], smoke.sha(seal))
                 self.assertNotIn("repeatedSurvey", receipt)
                 repeat = self.menu_log(survey).replace("repeated=False", "repeated=True")
@@ -1003,7 +1108,7 @@ class StageSmoke(unittest.TestCase):
                     return json.dumps(self.recorded_menu(survey))
                 run.side_effect = None
                 verify.side_effect = change_launcher
-                with self.assertRaisesRegex(ValueError, "Changed sealed menu input"):
+                with self.assertRaisesRegex(ValueError, "Changed compiled survey inputs"):
                     smoke.exercise(project, {}, 0, menu=True)
 
     def test_current_label_cannot_hide_older_recording(self):
@@ -1073,6 +1178,7 @@ class StageSmoke(unittest.TestCase):
     def test_bound_launch(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp).resolve()
+            self.copy_menu_inputs(root)
             data = root / "Crossing/Builds/Stage" / smoke.release.APP / "Contents"
             metadata = data / "Resources/Data/il2cpp_data/Metadata/global-metadata.dat"
             metadata.parent.mkdir(parents=True)
@@ -1081,10 +1187,10 @@ class StageSmoke(unittest.TestCase):
             rows = {"Contents/"+smoke.release.HOST: ["file", 1, "a"*64, 0o700]}
             stamp = smoke.release.package_receipt(rows, "b"*40)
             log.write_text(json.dumps(stamp)+"\n")
-            self.assertEqual(smoke.built(log), stamp)
+            self.assertEqual(smoke.release.read_stage_receipt(log), stamp)
             log.write_text(log.read_text()*2)
             with self.assertRaisesRegex(ValueError, "one signed comparison"):
-                smoke.built(log)
+                smoke.release.read_stage_receipt(log)
             with patch.object(smoke, "ROOT", root), patch.object(smoke.release, "private", side_effect=lambda p:p), \
                     patch.object(smoke.isolation, "slot"), patch.object(smoke, "controls") as controls, \
                     patch.object(smoke.player_native, "Bindings", return_value=self.bindings) as discover, \
