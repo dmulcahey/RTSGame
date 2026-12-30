@@ -70,6 +70,7 @@ internal static partial class NetworkChecks
             history.Decide(game, 0, 2, train, out accepted, out replay) && !accepted && replay.Equals(repeated),
             "oldest surviving or expired retry misidentified");
         OutcomeEnvelope(game,history,lost);
+        OutcomeFields(game,repeated);
         Console.WriteLine($"PASS paused tick {lost.Tick}, lost acknowledgement, changed/gapped/expired retries, two paid tickets, neutral refusal");
     }
 
@@ -1266,6 +1267,115 @@ internal static partial class NetworkChecks
             after.Stock==owner.Stock+paid.Alloy && after.Rare==owner.Rare+paid.Rare &&
             !Headquarters(after).Jobs.ToArray().Any(j=>j.Id==paid.Ticket),
             "JOB1 cancellation acceptance and settlement lost their distinct origins");
+    }
+
+    private static void OutcomeFields(Duel game,RidgeOrderResult earlier)
+    {
+        byte[] Packet(DuelView view,long revision,params (long Sequence,RidgeOrderResult Result)[] results)
+        {
+            using var stream=new MemoryStream();
+            using var writer=new BinaryWriter(stream);
+            DuelTransport.WriteReport(writer,1,revision,view,view.Events.ToArray(),results.Length,results);
+            return stream.ToArray();
+        }
+
+        DuelView Read(DuelTransport.Receiver receiver,DuelView? prior,byte[] bytes,
+            out (long Sequence,RidgeOrderResult Result)[] results)
+        {
+            using var reader=new BinaryReader(new MemoryStream(bytes,false));
+            Require(reader.ReadByte()==DuelTransport.Report,"JOB1 field frame");
+            return receiver.Read(reader,prior,out results,bounded:true);
+        }
+
+        int queue=RidgeConfig.IndexOf("queueLimit");
+        Require(game.Apply(0,new Directive(Maneuver.Tune,queue,1,game.ConfigRevision)),"JOB1 reduce future queue");
+        var opening=game.View(0);
+        int producer=Headquarters(opening).Id;
+        var job=Headquarters(opening).Jobs.Single();
+        Require(earlier.Unit==producer && earlier.Ticket==job.Id && earlier.Pending==2 &&
+            opening.Config.QueueLimit==1,"JOB1 historical queue fixture");
+        using var equivalent=new DuelTransport.Receiver(preparedSurvey:opening.Layout.Survey);
+        Read(equivalent,null,Packet(opening,1,(2L,earlier)),out var lowered);
+        Require(lowered.Single().Result.Equals(earlier),"JOB1 historical depth was mistaken for the new setting");
+
+        // A refusal may echo a malformed request field. A later job
+        // transition always names an actor in the physical ID domain.
+        var client=new DuelOrders();
+        var history=new DuelHost.Commands();
+        long sequence=client.Enqueue(new Directive(Maneuver.Stop,int.MinValue));
+        Require(history.Decide(game,0,sequence,client.Dequeue().Order,out bool applied,out var refusal) &&
+            !applied && refusal.Unit==int.MinValue && refusal.Stage==RidgeOrderStage.Refused,
+            "JOB1 refused request did not preserve the submitted field");
+
+        var changes=new List<RidgeOrderResult>();
+        game.OrderChanged+=changes.Add;
+        try
+        {
+            Require(game.Apply(0,new Directive(Maneuver.Pause,0)),"JOB1 resume paid work");
+            for(int i=0;i<job.Duration+job.DeployTicks+Duel.Rate && changes.Count==0;i++) game.Step();
+            var completed=changes.Single();
+            var occupied=game.View(0);
+            Require(completed.Stage==RidgeOrderStage.Completed && completed.Unit==producer &&
+                completed.Ticket==job.Id && completed.Pending==0 && completed.Actor!=producer &&
+                occupied.Units.Any(c=>c.Id==completed.Actor && c.Seat==0 && c.Kind==Hull.Worker),
+                "JOB1 actual deployment");
+            using var immediate=new DuelTransport.Receiver(preparedSurvey:opening.Layout.Survey);
+            Read(immediate,null,Packet(occupied,1,(0L,completed)),out var timely);
+            Require(timely.Single().Result.Equals(completed),"JOB1 live deployment round trip");
+
+            Require(game.Apply(0,new Directive(Maneuver.Train,producer,(int)Hull.Worker)),"JOB1 replacement ticket");
+            var replacement=changes.Last();
+            // Stage both casualties, then let the production tick settle
+            // the replacement ticket and remove the producer and recruit.
+            game.StrikeSite(producer);
+            game.StrikeSite(completed.Actor);
+            game.Step();
+            var destroyed=changes.Last();
+            var late=game.View(0);
+            Require(destroyed.Stage==RidgeOrderStage.Destroyed && destroyed.Unit==producer &&
+                destroyed.Ticket==replacement.Ticket && destroyed.Pending==0 &&
+                late.Units.All(c=>c.Id!=producer && c.Id!=completed.Actor),"JOB1 producer loss and expired recruit");
+
+            using var receiver=new DuelTransport.Receiver(preparedSurvey:opening.Layout.Survey);
+            var prior=Read(receiver,null,Packet(opening,1),out _);
+            byte[] good=Packet(late,2,(sequence,refusal),(0L,completed),(0L,destroyed));
+            // The two last outcomes are 38-byte rows. Mutate just one field
+            // in each control after an earlier good outcome has been decoded.
+            int completedAt=good.Length-2*38, destroyedAt=good.Length-38;
+            void Reject(int at,int value,string field)
+            {
+                byte[] bad=(byte[])good.Clone();
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bad.AsSpan(at),value);
+                try
+                {
+                    var view=Read(receiver,prior,bad,out var results);
+                    client.Publish(results,view);
+                }
+                catch(InvalidDataException error) when(error.Message=="Invalid order outcome.")
+                {
+                    Require(receiver.Epoch==1 && receiver.Revision==1 && !client.TryRead(out _),
+                        $"JOB1 {field} partially advanced the report or receipts");
+                    return;
+                }
+                throw new InvalidOperationException($"JOB1 accepted an impossible {field}");
+            }
+            int beyondId=checked(late.ActorIdLimit+1);
+            int beyondPaid=checked(1+RidgeCapacity.MobilePerSeat(late.SeatCount,late.Layout.Scale.Profile,0));
+            Reject(completedAt+12,beyondId,"producer encoding");
+            Reject(completedAt+30,beyondId,"deployed actor encoding");
+            Reject(completedAt+30,producer,"deployed actor aliasing the producer");
+            Reject(completedAt+34,beyondPaid,"paid queue depth");
+            Reject(destroyedAt+34,1,"queue depth on a destroyed producer");
+
+            var accepted=Read(receiver,prior,good,out var decoded);
+            client.Publish(decoded,accepted);
+            Require(receiver.Revision==2 && client.TryRead(out var rejected) && rejected.Result.Equals(refusal) &&
+                client.TryRead(out var delivery) && !delivery.Decision && delivery.Result.Equals(timely[0].Result) &&
+                client.TryRead(out var loss) && !loss.Decision && loss.Result.Equals(destroyed) &&
+                !client.TryRead(out _),"JOB1 valid batch lost a decision or expired origin after refusal");
+        }
+        finally { game.OrderChanged-=changes.Add; }
+        Console.WriteLine("PASS JOB1 role-specific actor and queue fields, delayed settlements, and rejection before publication");
     }
 
     // Exercise the real client queue and packet codec. These are command

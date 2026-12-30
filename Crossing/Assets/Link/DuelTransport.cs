@@ -108,25 +108,47 @@ namespace Crossing
         // a decision cannot deploy an actor or settle a reservation.
         private static bool ValidOutcome(long sequence, in RidgeOrderResult result, DuelView view)
         {
+            int lastId = view.ActorIdLimit;
             if (result.Seat != view.Seat || sequence < 0 || result.Tick < 0 || result.Tick > view.Tick ||
                 result.Reason > RidgeReason.Occupied || result.Ticket < 0 || result.Alloy < 0 || result.Rare < 0 ||
-                result.Actor < 0 || result.Pending < 0) return false;
+                result.Actor < 0 || result.Actor > lastId || result.Pending < 0) return false;
+            bool actorOrder = result.Unit > 0 && result.Unit <= lastId;
             if (sequence > 0)
-                return result.Actor == 0 && result.Reason != RidgeReason.QueueEnded &&
-                    result.Stage is RidgeOrderStage.Refused or RidgeOrderStage.Accepted or
-                        RidgeOrderStage.Queued or RidgeOrderStage.Reserved;
-            if (result.Unit <= 0) return false;
+            {
+                if (result.Actor != 0 || result.Reason == RidgeReason.QueueEnded ||
+                    result.Stage is not (RidgeOrderStage.Refused or RidgeOrderStage.Accepted or
+                        RidgeOrderStage.Queued or RidgeOrderStage.Reserved)) return false;
+                if (result.Stage == RidgeOrderStage.Queued)
+                    return actorOrder && result.Ticket == 0 && result.Pending > 0 &&
+                        result.Pending <= DirectiveCodec.QueueLimit;
+                if (result.Stage == RidgeOrderStage.Refused)
+                    return result.Ticket == 0 && result.Pending == 0;
+                // Ordinary replies echo the request field, including a
+                // non-actor selector or the invalid ID of a refused order.
+                if (result.Stage != RidgeOrderStage.Reserved && result.Ticket == 0)
+                    return result.Pending == 0;
+                if (!actorOrder) return false;
+                if (result.Ticket == 0) return result.Pending == 0; // Placement escrow.
+                if (result.Stage == RidgeOrderStage.Reserved && result.Pending == 0) return false;
+            }
+            else if (!actorOrder) return false;
             if (result.Ticket == 0)
                 return result.Stage == RidgeOrderStage.Refused && result.Reason == RidgeReason.QueueEnded &&
                     result.Actor == 0 && result.Alloy == 0 && result.Rare == 0 && result.Pending == 0;
+            // These are historical counts. Paid claims survive lower live
+            // settings, and their actors can be gone by the next publication.
+            int paidLimit = RidgeCapacity.MobilePerSeat(view.SeatCount, view.Layout.Scale.Profile, 0);
+            if (result.Pending > paidLimit) return false;
+            if (sequence > 0) return true;
             if (result.Stage == RidgeOrderStage.Blocked)
-                return result.Reason == RidgeReason.Returning && result.Actor == 0;
+                return result.Reason == RidgeReason.Returning && result.Actor == 0 && result.Pending > 0;
             if (result.Reason != RidgeReason.None) return false;
             return result.Stage switch
             {
-                RidgeOrderStage.Reserved or RidgeOrderStage.Destroyed => result.Actor == 0,
-                RidgeOrderStage.Completed => result.Actor > 0,
-                RidgeOrderStage.Cancelled => true, // A returned donor retains its actor ID.
+                RidgeOrderStage.Reserved => result.Actor == 0 && result.Pending > 0,
+                RidgeOrderStage.Destroyed => result.Actor == 0 && result.Pending == 0,
+                RidgeOrderStage.Completed => result.Actor > 0 && result.Actor != result.Unit,
+                RidgeOrderStage.Cancelled => result.Actor != result.Unit, // A returned donor retains its actor ID.
                 _ => false
             };
         }
