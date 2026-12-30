@@ -28,8 +28,8 @@ class ParityTests(unittest.TestCase):
     def write(self, ticks, winner=-1, budget=85, fields=False, roster=None):
         roster = roster or pairs.fixture_roster()
         self.hashes = [hashlib.sha256(f"packet-{i}".encode()).hexdigest().upper() for i in range(roster["seats"])]
-        self.rows = [dict(tick=tick, winner=-1, digest="abc", seats=self.hashes.copy(),
-                          orders=1, events=2, missed=0, history="xyz") for tick in ticks]
+        self.rows = [dict(tick=tick, winner=-1, digest="A"*64, seats=self.hashes.copy(),
+                          orders=1, events=2, missed=0, history="B"*64) for tick in ticks]
         self.rows[-1]["winner"] = winner
         if fields:
             for row in self.rows:
@@ -38,7 +38,7 @@ class ParityTests(unittest.TestCase):
             runner.save(folder / "opening.json", dict(key="A"*64))
             runner.save(folder / "case.json", dict(speed=speed, interval=30, ticks=budget, fields=fields,
                         board="fixture,0123456789ABCDEF", code="88888888", **roster))
-            runner.save(folder / "result.json", dict(self.rows[-1], status="passed", stateHash="xyz",
+            runner.save(folder / "result.json", dict(self.rows[-1], status="passed", stateHash=self.rows[-1]["history"],
                                                     kind="window" if winner == -1 else "terminal"))
             self.trace(folder)
 
@@ -196,6 +196,31 @@ class ParityTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "tick 30 in " + key):
                 compare(*self.paths)
 
+    def test_equal_malformed_hashes_or_counters_are_rejected(self):
+        for key, value in (("digest", ""), ("orders", -1), ("events", False), ("missed", False)):
+            with self.subTest(key=key):
+                self.write([30, 60, 85])
+                self.rows[0][key] = value
+                for path in self.paths:
+                    self.trace(path)
+                with self.assertRaisesRegex(ValueError, "tick 30 in " + key):
+                    compare(*self.paths)
+
+    def test_input_type_is_part_of_comparison(self):
+        self.write([30, 60, 85])
+        core, player = self.paths
+        for path in self.paths:
+            case = runner.read(path / "case.json")
+            runner.save(path / "case.json", dict(case, compact=path == player))
+        case = runner.read(player / "case.json")
+        runner.save(player / "case.json", dict(case, compact=0))
+        with self.assertRaisesRegex(ValueError, "input compact"):
+            compare(core, player)
+        _, settings, _, _ = self.live(pairs.fixture_roster())
+        runner.save(player / "case.json", dict(settings, view="all", cycles=1, warmup_ticks=85, compact=0))
+        with self.assertRaisesRegex(ValueError, "Input differs at compact"):
+            rendered(core, player)
+
     def test_identically_damaged_traces_are_rejected(self):
         for ticks in ([30, 85], [60, 85], [60, 30, 85], [30, 30, 60, 85], [30, 60], [30, 60, 90]):
             with self.subTest(ticks=ticks):
@@ -226,7 +251,7 @@ class ParityTests(unittest.TestCase):
     def test_actor_diagnostic_and_missing_detail(self):
         self.write([30, 60, 85], fields=True)
         self.rows[1]["fieldHashes"]["units[0].Health"] = "damaged"
-        self.rows[1]["digest"] = "different"
+        self.rows[1]["digest"] = "C"*64
         self.trace(self.paths[1])
         with self.assertRaisesRegex(ValueError, r"tick 60 in digest.*units\[0\].Health"):
             compare(*self.paths)

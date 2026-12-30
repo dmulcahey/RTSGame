@@ -20,10 +20,10 @@ The matrix uses the actual RidgeWatch accumulator, both AI instances and full 30
 
 ## Prove detection and search for new issues
 
-Run these independently after building the worker. Each command needs a fresh output directory.
+Use these complete detector and discovery runs only for an explicitly commissioned official release. Build the worker from the same sealed inputs. Each command needs a fresh output directory.
 
 ```sh
-benchmark/run-comparison.sh --scorecard --worker "$worker" --out "$cases/proof"
+benchmark/run-comparison.sh --scorecard --purpose official --worker "$worker" --out "$cases/proof"
 benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$cases/search" --count 8 --ticks 126000 --speed 0 --replay-top 3
 ```
 
@@ -45,7 +45,7 @@ CROSSING_RECORD_DIR="$cases/repeat-records" CROSSING_RECORD_KEEP=23 \
 benchmark/run-comparison.sh --batch --purpose official --worker "$worker" --out "$cases/survey-repeat" --count 20 --ticks 126000 --baseline "$cases/survey"
 ```
 
-A baseline pins comparable original costs and workload identities. For a different build archive its original worker first. A gameplay replay can match even if noisy measurements do not recur. Population findings appear separately because replay adds no independent sample. New case seals cover inputs, results and the uncompressed checkpoint stream.
+A baseline pins comparable original costs and workload identities. For a different build archive its original worker first. A gameplay replay can match even if noisy measurements do not recur. Population findings appear separately because replay adds no independent sample. Current case seals bind the manifest, inputs, results and uncompressed checkpoint stream. Start a new batch with a sealed reference if a saved baseline snapshot lacks those file seals.
 
 The scorecard includes `discovery/proof.json`. It separately runs bounded `--fault slow|retain|drought` cases with full live tracing and synthetic population checks. The [certification workflow](../../.agents/skills/crossing-simulation/references/certification.md) explains how to interpret their scope. Keep diagnostics and injected faults out of production.
 

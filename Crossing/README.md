@@ -260,7 +260,7 @@ Profiles submit independent checks and simulation suites together by default. Us
 
 Each Python module has its own interpreter, temporary files and log. Tests that write project outputs need the project lease. Scenario recipes stay in one shell after the batch, and measurements remain exclusive. Console output follows completion order. Results stay in selection order and link to logs. Inspect `run/suites/receipt.json` for individual case details and retries.
 
-For trusted native suites, build or verify the matching helper with `Tools/host.sh` and add `--allow-native 1` to the dispatcher or batch. A direct `suite` call uses that helper without a batch flag. For `targeted compare` alone supply `--pair LEFT RIGHT` with two absolute diagnostic case paths. Selecting `scorecard compare` together supplies a pair from the scorecard.
+For trusted native suites, build or verify the matching helper with `Tools/host.sh` and add `--allow-native 1` to the dispatcher or batch. A direct `suite` call uses that helper without a batch flag. For `targeted compare` alone supply `--pair LEFT RIGHT` with two absolute diagnostic case paths. An explicitly commissioned `scorecard compare --purpose official` supplies a pair from the scorecard.
 
 The dispatcher runs [selected guards](Tools/checks.py) first. On failure, check `summary.json` for missing work and preserve the first failure. Correct the cause and repeat unfinished or invalidated checks in a fresh directory. Reuse only complete, verified receipts.
 

@@ -4,8 +4,10 @@ Use the absolute `worker` and `cases` paths from [diagnostic worker setup](cases
 
 ## Challenge the detectors
 
+Run the complete scorecard only for an explicitly commissioned official release using its sealed inputs, and use the bounded trigger pair below for local diagnosis.
+
 ```sh
-benchmark/run-comparison.sh --scorecard --worker "$worker" --out "$cases/proof"
+benchmark/run-comparison.sh --scorecard --purpose official --worker "$worker" --out "$cases/proof"
 ```
 
 Read `scorecard.md` and `scorecard.json`. Apply the [certification gates](certification.md). Check overall `passed`, then each fixture’s `accepted`, `checks`, target, delay and replay. A positive verdict by itself is insufficient. Check the shared clean opening and legal power hold for false alarms. Inspect each original and replay independently. Start with the symptom in `report.json` or `audit.json`, then open `injection.json` to verify the actual fault and tick. The requested trigger in `case.json` alone proves nothing.

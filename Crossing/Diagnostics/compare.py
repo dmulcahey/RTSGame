@@ -18,7 +18,7 @@ def rendered(core, player):
     if type(expected.get("lobby")) is not bool or expected["lobby"] is not actual.get("lobby"):
         raise ValueError("Missing or different lobby generation mode")
     for key in ("seed", "compact", "west", "starts", "ticks"):
-        if expected[key] != actual[key]:
+        if type(expected[key]) is not type(actual[key]) or expected[key] != actual[key]:
             raise ValueError("Input differs at " + key)
     metadata = (player / "player.txt").read_text().splitlines()
     board, = [line for line in metadata if line.startswith("board=")]

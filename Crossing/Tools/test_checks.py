@@ -961,6 +961,12 @@ while not (Path(root) / other).is_file():
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 checks.affected.prior_run(out)
 
+    def test_scorecard_requires_official_scope_before_dispatch(self):
+        with patch.object(checks.isolation, "producer") as producer:
+            with self.assertRaisesRegex(ValueError, "purpose official"):
+                checks.main(["targeted", "scorecard"])
+            producer.assert_not_called()
+
     def test_scorecard_refuses_active_sessions_before_measurement_admission(self):
         # A failed scorecard used to drain the queue for a session we preserve.
         # Mock only the process list, lease and child. Never benchmark in this test.

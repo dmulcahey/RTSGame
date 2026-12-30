@@ -420,7 +420,11 @@ namespace Crossing
                     Checkpoint(game,trace,projection);
             }
             clock.Stop();
-            if(missed!=0) problem??="event serial gap";
+            if(missed!=0 && problem==null)
+            {
+                problem="event serial gap";
+                Signal=new {kind="event-gap",serialMismatches=missed};
+            }
             Beat(game.Tick,"complete");
             costs.Sort();
             double Quantile(double p)=>costs[(int)Math.Ceiling(p*costs.Count)-1];

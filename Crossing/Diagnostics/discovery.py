@@ -1,5 +1,6 @@
 """Classify ordinary observations without access to fixture inputs or receipts."""
 from collections import Counter
+from contextlib import nullcontext
 
 import baseline
 import coverage_registry
@@ -7,6 +8,7 @@ import pairs
 import trends
 import runner
 import watch_stops as stops
+from workspace import input_path
 
 
 def suites(assembly):
@@ -36,16 +38,11 @@ def observations(report, audit):
             return ledger + [lead for lead in leads if lead["kind"] != "ledger"]
         signal = report.get("signal")
         if signal:
+            if signal.get("kind") == "event-gap":
+                mismatches = signal.get("serialMismatches")
+                if type(mismatches) is not int or mismatches <= 0:
+                    raise ValueError("Invalid event serial mismatch count")
             return [dict(signal, tick=tick, detail=detail, incident=True)] + leads
-        # Preserve the older report format for read-only analysis only.
-        for phrase, category in (("powered ticks", "production-stall"),
-                                 ("exceeds maximum", "health-range"),
-                                 ("pickup lanes blocked", "pickup-access"),
-                                 ("delivery or stock", "ledger"),
-                                 ("event serial gap", "event-gap")):
-            if phrase in detail:
-                kind = category
-                break
     row = dict(kind=kind, tick=tick, detail=detail, incident=True)
     for key in ("phase", "exceptionType", "site", "exitCode"):
         if key in report:
@@ -53,10 +50,14 @@ def observations(report, audit):
     return [row] + leads
 
 
+def audit_receipt(path, report):
+    return (runner.read(path / "audit.json", expected_sha256=report["auditHash"])
+            if "auditHash" in report else {})
+
+
 def findings(path):
     report = runner.read(path / "report.json")
-    audit = runner.read(path / "audit.json") if "auditHash" in report else {}
-    return observations(report, audit)
+    return observations(report, audit_receipt(path, report))
 
 
 def signature(row):
@@ -75,6 +76,7 @@ NEXT = {
     "ledger": "Reconcile raw deliveries, rate and fractional carry.",
     "production-stall": "Check queue progress across powered ticks and compare with the hold control.",
     "pickup-access": "Inspect opening lanes and compare the swapped seats.",
+    "event-gap": "Compare each view's event serials against the source trace.",
     "no-progress": "Inspect last heartbeat and recent orders before extending the timeout.",
 }
 
@@ -87,7 +89,12 @@ def measured(record, reference):
     return status, alerts
 
 
-def analyze(root, cases, reference=None):
+def analyze(root, cases, reference=None, *, output=None):
+    with runner.output_directory(root) if output is None else nullcontext(output) as destination:
+        return _analyze(root, cases, reference, destination)
+
+
+def _analyze(root, cases, reference, output):
     groups, outcomes, winners = {}, Counter(), Counter()
     successful, records, measured_cases = [], [], []
     comparisons = Counter()
@@ -99,11 +106,14 @@ def analyze(root, cases, reference=None):
         records.append(dict(case=key, status=report["status"], kind=report["kind"],
                             tick=report["tick"], winner=report.get("winner"),
                             leads=report.get("leadCount")))
-        observations = findings(path)
+        measured_case = (report["status"] == "passed" and "auditHash" in report and
+                         (path / "case.json").exists())
+        data = trends.record(path, key) if measured_case else None
+        audit = data["audit"] if data is not None else audit_receipt(path, report)
+        observed = observations(report, audit)
         if report["status"] == "passed":
             successful.append(path)
-            if (path / "case.json").exists() and "auditHash" in report:
-                data = trends.record(path, key)
+            if data is not None:
                 status, alerts = measured(data, reference)
                 comparisons[status] += 1
                 records[-1]["comparison"] = status
@@ -116,7 +126,7 @@ def analyze(root, cases, reference=None):
                     dict(pad=b["pad"], bestTripMm=b.get("bestTripMm")) for b in audit["map"]["banks"]]))
                 measured_cases.append(data)
                 for row in alerts:
-                    observations.append(dict(row, measured=True))
+                    observed.append(dict(row, measured=True))
             if report["kind"] == "terminal":
                 case = runner.read(path / "case.json")
                 winner = stops.outcome(report["winner"], *stops.case_roster(case))
@@ -124,8 +134,8 @@ def analyze(root, cases, reference=None):
                     raise ValueError("Missing terminal outcome")
                 winners[str(winner)] += 1
         if "auditHash" in report:
-            omitted += runner.read(path / "audit.json")["omitted"]
-        for row in observations:
+            omitted += audit["omitted"]
+        for row in observed:
             sig = signature(row)
             group = groups.setdefault(sig, dict(signature=sig, case=key, evidence=row,
                 priority=1 if row.get("incident") else 2, occurrences=0, cases=[],
@@ -145,12 +155,12 @@ def analyze(root, cases, reference=None):
             sampling["budget"] += r.get("samples", 0) > 0 and r["tick"] > 300
     ranked = sorted(groups.values(), key=lambda g: (g["priority"], -len(g["cases"]),
                                                     -g["occurrences"], g["signature"]))
-    runner.save(root / "collection.json", dict(count=len(cases), cases=records, outcomes=outcomes, winners=winners,
+    collection = dict(count=len(cases), cases=records, outcomes=outcomes, winners=winners,
                 omitted=omitted, paired=paired, openingOutliers=peer_alerts, eligibleOpenings=eligible,
                 cohortCount=len(cohort), comparisons=comparisons, sampling=sampling,
-                legacyReference=bool(reference and any(not c["sealedInputs"] for c in reference["cases"].values())),
                 baseline=reference["root"] if reference else None,
-                coverage=coverage_registry.summarize(successful), passed=len(successful)))
+                coverage=coverage_registry.summarize(successful), passed=len(successful))
+    output.save("collection.json", collection)
     return ranked
 
 
@@ -160,8 +170,17 @@ def population_cases(summary):
         yield from row.get("cases", [row["case"]])[:2]
 
 
-def finish(root, groups, repeats, reference=None):
-    summary = runner.read(root / "collection.json")
+def finish(root, groups, repeats, reference=None, *, output=None):
+    with runner.output_directory(root) if output is None else nullcontext(output) as destination:
+        return _finish(destination, groups, repeats, reference)
+
+
+def _finish(output, groups, repeats, reference):
+    output.check()
+    root = output.path
+    summary = runner.read(input_path(root, "collection.json"))
+    output.entry("summary.json")
+    output.entry("summary.md")
     coverage_registry.verify(root, summary)
     outcomes = ", ".join(f"{n} {kind}" for kind, n in summary["outcomes"].items())
     winners = summary["winners"]
@@ -209,8 +228,6 @@ def finish(root, groups, repeats, reference=None):
               f"Tick budget · {summary['sampling'].get('budget',0)} runs beyond the first 300 ticks.",
               f"Reference batch {summary['baseline'] or 'disabled'} · " +
               ", ".join(f"{k} {v}" for k, v in summary["comparisons"].items()), ""]
-    if summary["legacyReference"]:
-        lines += ["The reference predates saved timing-file checksums. Verify its local provenance.", ""]
     lines += pairs.markdown(summary["paired"])
     lines += ["## Population leads", "",
               f"{summary['eligibleOpenings']} eligible openings · five boards required per width, west faction and checkpoint.",
@@ -249,7 +266,7 @@ def finish(root, groups, repeats, reference=None):
         runs, events = ("—" if row[key] is None else row[key] for key in ("cases", "events"))
         lines.append(f"|{name}|{row['status']}|{row['reason']}|{runs}|{events}|{row['missing']}|"
                      f"{row.get('unit','—')}|{row['scenario']}|")
-    runner.save(root / "summary.json", dict(summary, groups=groups, replays=repeats))
-    (root / "summary.md").write_text("\n".join(lines)+"\n")
+    output.save("summary.json", dict(summary, groups=groups, replays=repeats))
+    output.publish("summary.md", "\n".join(lines) + "\n")
     return sum("mismatch" in row["sampleReplays"].values()
                for row in summary["paired"]["alerts"] + summary["openingOutliers"])

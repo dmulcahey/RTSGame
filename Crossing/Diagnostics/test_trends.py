@@ -62,6 +62,10 @@ class TrendTests(unittest.TestCase):
             target.write_bytes(gzip.compress(data.replace(b":", b": ")))
             with self.assertRaisesRegex(ValueError, "Changed checkpoint"):
                 list(trends.read_trace(path, 300, 555))
+            target.write_bytes(gzip.compress(data))
+            runner.save(path.parent / "complete.json", {})
+            with self.assertRaisesRegex(ValueError, "Changed checkpoint"):
+                list(trends.read_trace(path, 300, 555))
             target.write_bytes(gzip.compress(data.splitlines()[0]))
             with self.assertRaisesRegex(ValueError, "Incomplete"):
                 list(trends.read_trace(path, 300, 555))
@@ -75,11 +79,13 @@ class TrendTests(unittest.TestCase):
                 runner.save(folder/"case.json", dict(rate=30, rules="x", board="fixture,0123456789ABCDEF", code="88888888", west="FarShore",
                             starts=0, ticks=601, measurementVersion=1, interval=601,
                             **discovery.pairs.fixture_roster()))
-                runner.save(folder/"report.json", dict(status="passed", kind="window", auditHash="test",
-                            winner=-1, tick=601, stateHash="same", reproduced=True))
                 runner.save(folder/"manifest.json", dict(platform="test"))
-                runner.save(folder/"audit.json", dict(tick=601, banks=[dict(deliveries=5)]*2, omitted=0,
+                audit = folder / "audit.json"
+                runner.save(audit, dict(tick=601, banks=[dict(deliveries=5)]*2, omitted=0,
                             map=dict(banks=[dict(pad=i) for i in (0,1)])))
+                runner.save(folder/"report.json", dict(status="passed", kind="window", winner=-1,
+                            auditHash=hashlib.sha256(audit.read_bytes()).hexdigest(), tick=601,
+                            stateHash="same", reproduced=True))
                 runner.save(folder/"result.json", dict(status="passed", tick=601, winner=-1, stateHash="same",
                             tickMs=dict(overBudget=3 if folder==case else 0, firstOverBudgetTick=400,
                                         postWarmupPeak=40, postWarmupPeakTick=500)))

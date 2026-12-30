@@ -21,8 +21,8 @@ def compare(reference, candidate):
         raise ValueError("Different survey geometry")
     seats, draw = stops.case_roster(a)
     stops.case_roster(b)
-    for key in set(a) | set(b):
-        if key not in {"pace", "speed"} and a.get(key) != b.get(key):
+    for key in sorted((a.keys() | b.keys()) - {"pace", "speed"}):
+        if key not in a or key not in b or type(a[key]) is not type(b[key]) or a[key] != b[key]:
             raise ValueError(f"Different input {key}")
 
     budget, interval = a.get("ticks"), a.get("interval")
@@ -33,13 +33,15 @@ def compare(reference, candidate):
         result = runner.read(folder / "result.json")
         end, winner = result["tick"], result["winner"]
         stops.outcome(winner, seats, draw)
-        if (result["status"] != "passed" or result["missed"] or
+        if (result["status"] != "passed" or type(result["missed"]) is not int or result["missed"] != 0 or
+                any(type(result[key]) is not int or result[key] < 0 for key in ("orders", "events")) or
                 type(end) is not int or not 0 < end <= budget or
                 (winner == -1 and end != budget) or
                 result["kind"] != ("window" if winner == -1 else "terminal")):
             raise ValueError(f"Invalid completion in {folder}")
         with (folder / "checkpoints.jsonl").open() as stream:
             tick = 0
+            counts = {"orders": 0, "events": 0}
             for line in stream:
                 row = json.loads(line)
                 if tick == end or type(row["tick"]) is not int or row["tick"] != min(tick + interval, end):
@@ -49,11 +51,21 @@ def compare(reference, candidate):
                     stops.check_packets(row.get("seats"), seats)
                 except ValueError as exc:
                     raise ValueError(f"Invalid checkpoint at tick {tick} in seats: {exc}") from exc
+                for key in ("digest", "history"):
+                    if not stops.valid_hash(row.get(key)):
+                        raise ValueError(f"Invalid checkpoint at tick {tick} in {key}: {folder}")
+                for key, previous in counts.items():
+                    value = row.get(key)
+                    if type(value) is not int or value < previous:
+                        raise ValueError(f"Invalid checkpoint at tick {tick} in {key}: {folder}")
+                    counts[key] = value
                 if a.get("fields") and not (isinstance(row.get("fieldHashes"), dict) and row["fieldHashes"]):
                     raise ValueError(f"Missing field hashes at tick {tick} in {folder}")
+                if type(row["missed"]) is not int or row["missed"] != 0:
+                    raise ValueError(f"Invalid checkpoint at tick {tick} in missed: {folder}")
+                if type(row["winner"]) is not int or row["winner"] != (winner if tick == end else -1):
+                    raise ValueError(f"Invalid checkpoint at tick {tick} in winner: {folder}")
                 yield row
-                if row["missed"] or type(row["winner"]) is not int or row["winner"] != (winner if tick == end else -1):
-                    raise ValueError(f"Invalid checkpoint at tick {tick} in {folder}")
             if (tick != end or result["stateHash"] != row["history"] or
                     any(result[k] != row[k] for k in ("orders", "events"))):
                 raise ValueError(f"Incomplete trace in {folder}")
@@ -125,13 +137,13 @@ def route_controls(run):
             run(name + "-repeat", "--replay", case)
 
 
-def exception_batch(worker, root):
+def exception_batch(worker, root, *, purpose):
     """Exercise actual discovery and replay with a dedicated, non-resumable fixture."""
     root.mkdir()
     case = dict(fault="exception", trigger=15, interval=10, ticks=60, pace=0)
     plan = dict(sha256=runner.identity(worker), cases=[case], options=batch.DEFAULTS)
     runner.save(root / "fixture.json", plan)
-    if batch.execute(root, worker, plan):
+    if batch.execute(root, worker, plan, purpose=purpose):
         raise ValueError("Exception control failed")
     summary = runner.read(root / "summary.json")
     coverage_registry.verify(root, summary)
@@ -159,9 +171,9 @@ def verify(worker, root, ticks, *, purpose):
         return folder
 
     run("controls", "--timeout", 60, "--", "--controls", 1)
-    if not scorecard.exercise(worker, root / "scorecard"):
+    if not scorecard.exercise(worker, root / "scorecard", purpose=purpose):
         raise ValueError("Inspect scorecard/scorecard.md")
-    exception_batch(worker, root / "injected-exception-batch")
+    exception_batch(worker, root / "injected-exception-batch", purpose=purpose)
     bad = run("invalid-option", "--", "--ticks", 0, expected=1)
     if runner.read(bad / "report.json")["status"] != "invalid":
         raise ValueError("Bad configuration treated as gameplay failure")
@@ -228,7 +240,7 @@ def main(argv=None, *, mode=None):
         parser.error("Choose 1–216000 ticks")
     # Even its smallest matrix includes the full lobby project wait and
     # four independent scenarios at four speeds, plus detector controls.
-    with runner.admission(mode, options.purpose, 12600 + 16*options.ticks):
+    with runner.admission(mode, options.purpose, 12600 + scorecard.requested_ticks() + 16*options.ticks):
         verify(options.worker, options.out, options.ticks, purpose=options.purpose)
 
 

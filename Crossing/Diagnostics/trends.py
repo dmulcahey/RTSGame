@@ -31,14 +31,15 @@ def read_trace(path, interval, end):
     if last != end:
         raise ValueError(f"Incomplete checkpoints in {path}")
     marker = path.parent / "complete.json"
-    if marker.exists() and runner.read(marker).get("trace", digest.hexdigest()) != digest.hexdigest():
+    if marker.exists() and runner.read(marker).get("trace") != digest.hexdigest():
         raise ValueError(f"Changed checkpoint data in {path}")
 
 
 def record(path, key):
-    case, result, audit, manifest = [runner.read(path / (name + ".json"))
-                                     for name in ("case", "result", "audit", "manifest")]
+    case, result, manifest = [runner.read(path / (name + ".json"))
+                              for name in ("case", "result", "manifest")]
     report = runner.read(path / "report.json")
+    audit = runner.read(path / "audit.json", expected_sha256=report["auditHash"])
     if (result["status"] != "passed" or result["stateHash"] != report["stateHash"]
             or audit["tick"] != result["tick"] or report["tick"] != result["tick"]):
         raise ValueError(f"Inconsistent metrics in {path}")

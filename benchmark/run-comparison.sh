@@ -23,13 +23,14 @@ if [[ "${1:-}" == --watch ]]; then
   exec "$python" ../Crossing/Tools/watch.py "$@"
 fi
 case "${1:-}" in
-  --batch|--diagnostics|--verify-diagnostics)
+  --batch|--diagnostics|--verify-diagnostics|--scorecard)
     # Resolve saved plans, worker arguments and release purpose before
     # requesting the exclusive measurement window. Never infer a commission.
     case "$1" in
       --batch) tool=batch ;;
       --diagnostics) tool=runner ;;
       --verify-diagnostics) tool=verify ;;
+      --scorecard) tool=scorecard ;;
     esac
     shift
     export CROSSING_DIAGNOSTIC_WRAPPER=1
@@ -125,10 +126,6 @@ if [[ -z "${MERIDIAN_OWNER:-}" || "${MERIDIAN_OWNER:-}" == "${MERIDIAN_WORKLOAD_
   exec "$python" isolation.py --resource "$resource" --wait 1800 ./run-comparison.sh "$@"
 fi
 "$python" isolation.py owned "$resource"
-if [[ "${1:-}" == --scorecard ]]; then
-  shift
-  exec "$python" ../Crossing/Diagnostics/scorecard.py "$@"
-fi
 if [[ "${1:-}" == --crossing ]]; then
   shift
   exec "$python" ../Crossing/Tools/measure.py "$@"

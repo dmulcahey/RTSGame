@@ -4,8 +4,11 @@ import json
 import math
 
 import runner
+from watch_stops import valid_hash
 
 
+VERSION = 2
+SEALS = frozenset(("manifest", "report", "case", "result"))
 MIN_TICKS = 3000
 # Both tails must cross both their relative and absolute screening floors.
 LIMITS = {"p95": (1.25, .025), "p99": (1.50, .10)}
@@ -42,20 +45,19 @@ def load(root):
         slot = root / "cases" / f"{i:06d}"
         seal = runner.read(slot / "complete.json")
         path = slot / f"{seal['attempt']:03d}"
-        manifest = runner.read(path / "manifest.json")
+        if not {"manifest", "report"} <= seal.keys():
+            raise ValueError(f"Missing baseline manifest or report seal in {path}")
+        manifest = runner.read(path / "manifest.json", expected_sha256=seal["manifest"])
         args = [token for k, v in inputs.items() for token in ("--" + k, str(v))]
         if manifest["args"] != args or manifest["sha256"] != plan["sha256"]:
             raise ValueError(f"Baseline plan mismatch in {path}")
-        report = runner.read(path / "report.json")
-        if hashlib.sha256((path / "report.json").read_bytes()).hexdigest() != seal["report"]:
-            raise ValueError(f"Changed baseline report in {path}")
+        report = runner.read(path / "report.json", expected_sha256=seal["report"])
         if report["status"] != "passed":
             continue
-        for name in ("case", "result"):
-            if name in seal and seal[name] != hashlib.sha256((path / (name + ".json")).read_bytes()).hexdigest():
-                raise ValueError(f"Changed baseline {name} in {path}")
-        case = runner.read(path / "case.json")
-        result = runner.read(path / "result.json")
+        if not {"case", "result"} <= seal.keys():
+            raise ValueError(f"Missing baseline case or result seal in {path}")
+        case = runner.read(path / "case.json", expected_sha256=seal["case"])
+        result = runner.read(path / "result.json", expected_sha256=seal["result"])
         if (case["scenario"] != "live" or case["fault"] != "none" or (path / "injection.json").exists()
                 or result["missed"] or result["kind"] not in ("terminal", "window")
                 or any(report[k] != result[k] for k in ("status", "kind", "tick", "winner", "stateHash"))):
@@ -68,18 +70,31 @@ def load(root):
             raise ValueError("Duplicate baseline workload")
         cases[identity] = dict(source=str(path.relative_to(root)), tickMs=costs(result),
                                work={k: result[k] for k in WORK},
-                               sealedInputs=all(k in seal for k in ("case", "result")))
+                               seals={k: seal[k] for k in sorted(SEALS)})
     if not cases:
         raise ValueError("No passing original baseline runs")
-    return dict(version=1, root=str(root), sha256=plan["sha256"], cases=cases)
+    return dict(version=VERSION, root=str(root), sha256=plan["sha256"], cases=cases)
+
+
+def require_current(reference):
+    if reference.get("version") != VERSION:
+        raise ValueError("Obsolete baseline snapshot. Start a new batch with a sealed reference.")
+
+
+def require_seals(row):
+    seals = row.get("seals")
+    if not isinstance(seals, dict) or seals.keys() != SEALS or not all(map(valid_hash, seals.values())):
+        raise ValueError("Missing baseline snapshot seals. Start a new batch with a sealed reference.")
 
 
 def compare(record, reference):
     if reference is None:
         return "disabled", None
+    require_current(reference)
     prior = reference["cases"].get(fingerprint(record["case"], record["platform"]))
     if prior is None:
         return "unmatched", None
+    require_seals(prior)
     result = record["result"]
     if any(prior["work"][k] != result[k] for k in WORK):
         return "changed-workload", None
@@ -100,8 +115,9 @@ def controls():
     case = {k: 1 for k in INPUTS}
     case.update(west="FarShore", board="fixture,0123456789ABCDEF", code="88888888")
     work = dict(tick=3000, stateHash="same", orders=10, events=5, winner=-1, kind="window")
-    entry = dict(source="control", work=work, tickMs=dict(p95=.2, p99=.5))
-    reference = dict(cases={fingerprint(case, "test"): entry})
+    entry = dict(source="control", work=work, tickMs=dict(p95=.2, p99=.5),
+                 seals={key: "a"*64 for key in SEALS})
+    reference = dict(version=VERSION, cases={fingerprint(case, "test"): entry})
 
     def trial(p95=.25, p99=.75, platform="test", inputs=case, **changes):
         result = dict(work, status="passed", missed=0, tickMs=dict(p95=p95, p99=p99), **changes)

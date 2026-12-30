@@ -397,7 +397,9 @@ def deferred(opts, out, checks, results, proof=None):
         yield "scenario-examples", command, None
     if "scorecard" in checks:
         worker = opts.worker or diagnostic_worker(out, proof)[0]
-        yield "scorecard", [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"], "measure"
+        command = [BENCH, "--scorecard", "--purpose", opts.purpose,
+                   "--worker", worker.resolve(strict=True), "--out", out / "scorecard"]
+        yield "scorecard", command, "measure"
     if "compare" in checks:
         if not opts.pair and results["scorecard"]["status"]:
             raise ValueError("Scorecard failed. Its comparison was not run.")
@@ -919,6 +921,13 @@ def retained_inventory(opts, source, prior, local, build, assembly):
     return previous
 
 
+def require_scope(purpose, keys, profile=None):
+    scenario.require_scope(purpose, keys, profile)
+    if "scorecard" in keys:
+        import scorecard
+        scenario.require_duration(purpose, scorecard.requested_ticks())
+
+
 def main(argv):
     entered = time.monotonic()
     os.umask(0o077)
@@ -929,7 +938,7 @@ def main(argv):
     opts = options(argv)
     opts.entered = entered
     if not opts.plan:
-        scenario.require_scope(opts.purpose, opts.selectors, opts.profile)
+        require_scope(opts.purpose, opts.selectors, opts.profile)
     with isolation.producer("checks", PROJECT) as owner, scenario.release_source("local" if opts.plan else opts.purpose) as source:
         opts.release_source = source
         owner["result"] = _dispatch(opts)
@@ -1000,7 +1009,7 @@ def _dispatch(opts):
         # Recheck expanded tags, changed-path fallbacks and the prior inventory.
         # A local request must never silently run or silently omit a long suite.
         selection = plan.get("affected", {})
-        scenario.require_scope(opts.purpose, plan["selected"], selection.get("area"))
+        require_scope(opts.purpose, plan["selected"], selection.get("area"))
     if opts.profile == "targeted" and not opts.changed and (opts.reuse or not opts.plan and any(
             affected.scope(k, items[k]) for k in plan["selected"])):
         if not opts.reuse:

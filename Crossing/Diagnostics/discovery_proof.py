@@ -113,13 +113,13 @@ def synthetic():
     return dict(gameplay=checks, paired=pairs.controls(), baseline=baseline.controls())
 
 
-def exercise(worker, root):
+def exercise(worker, root, *, purpose):
     root.mkdir()
     controls, clean = {}, None
     for mode in EXPECTED:
         case, repeat = root / mode, root / (mode + "-repeat")
         def run(path, args):
-            return runner.main(["--worker", str(worker), "--out", str(path), *args])
+            return runner.main(["--purpose", purpose, "--worker", str(worker), "--out", str(path), *args])
         if run(case, ["--", "--fault", mode, "--speed", "0", "--pace", "0",
                       "--ticks", str(WINDOW), "--interval", "300"]) or run(repeat, ["--replay", str(case)]):
             controls[mode] = dict(accepted=False, reason="Inspect worker and replay reports")

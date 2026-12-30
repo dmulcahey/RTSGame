@@ -2,6 +2,8 @@ from functools import partial
 import hashlib
 import tempfile
 import unittest
+from contextlib import nullcontext
+from unittest.mock import patch
 from pathlib import Path
 
 import discovery
@@ -80,6 +82,46 @@ class ProofTests(unittest.TestCase):
         self.assertEqual(outcome(evidence=[dict(kind="abnormal-exit")]), "misclassified")
         self.assertEqual(fixture_grade("none", alert, rows, None)["result"], "false-positive")
 
+    def test_typed_event_gap_survives_changed_report_prose(self):
+        report = dict(status="incident", kind="invariant", tick=18,
+                      signal=dict(kind="event-gap", serialMismatches=2))
+        for detail in ("event serial gap", "Publication continuity failed", ""):
+            with self.subTest(detail=detail):
+                rows = discovery.observations(dict(report, detail=detail), {})
+                self.assertEqual(rows, [dict(kind="event-gap", serialMismatches=2, tick=18,
+                                             detail=detail, incident=True)])
+        self.assertEqual(discovery.observations(dict(report, status="passed"), {}), [])
+
+    def test_invariant_prose_does_not_classify_the_incident(self):
+        report = dict(status="incident", kind="invariant", tick=18)
+        for detail in ("event serial gap", "powered ticks", "exceeds maximum",
+                       "pickup lanes blocked", "delivery or stock"):
+            with self.subTest(detail=detail):
+                self.assertEqual(discovery.observations(dict(report, detail=detail), {}),
+                                 [dict(kind="invariant", detail=detail, tick=18, incident=True)])
+
+    def test_event_gap_requires_a_positive_integer_mismatch_count(self):
+        report = dict(status="incident", kind="invariant", tick=18)
+        for count in (None, 0, -1, True, "2"):
+            with self.subTest(count=count):
+                signal = dict(kind="event-gap", serialMismatches=count)
+                with self.assertRaisesRegex(ValueError, "serial mismatch count"):
+                    discovery.observations(dict(report, signal=signal), {})
+
+    def test_complete_scorecard_requires_explicit_sealed_scope(self):
+        import scenario
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            args = ["--worker", str(root / "worker"), "--out", str(root / "out")]
+            with patch.dict("os.environ", CROSSING_PURPOSE="official"),                     patch.object(scorecard, "exercise", return_value=True) as exercise,                     patch.object(scenario, "release_source", return_value=nullcontext("a"*64)) as source:
+                with self.assertRaisesRegex(ValueError, "purpose official"):
+                    scorecard.main(args)
+                source.assert_not_called()
+                exercise.assert_not_called()
+                self.assertEqual(scorecard.main(args + ["--purpose", "official"]), 0)
+                source.assert_called_once_with("official")
+                exercise.assert_called_once_with(root / "worker", root / "out", purpose="official")
+
     def test_unrelated_refusal_cannot_pass(self):
         report = dict(status="passed", kind="window", tick=600)
         lead = dict(kind="repeated-refusal", seat=0, action="Gather", actor=10, tick=220)
@@ -98,7 +140,8 @@ class ProofTests(unittest.TestCase):
                 lead = dict(kind="loaded-hold", seat=1, actor=i, tick=50)
                 runner.save(path / "audit.json", dict(leads=[lead, dict(lead, tick=60)], omitted=1))
                 runner.save(path / "report.json", dict(status="passed", kind="window", tick=80,
-                            auditHash="fixture", reproduced=True))
+                            auditHash=hashlib.sha256((path / "audit.json").read_bytes()).hexdigest(),
+                            reproduced=True))
             groups = discovery.analyze(root, paths[:3])
             self.assertEqual([g["priority"] for g in groups], [1, 2])
             self.assertEqual(groups[1]["cases"], ["first", "second"])
@@ -106,6 +149,62 @@ class ProofTests(unittest.TestCase):
             discovery.finish(root, groups, {"first": "repeat"})
             self.assertEqual(groups[1]["result"], "mismatch")
             self.assertEqual(runner.read(root / "summary.json")["omitted"], 2)
+
+    def test_scorecard_checks_the_bytes_behind_audit_and_coverage_receipts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            target = dict(actor=3, job=1, seat=0)
+            runner.save(path / "case.json", dict(rate=30, thinkTicks=60))
+            runner.save(path / "manifest.json", dict(timeout=2))
+            runner.save(path / "injection.json", dict(fault="hold", tick=1, target=target))
+            audit = path / "audit.json"
+            coverage = path / "coverage.json"
+            runner.save(audit, dict(leads=[], omitted=0, tick=600))
+            runner.save(coverage, dict(counts=dict(queue=30)))
+            report = dict(status="passed", kind="window", tick=600,
+                          auditHash=hashlib.sha256(audit.read_bytes()).hexdigest(),
+                          coverageHash=hashlib.sha256(coverage.read_bytes()).hexdigest(),
+                          denied=[dict(target, since=1, tick=31, remaining=1, reason="power")])
+            runner.save(path / "report.json", report)
+            self.assertEqual(scorecard.evaluate("hold", path)["result"], "clean")
+            for evidence, changes in ((audit, dict(omitted=1)), (coverage, dict(counts=dict(queue=31)))):
+                with self.subTest(evidence=evidence.name):
+                    original = evidence.read_bytes()
+                    runner.save(evidence, dict(runner.read(evidence), **changes))
+                    with self.assertRaisesRegex(ValueError, f"Changed diagnostic receipt .*{evidence.name}"):
+                        scorecard.evaluate("hold", path)
+                    evidence.write_bytes(original)
+            runner.save(path / "report.json", dict(report, detail="Different prose for the same denial"))
+            self.assertEqual(scorecard.evaluate("hold", path)["result"], "clean")
+
+    def test_publishers_refuse_linked_collection_and_summary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            batch = root / "batch"
+            case = batch / "case"
+            case.mkdir(parents=True)
+            runner.save(case / "report.json", dict(status="passed", kind="window", tick=10))
+            sibling = root / "sibling"
+            sibling.write_text("unchanged\n")
+            collection = batch / "collection.json"
+            collection.symlink_to(sibling)
+            with self.assertRaisesRegex(ValueError, "Link in .*collection.json"):
+                discovery.analyze(batch, [case])
+            self.assertEqual(sibling.read_text(), "unchanged\n")
+            collection.unlink()
+
+            groups = discovery.analyze(batch, [case])
+            summary = batch / "summary.json"
+            markdown = batch / "summary.md"
+            summary.write_text("{}\n")
+            markdown.symlink_to(sibling)
+            with self.assertRaisesRegex(ValueError, "Link in .*summary.md"):
+                discovery.finish(batch, groups, {})
+            self.assertEqual(summary.read_text(), "{}\n")
+            self.assertEqual(sibling.read_text(), "unchanged\n")
+            markdown.unlink()
+            self.assertEqual(discovery.finish(batch, groups, {}), 0)
+            self.assertEqual(runner.read(summary)["passed"], 1)
 
     def test_same_class_wrong_target(self):
         report = dict(status="incident", kind="invariant", tick=15)

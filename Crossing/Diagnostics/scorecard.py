@@ -1,16 +1,12 @@
 """Run controlled challenges, then compare blind observations with receipts."""
 import argparse
 import math
-import os
 from pathlib import Path
 import sys
 
 import discovery
 import discovery_proof
 import runner
-
-sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
-import isolation
 
 # Acceptance contract belongs to the grader only. All use the same opening.
 EXPECTED = dict(none=None, hold=None, freeze="no-progress", crash="abnormal-exit",
@@ -28,6 +24,13 @@ TARGET = {
     "diverge": ("actor", "health", "maximum"), "credit": ("seat", "deltaAlloy"),
     "map": ("seat", "node"), "loop": ("actor", "seat", "action"),
 }
+
+
+def requested_ticks():
+    # Originals, potential replays and one boundary run for each qualifying
+    # detection. The map boundary reads its existing audit.
+    boundaries = sum(expected is not None and mode != "map" for mode, expected in EXPECTED.items())
+    return WINDOW * (2*len(EXPECTED) + boundaries) + 2*len(discovery_proof.EXPECTED)*discovery_proof.WINDOW
 
 
 def matches(row, target):
@@ -139,18 +142,20 @@ def challenges(mode, path, score):
 
 def evaluate(mode, path):
     report = runner.read(path / "report.json")
-    rows = discovery.findings(path)
+    audit = discovery.audit_receipt(path, report)
+    rows = discovery.observations(report, audit)
     receipt = path / "injection.json"
     if report["status"] not in ("passed", "incident"):
         return grade(mode, report, rows, None)
+    limits = budgets(path)
     score = grade(mode, report, rows, runner.read(receipt) if receipt.exists() else None,
-                  **budgets(path))
+                  **limits)
     if score["result"] not in ("clean", "detected") or mode in ("freeze", "crash", "exception"):
         return score
     # Verify the challenge actually exercised its intended condition on both runs.
     if "auditHash" not in report or "coverageHash" not in report:
         return dict(score, result="invalid")
-    audit = runner.read(path / "audit.json")
+    coverage = runner.read(path / "coverage.json", expected_sha256=report["coverageHash"])
     if mode in ("none", "hold", "loop") and (
             report["kind"] != "window" or report["tick"] != WINDOW):
         return dict(score, result="invalid")
@@ -161,17 +166,17 @@ def evaluate(mode, path):
     if mode == "credit" and not audit["banks"][0]["deliveries"]:
         return dict(score, result="invalid")
     if mode in ("blocked", "hold"):
-        counts = runner.read(path / "coverage.json")["counts"]
-        if counts.get("queue", 0) < runner.read(path / "case.json")["rate"]:
+        if coverage["counts"].get("queue", 0) < limits["rate"]:
             return dict(score, result="invalid")
     return score
 
 
-def boundary(worker, root, mode, score):
+def boundary(worker, root, mode, score, *, purpose):
     """End immediately before observation on the pinned training opening."""
     if mode == "map":
         # The detached west obstruction must leave the other bank usable.
-        banks = runner.read(root / mode / "audit.json")["map"]["banks"]
+        path = root / mode
+        banks = discovery.audit_receipt(path, runner.read(path / "report.json"))["map"]["banks"]
         return bool(banks[1]["complete"] and not banks[1]["issue"])
     limits = budgets(root / mode)
     due = score["trigger"] + expected_delay(mode, limits["rate"], limits["think"])
@@ -179,7 +184,7 @@ def boundary(worker, root, mode, score):
     if end < 1:
         return False
     edge = root / (mode + "-boundary")
-    code = runner.main(["--worker", str(worker), "--out", str(edge), "--timeout", "2",
+    code = runner.main(["--purpose", purpose, "--worker", str(worker), "--out", str(edge), "--timeout", "2",
                         "--", "--ticks", str(end), "--pace", "0", "--fault", mode])
     if code or discovery.findings(edge) or runner.read(edge / "report.json")["tick"] != end:
         return False
@@ -189,28 +194,29 @@ def boundary(worker, root, mode, score):
     return not receipt.exists()
 
 
-def exercise(worker, root):
+def exercise(worker, root, *, purpose):
     root.mkdir(parents=True, exist_ok=False)
     scores = {}
     for mode, expected in EXPECTED.items():
         case, repeat = root / mode, root / (mode + "-repeat")
-        runner.main(["--worker", str(worker), "--out", str(case), "--timeout", "2",
+        flags = ["--purpose", purpose, "--worker", str(worker)]
+        runner.main([*flags, "--out", str(case), "--timeout", "2",
                      "--", "--ticks", str(WINDOW), "--pace", "0", "--fault", mode])
         score = evaluate(mode, case)
-        code = runner.main(["--worker", str(worker), "--out", str(repeat), "--replay", str(case)])
+        code = runner.main([*flags, "--out", str(repeat), "--replay", str(case)])
         again = evaluate(mode, repeat)
         score["reproduced"] = code == 0 and all(score[k] == again[k] for k in
                                                   ("result", "trigger", "target", "observed", "latencyTicks"))
         score["checks"] = challenges(mode, case, score) if score["result"] in ("clean", "detected") else {}
         if expected and score["result"] == "detected":
-            score["checks"]["edge"] = boundary(worker, root, mode, score)
+            score["checks"]["edge"] = boundary(worker, root, mode, score, purpose=purpose)
         score["accepted"] = (score["reproduced"] and score["result"] == ("detected" if expected else "clean")
                              and bool(score["checks"]) and all(score["checks"].values()))
         scores[mode] = score
     for mode, expected in EXPECTED.items():
         if expected:
             scores[mode]["accepted"] &= scores["none"]["accepted"] and scores["hold"]["accepted"]
-    discovery_passed = discovery_proof.exercise(worker, root / "discovery")
+    discovery_passed = discovery_proof.exercise(worker, root / "discovery", purpose=purpose)
     passed = discovery_passed and all(s["accepted"] for s in scores.values())
     runner.save(root / "scorecard.json", dict(passed=passed, scores=scores, discoveryPassed=discovery_passed))
     lines = ["# Detector controls", "", f"Overall {'PASS' if passed else 'FAIL'}", "",
@@ -230,16 +236,17 @@ def exercise(worker, root):
     return passed
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def main(argv=None, *, mode=None):
+    import scenario
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    scenario.purpose_options(parser)
     parser.add_argument("--worker", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
-    options = parser.parse_args()
-    if not os.getenv("MERIDIAN_OWNER"):
-        parser.error("Use benchmark/run-comparison.sh --scorecard")
-    isolation.owned("measure")
-    isolation.check("scorecard-start")
-    try:
-        sys.exit(0 if exercise(options.worker, options.out) else 1)
-    finally:
-        isolation.check("scorecard-exit")
+    options = parser.parse_args(argv)
+    scenario.parse_purpose(options)
+    with runner.admission(mode, options.purpose, requested_ticks()):
+        return 0 if exercise(options.worker, options.out, purpose=options.purpose) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(runner.launch("scorecard", main))

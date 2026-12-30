@@ -43,8 +43,9 @@ class BatchTests(unittest.TestCase):
         runner.save(out / "opening.json", dict(key=origin or f"{len(self.runs):064X}"))
         runner.save(out / "case.json", self.opening(case))
         (out / "checkpoints.jsonl").write_bytes(b"{}\n" * 1024)
-        return dict(status=self.status, kind="sample", tick=self.tick, phase="done",
-                    exitCode=0, leadCount=0)
+        report = dict(status=self.status, kind="sample", tick=self.tick, phase="done", exitCode=0, leadCount=0)
+        runner.save(out / "result.json", report)
+        return report
 
     @staticmethod
     def opening(case):
@@ -134,9 +135,99 @@ class BatchTests(unittest.TestCase):
                 batch.main(self.args + ["--resume"])
         self.assertEqual(len(self.runs), 2)
 
+    def test_resume_refuses_incomplete_current_seal(self):
+        batch.main(self.args + ["--count", "1", "--ticks", "90"])
+        marker = self.root / "cases/000001/complete.json"
+        complete = runner.read(marker)
+        for name in ("manifest", "case", "result", "trace"):
+            with self.subTest(name=name):
+                runner.save(marker, {k: v for k, v in complete.items() if k != name})
+                with self.assertRaisesRegex(ValueError, "Missing completion seals.*" + name):
+                    batch.main(self.args + ["--resume"])
+        runner.save(marker, complete)
+        self.assertEqual(batch.main(self.args + ["--resume"]), 0)
+        self.assertEqual(len(self.runs), 1)
+
+    def test_resume_refuses_linked_publication_before_other_outputs_change(self):
+        batch.main(self.args + ["--count", "1", "--ticks", "90"])
+        sibling = self.root.parent / "untouched.json"
+        sibling.write_text("{}\n")
+        expected = sibling.read_bytes()
+        progress = self.root / "progress.json"
+        for phase in ("finished", "collect"):
+            runner.save(progress, dict(phase=phase, completed=1, requested=1, failures=0))
+            for name in batch.OUTPUT_FILES:
+                with self.subTest(phase=phase, output=name):
+                    dst = self.root / name
+                    previous = dst.read_bytes() if dst.exists() else None
+                    dst.unlink(missing_ok=True)
+                    dst.symlink_to(sibling)
+                    other = {path: path.read_bytes() for path in self.root.iterdir()
+                             if path.is_file() and path != dst}
+                    with self.assertRaisesRegex(ValueError, "Link in .*" + name):
+                        batch.main(self.args + ["--resume"])
+                    self.assertTrue(dst.is_symlink())
+                    self.assertEqual(sibling.read_bytes(), expected)
+                    self.assertEqual({p: p.read_bytes() for p in other}, other)
+                    dst.unlink()
+                    if previous is not None:
+                        dst.write_bytes(previous)
+        self.assertEqual(batch.main(self.args + ["--resume"]), 0)
+        self.assertEqual(len(self.runs), 1)
+
+    def test_resume_refuses_linked_root_and_attempt_directory(self):
+        batch.main(self.args + ["--count", "1", "--ticks", "90"])
+        progress = self.root / "progress.json"
+        initial = progress.read_bytes()
+        alias = self.root.parent / "batch-alias"
+        alias.symlink_to(self.root, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Unsafe batch directory"):
+            batch.main(["--out", str(alias), "--worker", str(self.worker), "--resume"])
+        attempt = self.runs[0]
+        sibling = self.root.parent / "sibling-attempt"
+        attempt.rename(sibling)
+        attempt.symlink_to(sibling, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Unsafe batch directory"):
+            batch.main(self.args + ["--resume"])
+        self.assertEqual(progress.read_bytes(), initial)
+        self.assertEqual(len(self.runs), 1)
+
+    def test_resume_detects_replacement_at_publication_handoff(self):
+        batch.main(self.args + ["--count", "1", "--ticks", "90"])
+        original_identity = self.root.stat()
+        original_progress = (self.root / "progress.json").read_bytes()
+        displaced = self.root.parent / "displaced"
+        sibling = self.root.parent / "sibling"
+        sibling.mkdir()
+        sentinel = sibling / "collection.json"
+        sentinel.write_bytes(b"untouched")
+        real_open = os.open
+
+        def switch(name, flags, mode=0o777, *, dir_fd=None):
+            if (dir_fd is not None and str(name).startswith(".diagnostic-")
+                    and os.path.samestat(os.fstat(dir_fd), original_identity)):
+                self.root.rename(displaced)
+                self.root.symlink_to(sibling, target_is_directory=True)
+            return real_open(name, flags, mode, dir_fd=dir_fd)
+
+        self.analyze.side_effect = lambda root, cases, reference, *, output: batch.discovery._analyze(
+            root, cases, reference, output)
+        with patch.object(os, "open", side_effect=switch):
+            with self.assertRaisesRegex(ValueError, "Changed diagnostic output directory"):
+                batch.main(self.args + ["--resume"])
+        self.assertEqual(sentinel.read_bytes(), b"untouched")
+        self.assertEqual({p.name for p in sibling.iterdir()}, {"collection.json"})
+        self.assertEqual((displaced / "progress.json").read_bytes(), original_progress)
+        self.assertFalse(list(displaced.glob(".diagnostic-*")))
+        self.assertEqual(len(self.runs), 1)
+        self.root.unlink()
+        displaced.rename(self.root)
+        self.assertEqual(batch.main(self.args + ["--resume"]), 0)
+
     def test_long_requests_need_fresh_explicit_scope_before_admission(self):
         # No worker, scheduler, or source verification is permitted to run
         # before all effective cases and their possible replays are counted.
+        import scorecard
         import verify
         previous = self.root.parent / "original"
         previous.mkdir()
@@ -153,6 +244,7 @@ class BatchTests(unittest.TestCase):
                 (runner.main, ["--", "--ticks", "27000"]),
                 (runner.main, ["--replay", str(previous)]),
                 (verify.main, []),
+                (scorecard.main, []),
             ):
                 with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, "purpose official"):
                     command(self.args + flags, mode="batch")
@@ -172,7 +264,8 @@ class BatchTests(unittest.TestCase):
         interpreter.write_text('#!/bin/bash\nprintf "%s\\n" "$@"\n')
         interpreter.chmod(0o700)
         for flag, file in (("--batch", "Diagnostics/batch"), ("--diagnostics", "Diagnostics/runner"),
-                           ("--verify-diagnostics", "Diagnostics/verify"), ("--watch", "Tools/watch")):
+                           ("--verify-diagnostics", "Diagnostics/verify"),
+                           ("--scorecard", "Diagnostics/scorecard"), ("--watch", "Tools/watch")):
             for flags in ([], ["--purpose", "official"]):
                 args = [*flags, "--ticks", "27000"]
                 actual = subprocess.check_output([launcher, flag, *args], text=True, timeout=5,
@@ -251,7 +344,7 @@ class BatchTests(unittest.TestCase):
         self.assertEqual(len(self.runs), 4)
 
     def test_spare_replays_check_distinct_population_examples(self):
-        def analyze(root, completed, reference):
+        def analyze(root, completed, reference, *, output):
             first, second, third = [str(p.relative_to(root)) for p in completed]
             runner.save(root / "collection.json", dict(
                 openingOutliers=[dict(case=second), dict(case=second)],

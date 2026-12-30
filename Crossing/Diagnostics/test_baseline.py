@@ -25,9 +25,9 @@ class BaselineTests(unittest.TestCase):
         runner.save(self.root / "progress.json", dict(phase="finished", completed=1, requested=1, failures=0))
         runner.save(self.root / "plan.json", dict(version=1, cases=[inputs], sha256={"worker": "old"}))
         args = [token for k, v in inputs.items() for token in ("--" + k, str(v))]
-        runner.save(self.path / "manifest.json", dict(platform="platform", sha256={"worker": "old"}, args=args))
+        manifest = dict(platform="platform", sha256={"worker": "old"}, args=args)
         marker = dict(attempt=2)
-        for name, data in (("case", case), ("result", result), ("report", report)):
+        for name, data in (("case", case), ("result", result), ("report", report), ("manifest", manifest)):
             file = self.path / (name + ".json")
             runner.save(file, data)
             marker[name] = hashlib.sha256(file.read_bytes()).hexdigest()
@@ -48,16 +48,32 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(baseline.compare(self.record, reference), ("changed-workload", None))
 
     def test_reference_integrity(self):
-        for name in ("case", "result", "report"):
+        for name in ("case", "result", "report", "manifest"):
             file = self.path / (name + ".json")
             data = file.read_bytes()
             file.write_bytes(data + b" ")
-            with self.assertRaisesRegex(ValueError, "Changed baseline"):
+            with self.assertRaisesRegex(ValueError, "Changed diagnostic receipt"):
                 baseline.load(self.root)
             file.write_bytes(data)
         runner.save(self.path / "injection.json", {})
         with self.assertRaisesRegex(ValueError, "staged baseline"):
             baseline.load(self.root)
+
+    def test_missing_baseline_seals_and_obsolete_snapshot_are_refused(self):
+        marker = self.path.parent / "complete.json"
+        complete = runner.read(marker)
+        for name in ("manifest", "report", "case", "result"):
+            with self.subTest(name=name):
+                runner.save(marker, {k: v for k, v in complete.items() if k != name})
+                with self.assertRaisesRegex(ValueError, "Missing baseline"):
+                    baseline.load(self.root)
+        runner.save(marker, complete)
+        reference = baseline.load(self.root)
+        with self.assertRaisesRegex(ValueError, "Obsolete baseline snapshot"):
+            baseline.compare(self.record, dict(reference, version=1))
+        next(iter(reference["cases"].values())).pop("seals")
+        with self.assertRaisesRegex(ValueError, "Missing baseline snapshot seals"):
+            baseline.compare(self.record, reference)
 
     def test_short_or_incompatible(self):
         reference = baseline.load(self.root)

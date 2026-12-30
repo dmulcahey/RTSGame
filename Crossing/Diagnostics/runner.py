@@ -8,21 +8,25 @@ import math
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import threading
 import time
 from pathlib import Path
+from uuid import uuid4
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "benchmark"))
 import isolation
 sys.path.append(str(Path(__file__).resolve().parents[1] / "Tools"))
 import watch_stops as stops
+from workspace import relative
 
 
 # Reuse one verified source lease for nested cases. Even nested invocations
 # must supply the purpose explicitly. Saved plans and manifests never grant it.
 _sealed = ContextVar("diagnostic_source", default=None)
+_UNSEALED = object()
 
 
 def launch(mode, entry):
@@ -85,8 +89,89 @@ def save(path, record):
     path.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
 
 
-def read(path):
-    data = json.loads(path.read_text(encoding="utf-8"))
+class OutputDirectory:
+    def __init__(self, path, fd):
+        self.path = path
+        self.fd = fd
+        self.identity = os.fstat(fd)
+
+    def check(self):
+        if (self.path.resolve() != self.path or
+                not os.path.samestat(self.identity, self.path.lstat())):
+            raise ValueError(f"Changed diagnostic output directory {self.path}")
+
+    def entry(self, name):
+        if "/" in relative(name):
+            raise ValueError(f"Expected an output name, received {name}")
+        try:
+            info = os.stat(name, dir_fd=self.fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError(f"Link in or invalid diagnostic output {self.path / name}")
+        return info
+
+    def write(self, name, write):
+        self.check()
+        previous = self.entry(name)
+        temporary = ".diagnostic-" + uuid4().hex
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+        fd = os.open(temporary, flags, 0o600, dir_fd=self.fd)
+        staged = os.fstat(fd)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                if write(stream) is False:
+                    return False
+            self.check()
+            current = self.entry(temporary)
+            if current is None or not os.path.samestat(current, staged) or self.entry(name) != previous:
+                raise ValueError(f"Changed diagnostic output {self.path / name}")
+            os.replace(temporary, name, src_dir_fd=self.fd, dst_dir_fd=self.fd)
+            self.check()
+            return True
+        finally:
+            try:
+                current = os.stat(temporary, dir_fd=self.fd, follow_symlinks=False)
+            except FileNotFoundError:
+                pass
+            else:
+                if os.path.samestat(current, staged):
+                    os.unlink(temporary, dir_fd=self.fd)
+
+    def publish(self, name, text):
+        self.write(name, lambda stream: stream.write(text.encode("utf-8")))
+
+    def save(self, name, record):
+        self.publish(name, json.dumps(record, indent=2) + "\n")
+
+
+@contextmanager
+def output_directory(directory):
+    path = directory.absolute()
+    before = path.lstat()
+    if path.resolve() != path or not stat.S_ISDIR(before.st_mode):
+        raise ValueError(f"Unsafe diagnostic output directory {path}")
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW_ANY", os.O_NOFOLLOW)
+    fd = os.open(path, flags)
+    try:
+        output = OutputDirectory(path, fd)
+        if not os.path.samestat(before, output.identity):
+            raise ValueError(f"Changed diagnostic output directory {path}")
+        output.check()
+        yield output
+    finally:
+        os.close(fd)
+
+
+def read(path, *, expected_sha256=_UNSEALED):
+    if expected_sha256 is _UNSEALED:
+        data = path.read_text(encoding="utf-8")
+    else:
+        raw = stops.read(path)
+        if stops.sha(raw) != expected_sha256:
+            raise ValueError(f"Changed diagnostic receipt {path}")
+        data = raw.decode("utf-8")
+    data = json.loads(data)
     if not isinstance(data, dict):
         raise ValueError(f"Invalid record in {path}")
     return data
