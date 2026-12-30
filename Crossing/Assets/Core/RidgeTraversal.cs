@@ -450,9 +450,6 @@ namespace Crossing
                sy>=map.Top && sy<=map.Bottom) || !map.Contains(tx,ty)) return false;
             var grid=map.ReliefSurface;
             int Centre(double p,int lo)=>lo+pitch*(int)Math.Floor((p-lo)/pitch)+offset;
-            int startX=Centre(sx,grid.Left),startY=Centre(sy,grid.Top);
-            if(!map.Contains(startX,startY) || map.TerrainBarrier(startX,startY)) return false;
-
             // The same two-sided budget as the final survey search.
             // A FIFO needs only coordinates and a hash chain, so even
             // that many cells fit inside the previous scratch allowance.
@@ -463,6 +460,24 @@ namespace Crossing
             var points=ArrayPool<(int X,int Y,int Next)>.Shared.Rent(budget);
             try
             {
+                // Exhaustion on a broad plain says nothing about a small
+                // basin at the other end. Only a full search may reuse
+                // this scratch from there. Keep short apron quotes one-way.
+                return Sealed(sx,sy,tx,ty) ?? (budget>TrailSide && Sealed(tx,ty,sx,sy)==true);
+            }
+            finally
+            {
+                ArrayPool<(int,int,int)>.Shared.Return(points);
+                ArrayPool<int>.Shared.Return(heads);
+            }
+
+            // Null means this queue filled. Reverse only the undirected
+            // necessary condition, never a movement sweep. A moving
+            // worker's original position remains exact on either pass.
+            bool? Sealed(double ax,double ay,double goalX,double goalY)
+            {
+                int startX=Centre(ax,grid.Left),startY=Centre(ay,grid.Top);
+                if(!map.Contains(startX,startY) || map.TerrainBarrier(startX,startY)) return false;
                 Array.Clear(heads,0,TrailSide);
                 int count=1;
                 points[0]=(startX,startY,0);
@@ -470,7 +485,7 @@ namespace Crossing
                 for(int from=0;from<count;from++)
                 {
                     int x=points[from].X,y=points[from].Y;
-                    if(Math.Abs(tx-x)<=offset && Math.Abs(ty-y)<=offset) return false;
+                    if(Math.Abs(goalX-x)<=offset && Math.Abs(goalY-y)<=offset) return false;
                     if(from!=0 && (map.TerrainBarrier(x,y) || coast.WaterIndex.Contains(x,y) ||
                         !coast.CutsClear(x,y,x,y,0,0))) continue;
                     for(int j=-1;j<=1;j++)
@@ -482,17 +497,12 @@ namespace Crossing
                         int bucket=Bucket(a,b),id=heads[bucket]-1;
                         while(id>=0 && (points[id].X!=a || points[id].Y!=b)) id=points[id].Next-1;
                         if(id>=0) continue;
-                        if(count==budget) return false;
+                        if(count==budget) return null;
                         points[count]=(a,b,heads[bucket]);
                         heads[bucket]=++count;
                     }
                 }
                 return true;
-            }
-            finally
-            {
-                ArrayPool<(int,int,int)>.Shared.Return(points);
-                ArrayPool<int>.Shared.Return(heads);
             }
         }
 

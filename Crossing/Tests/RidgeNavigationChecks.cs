@@ -258,6 +258,38 @@ namespace Crossing
                     throw new InvalidOperationException($"Physical closure hid a clear sweep from {a} to {b}");
                 return true;
             }
+
+            // Occupied draw 165, clear survey, tick 114. Reconstruct
+            // the disclosed ore face from the recorded first pickup,
+            // not the survey's proposed deposit before match placement.
+            const int handX=-1281264,handY=-639634,oreX=-769036,oreY=-255463,node=25;
+            var source=map.Survey.Site(node);
+            var face=map.Survey.PickupAt(node,0);
+            var field=map.Survey.WithDeposits(new[]{(node,source.X+oreX-face.X,source.Y+oreY-face.Y)},false)
+                .ForDeployment();
+            var pickupLayer=field.ConvoyWalls(Hull.Worker);
+            if(!RidgeConvoy.Fits(field,Hull.Worker,handX,handY))
+                throw new InvalidOperationException("Worker start missing on disclosed survey");
+            bool local=false;
+            for(int i=0;i<SlotCount;i++)
+            {
+                var p=field.PickupAt(node,i);
+                if(!RidgeConvoy.Fits(field,Hull.Worker,p.X,p.Y) ||
+                    TerrainPocket(field,handX,handY,p.X,p.Y,half,TrailSide) ||
+                    !TerrainPocket(field,p.X,p.Y,handX,handY,half,TrailSide) ||
+                    !TerrainPocket(field,handX+.25,handY-.25,p.X,p.Y,half))
+                    throw new InvalidOperationException($"Missing opposite-side pickup closure at {p}");
+                if(i==0 || !RidgeConvoy.Clear(field,Hull.Worker,oreX+.25,oreY-.25,p.X,p.Y)) continue;
+                if(TerrainPocket(field,oreX+.25,oreY-.25,p.X,p.Y,half))
+                    throw new InvalidOperationException("Closed a clear local pickup lane");
+                local=true;
+            }
+            if(!local) throw new InvalidOperationException("No local sweep between disclosed pickups");
+            using(var sample=new ClearanceSample(pickupLayer,false))
+                if(RidgeConvoy.Plan(field,Hull.Worker,handX,handY,oreX,oreY)!=null ||
+                    sample.Selected!=2 || sample.Unindexed!=0)
+                    throw new InvalidOperationException($"Isolated pickup reopened crossing search ({sample.Selected})");
+
             bool edge=false,shelf=false,steel=false;
             int row=map.Bottom-half;
             for(int col=OriginX-map.Margin+half;col+2*step<=OriginX+map.Margin-half;col+=step)

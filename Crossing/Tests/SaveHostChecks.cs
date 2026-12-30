@@ -571,10 +571,11 @@ namespace Crossing
     {
         internal static MatchEntry PendingVolley(MatchLibrary library)
         {
-            var game = VolleyMatch(solo:true);
-            using var record = Scenario.Record(game, 120, 30, watch:true);
-            FirstVolley(game);
-            Require(game.View(0).EventSerial > 0, "Saved volley missing from the player view");
+            var (played,launch,_)=RecordedGuardVolley();
+            var game=played.Practice(launch);
+            Require(game.Solo && game.View(0).Events.Any(e=>e.Tick==launch && e.Phase==RidgeEventPhase.Launch),
+                "Saved volley missing from the player view");
+            using var record = Scenario.Record(game, 120, 30, watch:true, seed:played.Seed);
             Require(game.Apply(0, new Directive(Maneuver.Pause, 1)) && game.Apply(0, new Directive(Maneuver.Step)),
                 "Save a pending step");
             return library.Store("Pending volley", record.Capture());

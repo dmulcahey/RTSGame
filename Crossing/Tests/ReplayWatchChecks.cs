@@ -953,62 +953,52 @@ namespace Crossing
             finally { temp.Delete(true); }
         }
 
-        // The save and Watch checks need real play, including the first
-        // shot. Use the normal deployment, then march into mutual firing range through the actual survey.
-        private static Duel VolleyMatch(bool solo)
+        // Save and Watch consume the same unmodified, legally played tape.
+        private static (RecordedMatch Tape,int Launch,Duel Played) RecordedGuardVolley(Action<Duel>? onLaunch=null)
         {
-            // Use a legal fast march to bound the recording on full-scale terrain.
-            int speed=GridField("speedPercent");
-            var rules=Preset((GridField("fog"),0),(speed,RidgeConfig.Setting(speed).Max));
-            return new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,solo,
-                survey:RidgeMap.Reference,deployments:RidgeMap.Reference.PairedDrawCount - 1);
-        }
-
-        private static void FirstVolley(Duel game)
-        {
-            var field=game.View(0).Layout;
-            var patrols=new[]{Own(game,0,Hull.Patrol).Id,Own(game,1,Hull.Patrol).Id};
-            var goals=GuardEncounter.Goals(game,patrols[0],patrols[1]);
-            for(int seat=0;seat<patrols.Length;seat++)
-            {
-                var p=NetworkChecks.GuardStart(game.View(seat),patrols[seat],goals[seat].X,goals[seat].Y);
-                Scenario.Order(game,seat,new Directive(Maneuver.FoundHome,patrols[seat],p.X,p.Y,flags:OrderFlags.Exact));
-            }
-            Require(game.Apply(0,Ready) && game.Apply(1,Ready) && game.AllActiveSeatsReady,"Volley readiness");
-            int travel=0;
-            for(int seat=0;seat<patrols.Length;seat++)
-            {
-                int id=patrols[seat];
-                var goal=goals[seat];
-                travel=Math.Max(travel,NetworkChecks.GuardMarchTicks(game.View(seat),id,goal.X,goal.Y));
-                March(game,seat,id,goal);
-            }
-            // Keep the local traffic allowance independent of the actual
-            // travel needed from the private starting districts.
-            Until(game,travel+3000,()=>game.WatchSerial(RidgeWatch.All)>0,"Guard encounter on "+field.Code);
-            Require(game.WatchReport(RidgeWatch.All).Events.Any(e=>e.Tick==game.Tick &&
-                e.Phase==RidgeEventPhase.Launch && patrols.Contains(e.Source)),
-                "Neither Guard fired on first contact");
+            int launch=-1;
+            Duel? live=null;
+            var tape=LegalGuardTransit(current=>{
+                live=current;
+                if(launch>=0) return;
+                var view=current.View(0);
+                if(view.Events.Any(e=>e.Tick==current.Tick && e.Phase==RidgeEventPhase.Launch &&
+                    view.ReportedContact(e.Source)?.Kind==Hull.Patrol))
+                {
+                    launch=current.Tick;
+                    onLaunch?.Invoke(current);
+                }
+            });
+            Require(live!=null && launch>tape.StartTick && launch<tape.EndTick,
+                "Guard tape needs a launch and later flight");
+            return (tape,launch,live!);
         }
 
         private static void ReplayWatchCues()
         {
-            var game=VolleyMatch(solo:false);
-            using var record=Scenario.Record(game,120,30,watch:true);
-            FirstVolley(game);
-            int first=game.Tick;
-            long prior=game.WatchSerial(RidgeWatch.All);
-            Until(game,Duel.Rate,()=>game.WatchSerial(RidgeWatch.All)>prior,"Missing subsequent combat cue");
-            var watch = new RidgeWatch(record.Capture());
-            foreach (int pov in new[] { RidgeWatch.All, 0, 1 })
+            int[] perspectives={RidgeWatch.All,0,1};
+            DuelView[]? atLaunch=null;
+            var (tape,first,game)=RecordedGuardVolley(live=>atLaunch=perspectives.Select(live.WatchReport).ToArray());
+            Require(atLaunch!=null && game.Tick==tape.EndTick && game.Tick-first<=Duel.Rate,
+                "Guard cues missing from the live recorded window");
+            var watch = new RidgeWatch(tape);
+            for(int i=0;i<perspectives.Length;i++)
             {
+                int pov=perspectives[i];
+                var launched=atLaunch![i];
+                var finished=game.WatchReport(pov);
+                long cut=launched.EventSerial;
+                Require(cut>0 && launched.Events.Any(e=>e.Tick==first && e.Phase==RidgeEventPhase.Launch) &&
+                    finished.EventSerial>cut && finished.Events.Any(e=>e.Tick>first && e.Serial>cut),
+                    $"Missing live launch or subsequent cue for {pov}");
+
                 watch.Seek(first);
-                long cut = watch.Display(pov).EventSerial;
-                Require(cut > 0 && watch.Display(pov).EffectsThrough == cut, "Stale seek cues");
+                var sought=watch.Display(pov);
+                Require(sought.EventSerial==cut && sought.EffectsThrough==cut, "Stale seek cues");
                 watch.Seek(first - 1);
                 watch.SingleStep();
                 var fresh = watch.Display(pov);
-                Require(fresh.EffectsThrough == 0 && fresh.EventSerial == cut && fresh.Events.Any(e => e.Serial > 0),
+                Require(fresh.EffectsThrough==0 && fresh.EventSerial==cut && fresh.Events.SequenceEqual(launched.Events),
                     $"Lost first volley after rewind for {pov}");
                 int other = pov == 1 ? RidgeWatch.All : pov + 1;
                 watch.Display(other);
@@ -1017,10 +1007,10 @@ namespace Crossing
                 watch.PlaybackPaused = false;
                 watch.Advance(1_000_000);
                 var end = watch.Display(pov);
-                Require(watch.Finished && end.EffectsThrough == cut && end.EventSerial > cut &&
-                    end.Events.SequenceEqual(game.WatchReport(pov).Events), $"Second volley lost for {pov}");
+                Require(watch.Finished && end.EffectsThrough==cut && end.EventSerial==finished.EventSerial &&
+                    end.Events.SequenceEqual(finished.Events), $"Subsequent replay cue lost for {pov}");
             }
-            Console.WriteLine($"PASS Watch first and subsequent volleys at {first} and {game.Tick} across all three perspectives");
+            Console.WriteLine($"PASS Watch launch at {first} and later cues through {game.Tick} across all three perspectives");
         }
     }
 }

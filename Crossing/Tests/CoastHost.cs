@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.IO;
 using System.Linq;
 using Crossing;
 
@@ -130,14 +131,42 @@ internal static partial class NetworkChecks
         Require(visible.Layout.Site(last)==source.Layout.Site(last) &&
             visible.Remaining[last]==source.Remaining[last] && visible.SurveyTick(last)==visible.Tick,
             "upper shoal lost");
+        int observedAt=visible.Tick;
+        int advanced=checked(observedAt+1);
         visible.ObservedSeams=visible.ObservedSeams.With(last,false);
-        visible.Tick++;
-        var remembered=RoundTrip(visible);
-        Require(!remembered.Observed(last) && remembered.SurveyTick(last)==visible.Tick-1 &&
+        Require(Enumerable.Range(0,visible.Passages.Length).Any(i=>visible.Passages[i].Seen &&
+            visible.Passages[i].LastSeen==observedAt),"expected a currently seen crossing at the observed tick");
+        visible.Tick=advanced;
+        Invalid(visible,"writer accepted stale time for a currently observed crossing");
+        StampPacket(visible,advanced);
+        var survey=source.Layout.Survey;
+        var remembered=RoundTrip(visible,preparedSurvey:survey);
+        Require(!remembered.Observed(last) && remembered.SurveyTick(last)==observedAt &&
             remembered.Remaining[last]==visible.Remaining[last] &&
             remembered.Layout.Site(last)==visible.Layout.Site(last),"Dated shoal reading lost or reported live");
-        remembered.SurveyTicks[last]=remembered.Tick+1;
-        Invalid(remembered,"shoal sight from a future tick");
+
+        // Corrupt exactly the last survey date in an otherwise valid packet.
+        // This reaches the reader independently of the writer's date check.
+        using var rows=new MemoryStream();
+        using var readings=new BinaryWriter(rows);
+        readings.Write(remembered.Remaining.Length);
+        for (int i=0;i<remembered.Remaining.Length;i++)
+        {
+            readings.Write(remembered.Remaining[i]);
+            readings.Write(remembered.Observed(i) ? remembered.Tick : remembered.SurveyTicks[i]);
+        }
+        readings.Flush();
+        var block=rows.ToArray();
+        Invalid(remembered,"reader accepted shoal sight from a future tick",writer=>
+        {
+            var packet=((MemoryStream)writer.BaseStream).ToArray();
+            int at=packet.AsSpan().IndexOf(block);
+            Require(at>0 && at==packet.AsSpan().LastIndexOf(block),"Ambiguous encoded survey dates");
+            writer.BaseStream.Position=at+block.Length-sizeof(int);
+            writer.Write(advanced+1);
+        },preparedSurvey:survey);
+        remembered.SurveyTicks[last]=advanced+1;
+        Invalid(remembered,"writer accepted shoal sight from a future tick");
     }
 
     private static void DockOrders(DuelLink owner,DuelLink peer)

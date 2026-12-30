@@ -485,6 +485,121 @@ internal static partial class NetworkChecks
         throw new InvalidOperationException($"No two independent crossing projects on {map.Code}, seat {seat.Seat}, {map.FieldCount} reaches");
     }
 
+    private static DuelView BridgeDecision(DuelLink owner,DuelLink peer,Directive order,int span,
+        string phase,Func<DuelView,bool> appears)
+    {
+        var submission=owner.Latest!;
+        Require(owner.Send(order,out long sequence),phase+" could not enqueue");
+        OrderReceipt? accepted=null;
+        DuelView? observed=null;
+        try
+        {
+            Wait(()=>
+            {
+                while (owner.TryReadReceipt(out var receipt))
+                {
+                    // A work transition is independent of the command decision.
+                    if (!receipt.Decision || receipt.Sequence<sequence) continue;
+                    Require(receipt.Sequence==sequence && receipt.Order.Same(order) &&
+                        receipt.Result.Unit==order.Unit,
+                        phase+" returned a different command decision");
+                    Require(receipt.Result.Stage==RidgeOrderStage.Accepted,
+                        $"{phase} refused at tick {receipt.Result.Tick}: {receipt.Result.Stage}/{receipt.Result.Reason}");
+                    accepted=receipt;
+                }
+                if(owner.Closed || peer.Closed) throw new IOException(phase+" lost its live connection");
+                var view=owner.Latest;
+                if(view==null || accepted is not { } decision || view.Tick<=decision.Result.Tick || !appears(view))
+                    return false;
+                observed=view;
+                return true;
+            },phase);
+        }
+        catch (Exception error) when (error is TimeoutException or IOException)
+        {
+            var view=owner.Latest ?? submission;
+            string facts=$"{phase} seat {submission.Seat}, command {sequence}, actor {order.Unit}, span {span}, " +
+                $"submitted after tick {submission.Tick}, accepted tick {accepted?.Result.Tick}, " +
+                $"owner tick {view.Tick}, peer tick {peer.Latest?.Tick}, " +
+                $"stock {submission.Stock}->{view.Stock}, delivered {submission.Delivered}->{view.Delivered}, " +
+                $"reported builder {view.Passages[span].Builder}, owner {owner.Status}, peer {peer.Status}";
+            if(error is TimeoutException) throw new TimeoutException(facts,error);
+            throw new IOException(facts,error);
+        }
+        return observed!;
+    }
+
+    private static IEnumerable<int> FrontierProspects(DuelView view,bool inlandOnly) =>
+        Enumerable.Range(view.Layout.FoundingSites,view.Layout.DrySites-view.Layout.FoundingSites)
+            .Where(i=>(!inlandOnly || !view.Layout.CoastNode(i)) && view.Layout.DepositClass(i).Type!=0 &&
+                view.Layout.Active(view.Config,i) && view.TryProspect(i,out _));
+
+    private static int SurveyedExpansion(DuelView view,Contact worker,IEnumerable<int> prospects)
+    {
+        var map=view.Layout;
+        long Distance((int X,int Y) point)
+        {
+            long x=(long)worker.X-point.X,y=(long)worker.Y-point.Y;
+            return x*x+y*y;
+        }
+        var choices=new List<(int Node,(int X,int Y) Stand,long Distance,bool Mainland)>();
+        foreach(int node in prospects)
+        {
+            if(!view.Observed(node) || view.SurveyTick(node)!=view.Tick || !map.TrySite(node,out _) ||
+                RidgeStanding.WorkerGatherEligibility(view,worker,node).Length!=0) continue;
+            var stand=Enumerable.Range(0,RidgeLayout.SlotCount).Select(i=>map.PickupAt(node,i))
+                .Where(p=>RidgeConvoy.Fits(map,Hull.Worker,p.X,p.Y) &&
+                    !view.Units.Exists(c=>c.Id!=worker.Id && c.Seat==view.Seat &&
+                        Duel.TargetOverlap(Hull.Worker,p.X,p.Y,c.Kind,c.TargetX,c.TargetY,map.Scale)))
+                .OrderBy(Distance).Select(p=>((int X,int Y)?)p).FirstOrDefault();
+            if(stand is { } goal)
+                choices.Add((node,goal,Distance(goal),map.MainlandAccess(view.HomePad,goal.X,goal.Y)));
+        }
+        // Prefer local natural access when ranking reports. The real swept
+        // route and disclosed firing positions decide which claim can work.
+        var ranked=choices.OrderByDescending(c=>c.Mainland).ThenBy(c=>c.Distance).ThenBy(c=>c.Node).ToArray();
+        foreach(var choice in ranked)
+        {
+            var (x,y)=choice.Stand;
+            if(!RidgeConvoy.Clear(map,Hull.Worker,worker.X,worker.Y,x,y)) continue;
+            var direct=new Stack<(int X,int Y)>();
+            direct.Push(choice.Stand);
+            if(FrontierCampus.Safe(view,worker.Speed,worker.X,worker.Y,direct)) return choice.Node;
+        }
+        // Allow short planned alternatives without turning the native
+        // disclosure check into a whole-map route search.
+        foreach(var choice in ranked.Take(2))
+            if(FrontierCampus.TryPlan(view,worker,choice.Stand)!=null) return choice.Node;
+        throw new InvalidOperationException($"No safe surveyed nonstarter berth in the bounded opening check, " +
+            $"seat {view.Seat}, pad {view.HomePad}, {ranked.Length} fitting reported dry proposals.");
+    }
+
+    private static void FrontierDecision(DuelLink owner,DuelLink peer,Directive claim,RidgeOrderStage stage)
+    {
+        var before=owner.Latest!;
+        Require(owner.Send(claim,out long sequence),"Frontier dispatch");
+        string Context()=>$"node {claim.X}, seat {before.Seat}, pad {before.HomePad}, command {sequence}, " +
+            $"submission tick {before.Tick}, owner tick {owner.Latest?.Tick} {owner.Status}, " +
+            $"peer tick {peer.Latest?.Tick} {peer.Status}";
+        try
+        {
+            Wait(()=>
+            {
+                while(owner.TryReadReceipt(out var reply))
+                {
+                    if(!reply.Decision || reply.Sequence<sequence) continue;
+                    Require(reply.Sequence==sequence && reply.Order.Same(claim) &&
+                        reply.Result.Unit==claim.Unit && reply.Result.Stage==stage,
+                        $"Frontier claim {Context()}: expected {stage}, got {reply.Result.Stage}/{reply.Result.Reason}");
+                    return true;
+                }
+                if(owner.Closed || peer.Closed) throw new IOException("Frontier connection closed: "+Context());
+                return false;
+            },"Frontier command decision");
+        }
+        catch(TimeoutException error) { throw new TimeoutException("Missing Frontier decision: "+Context(),error); }
+    }
+
     private static void FrontierPair(string exe,RidgeMap survey,RidgeConfig config,bool free)
     {
         using var host=new DuelSession(exe,Side.FarShore,Arena.Ridge,false,"127.0.0.1",config,survey);
@@ -501,77 +616,96 @@ internal static partial class NetworkChecks
                 "Frontier private opening");
         Require(a.Send(new Directive(Maneuver.Commit,1)) && b.Send(new Directive(Maneuver.Commit,1)),"Frontier commit");
         Wait(()=>a.Latest!.Tick>0 && b.Latest!.Tick>0,"Frontier start");
-        foreach(var link in new[]{a,b})
+        var shoalControls=new List<DuelView>();
+        foreach(var (link,peer) in new[]{(a,b),(b,a)})
         {
             var v=link.Latest!;
             var carrier=v.Units.Find(c=>c.Kind==Hull.Worker && c.Seat==v.Seat)!;
-            // No identity implies a coast or a particular resource pair.
-            var prospects=Enumerable.Range(v.Layout.FoundingSites,v.Layout.DrySites-v.Layout.FoundingSites)
-                .Where(i=>!v.Layout.CoastNode(i) && v.TryProspect(i,out _));
-            int node=config.Fog ? prospects.First(i=>!v.KnownSeam(i)) :
-                prospects.Where(i=>v.Observed(i) && v.Remaining[i]>0 && v.Layout.TrySite(i,out _))
-                    .OrderBy(i=>Math.Abs(v.Layout.Site(i).X-carrier.X)+Math.Abs(v.Layout.Site(i).Y-carrier.Y))
-                    .First();
-            Require(v.Layout.DepositClass(node).Type!=0 && v.Layout.Active(config,node) && v.TryProspect(node,out _),
-                "Missing expansion prospect "+node);
+            Require(!v.Paused && v.Winner==RidgeOutcome.Playing,"Frontier claim requires ordinary live play");
+            int node;
             if(config.Fog)
             {
-                Require(!v.Observed(node) && !v.Layout.TrySite(node,out _) && v.Remaining[node]<0 && v.SurveyTick(node)<0,"Expected a blind prospect "+node);
-                Refused(link,new Directive(Maneuver.Gather,carrier.Id,node));
+                int unseen=FrontierProspects(v,inlandOnly:true).First(i=>!v.KnownSeam(i));
+                Require(!v.Observed(unseen) && !v.Layout.TrySite(unseen,out _) &&
+                    v.Remaining[unseen]<0 && v.SurveyTick(unseen)<0,"Expected a blind prospect "+unseen);
+                FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,unseen),RidgeOrderStage.Refused);
                 Require(Actor(link.Latest!,carrier.Id).NodeId<0,"Blind claim retained an assignment");
                 node=RidgeLayout.HomeNode(v.HomePad);
             }
-            else SurveyedShoal(v);
+            else
+            {
+                // The open report knows this real shoal, but a land worker
+                // cannot reserve its water berth.
+                int shoal=v.Layout.SiteTotal-1;
+                Require(v.Layout.WetNode(shoal) && v.Observed(shoal) && v.Remaining[shoal]>0 &&
+                    v.Layout.TrySite(shoal,out _),"Expected the surveyed upper shoal");
+                shoalControls.Add(v);
+                FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,shoal),RidgeOrderStage.Refused);
+                v=link.Latest!;
+                carrier=Actor(v,carrier.Id);
+                Require(carrier.NodeId<0,"Wet claim retained a land-worker assignment");
+                node=SurveyedExpansion(v,carrier,FrontierProspects(v,inlandOnly:false));
+            }
             Require(v.KnownSeam(node) && v.Layout.TrySite(node,out _) && v.Remaining[node]>0 &&
                 (config.Fog || v.Observed(node) && v.SurveyTick(node)==v.Tick),
                 "Missing authorized stock "+node);
-            var claim=new Directive(Maneuver.Gather,carrier.Id,node);
-            Require(link.Send(claim,out long sent),"Frontier dispatch");
-            Wait(()=>
-            {
-                while(link.TryReadReceipt(out var ack))
-                {
-                    if(ack.Sequence<sent) continue;
-                    Require(ack.Sequence==sent && ack.Order.Equals(claim) && ack.Result.Stage==RidgeOrderStage.Accepted,
-                        $"Frontier claim {node}, pad {v.HomePad}: {ack.Result.Stage} {ack.Result.Reason}");
-                    return true;
-                }
-                return false;
-            },"Missing claim decision "+node);
+            FrontierDecision(link,peer,new Directive(Maneuver.Gather,carrier.Id,node),RidgeOrderStage.Accepted);
             Wait(()=>Actor(link.Latest!,carrier.Id).NodeId==node,"Frontier claim "+node);
-            var assigned=Actor(link.Latest!,carrier.Id);
+            var assignedView=link.Latest!;
+            var assigned=Actor(assignedView,carrier.Id);
             Require(assigned.State==Work.Gather && Enumerable.Range(0,RidgeLayout.SlotCount)
-                .Any(slot=>v.Layout.PickupAt(node,slot)==(assigned.TargetX,assigned.TargetY)),
+                .Any(slot=>assignedView.Layout.PickupAt(node,slot)==(assigned.TargetX,assigned.TargetY)),
                 "Worker did not claim a real berth at "+node);
-            PrivateView(link.Latest!);
+            PrivateView(assignedView);
         }
         if(free)
         {
+            var packetControls=new List<(DuelView View,int Span)>();
             foreach(var pair in new[]{(owner:a,peer:b),(owner:b,peer:a)})
             {
                 var own=pair.owner.Latest!;
                 var crew=own.Units.FindAll(c=>c.Seat==own.Seat && c.Kind==Hull.Worker && c.NodeId<0 && c.Cargo==0);
-                Require(crew.Length>=2 && own.Config.Equals(config) && own.Config.OuterLimit==2 && own.Stock==500 &&
+                Require(crew.Length>=2 && own.Config.Equals(config) && own.Config.OuterLimit==2 &&
+                    own.Stock==config.StartAlloy+own.Delivered &&
                     own.Layout.FreePlacement && own.Passages.Length==survey.SpanCount && survey.FieldCount>=2,
                     "Funded match settings and independently selectable reaches");
                 int id=crew[0].Id, other=crew[1].Id;
                 var (first,angled)=PairedProjects(own,id,other);
                 int price=own.Config.BridgePrice(own.Own,true);
-                Require(pair.owner.Send(first),"First crossing");
-                Wait(()=>pair.owner.Latest!.Passages[first.X].Builder==id,"First acknowledgement");
-                var request=pair.owner.Latest!;
-                var project=request.Passages[first.X];
-                Require(request.Stock==own.Stock-price && project.Y==first.Y && project.FarY==first.Y2 &&
-                    project.Total>0 && !request.Layout.Open(first.X),"First terms");
-                Require(RidgeBridgePermit.Allows(request,angled) && pair.owner.Send(angled),"Angled send");
-                Wait(()=>pair.owner.Latest!.Passages[angled.X].Builder==other,"Angled acknowledgement");
-                request=pair.owner.Latest!;
-                project=request.Passages[angled.X];
-                Require(request.Stock==own.Stock-2*price && project.Y==angled.Y && project.FarY==angled.Y2 &&
-                    project.Left>0 && project.Total>=project.Left && request.Passages[first.X].Builder==id &&
-                    request.Layout.OpenMask==own.Layout.OpenMask,"Second reservation overwrote the first or opened early");
-                CrossingFrames(request,angled.X);
-                Wait(()=>pair.peer.Latest!.Tick>=request.Tick,"Hidden landing");
+                // The earlier Gather is still active. Measure the exact
+                // change from bridge escrow independently of earned alloy.
+                void Balance(DuelView view,int reservations,string phase) =>
+                    Require(view.Stock-own.Stock-(view.Delivered-own.Delivered)==-reservations*price,
+                        $"{phase} seat {view.Seat} tick {view.Tick}: " +
+                        $"stock {own.Stock}->{view.Stock}, delivered {own.Delivered}->{view.Delivered}, " +
+                        $"expected escrow {reservations*price}");
+                (int Builder,int Left,int Total) Held(DuelView view,Directive order)
+                {
+                    var booking=view.Passages[order.X];
+                    return (booking.Builder,booking.Left,booking.Total);
+                }
+                void Booked(DuelView view,Directive order)
+                {
+                    var booking=view.Passages[order.X];
+                    Require(booking.Builder==order.Unit && booking.Y==order.Y && booking.FarY==order.Y2 &&
+                        booking.Total>0 && booking.Left==booking.Total && !view.Layout.Open(order.X) &&
+                        Actor(view,order.Unit).PaidAlloy==price,
+                        $"Seat {view.Seat} lost refundable booking for actor {order.Unit} on span {order.X}");
+                }
+                var request=BridgeDecision(pair.owner,pair.peer,first,first.X,"First acknowledgement",
+                    view=>view.Passages[first.X].Builder==id);
+                Booked(request,first);
+                Balance(request,1,"First reservation");
+                Require(RidgeBridgePermit.Allows(request,angled),"Angled permit changed after the first booking");
+                request=BridgeDecision(pair.owner,pair.peer,angled,angled.X,"Angled acknowledgement",
+                    view=>view.Passages[angled.X].Builder==other);
+                Booked(request,first);
+                Booked(request,angled);
+                Balance(request,2,"Second reservation");
+                Require(request.Layout.OpenMask==own.Layout.OpenMask,"Second reservation opened a crossing early");
+                packetControls.Add((request,angled.X));
+                // A same-tick peer report can predate the accepted command.
+                Wait(()=>pair.peer.Latest!.Tick>request.Tick,"Hidden landing");
                 var remote=pair.peer.Latest!;
                 foreach(int i in new[]{first.X,angled.X})
                 {
@@ -581,20 +715,47 @@ internal static partial class NetworkChecks
                         remote.Layout.SpanNearY(i)==hidden.Y && remote.Layout.SpanFarY(i)==hidden.FarY,
                         "Undisclosed work or landing changed");
                 }
-                Require(pair.owner.Send(new Directive(Maneuver.Stop,other)),"Cancel angled");
-                Wait(()=>pair.owner.Latest!.Passages[angled.X].Builder==0 &&
-                    pair.owner.Latest!.Passages[first.X].Builder==id &&
-                    pair.owner.Latest!.Stock==own.Stock-price,"Angled refund");
-                Require(pair.owner.Send(new Directive(Maneuver.Stop,id)),"Cancel");
-                Wait(()=>pair.owner.Latest!.Passages[first.X].Builder==0 && pair.owner.Latest!.Stock==own.Stock,"First refund");
-                int ended=pair.owner.Latest!.Tick;
-                Wait(()=>pair.peer.Latest!.Tick>=ended,"order barrier");
+
+                DuelView Refund(Directive booking,int remaining,string phase)
+                {
+                    var beforeStop=pair.owner.Latest!;
+                    Booked(beforeStop,booking);
+                    Balance(beforeStop,remaining+1,phase+" before Stop");
+                    var afterStop=BridgeDecision(pair.owner,pair.peer,new Directive(Maneuver.Stop,booking.Unit),booking.X,
+                        phase,view=>view.Passages[booking.X].Builder==0);
+                    Require(afterStop.Stock-beforeStop.Stock-(afterStop.Delivered-beforeStop.Delivered)==price &&
+                        Held(afterStop,booking)==(0,0,0) && !afterStop.Layout.Open(booking.X) &&
+                        Actor(afterStop,booking.Unit).PaidAlloy==0,
+                        $"{phase} failed to refund exactly {price} alloy and release its booking");
+                    Balance(afterStop,remaining,phase);
+                    return afterStop;
+                }
+
+                request=Refund(angled,1,"Angled refund");
+                Booked(request,first);
+                request=Refund(first,0,"First refund");
+                Require(Held(request,angled)==(0,0,0),"First refund reopened the cancelled booking");
+                Wait(()=>pair.peer.Latest!.Tick>request.Tick,"order barrier");
             }
+            // Each read uses a captured pre-Stop view. Expensive reconstruction
+            // and malformed packet controls need no live host or game clock.
+            guest.Dispose();
+            host.Dispose();
+            foreach(var (view,span) in packetControls) CrossingFrames(view,span);
             Console.WriteLine($"PASS {WireLabel} survey {survey.Code} native pair, two private outer coordinates and payments, independent refunds for both seats");
             return;
         }
+        if(!config.Fog)
+        {
+            // These packet checks consume immutable prior reports and do not
+            // keep the live authority running while the tests decode them.
+            guest.Dispose();
+            host.Dispose();
+            foreach(var view in shoalControls) SurveyedShoal(view);
+        }
         Console.WriteLine($"PASS {WireLabel} native pair, {survey.SiteTotal} seams, private reports, "+
-            (config.Fog ? "both blind claims refused and home berths assigned" : "both surveyed expansion claims"));
+            (config.Fog ? "both blind claims refused and home berths assigned" :
+                "both wet claims refused and surveyed expansion berths assigned"));
     }
 
     private static (int X,int Y) NetworkLot(DuelView view,int worker)
@@ -1721,9 +1882,10 @@ internal static partial class NetworkChecks
         return result;
     }
 
-    private static void Invalid(DuelView source, string message, Action<BinaryWriter>? corrupt = null, DuelView? previous = null)
+    private static void Invalid(DuelView source, string message, Action<BinaryWriter>? corrupt = null,
+        DuelView? previous = null, RidgeMap? preparedSurvey = null)
     {
-        try { RoundTrip(source, corrupt, previous); }
+        try { RoundTrip(source, corrupt, previous, preparedSurvey); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException(message);
     }
