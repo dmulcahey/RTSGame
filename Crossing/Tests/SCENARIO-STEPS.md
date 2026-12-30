@@ -81,7 +81,7 @@ A selector with `id` cannot use `index`. An actor remains bound even when
 it leaves sight. Use an `actors` step to name a newly deployed unit.
 
 Each directive argument accepts a signed 32-bit integer, an actor name for
-its ID, a saved integer or `Hull.<name>` for the numeric hull value. The
+its ID, a saved 32-bit integer or `Hull.<name>` for the numeric hull value. The
 game's normal argument meanings and units apply, including millimetres on
 Ridge. For `Tune` and `TuneFuture`, `unit` also accepts `Rule.<key>` from
 `Tools/scenario.sh rules`. Supply the setting value in `x` and the expected
@@ -113,17 +113,19 @@ This fragment uses the visible crew and values remembered in
 | `crew.orders`, `crew.order.Heading`, `crew.order.Flags`, `crew.lab.Id` | Named contact’s queue count, first queued order fields and facility study. Recheck the other seat separately to verify privacy. |
 | `view.Rule.fog`, `view.Rule.Scout.sightMm` | Integer from the seat’s active configuration. Use an exact Admin key after `view.Rule.`, including any dots. |
 | `view.Stock`, `view.Tick`, `view.Paused` | Scalar facts from the current seat’s view. |
+| `view.EventSerial` | Nonnegative signed 64-bit event cursor from the selected seat’s report. Use scalar equality, `eq` or `ne` only. |
 | `view.GuardSpeedMmPerSecond` | Guard launch speed for this match. Check the [launch setting](SCENARIOS.md#compare-surveys-and-combat-rules) before testing an impact. |
 | `base.State`, `base.detail.Offline` | A public scalar field of the named `Contact` or its `FieldDetail`. |
 | `base.visible` | Whether this seat currently sees the bound ID. A false value alone cannot distinguish fog from destruction. |
 | `base.jobs`, `base.job.Id` | Length of the reported jobs array, or a public scalar of the first `Job`. The queue is private to the owner. |
 | `count.0.Worker` | Number of visible contacts matching the specified owner seat and Hull. Either segment can be `*` for any. |
 
-Supported field types are int, byte (read as int), bool and enums. Use exact
+Supported field types are int, byte (read as int), bool and enums, with an
+explicit 64-bit field for the seat event cursor. Use exact
 enum names, JSON integers or booleans, or a saved value of the matching
 type. A scalar predicate means equality. An object has exactly one of `eq`,
-`ne`, `lt`, `le`, `gt` or `ge`. Only numbers can be ordered. The optional
-integer comparison modifier `"delta":"$name"` subtracts the saved integer
+`ne`, `lt`, `le`, `gt` or `ge`. Only 32-bit integer fields support ordering. The optional
+32-bit integer comparison modifier `"delta":"$name"` subtracts the saved integer
 from the live value. An absent contact or head job makes a field unavailable.
 No comparison, even `ne`, passes on an unavailable value.
 

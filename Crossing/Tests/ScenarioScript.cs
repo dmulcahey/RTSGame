@@ -416,6 +416,8 @@ namespace Crossing
                     if (parts[1] == "Tick") return (typeof(int), (b,_) => b.Game.Tick);
                     if (parts[1] == "Winner") return (typeof(int), (b,_) => b.Game.Winner);
                     if (parts[1] == "Paused") return (typeof(bool), (b,_) => b.Game.Paused);
+                    if (parts[1] == nameof(DuelView.EventSerial))
+                        return (typeof(long), (_, report) => report.View.EventSerial);
                     owner = typeof(DuelView);
                     row = (_, v) => v.View;
                 }
@@ -470,6 +472,12 @@ namespace Crossing
                 {
                     string key = Memory(Text(e), type);
                     return b => b.Saved[key];
+                }
+                if (type == typeof(long))
+                {
+                    if (e.ValueKind != JsonValueKind.Number || !e.TryGetInt64(out long serial) || serial < 0)
+                        throw Invalid("expected a nonnegative 64-bit event serial.");
+                    return _ => serial;
                 }
                 object value = type == typeof(OrderFlags) ? Flags(e) : type.IsEnum ? Member(type, Text(e)) :
                     type == typeof(int) ? Number(e) :

@@ -407,6 +407,34 @@ namespace Crossing
                 service.Revoked==retired && service.Events.Single().Serial==retired+1 &&
                 restored.AudienceView().EventSerial==retired+1 && restored.View(1).EventSerial==0,
                 "Wide cursor changed through checkpoint, clip or private observation");
+
+            string Script(string otherSerial) =>
+                "{\"version\":3,\"tick\":" + clip.EndTick.ToString(System.Globalization.CultureInfo.InvariantCulture) +
+                ",\"steps\":[{\"expect\":{\"view.EventSerial\":4294967297}},{\"perspective\":1}," +
+                "{\"expect\":{\"view.EventSerial\":" + otherSerial + "}}]}";
+            var verified=ScenarioScript.Run(Script("0"),clip);
+            Require(verified.FinalFingerprint==clip.FinalFingerprint,
+                "Event serial predicates changed the replay cut");
+
+            try
+            {
+                ScenarioScript.Run(Script("4294967297"),clip);
+                throw new Exception("Private event serial leaked into the other seat");
+            }
+            catch(InvalidOperationException error) when (error.Message.Contains(
+                "view.EventSerial expected eq 4294967297, actual 0",StringComparison.Ordinal)) { }
+
+            Require(ScenarioScript.Assertions(Script("9223372036854775807"))==2, "Last event serial refused");
+            foreach(string value in new[]{"-1","9223372036854775808","1.0","true"})
+            {
+                try
+                {
+                    ScenarioScript.Assertions(Script(value));
+                    throw new Exception("Accepted invalid event serial "+value);
+                }
+                catch(InvalidDataException error) when (error.Message.Contains(
+                    "expected a nonnegative 64-bit event serial",StringComparison.Ordinal)) { }
+            }
         }
 
         // Use legal placement and hold orders on a fresh surveyed opening.
