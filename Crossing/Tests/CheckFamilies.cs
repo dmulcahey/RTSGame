@@ -92,6 +92,7 @@ internal static partial class Checks
             throw new InvalidDataException("Expected one shared opening probe.");
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
         if (suite == "HARVEST_LANES") DuelChecks.ValidateHarvestLaneCoverage(families);
+        if (suite == "SHARED_ROUTE") SharedRouteChecks.ValidateCoverage(families);
     }
 
     // Run at schema admission and on job listings, including when a caller
@@ -132,6 +133,7 @@ internal static partial class Checks
                 ValidateFamilies(suite, cases.Reverse().Select((f, i) => f with { Name = $"Equivalent.{i}" })
                     .Append(new Family("Added", () => { })).ToArray());
             }
+            if (suite == "SHARED_ROUTE") SharedRouteChecks.CheckDiscoveryCoverage(cases);
             if (suite == "HARVEST_LANES")
             {
                 var paid = cases.Single(item => item.Name == "PaidSite");

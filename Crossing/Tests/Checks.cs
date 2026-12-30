@@ -163,7 +163,7 @@ internal static partial class Checks
         new("ROSTER_FFA", Policy.ExplicitRecorder, "combat network", DuelChecks.ThreePlayer),
         new("ROSTER_FINAL", Policy.Managed, "network combat", DuelChecks.PairedFinal),
         new("ROSTER_COAST", Policy.Managed, "movement network interface", DuelChecks.ExtendedRoster),
-        new("SHARED_ROUTE", Policy.Managed, "movement bridges", SharedRouteChecks.Run),
+        new("SHARED_ROUTE", Policy.Managed, "movement bridges", SharedRouteChecks.Run, SharedRouteChecks.Families),
         new("ARCHIVE_ASYNC", Policy.Managed, "movement interface", DuelChecks.ArchiveAsyncChecks),
         new("TIMELINE", Policy.Managed, "movement interface", DuelChecks.TimelineChecks),
         new("EVENT_BATCH", Policy.Managed, "combat death interface", EventBatchChecks.Run),

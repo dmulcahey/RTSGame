@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Crossing;
 using static Crossing.RidgeLayout;
@@ -1899,11 +1900,17 @@ namespace Crossing
 
 internal sealed class SharedRouteChecks
 {
-    private readonly int X,Y;
+    // Discovery runs during preflight. Only a body that uses the shared
+    // course needs a survey. Every isolated worker owns its own instances.
+    private readonly Lazy<RidgeMap> survey=new(()=>RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>()));
+    private readonly Lazy<(int X,int Y)> center;
+    private RidgeMap Map=>survey.Value;
+    private int X=>center.Value.X;
+    private int Y=>center.Value.Y;
 
     private const int CourseHalfSpan=7500; // The farthest slalom start is 7100 mm away.
 
-    private SharedRouteChecks((int X,int Y) center) => (X,Y)=center;
+    private SharedRouteChecks() => center=new(()=>CourseCenter(Map));
 
     // Keep the complete course on the reference survey. Find physical
     // support in world space without consulting a route or graph result.
@@ -1976,47 +1983,113 @@ internal sealed class SharedRouteChecks
         return obstacles.Concat(border).ToArray();
     }
 
-    internal static void Run()
+    internal static void Run() => Checks.RunFamilies("SHARED_ROUTE");
+
+    private sealed record RouteCase(Action Body,bool Detached)
     {
-        var map=RidgeMap.Reference.WithSites(Array.Empty<RidgeSite>());
-        new SharedRouteChecks(CourseCenter(map)).RunOn(map);
+        internal void Run()
+        {
+            Battlefield.ColdRoutes();
+            try
+            {
+                if(Detached) Scenario.Isolated(Body);
+                else Body();
+            }
+            finally { Battlefield.ColdRoutes(); }
+        }
     }
 
-    private void RunOn(RidgeMap map)
+    private static Checks.Family Case(Action body,bool detached=false) =>
+        new(body.Method.Name,new RouteCase(body,detached).Run);
+
+    internal static IEnumerable<Checks.Family> Families() => new SharedRouteChecks().Cases();
+
+    private void BoundedTrail() => Battlefield.CheckBoundedTrail(Map);
+
+    private IEnumerable<Checks.Family> Cases()
     {
-        try
+        yield return Case(BoundedTrail);
+        yield return Case(GuideEligibility,detached:true);
+        yield return Case(ForeignDirectory,detached:true);
+        yield return Case(PortalPrices,detached:true);
+        yield return Case(PricedExits,detached:true);
+        yield return Case(Batches);
+        yield return Case(Sectors);
+        yield return Case(TileCorridors,detached:true);
+        yield return Case(Invalidation);
+        yield return Case(Passages);
+        yield return Case(DuelChecks.BridgeMarch);
+        yield return Case(DuelChecks.MovementProfiles);
+        yield return Case(DuelChecks.ShoreRain);
+        yield return Case(OwnedRoutes,detached:true);
+        yield return Case(DuelChecks.RecordedScoutMarch,detached:true);
+        yield return Case(DuelChecks.PreparedMarchOrders,detached:true);
+        yield return Case(MarchGroups,detached:true);
+        yield return Case(RetainedGuides,detached:true);
+        yield return Case(DuelChecks.WatchFields,detached:true);
+        yield return Case(Duel.DisconnectedDemand,detached:true);
+        yield return Case(DuelChecks.JoinedMarch,detached:true);
+        yield return Case(DuelChecks.GroundSweepRanks,detached:true);
+        yield return Case(DuelChecks.MarchRevisions,detached:true);
+        yield return Case(DuelChecks.OwnedSkimmerRoute,detached:true);
+        yield return Case(DuelChecks.BerthOrders);
+        yield return Case(DuelChecks.ScoutApproaches,detached:true);
+        yield return Case(WorkerApproaches,detached:true);
+        yield return Case(ChangingTraffic,detached:true);
+    }
+
+    // Freeze the bodies and recorder scopes of the original Run independently
+    // of their registration labels and execution order.
+    internal static void ValidateCoverage(Checks.Family[] cases) =>
+        new SharedRouteChecks().CheckBodies(cases);
+
+    private void CheckBodies(Checks.Family[] cases)
+    {
+        Action[] managed = { BoundedTrail,Batches,Sectors,Invalidation,Passages,
+            DuelChecks.BridgeMarch,DuelChecks.MovementProfiles,DuelChecks.ShoreRain,DuelChecks.BerthOrders };
+        Action[] detached = { GuideEligibility,ForeignDirectory,PortalPrices,PricedExits,TileCorridors,
+            OwnedRoutes,DuelChecks.RecordedScoutMarch,DuelChecks.PreparedMarchOrders,MarchGroups,RetainedGuides,
+            DuelChecks.WatchFields,Duel.DisconnectedDemand,DuelChecks.JoinedMarch,DuelChecks.GroundSweepRanks,
+            DuelChecks.MarchRevisions,DuelChecks.OwnedSkimmerRoute,DuelChecks.ScoutApproaches,WorkerApproaches,ChangingTraffic };
+        Verify(managed,false);
+        Verify(detached,true);
+
+        void Verify(Action[] expected,bool detachedScope)
         {
-            Battlefield.CheckBoundedTrail(map);
-            Scenario.Isolated(()=>GuideEligibility(map));
-            Scenario.Isolated(()=>ForeignDirectory(map));
-            Scenario.Isolated(PortalPrices);
-            Scenario.Isolated(PricedExits);
-            Batches(map);
-            Sectors(map);
-            Scenario.Isolated(TileCorridors);
-            Invalidation(map);
-            Passages();
-            DuelChecks.BridgeMarch();
-            DuelChecks.MovementProfiles();
-            DuelChecks.ShoreRain();
-            Scenario.Isolated(()=>OwnedRoutes(map));
-            Scenario.Isolated(DuelChecks.RecordedScoutMarch);
-            Scenario.Isolated(DuelChecks.PreparedMarchOrders);
-            Scenario.Isolated(MarchGroups);
-            Scenario.Isolated(RetainedGuides);
-            Scenario.Isolated(DuelChecks.WatchFields);
-            Scenario.Isolated(Duel.DisconnectedDemand);
-            Scenario.Isolated(DuelChecks.JoinedMarch);
-            Scenario.Isolated(DuelChecks.GroundSweepRanks);
-            Scenario.Isolated(DuelChecks.MarchRevisions);
-            Scenario.Isolated(DuelChecks.OwnedSkimmerRoute);
-            DuelChecks.BerthOrders();
-            Scenario.Isolated(DuelChecks.ScoutApproaches);
-            Scenario.Isolated(()=>WorkerApproaches(map));
-            Scenario.Isolated(()=>ChangingTraffic(map));
+            foreach(var body in expected)
+            {
+                // Discovery makes a fresh course owner. Only this sealed, parameterless
+                // owner can differ between two instances of the same test method.
+                bool Same(Action test)=>test==body || (body.Target is SharedRouteChecks &&
+                    test.Target is SharedRouteChecks && test.Method==body.Method);
+                var matches=cases.Where(item=>Same(item.Test) || item.Test.Target is RouteCase wrapped &&
+                    item.Test==wrapped.Run && Same(wrapped.Body)).ToArray();
+                if(matches.Length!=1 || matches[0].Test.Target is not RouteCase route || route.Detached!=detachedScope)
+                    throw new InvalidDataException("SHARED_ROUTE coverage requires one original " + body.Method.Name +
+                        " with its original recorder scope.");
+            }
         }
-        finally { Battlefield.ColdRoutes(); }
-        Console.WriteLine("PASS sector corridors, exact retries, forward ties, private stacks and authorized geometry");
+    }
+
+    internal static void CheckDiscoveryCoverage(Checks.Family[] cases)
+    {
+        static void Reject(Checks.Family[] invalid)
+        {
+            try { ValidateCoverage(invalid); }
+            catch(InvalidDataException) { return; }
+            throw new InvalidDataException("Incomplete SHARED_ROUTE coverage accepted.");
+        }
+
+        var original = cases.Single(item=>item.Test.Target is RouteCase route && route.Body==DuelChecks.BerthOrders);
+        var body=(RouteCase)original.Test.Target!;
+        Reject(cases.Where(item=>item!=original).ToArray());
+        Reject(cases.Append(original with { Name="Repeated.Body" }).ToArray());
+        Reject(cases.Append(new Checks.Family("Unwrapped",body.Body)).ToArray());
+        Reject(cases.Select(item=>item==original ? item with { Test=()=>{ } } : item).ToArray());
+        var wrongScope=body with { Detached=true };
+        Reject(cases.Select(item=>item==original ? item with { Test=wrongScope.Run } : item).ToArray());
+        ValidateCoverage(cases.Reverse().Select((item,i)=>item with { Name=$"Equivalent.{i}" })
+            .Append(new Checks.Family("Added",()=>{ })).ToArray());
     }
 
     // No previous edges, paths or distance fields can help the reference.
@@ -2045,8 +2118,9 @@ internal sealed class SharedRouteChecks
     // A frozen group already has a matching goal before eligibility is
     // known. A small graph or extreme start must not arm an unused field,
     // charge it with unrelated work, or remember the ineligible path.
-    private void GuideEligibility(RidgeMap map)
+    private void GuideEligibility()
     {
+        var map=Map;
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var box=(X-20,Y-20,X+20,Y+20);
         int tx=X+100,ty=Y;
@@ -2117,8 +2191,9 @@ internal sealed class SharedRouteChecks
 
     // Deliberately stale same-size directory. The wrong bounds hide A's
     // cheaper exit through C and leave its previous 1+sqrt(37) via B.
-    private static void ForeignDirectory(RidgeMap board)
+    private void ForeignDirectory()
     {
+        var board=Map;
         int x=OriginX-board.Margin,y=board.Top;
         var goal=new Battlefield.Turn(x,y,0);
         var valid=new[] {goal,new Battlefield.Turn(x,y+1,1),new Battlefield.Turn(x+5,y,2),
@@ -2143,8 +2218,9 @@ internal sealed class SharedRouteChecks
         catch(ArgumentException e) when(e.ParamName=="tiles") { }
     }
 
-    private void Batches(RidgeMap map)
+    private void Batches()
     {
+        var map=Map;
         var walls=Slalom(map);
         Path? Travel(int i,int y=0,List<Box>? traffic=null) =>
             Battlefield.Route(X-7100+(i%3)*.25,Y+i*19-600,X+6500,Y+y,traffic,map,walls,halfX:0,halfY:0);
@@ -2184,8 +2260,9 @@ internal sealed class SharedRouteChecks
         LocalCourse(map,Enumerable.Range(0,SlalomWalls).Select(i=>(X+i*1000-5000,Y+(i%2==0?-4400:-500),
             X+i*1000-4600,Y+(i%2==0?500:4400))));
 
-    private void Sectors(RidgeMap map)
+    private void Sectors()
     {
+        var map=Map;
         // One observed blocker forces the local detour. Stage a second
         // district outside its sector as well. The current organic map
         // need not supply any distant wall turns near this particular lane.
@@ -3827,8 +3904,9 @@ internal sealed class SharedRouteChecks
         catch(ObjectDisposedException) { }
     }
 
-    private void OwnedRoutes(RidgeMap map)
+    private void OwnedRoutes()
     {
+        var map=Map;
         var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
         var commit=new Directive(Maneuver.Commit,1);
         Require(game.Apply(0,commit) && game.Apply(1,commit),"Route admission");
@@ -3923,8 +4001,9 @@ internal sealed class SharedRouteChecks
         catch(ObjectDisposedException) { }
     }
 
-    private void Invalidation(RidgeMap map)
+    private void Invalidation()
     {
+        var map=Map;
         var centre=(X-20,Y-20,X+20,Y+20);
         var above=(X-1,Y-31,X+1,Y-29);
         var touching=(X-1,Y-31,X+1,Y-28);
@@ -3977,8 +4056,9 @@ internal sealed class SharedRouteChecks
     // A live detour may hide a preferred site corner and expose both
     // tangents. Compare the complete ordered stream on a cold search
     // against a published layer, changing the same traffic list in place.
-    private void ChangingTraffic(RidgeMap map)
+    private void ChangingTraffic()
     {
+        var map=Map;
         const int half=500;
         var site=new RidgeSite(1,0,Hull.Base,X,Y,half,half);
         var board=map.WithSites(new[]{site});
@@ -4091,8 +4171,9 @@ internal sealed class SharedRouteChecks
     // The paid-dock crew cycles through four remote pickups. Stage a
     // closed pad for the same pattern, then change geometry and traffic
     // independently. A miss is a result of a single exact worker query.
-    private void WorkerApproaches(RidgeMap open)
+    private void WorkerApproaches()
     {
+        var open=Map;
         var cfg=RidgeConfig.Standard;
         int speed=cfg.Speed(Hull.Worker,Side.Custodians);
         Path? Plan(RidgeMap board,double from,int goal,List<Box>? traffic=null) =>
