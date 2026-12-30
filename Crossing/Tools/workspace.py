@@ -129,40 +129,101 @@ def review_watch_changes(root, saved, record):
     return changes
 
 
+def generated_bytecode(key):
+    # Only Python tools create these caches. A directory called __pycache__
+    # inside a Unity project can still contribute real package inputs.
+    return (key.startswith(('Crossing/Tools/', 'Crossing/Diagnostics/', 'benchmark/', '.agents/skills/'))
+            and key.split('/').count('__pycache__') == 1
+            and re.search(r'/__pycache__/[A-Za-z_][A-Za-z0-9_-]*\.cpython-\d{2,3}t?(?:\.opt-[12])?\.pyc\Z', key)
+            is not None)
+
+
 def excluded(key):
     return (key in GENERATED or key.startswith(tuple(x + '/' for x in GENERATED))
-            or key == PLUGIN or '__pycache__' in key.split('/')
+            or key == PLUGIN or generated_bytecode(key)
             or key.startswith(('Crossing/Server/', 'Crossing/Tests/', 'Crossing/Diagnostics/'))
             and len(key.split('/')) >= 3 and key.split('/')[2] in ('obj', 'bin'))
 
 
 def controlled(key):
     require((relative(key) in ROOT_GUIDES or key.startswith(tuple(p + '/' for p in ROOTS))) and not excluded(key)
+            and not key.startswith(PLUGIN + '/') and '__pycache__' not in key.casefold().split('/')
             and not any(x.startswith('.') and x not in ('.agents', '.gitignore') for x in key.split('/')),
             f'Outside staged source roots: {key}')
 
 
-def files(root, *, staged=None):
+def _entry_state(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_nlink, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+@contextmanager
+def source_entries(root, *, staged=None):
+    """Traverse the whole tree once, with file and directory lifetime checks.
+
+    A lease excludes cooperating writers, but cannot freeze an owner's files.
+    Metadata may veto a scan that raced a change. It never authorizes skipping
+    a read, even on a repeated check of a registered workspace.
+    """
+    entries, executables = {}, []
+
+    def record(path):
+        info = path.lstat()
+        entries[path] = _entry_state(info)
+        return info.st_mode
+
     def visit(directory):
+        require(stat.S_ISDIR(record(directory)), f'Unexpected directory {directory}')
         for p in directory.iterdir():
             name = p.relative_to(root).as_posix()
             if name == SEAL:
                 continue
             if name == STAGED and staged is not None:
+                record(p)
                 require(sha(input_path(root, name)) == staged, 'Changed staging receipt')
                 continue
             require(not p.is_symlink(), f'Unexpected link {name}')
             if excluded(name):
+                # Neither a native plugin file nor a compiled module may
+                # become an uninspected directory or alias another input.
+                if name == PLUGIN or generated_bytecode(name):
+                    record(input_path(root, name))
                 continue
             if p.is_dir():
                 yield from visit(p)
             else:
                 controlled(name)
                 path = input_path(root, name)
-                yield name, sha(path)
-    result = dict(visit(root))
-    source_rights.check_exports((name, digest, root/name) for name, digest in result.items())
-    return result
+                if record(path) & 0o111:
+                    executables.append(name)
+                yield name, path
+
+    complete = False
+    def consume():
+        nonlocal complete
+        yield from visit(root)
+        complete = True
+
+    rows = consume()
+    try:
+        yield rows, executables
+        require(complete, 'Incomplete source inspection')
+    finally:
+        rows.close()
+    for path, before in entries.items():
+        require(before == _entry_state(path.lstat()), f'Input changed during verification: {path}')
+
+
+def _checked_files(root, *, staged=None, private_sources=None):
+    with source_entries(root, staged=staged) as (entries, executables):
+        authority, result = source_rights.checked_inputs(entries)
+        require(is_digest(authority) and (private_sources is None or authority == private_sources),
+                'Missing or changed private source inventory')
+    return result, sorted(executables)
+
+
+def files(root, *, staged=None):
+    return _checked_files(root, staged=staged)[0]
 
 
 def validate_assets(manifest):
@@ -183,15 +244,19 @@ def validate_assets(manifest):
 def source_plan(paths, take, initial, *, report=None):
     """Resolve all changes and hashes before copying anything from the working tree."""
     result, observed, steps, pending = dict(initial), {}, [], []
-    def observe(p):
-        h = sha(p) if p.exists() else None
+    def observe(p, contents=None):
+        if contents is None:
+            h = sha(p) if p.exists() else None
+        else:
+            h = hashlib.sha256(contents).hexdigest()
         require(observed.setdefault(p, h) == h, f'Source moved {p}')
         return h
 
     for layer, overlay in enumerate(paths, 1):
         overlay = input_path(overlay.parent.resolve(), overlay.name)
-        observe(overlay)
-        rows = json.loads(overlay.read_bytes(), object_pairs_hook=unique)
+        contents = overlay.read_bytes()
+        observe(overlay, contents)
+        rows = json.loads(contents, object_pairs_hook=unique)
         require(isinstance(rows, dict) and rows, 'Expected an overlay object')
         for key, row in rows.items():
             controlled(key)
@@ -357,6 +422,7 @@ def create(dest, revision, overlays=(), take=(), *, retention='held', estimate=N
 
 def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner):
     import workspace_lifecycle as life
+    checkout = ROOT.stat()
     private_sources = source_rights.inventory_id()
     copy = None
     if clone_from is None:
@@ -377,7 +443,8 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
             shutil.copyfile(source, p)
             if before is None:
                 p.chmod(0o700 if source.stat().st_mode & 0o111 else 0o600)
-    require(files(stage) == expected, 'Incomplete capture')
+    actual, executables = _checked_files(stage, private_sources=private_sources)
+    require(actual == expected, 'Incomplete capture')
     if 'Crossing/Directory.Build.targets' in expected:
         # Run the projection contract of the staged revision. Importing
         # this checkout's verifier would mix schemas across controls.
@@ -386,17 +453,22 @@ def _capture(stage, dest, commit, overlays, take, item, clone_from, clone_owner)
         result = subprocess.run([sys.executable, '-I', '-B', '-c', command],
                                 cwd=stage/'Crossing', capture_output=True, text=True, timeout=90)
         require(result.returncode == 0, 'Staged projection validation failed: ' + result.stderr.strip())
-        require(files(stage) == expected, 'Source changed during projection validation')
+        actual, modes = _checked_files(stage, private_sources=private_sources)
+        require(actual == expected and modes == executables, 'Source changed during projection validation')
     unchanged(observed)
     # Baseline for a precise reset. Mutable caches are never copied back.
+    require(ROOT.resolve(strict=True) == ROOT and os.path.samestat(checkout, ROOT.stat()),
+            'Changed source checkout')
     seal = dict(version=1, revision=commit, owner=item['owner'], path=str(dest),
+                sourceCheckout=dict(path=str(ROOT), device=checkout.st_dev, inode=checkout.st_ino),
                 lifecycle=dict(id=item['id'], home=str(life.home())),
                 device=stage.stat().st_dev, inode=stage.stat().st_ino,
                 changes=[[k, b, a] for k, _, b, a in steps], files=expected,
-                executables=sorted(k for k in expected if (stage/k).stat().st_mode & 0o111))
+                executables=executables)
     require(private_sources == source_rights.inventory_id(), 'Private sources changed during capture')
     seal['privateSources'] = private_sources
     with (stage/SEAL).open('x') as f:
+        os.fchmod(f.fileno(), 0o600)
         json.dump(seal, f, sort_keys=True)
         f.flush()
         os.fsync(f.fileno())
@@ -417,7 +489,8 @@ def lease(dest, owner, *, read_only=False):
         mode = fcntl.LOCK_SH if read_only else fcntl.LOCK_EX
         fcntl.flock(stream, mode | fcntl.LOCK_NB)
         info = dest.stat()
-        require(os.path.samestat(os.fstat(stream.fileno()), path.lstat()), 'Replaced workspace seal')
+        before = _entry_state(os.fstat(stream.fileno()))
+        require(before == _entry_state(path.lstat()), 'Replaced workspace seal')
         seal = json.load(stream, object_pairs_hook=unique)
         require(info.st_uid == os.getuid() and info.st_mode & 0o077 == 0
                 and (owner is None or (dest != ROOT and ROOT not in dest.parents and dest not in ROOT.parents))
@@ -426,33 +499,42 @@ def lease(dest, owner, *, read_only=False):
         if owner is not None:
             require(owner and owner == seal['owner'], 'Wrong workspace owner')
         yield seal
+        if read_only:
+            require(before == _entry_state(os.fstat(stream.fileno())) == _entry_state(path.lstat()),
+                    'Changed workspace seal during read')
+
+
+def _verified(dest, seal, *, staged=None, imported=False):
+    require(is_digest(seal.get('privateSources')), 'Missing or changed private source inventory')
+    actual, modes = _checked_files(dest, staged=staged, private_sources=seal['privateSources'])
+    expected = seal['files']
+    changes = {}
+    if imported:
+        changes = {key: actual[key] for key in IMPORT_WRITES & expected.keys() & actual.keys()
+                   if actual[key] != expected[key]}
+        # Two independent Stage imports produced these exact before/after pairs.
+        # Check the actual reviewed bytes, never just an allowed filename.
+        pairs = {key: [expected[key], value] for key, value in changes.items()}
+        digest = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest()
+        require(not changes or digest == "7e7d86fdbb061d47206144fc7f25b211acab7dacfce559ddb6d80350b0bcb64d",
+                "Unreviewed Stage import writes")
+        expected = expected | changes
+    changed = sorted(k for k in actual.keys() | expected.keys()
+                     if k not in actual or k not in expected or actual[k] != expected[k])
+    require(not changed, f'Staged input changed: {changed[:3]}')
+    require(modes == seal['executables'], 'Executable metadata changed')
+    return changes
 
 
 def verify(dest, seal, *, staged=None):
-    require(seal.get('privateSources') == source_rights.inventory_id(),
-            'Missing or changed private source inventory')
-    actual = files(dest, staged=staged)
-    expected = seal['files']
-    changed = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
-    require(not changed, f'Staged input changed: {changed[:3]}')
-    require(sorted(k for k in actual if (dest/k).stat().st_mode & 0o111) == seal['executables'],
-            'Executable metadata changed')
-    return dict(revision=seal['revision'], inputs=len(actual), verified=True)
+    _verified(dest, seal, staged=staged)
+    return dict(revision=seal['revision'], inputs=len(seal['files']), verified=True)
 
 
 def verify_stage_import(root, seal, source):
     """Accept only the reviewed Unity import writes for signing and packaged helper tests."""
     require(sha(input_path(root, SEAL)) == source, "Changed Stage seal")
-    imports = {key: sha(input_path(root, key)) for key in IMPORT_WRITES if key in seal["files"]}
-    changes = {key: value for key, value in imports.items() if value != seal["files"][key]}
-    # Two independently reviewed Stage imports produced these exact before/after
-    # pairs. A filename alone cannot authorize a change to rendering or settings.
-    pairs = {key: [seal["files"][key], value] for key, value in changes.items()}
-    digest = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest()
-    require(not changes or digest == "7e7d86fdbb061d47206144fc7f25b211acab7dacfce559ddb6d80350b0bcb64d",
-            "Unreviewed Stage import writes")
-    verify(root, dict(seal, files=seal["files"] | changes))
-    return changes
+    return _verified(root, seal, imported=True)
 
 
 @contextmanager
@@ -1050,6 +1132,7 @@ def main(argv=None):
     if args.action == 'reset':
         return reset(dest, args.owner)
     with lease(dest, None, read_only=True) as seal:
+        life.check_seal(dest, seal)
         if args.action == 'plan':
             result = verify(dest, seal)
             result['base_verified'] = result.pop('verified')

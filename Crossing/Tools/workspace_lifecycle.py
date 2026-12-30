@@ -931,7 +931,7 @@ def _disposable(key):
         return True
     if re.fullmatch(r'Crossing/Library/(?:DataStore/UDSData_[0-9]+[.]bin|Artifacts/[0-9a-f]{2}/[0-9a-f]{32})', key):
         return True
-    if '__pycache__' in key.split('/') and key.endswith('.pyc'):
+    if ws.generated_bytecode(key):
         return True
     return key.startswith(_BUILD_PRODUCTS) and key.endswith(_COMPILED)
 

@@ -6,6 +6,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import subprocess
 import sys
@@ -80,7 +81,10 @@ Fab Standard License
         """Install an explicit private test grant, independent of the real project."""
         base = self.root.parent.parent
         self.key = "Crossing/Assets/Resources/Native.asset"
-        self.permitted = b"integrated native geometry"
+        # A native packed triangle from the reviewed mesh, not an arbitrary
+        # unrelated blob declared to be a derivative by the fixture.
+        vertices = self.mesh.read_text().split("points = ", 1)[1].splitlines()[0]
+        self.permitted = struct.pack("<9f", *map(float, re.findall(r"-?[0-9.]+", vertices)))
         self.project = base / "products.json"
         self.declaration = dict(schema=1, project="Crossing", sources={}, masters={}, inspection={},
             protected={"pilot": dict(terms="Fab Standard License", version="1.0", status="current")},
@@ -94,7 +98,12 @@ Fab Standard License
         self.review.write_text(json.dumps(self.approval))
         self.review.chmod(0o600)
         case.enter_context(patch.object(module, "PRODUCTS", self.project))
-        case.enter_context(patch.object(module, "PRODUCTS_SHA256", project_hash))
+        self.module = module
+        case.enter_context(self.reviewed())
+
+    def reviewed(self):
+        """Pin exactly the synthetic bytes present on entry, independent of later edits."""
+        return patch.object(self.module, "_reviewed_digest", return_value=workspace.sha(self.project))
 
     def inventory(self):
         return {p.relative_to(self.root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
@@ -132,6 +141,8 @@ class Intake(unittest.TestCase, Example):
                      "Crossing/Assets/StreamingAssets/Unknown.cs", "Crossing/Assets/Secret.png"):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, "outside product"):
                 intake.check_exports([(name, workspace.sha(data), data)])
+            with self.subTest(added=name), self.assertRaisesRegex(ValueError, "outside product"):
+                intake.require_products(complete | {name: workspace.sha(data)})
         data.write_bytes(b"unauthorized near-copy")
         with self.assertRaisesRegex(ValueError, "revision"):
             intake.check_exports([(self.key, workspace.sha(data), data)])
@@ -154,11 +165,11 @@ class Intake(unittest.TestCase, Example):
         (intake.PRIVATE / "9257b627-e37a-4112-82c7-4a99c1a8aec6").mkdir(mode=0o700)
         self.assertEqual(original, intake.inventory_id())
         declaration = dict(self.declaration, protected={},
-                           sources={"pilot": dict(terms="Crossing", version="1.0", status="current")})
+                           sources={"pilot": dict(terms="Crossing", version="1"*40, status="current")})
         self.project.write_text(json.dumps(declaration))
         with self.assertRaisesRegex(ValueError, "changed reviewed"):
             intake.inventory_id()
-        with patch.object(intake, "PRODUCTS_SHA256", workspace.sha(self.project)):
+        with self.reviewed():
             empty = intake.inventory_id()
             self.assertTrue(empty and empty != original)
             self.review.unlink()
@@ -172,9 +183,136 @@ class Intake(unittest.TestCase, Example):
                        dict(schema=True), dict(project="another"), dict(products={}),
                        dict(protected={}), dict(unknown=True)):
             self.project.write_text(json.dumps(self.declaration | change))
-            with self.subTest(change=change), patch.object(intake, "PRODUCTS_SHA256", workspace.sha(self.project)), \
+            with self.subTest(change=change), self.reviewed(), \
                     self.assertRaises(ValueError):
                 intake.inventory_id()
+
+    def test_reviewed_main_and_reset_are_distinct_from_working_head(self):
+        # Isolate the Git responses: do not move a real checkout or create a ref.
+        origin = self.temp/"source"
+        (origin/".git").mkdir(parents=True)
+        base = "1"*40
+        pinned = "2"*40
+        main_ref = f"refs/heads/main {base} commit \n".encode()
+        reset_ref = f"refs/crossing/reviewed-products {pinned} commit \n".encode()
+        doc = json.dumps(dict(sources=dict(Crossing=dict(version=base)))).encode()
+        main_blob = b"main review"
+
+        def blob(data):
+            return b"f"*40 + b" blob " + str(len(data)).encode() + b"\n" + data + b"\n"
+
+        def review(refs, contents):
+            def run(args, **options):
+                self.assertNotIn("HEAD", " ".join(args))
+                self.assertNotIn("GIT_DIR", options["env"])
+                self.assertIn("--no-lazy-fetch", args)
+                self.assertIn("--no-replace-objects", args)
+                if "cat-file" in args:
+                    self.assertIn((base + ":" + intake.PRODUCT_KEY).encode(), options["input"])
+                return subprocess.CompletedProcess(args, 0, contents if "cat-file" in args else refs)
+            with patch.object(subprocess, "run", side_effect=run):
+                return intake._reviewed_blob(origin)
+
+        absent = (base + ":" + intake.PRODUCT_KEY + " missing\n").encode()
+        self.assertEqual(review(main_ref + reset_ref, absent + blob(doc)), hashlib.sha256(doc).hexdigest())
+        self.assertEqual(review(main_ref + reset_ref, blob(main_blob) + blob(doc)),
+                         hashlib.sha256(main_blob).hexdigest())
+        self.assertEqual(review(main_ref, blob(main_blob)), hashlib.sha256(main_blob).hexdigest())
+        for refs, response in ((main_ref, absent), (reset_ref, blob(doc)),
+                               (main_ref + reset_ref, absent + blob(doc.replace(b"1"*40, b"4"*40))),
+                               (main_ref + reset_ref.replace(b" commit ", b" commit refs/heads/topic"), blob(doc)),
+                               (main_ref, blob(main_blob)[:-1])):
+            with self.subTest(refs=refs), self.assertRaises(ValueError):
+                review(refs, response)
+
+    def test_review_requires_unchanged_registry_and_versioned_source(self):
+        # Updating the asset, its local row and the current private product hash
+        # together cannot replace the independent project approval.
+        target = self.temp/"asset"
+        target.write_bytes(b"unreviewed geometry")
+        forged = dict(self.declaration, products={self.key: [workspace.sha(target), "pilot"]})
+        self.project.write_text(json.dumps(forged))
+        self.review.write_text(json.dumps(dict(self.approval, productsSHA256=workspace.sha(self.project))))
+        with self.assertRaisesRegex(ValueError, "changed reviewed"):
+            intake.checked_inputs([(self.key, target)])
+        with self.assertRaisesRegex(ValueError, "changed reviewed"):
+            intake.require_products({self.key: workspace.sha(target), intake.PRODUCT_KEY: workspace.sha(self.project)})
+        with self.reviewed():
+            self.assertEqual(intake.checked_inputs([(self.key, target)])[1], {self.key:workspace.sha(target)})
+
+        for terms, version in (("CC0-1.0", "https://example.invalid/item"), ("CC0-1.0", "unknown@"+"a"*64),
+                               ("Crossing", "latest"), ("Unity project", " ")):
+            bad = dict(status="current", terms=terms, version=version)
+            self.project.write_text(json.dumps(dict(forged, protected={}, sources={"pilot":bad})))
+            with self.subTest(terms=terms, version=version), self.reviewed(), self.assertRaises(ValueError):
+                intake.inventory_id()
+
+    def test_checked_inputs_single_read_placement_and_mutation(self):
+        product = self.temp/"product"
+        product.write_bytes(self.permitted)
+        self.assertEqual(struct.unpack("<9f", product.read_bytes()), (0,0,0, 0,0,1, 1,0,0))
+        stamp = workspace.sha(product)
+        before = intake.inventory_id()
+        entries = [(self.key, product)]
+        self.assertEqual(intake.checked_inputs(entries), (before, {self.key:stamp}))
+        self.assertEqual(intake.check_exports([("Contents/Resources/Data/resources.assets", stamp, product)],
+                                              package=True), before)
+        with self.assertRaisesRegex(ValueError, "outside product"):
+            intake.checked_inputs([("Crossing/Tools/Unknown.asset", product)])
+        with self.assertRaisesRegex(ValueError, "Duplicate"):
+            intake.checked_inputs(entries + [(self.key.upper(), product)])
+        with self.assertRaisesRegex(ValueError, "Unverified"):
+            intake.check_exports([(self.key, None, product)])
+        for raw in (self.mesh, self.image, self.entitlement, self.license, self.rights):
+            with self.subTest(raw=raw.name), self.assertRaisesRegex(ValueError, "Private"):
+                intake.checked_inputs([(self.key, raw)])
+        alias = self.temp/"alias"
+        alias.symlink_to(product)
+        with self.assertRaises(ValueError):
+            intake.checked_inputs([(self.key, alias)])
+        alias.unlink()
+        os.link(product, alias)
+        with self.assertRaises(ValueError):
+            intake.checked_inputs(entries)
+        alias.unlink()
+        parent = self.temp/"via-link"
+        parent.symlink_to(self.temp)
+        with self.assertRaises(ValueError):
+            intake.checked_inputs([(self.key, parent/product.name)])
+
+        def swap(*args):
+            substitute = self.temp/"replacement"
+            substitute.write_bytes(self.permitted)
+            os.replace(substitute, product)
+
+        with patch.object(intake, "_inspect", side_effect=swap), self.assertRaisesRegex(ValueError, "Changed"):
+            intake.checked_inputs(entries)
+        self.assertEqual(intake.checked_inputs(entries)[0], before)
+
+        def revoke():
+            yield self.key, product
+            self.review.write_text(json.dumps(dict(self.approval, decision="revoked")))
+
+        with self.assertRaisesRegex(ValueError, "private source"):
+            intake.checked_inputs(revoke())
+
+    def test_private_editor_observation_checks_grants_and_embedded_originals(self):
+        product = self.temp/"candidate"
+        product.write_bytes(self.permitted)
+        seal = dict(files={self.key: workspace.sha(product), intake.PRODUCT_KEY: workspace.sha(self.project)},
+                    privateSources=intake.inventory_id())
+        inputs = [(self.key, product)]
+        self.assertEqual(intake.inspect_kit(inputs, seal), {self.key:workspace.sha(product)})
+        with self.assertRaisesRegex(ValueError, "private source"):
+            intake.inspect_kit(inputs, dict(seal, privateSources="c"*64))
+        for path in (self.mesh, self.image, self.rights, self.entitlement):
+            product.write_bytes(self.permitted + path.read_bytes())
+            with self.subTest(embedded=path.name), self.assertRaisesRegex(ValueError, "Extractable private"):
+                intake.inspect_kit(inputs, seal)
+        product.write_bytes(self.permitted)
+        self.review.write_text(json.dumps(dict(self.approval, decision="revoked")))
+        with self.assertRaisesRegex(ValueError, "private source"):
+            intake.inspect_kit(inputs, seal)
 
     def test_complete_private_inventory_and_cli(self):
         before = self.inventory()
@@ -278,9 +416,9 @@ class Intake(unittest.TestCase, Example):
         digest = workspace.sha(data)
         # An empty restricted inventory cannot excuse checking stale inputs.
         original = intake._scope()
-        with patch.object(intake, "_scope", return_value=(original[0], original[1], {}, original[3])):
+        with patch.object(intake, "_scope", return_value=original._replace(protected={}, grants={})):
             entry = [("Crossing/README.md", digest, data)]
-            self.assertEqual(intake.check_exports(entry), original[0])
+            self.assertEqual(intake.check_exports(entry), original.identity)
             data.write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, 'Changed export input'):
                 intake.check_exports(entry)
@@ -302,6 +440,35 @@ class Intake(unittest.TestCase, Example):
             workspace.create(candidate, "HEAD")
         seal = json.loads((candidate/workspace.SEAL).read_bytes())
         self.assertIn("privateSources", seal)
+        self.assertTrue(workspace.verify(candidate, seal)["verified"])
+        # Verify the copy's separate registry entry, including inside the
+        # exclusive lease held by an Editor. A copied seal cannot register itself.
+        with workspace.lease(candidate, seal["owner"]):
+            self.assertEqual(intake._review_origin(candidate), (workspace.ROOT, workspace.sha(self.project)))
+        impostor = self.temp/"impostor"
+        impostor.mkdir(mode=0o700)
+        false_seal = dict(seal, path=str(impostor), device=impostor.stat().st_dev, inode=impostor.stat().st_ino)
+        (impostor/workspace.SEAL).write_text(json.dumps(false_seal))
+        (impostor/workspace.SEAL).chmod(0o600)
+        with self.assertRaises((OSError, ValueError)):
+            intake._review_origin(impostor)
+        with workspace.package_inputs(candidate) as approved:
+            self.assertEqual(approved, seal["privateSources"])
+        for name in ("Crossing/Assets/Resources/__pycache__/Unlisted.bytes",
+                     "Crossing/Assets/StreamingAssets/__pycache__/mesh.cpython-315.pyc",
+                     "Crossing/Packages/local/Resources/__pycache__/Unknown.cs",
+                     workspace.PLUGIN+"/hidden.bytes"):
+            path = candidate/name
+            path.parent.mkdir(parents=True,exist_ok=True)
+            path.write_bytes(self.mesh.read_bytes())
+            with self.subTest(hidden=name), self.assertRaises(ValueError):
+                workspace.verify(candidate, seal)
+            with self.subTest(packaged=name), self.assertRaises(ValueError):
+                with workspace.package_inputs(candidate):
+                    self.fail("Private source accepted for packaging")
+            path.unlink()
+            if path.parent == candidate/workspace.PLUGIN:
+                path.parent.rmdir()
         self.assertTrue(workspace.verify(candidate, seal)["verified"])
         with self.assertRaisesRegex(ValueError, "Missing or changed private source"):
             workspace.verify(candidate, {key: value for key, value in seal.items() if key != "privateSources"})

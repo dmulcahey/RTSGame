@@ -20,11 +20,41 @@ def copy_lod(root,source=t.ROOT):
     shutil.copyfile(source/t.lod.SOURCE,dest)
 
 
-def reseal(source):
+def fixture_source(case, owner, revision):
+    """Pin reviewed synthetic inputs independently from their private Editor copies."""
+    rights = t.workspace.source_rights
+    case.product_file = case.source/rights.PRODUCT_KEY
+    case.product_file.parent.mkdir(exist_ok=True,parents=True)
+    case.enterContext(patch.object(rights, 'PRODUCTS', case.product_file))
+    case.review = case.enterContext(patch.object(rights, '_reviewed_digest'))
+    case.fixture_identity = owner, revision
+
+    def check_fixture(root, seal):
+        case.assertEqual(root,case.source)
+        case.assertEqual(t.sha(root/t.workspace.SEAL),case.registration)
+
+    case.enterContext(patch('workspace_lifecycle.check_seal',check_fixture))
+    return reseal(case)
+
+
+def reseal(case):
+    source = case.source
+    products = {p.relative_to(source).as_posix(): [t.sha(p), 'fixture']
+                for p in (source/'Crossing/Assets').rglob('*') if p.is_file()}
+    case.product_file.write_text(json.dumps(dict(schema=1,project='Crossing',masters={},inspection={},
+        protected={},products=products,sources={'fixture':dict(status='current',terms='Crossing',version='f'*40)})))
+    case.review.return_value = t.sha(case.product_file)
+    inputs = t.workspace.files(source)
+    st, author = source.stat(), case.root.stat()
+    owner, revision = case.fixture_identity
+    data = dict(path=str(source),version=1,device=st.st_dev,inode=st.st_ino,revision=revision,
+                owner=owner,files=inputs,executables=[],privateSources=t.workspace.source_rights.inventory_id(),
+                sourceCheckout=dict(path=str(case.root),device=author.st_dev,inode=author.st_ino))
     path = source/t.workspace.SEAL
-    data = t.read(path)
-    data['files'] = t.workspace.files(source)
     path.write_text(json.dumps(data))
+    path.chmod(0o600)
+    case.registration = t.sha(path)
+    return inputs
 
 
 def set_count(source,name,count):
@@ -81,10 +111,7 @@ class Guard(unittest.TestCase):
     m_Extent: {{x: 1}}
 ''')
                 (self.kits/(key+'.asset.meta')).write_text(f'guid: {i+1:032x}\n  mainObjectFileID: 4300000\n')
-        self.before = t.workspace.files(self.source)
-        st = self.source.stat()
-        t.write(self.source/t.workspace.SEAL,dict(path=str(self.source),version=1,device=st.st_dev,
-                inode=st.st_ino,revision='example',owner='fixture',files=self.before,executables=[]))
+        self.before = fixture_source(self,'fixture','example')
         self.inputs = ['--camera',str(self.camera),'--position',str(self.position)]
         self.edits = ['--allow',self.key+'=material']
 
@@ -201,7 +228,7 @@ class Guard(unittest.TestCase):
               patch.object(t.background,'command',outside(self.command)),
               patch.object(t.editor,'resolve',outside(lambda *args:tools)),
               patch.object(t.editor,'stage',outside(stage)),
-              patch.object(t.editor,'files',outside(t.workspace.files)),
+              patch.object(t.editor,'inspect_editor',outside(t.editor.inspect_editor)),
               patch.object(t,'exchange_files',outside(t.exchange_files)),
               patch.object(t,'cohort',outside(t.cohort)),
               patch.object(t,'validate',outside(t.validate))):
@@ -342,7 +369,7 @@ class Guard(unittest.TestCase):
         for count in range(1,9):
             for family,part in [('Heavy','HeavyCU'),('Cutwater','Cutwater'),('PublicLift','PublicLift')]:
                 self.resize(part,count)
-                reseal(self.source)
+                reseal(self)
                 with self.subTest(family=family,count=count):
                     plan = t.main(['inspect',str(self.source),family])
                     expected = {f'{part}_LOD{i}' for i in range(count)}
@@ -358,21 +385,21 @@ class Guard(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError,'tiers'):
                     t.editor.keys(master._replace(levels=wrong),root=self.source)
         self.assertEqual(t.editor.keys('Cutwater'),original)
-        reseal(self.source)
+        reseal(self)
         extra = self.kits/'Cutwater_LOD8.asset'
         extra.write_text('undeclared')
-        reseal(self.source)
+        reseal(self)
         with self.assertRaisesRegex(ValueError,'LOD inventory mismatch'):
             self.invoke('inspect')
         extra.unlink()
         (self.kits/'Cutwater_LOD6.asset').unlink()
-        reseal(self.source)
+        reseal(self)
         with self.assertRaisesRegex(ValueError,'LOD inventory mismatch'):
             self.invoke('inspect')
 
     def test_mixed_count_cutwater_recovery_and_profile_scope(self):
         self.resize('Cutwater',8)
-        reseal(self.source)
+        reseal(self)
         plan = self.invoke('inspect',edits=False)
         request = plan['request']
         options = ['--expect',request,'--wait','17']
@@ -384,7 +411,7 @@ class Guard(unittest.TestCase):
             self.assertEqual(self.invoke('reopen',*receipt,'--wait','17',edits=False)['status'],'reopened')
         # An unrelated valid profile may change while the original proof still applies.
         set_count(self.source,'WalkerCU',4)
-        reseal(self.source)
+        reseal(self)
         self.assertEqual(self.invoke('inspect',edits=False)['request'],request)
         self.assertTrue(self.invoke('recover',*options,*receipt,edits=False)['provenance_changed'])
         path = self.source/t.lod.SOURCE
@@ -392,7 +419,7 @@ class Guard(unittest.TestCase):
         profile, = [r for r in data['profiles'] if r['id']=='test-Cutwater']
         profile['reflection'] = 0
         path.write_text(json.dumps(data))
-        reseal(self.source)
+        reseal(self)
         current = self.invoke('inspect',edits=False)
         self.assertNotEqual(current['geometry'],plan['geometry'])
         with self.assertRaisesRegex(ValueError,'Different geometry'):
@@ -481,7 +508,7 @@ class Guard(unittest.TestCase):
             path = self.source/change
             path.parent.mkdir(parents=True,exist_ok=True)
             path.write_text('changed')
-            reseal(self.source)
+            reseal(self)
 
         def recover(plan):
             return self.invoke('recover','--expect',plan['request'],'--receipt',out['receipt'])
@@ -560,6 +587,42 @@ class Guard(unittest.TestCase):
         for before,after in (({}, {'unlisted':1}),({'protected':1},{}),({'protected':1},{'protected':2})):
             with self.assertRaisesRegex(ValueError,'Unexpected'):
                 t.editor.guard(before,after,{'declared'})
+
+    def test_incomplete_scan_cannot_commit_a_partial_observation(self):
+        for close_early in (False, True):
+            with self.subTest(close=close_early), self.assertRaisesRegex(ValueError,'Incomplete source'):
+                with t.workspace.source_entries(self.source) as (rows, _):
+                    next(rows)
+                    if close_early:
+                        rows.close()
+            self.assertIsNone(next(rows,None))
+        self.assertEqual(self.before,t.workspace.files(self.source))
+
+    def test_private_first_import_cannot_approve_packaged_content(self):
+        # Exercise real reads of a temporary settings pair. The production
+        # import pairs are checked separately against the current checkout.
+        key = next(k for k in t.editor.IMPORTS if k.endswith('.asset'))
+        value = self.source/key
+        value.parent.mkdir(parents=True)
+        value.write_bytes(b'fixture settings')
+        original = reseal(self)
+        value.write_bytes(b'fixture import')
+        pair = original[key],t.sha(value)
+        with patch.dict(t.editor.IMPORTS,{key:pair}):
+            observed, changed = t.editor.inspect_editor(self.source,self.source)
+            self.assertEqual(changed,{key:pair})
+            self.assertEqual(observed,original|{key:pair[1]})
+            with self.assertRaisesRegex(ValueError,'Only reviewed import'):
+                t.editor.inspect_editor(self.source,self.source,outputs={key})
+            with self.assertRaisesRegex(ValueError,'reviewed product'):
+                t.workspace.files(self.source)
+            with self.assertRaisesRegex(ValueError,'packaged product'):
+                t.workspace.source_rights.require_products(observed)
+            with self.assertRaisesRegex(ValueError,'reviewed product'):
+                t.workspace.source_rights.check_exports([(key,pair[1],value)])
+            value.write_bytes(b'foreign')
+            with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
+                t.editor.inspect_editor(self.source,self.source)
 
     def test_required_non_shape_change_and_reopen(self):
         self.mock_engines()
@@ -819,9 +882,7 @@ class MasterExchange(unittest.TestCase):
         for name in ('Packages','ProjectSettings','Assets/Editor'):
             (self.source/'Crossing'/name).mkdir()
         self.update_proof()
-        st = self.source.stat()
-        t.write(self.source/t.workspace.SEAL,dict(path=str(self.source),version=1,device=st.st_dev,
-                inode=st.st_ino,revision='fixture',owner='test',files=t.workspace.files(self.source),executables=[]))
+        fixture_source(self,'test','fixture')
 
     def update_proof(self,master=None):
         self.proof.write_text(json.dumps(dict(name='PublicLift',blend_sha256=t.sha(master or self.master),
@@ -854,6 +915,29 @@ class MasterExchange(unittest.TestCase):
             self.assertEqual('already complete',self.invoke('recover','--expect',plan['request'],
                     '--receipt',exported['receipt'],exchange=ready/'exchange')['status'])
 
+    def test_private_changed_kit_cannot_redefine_the_source_or_siblings(self):
+        root = self.root/'editor'
+        family = t.editor.BlenderMaster('PublicLift',tuple(t.lod.read(self.source).keys('PublicLift')),
+                                        (self.key,))
+        current = t.editor.KITS+self.key+'.asset'
+        t.editor.copy_project(self.source,root)
+        before, _ = t.editor.inspect_editor(self.source,root,family)
+        path = root/current
+        path.write_bytes(path.read_bytes()+b'\n')
+        observed, changes = t.editor.inspect_editor(self.source,root,family,before=before,outputs={current})
+        self.assertEqual(changes,{current:(before[current],t.sha(path))})
+        with self.assertRaisesRegex(ValueError,'reviewed product'):
+            t.workspace.files(root)
+        with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
+            t.editor.inspect_editor(self.source,root,family,before=observed)
+        with self.assertRaisesRegex(ValueError,'Outside private kit scope'):
+            t.editor.inspect_editor(self.source,root,family,before=before,outputs={t.lod.SOURCE})
+        with self.assertRaisesRegex(ValueError,'Outside private kit scope'):
+            t.editor.inspect_editor(self.source,root,family._replace(changed=()),before=before,outputs={current})
+        (root/t.lod.SOURCE).write_bytes(b'unapproved')
+        with self.assertRaisesRegex(ValueError,'Unexpected editor write'):
+            t.editor.inspect_editor(self.source,root,family,before=before,outputs={current})
+
     def test_registered_prefab_requires_matching_policy_and_exact_transitions(self):
         plan = self.invoke('inspect')
         self.assertEqual(set(plan['inputs']['lod']['kits']),{'PublicLift'})
@@ -864,12 +948,12 @@ class MasterExchange(unittest.TestCase):
         profile, = [r for r in data['profiles'] if r['id']==ident]
         profile['motion'][0] = (profile['motion'][0]+1)%3
         path.write_text(json.dumps(data))
-        reseal(self.source)
+        reseal(self)
         self.assertNotEqual(self.invoke('inspect')['geometry'],plan['geometry'])
         for item in ('thresholds','rise','fall'):
             profile[item][0] = .99
         path.write_text(json.dumps(data))
-        reseal(self.source)
+        reseal(self)
         with self.assertRaisesRegex(ValueError,'Changed LOD binding'):
             self.invoke('inspect')
 
@@ -894,7 +978,7 @@ class MasterExchange(unittest.TestCase):
             path.write_text(asset.replace(original,key))
             (self.kits/(key+'.asset.meta')).write_text(meta.replace(guid,f'{count:032x}'))
             (exchange/(key+'.bin')).write_bytes(t.blend.kit_buffers.native(path))
-            reseal(self.source)
+            reseal(self)
             files = t.read(self.source/t.workspace.SEAL)['files']
             inputs = {p:h for p,h in files.items() if p.startswith(t.editor.KITS+name+'_LOD')}
             levels = list(t.lod.read(self.source).keys(name))

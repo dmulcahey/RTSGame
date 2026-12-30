@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 import lod
 from toolchain import resolve, CLI_ENV
-from workspace import PLUGIN, files, input_path, require, sha, unique
+from workspace import PLUGIN, SEAL, input_path, require, sha, source_entries, source_rights, unique
 
 KITS = 'Crossing/Assets/Valley/Resources/Valley/Kits/'
 FAMILIES = {'Heavy': ('HeavyCU', 'HeavyFS'), 'Cutwater': ('Cutwater', 'CutwaterGlass')}
@@ -104,6 +104,54 @@ def guard(before, after, outputs, metadata=()):
                 f'Unexpected editor write {name} {pair}')
         changed[name] = pair
     return changed
+
+
+def inspect_editor(origin, root, family=None, *, staged=None, before=None,
+                   outputs=(), metadata=(), warm=False):
+    """Read a registered import or its private authoring copy, never a product.
+
+    Compare every input against the source independently of the incremental
+    phase guard. Neither an Editor log nor a warm marker authorizes new files.
+    """
+    seal = source_rights.registered_source(origin)
+    inputs = seal['files']
+    staged = staged or {}
+    additions = set()
+    if origin == root:
+        require(family is None and not (staged or outputs or metadata or warm) and before is None,
+                'Only reviewed import writes are allowed on a registered source')
+        expected = inputs
+    else:
+        parent = root.parent.stat()
+        require(family is not None and root.name == 'editor' and root.resolve(strict=True) == root
+                and not os.path.lexists(root/SEAL) and not os.path.lexists(root/'.git')
+                and parent.st_uid == os.getuid() and not parent.st_mode & 0o077,
+                'Expected an owned private KitTransfer Editor copy')
+        expected = {k:h for k,h in inputs.items() if k != PLUGIN+'.meta' and
+                    k.startswith(('Crossing/Assets/', 'Crossing/Packages/', 'Crossing/ProjectSettings/'))}
+        kits = {KITS+k+'.asset' for k in keys(family,root=origin)}
+        if isinstance(family,BlenderMaster) and not (warm and before is None):
+            kits.intersection_update(KITS+k+'.asset' for k in family.changed)
+        writers = set(script_inputs(origin,family))
+        imports = {FBX} if family == 'Cutwater' else set()
+        additions = {name+'.meta' for name in writers | imports}
+        require(set(staged) <= writers | kits | imports and set(outputs) <= kits
+                and set(metadata) <= additions, 'Outside private kit scope')
+        expected.update(staged)
+        if warm:
+            require(root == warm_path(origin,family)/'editor', 'Foreign warm project')
+            additions.update(imports - staged.keys())
+    with source_entries(root) as (entries, modes):
+        observed = source_rights.inspect_kit(entries, seal)
+        require(sorted(modes) == sorted(set(seal['executables']) & expected.keys()),
+                'Editor changed an executable mode')
+    changes = guard(expected, observed, outputs, additions)
+    if before is not None:
+        changes = guard(before, observed, outputs, metadata)
+    elif not warm and origin != root:
+        require(not changes, 'Changed inputs before private import')
+    require(source_rights.registered_source(origin) == seal, 'Changed kit source registration')
+    return observed, changes
 
 
 @contextmanager
@@ -268,7 +316,10 @@ def check_warm(origin, family, owner):
     require(marker.is_file() and not os.path.lexists(slot/'running.json') and
             not os.path.lexists(root/'Crossing/Temp/UnityLockfile'), 'Interrupted or active warm project')
     state = json.loads(marker.read_bytes(),object_pairs_hook=unique)
-    require(state==warm_state(root,family,owner,files(root)), 'Warm project changed or owned by another author')
+    staged = {name:sha(path) for name,path in script_inputs(origin,family).items()}
+    writes = {KITS+k+'.asset' for k in keys(family,root=origin)}
+    current, _ = inspect_editor(origin, root, family, staged=staged, outputs=writes, warm=True)
+    require(state==warm_state(root,family,owner,current), 'Warm project changed or owned by another author')
     return True
 
 
@@ -305,7 +356,13 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
             target = root/(KITS+key+'.asset')
             if sha(target)!=sha(exchange/target.name):
                 shutil.copyfile(exchange/target.name,target)
-    before = files(root)
+    inputs = dict(staged)
+    if pending is not None or direct:
+        for key in names:
+            native_input = (pending or exchange)/(key+'.asset')
+            if native_input.is_file():
+                inputs[KITS+native_input.name] = sha(native_input)
+    before, _ = inspect_editor(origin, root, family, staged=inputs, warm=reused)
     require(all(before[k] == h for k, h in staged.items()), 'Staged writer mismatch')
     metas = {name+'.meta' for name in staged}
     method = 'Verify' if pending is not None else 'Export'
@@ -318,14 +375,18 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
     if family == 'Cutwater' and method == 'Export':
         if not reused:
             batch(origin, root, folder, family, exchange, 'Import', wait)
-            imports = guard(before, files(root), set(), metas)
+            before, imports = inspect_editor(origin, root, family, staged=inputs,
+                                            before=before, metadata=metas)
         shutil.copyfile(exchange/'Cutwater.fbx', root/FBX)
-        before = files(root)
+        inputs[FBX] = sha(exchange/'Cutwater.fbx')
+        before, _ = inspect_editor(origin, root, family, staged=inputs,
+                                  before=before | {FBX:inputs[FBX]}, warm=reused)
         metas = {FBX+'.meta'}
     versions = batch(origin, root, folder, family, exchange, method, wait)
-    after = files(root)
+    after, changes = inspect_editor(origin, root, family, staged=inputs, before=before,
+                                    outputs=writes, metadata=metas, warm=reused)
     result = dict(scripts=staged, versions=versions, imports=imports,
-                  writes=guard(before, after, writes, metas), warm=reused)
+                  writes=changes, warm=reused)
     if owner:
         state = warm_state(root,family,owner,after)
         with (slot/'next.json').open('x') as stream:

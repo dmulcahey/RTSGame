@@ -3,6 +3,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import py_compile
 import signal
 import subprocess
 import sys
@@ -55,6 +56,39 @@ class Fixture(unittest.TestCase):
         for path in ('private.md', '.gitignore', 'AGENTS.md/private', '../README.md', 'design/notes.md'):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 ws.controlled(path)
+
+    def test_only_generated_tool_bytecode_and_regular_plugin_are_excluded(self):
+        # A cache-shaped directory in Unity inputs must never hide a source
+        # from either the scanner or the lifecycle classification.
+        module = self.dest/'Crossing/Tools/fixture.py'
+        module.parent.mkdir(parents=True)
+        module.write_text('VALUE = 3\n')
+        compiled = Path(py_compile.compile(str(module),doraise=True))
+        key = compiled.relative_to(self.dest).as_posix()
+        self.assertTrue(ws.excluded(key))
+        self.assertTrue(life._disposable(key))
+        plugin = self.dest/ws.PLUGIN
+        plugin.parent.mkdir(parents=True)
+        plugin.write_bytes(b'generated plugin fixture')
+        self.assertEqual(ws.files(self.dest),{'Crossing/Tools/fixture.py':ws.sha(module)})
+        for path in ('Crossing/Tools/__pycache__/private.pyc',
+                     'Crossing/Tools/__pycache__/project.bytes',
+                     'Crossing/Assets/Resources/__pycache__/'+compiled.name,
+                     'Crossing/Assets/StreamingAssets/__pycache__/'+compiled.name,
+                     'Crossing/Packages/local/__pycache__/'+compiled.name,
+                     'Crossing/ProjectSettings/__pycache__/'+compiled.name):
+            with self.subTest(path=path):
+                self.assertFalse(ws.excluded(path))
+                self.assertFalse(life._disposable(path))
+                with self.assertRaises(ValueError):
+                    ws.controlled(path)
+        plugin.unlink()
+        plugin.mkdir()
+        (plugin/'hidden.bytes').write_bytes(b'foreign')
+        with self.assertRaises(ValueError):
+            ws.files(self.dest)
+        with self.assertRaises(ValueError):
+            ws.controlled(ws.PLUGIN+'/hidden.bytes')
 
     def test_ordered_change_add_remove_and_reuse(self):
         new = self.root/'candidate'
@@ -123,9 +157,116 @@ class Fixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'reader mismatch'):
             self.build(candidate())
         self.assertFalse(self.dest.exists())
+        for action in ("write_text('tampered')", "chmod(0o700)"):
+            contract.write_text(safe + f"    (root/'Assets/X.cs').{action}\n")
+            with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'changed during projection'):
+                self.build(candidate())
+            self.assertFalse(self.dest.exists())
         contract.write_text(safe)
         self.assertEqual(self.build(candidate())['inputs'], len(self.baseline)+2)
         self.assertFalse((self.dest/'Crossing/Builds').exists())
+
+    def test_verification_shares_one_read_only_within_each_check(self):
+        # Tiny fixture through both package boundaries. Count actual data
+        # hashes independently of manifest, registration, and policy reads.
+        key = 'Crossing/ProjectSettings/ProjectSettings.asset'
+        self.baseline[key] = self.h
+        self.build()
+        seal = json.loads((self.dest/ws.SEAL).read_bytes())
+        info = ws.ROOT.stat()
+        self.assertEqual(seal['sourceCheckout'], dict(path=str(ws.ROOT), device=info.st_dev, inode=info.st_ino))
+        counts = {(self.dest/k).stat().st_ino:0 for k in self.baseline}
+        digest = ws.hashlib.file_digest
+        def count(stream, *args, **kwargs):
+            inode = os.fstat(stream.fileno()).st_ino
+            if inode in counts:
+                counts[inode] += 1
+            return digest(stream, *args, **kwargs)
+        # Only this fixture's complete-product membership is synthetic.
+        with mock.patch.object(ws.hashlib, 'file_digest', count), \
+                mock.patch.object(ws.source_rights, 'require_products', return_value=seal['privateSources']):
+            for i in (1, 2):
+                self.assertTrue(ws.main(['verify', str(self.dest)])['verified'])
+                self.assertEqual(set(counts.values()), {i})
+            with ws.package_inputs(self.dest) as approved:
+                self.assertEqual(approved, seal['privateSources'])
+                self.assertEqual(set(counts.values()), {3})
+            self.assertEqual(set(counts.values()), {4})
+            with self.assertRaisesRegex(ValueError, 'Unreviewed Stage import'):
+                with ws.package_inputs(self.dest):
+                    (self.dest/key).write_text('tampered')
+            (self.dest/key).write_text('original')
+            with ws.package_inputs(self.dest):
+                pass
+
+    def test_verification_refuses_swaps_and_recovers_after_interrupt(self):
+        self.build()
+        path = self.dest/self.key
+        check = ['verify', str(self.dest)]
+        previous = path.stat()
+        path.write_text('tampered')
+        os.utime(path, ns=(previous.st_atime_ns, previous.st_mtime_ns))
+        self.assertEqual(previous.st_size, path.stat().st_size)
+        with self.assertRaisesRegex(ValueError, 'Staged input changed'):
+            ws.main(check)
+        path.write_text('original')
+        real = ws.source_rights.checked_inputs
+        def replace(entries):
+            checked = real(entries)
+            other = self.root/'other'
+            other.write_bytes(path.read_bytes())
+            other.replace(path)
+            return checked
+        with mock.patch.object(ws.source_rights, 'checked_inputs', replace), \
+                self.assertRaisesRegex(ValueError, 'changed during verification'):
+            ws.main(check)
+        with mock.patch.object(ws.source_rights, 'checked_inputs', side_effect=KeyboardInterrupt), \
+                self.assertRaises(KeyboardInterrupt):
+            ws.main(check)
+        self.assertTrue(ws.main(check)['verified'])
+
+    def test_verification_requires_its_registered_seal(self):
+        self.build()
+        first = self.dest
+        self.dest = self.root/'second'
+        self.build()
+        path = first/ws.SEAL
+        original = path.read_bytes()
+        seal = json.loads(original)
+        forged = dict(seal, sourceCheckout=dict(seal['sourceCheckout'], path=str(self.root)))
+        for data in ((self.dest/ws.SEAL).read_bytes(), json.dumps(dict(seal, owner='0'*32)).encode(),
+                     json.dumps(forged).encode()):
+            path.write_bytes(data)
+            for action in ('verify', 'plan'):
+                with self.subTest(action=action), self.assertRaisesRegex(ValueError, 'workspace|clone donor'):
+                    ws.main([action, str(first)])
+        path.write_bytes(original)
+        self.assertTrue(ws.main(['verify', str(first)])['verified'])
+        with self.assertRaisesRegex(ValueError, 'Changed workspace seal during read'):
+            with ws.lease(first, None, read_only=True):
+                path.write_bytes(json.dumps(forged).encode())
+        path.write_bytes(original)
+        self.assertTrue(ws.main(['verify', str(first)])['verified'])
+
+    def test_concurrent_checks_share_a_lease_without_sharing_stale_results(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        owner = self.build()['owner']
+        readers = Barrier(2, timeout=10)
+        check = ['verify', str(self.dest)]
+        real = ws.source_rights.checked_inputs
+        def read(entries):
+            readers.wait()
+            with self.assertRaises(BlockingIOError), ws.mutation(self.dest, owner):
+                self.fail('Writer admitted over shared verification')
+            return real(entries)
+        with mock.patch.object(ws.source_rights, 'checked_inputs', read), ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(ws.main, (check, check)))
+        self.assertEqual([r['verified'] for r in results], [True, True])
+        with ws.mutation(self.dest, owner):
+            (self.dest/self.key).write_text('tampered')
+        with self.assertRaisesRegex(ValueError, 'Staged input changed'):
+            ws.main(check)
 
     def test_invalid_sources(self):
         link = self.root/'link'
@@ -290,8 +431,12 @@ class Fixture(unittest.TestCase):
         self.receipt.write_text(json.dumps(self.proof))
         self.cmd = ['warm', str(self.dest), '--owner', new['owner'], '--from', str(self.donor),
                     '--from-owner', old['owner'], '--receipt', str(self.receipt)]
-        self.processes = self.enterContext(mock.patch.object(subprocess, 'check_output',
-                                                  return_value=f'{os.getpid()} Python\n'))
+        self.processes = mock.Mock(return_value=f'{os.getpid()} Python\n')
+        check_output = subprocess.check_output
+        def process_list(command, *args, **kwargs):
+            run = self.processes if command[0] == '/bin/ps' else check_output
+            return run(command, *args, **kwargs)
+        self.enterContext(mock.patch.object(subprocess, 'check_output', process_list))
         self.enterContext(mock.patch.object(toolchain, 'resolve',
                                             return_value=dict(versions=dict(editor='6', revision='abc'))))
 
@@ -881,7 +1026,7 @@ namespace Crossing.Editor
         # recipe on a small project with fake caches. Leave Unity output parity
         # to the integrated clean comparison when changing the import policy.
         from Atlas.inspection.stage import prepare_watch, watch_inputs
-        self.dest = Path(self.enterContext(tempfile.TemporaryDirectory(dir='/private/tmp')))/'donor'
+        self.dest = self.root/'donor'
         shaders, templates, policy = watch_inputs(False)
         inputs = []
         for key in (*shaders, *(k+'.meta' for k in shaders), *templates.values(), *policy):
@@ -898,14 +1043,13 @@ namespace Crossing.Editor
             # Production authority never includes these two test-only revisions.
             import hashlib
             authority = ws.source_rights
-            identity, products, protected, instruments = authority._scope()
+            scope = authority._scope()
             with self.assertRaisesRegex(ValueError, 'Wrong reviewed product revision'):
                 prepare_watch(ws.ROOT/'Crossing',self.root/'unreviewed',[patch])
             self.assertFalse((self.root/'unreviewed').exists())
             inspected = (old.parent/edit).read_bytes()+b'\n// candidate\n'
-            instruments[edit].extend((ws.sha(changed), hashlib.sha256(inspected).hexdigest()))
-            self.enterContext(mock.patch.object(authority, '_scope',
-                return_value=(identity, products, protected, instruments)))
+            scope.inspection[edit].extend((ws.sha(changed), hashlib.sha256(inspected).hexdigest()))
+            self.enterContext(mock.patch.object(authority, '_scope', return_value=scope))
         new = prepare_watch(ws.ROOT/'Crossing',self.root/'new-watch',[patch])
         self.prepare_warm(watch=((base,old),(base,patch,new)))
         return new.parent

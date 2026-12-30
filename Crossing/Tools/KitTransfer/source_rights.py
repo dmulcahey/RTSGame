@@ -1,4 +1,4 @@
-"""Check the recorded free Quixel grant and data, without fetching or extracting.
+"""Check the reviewed game products and any applicable private Quixel grants.
 
 Use ~/Library/Developer/Crossing/Sources/Quixel/<listing-uuid> outside Git.
 Keep the returned digests private. See test_source_rights.py for the schema.
@@ -6,8 +6,10 @@ This verifies consistency with the retained records, not their authenticity.
 Keep the official entitlement and applicable terms with the private evidence.
 """
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
+import io
 import json
 import mmap
 import os
@@ -16,6 +18,8 @@ import pwd
 import re
 import stat
 import struct
+import subprocess
+from typing import NamedTuple
 import zipfile
 import zlib
 
@@ -173,7 +177,7 @@ def _inventory(folder: Path):
                "Use an owner-private review folder")
         _check(not any(os.path.lexists(p/".git") or os.path.lexists(p/".crossing-source.json")
                        for p in (root, *root.parents)), "Store private inputs outside Git and staged workspaces")
-        records, contents, names = {}, {}, set()
+        records, contents, anchors, names = {}, {}, {}, set()
         for path, dirs, files, fd in os.fwalk(root, onerror=fail):
             _check(dirs or files, "Empty folder")
             for name in dirs + files:
@@ -202,10 +206,12 @@ def _inventory(folder: Path):
                                    "Only unpacked USD mesh and PNG data are supported")
                             (_png if name.lower().endswith(".png") else _mesh)(data)
                         contents[relative] = (len(data), hashlib.sha256(data).hexdigest())
+                        anchors[relative] = (data[:32], len(data))
+                    _unchanged(info, os.fstat(f.fileno()))
         _check(records.keys() == RECORDS and any(k.startswith("original/") for k in contents),
                "Missing records or original")
         _audit(root.name, records, contents)
-        return {name: (digest, root / name) for name, (_, digest) in contents.items()}
+        return {name: (digest, anchors[name]) for name, (_, digest) in contents.items()}
     except (OSError, OverflowError, RecursionError, zlib.error, struct.error) as error:
         raise ValueError("Unreadable or invalid private folder") from error
 
@@ -214,24 +220,42 @@ def _inventory(folder: Path):
 # has ever acquired. Only public source descriptions and game asset hashes
 # belong here. Private entitlements are referenced by opaque review keys.
 PRODUCTS = Path(__file__).with_name("products.json")
-PRODUCTS_SHA256 = "cfcca2053f1bb47e14b5f2c89537b620b21f25540b5ebb271617b44d51dba92b"
 PRODUCT_KEY = "Crossing/Tools/KitTransfer/" + PRODUCTS.name
 ASSETS = "Crossing/Assets/"
 
 
+def _unchanged(before, after):
+    _check(os.path.samestat(before, after) and before.st_size == after.st_size
+           and before.st_ctime_ns == after.st_ctime_ns and before.st_mtime_ns == after.st_mtime_ns
+           and after.st_nlink == 1, "Changed export input during verification")
+
+
+@contextmanager
+def _input(path):
+    """Read the direct file once. Never follow a substituted parent or leaf."""
+    path = path.absolute()
+    before = path.lstat()
+    flags = getattr(os, "O_NOFOLLOW_ANY", 0)
+    _check(stat.S_ISREG(before.st_mode) and before.st_nlink == 1 and ".." not in path.parts
+           and (flags or path.resolve(strict=True) == path), "Unsafe export input or link")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK | (flags or os.O_NOFOLLOW)), "rb") as stream:
+        _unchanged(before, os.fstat(stream.fileno()))
+        yield stream, before
+        _unchanged(before, os.fstat(stream.fileno()))
+        _unchanged(before, path.lstat())
+        _check(flags or path.resolve(strict=True) == path, "Replaced export input path")
+
+
 def _record(path, *, private=False):
     try:
-        info = path.lstat()
-        _check(path.resolve(strict=True) == path and stat.S_ISREG(info.st_mode)
-               and info.st_size <= 1 << 20 and info.st_nlink == 1
-               and not info.st_mode & 0o022 and info.st_uid == os.getuid(), "Unsafe provenance record")
-        if private:
-            parent = path.parent.stat()
-            _check(parent.st_uid == os.getuid() and not (parent.st_mode | info.st_mode) & 0o077
-                   and not any(os.path.lexists(p / ".git") or os.path.lexists(p / ".crossing-source.json")
-                               for p in path.parents), "Expected private project review outside source")
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-            _check(os.path.samestat(info, os.fstat(stream.fileno())), "Changed provenance record")
+        with _input(path) as (stream, info):
+            _check(path.is_absolute() and info.st_size <= 1 << 20 and not info.st_mode & 0o022
+                   and info.st_uid == os.getuid(), "Unsafe provenance record")
+            if private:
+                parent = path.parent.stat()
+                _check(parent.st_uid == os.getuid() and not (parent.st_mode | info.st_mode) & 0o077
+                       and not any(os.path.lexists(p / ".git") or os.path.lexists(p / ".crossing-source.json")
+                                   for p in path.parents), "Expected private project review outside source")
             data = stream.read((1 << 20) + 1)
         _check(len(data) == info.st_size, "Provenance record changed during review")
         record = json.loads(data, object_pairs_hook=_unique)
@@ -281,31 +305,150 @@ def review(folder: Path) -> frozenset[str]:
     return frozenset(digest for digest, _ in _inventory(folder).values())
 
 
+def registered_source(root):
+    """Authenticate a private copy even when the Editor holds its source lease."""
+    marker = root / ".crossing-source.json"
+    # An Editor can already own the exclusive source lease. Check the exact
+    # descriptor against the lifecycle registration without locking it twice.
+    import workspace_lifecycle as life
+    with _input(marker) as (stream, info):
+        _check(info.st_uid == os.getuid() and not info.st_mode & 0o077, "Unsafe source seal")
+        seal = json.load(stream, object_pairs_hook=_unique)
+        life.check_seal(root, seal)
+        copied = root.stat()
+        _check((seal["path"], seal["device"], seal["inode"], seal["version"]) ==
+               (str(root), copied.st_dev, copied.st_ino, 1), "Unregistered project copy")
+        source = seal["sourceCheckout"]
+        origin = Path(source["path"])
+        here = origin.stat()
+        _check((here.st_dev, here.st_ino) == (source["device"], source["inode"])
+               and origin != root and not os.path.lexists(origin / marker.name),
+               "Changed source checkout")
+        expected = seal["files"][PRODUCT_KEY]
+        _check(_digest(expected), "Invalid registered project inventory")
+        return seal
+
+
+def _review_origin(root):
+    if not os.path.lexists(root / ".crossing-source.json"):
+        return root, None
+    seal = registered_source(root)
+    return Path(seal["sourceCheckout"]["path"]), seal["files"][PRODUCT_KEY]
+
+
+def _reviewed_blob(origin):
+    """Only reviewed main owns ordinary approval. Never consult the selected HEAD."""
+    repo = origin / ".git"
+    for path in (origin, repo):
+        info = path.lstat()
+        _check(stat.S_ISDIR(info.st_mode) and path.resolve(strict=True) == path
+               and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+               "Unsafe product review origin")
+
+    def git(*args, data=b""):
+        # Ignore inherited Git redirects, replacements, hooks and network fetches.
+        return subprocess.run(["/usr/bin/git", "--git-dir=" + str(repo),
+                               "--no-optional-locks", "--no-lazy-fetch", "--no-replace-objects", *args],
+                              cwd=origin, input=data, check=True, capture_output=True, timeout=10,
+                              env={"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1",
+                                   "GIT_CONFIG_GLOBAL": os.devnull, "GIT_ALLOW_PROTOCOL": ""}).stdout
+
+    main = "refs/heads/main"
+    reset = "refs/crossing/reviewed-products"
+    refs = {}
+    for row in git("for-each-ref", "--format=%(refname) %(objectname) %(objecttype) %(symref)",
+                   "--", main, reset).decode().splitlines():
+        name, commit, kind, symref = row.split(" ", 3)
+        _check(name in (main, reset) and name not in refs and not symref and kind == "commit"
+               and re.fullmatch("[a-f0-9]{40}|[a-f0-9]{64}", commit), "Invalid product review ref")
+        refs[name] = commit
+    _check(main in refs, "Missing reviewed main")
+    # Address immutable objects even if another job changes refs during this read.
+    query = (refs[main] + ":" + PRODUCT_KEY).encode()
+    keys = [query]
+    if reset in refs:
+        keys.append((refs[reset] + ":" + PRODUCT_KEY).encode())
+    reply = io.BytesIO(git("cat-file", "--batch", data=b"\n".join(keys) + b"\n"))
+    header = reply.readline()
+    prior = header == query + b" missing\n"
+    if prior:
+        # The reset owner pinned the reviewed tree before the registry existed
+        # on main. This authority ends when main moves off that exact base.
+        _check(reset in refs, "Missing reviewed product registry")
+        header = reply.readline()
+    _, kind, size = header.split()
+    _check(kind == b"blob" and 0 < int(size) <= 1 << 20, "Invalid reviewed product object")
+    data = reply.read(int(size))
+    _check(len(data) == int(size) and reply.read(1) == b"\n", "Incomplete reviewed product object")
+    if prior:
+        reviewed = json.loads(data, object_pairs_hook=_unique)
+        _check(reviewed["sources"]["Crossing"]["version"] == refs[main],
+               "Reset review does not cover this main revision")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _reviewed_digest():
+    try:
+        root = Path(__file__).absolute().parents[3]
+        _check(PRODUCTS == root / PRODUCT_KEY and root.resolve(strict=True) == root,
+               "Foreign product registry")
+        origin, expected = _review_origin(root)
+        approved = _reviewed_blob(origin)
+        if expected is not None:
+            _check(expected == approved == _record(origin / PRODUCT_KEY)[1],
+                   "Changed registered product review")
+        return approved
+    except (OSError, KeyError, TypeError, UnicodeError, RecursionError, subprocess.SubprocessError) as error:
+        raise ValueError("Missing or changed trusted project source") from error
+
+
+class _Project(NamedTuple):
+    identity: str
+    products: dict[str, str]
+    protected: dict[str, tuple[bytes, int]]
+    inspection: dict[str, list[str]]
+    manifest: str
+    masters: dict[str, str]
+    restricted: dict[str, set[str]]
+    grants: dict[str, tuple[str, str]]
+
+
+# Reviewed source identities: a versioned set of provider files, a project
+# commit, or the exact Unity/URP versions. A license name alone is insufficient.
+SOURCE_VERSIONS = {
+    "CC0-1.0": r"https://[a-zA-Z0-9.-]+/[^@\s]+@[a-f0-9]{64}",
+    "Crossing": r"[a-f0-9]{40}|[a-f0-9]{64}",
+    "Unity project": r"\d+\.\d+\.\d+[a-z]\d+ / URP \d+\.\d+(?:\.\d+)?",
+}
+
+
 def _scope():
     manifest, digest = _record(PRODUCTS)
-    _check(digest == PRODUCTS_SHA256 and set(manifest) == {
+    _check(digest == _reviewed_digest() and set(manifest) == {
                "schema", "project", "sources", "protected", "products", "masters", "inspection"}
            and type(manifest["schema"]) is int and manifest["schema"] == 1 and manifest["project"] == "Crossing"
            and all(type(manifest[k]) is dict for k in ("sources", "protected", "products", "masters", "inspection"))
            and manifest["products"], "Unknown or changed reviewed product inventory")
     identity = hashlib.sha256(bytes.fromhex(digest))
-    origins, protected = set(), {}
+    origins, protected, masters, restricted, grants = set(), {}, {}, {}, {}
     for namespace in ("sources", "protected"):
         for key, row in sorted(manifest[namespace].items()):
             _check(re.fullmatch("[a-zA-Z0-9][a-zA-Z0-9_-]{0,79}", key) and key not in origins
                    and type(row) is dict and set(row) == {"status", "version", "terms"}
-                   and type(row["version"]) is str and row["version"].strip()
+                   and type(row["version"]) is str and row["version"].strip() and type(row["terms"]) is str
                    and row["status"] == "current", "Held, revoked or unknown product origin")
             origins.add(key)
             if namespace == "protected":
                 _check(row["terms"] == "Fab Standard License", "Unknown protected origin")
                 receipt, records = _private_review(key, row["version"], digest)
+                grants[key] = (row["version"], receipt)
                 identity.update(bytes.fromhex(receipt))
-                for hash_, path in records.values():
-                    protected[hash_] = path
+                for hash_, anchor in records.values():
+                    protected[hash_] = anchor
             else:
-                _check(row["terms"] in ("CC0-1.0", "Crossing", "Unity project"),
-                       "Unknown game asset terms")
+                _check(row["terms"] in SOURCE_VERSIONS and
+                       re.fullmatch(SOURCE_VERSIONS[row["terms"]], row["version"]),
+                       "Unknown asset terms or unversioned source")
     # The existing editable-master contracts own the exact import digests,
     # including their metadata. Pin the contract once, never copy its table.
     products = manifest["products"]
@@ -313,9 +456,13 @@ def _scope():
         _check(re.fullmatch(r"Blender/(?:(?:Masters|Leads)/)?[A-Za-z0-9_-]+\.json", name)
                and type(row) is list and len(row) >= 2, "Missing master origin")
         contract, stamp = _record(PRODUCTS.parent / name)
-        _check(stamp == row[0] and contract.get("version") == 1 and contract.get("name") == Path(name).stem
+        _check(stamp == row[0] and type(contract.get("version")) is int and contract["version"] == 1
+               and contract.get("name") == Path(name).stem
                and _digest(contract.get("blend_sha256")) and type(contract.get("inputs")) is dict
                and contract["inputs"], "Missing or changed master contract")
+        key = "Crossing/Tools/KitTransfer/" + name
+        masters[key] = stamp
+        masters[key.removesuffix(".json") + ".blend"] = contract["blend_sha256"]
         for key, h in contract["inputs"].items():
             _check(key not in products, "Ambiguous asset owner")
             products[key] = [h, *row[1:]]
@@ -326,27 +473,44 @@ def _scope():
                and all(type(source) is str and source in origins for source in row[1:])
                and len(set(row[1:])) == len(row)-1, "Unresolved game asset or source")
         used.update(row[1:])
+        _check(row[0] not in protected, "Private source or receipt in product inventory")
+        if not key.endswith(".meta") and any(source in manifest["protected"] for source in row[1:]):
+            restricted.setdefault(row[0], set()).add(key)
     _check(used == origins, "Review scope does not match product dependencies")
     inspection = manifest["inspection"]
     for name, pair in inspection.items():
         _check(name in products and name.endswith((".shader", ".hlsl")) and type(pair) is list
                and len(pair) >= 2 and pair[0] == products[name][0] and all(map(_digest, pair))
                and len(set(pair)) == len(pair), "Unreviewed diagnostic transformation")
-    return identity.hexdigest(), products, protected, inspection
+    return _Project(identity.hexdigest(), {k: v[0] for k, v in products.items()},
+                    protected, inspection, digest, masters, restricted, grants)
+
+
+def _finish(scope):
+    # Private approvals and originals remain mutable outside the source lease.
+    # Recheck only those in use before returning a successful export decision.
+    for key, (version, receipt) in scope.grants.items():
+        current, _ = _private_review(key, version, scope.manifest)
+        _check(current == receipt, "Changed private source approval during export")
+    return scope.identity
 
 
 def inventory_id():
     """A seal always pins the project, even with explicitly zero protected listings."""
-    return _scope()[0]
+    return _scope().identity
 
 
-def _product(name, digest, products, inspection):
+def _product(name, digest, scope):
     if name.casefold() == PRODUCT_KEY.casefold():
-        _check(name == PRODUCT_KEY and digest == PRODUCTS_SHA256, "Changed project inventory")
+        _check(name == PRODUCT_KEY and digest == scope.manifest, "Changed project inventory")
+    if name in scope.masters:
+        _check(scope.masters[name] == digest, "Wrong editable master contract or source")
+    if digest in scope.restricted:
+        _check(name in scope.restricted[digest], "Private derivative outside product scope")
     if not name.casefold().startswith(ASSETS.casefold()):
         return
-    if name in products:
-        _check(products[name][0] == digest or digest in inspection.get(name, ()),
+    if name in scope.products:
+        _check(scope.products[name] == digest or digest in scope.inspection.get(name, ()),
                "Wrong reviewed product revision: " + name)
         return
     # Sources, import settings and generated diagnostics are bound to the
@@ -365,78 +529,136 @@ def _product(name, digest, products, inspection):
 
 def require_products(files, *, prepared=False):
     """Final source cut. Require the complete product set, not just a valid subset."""
-    identity, products, _, inspection = _scope()
-    _check(files.get(PRODUCT_KEY) == PRODUCTS_SHA256, "Missing or changed project inventory")
-    manifest, digest = _record(PRODUCTS)
-    _check(digest == PRODUCTS_SHA256, "Project approval changed during verification")
-    for key, row in manifest["masters"].items():
-        _check(files.get("Crossing/Tools/KitTransfer/"+key) == row[0], "Wrong editable master contract")
-    for name, row in products.items():
-        _check(files.get(name) == row[0] or prepared and files.get(name) in inspection.get(name, ()),
+    return _require_products(_scope(), files, prepared)
+
+
+def _require_products(scope, files, prepared):
+    _check(files.get(PRODUCT_KEY) == scope.manifest, "Missing or changed project inventory")
+    for key, stamp in scope.masters.items():
+        _check(files.get(key) == stamp, "Wrong editable master contract or source")
+    for name, stamp in scope.products.items():
+        _check(files.get(name) == stamp or prepared and files.get(name) in scope.inspection.get(name, ()),
                "Missing or changed packaged product: " + name)
-    return identity
+    for name, digest in files.items():
+        if name not in scope.products:
+            _product(name, digest, scope)
+    return scope.identity
+
+
+def _inspect(body, target, scope, package):
+    """Inspect the same bytes used for the digest, without extracting archives."""
+    size = len(body)
+    if body[:4] == b"PK\x03\x04" or body.find(b"PK\x05\x06", max(0, size-65557)) >= 0:
+        probe = io.BytesIO(body) if isinstance(body, bytes) else body
+        _check(not zipfile.is_zipfile(probe), "Uninspected archive in export")
+    if package:
+        # Unity incorporates native kits. Loose masters have no game consumer.
+        head = body[:4096].lstrip()
+        _check(target.suffix not in {".usd", ".usda", ".usdc", ".usdz", ".blend", ".fbx"}
+               and not head.startswith((b"#usda ", b"PXR-USDC", b"BLENDER", b"Kaydara FBX Binary"))
+               and not (b"www.fab.com/listings/" in head and b"Quixel" in head),
+               "Raw authoring or entitlement data in player")
+    if size <= 1024 and body[:7] == b"version":
+        _check(not any(b"oid sha256:" + key.encode() in body[:] for key in scope.protected),
+               "Private source LFS pointer in export")
+    # A common PNG header alone is harmless. Match the entire original or
+    # reusable private derivative even when embedded in a larger payload.
+    for expected, (prefix, length) in scope.protected.items():
+        offset = body.find(prefix)
+        while offset >= 0:
+            if offset + length <= size:
+                with memoryview(body)[offset:offset+length] as candidate:
+                    _check(hashlib.sha256(candidate).hexdigest() != expected,
+                           "Extractable private source or derivative in export")
+            offset = body.find(prefix, offset + 1)
+
+
+def _verified_file(name, path, scope, *, package=False):
+    _check(isinstance(name, str) and name and name == Path(name).as_posix()
+           and ".." not in Path(name).parts and not name.startswith("/") and "\\" not in name,
+           "Unsafe export destination")
+    target = Path(name.casefold())
+    _check(target.name not in ("rights.json", "entitlement.txt")
+           and not {"quixel", "megascans", "megaplants"}.intersection(target.parts),
+           "Private source or receipt in export")
+    try:
+        with _input(path) as (stream, info):
+            if not info.st_size or not (scope.protected or package):
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+            elif package:
+                # Keep large final player data mapped and independently checked.
+                with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as body:
+                    digest = hashlib.sha256(body).hexdigest()
+                    _check(digest not in scope.protected, "Private source or receipt in export")
+                    _inspect(body, target, scope, True)
+            else:
+                # Take one immutable snapshot for the full-file and leak tests.
+                data = stream.read(info.st_size + 1)
+                _check(len(data) == info.st_size, "Changed export input size")
+                digest = hashlib.sha256(data).hexdigest()
+                _check(digest not in scope.protected, "Private source or receipt in export")
+                _inspect(data, target, scope, False)
+    except OSError as error:
+        raise ValueError("Unsafe or changed export input") from error
+    return digest
+
+
+def _read_inputs(entries, scope):
+    seen = set()
+    for name, path in entries:
+        _check(isinstance(name, str) and name.casefold() not in seen, "Duplicate export destination")
+        _check(isinstance(path, Path) and path.is_absolute(), "Expected direct source input")
+        seen.add(name.casefold())
+        yield name, _verified_file(name, path, scope)
+
+
+def checked_inputs(entries):
+    """Check a source tree once. Accept paths only, never caller-supplied evidence."""
+    scope = _scope()
+    files = {}
+    for name, digest in _read_inputs(entries, scope):
+        _product(name, digest, scope)
+        files[name] = digest
+    return _finish(scope), files
+
+
+def inspect_kit(entries, seal):
+    """Check rights and leaks in private Editor data. Never issue a product approval.
+
+    kit_editor compares every observed write to the independently sealed input
+    and its finite set of permitted changes. Exporters still use checked_inputs.
+    """
+    scope = _scope()
+    _check(seal.get("privateSources") == scope.identity, "Changed private source approval")
+    _require_products(scope, seal["files"], prepared=False)
+    files = {}
+    for name, stamp in _read_inputs(entries, scope):
+        if stamp in scope.restricted:
+            _check(name in scope.restricted[stamp], "Private derivative outside product scope")
+        files[name] = stamp
+    _finish(scope)
+    return files
 
 
 def check_exports(entries, *, package=False):
-    """Check (destination, SHA-256, path) triples without disclosing the source inventory."""
-    identity, products, protected, inspection = _scope()
-    # Match an embedded whole file by prefix and then its complete digest.
-    # Never reject a game texture merely for sharing the same PNG header.
-    anchors = {}
-    for digest, source in protected.items():
-        with source.open("rb") as f:
-            anchors.setdefault(f.read(32), []).append((os.fstat(f.fileno()).st_size, digest))
-    streamed = {name.removeprefix(ASSETS+"StreamingAssets/"): row[0]
-                for name, row in products.items() if name.startswith(ASSETS+"StreamingAssets/")}
+    """Recheck every expected digest independently, including superseded layers."""
+    scope = _scope()
+    streamed = {name.removeprefix(ASSETS+"StreamingAssets/"): stamp
+                for name, stamp in scope.products.items() if name.startswith(ASSETS+"StreamingAssets/")}
     for name, digest, path in entries:
         if digest is None:
+            _check(not package and path is None, "Unverified export input")
             continue
-        target = Path(name.casefold())
-        _check(digest not in protected and target.name not in ("rights.json", "entitlement.txt")
-               and not {"quixel", "megascans", "megaplants"}.intersection(target.parts),
-               "Private source or receipt in export")
+        _check(path is not None and _digest(digest), "Missing export input")
+        _check(_verified_file(name, path, scope, package=package) == digest, "Changed export input")
         if not package:
-            _product(name, digest, products, inspection)
-        elif "streamingassets" in target.parts:
+            _product(name, digest, scope)
+        elif "streamingassets" in Path(name.casefold()).parts:
             prefix = "Contents/Resources/Data/StreamingAssets/"
             _check(name.startswith(prefix) and streamed.pop(name[len(prefix):], None) == digest,
                    "Unreviewed or changed StreamingAssets payload")
-        _check(path is not None, "Missing export input")
-        with path.open("rb") as stream:
-            _check(hashlib.file_digest(stream, "sha256").hexdigest() == digest, "Changed export input")
-            if not (protected or package):
-                continue
-            stream.seek(0)
-            size = os.fstat(stream.fileno()).st_size
-            if not size:
-                continue
-            with mmap.mmap(stream.fileno(), 0, access=mmap.ACCESS_READ) as body:
-                # These entry points take unpacked inputs and Unity data. A
-                # renamed or prefixed ZIP can hide a compressed protected file
-                # from exact-byte matching. Do not extract untrusted archives.
-                if body[:4] == b"PK\x03\x04" or body.find(b"PK\x05\x06", max(0, size-65557)) >= 0:
-                    _check(not zipfile.is_zipfile(stream), "Uninspected archive in export")
-                if package:
-                    # Unity incorporates native kits. Loose authoring files
-                    # have no game consumer, even under a replacement name.
-                    head = body[:4096].lstrip()
-                    _check(target.suffix not in {".usd", ".usda", ".usdc", ".usdz", ".blend", ".fbx"}
-                           and not head.startswith((b"#usda ", b"PXR-USDC", b"BLENDER", b"Kaydara FBX Binary"))
-                           and not (b"www.fab.com/listings/" in head and b"Quixel" in head),
-                           "Raw authoring or entitlement data in player")
-                if size <= 1024 and body[:7] == b"version":
-                    _check(not any(b"oid sha256:" + key.encode() in body[:] for key in protected),
-                           "Private source LFS pointer in export")
-                for prefix, candidates in anchors.items():
-                    offset = body.find(prefix)
-                    while offset >= 0:
-                        for length, expected in candidates:
-                            if offset + length <= size:
-                                _check(hashlib.sha256(memoryview(body)[offset:offset+length]).hexdigest() != expected,
-                                       "Extractable private source or derivative in export")
-                        offset = body.find(prefix, offset + 1)
     _check(not package or not streamed, "Missing reviewed StreamingAssets payload")
-    return identity
+    return _finish(scope)
 
 
 def main(args=None):
