@@ -646,6 +646,43 @@ namespace Crossing
 
         // Menu draws are signed. Verify normalization before replaying the
         // public seed and exercising the same cover edit made by Admin.
+        // Private deposits can move the working pickup and the return door.
+        // Use the assigned worker and validate both legs on the occupied map,
+        // with the same walls and supports except for the denied destination.
+        private static void VerifyInletService(RidgeMap inlet)
+        {
+            var live=Scenario.Watch(Side.FarShore,RidgeConfig.Standard,inlet,0);
+            const int seat=1;
+            var report=live.Observe(seat);
+            var home=RidgeHomestead.FoundingHQ(report,seat);
+            var assignment=live.WatchFixture.Deployment ?? throw new InvalidOperationException("Missing paired deployment");
+            var trip=assignment.Home(seat);
+            var yard=trip.Site;
+            Require(home!=null && (home.X,home.Y)==inlet.Pad(report.HomePad) &&
+                yard.SameOccupancy(new RidgeSite(home)) && report.HomePad==assignment[seat].Pad,
+                "Changed the selected district or HQ");
+            int node=RidgeLayout.HomeNode(report.HomePad);
+            var load=trip.Pickup;
+            var door=trip.Receiver;
+            var worker=report.ReportedContact(RidgeHomestead.OpeningId(seat,trip.Hauler));
+            var observed=report.Layout;
+            Require(worker!=null && worker.Seat==seat && worker.Kind==Hull.Worker &&
+                At(worker,trip.Crew[trip.Hauler]) && observed.TrySite(node,out _) &&
+                Enumerable.Range(0,RidgeLayout.SlotCount).Any(i=>observed.OpeningPickup(node,i)==load) &&
+                (Enumerable.Range(0,RidgeLayout.SlotCount).Any(i=>yard.Delivery(i,true)==door ||
+                    yard.Delivery(i,false)==door) || Enumerable.Range(0,RidgeSite.Faces).Any(i=>yard.Approach(i)==door)),
+                $"Missing occupied opening worker, pickup or receiving face on {inlet.Code}");
+            var physical=live.WatchFixture.TestPhysicalDeposits;
+            var wall=new RidgeSite(-1,seat,Hull.Tower,door.X,door.Y,scale:inlet.Scale);
+            var blocked=physical.WithSites(physical.Structures.ToArray().Append(wall).ToArray(),physical.Supports);
+            bool Reach(RidgeMap field,(int X,int Y) from,(int X,int Y) to) =>
+                RidgeConvoy.Plan(field,Hull.Worker,from.X,from.Y,to.X,to.Y)!=null;
+            Require(load.X!=door.X && Reach(physical,trip.Crew[trip.Hauler],load) && Reach(physical,load,door) &&
+                !Reach(blocked,load,door) && !RidgeConvoy.Clear(blocked,Hull.Worker,load.X,load.Y,door.X,door.Y),
+                $"Missing off-axis delivery or obstruction on {inlet.Code}: {load} to {door}");
+            Console.WriteLine($"PASS occupied off-axis service {inlet.Code} pickup={load} return={door} blocked control");
+        }
+
         private static void FreshCoasts()
         {
             int cover=RidgeConfig.Standard.CoverCount;
@@ -655,21 +692,7 @@ namespace Crossing
             Require(RidgeMap.TryRollBoard(1,true,cover,null,out var inlet) &&
                 inlet.SourceSeed==1 && inlet.Playable(RidgeConfig.Standard) &&
                 inlet.SameSurvey(RidgeMap.Generate(1,true,cover)),"Lost the compact inland opening");
-            var live=Scenario.Watch(Side.FarShore,RidgeConfig.Standard,inlet,0);
-            var east=live.Observe(1);
-            var home=RidgeHomestead.FoundingHQ(east,1);
-            Require(home!=null && (home.X,home.Y)==inlet.Pad(east.HomePad),"Changed the selected eastern district");
-            var yard=new RidgeSite(home!);
-            int lane=RidgeLayout.SlotCount/2;
-            int node=RidgeLayout.HomeNode(east.HomePad);
-            var load=east.Layout.OpeningPickup(node,lane);
-            var deposit=east.Layout.Site(node);
-            var door=yard.Delivery(lane,deposit.Y<yard.Y);
-            var wall=new RidgeSite(-1,1,Hull.Tower,door.X,door.Y,scale:inlet.Scale);
-            var blocked=east.Layout.WithSites(new[]{yard,wall},east.Layout.Supports);
-            bool Clear(RidgeMap field)=>RidgeConvoy.Clear(field,Hull.Worker,load.X,load.Y,door.X,door.Y);
-            Require(load.X!=door.X && Clear(east.Layout) && !Clear(blocked),
-                $"Missing off-axis delivery or obstruction on {inlet.Code}: {load} to {door}");
+            VerifyInletService(inlet);
             var field=RidgeConfig.Setting(RidgeConfig.CoverIndex);
             int change=cover==field.Min ? field.Max : field.Min;
             foreach(int seed in new[]{int.MinValue,-76039,int.MaxValue})
