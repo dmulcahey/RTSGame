@@ -11,7 +11,7 @@ namespace Crossing
         internal static void LiveCommitments()
         {
             var preset = Preset((GridField("Scout.ticks"),30), (GridField("deployTicks"),6));
-            var d = Match(preset, solo:true);
+            var d = DeployedMatch(preset, solo:true);
             int capacity = GridField("capacity"), crewLimit = GridField("queueLimit");
             int price = GridField("Scout.alloy"), ticks = GridField("Scout.ticks");
             int delay = GridField("deployTicks");
@@ -83,7 +83,7 @@ namespace Crossing
             // a depot. Neither opponent can afford the initial 45 alloy quote.
             var setup = Preset((GridField("startingWorkers"),1), (GridField("startAlloy"),40),
                 (GridField("Worker.alloy"),45), (GridField("thinkTicks"),60));
-            var d = Match(setup, solo:true);
+            var d = DeployedMatch(setup, solo:true);
             d.Step();
             void Decide()
             {

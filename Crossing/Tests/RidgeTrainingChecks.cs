@@ -23,7 +23,7 @@ namespace Crossing
                 (GridField("startingGuards"), 1), (GridField("deployTicks"), 3), (GridField("fog"), 0));
             foreach (int seat in new[] { 0, 1 })
             {
-                var d = Match(setup);
+                var d = DeployedMatch(setup);
                 int works = Own(d, seat, Hull.Base).Id;
                 int guard = Own(d, seat, Hull.Patrol).Id;
                 d.StrikeSite(Own(d, seat, Hull.Worker).Id);
@@ -134,10 +134,17 @@ namespace Crossing
             var doors=Enumerable.Range(0,RidgeSite.ExitCount).Select(site.Exit).ToArray();
             int count=opening.Units.Count(u=>u.Seat==seat && u.Kind==Hull.Worker);
             int cycle=d.Config.Duration(Hull.Worker)+d.Config.DeployTicks;
+            // Keep all 29 paid releases. On open ground the nominal ranks
+            // can hold more than 29, so continue to two actual overflow
+            // assignments within this same roster and opening stock.
+            int available=Math.Min(d.Config.Capacity-opening.Units.Count(u=>u.Seat==seat && RidgeStats.Mobile(u.Kind)),
+                opening.Stock/d.Config.Price(Hull.Worker));
+            int issued=0;
             var moved=new System.Collections.Generic.List<(int Id,(int X,int Y) Goal)>();
-            for(int i=1;i<=recruits;i++)
+            for(int i=1;i<=recruits || i<=available && moved.Count<2;i++)
             {
                 Order(d,seat,Maneuver.Train,post.Id,(int)Hull.Worker);
+                issued=i;
                 Advance(d,cycle);
                 Until(d,cycle,()=>Actor(d,seat,post.Id).Queued==0,$"Unattended HQ stalled at worker {i}");
                 var view=d.View(seat);
@@ -154,11 +161,12 @@ namespace Crossing
                     $"Invalid or disclosed overflow destination for {child.Id}");
                 moved.Add((child.Id,goal));
             }
-            Require(moved.Count>0 && moved.Select(v=>v.Goal).Distinct().Count()==moved.Count,
-                "Missing or conflicting overflow destinations");
+            Require(moved.Count>=2,$"Only {moved.Count} overflow destinations after {issued} paid workers");
+            Require(moved.Select(v=>v.Goal).Distinct().Count()==moved.Count,
+                $"Conflicting overflow destinations after {issued} workers: {string.Join(", ",moved)}");
             Until(d,cycle*4,()=>moved.Any(v=>At(Actor(d,seat,v.Id),v.Goal)),
                 "No worker physically reached a new muster point");
-            Console.WriteLine($"PASS unattended HQ {post.Id}: {recruits} paid workers, {moved.Count} additional stands");
+            Console.WriteLine($"PASS unattended HQ {post.Id}: {issued} paid workers, {moved.Count} additional stands");
         }
     }
 }

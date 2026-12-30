@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 
@@ -9,7 +10,7 @@ namespace Crossing
     {
         private static void ScenarioPolling()
         {
-            var game = Match(solo:true);
+            var game = DeployedMatch(solo:true);
             game.Step();
             var initial = game.View(0);
             var site = initial.Units.First(c => c.Seat == 0 && c.Kind == Hull.Base);
@@ -103,7 +104,9 @@ namespace Crossing
         {
             const int seed=ScenarioRules.DefaultSeed;
             var rules=RidgeConfig.Standard;
-            var board=RidgeMap.Generate(seed,coverCount:rules.CoverCount);
+            // A terrain seed does not pin private deposits or the resulting
+            // starts. Give each fresh Duel the same authority draw.
+            var board=RidgeMap.Generate(seed,coverCount:rules.CoverCount).WithPrivateDeposits();
             var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,survey:board);
             RecordedMatch west,both;
             using(var first=Scenario.Record(game,watch:true,seed:seed))
@@ -130,7 +133,7 @@ namespace Crossing
             RecordedMatch Repeat(int speed)
             {
                 var fresh=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,
-                    survey:RidgeMap.Generate(seed,coverCount:rules.CoverCount),guardProjectileSpeed:speed);
+                    survey:board,guardProjectileSpeed:speed);
                 using var recorder=Scenario.Record(fresh,watch:true,seed:seed);
                 var result=recorder.ReplayPlayerPrefix(control,source.EndTick,source.InputCount);
                 result.Verify();
@@ -179,7 +182,7 @@ namespace Crossing
             NestedSurveyCuts();
             RecordedAdmin();
             ScenarioPolling();
-            var game = Match(solo:true);
+            var game = DeployedMatch(solo:true);
             using var recorder = game.Record(41, 13, watch:true);
             game.Step();
             Order(game, 0, Maneuver.Pause, 1);
@@ -191,7 +194,7 @@ namespace Crossing
             // Playback must drain the remaining pause input and its receipt.
             const string resume = @"{""version"":3,""tick"":1,""applied"":1,""steps"":[
                 {""waitUntil"":{""timeout"":1,""expect"":{""view.Paused"":true}}},
-                {""expect"":{""view.Paused"":true}}, {""advance"":1},
+                {""expect"":{""view.Paused"":true,""view.Solo"":true,""view.IsAllSeatsObserver"":false}}, {""advance"":1},
                 {""expect"":{""view.Paused"":false,""view.Tick"":2}},
                 {""waitUntil"":{""timeout"":3,""expect"":{""view.Tick"":5}}}]}";
             var resumed = ScenarioScript.Run(resume, RecordedMatch.Read(archive));
@@ -199,6 +202,15 @@ namespace Crossing
             Require(resumed.InputCount == 1 && resumed.Input(0).Tick == 1 &&
                 resumed.Input(0).Order.Action == Maneuver.Pause && resumed.Input(0).Accepted &&
                 resumed.FinalFingerprint == source.FinalFingerprint, "Recorded resume changed the original clock");
+            // The script resolves public properties at parse time. A seat in a
+            // watchable archive stays scoped, and retired paths must fail before forking.
+            try
+            {
+                ScenarioScript.Run(resume.Replace("view.IsAllSeatsObserver", "view.PublicAudience"), source,
+                    _ => throw new InvalidOperationException("Retired audience selector opened a branch"));
+                throw new InvalidOperationException("Accepted retired audience selector");
+            }
+            catch (InvalidDataException error) when (error.Message.Contains("unknown field 'view.PublicAudience'")) { }
             var alternate = ScenarioScript.Run(resume.Replace(@"{""waitUntil"":{""timeout"":3,""expect"":{""view.Tick"":5}}}",
                 @"{""order"":{""action"":""Pause"",""unit"":1}},{""expect"":{""view.Paused"":true}}"), source);
             alternate.Verify();
@@ -239,15 +251,16 @@ namespace Crossing
 
             // An alternative from the just-paid frame uses the saved ticket as
             // a real order argument. It must leave the successful run untouched.
-            const string cancel = @"{""version"":3,""tick"":2,""steps"":[
-                {""actors"":{""home"":{""id"":3,""kind"":""Base""}}},
+            int home = Own(game, 0, Hull.Base).Id;
+            string cancel = @"{""version"":3,""tick"":2,""steps"":[
+                {""actors"":{""home"":{""id"":" + home.ToString(CultureInfo.InvariantCulture) + @",""kind"":""Base""}}},
                 {""remember"":{""stock"":""view.Stock"",""price"":""home.job.Alloy"",""ticket"":""home.job.Id""}},
                 {""order"":{""action"":""CancelJob"",""unit"":""home"",""x"":""$ticket""}},
                 {""waitUntil"":{""timeout"":1,""expect"":{""home.jobs"":0,""view.Stock"":{""delta"":""$stock"",""eq"":""$price""}}}}
             ]}";
             var refund = ScenarioScript.Run(cancel, paid);
             refund.Verify();
-            Require(refund.EndTick == 2 && refund.InputCount == 1 && paid.Fork(2).View(0).Units.Single(u => u.Id == 3).Jobs.Length == 1,
+            Require(refund.EndTick == 2 && refund.InputCount == 1 && paid.Fork(2).View(0).Units.Single(u => u.Id == home).Jobs.Length == 1,
                 "Immediate refund changed paid history or consumed an extra tick");
 
             const string ai = @"{""version"":3,""tick"":1,""ai"":[1],""steps"":[
@@ -322,6 +335,8 @@ namespace Crossing
                     failed.Verify();
                 }
             }
+            Failure(Script(@"{""expect"":{""view.IsAllSeatsObserver"":true}}"), 1,
+                "view.IsAllSeatsObserver expected eq True, actual False");
             Failure(Script("{\"waitUntil\":{\"timeout\":3,\"expect\":{\"view.Tick\":8}}}"), 4,
                 "step 1, tick 4", "timeout", "expected eq 8, actual 4", "Stock=");
             Failure(Script("{\"order\":{\"seat\":1,\"action\":\"Pause\",\"unit\":1}}," + tick), 1,

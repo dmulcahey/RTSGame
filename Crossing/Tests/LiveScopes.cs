@@ -82,7 +82,7 @@ namespace Crossing
                 new Directive(Maneuver.TuneActor,id,RidgeScope.Pack(GridField("Patrol.hp"),300),d.ConfigRevision),
                 new Directive(Maneuver.TuneFuture,GridField("startAlloy"),500,d.ConfigRevision) })
                 Require(!d.Apply(0,bad),"Guest actor, mismatched class or economy edit escaped scope");
-            var match=Match();
+            var match=DeployedMatch();
             match.Step();
             foreach(int seat in new[] {0,1})
             {
@@ -356,7 +356,7 @@ namespace Crossing
 
         private static void FutureQueue()
         {
-            var d=Match(Preset((GridField("Worker.ticks"),30)),solo:true);
+            var d=DeployedMatch(Preset((GridField("Worker.ticks"),30)),solo:true);
             d.Step();
             int hp=GridField("Worker.hp"), max=d.Config[hp];
             int[] homes={Own(d,0,Hull.Base).Id,Own(d,1,Hull.Base).Id};
@@ -394,7 +394,7 @@ namespace Crossing
 
         private static void ScopedDonor()
         {
-            var d=Match(Preset((GridField("startAlloy"),0),(GridField("startingWorkers"),1),
+            var d=DeployedMatch(Preset((GridField("startAlloy"),0),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),1),(GridField("Worker.ticks"),30)),solo:true);
             int hq=Own(d,0,Hull.Base).Id, guard=Own(d,0,Hull.Patrol).Id;
             d.StrikeSite(Own(d,0,Hull.Worker).Id);
