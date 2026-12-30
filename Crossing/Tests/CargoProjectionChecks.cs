@@ -45,6 +45,90 @@ namespace Crossing
                 $"work {u.WorkTicks} node {u.NodeId}/{u.Slot} receiver {u.Receiver}@{u.DeliveryX},{u.DeliveryY} "+
                 $"cargo {u.Cargo}/{u.CargoKind} scrap {u.Scrap}";
         }
+
+        // Author a current paired restore position. Fresh deployment rejects
+        // fixed maps, so the fixture starts at the reader's constructor.
+        internal static (Duel Game,int Worker,int Wreck,int Receiver) FixedSalvagePosition(
+            RidgeMap estate,RidgeConfig rules,int seat,int pad,int rival,int alternate,
+            bool surveyed,bool homeOpen,bool alternateBlocked)
+        {
+            int draw=RidgeDeployment.PairedDraw(estate,seat==0 ? pad : rival,seat==0 ? rival : pad);
+            var first=seat==0 ? Side.FarShore : Side.Custodians;
+            var game=new Duel(Arena.Ridge,first,RidgeSeats.OtherFaction(first),rules,true,
+                estate,draw,false,null,null,restoring:true);
+            using var edit=new Scenario.Edit(game);
+            game.RefreshSeams();
+            int receiver=0;
+            for(int owner=0;owner<game.SeatCount;owner++)
+            {
+                int home=game.homePads[owner];
+                var hq=game.RidgeAdd(owner,Hull.Base,estate.Pad(home));
+                hq.Pad=home;
+                if(owner==seat) receiver=hq.Id;
+            }
+
+            int node=RidgeLayout.HomeNode(pad);
+            int slots=RidgeLayout.SlotCount;
+            int open=slots/2;
+            var homePickups=Enumerable.Range(0,slots).Select(i=>estate.PickupAt(node,i)).ToArray();
+            var blockers=homePickups.Where((_,i)=>!homeOpen || i!=open).ToList();
+            if(alternateBlocked)
+                blockers.AddRange(Enumerable.Range(0,slots).Select(i=>estate.PickupAt(alternate,i)));
+            var terrain=game.CurrentPassages;
+            foreach(var point in blockers)
+            {
+                if(!RidgeConvoy.Fits(terrain,Hull.Worker,point.X,point.Y))
+                    throw new InvalidOperationException($"Fixed salvage obstructed fixture pickup {point}.");
+                game.RidgeAdd(seat,Hull.Worker,point);
+            }
+
+            bool north=estate.NorthFace(pad,homeOpen ? node : alternate);
+            var middle=estate.DeliveryAt(pad,open,north);
+            var faces=Enumerable.Range(0,slots).Where(i=>!homeOpen || i==open)
+                .Select(i=>estate.DeliveryAt(pad,i,north)).ToArray();
+            int step=estate.Scale.Gap(Hull.Worker,Hull.Worker);
+            int wreckGap=estate.WreckRadius+estate.Scale.Service(Hull.Worker)-1;
+            int away=north ? -1 : 1;
+            (int X,int Y)? workerPoint=null;
+            (int X,int Y) wreckPoint=default;
+            bool Room((int X,int Y) point,Hull kind)=>
+                RidgeConvoy.Fits(terrain,kind,point.X,point.Y) && !blockers.Any(p=>
+                    TargetOverlap(kind,point.X,point.Y,Hull.Worker,p.X,p.Y,estate.Scale));
+            for(int depth=1;depth<=4 && workerPoint==null;depth++)
+                for(int side=-3;side<=3 && workerPoint==null;side++)
+                {
+                    var stand=(X:middle.X+side*step,Y:middle.Y+away*depth*step);
+                    var shell=(X:stand.X,Y:stand.Y+away*wreckGap);
+                    if(!Room(stand,Hull.Worker) || !Room(shell,Hull.Patrol) ||
+                        !terrain.Visible(stand.X,stand.Y,shell.X,shell.Y) ||
+                        !faces.All(p=>Room(p,Hull.Worker) && RidgeConvoy.Clear(terrain,Hull.Worker,
+                            stand.X,stand.Y,p.X,p.Y))) continue;
+                    workerPoint=stand;
+                    wreckPoint=shell;
+                }
+            if(workerPoint is not { } pointAtWreck)
+                throw new InvalidOperationException($"Fixed salvage needs a clear receiving fan at pad {pad}, north={north}.");
+            var worker=game.RidgeAdd(seat,Hull.Worker,pointAtWreck);
+            var patrol=game.RidgeAdd(1-seat,Hull.Patrol,wreckPoint);
+            int oldest=0;
+            game.GridSalvage(seat,patrol,default,ref oldest);
+            game.units.Remove(patrol);
+            game.BindWrecks();
+            if(!AtWreck(game.CurrentPassages,worker,game.wrecks.Single(),false))
+                throw new InvalidOperationException("Fixed salvage worker is outside the authored work face.");
+
+            // Commit together through the same paired authority as a resumed
+            // match. The known run represents an earlier sighting of one seam.
+            var ready=new Directive(Maneuver.Commit,1);
+            if(!game.Apply(0,ready) || !game.Apply(1,ready) || !game.AllActiveSeatsReady)
+                throw new InvalidOperationException("Fixed salvage site pair cannot commit.");
+            if(surveyed)
+            {
+                game.seamHistory[seat,alternate]=new SeamReading(-1,game.Tick);
+                game.RefreshTravelDeposits(seat);
+            }
+            return (game,worker.Id,patrol.Id,receiver);
+        }
     }
 
     public static partial class DuelChecks
@@ -309,11 +393,108 @@ namespace Crossing
                 $"restored credit and a separate {ore.Cargo}-unit Gather agree");
         }
 
+        private static void FixedSalvage(RidgeMap estate)
+        {
+            const int scrap=7;
+            var rules=Preset((GridField("worksEnabled"),0),(GridField("fog"),1),
+                (GridField("alloyLoad"),scrap),(GridField("salvagePercent"),50));
+            var (pad,rival)=estate.PairedHomes(0);
+            var dry=Enumerable.Range(0,estate.DrySites).Where(i=>
+            {
+                var material=estate.DepositClass(i);
+                return material.Type!=0 && !RidgeLayout.IsRare(material.Type) && estate.Active(rules,i);
+            }).ToArray();
+            int alternate=Array.Find(dry,i=>estate.DepositClass(i).Seat==0 &&
+                Enumerable.Range(0,RidgeLayout.SlotCount).All(slot=>
+                {
+                    var p=estate.PickupAt(i,slot);
+                    return RidgeConvoy.Fits(estate,Hull.Worker,p.X,p.Y);
+                }));
+            Require(dry.Contains(alternate),"Fixed salvage estate lacks a dry alternative for the exchanged seat");
+
+            var cases=new[]
+            {
+                (Seat:0,Known:false,HomeOpen:false,Blocked:false),
+                (Seat:0,Known:true,HomeOpen:false,Blocked:false),
+                (Seat:1,Known:true,HomeOpen:false,Blocked:false),
+                (Seat:1,Known:true,HomeOpen:false,Blocked:true),
+                (Seat:1,Known:false,HomeOpen:true,Blocked:false)
+            };
+            foreach(var sample in cases)
+            {
+                var (authored,worker,wreck,receiver)=Duel.FixedSalvagePosition(estate,rules,sample.Seat,
+                    pad,rival,alternate,sample.Known,sample.HomeOpen,sample.Blocked);
+                var opening=authored.CaptureCheckpoint();
+                var game=opening.Restore();
+                int seat=sample.Seat;
+                var before=game.View(seat);
+                int home=RidgeLayout.HomeNode(pad);
+                Require(!game.FreeSites && game.CheckpointTerrain.HasPrivateDeposits &&
+                    before.HomePad==pad && before.Own==Side.FarShore &&
+                    before.Layout.TrySite(alternate,out _)==sample.Known &&
+                    dry.Where(i=>before.Layout.TrySite(i,out _)).SequenceEqual(
+                        sample.Known ? new[]{alternate} : Array.Empty<int>()) &&
+                    opening.State.SequenceEqual(game.SaveState()),
+                    $"Fixed salvage fixture changed placement or seat knowledge after restore. {sample}");
+                int wreckBefore=before.Wrecks.Single(w=>w.Id==wreck).Amount;
+                Require(wreckBefore>scrap,"Fixed salvage needs a partial wreck lift");
+                var minerals=Enumerable.Range(0,estate.SiteTotal).Select(game.SeamStock).ToArray();
+                using var recording=Scenario.Record(game);
+                Order(game,seat,Maneuver.Recover,worker,wreck);
+                Until(game,rules.SalvageTicks+2,()=>Actor(game,seat,worker).Scrap>0 ||
+                    Actor(game,seat,worker).Standby==Standby.NoLane,"Fixed salvage did not evaluate its service lane");
+
+                if(!sample.HomeOpen && (!sample.Known || sample.Blocked))
+                {
+                    Advance(game,2);
+                    var held=game.View(seat);
+                    Require(Actor(game,seat,worker) is {State:Work.Salvage,Standby:Standby.NoLane,Cargo:0,Scrap:0,NodeId:-1} &&
+                        held.Wrecks.Single(w=>w.Id==wreck).Amount==wreckBefore && held.Stock==before.Stock &&
+                        held.Salvaged==before.Salvaged && held.Delivered==before.Delivered,
+                        $"A hidden or blocked fixed lane lifted scrap. {sample} {game.CargoRoute(worker)}");
+                    CapacityReplay(recording,game);
+                    continue;
+                }
+
+                int node=sample.HomeOpen ? home : alternate;
+                var claim=game.StandingSalvageClaim(worker);
+                var carried=game.View(seat);
+                Require(claim.LoadNode==node && claim.Receiver==receiver && !claim.DropOnly &&
+                    (uint)claim.Slot<RidgeLayout.SlotCount &&
+                    (!sample.HomeOpen || claim.Slot==RidgeLayout.SlotCount/2) &&
+                    Actor(game,seat,worker) is {Cargo:scrap,Scrap:scrap} &&
+                    carried.Wrecks.Single(w=>w.Id==wreck).Amount==wreckBefore-scrap && carried.Stock==before.Stock,
+                    $"Fixed salvage selected a different lane or paid before arrival. {sample} {game.CargoRoute(worker)}");
+                var midstream=game.CaptureCheckpoint();
+                var restored=midstream.Restore();
+                Require(midstream.State.SequenceEqual(restored.SaveState()) &&
+                    restored.StandingSalvageClaim(worker)==claim,"Fixed salvage lost its claim on restore");
+                while(game.Tick-carried.Tick<30*Duel.Rate && Actor(game,seat,worker).Scrap!=0)
+                {
+                    game.Step();
+                    restored.Step();
+                }
+                var paid=game.View(seat);
+                var arrival=estate.DeliveryAt(pad,claim.Slot,estate.NorthFace(pad,node));
+                var workerAfter=Actor(game,seat,worker);
+                Require(At(workerAfter,arrival) && workerAfter is {Cargo:0,Scrap:0} &&
+                    paid.Stock==before.Stock+scrap && paid.Salvaged==before.Salvaged+scrap &&
+                    paid.Delivered==before.Delivered && paid.DeliveredRare==before.DeliveredRare &&
+                    paid.AlloyFraction==before.AlloyFraction && minerals.SequenceEqual(
+                        Enumerable.Range(0,estate.SiteTotal).Select(game.SeamStock)) &&
+                    game.SaveState().SequenceEqual(restored.SaveState()),
+                    $"Fixed salvage did not settle exactly once at its own receiver. {sample} {game.CargoRoute(worker)}");
+                CapacityReplay(recording,game);
+            }
+            Console.WriteLine("PASS fixed salvage home and known fallback, exchanged seats, hidden and blocked routes, exact credit and replay");
+        }
+
         internal static void CargoProjection()
         {
             var config=Preset((GridField("alloyLoad"),7),(GridField("salvagePercent"),50),
                 (GridField("alloyRecovery"),300));
             var estate=CargoEstate();
+            FixedSalvage(estate);
             var game=CargoOpening(estate,config,true,out int victim);
             using var recording=Scenario.Record(game);
             game.Step();

@@ -592,25 +592,26 @@ namespace Crossing
             }
             if (--worker.WorkTicks > 0) return;
 
-            // Reserve an ordinary unloading face before lifting the load.
-            // This node identifies a lane, never an ore extraction.
+            // Fixed sites use a known dry lane to choose a receiving face.
+            // This reservation does not extract ore or read the seam's stock.
             int node = RidgeLayout.HomeNode(homePads[seat]);
             int slot = layout.FreePlacement ? -1 : RidgeLane(worker, node);
-            // A fully staffed home pit may already hold all of its berths.
-            // Try the other receiving face without reading hidden ore totals.
-            for (int i = 0; !layout.FreePlacement && slot < 0 && i < layout.DrySites; ++i)
-            {
-                var site = layout.Site(i);
-                if (site.Seat != seat || site.Type == 0 || RidgeLayout.IsRare(site.Type) ||
-                    !layout.Active(Config, i)) continue;
-                node = i;
-                slot = RidgeLane(worker, node);
-            }
             if (!layout.FreePlacement && slot < 0)
             {
-                worker.Standby = Standby.NoLane;
-                worker.WorkTicks = 1;
-                return;
+                var ground = TravelFor(seat);
+                for (int i = 0; slot < 0 && i < ground.DrySites; ++i)
+                {
+                    if (!ground.TrySite(i, out var site) || site.Type == 0 || RidgeLayout.IsRare(site.Type) ||
+                        !ground.Active(Config, i)) continue;
+                    slot = RidgeLane(worker, i);
+                    if (slot >= 0) node = i;
+                }
+                if (slot < 0)
+                {
+                    worker.Standby = Standby.NoLane;
+                    worker.WorkTicks = 1;
+                    return;
+                }
             }
             worker.Scrap = worker.Cargo = Math.Min(wreck.Amount, worker.GatherLoad);
             worker.CargoKind = worker.WreckId = worker.GatherLoad = 0;
