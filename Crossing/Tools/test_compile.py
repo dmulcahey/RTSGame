@@ -280,7 +280,7 @@ class Catalogue(unittest.TestCase):
             self.digest_trial(self.project)
         cap['integratedTrial'] = 0
         path.write_bytes(scale.encode(doc))
-        with self.assertRaisesRegex(ValueError, 'Expected an integrated active total'):
+        with self.assertRaisesRegex(ValueError, 'Expected a positive integrated population'):
             self.digest_trial(self.project)
 
     def test_mac_recording_digest(self):

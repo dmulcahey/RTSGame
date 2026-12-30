@@ -6,9 +6,9 @@ From Crossing use a fresh external output directory.
 Stage "$profile/overlay.json" last with workspace.py on the same base inputs.
 --mobile tests a larger managed-only envelope on a smaller source profile.
 It cannot enlarge a profile that already exhausts the encoded order budget.
---integrated plans combined mobile and building totals across all seats.
-The optional --shares list adds one combined opening at the maximum total.
-qualification.json also lists mobile stress controls with one extra HQ per seat.
+--integrated plans a combined mobile and building total within installed capacity.
+The optional --shares list adds one combined opening at the requested total.
+qualification.json also lists eligible preset and mobile stress controls.
 Record each row with --combined-roster or --active-roster as named by kind.
 Use requested as its total. Supply --shares only for a custom combined split.
 Only the diagnostic player can use that profile. Neither mode proves gameplay.
@@ -51,17 +51,13 @@ def reserve(cap, mobile, orders):
 
 
 def integrated_profile(source, maximum, limits, shares=None):
-    """Size the paired physical envelope for every admitted deployment."""
+    """Mark the installed envelope for private, admissible staged openings."""
     doc = base(source)
     cap = doc["capacity"]
     cap["integratedTrial"] = maximum
     if shares is not None:
         cap["combinedShares"] = shares
-    mobile = max(cap["mobile"], scale.trial_mobile(cap, limits))
-    reserve(cap, mobile, max(cap["command"]["orders"], mobile * limits["ordersPerActor"]))
-    render = cap["render"]
-    render["mobile"] = max(render["mobile"], mobile)
-    render["apertures"] = max(render["apertures"], limits["players"] * mobile)
+    scale.trial_rosters(maximum, limits, shares)
     return scale.decode(scale.encode(doc))
 
 
@@ -124,7 +120,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--mobile", type=int)
-    mode.add_argument("--integrated", type=int, choices=scale.TRIAL_TOTALS)
+    mode.add_argument("--integrated", type=int,
+                      help="Combined population within installed capacity (presets: " +
+                           ", ".join(map(str, scale.TRIAL_TOTALS)) + ")",
+                      metavar="TOTAL")
     parser.add_argument("--shares", type=seat_counts)
     parser.add_argument("--orders", type=int)
     parser.add_argument("--out", type=Path, required=True)

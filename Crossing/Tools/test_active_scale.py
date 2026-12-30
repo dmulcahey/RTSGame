@@ -56,17 +56,14 @@ class IntegratedRoster(unittest.TestCase):
                         reserve = cap[channel]
                         self.assertLessEqual(contacts, bounds["players"] * (reserve["mobile"] + reserve["sites"]))
                     self.assertLessEqual(seats * capacity, bounds["apertures"])
-                needed = scale.trial_mobile(cap, bounds)
-                self.assertEqual(cap["mobile"], max(needed, self.base["capacity"]["mobile"]))
-                # Compute the minimum independently of spare installed slots.
-                self.assertTrue(any(row["participants"] * row["capacity"] > bounds["players"]*(needed-1)
-                    or row["participants"]*(row["capacity"]+bounds["initialSites"]) >
-                    bounds["players"]*(needed-1+cap["sites"]) for row in trials))
+                self.assertEqual(cap["mobile"], self.base["capacity"]["mobile"])
+                self.assertEqual(cap["sites"], self.base["capacity"]["sites"])
 
     def test_combined_openings_and_mobile_controls(self):
         # These are the specified workloads. Changing storage or tuning the live
         # host policy must never silently change either denominator.
         for total, seats, per_seat in ((4000, 2, 2000), (16000, 8, 2000),
+                                       (31500, 2, 15750), (37000, 8, 4625),
                                        (50000, 2, 25000), (50000, 8, 6250)):
             with self.subTest(total=total, seats=seats):
                 trials = scale.trial_rosters(total, self.limits)
@@ -95,7 +92,19 @@ class IntegratedRoster(unittest.TestCase):
         cap = self.profile(total, eight)["capacity"]
         _, bounds, _ = scale.inspect_capacity(scale.ROOT, cap)
         self.assertLessEqual(len(eight) * (max(eight)-1+bounds["initialSites"]), bounds["contacts"])
-        self.assertEqual(scale.trial_mobile(cap, bounds), len(eight)*(max(eight)-1)//bounds["players"])
+        unequal_total = 37000
+        unequal = [6500, 5500, 5000, 4500, 4500, 4000, 3500, 3500]
+        cap = self.profile(unequal_total, unequal)["capacity"]
+        _, bounds, _ = scale.inspect_capacity(scale.ROOT, cap)
+        row = scale.trial_rosters(unequal_total, bounds, unequal)[-1]
+        self.assertEqual(row["shares"], unequal)
+        self.assertEqual(row["active"], unequal_total - len(unequal))
+        self.assertEqual(row["capacity"], 6499)
+        # This total is legal, but one seat takes a mobile slot reserved by the shared ceiling.
+        excess = 8193
+        with self.assertRaisesRegex(ValueError, "8191 mobile slots"):
+            self.profile(unequal_total, [excess, 5500, 5000, 4500, 4500, 4000, 3500,
+                                         unequal_total - sum([excess, 5500, 5000, 4500, 4500, 4000, 3500])])
         # An excessive skew would overflow shared selection and order encodings.
         for split in ([10000, 40000], [14999, 35000], [25000, 25000, 0], [True, 49999],
                       [10000, 30000, 10000], [1, 49999], "25000,25000"):
@@ -132,23 +141,58 @@ class IntegratedRoster(unittest.TestCase):
                         scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(smaller))["capacity"])
 
     def test_last_slot_and_rejections(self):
-        doc = self.profile()
-        cap = doc["capacity"]
-        minimum = scale.trial_mobile(cap, self.limits)
-        self.assertGreaterEqual(cap["mobile"], minimum)
+        # The checked-in capacity installs 32,767 mobile slots for each of
+        # two seats. A combined row includes one more HQ per seat.
+        last_combined = 65536
+        doc = self.profile(last_combined)
+        _, bounds, _ = scale.inspect_capacity(scale.ROOT, doc["capacity"])
+        rows = scale.trial_rosters(last_combined, bounds)
+        self.assertEqual([row["shares"] for row in rows if row["requested"] == last_combined],
+                         [[32768, 32768], [8192] * 8])
         for group, field in ((None, "mobile"), ("save", "mobile"), ("wire", "mobile"),
                              ("render", "mobile"), ("render", "apertures"), ("command", "orders"),
                              ("save", "orders"), ("wire", "orders")):
             with self.subTest(group=group, field=field):
-                other = self.profile()["capacity"]
+                other = scale.decode(scale.encode(doc))["capacity"]
                 reader = other[group] if group else other
-                reader[field] = minimum-1 if group is None else reader[field]-1
+                reader[field] -= 1
+                if group is None:
+                    # Shrinking the shared mobile pool by two rules out the
+                    # pair. Eight HQs still leave room for 65,528 mobiles.
+                    _, smaller, _ = scale.inspect_capacity(scale.ROOT, other)
+                    viable = scale.trial_rosters(last_combined, smaller)
+                    self.assertEqual([r["shares"] for r in viable if r["requested"] == last_combined],
+                                     [[8192] * 8])
+                    other["combinedShares"] = [32768, 32768]
                 with self.assertRaises(ValueError):
                     changed = scale.decode(scale.encode(dict(doc, capacity=other)))
                     scale.inspect_capacity(scale.ROOT, changed["capacity"])
-        for bad in (scale.TRIAL_TOTALS[-1] + 1, 0, True, "100"):
+        # The first even pool below the eight-seat requirement rules out both.
+        smaller = scale.decode(scale.encode(doc))["capacity"]
+        smaller["mobile"] = 32763
+        with self.assertRaisesRegex(ValueError, "outside the installed capacity"):
+            scale.inspect_capacity(scale.ROOT, smaller)
+        for bad in (last_combined + 1, 0, True, "100"):
             with self.subTest(total=bad), self.assertRaises(ValueError):
                 self.profile(bad)
+        # The staged fixture needs the lead, five workers, three guards, one
+        # front patrol and one HQ. The first short total must actually refuse.
+        with self.assertRaisesRegex(ValueError, "outside the installed capacity"):
+            self.profile(21)
+        first = self.profile(22)
+        rows = scale.trial_rosters(22, self.limits)
+        self.assertEqual(first["capacity"]["integratedTrial"], 22)
+        self.assertEqual([(row["kind"], row["shares"]) for row in rows],
+                         [("combined-roster", [11, 11]), ("active-roster", [12, 12])])
+
+    def test_render_capacity_cannot_raise_authoritative_admission(self):
+        doc = self.profile(31500)
+        cap = doc["capacity"]
+        cap["render"]["mobile"] += 1
+        cap["render"]["apertures"] += 1
+        cap["integratedTrial"] = 65537
+        with self.assertRaisesRegex(ValueError, "outside the installed capacity"):
+            scale.inspect_capacity(scale.ROOT, scale.decode(scale.encode(doc))["capacity"])
 
     def test_diagnostic_only_and_no_relayer(self):
         doc = self.profile()
