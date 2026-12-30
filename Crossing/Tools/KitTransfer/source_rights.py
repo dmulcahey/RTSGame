@@ -222,6 +222,7 @@ def _inventory(folder: Path):
 PRODUCTS = Path(__file__).with_name("products.json")
 PRODUCT_KEY = "Crossing/Tools/KitTransfer/" + PRODUCTS.name
 ASSETS = "Crossing/Assets/"
+GENERATED_PLUGIN = ASSETS + "Plugins/CrossingWindow.bundle"
 
 
 def _unchanged(before, after):
@@ -609,6 +610,13 @@ def _read_inputs(entries, scope):
         _check(isinstance(name, str) and name.casefold() not in seen, "Duplicate export destination")
         _check(isinstance(path, Path) and path.is_absolute(), "Expected direct source input")
         seen.add(name.casefold())
+        if name == GENERATED_PLUGIN:
+            # pointer.sh builds this after sealing. Inspect the actual binary
+            # with the active grants, but never add it to the source manifest.
+            _check(path.as_posix().endswith("/" + name), "Wrong generated plugin location")
+            digest = _verified_file(name, path, scope, package=True)
+            _check(digest not in scope.restricted, "Private derivative outside product scope")
+            continue
         yield name, _verified_file(name, path, scope)
 
 

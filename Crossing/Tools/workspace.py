@@ -60,7 +60,7 @@ ROOT_GUIDES = ('AGENTS.md', 'README.md')
 GENERATED = ('Crossing/Library', 'Crossing/Builds', 'Crossing/Logs', 'Crossing/Temp',
              'Crossing/obj', 'Crossing/UserSettings', 'Crossing/Recordings', 'Crossing/MemoryCaptures')
 SESSION = ('Crossing/Temp', 'Crossing/Logs', 'Crossing/UserSettings', 'Crossing/Recordings')
-PLUGIN = 'Crossing/Assets/Plugins/CrossingWindow.bundle'
+PLUGIN = source_rights.GENERATED_PLUGIN
 PLAYER_PLUGIN = 'Contents/PlugIns/' + Path(PLUGIN).name
 BUILT_PLUGIN = 'Crossing/Builds/Diagnostics/The Crossing.app/' + PLAYER_PLUGIN
 STAGED = 'AtlasInspection/staged.json'
@@ -184,9 +184,12 @@ def source_entries(root, *, staged=None):
                 continue
             require(not p.is_symlink(), f'Unexpected link {name}')
             if excluded(name):
-                # Neither a native plugin file nor a compiled module may
-                # become an uninspected directory or alias another input.
-                if name == PLUGIN or generated_bytecode(name):
+                if name == PLUGIN:
+                    # Generated outside the source seal, but imported by Unity.
+                    path = input_path(root, name)
+                    record(path)
+                    yield name, path
+                elif generated_bytecode(name):
                     record(input_path(root, name))
                 continue
             if p.is_dir():

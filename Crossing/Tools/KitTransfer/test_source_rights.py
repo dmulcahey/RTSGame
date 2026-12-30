@@ -423,7 +423,7 @@ class Intake(unittest.TestCase, Example):
             with self.assertRaisesRegex(ValueError, 'Changed export input'):
                 intake.check_exports(entry)
 
-    def test_restricted_inventory_cannot_disappear_from_sealed_build(self):
+    def sealed_candidate(self):
         def export(stage, revision):
             (stage/"Crossing").mkdir()
             (stage/"Crossing"/"README.md").write_text("permitted source")
@@ -441,6 +441,51 @@ class Intake(unittest.TestCase, Example):
         seal = json.loads((candidate/workspace.SEAL).read_bytes())
         self.assertIn("privateSources", seal)
         self.assertTrue(workspace.verify(candidate, seal)["verified"])
+        return candidate, seal
+
+    def test_generated_plugin_is_scanned_without_becoming_a_source(self):
+        candidate, seal = self.sealed_candidate()
+        plugin = candidate/workspace.PLUGIN
+        plugin.parent.mkdir(parents=True)
+        safe = b"generated native bytes"
+        plugin.write_bytes(safe)
+        plugin.chmod(0o700)
+
+        def verify():
+            self.assertEqual(workspace.main(["verify", str(candidate)])["inputs"], len(seal["files"]))
+
+        def package():
+            with workspace.package_inputs(candidate) as approved:
+                self.assertEqual(approved, seal["privateSources"])
+
+        def inspect_editor():
+            with workspace.source_entries(candidate) as (rows, modes):
+                self.assertEqual(intake.inspect_kit(rows, seal), seal["files"])
+                self.assertEqual(modes, seal["executables"])
+
+        self.assertNotIn(workspace.PLUGIN, seal["files"])
+        raw = self.mesh.read_bytes()
+        for check in (verify, package, inspect_editor):
+            check()
+            for reason, data in (("Private source", raw), ("Extractable", safe + raw),
+                                 ("Raw authoring", safe + self.entitlement.read_bytes()),
+                                 ("Private derivative", self.permitted)):
+                plugin.write_bytes(data)
+                with self.subTest(path=check.__name__, reason=reason), self.assertRaisesRegex(ValueError, reason):
+                    check()
+            plugin.write_bytes(safe)
+            check()
+        # Recheck the live bytes on leaving the package consumer as well.
+        with self.assertRaisesRegex(ValueError, "Extractable"):
+            with workspace.package_inputs(candidate):
+                plugin.write_bytes(safe + raw)
+        plugin.unlink()
+        package()
+        with self.assertRaisesRegex(ValueError, "Wrong generated plugin location"):
+            intake.checked_inputs([(workspace.PLUGIN, self.mesh)])
+
+    def test_restricted_inventory_cannot_disappear_from_sealed_build(self):
+        candidate, seal = self.sealed_candidate()
         # Verify the copy's separate registry entry, including inside the
         # exclusive lease held by an Editor. A copied seal cannot register itself.
         with workspace.lease(candidate, seal["owner"]):
