@@ -490,6 +490,7 @@ namespace Crossing
                 string?[] controls = { temp.FullName, "2", "2", "1", "1", "1", null };
                 for (int i = 0; i < values.Length; i++) Environment.SetEnvironmentVariable(values[i], controls[i]);
                 Histories(temp.FullName);
+                ScenarioRecentChecks.Run();
                 Regress(temp.FullName);
                 RegressOneCase(DirectoryFor(Path.Combine(temp.FullName, "one")));
             }

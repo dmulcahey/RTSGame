@@ -858,6 +858,7 @@ namespace Crossing
             if (game.Tick == from)
             {
                 Append(new MatchInput(from, -1, default, InputOrigin.IdleStep, false));
+                ObserveRecent();
                 return;
             }
             int elapsed = game.Tick - StartTick;
@@ -867,6 +868,7 @@ namespace Crossing
                 else if (elapsed % frequency == 0) Mark(false);
             }
             catch (Exception e) when (CannotRecord(e)) { }
+            ObserveRecent();
         }
 
         private void AppendMark(MatchMark mark)
@@ -959,6 +961,7 @@ namespace Crossing
 
         // Implemented only by the checks assembly for explicitly scoped runs.
         partial void CheckFixtureComplete();
+        partial void ObserveRecent();
         partial void Closing();
 
         public void Dispose()

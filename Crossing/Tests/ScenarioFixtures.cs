@@ -46,8 +46,22 @@ namespace Crossing
         private Dictionary<int,ulong>? fixtureActors;
         private List<int>? replacements;
         internal Action? OnClose;
+        private ScenarioRecent? recent;
+
+        internal void ObserveRecent(ScenarioRecent observer)
+        {
+            recent = observer;
+            ObserveRecent();
+        }
+
+        partial void ObserveRecent()
+        {
+            if (EditDepth == 0) recent?.Observe(game);
+        }
+
         partial void Closing()
         {
+            recent = null;
             if (OnClose != null) OnClose();
             else Scenario.Closing(game, this);
         }

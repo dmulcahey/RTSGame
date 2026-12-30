@@ -46,6 +46,7 @@ namespace Crossing
         private readonly List<Trace> explicitRecordings = new();
         private readonly List<string> privateHosts = new();
         private readonly string? output;
+        private ScenarioRecent? recent;
         private readonly bool quiet;
         private static string DefaultReproduction => current.Value?.reproduce ?? "Tools/scenario.sh suite RIDGE_FOCUS";
 
@@ -128,6 +129,8 @@ namespace Crossing
                 manualSources = test == DuelChecks.ScenarioScriptChecks || test == DuelChecks.ReplayWatchChecks ||
                     test == DuelChecks.MatchLibraryChecks
             };
+            var ownedRecent = outer == null && key != null ? ScenarioRecent.Open() : null;
+            scope.recent = outer?.recent ?? ownedRecent;
             current.Value = scope;
             try
             {
@@ -153,6 +156,7 @@ namespace Crossing
             }
             finally
             {
+                ownedRecent?.Stop();
                 foreach (var trace in scope.matches) trace.Capture.Dispose();
                 current.Value = outer;
                 if (key != null) scope.native?.Dispose();
@@ -322,6 +326,7 @@ namespace Crossing
             {
                 var capture = game.Record(snapshotEvery ?? HostRecordings.SnapshotEvery, fingerprintEvery ?? HostRecordings.FingerprintEvery);
                 active.matches.Add(new Trace(game, capture, origin));
+                if (active.recent != null) capture.ObserveRecent(active.recent);
             }
             return game;
         }
@@ -339,6 +344,7 @@ namespace Crossing
                 var trace = new Trace(game, recording, origin);
                 active.matches.Add(trace);
                 recording.OnClose = trace.Seal;
+                if (active.recent != null) recording.ObserveRecent(active.recent);
             }
             return recording;
         }

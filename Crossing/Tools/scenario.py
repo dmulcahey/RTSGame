@@ -876,6 +876,61 @@ def checked_completion(completion):
     return completion.row
 
 
+def last_case_state(records):
+    """Read the current invocation's last committed diagnostic, once."""
+    from workspace import unique
+
+    path = records / "recent.json"
+    numbers = ("Tick", "Winner", "ActiveMask", "ConfigRevision")
+    try:
+        require_case_directory(records)
+        require_case_file(path)
+        with path.open("rb") as stream:
+            raw = stream.read(65537)
+        if len(raw) > 65536:
+            return None
+        row = json.loads(raw, object_pairs_hook=unique)
+        if (type(row.get("schema")) is not int or row["schema"] != 1 or type(row["Paused"]) is not bool
+                or any(type(row[key]) is not int for key in numbers) or row["Tick"] < 0
+                or not isinstance(row["seats"], list)):
+            return None
+        events = []
+        for seat in row["seats"]:
+            if (type(seat["seat"]) is not int or seat["seat"] < 0
+                    or not isinstance(seat["events"], list) or len(seat["events"]) > 16):
+                return None
+            for event in seat["events"]:
+                if (any(type(event[key]) is not int or event[key] < 0 for key in ("Serial", "Tick"))
+                        or event["Tick"] > row["Tick"] or any(not re.fullmatch(r"[A-Za-z][A-Za-z0-9]{0,63}", event[key])
+                                                            for key in ("Phase", "Outcome"))):
+                    return None
+                events.append(dict(seat=seat["seat"], **{key: event[key] for key in ("Serial", "Tick", "Phase", "Outcome")}))
+        return dict(state={key: row[key] for key in (*numbers, "Paused")}, events=events)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
+        return None
+
+
+def case_update(row, state, evidence, *, case=None, coverage=None, first_failure=None):
+    """Publish progress from this invocation without publishing a verdict."""
+    args = row["args"]
+    data = dict(case=case or row["key"], owner=args[1] if args[0] == "suite" else args[0], state=state,
+                evidence=str(evidence) if evidence is not None else None)
+    if type(row.get("seconds")) in (int, float) and math.isfinite(row["seconds"]):
+        data["elapsedSeconds"] = round(row["seconds"], 4)
+    if "status" in row and state not in ("reused", "awaiting-opening"):
+        data["status"] = row["status"]
+    if "pass_lines" in row:
+        data["assertionsObserved"] = row["pass_lines"]
+    if coverage is not None:
+        data["coverage"] = coverage
+    if first_failure is not None:
+        data["firstFailure"] = first_failure
+    for key in ("changedDependency", "lastKnown"):
+        if key in row:
+            data[key] = row[key]
+    print("SCENARIO_STATUS " + json.dumps(data, separators=(",", ":")), flush=True)
+
+
 def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment=None):
     args = (command or row["args"]).copy()
     if args[0] in ("record", "fork"):
@@ -886,6 +941,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     env = case_environment()
     env["CROSSING_RECORD_DIR"] = str(folder / "records")
     env["CROSSING_CASE_RECORD_DIR"] = env["CROSSING_RECORD_DIR"]
+    env["CROSSING_TEST_RECENT"] = "1"
     log = folder / "output.log"
     started = time.monotonic()
     observed = row.get("inputs", {})
@@ -937,6 +993,11 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
         result["error"] = (errors or tail or [f"Exited with status {code}"])[0]
         result["bundles"] = sorted({str(p.parent) for p in folder.rglob("*.json")
                                     if p.name in ("case.json", "review.json", "rerun.json", "failure.json")})
+        if code == 124:
+            result["lastKnown"] = last_case_state(folder / "records")
+            key = fragment["key"] if fragment else row["key"]
+            evidence = Path(row["key"]) / "parts" / key if key != row["key"] else Path(row["key"])
+            case_update(result, "timed-out", evidence / "output.log", case=key)
     elif args[0] in ("replay", "verify", "record", "fork"):
         result["outcome"] = result["log"]
     elif args[0] == "suite":

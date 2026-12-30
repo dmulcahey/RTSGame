@@ -28,12 +28,70 @@ def completion(row):
     return scenario.CaseCompletion(row["status"], row["native"], row)
 
 
+def status_events(printed):
+    return [json.loads(call.args[0].removeprefix("SCENARIO_STATUS ")) for call in printed.call_args_list
+            if call.args and isinstance(call.args[0], str) and call.args[0].startswith("SCENARIO_STATUS ")]
+
+
 class Batches(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name).resolve()
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
+
+    def test_wall_timeout_reports_only_the_owned_last_known_state(self):
+        fixture = dict(schema=1, Tick=31, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=2,
+                       seats=[dict(seat=0, events=[dict(Serial=5, Tick=30, Phase="Launch", Outcome="Direct",
+                                                        privatePosition=190)])], privateSource="/Users/synthetic/hidden")
+        row = self.plan("M")[0]
+        for mode in ("current", "absent", "malformed", "duplicate-key", "linked", "shared-inode",
+                     "oversize", "nested", "wrong-version"):
+            with self.subTest(mode=mode):
+                folder = self.root / mode
+                folder.mkdir()
+
+                def launch(*args, env, **kwargs):
+                    self.assertEqual(env["CROSSING_TEST_RECENT"], "1")
+                    records = Path(env["CROSSING_RECORD_DIR"])
+                    records.mkdir()
+                    recent = records / "recent.json"
+                    if mode == "current":
+                        recent.write_text(json.dumps(fixture))
+                    elif mode == "malformed":
+                        recent.write_text('{"schema":1,"Tick":')
+                    elif mode == "duplicate-key":
+                        recent.write_text(json.dumps(fixture).replace('"Tick": 31', '"Tick": 9, "Tick": 31'))
+                    elif mode == "linked":
+                        recent.symlink_to(self.root / "current/records/recent.json")
+                    elif mode == "shared-inode":
+                        recent.hardlink_to(self.root / "current/records/recent.json")
+                    elif mode == "oversize":
+                        recent.write_text(json.dumps(fixture) + (" " * 65536))
+                    elif mode == "nested":
+                        old = records / "simulator/failed/recent.json"
+                        old.parent.mkdir(parents=True)
+                        old.write_text(json.dumps(fixture))
+                    elif mode == "wrong-version":
+                        recent.write_text(json.dumps(dict(fixture, schema=2)))
+                    raise subprocess.TimeoutExpired("test", 1)
+
+                with patch.object(scenario, "invoke", launch), patch("builtins.print") as printed:
+                    result = scenario.run_case(None, row, folder, Namespace(purpose="local", timeout=1, wait=0),
+                                               self.names)
+                self.assertEqual(result.status, 124)
+                event, = status_events(printed)
+                self.assertEqual((event["case"], event["owner"], event["state"], event["status"], event["evidence"]),
+                                 ("M", "M", "timed-out", 124, "M/output.log"))
+                self.assertGreaterEqual(event["elapsedSeconds"], 0)
+                known = event["lastKnown"]
+                self.assertEqual(result.row["lastKnown"], known)
+                if mode == "current":
+                    self.assertEqual(known["state"]["Tick"], 31)
+                    self.assertEqual(known["events"], [dict(seat=0, Serial=5, Tick=30, Phase="Launch", Outcome="Direct")])
+                    self.assertNotIn("synthetic", json.dumps(event))
+                else:
+                    self.assertIsNone(known)
 
     def test_fixture_worker_freezes_each_input_and_refuses_links(self):
         names = {**self.names, "SYNTHETIC_INPUT": entry("SYNTHETIC_INPUT")}
