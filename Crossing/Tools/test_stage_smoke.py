@@ -1046,6 +1046,107 @@ class StageSmoke(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Survey changed"):
                 watch._single(job)
 
+    def test_fresh_watch_replay_keeps_the_same_compiled_survey(self):
+        import watch
+        import watch_desk
+        from test_watch import population_fixture
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            project, out = root / "project", root / "watch"
+            self.copy_menu_inputs(project)
+            out.mkdir()
+            self.enterContext(patch.object(watch, "ROOT", project))
+            # These three readers cover visuals and observation windows in other
+            # fixtures. Keep menu, seats, endpoint, memory and replay readers live.
+            self.enterContext(patch.object(watch, "analyze", side_effect=lambda *a, **k: {"notes": []}))
+            self.enterContext(patch.object(watch.watch_defaults, "observe",
+                                          side_effect=lambda *a: ({"overrides": {}}, {}, {})))
+            self.enterContext(patch.object(watch_desk, "verify_live_desk", return_value={"fixture": True}))
+            with patch.object(watch, "live_desk_request"):
+                args = watch.parse_case(["--output", str(out), "--lobby", "--configuration", "defaults",
+                                         "--cycles", "1", "--ticks", "60", "--live-desk", str(root / "census.log"),
+                                         "--fresh-menu"])
+
+            settings = {"cpuSteps": 2, "gpuSteps": 2, "thermalSteps": 2}
+            self.authority["fields"].extend(dict(key=k, initial=v, value=v, locked=False)
+                                             for k, v in settings.items())
+            self.authority["effective"] += "".join(f"{k}={v}\n" for k, v in settings.items())
+            survey = smoke.fresh_survey(project)
+            replay = dict(self.recorded_menu(survey), Seed=7, EndTick=60, InputCount=4)
+            board, stamp = replay["BoardCode"], replay["SurveyStamp"]
+            _, maximum = watch.stops.participant_limits()
+            (out / "player.txt").write_text(
+                f"pov=-1 lobby=True speedTenths=10 warmupTicks=60 west=FarShore compact=0 "
+                f"cpuTimerFrequency=1000 rate=30 seed=7 starts=0 pairedDraws=1 paired=True seats=2 draw={maximum+1} "
+                f"board={board} stamp={stamp} survey={replay['BoardVersion']} rules={replay['rules']}\n")
+            settings_row = ",".join(f"{k}:{v}" for k, v in survey["localDefaults"].items())
+            (out / "unity.log").write_text(
+                f"Watch openings pairedDraws=1 assigned=0 stamp={stamp}\n"
+                f"LIVE MENU draws=7,1 starts=0 board={board} stamp={stamp} expected={board} expectedStamp={stamp} "
+                f"width={survey['width']} height={survey['height']} version={replay['BoardVersion']} "
+                f"rules={replay['rules']} guard={survey['guardSpeedMmPerSecond']} cliffs=31 reaches=9\n"
+                f"Watch profile defaults={settings_row} initial={settings_row} hdr=Auto target=60\n")
+            (out / "player-memory.jsonl").write_text("[0,1,2]\n")
+            path = out / "cycle-0.rcm"
+            archive = b"private synthetic Watch recording"
+            path.write_bytes(archive)
+            digest = smoke.sha(path)
+            packets = ["B"*64, "C"*64]
+            (out / "seats.csv").write_text("cycle,tick,winner,seat,hash\n" +
+                                          "".join(f"0,60,-1,{seat},{packet}\n" for seat, packet in enumerate(packets)))
+            with (out / "ordinary.csv").open("w", newline="") as stream:
+                writer = csv.writer(stream)
+                writer.writerow(("cycle startTick endTick applied winner pov speedTenths staged controller decisions "
+                                 "controllers seed rolledSeed starts west board surveyStamp survey rules finalFingerprint "
+                                 "fullHash seatHashes recordingSha256 population").split())
+                writer.writerow((0, 0, 60, 4, -1, 1, 10, False, "Watch", 2, 2, 7, 7, 0, "FarShore", board, stamp,
+                                 replay["BoardVersion"], replay["rules"], replay["FinalFingerprint"], "D"*64,
+                                 "|".join(packets), digest, watch.population_row(population_fixture(2, 60))))
+            for name in ("case.json", "invocation.json", "memory.csv", "frames.csv", "walkers-0.json",
+                         *(f"{prefix}-{i}.{extension}" for i in range(3)
+                           for prefix, extension in (("desk", "png"), ("scene", "png"), ("desk", "json")))):
+                (out / name).write_bytes(b"data for the unrelated fixture readers")
+
+            with patch.object(smoke.subprocess, "check_output") as decode:
+                def read():
+                    self.inspect.reset_mock()
+                    decode.reset_mock()
+                    result = watch.live_result(out, args, "E"*64)
+                    self.inspect.assert_called_once_with(project)
+                    decode.assert_called_once()
+                    self.assertEqual(decode.call_args.args[0], [project / smoke.SCENARIO, "verify", path])
+                    self.assertEqual(decode.call_args.kwargs["env"]["CROSSING_MENU_REPLAY_SHA256"], digest)
+                    self.assertEqual(result["recordings"], [digest])
+                    self.assertEqual(result["configurationComparison"]["inputs"]["source"], "fresh-menu")
+                    return result["freshMenu"]
+
+                decode.return_value = json.dumps(replay)
+                ordinary = read()
+                self.assertEqual(ordinary["draws"], [7, 1])
+                self.assertEqual(ordinary["surveyStamp"], stamp)
+                self.assertEqual(ordinary["replayCheck"], dict(survey, verifiedRecordingSHA256=digest))
+
+                self.inspect.side_effect = lambda _: json.dumps(self.authority, indent=2, sort_keys=True)
+                decode.return_value = json.dumps(replay, indent=2, sort_keys=True)
+                self.assertEqual(read(), ordinary)
+
+                substitute = "11000000B1001111"
+                self.assertEqual(watch.survey_code(substitute), board)
+                decode.return_value = json.dumps(dict(replay, SurveyStamp=substitute))
+                with self.assertRaisesRegex(ValueError, "Menu recording SurveyStamp"):
+                    read()
+
+                def changed_during_replay(*a, **k):
+                    (project / smoke.MOUNT).write_bytes(b"changed survey owner")
+                    return json.dumps(replay)
+
+                decode.side_effect = changed_during_replay
+                with self.assertRaisesRegex(ValueError, "Changed compiled survey inputs"):
+                    read()
+                self.inspect.assert_called_once_with(project)
+                decode.assert_called_once()
+
     def test_menu_exercise_binds_workspace_through_replay(self):
         # The package signature cannot detect drift in the independent
         # oracle or its decoder. Check these small inputs at each handoff.
