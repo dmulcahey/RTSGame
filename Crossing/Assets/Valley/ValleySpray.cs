@@ -12,7 +12,6 @@ namespace Crossing
         private enum Kind { Mist, Drop, Spark, Sheet, Dust, Plume }
         private const int Columns = 16, Rows = 5;
         private const float Gravity = 9.81f;
-        private static readonly int Impacts = Shader.PropertyToID("_ValleyImpacts");
         private static readonly int Detail = Shader.PropertyToID("_ValleySprayDetail");
         internal static readonly Vector4[] Contacts = new Vector4[ValleyCollapse.Sections];
 
@@ -28,7 +27,6 @@ namespace Crossing
 
         public Mesh Bake(ValleyFall fall)
         {
-            var points = new Vector4[ValleyCollapse.Sections];
             for (int index = 0; index < ValleyCollapse.Sections; index++)
             {
                 ValleyFall.Track track = fall.Tracks[index];
@@ -38,9 +36,7 @@ namespace Crossing
                 Vector3 center = track.At(first).position;
                 Contacts[index] = new Vector4(center.x, center.z, near < far ? nearSpeed : farSpeed, first);
                 Debug.Log($"WATER CONTACT {index} position={center.x:F3},{center.z:F3} time={first:F4} speed={Contacts[index].z:F3}");
-                points[index] = new Vector4(center.x, ValleyFall.Water, center.z, first);
             }
-            Shader.SetGlobalVectorArray(Impacts, points);
             // Use the river's existing mipmapped slope, turbulence and cell
             // channels for aeration on both sides of the waterline.
             Shader.SetGlobalTexture(Detail, Resources.Load<Texture2D>("CurrentDetail"));
