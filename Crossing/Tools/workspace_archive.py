@@ -43,6 +43,7 @@ libc = ctypes.CDLL(None, use_errno=True)
 libc.acl_get_fd.restype = ctypes.c_void_p
 libc.flistxattr.restype = libc.fgetxattr.restype = ctypes.c_ssize_t
 RENAME_EXCL = 0x00000004  # sys/stdio.h
+CLONE_NOOWNERCOPY = 0x0002  # sys/clonefile.h
 READ = os.O_RDONLY | os.O_NOFOLLOW_ANY | os.O_NONBLOCK
 BLOCK = 1024 * 1024
 GIT_LOCAL = ('--no-lazy-fetch', '--no-replace-objects')
@@ -352,7 +353,37 @@ def _apply(path, row):
         os.close(fd)
 
 
-def _extract(store, data, root):
+def _clone_git_source(source, path, row):
+    clone = getattr(libc, 'fclonefileat', None)
+    if clone is None or row['attrs']:
+        return False
+    with _read(source) as donor:
+        fd = donor.fileno()
+        if _metadata(fd)['attrs']:
+            return False
+        before = os.fstat(fd)
+        require(before.st_size == row['size'] and
+                hashlib.file_digest(donor, 'sha256').hexdigest() == row['sha256'],
+                f'Changed Git-backed source: {source}')
+        parent = os.open(path.parent, READ | os.O_DIRECTORY)
+        try:
+            try:
+                _ok(clone(fd, parent, os.fsencode(path.name), CLONE_NOOWNERCOPY))
+            except OSError as exc:
+                if exc.errno in (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS):
+                    return False
+                raise
+        finally:
+            os.close(parent)
+        # The file must have independent metadata before applying the manifest.
+        # fclonefileat shares data blocks, never an inode. ACLs are not copied.
+        with _read(path) as output:
+            require(not os.path.samestat(before, os.fstat(output.fileno())) and
+                    not _metadata(output.fileno())['attrs'], 'Unsafe Git clone')
+    return True
+
+
+def _extract(store, data, root, source):
     revision = data['revision']
     if revision:
         commit, tree = _tree(revision)
@@ -365,11 +396,18 @@ def _extract(store, data, root):
             digest = row['sha256']
             ref = data['objects'][digest]
             path = root/key
-            with path.open('xb') as output:
-                if 'git' in ref:
-                    require(tree.get(ref['path']) == ref['git'] and
-                            _blob(git, ref['git'], output) == digest, 'Changed Git contents')
+            if 'git' in ref:
+                require(tree.get(ref['path']) == ref['git'], 'Changed Git contents')
+                # Check the pinned Git bytes independently even when the
+                # restored file can share blocks with a checked source file.
+                if source is not None and _clone_git_source(source/key, path, row):
+                    observed = _blob(git, ref['git'])
                 else:
+                    with path.open('xb') as output:
+                        observed = _blob(git, ref['git'], output)
+                require(observed == digest, 'Changed Git contents')
+            else:
+                with path.open('xb') as output:
                     with _read(store/'objects'/(digest+'.zst'), private=True) as obj:
                         require(hashlib.file_digest(obj, 'sha256').hexdigest() == ref['zstd'],
                                 'Changed compressed object')
@@ -390,11 +428,16 @@ def _extract(store, data, root):
             'Recovered file contents, paths or metadata differ')
 
 
-def _check_source(data, source):
+def _source_root(data, source):
     path = _direct(source)
     st = path.stat()
     require(str(path) == data['source'] and [st.st_dev, st.st_ino] == data['identity'],
             'Different source root')
+    return path
+
+
+def _check_source(data, source):
+    path = _source_root(data, source)
     paths = None if data['scope'] == 'tree' else {k: r['sha256'] for k, r in data['files'].items()}
     require(_scan(path, paths) == dict(files=data['files'], dirs=data['dirs']),
             'Source contents or metadata changed')
@@ -409,6 +452,8 @@ def _summary(store, data):
 
 
 def _recover(store, data, source=None, dest=None):
+    if source is not None:
+        source = _source_root(data, source)
     if dest is not None:
         dest = _direct(dest)
         _private(dest.parent)
@@ -427,7 +472,7 @@ def _recover(store, data, source=None, dest=None):
     with tempfile.TemporaryDirectory(dir=parent, prefix='crossing-recover-') as tmp:
         root = Path(tmp).resolve()/'tree'
         try:
-            _extract(store, data, root)
+            _extract(store, data, root, source)
         except (zstd.ZstdError, EOFError, OverflowError) as exc:
             raise ValueError('Invalid compressed payload or metadata') from exc
         if source is not None:

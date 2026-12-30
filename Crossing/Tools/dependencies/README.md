@@ -71,7 +71,7 @@ copy="$scratch/project"
 evidence="$(mktemp -d "${retained:?Set the private evidence parent}/workspace.XXXXXXXX")"
 py="$PWD/Crossing/Tools/python.sh"
 ws="$PWD/Crossing/Tools/workspace.py"
-"$py" "$ws" create "$copy" --rev "$revision" > "$evidence/create.json"
+"$py" "$ws" create "$copy" --rev "$revision" --retention held > "$evidence/create.json"
 owner="$("$py" -c 'import json,sys; print(json.load(open(sys.argv[1]))["owner"])' "$evidence/create.json")"
 "$py" "$ws" verify "$copy" > "$evidence/verified.json"
 cp "$copy/.crossing-source.json" "$evidence/source.json"
@@ -93,7 +93,7 @@ For an authorized working-tree edit append `--take Crossing/Tests/SCENARIOS.md` 
 
 Use one workspace per independent writer. Verify before the first import and again before reuse. Confirm the revision, selected inputs and relevant tool settings still fit the task. A seal excludes generated files. Check their own receipts before reuse. If a command fails, retain its evidence, inspect the first error and verify the copy before continuing. If source changed, stage a fresh copy.
 
-**Choose retention at creation.** Use the default `held` only for work that needs the copy through a later consumer, as in the multi-command example above. Use `--retention disposable` for one scheduled workload with external evidence. It can retire when the last registered reader releases it. Reserve `--retention warm` for a planned build that can tolerate budget eviction. Release it after the last consumer. Keep the same private registry for all readers. Override its location with an absolute `CROSSING_WORKSPACE_HOME` outside scratch before creation. Keep builds and evidence you still need outside disposable copies.
+**Choose retention at creation.** The CLI and Python API default to `disposable` for a single workload. Save and verify required evidence outside the copy. Once the last registered reader finishes, a disposable copy is eligible for retirement under the ownership and recovery checks. Preserve changed or uncertain copies for review. Use `--retention held` for a named later consumer such as the second command in the example above, then release the copy after its last use. For repeated work on the same clean revision, use `--clone-from` and `--clone-owner` with a verified, unmodified donor. This reuses file data on compatible volumes and keeps each copy writable in isolation. Reserve `--retention warm` for a planned build that can tolerate budget eviction. Release it after the last consumer. Keep the same private registry for all readers. Override its location with an absolute `CROSSING_WORKSPACE_HOME` outside scratch before creation. Keep builds and evidence you still need outside disposable copies.
 
 From the Git root, `"$py" "$ws" budget "$scratch"` reports storage pressure. An absent local scratch copy stops counting only when the registry can establish that its owners are gone, its storage is reachable, the name is unused and no retirement is in progress. Uncertain cases remain charged. After a crash or an in-copy launch, run `"$py" "$ws" recover "$scratch"` outside timing windows to reconcile that parent and retire eligible copies. Investigate protected entries. Leave sealed copies without a matching lifecycle record untouched. When preserving reviewed input changes, pass `--approve-inputs` with a private JSON file mapping each affected relative path to its exact SHA-256 or null for a deletion. Keep the archive receipt. Use [workspace_archive.py](../workspace_archive.py) to verify or restore into a fresh directory.
 

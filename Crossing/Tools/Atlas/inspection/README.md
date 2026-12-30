@@ -60,7 +60,7 @@ I="$PWD/Crossing/Tools/Atlas/inspection"
 instrument="$evidence/instrument"
 mode=--inspection
 "$py" -B "$I/stage.py" "$PWD/Crossing" "$mode" --prepare "$instrument" --overlay "${fixture:?}"
-"$py" "$ws" create "$copy" --rev "$revision" --overlay "$fixture" --overlay "$instrument/overlay.json" > "$evidence/create.json"
+"$py" "$ws" create "$copy" --rev "$revision" --retention held --overlay "$fixture" --overlay "$instrument/overlay.json" > "$evidence/create.json"
 ```
 
 Continue the workspace setup from `owner` through verification and saving the seal. Review the source digests in `inputs.json`, original files in `$instrument/AtlasInspection`, and all generated diffs and metadata. Attach only the marker to the idle, registered copy.

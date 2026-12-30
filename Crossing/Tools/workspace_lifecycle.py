@@ -1131,13 +1131,13 @@ def _complete(root, dest, item, entries):
                 free_before=item['free_before'], free_after=item['free_after'])
 
 
-def _retire(root, dest, item, seal, approved, automatic):
+def _retire(root, dest, item, seal, approved):
     import workspace_archive as archive
     _bind(dest, item)
     if item['status'] == 'retiring':
         return _complete(root, dest, item, None)
     owners = [c['process'] for c in item['consumers'].values()]
-    if item.get('staging') or automatic and item['status'] == 'ready':
+    if item.get('staging'):
         owners.append(item['creator'])
     _quiescent(dest, owners)
     before = shutil.disk_usage(dest.parent).free
@@ -1163,6 +1163,14 @@ def _retire(root, dest, item, seal, approved, automatic):
     return _complete(root, dest, item, entries)
 
 
+def _unpublished(item, dest):
+    # The ready record precedes the atomic rename. A dead publisher can
+    # leave only the private staging inode, never a usable destination.
+    return item['status'] == 'creating' or (
+        item['status'] == 'ready' and not os.path.lexists(dest)
+        and item.get('stage') and os.path.lexists(item['stage']))
+
+
 def retire(dest, owner, *, approved=None, _automatic=False):
     """Explicit final release, or recovery of an already eligible owner."""
     dest = Path(dest)
@@ -1179,13 +1187,13 @@ def retire(dest, owner, *, approved=None, _automatic=False):
         if item['status'] == 'retired':
             require(not os.path.lexists(dest), 'Reused workspace path')
             return dict(removed=str(dest), archive=item['archive'], already_retired=True)
-        if item['status'] == 'creating' or (item['status'] == 'ready' and not os.path.lexists(dest)
-                                              and item.get('stage') and os.path.lexists(item['stage'])):
+        if _unpublished(item, dest):
             item['staging'] = True
         if item.get('staging'):
             require(not os.path.lexists(dest), 'Destination reused after incomplete creation')
             dest = Path(item['stage'])
         if _automatic and item['status'] != 'retiring':
+            require(item.get('staging') or item['status'] != 'ready', 'Workspace awaiting first consumer')
             require(item.get('staging') or item['retention'] == 'disposable' or
                     (item['retention'] == 'warm' and item['status'] == 'completed'),
                     'Held workspace')
@@ -1199,10 +1207,10 @@ def retire(dest, owner, *, approved=None, _automatic=False):
                 require(item['status'] == 'retiring', 'Missing workspace')
                 return _complete(root, dest, item, None)
             if item.get('staging'):
-                return _retire(root, dest, item, None, {}, _automatic)
+                return _retire(root, dest, item, None, {})
             with ws.lease(dest, owner) as seal:
                 require(item['id'] == _registration(root, seal), 'Changed workspace ownership')
-                return _retire(root, dest, item, seal, approved if approved is not None else {}, _automatic)
+                return _retire(root, dest, item, seal, approved if approved is not None else {})
 
 
 def _defer(root, item, exc, limits, now):
@@ -1255,20 +1263,21 @@ def recover(parent=None):
     warm = sum(r['allocated'] for r in records if r['retention'] == 'warm')
     for item in sorted(records, key=lambda r: (r['last_activity'], r['id'])):
         dest = Path(item['path'])
-        if parent and dest.parent != parent or item['retry'] > now:
+        # The creation CLI can exit long before the first queued task starts.
+        # Only the owner may withdraw a prepared workspace with no consumer.
+        unpublished = _unpublished(item, dest)
+        if (item['status'] == 'ready' and not unpublished) or parent and dest.parent != parent or item['retry'] > now:
             continue
         if item['status'] not in ('retiring', 'completed') and now - item['last_activity'] < limits['grace_s']:
             continue
         try:
-            if item['status'] not in ('retiring', 'creating') and item['retention'] != 'disposable':
+            if not unpublished and item['status'] != 'retiring' and item['retention'] != 'disposable':
                 if item['consumers'] or item.get('refresh'):
                     previous = item['allocated']
                     item = _refresh(root, dest, item)
                     if item['retention'] == 'warm':
                         warm += item['allocated'] - previous
-                if item['status'] == 'ready' and os.path.lexists(dest):
-                    continue
-                if item['status'] != 'ready' and (item['retention'] == 'held' or warm <= limits['warm_bytes']):
+                if item['retention'] == 'held' or warm <= limits['warm_bytes']:
                     continue
             outcome = retire(dest, item['owner'], _automatic=True)
             result['retired'].append(outcome)

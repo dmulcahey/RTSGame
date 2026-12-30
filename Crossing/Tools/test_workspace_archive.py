@@ -6,6 +6,7 @@ Only synthetic data is read. Cost scales with this small corpus, not project
 history. Revisit the controls when source metadata, storage or Git policy changes.
 """
 from concurrent.futures import ThreadPoolExecutor
+import ctypes
 import errno
 import hashlib
 import json
@@ -305,10 +306,91 @@ class Archive(unittest.TestCase):
             return {'rev-parse':commit.encode(), 'for-each-ref':b'refs/heads/main',
                     'ls-tree':tree.encode()}[args[2]]
         with mock.patch.object(archive.ws, 'ROOT', repo), mock.patch.object(archive.ws, 'git', side_effect=command):
-            result = self.pack(revision=commit)
+            try_clone = archive._clone_git_source
+            cloned = []
+
+            def note_clone(*args):
+                cloned.append(try_clone(*args))
+                return cloned[-1]
+
+            with mock.patch.object(archive, '_blob', wraps=archive._blob) as read_blob, \
+                 mock.patch.object(archive, '_clone_git_source', side_effect=note_clone) as clone_call:
+                result = self.pack(revision=commit)
+            self.assertEqual(clone_call.call_count, 1)
+            self.assertEqual(clone_call.call_args.args[0], self.a)
+            # Both object selection and independent recovery must read Git.
+            exact = [call.args for call in read_blob.call_args_list if call.args[1] == oid]
+            self.assertEqual(len(exact), 2)
+            self.assertEqual(len(exact[1]), 2 if cloned[0] else 3)
             self.assertEqual((result['git'], result['objects']), (1, 1))
             self.assertFalse(self.obj.exists())
-            self.assertEqual(self.restore(), result)
+
+            def clone_error(code):
+                def refused(*args):
+                    ctypes.set_errno(code)
+                    return -1
+                return refused
+
+            for code in (errno.EXDEV, errno.ENOTSUP, errno.ENOSYS):
+                with self.subTest(code=code), \
+                     mock.patch.object(archive.libc, 'fclonefileat', side_effect=clone_error(code)), \
+                     mock.patch.object(archive, '_blob', wraps=archive._blob) as read_blob:
+                    self.assertEqual(self.check(), result)
+                    self.assertEqual(len(read_blob.call_args.args), 3)
+            with mock.patch.object(archive.libc, 'fclonefileat', side_effect=clone_error(errno.EIO)):
+                with self.assertRaises(OSError) as failure:
+                    self.pack('clone-io-error', revision=commit)
+                self.assertEqual(failure.exception.errno, errno.EIO)
+                self.assertFalse((self.manifest.parent/'clone-io-error.json').exists())
+
+            original = self.a.read_bytes()
+            stamp = self.a.stat()
+
+            def clone_result(donor, parent, name, flags):
+                # Suitable bytes plus inherited attributes still cannot pass.
+                fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+                with os.fdopen(fd, 'wb') as file:
+                    file.write(original)
+                    file.flush()
+                    archive._ok(archive.libc.fsetxattr(file.fileno(), b'crossing.unexpected', b'x', 1, 0, 0))
+                return 0
+
+            with mock.patch.object(archive.libc, 'fclonefileat', side_effect=clone_result):
+                with self.assertRaisesRegex(ValueError, 'Unsafe Git clone'):
+                    self.check()
+
+            def duplicate(donor, parent, name, flags):
+                os.link(self.a, name, dst_dir_fd=parent)
+                return 0
+
+            with mock.patch.object(archive.libc, 'fclonefileat', side_effect=duplicate):
+                with self.assertRaisesRegex(ValueError, 'Unsafe file'):
+                    self.check()
+            self.assertEqual(self.a.stat().st_nlink, 1)
+            self.assertEqual(self.a.stat().st_mode & 0o777, 0o751)
+
+            def wrong_clone(source, path, row):
+                path.write_bytes(b'wrong bytes')
+                return True
+
+            def stale_clone(source, path, row):
+                path.write_bytes(original)
+                source.write_bytes(b'drift')
+                return True
+
+            with mock.patch.object(archive, '_clone_git_source', side_effect=wrong_clone):
+                with self.assertRaisesRegex(ValueError, 'Recovered file contents, paths or metadata differ'):
+                    self.check()
+            with mock.patch.object(archive, '_clone_git_source', side_effect=stale_clone):
+                with self.assertRaisesRegex(ValueError, 'Source contents or metadata changed'):
+                    self.check()
+            self.a.write_bytes(original)
+            os.utime(self.a, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            self.assertEqual(self.check(), result)
+
+            with mock.patch.object(archive, '_clone_git_source') as try_clone:
+                self.assertEqual(self.restore(), result)
+            try_clone.assert_not_called()
             self.assertEqual((self.dest/'run.sh').read_bytes(), self.a.read_bytes())
             self.assertEqual((self.dest/'changed').read_bytes(), b'new')
             with mock.patch.object(archive.ws, 'git', side_effect=[commit.encode(), b'']):
@@ -317,6 +399,17 @@ class Archive(unittest.TestCase):
             (repo/'objects'/oid[:2]/oid[2:]).rename(self.root/'unavailable')
             with self.assertRaisesRegex(ValueError, 'Missing Git blob'):
                 self.check()
+
+    def test_git_clone_keeps_separate_writable_file_when_supported(self):
+        row = archive._scan(self.source)['files']['run.sh']
+        cloned = self.root/'clone'
+        if archive._clone_git_source(self.a, cloned, row):
+            self.assertNotEqual(self.a.stat().st_ino, cloned.stat().st_ino)
+            self.assertEqual(cloned.read_bytes(), self.a.read_bytes())
+            cloned.write_bytes(b'changed clone')
+            self.assertEqual(hashlib.sha256(self.a.read_bytes()).hexdigest(), self.digest)
+        else:
+            self.assertFalse(cloned.exists())
 
 
 if __name__ == '__main__':

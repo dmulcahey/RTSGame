@@ -1,5 +1,7 @@
 """Offline contracts for staged sources and private per-user scheduling."""
+from contextlib import redirect_stdout
 import fcntl
+import io
 import json
 import os
 from pathlib import Path
@@ -322,9 +324,11 @@ class Fixture(unittest.TestCase):
         b = self.overlay('b', [(self.key, self.h, conflict), (key, None, changed),
                                (self.key+'.meta', ws.sha(conflict), changed)])
         flags = ['plan', str(self.dest), '--overlay', str(a), '--overlay', str(b)]
-        proc = subprocess.run([sys.executable, '-B', ws.__file__, *flags], capture_output=True)
-        self.assertEqual(proc.returncode, 1, proc.stderr)
-        report = json.loads(proc.stdout)
+        # Keep the sealed runner's trusted product identity while exercising
+        # the same CLI parser, validator, JSON output and refusal exit code.
+        with redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(ws.command(flags), 1)
+        report = json.loads(output.getvalue())
         self.assertFalse(report['ready'])
         self.assertEqual([r['kind'] for r in report['writes']],
                          ['disjoint','out_of_order','conflicting','disjoint','stale'])

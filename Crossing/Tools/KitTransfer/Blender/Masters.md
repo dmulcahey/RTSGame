@@ -83,7 +83,7 @@ For a refresh without added tiers replace `--draft "$D/draft"` in the transfer h
 ```sh
 for role in author reader
 do
-    "$V" -B Crossing/Tools/workspace.py create "$D/$role" --rev "$REV" > "$D/$role.json"
+    "$V" -B Crossing/Tools/workspace.py create "$D/$role" --rev "$REV" --retention held > "$D/$role.json"
 done
 draft_transfer() {
     "$V" -B "$B/../transfer.py" "$@" --draft "$D/draft" \
@@ -114,7 +114,7 @@ Have the integrator confirm the exact inventory through the [product review auth
 Set `REVIEWED` to the authorized revision and create a clean candidate. After verification, match each `after` digest in `$D/reviewed/overlay.json` by path against `files` in `$D/candidate/.crossing-source.json`. The command prints a summary. Stop on any difference before reopening the master.
 
 ```sh
-"$V" -B Crossing/Tools/workspace.py create "$D/candidate" --rev "${REVIEWED:?reviewed revision required}" > "$D/candidate.json"
+"$V" -B Crossing/Tools/workspace.py create "$D/candidate" --rev "${REVIEWED:?reviewed revision required}" --retention held > "$D/candidate.json"
 "$V" -B Crossing/Tools/workspace.py verify "$D/candidate"
 ```
 

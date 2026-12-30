@@ -36,7 +36,7 @@ REV="$(git rev-parse HEAD)"
 NAME=PublicLift
 for role in author reader
 do
-    "$V" -B "$W" create "$D/$role" --rev "$REV" > "$D/$role.json"
+    "$V" -B "$W" create "$D/$role" --rev "$REV" --retention held > "$D/$role.json"
 done
 B="$D/author/Crossing/Tools/KitTransfer/Blender"
 "$V" -B "$B/masters.py" export "$NAME" --out "$D/bin" --proof "$D/proof.json"
@@ -106,7 +106,7 @@ do
     for role in author reader
     do
         copy="$D/$family-$role"
-        "$V" -B "$W" create "$copy" --rev "$REV" > "$copy.json"
+        "$V" -B "$W" create "$copy" --rev "$REV" --retention held > "$copy.json"
     done
     "$V" -B "$K" inspect "$D/$family-author" "$family" > "$D/$family.plan"
     transfer_field "$D/$family.plan" request

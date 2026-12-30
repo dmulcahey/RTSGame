@@ -434,6 +434,11 @@ class Intake(unittest.TestCase, Example):
                 target.write_bytes(content)
             return workspace.files(stage)
 
+        # A fixture export comes from its own unsealed source, even when the
+        # surrounding checkout is itself a sealed verification copy.
+        origin = self.temp/"source"
+        origin.mkdir(mode=0o700)
+        self.enterContext(patch.object(workspace, "ROOT", origin))
         candidate = self.temp/"candidate"
         self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.temp/"registry")))
         with patch.object(workspace, "git", return_value=b"1"*40), patch.object(workspace, "export", export):
@@ -490,6 +495,11 @@ class Intake(unittest.TestCase, Example):
         # exclusive lease held by an Editor. A copied seal cannot register itself.
         with workspace.lease(candidate, seal["owner"]):
             self.assertEqual(intake._review_origin(candidate), (workspace.ROOT, workspace.sha(self.project)))
+        nested = workspace.ROOT/workspace.SEAL
+        nested.write_text("{}")
+        with self.assertRaisesRegex(ValueError, "Changed source checkout"):
+            intake._review_origin(candidate)
+        nested.unlink()
         impostor = self.temp/"impostor"
         impostor.mkdir(mode=0o700)
         false_seal = dict(seal, path=str(impostor), device=impostor.stat().st_dev, inode=impostor.stat().st_ino)

@@ -33,7 +33,7 @@ After installing the prerequisites, run these commands from the repository root.
 
 ### Unattended build and verification
 
-Choose the [checks for your change](Crossing/README.md#project-checks). For a normal signed build, use a [sealed copy](Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). Run this from the copy's root after checking the source seal and prerequisites. Leave other sessions and the installed game alone.
+Choose the [checks for your change](Crossing/README.md#project-checks). For a normal signed build, use a [sealed copy](Crossing/Tools/dependencies/README.md#use-a-disposable-workspace). If later verification or an authorized playtest requires this exact copy, create it with `--retention held` and release it after that use. Keep delivered builds and required evidence outside disposable copies. Run this from the copy's root after checking the source seal and prerequisites. Leave other sessions and the installed game alone.
 
 ```sh
 ./Crossing/Tools/build.sh --purpose local

@@ -796,7 +796,7 @@ esac
             free=lifecycle.DEFAULTS['minimum_free_bytes'] * 2)))
         with patch.object(workspace, 'git', return_value=revision.encode()), patch.object(workspace, 'export', export), \
                 patch.object(workspace.source_rights, 'require_products', return_value=workspace.source_rights.inventory_id()):
-            sealed = workspace.create(dest, revision)
+            sealed = workspace.create(dest, revision, retention='held')
         return dest, sealed, state
 
     def test_held_workspace_uses_one_live_reservation_across_nested_operations(self):

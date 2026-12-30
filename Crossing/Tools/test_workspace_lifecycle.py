@@ -51,7 +51,7 @@ class Ownership(unittest.TestCase):
         self.policy.write_text(json.dumps(values))
         self.policy.chmod(0o600)
 
-    def create(self, retention='disposable', *, path=None, **options):
+    def create(self, retention=None, *, path=None, cli=False, **options):
         def export(stage, revision):
             file = stage/self.key
             file.parent.mkdir(parents=True)
@@ -62,12 +62,47 @@ class Ownership(unittest.TestCase):
         # product boundary separately with a missing inventory before cloning.
         with mock.patch.object(ws, 'git', return_value=b'a'*40), mock.patch.object(ws, 'export', export), \
                 mock.patch.object(ws.source_rights, 'require_products', return_value=ws.source_rights.inventory_id()):
-            return ws.create(path or self.dest, 'HEAD', retention=retention, **options)
+            if cli:
+                args = ['create', str(path or self.dest), '--rev', 'HEAD']
+                if retention is not None:
+                    args.extend(['--retention', retention])
+                return ws.main(args)
+            if retention is not None:
+                options['retention'] = retention
+            return ws.create(path or self.dest, 'HEAD', **options)
 
     def state(self, path=None):
         return life._load(life._record(self.root, path or self.dest))
 
-    def test_default_hold_and_reuse(self):
+    def test_creation_defaults_release_only_after_the_last_consumer(self):
+        for cli in (False, True):
+            with self.subTest(cli=cli):
+                dest = self.directory/('cli' if cli else 'api')
+                created = self.create(path=dest, cli=cli)
+                self.assertEqual(created['retention'], 'disposable')
+                self.assertEqual(self.state(dest)['retention'], 'disposable')
+                first = life.attach(dest, 'light')
+                second = life.attach(dest, 'light')
+                life.release(first, 0)
+                self.assertTrue(dest.is_dir())
+                self.assertEqual(self.state(dest)['status'], 'active')
+                life.release(second, 0)
+                self.assertFalse(dest.exists())
+                retired = self.state(dest)
+                self.assertEqual(retired['status'], 'retired')
+                self.assertTrue(retired['archive']['verified'])
+
+    def test_explicit_cli_hold_and_warm_survive_release(self):
+        for mode in ('held', 'warm'):
+            dest = self.directory/mode
+            created = self.create(mode, path=dest, cli=True)
+            self.assertEqual(created['retention'], mode)
+            life.release(life.attach(dest, 'light'), 0)
+            self.assertTrue(dest.is_dir())
+            self.assertEqual(self.state(dest)['retention'], mode)
+            self.assertTrue(life.retire(dest, created['owner'])['archive']['verified'])
+
+    def test_explicit_hold_and_reuse(self):
         self.assertIsNone(life.attach(self.directory, 'unmanaged'))
         self.assertIsNone(life.release(None, 1))
         created = self.create('held')
@@ -108,13 +143,33 @@ class Ownership(unittest.TestCase):
         self.assertTrue((original/self.key).stat().st_mode & 0o100)
         self.assertFalse((original/'Crossing/Library').exists())
 
+    def test_aged_creation_waits_for_first_registered_consumer(self):
+        for cli in (False, True):
+            with self.subTest(cli=cli):
+                dest = self.directory/('waiting-cli' if cli else 'waiting-api')
+                created = self.create(path=dest, cli=cli)
+                self.now += life.DEFAULTS['grace_s'] + 2 * life.DEFAULTS['retry_s']
+                self.assertFalse(ws.main(['recover', str(self.directory)])['retired'])
+                self.create('held', path=self.directory/('needed-' + dest.name))
+                self.assertEqual(self.state(dest)['status'], 'ready')
+                with self.assertRaisesRegex(ValueError, 'first consumer'):
+                    life.retire(dest, created['owner'], _automatic=True)
+                self.assertEqual((dest/self.key).read_text(), 'sealed')
+                if cli:
+                    # A cancelled launch can be withdrawn by its exact owner.
+                    self.assertTrue(life.retire(dest, created['owner'])['archive']['verified'])
+                else:
+                    token = life.attach(dest, 'managed')
+                    life.release(token, 0)
+                self.assertEqual(self.state(dest)['status'], 'retired')
+
     def test_held_after_creator_death_and_disposable_grace(self):
         self.create()
         self.create('held', path=self.directory/'needed')
         self.assertFalse(life.recover()['retired'])
         self.now += life.DEFAULTS['grace_s']
         self.idle.side_effect = ValueError('Active consumer')
-        blocked = life.recover()
+        blocked = life.release(life.attach(self.dest, 'managed'), 0)
         self.assertEqual(blocked['protected'][0]['reason'], 'Active consumer')
         self.idle.side_effect = None
         self.assertFalse(life.recover()['retired'])
@@ -252,7 +307,11 @@ class Ownership(unittest.TestCase):
         target.symlink_to(needed)
         with self.assertRaisesRegex(ValueError, 'Linked'):
             life.retire(self.dest, result['owner'])
-        self.create(path=self.directory/'neighbor')
+        neighbor = self.directory/'neighbor'
+        self.create(path=neighbor)
+        with mock.patch.object(ws, 'ROOT', self.dest):
+            life.release(life.attach(self.dest, 'light'), 0)
+            life.release(life.attach(neighbor, 'light'), 0)
         self.now += 60
         summary = life.recover()
         self.assertEqual((len(summary['retired']), len(summary['protected'])), (1, 1))
@@ -813,6 +872,36 @@ class Ownership(unittest.TestCase):
         original.rename(pin)
         self.assertTrue(life.retire(self.dest, result['owner'])['archive']['verified'])
 
+    def test_interrupted_ready_publication_recovers_only_the_dead_creators_stage(self):
+        self.create('held')
+        stage = self.directory/'.sealing-interrupted-ready'
+        self.dest.rename(stage)
+        (stage/'uncommitted').write_text('survivor')
+        record = self.state()
+        record.update(stage=str(stage))
+        life._save(self.root, record)
+        self.now += 60
+        self.idle.side_effect = ValueError('Active consumer')
+        self.assertTrue(life.recover()['protected'])
+        self.assertTrue(stage.is_dir())
+        self.idle.side_effect = None
+        self.now = self.state()['retry'] + 60
+        other = self.directory/'original'
+        stage.rename(other)
+        stage.mkdir(mode=0o700)
+        self.assertTrue(life.recover()['protected'])
+        self.assertTrue(stage.is_dir())
+        stage.rmdir()
+        other.rename(stage)
+        self.now = self.state()['retry'] + 60
+        result = life.recover()
+        self.assertTrue(result['retired'], result)
+        self.assertFalse(stage.exists())
+        restored = self.directory/'recovered'
+        archive.restore(self.root/'archive', self.state()['archive']['name'], restored)
+        self.assertEqual((restored/'uncommitted').read_text(), 'survivor')
+        self.assertEqual((restored/self.key).read_text(), 'sealed')
+
     def test_crash_during_creation_keeps_all_partial_inputs(self):
         stage = self.directory/'.sealing-interrupted'
         stage.mkdir(mode=0o700)
@@ -856,6 +945,9 @@ class Ownership(unittest.TestCase):
 
     def test_repeated_failure_warns_once_and_read_only_does_not_delete(self):
         self.create()
+        with mock.patch.object(ws, 'ROOT', self.dest):
+            life.release(life.attach(self.dest, 'light'), 0)
+        self.assertEqual(self.state()['status'], 'completed')
         self.now += 60
         with mock.patch.object(life, '_atomic', side_effect=PermissionError('read only')):
             with self.assertRaises(PermissionError):

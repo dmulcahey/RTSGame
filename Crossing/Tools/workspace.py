@@ -56,6 +56,8 @@ else:
 
 ROOT = Path(__file__).resolve().parents[2]
 SEAL = '.crossing-source.json'
+# Keep longer-lived copies only when a caller declares a future consumer.
+DEFAULT_RETENTION = 'disposable'
 ROOTS = ('Crossing', 'benchmark', '.agents/skills')
 ROOT_GUIDES = ('AGENTS.md', 'README.md')
 GENERATED = ('Crossing/Library', 'Crossing/Builds', 'Crossing/Logs', 'Crossing/Temp',
@@ -408,7 +410,7 @@ def clone_source(stage, commit, donor, owner):
                                    free_before=before, free_after=shutil.disk_usage(stage).free)
 
 
-def create(dest, revision, overlays=(), take=(), *, retention='held', estimate=None,
+def create(dest, revision, overlays=(), take=(), *, retention=DEFAULT_RETENTION, estimate=None,
            clone_from=None, clone_owner=None, wait=0):
     import workspace_lifecycle as life
     require(bool(clone_from) == bool(clone_owner), 'Supply both clone source and owner')
@@ -1104,7 +1106,8 @@ def main(argv=None):
         if action == 'create':
             submissions.add_wait(c)
             c.add_argument('--rev', default='HEAD')
-            c.add_argument('--retention', choices=life.RETENTION, default='held')
+            c.add_argument('--retention', choices=life.RETENTION, default=DEFAULT_RETENTION,
+                           help='One workload by default. Use held for a named later consumer or warm for reusable imports.')
             c.add_argument('--reserve-bytes', type=int)
             c.add_argument('--clone-from', type=Path)
             c.add_argument('--clone-owner')
@@ -1155,6 +1158,12 @@ def main(argv=None):
         raise ValueError('Unknown workspace action')
 
 
+def command(argv=None):
+    outcome = main(argv)
+    print(json.dumps(outcome))
+    return 1 if outcome.get('ready') is False else 0
+
+
 if __name__ == '__main__':
     def interrupt(signum, frame):
         # Unwind through create's finally and let cleanup finish even when
@@ -1166,9 +1175,6 @@ if __name__ == '__main__':
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, interrupt)
         os.umask(0o077)
-        outcome = main()
-        print(json.dumps(outcome))
-        if outcome.get('ready') is False:
-            sys.exit(1)
+        sys.exit(command())
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         sys.exit(f'Workspace: {error}')

@@ -75,13 +75,13 @@ Keep `private`, `match`, `actor=subject0` and the tick-30 `west.json`. [Prepare 
 
 Every `--sequence` needs the Watch overlay. Prepare it **before** sealing the workspace. Use a direct, owner-private evidence directory outside checkouts and sealed workspaces. Keep prepared inputs separate from the registered project. For [natural transition inspection](Atlas/inspection/README.md#inspect-natural-display-transitions) add `--lod` to **both** staging commands below. A normal sequence can supply the camera and recording but lacks level measurements.
 
-Use the [disposable workspace setup](dependencies/README.md#use-a-disposable-workspace) from the Git root through setting `ws`. Replace its create command with the following. Keep inputs, both seats' reports and outputs private. Choose the revision that matches the recording. For candidate edits add the same ordered `--overlay` options to preparation and creation, keeping the generated layer last. Preparation validates candidate layers and reads selected shaders and templates as data. Creation verifies every layer against the selected revision. Use absolute paths without links.
+Hold this copy through attachment, build and capture. Use the [workspace setup](dependencies/README.md#use-a-disposable-workspace) from the Git root through setting `ws`. Replace its create command with the following. Keep inputs, both seats' reports and outputs private. Choose the revision that matches the recording. For candidate edits add the same ordered `--overlay` options to preparation and creation, keeping the generated layer last. Preparation validates candidate layers and reads selected shaders and templates as data. Creation verifies every layer against the selected revision. Use absolute paths without links.
 
 ```sh
 stage="$PWD/Crossing/Tools/Atlas/inspection/stage.py"
 instrument="$evidence/instrument"
 "$py" -B "$stage" "$PWD/Crossing" --watch --prepare "$instrument"
-"$py" "$ws" create "$copy" --rev "$revision" --overlay "$instrument/overlay.json" > "$evidence/create.json"
+"$py" "$ws" create "$copy" --rev "$revision" --retention held --overlay "$instrument/overlay.json" > "$evidence/create.json"
 ```
 
 Continue the setup from `owner` through verification and saving the seal. Check the original shaders under `$instrument/AtlasInspection` and the generated changes, including script metadata. For a compatible idle donor, [seed and verify the imports](dependencies/README.md#check-overlays-and-reuse-verified-imports) now. From the same Git root attach **only** the receipt before preflight or building.
