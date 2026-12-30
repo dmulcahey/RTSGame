@@ -14,8 +14,7 @@ namespace Crossing
             Spill="OreSpill";
 
 #if UNITY_EDITOR
-        // The same broken alloy passes from Sifter to Thimble. Match the
-        // AssayAlloy fracture colours in RidgeCargoFinish without emission.
+        // Industrial and kiln geometry share these non-emissive alloy chips.
         internal static void AlloyChip(ValleyMesh m,Vector3 center,float radius,int index)
         {
             var turn=Quaternion.Euler(0,index*71,0);

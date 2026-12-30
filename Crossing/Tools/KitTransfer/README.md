@@ -78,9 +78,9 @@ Use the catalogue and registered Blender transfer for current designs. Preserve 
 
 ## Checking the travelling shop and cargo finishes
 
-From a fresh copy of the current assets, run each of the following checks in its own editor process. The prefab keys and existing mesh identities are part of the checks.
+Use the [registered masters](Blender/Masters.md#edit-a-registered-master) for `CampusShoe`, `CampusBogie`, `CollectorFS` and `AssayAlloy`. Keep prefab keys and mesh identities stable.
 
-* `Crossing.Editor.RidgeBogieTransfer.Verify` compares the steering assembly to the two original CampusShoe levels, including the kingpin, material and vertex streams. The fixed arm and turning track share a socket. Keep the original mesh for this check.
-* `Crossing.Editor.RidgeCargoFinish.Verify` reverses the tray and alloy palette in memory and checks the original mesh digests, the load socket and all six renderer links. Inspect the same alloy at the collector, depot and works.
+* In a fresh isolated editor, `Crossing.Editor.RidgeBogieTransfer.Verify` compares the fixed arm and turning track with both original `CampusShoe` levels. Keep those levels for the kingpin, material and vertex stream checks.
+* Check the tray’s `Load` socket and the alloy’s `Pickup` socket against the current geometry. Verify the mesh, vertex layout, level thresholds and `RidgeWorks` material on all six renderer links. Inspect the same alloy at the collector, depot and works.
 
-Both migrations have already run. The bogie export creates new assets only when those names are unused. The cargo export updates six known meshes in an isolated copy of the earlier release. It rejects partially converted or otherwise modified inputs. Keep edits to the current native masters separate from these one-time migrations.
+The one-time bogie and cargo exports are complete. The historical cargo palette check reverses the original conversion and requires those exact mesh bytes. Use it only to reproduce that conversion on its matching archived inputs.
