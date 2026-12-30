@@ -12,23 +12,68 @@ internal static partial class NetworkChecks
         var hand=Actor(v,worker);
         var map=v.Layout;
         int pad=v.HomePad;
-        bool Reach(ShoreSite p)
+        int lips=0,lots=0,neighbours=0,stands=0,disconnected=0,unrouted=0;
+        var portals=map.ConvoyWalls(hand.Kind).Portals;
+        bool Reach(ShoreSite p,out (int X,int Y) face)
         {
             var lot=RidgeSiting.Site(map,0,v.Seat,Hull.Dock,p.X,p.Y,p.Heading);
-            return RidgeSiting.WorkFaces(map,lot).Any(q=>map.MainlandAccess(pad,q.X,q.Y) &&
-                RidgeConvoy.Plan(map,hand.Kind,hand.X,hand.Y,q.X,q.Y,heading:hand.Heading)!=null);
+            foreach(var q in RidgeSiting.WorkFaces(map,lot))
+            {
+                stands++;
+                if(portals?.Disconnected(map,hand.X,hand.Y,q.X,q.Y)==true)
+                {
+                    disconnected++;
+                    continue;
+                }
+                if((hand.X,hand.Y)==q || Duel.FieldRoute(hand.X,hand.Y,q.X,q.Y,map,hand.Kind)==null)
+                {
+                    unrouted++;
+                    continue;
+                }
+                face=q;
+                return true;
+            }
+            face=default;
+            return false;
         }
-        // A one-millimetre step along a rounded diagonal can change both
-        // coordinates. Require two exact lips one wire unit apart instead.
-        foreach(var a in DuelChecks.DockCandidates(v,hand))
-        foreach(var delta in new[]{(1,0),(0,1),(-1,0),(0,-1)})
+
+        // The survey's complete coast is available. Local mainland is a
+        // preference; the current worker can reach other shores by open
+        // crossings or dry routes on the seat's actual reported map.
+        var candidates=map.Coast.Beaches(hand.X,hand.Y,dock:true)
+            .DistinctBy(p=>(p.X,p.Y,p.Heading))
+            .OrderByDescending(p=>map.MainlandAccess(pad,p.Service.X,p.Service.Y))
+            .ThenBy(p=>(long)(p.X-hand.X)*(p.X-hand.X)+(long)(p.Y-hand.Y)*(p.Y-hand.Y));
+        var deltas=new[]{(1,0),(0,1),(-1,0),(0,-1)};
+        foreach(var a in candidates)
         {
-            if(!map.Coast.TryDock(a.X+delta.Item1,a.Y+delta.Item2,out var b,heading:a.Heading) ||
-                b.Region!=a.Region || !DuelChecks.DockAvailable(v,worker,b) ||
-                !Reach(a) || !Reach(b)) continue;
-            return (a,b);
+            lips++;
+            if(!DuelChecks.DockAvailable(v,worker,a)) continue;
+            lots++;
+            bool? reachable=null;
+            (int X,int Y) first=default;
+            foreach(var delta in deltas)
+            {
+                int x=a.X+delta.Item1,y=a.Y+delta.Item2;
+                if(!map.Coast.TryDock(x,y,out var b,heading:a.Heading) ||
+                    (b.X,b.Y,b.Heading)!=(x,y,a.Heading) || b.Region!=a.Region ||
+                    !DuelChecks.DockAvailable(v,worker,b)) continue;
+                neighbours++;
+                reachable??=Reach(a,out first);
+                if(reachable==false) break;
+                if(!Reach(b,out var second)) continue;
+                Console.WriteLine($"{map.Code} seat {v.Seat} pad {pad} worker {worker}: exact docks " +
+                    $"({a.X},{a.Y}) and ({b.X},{b.Y}), region {a.Region}, heading {a.Heading}, " +
+                    $"service faces {first} and {second}, home access " +
+                    $"{map.MainlandAccess(pad,first.X,first.Y)}/{map.MainlandAccess(pad,second.X,second.Y)}");
+                return (a,b);
+            }
         }
-        throw new InvalidOperationException($"No neighbouring reachable docks from pad {pad} of {map.Code}");
+        throw new InvalidOperationException(
+            $"{map.Code} seat {v.Seat} pad {pad} worker {worker} at ({hand.X},{hand.Y}): " +
+            $"no working one-millimetre dock pair; {lips} chart lips, {lots} supported unreserved launch lots, " +
+            $"{neighbours} exact neighbouring lots, {stands} dry work faces, {disconnected} disconnected, " +
+            $"{unrouted} without a route requiring travel.");
     }
 
     // Exercise packet validation separately from the native order receipts.
