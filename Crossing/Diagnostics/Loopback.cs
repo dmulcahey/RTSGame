@@ -4,7 +4,6 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
@@ -20,7 +19,7 @@ namespace Crossing
         // worker. Seat reports cannot reconstruct the hidden authority state.
         private static DuelSession Start(string exe, RidgeConfig config, RidgeMap board, string target)
         {
-            const string key = "CROSSING_RECORD_DIR";
+            const string key = DuelSession.DeveloperRecordingDirectory;
             string? original = Environment.GetEnvironmentVariable(key);
             try
             {
@@ -106,11 +105,6 @@ namespace Crossing
                 double elapsedMs;
                 using (var owner = Start(exe, config, board, folder))
                 {
-                    // Read only the process owned by this session. Avoid process
-                    // scans and keep the production session API unchanged.
-                    var host = typeof(DuelSession).GetField("host", BindingFlags.Instance | BindingFlags.NonPublic)
-                        ?.GetValue(owner) as Process ?? throw new InvalidOperationException("Missing session process");
-                    pid = host.Id;
                     Wait(() => { owner.Poll(); return owner.Link?.Status == "Waiting for opponent"; }, "admission");
                     using var guest = DuelSession.Join(Side.Custodians, owner.Invite);
                     var a = owner.Link!;
@@ -124,7 +118,7 @@ namespace Crossing
                     Send(a, new Directive(Maneuver.Commit, 1));
                     Send(b, new Directive(Maneuver.Commit, 1));
                     Wait(() => a.Latest!.Tick > 0 && b.Latest!.Tick > 0, "start");
-                    hostBefore = Resident(host);
+                    (pid, hostBefore) = owner.SampleHost();
                     startTick = a.Latest!.Tick;
                     var clock = Stopwatch.StartNew();
                     // Unique values give an unambiguous acknowledgement even
@@ -147,7 +141,7 @@ namespace Crossing
                     }
                     endTick = a.Latest!.Tick;
                     elapsedMs = clock.Elapsed.TotalMilliseconds;
-                    hostAfter = Resident(host);
+                    (_, hostAfter) = owner.SampleHost();
                     if (endTick <= startTick || b.Latest!.Tick <= 0) throw new InvalidDataException("Clock stalled");
                 }
                 runs.Add(new { cycle, pid, pads, startTick, endTick, elapsedMs, samples,

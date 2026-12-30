@@ -103,6 +103,17 @@ namespace Crossing
         }
 #else
         private readonly Process child;
+#if CROSSING_PROBE
+        internal long SampleWorkingSet()
+        {
+            child.Refresh();
+            if (child.HasExited) throw new IOException("Match server exited before memory sampling.");
+            long bytes = child.WorkingSet64;
+            if (bytes <= 0 || child.HasExited)
+                throw new IOException("Could not sample the owned match server.");
+            return bytes;
+        }
+#endif
 #endif
 
         internal ServerProcess(string executable,string[] arguments,Action<string>? status=null)

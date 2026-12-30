@@ -37,6 +37,17 @@ namespace Crossing
         internal WriteState CaptureState => capture;
         internal ServerProcess.Exit? HostExit { get; private set; }
         internal int HostGraceMs => host?.GrantedGraceMs ?? 0;
+#if CROSSING_PROBE
+        internal (int Pid, long WorkingSetBytes) SampleHost()
+        {
+            lock (state)
+            {
+                if (disposed || host == null || Link == null)
+                    throw new InvalidOperationException("Memory sampling requires an admitted local match host.");
+                return (host.Id, host.SampleWorkingSet());
+            }
+        }
+#endif
         // Read by the retiring desk after Dispose completes. Never retain
         // player names, paths, save titles or pipe text in a desk warning.
         public string RetirementWarning { get; private set; } = "";
