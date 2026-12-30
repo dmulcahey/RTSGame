@@ -1691,13 +1691,54 @@ case "$*" in
   '-') ;;
   '-B Tools/toolchain.py editor --path editor') echo "$PWD/Tools/python.sh";;
   '-B -c '*) exec "$TEST_PYTHON" "$@";;
-  '-batchmode '*|'-B Tools/editor_pipeline.py') echo engine; exit "$ENGINE_RESULT";;
-  '-B ../benchmark/isolation.py check crossing-editor-exit-preview') echo survey; exit "$SURVEY_RESULT";;
-  '-B Tools/unity_log.py '*) echo log;;
+  '-batchmode '*)
+    echo engine
+    while [[ "$1" != -logFile ]]; do shift; done
+    if [[ -n "${IMPORT_LOG:-}" ]]; then
+      # The batch and invocation markers follow the protected Unity import log.
+      printf '%s\\n' "$IMPORT_LOG" 'Batch mode:              YES' 'COMMAND LINE ARGUMENTS:' \
+        -batchmode -nographics -projectPath "$PWD" -logFile "$2" -quit \
+        "Successfully changed project path to: $PWD" > "$2"
+    fi
+    case "${IMPORT_FAULT:-}" in
+      empty) : > "$2";;
+      repeat-log) printf '%s\\n' -logFile "$2" >> "$2";;
+      conflicting-log) printf '%s\\n' -logFile "$PWD/other.log" >> "$2";;
+      dangling-log) printf '%s\\n' -logFile >> "$2";;
+      repeat-project) printf '%s\\n' "Successfully changed project path to: $PWD" >> "$2";;
+      conflicting-project) printf '%s\\n' "Successfully changed project path to: $PWD/other" >> "$2";;
+    esac
+    printf '%s\\n' "$2" > .fixture-import-log
+    exit "$ENGINE_RESULT";;
+  '-B Tools/editor_pipeline.py') echo engine; exit "$ENGINE_RESULT";;
+  '-B ../benchmark/isolation.py check crossing-editor-exit-preview')
+    echo survey
+    case "${IMPORT_FAULT:-}" in
+      parent) mv Logs prior-logs; ln -s "$PWD/other-logs" Logs;;
+      target) mv Logs/import.log prior-log; ln -s "$PWD/other-logs/import.log" Logs/import.log;;
+      target-file) mv Logs/import.log prior-log; cp other-logs/import.log Logs/import.log;;
+      output) read -r active < .fixture-import-log; mv "$active" saved-output; ln -s "$PWD/other-logs/import.log" "$active";;
+      output-file) read -r active < .fixture-import-log; mv "$active" saved-output; cp other-logs/import.log "$active";;
+    esac
+    exit "$SURVEY_RESULT";;
+  '-B Tools/unity_log.py '*) exec "$TEST_PYTHON" "$@";;
   *) echo "Unexpected tool $*" >&2; exit 2;;
 esac
 """)
         stub.chmod(0o700)
+        log_reader = Path(__file__).with_name('unity_log.py')
+        (tools / log_reader.name).write_text(log_reader.read_text() + '''
+
+original_shutdown_check = check_shutdown
+
+def check_shutdown(text):
+    import os
+    if os.environ.get("IMPORT_FAULT") == "verify-output":
+        active = Path(Path(".fixture-import-log").read_text().strip())
+        active.rename("saved-output")
+        active.symlink_to(Path.cwd() / "other-logs/import.log")
+    return original_shutdown_check(text)
+''')
         (tools / 'editor_pipeline.py').write_text('''
 from os import environ
 from pathlib import Path
@@ -1710,7 +1751,8 @@ def editor_write_protection(project):
         protector = tools / 'protect'
         protector.write_text('#!/bin/bash\necho protected\nexec "$@"\n')
         protector.chmod(0o700)
-        admitted = dict(self.env, MERIDIAN_OWNER='fixture', TEST_PYTHON=sys.executable, PROTECTION='protect')
+        admitted = dict(self.env, MERIDIAN_OWNER='fixture', TEST_PYTHON=sys.executable,
+                        PROTECTION='protect', IMPORT_LOG='fresh child log')
         for mode in ('import', 'pipeline'):
             for engine, survey in ((0, 0), (0, 17), (13, 0), (13, 17)):
                 with self.subTest(mode=mode, engine=engine, survey=survey):
@@ -1722,9 +1764,94 @@ def editor_write_protection(project):
                     if mode == 'import':
                         expected.append('protected')
                     expected.extend(('engine', 'survey'))
-                    if mode == 'import' and not result.returncode:
-                        expected.append('log')
                     self.assertEqual(result.stdout.splitlines(), expected)
+
+        canonical = self.root / 'Logs/import.log'
+        self.assertEqual(canonical.read_text().splitlines()[0], 'fresh child log')
+        failure = dict(admitted, ENGINE_RESULT='13', SURVEY_RESULT='17', IMPORT_LOG='unique failed child diagnostic')
+        result = subprocess.run(['/bin/bash', launcher, 'import'], env=failure,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 13, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['owned', 'preview', 'protected', 'engine', 'survey'])
+        self.assertEqual(canonical.read_text().splitlines()[0], 'unique failed child diagnostic')
+        canonical.write_text('clean earlier import\n')
+        quiet = dict(admitted, ENGINE_RESULT='0', SURVEY_RESULT='0', IMPORT_LOG='')
+        result = subprocess.run(['/bin/bash', launcher, 'import'], env=quiet,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Editor import produced no fresh log.', result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['owned', 'preview', 'protected', 'engine', 'survey'])
+        self.assertEqual(canonical.read_text(), 'clean earlier import\n')
+
+        result = subprocess.run(['/bin/bash', launcher, 'import'], env=dict(quiet, IMPORT_FAULT='empty'),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Editor import produced no fresh log.', result.stderr)
+        self.assertEqual(canonical.read_text(), 'clean earlier import\n')
+
+        for fault, diagnosis in (('repeat-log', 'different invocation'),
+                                 ('conflicting-log', 'different invocation'),
+                                 ('dangling-log', 'different invocation'),
+                                 ('repeat-project', 'Wrong engine, project or Editor mode.'),
+                                 ('conflicting-project', 'Wrong engine, project or Editor mode.')):
+            with self.subTest(import_fault=fault):
+                changed = dict(quiet, IMPORT_FAULT=fault, IMPORT_LOG='fresh child log')
+                result = subprocess.run(['/bin/bash', launcher, 'import'], env=changed,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(diagnosis, result.stderr)
+                self.assertEqual(canonical.read_text(), 'clean earlier import\n')
+
+        leak = 'A Native Collection has not been disposed'
+        result = subprocess.run(['/bin/bash', launcher, 'import'], env=dict(quiet, IMPORT_LOG=leak),
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Unity reported an outstanding resource at shutdown.', result.stderr)
+        self.assertEqual(canonical.read_text().splitlines()[0], leak)
+
+        held = self.root / 'retained.log'
+        canonical.rename(held)
+        canonical.symlink_to(held)
+        result = subprocess.run(['/bin/bash', launcher, 'import'], env=quiet,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('Editor import requires a regular log path inside the project.', result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['owned', 'preview'])
+        self.assertEqual(held.read_text().splitlines()[0], leak)
+        canonical.unlink()
+
+        alternate = self.root / 'other-logs'
+        alternate.mkdir()
+        untouched = alternate / 'import.log'
+        untouched.write_text('different retained log\n')
+        logs = canonical.parent
+        prior_logs = self.root / 'prior-logs'
+        logs.rename(prior_logs)
+        logs.symlink_to(alternate, target_is_directory=True)
+        result = subprocess.run(['/bin/bash', launcher, 'import'], env=quiet,
+                                text=True, capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ['owned', 'preview'])
+        self.assertEqual(untouched.read_text(), 'different retained log\n')
+        logs.unlink()
+        prior_logs.rename(logs)
+
+        for fault in ('parent', 'target', 'target-file', 'output', 'output-file', 'verify-output'):
+            with self.subTest(import_fault=fault):
+                canonical.write_text('original owned log\n')
+                changed = dict(quiet, IMPORT_FAULT=fault, IMPORT_LOG='fresh child log')
+                result = subprocess.run(['/bin/bash', launcher, 'import'], env=changed,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ['owned', 'preview', 'protected', 'engine', 'survey'])
+                self.assertEqual(untouched.read_text(), 'different retained log\n')
+                if fault == 'parent':
+                    logs.unlink()
+                    prior_logs.rename(logs)
+                if fault in ('target', 'target-file'):
+                    canonical.unlink()
+                    (self.root / 'prior-log').rename(canonical)
+                self.assertEqual(canonical.read_text(), 'original owned log\n')
 
         for protection in ('missing-protector', 'invalid'):
             with self.subTest(protection=protection):

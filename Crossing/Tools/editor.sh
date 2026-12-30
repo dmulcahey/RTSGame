@@ -71,6 +71,11 @@ if [[ "$1" == pipeline ]]; then
   exit
 fi
 engine="$(./Tools/python.sh -B Tools/toolchain.py editor --path editor)"
+log="Logs/$1.log"
+if [[ "$1" == import && ( -L Logs || -L "$log" || ( -e "$log" && ! -f "$log" ) ) ]]; then
+  echo "Editor import requires a regular log path inside the project." >&2
+  exit 1
+fi
 # A synced Documents folder can restore old numbered copies during a build.
 # Unity merges every JSON file in these generated type database directories.
 # Preserve those copies outside the import path. Never touch project sources.
@@ -99,8 +104,31 @@ esac
 if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
   opts+=(-job-worker-count "$MERIDIAN_JOB_WORKERS")
 fi
-args=(-batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}")
+args=(-batchmode "${graphics[@]}" -projectPath "$PWD" -logFile)
 if [[ "$1" == import ]]; then
+  import_log() {
+    ./Tools/python.sh -B -c '
+from pathlib import Path
+import sys
+
+project = Path.cwd()
+sys.path.insert(0, str(project / "Tools"))
+from unity_log import finish_import_log, prepare_import_log
+
+try:
+    if len(sys.argv) == 1:
+        print(*prepare_import_log(project))
+    else:
+        finish_import_log(project, *sys.argv[1:-1], int(sys.argv[-1]))
+except (OSError, ValueError) as error:
+    sys.exit(str(error))
+' "$@"
+  }
+  # Bind the fresh run and retained log location before the Editor starts.
+  binding="$(import_log)"
+  read -r folder parent_identity folder_identity target_identity <<< "$binding"
+  run_log="$PWD/Logs/$folder/import.log"
+  result=0
   # Keep the scheduler and its process surveys outside the Editor sandbox.
   run_editor ./Tools/python.sh -B -c '
 import os
@@ -116,8 +144,12 @@ try:
     os.execv(protection[0], [*protection, *sys.argv[1:]])
 except (OSError, ValueError) as error:
     sys.exit(f"Editor import protection failed: {error}")
-' "$engine" "${args[@]}"
+' "$engine" "${args[@]}" "$run_log" "${opts[@]}" || result=$?
+  if ! import_log "$folder" "$parent_identity" "$folder_identity" "$target_identity" "$result" && (( ! result )); then
+    result=1
+  fi
+  exit "$result"
 else
-  run_editor "$engine" "${args[@]}"
+  run_editor "$engine" "${args[@]}" "$PWD/$log" "${opts[@]}"
 fi
-./Tools/python.sh -B Tools/unity_log.py "Logs/$1.log"
+./Tools/python.sh -B Tools/unity_log.py "$log"

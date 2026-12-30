@@ -14,7 +14,7 @@ import time
 from xml.etree import ElementTree
 
 from toolchain import CLI_ENV, PROJECT, read, require, resolve, scratch
-from unity_log import check_shutdown
+from unity_log import check_shutdown, verify_editor_log
 import workspace
 
 
@@ -208,17 +208,6 @@ def verify_writers(text, xml, perf):
                         for row in data["Results"]), "Invalid Editor performance result.")
 
 
-def verify_editor_log(text, project, version, revision):
-    lines = text.splitlines()
-    engine = f"Initialize engine version: {version} ({revision})"
-    directory = f"Successfully changed project path to: {project}"
-    require([line for line in lines if line.startswith("Initialize engine version:")] == [engine]
-            and [line for line in lines if line.startswith("Successfully changed project path to:")] == [directory]
-            and [line.split() for line in lines if line.startswith("Batch mode:")] == [["Batch", "mode:", "YES"]],
-            "Wrong engine, project or Editor mode.")
-    return lines
-
-
 class Editor:
     descriptor_name = "Library/Pipeline/.unity-pipeline-port"
     def __init__(self, project):
@@ -354,7 +343,7 @@ class Editor:
             summary = verify_nunit(xml, selection, self.project, child.pid)
             text = "\n".join(path.read_text(errors="replace") for path in (folder / "editor_old.log", self.log)
                              if path.exists())
-            verify_editor_log(text, self.project, self.version, self.revision)
+            verify_editor_log(text, self.project, engine=f"{self.version} ({self.revision})")
             verify_writers(text, xml, perf)
             check_shutdown(text)
         except (OSError, ValueError) as error:
@@ -396,9 +385,7 @@ class Editor:
                 logs.append(path.read_text(errors="replace"))
         require(any(logs), f"Missing fresh Pipeline shutdown log. Inspect {self.log}")
         text = "\n".join(logs)
-        lines = verify_editor_log(text, self.project, self.version, self.revision)
-        require([path for option, path in zip(lines, lines[1:]) if option == "-logFile"] == [str(self.log)],
-                "Editor log belongs to a different invocation.")
+        lines = verify_editor_log(text, self.project, log=self.log, engine=f"{self.version} ({self.revision})")
         # Pipeline can stop for a domain reload. Native cleanup and destruction
         # of the reload manager, plus the child exit, establish real shutdown.
         milestones = (f"Initialize engine version: {self.version} ({self.revision})",
