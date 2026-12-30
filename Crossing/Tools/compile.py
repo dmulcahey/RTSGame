@@ -96,12 +96,18 @@ def include_watch(project, product):
     sources.append(('Client/AtlasEffects.cs', 'effects'))
     for relative, folder in sources:
         assembly, name = relative.split('/')
-        if any(p.name == name for p in product[assembly]):
-            continue
+        # Another partial or a --source in a different directory can have
+        # the same filename. Only this project's staged path replaces the template.
         source = project/'Tools/Atlas'/folder/name
+        staged = project/'Assets'/relative
+        if staged in product[assembly]:
+            if source in product[assembly]:
+                raise ValueError(f'Duplicate Watch source {relative}')
+            continue
         if source.is_symlink() or not source.is_file():
             raise ValueError(f'Missing or linked Watch source {source}')
-        product[assembly].append(source)
+        if source not in product[assembly]:
+            product[assembly].append(source)
 
 
 def plant_commands(assets):

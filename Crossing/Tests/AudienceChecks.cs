@@ -284,7 +284,7 @@ namespace Crossing
                 BitConverter.ToInt32(ready,first+last*sizeof(int))==1 && Duel.RestoreState(ready).AllActiveSeatsReady,
                 "Legal commitment did not survive both formats");
             Require(failures.Count==0,"Invalid readiness accepted by "+string.Join(", ",failures));
-            Console.WriteLine("PASS binary deployment commitments, independent checkpoint and DL43 refusals");
+            Console.WriteLine($"PASS binary deployment commitments, independent checkpoint and {NetworkChecks.WireLabel} refusals");
         }
     }
 }

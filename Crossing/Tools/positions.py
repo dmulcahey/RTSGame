@@ -293,6 +293,7 @@ def issue_flight(note, start=0):
     before = tick = applied = -1
     wall = -1
     samples, peaks = {}, {}
+    last_poll = -1
     observer = None
     hitch = note.get('hitchFrame', -1)
     require(type(hitch) is int and (hitch == -1 or hitch >= 0 and any(
@@ -315,10 +316,17 @@ def issue_flight(note, start=0):
         observer = row['liveWatch']
         if row['pressureSampled']:
             poll = row['pressureFrame']
-            reading = tuple(row[k] for k in ('thermalState','lowPower','memoryWarning','metalAllocated','metalRecommended'))
-            require(0 <= poll <= before and all(type(reading[i]) is bool for i in (1, 2))
-                    and all(type(reading[i]) is int and reading[i] >= 0 for i in (0, 3, 4))
+            # RidgeWorkload.Record emits a complete poll only. NSProcessInfo
+            # states run from nominal to critical. Zero Metal advice is missing.
+            reading = tuple(row.get(k) for k in ('thermalState','lowPower','memoryWarning','metalAllocated','metalRecommended'))
+            heat, power, warning, allocated, recommended = reading
+            require(0 <= poll <= before and poll >= last_poll
+                    and type(heat) is int and 0 <= heat <= 3
+                    and type(power) is bool and type(warning) is bool
+                    and type(allocated) is int and 0 <= allocated < 2**64
+                    and type(recommended) is int and 0 < recommended < 2**64
                     and samples.setdefault(poll, reading) == reading, 'Invalid flight pressure sample')
+            last_poll = poll
         require(all(type(row[k]) is int and row[k] >= 0 for k in ('march','submitted','decided'))
                 and (not note['replay'] or not any((row['march'], row['submitted'], row['decided']))),
                 'Local command on an invalid flight timeline')

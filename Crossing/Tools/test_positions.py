@@ -260,6 +260,17 @@ class PositionTests(unittest.TestCase):
         note = dict(flight=[first, second, last], replay=False, tick=2, viewer=0, applied=5, hitchFrame=9)
         summary = p.issue_flight(note)
         self.assertEqual((summary['frames'], summary['pressurePolls'], summary['longestGapMs']), (3, 2, 130))
+        # Change an independent poll, so duplicate-poll consistency cannot
+        # mask an invalid native reading. MatchIssue.FlightFrame uses uint64.
+        for allocated in (0, 2**64-1):
+            valid = dict(last, thermalState=3, metalAllocated=allocated, metalRecommended=2**64-1)
+            self.assertEqual(p.issue_flight(dict(note, flight=[first, valid]))['pressurePolls'], 2)
+        unavailable = dict(last, pressureSampled=False, metalRecommended=0)
+        self.assertEqual(p.issue_flight(dict(note, flight=[first, unavailable]))['pressurePolls'], 1)
+        for edit in (dict(pressureFrame=6), dict(thermalState=4), dict(thermalState=True),
+                     dict(metalRecommended=0), dict(metalRecommended=2**64), dict(metalAllocated=2**64)):
+            with self.subTest(edit=edit), self.assertRaisesRegex(ValueError, 'Invalid flight pressure sample'):
+                p.issue_flight(dict(note, flight=[first, dict(last, **edit)]))
         self.assertEqual(summary['localMaxima']['previewMs'], dict(ms=13, sequence=3, frame=9))
         self.assertEqual(summary['localMaxima']['pointerQueueMs'], dict(ms=125, sequence=3, frame=9))
         self.assertEqual(summary['localMaxima']['acceptanceMs']['sequence'], 3)

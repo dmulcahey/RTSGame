@@ -754,6 +754,21 @@ class StageSmoke(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "EndTick"):
                     smoke.verify_menu_recording(smoke.ROOT, recording, report)
             shore = root / "shore.png"
+            # A container-only change must neither invalidate a distinct view
+            # nor rescue an exact repeat. Keep the original file proof as well.
+            from PIL.PngImagePlugin import PngInfo
+            tag = PngInfo()
+            tag.add_text("case", "repacked")
+            original = smoke.sha(shore)
+            with Image.open(shore) as image:
+                image.copy().save(shore, pnginfo=tag)
+            self.assertNotEqual(original, smoke.sha(shore))
+            self.assertEqual(smoke.menu_files(root, result)["shore.png"], smoke.sha(shore))
+            with Image.open(root / "woodland.png") as image:
+                image.save(shore, pnginfo=tag)
+            self.assertNotEqual(smoke.sha(root / "woodland.png"), smoke.sha(shore))
+            with self.assertRaisesRegex(ValueError, "Repeated woodland"):
+                smoke.menu_files(root, result)
             shore.write_bytes((root / "woodland.png").read_bytes())
             with self.assertRaisesRegex(ValueError, "Repeated woodland"):
                 smoke.menu_files(root, result)
@@ -952,6 +967,17 @@ class StageSmoke(unittest.TestCase):
                     patch.object(smoke.subprocess, "check_output", return_value=json.dumps(self.recorded_menu(survey))) as verify:
                 receipt = smoke.exercise(project, {}, 0, menu=True)
                 self.assertEqual(receipt["freshSurvey"]["sourceSealSHA256"], smoke.sha(seal))
+                self.assertNotIn("repeatedSurvey", receipt)
+                repeat = self.menu_log(survey).replace("repeated=False", "repeated=True")
+                run.return_value = dict(result=smoke.menu_result(repeat, [-7, 1], project=project),
+                                        evidence={"menu.rcm": smoke.sha(path)})
+                for installed in (False, True):
+                    replayed = smoke.exercise(project, {}, 0, menu=True, draws=[-7, 1], installed=installed)
+                    self.assertNotIn("freshSurvey", replayed)
+                    self.assertEqual(replayed["repeatedSurvey"], receipt["freshSurvey"])
+                with self.assertRaisesRegex(ValueError, "Wrong Stage route"):
+                    smoke.exercise(project, {}, 0, menu=True)
+                run.return_value = report
                 verify.return_value = json.dumps({**self.recorded_menu(survey), "BoardVersion": version-1})
                 with self.assertRaisesRegex(ValueError, f"BoardVersion: expected {version}, saw {version-1}"):
                     smoke.exercise(project, {}, 0, menu=True, project=project, installed=True)

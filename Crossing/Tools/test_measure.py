@@ -1,4 +1,5 @@
 """Offline checks of the trial parser using fabricated evidence, never a measurement."""
+from contextlib import contextmanager
 import csv
 import io
 import json
@@ -43,17 +44,17 @@ class LauncherTests(unittest.TestCase):
               self.assertRaisesRegex(SystemExit, "--diagnostics")):
             runpy.run_path(str(runner), run_name="__main__")
 
-    def test_engine_worker_arguments(self):
+    @contextmanager
+    def launcher_fixture(self):
         # Only copies of the launchers are executable here. Every engine, npm,
         # node and Python entry point in the temporary project is a stand-in.
         with tempfile.TemporaryDirectory(prefix="worker arguments ") as folder:
             root = Path(folder).resolve()
             tools = root / "Crossing/Tools"
             bench = root / "benchmark"
-            for path in ("Crossing/Tools/playtest.sh", "Crossing/Tools/preview.sh", "Crossing/Tools/water.sh",
-                         "Crossing/Tools/bays.sh", "benchmark/run-comparison.sh"):
+            for path in ("Crossing/Tools/playtest.sh", "Crossing/Tools/preview.sh", "benchmark/run-comparison.sh"):
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(measure.ROOT / path, root / path)
+                shutil.copy2(measure.input_path(measure.ROOT, path), root / path)
             for path in (root / "node", root / "npm", tools / "python.sh", bench / "run-unreal.sh"):
                 path.write_text("#!/bin/bash\nexit 0\n")
                 path.chmod(0o700)
@@ -61,7 +62,6 @@ class LauncherTests(unittest.TestCase):
             # game. Make a refused monitor fatal before the stand-in can run.
             (tools / "python.sh").write_text(
                 '#!/bin/bash\n[[ "$1" != -B ]] || shift\n'
-                'if [[ "$1" == Tools/bay_project.py ]]; then echo "$HOME/bay"; exit 0; fi\n'
                 '[[ "${1##*/}" == isolation.py && "$2" == owned-player ]] || exit 0\n'
                 '[[ "$3" == *"The Crossing.app/Contents/MacOS/The Crossing" ]] || exit 69\n'
                 'echo "$PWD" > "$HOME/monitored"\n'
@@ -72,15 +72,7 @@ class LauncherTests(unittest.TestCase):
             (root / "lane/Crossing").mkdir(parents=True)
             (root / "Crossing/Logs").mkdir()
             player = root / "Crossing/Builds/Stage/The Crossing.app/Contents/MacOS/The Crossing"
-            bay = root / "bay"
-            (bay / "Logs").mkdir(parents=True)
-            (bay / "Logs/source.sha256").touch()
-            bay_stage = bay / "Builds/Stage"
-            assembly = bay_stage / "The Crossing.app/Contents/Resources/Data/Managed/Assembly-CSharp.dll"
-            assembly.parent.mkdir(parents=True)
-            assembly.touch()
-            (bay / "Builds/pass.txt").write_text("0\n")
-            for probe in (player, bay_stage / "The Crossing.app/Contents/MacOS/The Crossing",
+            for probe in (player,
                           bench / "build/Meridian.app/Contents/MacOS/Meridian", root / "blender"):
                 probe.parent.mkdir(parents=True, exist_ok=True)
                 probe.write_text('#!/bin/bash\nprintf "%s\\n" "$@" > "$HOME/arguments"\n'
@@ -101,34 +93,138 @@ class LauncherTests(unittest.TestCase):
                     return
                 return (root / "arguments").read_text().splitlines()
 
-            wrapper = bench / "run-comparison.sh"
+            yield root, player, launch
+
+    def check_workers(self, root, launch, players, *, other=()):
+        for command, cwd, status in (*players, *other):
+            with self.subTest(command=command):
+                args = launch(*command, expected=status)
+                if cwd:
+                    self.assertEqual((root / "monitored").read_text().strip(), str(cwd))
+                self.assertEqual(args.count("-job-worker-count"), 1)
+                self.assertEqual(args[args.index("-job-worker-count") + 1], "3")
+        (root / "deny").touch()
+        for command, cwd, _ in players:
+            with self.subTest(denied=command):
+                launch(*command, expected=73)
+                self.assertEqual((root / "monitored").read_text().strip(), str(cwd))
+
+    def test_engine_worker_arguments(self):
+        with self.launcher_fixture() as (root, player, launch):
+            tools = root / "Crossing/Tools"
+            wrapper = root / "benchmark/run-comparison.sh"
             # Sandboxed shells cannot open /dev/fd for tee. Keep the fixture log local.
             wrapper.write_text(wrapper.read_text().replace(">(tee logs/matched-run)", "logs/matched-run"))
-            # The water and bay stand-ins deliberately exit before encoding.
-            # A refusal must propagate through the actual wrapper in every
-            # case, including the bay's change of working directory.
             players = (((tools / "playtest.sh", "stage"), root / "Crossing", 0),
                        ((tools / "preview.sh", "review argument"), root / "Crossing", 0),
-                       ((tools / "water.sh", "fixture"), root / "Crossing", 37),
-                       ((tools / "bays.sh", "original", "command"), bay_stage, 37),
                        ((wrapper, "--mesh", "lane", "run", "--resource", "player", player, "-batchmode"),
                         root / "lane/Crossing", 0))
-            for command, cwd, status in (*players, ((wrapper, "--preview"), None, 0)):
-                with self.subTest(command=command):
-                    args = launch(*command, expected=status)
-                    if cwd:
-                        self.assertEqual((root / "monitored").read_text().strip(), str(cwd))
-                    self.assertEqual(args.count("-job-worker-count"), 1)
-                    self.assertEqual(args[args.index("-job-worker-count") + 1], "3")
-            (root / "deny").touch()
-            for command, cwd, _ in players:
-                with self.subTest(denied=command):
-                    launch(*command, expected=73)
-                    self.assertEqual((root / "monitored").read_text().strip(), str(cwd))
+            self.check_workers(root, launch, players, other=(((wrapper, "--preview"), None, 0),))
             tail = ["--python", "preflight.py", "--", "two words", "-t", "unchanged"]
             for prior in ([], ["-t", "8"]):
                 args = launch(wrapper, "--mesh", "lane", "run", root / "blender", "--background", *prior, *tail)
                 self.assertEqual(args, ["--background", "-t", "3", *tail])
+
+
+    def test_review_uses_data_only_and_matches_copied_stage(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch).resolve()
+            project = root / "BayReview-active.noindex"
+            project.mkdir(mode=0o700)
+            logs = root / "Crossing/Logs"
+            logs.mkdir(parents=True)
+            locator = logs / "bay-project.txt"
+            locator.write_text(str(project))
+            marker = project / "BayReviewOnly.txt"
+            marker.write_text(str(root / "Crossing"))
+            stage = project / "Builds/Stage/The Crossing.app"
+            binary = stage / "Contents/MacOS/The Crossing"
+            envelope = stage / "Contents/_CodeSignature/CodeResources"
+            for item in (binary, envelope):
+                item.parent.mkdir(parents=True)
+                item.write_text("fixture")
+            binary.chmod(0o700)
+            rendering = project / "Builds/pass.txt"
+            rendering.write_text("0\n")
+
+            def stand_in(cmd, **kwargs):
+                if cmd[0] == "ditto":
+                    self.assertEqual(Path(cmd[-2]), stage)
+                    shutil.copytree(stage, cmd[-1])
+                elif cmd[0] == "codesign":
+                    self.assertEqual(cmd[1:4], ["--verify", "--strict", "--deep"])
+                else:
+                    self.fail(cmd)
+
+            with (mock.patch.multiple(measure, ROOT=root, APP=None, SOURCE_APP=None,
+                                      OUTPUT=None, PLAYER=None, RESULTS=None),
+                  mock.patch.object(tempfile, "tempdir", str(root)),
+                  mock.patch.dict(os.environ, MERIDIAN_OWNER="fixture"),
+                  mock.patch.object(measure.isolation, "owned") as owned,
+                  mock.patch.object(measure, "batch_check") as admission,
+                  mock.patch.object(measure.subprocess, "run", side_effect=stand_in) as copy,
+                  mock.patch.object(measure, "run_batch") as batch,
+                  mock.patch.dict(sys.modules, bay_project=None)):
+                def invoke(*choices):
+                    with mock.patch.object(sys, "argv", ["measure", "--river", *choices]):
+                        measure.main()
+
+                def refused(*choices):
+                    admission.reset_mock()
+                    copy.reset_mock()
+                    batch.reset_mock()
+                    with self.assertRaises((ValueError, OSError)):
+                        invoke(*choices)
+                    admission.assert_not_called()
+                    copy.assert_not_called()
+                    batch.assert_not_called()
+
+                for marker_value, choices in (("0\n", ["bay-original", "bay-dry", "bay-wet"]),
+                                               ("1\n", ["bay-decal", "bay-runoff"])):
+                    rendering.write_text(marker_value)
+                    batch.reset_mock()
+                    copy.reset_mock()
+                    invoke(*choices)
+                    owned.assert_called_with("measure")
+                    self.assertEqual(batch.call_args.args[0].river, choices)
+                    self.assertEqual(copy.call_count, 2)
+                    self.assertEqual(measure.SOURCE_APP, stage)
+                refused("bay-original")
+                refused("bay-runoff", "planar")
+                rendering.write_text("x\n")
+                refused("bay-original")
+                rendering.write_text("0\n")
+                binary.chmod(0o600)
+                refused("bay-original")
+                binary.chmod(0o700)
+                marker.write_text(str(root))
+                refused("bay-original")
+                marker.write_text(str(root / "Crossing"))
+                locator.unlink()
+                refused("bay-original")
+                alias = root / "BayReview-alias.noindex"
+                alias.symlink_to(project, target_is_directory=True)
+                locator.write_text(str(alias))
+                refused("bay-original")
+                locator.write_text(str(project))
+                binary.rename(binary.with_suffix(".held"))
+                binary.symlink_to(binary.with_suffix(".held"))
+                refused("bay-original")
+                binary.unlink()
+                binary.with_suffix(".held").rename(binary)
+
+                def changed(cmd, **kwargs):
+                    stand_in(cmd, **kwargs)
+                    if cmd[0] == "ditto":
+                        (Path(cmd[-1]) / envelope.relative_to(stage)).write_text("wrong package")
+
+                copy.side_effect = changed
+                with self.assertRaisesRegex(ValueError, "Changed review inputs"):
+                    invoke("bay-original")
+                batch.assert_not_called()
+                copy.side_effect = stand_in
+                invoke("bay-original")
+                batch.assert_called_once()
 
 
 class ParserTests(unittest.TestCase):
@@ -793,6 +889,22 @@ class TimingChecks(unittest.TestCase):
                     report = self.report()
                     self.assertEqual((report["status"], report["input"]["invalid"]), ("failed", [1]))
                     record[key] = original
+
+    def test_targeted_input_rejects_impossible_actor_ids_even_when_echoed(self):
+        # Match the real roster boundary independently of the timing reader.
+        # A three-seat match uses a single issuer with a signed 32-bit cursor.
+        self.attempts()
+        self.plan["seats"] = self.raw["seats"] = 3
+        attempt = self.raw["attempts"][0]
+        visible = self.raw["presents"][attempt["ackFrame"]]["visible"][0]
+        for actor in (1, 2_147_483_646):
+            with self.subTest(actor=actor):
+                attempt["actor"] = visible["actor"] = actor
+                self.assertEqual(self.report()["status"], "passed")
+        for actor in (0, -1, True, 2_147_483_647, 2**32):
+            with self.subTest(actor=actor), self.assertRaisesRegex(ValueError, "actor lifetime"):
+                attempt["actor"] = visible["actor"] = actor
+                self.report()
 
     def test_repeated_and_progressing_visible_results_count_only_once(self):
         self.attempts()

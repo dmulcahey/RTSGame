@@ -318,7 +318,19 @@ namespace Crossing
                     result.AsSpan().SequenceEqual(SHA256.HashData(bytes.AsSpan(1,page))),"Native bounds or offset");
             }
             finally { MacDigest.CrossingDigestClose(context); }
-            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+            // A public survey does not choose the hidden deposits. Each binding
+            // gets an independent match with the same realized opening.
+            if(args[3]=="create")
+            {
+                var drawn=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore);
+                using var output=new FileStream(args[2],FileMode.CreateNew,FileAccess.Write);
+                output.Write(drawn.SaveState());
+            }
+            var initial=File.ReadAllBytes(args[2]);
+            var origin=Duel.RestoreState(initial);
+            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,survey:origin.CheckpointTerrain);
+            Check(game.CheckpointTerrain.HasPrivateDeposits && game.CheckpointTerrain.SameDeposits(origin.CheckpointTerrain) &&
+                game.Tick==0 && initial.AsSpan().SequenceEqual(game.SaveState()),"Divergent private opening");
             using var journal=game.Record(2,1,watch:true);
             var ready=new Directive(Maneuver.Commit,1);
             Check(game.Apply(0,ready) && game.Apply(1,ready),"Opening refused");
@@ -338,6 +350,7 @@ namespace Crossing
 """)
         import scale
         archives = {}
+        opening = self.project/'opening.raw'
         for target in ('client', 'diagnostic-client'):
             with self.subTest(target=target):
                 flags = '-define:'+','.join(preflight.BASE + preflight.DEFINES[target])
@@ -359,7 +372,8 @@ namespace Crossing
                               self.project, log, env)
                 output = self.project/(target+'.log')
                 preflight.run([paths['dotnet'], 'exec', '--runtimeconfig', paths['csc'].with_suffix('.runtimeconfig.json'),
-                               probe, bundle, target], self.project, output, env)
+                               probe, bundle, target, opening, 'reuse' if archives else 'create'],
+                              self.project, output, env)
                 digest = output.read_text().strip()
                 self.assertRegex(digest, r'^[0-9A-F]{64}$')
                 archives[target] = digest
@@ -562,7 +576,7 @@ class ServerProcess {{
         self.assertEqual(preflight.plant_commands(assets), target)
 
     def test_watch_partial_sources_checked_once_in_their_real_assembly(self):
-        staged = self.project/'Assets/Client/WatchSequence.cs'
+        staged = preflight.PROJECT/'Assets/Client/WatchSequence.cs'
         units = {'Client':[staged], 'Core':[]}
         preflight.include_watch(preflight.PROJECT, units)
         self.assertEqual([p.name for p in units['Core']], ['WatchSequenceCore.cs'])
@@ -574,6 +588,21 @@ class ServerProcess {{
         self.assertEqual(len(units['Client']), len({p.name for p in units['Client']}))
         with self.assertRaisesRegex(ValueError, 'Missing or linked Watch source'):
             preflight.include_watch(self.project, {'Client':[], 'Core':[]})
+
+    def test_watch_namesake_cannot_hide_an_unrelated_partial(self):
+        # Preflight must check each registered template even when an extra
+        # source uses its basename. Revisit if Watch changes assembly ownership.
+        decoy = self.project/'Assets/Client/WatchSequence.cs'
+        decoy.parent.mkdir(parents=True, exist_ok=True)
+        decoy.write_text('namespace Fixture { class Unrelated {} }')
+        units = {'Client':[decoy], 'Core':[]}
+        for _ in range(2):
+            preflight.include_watch(preflight.PROJECT, units)
+        template = preflight.PROJECT/'Tools/Atlas/inspection/WatchSequence.cs'
+        self.assertEqual([p for p in units['Client'] if p.name == template.name], [decoy,template])
+        units['Client'].append(preflight.PROJECT/'Assets/Client/WatchSequence.cs')
+        with self.assertRaisesRegex(ValueError, 'Duplicate Watch source Client/WatchSequence.cs'):
+            preflight.include_watch(preflight.PROJECT, units)
 
     def test_patrol_projection_uses_registered_bores_and_fit(self):
         # The scale owner catches drift before a host or player compile,

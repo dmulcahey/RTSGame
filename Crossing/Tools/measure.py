@@ -3,6 +3,7 @@ import argparse
 import csv
 import hashlib
 import player_native
+from workspace import input_path, require, sha
 import feature_evidence
 import json
 import os
@@ -433,7 +434,10 @@ def _binding(row, plan):
     if untargeted:
         if actor is not None or generation is not None:
             raise ValueError("Unexpected actor for untargeted input")
-    elif type(actor) is not int or actor < 0 or type(generation) is not int or generation <= 0:
+    # RidgeCapacity.LastId leaves room for the next signed Int32 issuer cursor.
+    # This trace has no issuer count. Even a single stream must advance by one.
+    elif (type(actor) is not int or not 0 < actor < 2**31 - 1 or
+          type(generation) is not int or generation <= 0):
         raise ValueError("Missing actor lifetime for targeted input")
     return seat, actor, generation, world
 
@@ -998,6 +1002,52 @@ def launch(folder, args, count, groups, targets, mode):
     return report
 
 
+def bay_project():
+    """Read the study's data locator. Never import code from an optional study."""
+    game = ROOT / "Crossing"
+
+    def read(folder, key):
+        path = input_path(folder, key)
+        info = path.stat()
+        require(info.st_uid == os.getuid() and 0 < info.st_size <= 4096, "Invalid review marker")
+        return path.read_bytes()
+
+    raw = read(game, "Logs/bay-project.txt")
+    project = Path(os.fsdecode(raw))
+    temp = Path(tempfile.gettempdir()).resolve()
+    require(project.parent == temp and project.name.startswith("BayReview-")
+            and project.name.endswith(".noindex") and os.fsencode(project) == raw
+            and project.resolve(strict=True) == project and project.is_dir(),
+            "Invalid temporary review location")
+    owner = project.stat()
+    require(owner.st_uid == os.getuid() and not owner.st_mode & 0o077
+            and read(project, "BayReviewOnly.txt") == os.fsencode(game), "Wrong review owner")
+    return project
+
+
+def bay_stage(treatments):
+    project = bay_project()
+    mode = input_path(project, "Builds/pass.txt")
+    require(mode.stat().st_size == 2 and mode.stat().st_uid == os.getuid(), "Invalid review pass")
+    marker = mode.read_bytes()
+    require(treatments and marker in (b"0\n", b"1\n")
+            and all(name in RIVER_FLAGS and name.startswith("bay-")
+                    and (name in ("bay-decal", "bay-runoff")) == (marker == b"1\n") for name in treatments),
+            "Wrong evaluation renderer configuration")
+    stage = project / "Builds/Stage/The Crossing.app"
+    return stage, signed_inputs(stage)
+
+
+def signed_inputs(app):
+    # Bind the signed executable and its resource envelope across the copy.
+    # codesign --deep and the native backend verifier are still mandatory.
+    binary = input_path(app, "Contents/MacOS/The Crossing")
+    resources = input_path(app, "Contents/_CodeSignature/CodeResources")
+    require(os.access(binary, os.X_OK) and all(f.stat().st_uid == os.getuid() and f.stat().st_size
+                                             for f in (binary, resources)), "Invalid signed review inputs")
+    return sha(binary), sha(resources)
+
+
 def main():
     global APP, PLAYER, OUTPUT, RESULTS, SOURCE_APP
     if not os.environ.get("MERIDIAN_OWNER"):
@@ -1013,16 +1063,10 @@ def main():
     parser.add_argument("--repeats", type=int, default=1)
     parser.add_argument("--load-retries", type=int, choices=range(5), default=0)
     args = parser.parse_args()
+    SOURCE_APP = ROOT / "Crossing/Builds/Stage/The Crossing.app"
+    review = None
     if args.river and any(value.startswith("bay-") for value in args.river):
-        if not all(value.startswith("bay-") for value in args.river):
-            sys.exit("Run the Rib 02 study and regular river comparisons separately")
-        if not Path(__file__).with_name("bay_project.py").is_file():
-            sys.exit("This optional comparison needs the separate bay study assets.")
-        import bay_project
-        configured = (bay_project.project() / "Builds/pass.txt").read_text().strip() == "1"
-        if any((value in ("bay-decal", "bay-runoff")) != configured for value in args.river):
-            sys.exit("Wrong evaluation renderer configuration")
-        SOURCE_APP = bay_project.project() / "Builds/Stage/The Crossing.app"
+        SOURCE_APP, review = bay_stage(args.river)
     if not all(144 <= n <= 300000 for n in args.counts or []) or not 1 <= args.repeats <= 8:
         sys.exit("Invalid count or repeat number")
     batch_check("crossing-preflight")
@@ -1036,6 +1080,9 @@ def main():
         RESULTS = Path(tmp) / "measurements"
         subprocess.run(["ditto", "--noextattr", "--norsrc", str(SOURCE_APP), str(APP)], check=True)
         subprocess.run(["codesign", "--verify", "--strict", "--deep", str(APP)], check=True)
+        if review is not None:
+            require((SOURCE_APP, review) == bay_stage(args.river) and signed_inputs(APP) == review,
+                    "Changed review inputs during copy")
         try:
             run_batch(args)
         finally:

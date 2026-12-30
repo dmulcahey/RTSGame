@@ -21,7 +21,7 @@ import workspace
 from unity_log import check_shutdown
 from watch_defaults import settings_map
 from watch_graphics import MODES
-from watch_stops import survey_code
+from watch_stops import sha as pixel_digest, survey_code
 from workspace import require, sha, unique
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -763,17 +763,21 @@ def menu_files(folder, result):
         menu_poses(poses, result)
         names = [f"menu-{i:03}.png" for i in range(0, len(poses), 2)]
         files = ("frames.csv", "menu.rcm")
-    images = {}
+    images, pixels = {}, {}
     for name in names:
         path = folder / name
         require(path.is_file() and path.resolve() == path, f"Missing or linked frame {name}")
         with Image.open(path) as image:
             require(image.format == "PNG" and image.size == expected_size and image.mode == "RGB" and
                     any(b>a for a, b in image.getextrema()), f"Invalid frame {path.name}")
+            # Retain file identity for custody. A different encoding of the same RGB
+            # frame cannot demonstrate a changing view. Stop once the long pan varies.
+            if "realtime" in result or (not result.get("host") and len(set(pixels.values())) < 2):
+                pixels[name] = pixel_digest(image.tobytes())
         images[path.name] = sha(path)
-    require(result.get("host") or len(set(images.values())) > 1, "Static menu sequence")
+    require(result.get("host") or len(set(pixels.values())) > 1, "Static menu sequence")
     if "realtime" in result and not result.get("solo"):
-        require(len({images[name+".png"] for name in ("woodland", "shore", "zoom")}) == 3,
+        require(len({pixels[name+".png"] for name in ("woodland", "shore", "zoom")}) == 3,
                 "Repeated woodland, shore or zoom capture")
     for name in files:
         path = folder / name
@@ -971,7 +975,8 @@ def exercise(out, expected, wait, *, menu=False, draws=None, project=None, insta
                 (draws is None or report["result"]["draws"] == list(draws)),
                 "Wrong Stage route")
         name = "host" if host else "solo" if solo else "menu"
-        key = "diagnosticSurvey" if diagnostic_repeat else "freshSurvey"
+        # A controlled repeat can prove parity, never a fresh roll.
+        key = "diagnosticSurvey" if diagnostic_repeat else "repeatedSurvey" if draws is not None else "freshSurvey"
         report[key] = verify_menu_recording(project, out/name/(name+".rcm"), report, compact=compact,
                                             diagnostic_repeat=diagnostic_repeat)
         verify_inputs()
@@ -1125,6 +1130,8 @@ def main():
         json.dump(report, out, sort_keys=True, indent=2)
     if args.diagnostic_repeat:
         print("Diagnostic Watch repeat only. beyondDepth =", report["result"]["realtime"]["busy"]["beyondDepth"], evidence)
+    elif args.draws is not None:
+        print("PASS signed Stage controlled repeat", evidence)
     else:
         print("PASS signed Compact companion" if args.compact else "PASS ordinary signed Stage", evidence)
 
