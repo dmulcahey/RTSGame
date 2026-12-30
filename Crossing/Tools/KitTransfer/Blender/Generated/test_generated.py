@@ -18,11 +18,19 @@ def check():
     with tempfile.TemporaryDirectory() as td:
         folder=Path(td)
         need({p.stem for p in HERE.glob('*.blend')}==set(BOOKS),'Unexpected or missing master')
-        changed=[]
+        # Each export opens a fresh scene. Report independent contract failures
+        # together, before claiming any success or exercising the final Verge.
+        failures=[]
         for book in (*[b for b in BOOKS if b!='Verge'],'Verge'):
-            export(HERE,folder,book,changed)
+            changed=[]
+            try:
+                export(HERE,folder,book,changed)
+                need(not changed,'Unexpected changed outputs '+str(changed))
+            except (ValueError, KeyError, IndexError, TypeError) as error:
+                failures.append(f'{book} — {type(error).__name__}: {error}')
+        need(not failures,'Generated master failures: '+' | '.join(failures))
         keys={name+'-'+part for name,parts in KEYS.items() for part in parts}
-        need(not changed and {p.stem for p in folder.glob('*.mesh')}==keys,'Unexpected or missing output')
+        need({p.stem for p in folder.glob('*.mesh')}==keys,'Unexpected or missing output')
         need(sum(len(KEYS[g]) for g in ACTIVE)==65 and len(keys)==119,'Review generated workload')
         print('GENERATED PASS',len(keys),'reopened Unity outputs')
 

@@ -26,25 +26,46 @@ The guarded handoff accepts position and normal edits within the existing envelo
 
 ## Export and reopen
 
-Run from the repository root using the [pinned environment](../../../dependencies/README.md) and normal [scheduler](../../../Scheduling.md). The commands require process inspection. Start with just the affected master. The first example uses `--book Verge` for inspection only. Use a fresh private destination for every attempt.
+Use the [pinned Python environment](../../../dependencies/README.md#python) and [scheduled offscreen tools](../../../Scheduling.md) with process inspection. Carry forward verified rights for unchanged first-party sources. [Review changed inputs and lineage](../../README.md#check-product-inputs) before sealing. Exclude raw private originals and any protected input without a valid grant. This private check grants no promotion, signing, publication or installation.
 
-```sh
-G=Crossing/Tools/KitTransfer/Blender/Generated
-P=Crossing/Tools/python.sh
+In Bash at the original Git root, set `revision` to the authorized commit, `assemblies` to a matching absolute `Crossing/Library/ScriptAssemblies` path and `overlay` to the absolute reviewed [overlay JSON](../../../dependencies/README.md#check-overlays-and-reuse-verified-imports). For a shared grate edit, use the key `Crossing/Tools/KitTransfer/Blender/Generated/Verge.blend` with `before` and `after` SHA-256 digests and a `file` relative to the JSON directory. Keep the edited copy private.
+
+Use the original checkout for workspace management. Run both adapters from the authorized sealed runner. Its sibling input holds all ten selected masters. Apply any approved common overlays in the same order to both before the book edit. Stop on any error.
+
+```bash
+set -euo pipefail
+umask 077
 run=$(mktemp -d /private/tmp/crossing-geometry.XXXXXXXX)
-"$P" -B "$G/blend.py" export "$G" --book Verge --out "$run/inspect"
+runner="$run/runner"
+base="$run/input"
+ws=("$PWD/Crossing/Tools/python.sh" -B "$PWD/Crossing/Tools/workspace.py")
+common=(--rev "${revision:?}")
+"${ws[@]}" create "$runner" "${common[@]}" > "$run/runner.json"
+"${ws[@]}" verify "$runner"
+"${ws[@]}" plan "$runner" --overlay "${overlay:?}" > "$run/plan.json"
+"${ws[@]}" create "$base" "${common[@]}" --overlay "$overlay" > "$run/input.json"
+"${ws[@]}" verify "$base"
+P="$runner/Crossing/Tools/python.sh"
+G=Crossing/Tools/KitTransfer/Blender/Generated
+owner=$("$P" -B -c 'import json,sys
+created, seal = (json.load(open(p)) for p in sys.argv[1:])
+if not created["owner"] or any(created[k] != seal[k] for k in ("path","owner","revision")):
+    raise SystemExit("Wrong input workspace")
+print(created["owner"])' "$run/input.json" "$base/.crossing-source.json")
+readback=("$base" --owner "$owner" --assemblies "${assemblies:?}" --read "$run/export/meshes")
+"$P" -B "$runner/$G/blend.py" export "$base/$G" --edit Verge-00 --edit Verge-03 --out "$run/export"
+"$P" -B "$runner/$G/stage.py" "${readback[@]}" --edit Verge-00 --edit Verge-03 --out "$run/native"
+"$P" -B "$runner/$G/stage.py" "${readback[@]}" --edit Verge-00 --edit Verge-03 --reopen "$run/native" --out "$run/clean"
+"${ws[@]}" verify "$runner"
+"${ws[@]}" verify "$base"
 ```
 
-For a candidate, pass the directory containing all ten masters and one `--edit KEY` per expected changed batch on **each** export, transfer and reopen. For example a shared grate edit requires `--edit Verge-00 --edit Verge-03`. Review the changed outputs. Missing or extra changes fail. A failed attempt must have no success receipt. Every `stage.py --read` and `--reopen` requires a complete export without `--book`, even for a single edit.
+For unchanged masters omit the book overlay, its plan command and all `--edit` flags. To inspect just an unchanged Verge, use `"$P" -B "$runner/$G/blend.py" export "$base/$G" --book Verge --out "$run/inspect"`. Each transfer requires a full export.
 
-```sh
-"$P" -B "$G/blend.py" export "$G" --out "$run/export"
-"$P" -B Crossing/Tools/workspace.py create "$run/base" > "$run/seal.json"
-owner=$("$P" -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["owner"])' "$run/seal.json")
-"$P" -B "$G/stage.py" "$run/base" --owner "$owner" --read "$run/export/meshes" --out "$run/native"
-"$P" -B "$G/stage.py" "$run/base" --owner "$owner" --read "$run/export/meshes" --reopen "$run/native" --out "$run/clean"
-```
+Keep `export/{result.json,receipt.json,meshes}` together with `native/receipt.json` and `native/editor/Crossing/Assets/Editor/GeneratedHandoff` plus its metadata through clean reopen. Check `clean/receipt.json` for the same source seal, Blender receipt digest and native hashes, `reopened: true` and the renderer binding count. Confirm the shoreline check in `clean/editor.log`.
 
-Supply `--assemblies "$import/Crossing/Library/ScriptAssemblies"` to both stage commands when the checkout lacks a current matching import. The [sealed workspace](../../../workspace.py) can include selected authorized inputs. Each stage gets a new offscreen Editor project. The clean pass regenerates the current controls, checks bindings and all native readbacks, assigns imported meshes on the isolated renderers and traces bridge banks. Retain receipts privately, then retire only owned copies. On failure preserve diagnostics and recover the source or missing dependency before retrying.
+Reject forged, stale or mismatched receipts, undeclared edits and changed sealed inputs. Preserve the first failure, correct the source, then recreate both workspaces and re-export in fresh scratch. [Retain only needed evidence](../../../../../AGENTS.md#project-output-retention) after the last consumer.
 
-To recover a lost master, run the first stage without `--read` to collect current source geometry, then `"$P" -B "$G/blend.py" author "$run/native" --book Verge --out "$run/recovery"` in fresh scratch. Compare retained improvements before replacement. Never regenerate over edited work. Run `Tools/check.sh targeted Tools/KitTransfer/Blender/Generated/test_stage.py Tools/KitTransfer/Blender/Generated/test_generated.py --out "$run/checks"` from a prepared Crossing copy with a fresh absolute output path. The [staging check](test_stage.py) verifies instrumentation and compiler inputs. The [Blender check](test_generated.py) reopens every master and tests a shared edit, exact restoration and malformed inputs without a new Unity build.
+For a lost master, use a fresh verified pair and run `"$P" -B "$runner/$G/stage.py" "$base" --owner "$owner" --assemblies "$assemblies" --out "$run/capture"`, then `"$P" -B "$runner/$G/blend.py" author "$run/capture" --book Verge --out "$run/recovery"`. Compare `$run/recovery/books/Verge.blend` with retained improvements. Put the reviewed recovery candidate in the book overlay and repeat the full export, transfer and clean reopen. Keep the reviewed master, overlay and required handoff together. Never regenerate over edited work.
+
+Run `Tools/check.sh targeted Tools/KitTransfer/Blender/Generated/test_stage.py Tools/KitTransfer/Blender/Generated/test_generated.py --out "$run/checks"` from a prepared Crossing copy with a fresh absolute output path. The [staging check](test_stage.py) verifies instrumentation and compiler inputs. The [Blender check](test_generated.py) reopens every master and tests a shared edit, exact restoration and malformed inputs without a new Unity build.
