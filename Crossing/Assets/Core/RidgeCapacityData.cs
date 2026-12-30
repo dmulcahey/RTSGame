@@ -4,6 +4,7 @@ namespace Crossing
 {
     internal static class RidgeCapacityData
     {
+        internal const bool HeadlessTrial = false;
         internal const int Version = 1;
         internal const int InitialMobile = 2000;
         internal const int ObserverFloor = 1024;

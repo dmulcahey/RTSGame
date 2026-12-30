@@ -425,7 +425,9 @@ def projections(doc):
     def constants(prefix, data, names):
         return "".join(f"        internal const int {prefix}{k[0].upper() + k[1:]} = {data[k]};\n"
                        for k in names)
-    storage = code("RidgeCapacityData", constants("", cap, ("version", "initialMobile", "observerFloor", "mobile", "sites")) + "".join(
+    trial = str(cap.get("headlessTrial", False)).lower()
+    storage = code("RidgeCapacityData", f"        internal const bool HeadlessTrial = {trial};\n" +
+        constants("", cap, ("version", "initialMobile", "observerFloor", "mobile", "sites")) + "".join(
         constants(group.capitalize(), cap[group], names) for group, names in CAPACITY_GROUPS.items()))
     if cap.get("headlessTrial"):
         storage += (b"#if UNITY_STANDALONE || UNITY_EDITOR || UNITY_6000_0_OR_NEWER\n"

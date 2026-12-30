@@ -980,6 +980,29 @@ class ScaleEdits(unittest.TestCase):
         weather.write_text(code)
         self.invoke("check")
 
+    def test_admission_ignores_render_storage(self):
+        # Headless and player builds share the same authority. Deliberately
+        # wire a viewer bound back into each decision to check the verifier.
+        path = self.root / "Crossing/Assets/Core/RidgeCapacity.cs"
+        source = path.read_text()
+        cap = self.doc["capacity"]
+        limits.inspect(self.root, cap)
+        for before, after in (
+                ("Save.Contacts,Wire.Contacts", "Save.Contacts,Math.Min(Wire.Contacts,Render.Contacts)"),
+                ("profile.Walkers,Walkers", "profile.Walkers,Math.Min(Walkers,Render.Walkers)"),
+                ("config.Capacity>=OpeningMobiles(config)",
+                 "checked(count*profile.Sites)<=Render.SiteCapacity && config.Capacity>=OpeningMobiles(config)")):
+            with self.subTest(change=after):
+                self.assertEqual(1, source.count(before))
+                path.write_text(source.replace(before, after))
+                with self.assertRaisesRegex(ValueError, "MobilePerSeat|Admits|[Aa]dmission"):
+                    limits.inspect(self.root, cap)
+        path.write_text(source)
+        # A narrower viewer must still prevent a normal player projection.
+        cap["render"]["mobile"] = cap["mobile"] - 1
+        with self.assertRaisesRegex(ValueError, "render storage"):
+            scale.decode(scale.encode(self.doc))
+
     def test_active_scale_overlay(self):
         out = self.root / "profile"
         _, bounds, _ = limits.inspect(self.root, self.doc["capacity"])
@@ -1018,6 +1041,8 @@ class ScaleEdits(unittest.TestCase):
         self.assertEqual((cap["mobile"], cap["command"]["orders"], cap["save"]["orders"],
                           cap["wire"]["orders"]), (mobile, orders, orders, orders + 1))
         self.assertTrue(cap["headlessTrial"])
+        self.assertIn(b"bool HeadlessTrial = true;", (out / scale.STORAGE).read_bytes())
+        self.assertIn(b"bool HeadlessTrial = false;", self.before[self.root / scale.STORAGE])
         self.assertEqual(cap["initialMobile"], self.doc["capacity"]["initialMobile"])
         self.assertEqual(cap["render"], lower["capacity"]["render"])
         self.assertIn(b"#if UNITY_STANDALONE || UNITY_EDITOR || UNITY_6000_0_OR_NEWER\n#error ",

@@ -279,13 +279,14 @@ def check_admission(core, values):
     # Evaluate admission independently of the local names or operand order.
     guard = guard.replace(f'MobilePerSeat({n},{basis},{config}.SiteLimit)', 'MobilePerSeat')
     guard = guard.replace(f'OpeningMobiles({config})', 'OpeningMobiles')
-    total = ('Contacts', 'Save.Contacts', 'Wire.Contacts', 'Render.Contacts', profile + '.Contacts')
-    mobiles = ('Walkers', 'Render.Walkers', profile + '.Walkers')
+    total = ('Contacts', 'Save.Contacts', 'Wire.Contacts', profile + '.Contacts')
+    mobiles = ('Walkers', profile + '.Walkers')
     for count in range(values['PairedSeats'], values['Participants'] + 1):
         sites = values['Sites']
         base = {**values, seats: count, profile + '.Sites': sites, profile + '.Contacts': values['Contacts'],
                 profile + '.Walkers': values['Walkers']}
-        for shorter in (None, *total, *mobiles):
+        # A smaller presentation channel must not shrink a legal simulation.
+        for shorter in (None, *total, *mobiles, 'Render.Contacts', 'Render.Walkers'):
             env = dict(base)
             if shorter:
                 env[shorter] = count * (7 + (sites if shorter in total else 0)) - 1
@@ -305,9 +306,13 @@ def check_admission(core, values):
                    config + '.Capacity': 17 + delta, config + '.SiteLimit': sites}
             demand(all(integer(expr, env, 'Admits') for expr in guard.split('&&')) == (delta == 0),
                    'RidgeCapacity rejects the last seat or admits excess')
-        for dimension in ('Render.SiteCapacity', 'Save.Sites', 'Wire.Sites'):
-            env[config + '.Capacity'] = 17
-            env[dimension] = count * sites - 1 if dimension == 'Render.SiteCapacity' else sites - 1
+        env[config + '.Capacity'] = 17
+        env['Render.SiteCapacity'] = count * sites - 1
+        demand(all(integer(expr, env, 'Admits') for expr in guard.split('&&')),
+               'Presentation storage changes simulation admission')
+        env['Render.SiteCapacity'] = values['Render.SiteCapacity']
+        for dimension in ('Save.Sites', 'Wire.Sites'):
+            env[dimension] = sites - 1
             demand(not all(integer(expr, env, 'Admits') for expr in guard.split('&&')),
                    f'RidgeCapacity admits an undersized {dimension}')
             env[dimension] = values[dimension]

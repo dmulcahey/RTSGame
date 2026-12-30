@@ -541,8 +541,8 @@ namespace Crossing
             Require(Capacity.Command.Orders >= Capacity.Default.PlanBudget &&
                 Capacity.Save.Orders >= Capacity.Command.Orders && Capacity.Save.Orders <= PlanRow.EncodedOrders &&
                 Capacity.Save.Contacts >= Capacity.Contacts && Capacity.Save.Queue >= Capacity.Queue &&
-                Capacity.Save.Sites >= Capacity.Sites && Capacity.Save.SiteRows >= Capacity.Render.SiteCapacity &&
-                Capacity.Save.MarkRows >= Capacity.Render.SiteCapacity,
+                Capacity.Save.Sites >= Capacity.Sites && Capacity.Save.SiteRows >= Capacity.Sites*Capacity.Participants &&
+                Capacity.Save.MarkRows >= Capacity.Sites*Capacity.Participants,
                 "Saved plan or roster storage is too small");
             Require(DirectiveCodec.QueueLimit == byte.MaxValue &&
                 BattleEvent.Backlog == Capacity.Wire.Contacts && BattleEvent.Backlog >= BattleEvent.Limit &&

@@ -55,11 +55,12 @@ namespace Crossing
 
         // Each participant has independent ceilings for crew, sites and the
         // sum of both. Old claims survive a reduction of the match policy.
+        // The player projection independently has to fit these claims.
         public static int CombinedPerSeat(int count,RidgeCapacityProfile profile)
         {
             if(count<PairedSeats || count>Participants) throw new ArgumentOutOfRangeException(nameof(count));
             int total=Math.Min(Math.Min(profile.Contacts,Contacts),
-                Math.Min(Save.Contacts,Math.Min(Wire.Contacts,Render.Contacts)));
+                Math.Min(Save.Contacts,Wire.Contacts));
             return total/count;
         }
 
@@ -69,7 +70,7 @@ namespace Crossing
         {
             if((uint)siteLimit>profile.Sites) throw new ArgumentOutOfRangeException(nameof(siteLimit));
             int combined=CombinedPerSeat(count,profile);
-            int mobile=Math.Min(profile.Walkers,Math.Min(Walkers,Render.Walkers));
+            int mobile=Math.Min(profile.Walkers,Walkers);
             return Math.Min(mobile/count,combined-siteLimit);
         }
 
@@ -79,7 +80,7 @@ namespace Crossing
 
         internal static bool Admits(int count,RidgeConfig config,RidgeCapacityProfile profile) =>
             config.Capacity>=OpeningMobiles(config) && config.SiteLimit<=profile.Sites &&
-            config.Capacity<=MobilePerSeat(count,profile,config.SiteLimit) && checked(count*profile.Sites)<=Render.SiteCapacity &&
+            config.Capacity<=MobilePerSeat(count,profile,config.SiteLimit) &&
             profile.Sites<=Math.Min(Save.Sites,Wire.Sites);
 
         // One short-lived counter per actual seat while decoding a snapshot.
@@ -220,7 +221,7 @@ namespace Crossing
             Identity = FormattableString.Invariant(
                 $"capacity/{Version}/{RidgeCapacity.PairedMobileFloor}/{RidgeCapacity.PairedSiteFloor}/{opening}/{openingSites}");
             if (Mobile >= RidgeCapacity.PairedMobileFloor &&
-                (Mobile < RidgeCapacity.Mobile || Walkers > RidgeCapacity.Render.Walkers))
+                (Mobile < RidgeCapacity.Mobile || RidgeCapacityData.HeadlessTrial))
                 Identity += FormattableString.Invariant($"/limit/{Mobile}");
             if (Sites >= RidgeCapacity.PairedSiteFloor && Sites < RidgeCapacity.Sites)
                 Identity += FormattableString.Invariant($"/sites/{Sites}");
