@@ -43,7 +43,7 @@ namespace Crossing
             CadenceFences(clock);
             RosterCadence(clock);
             RevokedEffects();
-            var game = Match(solo:true);
+            var game = DeployedMatch(solo:true);
             for (int seat = 0; seat < game.SeatCount; seat++) clock.Reported(seat, game.Tick, clock.Next);
             Require(!clock.CanWait(game, 0, clock.Next, false), "Deferred readiness at tick zero");
             int total = 0, peak = 0, aligned = 0, alignedPeak = 0;
@@ -206,6 +206,33 @@ namespace Crossing
             failed.Complete();
         }
 
+        // This close grid puts the first contacts within one flight interval.
+        // Check each viewer against its own launch IDs and witnessed removals.
+        private static void CadenceImpacts(DuelView launch, DuelView after, bool mass)
+        {
+            var guards = launch.Units.Where(c => c.Kind == Hull.Patrol).ToArray();
+            Require(after.Tick == launch.Tick + 1 && launch.Events.Length == guards.Length &&
+                launch.Events.All(e => e.Tick == launch.Tick && e.Phase == RidgeEventPhase.Launch &&
+                    e.Target == -1 && e.Damage == 0 && !e.Lethal) &&
+                launch.Events.Select(e => e.Source).OrderBy(id => id).SequenceEqual(guards.Select(c => c.Id).OrderBy(id => id)) &&
+                guards.Count(c => c.Health == 1) == (mass ? guards.Length : 1),
+                $"Seat {after.Seat} lost the staged volley or settled a shot on launch");
+            var hits = after.Events.Where(e => e.Tick == after.Tick && e.Lethal).ToArray();
+            Require((mass ? hits.Length >= 8 : hits.Length == 1) &&
+                hits.Select(e => e.Target).Distinct().Count() == hits.Length,
+                $"Seat {after.Seat} tick {after.Tick} expected {(mass ? "mass casualties" : "one casualty")}, saw {hits.Length}");
+            foreach (var hit in hits)
+            {
+                var shot = launch.Events.Single(e => e.Serial == hit.LaunchSerial);
+                Require(hit.Phase == RidgeEventPhase.Impact && hit.Damage > 0 &&
+                    launch.ReportedContact(hit.Target) is { Kind: Hull.Patrol, Health: 1 } &&
+                    after.ReportedContact(hit.Target) == null &&
+                    GuardTrace(after, shot.Source, hit.Target, shot.Serial).Serial == hit.Serial,
+                    $"Seat {after.Seat} lost flight or removal for casualty {hit.Target}");
+            }
+            Console.WriteLine($"Cadence seat {after.Seat} tick {launch.Tick} launches={guards.Length} tick {after.Tick} casualties={hits.Length}");
+        }
+
         private static void PressureTrace(string name, int duration, int cost)
         {
             const int budget = 100;
@@ -217,9 +244,16 @@ namespace Crossing
                     CapacityRules(("fog", 0))),
                 _ => ScaleBattle(RidgeConfig.Standard)
             };
+            DuelView[]? launch = null;
             switch (name)
             {
-                case "destruction": game.StageCadenceCasualties(); break;
+                case "destruction":
+                    game.StageCadenceCasualties();
+                    // Fork with rounds in flight. The one pressured poll still
+                    // exercises the casualties, at the first travel cut.
+                    game.Step();
+                    launch = Enumerable.Range(0, game.SeatCount).Select(game.View).ToArray();
+                    break;
                 case "mass-orders":
                     Require(game.StageMarchingLines(64, false) == 64, "Missing mass movement orders");
                     break;
@@ -268,20 +302,25 @@ namespace Crossing
                 {
                     _ = reference.View(seat);
                     long serial = game.WatchSerial(seat);
-                    if (clock.CanWait(game, seat, now, i == 0) && serial == through[seat] && !pending[seat]) continue;
+                    if (clock.CanWait(game, seat, now, i == 0) && serial == through[seat] && !pending[seat])
+                    {
+                        Require(launch == null, "Deferred the first impact report");
+                        continue;
+                    }
                     var report = game.View(seat);
                     Require(report.EventSerial == serial && report.Events.Length >= serial - through[seat],
                         "Missing visible event across deferred views");
+                    if (launch != null) CadenceImpacts(launch[seat], report, name == "destruction");
                     through[seat] = serial;
                     pending[seat] = false;
                     clock.Reported(seat, game.Tick, now);
                     reports++;
                 }
-                if (i == 0 && name == "destruction")
-                    Require(game.View(0).Events.Count(e => e.Lethal) >= 8, "Expected mass casualties");
+                launch = null;
                 if (i == 0 && name == "combat-checkpoint")
                 {
                     Require(game.WatchSerial(0) > 0, "Checkpoint missed combat");
+                    launch = Enumerable.Range(0, seats).Select(game.View).ToArray();
                     capture.Capture().Verify();
                 }
                 Require(game.Tick == start + i + 1 && game.Winner == -1,
