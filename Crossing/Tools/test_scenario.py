@@ -40,59 +40,6 @@ class Batches(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.names, self.index = coverage_registry.selectors([entry("M"), entry("N", True)])
 
-    def test_wall_timeout_reports_only_the_owned_last_known_state(self):
-        fixture = dict(schema=1, Tick=31, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=2,
-                       seats=[dict(seat=0, events=[dict(Serial=5, Tick=30, Phase="Launch", Outcome="Direct",
-                                                        privatePosition=190)])], privateSource="/Users/synthetic/hidden")
-        row = self.plan("M")[0]
-        for mode in ("current", "absent", "malformed", "duplicate-key", "linked", "shared-inode",
-                     "oversize", "nested", "wrong-version"):
-            with self.subTest(mode=mode):
-                folder = self.root / mode
-                folder.mkdir()
-
-                def launch(*args, env, **kwargs):
-                    self.assertEqual(env["CROSSING_TEST_RECENT"], "1")
-                    records = Path(env["CROSSING_RECORD_DIR"])
-                    records.mkdir()
-                    recent = records / "recent.json"
-                    if mode == "current":
-                        recent.write_text(json.dumps(fixture))
-                    elif mode == "malformed":
-                        recent.write_text('{"schema":1,"Tick":')
-                    elif mode == "duplicate-key":
-                        recent.write_text(json.dumps(fixture).replace('"Tick": 31', '"Tick": 9, "Tick": 31'))
-                    elif mode == "linked":
-                        recent.symlink_to(self.root / "current/records/recent.json")
-                    elif mode == "shared-inode":
-                        recent.hardlink_to(self.root / "current/records/recent.json")
-                    elif mode == "oversize":
-                        recent.write_text(json.dumps(fixture) + (" " * 65536))
-                    elif mode == "nested":
-                        old = records / "simulator/failed/recent.json"
-                        old.parent.mkdir(parents=True)
-                        old.write_text(json.dumps(fixture))
-                    elif mode == "wrong-version":
-                        recent.write_text(json.dumps(dict(fixture, schema=2)))
-                    raise subprocess.TimeoutExpired("test", 1)
-
-                with patch.object(scenario, "invoke", launch), patch("builtins.print") as printed:
-                    result = scenario.run_case(None, row, folder, Namespace(purpose="local", timeout=1, wait=0),
-                                               self.names)
-                self.assertEqual(result.status, 124)
-                event, = status_events(printed)
-                self.assertEqual((event["case"], event["owner"], event["state"], event["status"], event["evidence"]),
-                                 ("M", "M", "timed-out", 124, "M/output.log"))
-                self.assertGreaterEqual(event["elapsedSeconds"], 0)
-                known = event["lastKnown"]
-                self.assertEqual(result.row["lastKnown"], known)
-                if mode == "current":
-                    self.assertEqual(known["state"]["Tick"], 31)
-                    self.assertEqual(known["events"], [dict(seat=0, Serial=5, Tick=30, Phase="Launch", Outcome="Direct")])
-                    self.assertNotIn("synthetic", json.dumps(event))
-                else:
-                    self.assertIsNone(known)
-
     def test_fixture_worker_freezes_each_input_and_refuses_links(self):
         names = {**self.names, "SYNTHETIC_INPUT": entry("SYNTHETIC_INPUT")}
         args = ["suite", "SYNTHETIC_INPUT"]
@@ -480,7 +427,7 @@ class Batches(unittest.TestCase):
         # Independent release expectations. Review these when moving any
         # suite into or out of the official run or changing family ownership.
         official = {"SCALE", "SCALE_OPENING", "DUEL_MANAGED", "NETWORK", "STANDARD"}
-        sharded = {"SCALE", "DUEL_MANAGED", "NETWORK"}
+        sharded = {"SCALE", "SCALE_OPENING", "DUEL_MANAGED", "NETWORK"}
         self.assertEqual(scenario.suite_policy("OfficialSuites"), official)
         self.assertEqual(scenario.suite_policy("ShardedSuites"), sharded)
         for key in official:
@@ -596,8 +543,15 @@ class Batches(unittest.TestCase):
             official = Namespace(purpose="official", wait=12, opening_pair=None)
             self.assertEqual(scenario.suite_jobs(rows, "sealed", names, official), {})
             scale = dict(key="SCALE", args=["suite","SCALE"])
-            discover.return_value = [dict(job, suite="SCALE", key="SCALE.OpeningDeliveries",
-                                          resource="managed", openings=True)]
+            opening = dict(job, suite="SCALE", key="SCALE.OpeningDeliveries.delivery.68231W.request-0.slot-1",
+                           resource="managed", openings=True)
+            ordinary = dict(job, suite="SCALE", key="SCALE.ScaleOpenings", ticket="D"*64,
+                            resource="managed", openings=False)
+            for partial in ([opening], [ordinary]):
+                discover.return_value = partial
+                with self.assertRaisesRegex(ValueError, "opening ownership"):
+                    scenario.suite_jobs([*rows, scale], "sealed", dict(names, SCALE=entry("SCALE")), official)
+            discover.return_value = [ordinary, opening]
             scopes = scenario.suite_jobs([*rows, scale], "sealed", dict(names, SCALE=entry("SCALE")), official)
             self.assertEqual(set(scopes), {"SCALE"})
             self.assertEqual(discover.call_args.args, ("sealed", ["--purpose", "official", "--suite-jobs", "SCALE"]))
@@ -729,10 +683,12 @@ class Batches(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "substituted check family assertions"):
                         scenario.verify_settled_case(folder, jobs, dict(result, assertions=altered))
 
-    def test_native_recording_evidence_is_checked_at_worker_acceptance(self):
+    def test_native_recording_evidence_is_checked_at_worker_and_stage_acceptance(self):
         row = dict(key="N.NativeCase", args=["suite", "N"], inputs={})
         opts = Namespace(allow_native=1, purpose="official", timeout=1, wait=0)
         names = {"N": dict(entry("N", True), recording="Host")}
+        job = dict(key=row["key"], suite="N", resource="native", ticket="A"*64,
+                   command=scenario.STAGE_DEFAULTS, openings=False)
         scope = Path("hosts-" + "1"*32)
         complete = scope / ("host-" + "2"*32) / "completed" / ("host-" + "3"*32 + ".rcm")
         failed = scope / ("host-" + "4"*32) / "failed" / ("host-" + "5"*32 + ".rcm")
@@ -761,6 +717,9 @@ class Batches(unittest.TestCase):
                 stdout.write(line)
                 if mode == "duplicate declaration" and name == complete:
                     stdout.write(line)
+            if fragment:
+                stdout.write(f"FAMILY {job['key']} passed elapsed_us=1\n".encode())
+                stdout.write(f"STAGE verified {job['key']} {job['ticket']}\n".encode())
             return 0
 
         def submit(case):
@@ -793,6 +752,20 @@ class Batches(unittest.TestCase):
                     scenario.verify_settled_case(folder, None, result.row)
                 extra.unlink()
                 scenario.verify_settled_case(folder, None, result.row)
+
+        mode = "valid"
+        out = self.root / "stage"
+        out.mkdir()
+        case = (None, row, out, opts, names, {}, row["args"], job)
+        result = submit(case)
+        self.assertEqual(result.status, 0)
+        folder = out / row["key"]
+        with patch.object(scenario, "direct_cases", side_effect=lambda *_args, **_kwargs: iter([(0, result)])), \
+                patch("sys.stdout", io.TextIOWrapper(io.BytesIO())):
+            self.assertIsNone(scenario.run_stage_cases([case], 1, [job]))
+            (folder / "records" / companion).unlink()
+            with self.assertRaisesRegex(ValueError, "Missing native recording evidence"):
+                scenario.run_stage_cases([case], 1, [job])
 
     def test_saved_family_native_recording_cannot_be_reused_after_mutation(self):
         row = dict(key="family", args=["suite", "N"], inputs={})
@@ -965,63 +938,230 @@ class Batches(unittest.TestCase):
                 opts = Namespace(opening_pair=linked, timeout=3, wait=5, purpose="official")
                 item = (dll, dict(key=key, args=args), self.root, opts, names, {}, args)
                 route = ["scenario", *args]
-                if selector == "SCALE":
-                    discovery = [dict(key="SCALE.ScaleOpenings", resource="managed", openings=False, ticket="A"*64)]
-                    if not linked:
-                        discovery.append(dict(key="SCALE.OpeningDeliveries", resource="managed", openings=True, ticket="B"*64))
-                    with patch.object(scenario, "discover_jobs", return_value=discovery):
+                if selector in ("SCALE", "SCALE_OPENING"):
+                    discovery = []
+                    if selector == "SCALE":
+                        discovery.append(dict(key="SCALE.ScaleOpenings", suite=selector, resource="managed",
+                                              openings=False, ticket="A"*64))
+                    if selector == "SCALE_OPENING" or not linked:
+                        for letter in ("B", "C"):
+                            discovery.append(dict(key=f"{selector}.OpeningDeliveries.{letter}", suite=selector,
+                                                  resource="managed", openings=True, ticket=letter*64))
+                    with patch.object(scenario, "discover_jobs", return_value=discovery) as listing:
                         parts = scenario.suite_jobs([item[1]], dll, names, opts)[key]
-                    part = parts[0]
+                    self.assertEqual(len(parts), len(discovery))
+                    purpose = ["--purpose", "official", "--suite-jobs", selector]
+                    if linked and selector == "SCALE":
+                        purpose.append("--paired")
+                    listing.assert_called_once_with(dll, purpose, env=scenario.case_environment())
+                    part = parts[-1]
                     item = (*item, part)
                     (self.root / key / "parts").mkdir(parents=True)
-                    route = ["--suite-jobs", "SCALE", *(["--paired"] if linked else []), part["ticket"]]
+                    route = [*purpose[2:], part["ticket"], part["key"]]
                 self.assertEqual(scenario.submit(item).status, 0)
                 self.assertEqual(run.call_args.args[0], ["dotnet", dll, "--purpose", "official", *route])
 
-    def test_case_evidence_refuses_linked_histories_logs_and_ancestors(self):
-        case = self.root / "case"
-        managed = case / "records/simulator/completed/history.rcm"
-        drill = case / "records/drill/completed/history.drill"
-        log = case / "output.log"
-        for file in (managed, drill):
-            file.parent.mkdir(parents=True)
-            file.write_bytes(b"same valid case bytes")
-        recorded = ["RECORDED mixed case 2 verified, 0 staged"]
-        log.write_text("PASS mixed case\n" + recorded[0] + "\n")
-        evidence, _, _ = scenario.case_log(log)
-        # In a native suite, drill evidence contributes to the retention count
-        # even though it is omitted from the deterministic comparison digest.
-        row = dict(evidence, args=["suite", "N"], status=0, native=True,
-                   simulation=scenario.simulation(case, True, recorded))
-        scenario.verify_case_evidence(case, row)
+    def test_opening_discovery_keeps_stage_owner_and_rejects_foreign_cases(self):
+        dll = self.root / "Checks.dll"
+        owner = dict(key="SCALE_OPENING.OpeningDeliveries.A", suite="SCALE_OPENING", resource="managed",
+                     openings=True, ticket="A" * 64, survey="68231W")
+        alias = dict(owner, key="SCALE.OpeningDeliveries.A", suite="SCALE", ticket="B" * 64)
+        other = dict(owner, key="NETWORK.Unrelated", suite="NETWORK", ticket="C" * 64)
+        stage = dict(alias, survey=None)
+        default = dict(stage, key="SCALE.ScaleOpenings", openings=False, ticket="D" * 64)
 
-        foreign = self.root / "other-case"
-        foreign.mkdir()
-        for original in (case, managed.parent, managed.parent.parent, drill.parent, case / "records",
-                         managed, drill, log):
-            with self.subTest(path=original.relative_to(self.root)):
-                saved = foreign / original.name
-                original.rename(saved)
-                is_directory = saved.is_dir()
-                for hardlink in (False,) if is_directory else (False, True):
-                    if hardlink:
-                        os.link(saved, original)
+        def discover(command, *jobs):
+            output = Namespace(stdout=json.dumps(jobs).encode())
+            with patch.object(scenario.isolation, "command", return_value=output) as launched:
+                result = scenario.discover_jobs(dll, ["--purpose", "official", *command])
+                self.assertEqual(launched.call_args.kwargs["timeout"], 30)
+                return result
+
+        self.assertEqual(discover(["--suite-jobs", "SCALE_OPENING"], owner), [owner])
+        self.assertEqual(discover(["--suite-jobs", "SCALE"], alias), [alias])
+        self.assertEqual(discover(scenario.STAGE_DEFAULTS, default), [default])
+        self.assertEqual(discover(scenario.STAGE_REUSE, default, stage), [default, stage])
+        for command, jobs in ((scenario.STAGE_DEFAULTS, (stage,)),
+                              (scenario.STAGE_DEFAULTS, (owner,)),
+                              (scenario.STAGE_DEFAULTS, (stage, owner)),
+                              (["--suite-jobs", "SCALE_OPENING"], (alias,)),
+                              (["--suite-jobs", "SCALE_OPENING"], (dict(owner, key=alias["key"]),)),
+                              (["--suite-jobs", "SCALE_OPENING"], (dict(owner, survey=None),)),
+                              (["--suite-jobs", "NETWORK"], (other,))):
+            with self.subTest(command=command, jobs=jobs), self.assertRaises(ValueError):
+                discover(command, *jobs)
+
+    def test_opening_packet_preserves_case_evidence_and_exact_unfinished_prefix(self):
+        suite = "SCALE_OPENING"
+        row = dict(key=suite, args=["suite", suite], inputs={})
+        names = {suite: entry(suite)}
+        jobs = [dict(key=f"{suite}.OpeningDeliveries.{i}", suite=suite, resource="managed", openings=True,
+                     ticket=f"{i:064X}", survey="68231W" if i < 11 else "615C", command=["--suite-jobs", suite])
+                for i in range(1, 13)]
+        launches = []
+        mode = ""
+
+        def command(argv, *, env, stdout, timeout, **kwargs):
+            self.assertEqual(argv[2:6], ["--purpose", "official", "--suite-jobs", suite])
+            self.assertEqual(timeout, 17)
+            assigned = list(zip(argv[6::2], argv[7::2], strict=True))
+            launches.append(assigned)
+            root = Path(env["CROSSING_RECORD_DIR"])
+            packet = len(assigned) > 1
+            for i, (ticket, key) in enumerate(assigned):
+                identity = f"{key} {ticket}".encode()
+                if i == 1 and mode == "missing":
+                    return Namespace(returncode=0)
+                if packet:
+                    stdout.write(b"STAGE started " + identity + b"\n")
+                if i == 1 and mode == "duplicate":
+                    stdout.write(b"STAGE started " + identity + b"\n")
+                if i == 1 and mode == "interrupted":
+                    latest = root / str(i) / "recent.json"
+                    latest.parent.mkdir()
+                    latest.write_text(json.dumps(dict(schema=1, Tick=81, Paused=False, Winner=-1, ActiveMask=3,
+                                                       ConfigRevision=1, seats=[])))
+                    stdout.write(b"STAGE verif")
+                    raise subprocess.TimeoutExpired(argv, timeout)
+                assert key.startswith(suite + ".")
+                records = (root / str(i) if packet else root) / "simulator/completed"
+                records.mkdir(parents=True)
+                (records / "actual.rcm").write_bytes(key.encode())
+                stdout.write(f"PASS {key}\nRECORDED {key} 1 verified, 0 staged\n".encode())
+                if i == 1 and mode == "failure":
+                    stdout.write(b"FAILED actual denied control\nSTAGE failed " + identity + b"\n")
+                    return Namespace(returncode=1)
+                stdout.write((f"OPENINGS verified {'A'*64}\nFAMILY {key} passed elapsed_us=12\n").encode())
+                if i == 1 and mode == "substituted":
+                    identity = identity.replace(suite.encode(), b"SCALE", 1)
+                stdout.write(b"STAGE verified " + identity + b"\n")
+            if mode == "extra":
+                stdout.write(b"STAGE started " + identity + b"\n")
+            return Namespace(returncode=0)
+
+        observations = {}
+        with patch.object(scenario.isolation, "slot", side_effect=lambda *a, **k: nullcontext({})), \
+                patch.object(scenario.runner, "command", side_effect=command), patch("builtins.print") as printed:
+            for mode in ("serial", "packet", "failure", "interrupted", "missing", "duplicate", "substituted", "extra"):
+                with self.subTest(mode=mode):
+                    printed.reset_mock()
+                    launches.clear()
+                    out = self.root / mode
+                    out.mkdir()
+                    opts = Namespace(purpose="official", timeout=17, wait=0, jobs=1 if mode == "serial" else 3)
+                    item = (None, row, out, opts, names, {}, row["args"], jobs)
+                    parts = out / suite / "parts"
+                    run = scenario.run_families([(0, item)], lambda cases: scenario.direct_cases(cases, 1, official=True))
+                    if mode in ("serial", "packet"):
+                        (_, outcome), = run
+                        scenario.verify_settled_case(out / suite, jobs, outcome.row)
+                        observations[mode] = (outcome.row["assertions"], outcome.row["simulation"], outcome.row["log"])
+                        self.assertEqual([len(call) for call in launches], [1] * 12 if mode == "serial" else [2, 2, 8])
+                        self.assertEqual(len({key for call in launches for _, key in call}), len(jobs))
+                    elif mode in ("failure", "interrupted"):
+                        with self.assertRaisesRegex(RuntimeError if mode == "interrupted" else ValueError,
+                                                    "stopped with status 124" if mode == "interrupted" else "unfinished"):
+                            list(run)
+                        self.assertEqual(len(launches), 1)
+                        admitted = [key for _, key in launches[0]]
+                        self.assertEqual({path.name for path in parts.iterdir()},
+                                         set(admitted[:1 if mode == "interrupted" else 2]))
+                        self.assertTrue((parts / admitted[0] / "output.log").is_file())
+                        self.assertFalse((out / suite / "output.log").exists())
+                        events = status_events(printed)
+                        returned = [e for e in events if e["state"] == "returned"]
+                        self.assertEqual([e["case"] for e in returned], admitted[:len(returned)])
+                        if mode == "interrupted":
+                            timeout, = [e for e in events if e["state"] == "timed-out"]
+                            self.assertEqual((timeout["case"], timeout["status"], timeout["lastKnown"]["state"]["Tick"]),
+                                             (admitted[1], 124, 81))
+                            self.assertEqual(timeout["coverage"], dict(required=len(jobs), returned=1, reused=0))
+                        else:
+                            self.assertEqual(returned[-1]["firstFailure"], admitted[1])
                     else:
-                        original.symlink_to(saved, target_is_directory=is_directory)
-                    try:
-                        with self.assertRaisesRegex(ValueError, "linked"):
-                            scenario.verify_case_evidence(case, row)
-                    finally:
-                        original.unlink()
-                saved.rename(original)
-                scenario.verify_case_evidence(case, row)
+                        with self.assertRaisesRegex(ValueError, "[Oo]pening packet"):
+                            list(run)
+                        self.assertEqual(list(parts.iterdir()), [])
+        self.assertEqual(observations["serial"], observations["packet"])
 
-        grouped = self.root / "grouped"
-        parts = grouped / "parts"
-        parts.mkdir(parents=True)
-        (parts / "member").symlink_to(case, target_is_directory=True)
-        with self.assertRaisesRegex(ValueError, "linked"):
-            scenario.simulation(grouped, True, recorded)
+    def test_sharded_opening_witness_matches_each_case_and_the_paired_alias(self):
+        names = {key: entry(key) for key in ("SCALE_OPENING", "SCALE")}
+        control = "A" * 64
+        modes = ("standalone", "paired", "paired-reverse", "failed-owner", "changed-control",
+                 "missing-marker", "borrowed-marker", "no-opening-history")
+
+        def run(dll, args, native, *other, env, stdout, fragment, **kwargs):
+            key = fragment["key"]
+            stdout.write(f"PASS {key} fixture\n".encode())
+            if mode == "failed-owner" and key.endswith(".B"):
+                stdout.write(b"FAILED original opening case\n")
+                return 3
+            if key.endswith("ScaleOpenings") or mode != "no-opening-history":
+                path = Path(env["CROSSING_RECORD_DIR"]) / "simulator/completed"
+                path.mkdir(parents=True)
+                (path / "actual.rcm").write_bytes(key.encode())
+                title = "ScaleOpenings" if key.endswith("ScaleOpenings") else key
+                stdout.write(f"RECORDED {title} 1 verified, 0 staged\n".encode())
+            if fragment["openings"]:
+                if mode != "missing-marker" or not key.endswith(".B"):
+                    identity = "B" * 64 if mode == "changed-control" and key.endswith(".B") else control
+                    stdout.write(f"OPENINGS verified {identity}\n".encode())
+            elif mode == "borrowed-marker":
+                stdout.write(f"OPENINGS verified {control}\n".encode())
+            elif mode != "standalone":
+                stdout.write(f"OPENINGS shared {control}\n".encode())
+            stdout.write(f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {fragment['ticket']}\n".encode())
+            return 0
+
+        def schedule(items, width):
+            def workers(queue):
+                for index, case in reversed(queue) if mode == "paired-reverse" else queue:
+                    yield index, scenario.submit(case)
+            return scenario.run_families(list(enumerate(item for _, item in items)), workers)
+
+        with patch.object(scenario, "invoke", run), patch("builtins.print"):
+            for mode in modes:
+                with self.subTest(mode=mode):
+                    out = self.root / mode
+                    out.mkdir()
+                    paired = mode not in ("standalone", "borrowed-marker")
+                    selectors = ("SCALE", "SCALE_OPENING") if paired else ("SCALE",)
+                    opts = Namespace(purpose="official", timeout=1, wait=0, jobs=1)
+                    rows, families, items = [], {}, []
+                    for suite in selectors:
+                        row = dict(key=suite, args=["suite", suite], inputs={})
+                        cases = [("ScaleOpenings", False, "D")] if suite == "SCALE" else []
+                        if suite == "SCALE_OPENING" or not paired:
+                            cases += [(f"OpeningDeliveries.{letter}", True, letter) for letter in "AB"]
+                        jobs = [dict(key=f"{suite}.{key}", suite=suite, openings=opening, resource="managed",
+                                     ticket=letter * 64, command=["--suite-jobs", suite])
+                                for key, opening, letter in cases]
+                        families[suite] = jobs
+                        rows.append(row)
+                        items.append((None, row, out, opts, names, {}, row["args"], jobs))
+                    receipt = out / "receipt.json"
+                    state = dict(jobs=1, purpose="official", complete=False, workload=scenario.workload(rows), families=families)
+                    if paired:
+                        state["openingPair"] = ["SCALE_OPENING", "SCALE"]
+
+                    def execute():
+                        return scenario.execute(items, rows, state, receipt, None, time.monotonic(),
+                                                native_cases=set(), schedule=schedule)
+
+                    if mode in ("changed-control", "missing-marker", "borrowed-marker", "no-opening-history"):
+                        with self.assertRaisesRegex(ValueError, "[Oo]pening"):
+                            execute()
+                        continue
+                    results = execute()
+                    for row in results:
+                        scenario.verify_settled_case(out / row["key"], families[row["key"]], row)
+                    if mode == "failed-owner":
+                        self.assertEqual([row["status"] for row in results], [1, 3])
+                        self.assertNotIn("openings", results[0])
+                    else:
+                        self.assertEqual([row["status"] for row in results], [0] * len(rows))
+                        if paired:
+                            self.assertEqual(results[0]["openings"]["controls"], control)
 
     def test_opening_ownership_and_controls(self):
         # Checks and the batch launcher own this contract. Keep these cheap
@@ -1175,9 +1315,55 @@ class Batches(unittest.TestCase):
         seal(solo, openingPair=list(pair))
         with self.assertRaisesRegex(ValueError, "opening pair"):
             scenario.reference(receipt, target)
+        suite = "SCALE_OPENING"
+        spec = [
+            ("delivery.68231W.request-0.slot-1", "case:r55/delivery/68231W/request-0/slot-1"),
+            ("opportunity.68231W.header", None),
+            ("opportunity.68231W.request-0.walk", "case:r55/opportunity/68231W/request-0/walk"),
+            ("opportunity.68231W.request-0.journey", "case:r55/opportunity/68231W/request-0/journey"),
+        ]
+        due = [dict(key=f"{suite}.OpeningDeliveries.{name}", suite=suite, openings=True,
+                    resource="managed", survey="68231W", ticket=letter*64, command=["--suite-jobs", suite])
+               for (name, _), letter in zip(spec, "ABCD", strict=True)]
+        partition = self.root / "partitioned"
+
+        def assembled(jobs, missing=None):
+            # Reseal internally consistent receipt evidence. Losing a case,
+            # or both its declaration and history, must still refuse reuse.
+            parts = partition / "parts"
+            parts.mkdir(parents=True, exist_ok=True)
+            row = dict(key=partition.name, args=["suite", suite], inputs={})
+            completed = {}
+            for job in jobs:
+                folder = parts / job["key"]
+                log = folder / "output.log"
+                history = folder / "records/simulator/completed/history.rcm"
+                history.parent.mkdir(parents=True, exist_ok=True)
+                history.unlink(missing_ok=True)
+                key, ticket = job["key"], job["ticket"]
+                name = key.removeprefix(suite + ".")
+                identities = dict(spec)
+                identity = identities[name.removeprefix("OpeningDeliveries.")]
+                payload = f"PASS {name}\nOPENINGS verified {control}\n"
+                if identity:
+                    payload += f"OPENING CASE {identity} requested=0 assigned=0\n"
+                    if key != missing:
+                        history.write_bytes(identity.encode())
+                        payload += f"RECORDED {name} 1 verified, 0 staged\n"
+                log.write_text(payload + f"FAMILY {key} passed elapsed_us=12\nSTAGE verified {key} {ticket}\n")
+                evidence, _, _ = scenario.case_log(log)
+                completed[ticket] = dict(row, **evidence, native=False, status=0,
+                                         output=str(log), ticket=ticket, started=0, ended=1, timing={},
+                                         simulation=scenario.simulation(folder, False, evidence["recorded"]))
+            (partition / "output.log").unlink(missing_ok=True)
+            item = (None, row, self.root, None, {suite: entry(suite)}, {}, row["args"])
+            return scenario.joined_family(item, jobs, completed).row
+
         with patch.object(scenario, "harness", return_value="tools"), \
                 patch.object(scenario, "inputs", return_value=current), \
                 patch.object(scenario, "stage_outputs", return_value=outputs) as compiler, \
+                patch.object(scenario, "stage_opening_jobs", return_value=due), \
+                patch.object(scenario, "siblings", return_value=outputs), \
                 patch.object(scenario.projections, "check", return_value=("catalogue", None)), patch("builtins.print"):
             for override in (dict(purpose="local"), dict(releaseSource=None)):
                 seal(owner, **override)
@@ -1185,9 +1371,11 @@ class Batches(unittest.TestCase):
                     scenario.stage_openings(receipt, dll, current)
             compiler.assert_not_called()
             seal(*paired, openingPair=list(pair))
-            self.assertEqual(scenario.stage_openings(receipt, dll, current), control)
-            seal(owner)
-            self.assertEqual(scenario.stage_openings(receipt, dll, current), control)
+            with self.assertRaisesRegex(ValueError, "missing the compiled Stage case partition"):
+                scenario.stage_openings(receipt, dll, current)
+            complete = assembled(due)
+            seal(complete, families={complete["key"]: due})
+            self.assertEqual(scenario.stage_openings(receipt, dll, current), (control, outputs))
             with self.assertRaisesRegex(ValueError, "does not match"):
                 scenario.stage_openings(receipt, dll, dict(current, files={"Tests/a.cs":"edited"}))
             compiler.return_value = {target:"other"}
@@ -1198,10 +1386,96 @@ class Batches(unittest.TestCase):
                 seal(bad)
                 with self.assertRaisesRegex(ValueError, "one successful"):
                     scenario.stage_openings(receipt, dll, current)
-            seal(owner)
-            (self.root / "deliveries/records/simulator/completed/test.rcm").write_text("changed")
+            for changed in (due[1:], [*due, due[-1]], [*due, dict(due[-1], key="foreign")],
+                            [*due[:-1], dict(due[-1], ticket="F"*64)]):
+                seal(complete, families={complete["key"]: changed})
+                with self.assertRaisesRegex(ValueError, "current compiled Stage case partition"):
+                    scenario.stage_openings(receipt, dll, current)
+            incomplete = assembled(due, missing=due[0]["key"])
+            seal(incomplete, families={incomplete["key"]: due})
+            with self.assertRaisesRegex(ValueError, "Missing or changed Stage opening replay"):
+                scenario.stage_openings(receipt, dll, current)
+
+            complete = assembled(due)
+            seal(complete, families={complete["key"]: due})
+            history = partition / "parts" / due[0]["key"] / "records/simulator/completed/history.rcm"
+            history.write_text("changed")
             with self.assertRaisesRegex(ValueError, "Changed simulated"):
                 scenario.stage_openings(receipt, dll, current)
+
+    def test_case_evidence_refuses_linked_histories_logs_and_ancestors(self):
+        case = self.root / "case"
+        managed = case / "records/simulator/completed/history.rcm"
+        drill = case / "records/drill/completed/history.drill"
+        log = case / "output.log"
+        for file in (managed, drill):
+            file.parent.mkdir(parents=True)
+            file.write_bytes(b"same valid case bytes")
+        recorded = ["RECORDED mixed case 2 verified, 0 staged"]
+        log.write_text("PASS mixed case\n" + recorded[0] + "\n")
+        evidence, _, _ = scenario.case_log(log)
+        # In a native suite, drill evidence contributes to the retention count
+        # even though it is omitted from the deterministic comparison digest.
+        row = dict(evidence, args=["suite", "N"], status=0, native=True,
+                   simulation=scenario.simulation(case, True, recorded))
+        scenario.verify_case_evidence(case, row)
+
+        foreign = self.root / "other-case"
+        foreign.mkdir()
+        for original in (case, managed.parent, managed.parent.parent, drill.parent, case / "records",
+                         managed, drill, log):
+            with self.subTest(path=original.relative_to(self.root)):
+                saved = foreign / original.name
+                original.rename(saved)
+                is_directory = saved.is_dir()
+                for hardlink in (False,) if is_directory else (False, True):
+                    if hardlink:
+                        os.link(saved, original)
+                    else:
+                        original.symlink_to(saved, target_is_directory=is_directory)
+                    try:
+                        with self.assertRaisesRegex(ValueError, "linked"):
+                            scenario.verify_case_evidence(case, row)
+                    finally:
+                        original.unlink()
+                saved.rename(original)
+                scenario.verify_case_evidence(case, row)
+
+        grouped = self.root / "grouped"
+        parts = grouped / "parts"
+        parts.mkdir(parents=True)
+        (parts / "member").symlink_to(case, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "linked"):
+            scenario.simulation(grouped, True, recorded)
+
+    def test_stage_proof_requires_its_own_recording_inode(self):
+        case = self.root / "stage"
+        log = case / "output.log"
+        history = case / "records/simulator/completed/history.rcm"
+        history.parent.mkdir(parents=True)
+        history.write_bytes(b"distinct owned history")
+        name = "OpeningDeliveries.opportunity.615C.request-0.walk"
+        job = dict(key="SCALE_OPENING." + name, survey="615C")
+        recorded = [f"RECORDED {name} 1 verified, 0 staged"]
+        control = "A" * 64
+        log.write_text("\n".join(["OPENING CASE case:r55/opportunity/615C/request-0/walk requested=0 assigned=0",
+                                   *recorded, f"PASS {name}", f"OPENINGS verified {control}"]) + "\n")
+        self.assertEqual(scenario.stage_opening_proof(log, job, recorded), control)
+        sibling = self.root / "other-case.rcm"
+        history.rename(sibling)
+        for hardlink in (True, False):
+            with self.subTest(hardlink=hardlink):
+                if hardlink:
+                    os.link(sibling, history)
+                else:
+                    history.symlink_to(sibling)
+                try:
+                    with self.assertRaisesRegex(ValueError, "Missing or changed Stage opening replay"):
+                        scenario.stage_opening_proof(log, job, recorded)
+                finally:
+                    history.unlink()
+        sibling.rename(history)
+        self.assertEqual(scenario.stage_opening_proof(log, job, recorded), control)
 
     def test_rotation_cannot_hide_a_regression(self):
         folder = self.root / "records/simulator/completed"
@@ -1262,6 +1536,86 @@ class Batches(unittest.TestCase):
                                        Namespace(timeout=1, wait=0), self.names)
         self.assertIn("no passing assertions", result.row["error"])
         self.assertNotEqual(result.status, 0)
+
+    def test_wall_timeout_reports_only_the_owned_last_known_state(self):
+        fixture = dict(schema=1, Tick=31, Paused=False, Winner=-1, ActiveMask=3, ConfigRevision=2,
+                       seats=[dict(seat=0, events=[dict(Serial=5, Tick=30, Phase="Launch", Outcome="Direct",
+                                                        privatePosition=190)])], privateSource="/Users/synthetic/hidden")
+        row = self.plan("M")[0]
+        for mode in ("current", "absent", "malformed", "duplicate-key", "linked", "shared-inode",
+                     "oversize", "nested", "wrong-version"):
+            with self.subTest(mode=mode):
+                folder = self.root / mode
+                folder.mkdir()
+
+                def launch(*args, env, **kwargs):
+                    self.assertEqual(env["CROSSING_TEST_RECENT"], "1")
+                    records = Path(env["CROSSING_RECORD_DIR"])
+                    records.mkdir()
+                    recent = records / "recent.json"
+                    if mode == "current":
+                        recent.write_text(json.dumps(fixture))
+                    elif mode == "malformed":
+                        recent.write_text('{"schema":1,"Tick":')
+                    elif mode == "duplicate-key":
+                        recent.write_text(json.dumps(fixture).replace('"Tick": 31', '"Tick": 9, "Tick": 31'))
+                    elif mode == "linked":
+                        recent.symlink_to(self.root / "current/records/recent.json")
+                    elif mode == "shared-inode":
+                        recent.hardlink_to(self.root / "current/records/recent.json")
+                    elif mode == "oversize":
+                        recent.write_text(json.dumps(fixture) + (" " * 65536))
+                    elif mode == "nested":
+                        old = records / "simulator/failed/recent.json"
+                        old.parent.mkdir(parents=True)
+                        old.write_text(json.dumps(fixture))
+                    elif mode == "wrong-version":
+                        recent.write_text(json.dumps(dict(fixture, schema=2)))
+                    raise subprocess.TimeoutExpired("test", 1)
+
+                with patch.object(scenario, "invoke", launch), patch("builtins.print") as printed:
+                    result = scenario.run_case(None, row, folder, Namespace(purpose="local", timeout=1, wait=0),
+                                               self.names)
+                self.assertEqual(result.status, 124)
+                event, = status_events(printed)
+                self.assertEqual((event["case"], event["owner"], event["state"], event["status"], event["evidence"]),
+                                 ("M", "M", "timed-out", 124, "M/output.log"))
+                self.assertGreaterEqual(event["elapsedSeconds"], 0)
+                known = event["lastKnown"]
+                self.assertEqual(result.row["lastKnown"], known)
+                if mode == "current":
+                    self.assertEqual(known["state"]["Tick"], 31)
+                    self.assertEqual(known["events"], [dict(seat=0, Serial=5, Tick=30, Phase="Launch", Outcome="Direct")])
+                    self.assertNotIn("synthetic", json.dumps(event))
+                else:
+                    self.assertIsNone(known)
+
+    def test_status_marks_reuse_and_the_first_real_failure_with_known_input(self):
+        rows = [dict(key=key, args=["suite", key], inputs={"Tests/rules.json": "new"}) for key in ("M", "N")]
+        receipt = self.root / "receipt.json"
+        status = dict(jobs=2, results=[], complete=False, workload=scenario.workload(rows))
+        responses = []
+        for row in rows:
+            folder = self.root / row["key"]
+            folder.mkdir()
+            log = folder / "output.log"
+            log.write_text("PASS control fixture\n")
+            native = row["key"] == "N"
+            responses.append(dict(row, status=0, seconds=1, native=native, output=str(log), pass_lines=1,
+                                  log=scenario.digest(log), recorded=[], simulation=scenario.simulation(folder, native, [])))
+        prior = [dict(responses[0], inputs={"Tests/rules.json": "old"}), responses[1]]
+        with patch.object(scenario.submissions, "completed", return_value=list(enumerate(map(completion, responses)))), \
+                patch("builtins.print") as printed:
+            actual = scenario.execute([], rows, status, receipt, prior, time.monotonic(), native_cases={"N"})
+            scenario.case_update(actual[1], "reused", Path("N/output.log"), coverage=dict(required=1, returned=0, reused=1))
+        changed, unaffected, reused = status_events(printed)
+        self.assertEqual((changed["firstFailure"], changed["case"], changed["status"], changed["evidence"]),
+                         ("M", "M", 1, "M/output.log"))
+        self.assertEqual(changed["changedDependency"], dict(kind="case-input", path="Tests/rules.json"))
+        self.assertEqual(unaffected["coverage"], dict(required=2, settled=2))
+        self.assertNotIn("status", reused)
+        self.assertEqual([row["status"] for row in runner.read(receipt)["results"]], [1, 0])
+        self.assertFalse(runner.read(receipt)["complete"])
 
     def test_feedback_distinguishes_work_without_logging_private_arguments(self):
         def issue(args):

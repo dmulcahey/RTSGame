@@ -1808,7 +1808,7 @@ while not (Path(root) / other).is_file():
                     if fault == "fatal-output":
                         self.assertIn("Failure marker in passing case output for LAYOUT", str(failure.exception))
                     if fault == "changed-history-before-seal":
-                        self.assertIn("remain unsealed", str(failure.exception))
+                        self.assertIn("Changed simulated histories for LAYOUT", str(failure.exception))
                         self.assertFalse(checks.runner.read(folder / "receipt.json")["complete"])
                     if fault in ("changed-log", "changed-history", "changed-history-before-seal"):
                         self.assertIn("Changed suite evidence for LAYOUT", failure.exception.__notes__[0])
@@ -2363,27 +2363,19 @@ class StageDefaults(unittest.TestCase):
                     self.assertEqual(summary["unclassified"], [changed])
 
     def test_default_dispatch(self):
-        import io
         import os
         import signal
         from types import SimpleNamespace
         scenario = checks.scenario
-        old = os.umask(0o077)
-        self.addCleanup(os.umask, old)
-        self.enterContext(patch.object(sys, "path", sys.path.copy()))
-        stage = self.enterContext(tempfile.TemporaryDirectory())
-        project = Path(stage).resolve()
-        # Exercise actual Bash argument expansion. On macOS an inline
-        # command substitution once split a Python comprehension at a comma.
-        tools = project/"Tools"
+        self.addCleanup(os.umask, os.umask(0o077))
+        project = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        tools = project / "Tools"
         tools.mkdir()
-        launcher = tools/"check.sh"
+        launcher = tools / "check.sh"
         launcher.write_bytes(Path(__file__).with_name("check.sh").read_bytes())
-        stub = tools/"python.sh"
-        stub.write_text('#!/bin/bash\nif [[ "$2" == "-c" ]]; then printf "%s" "$3"; fi\n')
+        stub = tools / "python.sh"
+        stub.write_text('#!/bin/bash\nprintf "%s\\0" "$@"\n')
         stub.chmod(0o700)
-        script = subprocess.check_output(["/bin/bash", launcher, "--purpose", "official"], text=True)
-        self.assertTrue(script)
         for args in ([], ["SCALE"], ["--stage-defaults"], ["--stage-openings", "old"],
                      ["--openings", "/absolute"], ["--purpose", "local"], ["--purpose", "typo"],
                      ["--purpose", "official", "--openings", "relative"],
@@ -2391,148 +2383,204 @@ class StageDefaults(unittest.TestCase):
             refused = subprocess.run(["/bin/bash", launcher, *args], capture_output=True)
             self.assertEqual(refused.returncode, 2)
             self.assertFalse(refused.stdout)
-        host = project/"Builds/Host/CrossingServer"
-        rules = project/scenario.FIELD_RULES
-        caption = project/"Assets/StreamingAssets/Film/dialogue.vtt"
-        dll = project/"Tests/bin/Checks.dll"
+        for extra in ([], ["--openings", "/path with space/receipt.json"]):
+            argv = subprocess.check_output(["/bin/bash", launcher, "--purpose", "official", *extra]).decode().split("\0")
+            self.assertEqual(argv[:2], ["-B", "-c"])
+            self.assertIn("scenario.stage(", argv[2])
+            self.assertEqual(argv[3:-1], extra)
+
+        host = project / "Builds/Host/CrossingServer"
+        rules = project / scenario.FIELD_RULES
+        caption = project / "Assets/StreamingAssets/Film/dialogue.vtt"
+        dll = project / "Tests/bin/Checks.dll"
         for path in (host, rules, caption, dll, dll.with_suffix(".deps.json"), dll.with_suffix(".runtimeconfig.json")):
             path.parent.mkdir(exist_ok=True, parents=True)
             path.write_text(path.name)
-        for key, value in (("PROJECT", project), ("TESTS", project/"Tests"), ("HOST", host)):
+        for key, value in (("PROJECT", project), ("TESTS", project / "Tests"), ("HOST", host)):
             self.enterContext(patch.object(scenario, key, value))
-        plan = [dict(key=key, suite=key, openings=key == "SCALE",
-                     resource="native" if key in ("NETWORK", "DRILL") else "managed", ticket=str(i)*64)
-                for i, key in enumerate(("SCALE", "DUEL_MANAGED", "NETWORK", "LAYOUT", "DRILL"))]
+        def job(key, resource, ticket, *, openings=False, survey=None):
+            return dict(key=key, suite=key.split(".")[0], openings=openings, resource=resource,
+                        ticket=str(ticket)*64, survey=survey)
+        defaults = [job("SCALE.ScaleOpenings", "managed", 1), job("NETWORK.Transport", "native", 2),
+                    job("LAYOUT.LayoutChecks", "managed", 3), job("LAYOUT.FilmChecks", "managed", 4),
+                    job("DRILL.Managed", "managed", 5), job("DRILL.Link", "native", 6)]
+        opening_members = [job(f"SCALE_OPENING.OpeningDeliveries.delivery.68231W.request-{i}.slot-1", "managed",
+                               7+i, openings=True, survey="68231W") for i in range(2)]
+        opening_members.append(job("SCALE_OPENING.OpeningDeliveries.opportunity.68231W.header", "managed",
+                                   "A", openings=True, survey="68231W"))
+        reuse = job("SCALE.OpeningDeliveries", "managed", 9, openings=True)
+        by_ticket = {j["ticket"]: j for j in [*defaults, *opening_members, reuse]}
+        names = {key: dict(host=mode in ("NativeDrill", "Host"), recording=mode,
+                           execution="native" if mode in ("NativeDrill", "Host") else "managed")
+                 for key, mode in [("SCALE", "Managed"), ("SCALE_OPENING", "Managed"), ("NETWORK", "Host"),
+                                   ("DRILL", "NativeDrill"), ("LAYOUT", "Managed")]}
         source = dict(profile=dict(TargetPath=str(dll)))
         build = dict(source=source, outputs=scenario.siblings(dll))
-        self.enterContext(patch.dict(os.environ, CROSSING_RECORD_DIR=str(project/"record"), RIDGE_SEEDS="53"))
+        self.enterContext(patch.dict(os.environ, CROSSING_RECORD_DIR=str(project / "records"),
+                                     RIDGE_SEEDS="53", CROSSING_FULL_RIDGE="1", CROSSING_RECORD_KEEP="1"))
         self.enterContext(patch.object(scenario.managed, "require_host"))
         self.enterContext(patch.object(scenario.managed, "sdk"))
         self.enterContext(patch.object(scenario.toolchain, "resolve"))
+        self.enterContext(patch.object(scenario, "suite_policy", return_value={"SCALE_OPENING"}))
         self.enterContext(patch.object(scenario, "release_source", side_effect=lambda purpose: nullcontext()))
         self.enterContext(patch.object(scenario, "inputs", return_value=source))
-        self.enterContext(patch.object(scenario, "stage_openings", return_value="A"*64))
+        self.enterContext(patch.object(scenario, "stage_openings", return_value=("A"*64, build["outputs"])))
         self.enterContext(patch.object(scenario.isolation, "producer", return_value=nullcontext({})))
         self.enterContext(patch.object(scenario.isolation, "_inherited", return_value=False))
         self.enterContext(patch.object(scenario.isolation, "require_counter_access"))
         self.enterContext(patch.object(scenario.isolation, "preflight"))
         self.enterContext(patch.object(scenario.submissions, "width", return_value=3))
 
+        def verify_env(env):
+            self.assertFalse({"RIDGE_SEEDS", "CROSSING_FULL_RIDGE"}.intersection(env))
+            self.assertEqual(env["CROSSING_RECORD_KEEP"], "1000")
+
+        def catalogue(assembly, *, env):
+            verify_env(env)
+            self.assertNotIn("CROSSING_RECORD_DIR", env)
+            return names, {}
+
         def slot(resource, wait, project=None):
             self.assertGreater(wait, scenario.submissions.DEFAULT_WAIT)
             self.assertLessEqual(wait, scenario.submissions.MAX_WAIT)
-            if project:
-                self.assertEqual(resource, next(r["resource"] for r in plan if r["key"] == project.name))
             return nullcontext(dict(pressure={"degraded": bool(project and fault == "sensor")}))
 
-        def command(argv, **opts):
-            if opts.get("stdout") in (None, subprocess.PIPE):
-                if argv[-1] == "--stage-defaults":
-                    self.assertEqual(argv[2:], ["--purpose", "official", "--stage-defaults"])
-                    self.assertIn("Tools/test_scale.py", preflight)
-                    return SimpleNamespace(stdout=json.dumps(plan))
-                preflight.append(argv[-1])
-                if argv[-1] == "Tools/test_scale.py" and fault == "stack":
+        def command(argv, **options):
+            if argv[0] != "dotnet":
+                self.assertTrue(options["check"])
+                if fault == "stack" and argv[-1] == "Tools/test_scale.py":
                     raise subprocess.CalledProcessError(1, argv)
                 return
-            case, env = opts["cwd"], opts["env"]
-            self.assertEqual((case/scenario.FIELD_RULES).read_text(), rules.name)
-            self.assertFalse((case/caption.relative_to(project)).exists())
-            self.assertEqual((case/host.relative_to(project)).exists(), case.name in ("NETWORK", "DRILL"))
-            self.assertEqual(Path(argv[1]).read_text(), dll.name)
-            self.assertEqual(env["RIDGE_SEEDS"], "53")
-            self.assertEqual((env["HOME"], env["TMPDIR"]), (str(case), str(case)))
-            self.assertEqual(Path(env["CROSSING_RECORD_DIR"]).name, case.name)
-            self.assertEqual(argv[2:5], ["--purpose", "official", "--stage-defaults"])
-            self.assertEqual(argv[6:], ["A"*64] if openings and case.name == "SCALE" else [])
-            seen.append(case.name)
-            failure = fault if case.name == "NETWORK" else None
-            if failure == "changed":
-                replace_input(case)
-            if failure != "marker":
-                ticket = argv[5] if failure != "wrong" else plan[0]["ticket"]
-                opts["stdout"].write(f"STAGE verified {case.name} {ticket}\n".encode())
-            return SimpleNamespace(returncode={"exit": 1, "abort": -signal.SIGABRT,
-                                               "killed": -signal.SIGKILL}.get(failure, 0))
+            verify_env(options["env"])
+            self.assertEqual(argv[2:4], ["--purpose", "official"])
+            self.assertEqual(Path(argv[1]).read_bytes(), dll.read_bytes())
+            self.assertNotEqual(Path(argv[1]), dll)
+            mode = argv[4:]
+            if options.get("stdout") == subprocess.PIPE:
+                self.assertNotIn("CROSSING_RECORD_DIR", options["env"])
+                if mode == [*scenario.STAGE_REUSE, reuse["ticket"], "A"*64]:
+                    proof = ("OPENINGS shared " + ("B" if fault == "owner" else "A")*64 +
+                             f"\nSTAGE verified {reuse['key']} {reuse['ticket']}\n")
+                    return SimpleNamespace(stdout=proof.encode())
+                result = (opening_members if mode == ["--suite-jobs", "SCALE_OPENING"] else
+                          [*defaults, reuse] if mode == scenario.STAGE_REUSE else defaults)
+                return SimpleNamespace(stdout=json.dumps(result))
+            log, case, env = options["stdout"], options["cwd"], options["env"]
+            self.assertEqual(env["HOME"], str(case))
+            self.assertEqual(env["TMPDIR"], str(case))
+            self.assertFalse((case / caption.relative_to(project)).exists())
+            packet = mode[:2] == ["--suite-jobs", "SCALE_OPENING"]
+            if packet:
+                pairs = list(zip(mode[2::2], mode[3::2], strict=True))
+                self.assertEqual(len(pairs), 3)
+                packet_count.append(len(pairs))
+            else:
+                prefix = scenario.STAGE_REUSE if reuse_openings else scenario.STAGE_DEFAULTS
+                self.assertEqual(mode[:len(prefix)], prefix)
+                ticket = mode[len(prefix)]
+                pairs = [(ticket, by_ticket[ticket]["key"])]
+                self.assertEqual(mode[len(prefix)+1:], ["A"*64] if ticket == reuse["ticket"] else [])
+            for index, (ticket, key) in enumerate(pairs):
+                member = by_ticket[ticket]
+                self.assertEqual(key, member["key"])
+                self.assertEqual((case / rules.relative_to(project)).exists(), member["suite"] == "DRILL")
+                self.assertEqual((case / host.relative_to(project)).exists(), member["resource"] == "native")
+                seen.append(key)
+                if packet:
+                    records = Path(env["CROSSING_RECORD_DIR"]) / str(index)
+                    records.mkdir(mode=0o700)
+                    if fault == "packet" and index == 2:
+                        continue
+                    log.write(f"STAGE started {key} {ticket}\n".encode())
+                    if index < 2:
+                        log.write((f"OPENING CASE case:r55/delivery/68231W/request-{index}/slot-1 "
+                                   f"requested={index} assigned={index}\n").encode())
+                    if index < 2 and not (fault == "missing-replay" and index == 1):
+                        history = records / "simulator/completed"
+                        history.mkdir(parents=True)
+                        (history / "history.rcm").write_bytes(f"verified history {index}".encode())
+                        log.write(f"RECORDED {key.removeprefix('SCALE_OPENING.')} 1 verified, 0 staged\n".encode())
+                    if not (fault == "missing-marker" and index == 1):
+                        log.write(("OPENINGS verified " + "A"*64 + "\n").encode())
+                if member is reuse:
+                    log.write(("OPENINGS shared " + "A"*64 + "\n").encode())
+                else:
+                    name = key.removeprefix("SCALE_OPENING.") if packet else key
+                    log.write(f"PASS {name}\nFAMILY {key} passed elapsed_us=12\n".encode())
+                if key == "NETWORK.Transport":
+                    if fault == "changed":
+                        changed = case / host.relative_to(project)
+                        changed.unlink()
+                        changed.write_text("changed")
+                    if fault == "killed":
+                        return SimpleNamespace(returncode=-signal.SIGKILL)
+                    if fault == "assertion":
+                        return SimpleNamespace(returncode=1)
+                    if fault == "wrong":
+                        ticket = defaults[0]["ticket"]
+                log.write(f"STAGE verified {key} {ticket}\n".encode())
+            return SimpleNamespace(returncode=0)
 
-        def replace_input(case):
-            changed = case/scenario.FIELD_RULES
-            changed.with_suffix(".other").write_text("changed")
-            changed.with_suffix(".other").replace(changed)
-
-        def submit(function, take, width):
+        def completed(fn, take, width):
+            self.assertIs(fn, scenario.submit)
             self.assertEqual(width, 3)
-            # NETWORK finishes first with two independent suites live.
-            # A failed suite must be reported before either sibling returns.
-            queue = [take() for _ in range(width)]
-            for i in (2, 1, 0, 3, 4):
-                if i == len(queue):
-                    break
-                if fault == "missing" and i == 4:
+            pending = [take() for _ in range(width)]
+            for index in (1, 0, 2, 3, 4, 5, 6):
+                if index >= len(pending):
+                    return
+                if fault == "missing" and index == 6:
                     continue
-                argv = queue[i]
-                case = Path(argv[4])
-                if fault == "bytes":
-                    replace_input(case)
-                with patch.object(sys, "argv", ["-c", *argv[4:]]), self.assertRaises(SystemExit) as raised:
-                    exec(argv[3], {})
-                status = raised.exception.code
-                if fault in ("bytes", "changed", "sensor"):
-                    self.assertIn("full host counters" if fault == "sensor" else "Changed Stage inputs", status)
-                    status = 1  # A worker exiting with a message reports 1.
-                if fault == "receipt":
-                    (case/"worker.result").write_text("wrong")
-                yield i, status
+                item = pending[index]
+                if fault == "bytes" and item[-1]["key"] == "NETWORK.Transport":
+                    changed = item[3].frozen_root / host.relative_to(project)
+                    changed.unlink()
+                    changed.write_text("changed")
+                completion = fn(item)
+                if fault == "corrupt" and isinstance(completion, scenario.OpeningCompletion):
+                    log = Path(completion.cases[0].row["output"])
+                    (log.parent / "records/simulator/completed/history.rcm").write_bytes(b"changed after replay")
+                yield index, completion
                 if fault == "duplicate":
-                    yield i, status
-                if i == 2 and fault in drained:
-                    self.assertIn("Stage check failed or incomplete: NETWORK", errors.getvalue())
-                more = take()
-                if more is not None:
-                    queue.append(more)
+                    yield index, completion
+                if (next_item := take()) is not None:
+                    pending.append(next_item)
 
+        self.enterContext(patch.object(scenario.discovery, "suites", side_effect=catalogue))
         self.enterContext(patch.object(scenario.isolation, "slot", side_effect=slot))
         self.enterContext(patch.object(scenario.isolation, "command", side_effect=command))
-        self.enterContext(patch.object(scenario.submissions, "completed", side_effect=submit))
-        drained = ("exit", "abort", "marker", "wrong")
-        stopped = ("bytes", "sensor", "changed", "killed", "receipt")
-        for openings, fault in [(False, f) for f in (*drained, *stopped, "missing", "duplicate", "stack", None)] + [(True, None)]:
-            seen, preflight = [], []
-            argv = ["-c", "--openings", "/valid"] if openings else ["-c"]
-            with self.subTest(openings=openings, fault=fault), patch.object(sys, "argv", argv), \
+        self.enterContext(patch.object(scenario.submissions, "completed", side_effect=completed))
+        faults = {"missing": "Missing Stage checks", "duplicate": "Invalid Stage completion",
+                  "assertion": "Stage checks failed: NETWORK.Transport", "wrong": "Stage checks failed: NETWORK.Transport",
+                  "changed": "Changed Stage inputs", "bytes": "Runtime changed during preparation",
+                  "killed": "Check worker stopped", "sensor": "full host counters",
+                  "packet": "Incomplete or contradictory opening packet outcome",
+                  "missing-marker": "Missing or invalid Stage opening evidence",
+                  "missing-replay": "Missing or changed Stage opening replay",
+                  "corrupt": "Changed Stage case assertions or histories",
+                  "owner": "differ from the compiled owner"}
+        for reuse_openings, fault in [(False, f) for f in (None, *faults, "stack")] + [(True, None)]:
+            seen, packet_count = [], []
+            with self.subTest(reuse_openings=reuse_openings, fault=fault), \
                     patch.object(scenario, "prepare", return_value=nullcontext((dll, build))) as prepare, \
-                    patch("sys.stdout") as output, patch("sys.stderr", new_callable=io.StringIO) as errors:
+                    patch("sys.stdout") as output:
+                args = ["/valid"] if reuse_openings else []
                 if fault == "stack":
                     with self.assertRaises(subprocess.CalledProcessError):
-                        exec(script, {})
+                        scenario.stage(*args)
                     prepare.assert_not_called()
                     self.assertEqual(seen, [])
                     continue
-                with self.assertRaises(SystemExit) if fault else nullcontext() as raised:
-                    exec(script, {})
-                self.assertEqual(sum(c.args == ("Stage inputs frozen",) for c in output.write.call_args_list), 1)
-                self.assertEqual(prepare.call_count, int(not openings))
-                if not openings:
-                    # Checks preparation shares the same managed queue as
-                    # the long suites. A shorter wait used to lose its place.
-                    queued = prepare.call_args.kwargs["wait"]
-                    self.assertGreater(queued, scenario.submissions.DEFAULT_WAIT)
-                    self.assertLessEqual(queued, scenario.submissions.MAX_WAIT)
-                if fault in drained:
-                    self.assertEqual(raised.exception.code, "Stage checks failed: NETWORK")
-                    self.assertEqual(seen, ["NETWORK", "DUEL_MANAGED", "SCALE"])
-                    for row in plan[:2]:
-                        marker = f"STAGE verified {row['key']} {row['ticket']}\n"
-                        output.buffer.write.assert_any_call(marker.encode())
-                elif fault in stopped or fault == "duplicate":
-                    reason = "Invalid Stage completion" if fault == "duplicate" else "Stage worker stopped or unverified: NETWORK"
-                    self.assertEqual(raised.exception.code, reason)
-                    self.assertEqual(seen, [] if fault in ("bytes", "sensor") else ["NETWORK"])
+                if fault:
+                    with self.assertRaisesRegex((ValueError, RuntimeError), faults[fault]):
+                        scenario.stage(*args)
+                    if fault in ("assertion", "wrong"):
+                        self.assertEqual(seen, ["NETWORK.Transport", "SCALE.ScaleOpenings", "LAYOUT.LayoutChecks"])
                 else:
-                    if fault == "missing":
-                        self.assertEqual(raised.exception.code, "Missing Stage checks")
-                    order = (2, 1, 0, 3) if fault == "missing" else (2, 1, 0, 3, 4)
-                    self.assertEqual(seen, [plan[i]["key"] for i in order])
+                    self.assertEqual(scenario.stage(*args), 0)
+                    self.assertCountEqual(seen, [j["key"] for j in defaults + ([reuse] if reuse_openings else opening_members)])
+                    self.assertEqual(packet_count, [] if reuse_openings else [3])
+                self.assertEqual(sum(c.args == ("Stage inputs frozen",) for c in output.write.call_args_list), 1)
+                self.assertEqual(prepare.call_count, int(not reuse_openings))
 
 
 if __name__ == "__main__":

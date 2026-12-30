@@ -11,12 +11,12 @@ import watch_stops as stops
 from workspace import input_path
 
 
-def suites(assembly):
+def suites(assembly, *, env=None):
     """Read suite keys and recording policies from the checked executable."""
     import json
     import subprocess
     result = runner.command(["dotnet", assembly, "scenario", "list", "--json"],
-                            timeout=30, stdout=subprocess.PIPE)
+                            timeout=30, stdout=subprocess.PIPE, env=env)
     result.check_returncode()
     return coverage_registry.selectors(json.loads(result.stdout))
 

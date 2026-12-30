@@ -449,17 +449,30 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
 
         // Never follow a bundle-supplied filename. Hash related evidence as
         // well as the primary history, including any unverified attempt.
-        private static string Evidence(string folder, int count, byte[] original, bool verify)
+        private static (string Seal,DuelChecks.OpeningDeliveryReplay? Replay) Evidence(
+            string folder, int count, byte[] original, bool verify, string? opening = null, string? origin = null)
         {
             var files = new List<string>();
+            DuelChecks.OpeningDeliveryReplay? replay = null;
             void Check(string directory, string name, bool required)
             {
                 string path = Path.Combine(directory, name);
                 if (!required && !File.Exists(path)) return;
                 Private(path);
                 byte[] data = Read(path, name.EndsWith(".rcm", StringComparison.Ordinal) ? RecordedMatch.FileLimit : Limit);
-                files.Add(name + " " + Hash(data));
-                if (verify && name is "history.rcm" or "checkpoint.rcm") RecordedMatch.Read(data).Verify();
+                string digest = Hash(data);
+                files.Add(name + " " + digest);
+                if (!verify || name is not ("history.rcm" or "checkpoint.rcm")) return;
+                var history = RecordedMatch.Read(data);
+                if (opening != null && name == "history.rcm" && directory == folder)
+                {
+                    // A real verifier advances the entire original stream;
+                    // the branch can reuse the terrain this run verified.
+                    var cursor = new MatchCursor(history);
+                    cursor.Advance(history.EndTick, history.InputCount);
+                    replay = DuelChecks.DeliveryReplay(opening, origin, digest, history, cursor.VerifiedGame.CheckpointTerrain);
+                }
+                else history.Verify();
             }
             files.Add("case.json " + Hash(original));
             if (count == 0) Check(folder, "failure.json", true);
@@ -471,7 +484,7 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                 foreach (string file in new[] { "divergence.json", "attempt.rcm", "history.txt", "recent.json", "observation-error.json" })
                     Check(dir, file, false);
             }
-            return Hash(Encoding.UTF8.GetBytes(string.Join("\n", files)));
+            return (Hash(Encoding.UTF8.GetBytes(string.Join("\n", files))), replay);
         }
 
         private static void Private(string path)
@@ -483,7 +496,8 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
         }
 
         internal static void Pin(string folder, int count) =>
-            Write(folder, PinFile, new { format = 1, evidence = Evidence(folder, count, Read(Path.Combine(folder, "case.json"), Limit), false) });
+            Write(folder, PinFile, new { format = 1, evidence = Evidence(folder, count,
+                Read(Path.Combine(folder, "case.json"), Limit), false).Seal });
 
         // Resolve every existing component, including aliases in ancestors
         // of a not-yet-created output directory.
@@ -526,11 +540,16 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
                 row.GetProperty("reproduce").GetString() != "Tools/scenario.sh suite " + key)
                 throw new InvalidDataException("Unrecognized automatic suite or evidence format.");
             string? family = row.GetProperty("family").GetString();
-            if (family is not null && (!Checks.Resolve(key).LocalFamilies || string.IsNullOrEmpty(family)))
-                throw new InvalidDataException("Unrecognized local scenario case.");
+            if (family is not null && !Checks.CanRecordCase(key, family))
+                throw new InvalidDataException("Unrecognized scenario case or missing authority.");
             if (Native(key) && !native)
                 throw new InvalidDataException($"Suite {key} uses a native helper. Supply --allow-native 1 explicitly to rerun it.");
-            if (manifest.RootElement.GetProperty("evidence").GetString() != Evidence(folder, count, input, true))
+            Guid build = row.GetProperty("build").GetGuid();
+            string? opening = count == 1 && key is ("SCALE" or "SCALE_OPENING") &&
+                build == typeof(Checks).Module.ModuleVersionId ? family : null;
+            string? origin = opening != null ? row.GetProperty("origin").GetString() : null;
+            var (evidence, replay) = Evidence(folder, count, input, true, opening, origin);
+            if (manifest.RootElement.GetProperty("evidence").GetString() != evidence)
                 throw new InvalidDataException("The recorded case or its failure evidence changed.");
             var controls = row.GetProperty("controls");
             var flags = controls.GetProperty("flags").EnumerateArray().Select(f => f.GetString()).ToArray();
@@ -549,15 +568,14 @@ Keep run output private. Check required synthetic test inputs before staging. Ex
             string result = NewFolder("regressions", target);
             settings["CROSSING_RECORD_DIR"] = result;
             var previous = settings.Keys.ToDictionary(k => k, Environment.GetEnvironmentVariable);
-            Guid build = row.GetProperty("build").GetGuid();
             void Report(string status, string? error) => Write(result, "rerun.json",
                 new { suite = key, name, family, histories = count, assertions = status, error, source = Hash(stamp),
-                    originalBuild = build, currentBuild = typeof(Checks).Module.ModuleVersionId });
+                    replayedOpening = replay?.Sha256, originalBuild = build, currentBuild = typeof(Checks).Module.ModuleVersionId });
             try
             {
                 foreach (var pair in settings) Environment.SetEnvironmentVariable(pair.Key, pair.Value);
                 Console.WriteLine($"Verified {count} histories. Rerunning the {key} assertions for {name}.\n{result}");
-                try { Scenario.Rerun(key, name, family); }
+                try { Scenario.Rerun(key, name, family, replay); }
                 catch (Exception error) { Report("failed", error.Message); throw; }
                 if (build != typeof(Checks).Module.ModuleVersionId)
                 {

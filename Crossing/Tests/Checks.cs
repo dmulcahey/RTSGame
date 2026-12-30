@@ -10,7 +10,7 @@ internal static partial class Checks
     // The pre-build gate in Tools/scenario.py reads these first two members.
     // Keep one ordinary literal per policy with unique, space-separated keys.
     internal const string OfficialSuites = "SCALE SCALE_OPENING DUEL_MANAGED NETWORK STANDARD";
-    internal const string ShardedSuites = "SCALE DUEL_MANAGED NETWORK";
+    internal const string ShardedSuites = "SCALE SCALE_OPENING DUEL_MANAGED NETWORK";
 
     // Each fixture owns its duel. Complete independent probes even when
     // another area fails, then return a failing process status to the wrapper.
@@ -200,8 +200,8 @@ internal static partial class Checks
         new("FLIGHT_SWEEP", Policy.Managed, "combat movement", DuelChecks.FlightSweep),
         new("FLIGHT_CONTACTS", Policy.Managed, "combat movement", DuelChecks.FlightContacts),
         new("FLIGHT_PATH", Policy.Managed, "combat movement", DuelChecks.FlightPath),
+        new("CHECK_PARTITION", Policy.Managed, "movement", CheckOpeningPartition),
         new("ENGAGEMENT", Policy.Managed, "combat movement death interface", EngagementChecks.Run),
-        new("CHECK_PARTITION", Policy.Managed, "movement", DuelChecks.CheckOpeningReplay),
         new("PACKET_CHANGES", Policy.Managed, "network", PacketChangeChecks.Run),
         new("ROSTER_AVAILABILITY", Policy.Managed, "movement network interface", DuelChecks.DeploymentAvailability),
         new("ROSTER_SITES", Policy.Managed, "movement network interface", DuelChecks.DeploymentLimits),
@@ -218,7 +218,7 @@ internal static partial class Checks
         new("WATCH_PRESSURE", Policy.Managed, "movement combat", DuelChecks.WatchPressure),
         new("ACTIVE_ROSTER", Policy.ExplicitRecorder, "movement combat network interface", DuelChecks.ActiveRosterChecks),
         new("ACTIVE_SCALE", Policy.Managed, "movement network", DuelChecks.ActiveScaleChecks),
-        new("SCALE_OPENING", Policy.Managed, "movement harvest", DuelChecks.OpeningDeliveries),
+        new("SCALE_OPENING", Policy.Managed, "movement harvest", ScaleOpening, () => DuelChecks.OpeningDeliveryFamilies()),
         new("SCALE_HARVEST", Policy.Managed, "harvest alloy rare", DuelChecks.IndustrialHarvest),
         new("SCALE", Policy.Managed, "movement harvest combat production bridges landing network interface", Scale, ScaleFamilies),
         new("TRACE_REQUIRED", Policy.ExplicitRecorder, "movement", ScenarioHarnessChecks.RequiredControlRetention),
@@ -287,6 +287,12 @@ internal static partial class Checks
             workers = Environment.ProcessorCount,
             rules = RidgeConfig.Standard.Digest, architecture = System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture })));
 
+    private static void ScaleOpening()
+    {
+        if (selected == null) DuelChecks.OpeningDeliveries();
+        else RunFamilies("SCALE_OPENING");
+    }
+
     private static void Scale() => RunFamilies("SCALE");
 
     private static IEnumerable<Family> ScaleFamilies()
@@ -322,7 +328,8 @@ internal static partial class Checks
         {
             if (string.IsNullOrEmpty(previous)) Environment.SetEnvironmentVariable("CROSSING_RECORD_DIR", ScenarioFiles.Home);
             if (!recordedControls) Environment.SetEnvironmentVariable(focus, key == "RIDGE_FOCUS" ? "1" : null);
-            string? openings = key == "SCALE_OPENING" ? OpeningControls() : null;
+            string? openings = key == "SCALE_OPENING" || key == "SCALE" && selected?.IsDelivery == true
+                ? OpeningControls() : null;
             Scenario.Run(key, group.Test, "Tools/scenario.sh suite " + key);
             if (openings != null)
             {

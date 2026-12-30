@@ -24,7 +24,7 @@ internal static partial class Checks
             bool passed = false;
             try
             {
-                if (!Resolve(suite).LocalFamilies || !Scenario.RunCase(suite, Name, Test))
+                if (!CanRecordCase(suite, Name) || !Scenario.RunCase(suite, Name, Test))
                 {
                     if (Nested) Scenario.Probe(Test, Name);
                     else Test();
@@ -38,7 +38,10 @@ internal static partial class Checks
         }
     }
 
-    private static readonly string[] Defaults = (ShardedSuites + " LAYOUT DRILL").Split(' ');
+    // Stage schedules the partitioned opening owner separately. The single
+    // SCALE opening family can stand for matching evidence in reuse mode.
+    private static readonly string[] Defaults = (ShardedSuites + " LAYOUT DRILL").Split(' ')
+        .Where(s => s != "SCALE_OPENING").ToArray();
     private static readonly Action Deliveries = DuelChecks.OpeningDeliveries;
     private sealed record Job(string Suite, Family Case)
     {
@@ -47,8 +50,14 @@ internal static partial class Checks
         // NeedsHost independently says whether the game server must be present.
         internal string Resource => !official && Resolve(Suite).LocalFamilies ? "native"
             : Case.Test == DrillScenarios.Managed ? "managed" : Resolve(Suite).Execution;
-        internal bool Openings => Suite == "SCALE" && Case.Test == Deliveries;
+        internal string? OpeningSurvey => OpeningSuite(Suite) ? DuelChecks.OpeningSurveyLabel(Case.Name) : null;
+        internal bool IsDelivery => OpeningSurvey != null;
+        internal bool Openings => IsDelivery || Suite == "SCALE" && Case.Test == Deliveries;
     }
+
+    private static Job[] StageJobs(bool reuseOpenings) => Defaults
+        .SelectMany(suite => Discover(suite).Select(family => new Job(suite, family)))
+        .Where(job => reuseOpenings || !job.Openings).ToArray();
 
     private static IEnumerable<Family> LayoutFamilies()
     {
@@ -77,9 +86,9 @@ internal static partial class Checks
             throw new InvalidDataException("Both siege outcomes are required exactly once.");
         if (suite == "LAYOUT" && (families.Count(f => f.Test == LayoutChecks.Run) != 1 ||
             families.Count(f => f.Test == FilmChecks.Run) != 1))
-            throw new InvalidDataException("Stage requires layout and its supplemental checks.");
+            throw new InvalidDataException("LAYOUT requires pointer and caption checks.");
         if (suite == "SCALE" && (families.Count(f => f.Test == Deliveries) != 1 ||
-            families.Count(f => f.Test == DuelChecks.ScaleOpenings) != 1 || Resolve("SCALE_OPENING").Test != Deliveries))
+            families.Count(f => f.Test == DuelChecks.ScaleOpenings) != 1 || Resolve("SCALE_OPENING").Test != ScaleOpening))
             throw new InvalidDataException("Expected one shared opening probe.");
         if (suite == "ACTION_QUERY") DuelChecks.ValidateActionQueryCoverage(families);
     }
@@ -94,7 +103,7 @@ internal static partial class Checks
             catch (InvalidDataException) { return; }
             throw new InvalidDataException("Incomplete discovery accepted for " + suite);
         }
-        foreach (string suite in Defaults.Concat(Suites.Where(s => s.LocalFamilies).Select(s => s.Key)))
+        foreach (string suite in Defaults.Concat(Suites.Where(s => s.LocalFamilies).Select(s => s.Key)).Distinct())
         {
             var cases = Discover(suite);
             Reject(suite, cases.Append(cases[0]).ToArray());
@@ -125,15 +134,23 @@ internal static partial class Checks
         }
     }
 
+    private static bool OpeningSuite(string key) => key is "SCALE" or "SCALE_OPENING";
+
+    internal static bool CanRecordCase(string suite, string name) =>
+        !string.IsNullOrEmpty(name) && (Resolve(suite).LocalFamilies ||
+            official && OpeningSuite(suite) && DuelChecks.IsOpeningDeliveryFamily(name));
+
     // A single-use selection is consumed inside the registered suite,
     // preserving Scenario.Run's real delegate, policy and failure bundle.
     private static Job? selected;
-    internal static void RepeatCase(string suite, string name)
+    internal static void RepeatCase(string suite, string name, DuelChecks.OpeningDeliveryReplay? replay = null)
     {
-        if (!Resolve(suite).LocalFamilies)
-            throw new InvalidDataException("No local case owner for " + suite);
-        var item = Discover(suite).SingleOrDefault(f => f.Name == name)
-            ?? throw new InvalidDataException("Unknown case for " + suite);
+        if (!CanRecordCase(suite, name))
+            throw new InvalidDataException("No admitted case owner for " + suite);
+        var item = replay != null && OpeningSuite(suite) ? DuelChecks.ReplayOpeningDelivery(replay, name)
+            : (OpeningSuite(suite) ? DuelChecks.OpeningDeliveryFamilies(name) : Discover(suite))
+                .SingleOrDefault(f => f.Name == name)
+                ?? throw new InvalidDataException("Unknown case for " + suite);
         RunSelected(new Job(suite, item), recordedControls: true);
     }
 
@@ -174,32 +191,225 @@ internal static partial class Checks
         if (failures.Count != 0) throw new AggregateException(failures);
     }
 
+    // The batch freezes membership once. A worker validates one exact
+    // name against the compiled owner before realizing its occupied draw.
+    private static Job[] OpeningJobs(string suite, bool paired, string? key)
+    {
+        if (!OpeningSuite(suite) || paired && suite != "SCALE")
+            throw new InvalidDataException("Invalid opening owner.");
+        string prefix = suite + ".";
+        if (key != null && (!key.StartsWith(prefix, StringComparison.Ordinal) || key.Length <= prefix.Length))
+            throw new InvalidDataException("Wrong opening ticket owner.");
+        var name = key?[prefix.Length..];
+        var jobs = new List<Job>();
+        var regular = suite == "SCALE" ? Discover("SCALE") : new[] { Family.Probe(Deliveries) };
+        foreach (var item in regular)
+        {
+            if (item.Test != Deliveries)
+            {
+                if (name == null || item.Name == name) jobs.Add(new Job(suite, item));
+                continue;
+            }
+            if (paired || name != null && !DuelChecks.IsOpeningDeliveryFamily(name)) continue;
+            foreach (var opening in DuelChecks.OpeningDeliveryFamilies(name))
+            {
+                var job = new Job(suite, opening);
+                if (!job.IsDelivery || key != null && job.Key != key)
+                    throw new InvalidDataException("Wrong generated opening.");
+                jobs.Add(job);
+            }
+        }
+        if (key != null && jobs.Count != 1 || key == null && !paired && !jobs.Any(j => j.IsDelivery))
+            throw new InvalidDataException("Missing or ambiguous opening work.");
+        ValidateFamilies("SCALE_OPENING", jobs.Select(j => j.Case).ToArray());
+        return jobs.ToArray();
+    }
+
+    internal static void CheckOpeningPartition()
+    {
+        static void Must(bool valid, string message)
+        {
+            if (!valid) throw new InvalidDataException(message);
+        }
+        static void Refuses(string suite, bool paired, string key)
+        {
+            try { OpeningJobs(suite, paired, key); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidDataException("Unexpected owner for " + key);
+        }
+        const string alias = "SCALE", owner = "SCALE_OPENING";
+        var paired = OpeningJobs(alias, true, null);
+        Must(paired.Count(j => j.Case.Test == DuelChecks.ScaleOpenings) == 1 &&
+            paired.All(j => !j.Openings), "Paired dispatch included independent deliveries.");
+        var t = Stopwatch.StartNew();
+        var scoped = OpeningJobs(owner, false, null);
+        long elapsed = t.ElapsedMilliseconds;
+        var standalone = OpeningJobs(alias, false, null);
+        var names = scoped.Select(j => j.Case.Name).ToHashSet(StringComparer.Ordinal);
+        Must(scoped.All(j => j.Openings) && names.Count == scoped.Length &&
+            names.SetEquals(standalone.Where(j => j.IsDelivery).Select(j => j.Case.Name)) &&
+            standalone.Length == paired.Length + scoped.Length &&
+            paired.Select(j => j.Key).SequenceEqual(standalone.Where(j => !j.Openings).Select(j => j.Key)),
+            "Alias lost, duplicated or substituted original work.");
+        foreach (var j in scoped.Concat(standalone))
+        {
+            var one = OpeningJobs(j.Suite, false, j.Key).Single();
+            Must(j.Openings == one.Openings && j.Resource == one.Resource && j.Key == one.Key,
+                "A listed case has no exact owner.");
+        }
+        Refuses(owner, true, scoped[0].Key);
+        Refuses(owner, false, paired[0].Key);
+        Refuses(alias, true, alias + "." + scoped[0].Case.Name);
+        Refuses(alias, false, alias + ".OpeningDeliveries");
+        Refuses(owner, false, owner + ".OpeningDeliveries.delivery.68231W.request-00.slot-1");
+        Must(!CanRecordCase(owner, scoped[0].Case.Name), "Unauthorised local playback could claim an official case.");
+        var freshStage = StageJobs(false);
+        var suppliedStage = StageJobs(true);
+        Must(freshStage.All(j => !j.Openings) &&
+            suppliedStage.Count(j => j.Openings && j.Suite == alias) == 1 &&
+            freshStage.Select(j => j.Key).SequenceEqual(suppliedStage.Where(j => !j.Openings).Select(j => j.Key)),
+            "Stage must choose fresh opening cases or one matching receipt without changing other obligations.");
+
+        string Ticket(Job j) => ScenarioFiles.Hash(Encoding.UTF8.GetBytes(j.Key));
+        var first = scoped[0];
+        var sibling = scoped.First(j => j.Key != first.Key && j.OpeningSurvey == first.OpeningSurvey);
+        var other = scoped.First(j => j.OpeningSurvey != first.OpeningSurvey);
+        string[] Pairs(params Job[] packet) => packet.SelectMany(j => new[] { Ticket(j), j.Key }).ToArray();
+        var exact = OpeningBatch(owner, false, Pairs(first, sibling), Ticket);
+        Must(exact.Select(j => j.Key).SequenceEqual(new[] { first.Key, sibling.Key }) &&
+            exact.All(j => j.OpeningSurvey != null), "Same-survey packet changed its case identities.");
+        void RefusesBatch(bool pairedRun, string[] pairs)
+        {
+            try { OpeningBatch(owner, pairedRun, pairs, Ticket); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidDataException("Invalid opening packet was admitted.");
+        }
+        RefusesBatch(false, Pairs(first, other));
+        RefusesBatch(false, Pairs(first, first));
+        RefusesBatch(false, Pairs(first, paired[0]));
+        RefusesBatch(true, Pairs(first, sibling));
+        RefusesBatch(false, Pairs(first, sibling)[..^1]);
+        RefusesBatch(false, Pairs(scoped.Where(j => j.OpeningSurvey == first.OpeningSurvey)
+            .Take(OpeningBatchLimit+1).ToArray()));
+        var swapped = Pairs(first, sibling);
+        (swapped[0], swapped[2]) = (swapped[2], swapped[0]);
+        RefusesBatch(false, swapped);
+        Console.WriteLine($"PASS discovery and packet refusal. Witnesses {names.Count}, pairs {paired.Length}, catalogue {elapsed} ms");
+        DuelChecks.CheckOpeningReplay();
+    }
+    private const int OpeningBatchLimit = 8;
+
+    // Openings in one small packet amortize only the immutable public
+    // survey. Verify all exact tickets before running the first case.
+    private static Job[] OpeningBatch(string suite, bool paired, string[] pairs, Func<Job,string> ticket)
+    {
+        if (paired || pairs.Length % 2 != 0 || pairs.Length < 4 || pairs.Length > 2 * OpeningBatchLimit)
+            throw new InvalidDataException("Expected two to eight independent unpaired opening tickets.");
+
+        var jobs = new Job[pairs.Length / 2];
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        string? survey = null;
+        for (int i = 0; i < jobs.Length; i++)
+        {
+            var job = OpeningJobs(suite, false, pairs[2*i+1]).Single();
+            if (job.OpeningSurvey == null || survey != null && job.OpeningSurvey != survey ||
+                !names.Add(job.Key) || pairs[2*i] != ticket(job))
+                throw new InvalidDataException("Changed, mixed or duplicate opening work.");
+            survey = job.OpeningSurvey;
+            jobs[i] = job;
+        }
+        if (jobs.Any(job => !DuelChecks.OpeningCaseExists(job.Case.Name)))
+            throw new InvalidDataException("Opening packet contains an absent production draw.");
+        return jobs;
+    }
+
+    private static void RunOpeningBatch(Job[] jobs, Func<Job,string> ticket, Action verifyControls)
+    {
+        const string variable = "CROSSING_RECORD_DIR";
+        string? caseRoot = Environment.GetEnvironmentVariable(Scenario.CaseRecordingDirectory);
+        string? root = Environment.GetEnvironmentVariable(variable);
+        if (string.IsNullOrEmpty(root) || !Path.IsPathFullyQualified(root) || !Directory.Exists(root))
+            throw new InvalidDataException("Expected an empty private opening recording directory.");
+        ScenarioFiles.DirectoryFor(root);
+        if (Directory.EnumerateFileSystemEntries(root).Any())
+            throw new InvalidDataException("Opening recording directory is already in use.");
+
+        for (int i = 0; i < jobs.Length; i++)
+        {
+            var job = jobs[i];
+            string line = job.Key + " " + ticket(job);
+            string folder = ScenarioFiles.DirectoryFor(Path.Combine(root,
+                i.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+            Environment.SetEnvironmentVariable(variable, folder);
+            if (caseRoot == root)
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory, folder);
+            try
+            {
+                Console.WriteLine("STAGE started " + line);
+                RunSelected(job);
+                verifyControls();
+                Console.WriteLine("STAGE verified " + line);
+            }
+            catch (Exception error)
+            {
+                Console.Error.WriteLine(error);
+                Console.WriteLine("STAGE failed " + line);
+                Environment.ExitCode = 1;
+                return;
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(variable, root);
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory, caseRoot);
+            }
+        }
+    }
+
     private static void Dispatch(string[] args)
     {
         bool stage = args[0] == "--stage-defaults";
+        bool stageReuse = stage && args.Length >= 2 && args[1] == "--reuse-openings";
         if (!stage && (args.Length < 2 || !(official
             ? ShardedSuites.Split(' ').Contains(args[1]) : Resolve(args[1]).LocalFamilies)))
             throw new ArgumentException("Select a supported suite.");
-        string[] suites = stage ? Defaults : new[] { args[1] };
         pairedScale = !stage && args.Length >= 3 && args[1] == "SCALE" && args[2] == "--paired";
-        int index = stage ? 1 : pairedScale ? 3 : 2;
-        if (args.Length == index) CheckFamilyDiscovery();
-        var jobs = suites.SelectMany(s => Discover(s).Select(f => new Job(s, f)))
-            .Where(j => !pairedScale || !j.Openings).ToArray();
+        int index = stage ? (stageReuse ? 2 : 1) : pairedScale ? 3 : 2;
+        bool listing = args.Length == index;
+        if (listing) CheckFamilyDiscovery();
+        bool named = !stage && official && OpeningSuite(args[1]);
+        int supplied = args.Length - index;
+        bool batch = named && supplied > 2;
+        if (named && !listing && !batch && supplied != 2)
+            throw new InvalidDataException("Missing opening case or ticket.");
+        var jobs = batch ? Array.Empty<Job>()
+            : named ? OpeningJobs(args[1], pairedScale, listing ? null : args[index + 1])
+            : stage ? StageJobs(stageReuse)
+            : Discover(args[1]).Select(family => new Job(args[1], family)).ToArray();
         static string Hash(object data) => ScenarioFiles.Hash(Encoding.UTF8.GetBytes(ScenarioFiles.Json(data)));
-        string Seal() => Hash(new { stage, official, pairedScale, build = typeof(Checks).Module.ModuleVersionId,
-            controls = OpeningControls(), keep = HostRecordings.Keep, due = jobs.Select(j => new { j.Key, j.Resource, j.Openings }) });
+        string Seal() => Hash(new { stage, stageReuse, official, pairedScale, build = typeof(Checks).Module.ModuleVersionId,
+            controls = OpeningControls(), keep = HostRecordings.Keep,
+            due = named ? null : jobs.Select(j => new { j.Key, j.Resource, j.Openings }) });
         string seal = Seal();
-        string Ticket(Job item) => Hash(new { seal, item.Key });
+        string Ticket(Job item) => Hash(new { seal, item.Key, item.Resource, item.Openings });
+        void VerifyControls()
+        {
+            if (Seal() != seal) throw new InvalidDataException("Controls changed during checks.");
+        }
+        if (batch)
+        {
+            var packet = OpeningBatch(args[1], pairedScale, args[index..], Ticket);
+            RunOpeningBatch(packet, Ticket, VerifyControls);
+            return;
+        }
         if (args.Length == index)
         {
             Console.Write(ScenarioFiles.Json(jobs.Select(j => new { key = j.Key, suite = j.Suite,
-                resource = j.Resource, openings = j.Openings, ticket = Ticket(j) })));
+                resource = j.Resource, openings = j.Openings, survey = j.OpeningSurvey, ticket = Ticket(j) })));
             return;
         }
         var job = jobs.SingleOrDefault(j => Ticket(j) == args[index]);
-        bool reuse = args.Length == index + 2;
-        if (job == null || !(args.Length == index + 1 || reuse && stage && job.Openings))
+        bool reuse = stageReuse && job?.Openings == true;
+        if (job == null || !(named || args.Length == index + (reuse ? 2 : 1)))
             throw new InvalidDataException("Unknown check or changed controls.");
         if (reuse)
         {
@@ -207,7 +417,7 @@ internal static partial class Checks
             Console.WriteLine("OPENINGS shared " + args[index + 1]);
         }
         else RunSelected(job);
-        if (Seal() != seal) throw new InvalidDataException("Controls changed during checks.");
+        VerifyControls();
         Console.WriteLine("STAGE verified " + job.Key + " " + Ticket(job));
     }
 }

@@ -4,6 +4,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 import fcntl
 import hashlib
+from itertools import groupby
 import json
 import math
 import os
@@ -24,8 +25,12 @@ TESTS = PROJECT / "Tests"
 CHECKS = TESTS / "Checks.csproj"
 SUITE_PROGRAM = TESTS / "Checks.cs"
 BATCH_SCHEMA = 2
+OPENING_SUITES = frozenset(("SCALE", "SCALE_OPENING"))
+OPENING_PACKET_LIMIT = 8
 HOST = PROJECT / "Builds/Host/CrossingServer"
 FIELD_RULES = Path("Assets/StreamingAssets/field-rules.json")
+STAGE_DEFAULTS = ["--stage-defaults"]
+STAGE_REUSE = [*STAGE_DEFAULTS, "--reuse-openings"]
 sys.path.insert(0, str(PROJECT / "Diagnostics"))
 sys.path.insert(0, str(PROJECT.parent / "benchmark"))
 import discovery
@@ -146,23 +151,53 @@ def discover_jobs(dll, command, *, env=None):
                        stdout=subprocess.PIPE, check=True, timeout=30).stdout)
     if not isinstance(jobs, list) or not jobs:
         raise ValueError("Missing compiled checks")
+    stage = "--stage-defaults" in command
     keys, tickets = set(), set()
     for row in jobs:
         key, ticket = row["key"], row["ticket"]
         if (not re.fullmatch("[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", key) or key.casefold() in keys
+                or not stage and row["suite"] in OPENING_SUITES
+                and (not key.startswith(row["suite"] + ".") or key == row["suite"] + ".")
+                or "members" in row
                 or not re.fullmatch("[A-F0-9]{64}", ticket) or ticket in tickets
                 or row["resource"] not in ("managed", "native")
                 or type(row["openings"]) is not bool
-                or row["openings"] and row["suite"] != "SCALE"):
+                or row["openings"] and row["suite"] not in OPENING_SUITES
+                or stage and row["suite"] == "SCALE_OPENING"
+                or (not stage and row["openings"] and not opening_survey(row))
+                or ((stage or not row["openings"]) and row.get("survey") is not None)):
             raise ValueError("Invalid or duplicate compiled check")
         keys.add(key.casefold())
         tickets.add(ticket)
-    if "--stage-defaults" in command:
-        if sum(row["openings"] for row in jobs) != 1:
+    if stage:
+        if [row["suite"] for row in jobs if row["openings"]] != (["SCALE"] if "--reuse-openings" in command else []):
             raise ValueError("Missing or duplicate Stage opening owner")
     elif any(row["suite"] != command[command.index("--suite-jobs")+1] for row in jobs):
         raise ValueError("Substituted compiled suite")
     return jobs
+
+
+def opening_survey(job):
+    survey = job.get("survey")
+    return isinstance(survey, str) and bool(re.fullmatch(r"[1-9][0-9]*[CW]", survey))
+
+
+def opening_members(fragment, args, native, purpose):
+    if not fragment or "members" not in fragment:
+        return ()
+    members = fragment["members"]
+    if (purpose != "official" or native or len(args) != 2 or args[0] != "suite" or args[1] not in OPENING_SUITES
+            or not isinstance(members, list) or not 2 <= len(members) <= OPENING_PACKET_LIMIT
+            or len({job["key"].casefold() for job in members}) != len(members)
+            or len({job["ticket"] for job in members}) != len(members) or not opening_survey(fragment)
+            or any(fragment[key] != members[0][key] for key in ("ticket", "key", "resource", "command"))
+            or any(job["suite"] != args[1] or job["command"] != ["--suite-jobs", args[1]]
+                   or not job["key"].startswith(args[1] + ".") or job["openings"] is not True
+                   or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", job["key"])
+                   or not re.fullmatch(r"[A-F0-9]{64}", job["ticket"])
+                   or job["resource"] != "managed" or job["survey"] != fragment["survey"] for job in members)):
+        raise ValueError("Invalid opening case packet")
+    return members
 
 
 def interleave(jobs, descriptor):
@@ -281,6 +316,10 @@ def host_for(args, names):
     return args[0] == "regress" and "--allow-native" in args
 
 
+def case_uses_host(args, names, fragment=None):
+    return host_for(args, names) and (fragment is None or fragment["resource"] == "native")
+
+
 def _check_menu_pressure():
     # A repeated CPU tick is still warming. Keep _observe's sensor history,
     # sampling delay and five-second deadline across retries on this lease.
@@ -303,6 +342,10 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
            menu_digest=None, purpose="local", fragment=None, **options):
     args = list(args)
     require_scope(purpose, requested_suites([args]))
+    stage_default = isinstance(fragment, dict) and fragment.get("command") in (STAGE_DEFAULTS, STAGE_REUSE)
+    if stage_default and (purpose != "official" or project is None or isolation._inherited()):
+        raise ValueError("Stage checks require sealed official inputs and independent worker reservations")
+    members = opening_members(fragment, args, native, purpose)
     if fragment is not None and purpose != "official":
         # The compiled reader checks local eligibility and binds the ticket to
         # its assembly and controls. Never take a worker command from a plan.
@@ -361,12 +404,13 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
             else:
                 resource = fragment["resource"] if fragment else "native"
                 lease = stack.enter_context(isolation.slot(resource, wait, project=project))
-                if fragment and lease and (lease.get("pressure") or {}).get("degraded") is not False:
+                if fragment and (lease or stage_default) and (lease.get("pressure") or {}).get("degraded") is not False:
                     raise RuntimeError("Family checks require full host counters")
             if lease:
                 # Group comparable completions without logging private paths.
                 # The batch receipt separately checks all input bytes.
-                lease["scenario"] = fragment["ticket"].lower() if fragment else fingerprint(args)
+                lease["scenario"] = (fingerprint([job["ticket"] for job in members]) if members else
+                                     fragment["ticket"].lower() if fragment else fingerprint(args))
             # An exclusive comparison owns the queue receipt for the entire
             # batch. Keep the nested execution window without charging it again.
             if timing is not None and not lease:
@@ -375,9 +419,21 @@ def invoke(dll, args, native, timeout=3600, wait=submissions.DEFAULT_WAIT, *, pr
                 managed.require_host(PROJECT)
             entry = [*fragment["command"], fragment["ticket"]] if fragment else ["scenario", *args]
             if purpose == "official":
+                # The opening owner validates the named member directly.
+                # Cold workers never rebuild the complete discovery catalogue.
+                if members:
+                    entry = [*fragment["command"], *(value for job in members for value in (job["ticket"], job["key"]))]
+                elif stage_default:
+                    if controls := fragment.get("opening_controls"):
+                        if not fragment["openings"] or not re.fullmatch("[A-F0-9]{64}", controls):
+                            raise ValueError("Unexpected Stage opening reuse")
+                        entry.append(controls)
+                elif fragment and args[1] in OPENING_SUITES:
+                    entry.append(fragment["key"])
                 entry = ["--purpose", "official", *entry]
-            lease["result"] = runner.command(["dotnet", dll, *entry], cwd=cwd,
-                                             timeout=timeout, **options).returncode
+            # Stage retains its existing full-run wall-clock policy.
+            command = isolation.command if timeout is None else runner.command
+            lease["result"] = command(["dotnet", dll, *entry], cwd=cwd, timeout=timeout, **options).returncode
             return lease["result"]
     finally:
         if timing is not None:
@@ -466,11 +522,11 @@ def reference(path, target):
         if "openings" in row and (not pair or key != pair[1] or row["status"]):
             raise ValueError("Unexpected opening dependency")
         if not pair:
-            independent_openings(row, path.parent)
+            independent_openings(row, path.parent, families.get(key))
     if pair:
         by_key = {row["key"]: dict(row) for row in rows}
         original = by_key[pair[1]].copy()
-        joined_openings(by_key, path.parent, pair)
+        joined_openings(by_key, path.parent, pair, families)
         if original != by_key[pair[1]]:
             raise ValueError("Changed opening dependency")
     if parent != digest(path):
@@ -670,45 +726,73 @@ def checked_opening_pair(rows, data):
     return pair
 
 
-def opening_witness(row, root, role):
-    log = root / row["key"] / "output.log"
+def opening_witness(row, root, role, jobs=None):
+    folder = root / row["key"]
+    log = folder / "output.log"
+    require_case_log(log)
     lines = log.read_text().splitlines()
     marks = [line for line in lines if line.startswith("OPENINGS ")]
-    match = re.fullmatch(rf"OPENINGS {role} ([0-9A-F]{{64}})", marks[0]) if len(marks) == 1 else None
-    required = {"verified": ["SCALE_OPENING"], "shared": ["ScaleOpenings"],
-                "standalone": ["ScaleOpenings", "OpeningDeliveries"]}[role]
     probes = [m[1] if int(m[2]) else None for line in lines
               if (m := re.match(r"RECORDED (SCALE_OPENING|ScaleOpenings|OpeningDeliveries) (\d+) verified, ", line))]
-    valid_marker = not marks if role == "standalone" else match is not None
-    if (not valid_marker or probes != required
-            or row["native"] or row["inputs"] or row["status"] or digest(log) != row["log"]
+    if (row["native"] or row["inputs"] or row["status"] or digest(log) != row["log"]
             or row["pass_lines"] != sum(passing_line(line) for line in lines) or not row["pass_lines"]
             or row["recorded"] != [line for line in lines if line.startswith("RECORDED ")]
             or not row.get("simulation", {}).get("count")
             or any(line.startswith(("FAILED", "FAIL ", "ERROR", "Unhandled", "Scenario failed.")) for line in lines)):
         raise ValueError(f"Missing or invalid {role} opening evidence")
+    opening_jobs = [job for job in jobs or () if job["openings"]]
+    if jobs is not None and role != "shared":
+        if (not opening_jobs or role == "verified" and len(opening_jobs) != len(jobs)
+                or role == "standalone" and (probes.count("ScaleOpenings") != 1 or "OpeningDeliveries" in probes)):
+            raise ValueError(f"Missing or invalid {role} opening cases")
+        return partitioned_opening_controls(folder, opening_jobs, marks)
+    match = re.fullmatch(rf"OPENINGS {role} ([0-9A-F]{{64}})", marks[0]) if len(marks) == 1 else None
+    required = {"verified": ["SCALE_OPENING"], "shared": ["ScaleOpenings"],
+                "standalone": ["ScaleOpenings", "OpeningDeliveries"]}[role]
+    valid_marker = not marks if role == "standalone" else match is not None
+    if opening_jobs or not valid_marker or probes != required:
+        raise ValueError(f"Missing or invalid {role} opening evidence")
     return match[1] if match else None
 
 
-def independent_openings(row, root):
+def partitioned_opening_controls(folder, jobs, combined):
+    """Account for one control witness per actual opening case."""
+    controls = []
+    recorded = False
+    for job in jobs:
+        log = folder / "parts" / job["key"] / "output.log"
+        require_case_log(log)
+        lines = log.read_text().splitlines()
+        marks = [line for line in lines if line.startswith("OPENINGS ")]
+        if len(marks) != 1 or not re.fullmatch(r"OPENINGS verified [0-9A-F]{64}", marks[0]):
+            raise ValueError(f"Missing or invalid opening case evidence for {job['key']}")
+        controls.extend(marks)
+        recorded |= any(re.fullmatch(r"RECORDED .+ [1-9][0-9]* verified, \d+ staged", line) for line in lines)
+    if not recorded or len(set(controls)) != 1 or controls != combined:
+        raise ValueError("Opening case controls or recordings differ")
+    return controls[0].split()[-1]
+
+
+def independent_openings(row, root, jobs=None):
     if row["status"]:
         return
     if row["args"] == ["suite", "SCALE"]:
-        opening_witness(row, root, "standalone")
+        opening_witness(row, root, "standalone", jobs)
     elif row["args"] == ["suite", "SCALE_OPENING"]:
-        opening_witness(row, root, "verified")
+        opening_witness(row, root, "verified", jobs)
 
 
-def joined_openings(results, root, pair):
+def joined_openings(results, root, pair, families=None):
     """A passing remainder alone never qualifies SCALE, even if it finished first."""
     owner, scale = (results[k] for k in pair)
-    identity = None if owner["status"] else opening_witness(owner, root, "verified")
+    families = families or {}
+    identity = None if owner["status"] else opening_witness(owner, root, "verified", families.get(pair[0]))
     if scale["status"]:
         return
     if owner["status"]:
         scale.update(status=1, error=f"Opening prerequisite failed: {owner['key']}")
         return
-    if identity != opening_witness(scale, root, "shared"):
+    if identity != opening_witness(scale, root, "shared", families.get(pair[1])):
         raise ValueError("SCALE opening controls differ")
     scale["openings"] = dict(owner=owner["key"], log=owner["log"], controls=identity)
 
@@ -728,14 +812,58 @@ def stage_outputs(dll, original):
     return siblings(dll)
 
 
+def stage_opening_jobs(assembly, env):
+    command = ["--suite-jobs", "SCALE_OPENING"]
+    jobs = discover_jobs(assembly, ["--purpose", "official", *command], env=env)
+    if any(job["resource"] != "managed" or job["openings"] is not True for job in jobs):
+        raise ValueError("Stage opening partition contains other work")
+    return [dict(job, command=command) for job in jobs]
+
+
+def stage_opening_proof(log, job, recorded):
+    """Account for each case's declared replay and its retained native-format file."""
+    key = job["key"]
+    name = key.removeprefix("SCALE_OPENING.")
+    board = re.escape(job["survey"])
+    delivery = re.fullmatch(rf"OpeningDeliveries\.delivery\.{board}\.request-(\d+)\.slot-(\d+)", name)
+    opportunity = re.fullmatch(rf"OpeningDeliveries\.opportunity\.{board}\.request-(\d+)\.(walk|journey)", name)
+    header = name == f"OpeningDeliveries.opportunity.{job['survey']}.header"
+    if key == name or not (delivery or opportunity or header):
+        raise ValueError(f"Invalid Stage opening case {key}")
+    identity = None
+    if delivery:
+        draw, slot = delivery.groups()
+        identity = f"case:r55/delivery/{job['survey']}/request-{draw}/slot-{slot}"
+    elif opportunity:
+        draw, kind = opportunity.groups()
+        identity = f"case:r55/opportunity/{job['survey']}/request-{draw}/{kind}"
+
+    require_case_log(log)
+    lines = log.read_text().splitlines()
+    markers = [line for line in lines if line.startswith("OPENINGS ")]
+    match = re.fullmatch(r"OPENINGS verified ([A-F0-9]{64})", markers[0]) if len(markers) == 1 else None
+    if not match or lines.count(f"PASS {name}") != 1:
+        raise ValueError(f"Missing or invalid Stage opening evidence for {key}")
+    occupied = [line for line in lines if line.startswith("OPENING CASE ")]
+    try:
+        records, drills = case_histories(log.parent)
+    except ValueError as error:
+        raise ValueError(f"Missing or changed Stage opening replay for {key}") from error
+    if (len(records) != int(not header)
+            or drills
+            or recorded != ([] if header else [f"RECORDED {name} 1 verified, 0 staged"])
+            or (bool(occupied) if header else len(occupied) != 1 or not occupied[0].startswith(
+                f"OPENING CASE {identity} requested={draw} "))):
+        raise ValueError(f"Missing or changed Stage opening replay for {key}")
+    return match[1]
+
+
 def stage_openings(receipt, dll, source):
     """A Stage build may name a complete batch from an equivalent sealed copy."""
     target = str(dll.relative_to(PROJECT))
-    before, rows = reference(receipt, target)
-    scope = runner.read(receipt)
+    before, scope, old = reference_stamp(receipt, target)
     if scope.get("purpose") != "official" or not re.fullmatch("[0-9a-f]{64}", scope.get("releaseSource") or ""):
         raise ValueError("Expected an official opening batch from sealed inputs")
-    old = runner.read(receipt.parent / "build.json")
     prior = old["source"]
     # The absolute output directory belongs to the old workspace. All relative
     # compiler inputs, switches, runtime outputs and harness bytes must agree.
@@ -743,16 +871,35 @@ def stage_openings(receipt, dll, source):
             or old["harness"] != harness()
             or old["catalogue"] != projections.check(PROJECT)[0]):
         raise ValueError("Opening batch does not match this Checks build")
+    rows = scope["results"]
     owners = [r for r in rows if r["args"] == ["suite", "SCALE_OPENING"]]
     if len(owners) != 1 or any(r["status"] for r in rows):
         raise ValueError("Expected one successful SCALE_OPENING in a passing batch")
-    controls = opening_witness(owners[0], receipt.parent, "verified")
-    if (old["outputs"] != stage_outputs(dll, Path(prior["profile"]["TargetPath"])) or inputs() != source):
+    owner = owners[0]
+    supplied = scope.get("families", {}).get(owner["key"])
+    if not supplied:
+        raise ValueError("Opening batch is missing the compiled Stage case partition")
+    outputs = stage_outputs(dll, Path(prior["profile"]["TargetPath"]))
+    if old["outputs"] != outputs or inputs() != source:
         raise ValueError("Opening batch does not match this Checks build")
-    if before != digest(receipt) or digest(receipt.parent / "build.json") != runner.read(receipt)["build"]:
+    due = stage_opening_jobs(dll, case_environment())
+    if supplied != due:
+        raise ValueError("Opening batch differs from the current compiled Stage case partition")
+    if reference(receipt, target) != (before, rows):
         raise ValueError("Opening receipt changed during validation")
+    folder = receipt.parent / owner["key"] / "parts"
+    controls = set()
+    for job in due:
+        log = folder / job["key"] / "output.log"
+        evidence, _, _ = case_log(log)
+        controls.add(stage_opening_proof(log, job, evidence["recorded"]))
+    if len(controls) != 1:
+        raise ValueError("Stage opening controls differ")
+    if (before != digest(receipt) or digest(receipt.parent / "build.json") != scope["build"]
+            or siblings(dll) != outputs):
+        raise ValueError("Opening receipt or Checks outputs changed during validation")
     print(f"Stage opening evidence {receipt} {before}", flush=True)
-    return controls
+    return controls.pop(), outputs
 
 
 def freeze(source, target, expected, executable=False):
@@ -797,11 +944,11 @@ def automatic(args):
     return args[0] == "regress" and len(args) > 1 and (Path(args[1]) / "managed.json").is_file()
 
 
-def runtime_files(args, names, allow_native):
+def runtime_files(args, names, allow_native, fragment=None):
     """Freeze only the production helper, rule and fixture inputs consumed by this case."""
     suite = args[1] if args[0] == "suite" else None
     bundle = automatic(args)
-    if host_for(args, names) or bundle and allow_native:
+    if case_uses_host(args, names, fragment) or bundle and allow_native:
         yield HOST
     if suite == "SYNTHETIC_INPUT":
         # The case runs outside the checkout. Bind all companions, including
@@ -954,6 +1101,12 @@ class CaseCompletion(NamedTuple):
     row: dict
 
 
+class OpeningCompletion(NamedTuple):
+    status: int
+    cases: tuple
+    interrupted: dict | None = None
+
+
 def checked_completion(completion):
     """Bind the report to the outcome observed by the worker."""
     if (not isinstance(completion, CaseCompletion) or type(completion.status) is not int
@@ -1019,41 +1172,58 @@ def case_update(row, state, evidence, *, case=None, coverage=None, first_failure
     print("SCENARIO_STATUS " + json.dumps(data, separators=(",", ":")), flush=True)
 
 
+def changed_case_input(previous, current):
+    names = sorted(key for key in previous.keys() | current.keys() if previous.get(key) != current.get(key))
+    path = next((key for key in names if re.fullmatch(r"[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+", key)
+                 and not {".", ".."}.intersection(Path(key).parts)), None)
+    return dict(kind="case-input", path=path) if path else dict(kind="case-input")
+
+
+@contextmanager
+def case_process(records, runtime, *, frozen_root=None):
+    # Working roots and any native helper remain private to their owner.
+    env = case_environment()
+    env["CROSSING_RECORD_DIR"] = str(records)
+    env["CROSSING_CASE_RECORD_DIR"] = str(records)
+    env["CROSSING_TEST_RECENT"] = "1"
+    with tempfile.TemporaryDirectory(prefix="crossing-case-") as temporary:
+        project = Path(temporary).resolve()
+        env.update(dict.fromkeys(("HOME", "DOTNET_CLI_HOME", "TMPDIR", "TEMP", "TMP",
+                                  "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"), str(project)))
+        local = {}
+        for path, expected in (runtime or {}).items():
+            relative = path.relative_to(PROJECT)
+            target = project / relative
+            freeze(path if frozen_root is None else frozen_root / relative, target, expected, path == HOST)
+            local[target] = expected
+        yield project, env
+        if frozen_root is not None and any(path.resolve() != path or digest(path) != expected
+                                           for path, expected in local.items()):
+            raise ValueError("Changed Stage inputs during execution")
+
+
 def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment=None):
     args = (command or row["args"]).copy()
     if args[0] in ("record", "fork"):
         args.extend(["--output", str(folder / "history.rcm")])
     if automatic(args) and opts.allow_native:
         args.extend(["--allow-native", "1"])
-    native = host_for(args, names)
-    env = case_environment()
-    env["CROSSING_RECORD_DIR"] = str(folder / "records")
-    env["CROSSING_CASE_RECORD_DIR"] = env["CROSSING_RECORD_DIR"]
-    env["CROSSING_TEST_RECENT"] = "1"
+    native = case_uses_host(args, names, fragment)
     log = folder / "output.log"
     started = time.monotonic()
-    observed = row.get("inputs", {})
     timing = {}
     with log.open("xb") as stream:
         try:
             # The case operates only on frozen inputs. Holding an execution
             # lease below the receipt directory can block the entire checkout.
             # Keep the private working directory separate from durable output.
-            with tempfile.TemporaryDirectory(prefix="crossing-case-") as temporary:
-                project = Path(temporary).resolve()
-                temporary = str(project)
-                env.update(dict.fromkeys(("HOME", "DOTNET_CLI_HOME", "TMPDIR", "TEMP", "TMP",
-                                          "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME"), temporary))
-                # A server is launched relative to the case. DuelSession asks
-                # the OS to bind port zero and uses private pipes and tokens.
-                for path, expected in (runtime or {}).items():
-                    freeze(path, project / path.relative_to(PROJECT), expected, path == HOST)
-                if args[0] == "regress" and case_inputs(row["args"]) != observed:
+            with case_process(folder / "records", runtime, frozen_root=getattr(opts, "frozen_root", None)) as (project, env):
+                if args[0] == "regress" and case_inputs(row["args"]) != row.get("inputs", {}):
                     raise ValueError("Inputs changed before the case")
                 code = invoke(dll, args, native, opts.timeout, opts.wait, project=project, timing=timing,
                               purpose=getattr(opts, "purpose", "local"), fragment=fragment,
                               env=env, stdout=stream, stderr=subprocess.STDOUT)
-                if args[0] == "regress" and case_inputs(row["args"]) != observed:
+                if args[0] == "regress" and case_inputs(row["args"]) != row.get("inputs", {}):
                     raise ValueError("Inputs changed during the case")
         except subprocess.TimeoutExpired:
             code = 124
@@ -1064,6 +1234,11 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                 raise
             code = 1
             stream.write(f"\nERROR {exc}\n".encode())
+    return finish_case(row, folder, args, native, fragment, code, started, timing)
+
+
+def finish_case(row, folder, args, native, fragment, code, started, timing):
+    log = folder / "output.log"
     hosts = []
     evidence, errors, tail = case_log(log, hosts=hosts)
     if not code:
@@ -1081,7 +1256,8 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
         code = 1
         errors.append("The requested suite produced no passing assertions")
     ended = time.monotonic()
-    result = dict(row, **evidence, inputs=observed, seconds=ended-started, timing=timing, status=code, native=native)
+    result = dict(row, **evidence, inputs=row.get("inputs", {}), seconds=ended-started, timing=timing,
+                  status=code, native=native)
     if fragment:
         result.update(ticket=fragment["ticket"], started=started, ended=ended)
     if code:
@@ -1107,11 +1283,120 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     return CaseCompletion(result["status"], native, result)
 
 
+def split_opening_reports(log, root, members, code):
+    """Extract the exact completed prefix before publishing any member."""
+    status = []
+    begun = 0
+    stream = None
+    try:
+        with log.open("rb") as combined:
+            for raw in combined:
+                if code not in (0, 1) and not raw.endswith(b"\n"):
+                    break  # An interrupted write cannot close a case.
+                line = raw.rstrip(b"\r\n")
+                if line.startswith(b"STAGE "):
+                    index = len(status)
+                    if index == len(members) or 1 in status:
+                        raise ValueError("Extra opening packet marker")
+                    job = members[index]
+                    name = f"{job['key']} {job['ticket']}".encode()
+                    if stream is None and line == b"STAGE started " + name:
+                        path = root / str(index)
+                        path.mkdir(mode=0o700)
+                        stream = (path / "output.log").open("xb")
+                        begun += 1
+                        continue
+                    if stream is None or line not in (b"STAGE verified " + name, b"STAGE failed " + name):
+                        raise ValueError("Missing, duplicate or substituted opening packet marker")
+                    stream.write(raw)
+                    stream.close()
+                    stream = None
+                    status.append(int(line.startswith(b"STAGE failed ")))
+                elif stream is not None:
+                    stream.write(raw)
+                elif line:
+                    raise ValueError("Unowned opening packet output")
+    finally:
+        if stream is not None:
+            stream.close()
+    if (code == 0 and status != [0] * len(members)
+            or code == 1 and (not status or status[-1] != 1 or begun != len(status))
+            or code not in (0, 1) and 1 in status):
+        raise ValueError("Incomplete or contradictory opening packet outcome")
+    return status, begun
+
+
+def run_opening_packet(dll, row, folder, opts, names, runtime, command, fragment):
+    native = host_for(command, names)
+    members = opening_members(fragment, command, native, opts.purpose)
+    timing = {}
+    started = time.monotonic()
+    with tempfile.TemporaryDirectory(prefix=".opening-", dir=folder) as temporary:
+        root = Path(temporary)
+        records, log = root / "captured", root / "packet.log"
+        records.mkdir(mode=0o700)
+        interrupted = None
+        try:
+            with log.open("xb") as stream, case_process(
+                    records, runtime, frozen_root=getattr(opts, "frozen_root", None)) as (project, env):
+                try:
+                    code = invoke(dll, command, native, opts.timeout, opts.wait, project=project, timing=timing,
+                                  purpose=opts.purpose, fragment=fragment, env=env, stdout=stream,
+                                  stderr=subprocess.STDOUT)
+                except subprocess.TimeoutExpired:
+                    code = 124
+            status, begun = split_opening_reports(log, root, members, code)
+            captured_dirs = {p.name for p in records.iterdir()}
+            started_dirs = {str(i) for i in range(begun)}
+            finished_dirs = {str(i) for i in range(len(status))}
+            if (not finished_dirs <= captured_dirs <= started_dirs
+                    or code in (0, 1) and captured_dirs != started_dirs):
+                raise ValueError("Unexpected opening packet recording directories")
+            if code not in (0, 1) and begun > len(status):
+                interrupted = dict(key=members[len(status)]["key"], lastKnown=last_case_state(records / str(len(status))))
+            completions = []
+            for index, (job, observed) in enumerate(zip(members[:len(status)], status, strict=True)):
+                captured = records / str(index)
+                if captured.is_symlink() or not captured.is_dir():
+                    raise ValueError("Missing or linked opening packet recording directory")
+                part = root / str(index)
+                captured.rename(part / "records")
+                completion = finish_case(row, part, command, native, job, observed, started, timing if index == 0 else {})
+                if completion.status != observed:
+                    raise ValueError("Substituted opening packet case outcome")
+                completions.append(completion)
+            for index, (job, completion) in enumerate(zip(members[:len(status)], completions, strict=True)):
+                part = folder / "parts" / job["key"]
+                (root / str(index)).rename(part)
+                completion.row["output"] = str(part / "output.log")
+                if index:
+                    completion.row["sharedOpeningLease"] = True
+                if completion.status:
+                    completion.row["bundles"] = [str(part / Path(path).relative_to(root / str(index)))
+                                                  for path in completion.row["bundles"]]
+        except (OSError, ValueError, RuntimeError):
+            if log.is_file():
+                log.rename(folder / ("packet-" + fragment["ticket"].lower() + ".log"))
+            raise
+        if code not in (0, 1):
+            log.rename(folder / ("packet-" + fragment["ticket"].lower() + ".log"))
+        if code not in (0, 1):
+            interrupted = dict(interrupted or {}, seconds=time.monotonic()-started)
+        return OpeningCompletion(code, tuple(completions), interrupted)
+
+
+def case_folder(out, row, fragment=None):
+    folder = out / row["key"]
+    if fragment and fragment["command"] not in (STAGE_DEFAULTS, STAGE_REUSE):
+        return folder / "parts" / fragment["key"]
+    return folder
+
+
 def submit(item):
     dll, row, out, opts, names, runtime, command, *parts = item
-    folder = out / row["key"]
-    if parts:
-        folder = folder / "parts" / parts[0]["key"]
+    if parts and "members" in parts[0]:
+        return run_opening_packet(dll, row, out / row["key"], opts, names, runtime, command, parts[0])
+    folder = case_folder(out, row, *parts)
     folder.mkdir(mode=0o700)
     completion = run_case(dll, row, folder, opts, names, runtime, command, *parts)
     completion.row["output"] = str(folder / "output.log")
@@ -1132,6 +1417,7 @@ def suite_jobs(rows, frozen, names, opts):
     if not selected:
         return {}
     plans = {}
+    seen_keys, seen_tickets = set(), set()
     with isolation.slot("managed", opts.wait):
         for row in selected:
             suite = row["args"][1]
@@ -1141,9 +1427,22 @@ def suite_jobs(rows, frozen, names, opts):
             prefix = ["--purpose", "official"] if official else []
             jobs = discover_jobs(frozen, [*prefix, *command], env=case_environment())
             resource = names[suite]["execution"] if official else "native"
-            if (any(job["resource"] != resource for job in jobs)
-                    or sum(job["openings"] for job in jobs) != int(suite == "SCALE" and not opts.opening_pair)):
+            openings = sum(job["openings"] for job in jobs)
+            if suite == "SCALE_OPENING":
+                valid_openings = openings == len(jobs) and openings > 0
+            elif suite == "SCALE" and not opts.opening_pair:
+                valid_openings = 0 < openings < len(jobs)
+            else:
+                valid_openings = openings == 0
+            if any(job["resource"] != resource for job in jobs) or not valid_openings:
                 raise ValueError("Changed suite resource or opening ownership")
+            keys = {job["key"].casefold() for job in jobs}
+            tickets = {job["ticket"] for job in jobs}
+            if (len(keys) != len(jobs) or len(tickets) != len(jobs) or seen_keys.intersection(keys)
+                    or seen_tickets.intersection(tickets)):
+                raise ValueError("Duplicate work across admitted suite assignments")
+            seen_keys.update(keys)
+            seen_tickets.update(tickets)
             plans[row["key"]] = [dict(job, command=command) for job in jobs]
     return plans
 
@@ -1166,7 +1465,7 @@ def joined_family(item, jobs, completed):
             passes = []
             check_case_log(part, result, copy_to=stream, assertions=passes)
             assertions[job["key"]] = fingerprint(passes)
-    timings = [r["timing"] for r in results]
+    timings = [r["timing"] for r in results if not r.get("sharedOpeningLease")]
     timing = dict(nested=timings)
     if all("queue_s" in t and "run_s" in t for t in timings):
         timing.update({k: sum(t[k] for t in timings) for k in ("queue_s", "run_s")})
@@ -1338,6 +1637,20 @@ def completion_stream(results):
             close()
 
 
+def opening_packets(jobs, opts):
+    if opts.purpose != "official" or getattr(opts, "jobs", None) == 1:
+        yield from jobs
+        return
+    for survey, group in groupby(jobs, lambda job: job.get("survey")):
+        if survey is None:
+            yield from group
+            continue
+        members = list(group)
+        for start in range(0, len(members), OPENING_PACKET_LIMIT):
+            packet = members[start:start + OPENING_PACKET_LIMIT]
+            yield dict(packet[0], members=packet) if len(packet) > 1 else packet[0]
+
+
 def run_families(cases, schedule, *, restore=None, checkpoint=None):
     """Use one submission budget across suites, without a nested process pool."""
     if not any(isinstance(item, tuple) and len(item) == 8 for _, item in cases):
@@ -1355,10 +1668,16 @@ def run_families(cases, schedule, *, restore=None, checkpoint=None):
         folder.mkdir(mode=0o700)
         (folder / "parts").mkdir(mode=0o700)
         done = restore(base, jobs) if restore else {}
-        owners[position] = (base, jobs, done)
+        owners[position] = (base, jobs, done, len(done))
+        for job in jobs:
+            if job["ticket"] in done:
+                key = job["key"]
+                case_update(done[job["ticket"]], "reused", Path(base[1]["key"]) / "parts" / key / "output.log", case=key,
+                            coverage=dict(required=len(jobs), returned=0, reused=len(done)))
         if len(done) == len(jobs):
             restored.append((position, base, jobs, done))
-        pending.extend((position, (*base, job)) for job in jobs if job["ticket"] not in done)
+        due = [job for job in jobs if job["ticket"] not in done]
+        pending.extend((position, (*base, job)) for job in opening_packets(due, base[3]))
     for position, base, jobs, done in restored:
         yield position, joined_family(base, jobs, done)
     if not serial:
@@ -1366,9 +1685,11 @@ def run_families(cases, schedule, *, restore=None, checkpoint=None):
     failed = []
     with completion_stream(schedule([(i, item) for i, (_, item) in enumerate(pending)])) as completed:
         yield from settle_families(completed, pending, owners, seen, failed, checkpoint)
-    if len(seen) != len(pending):
+    unfinished = sum(len(jobs) - len(done) for _, jobs, done, _ in owners.values())
+    unfinished += sum(i not in seen and position not in owners for i, (position, _) in enumerate(pending))
+    if unfinished:
         if failed:
-            raise UnfinishedFamily(f"Check family failure {failed}. {len(pending)-len(seen)} unfinished checks remain unsealed.")
+            raise UnfinishedFamily(f"Check family failure {failed}. {unfinished} unfinished checks remain unsealed.")
         raise UnfinishedFamily("Missing check family result")
 
 
@@ -1384,23 +1705,58 @@ def settle_families(completed, pending, owners, seen, failed, checkpoint):
         if position not in owners:
             yield position, completion
             continue
-        ticket = item[-1]["ticket"]
-        base, jobs, done = owners[position]
-        result = checked_completion(completion)
-        if (ticket in done or result.get("ticket") != ticket or type(result.get("pass_lines")) is not int
-                or result["pass_lines"] < 0 or result["status"] and not isinstance(result.get("error"), str)):
-            raise ValueError("Duplicate or substituted check ticket")
-        if checkpoint and not result["status"]:
-            checkpoint(base, item[-1], result)
-        done[ticket] = result
-        if result["status"]:
-            failed.append(item[-1]["key"])
+        fragment = item[-1]
+        base, jobs, done, reused = owners[position]
+        cases = opening_case_returns(fragment, completion)
+        for job, result in cases:
+            ticket = job["ticket"]
+            if (ticket in done or result.get("ticket") != ticket or type(result.get("pass_lines")) is not int
+                    or result["pass_lines"] < 0 or result["status"] and not isinstance(result.get("error"), str)):
+                raise ValueError("Duplicate or substituted check ticket")
+            if checkpoint and not result["status"]:
+                checkpoint(base, job, result)
+            done[ticket] = result
+            if result["status"]:
+                failed.append(job["key"])
+            evidence = Path(base[1]["key"]) / "parts" / job["key"] / "output.log"
+            case_update(result, "returned", evidence, case=job["key"],
+                        coverage=dict(required=len(jobs), returned=len(done)-reused, reused=reused),
+                        first_failure=failed[0] if failed else None)
+        if isinstance(completion, OpeningCompletion) and completion.status not in (0, 1):
+            interruption = completion.interrupted or {}
+            evidence = Path(base[1]["key"]) / ("packet-" + fragment["ticket"].lower() + ".log")
+            case_update(dict(base[1], lastKnown=interruption.get("lastKnown"), seconds=interruption.get("seconds"),
+                             status=completion.status), "timed-out" if completion.status == 124 else "interrupted",
+                        evidence, case=interruption.get("key"),
+                        coverage=dict(required=len(jobs), returned=len(done)-reused, reused=reused),
+                        first_failure=failed[0] if failed else interruption.get("key"))
+            raise RuntimeError(f"Opening packet stopped with status {completion.status}")
         if len(done) == len(jobs):
             yield position, joined_family(base, jobs, done)
 
 
+def opening_case_returns(fragment, completion):
+    if "members" not in fragment:
+        return [(fragment, checked_completion(completion))]
+    if not isinstance(completion, OpeningCompletion) or type(completion.status) is not int:
+        raise ValueError("Missing opening packet completion")
+    members = fragment["members"]
+    results = [checked_completion(case) for case in completion.cases]
+    status = [row["status"] for row in results]
+    if (len(results) > len(members) or completion.status == 0 and len(results) != len(members)
+            or status != [0] * (len(results) - int(completion.status == 1)) + ([1] if completion.status == 1 else [])
+            or any(result["native"] or result.get("ticket") != job["ticket"]
+                   for job, result in zip(members, results))):
+        raise ValueError("Incomplete or substituted opening packet completion")
+    return list(zip(members, results))
+
+
 def stop_submissions(result, *, official=False):
     """Drain started checks on an assertion. A lost worker or monitor stops the cohort."""
+    if isinstance(result, OpeningCompletion):
+        if not official or type(result.status) is not int:
+            raise ValueError("Unexpected opening packet completion")
+        return result.status != 0  # Settle the proved prefix before reporting an interruption.
     if type(result) is int:  # Independent check provider exit.
         code = result if official else 0
     else:
@@ -1417,11 +1773,185 @@ def direct_cases(cases, width, *, official=False):
     pending = iter(item for _, item in cases)
     stopped = False
     def take():
-        return None if stopped else next(pending, None)
+        item = None if stopped else next(pending, None)
+        if isinstance(item, tuple) and len(item) in (7, 8):
+            row = item[1]
+            jobs = item[-1].get("members", [item[-1]]) if len(item) == 8 else []
+            if jobs:
+                for job in jobs:
+                    case_update(row, "submitted", Path(row["key"]) / "parts" / job["key"] / "output.log", case=job["key"])
+            else:
+                case_update(row, "submitted", Path(row["key"]) / "output.log")
+        return item
     with completion_stream(submissions.completed(submit, take, width)) as completed:
         for index, result in completed:
             stopped = stop_submissions(result, official=official) or stopped
             yield index, result
+
+
+def stage_cases(assembly, jobs, names, runtime, opts):
+    parent = os.environ.get("CROSSING_RECORD_DIR")
+    if parent:
+        target = Path(parent)
+        if not target.is_absolute() or target.resolve() != target:
+            raise ValueError("Expected an absolute private Stage recording directory")
+        target.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if target.stat().st_mode & 0o077 or target.stat().st_uid != os.getuid():
+            raise ValueError("Expected a private Stage recording directory")
+    records = Path(tempfile.mkdtemp(prefix="Crossing-Stage-records-", dir=parent or None)).resolve()
+    print("Stage recordings", records, flush=True)
+    if any(job["suite"] == "SCALE_OPENING" for job in jobs):
+        (records / "SCALE_OPENING" / "parts").mkdir(mode=0o700, parents=True)
+    for job in jobs:
+        for member in job.get("members", [job]):
+            print("Stage due", member["key"], member["ticket"], flush=True)
+        args = ["suite", job["suite"]]
+        key = job["key"] if job["command"] in (STAGE_DEFAULTS, STAGE_REUSE) else job["suite"]
+        row = dict(key=key, args=args, inputs={})
+        required = {path: runtime[str(path.relative_to(PROJECT))]
+                    for path in runtime_files(args, names, opts.allow_native, job)}
+        yield assembly, row, records, opts, names, required, args, job
+
+
+def run_stage_cases(cases, width, compiled):
+    due = [job for case in cases for job in case[-1].get("members", [case[-1]])]
+    expected = {job["ticket"]: job for job in compiled}
+    if (len(due) != len(compiled) or len(due) != len(expected)
+            or len(due) != len({job["key"].casefold() for job in due})
+            or {job["ticket"]: job for job in due} != expected):
+        raise ValueError("Missing, duplicate or substituted compiled Stage work")
+    seen, accepted, failures, opening_controls = set(), set(), [], set()
+    with completion_stream(direct_cases(list(enumerate(cases)), width, official=True)) as completed:
+        for index, completion in completed:
+            if type(index) is not int or not 0 <= index < len(cases) or index in seen:
+                raise ValueError("Invalid Stage completion")
+            seen.add(index)
+            _, row, records, _, names, _, args, fragment = cases[index]
+            for job, result in opening_case_returns(fragment, completion):
+                key, ticket = job["key"], job["ticket"]
+                folder = case_folder(records, row, job)
+                log = folder / "output.log"
+                if (ticket in accepted or any(result.get(k) != v for k, v in row.items())
+                        or result["ticket"] != ticket or result["output"] != str(log)
+                        or result["native"] is not case_uses_host(args, names, job)
+                        or log.resolve(strict=True) != log or not log.is_file()):
+                    raise ValueError("Substituted Stage result")
+                print("Stage check", key, "exit", result["status"], flush=True)
+                with log.open("rb") as output:
+                    shutil.copyfileobj(output, sys.stdout.buffer)
+                sys.stdout.flush()
+                if result["status"]:
+                    failures.append(key)
+                elif controls := job.get("opening_controls"):
+                    hosts = []
+                    check_case_log(log, result, hosts=hosts)
+                    verify_host_evidence(folder, hosts)
+                    markers = [f"OPENINGS shared {controls}", f"STAGE verified {key} {ticket}"]
+                    if (log.read_text().splitlines() != markers
+                            or result["simulation"] != simulation(folder, False, [])):
+                        raise ValueError("Missing or substituted Stage opening reuse")
+                else:
+                    hosts = []
+                    evidence, _ = family_log(log, job, 0, result["log"], hosts=hosts)
+                    verify_host_evidence(folder, hosts)
+                    if (any(result[k] != v for k, v in evidence.items())
+                            or result["simulation"] != simulation(folder, result["native"], evidence["recorded"])):
+                        raise ValueError("Changed Stage case assertions or histories")
+                    if job["suite"] == "SCALE_OPENING":
+                        opening_controls.add(stage_opening_proof(log, job, evidence["recorded"]))
+                accepted.add(ticket)
+            if isinstance(completion, OpeningCompletion) and completion.status not in (0, 1):
+                raise RuntimeError(f"Opening packet stopped with status {completion.status}")
+    if failures:
+        for job in due:
+            if job["ticket"] not in accepted:
+                print("Stage cancelled", job["key"], job["ticket"], flush=True)
+        raise ValueError("Stage checks failed: " + ", ".join(failures))
+    if accepted != expected.keys():
+        raise ValueError("Missing Stage checks")
+    if any(job["suite"] == "SCALE_OPENING" for job in due):
+        if len(opening_controls) != 1:
+            raise ValueError("Stage opening controls differ")
+        return opening_controls.pop()
+
+
+def verify_stage_opening_controls(assembly, env, controls):
+    # Use the compiled control owner. This dispatch only checks the identity,
+    # it does not execute or credit a gameplay case.
+    prefix = ["--purpose", "official", *STAGE_REUSE]
+    owner, = [job for job in discover_jobs(assembly, prefix, env=env) if job["openings"]]
+    ticket, key = owner["ticket"], owner["key"]
+    proof = isolation.command(["dotnet", assembly, *prefix, ticket, controls], cwd=PROJECT,
+                              env=env, stdout=subprocess.PIPE, check=True, timeout=30).stdout
+    if proof.splitlines() != [f"OPENINGS shared {controls}".encode(), f"STAGE verified {key} {ticket}".encode()]:
+        raise ValueError("Stage opening controls differ from the compiled owner")
+
+
+def stage(opening_receipt=None):
+    """Prepare the official defaults, then use the ordinary scenario workers."""
+    os.umask(0o077)
+    # Keep the existing long Stage queue window and the same resource limits.
+    wait = 5400
+    with isolation.producer("stage-checks", PROJECT) as owner, release_source("official"), \
+            tempfile.TemporaryDirectory(prefix="crossing-defaults-") as scratch:
+        if isolation._inherited():
+            raise ValueError("Stage checks require independent worker reservations")
+        root = Path(scratch).resolve()
+        opts = argparse.Namespace(purpose="official", allow_native=True, wait=wait, timeout=None,
+                                  frozen_root=root, opening_pair=None)
+        isolation.preflight("native", descendants=True)
+        isolation.require_counter_access("native")
+        toolchain.resolve("check", PROJECT)
+        managed.sdk(PROJECT)
+        with isolation.slot("managed", wait) as lease, ExitStack() as preparation:
+            if (lease.get("pressure") or {}).get("degraded") is not False:
+                raise ValueError("Stage checks require full host counters")
+            isolation.command(["./Tools/check.sh", "spelling"], check=True)
+            for test in ("test_scale", "test_measure", "check_figures", "test_figures"):
+                isolation.command(["./Tools/python.sh", "-B", "Tools/" + test + ".py"], check=True)
+            managed.require_host(PROJECT)
+            controls = None
+            if opening_receipt is not None:
+                source = inputs(restore=True)
+                dll = Path(source["profile"]["TargetPath"])
+                if not dll.is_relative_to(TESTS / "bin") or dll.name != "Checks.dll" or dll.resolve() != dll:
+                    raise ValueError("Unexpected Stage Checks target")
+                controls, outputs = stage_openings(Path(opening_receipt), dll, source)
+            else:
+                dll, build = preparation.enter_context(prepare(wait=wait))
+                source, outputs = build["source"], build["outputs"]
+            for name, expected in outputs.items():
+                freeze(PROJECT / name, root / name, expected)
+            assembly = root / dll.relative_to(PROJECT)
+            env = case_environment()
+            names, _ = discovery.suites(assembly, env=env)
+            command = STAGE_REUSE if controls is not None else STAGE_DEFAULTS
+            jobs = [dict(job, command=command, opening_controls=controls if job["openings"] else None)
+                    for job in discover_jobs(assembly, ["--purpose", "official", *command], env=env)]
+            compiled = jobs.copy()
+            if controls is None:
+                opening = stage_opening_jobs(assembly, env)
+                compiled.extend(opening)
+                jobs.extend(opening_packets(opening, opts))
+            required = {path for job in jobs for path in runtime_files(["suite", job["suite"]], names, True, job)}
+            runtime = hashes(required)
+            for name, expected in runtime.items():
+                freeze(PROJECT / name, root / name, expected, PROJECT / name == HOST)
+            cases = list(stage_cases(assembly, interleave(jobs, lambda job: job), names, runtime, opts))
+        print("Stage inputs frozen", flush=True)
+        fresh_controls = run_stage_cases(cases, submissions.width(None, *(job["resource"] for job in jobs)), compiled)
+        with isolation.slot("native", wait) as lease:
+            if (lease.get("pressure") or {}).get("degraded") is not False:
+                raise ValueError("Stage checks require full host counters")
+            managed.require_host(PROJECT)
+            if fresh_controls is not None:
+                verify_stage_opening_controls(assembly, env, fresh_controls)
+            if (source != inputs() or outputs != siblings(dll) or runtime != hashes(required)
+                    or any((root / name).resolve() != root / name or digest(root / name) != expected
+                           for name, expected in {**outputs, **runtime}.items())):
+                raise ValueError("Stage inputs or runtime changed during checks")
+        owner["result"] = 0
+        return owner["result"]
 
 
 def submission_order(rows, names, width, prior=None):
@@ -1450,7 +1980,9 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
         order = list(range(len(rows)))
     results = {}
     pair = checked_opening_pair(rows, status)
+    families = status.get("families", {})
     prefix = 0
+    reported = set()
 
     def settled(row):
         return not pair or row["key"] != pair[1] or row["status"] or "openings" in row
@@ -1478,27 +2010,29 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
                     or type(result.get("pass_lines")) is not int or result["pass_lines"] < 0
                     or result["status"] and not isinstance(result.get("error"), str)
                     or any(result.get(k) != v for k, v in rows[i].items())
-                    or ("tickets" in result) != (result["key"] in status.get("families", {}))
+                    or ("tickets" in result) != (result["key"] in families)
                     or result["args"][0] == "suite" and not result["status"] and result["pass_lines"] < 1):
                 raise ValueError("Duplicate, unexpected or substituted case result")
             folder = receipt.parent / result["key"]
             if result.get("output") != str(folder / "output.log"):
                 raise ValueError("Missing or substituted case output")
-            verify_case_evidence(folder, result)
+            verify_settled_case(folder, families.get(result["key"]), result)
             result = {key: value for key, value in result.items() if key != "output"}
             if prior:
                 for field in ("status", "pass_lines", "recorded", "inputs", "outcome", "simulation", "assertions"):
                     if (field in prior[i] or field == "assertions" and field in result) and result.get(field) != prior[i].get(field):
                         result.setdefault("error", f"{field} differs from reference")
                         result["status"] = result["status"] or 1
+                        if field == "inputs":
+                            result["changedDependency"] = changed_case_input(prior[i][field], result[field])
             if not pair:
-                independent_openings(result, receipt.parent)
+                independent_openings(result, receipt.parent, families.get(result["key"]))
             if pair and result["key"] in pair:
                 available = {row["key"]: row for row in (*results.values(), result) if row["key"] in pair}
                 if len(available) == 2:
-                    joined_openings(available, receipt.parent, pair)
+                    joined_openings(available, receipt.parent, pair, families)
                 elif result["key"] == pair[0] and not result["status"]:
-                    opening_witness(result, receipt.parent, "verified")
+                    opening_witness(result, receipt.parent, "verified", families.get(pair[0]))
             results[i] = result
             status["results"] = [results[k] for k in sorted(results) if settled(results[k])]
             # --first always means the first failed selector, not the fastest one.
@@ -1512,8 +2046,17 @@ def execute(items, rows, status, receipt, prior, start, order=None, *, native_ca
             atomic(receipt, status)
             if accepted is not None:
                 accepted(status["results"], status.get("families", {}))
+            coverage = dict(required=len(rows), settled=len(status["results"]))
+            for row in status["results"]:
+                key = row["key"]
+                if key not in reported:
+                    reported.add(key)
+                    case_update(row, "settled", Path(key) / "output.log", coverage=coverage,
+                                first_failure=status.get("firstFailure"))
             if settled(result):
                 print(result["key"], result["status"], result["pass_lines"], flush=True)
+            else:
+                case_update(result, "awaiting-opening", Path(result["key"]) / "output.log", coverage=coverage)
     if prefix != len(rows) or workload(status["results"]) != status["workload"]:
         raise ValueError("Incomplete batch workload")
     return status["results"]
@@ -1593,6 +2136,12 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     commands = [freeze_inputs(row, frozen.parent.parent / "inputs", copies) for row in rows]
     requested = workload(rows)
     if opts.compare and requested != workload(prior):
+        for previous, row in zip(prior, rows, strict=True):
+            if previous["inputs"] != row["inputs"]:
+                changed = changed_case_input(previous["inputs"], row["inputs"])
+                case_update(dict(row, changedDependency=changed), "blocked", None,
+                            coverage=dict(required=len(rows), settled=0))
+                break
         raise ValueError("Changed batch workload or input hashes")
     required = {r["key"]: tuple(runtime_files(r["args"], names, opts.allow_native)) for r in rows}
     runtime = {file for files in required.values() for file in files}
@@ -1626,6 +2175,9 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
     if recovery:
         status.update(familyPlan=rows, familyProgress={})
     atomic(receipt, status)
+    batch_row = dict(key="batch", args=["batch"])
+    case_update(dict(batch_row, seconds=status["setupSeconds"]), "admitted", Path(receipt.name),
+                coverage=dict(required=len(rows), casesRequired=units, settled=0))
     comparison = prior if opts.compare else None
     order = submission_order(rows, names, status["jobs"], comparison)
     def item(i):
@@ -1656,7 +2208,9 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
         if (result["native"] is not False or result.get("output") != str(path)
                 or any(result.get(k) != v for k, v in row.items())):
             raise ValueError("Changed local family result")
-        evidence, assertions = family_log(path, job, 0, result["log"])
+        hosts = []
+        evidence, assertions = family_log(path, job, 0, result["log"], hosts=hosts)
+        verify_host_evidence(path.parent, hosts)
         histories = simulation(path.parent, False, evidence["recorded"])
         if histories != result["simulation"] or any(result.get(k) != v for k, v in evidence.items()):
             raise ValueError("Changed local family evidence")
@@ -1683,13 +2237,20 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
                 result[ticket] = reused
         return result
 
-    compatible = recovery and old_build is not None and all(
-        old_build.get(key) == build[key] for key in ("source", "outputs", "harness", "catalogue"))
+    changed = next((key for key in ("source", "outputs", "harness", "catalogue")
+                    if old_build is not None and old_build.get(key) != build[key]), None)
+    compatible = recovery and old_build is not None and changed is None
+    if changed is not None:
+        case_update(dict(batch_row, changedDependency=dict(kind=changed)), "invalidated-inputs", Path(receipt.name),
+                    coverage=dict(required=len(rows), casesRequired=units, settled=0))
     try:
         results = execute(items, rows, status, receipt, comparison, start, order, native_cases=native_cases,
                           schedule=schedule, accepted=accepted, restore=restore if compatible else None,
                           checkpoint=checkpoint if recovery else None)
     except (UnfinishedFamily, ChildProcessError, InterruptedError, RuntimeError, KeyboardInterrupt) as error:
+        case_update(dict(batch_row, seconds=time.monotonic()-start), "interrupted", Path(receipt.name),
+                    coverage=dict(required=len(rows), settled=len(status["results"])),
+                    first_failure=status.get("firstFailure"))
         if recovery and (schedule is None or status["familyProgress"]):
             try:
                 verify_scope()
@@ -1699,18 +2260,24 @@ def run_batch(opts, start, out, dll, build, frozen, names, *, schedule, accepted
             except Exception as checkpoint_error:
                 error.add_note(f"No local retry checkpoint: {checkpoint_error}")
         raise
+    except (OSError, ValueError):
+        case_update(dict(batch_row, seconds=time.monotonic()-start), "blocked", Path(receipt.name),
+                    coverage=dict(required=len(rows), settled=len(status["results"])),
+                    first_failure=status.get("firstFailure"))
+        raise
     verify_scope()
-    if any(row["args"][0] == "regress" and case_inputs(row["args"]) != row["inputs"]
-           or "simulation" in row and row["simulation"] != simulation(out / row["key"], row["native"], row["recorded"])
-           or digest(out / row["key"] / "output.log") != row["log"] for row in results):
-        raise ValueError("Case input, log or history changed during batch. Results remain unsealed.")
+    if any(row["args"][0] == "regress" and case_inputs(row["args"]) != row["inputs"] for row in results):
+        raise ValueError("Case input changed during batch. Results remain unsealed.")
     for row in results:
-        verify_families(out / row["key"], families.get(row["key"]), row)
+        verify_settled_case(out / row["key"], families.get(row["key"]), row)
     status.pop("familyProgress", None)
     status.update(complete=True, seconds=time.monotonic()-start,
                   failures=sum(bool(r["status"]) for r in results))
     atomic(receipt, status)
     (out / "receipt.sha256").write_text(digest(receipt) + "\n")
+    case_update(dict(batch_row, seconds=status["seconds"], status=int(bool(status["failures"]))),
+                "complete", Path(receipt.name), coverage=dict(required=len(rows), casesRequired=units, settled=len(results)),
+                first_failure=status.get("firstFailure"))
     # A sealed failure authorizes retry without a partial verdict.
     if "firstFailure" in status:
         scope = " --purpose official" if purpose == "official" else ""

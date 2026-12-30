@@ -163,7 +163,8 @@ namespace Crossing
             }
         }
 
-        internal static void Rerun(string key, string title, string? family)
+        internal static void Rerun(string key, string title, string? family,
+            DuelChecks.OpeningDeliveryReplay? replay = null)
         {
             var prior = completed.Value;
             bool reached = false;
@@ -171,7 +172,7 @@ namespace Crossing
             try
             {
                 if (family == null) Checks.Suite(key, recordedControls: true);
-                else Checks.RepeatCase(key, family);
+                else Checks.RepeatCase(key, family, replay);
                 if (!reached) throw new InvalidDataException("The suite no longer exercises the failed case.");
             }
             finally { completed.Value = prior; }
