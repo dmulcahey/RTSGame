@@ -467,6 +467,14 @@ case "$1" in
       echo '{}' > branches/at-89/output.log
     elif [[ "${!#}" == children ]]; then
       [[ "$PWD" == "$cases" && -s children.json && -s branches/at-89/output.log ]]
+    elif [[ "$*" == *comparison.json* ]]; then
+      [[ "$PWD" == "$cases" && -s comparison.json && -s game.rcm ]]
+      if [[ "${!#}" == again ]]; then
+        [[ -s batch/receipt.sha256 ]]
+        if [[ "$fault" == compare-interrupt ]]; then exit 130; fi
+      fi
+      mkdir "${!#}"
+      echo seal > "${!#}/receipt.sha256"
     elif [[ "$*" == *"plan.json"* || "$2" == "--retry" ]]; then
       attempt=failed
       if [[ "$2" == "--retry" ]]; then attempt=retry; fi
@@ -505,7 +513,14 @@ esac
                 "batch batch run record run run regress batch batch").split())
             self.assertEqual(cases.stat().st_mode & 0o777, 0o700)
             self.assertIn("--jobs 1", calls[12])
-            self.assertIn(f"--compare {cases}/batch/receipt.json BOARD_LIBRARY LAYOUT", calls[12])
+            self.assertEqual(calls[11], "batch --no-build --plan comparison.json --out batch")
+            self.assertEqual(calls[12],
+                             "batch --jobs 1 --no-build --plan comparison.json --compare batch/receipt.json --out again")
+            self.assertEqual(calls.count("suite BOARD_LIBRARY"), 1)
+            self.assertEqual(json.loads((cases / "comparison.json").read_text()), [
+                {"key": "layout", "args": ["suite", "LAYOUT"]},
+                {"key": "at-89", "args": ["replay", "game.rcm", "--at", "89"]},
+            ])
             self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[16])
             self.assertEqual(calls[-1], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
             self.assertEqual((work / "batches").read_text().splitlines(), ["failed 1", "retry 1"])
@@ -519,6 +534,17 @@ esac
             self.assertEqual(checks.runner.read(cases / "admin.json")["steps"][-1]["expect"],
                              {"view.Tick":2, "view.Paused":True, "view.ConfigRevision":1, "view.Rule.fog":0})
             guide.write_text("Ordinary prose. No executable examples.\n")
+        interrupted = run("compare-interrupt")
+        self.assertEqual(interrupted.returncode, 130, interrupted.stdout)
+        stop = self.root / "compare-interrupt"
+        self.assertTrue((stop / "examples/batch/receipt.sha256").is_file())
+        self.assertFalse((stop / "examples/again").exists())
+        self.assertFalse((stop / "examples/first").exists())
+        halted_calls = (stop / "trace").read_bytes()
+        self.assertEqual(run("compare-interrupt").returncode, 1)
+        self.assertEqual((stop / "trace").read_bytes(), halted_calls)
+        self.assertEqual(run("recreated").returncode, 0)
+        self.assertTrue((self.root / "recreated/examples/again/receipt.sha256").is_file())
         for fault in ("good", "interrupt", "duplicate", "failed-success", "failed-unsealed", "failed-missing",
                       "retry-success", "retry-unsealed", "retry-missing"):
             with self.subTest(fault=fault):
@@ -547,6 +573,108 @@ esac
                         self.assertEqual((batch / "receipt.sha256").is_file(), fault != attempt + "-unsealed")
                         self.assertEqual((batch / "wrong-tick/output.log").is_file(), fault != attempt + "-missing")
         self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 20)
+
+    def example_comparison(self, history, point, name, prior=None, *, variant=None,
+                           layout_log="PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n",
+                           recorded=()):
+        path = self.root / name
+        target = "Tests/bin/Checks.dll"
+        source = dict(profile=dict(TargetPath=str(self.root / target)))
+        assembly = "changed" if variant == "assembly" else "dll"
+        data = dict(schema=checks.scenario.BATCH_SCHEMA, target=target, assembly=assembly,
+                    source=checks.scenario.fingerprint(source), complete=True,
+                    failures=0, jobs=2 if name == "batch" or variant == "jobs" else 1,
+                    harness="harness", purpose="official" if variant == "purpose" else "local",
+                    builds=int(variant == "built"))
+        if prior is not None and variant != "prior":
+            data["prior"] = prior
+        rows = []
+        for key, command in (("layout", ["suite", "LAYOUT"]), ("at-89", ["replay", str(history), "--at", "89"])):
+            log = path / key / "output.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            if key == "layout":
+                if variant == "suite":
+                    command[1] = "BOARD_LIBRARY"
+                log.write_text(layout_log)
+            else:
+                checks.runner.save(log, dict(point, Tick=90) if variant == "point" else point)
+            row = dict(key=key, args=command, status=0, pass_lines=int(key == "layout"),
+                       log=checks.scenario.digest(log), recorded=[], native=variant == "native",
+                       inputs=checks.scenario.case_inputs(command))
+            if key == "layout":
+                if variant == "count":
+                    row["pass_lines"] += 1
+                row["recorded"] = list(recorded)
+                row["simulation"] = checks.scenario.simulation(log.parent, False, row["recorded"])
+            elif variant == "omit":
+                continue
+            else:
+                if variant == "replay-pass":
+                    row["pass_lines"] = 1
+                if variant == "replay-recorded":
+                    row["recorded"] = ["RECORDED replay 0 verified, 0 staged"]
+                row["outcome"] = row["log"]
+            rows.append(row)
+        build = path / "build.json"
+        checks.runner.save(build, dict(source=source, outputs={target:assembly}))
+        receipt = path / "receipt.json"
+        checks.runner.save(receipt, dict(data, build=checks.scenario.digest(build),
+                           requested=len(rows), workload=checks.scenario.workload(rows), results=rows))
+        stamp = checks.scenario.digest(receipt)
+        (path / "receipt.sha256").write_text(stamp + "\n")
+        return dict(path=str(receipt), sha256=stamp, mode="compare")
+
+    def test_scenario_examples_require_same_ordered_comparison(self):
+        history = self.root / "game.rcm"
+        history.write_bytes(b"owned archive")
+        point = dict(Tick=89, Applied=11, fingerprint="expected")
+        prior = self.example_comparison(history, point, "batch")
+        self.example_comparison(history, point, "again", prior)
+        checks.verify_example_comparison(self.root, history, point)
+        for variant in ("omit", "suite", "point", "assembly", "prior", "jobs", "purpose", "built", "native", "count",
+                        "replay-pass", "replay-recorded"):
+            self.example_comparison(history, point, "again", prior, variant=variant)
+            with self.subTest(variant=variant), self.assertRaisesRegex(ValueError, "example comparison"):
+                checks.verify_example_comparison(self.root, history, point)
+        self.example_comparison(history, point, "again", prior)
+        history.write_bytes(b"changed archive")
+        with self.assertRaisesRegex(ValueError, "example comparison"):
+            checks.verify_example_comparison(self.root, history, point)
+        history.write_bytes(b"owned archive")
+        checks.verify_example_comparison(self.root, history, point)
+
+    def test_scenario_examples_check_actual_layout_log(self):
+        history = self.root / "game.rcm"
+        history.write_bytes(b"owned archive")
+        point = dict(Tick=89, Applied=11, fingerprint="expected")
+        passed = "PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n"
+        recorded = "RECORDED LAYOUT 0 verified, 0 staged"
+        for log, declarations in (
+            ("FAIL actual layout checks\n", ()),
+            ("No assertions ran\n", ()),
+            ("PASSIVE output\n", ()),
+            (passed + "FAIL contradictory outcome\n", ()),
+            (passed + recorded + "\n", ()),
+            (passed, (recorded,)),
+        ):
+            with self.subTest(log=log, declarations=declarations):
+                # Both receipts agree and their seals match the altered logs.
+                prior = self.example_comparison(history, point, "batch", layout_log=log, recorded=declarations)
+                self.example_comparison(history, point, "again", prior, layout_log=log, recorded=declarations)
+                with self.assertRaisesRegex(ValueError, "example comparison"):
+                    checks.verify_example_comparison(self.root, history, point)
+
+        prior = self.example_comparison(history, point, "batch")
+        self.example_comparison(history, point, "again", prior, layout_log="PASS different layout verdict\n")
+        with self.assertRaisesRegex(ValueError, "example comparison"):
+            checks.verify_example_comparison(self.root, history, point)
+
+        prior = self.example_comparison(history, point, "batch", layout_log=passed + recorded + "\n",
+                                        recorded=(recorded,))
+        self.example_comparison(history, point, "again", prior,
+                                layout_log="Completed layout checks\n" + passed + recorded + "\n",
+                                recorded=(recorded,))
+        checks.verify_example_comparison(self.root, history, point)
 
     def test_scenario_examples_require_the_sampled_view_and_sealed_failed_case(self):
         # Feed the same receipt reader the runner uses when authorizing a retry.
@@ -578,7 +706,7 @@ esac
             log.write_text((reason if text is None else text) + " \nFirst failure bundle \"owned scratch\"\n")
             checks.runner.save(path / "build.json", dict(source=source, outputs={target:assembly}))
             rows = [dict(key="wrong-tick", args=args, status=status, error=reason, log=checks.scenario.digest(log),
-                         inputs=checks.scenario.case_inputs(args), pass_lines=0)]
+                         inputs=checks.scenario.case_inputs(args), pass_lines=0, recorded=[])]
             receipt = path / "receipt.json"
             checks.runner.save(receipt, dict(schema=checks.scenario.BATCH_SCHEMA, target=target, assembly=assembly,
                 prior=prior, build=checks.scenario.digest(path / "build.json"), source=checks.scenario.fingerprint(source),
@@ -588,6 +716,8 @@ esac
             (path / "receipt.sha256").write_text(digest)
             return dict(path=str(receipt), mode="retry-first", sha256=digest)
 
+        comparison = self.example_comparison(history, point, "batch")
+        self.example_comparison(history, point, "again", comparison)
         prior = seal("failed")
         seal("retry", prior)
         checks.verify_examples(root)
@@ -607,6 +737,8 @@ esac
                       dict(reason=error.replace("seat 0", "seat 1")),
                       dict(reason=error.replace("step 1", "step 2")),
                       dict(text="Scenario failed. Broken setup\n" + error),
+                      dict(text="PASS unexpected success\n" + error),
+                      dict(text="RECORDED wrong-tick 0 verified, 0 staged\n" + error),
                       dict(reason="Scenario failed. Broken setup", text=error),
                       dict(text=error.replace("seat 0", "seat 1"))):
             for name in ("failed", "retry"):
@@ -634,6 +766,8 @@ esac
             checks.verify_examples(root)
         point["cursor"]["sourceSha256"] = checks.scenario.digest(history)
         checks.runner.save(replay, point)
+        comparison = self.example_comparison(history, point, "batch")
+        self.example_comparison(history, point, "again", comparison)
         with self.assertRaisesRegex(ValueError, "wrong-tick"):
             checks.verify_examples(root)
 

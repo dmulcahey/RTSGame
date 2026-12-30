@@ -51,10 +51,19 @@ cat "$cases/branches/at-89/output.log"
 "$scenario" replay "$cases/game.rcm" --work-from 87 --at 89 --seat 0 --sample-forks 1 > "$cases/sampled.json"
 cat "$cases/sampled.json"
 
-# 3. Repeat the same ordered suites serially against the sealed first receipt.
+# 3. Compare the same recorded position and layout checks in both runs.
 "$scenario" list --json > "$cases/selectors.json"
-"$scenario" batch --out "$cases/batch" BOARD_LIBRARY LAYOUT
-"$scenario" batch --jobs 1 --out "$cases/again" --no-build --compare "$cases/batch/receipt.json" BOARD_LIBRARY LAYOUT
+(
+  cd "$cases"
+  cat > comparison.json <<'JSON'
+[
+  {"key":"layout","args":["suite","LAYOUT"]},
+  {"key":"at-89","args":["replay","game.rcm","--at","89"]}
+]
+JSON
+  "$scenario" batch --no-build --plan comparison.json --out batch
+  "$scenario" batch --jobs 1 --no-build --plan comparison.json --compare batch/receipt.json --out again
+)
 
 # 4. Restore, wait and check the clock against the remembered tick.
 cat > "$cases/clock.json" <<'JSON'

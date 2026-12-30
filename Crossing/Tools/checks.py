@@ -394,6 +394,49 @@ def scenario_workflow(out):
     return fixture
 
 
+def example_assertions(receipt, row):
+    """Read assertion and recording markers from the exact referenced log."""
+    log = receipt.parent / row["key"] / "output.log"
+    content = log.read_bytes()
+    lines = content.decode("utf-8", errors="replace").split("\n")
+    passed = tuple(line.rstrip() for line in lines if line.startswith("PASS "))
+    recorded = [line.strip() for line in lines if line.startswith("RECORDED ")]
+    failures = [line.strip() for line in lines if line.startswith(
+        ("FAILED", "FAIL ", "ERROR", "Expected", "Unhandled", "Scenario failed."))]
+    if (hashlib.sha256(content).hexdigest() != row["log"]
+            or len(passed) != row["pass_lines"] or recorded != row["recorded"]):
+        raise ValueError(f"Changed scenario example comparison log in {receipt.parent.name}/{row['key']}")
+    return passed, failures
+
+
+def verify_example_comparison(cases, history, point):
+    """Bind both completed runs to the requested order and recorded position."""
+    replay = ["replay", str(history), "--at", "89"]
+    expected = [("layout", ["suite", "LAYOUT"]), ("at-89", replay)]
+    inputs = scenario.case_inputs(replay)
+    original = prior = None
+    for name in ("batch", "again"):
+        receipt = cases / name / "receipt.json"
+        data = runner.read(receipt)
+        stamp, rows = scenario.reference(receipt, data["target"])
+        if [(row["key"], row["args"]) for row in rows] != expected:
+            raise ValueError(f"Changed scenario example comparison in {name}")
+        layout, position = rows
+        passed, failures = example_assertions(receipt, layout)
+        identity = (data["source"], data["assembly"], data["target"], data["harness"], data["workload"],
+                    passed, layout["recorded"], layout["simulation"], position.get("outcome"))
+        if (data["purpose"] != "local" or data["builds"] != 0 or layout["status"] or position["status"]
+                or layout["native"] or not passed or failures or layout["inputs"] or position["native"]
+                or position["pass_lines"] or position["recorded"]
+                or data.get("prior") != prior or name == "again" and data["jobs"] != 1
+                or original is not None and original != identity or position["inputs"] != inputs
+                or position.get("outcome") != position["log"]
+                or runner.read(receipt.parent / "at-89/output.log") != point):
+            raise ValueError(f"Changed scenario example comparison in {name}")
+        original = identity
+        prior = dict(path=str(receipt), sha256=stamp, mode="compare")
+
+
 def verify_examples(cases):
     """A replay with the wrong audience or a failed launch cannot satisfy the exercise."""
     sampled = runner.read(cases / "sampled.json")
@@ -410,6 +453,7 @@ def verify_examples(cases):
             or point["fingerprint"] != outputs["final"]
             or len(sampled["allocations"]["seeks"]) != 1):
         raise ValueError("Scenario replay changed the sampled view or recording cursor")
+    verify_example_comparison(cases, history, point)
 
     prior = original = None
     script = cases / "wrong.json"
@@ -429,11 +473,9 @@ def verify_examples(cases):
         # The sealed row must describe the actual failure, not an expected
         # substring somewhere after a setup error or in a different attempt.
         error = rows[0].get("error", "")
-        with (receipt.parent / "wrong-tick/output.log").open() as log:
-            failures = [line.strip() for line in log if line.startswith(
-                ("FAILED", "FAIL ", "ERROR", "Expected", "Unhandled", "Scenario failed."))]
+        passed, failures = example_assertions(receipt, rows[0])
         identity = (data["source"], data["assembly"], data["target"], error)
-        if (not expected.fullmatch(error) or failures != [error] or rows[0]["pass_lines"]
+        if (not expected.fullmatch(error) or failures != [error] or passed
                 or original is not None and identity != original):
             raise ValueError(f"Changed wrong-tick build or failure in {name}")
         original = identity

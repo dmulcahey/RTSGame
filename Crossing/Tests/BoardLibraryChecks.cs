@@ -814,9 +814,17 @@ namespace Crossing
                 Require(authority.SameDeposits(restore) && !restore.SameDeposits(read),
                     "Private restore changed site identity.");
                 foreach(int pad in survey.Homelands)
-                    Require(Enumerable.Range(0,RidgeCapacity.PairedSeats).Any(seat=>
-                        RidgeHomestead.Opening(original,seat,pad,RidgeConfig.Standard).Allowed),
-                        "Private placement prevented a supported opening.");
+                {
+                    var first=RidgeHomestead.Opening(original,0,pad,RidgeConfig.Standard);
+                    if(first.Allowed) continue;
+                    var second=RidgeHomestead.Opening(original,1,pad,RidgeConfig.Standard);
+                    if(second.Allowed) continue;
+                    int node=RidgeLayout.HomeNode(pad);
+                    var deposit=authority.Site(node);
+                    Require(false,$"Private placement prevented a supported opening on {survey.Code} " +
+                        $"survey={survey.SurveyStamp:X16} pad={pad} home={survey.Pad(pad)} node={node} " +
+                        $"seam=({deposit.X}, {deposit.Y}). Seat 0: {first.Reason} Seat 1: {second.Reason}");
+                }
                 Reject(()=>seat.Site(1));
                 Reject(()=>held.PickupAt(0,0));
                 Reject(()=>seat.DepositYield(0));
