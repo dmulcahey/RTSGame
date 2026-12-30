@@ -54,6 +54,12 @@ namespace Crossing
             d.Unit == owner && owner > 0 && RidgeStanding.Queueable(d.Action) &&
             (d.Flags & OrderFlags.Append) != 0 && RidgeFrame(d, false);
 
+        // A worker's scrap aliases its entire carried load on both DL43
+        // and the local checkpoint. Recovery never produces rare ore.
+        public static bool ValidCargo(Hull kind,int cargo,int material,int scrap) =>
+            cargo>=0 && (uint)material<=1 &&
+            (scrap==0 || scrap>0 && kind==Hull.Worker && material==0 && scrap==cargo);
+
         public static bool ValidStudy(Hull kind, int construction, byte mode, RidgeStudy lab) =>
             (mode == 0 || construction == 0 && RidgeGrid.ValidMode(mode) && RidgeGrid.CanPrioritize(kind)) &&
             (lab.Id == 0 ? (lab.Left | lab.Total | lab.Paid | lab.PaidRare) == 0 :

@@ -1384,7 +1384,8 @@ namespace Crossing
             return end==(u.TargetX,u.TargetY);
         }
 
-        private (bool Queue,bool Held) Parked(Unit u,double sx,double sy,CandidateGrid? grid,List<(int L,int T,int R,int B)> boxes)
+        private (bool Queue,bool Held) Parked(Unit u,double sx,double sy,CandidateGrid? grid,List<(int L,int T,int R,int B)> boxes,
+            bool keepDestination=true)
         {
             bool sea=RidgeStats.Marine(u.Kind);
             int dx=sea ? layout.Marine.Separation*2 : TrafficX;
@@ -1408,7 +1409,7 @@ namespace Crossing
                 // excludes actors still progressing along their routes.
                 bool together=final && v.Seat==u.Seat && v.State==Work.Move &&
                     v.Path is { Count:>0 } && v.TargetX==u.TargetX && v.TargetY==u.TargetY;
-                if (Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r)
+                if (keepDestination && Math.Abs(x - u.TargetX) <= r && Math.Abs(y - u.TargetY) <= r)
                 {
                     // A wider road cannot free an occupied destination.
                     // Require actual overlap, not just the planning square.

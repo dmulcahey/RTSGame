@@ -191,6 +191,8 @@ namespace Crossing
                 MatchStream.Check(DirectiveCodec.ValidStudy(u.Kind,row.BuildTicks,cold.GridMode,cold.Lab),
                     "Invalid actor power or research state.");
                 s.Field(ref u.SalvageBasis); s.Field(ref cold.WreckId); s.Field(ref cold.Scrap);
+                MatchStream.Check(DirectiveCodec.ValidCargo(u.Kind,row.Cargo,row.CargoKind,cold.Scrap),
+                    "Invalid actor cargo or scrap amount.");
                 s.Field(ref cold.Rounds); s.Field(ref cold.AmmoPack); s.Field(ref cold.ResupplyId); s.Field(ref row.FaceX); s.Field(ref row.FaceY);
                 s.Field(ref cold.AimSite); s.Field(ref u.AimWorks); s.Field(ref cold.Capturing); u.TransferSignal(s,game);
                 MatchStream.Check(game.Participants.Paired || !u.AimWorks, "Invalid fixed works target.");

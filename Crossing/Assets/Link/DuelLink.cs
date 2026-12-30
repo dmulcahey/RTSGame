@@ -1213,7 +1213,7 @@ namespace Crossing
                 if((u.Span>=0)!=(u.State==Work.Engineer || u.State==Work.Breach)) throw new InvalidDataException();
                 if((u.GridHeld & ~(RidgeGrid.Power|RidgeGrid.Compute))!=0 ||
                    u.GridHeld!=0 && RidgeStats.Mobile(u.Kind) && u.Kind!=Hull.Procession ||
-                   (u.Scrap>0 && (u.Scrap!=u.Cargo || u.Kind!=Hull.Worker || u.CargoKind!=0)) ||
+                   !DirectiveCodec.ValidCargo(u.Kind,u.Cargo,u.CargoKind,u.Scrap) ||
                    (u.State==Work.Salvage)!=(u.WreckId>0) ||
                    (u.State==Work.Board)!=(u.BoardingId!=0) ||
                    (u.HoldPost || u.BlockedExit || u.Evacuating) && !RidgeShelter.Post(u.Kind) && u.Kind!=Hull.Ferry)

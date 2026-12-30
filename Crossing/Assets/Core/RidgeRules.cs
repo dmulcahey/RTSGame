@@ -958,7 +958,8 @@ namespace Crossing
             {
                 int slot=worker.Slot<0 ? RidgeLayout.SlotCount/2 : worker.Slot;
                 bool ready=TryReceiver(worker,worker.NodeId,slot,worker.MapX,worker.MapY,
-                    out int id,out var destination,out var path,out _,skipTerminal);
+                    out int id,out var destination,out var path,out _,
+                    skipTerminal ? ReceiverSearch.Retry : ReceiverSearch.Loaded);
                 if(id>0)
                 {
                     worker.Receiver=id;

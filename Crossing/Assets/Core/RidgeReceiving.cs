@@ -113,28 +113,43 @@ namespace Crossing
         // yard with only one usable side still competes with a distant HQ.
         // The selected stack belongs to the caller, so committing a loaded
         // trip never substitutes another route after the safety check.
+        private enum ReceiverSearch { Survey, Loaded, Retry }
+
         private bool TryReceiver(Unit worker,int node,int slot,int x,int y,out int id,
             out (int X,int Y) dest,out Stack<(int X,int Y)>? path,out double length,
-            bool skipTerminal=false)
+            ReceiverSearch search=ReceiverSearch.Survey)
         {
-            if(!skipTerminal) return ChooseReceiver(worker,node,slot,x,y,null,out id,out dest,out path,out length);
-            // A loaded carrier can alternate between two open doors behind
-            // the same parked crew. On a real retry price the approach around
-            // currently disclosed bodies. Never cache a temporary traffic miss.
+            if(search==ReceiverSearch.Survey)
+                return ChooseReceiver(worker,node,slot,x,y,null,false,out id,out dest,out path,out length);
+            bool skipTerminal=search==ReceiverSearch.Retry;
+
+            // A loaded trip is choosing a new destination. A parked crew near
+            // the previous target can block the first door just as on a retry.
+            // Only use visible traffic and never cache temporary obstruction.
             using var lease=new DetourScratch(this);
-            Parked(worker,x,y,PositionCandidates(),lease.Boxes);
-            return ChooseReceiver(worker,node,slot,x,y,lease.Boxes,out id,out dest,out path,out length);
+            Parked(worker,x,y,PositionCandidates(),lease.Boxes,keepDestination:false);
+            if(lease.Boxes.Count!=0 || skipTerminal)
+            {
+                bool found=ChooseReceiver(worker,node,slot,x,y,lease.Boxes,skipTerminal,
+                    out id,out dest,out path,out length);
+                if(found || skipTerminal) return found;
+            }
+            // Keep a viable static approach when the only route must queue.
+            return ChooseReceiver(worker,node,slot,x,y,null,false,out id,out dest,out path,out length);
         }
 
         private bool ChooseReceiver(Unit worker,int node,int slot,int x,int y,
-            List<(int L,int T,int R,int B)>? traffic,out int id,out (int X,int Y) dest,
+            List<(int L,int T,int R,int B)>? traffic,bool skipTerminal,out int id,out (int X,int Y) dest,
             out Stack<(int X,int Y)>? path,out double length)
         {
             id=-1;
             dest=default;
             path=null;
             length=double.PositiveInfinity;
-            var pickup=layout.PickupAt(node,slot);
+            // Salvage carries the home node as a stock tag. It reserves no
+            // ore pickup, so compare all receiving lanes from the wreck.
+            bool looseScrap=worker.Scrap>0 && worker.DropOnly && worker.Slot<0;
+            var pickup=looseScrap ? (X:x,Y:y) : layout.PickupAt(node,slot);
             bool automatic=worker.Duty!=Duty.Off, direct=Committed(worker);
             var map=PassagePlan(worker,x,y);
             FrontierCampus.Survey? report=null;
@@ -166,11 +181,11 @@ namespace Crossing
                 // A blocked stand does not justify circling the whole
                 // building to the same numbered bay on its far side.
                 bool north=footprint.ToLocal(pickup.X,pickup.Y).Y<0;
-                int preferred=ReceivingLane(footprint,pickup,north,slot);
+                int preferred=looseScrap ? -1 : ReceivingLane(footprint,pickup,north,slot);
                 var access=AccessFor(map,footprint);
                 void Consider((int X,int Y) p,int index)
                 {
-                    if(traffic!=null && p.X==worker.DeliveryX && p.Y==worker.DeliveryY) return;
+                    if(skipTerminal && p.X==worker.DeliveryX && p.Y==worker.DeliveryY) return;
                     if(!StandClear(access,map,footprint,index,p.X,p.Y) || Assigned(worker,p.X,p.Y)) return;
                     double dx=p.X-x,dy=p.Y-y;
                     choices.Add((p.X,p.Y,dx*dx+dy*dy));
@@ -180,7 +195,7 @@ namespace Crossing
                     var point=footprint.Delivery(lane,upper);
                     Consider(point,RidgeSite.Faces+2*lane+(upper ? 1 : 0));
                 }
-                for(int pass=0;pass<3;pass++)
+                for(int pass=looseScrap ? 1 : 0;pass<3;pass++)
                 {
                     choices.Clear();
                     if(pass==2)

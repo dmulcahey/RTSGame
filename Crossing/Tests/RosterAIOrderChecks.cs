@@ -33,7 +33,7 @@ namespace Crossing
                     if(slot==worker.Slot || !Open(adjacent) || RidgeSpan(x,y,adjacent.X,adjacent.Y)>=limit ||
                         !RidgeConvoy.Clear(map,Hull.Worker,x,y,adjacent.X,adjacent.Y)) continue;
                     if(!TryReceiver(worker,worker.NodeId,worker.Slot,x,y,out int id,out var end,out _,out double cost,
-                        skipTerminal:true) || id!=host.Id || end==assigned || cost*cost>=limit)
+                        ReceiverSearch.Retry) || id!=host.Id || end==assigned || cost*cost>=limit)
                         throw new Exception($"Worker {worker.Id} circled the HQ despite open frontage at {adjacent}");
                     return true;
                 }

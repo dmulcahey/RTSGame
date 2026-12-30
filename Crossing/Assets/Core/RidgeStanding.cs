@@ -394,7 +394,10 @@ namespace Crossing
                 // the receiving terminal and let the next duty poll replan.
                 int node=worker.LoadNode>=0 ? worker.LoadNode : RidgeLayout.HomeNode(homePads[worker.Seat]);
                 var source=layout.Site(node);
-                bool resume=!layout.FreePlacement || worker.LoadNode>=0 && SupplyKnown(worker.Seat,node) &&
+                // A recovered load uses the home node to identify its return.
+                // Stopping the worker releases its orders, not its scrap tag.
+                bool resume=!layout.FreePlacement || worker.Scrap==0 && worker.LoadNode>=0 &&
+                    SupplyKnown(worker.Seat,node) &&
                     RidgeVisible(worker.Seat,source.X,source.Y) &&
                     RidgeLayout.IsRare(source.Type)==(worker.Duty==Duty.Rare);
                 int lane=resume ? RidgeLane(worker,node) : -1;
