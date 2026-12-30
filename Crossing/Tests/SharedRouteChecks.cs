@@ -1883,13 +1883,26 @@ internal sealed class SharedRouteChecks
 {
     private readonly int X,Y;
 
+    private const int CourseHalfSpan=7500; // The farthest slalom start is 7100 mm away.
+
     private SharedRouteChecks((int X,int Y) center) => (X,Y)=center;
 
     // Keep the complete course on the reference survey. Find physical
     // support in world space without consulting a route or graph result.
     private static (int X,int Y) CourseCenter(RidgeMap map)
     {
-        const int halfMarch=13000,slalomHalf=7500,slalomDepth=4600;
+        const int halfMarch=13000,slalomDepth=4600;
+        // The threshold and invalidation fixtures count the turns of their
+        // own obstacles. Keep surveyed portals and shore turns outside the
+        // walls for both clearance profiles used by these fixtures.
+        var natural=new HashSet<(int X,int Y)>();
+        for(int half=0;half<=1;half++)
+        {
+            natural.UnionWith(map.RiverCorners(half,half));
+            int pad=half+Battlefield.CornerPad;
+            foreach(var p in map.Coast.RouteTurns)
+                if(p.Side<=0) natural.Add((p.X+p.SX*pad,p.Y+p.SY*pad));
+        }
         const int northBypass=40008,southBypass=35008;
         int pitch=RidgeMap.ReliefPitch;
         int left=OriginX-map.LandMargin+halfMarch,right=OriginX+map.LandMargin-halfMarch;
@@ -1906,13 +1919,15 @@ internal sealed class SharedRouteChecks
             {
                 if(!RidgeConvoy.Clear(map,Hull.Worker,x-halfMarch,y,x+halfMarch,y)) continue;
                 workers++;
-                if(!Supported(x-slalomHalf,y,x+slalomHalf,y,0,slalomDepth)) continue;
+                if(!Supported(x-CourseHalfSpan,y,x+CourseHalfSpan,y,0,slalomDepth)) continue;
                 slaloms++;
-                if(Supported(x,y-northBypass,x,y+southBypass,128,0)) return (x,y);
+                if(!Supported(x,y-northBypass,x,y+southBypass,128,0)) continue;
+                if(natural.Any(p=>Math.Abs(p.X-x)<CourseHalfSpan && Math.Abs(p.Y-y)<CourseHalfSpan)) continue;
+                return (x,y);
             }
         }
         throw new InvalidOperationException($"Missing shared worker course on {map.Code}: " +
-            $"{workers} clear worker sweeps, {slaloms} with slalom, none with bypass");
+            $"{workers} clear worker sweeps, {slaloms} with slalom, none with a clear bypass and isolated turns");
     }
 
     private static int GradedEdge(RidgeMap map)
@@ -1934,7 +1949,7 @@ internal sealed class SharedRouteChecks
     // The ordinary map still supplies grade, tree and water clearance.
     private Box[] LocalCourse(RidgeMap map,IEnumerable<Box> obstacles)
     {
-        const int span=7500; // the slalom's outermost start is 7100 mm away
+        const int span=CourseHalfSpan;
         int left=OriginX-map.Margin,right=OriginX+map.Margin;
         Box[] border={
             (left,map.Top,X-span,map.Bottom),(X+span,map.Top,right,map.Bottom),
@@ -2028,7 +2043,9 @@ internal sealed class SharedRouteChecks
             var lane=new Duel.RouteBatch.Lane();
             var graph=Battlefield.MarchGraph(game,map,layer,tx,ty,lane)!;
             Require(graph.Prepared==1+4*repeats && (graph.Prepared>Battlefield.SmallGraph)==eligible,
-                $"Expected {1+4*repeats} turns at the graph threshold, got {graph.Prepared}");
+                $"Expected {1+4*repeats} turns at ({X},{Y}), got {graph.Prepared}. " +
+                string.Join(" ",graph.Corners.Span.Slice(1,graph.Prepared-1).ToArray()
+                    .Select(p=>(p.X-X,p.Y-Y)).Distinct()));
             lane.Bind(game,graph);
             lane.BeginGroup();
             lane.Goal.Reset(tx,ty,default);
