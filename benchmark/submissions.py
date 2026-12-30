@@ -35,26 +35,38 @@ def add_wait(parser, *, measurements=False):
 
 def jobs(text):
     value = int(text)
-    if value < 1 or value > max(isolation.MAXIMUM.values()):
-        raise ValueError("Choose a positive submission count within the machine ceiling")
+    if value < 1:
+        raise ValueError("Choose a positive submission count")
     return value
 
 
-def limit(requested):
-    ceiling = jobs(os.environ.get("CROSSING_MAX_JOBS", max(isolation.MAXIMUM.values())))
+def limit(requested, *, host=None):
+    host = isolation.hardware() if host is None else host
+    ceiling = max(1, isolation.capacity(host, *isolation.COST.values()))
+    inherited = os.environ.get("CROSSING_MAX_JOBS")
+    if inherited is not None:
+        ceiling = min(ceiling, jobs(inherited))
     return ceiling if requested is None else min(ceiling, jobs(requested))
 
 
 def width(requested, *resources):
-    """Avoid filling the queue beyond the current profile's useful width."""
+    """Bound submissions by the requested classes and the shared host budget."""
     if isolation._inherited() and isolation._authenticate()["resource"] != "calibration":
         # Only calibration admits each child separately. A measurement or
         # ordinary reservation cannot be multiplied by a nested runner.
         return 1
-    profile = isolation.load_profile()["resources"]
-    count = sum(profile.get(name, {}).get("limit", isolation.INITIAL[name])
-                for name in set(resources))
-    return min(count or 1, limit(requested))
+    if not resources:
+        return 1
+    profile = isolation.load_profile()
+    host = profile["hardware"]
+    costs = []
+    count = 0
+    for name in set(resources):
+        row = profile["resources"].get(name, {})
+        cost = isolation._cost(name, row.get("workers", isolation.WORKERS.get(name)))
+        costs.append(cost)
+        count += min(row.get("limit", isolation.INITIAL[name]), isolation.capacity(host, cost))
+    return min(max(1, count), max(1, isolation.capacity(host, *costs)), limit(requested, host=host))
 
 
 @contextmanager

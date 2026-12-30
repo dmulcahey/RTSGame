@@ -85,12 +85,15 @@ class Calibration(unittest.TestCase):
         self.lifecycle.write_text('original')
         queue.SOURCES = (wrapper, Path(sensors.__file__), self.lifecycle)
         queue.hardware = lambda: dict(cpu_count=4, model='test')
-        queue.MAXIMUM = dict(light=4)
+        queue.INITIAL = dict(light=4)
         queue.MIN_GAIN, queue.MAX_SCATTER = 1.05, .25
         queue.calibration_stamp = lambda name, row: 'fake-proof'
         queue.WORKERS = {}
         queue.COST = dict(light=(1, 20, 0))
-        queue.require_capacity = Mock()
+        def capacity(resource, limit, workers, host):
+            if resource != 'light' or workers != 1 or limit > host['cpu_count']:
+                raise ValueError('Invalid fixture reservation')
+        queue.require_capacity = Mock(side_effect=capacity)
         queue.warm = lambda data: data['cpu_busy_pct'] > 80
         queue.calibration = lease
         self.held = set()
@@ -233,6 +236,21 @@ class Calibration(unittest.TestCase):
         self.assertEqual(row['parallel'], [120, 120])
         self.assertEqual(queue.install_profile.call_args.kwargs, {'only': 'light'})
         self.assertEqual(current['hardware'], queue.hardware())
+
+    def test_wide_candidate_still_requires_equivalence_and_measured_overlap(self):
+        queue.hardware = lambda: dict(cpu_count=32, model='test')
+        for index in range(4, 25):
+            (self.base / str(index)).mkdir()
+        report = self.trial((1, 25))
+        queue.require_capacity.assert_called_once_with('light', 25, 1, queue.hardware())
+        self.assertEqual(report['candidate']['limit'], 25)
+        self.assertEqual(report['levels'][-1]['peak_concurrency'], [25, 25])
+        altered = copy.deepcopy(report['runs'])
+        altered[-1]['jobs'][0]['digest'] = 'b' * 64
+        decision = cal.assess(report['controls'], altered)
+        self.assertIn('drift', decision['stop'])
+        self.assertIsNone(decision['candidate'])
+        queue.install_profile.assert_not_called()
 
     def test_review_rechecks_provenance_raw_jobs_and_summary(self):
         report = self.trial()

@@ -60,7 +60,7 @@ class Submissions(unittest.TestCase):
         self.assertEqual(list(submissions.completed(int, ["4", "5"], 1)), [(0, 4), (1, 5)])
         with self.assertRaises(ValueError):
             list(submissions.completed(int, ["4", "invalid"], 2))
-        for invalid in ("0", "-1", "a", "9999"):
+        for invalid in ("0", "-1", "a"):
             with self.assertRaises(ValueError):
                 submissions.jobs(invalid)
 
@@ -104,7 +104,8 @@ class Submissions(unittest.TestCase):
                 self.assertNotIn(b"Traceback", err)
 
     def test_limits(self):
-        profile = {"resources": {"managed": {"limit": 5}}}
+        profile = {"hardware": {"cpu_count": 16, "memory_mib": 32768},
+                   "resources": {"managed": {"limit": 5}}}
         with patch.dict(os.environ, CROSSING_MAX_JOBS="6"), \
              patch.object(submissions.isolation, "_inherited", return_value=None), \
              patch.object(submissions.isolation, "load_profile", return_value=profile):
@@ -120,6 +121,24 @@ class Submissions(unittest.TestCase):
                  patch.object(submissions.isolation, "load_profile", return_value=profile), \
                  patch.object(submissions.isolation, "_authenticate", return_value={"resource": owner}):
                 self.assertEqual(submissions.width(3, "managed"), 3 if owner == "calibration" else 1)
+
+    def test_wide_calibrated_submission_is_bounded_by_host_and_parent(self):
+        large = {"cpu_count": 32, "memory_mib": 65536}
+        small = {"cpu_count": 8, "memory_mib": 16384}
+        with patch.dict(os.environ, clear=True), \
+             patch.object(submissions.isolation, "_inherited", return_value=None), \
+             patch.object(submissions.isolation, "load_profile") as load:
+            self.assertEqual(submissions.jobs("25"), 25)
+            load.return_value = {"hardware": large, "resources": {"light": {"limit": 25}}}
+            self.assertEqual(submissions.width(1000, "light"), 25)
+            load.return_value = {"hardware": large, "resources": {}}
+            self.assertEqual(submissions.width(1000, "light"), 4)
+            load.return_value = {"hardware": small, "resources": {"light": {"limit": 12},
+                                                                  "managed": {"limit": 4}}}
+            self.assertEqual(submissions.width(1000, "light", "managed"), 12)
+            with patch.dict(os.environ, CROSSING_MAX_JOBS="20"):
+                load.return_value = {"hardware": large, "resources": {"light": {"limit": 25}}}
+                self.assertEqual(submissions.width(1000, "light"), 20)
 
 
 if __name__ == "__main__":

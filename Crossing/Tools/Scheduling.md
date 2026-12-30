@@ -22,16 +22,19 @@ Use bounded diagnosis and safety checks until independent functional acceptance 
 | Graphics-intensive replay | Add `--gpu` to the functional replay |
 | Exclusive window | Other live Watch including the pinned desk, staged workloads from 60 ticks, live GPU clock traces, `--timing`, scorecard, `--crossing` or `--mesh SLOT measure` |
 
-Read current limits from [the scheduler](../../benchmark/isolation.py). Each row shows the class, starting limit, trial ceiling and installed limit on this Mac.
+Read current limits from [the scheduler](../../benchmark/isolation.py). Each row shows the class, starting limit, engine workers per job, host ceiling for that worker count and configured limit. The configured limit uses the starting value until calibration qualifies a change. Current pressure and competing reservations can reduce actual admission further.
 
 ```sh
 Crossing/Tools/python.sh -B - <<'PYTHON'
 import sys
 sys.path.insert(0, 'benchmark')
 import isolation
-applied = isolation.load_profile()['resources']
+profile = isolation.load_profile()
 for kind, start in isolation.INITIAL.items():
-    print(kind, start, isolation.MAXIMUM[kind], applied.get(kind, {}).get('limit', start))
+    row = profile['resources'].get(kind, {})
+    workers = row.get('workers', isolation.WORKERS.get(kind, 1))
+    ceiling = isolation.capacity(profile['hardware'], isolation._cost(kind, workers))
+    print(kind, start, workers, ceiling, row.get('limit', start))
 PYTHON
 ```
 
@@ -113,7 +116,7 @@ Scope each job to the project it uses. A checkout-wide reservation also covers n
 
 Use this comparison and the calibration below for authorized tuning after Step 6. Reading existing receipts for diagnosis requires no trial.
 
-[Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
+[Scenario batches](../Tests/SCENARIOS.md#run-a-verified-batch), [check profiles](../README.md#project-checks), multi-target preflight, [Watch](Watch.md) and [Atlas](Atlas/README.md) submit independent work in separate processes. Use `--jobs 1` for a serial control. A higher value bounds submissions within the selected classes and shared host budget. More than 24 submissions are possible when the selected classes, host and inherited job limit allow them. Each child still needs admission and its own mutable state. Run one command from a fresh shell, outside any existing reservation.
 
 Choose [workspace retention](dependencies/README.md#use-a-disposable-workspace) before submitting work. Save required evidence outside the copy. Use the disposable default for one workload. Request `--retention held` only when a named later command needs the same workspace. Release it after the final consumer finishes.
 
@@ -162,7 +165,7 @@ Each measured batch is exclusive. Only one calibration request at a time can sto
 
 Long builds can share the Mac with unrelated functional work. An inherited job must match a live registry entry, its process tree, project and ticket. File contents alone never authorize a job. Functional work shares a lock and timing operations claim exclusive access. A waiting measurement drains earlier work before newer jobs enter.
 
-Increase levels from one. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
+Start `--levels` at one and increase. During calibration, `--jobs` sets the number of jobs per repeat and must be at least the highest requested level. The driver rejects any requested level above the simultaneous capacity calculated from this host’s CPU equivalents, memory and GPU reservations at the requested worker count. Live pressure, headroom and exclusivity checks still apply to each admission. Each repeat uses equal work, distinct roots, the same thread budget and independent outputs. The driver checks semantic output equality, actual overlap, timing scatter, failure and timeout rates, memory and swap growth, CPU, disk and GPU activity and a wakeup latency proxy. Read the full `report.json`, including stops and failed levels. A local improvement applies only to the tested hardware and workload.
 
 Review a qualified candidate first. Run the second command only when authorized to change the scheduler profile. These commands reject missing, changed or insufficient evidence. Promotion merges one class into the private host profile. An unsuccessful trial leaves the active profile unchanged.
 

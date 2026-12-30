@@ -77,16 +77,13 @@ def adapter(path):
 
 
 def controls(host, resource, levels, jobs, workers=1, repeats=3, wait=0, timeout=300):
-    require(resource in isolation.MAXIMUM and levels and all(type(n) is int for n in levels)
-            and levels == sorted(set(levels)) and levels[0] == 1
-            and levels[-1] <= isolation.MAXIMUM[resource], 'Start at 1 and increase within the class ceiling')
+    require(levels and all(type(n) is int for n in levels)
+            and levels == sorted(set(levels)) and levels[0] == 1, 'Start at 1 and increase')
     require(type(jobs) is int and jobs >= levels[-1] and type(repeats) is int and repeats >= 1,
             'Expected at least one repeat and enough jobs for the highest level')
-    require(type(workers) is int and 1 <= workers <= host['cpu_count']
-            and finite(wait) and wait >= 0 and finite(timeout) and timeout > 0,
-            'Invalid worker budget, wait or timeout')
-    require(resource in isolation.WORKERS or workers == 1, 'This class has no engine worker setting')
-    isolation.require_capacity(resource, workers, host)
+    require(finite(wait) and wait >= 0 and finite(timeout) and timeout > 0,
+            'Invalid wait or timeout')
+    isolation.require_capacity(resource, levels[-1], workers, host)
     return dict(resource=resource, levels=levels, jobs=jobs, workers=workers, repeats=repeats,
                 wait=wait, timeout=timeout)
 
@@ -557,7 +554,7 @@ def main(argv):
     mode = parser.add_mutually_exclusive_group()
     for verb in ('out', 'review', 'promote'):
         mode.add_argument('--' + verb, type=Path, metavar='DIR')
-    parser.add_argument('--resource', choices=sorted(isolation.MAXIMUM))
+    parser.add_argument('--resource', choices=sorted(isolation.INITIAL))
     parser.add_argument('--levels', type=lambda text: [int(n) for n in text.split(',')])
     for name in ('jobs', 'workers', 'repeats'):
         parser.add_argument('--' + name, type=int)

@@ -2872,10 +2872,62 @@ with m.slot('native'):
                         with isolation.calibration('editor', 2, workers=workers):
                             self.fail('entered an impossible trial')
             window.assert_not_called()
-        # A high limit is legal when jobs can take turns.
-        for workers in (1, 2, 3, 14):
-            calibrate.controls(self.host, 'editor', [1, 4], 4, workers)
-            isolation._target('editor', 4, workers)
+        calibrate.controls(self.host, 'editor', [1, 4], 4, 3)
+        calibrate.controls(self.host, 'editor', [1], 1, 14)
+        with self.assertRaisesRegex(ValueError, 'maximum 1'):
+            calibrate.controls(self.host, 'editor', [1, 4], 4, 14)
+
+    def test_calibration_capacity_uses_cpu_ram_and_gpu(self):
+        import calibrate
+        wide = dict(self.host, cpu_count=32, memory_mib=65536)
+        self.assertEqual(calibrate.controls(wide, 'light', [1, 25], 25)['levels'], [1, 25])
+        for host, resource, workers, maximum in (
+                (dict(wide, cpu_count=8), 'light', 1, 12),
+                (dict(wide, memory_mib=4096), 'light', 1, 12),
+                (dict(wide, memory_mib=262144), 'gpu', 2, 4)):
+            with self.subTest(resource=resource, host=host):
+                calibrate.controls(host, resource, [1, maximum], maximum, workers)
+                with self.assertRaisesRegex(ValueError, f'maximum {maximum}'):
+                    calibrate.controls(host, resource, [1, maximum + 1], maximum + 1, workers)
+
+    def test_wide_profile_requires_same_host_and_repeatable_gain(self):
+        wide = dict(self.host, cpu_count=32, memory_mib=65536)
+        isolation.hardware.return_value = wide
+        row = dict(limit=25, workers=1, matched=True, serial_per_min=60,
+                   parallel_per_min=600, serial=[60, 60], parallel=[600, 600], report='a' * 64)
+        row['stamp'] = isolation.calibration_stamp('light', row)
+        profile = dict(version=1, hardware=wide, resources={'light': row})
+        self.assertEqual(isolation.validate_profile(profile), profile)
+        for updates, error in ((dict(limit=52), 'host budget'),
+                               (dict(parallel=[60, 60], parallel_per_min=60), 'repeatable isolation gain')):
+            bad = dict(row, **updates)
+            bad['stamp'] = isolation.calibration_stamp('light', bad)
+            with self.assertRaisesRegex(ValueError, error):
+                isolation.validate_profile(dict(profile, resources={'light': bad}))
+        isolation.hardware.return_value = self.host
+        with self.assertRaisesRegex(ValueError, 'hardware'):
+            isolation.validate_profile(profile)
+
+    def test_wide_calibration_admission_honors_live_pressure_and_exclusivity(self):
+        isolation.hardware.return_value = dict(self.host, cpu_count=32, memory_mib=65536)
+        owner = dict(resource='calibration', active=True, lease='trial',
+                     experiment=dict(resource='light', workers=1, limit=25))
+        jobs = [isolation._request('light', self.project(f'trial-{i}'), owner, None)
+                for i in range(26)]
+        for job in jobs[:24]:
+            job['active'] = True
+        state = dict(jobs=[owner, *jobs])
+        with tempfile.TemporaryFile() as lease, mock.patch.object(isolation, '_observe') as observe:
+            observe.return_value = dict(self.quiet, pressure_level=2)
+            self.assertEqual(isolation._admit(state, jobs[24], lease, {}), 'memory pressure')
+            self.assertFalse(jobs[24]['active'])
+            observe.return_value = self.quiet
+            self.assertIsNone(isolation._admit(state, jobs[24], lease, {}))
+            self.assertTrue(jobs[24]['active'])
+            self.assertEqual(isolation._admit(state, jobs[25], lease, {}), 'class limit')
+            outsider = isolation._request('managed', self.project('outside'), None, None)
+            state['jobs'].append(outsider)
+            self.assertEqual(isolation._admit(state, outsider, lease, {}), 'exclusive request ahead')
 
     def test_profile_and_exclusive_trial(self):
         row = dict(limit=5, workers=1, serial_per_min=11., parallel_per_min=25., matched=True)
@@ -2892,7 +2944,7 @@ with m.slot('native'):
         with isolation._gate(fcntl.LOCK_EX) as root:
             isolation._save(root/'profile.json', dict(profile, resources={'managed':dict(row, limit=6)}))
         self.assertEqual(isolation.load_profile()['resources'], {})
-        for bad in [dict(row, limit=9), dict(row, workers=0), dict(row, matched=False),
+        for bad in [dict(row, limit=10), dict(row, workers=0), dict(row, matched=False),
                     dict(row, parallel_per_min=10), dict(row, serial_per_min=float('nan'))]:
             with self.assertRaises(ValueError):
                 isolation.install_profile(dict(profile, resources={'managed':bad}))

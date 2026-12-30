@@ -56,10 +56,9 @@ BLOCKERS = MEASUREMENT_ONLY | {"The Crossing", "CrossingServer", "Meridian", "Un
             "Blender", "ShaderCompileWorker", "UnrealBuildTool", "UnityShaderCompiler",
             "UnityPackageManager", "zenserver", "Unity Hub Helper"}
 
-# Each ceiling applies to that workload alone. Mixed work must also fit the
-# aggregate reservations below. Timings never share an admission.
+# Start conservatively until a matched calibration qualifies this host and
+# workload. Mixed reservations still share one host budget.
 INITIAL = dict(light=4, managed=4, native=3, editor=2, player=2, blender=2, gpu=1)
-MAXIMUM = dict(light=24, managed=8, native=16, editor=4, player=8, blender=6, gpu=4)
 EXCLUSIVE = ('measure', 'calibration')
 CLASS_LIMIT = 'class limit'
 WORKERS = dict(editor=3, player=1, blender=2, gpu=2)
@@ -167,15 +166,6 @@ def _registry(*, nonblocking=False):
                 _save(path, state)
 
 
-def _target(resource, limit, workers):
-    host = hardware()
-    if (resource not in INITIAL or type(limit) is not int or not 1 <= limit <= MAXIMUM[resource]
-            or resource not in WORKERS and workers != 1
-            or type(workers) is not int or not 1 <= workers <= host['cpu_count']):
-        raise ValueError('Invalid isolation resource, concurrency or worker count')
-    require_capacity(resource, workers, host)
-
-
 def calibration_stamp(name, row):
     """Bind a reviewed result to its workload and host even after scratch retires."""
     raw = json.dumps([hardware(), name, {k: v for k, v in row.items() if k != 'stamp'}],
@@ -194,7 +184,7 @@ def validate_profile(profile):
                 'limit', 'workers', 'serial_per_min', 'parallel_per_min', 'matched',
                 'report', 'serial', 'parallel', 'stamp'}:
             raise ValueError('Incomplete isolation calibration')
-        _target(name, row['limit'], row['workers'])
+        require_capacity(name, row['limit'], row['workers'], profile['hardware'])
         serial, parallel = row['serial_per_min'], row['parallel_per_min']
         if (row['matched'] is not True or any(type(rate) not in (int, float)
                 or not math.isfinite(rate) or rate <= 0 for rate in (serial, parallel))
@@ -459,20 +449,37 @@ def _finish(state, job, elapsed, result, scenario=None):
 
 def _cost(resource, workers):
     cpu, memory, gpu = COST[resource]
-    return [max(cpu, workers or 0), memory, gpu]
+    return [max(cpu, (workers or 0) if resource in WORKERS else 0), memory, gpu]
 
 
-def require_capacity(resource, workers, host):
-    """Reject impossible trials before reserving a window. Only one job must fit."""
-    cost = _cost(resource, workers if resource in WORKERS else None)
-    if not _fit([], [], cost, host, 0):
-        raise ValueError(f'One {resource} job with {workers} worker(s) exceeds the host budget')
+def _budget(host):
+    return max(1, host['cpu_count'] * .8), host['memory_mib'] * .75, 1
+
+
+def capacity(host, *costs):
+    """Upper bound on simultaneous leases; each additional lease still has to fit."""
+    minimum = map(min, zip(*costs, strict=True))
+    return min(math.floor(total / cost) for total, cost in zip(_budget(host), minimum, strict=True)
+               if cost)
+
+
+def require_capacity(resource, limit, workers, host):
+    """Refuse impossible simultaneous targets before reserving a calibration window."""
+    if (resource not in INITIAL or type(limit) is not int or limit < 1
+            or type(workers) is not int or not 1 <= workers <= host['cpu_count']
+            or (resource not in WORKERS and workers != 1)):
+        raise ValueError('Invalid isolation resource, concurrency or worker count')
+    maximum = capacity(host, _cost(resource, workers))
+    if limit > maximum:
+        raise ValueError(f'{limit} simultaneous {resource} job(s) with {workers} worker(s) each '
+                         f'exceed the host budget (maximum {maximum})')
+    return maximum
 
 
 def _fit(active, prior, cost, host, reduction):
     # Reserve enough of each budget for the oldest conflicting waiter.
     # Independent work may pass a blocked project without starving it.
-    budget = [max(1, host['cpu_count'] * .8), host['memory_mib'] * .75, 1]
+    budget = _budget(host)
     for axis, maximum in enumerate(budget):
         reserved = max((job['cost'][axis] for job in prior), default=0)
         taken = sum(job['cost'][axis] for job in active)
@@ -768,8 +775,9 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
     if diagnostic_workers is not None:
         if resource != 'editor' or trial or experiment or _inherited():
             raise ValueError('Worker trial needs a fresh Editor admission')
-        _target(resource, job['limit'], diagnostic_workers)
-        job.update(workers=diagnostic_workers, cost=_cost(resource, diagnostic_workers))
+        maximum = require_capacity(resource, 1, diagnostic_workers, hardware())
+        job.update(workers=diagnostic_workers, cost=_cost(resource, diagnostic_workers),
+                   limit=min(job['limit'], maximum))
     if landscape:
         if resource != 'player' or trial or experiment or _inherited():
             raise RuntimeError('Need dedicated landscape admission')
@@ -943,7 +951,7 @@ def calibration(resource, limit, wait=0, workers=None):
         raise SystemExit('Calibration requires a fresh, isolated launcher')
     if workers is None:
         workers = WORKERS.get(resource, 1)
-    _target(resource, limit, workers)
+    require_capacity(resource, limit, workers, hardware())
     with _window(wait, dict(resource=resource, limit=limit, workers=workers)) as receipt:
         yield receipt
 
