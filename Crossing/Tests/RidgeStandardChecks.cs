@@ -276,82 +276,144 @@ namespace Crossing
         // of extraction and first payment at the physical face, before a
         // faster neighbour could finish a second trip. Watch the host ledger
         // independently of the player's last observed resource count.
-        private static int CheckFirstLoads(Duel d,int? workerSlot,string label,int movedSeat=-1)
+        private static int CheckFirstLoads(Duel d,int? workerSlot,string label,int movedSeat=-1,
+            Scenario.Situation? restoredOpening=null) =>
+            new FirstLoads(d,workerSlot,label,movedSeat,restoredOpening).Finish();
+
+        // Preserve the observation state of the independent assertions
+        // across a verified simulator checkpoint. Each continuation owns
+        // its own clocks and per-seat facts; no fixture mutates the world.
+        private sealed class FirstLoads
         {
-            var seats=Enumerable.Range(0,d.SeatCount).ToArray();
-            foreach(int seat in seats) Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
-            var initial=seats.Select(seat=>d.View(seat)).ToArray();
-            // Explicit worker trials retain their selected crew. For the
-            // actual recommendation, follow the occupied deployment's
-            // chosen hauler through a real load, return and payment.
-            var ids=seats.Select(seat=>RidgeHomestead.OpeningId(seat,
-                workerSlot ?? d.Deployment!.Home(seat).Hauler)).ToArray();
-            var nodes=initial.Select(v=>HomeNode(v.HomePad)).ToArray();
-            var loads=new (int X,int Y)?[seats.Length];
-            var paid=new bool[seats.Length];
-            int offAxis=0;
-            var deadlines=new int[seats.Length];
-            foreach(int seat in seats)
+            private readonly Duel game;
+            private readonly int[] seats,ids,nodes,deadlines;
+            private readonly DuelView[] initial;
+            private readonly (int X,int Y)?[] loads;
+            private readonly bool[] paid;
+            private readonly int movedSeat;
+            private readonly string label;
+            private int offAxis,verifiedTick;
+
+            internal FirstLoads(Duel d,int? workerSlot,string label,int movedSeat=-1,
+                Scenario.Situation? restoredOpening=null)
             {
-                var v=initial[seat];
-                int node=nodes[seat];
-                Require(v.Remaining[node]>0 && v.Remaining[node]==d.SeamStock(node) &&
-                    v.Remaining[nodes[1-seat]]==-1 && v.Delivered==0,
-                    $"{label} seat {seat} missing or disclosed opening stock");
-                Order(d,seat,Maneuver.Gather,ids[seat],node);
-                var hand=Actor(d,seat,ids[seat]);
-                Require(hand.NodeId==node && hand.Cargo==0 && Enumerable.Range(0,SlotCount)
-                    .Any(i=>v.Layout.PickupAt(node,i)==(hand.TargetX,hand.TargetY)),
-                    $"{label} seat {seat} worker {hand.Id} was not sent to a surveyed pickup");
-                deadlines[seat]=d.Tick+OpeningLimit+(seat==movedSeat ? WorkLegTicks(d,seat,hand) : 0);
-            }
-            while(!paid.All(x=>x))
-            {
-                int tick=d.Tick;
-                d.Step();
-                Require(d.Tick==tick+1 && d.Winner<0,$"{label} opening stopped at {tick}");
+                game=d;
+                this.label=label;
+                this.movedSeat=movedSeat;
+                verifiedTick=d.Tick;
+                seats=Enumerable.Range(0,d.SeatCount).ToArray();
+                // The saved opening carries the actual recommendations
+                // separately. Retrieve them before issuing a new command.
+                var recommendation=workerSlot==null && d.Deployment==null
+                    ? (restoredOpening ?? throw new InvalidOperationException("Missing verified founding recommendation.")).Opening(d)
+                    : null;
+                ids=seats.Select(seat=>RidgeHomestead.OpeningId(seat,workerSlot ??
+                    d.Deployment?.Home(seat).Hauler ??
+                    (seat==0 ? recommendation!.FirstHauler : recommendation!.SecondHauler))).ToArray();
+                foreach(int seat in seats) Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+                initial=seats.Select(seat=>d.View(seat)).ToArray();
+                nodes=initial.Select(v=>HomeNode(v.HomePad)).ToArray();
+                loads=new (int X,int Y)?[seats.Length];
+                paid=new bool[seats.Length];
+                deadlines=new int[seats.Length];
                 foreach(int seat in seats)
                 {
-                    if(paid[seat]) continue;
+                    var v=initial[seat];
                     int node=nodes[seat];
-                    var before=initial[seat];
-                    var v=d.View(seat);
-                    var hand=v.ReportedContact(ids[seat])!;
-                    Require(d.Tick<=deadlines[seat],$"{label} seat {seat} worker {hand.Id} tick {d.Tick} " +
-                        $"pickup {loads[seat]} stalled at {hand.X}/{hand.Y} to {hand.TargetX}/{hand.TargetY}");
-                    int load=v.Config.Load(false);
-                    int mined=before.Remaining[node]-d.SeamStock(node);
-                    if(v.Delivered==0)
-                    {
-                        Require(mined==hand.Cargo && v.Stock==before.Stock &&
-                            v.AlloyFraction==before.AlloyFraction && (!loads[seat].HasValue || hand.Cargo==load),
-                            $"{label} seat {seat} tick {d.Tick} extraction or credit in transit");
-                        if(hand.Cargo==0 || loads[seat].HasValue) continue;
-                        Require(hand.Cargo==load && hand.CargoKind==0 && hand.State==Work.Return &&
-                            hand.NodeId==node && v.Observed(node) && v.Remaining[node]==d.SeamStock(node) &&
-                            Enumerable.Range(0,SlotCount).Any(i=>At(hand,v.Layout.PickupAt(node,i))),
-                            $"{label} seat {seat} tick {d.Tick} invalid pickup at {hand.X}/{hand.Y}");
-                        loads[seat]=(hand.X,hand.Y);
-                        if(seat==movedSeat) deadlines[seat]+=WorkLegTicks(d,seat,hand);
-                        continue;
-                    }
-                    var hq=new RidgeSite(RidgeHomestead.FoundingHQ(v,seat)!);
-                    int rack=v.Own==Side.Custodians ? v.Config.WorksRelease : 0;
-                    int payout=(load+rack)*v.Config.RecoveryRate(false)+before.AlloyFraction;
-                    Require(loads[seat].HasValue && hand.Cargo==0 && mined==load &&
-                        v.Delivered==payout/100 && v.Stock==before.Stock+v.Delivered &&
-                        v.AlloyFraction==payout%100 && ReceivingPoints(hq).Any(p=>At(hand,p)) &&
-                        v.Layout.Visible(hand.X,hand.Y,hq.X,hq.Y),
-                        $"{label} seat {seat} tick {d.Tick} wrong payment, depletion or remote delivery at {hand.X}/{hand.Y}");
-                    foreach(var c in before.Units)
-                        if(c.Id!=hand.Id && RidgeStats.Mobile(c.Kind))
-                            Require(At(Actor(d,seat,c.Id),(c.X,c.Y)),$"{label} unordered unit {c.Id} moved");
-                    var pickup=loads[seat]!.Value;
-                    if(v.Layout.Site(node).X!=hq.X && pickup.X!=hand.X && pickup.Y!=hand.Y) offAxis++;
-                    paid[seat]=true;
+                    Require(v.Remaining[node]>0 && v.Remaining[node]==d.SeamStock(node) &&
+                        v.Remaining[nodes[1-seat]]==-1 && v.Delivered==0,
+                        $"{label} seat {seat} missing or disclosed opening stock");
+                    Order(d,seat,Maneuver.Gather,ids[seat],node);
+                    var hand=Actor(d,seat,ids[seat]);
+                    Require(hand.NodeId==node && hand.Cargo==0 && Enumerable.Range(0,SlotCount)
+                        .Any(i=>v.Layout.PickupAt(node,i)==(hand.TargetX,hand.TargetY)),
+                        $"{label} seat {seat} worker {hand.Id} was not sent to a surveyed pickup");
+                    deadlines[seat]=d.Tick+OpeningLimit+(seat==movedSeat ? WorkLegTicks(d,seat,hand) : 0);
                 }
             }
-            return offAxis;
+
+            private FirstLoads(FirstLoads source,Duel branch)
+            {
+                Require(!ReferenceEquals(source.game,branch) && source.game.Tick==source.verifiedTick &&
+                    branch.Tick==source.verifiedTick &&
+                    MatchRecording.Fingerprint(source.game).SequenceEqual(MatchRecording.Fingerprint(branch)) &&
+                    source.seats.All(seat=>ObservationBytes(source.game.View(seat))
+                        .SequenceEqual(ObservationBytes(branch.View(seat)))),
+                    $"{source.label} opening assertions require an independent exact state");
+                game=branch;
+                seats=source.seats;
+                ids=source.ids;
+                nodes=source.nodes;
+                initial=source.initial;
+                movedSeat=source.movedSeat;
+                label=source.label;
+                verifiedTick=source.verifiedTick;
+                offAxis=source.offAxis;
+                loads=source.loads.ToArray();
+                paid=source.paid.ToArray();
+                deadlines=source.deadlines.ToArray();
+            }
+
+            internal FirstLoads Fork(Duel branch) => new(this,branch);
+
+            internal int Finish()
+            {
+                AdvanceThrough(int.MaxValue);
+                return offAxis;
+            }
+
+            internal void AdvanceThrough(int through)
+            {
+                var d=game;
+                Require(d.Tick==verifiedTick && through>=d.Tick,$"{label} wrong opening assertion cut");
+                while(d.Tick<through && !paid.All(x=>x))
+                {
+                    int tick=d.Tick;
+                    d.Step();
+                    Require(d.Tick==tick+1 && d.Winner<0,$"{label} opening stopped at {tick}");
+                    verifiedTick=d.Tick;
+                    foreach(int seat in seats)
+                    {
+                        if(paid[seat]) continue;
+                        int node=nodes[seat];
+                        var before=initial[seat];
+                        var v=d.View(seat);
+                        var hand=v.ReportedContact(ids[seat])!;
+                        Require(d.Tick<=deadlines[seat],$"{label} seat {seat} worker {hand.Id} tick {d.Tick} " +
+                            $"pickup {loads[seat]} stalled at {hand.X}/{hand.Y} to {hand.TargetX}/{hand.TargetY}");
+                        int load=v.Config.Load(false);
+                        int mined=before.Remaining[node]-d.SeamStock(node);
+                        if(v.Delivered==0)
+                        {
+                            Require(mined==hand.Cargo && v.Stock==before.Stock &&
+                                v.AlloyFraction==before.AlloyFraction && (!loads[seat].HasValue || hand.Cargo==load),
+                                $"{label} seat {seat} tick {d.Tick} extraction or credit in transit");
+                            if(hand.Cargo==0 || loads[seat].HasValue) continue;
+                            Require(hand.Cargo==load && hand.CargoKind==0 && hand.State==Work.Return &&
+                                hand.NodeId==node && v.Observed(node) && v.Remaining[node]==d.SeamStock(node) &&
+                                Enumerable.Range(0,SlotCount).Any(i=>At(hand,v.Layout.PickupAt(node,i))),
+                                $"{label} seat {seat} tick {d.Tick} invalid pickup at {hand.X}/{hand.Y}");
+                            loads[seat]=(hand.X,hand.Y);
+                            if(seat==movedSeat) deadlines[seat]+=WorkLegTicks(d,seat,hand);
+                            continue;
+                        }
+                        var hq=new RidgeSite(RidgeHomestead.FoundingHQ(v,seat)!);
+                        int rack=v.Own==Side.Custodians ? v.Config.WorksRelease : 0;
+                        int payout=(load+rack)*v.Config.RecoveryRate(false)+before.AlloyFraction;
+                        Require(loads[seat].HasValue && hand.Cargo==0 && mined==load &&
+                            v.Delivered==payout/100 && v.Stock==before.Stock+v.Delivered &&
+                            v.AlloyFraction==payout%100 && ReceivingPoints(hq).Any(p=>At(hand,p)) &&
+                            v.Layout.Visible(hand.X,hand.Y,hq.X,hq.Y),
+                            $"{label} seat {seat} tick {d.Tick} wrong payment, depletion or remote delivery at {hand.X}/{hand.Y}");
+                        foreach(var c in before.Units)
+                            if(c.Id!=hand.Id && RidgeStats.Mobile(c.Kind))
+                                Require(At(Actor(d,seat,c.Id),(c.X,c.Y)),$"{label} unordered unit {c.Id} moved");
+                        var pickup=loads[seat]!.Value;
+                        if(v.Layout.Site(node).X!=hq.X && pickup.X!=hand.X && pickup.Y!=hand.Y) offAxis++;
+                        paid[seat]=true;
+                    }
+                }
+            }
         }
 
         private static void FoundingTrips(RidgeMap survey)

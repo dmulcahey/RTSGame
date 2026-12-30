@@ -201,6 +201,7 @@ internal static partial class Checks
         new("FLIGHT_CONTACTS", Policy.Managed, "combat movement", DuelChecks.FlightContacts),
         new("FLIGHT_PATH", Policy.Managed, "combat movement", DuelChecks.FlightPath),
         new("ENGAGEMENT", Policy.Managed, "combat movement death interface", EngagementChecks.Run),
+        new("CHECK_PARTITION", Policy.Managed, "movement", DuelChecks.CheckOpeningReplay),
         new("PACKET_CHANGES", Policy.Managed, "network", PacketChangeChecks.Run),
         new("ROSTER_AVAILABILITY", Policy.Managed, "movement network interface", DuelChecks.DeploymentAvailability),
         new("ROSTER_SITES", Policy.Managed, "movement network interface", DuelChecks.DeploymentLimits),
