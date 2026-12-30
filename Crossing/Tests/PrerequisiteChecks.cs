@@ -16,9 +16,9 @@ namespace Crossing
                 Require(count==game.ReportConstructions,$"{order.Action} constructed a seat report");
                 return accepted;
             }
-            var study=Match(Preset((GridField("startAlloy"),1200),(GridField("startRare"),200),
+            var study=DeployedMatch(Preset((GridField("startAlloy"),1200),(GridField("startRare"),200),
                 (GridField("doctrine.requiredAlloy"),0),(GridField("doctrine.requiredRare"),0)));
-            int depot=study.ExtraWorks(seat);
+            int depot=RecruitmentDepot(study,seat,Own(study,seat,Hull.Worker).Id);
             void CheckStudy(int project,bool allowed)
             {
                 int count=study.ReportConstructions;
@@ -49,7 +49,9 @@ namespace Crossing
             Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
             Advance(d,cfg.WorksSeat+2);
             const Hull kind=Hull.Procession;
-            int host=d.StageConvoy(seat,kind);
+            // Only the paid ticket is exercised. Use the assembly lot a
+            // real Procession can occupy without reserving a separate rally lane.
+            int host=d.StageConvoy(seat,kind,producer=>RidgeFabrication.Lot(producer,1));
             int home=Own(d,seat,Hull.Base).Id;
             d.Step();
             int tick=d.Tick;
