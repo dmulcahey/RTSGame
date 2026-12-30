@@ -21,7 +21,8 @@ namespace Crossing
                     FaceHit(seat,-1999, side*2000, 0);
                     FaceHit(seat,-2000, side*2000,-1);
                 }
-                FaceHit(seat,0,0,1); // default points towards the opposing bank
+                FaceHit(seat,0,0,1); // the zero-heading constructor faces east for either seat
+                FaceHit(seat,2000,0,1);
                 FaceHit(seat,-2000,0,-1);
                 FaceHit(seat,0,0,1,zero:true);
                 FaceOnMove(seat);
@@ -30,13 +31,64 @@ namespace Crossing
             Console.WriteLine("PASS mirrored front and rear inclusive edges, side armour, instant turret fire, Guard travel, zero hull damage, movement, crest, observed elevation and level fire");
         }
 
+        // The distances below isolate combat, facing and service rules. Find
+        // those exact offsets on real steel, away from the occupied starts.
+        private static (Duel Game,int Span) DeployedFieldDeck(string purpose,
+            (Hull Kind,int DX,int DY)[] stands,RidgeConfig? rules=null,bool solo=false)
+        {
+            bool Suitable(RidgeMap map,int span)
+            {
+                if(!map.Open(span)) return false;
+                int x=map.SpanX(span), y=map.SpanY(span);
+                var deck=map.Spans[span];
+                for(int i=0;i<stands.Length;i++)
+                {
+                    var stand=stands[i];
+                    int px=x+stand.DX, py=y+stand.DY, wall=map.Scale.Wall(stand.Kind);
+                    if(!deck.Supports(px,py,wall,wall) || !RidgeConvoy.Fits(map,stand.Kind,px,py))
+                        return false;
+                    for(int j=0;j<i;j++)
+                        if(!map.FireLine(px,py,x+stands[j].DX,y+stands[j].DY) ||
+                            !map.FireLine(x+stands[j].DX,y+stands[j].DY,px,py)) return false;
+                }
+                return true;
+            }
+
+            int FindSpan(RidgeMap map) =>
+                Enumerable.Range(0,map.PublicCount).FirstOrDefault(i=>Suitable(map,i),-1);
+            var game=DeployedMatch(rules,solo);
+            var terrain=game.View(0).Layout;
+            int selected=FindSpan(terrain);
+            if(selected<0)
+            {
+                var survey=PassageBoard(m=>FindSpan(m)>=0,purpose);
+                game=CrossingMatch(survey,rules??RidgeConfig.Standard,solo);
+                terrain=game.View(0).Layout;
+                selected=FindSpan(terrain);
+            }
+            Require(selected>=0 && game.Deployment!=null &&
+                stands.All(p=>game.OpenProjectStand(p.Kind,terrain.SpanX(selected)+p.DX,terrain.SpanY(selected)+p.DY)),
+                $"No occupied-map support for {purpose} on {terrain.Code}");
+            return (game,selected);
+        }
+
+        private static int FieldDeckActor(Duel game,int seat,Hull kind,int span,int dx,int dy=0,bool ore=false)
+        {
+            var map=game.View(seat).Layout;
+            Require(game.OpenProjectStand(kind,map.SpanX(span)+dx,map.SpanY(span)+dy),
+                $"Blocked {kind} stand on {map.Code} deck {span} at {dx}/{dy}");
+            return game.SpanFixture(seat,kind,span,dx,dy,ore);
+        }
+
         private static void FaceHit(int seat,int dx,int dy,int sector,bool zero=false)
         {
-            var d=zero ? Match(Preset((GridField("Patrol.damage"),1),(GridField("guardVsHeavy"),50),
-                (GridField("frontalGuard"),60))) : Match();
-            int dir=seat==0?1:-1, other=1-seat;
-            int h=d.SpanFixture(seat,Hull.Heavy,0,0);
-            int g=d.SpanFixture(other,Hull.Patrol,0,dir*6000);
+            var rules=zero ? Preset((GridField("Patrol.damage"),1),(GridField("guardVsHeavy"),50),
+                (GridField("frontalGuard"),60)) : RidgeConfig.Standard;
+            int dir=dx==0 && dy==0 ? 1 : seat==0 ? 1 : -1, other=1-seat;
+            var (d,span)=DeployedFieldDeck("armour and return fire",new[]
+                { (Hull.Heavy,0,0), (Hull.Patrol,dir*6000,0) },rules);
+            int h=FieldDeckActor(d,seat,Hull.Heavy,span,0);
+            int g=FieldDeckActor(d,other,Hull.Patrol,span,dir*6000);
             var initial=Actor(d,seat,h);
             int guardHP=Actor(d,other,g).Health;
             if(dx!=0 || dy!=0) Order(d,seat,Maneuver.Face,h,initial.X+dir*dx,initial.Y+dy);
@@ -75,10 +127,11 @@ namespace Crossing
 
         private static void FaceOnMove(int seat)
         {
-            var d=Match();
             int dir=seat==0?1:-1;
-            int h=d.SpanFixture(seat,Hull.Heavy,0,0);
-            int g=d.SpanFixture(1-seat,Hull.Patrol,0,dir*6000);
+            var (d,span)=DeployedFieldDeck("march and face",new[]
+                { (Hull.Heavy,0,0), (Hull.Heavy,dir*2000,0), (Hull.Patrol,dir*6000,0) });
+            int h=FieldDeckActor(d,seat,Hull.Heavy,span,0);
+            int g=FieldDeckActor(d,1-seat,Hull.Patrol,span,dir*6000);
             var p=Actor(d,seat,h);
             var back=new Directive(Maneuver.Face,h,p.X-2000*dir,p.Y);
             Require(!d.Apply(1-seat,back) && !d.Apply(seat,new Directive(Maneuver.Face,h,p.X+dir*999,p.Y)) &&
@@ -101,7 +154,7 @@ namespace Crossing
 
         private static void CrestSight(int seat)
         {
-            var d=Match();
+            var d=DeployedMatch();
             var map=d.View(seat).Layout;
             int dir=seat==0?-1:1;
             // On a survey row the terrain is linear between consecutive
@@ -125,7 +178,8 @@ namespace Crossing
                         peak=Math.Max(peak,(map.Grade(x-i*dir*pitch,y)-a)*count-(b-a)*i);
                     // A null crest requests a walkable downhill observation lane.
                     if(crest==null ? peak>=eye*count : peak<=0 || Math.Sign(peak-eye*count)!=crest) continue;
-                    if(!map.Clear(x,y,tx,y) || !map.Visible(x,y,tx,y)) continue;
+                    if(!map.Clear(x,y,tx,y) || !map.Visible(x,y,tx,y) ||
+                        !map.WoodlandSight(x,y,tx,y) || !map.WoodlandSight(tx,y,x,y)) continue;
                     if(crest==null && (!d.OpenProjectStand(Hull.Patrol,x,y) || !d.OpenProjectStand(Hull.Patrol,tx,y) ||
                         !map.SupportsTravel(Hull.Patrol,x,y,tx,y))) continue;
                     return (x,tx,y);
@@ -140,6 +194,8 @@ namespace Crossing
             }
             int hi=Own(d,seat,Hull.Patrol).Id, lo=Own(d,1-seat,Hull.Patrol).Id;
             var slope=Line(20000);
+            Require(d.OpenForStage(hi,slope.High,slope.Y) && d.OpenForStage(lo,slope.Low,slope.Y),
+                $"Occupied observer stand on {map.Code}");
             d.SetObserverFixture(hi,(slope.High,slope.Y));
             d.SetObserverFixture(lo,(slope.Low,slope.Y));
             Order(d,seat,Maneuver.Stance,hi,(int)FirePolicy.Hold);

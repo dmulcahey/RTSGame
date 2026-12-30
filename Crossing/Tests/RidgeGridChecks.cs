@@ -27,19 +27,6 @@ namespace Crossing
             }
         }
 
-        // Seed a short firing lane on the clear main span. All shooting,
-        // allocation and casualty credit still pass through normal steps.
-        internal (int Tower, int Target) GridLane()
-        {
-            using var edit = new Scenario.Edit(this);
-            var tower = RidgeAdd(0, Hull.Tower, (RidgeLayout.OriginX, layout.MainY));
-            tower.Pad = RidgeLayout.HomePost(homePads[0]);
-            var guard = RidgeAdd(1, Hull.Patrol, (RidgeLayout.OriginX + 4000, layout.MainY));
-            guard.Fire = FirePolicy.Hold;
-            guard.Health = 1;
-            return (tower.Id, guard.Id);
-        }
-
         // Deplete the selected field in one staged observation. There are
         // no intermediate player decisions between these simultaneous edits.
         internal void GridDeplete(params int[] sites)
@@ -54,23 +41,44 @@ namespace Crossing
         internal int GridYardTarget()
         {
             using var edit = new Scenario.Edit(this);
-            // Stage the lead beside the recovery lane. The actual starting
-            // lead and HQ can both be screened from the seam by relief.
-            var crew = units.First(u=>u.Seat==0 && u.Kind==Hull.Worker);
-            var lead = units.First(u=>u.Seat==0 && u.Kind==Hull.Lead);
-            int x=crew.MapX, y=crew.MapY+Scale.Gap(crew.Kind,Hull.Patrol);
-            int flank=x+Scale.Gap(lead.Kind,Hull.Patrol);
-            var guard = RidgeAdd(1, Hull.Patrol, (x,y));
-            if (!RidgeOpen(guard,x,y) ||
-                !CurrentPassages.Clear(crew.MapX,crew.MapY,x,y) ||
-                !RidgeOpen(lead,flank,y) || !CurrentPassages.FireLine(flank,y,x,y))
-                throw new System.InvalidOperationException("No clear staged recovery lane");
-            lead.X=flank;
-            lead.Y=y;
-            RidgeStop(lead);
-            guard.Fire = FirePolicy.Hold;
-            guard.Health = 1;
-            return guard.Id;
+            var crew=units.First(u=>u.Seat==0 && u.Kind==Hull.Worker);
+            var lead=units.First(u=>u.Seat==0 && u.Kind==Hull.Lead);
+            var home=SiteOf(units.First(u=>u.Seat==0 && u.Kind==Hull.Base));
+            var field=CurrentPassages;
+            // Keep the +Y edge-service control. A live Patrol's centre gap
+            // can put the collector inside the later wreck's exclusion disc.
+            int stand=field.WreckRadius+Scale.Service(crew.Kind)-1;
+            int shot=System.Math.Max(Scale.Gap(lead.Kind,Hull.Patrol),field.WreckRadius+Scale.Wall(lead.Kind))+1;
+            if(stand<Scale.Gap(crew.Kind,Hull.Patrol) || stand<=field.WreckRadius+Scale.Wall(crew.Kind))
+                throw new System.InvalidOperationException("No common live and wreck service clearance");
+            // Stage only on a clear approach outside an actual HQ receiving
+            // face. Keep the other workers, pickup slots and stocks untouched.
+            int lanes=2*RidgeLayout.SlotCount;
+            for(int i=0;i<lanes+RidgeSite.Faces;i++)
+            {
+                var face=i<lanes ? home.Delivery(i/2,i%2!=0) : home.Approach(i-lanes);
+                int x=face.X, y=face.Y+Scale.Gap(crew.Kind,crew.Kind), target=y+stand;
+                if(!RidgeOpen(crew,face.X,face.Y) || Assigned(crew,face.X,face.Y) ||
+                    !field.Visible(face.X,face.Y,home.X,home.Y) ||
+                    !RidgeOpen(crew,x,y) || !RidgeConvoy.Clear(field,crew.Kind,x,y,face.X,face.Y) ||
+                    !OpenProjectStand(Hull.Patrol,x,target) || !field.Clear(x,y,x,target) ||
+                    !field.Visible(x,y,x,target) || !field.WoodlandSight(x,y,x,target)) continue;
+                foreach(int flank in new[]{x+shot,x-shot})
+                {
+                    if(!RidgeOpen(lead,flank,target) || !field.FireLine(flank,target,x,target)) continue;
+                    crew.X=x; crew.Y=y;
+                    lead.X=flank; lead.Y=target;
+                    RidgeStop(crew);
+                    RidgeStop(lead);
+                    var guard=RidgeAdd(1,Hull.Patrol,(x,target));
+                    if(!RidgeOpen(guard,x,target) || !RidgeOpen(crew,x,y) || !RidgeOpen(lead,flank,target))
+                        throw new System.InvalidOperationException("Occupied recovery formation");
+                    guard.Fire=FirePolicy.Hold;
+                    guard.Health=1;
+                    return guard.Id;
+                }
+            }
+            throw new System.InvalidOperationException($"No clear recovery lane at HQ #{home.Id} on {field.Code}");
         }
     }
 
@@ -129,8 +137,8 @@ namespace Crossing
             DockDeployment();
             // Dispatch through the real public Think cadence, never the
             // opponent's internal chooser. No extra simulation between orders.
-            var d = Match(funded, true);
-            int lab = d.ExtraWorks(1), hq = Own(d, 1, Hull.Base).Id;
+            var d = DeployedMatch(funded, true);
+            int lab = d.FrontierDepot(1).Id, hq = Own(d, 1, Hull.Base).Id;
             Order(d, 1, Maneuver.Train, hq, (int)Hull.Worker);
             Order(d, 1, Maneuver.Research, lab, 1);
             d.Step();
@@ -148,7 +156,7 @@ namespace Crossing
 
             // Three outside, one inside and one boarding still fill the
             // five opening jobs. Recruit a scout rather than a sixth worker.
-            d = Match(solo: true);
+            d = DeployedMatch(solo: true);
             hq = Own(d, 0, Hull.Base).Id;
             var crew = d.View(0).Units.Where(c => c.Seat == 0 && c.Kind == Hull.Worker).ToArray();
             d.StageDoor(hq, crew[4].Id);
@@ -156,7 +164,7 @@ namespace Crossing
             Advance(d, d.Config.ThinkTicks + 1);
             Require(d.View(0).Residents.Single().Id == crew[4].Id, "AI shelter fixture missing resident");
             Order(d, 0, Maneuver.Shelter, crew[3].Id, hq);
-            var lane = d.GridLane();
+            var lane = SettlementLane(d);
             d.Think(0);
             queued = Actor(d, 0, hq);
             Require(d.View(0).GridPriority == RidgeGrid.Defence && queued.GridHeld == RidgeGrid.Power &&
@@ -243,7 +251,11 @@ namespace Crossing
             var d=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,rules,true,
                 RidgeMap.Generate(68231,false),freePlacement:true);
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Progression readiness");
-            int host=d.StageConvoy(0,Hull.Procession),crane=d.StageConvoy(1,Hull.Mover);
+            // Reserve an actual production bay, not the separate convoy
+            // exercise's tower, secondary exit and 30 m rally corridor.
+            // Train still chooses its own position against the occupied map.
+            static RidgeSite Assembly(RidgeSite producer)=>RidgeFabrication.Lot(producer,1);
+            int host=d.StageConvoy(0,Hull.Procession,Assembly),crane=d.StageConvoy(1,Hull.Mover,Assembly);
             d.Step();
             using var recording=Scenario.Record(d,watch:true);
             var recruit=new Directive(Maneuver.Train,host,(int)Hull.Procession);
@@ -303,12 +315,12 @@ namespace Crossing
                 throw new System.InvalidOperationException("Impossible competitive research admitted");
             }
             catch (System.ArgumentException ex) when (ex.Message.Contains(issue)) { }
-            _=Match(Rules(4,1,1,0));
+            _=DeployedMatch(Rules(4,1,1,0));
 
             // Stage a lab. A currently underpowered project is legal if
             // another depot can supply it. Live edits do not void its fee.
-            var game=Match(Rules(3),true);
-            int lab=game.ExtraWorks(0);
+            var game=DeployedMatch(Rules(3),true);
+            int lab=game.FrontierDepot(0).Id;
             game.Step();
             var ticket=new Directive(Maneuver.Research,lab,1);
             var opening=game.View(0);
@@ -361,8 +373,8 @@ namespace Crossing
             var config = Preset((GridField("startAlloy"), 1000), (GridField("startRare"), 100),
                 (GridField("fog"), 0), (GridField("doctrine.requiredAlloy"), 0),
                 (GridField("doctrine.requiredRare"), 0));
-            var d = Match(config, true);
-            int hq = Own(d, 0, Hull.Base).Id, lab = d.ExtraWorks(0);
+            var d = DeployedMatch(config, true);
+            int hq = Own(d, 0, Hull.Base).Id, lab = d.FrontierDepot(0).Id;
             Order(d, 0, Maneuver.Train, hq, (int)Hull.Worker);
             Order(d, 0, Maneuver.Research, lab, 1);
             var paid = d.View(0);
@@ -382,8 +394,8 @@ namespace Crossing
                 !d.Apply(0, new Directive(Maneuver.Grid, 0, 256)) &&
                 !d.Apply(0, new Directive(Maneuver.Grid, 0, 1, 1)), "invalid grid directive");
             Order(d,0,Maneuver.Grid,hq,RidgeGrid.Normal);
-            var paired = Match(config);
-            int producer = Own(paired, 0, Hull.Base).Id, peerLab=paired.ExtraWorks(0);
+            var paired = DeployedMatch(config);
+            int producer = Own(paired, 0, Hull.Base).Id, peerLab=paired.FrontierDepot(0).Id;
             Order(paired,0,Maneuver.Train,producer,(int)Hull.Worker);
             Order(paired,0,Maneuver.Research,peerLab,1);
             byte[] other = SeatPacket(paired.View(1));
@@ -409,9 +421,9 @@ namespace Crossing
             Require(d.View(0).PowerSupply == 3 && d.View(0).Research == 0 && Actor(d, 0, hq).QueueTicks == job - 3,
                 "destroyed depot still supplied the grid");
 
-            d = Match(solo: true);
+            d = DeployedMatch(solo: true);
             hq = Own(d, 0, Hull.Base).Id;
-            var lane = d.GridLane();
+            var lane = SettlementLane(d);
             Order(d, 0, Maneuver.Train, hq, (int)Hull.Worker);
             d.Step();
             Require(Actor(d, 0, lane.Tower).GridHeld == RidgeGrid.Power && Actor(d, 0, lane.Target).Health == 1,
