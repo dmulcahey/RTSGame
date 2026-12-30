@@ -7,7 +7,10 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import plistlib
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -239,6 +242,86 @@ class StageBuild(unittest.TestCase):
             self.assertNotIn(self.sign, events)
             self.assertNotIn(self.host, self.launch())
             path.write_bytes(before)
+
+
+class ReviewHud(unittest.TestCase):
+    def setUp(self):
+        self.parent = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.script = self.parent / "Crossing/Tools/review-hud.sh"
+        self.script.parent.mkdir(parents=True)
+        shutil.copy2(workspace.ROOT / "Crossing/Tools/review-hud.sh", self.script)
+        # Run the exact shell body with the test interpreter against private data.
+        # The fault replaces a fixture directory after the temporary plist is flushed.
+        bootstrap = r'''
+import os, subprocess, sys
+from pathlib import Path
+source, _, _, _, supplied = sys.argv[1:]
+app = Path(supplied)
+sys.argv[:] = ["-", source, supplied]
+def fixture_temp_base(command, *, text):
+    if command != ["/usr/bin/getconf", "DARWIN_USER_TEMP_DIR"] or not text:
+        raise AssertionError(command)
+    return str(app.parent.parent)
+subprocess.check_output = fixture_temp_base
+if app.name == "interrupted.app":
+    original_fsync = os.fsync
+    def replace_contents(fd):
+        original_fsync(fd)
+        contents = app / "Contents"
+        contents.rename(app / "CheckedContents")
+        contents.symlink_to(app.parent / "sibling", target_is_directory=True)
+    os.fsync = replace_contents
+exec(compile(sys.stdin.read(), "review-hud.sh", "exec"))
+'''
+        python = self.script.with_name("python.sh")
+        command = shlex.join([sys.executable, "-I", "-B", "-c", bootstrap, str(workspace.ROOT)])
+        python.write_text('#!/bin/bash\nexec ' + command + ' "$@"\n')
+        python.chmod(0o700)
+        self.original = {"Keep": [1, "owned fixture"], "LSEnvironment": {"OTHER": "kept", "MTL_HUD_ENABLED": "0"}}
+
+    def plist(self, name, fmt):
+        path = self.parent / name / "Contents/Info.plist"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(plistlib.dumps(self.original, fmt=fmt))
+        path.chmod(0o640)
+        return path
+
+    def update(self, path):
+        return subprocess.run([self.script, path.parents[1]], cwd=self.parent, env=dict(PATH=os.defpath),
+                              capture_output=True, text=True, timeout=10)
+
+    def test_hud_preserves_plist_format_and_is_idempotent(self):
+        for fmt, magic in ((plistlib.FMT_XML, b"<?xml"), (plistlib.FMT_BINARY, b"bplist00")):
+            with self.subTest(format=fmt):
+                path = self.plist(fmt.name + ".app", fmt)
+                before = path.stat()
+                result = self.update(path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                raw, after = path.read_bytes(), path.stat()
+                self.assertTrue(raw.startswith(magic))
+                expected = dict(self.original, LSEnvironment={"OTHER": "kept", "MTL_HUD_ENABLED": "1"})
+                self.assertEqual(plistlib.loads(raw), expected)
+                self.assertEqual((after.st_uid, stat.S_IMODE(after.st_mode)), (before.st_uid, 0o640))
+                self.assertFalse(os.path.samestat(before, after))
+                result = self.update(path)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(os.path.samestat(after, path.stat()))
+                self.assertEqual(path.stat().st_mtime_ns, after.st_mtime_ns)
+                self.assertEqual(path.read_bytes(), raw)
+
+    def test_hud_refuses_replaced_contents_before_publication(self):
+        path = self.plist("interrupted.app", plistlib.FMT_BINARY)
+        sibling = self.parent / "sibling/Info.plist"
+        sibling.parent.mkdir()
+        saved = path.read_bytes()
+        sibling.write_bytes(saved)
+        result = self.update(path)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Changed review directory", result.stderr)
+        checked = path.parents[1] / "CheckedContents/Info.plist"
+        self.assertEqual(sibling.read_bytes(), saved)
+        self.assertEqual(checked.read_bytes(), saved)
+        self.assertEqual(list(checked.parent.iterdir()), [checked])
 
 
 if __name__ == "__main__":

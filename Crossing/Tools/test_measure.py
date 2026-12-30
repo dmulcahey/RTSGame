@@ -125,6 +125,42 @@ class LauncherTests(unittest.TestCase):
                 args = launch(wrapper, "--mesh", "lane", "run", root / "blender", "--background", *prior, *tail)
                 self.assertEqual(args, ["--background", "-t", "3", *tail])
 
+    def test_player_wrappers_require_a_regular_executable_before_reservation(self):
+        with self.launcher_fixture() as (root, player, _):
+            tools = root / "Crossing/Tools"
+            trace = root / "Crossing/admission"
+            # Stop at the scheduler boundary even for an accepted input.
+            (tools / "python.sh").write_text('#!/bin/bash\nprintf "%s\\n" "$@" > admission\nexit 73\n')
+            routes = (("playtest.sh", "stage"), ("preview.sh", "review argument"))
+
+            def invoke(shape, accepted=False):
+                for script, arg in routes:
+                    with self.subTest(shape=shape, script=script):
+                        trace.unlink(missing_ok=True)
+                        result = subprocess.run([tools / script, arg], cwd=root, env=dict(PATH=os.defpath),
+                                                capture_output=True, text=True, timeout=5)
+                        self.assertEqual(result.returncode, 73 if accepted else 2, result.stderr)
+                        if accepted:
+                            self.assertEqual(trace.read_text().splitlines(),
+                                             ["../benchmark/isolation.py", "--resource", "player", "--wait", "600",
+                                              "./Tools/" + script, arg])
+                        else:
+                            self.assertIn("Missing playable build", result.stderr)
+                            self.assertFalse(trace.exists())
+
+            invoke("executable regular file", accepted=True)
+            retained = player.rename(player.with_suffix(".held"))
+            invoke("absent")
+            player.mkdir(mode=0o700)
+            invoke("directory")
+            player.rmdir()
+            player.symlink_to(retained)
+            invoke("link to executable")
+            player.unlink()
+            player.write_text("inert fixture")
+            player.chmod(0o600)
+            invoke("nonexecutable regular file")
+
 
     def test_review_uses_data_only_and_matches_copied_stage(self):
         with tempfile.TemporaryDirectory() as scratch:
