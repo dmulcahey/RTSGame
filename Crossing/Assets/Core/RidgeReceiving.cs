@@ -195,6 +195,7 @@ namespace Crossing
                     var point=footprint.Delivery(lane,upper);
                     Consider(point,RidgeSite.Faces+2*lane+(upper ? 1 : 0));
                 }
+                bool preferredDetoured=false;
                 for(int pass=looseScrap ? 1 : 0;pass<3;pass++)
                 {
                     choices.Clear();
@@ -213,7 +214,7 @@ namespace Crossing
                     bool usable=false;
                     foreach(var p in choices)
                     {
-                        if(usable && p.Bound>length*length) break;
+                        if((usable || preferredDetoured) && p.Bound>length*length) break;
                         var route=traffic is {Count:>0} ?
                             RidgeConvoy.Plan(this,map,worker.Kind,x,y,p.X,p.Y,traffic) :
                             DeliveryRoute(access,map,x,y,p.X,p.Y,survey:false);
@@ -232,6 +233,7 @@ namespace Crossing
                         else if(automatic && !SafeTrip(worker,route,x,y)) continue;
                         if(route==null) continue;
                         usable=true;
+                        if(pass==0) preferredDetoured=traffic is { Count:>0 } && route.Count>1;
                         double cost=RidgeStanding.RouteLength(x,y,route);
                         if(cost>length || cost==length && site.Id>=id) continue;
                         length=cost;
@@ -239,7 +241,10 @@ namespace Crossing
                         dest=(p.X,p.Y);
                         path=route;
                     }
-                    if(usable) break;
+                    // The preferred bay keeps a direct approach. If parked
+                    // traffic forces a detour, look for a shorter valid bay
+                    // before committing. Side stands remain the fallback.
+                    if(usable && !preferredDetoured || pass==1 && preferredDetoured) break;
                 }
             }
             // id<0: no working receiver. id==0: receiver without a clear

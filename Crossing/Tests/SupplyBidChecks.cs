@@ -393,8 +393,10 @@ namespace Crossing
         {
             Require(RidgeMap.TryRollBoard(615,false,RidgeConfig.Standard.CoverCount,null,out var survey),
                 "Rare crew regression needs the admitted wide 615 survey");
-            Require(TryRareCrew(FreezeSupplyGeometry(survey)),
+            var map=FreezeSupplyGeometry(survey);
+            Require(TryRareCrew(map),
                 "The verified inland alloy and rare pair could not be prepared.");
+            ConcentratedRareCrew(map);
         }
         internal static void DistantSupply() => DistantService(SupplyBidSurvey());
 
@@ -475,6 +477,11 @@ namespace Crossing
             {
                 var ore=chart.Site(node);
                 var face=chart.PickupAt(node,SlotCount/2);
+                if(chart.InHomeland(baseline.HomePad,ore.X,ore.Y) ||
+                    chart.InHomeland(baseline.HomePad,face.X,face.Y)) continue;
+                int relabel=chart.Homelands.ToArray().FirstOrDefault(pad=>pad!=baseline.HomePad &&
+                    chart.InHomeland(pad,ore.X,ore.Y) && chart.InHomeland(pad,face.X,face.Y),-1);
+                if(relabel<0) continue;
                 if(!game.OpenForStage(observer,face.X,face.Y)) continue;
                 foreach(int distance in new[]{5*reach/4,3*reach/2})
                 foreach(var (dx,dy) in new[]{(0,1),(0,-1),(1,0),(-1,0),(1,1),(-1,1),(1,-1),(-1,-1)})
@@ -514,7 +521,7 @@ namespace Crossing
                     measured++;
                     var first=sight.ReportedContact(hands[0].Id)!;
                     Console.WriteLine($"Distant workfront {chart.Code}/{node}, hand {first.Id}, {(first.X,first.Y)} -> {face}");
-                    DistantService(staged,node,hidden,sight,face);
+                    DistantService(staged,node,hidden,sight,face,relabel);
                     return true;
                 }
             }
@@ -522,14 +529,22 @@ namespace Crossing
             return false;
         }
 
-        private static void DistantService(Duel game,int node,DuelView hidden,DuelView sight,(int X,int Y) face)
+        private static void DistantService(Duel game,int node,DuelView hidden,DuelView sight,
+            (int X,int Y) face,int relabel)
         {
             const int seat=0;
+            var ore=sight.Layout.Site(node);
+            Require(sight.Observed(node) && sight.Remaining[node]>0 &&
+                !sight.Layout.InHomeland(sight.HomePad,ore.X,ore.Y) &&
+                !sight.Layout.InHomeland(sight.HomePad,face.X,face.Y) &&
+                sight.Layout.InHomeland(relabel,ore.X,ore.Y) &&
+                sight.Layout.InHomeland(relabel,face.X,face.Y),
+                "Expected a surveyed workfront outside the occupied homeland and inside the alternate label.");
             game.DistantBid(hidden,node,hidden:true);
             var bid=game.DistantBid(sight,node);
             var detached=game.View(seat);
             var labels=detached.HomePads.ToArray();
-            labels[seat]=detached.Layout.Homelands.ToArray().First(pad=>pad!=detached.HomePad);
+            labels[seat]=relabel;
             detached.HomePad=labels[seat];
             detached.HomePads=labels;
             var second=game.DistantBid(detached,node);
@@ -538,6 +553,10 @@ namespace Crossing
             int width=Math.Abs(chart.PickupAt(node,0).X-face.X);
             var wall=new RidgeSite(-1,seat,Hull.Tower,face.X,face.Y,width,chart.Scale.Wall(Hull.Worker),scale:chart.Scale);
             detached.Layout=chart.WithSites(chart.Structures.Append(wall).ToArray(),chart.Supports);
+            var row=Enumerable.Range(0,SlotCount).Select(i=>chart.PickupAt(node,i)).ToArray();
+            Require(row.Any(p=>RidgeConvoy.Fits(chart,Hull.Worker,p.X,p.Y)) &&
+                row.All(p=>detached.Layout.Blocked(p.X,p.Y)),
+                "Expected the adverse report to seal an otherwise usable pickup row.");
             game.DistantBid(detached,node,blocked:true);
             var gather=new Directive(Maneuver.Gather,bid.Worker,node);
             var branch=game.CaptureCheckpoint();
@@ -546,7 +565,105 @@ namespace Crossing
             Require(mine.Apply(seat,gather) && Actor(mine,seat,bid.Worker).NodeId==node &&
                 depot.Apply(seat,bid.Build) && Actor(depot,seat,bid.Build.Unit).PaidAlloy==sight.Config.Price(Hull.Depot),
                 "Authority refused a distant pickup or paid receiver.");
-            Console.WriteLine($"PASS distant {node} at {face}, depot {bid.Build.X},{bid.Build.Y}, unchanged after relabel, hidden and blocked refused");
+            Console.WriteLine($"PASS distant {node} at {face} outside home {sight.HomePad}, depot {bid.Build.X},{bid.Build.Y}, "+
+                $"same bid inside label {relabel}, hidden and blocked refused");
+        }
+
+        private static RidgeConfig RareCrewRules() =>
+            // Keep working crews on their assignments before the measured
+            // decision. The occupied HQ and depot exhaust the two site slots.
+            CapacityRules(("sightPercent",50),("startingGuards",0),("worksEnabled",0),
+                ("progression",0),("depotLimit",1),("siteLimit",2),
+                ("thinkTicks",RidgeConfig.Setting(GridField("thinkTicks")).Min));
+
+        // Keep the witnessed 615W receiver and its near delivery face. On
+        // this survey the default opening's starter ore is 1.28 km away.
+        // Pick an admitted homeland with actual access to this workfront;
+        // the distant crew's founding claims must come from normal orders.
+        private static void ConcentratedRareCrew(RidgeMap draw)
+        {
+            const int seat=1,rare=43;
+            var config=RareCrewRules();
+            Require(rare<draw.DrySites && IsRare(draw.DepositClass(rare).Type) && draw.Active(config,rare),
+                "Missing the supported 615W rare site for the four-carrier control.");
+            var ore=draw.Site(rare);
+            var pickup=draw.PickupAt(rare,0);
+            const int receiverOffset=17000; // matched m656 completed rare haul
+            int x=ore.X,y=ore.Y+receiverOffset;
+            var lot=new RidgeSite(0,seat,Hull.Depot,x,y,scale:draw.Scale);
+            var stand=lot.Delivery(1,true);
+            var rivals=draw.Homelands.ToArray();
+            var origin=rivals.Where(p=>draw.MainlandAccess(p,stand.X,stand.Y))
+                .Select(p=>(Pad:p,Ore:draw.Site(HomeNode(p))))
+                .OrderBy(p=>ServiceDistance(stand.X,stand.Y,p.Ore.X,p.Ore.Y)).ToArray();
+            var attempts=new List<string>();
+            foreach(var p in origin.Take(4))
+            {
+                int far=rivals.Where(other=>other!=p.Pad).OrderByDescending(other=>
+                {
+                    var h=draw.Pad(other);
+                    return ServiceDistance(x,y,h.X,h.Y);
+                }).First();
+                int index=Enumerable.Range(0,draw.PairedDrawCount)
+                    .First(i=>draw.PairedHomes(i)==(far,p.Pad));
+                Duel game;
+                try { game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,config,false,draw,index); }
+                catch(ArgumentException e) when(RidgeMap.IsUnavailable(e))
+                {
+                    attempts.Add($"home {p.Pad}: deployment unavailable");
+                    continue;
+                }
+                CommitRoster(game);
+                var map=game.ResourceFixtureMap;
+                var view=game.HeldResourceCut(seat);
+                if(view.HomePad!=p.Pad || !map.Fits(lot))
+                {
+                    attempts.Add($"home {p.Pad}: assigned {view.HomePad}, receiver fit {map.Fits(lot)}");
+                    continue;
+                }
+                var crew=view.Units.Where(w=>w.Seat==seat && w.Kind==Hull.Worker).OrderBy(w=>w.Id).ToArray();
+                Require(crew.Length==5,"Rare crew control needs four carriers and one observer.");
+                int observer=crew[2].Id,stationary=crew[0].Id,candidate=crew[4].Id;
+                int receiver=game.StageLandmarkActor(seat,Hull.Depot,x,y);
+                if(!game.OpenForStage(candidate,stand.X,stand.Y))
+                {
+                    attempts.Add($"home {p.Pad}: blocked near stance");
+                    continue;
+                }
+                game.StageReach(candidate,stand);
+                Until(game,config.ThinkTicks,()=>config.PlanDue(game.Tick),"No legal rare-crew decision tick");
+                if(game.HeldResourceCut(seat).KnownSeam(rare))
+                {
+                    attempts.Add($"home {p.Pad}: rare exposed before the observer");
+                    continue;
+                }
+                Order(game,seat,Maneuver.Duty,observer,(int)Duty.Service);
+                int home=HomeNode(view.HomePad);
+                var rejected=crew.Where(w=>w.Id!=observer && !game.Apply(seat,
+                    new Directive(Maneuver.Gather,w.Id,home))).Select(w=>w.Id).ToArray();
+                if(rejected.Length!=0)
+                {
+                    attempts.Add($"home {p.Pad}: founding assignment refused for {string.Join(",",rejected)}");
+                    continue;
+                }
+                if(!RevealRareCrew(game,seat,rare,observer,pickup,out var revealed))
+                {
+                    attempts.Add($"home {p.Pad}: no surveyed rare stand");
+                    continue;
+                }
+                var hand=Actor(revealed,seat,candidate);
+                int reach=Duel.SupplyTestReach(view);
+                Require(ServiceDistance(hand.X,hand.Y,ore.X,ore.Y)<=(long)reach*reach &&
+                    Enumerable.Range(1,SlotCount-1).Select(i=>map.PickupAt(rare,i)).Any(q=>
+                        RidgeConvoy.Clear(revealed.ResourceFixtureMap,Hull.Worker,hand.X,hand.Y,q.X,q.Y)),
+                    "The same empty carrier must have a genuine rare approach in both surveyed branches.");
+                Console.WriteLine($"Concentrated rare witness {map.Code}, home {p.Pad}/{home}, rare {rare}, "+
+                    $"worker {candidate} from {stand}, receiver {receiver}");
+                CheckRareCrew(game,revealed,seat,home,null,rare,observer,stationary,receiver,candidate);
+                return;
+            }
+            throw new InvalidOperationException($"No occupied four-carrier founding seam for rare {rare} on {draw.Code}: "+
+                $"{origin.Length} physically connected homelands, {string.Join("; ",attempts)}.");
         }
 
         // A rare seam is not part of the founding supply guarantee. Stage
@@ -555,12 +672,7 @@ namespace Crossing
         private static bool TryRareCrew(RidgeMap draw)
         {
             const int seat=1;
-            int cadence=RidgeConfig.Setting(GridField("thinkTicks")).Min;
-            // Isolate crew allocation at an occupied HQ and Depot. A live
-            // planning turn otherwise takes an alloy worker to build a
-            // Radiator before evaluating the remaining shift.
-            var config=CapacityRules(("sightPercent",50),("startingGuards",0),("worksEnabled",0),
-                ("progression",0),("depotLimit",1),("siteLimit",2),("thinkTicks",cadence));
+            var config=RareCrewRules();
             var start=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,config,false,draw);
             CommitRoster(start);
             var map=start.ResourceFixtureMap;
@@ -660,31 +772,42 @@ namespace Crossing
                 game.RouteObserved-=Trace;
                 if(!accepted) continue;
                 alloyAssigned++;
-                var opening=game.CaptureCheckpoint();
-                var sighted=opening.Restore();
-                if(!sighted.OpenForStage(observer,pickup.X,pickup.Y)) continue;
-                sighted.SetObserverFixture(observer,pickup);
-                var sight=sighted.HeldResourceCut(seat);
-                if(!sight.Observed(rare) || sight.Remaining[rare]<=0) continue;
-                Require(Actor(game,seat,receiver).BuildTicks==0,"Rare short haul has no finished receiver");
+                if(!RevealRareCrew(game,seat,rare,observer,pickup,out var sighted)) continue;
                 Console.WriteLine($"Rare witness {map.Code}, rare {rare}, alloy {alloy} and {home}, receiver {receiver}");
                 CheckRareCrew(game,sighted,seat,home,alloy,rare,observer,spare,receiver);
                 return true;
             }
             Console.WriteLine($"No occupied rare witness on {map.Code}: {shortHauls} local round trips, "+
-                $"{alloyPairs} alternate alloy approaches, {concealed} hidden, {alloyAssigned} accepted pairs, "+
+                $"{alloyPairs} alloy approaches, {concealed} hidden, {alloyAssigned} accepted crews, "+
                 $"route outcomes {string.Join(",",routes.Select(p=>$"{p.Key}={p.Value}"))}.");
             return false;
         }
 
-        private static void CheckRareCrew(Duel blind,Duel revealed,int seat,int home,int alternate,int rare,int observer,int service,int receiver)
+        private static bool RevealRareCrew(Duel game,int seat,int rare,int observer,(int X,int Y) pickup,out Duel sighted)
+        {
+            sighted=game.CaptureCheckpoint().Restore();
+            if(!sighted.OpenForStage(observer,pickup.X,pickup.Y)) return false;
+            sighted.SetObserverFixture(observer,pickup);
+            var report=sighted.HeldResourceCut(seat);
+            return report.Observed(rare) && report.Remaining[rare]>0;
+        }
+
+        private static void CheckRareCrew(Duel blind,Duel revealed,int seat,int home,int? alternate,int rare,
+            int observer,int service,int receiver,int candidate=-1)
         {
             Contact[] Crew(Duel game)=>game.View(seat).Units.Where(w=>w.Seat==seat && w.Kind==Hull.Worker).ToArray();
             bool Alloy(Contact w)=>w.NodeId==home || w.NodeId==alternate;
+            Require(Actor(blind,seat,receiver).BuildTicks==0,"Rare short haul has no finished receiver");
             var hidden=blind.HeldResourceCut(seat);
             Require(!hidden.KnownSeam(rare) && !hidden.Layout.TrySite(rare,out _) && hidden.Remaining[rare]<0 &&
-                Crew(blind).Count(w=>w.NodeId==home)==2 && Crew(blind).Count(w=>w.NodeId==alternate)==2,
-                "Expected an undisclosed seam and two occupied alloy sources.");
+                Crew(blind).Count(Alloy)==4 && Crew(blind).Count(w=>w.NodeId==home)==(alternate.HasValue ? 2 : 4),
+                "Expected four assigned alloy carriers with the rare seam undisclosed.");
+            if(!alternate.HasValue)
+            {
+                var claims=Crew(blind).Where(Alloy).Select(w=>blind.HarvestSample(w.Id).Face).ToArray();
+                Require(claims.Distinct().Count()==4 && claims.All(i=>i>=0 && i<SlotCount),
+                    "All four carriers must reserve different physical slots on the founding seam.");
+            }
             blind.ThinkSelectedControllers(new[]{seat});
             Require(!Crew(blind).Any(w=>w.NodeId==rare),"A prospect alone diverted an alloy worker.");
             var observed=revealed.CaptureCheckpoint();
@@ -697,9 +820,10 @@ namespace Crossing
                 int alloy=spare ? 4 : 3;
                 Require(report.Observed(rare) && report.Remaining[rare]>0 &&
                     Crew(next).Count(Alloy)==alloy &&
-                    Crew(next).Where(Alloy).All(w=>w.Cargo==0 && w.WorkTicks==0 && w.State==Work.Gather),
+                    Crew(next).Where(Alloy).All(w=>w.Cargo==0 && w.WorkTicks==0 && w.State==Work.Gather) &&
+                    (candidate<0 || Crew(next).Single(w=>w.Id==candidate).NodeId==home),
                     "No real rare survey or mismatched empty alloy shift.");
-                int bidder=Crew(next).First(w=>w.NodeId==alternate).Id;
+                int bidder=Crew(next).First(w=>w.NodeId==(alternate ?? home)).Id;
                 var port=new RuleQuery(report);
                 string radiator=RidgeSiting.Ready(port,bidder,Hull.Radiator,out var refused);
                 Require(port.Recruitment.SiteClaims==2 && refused==RidgeReason.Capacity,
@@ -714,7 +838,8 @@ namespace Crossing
                         .Where(i=>i.Seat==seat && i.Origin==InputOrigin.Controller && i.Accepted)
                         .Select(i=>$"{i.Order.Action}/{i.Order.Unit}/{i.Order.X}"));
                     Require(revised.Count(w=>w.NodeId==rare)==moved && revised.Count(Alloy)==alloy-moved &&
-                        revised.Count(w=>w.NodeId==home)==2 &&
+                        revised.Count(w=>w.NodeId==home)==(alternate.HasValue ? 2 : alloy-moved) &&
+                        (candidate<0 || revised.Single(w=>w.Id==candidate).NodeId==(spare ? rare : home)) &&
                         revised.Single(w=>w.Id==observer).Duty==Duty.Service,
                         $"Rare dispatch {rare}, spare {spare}, assigned {revised.Count(w=>w.NodeId==rare)}, "+
                         $"alloy {revised.Count(Alloy)}, expected rare {moved} and alloy {alloy-moved}; accepted [{Accepted()}]");
@@ -727,7 +852,8 @@ namespace Crossing
                     Until(next,90*Duel.Rate,()=>next.View(seat).Rare>stock,"Rare crew never delivered to spendable stock");
                 }
             }
-            Console.WriteLine($"PASS hidden rare {rare}, three essential alloy hands, one spare dispatch and paid stock at receiver {receiver}");
+            Console.WriteLine($"PASS hidden rare {rare}, three essential alloy hands, one spare dispatch and paid stock at receiver {receiver} "+
+                $"with four carriers initially on {(alternate.HasValue ? $"seams {home}/{alternate}" : $"the founding seam {home}")}");
         }
 
         private static void PaidBidCheck(Duel game)

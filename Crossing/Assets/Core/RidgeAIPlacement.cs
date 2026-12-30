@@ -1059,7 +1059,7 @@ namespace Crossing
                     // bounded neighborhood. Only finalists ask for a path.
                     var choices=new List<(double Score,int X,int Y,bool Short)>();
                     List<(int X,int Y)>? nearby=null;
-                    bool extended=false,beside=false;
+                    bool extended=false,beside=false,crowdedDefence=false;
                     void Consider(int x,int y,bool adjusted=false)
                     {
                         // Keep the pickup and unloading rows distinct. Cull
@@ -1072,7 +1072,11 @@ namespace Crossing
                         // Route planning still respects remembered walls until observed.
                         var placement=RidgeSiting.ForPlacement(view,site);
                         if (!placement.Fits(site) || overrun(x,y)) return;
-                        if (Occupied(site)) return;
+                        if (Occupied(site))
+                        {
+                            crowdedDefence|=defence!=null;
+                            return;
+                        }
                         if (!KeepsDoors(memory,site,out var stand))
                         {
                             if (!adjusted && defence!=null && stand.HasValue)
@@ -1111,6 +1115,7 @@ namespace Crossing
                         }
                         choices.Add((score,x,y,extended));
                     }
+                    const int defenceRanks=3;
                     if(defence!=null)
                     {
                         // Search all four fronts. The centre of the producer
@@ -1119,7 +1124,7 @@ namespace Crossing
                         int dy=defence.Producer.HalfY+shape.HalfY;
                         for(int i=-4;i<=4;i++)
                         for(int direction=-1;direction<=1;direction+=2)
-                        for(int rank=1;rank<=3;rank++)
+                        for(int rank=1;rank<=defenceRanks;rank++)
                         {
                             Consider(focus.X+direction*(dx+step*rank),focus.Y+i*step);
                             Consider(focus.X+i*step,focus.Y+direction*(dy+step*rank));
@@ -1176,6 +1181,21 @@ namespace Crossing
                             if (choices.Exists(c=>c.X==point.X && c.Y==point.Y)) continue;
                             Consider(point.X,point.Y,adjusted:true);
                         }
+                    if(defence!=null && crowdedDefence && choices.Count==0)
+                    {
+                        // A muster can crowd every usable lot in the first strip.
+                        // Check the next strip at half pitch, with the same limits
+                        // along the four fronts and the same eligibility checks.
+                        int dx=defence.Producer.HalfX+shape.HalfX;
+                        int dy=defence.Producer.HalfY+shape.HalfY;
+                        for(int lateral=-4*step;lateral<=4*step;lateral+=Clearance)
+                        for(int direction=-1;direction<=1;direction+=2)
+                        for(int outward=defenceRanks*step+Clearance;outward<=(defenceRanks+1)*step;outward+=Clearance)
+                        {
+                            Consider(focus.X+direction*(dx+outward),focus.Y+lateral,adjusted:true);
+                            Consider(focus.X+lateral,focus.Y+direction*(dy+outward),adjusted:true);
+                        }
+                    }
                     // No location may be reused as a permission. The same
                     // player probe and order validator own every attempt.
                     var lots=choices.OrderBy(p=>p.Score).ToArray();

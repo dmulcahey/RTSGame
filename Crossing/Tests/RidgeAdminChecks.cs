@@ -20,6 +20,7 @@ namespace Crossing
             RidgeActiveTimers();
             RidgeLastLoads();
             RidgeSightAndFire();
+            Scenario.Probe(RidgeDeckSightAndFire);
             RidgeHiddenShot();
         }
 
@@ -701,11 +702,74 @@ namespace Crossing
             Console.WriteLine("PASS Ridge concurrent pickups retained quoted yield and delivered 60 + 40 once");
         }
 
-        private static void RidgeSightAndFire()
+        private static void RidgeSightAndFire() => GuardExchange(onDeck: false);
+
+        internal static void RidgeDeckSightAndFire() => GuardExchange(onDeck: true);
+
+        private static bool SupportedGuardStation(RidgeMap map, int span, (int X, int Y) p)
         {
-            // Author a local line on occupied production terrain. The
-            // opening settlements and their private resource surveys stay
-            // present, and both Guards make their last approach by live order.
+            if (!map.Open(span)) return false;
+            var deck = map.Deck(span);
+            if (!deck.Contains(p.X, p.Y)) return false;
+            // Interpolate from the surveyed footings independently of the support sampler.
+            long dx = (long)deck.TX - deck.X, dy = (long)deck.TY - deck.Y;
+            long lengthSquared = dx * dx + dy * dy;
+            long projection = dx * (p.X - deck.X) + dy * (p.Y - deck.Y);
+            decimal level = deck.StartHeight + (decimal)(deck.EndHeight - deck.StartHeight) * projection / lengthSquared;
+            int expected = (int)Math.Round(level, MidpointRounding.AwayFromZero);
+            return expected > RidgeCoast.Water && map.TidalSupport(p.X, p.Y, out int height) &&
+                height == expected && map.SupportGrade(p.X, p.Y) == expected &&
+                RidgeConvoy.Fits(map, Hull.Patrol, p.X, p.Y);
+        }
+
+        private static (int Span, (int X, int Y) A, (int X, int Y) B,
+            (int X, int Y) StartA, (int X, int Y) StartB) GuardDeck(
+            Duel game, DuelView left, DuelView right, int west, int east, int half, int walk,
+            Func<DuelView, int, (int X, int Y), bool> isolated)
+        {
+            var map = left.Layout;
+            foreach (int span in Enumerable.Range(0, map.PublicCount).Where(map.Open)
+                .OrderByDescending(i => map.Spans[i].Length))
+            {
+                var deck = map.Deck(span);
+                var mid = (X: (deck.X + (double)deck.TX) / 2, Y: (deck.Y + (double)deck.TY) / 2);
+                (int X, int Y) Station(int offset) =>
+                    ((int)Math.Round(mid.X + deck.Cos * offset), (int)Math.Round(mid.Y + deck.Sin * offset));
+                var near = Station(-half);
+                var far = Station(half);
+                var nearStart = Station(-half - walk);
+                var farStart = Station(half + walk);
+                var centre = Station(0);
+                if (!SupportedGuardStation(map, span, near) || !SupportedGuardStation(right.Layout, span, far) ||
+                    !SupportedGuardStation(map, span, centre) ||
+                    !RidgeConvoy.Clear(map, Hull.Patrol, near.X, near.Y, far.X, far.Y) ||
+                    !game.OpenForStage(west, nearStart.X, nearStart.Y) || !game.OpenForStage(east, farStart.X, farStart.Y) ||
+                    !game.OpenForStage(west, near.X, near.Y) || !game.OpenForStage(east, far.X, far.Y) ||
+                    map.Overhead(near.X, near.Y) != RidgeMap.Canopy.Open ||
+                    right.Layout.Overhead(far.X, far.Y) != RidgeMap.Canopy.Open ||
+                    !RidgeConvoy.Clear(map, Hull.Patrol, nearStart.X, nearStart.Y, near.X, near.Y) ||
+                    !RidgeConvoy.Clear(right.Layout, Hull.Patrol, farStart.X, farStart.Y, far.X, far.Y) ||
+                    !map.FireLine(near.X, near.Y, far.X, far.Y) ||
+                    !right.Layout.FireLine(far.X, far.Y, near.X, near.Y) ||
+                    !isolated(left, west, far) || !isolated(right, east, near))
+                    continue;
+
+                // This is the same occupied survey with only this span closed.
+                // The Patrol sweep must distinguish a removed deck from the intact one.
+                var closed = map.WithPassages(map.OpenMask.Without(span));
+                Require(!closed.Open(span) && !closed.TidalSupport(centre.X, centre.Y, out _) &&
+                    !RidgeConvoy.Fits(closed, Hull.Patrol, centre.X, centre.Y) &&
+                    !RidgeConvoy.Clear(closed, Hull.Patrol, near.X, near.Y, far.X, far.Y),
+                    $"Patrol accepted a missing deck on {map.Code}, span {span} at {centre}");
+                return (span, near, far, nearStart, farStart);
+            }
+            throw new InvalidOperationException($"No physically supported, isolated Guard deck on {map.Code}");
+        }
+
+        private static void GuardExchange(bool onDeck)
+        {
+            // Use occupied production terrain with both opening settlements and
+            // their private surveys present. Both Guards make their final approach by order.
             var d = OpenCrossingSettlement(Preset((11, 50), (GridField("weatherTicks"), 0)), solo: true);
             var left = d.View(0);
             var right = d.View(1);
@@ -744,13 +808,25 @@ namespace Crossing
                     layout.FireLine(near.X,y,far.X,y) && layout.FireLine(far.X,y,near.X,y) &&
                     Isolated(left,west,far) && Isolated(right,east,near);
             }
-            var anchor=((first.X+second.X)/2,(first.Y+second.Y)/2);
-            var centre=OpenStrip(layout,half+walk,layout.Scale.Wall(Hull.Patrol),across:true,
-                anchor:anchor,accept:StraightGround);
-            var a=(X:centre.X-half,Y:centre.Y);
-            var b=(X:centre.X+half,Y:centre.Y);
-            d.StageReach(west,(a.X-walk,a.Y));
-            d.StageReach(east,(b.X+walk,b.Y));
+
+            int span = -1;
+            (int X, int Y) a, b, startA, startB;
+            if (onDeck)
+            {
+                (span, a, b, startA, startB) = GuardDeck(d, left, right, west, east, half, walk, Isolated);
+            }
+            else
+            {
+                var anchor=((first.X+second.X)/2,(first.Y+second.Y)/2);
+                var centre=OpenStrip(layout,half+walk,layout.Scale.Wall(Hull.Patrol),across:true,
+                    anchor:anchor,accept:StraightGround);
+                a=(centre.X-half,centre.Y);
+                b=(centre.X+half,centre.Y);
+                startA=(a.X-walk,a.Y);
+                startB=(b.X+walk,b.Y);
+            }
+            d.StageReach(west,startA);
+            d.StageReach(east,startB);
             Order(d,0,Maneuver.Stance,west,(int)FirePolicy.Hold);
             Order(d,1,Maneuver.Stance,east,(int)FirePolicy.Hold);
             March(d, 0, west, a);
@@ -758,6 +834,17 @@ namespace Crossing
             int approach = Math.Max(AdminTravelTicks(d,0,west),AdminTravelTicks(d,1,east));
             Until(d, approach, () => At(Actor(d, 0, west), a) && At(Actor(d, 1, east), b),
                 $"Guard approach on {layout.Code}: {west} to {a}, {east} to {b}");
+            void OccupyDeck()
+            {
+                var guardA = Actor(d, 0, west);
+                var guardB = Actor(d, 1, east);
+                Require(guardA.Kind == Hull.Patrol && guardB.Kind == Hull.Patrol &&
+                    At(guardA, a) && At(guardB, b) &&
+                    SupportedGuardStation(d.View(0).Layout, span, (guardA.X, guardA.Y)) &&
+                    SupportedGuardStation(d.View(1).Layout, span, (guardB.X, guardB.Y)),
+                    $"Both Guards must occupy their supported stations on {layout.Code}, span {span}");
+            }
+            if (onDeck) OccupyDeck();
             Order(d,0,Maneuver.Stance,west,(int)FirePolicy.Free);
             Order(d,1,Maneuver.Stance,east,(int)FirePolicy.Free);
             Order(d, 0, Maneuver.Pause, 1);
@@ -840,7 +927,13 @@ namespace Crossing
             Require(Actor(d, 0, west).Health == 161, "Second cooldown was shortened twice");
             d.Step();
             Require(Actor(d, 0, west).Health == 149, "Next cooldown ignored fire rate");
-            Console.WriteLine("PASS Ridge sight, fog, retained events, targeted range, HP and live cooldowns");
+            if (onDeck)
+            {
+                OccupyDeck();
+                Console.WriteLine($"PASS occupied Guard deck {layout.Code}, span {span}, {a} and {b}; " +
+                    "breach blocked the Patrol sweep, both Guards marched, paused Admin edits and reciprocal volleys verified");
+            }
+            else Console.WriteLine("PASS Ridge sight, fog, retained events, targeted range, HP and live cooldowns");
         }
 
         // Start from the ordinary first ordered pair on this compact survey.

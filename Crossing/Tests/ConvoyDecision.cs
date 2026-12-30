@@ -48,6 +48,109 @@ namespace Crossing
         public static void ConvoyDecision()
         {
             foreach (int seat in new[] { 0, 1 }) ConvoyDecision(seat, null);
+            Scenario.Probe(ConvoyDeliveryLane);
+        }
+
+        private static RidgeMap ConvoySurvey() => PassageBoard(m=>m.PublicCount>0 && FieldSlot(m,i=>
+            m.SpanNearY(i)==m.SpanFarY(i))>=0,"public and private convoy approaches",true,615);
+
+        // Keep the two joined convoy journeys above, which may use an ordinary
+        // approach. Isolate the receiving leg with a paid depot on open frontage.
+        internal static void ConvoyDeliveryLane()
+        {
+            const int seat=1, rival=0, load=7;
+            var cfg=Preset((GridField("startAlloy"),500));
+            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,ConvoySurvey());
+            Require(d.Apply(rival,Ready) && d.Apply(seat,Ready) && d.AllActiveSeatsReady,
+                "Numbered delivery lane: homesteads failed to commit");
+            var opening=ShelterPacket(d,seat);
+            var map=opening.Layout;
+            var hq=Own(d,seat,Hull.Base);
+            int builder=Own(d,seat,Hull.Worker).Id, node=HomeNode(opening.HomePad);
+            var pickups=Enumerable.Range(0,SlotCount).Select(i=>map.PickupAt(node,i)).ToArray();
+            int pitch=RidgeMap.ReliefPitch;
+            static long Distance((int X,int Y) a,(int X,int Y) b)
+            {
+                long x=(long)a.X-b.X, y=(long)a.Y-b.Y;
+                return x*x+y*y;
+            }
+            (RidgeSite Site,(int X,int Y) Start) Yard()
+            {
+                foreach(var centre in SurveyStands(map,(hq.X,hq.Y)))
+                {
+                    long distance=Distance(centre,(hq.X,hq.Y));
+                    if(distance<64L*pitch*pitch || pickups.Any(p=>p.Y>=centre.Y)) continue;
+                    var site=RidgeSiting.Site(map,0,seat,Hull.Depot,centre.X,centre.Y);
+                    if(!map.Fits(site)) continue;
+                    var occupied=map.WithSites(map.Structures.Append(site).ToArray(),map.Supports);
+                    var lanes=Enumerable.Range(0,SlotCount).Select(i=>site.Delivery(i,true)).ToArray();
+                    foreach(var edge in new[]{lanes[0],lanes[^1]})
+                    {
+                        var start=(X:edge.X,Y:edge.Y-pitch);
+                        if(!d.OpenProjectStand(Hull.Worker,start.X,start.Y) || !lanes.All(p=>
+                            occupied.Visible(p.X,p.Y,site.X,site.Y) &&
+                            RidgeConvoy.Clear(occupied,Hull.Worker,start.X,start.Y,p.X,p.Y))) continue;
+                        int nearest=Enumerable.Range(0,SlotCount).OrderBy(i=>Distance(start,pickups[i])).First();
+                        if(nearest==SlotCount/2 || !d.OpenProjectStand(Hull.Worker,pickups[nearest].X,pickups[nearest].Y))
+                            continue;
+                        foreach(var stand in site.WorkFrontage(map))
+                        {
+                            if(stand.Y<=site.Y || !d.OpenForStage(builder,stand.X,stand.Y)) continue;
+                            d.StageReach(builder,stand);
+                            if(RidgeSiting.Probe(d.View(seat),builder,Hull.Depot,site.X,site.Y)=="")
+                                return (site,start);
+                        }
+                    }
+                }
+                throw new InvalidOperationException($"No clear numbered Depot frontage on {map.Code}");
+            }
+
+            var (yard,departure)=Yard();
+            Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Order(d,seat,Maneuver.PlaceDepot,builder,yard.X,yard.Y);
+            int Receiver() => d.View(seat).Units.SingleOrDefault(c=>c.Seat==seat && c.Kind==Hull.Depot &&
+                c.X==yard.X && c.Y==yard.Y && c.BuildTicks==0)?.Id ?? 0;
+            Until(d,Math.Max(cfg.Duration(Hull.Depot),cfg.WorksSeat)+Duel.Rate,
+                ()=>Receiver()>0 && d.View(seat).HomeWorks.Online,"Numbered delivery Depot did not open");
+            int depot=Receiver();
+            Require(d.OpenProjectStand(Hull.Worker,departure.X,departure.Y),"Numbered delivery approach occupied");
+            int worker=d.StageCrossingActor(seat,Hull.Worker,departure.X,departure.Y,ore:true);
+            var before=ShelterPacket(d,seat);
+            int rack=Math.Min(before.HomeWorks.Rack,cfg.WorksRelease);
+            Require(rack>0 && before.HomeWorks.Arrears==0 && before.KnownSeam(node) &&
+                before.Stock==cfg.StartAlloy-cfg.Price(Hull.Depot) && before.Delivered==0 &&
+                before.Units.Single(c=>c.Id==worker).Cargo==load && d.HarvestSample(worker).Source==node,
+                "Numbered delivery did not start with a paid yard, known load and active rack");
+
+            Order(d,seat,Maneuver.Gather,worker,node);
+            var dispatch=ShelterPacket(d,seat);
+            var carrier=dispatch.Units.Single(c=>c.Id==worker);
+            var receiver=new RidgeSite(dispatch.Units.Single(c=>c.Id==depot));
+            var target=(X:carrier.TargetX,Y:carrier.TargetY);
+            int lane=Array.FindIndex(Enumerable.Range(0,SlotCount).Select(i=>receiver.Delivery(i,true)).ToArray(),
+                p=>p==target);
+            Require(lane>=0 && !Enumerable.Range(0,RidgeSite.Faces).Any(i=>receiver.Approach(i)==target) &&
+                d.HarvestSample(worker).Receiver==depot && target!=departure && At(carrier,departure) &&
+                carrier.Cargo==load && dispatch.Stock==before.Stock && dispatch.Delivered==before.Delivered &&
+                dispatch.HomeWorks.Rack==before.HomeWorks.Rack,
+                $"Convoy selected a different receiver or a generic approach at {target} on {map.Code}");
+            Until(d,TravelTicks(d,seat,worker,target)+10*Duel.Rate,
+                ()=>d.View(seat).Delivered>before.Delivered,"Numbered delivery stalled");
+            var receipt=ShelterPacket(d,seat);
+            var arrived=receipt.Units.Single(c=>c.Id==worker);
+            var other=ShelterPacket(d,rival);
+            int total=load+rack;
+            Require(At(arrived,receiver.Delivery(lane,true)) && arrived.Cargo==0 && receipt.Tick>before.Tick &&
+                receipt.Stock==before.Stock+total && receipt.Delivered==before.Delivered+total &&
+                receipt.HomeWorks.Rack==before.HomeWorks.Rack-rack && other.ReportedContact(worker)==null &&
+                other.Stock==cfg.StartAlloy && other.Delivered==0,
+                $"Numbered delivery {lane} failed to settle once at {target} on {map.Code}");
+            Order(d,seat,Maneuver.Stop,worker);
+            Advance(d,Duel.Rate);
+            Require(d.View(seat).Delivered==receipt.Delivered && d.View(seat).Stock==receipt.Stock,
+                "Numbered delivery credited twice");
+            Console.WriteLine($"PASS convoy numbered Depot {depot} lane={lane} {departure}->{target} " +
+                $"ticks={receipt.Tick-before.Tick} cargo={load} rack={rack} stock={before.Stock}->{receipt.Stock}");
         }
 
         // Optional capture stops expose only a pair of decoded player reports.
@@ -58,8 +161,7 @@ namespace Crossing
             int rival=1-seat;
             // The two approaches are a comparison of directions. Neither the
             // permit nor its receiving end belongs to a particular player.
-            var survey=PassageBoard(m=>m.PublicCount>0 && FieldSlot(m,i=>
-                m.SpanNearY(i)==m.SpanFarY(i))>=0,"public and private convoy approaches",true,615);
+            var survey=ConvoySurvey();
             var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,cfg,false,survey);
             // Commit can accept both inputs and still refuse the pair. The
             // remote builder and ambush actors are outside the opening setup.
