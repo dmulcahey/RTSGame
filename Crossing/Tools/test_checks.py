@@ -538,6 +538,26 @@ class Cases(unittest.TestCase):
         guide = project / "Tests/SCENARIOS.md"
         guide.parent.mkdir()
         guide.write_text("```sh\nexit 72\n```\n```bash\nexit 73\n```\n")
+        # This dispatch test substitutes both launchers. The normal examples
+        # selector runs the real reader, command comparison and replay checks.
+        position = fixture.with_name("python.sh")
+        position.write_text(r'''#!/bin/bash
+set -eu
+[[ "$1" == -B ]]
+if [[ "$2" == - ]]; then
+  cat >/dev/null
+  exit 0
+fi
+[[ "$2" == "$PWD/Tools/positions.py" && "$4" == --import-issue ]]
+printf '%s\n' "${3##*/}" >> "$TMPDIR/position-trace"
+case "${3##*/}" in
+  PositionIssue) exit 0;;
+  wrong-issue-steps) echo 'Scenario opening disagrees with the issue'; exit 1;;
+  wrong-issue-command) echo 'Changed issue command history'; exit 1;;
+  *) exit 2;;
+esac
+''')
+        position.chmod(0o700)
         launcher = fixture.with_name("scenario.sh")
         launcher.write_text(r'''#!/bin/bash
 set -eu
@@ -609,6 +629,8 @@ esac
             work = self.root / fault
             cases = work / "examples"
             calls = (work / "trace").read_text().splitlines()
+            self.assertEqual((work / "position-trace").read_text().splitlines(),
+                             ["PositionIssue", "wrong-issue-steps", "wrong-issue-command"])
             self.assertEqual([line.split()[0] for line in calls], (
                 "fixture list suite rules rules local-settings local-settings record batch batch replay list "
                 "batch batch run record run run regress batch batch").split())

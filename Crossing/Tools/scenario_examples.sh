@@ -100,3 +100,58 @@ for attempt in "$cases/failed" "$new"; do
   test -s "$attempt/receipt.sha256"
   test -s "$attempt/wrong-tick/output.log"
 done
+
+# Re-import a synthetic report, then reject a substituted view and command.
+issue="$PWD/Tests/Fixtures/PositionIssue"
+positions=("$PWD/Tools/python.sh" -B "$PWD/Tools/positions.py")
+"${positions[@]}" "$issue" --import-issue "$cases/position-issue-import" > "$cases/position-issue.json"
+"$PWD/Tools/python.sh" -B - "$issue" "$cases" <<'PY'
+import hashlib
+import json
+from pathlib import Path
+import shutil
+import sys
+
+fixture, cases = map(Path, sys.argv[1:])
+result = json.loads((cases / "position-issue.json").read_bytes())
+row, = result["positions"]
+cursor = row["cursor"]
+note = json.loads((fixture / "issue.json").read_bytes())
+fixture_digest = hashlib.sha256((fixture / "match.rcm").read_bytes()).hexdigest()
+if (row["key"] != "issue" or row["staged"] is not False or row["original"]["Solo"] is not True or
+        (cursor["pov"], cursor["tick"], note["inspected"], note["selected"], note["expectation"]) !=
+        (0, 3, 3, [3], "Actor") or cursor["applied"] != row["original"]["InputCount"] or
+        cursor["applied"] != note["applied"] or cursor["sourceSha256"] != fixture_digest or
+        row["authority"] != note["finalFingerprint"] or
+        set(cursor["actors"]) != {"subject"} or
+        (cursor["actors"]["subject"]["id"], cursor["actors"]["subject"]["seat"]) != (3, 0) or
+        result["stepsRun"] is not False or result["flight"]["frames"] != 0 or not result["verifiedReplay"]["sha256"]):
+    raise ValueError("Wrong imported synthetic capture, cursor, audience or source")
+
+# Tamper only with copies of the three tracked files. The first refusal must
+# happen before scheduling; the second tests the actual replay comparison.
+for folder_name in ("wrong-issue-steps", "wrong-issue-command"):
+    folder = cases / folder_name
+    folder.mkdir()
+    for name in ("match.rcm", "issue.json", "steps.json"):
+        shutil.copyfile(fixture / name, folder / name)
+steps = cases / "wrong-issue-steps/steps.json"
+script = json.loads(steps.read_bytes())
+script["perspective"] = 1
+steps.write_text(json.dumps(script))
+report = cases / "wrong-issue-command/issue.json"
+tampered = json.loads(report.read_bytes())
+owner_command, = (row for row in tampered["commands"] if row["action"] == "Commit" and row["unit"] == 1)
+owner_command["accepted"] = False
+report.write_text(json.dumps(tampered))
+PY
+if "${positions[@]}" "$cases/wrong-issue-steps" --import-issue "$cases/refuse-issue-steps" > "$cases/refuse-issue-steps.log" 2>&1; then
+  exit 1
+fi
+test ! -e "$cases/refuse-issue-steps"
+grep -Fq 'Scenario opening disagrees with the issue' "$cases/refuse-issue-steps.log"
+if "${positions[@]}" "$cases/wrong-issue-command" --import-issue "$cases/refuse-issue-command" > "$cases/refuse-issue-command.log" 2>&1; then
+  exit 1
+fi
+test ! -e "$cases/refuse-issue-command/index.json"
+grep -Fq 'Changed issue command history' "$cases/refuse-issue-command.log"

@@ -57,6 +57,8 @@ def owner(path):
     # Exact routes precede shared-boundary checks.
     if path.startswith("Tests/Fixtures/Scenarios/"):
         return "synthetic"
+    if path.startswith("Tests/Fixtures/PositionIssue/") or path == "Tests/PositionIssueFixture.cs":
+        return "position issue"
     if path == EXAMPLES:
         return "examples"
     if path in (ROUTING, "Tools/checks.py", "Tools/check.sh", "Tools/test_affected.py", "Tools/test_checks.py"):
@@ -145,6 +147,8 @@ def owner_checks(area, paths):
                      "Dispatcher checks cannot approve artwork or authorize a player run.")
     elif area == "synthetic":
         required.update(("SYNTHETIC_INPUT", "scenario-examples", "Tools/test_checks.py"))
+    elif area == "position issue":
+        required.update((EXAMPLES, "scenario-examples", "Tools/test_positions.py", "Tools/test_checks.py"))
     elif area == "examples":
         required.update((EXAMPLES, "scenario-examples", "Tools/test_checks.py"))
     elif area in ("routing", "registry"):

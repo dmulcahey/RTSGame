@@ -103,6 +103,13 @@ internal static partial class Checks
             Environment.ExitCode = SaveHostChecks.HeldHost(args[1..]);
             return;
         }
+        if (args[0] == "--write-synthetic-position-issue")
+        {
+            if (official || args.Length != 2)
+                throw new ArgumentException("Choose a writable root for the local synthetic position fixture.");
+            Console.WriteLine(PositionIssueFixture.Write(args[1]));
+            return;
+        }
         if (args[0] == "scenario")
         {
             Environment.ExitCode = ScenarioCommand.Run(args[1..]);

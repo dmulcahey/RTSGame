@@ -1,0 +1,1 @@
+{"version":3,"tick":3,"applied":14,"perspective":0,"actors":{"subject":{"id":3,"seat":0}},"steps":[{"expect":{"view.Tick":3,"view.ConfigRevision":0,"view.Stock":220,"view.Rare":0,"subject.Health":900,"subject.X":-1285000,"subject.Y":-651000}}]}

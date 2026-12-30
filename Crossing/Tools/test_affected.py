@@ -78,6 +78,10 @@ class Routing(unittest.TestCase):
                              set(plan["checks"]))
             with self.assertRaisesRegex(ValueError, "Missing affected providers"):
                 affected.selection([path], {}, inventory)
+        for part in ("PositionIssueFixture.cs", "Fixtures/PositionIssue/match.rcm",
+                     "Fixtures/PositionIssue/issue.json", "Fixtures/PositionIssue/steps.json"):
+            plan = affected.selection(["Crossing/Tests/" + part], {}, inventory)
+            self.assertLessEqual({"Tools/test_positions.py", "scenario-examples"}, set(plan["checks"]))
 
     def test_private_authority_is_outside_the_public_dispatch(self):
         with self.assertRaisesRegex(ValueError, "private"):
