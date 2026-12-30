@@ -103,20 +103,42 @@ internal static partial class NetworkChecks
             Wait(() => Peer.CheckInvite(invite) == true, $"mixed admission {seat}");
         }
 
-        internal void Write(long sequence, Directive order, bool retry = false)
+        internal int Epoch => receiver.Epoch;
+
+        internal void Write(long sequence, Directive order, bool retry = false, int? epoch = null)
         {
-            DuelTransport.WriteCommand(writer, receiver.Epoch, sequence, order);
-            if (retry) DuelTransport.WriteCommand(writer, receiver.Epoch, sequence, order);
-            Wait(() => socket.Available >= (retry ? 2 : 1) * DuelTransport.CommandBytes, $"queued input {seat}");
+            DuelTransport.WriteCommand(writer, epoch ?? Epoch, sequence, order);
+            if (retry) DuelTransport.WriteCommand(writer, epoch ?? Epoch, sequence, order);
+            AwaitCommands(retry ? 2 : 1);
         }
+
+        internal void WriteBatch(params (long Sequence, Directive Order)[] orders)
+        {
+            foreach (var (sequence, order) in orders)
+                DuelTransport.WriteCommand(writer, Epoch, sequence, order);
+            // Each earlier unread frame would also satisfy a one-frame wait.
+            // Fence the whole batch before the single nonblocking host poll.
+            AwaitCommands(orders.Length);
+        }
+
+        private void AwaitCommands(int count) =>
+            Wait(() => socket.Available >= count * DuelTransport.CommandBytes,
+                $"queued {count} command frame(s) for seat {seat}");
 
         internal void Ack(bool reset = false) =>
             Write(0, new Directive((Maneuver)DuelWire.Pulse, 0, 0, reset ? 0 : checked((int)receiver.Acknowledge)));
 
         internal DuelView Read(bool delta, params long[] sequences)
         {
+            var view = Read(delta, out var results, sequences);
+            Require(results.All(x => x.Result.Stage != RidgeOrderStage.Refused), $"Unexpected refusal for {seat}");
+            return view;
+        }
+
+        internal DuelView Read(bool delta, out (long Sequence, RidgeOrderResult Result)[] results, params long[] sequences)
+        {
             byte tag = reader.ReadByte();
-            (long Sequence, RidgeOrderResult Result)[] results = Array.Empty<(long, RidgeOrderResult)>();
+            results = Array.Empty<(long, RidgeOrderResult)>();
             var view = tag switch
             {
                 DuelTransport.Report => receiver.Read(reader, prior, out results),
@@ -126,15 +148,17 @@ internal static partial class NetworkChecks
             };
             Require(view != null && view.IsPublished && view.Seat == seat && !view.IsAllSeatsObserver && !view.Paired &&
                 (tag == DuelTransport.Changes) == delta && results.Select(x => x.Sequence).SequenceEqual(sequences) &&
-                results.All(x => x.Result.Seat == seat && x.Result.Stage != RidgeOrderStage.Refused),
+                results.All(x => x.Result.Seat == seat),
                 $"Wrong viewer, delta or receipt sequence for {seat} at revision {receiver.Revision}");
             return prior = view!;
         }
 
-        internal void HangUp()
+        internal void HangUp(bool discardUnread = false)
         {
-            client.Client.Shutdown(SocketShutdown.Send);
-            Wait(() => socket.Client.Poll(0, SelectMode.SelectRead) && socket.Available == 0, "mixed half-close");
+            if (discardUnread)
+                Require(client.Available == 0, "A result was offered before the lost-receipt cut");
+            client.Client.Shutdown(discardUnread ? SocketShutdown.Both : SocketShutdown.Send);
+            Wait(() => socket.Client.Poll(0, SelectMode.SelectRead) && socket.Available == 0, "mixed close");
         }
 
         public void Dispose()
@@ -326,6 +350,212 @@ internal static partial class NetworkChecks
         Require(step.Length == 1 && paused.Participants[step[0].Seat].Controller == RidgeController.Computer &&
             paused.Paused && !paused.StepPending && paused.Tick == tick + 1, "wrong controller or repeated solo step");
         Console.WriteLine($"PASS roster peers {last}, {other}, AI cut, ordered commands, retries, private decisions, delta recovery, departure and terminal replay");
+    }
+
+    // The public lobby has no mid-match replacement. Exercise the production
+    // assignment, command and report readers below that lobby, including refusal
+    // of a fresh connection after the host has recorded a departure.
+    internal static void RemappedPaidOrders()
+    {
+        const int count = 3, hostile = 1;
+        RidgeRoster Roster(int payer, int ally)
+        {
+            var seats = new RidgeParticipant[count];
+            seats[payer] = new RidgeParticipant(payer,0,Side.Custodians,RidgeController.Human);
+            seats[ally] = new RidgeParticipant(ally,0,Side.FarShore,RidgeController.Human,
+                sight:1<<payer,control:1<<payer);
+            seats[hostile] = new RidgeParticipant(hostile,1,Side.Custodians,RidgeController.Human);
+            return new RidgeRoster(seats);
+        }
+
+        var standard = MatchFixtures.Rules(count);
+        // Give the depot control legal funding through the opening preset so
+        // its denial exercises ownership rather than the construction budget.
+        int startAlloy = Math.Max(standard.StartAlloy,standard.Price(Hull.Depot));
+        Require(standard.TrySet(RidgeConfig.IndexOf("startAlloy"),startAlloy,out var rules),
+            "Unable to fund the authored depot control");
+        var opening = new RidgeDeployment(Roster(0,2),RidgeMap.Reference,standard);
+        foreach (int payer in new[] { 0, 2 })
+        {
+            int ally = 2 - payer;
+            // Geography and faction stay with the role when the participant ID
+            // changes. The production restore path validates these exact sites.
+            var starts = new RidgeStart[count];
+            starts[payer] = opening[0];
+            starts[ally] = opening[2];
+            starts[hostile] = opening[hostile];
+            var game = new Duel(RidgeDeployment.Restore(Roster(payer,ally),opening.Map,rules,starts));
+            for (int seat = 0; seat < count; seat++)
+                Require(game.Apply(seat,new Directive(Maneuver.Commit,1)), "Remap readiness");
+            Require(game.AllActiveSeatsReady, "Remapped opening could not deploy");
+            game.Step();
+            int tick = game.Tick;
+            Require(tick == 1 && game.Winner == RidgeOutcome.Playing, "Remapped opening did not start");
+
+            var funded = game.View(payer);
+            var baseId = Headquarters(funded).Id;
+            var worker = funded.Units.ToArray().First(c => c.Seat == payer && c.Kind == Hull.Worker);
+            string readiness = RidgeSiting.Ready(funded,worker.Id,Hull.Depot);
+            Require(readiness.Length == 0,$"Owner seat {payer} cannot place a depot: {readiness}");
+            var lot = RoleLot(funded,worker.Id,Hull.Depot,Hull.Worker,out _);
+            var train = new Directive(Maneuver.Train,baseId,(int)Hull.Worker);
+            var build = new Directive(Maneuver.PlaceDepot,worker.Id,lot.X,lot.Y,lot.Heading);
+            Require(RidgeOrderResult.PreviewSite(funded,build).Stage == RidgeOrderStage.Preview,
+                "Foreign build control needs an admissible owner lot");
+            var reserve = new Directive(Maneuver.Reserve,0,RidgeStanding.ReserveStep);
+            var soloOnly = new Directive(Maneuver.Pause,1);
+            int price = funded.Config.Price(Hull.Worker), rare = funded.Config.RareCost(Hull.Worker);
+            Require(price > 0 && funded.Stock >= price && funded.Rare >= rare, "Paid control cannot afford training");
+            long operation = game.Operation;
+
+            using var log = game.Record();
+            using var listener = new TcpListener(IPAddress.Loopback,0);
+            listener.Start();
+            byte[] invite = Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+            using var owner = new HostSeat(listener,invite,game,payer);
+            using var observer = new HostSeat(listener,invite,game,ally);
+            using var peers = new DuelHost.MatchPeers(game);
+            var clock = Stopwatch.StartNew();
+            var cadence = new HostCadence(Stopwatch.Frequency);
+            void Publish() => Require(peers.Publish(cadence,clock,true), "Remapped host missed a private publication");
+            Require(peers.Bind(payer,owner.Peer) && peers.Bind(ally,observer.Peer), "Remapped host assignments");
+            Publish();
+            var ownerView = owner.Read(false);
+            var allyView = observer.Read(false);
+            var ownerHeadquarters = Headquarters(ownerView);
+            var allyHeadquarters = Headquarters(allyView);
+            Require(ownerView.Layout.SameSurvey(opening.Map) && allyView.Layout.SameSurvey(opening.Map) &&
+                (ownerHeadquarters.X,ownerHeadquarters.Y,ownerView.HomePad) ==
+                    (opening[0].X,opening[0].Y,opening[0].Pad) &&
+                (allyHeadquarters.X,allyHeadquarters.Y,allyView.HomePad) ==
+                    (opening[2].X,opening[2].Y,opening[2].Pad) &&
+                ownerView.SightMask == (1<<payer) && ownerView.ControlMask == (1<<payer) &&
+                allyView.SightMask == ((1<<ally)|(1<<payer)) && allyView.ControlMask == allyView.SightMask &&
+                allyView.Friendly(payer) && allyView.Hostile(hostile) && allyView.ReportedContact(worker.Id)?.Seat == payer,
+                "Seat, geography or grants changed at report admission");
+            game.CheckViewerRows(ownerView);
+            game.CheckViewerRows(allyView);
+
+            // Use the same local sequence on both players. The ally may direct
+            // movement and fire but can neither spend nor inspect the owner's queue.
+            observer.WriteBatch((1,reserve),(2,train),(3,build),(4,soloOnly));
+            bool decisionsChanged = peers.Receive();
+            int decisionInputs = log.InputCount;
+            long operationDelta = game.Operation - operation;
+            long receivedOrders = observer.Peer.ReceivedOrders;
+            Require(decisionsChanged && decisionInputs == 3 && operationDelta == 1 && receivedOrders == 4,
+                $"Remap {payer}->{ally} decision fence: changed {decisionsChanged}/True, " +
+                $"journal {decisionInputs}/3, operation delta {operationDelta}/1, sequences {receivedOrders}/4, " +
+                $"payer active {game.InPlay(payer)}, ally active {game.InPlay(ally)}, " +
+                $"payer disconnect '{owner.Peer.Disconnect}', ally disconnect '{observer.Peer.Disconnect}'");
+            Publish();
+            owner.Read(false);
+            var denied = observer.Read(false,out var decisions,1,2,3,4);
+            Require(decisions[0].Result.Stage == RidgeOrderStage.Accepted,
+                $"Remap {payer}->{ally} own reserve: {decisions[0].Result.Stage}/{decisions[0].Result.Reason}");
+            foreach (var (sequence, result) in decisions.Skip(1))
+                Require(result.Stage == RidgeOrderStage.Refused && result.Reason == RidgeReason.Unavailable &&
+                    result.Ticket == 0 && result.Alloy == 0 && result.Rare == 0,
+                    $"Remap {payer}->{ally} denied sequence {sequence}: {result.Stage}/{result.Reason}, " +
+                    $"ticket {result.Ticket}, alloy {result.Alloy}, rare {result.Rare}");
+            var payerAfterDenial = game.View(payer);
+            int unpaidJobs = Headquarters(payerAfterDenial).Jobs.Length;
+            Require(denied.Stock == allyView.Stock && denied.Rare == allyView.Rare &&
+                denied.KeepAlloy == reserve.X && payerAfterDenial.Stock == ownerView.Stock && unpaidJobs == 0,
+                $"Remap {payer}->{ally} after denial: ally stock {denied.Stock}/{allyView.Stock}, " +
+                $"rare {denied.Rare}/{allyView.Rare}, reserve {denied.KeepAlloy}/{reserve.X}, " +
+                $"payer stock {payerAfterDenial.Stock}/{ownerView.Stock}, jobs {unpaidJobs}/0");
+            var expectedInputs = new[] { (Order:reserve, Accepted:true), (Order:train, Accepted:false),
+                (Order:build, Accepted:false) };
+            for (int i = 0; i < expectedInputs.Length; i++)
+            {
+                var expected = expectedInputs[i];
+                var actual = log.Input(i);
+                Require(actual.Order.Equals(expected.Order) && actual.Accepted == expected.Accepted &&
+                    actual.Seat == ally && actual.Origin == InputOrigin.Player,
+                    $"Remap {payer}->{ally} journal row {i}: {actual.Order.Action}/{expected.Order.Action}, " +
+                    $"accepted {actual.Accepted}/{expected.Accepted}, seat {actual.Seat}/{ally}, " +
+                    $"origin {actual.Origin}/Player, same payload {actual.Order.Equals(expected.Order)}");
+            }
+
+            // The equivalent permutation sends the exact frame twice and
+            // reads both receipts. The first closes without requesting a result.
+            owner.Write(1,train,retry:payer != 0);
+            Require(peers.Receive() && owner.Peer.ReceivedOrders == 1 && owner.Peer.ReportDue &&
+                log.InputCount == 4 && log.Input(3).Accepted && log.Input(3).Seat == payer &&
+                log.Input(3).Origin == InputOrigin.Player && log.Input(3).Order.Equals(train) &&
+                game.Operation == operation + 2,"Missing or repeated authoritative payment");
+            var paid = game.View(payer);
+            var job = Headquarters(paid).Jobs.Single();
+            Require(job.Id > 0 && job.Alloy == price && job.Rare == rare &&
+                paid.Stock == ownerView.Stock - price && paid.Rare == ownerView.Rare - rare,
+                "Paid ticket does not match the owner's exact debit");
+            if (payer != 0)
+            {
+                Publish();
+                var paidView = owner.Read(false,out var receipts,1,1);
+                var reserved = receipts[0].Result;
+                var shared = observer.Read(false);
+                game.CheckViewerRows(shared);
+                Require(reserved.Stage == RidgeOrderStage.Reserved && reserved.Ticket == job.Id &&
+                    reserved.Alloy == price && reserved.Rare == rare && reserved.Equals(receipts[1].Result) &&
+                    paidView.Stock == paid.Stock && Headquarters(paidView).Jobs.Single().Id == job.Id &&
+                    shared.ReportedContact(baseId)?.Jobs.Length == 0 &&
+                    shared.Stock == allyView.Stock && shared.Rare == allyView.Rare,
+                    "Paid receipt was lost, duplicated on authority or disclosed to the ally");
+            }
+            byte[] paidCut = game.SaveState();
+            int oldEpoch = owner.Epoch;
+            owner.HangUp(discardUnread:payer == 0);
+            Require(peers.Receive() && !game.InPlay(payer) && game.InPlay(ally) &&
+                game.Winner == RidgeOutcome.Playing && log.InputCount == 5 &&
+                log.Input(4).Seat == payer && log.Input(4).Origin == InputOrigin.Host &&
+                log.Input(4).Accepted && log.Input(4).Order.Action == Maneuver.Concede,
+                "The postcommit close did not withdraw only the payer");
+
+            using var fresh = new HostSeat(listener,invite,game,payer);
+            Require(!peers.Bind(payer,fresh.Peer),"The withdrawn seat could rebind");
+            fresh.Write(1,train,epoch:oldEpoch);
+            Require(!fresh.Peer.Receive(game,payer,out bool rejoined) && !rejoined &&
+                fresh.Peer.Disconnect == "invalid command authority" && fresh.Peer.ReceivedOrders == 0 &&
+                log.InputCount == 5,"A fresh connection acquired the withdrawn seat's command history or authority");
+            observer.Write(1,reserve);
+            Require(!peers.Receive() && log.InputCount == 5 && game.Operation == operation + 3,
+                "Surviving connection replayed its own sequence under changed grants");
+            Publish();
+            var revoked = observer.Read(false,out var repeated,1);
+            Require(repeated.Single().Result.Equals(decisions[0].Result) &&
+                revoked.SightMask == (1<<ally) && revoked.ControlMask == (1<<ally) &&
+                !revoked.InPlay(payer) && revoked.ReportedContact(baseId) == null &&
+                revoked.Stock == allyView.Stock && revoked.Rare == allyView.Rare,
+                "Grant change disclosed the departed job or changed the surviving receipt");
+            game.CheckViewerRows(revoked);
+            observer.Write(1,train,epoch:oldEpoch);
+            // Inspect admission before the host records a separate Concede.
+            // Even an equal generated epoch cannot replace the ally's own seq 1.
+            string staleReason = oldEpoch == observer.Epoch ? "retry refused" : "bad command";
+            Require(!observer.Peer.Receive(game,ally,out bool changed) && !changed &&
+                observer.Peer.Disconnect == staleReason && log.InputCount == 5 &&
+                game.Operation == operation + 3,"A stale paid frame crossed connections");
+
+            var restored = Duel.RestoreState(paidCut);
+            var recorded = RecordedMatch.Read(log.Capture().Encode());
+            recorded.Verify();
+            var beforeDebit = recorded.Fork(tick,3);
+            var paidAgain = recorded.Fork(tick,4);
+            var departed = recorded.Fork(tick,5);
+            Require(game.Tick == tick && recorded.InputCount == 5 &&
+                beforeDebit.View(payer).Stock == ownerView.Stock &&
+                Headquarters(beforeDebit.View(payer)).Jobs.Length == 0 &&
+                Headquarters(restored.View(payer)).Jobs.Single().Id == job.Id &&
+                restored.SaveState().SequenceEqual(paidAgain.SaveState()) &&
+                paidAgain.View(payer).Stock == ownerView.Stock - price &&
+                paidAgain.View(payer).Rare == ownerView.Rare - rare &&
+                departed.SaveState().SequenceEqual(game.SaveState()),
+                "Exact paid and departed cursors did not restore the two wallets and job");
+            string delivery = payer == 0 ? "discarded before publication" : "equivalent retry delivered";
+            Console.WriteLine($"PASS remapped paid orders {payer}->{ally}, one debit at tick {tick}, {delivery}, grant withdrawn");
+        }
     }
 
     // Exercise the real peer and link, including a retry crossing the original
@@ -1032,6 +1262,7 @@ internal static partial class NetworkChecks
         DuelChecks.WireSeatBounds();
         CommandHistory();
         MixedPeers();
+        RemappedPaidOrders();
         StateRecovery();
         DuelChecks.SightShot();
         AdmissionChecks();

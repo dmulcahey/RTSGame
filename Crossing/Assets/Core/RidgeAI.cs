@@ -700,6 +700,7 @@ namespace Crossing
 
         // One per planning seat. The only match inputs are the same filtered
         // snapshot and command validator used by a player. No live Unit refs.
+
         private sealed partial class RidgeOpponent
         {
             // Picks are either the ordered patrol response or a provisional
@@ -1127,6 +1128,29 @@ namespace Crossing
             {
                 end=index<RidgeBridgePermit.BridgeFaces ? near : 1-near;
                 return RidgeBridgePermit.BridgeFace(map,span,end,west,east,kind,index%RidgeBridgePermit.BridgeFaces);
+            }
+
+            // Straight travel to a centre face, less the reach of its side
+            // faces and rounding. A real route may only increase this floor.
+            internal static double BridgeWorkFloor(Contact worker,RidgeMap map,int span,int west,int east,int ticks)
+            {
+                var first=RidgeBridgePermit.BridgeFace(map,span,0,west,east,worker.Kind,0);
+                var second=RidgeBridgePermit.BridgeFace(map,span,1,west,east,worker.Kind,0);
+                long square=Math.Min(Distance(worker,first.X,first.Y),Distance(worker,second.X,second.Y));
+                double lower=Math.Max(0,Math.Sqrt(square)-map.FullHalfWidth(span)-2);
+                return lower*Rate/worker.Speed+ticks;
+            }
+
+            private static double BridgeVisitFloor(Contact worker,RidgeMap map,int span,RidgeBridgePermit permit)
+            {
+                if(!permit.ChooseSite)
+                    return BridgeWorkFloor(worker,map,span,map.SpanNearY(span),map.SpanFarY(span),permit.Ticks);
+                // A proposed deck may move in Y. The surveyed X anchors
+                // remain fixed, and both sets of faces stay within this reach.
+                long first=Math.Abs((long)worker.X-map.BridgeAnchor(span,0).X);
+                long second=Math.Abs((long)worker.X-map.BridgeAnchor(span,1).X);
+                long reach=map.Scale.Service(worker.Kind)+map.FullHalfWidth(span)+1L;
+                return Math.Max(0,Math.Min(first,second)-reach)*(double)Rate/worker.Speed+permit.Ticks;
             }
 
             private static double BridgeWalk(DuelView view,Contact hand,int i,int west,int east,
@@ -1836,35 +1860,36 @@ namespace Crossing
                     Directive bridge = default;
                     double best = double.PositiveInfinity;
                     int quoted = 0;
-                    foreach (var worker in workers)
+                    var map=view.Layout;
+                    var candidates=Enumerable.Range(0,view.Passages.Length)
+                        .Where(i=>(map.IsField(i) || repair.Contains(i)) && view.Passages[i].Builder==0)
+                        .Select(i=>(Span:i,Quote:RidgeBridgePermit.Preview(view,i)))
+                        .Where(candidate=>candidate.Quote.Alloy<=plan.Alloy).ToArray();
+                    // Establish a feasible incumbent before routing distant
+                    // crews. Visit order does not replace the exact score,
+                    // permission checks, or span and worker tie breaks.
+                    double Floor(Contact worker,(int Span,RidgeBridgePermit Quote) candidate) =>
+                        BridgeVisitFloor(worker,map,candidate.Span,candidate.Quote);
+                    double First(Contact worker) => candidates.Length==0 ? double.PositiveInfinity :
+                        candidates.Min(candidate=>Floor(worker,candidate));
+                    foreach (var worker in workers.Where(c=>Free(c) && c.Speed>0 && !Exposed(c.X,c.Y)).OrderBy(First))
                     {
-                        if (!Free(worker) || worker.Speed<=0 || Exposed(worker.X,worker.Y)) continue;
-                        for (int i=0; i<view.Passages.Length; i++)
+                        foreach (var (i,quote) in candidates.OrderBy(candidate=>Floor(worker,candidate)))
                         {
-                            bool field=view.Layout.IsField(i);
-                            if (!field && !repair.Contains(i) || view.Passages[i].Builder!=0) continue;
-                            var quote=RidgeBridgePermit.Preview(view,i);
-                            if (plan.Alloy<quote.Alloy || !quote.CanSelect(worker) || quote.Ticks>best) continue;
-                            var map=view.Layout;
+                            bool field=map.IsField(i);
+                            if (!quote.CanSelect(worker) || quote.Ticks>best) continue;
                             int west=map.SpanNearY(i),east=map.SpanFarY(i);
                             if (quote.ChooseSite)
                             {
-                                if (!quote.SuggestedLanding(worker,out west,out east)) continue;
+                                if(!quote.SuggestedLanding(worker,out west,out east)) continue;
                             }
                             if (field && (quote.UnavailableAtBank(worker) ||
                                 !plan.Current(map.SpanX(i),west+(east-west)/2))) continue;
                             var order=quote.ChooseSite ? RidgeBridgePermit.Place(map,worker.Id,i,west,east)
                                                        : new Directive(Maneuver.Engineer,worker.Id,i);
-                            // A lower bound must cover both sets of faces. A
-                            // blocked centre or indirect walk is not a veto.
-                            if(!double.IsPositiveInfinity(best))
-                            {
-                                var a=RidgeBridgePermit.BridgeFace(map,i,0,west,east,worker.Kind,0);
-                                var b=RidgeBridgePermit.BridgeFace(map,i,1,west,east,worker.Kind,0);
-                                long square=Math.Min(Distance(worker,a.X,a.Y),Distance(worker,b.X,b.Y));
-                                double lower=Math.Sqrt(square)-map.FullHalfWidth(i)-2;
-                                if(lower*Rate/worker.Speed+quote.Ticks>best) continue;
-                            }
+                            // Evaluate the actual proposed pair before pruning.
+                            // A blocked centre or indirect walk is not a veto.
+                            if(BridgeWorkFloor(worker,map,i,west,east,quote.Ticks)>best) continue;
                             double walk=BridgeWalk(view,worker,i,west,east,out var stand);
                             if (double.IsPositiveInfinity(walk) || Exposed(stand.X,stand.Y)) continue;
                             double score=walk*Rate/worker.Speed+quote.Ticks;

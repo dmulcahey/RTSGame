@@ -5,10 +5,18 @@ using System.Linq;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        internal static double TrialBridgeWorkFloor(DuelView view,Contact worker,int span,int ticks) =>
+            RidgeOpponent.BridgeWorkFloor(worker,view.Layout,span,view.Layout.SpanNearY(span),
+                view.Layout.SpanFarY(span),ticks);
+    }
+
     public static partial class DuelChecks
     {
         internal static void DecisionOrder()
         {
+            Scenario.Probe(BridgeBidControls);
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
                 IsolatedBridge(RidgeMap.Reference,seat,false);
             IsolatedBridge(RidgeMap.Generate(905595137),1,true);
@@ -24,6 +32,152 @@ namespace Crossing
                 RepairDecision(west, cfg, 0);
                 RepairDecision(west, cfg, 1);
             }
+        }
+
+        private static void BridgeBidControls()
+        {
+            Console.WriteLine("CHECK bridge bids on a surveyed public deck");
+            var (survey,_,_)=PermitSurvey(false);
+            var map=survey.WithPrivateDeposits();
+            var cut=map.WithPassages(default);
+            var cfg=RiverSettings();
+            const int seat=0;
+            int span=Enumerable.Range(0,map.PublicCount).Where(i=>
+            {
+                if(!RepairRaceSite(map,i,cfg)) return false;
+                var a=CrewStand(map,i,0); var b=CrewStand(map,i,1);
+                return RidgeConvoy.Fits(cut,Hull.Worker,a.X,a.Y) &&
+                    RidgeConvoy.Fits(cut,Hull.Worker,b.X,b.Y);
+            }).DefaultIfEmpty(-1).First();
+            Require(span>=0,"No public bridge with two usable repair faces");
+            foreach(bool laden in new[]{false,true})
+                Scenario.Probe(()=>BridgeBidControl(map,cfg,seat,span,laden),
+                    $"repair bid {map.Code} span {span} laden={laden}");
+        }
+
+        private static void BridgeBidControl(RidgeMap map,RidgeConfig config,int seat,int span,bool laden)
+        {
+            var game=CrossingMatch(map,config);
+            game.CutPublicSpans();
+            game.Step();
+            var unseen=game.View(seat);
+            Require(unseen.Layout.OpenMask==map.PublicMask && unseen.Passages[span].LastSeen<0,
+                "Undiscovered repair appeared in the participant view");
+            Duel.TrialOpponent()(unseen,(_,order)=>
+            {
+                Require(order.Action!=Maneuver.Engineer && order.Action!=Maneuver.SiteBridge,
+                    "AI planned work on an unknown loss");
+                return false;
+            });
+
+            // Use the existing reconnaissance fixture. Keep its withdrawal
+            // and observations together in each recorded preparation edit.
+            for(int i=0;i<map.PublicCount;i++)
+            {
+                if(!game.View(seat).Layout.Open(i)) continue;
+                int observer=ReportLoss(game,map,seat,i,seat);
+                using var edit=new Scenario.Edit(game);
+                game.StageBeyondBridge(observer,i,seat);
+            }
+            var first=CrewStand(map,span,0); var second=CrewStand(map,span,1);
+            Require(game.OpenProjectStand(Hull.Worker,first.X,first.Y),
+                "First repair face occupied after reconnaissance");
+            int lower=game.StageCrossingActor(seat,Hull.Worker,first.X,first.Y,ore:laden);
+            int higher=TerrainStand(game,map,seat,Hull.Worker,second.X,second.Y);
+            var known=PermitView(game,seat);
+            Require(known.Layout.OpenMask.IsEmpty && known.Passages[span].LastSeen>=0,
+                "Repair contest ran before the seat discovered the closures");
+            var quote=RidgeBridgePermit.Preview(known,span);
+            Directive Repair(int id)=>new Directive(Maneuver.Engineer,id,span);
+            Require(lower<higher && RidgeBridgePermit.Allows(known,Repair(lower))==!laden &&
+                RidgeBridgePermit.Allows(known,Repair(higher)), "Repair contenders' eligibility changed");
+            int cargo=0;
+            if(laden)
+            {
+                var carrier=Actor(game,seat,lower);
+                cargo=carrier.Cargo;
+                Require(cargo>0 && carrier.State==Work.Idle && carrier.Duty==Duty.Off,
+                    "Cargo must be the only staged disqualification");
+                CheckPermit(game,seat,Repair(lower),false);
+                carrier=Actor(game,seat,lower);
+                Require(carrier.State==Work.Idle && carrier.PaidAlloy==0 && carrier.Cargo==cargo &&
+                    game.View(seat).Stock==known.Stock,"Loaded repair rejection changed cash, cargo or work");
+
+                // Test the bridge decision while the loaded crew has a
+                // real standing order. Freight routing has its own checks.
+                Order(game,seat,Maneuver.Duty,lower,(int)Duty.Alloy);
+                known=PermitView(game,seat);
+                carrier=known.Units.Single(u=>u.Id==lower);
+                Require(carrier.Duty==Duty.Alloy && carrier.Cargo==cargo &&
+                    (carrier.X,carrier.Y)==first && carrier.NodeId<0,
+                    "Standing haul order changed the loaded contender or its position");
+            }
+
+            double DirectCost(int id)
+            {
+                var worker=known.Units.Single(u=>u.Id==id);
+                double minimum=double.PositiveInfinity;
+                foreach(int end in new[]{0,1})
+                for(int face=0;face<RidgeBridgePermit.BridgeFaces;face++)
+                {
+                    var p=RidgeBridgePermit.BridgeFace(known.Layout,span,end,known.Layout.SpanNearY(span),
+                        known.Layout.SpanFarY(span),worker.Kind,face);
+                    double dx=(double)p.X-worker.X,dy=(double)p.Y-worker.Y;
+                    minimum=Math.Min(minimum,Math.Sqrt(dx*dx+dy*dy));
+                }
+                double direct=quote.Ticks+minimum*Duel.Rate/worker.Speed;
+                double floor=Duel.TrialBridgeWorkFloor(known,worker,span,quote.Ticks);
+                Require(floor>=quote.Ticks && floor<=direct,
+                    $"Repair bid floor {floor} is above the nearest physical face at {direct}");
+                return direct;
+            }
+            Require(DirectCost(lower)==quote.Ticks && DirectCost(higher)==quote.Ticks &&
+                DirectCost(Own(game,seat,Hull.Worker).Id)>quote.Ticks,
+                "The staged tie or the distant competitor changed");
+            int winner=laden ? higher : lower;
+            int sent=0;
+            Console.WriteLine($"CHECK repair bid {map.Code} span {span} laden={laden} ready");
+            Duel.TrialOpponent()(known,(owner,order)=>
+            {
+                if(order.Action==Maneuver.Engineer || order.Action==Maneuver.SiteBridge)
+                {
+                    Require(owner==seat && order.Same(Repair(winner)),"AI selected the wrong repair contender");
+                    int stock=game.View(seat).Stock;
+                    Require(game.Apply(owner,order) && game.View(seat).Stock==stock-quote.Alloy,
+                        "Selected repair was refused or charged the wrong amount");
+                    sent++;
+                    Console.WriteLine($"CHECK repair bid {map.Code} span {span}: paid by {winner}");
+                    return true;
+                }
+                Require(!laden || order.Unit!=lower || order.Action is not (Maneuver.Gather or Maneuver.Duty),
+                    "AI superseded the loaded worker's standing order");
+                return game.Apply(owner,order);
+            });
+            Console.WriteLine($"CHECK repair bid {map.Code} span {span}: decision complete");
+            var pending=PermitView(game,seat).Passages[span];
+            Require(sent==1 && pending.Builder==winner && pending.Left==quote.Ticks,
+                "Winning repair was missing or replaced");
+            if(laden)
+            {
+                var carrier=Actor(game,seat,lower);
+                Require(carrier.Cargo==cargo && carrier.Duty==Duty.Alloy && carrier.PaidAlloy==0,
+                    "The repair decision reassigned or charged the laden contender");
+                // End the independent standing order before its next work
+                // tick, leaving the paid repair and existing load in place.
+                Order(game,seat,Maneuver.Stop,lower);
+                carrier=Actor(game,seat,lower);
+                Require(carrier.State==Work.Idle && carrier.Duty==Duty.Off &&
+                    carrier.Cargo==cargo && carrier.NodeId<0 &&
+                    game.HarvestSample(lower).Receiver<0,"Stopping the duty lost or redirected the cargo");
+            }
+            Advance(game,quote.Ticks);
+            var open=PermitView(game,seat).Layout;
+            Require(open.OpenMask==PassageSet.Only(span) &&
+                RidgeConvoy.Clear(open,Hull.Worker,first.X,first.Y,second.X,second.Y),
+                "The winning repair did not open a usable crossing");
+            if(laden) Require(Actor(game,seat,lower).Cargo==cargo,
+                "Completing another worker's repair changed the held cargo");
+            Console.WriteLine($"PASS repair bid {map.Code} span {span} laden={laden}, worker {winner}");
         }
 
         // Keep both outcomes on real openings. An observed outage can
