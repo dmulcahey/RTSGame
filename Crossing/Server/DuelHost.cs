@@ -274,6 +274,15 @@ namespace Crossing
                 if (game.AllActiveSeatsReady) game.Step();
             }
 
+            internal bool Poll(HostCadence cadence, long now, long leftBeforeWait)
+            {
+                cadence.Advance(now, leftBeforeWait);
+                // Paused Solo still accepts orders at the frozen tick.
+                bool changed = Receive();
+                Advance(changed);
+                return changed;
+            }
+
             internal void Play(HostRecordings? recording, Action? pollOwner)
             {
                 var clock = Stopwatch.StartNew();
@@ -288,11 +297,7 @@ namespace Crossing
                     if (game.Winner != RidgeOutcome.Playing) return;
                     long left = cadence.Next - clock.ElapsedTicks;
                     if (left > 0) Thread.Sleep((int)Math.Ceiling(left * 1000.0 / Stopwatch.Frequency));
-                    cadence.Advance(clock.ElapsedTicks, left);
-                    // A paused solo match still accepts orders and publishes
-                    // changed state and idle heartbeats at the frozen tick.
-                    changed = Receive();
-                    Advance(changed);
+                    changed = Poll(cadence, clock.ElapsedTicks, left);
                     pollOwner?.Invoke();
                 }
             }

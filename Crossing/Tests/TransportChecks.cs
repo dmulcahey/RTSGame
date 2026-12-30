@@ -85,11 +85,13 @@ internal static partial class NetworkChecks
         private readonly BinaryWriter writer;
         private readonly DuelTransport.Receiver receiver;
         private readonly int seat;
+        private readonly bool paired;
         private DuelView? prior;
 
         internal HostSeat(TcpListener listener, byte[] invite, Duel game, int seat)
         {
             this.seat = seat;
+            paired = game.Participants.Paired;
             receiver = new DuelTransport.Receiver(preparedSurvey:game.View(seat).Layout.Survey);
             client.Connect((IPEndPoint)listener.LocalEndpoint);
             socket = listener.AcceptTcpClient();
@@ -126,6 +128,14 @@ internal static partial class NetworkChecks
             Wait(() => socket.Available >= count * DuelTransport.CommandBytes,
                 $"queued {count} command frame(s) for seat {seat}");
 
+        internal void AwaitPublicationRoom() => Wait(() =>
+        {
+            // A decoded packet can arrive before the host writer records
+            // completion and admits another generation.
+            Require(Peer.Request(out bool due), $"Publication request for {seat}: {Peer.Disconnect}");
+            return due;
+        }, $"publication room for seat {seat}");
+
         internal void Ack(bool reset = false) =>
             Write(0, new Directive((Maneuver)DuelWire.Pulse, 0, 0, reset ? 0 : checked((int)receiver.Acknowledge)));
 
@@ -147,7 +157,7 @@ internal static partial class NetworkChecks
                 DuelTransport.Changes => receiver.Update(reader, prior),
                 _ => throw new InvalidDataException($"Unexpected mixed report {tag}")
             };
-            Require(view != null && view.IsPublished && view.Seat == seat && !view.IsAllSeatsObserver && !view.Paired &&
+            Require(view != null && view.IsPublished && view.Seat == seat && !view.IsAllSeatsObserver && view.Paired == paired &&
                 (tag == DuelTransport.Changes) == delta && results.Select(x => x.Sequence).SequenceEqual(sequences) &&
                 results.All(x => x.Result.Seat == seat),
                 $"Wrong viewer, delta or receipt sequence for {seat} at revision {receiver.Revision}");
@@ -353,6 +363,116 @@ internal static partial class NetworkChecks
         Console.WriteLine($"PASS roster peers {last}, {other}, AI cut, ordered commands, retries, private decisions, delta recovery, departure and terminal replay");
     }
 
+    internal static void HostElapsedPartitions()
+    {
+        const int seat = 0;
+        const long beat = 100;
+        var opening = FrozenGame().CaptureCheckpoint();
+        var reserve = new Directive(Maneuver.Reserve,0,RidgeStanding.ReserveStep);
+        var step = new Directive(Maneuver.Step);
+        var resume = new Directive(Maneuver.Pause,0);
+        var pause = new Directive(Maneuver.Pause,1);
+
+        RecordedMatch Run(bool stalled)
+        {
+            var game = opening.Restore();
+            int start = game.Tick;
+            using var log = Scenario.Record(game);
+            using var listener = new TcpListener(IPAddress.Loopback,0);
+            listener.Start();
+            byte[] invite = Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+            using var player = new HostSeat(listener,invite,game,seat);
+            using var peers = new DuelHost.MatchPeers(game);
+            Require(peers.Bind(seat,player.Peer), "Solo clock binding");
+            var cadence = new HostCadence(Duel.Rate * beat);
+            var reportClock = Stopwatch.StartNew();
+            var reportCadence = new HostCadence(Stopwatch.Frequency);
+            void Publish()
+            {
+                player.AwaitPublicationRoom();
+                Require(peers.Publish(reportCadence,reportClock,true), "Solo clock publication");
+            }
+            Publish();
+            Require(player.Read(false).Paused && !game.StepPending, "Solo clock requires a settled pause");
+
+            long prior = 0;
+            void Poll(int beatNumber, int admitted, bool changed)
+            {
+                long now = beatNumber * beat;
+                long due = cadence.Next;
+                // Timely polls waited from the prior wake. Late polls were busy until now.
+                long ready = now == due ? prior : now;
+                Require(now >= due && peers.Poll(cadence,now,due - ready) == changed &&
+                    game.Tick == start + admitted && !game.StepPending && player.Peer.Disconnect.Length == 0,
+                    $"Solo clock {(stalled ? "stalled" : "steady")} poll {beatNumber} admitted {game.Tick - start}/{admitted}");
+                prior = now;
+            }
+
+            // The same elapsed interval, partitioned into normal idle polls or
+            // one long stall and a late poll. Neither admits a paused turn.
+            for (int i = stalled ? 8 : 1; i <= 9; ++i) Poll(i,0,false);
+            Require(game.Paused && log.InputCount == 0 && cadence.LostClock == (stalled ? 4 * beat : 0),
+                "Paused backlog changed authority or its discard bound");
+
+            player.WriteBatch((1,reserve),(2,step),(3,step));
+            Poll(10,1,true);
+            Publish();
+            var held = player.Read(false,out var receipts,1,2,3);
+            Require(held.Paused && held.Tick == start + 1 && held.KeepAlloy == reserve.X &&
+                receipts.Select(x => x.Result.Stage).SequenceEqual(new[]
+                    { RidgeOrderStage.Accepted, RidgeOrderStage.Accepted, RidgeOrderStage.Refused }) &&
+                receipts.All(x => x.Result.Tick == start), "Pending step admitted twice or changed receipt ticks");
+
+            Poll(11,1,false);
+            player.Write(4,resume);
+            Poll(12,2,true);
+            Require(!game.Paused, "Resume did not open the next tick");
+            Poll(stalled ? 21 : 13,3,false);
+            Require(cadence.LostClock == (stalled ? 12 * beat : 0) &&
+                cadence.Next == (stalled ? 19 * beat : 14 * beat), "Running backlog escaped the two-step bound");
+            player.Write(5,pause);
+            Poll(stalled ? 22 : 14,3,true);
+            Require(game.Paused, "Pause did not close the next tick");
+            if (!stalled)
+                for (int i=15; i<=22; ++i) Poll(i,3,false);
+            player.Write(6,step);
+            Poll(23,4,true);
+            Poll(24,4,false);
+            Publish();
+            var final = player.Read(false,4,5,6);
+            Require(final.Paused && final.Tick == start + 4 && held.Tick == start + 1,
+                "Retained or current paused report advanced incorrectly");
+
+            var replay = RecordedMatch.Read(log.Capture().Encode());
+            replay.Verify();
+            var rows = Enumerable.Range(0,replay.InputCount).Select(replay.Input).ToArray();
+            var submitted = rows.Where(i => i.Origin == InputOrigin.Player).ToArray();
+            Require(submitted.Select(i => i.Order).SequenceEqual(new[] { reserve,step,step,resume,pause,step }) &&
+                submitted.Select(i => i.Tick).SequenceEqual(new[] { start,start,start,start+1,start+3,start+3 }) &&
+                submitted.Select(i => i.Accepted).SequenceEqual(new[] { true,true,false,true,true,true }) &&
+                submitted.All(i => i.Seat == seat) &&
+                rows.Any(i => i.Origin == InputOrigin.Decision && i.Tick == start && i.Seat == 1) &&
+                replay.Fork(replay.EndTick).SaveState().SequenceEqual(game.SaveState()),
+                "Solo clock lost a command, decision or restored state");
+            return replay;
+        }
+
+        var steady = Run(false);
+        var stalled = Run(true);
+        Require(steady.EndTick == stalled.EndTick && steady.InputCount == stalled.InputCount &&
+            steady.FinalFingerprint == stalled.FinalFingerprint &&
+            steady.Fork(steady.EndTick).SaveState().SequenceEqual(stalled.Fork(stalled.EndTick).SaveState()),
+            "Equivalent host time partitions produced different authority");
+        for (int i = 0; i < steady.InputCount; ++i)
+        {
+            var a = steady.Input(i);
+            var b = stalled.Input(i);
+            Require(a.Tick == b.Tick && a.Seat == b.Seat && a.Origin == b.Origin && a.Accepted == b.Accepted &&
+                a.Order.Equals(b.Order) && a.Data.AsSpan().SequenceEqual(b.Data), $"Host time changed journal row {i}");
+        }
+        Console.WriteLine($"PASS host poll partitions through paused and running backlog, one refused pending step, {steady.InputCount} ordered journal rows and exact restored state");
+    }
+
     // The receipt is not a read from the socket. Once payment has begun,
     // a failed authority callback must never be treated as a player departure.
     private static void InterruptedPayment(Duel game, int payer, bool paid)
@@ -427,6 +547,102 @@ internal static partial class NetworkChecks
         finally { folder.Delete(true); }
     }
 
+    private static void DelegatedOrderRetry(Duel game, int payer, int ally, int workerId, RidgeSite lot)
+    {
+        var initial = game.View(payer);
+        var worker = initial.ReportedContact(workerId)!;
+        var map = initial.Layout;
+        var target = RidgeSiting.WorkFaces(map,lot).First(face =>
+            face != (worker.X,worker.Y) && RidgeConvoy.Fits(map,worker.Kind,face.X,face.Y) &&
+            (RidgeConvoy.Clear(map,worker.Kind,worker.X,worker.Y,face.X,face.Y) ||
+                Duel.FieldRoute(worker.X,worker.Y,face.X,face.Y,map,worker.Kind) != null));
+        var march = new Directive(Maneuver.March,workerId,target.X,target.Y);
+
+        byte[] Packet(DuelView view)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            WriteOpening(writer,view);
+            return stream.ToArray();
+        }
+
+        using var log = Scenario.Record(game);
+        using var listener = new TcpListener(IPAddress.Loopback,0);
+        listener.Start();
+        byte[] invite = Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+        using var owner = new HostSeat(listener,invite,game,payer);
+        using var observer = new HostSeat(listener,invite,game,ally);
+        using var peers = new DuelHost.MatchPeers(game);
+        var clock = Stopwatch.StartNew();
+        var cadence = new HostCadence(Stopwatch.Frequency);
+        void Publish()
+        {
+            if (game.InPlay(payer)) owner.AwaitPublicationRoom();
+            observer.AwaitPublicationRoom();
+            Require(peers.Publish(cadence,clock,true), "Delegated order publication");
+        }
+        Require(peers.Bind(payer,owner.Peer) && peers.Bind(ally,observer.Peer), "Delegated order binding");
+        Publish();
+        owner.Read(false);
+        var granted = observer.Read(false);
+        Require(granted.Controls(payer) && granted.ReportedContact(workerId)?.Seat == payer &&
+            (worker.TargetX,worker.TargetY) != target, "Delegated March needs a visible foreign actor and a new target");
+
+        int tick = game.Tick;
+        long operation = game.Operation;
+        int epoch = observer.Epoch;
+        observer.Write(1,march);
+        Require(peers.Receive() && observer.Peer.ReceivedOrders == 1 && log.InputCount == 1 &&
+            game.Operation == operation + 1, "Delegated March did not execute once");
+        Publish();
+        var moved = owner.Read(false).ReportedContact(workerId);
+        var held = observer.Read(false,out var decisions,1);
+        var accepted = decisions.Single().Result;
+        Require(moved is { State: Work.Move } && (moved.TargetX,moved.TargetY) == target &&
+            accepted.Equals(new RidgeOrderResult(tick,ally,workerId,RidgeOrderStage.Accepted)),
+            "Delegated March lost its actual owner route or returned protected fields");
+        byte[] heldPacket = Packet(held);
+
+        owner.HangUp();
+        Require(peers.Receive() && !game.InPlay(payer) && game.InPlay(ally) &&
+            game.Winner == RidgeOutcome.Playing && !game.Controls(ally,payer) && log.InputCount == 2 &&
+            game.Operation == operation + 2, "Owner departure did not revoke the live grant");
+        byte[] revokedState = game.SaveState();
+        observer.Write(1,march,epoch:epoch);
+        Require(!peers.Receive() && observer.Peer.ReceivedOrders == 1 && log.InputCount == 2 &&
+            game.Operation == operation + 2 && revokedState.SequenceEqual(game.SaveState()),
+            "Delayed delegated retry reexecuted or added a journal row");
+        Publish();
+        var revoked = observer.Read(false,out var retry,1);
+        Require(retry.Single().Result.Equals(accepted) && !revoked.Controls(payer) &&
+            revoked.ControlMask == (1<<ally) && revoked.SightMask == (1<<ally) &&
+            revoked.ReportedContact(workerId) == null && revoked.Stock == held.Stock && revoked.Rare == held.Rare &&
+            held.Controls(payer) && heldPacket.SequenceEqual(Packet(held)),
+            "Delegated retry disclosed current private facts or rewrote the held report");
+
+        observer.Write(2,march);
+        Require(!peers.Receive() && observer.Peer.ReceivedOrders == 2 && log.InputCount == 3 &&
+            game.Operation == operation + 2 && revokedState.SequenceEqual(game.SaveState()),
+            "Fresh sequence used the withdrawn grant or mutated authority on refusal");
+        Publish();
+        observer.Read(false,out var refused,2);
+        Require(refused.Single().Result.Equals(new RidgeOrderResult(tick,ally,workerId,
+            RidgeOrderStage.Refused,RidgeReason.Unavailable)), "Wrong refusal after grant withdrawal");
+        var replay = RecordedMatch.Read(log.Capture().Encode());
+        replay.Verify();
+        var first = replay.Input(0);
+        var withdrawal = replay.Input(1);
+        var second = replay.Input(2);
+        Require(replay.EndTick == tick && replay.InputCount == 3 &&
+            first.Tick == tick && first.Seat == ally && first.Origin == InputOrigin.Player && first.Accepted &&
+            first.Order.Equals(march) && withdrawal.Tick == tick && withdrawal.Seat == payer &&
+            withdrawal.Origin == InputOrigin.Host && withdrawal.Accepted && withdrawal.Order.Action == Maneuver.Concede &&
+            second.Tick == tick && second.Seat == ally && second.Origin == InputOrigin.Player && !second.Accepted &&
+            second.Order.Equals(march) && replay.Fork(tick).SaveState().SequenceEqual(revokedState),
+            "Delegation journal lost the true command, withdrawal or refusal order");
+        Console.WriteLine($"PASS delegated March {payer}->{ally}, exact retry after withdrawal, fresh key refused and held report unchanged");
+    }
+
     // The public lobby has no mid-match replacement. Exercise the production
     // assignment, command and report readers below that lobby, including refusal
     // of a fresh connection after the host has recorded a departure.
@@ -467,7 +683,8 @@ internal static partial class NetworkChecks
             int tick = game.Tick;
             Require(tick == 1 && game.Winner == RidgeOutcome.Playing, "Remapped opening did not start");
 
-            Scenario.Isolated(() => InterruptedPayment(game.CaptureCheckpoint().Restore(),hostile,payer != 0));
+            var openingCut = game.CaptureCheckpoint();
+            Scenario.Isolated(() => InterruptedPayment(openingCut.Restore(),hostile,payer != 0));
             var funded = game.View(payer);
             var baseId = Headquarters(funded).Id;
             var worker = funded.Units.ToArray().First(c => c.Seat == payer && c.Kind == Hull.Worker);
@@ -483,6 +700,8 @@ internal static partial class NetworkChecks
             int price = funded.Config.Price(Hull.Worker), rare = funded.Config.RareCost(Hull.Worker);
             Require(price > 0 && funded.Stock >= price && funded.Rare >= rare, "Paid control cannot afford training");
             long operation = game.Operation;
+            Scenario.Probe(() => DelegatedOrderRetry(openingCut.Restore(),payer,ally,worker.Id,lot),
+                $"{nameof(DelegatedOrderRetry)}.{payer}");
 
             using var log = game.Record();
             using var listener = new TcpListener(IPAddress.Loopback,0);
@@ -1506,6 +1725,7 @@ internal static partial class NetworkChecks
         DuelChecks.WireSeatBounds();
         CommandHistory();
         MixedPeers();
+        Scenario.Probe(HostElapsedPartitions);
         RemappedPaidOrders();
         StateRecovery();
         DuelChecks.SightShot();
