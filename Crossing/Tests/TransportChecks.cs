@@ -353,6 +353,80 @@ internal static partial class NetworkChecks
         Console.WriteLine($"PASS roster peers {last}, {other}, AI cut, ordered commands, retries, private decisions, delta recovery, departure and terminal replay");
     }
 
+    // The receipt is not a read from the socket. Once payment has begun,
+    // a failed authority callback must never be treated as a player departure.
+    private static void InterruptedPayment(Duel game, int payer, bool paid)
+    {
+        var folder = Directory.CreateTempSubdirectory("crossing-payment-");
+        try
+        {
+            var fault = new InvalidDataException("Interrupted paid reservation");
+            byte[] before;
+            int committed = paid ? 1 : 0;
+            int reservations = 0;
+            bool stopped = false;
+            using (new HostRecordings(folder.FullName,game,null))
+            using (var listener = new TcpListener(IPAddress.Loopback,0))
+            {
+                listener.Start();
+                byte[] invite = Encoding.ASCII.GetBytes(Guid.NewGuid().ToString("N"));
+                using var owner = new HostSeat(listener,invite,game,payer);
+                using var peers = new DuelHost.MatchPeers(game);
+                Require(peers.Bind(payer,owner.Peer) &&
+                    peers.Publish(new HostCadence(Stopwatch.Frequency),Stopwatch.StartNew(),true),
+                    "Interrupted payment setup");
+                var held = owner.Read(false);
+                int producer = Headquarters(held).Id;
+                var train = new Directive(Maneuver.Train,producer,(int)Hull.Worker);
+                if (paid)
+                {
+                    owner.Write(1,train,retry:true);
+                    Require(peers.Receive() && owner.Peer.ReceivedOrders == 1,"Missing earlier reservation");
+                    game.Step();
+                    Require(peers.Publish(new HostCadence(Stopwatch.Frequency),Stopwatch.StartNew(),true),
+                        "Missing paid publication");
+                    var confirmed = owner.Read(false,1,1);
+                    Require(confirmed.Tick == held.Tick+1 && Headquarters(confirmed).Jobs.Length == 1 &&
+                        confirmed.Stock == held.Stock-game.Config.Price(Hull.Worker),
+                        "Already committed command changed on retry");
+                    owner.Ack();
+                    Require(!peers.Receive() && owner.Peer.Acknowledged > 0,"Missing report acknowledgement");
+                }
+                // The replay must include the recorder's observer history and
+                // completed payments, including work between periodic marks.
+                before = game.SaveState();
+                void Interrupt(RidgeOrderResult receipt)
+                {
+                    if (receipt.Stage != RidgeOrderStage.Reserved) return;
+                    Require(receipt.Seat == payer && receipt.Unit == producer && receipt.Ticket > 0 &&
+                        receipt.Alloy == game.Config.Price(Hull.Worker), "Wrong paid reservation");
+                    reservations++;
+                    throw fault;
+                }
+                game.OrderChanged += Interrupt;
+                try
+                {
+                    owner.Write(committed+1,train);
+                    peers.Receive();
+                }
+                catch (InvalidDataException e) when (ReferenceEquals(e,fault)) { stopped = true; }
+                finally { game.OrderChanged -= Interrupt; }
+                Require(stopped && reservations == 1 && owner.Peer.ReceivedOrders == committed &&
+                    owner.Peer.Disconnect.Length == 0 && game.InPlay(payer) &&
+                    game.Winner == RidgeOutcome.Playing && Headquarters(held).Jobs.Length == 0,
+                    $"Authority interruption became a departure or result ({reservations}, {owner.Peer.Disconnect}, {game.Winner})");
+            }
+            var path = Directory.GetFiles(Path.Combine(folder.FullName,"failed"),"*.rcm").Single();
+            var prefix = RecordedMatch.Decode(File.ReadAllBytes(path));
+            prefix.Verify();
+            Require(prefix.InputCount == committed && prefix.EndTick == game.Tick &&
+                prefix.Fork(prefix.EndTick).SaveState().SequenceEqual(before) &&
+                !Directory.Exists(Path.Combine(folder.FullName,"completed")),
+                $"Interrupted recording expected {game.Tick}/{committed}, recovered {prefix.EndTick}/{prefix.InputCount}");
+        }
+        finally { folder.Delete(true); }
+    }
+
     // The public lobby has no mid-match replacement. Exercise the production
     // assignment, command and report readers below that lobby, including refusal
     // of a fresh connection after the host has recorded a departure.
@@ -393,6 +467,7 @@ internal static partial class NetworkChecks
             int tick = game.Tick;
             Require(tick == 1 && game.Winner == RidgeOutcome.Playing, "Remapped opening did not start");
 
+            Scenario.Isolated(() => InterruptedPayment(game.CaptureCheckpoint().Restore(),hostile,payer != 0));
             var funded = game.View(payer);
             var baseId = Headquarters(funded).Id;
             var worker = funded.Units.ToArray().First(c => c.Seat == payer && c.Kind == Hull.Worker);

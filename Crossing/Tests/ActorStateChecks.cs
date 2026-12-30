@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -98,6 +99,211 @@ namespace Crossing
                 clinicFeeds.SelectMany(x => x).All(p => Find(p.Site.Id) == p.Site);
         }
 
+        private static byte[] SavedWords(params int[] words)
+        {
+            var bytes=new byte[words.Length*sizeof(int)];
+            for(int i=0;i<words.Length;i++)
+                BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(i*sizeof(int)),words[i]);
+            return bytes;
+        }
+
+        private static int SavedPart(ReadOnlySpan<byte> bytes,ReadOnlySpan<byte> part)
+        {
+            int at=bytes.IndexOf(part);
+            if(at<0 || bytes.Slice(at+1).IndexOf(part)>=0)
+                throw new InvalidOperationException("Saved fixture marker is missing or ambiguous.");
+            return at;
+        }
+
+        private static int SavedActorOffset(byte[] bytes,Unit actor,int start,int end) =>
+            start+SavedPart(bytes.AsSpan(start,end-start),SavedWords(
+                actor.Id,actor.Seat,(int)actor.Kind,actor.Heading,actor.PlannedHeading,actor.SpanFarY));
+
+        // A short HQ identity can also occur across adjacent words in a
+        // different actor. Match through physical stats, before profile refs.
+        private int FieldOffset(byte[] state, Unit actor)
+        {
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            new ActorTable(new MatchStream(writer),this).RosterEntry(actor);
+            writer.Flush();
+            return SavedPart(state,bytes.ToArray().AsSpan(0,128));
+        }
+
+        private void RejectSavedActorState(byte[] bytes,string expected,string subject,
+            List<string>? unexpectedlyAccepted=null)
+        {
+            try { _=RestoreState(bytes,Scale); }
+            catch(InvalidDataException error) when(error.Message==expected) { return; }
+            if(unexpectedlyAccepted!=null) { unexpectedlyAccepted.Add(subject); return; }
+            throw new InvalidOperationException($"Restored an invalid saved {subject}.");
+        }
+
+        internal void CheckSavedRoomCapacity(int hostId,string setting,int capacity,int guestCount,
+            string expected,List<string> unexpectedlyAccepted)
+        {
+            int key=RidgeConfig.IndexOf(setting);
+            if(Config[key]!=capacity || !Config.TrySet(key,capacity-1,out var smaller))
+                throw new InvalidOperationException("Wrong capacity boundary setup.");
+            byte[] state=SaveState();
+            var valid=RestoreState(state,Scale);
+            var guests=valid.Find(hostId)?.Room?.Guests;
+            if(guests==null || guests.Count!=guestCount || !state.SequenceEqual(valid.SaveState()))
+                throw new InvalidOperationException("Saved capacity control lost its exact passengers.");
+
+            // Keep the genuine actor graph and change only the immutable
+            // setup row and its digest. One additional place is required.
+            int setup=SavedPart(state,SavedWords(Enumerable.Range(0,RidgeConfig.Count).Select(i=>Config[i]).ToArray()));
+            var digest=state.AsSpan(setup+RidgeConfig.Count*sizeof(int),sizeof(int));
+            if(BinaryPrimitives.ReadInt32LittleEndian(digest)!=Config.Hash)
+                throw new InvalidOperationException("Wrong saved setup marker.");
+            BinaryPrimitives.WriteInt32LittleEndian(state.AsSpan(setup+key*sizeof(int)),smaller[key]);
+            BinaryPrimitives.WriteInt32LittleEndian(digest,smaller.Hash);
+            RejectSavedActorState(state,expected,setting,unexpectedlyAccepted);
+        }
+
+        private static int SavedHealth(byte[] state,int position,Unit actor)
+        {
+            var row=actor.ArchiveRow();
+            var prefix=SavedWords(row.Maximum,row.Damage,row.Speed,row.Range,row.Period,
+                actor.BasisHealth,actor.BasisMax,actor.LastScaledHealth,actor.LastScaledMax,row.Health);
+            return position+SavedPart(state.AsSpan(position),prefix)+prefix.Length-sizeof(int);
+        }
+
+        internal void CheckRetiredLift(byte[] state,int id)
+        {
+            var truck=houseLifts.Single(lift=>lift.Mover.Id==id).Mover;
+            if(Find(id)!=null || truck.Health>0 || truck.Crew?.Info.Members!=0 || !truck.Detail.Returning)
+                throw new InvalidOperationException("Wrong reverse lift casualty state.");
+            int offset=SavedActorOffset(state,truck,0,state.Length);
+            var revived=state.ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(revived.AsSpan(SavedHealth(state,offset,truck)),1);
+            RejectSavedActorState(revived,"Invalid retired lift carrier.","revived lift carrier");
+        }
+
+        internal void CheckSavedRefitTerms(int producerId,List<string> unexpectedlyAccepted)
+        {
+            var producer=Find(producerId)!;
+            var job=producer.Training.Peek();
+            var donor=job.Donor!;
+            byte[] state=SaveState();
+            int ticket=SavedPart(state,SavedWords(job.Id,(int)job.Kind,job.Duration,job.Alloy,job.Rare,job.DeployTicks));
+            int donorRow=SavedActorOffset(state,donor,ticket,state.Length);
+            if(!job.Returning || job.Kind!=Hull.Worker || job.Alloy!=0 || job.Rare!=0 ||
+                donor.Kind!=Hull.Patrol || donorRow!=ticket+6*sizeof(int)+sizeof(byte))
+                throw new InvalidOperationException("Wrong returning refit control.");
+
+            foreach(var (offset,value,subject) in new[]
+            {
+                (SavedHealth(state,donorRow,donor),0,"dead refit donor"),
+                (SavedHealth(state,donorRow,donor),donor.Maximum+1,"overfull refit donor"),
+                (ticket+sizeof(int),(int)Hull.Scout,"refit product"),
+                (ticket+3*sizeof(int),1,"refit alloy"),
+                (ticket+4*sizeof(int),1,"refit rare payment"),
+                (donorRow+2*sizeof(int),(int)Hull.Thimble,"refit donor hull")
+            })
+            {
+                var changed=state.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(offset),value);
+                RejectSavedActorState(changed,"Invalid saved refit ticket.",subject,unexpectedlyAccepted);
+            }
+        }
+
+        internal void CheckShelterPhaseBytes(int hostId,Action settle)
+        {
+            var host=Find(hostId)!;
+            byte[]? beforeRetirement=null, afterRetirement=null;
+            void Observe(RidgePhase phase)
+            {
+                if(host.Health>0) return;
+                if(phase==RidgePhase.Features && ReferenceEquals(Find(hostId),host))
+                    beforeRetirement=PhaseBytes();
+                if(phase==RidgePhase.Shelter && Find(hostId)==null)
+                    afterRetirement=PhaseBytes();
+            }
+            PhaseChanged+=Observe;
+            try { settle(); }
+            finally { PhaseChanged-=Observe; }
+            if(beforeRetirement==null || afterRetirement==null)
+                throw new InvalidOperationException("Missing diagnostic shelter casualty boundaries.");
+            RejectSavedActorState(beforeRetirement,"Invalid saved shelter host.","unsettled field casualty");
+            RejectSavedActorState(afterRetirement,"Invalid crew summary.","unsettled retired casualty");
+        }
+
+        internal void CheckSavedRoomAdmission(int hostId,int guestId,int bystanderId,List<string> unexpectedlyAccepted)
+        {
+            var host=Find(hostId)!;
+            var guest=host.Room!.Guests.Single().Crew;
+            var bystander=Find(bystanderId)!;
+            if(guest.Id!=guestId || bystander.Seat!=host.Seat || bystander.Kind!=Hull.Patrol ||
+                guest.Kind!=Hull.Worker || quarters.Count!=1) throw new InvalidOperationException("Wrong shelter control.");
+
+            byte[] state=SaveState();
+            // The first 64 bytes precede any profile reference in the row.
+            int actorTable=SavedPart(state,ActorBytes().AsSpan(0,64));
+            if(BinaryPrimitives.ReadInt32LittleEndian(state.AsSpan(actorTable))!=units.Count)
+                throw new InvalidOperationException("Wrong saved field roster count.");
+            int guestRow=SavedActorOffset(state,guest,actorTable,state.Length);
+            // Room list count, host reference, guest list count, first guest row.
+            int reference=guestRow-2*sizeof(int);
+            if(!state.AsSpan(reference-sizeof(int),3*sizeof(int)).SequenceEqual(SavedWords(1,-hostId,1)))
+                throw new InvalidOperationException("Wrong saved shelter host marker.");
+
+            int health=SavedHealth(state,guestRow,guest);
+            foreach(int value in new[]{0,guest.Maximum+1})
+            {
+                var invalid=state.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(invalid.AsSpan(health),value);
+                RejectSavedActorState(invalid,"Invalid saved shelter guest.","passenger health "+value,unexpectedlyAccepted);
+            }
+
+            var wrongGuest=state.ToArray();
+            // Both are supported mobile hulls on Far Shore and have the same crew complement.
+            BinaryPrimitives.WriteInt32LittleEndian(wrongGuest.AsSpan(guestRow+2*sizeof(int)),(int)Hull.Thimble);
+            RejectSavedActorState(wrongGuest,"Invalid saved shelter guest.","passenger type");
+
+            var wrongHost=state.ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(wrongHost.AsSpan(reference),-bystanderId);
+            RejectSavedActorState(wrongHost,"Invalid saved shelter host.","deployed host type");
+
+            // Move the same complete, living HQ definition out of the roster
+            // and into the room. Identity, seat, role and passenger all agree.
+            int rank=Array.IndexOf(units.ToArray(),host);
+            if(rank<0 || rank+1==units.Count) throw new InvalidOperationException("Missing HQ row boundary.");
+            int begin=FieldOffset(state,host);
+            int end=FieldOffset(state,units[rank+1]);
+            if(!(actorTable<begin && begin<end && end<reference))
+                throw new InvalidOperationException("Misordered HQ row boundary.");
+            var detached=state.AsSpan(0,begin).ToArray().Concat(state.AsSpan(end,reference-end).ToArray())
+                .Concat(state.AsSpan(begin,end-begin).ToArray()).Concat(state.AsSpan(reference+sizeof(int)).ToArray())
+                .ToArray();
+            BinaryPrimitives.WriteInt32LittleEndian(detached.AsSpan(actorTable),units.Count-1);
+            RejectSavedActorState(detached,"Invalid saved shelter host.","detached HQ identity");
+
+            var valid=RestoreState(state,Scale);
+            if(valid.Find(hostId)?.Room?.Guests.Single().Crew.Id!=guestId || valid.Find(guestId)!=null ||
+                !state.SequenceEqual(valid.SaveState())) throw new InvalidOperationException("Saved shelter changed its lawful owner.");
+        }
+
+        internal Duel CheckSavedTrainingAdmission(int producerId)
+        {
+            var producer=Find(producerId)!;
+            var job=producer.Training.Peek();
+            if(producer.Kind!=Hull.Base || sides[producer.Seat]!=Side.Custodians || job.Kind!=Hull.Worker ||
+                job.Alloy<=0 || job.Donor!=null) throw new InvalidOperationException("Wrong paid job control.");
+            byte[] state=SaveState();
+            int kind=SavedPart(state,SavedWords(job.Id,(int)job.Kind,job.Duration,job.Alloy,job.Rare,job.DeployTicks))+sizeof(int);
+            foreach(var hull in new[]{Hull.Ferry,Hull.Thimble})
+            {
+                // Ferry belongs to either faction but requires a Dock.
+                // Thimble fits an HQ but is specific to Far Shore.
+                var changed=state.ToArray();
+                BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(kind),(int)hull);
+                RejectSavedActorState(changed,"Invalid saved training producer or hull.",$"HQ training ticket for {hull}");
+            }
+            return RestoreState(state,Scale);
+        }
+
         internal void CheckRoomLifetime()
         {
             var host=units.First(u=>u.Kind==Hull.Base);
@@ -148,23 +354,76 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        internal static void ActorStateChecks()
+        private static (Duel Game,int Ferry,ShoreSite Beach) SavedActorCapacityChecks(List<string> unexpectedlyAccepted)
         {
-            // Artificial codec-only graphs and rejected payloads never enter
-            // a live simulation or become a recorded gameplay condition.
-            Scenario.Isolated(() => Require(DeployedMatch().ActorMemoryFixture(),
-                "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
+            const int capacity=2;
+            var d=DeployedMatch(Preset((GridField("bunks"),capacity)));
+            int home=Own(d,0,Hull.Base).Id;
+            Order(d,0,Maneuver.HoldPost,home,1);
+            foreach(var (kind,count) in new[]{(Hull.Worker,1),(Hull.Patrol,2)})
+            {
+                int actor=Own(d,0,kind).Id;
+                d.StageDoor(home,actor,count-1);
+                Order(d,0,Maneuver.Shelter,actor,home);
+                Until(d,Rate*4,()=>d.View(0).Residents.Length==count,"Full inland shelter");
+            }
+            d.CheckSavedRoomCapacity(home,"bunks",capacity,capacity,"Invalid collection size in match data.",
+                unexpectedlyAccepted);
+
+            var chart=RidgeMap.Generate(68231,false);
+            d=PortTrial(chart,0,capacity);
+            var beach=FleetLanding(d.View(0).Layout,0);
+            int ferry=d.FleetActor(0,Hull.Ferry,beach.LandingBerth);
+            int heavy=d.FleetActor(0,Hull.Heavy,beach.Landing);
+            Order(d,0,Maneuver.Shelter,heavy,ferry);
+            Until(d,350,()=>d.View(0).Residents.Any(r=>r.Id==heavy && r.Ramp>0),"Heavy on the ferry ramp");
+            d.CheckSavedRoomCapacity(ferry,"ferryCapacity",capacity,1,"Saved ferry exceeds its rated load.",
+                unexpectedlyAccepted);
+            return (d,ferry,beach);
+        }
+
+        internal static void SavedActorAdmissionChecks()
+        {
+            var unexpectedlyAccepted=new List<string>();
+            var (ferryGame,ferry,beach)=SavedActorCapacityChecks(unexpectedlyAccepted);
+
             var d = DeployedMatch();
             int home = Own(d, 0, Hull.Base).Id, worker = Own(d, 0, Hull.Worker).Id;
             d.StageDoor(home, worker, loaded: true);
             Order(d, 0, Maneuver.HoldPost, home, 1);
             Order(d, 0, Maneuver.Shelter, worker, home);
             Until(d, Rate * 4, () => d.View(0).Residents.Length == 1, "Actor snapshot admission");
+            d.CheckSavedRoomAdmission(home,worker,Own(d,0,Hull.Patrol).Id,unexpectedlyAccepted);
             Order(d, 0, Maneuver.Evacuate, home, worker);
             Require(d.ReplaceActors() && Actor(d, 0, home).HoldPost && d.View(0).Residents.Single().Leaving,
                 "Restored host lost its guest or exit order");
             d.Step();
             Require(Actor(d, 0, worker).Cargo == 3 && d.View(0).Evacuated == 1, "Restored guest failed to leave once");
+
+            int custodianHome=Own(d,1,Hull.Base).Id;
+            int alloy=d.View(1).Stock;
+            Order(d,1,Maneuver.Train,custodianHome,(int)Hull.Worker);
+            var paid=Actor(d,1,custodianHome).Jobs.Single();
+            var restored=d.CheckSavedTrainingAdmission(custodianHome);
+            Require(Actor(restored,1,custodianHome).Jobs.Single().Equals(paid) &&
+                restored.View(1).Stock==alloy-d.Config.Price(Hull.Worker) &&
+                restored.View(0).Units.All(u=>u.Id!=custodianHome || u.Jobs.Length==0),
+                "Saved HQ did not preserve the exact owned, paid worker ticket");
+
+            var solo=DeployedMatch(solo:true);
+            solo.Step();
+            int soloHome=Own(solo,0,Hull.Base).Id, originalStock=solo.View(0).Stock;
+            Order(solo,0,Maneuver.Train,soloHome,(int)Hull.Worker);
+            var originalJob=Actor(solo,0,soloHome).Jobs.Single();
+            Order(solo,0,Maneuver.Pause,1);
+            int price=GridField("Worker.alloy");
+            Adjust(solo,price,solo.Config[price]+RidgeConfig.Setting(price).Step);
+            var retuned=solo.CaptureCheckpoint().Restore();
+            Require(Actor(retuned,0,soloHome).Jobs.Single().Equals(originalJob) &&
+                retuned.Config.Price(Hull.Worker)!=originalJob.Alloy,
+                "Saved paid worker matched the new price instead of its original terms.");
+            Order(retuned,0,Maneuver.CancelJob,soloHome,originalJob.Id);
+            Require(retuned.View(0).Stock==originalStock,"Restored paid worker refunded the wrong price.");
 
             var cfg = Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
                 (GridField("startingGuards"), 1), (GridField("deployTicks"), 3));
@@ -176,16 +435,48 @@ namespace Crossing
             d.StageDoor(home, donor);
             Order(d, 0, Maneuver.Train, home, (int)Hull.Worker, donor);
             int ticket = Actor(d, 0, home).Jobs.Single().Id;
+            var refitting=d.CaptureCheckpoint().Restore();
+            var pending=Actor(refitting,0,home).Jobs.Single();
+            Require(pending.Id==ticket && pending.DonorId==donor && !pending.Returning &&
+                refitting.View(0).Units.All(u=>u.Id!=donor),"Saved refit lost its detached working donor.");
             var plugs = d.PlugDoors(home);
             Order(d, 0, Maneuver.CancelJob, home, ticket);
             d.Step();
             Require(d.ReplaceActors() && Actor(d, 0, home).State == Work.Blocked &&
                 d.View(0).Cancelled.DonorId == donor && d.View(0).HonourRoll.Length == 1,
                 "Lost casualty, blocked donor or cancellation");
+            d.CheckSavedRefitTerms(home,unexpectedlyAccepted);
+            var blocked=d.CaptureCheckpoint().Restore();
+            Require(Actor(blocked,0,home).Jobs.Single().Returning && blocked.View(0).Units.All(u=>u.Id!=donor),
+                "Saved blocked return released the donor prematurely");
+            blocked.StrikeSite(plugs[0]);
+            blocked.Step();
+            Require(Actor(blocked,0,donor).Veteran==1 && Actor(blocked,0,home).Queued==0 && blocked.View(0).Stock==0,
+                "Saved blocked return required a new order or returned extra resources");
             d.StrikeSite(plugs[0]);
             d.Step();
             Require(Actor(d, 0, donor).Veteran == 1 && Actor(d, 0, home).Queued == 0 && d.View(0).Stock == 0,
                 "Restored donor changed veteran or payment");
+            Require(unexpectedlyAccepted.Count==0,
+                "Accepted malformed saved actor state: "+string.Join(", ",unexpectedlyAccepted));
+
+            ferryGame.DamagePost(ferry,1);
+            int gun=ferryGame.FleetActor(1,Hull.Cutter,beach.Exit);
+            Order(ferryGame,1,Maneuver.Attack,gun,ferry);
+            ferryGame.CheckShelterPhaseBytes(ferry,()=>Until(ferryGame,5,()=>ferryGame.View(0).LostCrew==1,
+                "Occupied ferry casualty"));
+            var sunk=ferryGame.CaptureCheckpoint().Restore();
+            Require(sunk.View(0).LostCrew==1 && sunk.View(0).Residents.Length==0 &&
+                sunk.View(0).Units.All(u=>u.Id!=ferry),"Settled ferry restored a destroyed host or its rider.");
+        }
+
+        internal static void ActorStateChecks()
+        {
+            // Artificial codec-only graphs and rejected payloads never enter
+            // a live simulation or become a recorded gameplay condition.
+            Scenario.Isolated(() => Require(DeployedMatch().ActorMemoryFixture(),
+                "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
+            SavedActorAdmissionChecks();
 
             var (road, mover, near, far, lot) = ProjectRoad(0, Hull.Mover);
             var before = Actor(road, 0, lot).Detail;
@@ -194,6 +485,9 @@ namespace Crossing
             Require(Actor(road, 0, lot).Detail.Offline && road.ReplaceActors(), "Lost shared lot during packing");
             Until(road, 600, () => Actor(road, 0, mover).Detail.Load == lot, "Actor snapshot freight pickup");
             Require(road.ReplaceActors(), "Packed shop was still deployed");
+            var packed=road.CaptureCheckpoint().Restore();
+            Require(Actor(packed,0,mover).Detail.Load==lot && packed.View(0).Units.All(u=>u.Id!=lot),
+                "Saved packed workshop lost the distinction between field and detached actors");
             // A rejected detour through the solid origin crane must preserve
             // the loaded route. Budget travel and actual lowering separately.
             var origin = Actor(road, 0, near);

@@ -20,11 +20,17 @@ namespace Crossing
             return info;
         }
 
-        internal static CrewRecord? Transfer(MatchStream s,CrewRecord? crew,Hull kind,int veteran,int service)
+        internal static CrewRecord? Transfer(MatchStream s,CrewRecord? crew,Hull kind,int veteran,int service,bool lost)
         {
             MatchStream.Check((uint)veteran<=CrewInfo.TopRank && (uint)service<ServiceLimit,"Invalid actor service.");
-            if (!s.Flag(crew != null)) return null;
-            var info = TransferInfo(s,crew?.Info ?? default,kind,veteran);
+            if (!s.Flag(crew != null))
+            {
+                MatchStream.Check(!lost,"Missing lost crew record.");
+                return null;
+            }
+            // A lost complement keeps the exact ring and casualty cursor.
+            // Its surviving headcount and rank are both zero.
+            var info = TransferInfo(s,crew?.Info ?? default,lost ? (Hull?)null : kind,veteran);
             // The number of surviving members is not the size of the ring.
             int capacity = s.Count(crew?.Capacity ?? 0, CrewInfo.Size);
             MatchStream.Check(capacity > 0 && capacity == CrewInfo.Complement(kind) && info.Members <= capacity,
@@ -39,6 +45,7 @@ namespace Crossing
                 MatchStream.Check((uint)station.Rank<=CrewInfo.TopRank && (uint)station.Service<ServiceLimit,
                     "Invalid crew station.");
             }
+            if(lost) return crew;
             for(int i=info.Members;i<capacity;i++)
                 MatchStream.Check(crew.Station(i)==(0,0),"Service left in a vacant station.");
             MatchStream.Check(crew.Rating()==(veteran,service),"Crew rating disagrees with occupied stations.");
@@ -111,17 +118,20 @@ namespace Crossing
                 claims=new RidgeCapacity.SeatClaims[game.SeatCount];
             }
 
-            internal Unit RosterEntry(Unit u) => Actor(u,owned:true,field:true);
+            private enum Role { Field, Guest, Donor, Post, RetiringPost, Carrier, PackedSite, Site, ClinicFeed }
 
-            private Unit Actor(Unit? u, bool owned = false, bool historical = false,
-                bool field=false)
+            internal Unit RosterEntry(Unit u) => Actor(u,Role.Field);
+
+            private Unit Actor(Unit? u,Role role)
             {
                 int? rampMm=null;
-                return TransferActor(u,ref rampMm,owned,historical,field);
+                return TransferActor(u,ref rampMm,role);
             }
 
-            private Unit TransferActor(Unit? u,ref int? rampMm,bool owned,bool historical=false,bool field=false)
+            private Unit TransferActor(Unit? u,ref int? rampMm,Role role)
             {
+                bool owned=role is Role.Field or Role.Guest or Role.Donor or Role.PackedSite;
+                bool field=role is Role.Field or Role.RetiringPost;
                 int id = u?.Id ?? 0;
                 if (!s.Reading)
                 {
@@ -140,12 +150,12 @@ namespace Crossing
                 // Capture can change the current seat. Check the stream encoded by the ID.
                 MatchStream.Check(RidgeCapacity.Issued(id,game.nextId), "Unissued actor identity.");
                 int seat = s.Number(u?.Seat ?? 0);
-                MatchStream.Check(historical ? game.IsParticipantSeat(seat) : game.InPlay(seat), "Invalid actor seat.");
+                MatchStream.Check(role==Role.ClinicFeed ? game.IsParticipantSeat(seat) : game.InPlay(seat), "Invalid actor seat.");
                 Hull kind = u?.Kind ?? default;
                 s.Field(ref kind);
                 if (s.Reading) u = new Unit(id, seat, kind, 0, 0, game.Participants[seat].Faction);
                 seen.Add(id, u!);
-                Fields(u!,ref rampMm);
+                Fields(u!,ref rampMm,role);
                 // Consume paid capacity before reading the tickets. An
                 // embarked crew, refit donor or historical reference never
                 // owns a queue. Its place is charged by its containing row.
@@ -174,11 +184,18 @@ namespace Crossing
                     MatchStream.Check(paid.Add(seat,order.Id,previous,game.lastJobId[seat]),"Invalid paid ticket identity.");
                     previous=order.Id;
                     MatchStream.Check(order.Donor == null || order.Donor.Seat == seat, "Foreign refit donor.");
+                    // Structural producer and faction rules survive a retune.
+                    // A paid ticket keeps its original duration, price and crew.
+                    MatchStream.Check(RidgeEconomy.CanTrain(kind,order.Kind) &&
+                        RidgeDesigns.Supports(game.Participants[seat].Faction,order.Kind),
+                        "Invalid saved training producer or hull.");
+                    MatchStream.Check(order.Donor==null || CanRefit(order.Donor,seat,order.Kind),
+                        "Invalid saved refit ticket.");
                 }
                 return u;
             }
 
-            private void Fields(Unit u,ref int? rampMm)
+            private void Fields(Unit u,ref int? rampMm,Role role)
             {
                 // Borrow no mutable column across a roster edit. Decode
                 // privately and publish the row only after it validates.
@@ -263,7 +280,14 @@ namespace Crossing
                 MatchStream.Check(cold.Span>=-1 && cold.Span<game.layout.SpanCount &&
                     (cold.Span<0 ? u.SpanEnd==-1 : u.SpanEnd is 0 or 1) && DirectiveCodec.Point(0,u.SpanSite),
                     "Actor references an invalid surveyed crossing.");
-                var crew = CrewRecord.Transfer(s,cold.Crew,u.Kind,cold.Veteran,u.Service);
+                // Live carriers were already defined by the field roster.
+                // A lift can retain a dead truck while the crane reverses
+                // paid work. No other role may restore its lost complement.
+                bool retired=role==Role.Carrier;
+                MatchStream.Check(!retired || (u.Kind==Hull.Mover && row.Health<=0),
+                    "Invalid retired lift carrier.");
+                bool settling=!s.Reading && game.Phase==RidgePhase.Shelter && cold.Crew?.Info.Members==0;
+                var crew = CrewRecord.Transfer(s,cold.Crew,u.Kind,cold.Veteran,u.Service,retired || settling);
                 if (s.Reading)
                 {
                     u.RestoreRow(row);
@@ -290,31 +314,48 @@ namespace Crossing
                 int alloy = s.Number(order?.Alloy ?? 0);
                 int rare = s.Number(order?.Rare ?? 0);
                 int deploy = s.Number(order?.DeployTicks ?? 0);
-                Unit? donor = s.Flag(order?.Donor != null) ? Actor(order?.Donor, owned: true) : null;
+                Unit? donor = s.Flag(order?.Donor != null) ? Actor(order?.Donor,Role.Donor) : null;
                 byte bay = s.Byte(order?.Bay ?? 0);
                 var stats = s.Rules(order?.Stats);
                 bool returning = s.Flag(order?.Returning ?? false);
                 MatchStream.Check(id > 0 && duration >= 0 && alloy >= 0 && rare >= 0 && deploy >= 0 &&
                     bay == (RidgeDesigns.Landmark(kind) ? RidgeFabrication.Assembly : 0) &&
                     (!returning || donor != null), "Invalid training ticket.");
+                MatchStream.Check(donor==null || (alloy | rare)==0,"Invalid saved refit ticket.");
                 return s.Reading ? new TrainingOrder(id, kind, duration, alloy, rare, deploy, donor, bay)
                     { Stats = stats, Returning = returning } : order!;
             }
 
             internal Quarters Room(Quarters? room)
             {
-                var host = Actor(room?.Host);
+                // At the Shelter boundary casualties have left the roster
+                // but the room can still retain a retired host and its jobs.
+                bool retiredHost=!s.Reading && game.Phase==RidgePhase.Shelter &&
+                    room?.Host is { Health:<=0, Detached:false } dead && game.Find(dead.Id)==null;
+                var host = Actor(room?.Host,retiredHost ? Role.RetiringPost : Role.Post);
+                bool deployed=ReferenceEquals(game.Find(host.Id),host);
+                bool settling=!s.Reading && host.Health<=0 && (retiredHost || deployed &&
+                    game.Phase is RidgePhase.Combat or RidgePhase.Features or RidgePhase.Engineering or RidgePhase.Casualties);
+                // A reference to a detached donor or a new definition is not
+                // a field host in a restorable state.
+                bool ferry=host.Kind==Hull.Ferry;
+                MatchStream.Check((deployed && host.Health>0 || settling) &&
+                    host.BuildTicks==0 && (RidgeShelter.Post(host.Kind) || ferry),
+                    "Invalid saved shelter host.");
                 if (s.Reading) room = new Quarters(host);
                 int available=Math.Min(RidgeCapacity.Save.Mobile,claims[host.Seat].FreeMobile(mobile,combined));
+                available=Math.Min(available,ferry ? game.Config.FerryCapacity : game.Config.Bunks);
                 int slots = 0;
                 bool moving = false;
                 s.List(room!.Guests, guest =>
                 {
-                    int? rampMm=host.Kind==Hull.Ferry ? (guest?.RampMm ?? 0) : null;
+                    int? rampMm=ferry ? (guest?.RampMm ?? 0) : null;
                     MatchStream.Check(rampMm.HasValue || (guest?.RampMm ?? 0)==0,
                         "Inland guest has a ferry position.");
-                    var crew = TransferActor(guest?.Crew,ref rampMm,owned:true);
+                    var crew = TransferActor(guest?.Crew,ref rampMm,Role.Guest);
                     MatchStream.Check(crew.Seat == host.Seat, "Foreign shelter guest.");
+                    MatchStream.Check(crew.Health>0 && crew.Health<=crew.Maximum && RidgeShelter.CanBoard(crew.Kind,host.Kind),
+                        "Invalid saved shelter guest.");
                     if (rampMm is int distance)
                     {
                         MatchStream.Check((uint)crew.Slot<RidgeGangway.Stations && (slots & (1<<crew.Slot))==0 &&
@@ -327,6 +368,8 @@ namespace Crossing
                     s.Field(ref guest!.Manual); s.Field(ref guest.Automatic); s.Field(ref guest.Blocked);
                     return guest;
                 },available);
+                if(ferry) MatchStream.Check(PassengerLoad(room)<=game.Config.FerryCapacity,
+                    "Saved ferry exceeds its rated load.");
                 claims[host.Seat].Housed=checked(claims[host.Seat].Housed+room.Guests.Count);
                 s.Field(ref room.Hold); s.Field(ref room.NoticeUntil);
                 return room;
@@ -334,11 +377,11 @@ namespace Crossing
 
             internal HouseLift Lift(HouseLift? lift)
             {
-                var mover = Actor(lift?.Mover);
+                var mover = Actor(lift?.Mover,Role.Carrier);
                 bool packed=mover.Detail.Load!=0;
                 // A packed lot is a separate definition. A live building or
                 // a lot already assigned to another lift cannot back this load.
-                var lot = Actor(lift?.Lot,owned:packed);
+                var lot = Actor(lift?.Lot,packed ? Role.PackedSite : Role.Site);
                 MatchStream.Check(mover.Kind==Hull.Mover && lot.Kind is (Hull.Workshop or Hull.Radiator) &&
                     mover.Seat==lot.Seat, "Invalid lift actors.");
                 if(packed && mover.Health>0)
@@ -358,7 +401,7 @@ namespace Crossing
             {
                 // Allocation precedes settlement. A clinic plan can still
                 // refer to a destroyed site until the next allocation.
-                feed.Site = Actor(feed.Site, historical: true);
+                feed.Site = Actor(feed.Site,Role.ClinicFeed);
                 MatchStream.Check(feed.Site.Kind == Hull.Clinic &&
                     (game.InPlay(feed.Site.Seat) || feed.Site.Health <= 0), "Invalid clinic site.");
                 s.Field(ref feed.Staffed); s.Field(ref feed.Charge); s.Field(ref feed.Partner);

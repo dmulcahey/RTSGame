@@ -7,8 +7,8 @@ crossing_spelling() {
   local spelling
   spelling="$(./Tools/python.sh -B Tools/toolchain.py check --path codespell)"
   # The library checks preserve unrelated .sav files and reject IDs with that suffix.
-  # Trough names a landform or low wave. The Metal pose layout shares these Y rows with the shader. Keep lowercase prose checked.
-  "$spelling" -q 2 -L lod,inout,tread,ore,retuned,standy,firs,trough --ignore-regex '(?<=\.)sav(?=")|\b(?:NormalY|PreviousY)\b' \
+  # Trough names a landform or low wave. Exclude the exact Y coordinates used in pose, span and sight checks. Keep lowercase prose checked.
+  "$spelling" -q 2 -L lod,inout,tread,ore,retuned,standy,firs,trough --ignore-regex '(?<=\.)sav(?=")|\b(?:NormalY|PreviousY|secondY|originalY)\b' \
     -S '*.meta,*.png,*.jpg' Assets/{Core,Link,Client,Sound,Walkers,Valley,Editor} Tests/*.cs Server/*.cs
 }
 case "${1:-}" in

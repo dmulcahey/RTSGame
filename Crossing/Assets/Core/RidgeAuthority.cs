@@ -25,7 +25,8 @@ namespace Crossing
         Economy,        // per seat, civic through landmarks
         Work,           // actors present at pass entry, including training
         Research,       // study and discovery
-        FinalObservation, Standing, Intents, End
+        FinalObservation, Standing, Intents, End,
+        Interrupted     // terminal on this instance, recover from a sealed cut
     }
 
     public sealed partial class Duel
@@ -239,7 +240,7 @@ namespace Crossing
                 }
                 if(owner!=Environment.CurrentManagedThreadId)
                     throw new InvalidOperationException("Only the tick writer can advance authority.");
-                // The writer also unwinds here after victory or a fault.
+                // A completed turn can reach idle early after victory.
                 if(next==RidgePhase.Idle) { owner=0; return; }
                 bool ready=next switch
                 {
@@ -269,6 +270,45 @@ namespace Crossing
             }
         }
 
+        // Idle can be announced to an internal observer before knowledge
+        // and the journal settle. It is not a publication or reentry fence.
+        private bool writingTurn, settlingPlan;
+
+        private void CheckWriter(bool nestedController=false)
+        {
+            if(Phase==RidgePhase.Interrupted)
+                throw new InvalidOperationException("Interrupted match. Restore a completed checkpoint.");
+            if(writingTurn || (settlingPlan && !nestedController) || Phase!=RidgePhase.Idle || RidgePreparation.InRange)
+                throw new InvalidOperationException("A command or tick already owns the match.");
+        }
+
+        internal void RequireAuthority() => CheckWriter();
+
+        private void BeginTurn(bool controller=false)
+        {
+            CheckWriter(controller);
+            if(!settlingPlan) recording?.BeforeWrite();
+            writingTurn=true;
+        }
+
+        // Commands and steps can fail after physical writes and before the
+        // journal or knowledge commit. Never expose that tail as an idle cut.
+        private void InterruptAuthority()
+        {
+            if(Phase==RidgePhase.Interrupted) return;
+            bool travel=Phase==RidgePhase.Travel;
+            Phase=RidgePhase.Interrupted;
+            dependencies.Graph=default;
+            recording?.Interrupt();
+            if(travel) ReleaseTravel();
+        }
+
+        private void ReleaseTravel()
+        {
+            candidates?.ReleasePassengers();
+            dependencies.Moving?.End();
+        }
+
         private void EnterPhase(RidgePhase phase,bool sameOrigins=false)
         {
             dependencies.Graph.Enter(Phase,phase);
@@ -276,11 +316,7 @@ namespace Crossing
             // writer without an intervening command or tick.
             if(phase is RidgePhase.Clock or RidgePhase.Command) PrepareKnowledge();
             // A quiet field may skip the next grid build entirely.
-            if(Phase==RidgePhase.Travel)
-            {
-                candidates?.ReleasePassengers();
-                dependencies.Moving?.End();
-            }
+            if(Phase==RidgePhase.Travel) ReleaseTravel();
             long previous=Revision;
             // The phase writer owns temporary rows. Origin and contact
             // validity are independent of that scratch lifetime. Recheck

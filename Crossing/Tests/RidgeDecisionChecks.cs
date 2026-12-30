@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.IO;
 using System.Linq;
 
 namespace Crossing
@@ -61,6 +62,46 @@ namespace Crossing
             try { ThinkSelectedControllers(new[]{seat}); }
             finally { RidgeOpponent.auditRoles=false; }
             return RidgeOpponent.waveMembers;
+        }
+
+        internal void FaultBeforeControllerSettlement()
+        {
+            var fault=new InvalidDataException("Interrupted controller preparation before settlement.");
+            controllerScratch.AtJoin=(_,_)=>throw fault;
+            try
+            {
+                ThinkControllers(watch:true);
+                throw new Exception("The joined preparation did not report its fault.");
+            }
+            catch (InvalidDataException e) when (ReferenceEquals(e,fault)) { }
+            finally { controllerScratch.AtJoin=null; }
+            if(!controllerScratch.Retired)
+                throw new Exception("Controller preparation retained scratch after failure.");
+        }
+
+        internal void FaultDuringControllerSettlement(int seat,int worker,int node,MatchRecording journal)
+        {
+            var fault=new InvalidDataException("Interrupted controller settlement after remembering a pickup.");
+            var initial=OpponentBytes(seat);
+            RidgeOpponent.SettlementProbe=view=>
+            {
+                var hand=view.ReportedContact(worker);
+                if(view.Seat!=seat || RidgePreparation.InRange || hand==null || hand.State!=Work.Gather ||
+                    hand.NodeId!=node || opponents[seat]?.RemembersPickup(hand)!=true ||
+                    initial.SequenceEqual(OpponentBytes(seat)) ||
+                    Enumerable.Range(0,journal.InputCount).Any(i=>journal.Input(i).Origin==InputOrigin.Decision))
+                    throw new Exception("Fault missed the live pickup update before the decision journal fence.");
+                throw fault;
+            };
+            try
+            {
+                ThinkControllers(watch:true);
+                throw new Exception("The controller did not report its settlement fault.");
+            }
+            catch (InvalidDataException e) when (ReferenceEquals(e,fault)) { }
+            finally { RidgeOpponent.SettlementProbe=null; }
+            if(!controllerScratch.Retired)
+                throw new Exception("Controller settlement retained scratch after failure.");
         }
 
         internal int PickupBuilds => controllerScratch.Single.Pickup.Rebuilds;
@@ -275,8 +316,15 @@ namespace Crossing
 
         private sealed partial class RidgeOpponent
         {
+            [ThreadStatic] internal static Action<DuelView>? SettlementProbe;
+
+            internal bool RemembersPickup(Contact worker) =>
+                pickups.TryGetValue(worker.Id,out var pickup) &&
+                pickup.Node==worker.NodeId && pickup.Point==(worker.TargetX,worker.TargetY);
+
             static partial void CheckLanes(DuelView view,int[] assigned,int total,int alloy)
             {
+                SettlementProbe?.Invoke(view);
                 if(!auditRoles) return;
                 for(int id=0;id<assigned.Length;id++)
                     if(assigned[id]>0 && !view.Layout.TrySite(id,out _))
@@ -1256,8 +1304,66 @@ namespace Crossing
             Console.WriteLine($"PASS fresh clinic assignments, damaged={n+1}, indexed={indexed.RepairBuilds}, direct archive identical");
         }
 
+        internal static void ControllerSettlementBoundary()
+        {
+            const int seat=0;
+            var setup=CapacityGame(CapacityRules(("startAlloy",1200),("fog",1)),solo:false);
+            CapacityStart(setup);
+            Order(setup,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            int worker=RidgeHomestead.OpeningId(seat,setup.Deployment!.Home(seat).Hauler);
+            var view=setup.View(seat);
+            int node=RidgeLayout.HomeNode(view.HomePad);
+            Order(setup,seat,Maneuver.Gather,worker,node);
+            Require(setup.Config.PlanDue(setup.Tick) && Actor(setup,seat,worker).State==Work.Gather,
+                "Expected the first planning cut with a real gathering worker.");
+            var opening=setup.CaptureCheckpoint();
+
+            var normal=opening.Restore();
+            var retry=opening.Restore();
+            using (var expected=normal.Record(1,1))
+            using (var actual=retry.Record(1,1))
+            {
+                var before=retry.SaveState();
+                retry.FaultBeforeControllerSettlement();
+                Require(actual.Error==null && actual.InputCount==0 && before.SequenceEqual(retry.SaveState()),
+                    "A preparation failure changed the live or recorded opening.");
+                retry.ThinkControllers(watch:true);
+                normal.ThinkControllers(watch:true);
+                var wanted=expected.Capture();
+                var got=actual.Capture();
+                wanted.Verify();
+                got.Verify();
+                Require(got.Inputs.Count(i=>i.Origin==InputOrigin.Decision)==retry.SeatCount &&
+                    wanted.Encode().SequenceEqual(got.Encode()) &&
+                    normal.SaveState().SequenceEqual(retry.SaveState()),
+                    "Retry did not preserve the normal ordered controller outcome.");
+            }
+
+            var broken=opening.Restore();
+            using var journal=broken.Record(1,1);
+            var sealedState=broken.SaveState();
+            broken.FaultDuringControllerSettlement(seat,worker,node,journal);
+            var recovered=journal.LastValid();
+            recovered.Verify();
+            Require(recovered.EndTick==setup.Tick && recovered.InputCount==0 &&
+                recovered.Fork(setup.Tick).SaveState().SequenceEqual(sealedState),
+                "Interrupted settlement changed its independently verified prior cut.");
+
+            bool Refuses(Action read)
+            {
+                try { read(); return false; }
+                catch (InvalidOperationException) { return true; }
+            }
+            Require(journal.Error!=null && journal.PublishTimeline()==null &&
+                Refuses(()=>broken.View(seat)) && Refuses(()=>broken.CaptureCheckpoint()) &&
+                Refuses(()=>broken.ThinkControllers(watch:true)) && Refuses(broken.Step),
+                "Interrupted controller settlement exposed or continued its unfinished cut.");
+            Console.WriteLine("PASS retryable preparation and interrupted live controller settlement");
+        }
+
         internal static void RidgeDecisionChecks()
         {
+            Scenario.Isolated(ControllerSettlementBoundary);
             Duel.CheckGuardShortlist();
             ClinicAssignments();
             PressurePrivacy();

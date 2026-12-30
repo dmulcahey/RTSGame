@@ -638,14 +638,14 @@ namespace Crossing
                 Reject("rules",()=>{ Config=lower; ConfigRevision++; },()=>{ Config=before; ConfigRevision++; });
                 rival.Health=0;
                 if(batch.Current(this)) throw new InvalidOperationException("Accepted a casualty");
-                var frozen=SaveState();
+                var frozen=PhaseBytes();
                 try
                 {
                     ResolveVolley(batch);
                     throw new InvalidOperationException("Committed a stale volley");
                 }
                 catch(InvalidOperationException e) when(e.Message=="Stale volley inputs.") { }
-                if(!SaveState().SequenceEqual(frozen))
+                if(!PhaseBytes().SequenceEqual(frozen))
                     throw new InvalidOperationException("Stale volley changed state before rejection");
                 try
                 {

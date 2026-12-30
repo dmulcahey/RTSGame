@@ -733,7 +733,7 @@ namespace Crossing
             grid.Sensors=!scan;
             EnterPhase(phase);
             grid.Probes=0;
-            try { return (View(seat),grid.Probes); }
+            try { return (InspectPhaseView(seat),grid.Probes); }
             finally
             {
                 grid.Probes=-1;
@@ -3455,7 +3455,7 @@ namespace Crossing
                                 if (inject && end==faultTick && count==1 && seat==0)
                                     ++reference.Units.Single(u=>u.Id==hq).RallyX;
                                 var feed=feeds[seat];
-                                Require(feed.Direct.ReadSnapshot(reference).SequenceEqual(feed.Split.ReadSnapshot(trial.View(seat))),
+                                Require(feed.Direct.ReadSnapshot(reference).SequenceEqual(feed.Split.ReadSnapshot(trial.InspectPhaseView(seat))),
                                     $"Sensor packet seed {seed}, tick {end}/{count}, seat {seat}");
                             }
                             Require(run.Joined==trial.SeatCount && run.Fallback==0,"Seeded split did not run");

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using static Crossing.RidgeLayout;
 
@@ -23,6 +24,15 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Only these in-process diagnostics compare two unfinished phases.
+        // Do not publish a report on a player or network reader to inspect it.
+        internal DuelView InspectPhaseView(int seat)
+        {
+            if (!IsParticipantSeat(seat) || Phase==RidgePhase.Interrupted)
+                throw new InvalidOperationException("No readable diagnostic phase.");
+            return BuildRidgeView(seat);
+        }
+
         internal void StageAuthorityVolley()
         {
             using var edit = new Scenario.Edit(this);
@@ -158,13 +168,15 @@ namespace Crossing
             var restored=Duel.RestoreState(game.SaveState(),game.Scale);
             var before = game.View(0);
             int paid = before.Stock;
-            int Guards() => game.View(0).Units.Count(u=>u.Seat==0 && u.Kind==Hull.Patrol);
+            int Guards() => game.InspectPhaseView(0).Units.Count(u=>u.Seat==0 && u.Kind==Hull.Patrol);
             int guards = Guards();
             var trace = new List<RidgePhase>();
             int work = -1, research = -1;
             game.PhaseChanged += phase =>
             {
                 trace.Add(phase);
+                if (phase is RidgePhase.Features or RidgePhase.Shelter)
+                    Require(game.PhaseBytes().Length>0,"Missing casualty diagnostic");
                 if (phase == RidgePhase.Work) work = Guards();
                 if (phase == RidgePhase.Research) research = Guards();
             };
@@ -189,6 +201,119 @@ namespace Crossing
                 Require(view.PowerSupply==game.Config.DepotPower,"Lost factory contributed post-volley power");
             Require(game.SaveState().SequenceEqual(restored.SaveState()),
                 $"Restored passenger or paid deployment diverged, lethal={lethal}");
+        }
+
+        internal static void AuthorityFaultCommit()
+        {
+            var baseline = new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,solo:false,survey:RidgeMap.Reference);
+            Scenario.Order(baseline,0,Ready);
+            Scenario.Order(baseline,1,Ready);
+            baseline.Step();
+            var opening = baseline.CaptureCheckpoint();
+            int tick = baseline.Tick;
+            int producer = Own(baseline,0,Hull.Base).Id;
+            var train = new Directive(Maneuver.Train,producer,(int)Hull.Worker);
+            int stock = baseline.View(0).Stock;
+            int price = baseline.Config.Price(Hull.Worker);
+            var seats = Enumerable.Range(0,baseline.SeatCount).ToArray();
+            var priorSeats = seats.Select(seat=>SeatPacket(baseline.View(seat))).ToArray();
+
+            using (var normal = baseline.Record(1,1))
+            {
+                Require(baseline.Apply(0,train,out var decision) &&
+                    decision.Stage==RidgeOrderStage.Reserved && decision.Ticket>0 &&
+                    Actor(baseline,0,producer).Queued==1 && baseline.View(0).Stock==stock-price,
+                    "Legal Train did not reserve one paid ticket");
+                baseline.Step();
+                var played = normal.Capture();
+                played.Verify();
+                Require(baseline.Tick==tick+1 && played.InputCount==1 &&
+                    played.Fork(tick+1).SaveState().SequenceEqual(baseline.SaveState()),
+                    "Clean command and step did not replay exactly");
+            }
+
+            var exposed = new List<string>();
+            foreach (bool command in new[]{false,true})
+            {
+                var game = opening.Restore();
+                using var journal = game.Record(1,1);
+                var publish = game.NetworkPublisher();
+                var held = publish(game.Participants.All);
+                var heldSeats = seats.Select(seat=>SeatPacket(held.View(seat))).ToArray();
+                string cut = command ? "command after reservation" : "tick after clock";
+                int interruptions = 0;
+
+                void Interrupt()
+                {
+                    interruptions++;
+                    CheckHeld("reservation or tick in progress: snapshot",()=>game.SaveState()==null);
+                    CheckHeld("reservation or tick in progress: report",()=>game.View(0)==null);
+                    CheckHeld("reservation or tick in progress: publication",()=>publish(game.Participants.All)==null);
+                    CheckHeld("reservation or tick in progress: capture",()=>journal.Capture()==null);
+                    CheckHeld("reservation or tick in progress: timeline",()=>journal.PublishTimeline()==null);
+                    throw new InvalidDataException(cut);
+                }
+                void DuringTravel(RidgePhase phase)
+                {
+                    if (phase==RidgePhase.Travel && game.Tick==tick+1) Interrupt();
+                }
+                void AfterReservation(RidgeOrderResult decision)
+                {
+                    if (decision.Stage==RidgeOrderStage.Reserved && decision.Unit==producer &&
+                        decision.Ticket>0 && decision.Alloy==price) Interrupt();
+                }
+
+                game.PhaseChanged += DuringTravel;
+                game.OrderChanged += AfterReservation;
+                try
+                {
+                    if (command) game.Apply(0,train);
+                    else game.Step();
+                }
+                catch (InvalidDataException error) when (error.Message==cut) { }
+                finally
+                {
+                    game.PhaseChanged -= DuringTravel;
+                    game.OrderChanged -= AfterReservation;
+                }
+                Require(interruptions==1 && journal.InputCount==0,"Fault missed its unfinished owner cut: "+cut);
+
+                void CheckHeld(string reader, Func<bool> refused)
+                {
+                    try
+                    {
+                        if (!refused()) exposed.Add(cut+": "+reader);
+                    }
+                    catch (InvalidOperationException) { }
+                    catch (InvalidDataException) { }
+                }
+
+                CheckHeld("direct report",()=>game.View(0)==null);
+                CheckHeld("published report",()=>publish(game.Participants.All)==null);
+                CheckHeld("current capture",()=>journal.Capture()==null);
+                CheckHeld("current timeline",()=>journal.PublishTimeline()==null);
+
+                var recovered = journal.LastValid();
+                recovered.Verify();
+                var prior = recovered.Fork(tick);
+                Require(recovered.EndTick==tick && recovered.InputCount==0 &&
+                    seats.All(seat=>priorSeats[seat].SequenceEqual(SeatPacket(prior.View(seat))) &&
+                        heldSeats[seat].SequenceEqual(SeatPacket(held.View(seat)))) &&
+                    prior.View(0).Stock==stock && Actor(prior,0,producer).Queued==0,
+                    "Fault changed the sealed or held cut: "+cut);
+
+                CheckHeld("new save",()=>game.SaveState()==null);
+                CheckHeld("new controller",()=>{ game.Think(0); return false; });
+                CheckHeld("next step",()=>
+                {
+                    game.Step();
+                    return false;
+                });
+                CheckHeld("next command",()=>!game.Apply(0,train));
+                if (journal.InputCount!=0) exposed.Add(cut+": changed the journal");
+            }
+            Require(exposed.Count==0,"Interrupted authority exposed an unfinished cut: "+string.Join(", ",exposed));
+            Console.WriteLine("PASS interrupted command and tick hold readers, mutation and capture at the verified prior cut");
         }
 
         private static void AuthorityFixture()
@@ -537,6 +662,7 @@ namespace Crossing
             AuthorityPhases(false);
             AuthorityPhases(true);
             AuthorityVolley();
+            Scenario.Isolated(AuthorityFaultCommit);
             Console.WriteLine("PASS Ridge phases, simultaneous losses, paused work, isolated scale, dock and rollback");
         }
     }

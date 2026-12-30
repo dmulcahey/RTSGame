@@ -27,6 +27,10 @@ namespace Crossing
     // Neither the price of a new purchase nor a lower cap rewrites old work.
     public struct RidgeRecruitment
     {
+        private const Hull RefitProduct=Hull.Worker;
+        internal static bool CanRefit(Hull product,Hull donor) =>
+            product==RefitProduct && donor is Hull.Patrol or Hull.Heavy or Hull.Scout;
+
         private readonly RidgeConfig config;
         private readonly int seat;
         private readonly bool siege;
@@ -104,11 +108,15 @@ namespace Crossing
                 return;
             }
             CountRole(kind);
-            if (kind == Hull.Patrol || kind == Hull.Scout)
+            if (!CanRefit(RefitProduct,kind)) return;
+            if (kind == Hull.Heavy)
+            {
+                if (heavyDonor == 0 || id < heavyDonor) heavyDonor = id;
+            }
+            else
             {
                 if (lightDonor == 0 || id < lightDonor) lightDonor = id;
             }
-            else if (kind == Hull.Heavy && (heavyDonor == 0 || id < heavyDonor)) heavyDonor = id;
         }
 
         internal void AddResident(Hull kind) { ++claims.Housed; CountRole(kind); }
@@ -159,8 +167,8 @@ namespace Crossing
         {
             get
             {
-                if (!config.Recovery || LiveWorkers > 0 || Queued > 0 || !Licensed(Hull.Worker) ||
-                    alloy >= config.Price(Hull.Worker) && rare >= config.RareCost(Hull.Worker)) return -1;
+                if (!config.Recovery || LiveWorkers > 0 || Queued > 0 || !Licensed(RefitProduct) ||
+                    alloy >= config.Price(RefitProduct) && rare >= config.RareCost(RefitProduct)) return -1;
                 return lightDonor > 0 ? lightDonor : heavyDonor > 0 ? heavyDonor : -1;
             }
         }
@@ -194,7 +202,7 @@ namespace Crossing
         {
             donor=0;
             if (view.Seat!=seat || !RidgeStanding.Recruit(kind)) return null;
-            if (kind==Hull.Worker && RetrainId>0) donor=RetrainId;
+            if (kind==RefitProduct && RetrainId>0) donor=RetrainId;
             bool specialist=RidgeDesigns.Added(kind);
             Contact? best=null;
             // Prefer breaks equal queues by ID, independent of selection order.
@@ -247,7 +255,7 @@ namespace Crossing
             var status = SiteStatus(site, true, convert);
             if (status != Standby.Ready) return status;
             if (!RidgeAdvance.Train(config, siege, site.Kind, product)) return Standby.Research;
-            if (convert) return product == Hull.Worker && RetrainId > 0 ? Standby.Ready : Standby.NoWork;
+            if (convert) return product == RefitProduct && RetrainId > 0 ? Standby.Ready : Standby.NoWork;
             int cost = config.Price(product), premium = config.RareCost(product);
             if (cost > 0 && alloy - cost < keepAlloy || premium > 0 && rare - premium < keepRare)
                 return Standby.Budget;

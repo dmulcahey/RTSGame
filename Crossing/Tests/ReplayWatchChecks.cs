@@ -726,14 +726,23 @@ namespace Crossing
                 try { RejectRecording(live.DrainLive,"unreported successor exception"); }
                 finally { match.PhaseChanged-=Interrupt; }
             }
+            var held=live.CaptureAfterBatch(journal,recover:true);
             if(!pollDuringStep) CollectFirst();
             var first=live.History;
+            var next=first.Export().Fork(1);
+            next.ThinkControllers(watch:true);
+            var authority=journal.LastValid();
+            authority.Verify();
+            Require(authority.EndTick==1 && authority.InputCount>first.End.Applied &&
+                authority.Fork(1).SaveState().SequenceEqual(next.SaveState()),
+                "Authority lost completed decisions waiting for the next publication");
             RejectRecording(()=>live.PollLive(1),"lost successor exception");
             RejectRecording(()=>live.CaptureAfterBatch(journal),"certified a failed successor");
             var recovered=live.CaptureAfterBatch(journal,recover:true);
             recovered.Verify();
             Require(live.Tick==1 && first==live.History && recovered.EndTick==1 &&
-                recovered.InputCount==first.End.Applied && recovered.FinalFingerprint==first.Export().FinalFingerprint,
+                recovered.InputCount==first.End.Applied && recovered.FinalFingerprint==first.Export().FinalFingerprint &&
+                held.InputCount==first.End.Applied && held.EndTick==1 && held.FinalFingerprint==recovered.FinalFingerprint,
                 "Recovery crossed the last complete publication");
         }
 
@@ -751,7 +760,6 @@ namespace Crossing
             Require(due > 0 && good.EndTick == due && live.PollLive(1) == due &&
                 !live.LiveBacklog.Pending && live.Applied == good.InputCount,
                 "Recovery did not join the unfinished Watch batch");
-            var prior = journal.LastValid();
             void Interrupt(RidgePhase phase)
             {
                 if (phase == RidgePhase.Travel) throw new InvalidDataException("Injected Watch interruption");
@@ -771,8 +779,9 @@ namespace Crossing
                     "Worker failure replaced or mutated a completed Watch generation");
                 var saved = live.CaptureAfterBatch(journal, recover:true);
                 saved.Verify();
-                Require(saved.EndTick == prior.EndTick && saved.InputCount == prior.InputCount &&
-                    saved.FinalFingerprint == prior.FinalFingerprint, "Recovery certified a partial Watch tick");
+                Require(saved.EndTick == good.EndTick && saved.InputCount == good.InputCount &&
+                    saved.FinalFingerprint == good.FinalFingerprint,
+                    "Recovery lost a completed Watch batch or certified a partial tick");
             }
             finally { match.PhaseChanged -= Interrupt; }
             Console.WriteLine("PASS Watch failure keeps completed history and rejects a partial worker step");

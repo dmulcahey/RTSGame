@@ -74,6 +74,15 @@ namespace Crossing
             using var edit = new Scenario.Edit(this);
             Find(id)!.Health = hp;
         }
+        // Preserve the last legal occupied checkpoint. Combat applies the
+        // impact before the shelter phase settles blocked exits and losses.
+        internal void StageFatalHit(int id)
+        {
+            using var edit = new Scenario.Edit(this);
+            var victim=Find(id)!;
+            victim.Pending=victim.Health;
+        }
+
         internal bool IsWalkingToPost(int id) => Find(id)?.State == Work.Board;
 
         internal int StageSiege(int siteId)
@@ -125,7 +134,7 @@ namespace Crossing
         private static void ShelterAdmissionChecks()
         {
             ProcessionBoardingChecks();
-            var d=Match(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1),(ShelterKey("evacPercent"),50)));
+            var d=DeployedMatch(Preset((ShelterKey("fog"),0),(ShelterKey("bunks"),1),(ShelterKey("evacPercent"),50)));
             var home=Own(d,0,Hull.Base);
             int crew=Own(d,0,Hull.Worker).Id, guard=Own(d,0,Hull.Patrol).Id;
             int threshold=(home.Maximum*d.Config.EvacPercent+99)/100;
@@ -268,7 +277,7 @@ namespace Crossing
             for (int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             for (int index=0;index<RidgeConfig.Standard.StartingGuards;index++)
             {
-                var d = Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5, freePlacement:false);
+                var d = Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,null,true,map,5);
                 Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Opening shelter readiness");
                 Advance(d,30);
                 var v = d.View(seat);
@@ -300,9 +309,66 @@ namespace Crossing
             }
         }
 
+        private static void TrappedResident()
+        {
+            // Use the other seat's depot. The first safe exit must be the
+            // actual hole in traffic. A second resident remains trapped.
+            var (d,depot)=SiegePost(Preset((ShelterKey("startAlloy"),RidgeConfig.Standard.Price(Hull.Depot)),
+                (ShelterKey("fog"),0),(ShelterKey("evacPercent"),50)),1,solo:false);
+            int a=Own(d,1,Hull.Worker).Id, b=Own(d,1,Hull.Patrol).Id;
+            d.StageDoor(depot,a);
+            d.StageDoor(depot,b,1);
+            Order(d,1,Maneuver.Shelter,a,depot);
+            Until(d,Rate*4,()=>d.View(1).Residents.Length==1,"Depot first arrival");
+            Order(d,1,Maneuver.Shelter,b,depot);
+            Until(d,Rate*4,()=>d.View(1).Residents.Length==2,"Depot second arrival");
+            int[] plugs = d.PlugDoors(depot);
+            int half = Actor(d,1,depot).Maximum/2;
+            d.DamagePost(depot,half);
+            d.Step();
+            Require(!Actor(d,1,depot).Evacuating, "Evacuation began at equality");
+            Order(d,1,Maneuver.HoldPost,depot,1);
+            d.DamagePost(depot,half-1);
+            d.Step();
+            Require(!Actor(d,1,depot).Evacuating && d.View(1).Residents.All(r=>!r.Leaving),
+                "Explicit hold ignored under damage");
+            Order(d,1,Maneuver.HoldPost,depot,0);
+            d.Step();
+            var alarm = ShelterPacket(d,1);
+            var site = alarm.Units.Single(c=>c.Id==depot);
+            var unseen = ShelterPacket(d,0).Units.Single(c=>c.Id==depot);
+            Require(site.BlockedExit && site.Evacuating && alarm.Residents.Length==2 &&
+                alarm.Residents.All(r=>r.Leaving) && !unseen.BlockedExit && !unseen.Evacuating &&
+                d.View(0).Residents.Length==0 && alarm.Evacuated==0, "Blocked warning or privacy");
+            Order(d,1,Maneuver.HoldPost,depot,1);
+            Order(d,1,Maneuver.Evacuate,depot,b);
+            d.Step();
+            Require(d.View(1).Residents.Single(r=>r.Leaving).Id==b && Actor(d,1,depot).BlockedExit,
+                "Hold failed to stop automatic evacuation or cancelled a manual exit");
+            var opening = Actor(d,1,plugs[0]);
+            d.StageFatalHit(opening.Id);
+            d.Step();
+            Require(At(Actor(d,1,b),(opening.X,opening.Y)) &&
+                d.View(1).Evacuated==1 && d.View(1).Residents.Single().Id==a &&
+                d.View(0).Evacuated==0, "Cleared doorway did not release only the requested passenger");
+            Order(d,1,Maneuver.HoldPost,depot,0);
+            d.Step();
+            Require(Actor(d,1,depot).BlockedExit && d.View(1).Residents.Single().Leaving,
+                "Second crew overlapped first evacuee");
+            d.StageFatalHit(depot);
+            var fork=d.CaptureCheckpoint().Restore();
+            d.Step();
+            fork.Step();
+            Require(d.SaveState().SequenceEqual(fork.SaveState()),
+                "Pending collapse diverged after restoring the occupied depot");
+            Require(d.View(1).LostCrew==1 && d.View(1).Residents.Length==0 &&
+                d.View(1).Units.All(c=>c.Id!=a) && d.View(0).LostCrew==0 &&
+                d.Winner<0 && !d.Apply(1,new Directive(Maneuver.Evacuate,depot,0,0)), "Collapse leaked or revived a trapped crew");
+        }
+
         private static void ShelterChecks()
         {
-            var d = Match(Preset((ShelterKey("fog"),0), (ShelterKey("bunks"),1),
+            var d = DeployedMatch(Preset((ShelterKey("fog"),0), (ShelterKey("bunks"),1),
                 (ShelterKey("capacity"),9)));
             int hq = Own(d,0,Hull.Base).Id, other = Own(d,1,Hull.Base).Id;
             int crew = Own(d,0,Hull.Worker).Id, lead = Own(d,0,Hull.Lead).Id;
@@ -351,7 +417,7 @@ namespace Crossing
 
             // Solo has a single public wire seat. Exercise admin edits in a
             // fresh skirmish, never forge a multiplayer guest on a solo link.
-            d = Match(solo:true);
+            d = DeployedMatch(solo:true);
             hq = Own(d,0,Hull.Base).Id;
             crew = Own(d,0,Hull.Worker).Id;
             d.StageDoor(hq,crew,loaded:true);
@@ -377,56 +443,9 @@ namespace Crossing
                     RidgeConvoy.Door(new RidgeSite(Actor(d,0,hq)),returned.Kind,i))),
                 "Manual evacuation failed to override hold or changed cargo, rank, health or location");
 
-            // Use the other seat's depot. The first safe exit must be the
-            // actual hole in traffic. A second resident remains trapped.
-            d = Match(Preset((ShelterKey("fog"),0),(ShelterKey("evacPercent"),50)));
-            int depot = d.ExtraWorks(1), a = Own(d,1,Hull.Worker).Id, b = Own(d,1,Hull.Patrol).Id;
-            d.StageDoor(depot,a);
-            d.StageDoor(depot,b,1);
-            Order(d,1,Maneuver.Shelter,a,depot);
-            Until(d,Rate*4,()=>d.View(1).Residents.Length==1,"Depot first arrival");
-            Order(d,1,Maneuver.Shelter,b,depot);
-            Until(d,Rate*4,()=>d.View(1).Residents.Length==2,"Depot second arrival");
-            int[] plugs = d.PlugDoors(depot);
-            int half = Actor(d,1,depot).Maximum/2;
-            d.DamagePost(depot,half);
-            d.Step();
-            Require(!Actor(d,1,depot).Evacuating, "Evacuation began at equality");
-            Order(d,1,Maneuver.HoldPost,depot,1);
-            d.DamagePost(depot,half-1);
-            d.Step();
-            Require(!Actor(d,1,depot).Evacuating && d.View(1).Residents.All(r=>!r.Leaving),
-                "Explicit hold ignored under damage");
-            Order(d,1,Maneuver.HoldPost,depot,0);
-            d.Step();
-            var alarm = ShelterPacket(d,1);
-            var site = alarm.Units.Single(c=>c.Id==depot);
-            var unseen = ShelterPacket(d,0).Units.Single(c=>c.Id==depot);
-            Require(site.BlockedExit && site.Evacuating && alarm.Residents.Length==2 &&
-                alarm.Residents.All(r=>r.Leaving) && !unseen.BlockedExit && !unseen.Evacuating &&
-                d.View(0).Residents.Length==0 && alarm.Evacuated==0, "Blocked warning or privacy");
-            Order(d,1,Maneuver.HoldPost,depot,1);
-            Order(d,1,Maneuver.Evacuate,depot,b);
-            d.Step();
-            Require(d.View(1).Residents.Single(r=>r.Leaving).Id==b && Actor(d,1,depot).BlockedExit,
-                "Hold failed to stop automatic evacuation or cancelled a manual exit");
-            var opening = Actor(d,1,plugs[0]);
-            d.StrikeSite(opening.Id);
-            d.Step();
-            Require(At(Actor(d,1,b),(opening.X,opening.Y)) &&
-                d.View(1).Evacuated==1 && d.View(1).Residents.Single().Id==a &&
-                d.View(0).Evacuated==0, "Cleared doorway did not release only the requested passenger");
-            Order(d,1,Maneuver.HoldPost,depot,0);
-            d.Step();
-            Require(Actor(d,1,depot).BlockedExit && d.View(1).Residents.Single().Leaving,
-                "Second crew overlapped first evacuee");
-            d.StrikeSite(depot);
-            d.Step();
-            Require(d.View(1).LostCrew==1 && d.View(1).Residents.Length==0 &&
-                d.View(1).Units.All(c=>c.Id!=a) && d.View(0).LostCrew==0 &&
-                d.Winner<0 && Denied(1,Maneuver.Evacuate,depot,0), "Collapse leaked or revived a trapped crew");
+            TrappedResident();
 
-            d = Match(Preset((ShelterKey("startAlloy"),0),(ShelterKey("startingWorkers"),1)));
+            d = DeployedMatch(Preset((ShelterKey("startAlloy"),0),(ShelterKey("startingWorkers"),1)));
             hq = Own(d,0,Hull.Base).Id;
             crew = Own(d,0,Hull.Worker).Id;
             d.StageDoor(hq,crew);

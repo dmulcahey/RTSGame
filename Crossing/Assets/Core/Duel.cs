@@ -684,10 +684,10 @@ namespace Crossing
 
         private bool Submit(int seat, Directive order, InputOrigin origin, out RidgeOrderResult result)
         {
-            bool sameOrigins=false;
-            EnterPhase(RidgePhase.Command);
+            BeginTurn(origin==InputOrigin.Controller);
             try
             {
+                EnterPhase(RidgePhase.Command);
                 var decision = new OrderDecision();
                 bool accepted = Execute(seat, order, ref decision);
                 result = decision.Result(Tick, seat, order, accepted);
@@ -699,16 +699,19 @@ namespace Crossing
                     watchActivity?.Mark(decision.WatchTarget,Participation.Directed);
 #endif
                     Operation++;
-                    sameOrigins=decision.Queued || decision.LocalSight;
                 }
+                bool sameOrigins=accepted && (decision.Queued || decision.LocalSight);
                 FinishDependencies(order,accepted,ref decision);
                 if(accepted) CommitKnowledge();
                 recording?.Order(Tick, seat, order, origin, accepted);
+                EnterPhase(RidgePhase.Idle,sameOrigins);
+                writingTurn=false;
                 return accepted;
             }
-            finally
+            catch
             {
-                EnterPhase(RidgePhase.Idle,sameOrigins);
+                InterruptAuthority();
+                throw;
             }
         }
 
@@ -772,9 +775,21 @@ namespace Crossing
 
         public void Step()
         {
-            int before = Tick;
-            AdvanceClock();
-            recording?.AfterStep(before);
+            BeginTurn();
+            try
+            {
+                int before = Tick;
+                AdvanceClock();
+                // The periodic checkpoint writer reads settled state. No
+                // command or observation callback runs during this append.
+                writingTurn=false;
+                recording?.AfterStep(before);
+            }
+            catch
+            {
+                InterruptAuthority();
+                throw;
+            }
         }
 
         private void AdvanceClock()
@@ -782,8 +797,8 @@ namespace Crossing
             if (Winner >= 0) return;
             if (AllActiveSeatsReady && RidgeCanStep())
             {
-                try { RidgeStep(); }
-                finally { EnterPhase(RidgePhase.Idle); }
+                RidgeStep();
+                EnterPhase(RidgePhase.Idle);
                 CommitKnowledge();
 #if CROSSING_DIAGNOSTICS || CROSSING_CHECKS
                 watchActivity?.FinishStep();
@@ -792,6 +807,12 @@ namespace Crossing
         }
 
         private DuelView PublishedRidgeView(int seat,bool all=false,bool watch=false)
+        {
+            RequireAuthority();
+            return BuildRidgeView(seat,all,watch);
+        }
+
+        private DuelView BuildRidgeView(int seat,bool all=false,bool watch=false)
         {
             if(!all) PrepareKnowledge();
             var report=RidgeView(seat,all,watch);
@@ -808,6 +829,7 @@ namespace Crossing
         // Only public geography and the same snapshot the human client can obtain.
         public void Think(int seat)
         {
+            RequireAuthority();
             if (!InPlay(seat) || Winner >= 0 || (Paused && !RidgeWillStep)) return;
             if (Tick == 0)
             {

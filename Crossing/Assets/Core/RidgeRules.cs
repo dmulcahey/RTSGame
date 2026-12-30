@@ -2583,6 +2583,7 @@ namespace Crossing
             internal WorldGeneration(Duel game,WorldGeneration? previous,bool? parallel,
                 int? requested=null,bool full=true,bool transport=false,int? primary=null)
             {
+                game.RequireAuthority();
                 if(!primary.HasValue && !requested.HasValue && full) primary=RidgeWatch.All;
                 if(primary.HasValue)
                 {

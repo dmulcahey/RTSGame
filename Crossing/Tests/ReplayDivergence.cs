@@ -115,7 +115,7 @@ namespace Crossing
             Replay(source, trial, configure, tick, applied);
             var phases = new Queue<(RidgePhase Next, byte[] Hash)>();
             reference.Game.PhaseChanged += next =>
-                phases.Enqueue((next, MatchRecording.Fingerprint(reference.Game.SaveState())));
+                phases.Enqueue((next, MatchRecording.Fingerprint(reference.Game.PhaseBytes())));
             reference.Advance(end, count);
             RidgePhase phase = RidgePhase.Idle;
             Field? field = null;
@@ -127,7 +127,7 @@ namespace Crossing
                     field = new Field(null, "Phase", point.Next, next);
                     return;
                 }
-                if (point.Hash.AsSpan().SequenceEqual(MatchRecording.Fingerprint(trial.Game.SaveState())))
+                if (point.Hash.AsSpan().SequenceEqual(MatchRecording.Fingerprint(trial.Game.PhaseBytes())))
                 { phase = next; return; }
                 var prior = source.Open(tick, applied);
                 prior.Game.PhaseChanged += boundary =>
@@ -144,6 +144,16 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        // Inspect an exact diagnostic boundary. These are deliberately not
+        // restorable checkpoints or recording marks.
+        internal byte[] PhaseBytes()
+        {
+            if (Phase==RidgePhase.Interrupted) throw new InvalidOperationException("Interrupted diagnostic phase.");
+            using var rows=new RecordedMatch.ArchiveBuffer(checkpoint:true);
+            WriteStateRows(rows);
+            return rows.Own();
+        }
+
         // Compare roster membership by stable ID, then scalar actor fields. For
         // other state report the actual checkpoint offset, never guess a name.
         internal ReplayDivergence.Field FirstDifference(Duel other)
@@ -172,7 +182,7 @@ namespace Crossing
             }
             foreach (var actor in other.units)
                 if (Find(actor.Id) == null) return new(actor.Id, "Present", false, true);
-            byte[] left = SaveState(), right = other.SaveState();
+            byte[] left = PhaseBytes(), right = other.PhaseBytes();
             for (int i = 0; i < Math.Min(left.Length, right.Length); i++)
                 if (left[i] != right[i]) return new(null, $"Checkpoint[{i}]", left[i], right[i]);
             if (left.Length != right.Length) return new(null, "Length", left.Length, right.Length);

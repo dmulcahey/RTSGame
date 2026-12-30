@@ -45,9 +45,9 @@ namespace Crossing
             }
             catch (ArgumentException) { throw new ArgumentException("Invalid query cursor."); }
             var cursor = ReplayWindow.Open(source, seat, from, start, tick, stop, out _);
-            Contact? Visible(Duel game)
+            Contact? Visible(Duel game, bool inspectPhase=false)
             {
-                var view = game.View(seat);
+                var view = inspectPhase ? game.InspectPhaseView(seat) : game.View(seat);
                 var contact = view.Units.Find(c => c.Id == actor);
                 if (contact == null || !view.Reports(contact) &&
                     field is not (nameof(Contact.X) or nameof(Contact.Y) or nameof(Contact.Health) or nameof(Contact.Heading)))
@@ -115,7 +115,7 @@ namespace Crossing
                 bool continuous = true;
                 step.Game.PhaseChanged += next =>
                 {
-                    var c = Visible(step.Game);
+                    var c = Visible(step.Game,inspectPhase:true);
                     if (c == null || !c.SameSighting(initial)) continuous = false;
                     else if (!value.Equals(read(c))) { ++transitions; changed = previous; value = read(c); }
                     previous = next;
@@ -147,7 +147,7 @@ namespace Crossing
                 Rally(0, at + 2) == Rally(0, at + 1) && Rally(1, at + 2) == null &&
                 Rally(0, at + 2, at + 1) == null, "Query crossed a cursor or observer cut");
 
-            var edge = Match(solo:true);
+            var edge = DeployedMatch(solo:true);
             edge.Step();
             var (target, emitter, eye, guard) = edge.WatchEdge(0);
             var scout = Actor(edge, 0, target);

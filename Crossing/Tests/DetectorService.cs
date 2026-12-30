@@ -208,7 +208,7 @@ namespace Crossing
             Scenario.Probe(ForestContact);
             foreach (int home in new[]{0,1})
             {
-                var d=Match();
+                var d=DeployedMatch();
                 int rival=1-home, dir=home==0?-1:1;
                 var (target,emitter,eye,guard)=d.WatchEdge(home);
                 var t=Actor(d,home,target);

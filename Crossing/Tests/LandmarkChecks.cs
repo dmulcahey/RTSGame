@@ -511,6 +511,7 @@ namespace Crossing
             // The roster retired the truck, but the active reverse lift
             // still owns its payload, pose and recovery countdown.
             var checkpoint=d.SaveState();
+            d.CheckRetiredLift(checkpoint,id);
             var fork=Duel.RestoreState(checkpoint,d.Scale);
             Require(checkpoint.SequenceEqual(fork.SaveState()),"Lost the removed mover during a reverse lift");
             d.Step();

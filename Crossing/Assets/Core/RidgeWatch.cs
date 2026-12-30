@@ -409,7 +409,7 @@ namespace Crossing
 
         // The desk owns the recorder only between batches. A diagnostic
         // failure retains the last completed batch, even if it has not been
-        // shown. If the worker failed, only sealed marks can be trusted.
+        // shown. A failed successor cannot publish its pending decisions.
         public RecordedMatch CaptureAfterBatch(MatchRecording owner, bool recover=false) =>
             FreezeAfterBatch(owner,recover).Export();
 

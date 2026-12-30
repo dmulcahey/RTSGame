@@ -138,8 +138,8 @@ namespace Crossing
                     return;
                 }
             }
-            // A step may have interrupted a mutation. Preserve the replayable
-            // prefix through the last complete mark, never an untrusted tail.
+            // Recover the completed prefix only. A writer failure can
+            // interrupt a later operation on the same simulation tick.
             if (game.Winner != -1) owner?.Warn(DuelSession.ReplayUnavailable);
             if (directory == null) return;
             var prefix=recording.LastValidPrefix();

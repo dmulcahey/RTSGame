@@ -231,6 +231,7 @@ namespace Crossing
         public MatchRecording Record(int snapshotEvery = MatchRecording.DefaultSnapshotEvery,
             int fingerprintEvery = MatchRecording.DefaultFingerprintEvery, bool watch = false, int? seed = null)
         {
+            RequireAuthority();
             if (recording != null) throw new InvalidOperationException("This match is already being recorded.");
             if (snapshotEvery < 1 || fingerprintEvery < 1) throw new ArgumentOutOfRangeException("Recording intervals must be positive.");
             _=StagedSource; // Reject an unbound restore before opening an audience.
@@ -767,6 +768,22 @@ namespace Crossing
             inputs.Amend(start,WithState(inputs[start],bytes));
         }
 
+        // One writer, one recoverable prefix. Keep indices only. A failure
+        // may follow a published command between periodic marks, or happen
+        // partway through a controller decision with several nested orders.
+        private (int Tick,int Inputs,int Marks,int Checkpoints) prior;
+        private bool interrupted;
+        internal void BeforeWrite() =>
+            prior=(game.Tick,inputs.Count,marks.Count,checkpoints.Count);
+
+        internal void Interrupt()
+        {
+            // A capacity or storage failure keeps its stricter sealed cutoff.
+            if (Error!=null || closed) return;
+            interrupted=prior.Marks!=0;
+            Error="Interrupted match. Only completed operations can be recovered.";
+        }
+
         private bool CannotRecord(Exception error)
         {
             if (!(error is IOException or InvalidDataException or InvalidOperationException or ArgumentException or OverflowException))
@@ -882,14 +899,29 @@ namespace Crossing
             if(mark.HasState) knowledge.Remember(marks.Count-1,game);
         }
 
-        // Recovery never certifies the half-applied step that raised an
-        // exception. Trim any operations after the last sealed fingerprint.
+        // The interrupted writer cannot supply a new fingerprint. Export
+        // replays the exact prior cursor, including unmarked completed work.
         internal MatchTimeline LastValidPrefix()
         {
+            if (interrupted)
+                return new MatchTimeline(identity,inputs.Prefix.Slice(0,prior.Inputs),
+                    marks.Prefix.Slice(0,prior.Marks),checkpoints.Prefix.Slice(0,prior.Checkpoints),
+                    prior.Tick,game.StagedSource,seed,game.Scale,knowledge,interval,frequency,
+                    packed:true,openingStaged:stagedAtStart);
             var last = marks[marks.Count - 1];
             return Prefix(last.Tick,last.Applied,last.Hash);
         }
         internal RecordedMatch LastValid() => LastValidPrefix().Export();
+
+        // A Watch batch may have journalled the next controller turn before
+        // its world report failed. Only a report from this recording commits
+        // that turn for this reader.
+        internal MatchTimeline RecoverPublication(MatchTimeline? history)
+        {
+            if (history == null) return LastValidPrefix();
+            if (history.End.Source != identity) throw new InvalidOperationException("Foreign Watch history.");
+            return history;
+        }
 
         private MatchTimeline Prefix(int tick,int count,byte[]? hash=null)
         {
@@ -903,7 +935,9 @@ namespace Crossing
         internal MatchTimeline? PublishTimeline()
         {
             CheckFixtureComplete();
-            return closed || Error!=null ? null : Prefix(game.Tick,inputs.Count);
+            if (closed || Error!=null) return null;
+            game.RequireAuthority();
+            return Prefix(game.Tick,inputs.Count);
         }
 
         // The producer alone can certify the current cut. Expansion of packed

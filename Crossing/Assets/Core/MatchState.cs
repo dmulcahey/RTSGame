@@ -237,6 +237,12 @@ namespace Crossing
         // The fingerprint covers the complete checkpoint, including Header.
         internal void WriteState(Stream destination)
         {
+            RequireAuthority();
+            WriteStateRows(destination);
+        }
+
+        private void WriteStateRows(Stream destination)
+        {
             var page=ArrayPool<byte>.Shared.Rent(RecordedMatch.ArchiveBuffer.PageSize);
             try
             {

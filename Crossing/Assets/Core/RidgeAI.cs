@@ -237,6 +237,7 @@ namespace Crossing
         // change the position. Settle commands in the chosen input order.
         private void ThinkControllers(bool watch, bool reversed, int[]? selected)
         {
+            RequireAuthority();
             if (Winner >= 0 || Paused && !StepPending || Tick != 0 && !Config.AIDue(Tick)) return;
             bool both = watch && Participants.Paired;
             int total=selected?.Length ?? SeatCount;
@@ -504,8 +505,24 @@ namespace Crossing
 
         private void RidgeThink(ControllerInput input,ControllerBatch.Work? prepared=null)
         {
+            if (!input.Rules.InPlay(input.Rules.Seat)) return;
+            // Preparation has joined. Plan memory and its nested commands
+            // form one decision until the controller row has been recorded.
+            RequireAuthority();
+            recording?.BeforeWrite();
+            settlingPlan=true;
+            try { SettlePlan(input,prepared); }
+            catch
+            {
+                InterruptAuthority();
+                throw;
+            }
+            finally { settlingPlan=false; }
+        }
+
+        private void SettlePlan(ControllerInput input,ControllerBatch.Work? prepared)
+        {
             var view=input.Rules;
-            if (!view.InPlay(view.Seat)) return;
             var opponent = opponents[view.Seat] ??= new RidgeOpponent();
 #if CROSSING_PROBE
             Probe.Audit?.Decision(view);

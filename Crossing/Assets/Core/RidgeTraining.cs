@@ -133,6 +133,10 @@ namespace Crossing
             return job.Snapshot();
         }
 
+        private static bool CanRefit(Unit donor,int seat,Hull product) =>
+            donor.Seat==seat && donor.Health>0 && donor.Health<=donor.Maximum &&
+            RidgeRecruitment.CanRefit(product,donor.Kind);
+
         private bool RidgeEnqueue(Unit producer, Hull kind, int donorId, ref OrderDecision decision)
         {
             var status = RidgeEnqueue(producer, kind, donorId, Recruitment(producer.Seat), out decision.Job);
@@ -166,8 +170,7 @@ namespace Crossing
             if (donorId > 0)
             {
                 donor = Find(donorId);
-                if (donor == null || donor.Seat != seat || donor.Health <= 0 ||
-                    (donor.Kind != Hull.Patrol && donor.Kind != Hull.Heavy && donor.Kind != Hull.Scout))
+                if (donor == null || !CanRefit(donor,seat,kind))
                     return Standby.NoWork;
                 // Move this crew into its ticket. Its one reserved place now
                 // belongs to the queue, even if a later exit is obstructed.

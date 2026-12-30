@@ -553,7 +553,9 @@ namespace Crossing
                     }
                     return true;
                 }
-                catch (Exception e) when (DuelWire.NetworkError(e)) { return Stop("input closed"); }
+                // A simulation failure during a decision must reach the host.
+                // Only a peer input failure can withdraw the issuing player.
+                catch (Exception e) when (!deciding && DuelWire.NetworkError(e)) { return Stop("input closed"); }
             }
 
             internal bool Request(out bool due)

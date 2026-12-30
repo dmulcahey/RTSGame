@@ -2409,7 +2409,7 @@ namespace Crossing
                 game.CheckKnowledgeRows();
                 for(int seat=0;seat<game.SeatCount;seat++)
                 {
-                    var row=game.View(seat);
+                    var row=game.InspectPhaseView(seat);
                     if(game==live) cuts.Enqueue((phase,row));
                     else
                     {

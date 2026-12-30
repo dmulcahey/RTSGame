@@ -133,6 +133,10 @@ namespace Crossing
             // Cold attack counts only select when to build the observer index.
             // Both searches validate current sight and a restore starts cold.
             if (owner == typeof(Duel) && field is "attackTick" or "coldAttacks") return true;
+            // A save or published view is only legal between completed writes.
+            // Interrupted instances are terminal. Neither fence can survive a restore.
+            if (owner == typeof(Duel) && field is "writingTurn" or "settlingPlan")
+                return owner.GetField(field, BindingFlags.NonPublic | BindingFlags.Instance)?.FieldType == typeof(bool);
             // The dirty bit exists only within a volley. Completed terrain,
             // visible wreck contacts and their remaining stock are persisted.
             if (owner == typeof(Duel) && field == "wreckChanged") return true;

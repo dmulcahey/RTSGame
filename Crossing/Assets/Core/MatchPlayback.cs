@@ -299,7 +299,10 @@ namespace Crossing
         {
             if(!owner.Records(live)) throw new InvalidOperationException("Foreign Watch history.");
             try { DrainLive(); }
-            catch(Exception) when(recover) { return owner.LastValidPrefix(); }
+            catch(Exception) when(recover)
+            {
+                return owner.RecoverPublication((offered ?? shown)?.History);
+            }
             return recover && owner.Error!=null ? owner.LastValidPrefix() : owner.Freeze();
         }
 
