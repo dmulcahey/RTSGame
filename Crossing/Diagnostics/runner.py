@@ -143,7 +143,7 @@ def observe(process, out, timeout, limit, report):
             last_beat = current
             report["phase"] = beat["phase"]
         # Core updates this counter each step. Its 250 ms heartbeat can lag
-        # behind it. Route and host workers report only via heartbeat.
+        # behind it. Routes seal their final tick before history verification.
         current = progress_tick(counter, initializing=last_counter < 0 and code is None)
         if current < last_counter:
             raise ValueError("Progress counter regression")
@@ -231,7 +231,49 @@ def command(argv, *, timeout, **options):
         return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
-def supervise(worker, out, manifest):
+def opening_key(folder, *, required=False):
+    """Only local pointers. The worker revalidates the production origin itself."""
+    path = folder / "opening.json"
+    if not path.exists() and not path.is_symlink():
+        if required or any((folder / name).exists() for name in ("route.json", "case.json")):
+            raise ValueError("Missing private opening identity")
+        return None
+    if path.is_symlink() or not path.is_file() or path.stat().st_size > 128:
+        raise ValueError("Invalid private opening reference")
+    data = read(path)
+    key = data.get("key")
+    if (set(data) != {"key"} or not isinstance(key, str) or len(key) != 64
+            or any(c not in "0123456789ABCDEF" for c in key)):
+        raise ValueError("Invalid private opening identity")
+    return key
+
+
+def repeat_origin(folder, manifest, worker_hashes, args, *, comparison=False):
+    if manifest["sha256"] != worker_hashes:
+        raise ValueError("Worker changed since recording")
+    if comparison:
+        # Keep all non-clock inputs fixed. Batch pairs also reverse west
+        # on the same survey with unchanged cadence and an explicit ordinal.
+        def fixed(values):
+            if len(values) % 2 or any(not arg.startswith("--") for arg in values[::2]):
+                raise ValueError("Invalid comparison arguments")
+            return [(k, v) for k, v in zip(values[::2], values[1::2]) if k not in ("--speed", "--pace")]
+        before, after = fixed(manifest["args"]), fixed(args)
+        if before != after:
+            target = list(manifest["args"])
+            if ("--ordinal" not in target or target.count("--west") != 1
+                    or target[target.index("--west")+1] != "1"):
+                raise ValueError("Different comparison inputs")
+            target[target.index("--west")+1] = "0"
+            if target != args:
+                raise ValueError("Different comparison inputs")
+    key = opening_key(folder, required=comparison or "opening" in manifest)
+    if key != manifest.get("opening"):
+        raise ValueError("Changed private opening identity")
+    return key
+
+
+def supervise(worker, out, manifest, origin=None):
     report = dict(status="invalid", kind="recorder-error", tick=None, phase="startup", exitCode=None)
     log = bytearray()
     try:
@@ -239,7 +281,11 @@ def supervise(worker, out, manifest):
         dotnet = shutil.which("dotnet")
         if dotnet and worker.with_suffix(".runtimeconfig.json").exists():
             launch = [dotnet, str(worker.with_suffix(".dll"))]
-        with owned([*launch, "--out", str(out), *manifest["args"]],
+        env = os.environ.copy()
+        env.pop("CROSSING_PROBE_ORIGIN", None)
+        if origin is not None:
+            env["CROSSING_PROBE_ORIGIN"] = origin
+        with owned([*launch, "--out", str(out), *manifest["args"]], env=env,
                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             reader = threading.Thread(target=log_tail, args=(proc.stdout, log), daemon=True)
             reader.start()
@@ -266,7 +312,9 @@ def main(argv=None, *, mode=None):
     parser.add_argument("--out", type=Path, required=True, help="New case directory")
     parser.add_argument("--timeout", type=float, help="Seconds without tick progress (default 10)")
     parser.add_argument("--limit", type=float, help="Total seconds (default 3600)")
-    parser.add_argument("--replay", type=Path, help="Use saved arguments and check incident signature")
+    reuse = parser.add_mutually_exclusive_group()
+    reuse.add_argument("--replay", type=Path, help="Use saved arguments and check incident signature")
+    reuse.add_argument("--same-opening", type=Path, help="Match a trusted local clock comparison or faction swap")
     parser.add_argument("args", nargs=argparse.REMAINDER)
     opts = parser.parse_args(argv)
     scenario.parse_purpose(opts)
@@ -288,17 +336,21 @@ def main(argv=None, *, mode=None):
     if len(windows) != args.count("--ticks") or len(windows) > 1:
         raise ValueError("Missing or duplicated diagnostic tick count")
     with admission(mode, opts.purpose, windows[0] if windows else 0) as source:
-        return run_case(opts, args, source, case if opts.replay else None)
+        return run_case(opts, args, source, case if opts.replay else None, opts.same_opening)
 
 
-def run_case(opts, args, source, original):
+def run_case(opts, args, source, original, compare_from=None):
     worker = opts.worker.resolve(strict=True)
     out = opts.out.resolve()
     hashes = identity(worker)
+    origin = None
     if opts.replay:
-        if original["sha256"] != hashes:
-            raise ValueError("Worker changed since recording")
+        if compare_from is not None:
+            raise ValueError("Cannot replace a replay opening")
+        origin = repeat_origin(opts.replay, original, hashes, args)
         expected = read(opts.replay / "report.json")
+    elif compare_from is not None:
+        origin = repeat_origin(compare_from, read(compare_from / "manifest.json"), hashes, args, comparison=True)
     timeout = 10 if opts.timeout is None else opts.timeout
     limit = 3600 if opts.limit is None else opts.limit
     if not all(math.isfinite(n) and n > 0 for n in (timeout, limit)):
@@ -308,7 +360,22 @@ def run_case(opts, args, source, original):
                     timeout=timeout, limit=limit)
     out.mkdir(parents=True, exist_ok=False)
     save(out / "manifest.json", manifest)
-    report = supervise(worker, out, manifest)
+    report = supervise(worker, out, manifest, origin)
+    try:
+        applied = opening_key(out, required=origin is not None)
+        if applied is not None:
+            if origin is not None and applied != origin:
+                raise ValueError("Worker did not restore the reference opening")
+            manifest["opening"] = applied
+            save(out / "manifest.json", manifest)
+    except (OSError, ValueError) as exc:
+        # A worker refusing an origin cannot publish a validated pointer.
+        # Preserve its primary failure and private log instead of reporting
+        # the absent pointer as the reason the worker failed.
+        if report["status"] == "invalid" and report["kind"] == "worker-error":
+            report["openingValidated"] = False
+        else:
+            report.update(status="invalid", kind="opening-error", error=str(exc))
     if opts.replay:
         fields = ("status", "kind", "tick", "phase", "exitCode")
         if "stateHash" in expected or "stateHash" in report:

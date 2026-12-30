@@ -26,8 +26,7 @@ class BatchTests(unittest.TestCase):
         self.interrupt = None
         self.status = "passed"
         self.tick = 90
-        for mock in (patch.object(batch, "starts_per_bank", return_value=3),
-                     patch.object(runner, "supervise", side_effect=self.simulate),
+        for mock in (patch.object(runner, "supervise", side_effect=self.simulate),
                      patch.object(batch.discovery, "finish", return_value=0)):
             mock.start()
             self.addCleanup(mock.stop)
@@ -35,28 +34,105 @@ class BatchTests(unittest.TestCase):
         self.analyze = analyze.start()
         self.addCleanup(analyze.stop)
 
-    def simulate(self, worker, out, manifest):
+    def simulate(self, worker, out, manifest, origin=None):
         self.runs.append(out)
         if len(self.runs) == self.interrupt:
             raise KeyboardInterrupt
+        args = manifest["args"]
+        case = {k[2:]: int(v) for k, v in zip(args[::2], args[1::2])}
+        runner.save(out / "opening.json", dict(key=origin or f"{len(self.runs):064X}"))
+        runner.save(out / "case.json", self.opening(case))
         (out / "checkpoints.jsonl").write_bytes(b"{}\n" * 1024)
         return dict(status=self.status, kind="sample", tick=self.tick, phase="done",
                     exitCode=0, leadCount=0)
 
+    @staticmethod
+    def opening(case):
+        # Two different fixture surveys, with asymmetric seat assignments.
+        draws = 6 if case["compact"] else 2
+        request = case["ordinal"] % draws
+        return dict(case, pairedDraws=draws, requested=request, starts=(request + 1) % draws,
+                    board="fixture,0123456789ABCDEF", code="88888888", compact=bool(case["compact"]),
+                    lobby=False, west="FarShore" if case["west"] else "Custodians")
+
+    def test_paired_openings_use_the_same_private_rows_and_bind_seal(self):
+        batch.main(self.args + ["--count", "4", "--ticks", "90"])
+        keys = [runner.opening_key(p, required=True) for p in self.runs]
+        self.assertEqual(keys[::2], keys[1::2])
+        self.assertNotEqual(keys[0], keys[2])
+        runner.save(self.runs[1] / "opening.json", dict(key=keys[2]))
+        with self.assertRaisesRegex(ValueError, "Changed opening"):
+            batch.main(self.args + ["--resume"])
+        self.assertEqual(len(self.runs), 4)
+
+    def test_survey_openings(self):
+        for case in batch.inputs(dict(batch.DEFAULTS, count=32)):
+            evidence = self.opening(case)
+            batch.check_opening(case, evidence)
+            last = evidence["pairedDraws"] - 1
+            batch.check_opening(case, dict(evidence, starts=last))
+            for bad in (dict(starts=-1), dict(starts=last+1), dict(starts=True),
+                        dict(pairedDraws=0), dict(requested=last+1),
+                        dict(requested=evidence["starts"]), dict(compact=not evidence["compact"]),
+                        dict(ordinal=-1), dict(seed=-1), dict(west="unknown"), dict(lobby=True)):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    batch.check_opening(case, dict(evidence, **bad))
+
+    def test_route_receipt(self):
+        import verify
+        for seat in (0, 1):
+            for blocked in (False, True):
+                row = dict(stock=100, delivered=0, rack=20, cargo=7)
+                def mark(stage, words, **changes):
+                    return dict(row, stage=stage, openMask=words, knownMask=words.copy(), **changes)
+                high = [0, 0, 0, 1 << 62]
+                cut = [0] * len(high) if blocked else high
+                trace = [mark("ready", [1, 0, 0, 0]), mark("cut", cut)]
+                if blocked:
+                    trace += [mark("safe-hold", cut), mark("manual-recovery", high)]
+                paid = 7 + 2 * seat
+                trace += [mark("crossed", high), dict(mark("end", high), stock=100+paid,
+                                                     delivered=paid, rack=20-2*seat, cargo=0)]
+                receipt = dict(seat=seat, faction=("FarShore", "Custodians")[seat], worksRelease=2,
+                               spanCount=255, span=254, blocked=blocked, trace=trace)
+                verify.route_receipt(receipt, seat, blocked)
+                for index, change in ((-1, dict(rack=10)), (-1, dict(stock=106)),
+                                      (-1, dict(delivered=6)), (1, dict(cargo=0)),
+                                      (1, dict(knownMask=cut[:-1])), (-1, dict(openMask=[0]*4)),
+                                      (0, dict(knownMask=[1, 0, 0, 1 << 63]))):
+                    bad = trace.copy()
+                    bad[index] = dict(trace[index], **change)
+                    with self.subTest(change=change), self.assertRaises(ValueError):
+                        verify.route_receipt(dict(receipt, trace=bad), seat, blocked)
+
     def test_plan(self):
         options = dict(batch.DEFAULTS, count=9999, seed=2**31-1)
-        cases = batch.inputs(options, 3)
-        self.assertEqual(cases, batch.inputs(options, 3))
+        cases = batch.inputs(options)
+        self.assertEqual(cases, batch.inputs(options))
         self.assertEqual(len(cases), 9999)
         self.assertEqual(len({case["seed"] for case in cases}), 5000)
-        self.assertEqual({(c["compact"], c["starts"]) for c in cases},
-                         {(m, s) for m in range(2) for s in range(9)})
+        for width in (0, 1):
+            self.assertEqual([c["ordinal"] for c in cases[::2] if c["compact"] == width],
+                             list(range(2500)))
         for first, second in zip(cases[::2], cases[1::2]):
             self.assertEqual(first["west"], 1)
             self.assertEqual(second, dict(first, west=0))
         for option in (dict(count=0), dict(limit=float("nan")), dict(interval=0)):
             with self.assertRaises(ValueError):
-                batch.inputs(dict(options, **option), 3)
+                batch.inputs(dict(options, **option))
+
+    def test_resume_rejects_replaced_opening_and_reordered_ordinal(self):
+        batch.main(self.args + ["--count", "2", "--ticks", "90"])
+        path = self.root / "plan.json"
+        for mutation in (dict(starts=0), dict(ordinal=1)):
+            plan = runner.read(path)
+            plan["cases"][0].pop("ordinal", None)
+            plan["cases"][0].pop("starts", None)
+            plan["cases"][0].update(mutation)
+            runner.save(path, plan)
+            with self.assertRaisesRegex(ValueError, "Invalid batch plan"):
+                batch.main(self.args + ["--resume"])
+        self.assertEqual(len(self.runs), 2)
 
     def test_long_requests_need_fresh_explicit_scope_before_admission(self):
         # No worker, scheduler, or source verification is permitted to run
@@ -69,7 +145,7 @@ class BatchTests(unittest.TestCase):
         with patch.dict(os.environ, CROSSING_PURPOSE="official", MERIDIAN_OWNER=""), \
                 patch.object(scenario, "PROJECT", self.root.parent / "Crossing"), \
                 patch.object(runner.isolation, "main", side_effect=AssertionError("queued")), \
-                patch.object(batch, "starts_per_bank", side_effect=AssertionError("started worker")):
+                patch.object(runner, "supervise", side_effect=AssertionError("started worker")):
             for command, flags in (
                 (batch.main, ["--count", "20", "--ticks", "126000"]),
                 (batch.main, ["--count", "1"]),

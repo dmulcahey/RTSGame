@@ -20,6 +20,15 @@ def send(name, record):
     temp.write_text(json.dumps(record))
     temp.replace(out / (name + '.json'))
 
+if mode == '--ticks':
+    # Second run requires an explicit inherited identity. A poisoned parent
+    # environment must never set it on the fresh control.
+    key = os.environ.get('CROSSING_PROBE_ORIGIN')
+    if '--speed' in sys.argv and sys.argv[sys.argv.index('--speed')+1] == "10":
+        assert key == 'A'*64
+    else:
+        assert key in (None, 'A'*64)
+    send('opening', dict(key=key or 'A'*64))
 if mode == 'startup':
     time.sleep(30)
 send('heartbeat', dict(tick=15, phase='attack'))
@@ -146,6 +155,24 @@ class WatchdogTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Worker changed"):
             self.run_case("fourth", "--replay", str(first))
 
+    def test_matched_and_changed_private_origin(self):
+        case = self.root / "fresh"
+        with patch.dict(runner.os.environ, CROSSING_PROBE_ORIGIN="B"*64):
+            self.run_case("fresh", "--", "--ticks", "30", "--speed", "1")
+        self.run_case("other-speed", "--same-opening", str(case), "--", "--ticks", "30", "--speed", "10")
+        self.assertTrue(self.run_case("exact", "--replay", str(case))["reproduced"])
+        with self.assertRaisesRegex(ValueError, "Different comparison"):
+            self.run_case("changed", "--same-opening", str(case), "--", "--ticks", "31", "--speed", "10")
+        self.assertFalse((self.root / "changed").exists())
+        for key in ("A"*63, "../linked", "B"*64):
+            runner.save(case / "opening.json", dict(key=key))
+            with self.assertRaisesRegex(ValueError, "private opening"):
+                self.run_case("forged", "--replay", str(case))
+        (case / "opening.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing private opening"):
+            self.run_case("missing", "--replay", str(case))
+        self.assertFalse((self.root / "forged").exists())
+
     def test_audit_replay(self):
         first = self.run_case("audited", "--", "audited")
         self.assertEqual(first["leadCount"], 3)
@@ -153,6 +180,15 @@ class WatchdogTests(unittest.TestCase):
         runner.save(original / "report.json", dict(first, auditHash="wrong"))
         self.assertFalse(self.run_case("retry", "--replay", str(original), code=1)["reproduced"])
         self.assertEqual(self.run_case("stale", "--", "stale", code=1)["status"], "invalid")
+
+    def test_refused_origin_preserves_the_primary_worker_failure(self):
+        self.run_case("source", "--", "--ticks", "30", "--speed", "1")
+        error = dict(status="invalid", kind="worker-error", exitCode=3)
+        with patch.object(runner, "supervise", return_value=error):
+            report = self.run_case("refused", "--replay", str(self.root / "source"), code=1)
+        self.assertEqual(report["kind"], "worker-error")
+        self.assertFalse(report["openingValidated"])
+        self.assertFalse(report["reproduced"])
 
     def test_corrupt_and_incomplete(self):
         for mode in ("missing", "regression", "bad-case"):

@@ -20,6 +20,46 @@ namespace Crossing
         private string Latest => Path.Combine(folder, "latest.rcm");
         internal static string Root => DirectoryFor(Path.Combine(Home, "probe"));
 
+        // A blueprint identifies public geography only. Keep the small origin
+        // section of the production recording in the private scenario store.
+        // A repeat recreates deployment and executes every decision afresh.
+        internal static RidgeMap Opening(RidgeMap survey, Side west)
+        {
+            var roster = RidgeRoster.Pair(west, RidgeSeats.OtherFaction(west), false);
+            var root = DirectoryFor(Path.Combine(Root, "openings"));
+            string? key = Environment.GetEnvironmentVariable("CROSSING_PROBE_ORIGIN");
+            RidgeMap map;
+            if (key == null)
+            {
+                map = survey.ForRoster(roster).WithPrivateDeposits();
+                using var buffer = new MemoryStream();
+                using var output = new BinaryWriter(buffer);
+                _ = new RidgeMap.Layers(new MatchStream(output), map, map.Scale, roster);
+                output.Flush();
+                byte[] bytes = buffer.ToArray();
+                key = Hash(bytes);
+                Save(Path.Combine(root, key), bytes);
+            }
+            else
+            {
+                if (key.Length != 64 || !key.All(c => c is >= '0' and <= '9' or >= 'A' and <= 'F'))
+                    throw new InvalidDataException("Invalid private opening identity.");
+                var path = Path.Combine(root, key);
+                if (new FileInfo(path).LinkTarget != null)
+                    throw new InvalidDataException("Linked private opening.");
+                // Survey fields, stamp, deposit version and count, four words per row.
+                byte[] bytes = Read(path, sizeof(int)*(RidgeMap.Fields+2+4*RidgeLayout.MaxSites)+sizeof(ulong));
+                if (Hash(bytes) != key) throw new InvalidDataException("Private opening changed.");
+                using var buffer = new MemoryStream(bytes, false);
+                using var input = new BinaryReader(buffer);
+                map = new RidgeMap.Layers(new MatchStream(input), null, survey.Scale, roster).Survey;
+                if (buffer.Position != buffer.Length || !map.SameSurvey(survey))
+                    throw new InvalidDataException("Private opening does not match the requested survey.");
+            }
+            Probe.Write("opening.json", new { key });
+            return map;
+        }
+
         internal static string Reproduce(string[] args, string output)
         {
             string worker = Path.ChangeExtension(typeof(Probe).Assembly.Location, OperatingSystem.IsWindows() ? ".exe" : null);
@@ -70,29 +110,22 @@ namespace Crossing
             checkpoint = history.EndTick;
         }
 
-        private int verified;
-
-        // MatchCursor.Advance checks every mark, including the opening and
-        // final position, exactly as RecordedMatch.Verify does. Never seek past
-        // a mark. Notify the watchdog only after actual replay progress.
-        private void Verify(RecordedMatch history)
+        internal static Action<int,int> Progress()
         {
-            var cursor = new MatchCursor(history);
+            int verified = 0;
             var clock = Stopwatch.StartNew();
-            int end = history.EndTick;
-            int through = history.StartTick;
-            do
+            return (tick,end) =>
             {
-                through += Math.Min(Duel.Rate, end - through);
-                cursor.Advance(through, through == end ? history.InputCount : history.Position(through));
-                if (end == Probe.Completed && through > verified && (through == end || clock.ElapsedMilliseconds >= 250))
-                {
-                    Probe.Write("verification.json", new { tick = cursor.Tick, end });
-                    verified = through;
-                    clock.Restart();
-                }
-            } while (through < end);
+                if (end != Probe.Completed || tick <= verified || (tick != end && clock.ElapsedMilliseconds < 250))
+                    return;
+                Probe.Write("verification.json", new { tick, end });
+                verified = tick;
+                clock.Restart();
+            };
         }
+
+        private readonly Action<int,int> progress = Progress();
+        private void Verify(RecordedMatch history) => Scenario.VerifyHistory(history, progress);
 
         internal void Complete()
         {

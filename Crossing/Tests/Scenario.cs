@@ -94,7 +94,8 @@ namespace Crossing
 
         internal static void Run(Action test) => Run(test.Method.Name, test, DefaultReproduction);
 
-        internal static void Run(string title, Action test, string replay, string? destination = null, bool silent = false)
+        internal static void Run(string title, Action test, string replay, string? destination = null, bool silent = false,
+            Action<int,int>? verification = null)
         {
             var outer = current.Value;
             // Only the actual registered delegate can establish a rerun target.
@@ -105,6 +106,7 @@ namespace Crossing
             {
                 // These probes take ownership of the recorder immediately
                 // after shared deployment. Observe the original streams.
+                reportVerification = verification,
                 manualSources = test == DuelChecks.ScenarioScriptChecks || test == DuelChecks.ReplayWatchChecks ||
                     test == DuelChecks.MatchLibraryChecks
             };
@@ -363,6 +365,29 @@ namespace Crossing
             return error;
         }
 
+        // A diagnostics observer may report a completed prefix. It cannot
+        // skip any check, choose the cursor or change the expected end.
+        internal static void VerifyHistory(RecordedMatch history, Action<int,int>? progress)
+        {
+            if (progress == null)
+            {
+                history.Verify();
+                return;
+            }
+            var cursor = new MatchCursor(history);
+            int end = history.EndTick;
+            int through = history.StartTick;
+            do
+            {
+                through += Math.Min(Duel.Rate, end - through);
+                cursor.Advance(through, through == end ? history.InputCount : history.Position(through));
+                progress(cursor.Tick, end);
+            } while (through < end);
+        }
+
+        private Action<int,int>? reportVerification;
+        private void VerifyTrace(RecordedMatch history) => VerifyHistory(history, reportVerification);
+
         private void Finish()
         {
             if (matches.Count == 0) return;
@@ -374,7 +399,7 @@ namespace Crossing
                 {
                     if (trace.Error != null) throw trace.Error;
                     var history = trace.Sealed ?? trace.Capture.Capture();
-                    history.Verify();
+                    VerifyTrace(history);
                     if (history.Staged) staged++;
                     if (native == null) HostRecordings.Store(directory, history, false);
                     else native.StoreManaged(directory, history);
@@ -426,7 +451,7 @@ namespace Crossing
                     string dir = At(focused == null ? hosts.Length + i : i);
                     var trace = ordered[i];
                     Preserve(dir, trace.Game, trace.Capture, name + " · " + trace.Origin,
-                        error, replay, suite == null && i == 0 && !quiet, trace.Sealed,
+                        error, replay, suite == null && i == 0 && !quiet, trace.Sealed, verify:VerifyTrace,
                         related:focused != null ? trace.Game != focused :
                             count != 1 || native != null || privateHosts.Count != 0);
                 }

@@ -5,7 +5,6 @@ import hashlib
 import math
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import tempfile
 
@@ -15,13 +14,6 @@ import runner
 
 DEFAULTS = dict(seed=68231, ticks=54000, speed=0, interval=900, timeout=10, limit=3600,
                 replay_top=3, keep="all")
-
-
-def starts_per_bank(worker):
-    dll = worker.with_suffix(".dll")
-    dotnet = shutil.which("dotnet")
-    launch = [dotnet, str(dll)] if dotnet and worker.with_suffix(".runtimeconfig.json").exists() else [str(worker)]
-    return int(subprocess.check_output([*launch, "--starts-per-bank"], text=True, timeout=15))
 
 
 def atomic(path, record):
@@ -41,17 +33,17 @@ def validate(options):
         raise ValueError("Invalid batch parameters")
 
 
-def inputs(options, starts_per_bank):
+def inputs(options):
     """Swap factions on each survey. An odd count ends with one unpaired survey."""
     validate(options)
-    if type(starts_per_bank) is not int or starts_per_bank < 1:
-        raise ValueError("Invalid starting districts")
     cases = []
     for index in range(options["count"]):
         pair, swap = divmod(index, 2)
         seed = (options["seed"] + pair * 104729) % (2**31)
-        cycle, starts = divmod(pair, starts_per_bank**2)
-        cases.append(dict(seed=seed, compact=(cycle + starts) % 2, starts=starts,
+        # Advance each width independently. Only the generated survey knows
+        # how many ordered pairs it can offer.
+        ordinal, compact = divmod(pair, 2)
+        cases.append(dict(seed=seed, compact=compact, ordinal=ordinal,
                           west=1-swap, speed=options["speed"], interval=options["interval"],
                           ticks=options["ticks"], pace=1, audit=1))
     return cases
@@ -65,7 +57,19 @@ def digest(path):
     return checksum.hexdigest()
 
 
-def attempt(worker, plan, slot, case, replay=None, *, purpose="local", reuse_only=False):
+def check_opening(case, actual):
+    """Verify the request separately from the solver's occupied assignment."""
+    draws, assigned, requested = (actual.get(k) for k in ("pairedDraws", "starts", "requested"))
+    if (any(type(v) is not int for v in (draws, assigned, requested)) or
+            not 0 <= assigned < draws or requested != case["ordinal"] % draws or
+            actual.get("ordinal") != case["ordinal"] or actual.get("seed") != case["seed"] or
+            actual.get("compact") is not bool(case["compact"]) or actual.get("lobby") is not False or
+            actual.get("west") != ("FarShore" if case["west"] else "Custodians")):
+        raise ValueError("Invalid paired opening evidence")
+    runner.survey_stamp(actual)
+
+
+def attempt(worker, plan, slot, case, replay=None, *, purpose="local", reuse_only=False, paired=None):
     """Only an atomically sealed run is reusable. Never overwrite an interrupted attempt."""
     if runner.identity(worker) != plan["sha256"]:
         raise ValueError("Worker changed since planning")
@@ -74,7 +78,7 @@ def attempt(worker, plan, slot, case, replay=None, *, purpose="local", reuse_onl
     if marker.exists():
         receipt = runner.read(marker)
         path = slot / f"{receipt['attempt']:03d}"
-        for key in ("case", "result"):
+        for key in ("case", "result", "opening", "manifest"):
             if key in receipt and receipt[key] != digest(path / (key + ".json")):
                 raise ValueError(f"Changed {key} in {path}")
         if receipt["report"] != digest(path / "report.json"):
@@ -89,19 +93,27 @@ def attempt(worker, plan, slot, case, replay=None, *, purpose="local", reuse_onl
         options = plan["options"]
         extra = (["--replay", str(replay)] if replay else
                  ["--timeout", str(options["timeout"]), "--limit", str(options["limit"]), "--", *args])
-        runner.main(["--purpose", purpose, "--worker", str(worker), "--out", str(path), *extra])
+        origin = ["--same-opening", str(paired)] if paired else []
+        runner.main(["--purpose", purpose, "--worker", str(worker), "--out", str(path), *origin, *extra])
     manifest = runner.read(path / "manifest.json")
     report = runner.read(path / "report.json")
     if (manifest["args"] != args or manifest["sha256"] != plan["sha256"] or
             manifest["timeout"] != plan["options"]["timeout"] or manifest["limit"] != plan["options"]["limit"] or
             (replay and report.get("replayedFrom") != str(replay))):
         raise ValueError(f"Case no longer matches the plan in {path}")
+    if "ordinal" in case and (report["status"] == "passed" or (path / "case.json").exists()):
+        opening = runner.opening_key(path, required=True)
+        if (opening != manifest.get("opening") or
+                marker.exists() and not {"opening", "manifest"} <= receipt.keys() or
+                (paired or replay) and opening != runner.opening_key(paired or replay, required=True)):
+            raise ValueError(f"Private opening changed in {path}")
+        check_opening(case, runner.read(path / "case.json"))
     for key, name in (("auditHash", "audit.json"), ("coverageHash", "coverage.json")):
         if key in report and digest(path / name) != report[key]:
             raise ValueError(f"Changed {name} in {path}")
     if not marker.exists():
         seal = dict(attempt=number, report=digest(path / "report.json"))
-        for name in ("case", "result"):
+        for name in ("case", "result", "opening", "manifest"):
             if (path / (name + ".json")).exists():
                 seal[name] = digest(path / (name + ".json"))
         if report["status"] == "passed" and (path / "checkpoints.jsonl").exists():
@@ -137,7 +149,8 @@ def execute(root, worker, plan, *, purpose="local", reuse_only=False):
     failures = 0
     for i, case in enumerate(plan["cases"], 1):
         path, report = attempt(worker, plan, root / "cases" / f"{i:06d}", case,
-                               purpose=purpose, reuse_only=reuse_only)
+                               purpose=purpose, reuse_only=reuse_only,
+                               paired=completed[-1] if i % 2 == 0 else None)
         completed.append(path)
         failures += report["status"] in ("invalid", "incomplete")
         if not reuse_only:
@@ -205,7 +218,7 @@ def main(argv=None, *, mode=None):
         if supplied or opts.baseline:
             parser.error("Resume uses the saved options")
         plan = runner.read(root / "plan.json")
-        if plan["version"] != 1 or plan["cases"] != inputs(plan["options"], plan["startsPerBank"]):
+        if plan["version"] != 1 or plan["cases"] != inputs(plan["options"]):
             raise ValueError("Invalid batch plan")
         options = plan["options"]
         if (root / "progress.json").exists():
@@ -222,9 +235,8 @@ def main(argv=None, *, mode=None):
         worker = opts.worker.resolve(strict=True)
         if opts.resume:
             return execute(root, worker, plan, purpose=opts.purpose)
-        starts = starts_per_bank(worker)
         plan = dict(version=1, sha256=runner.identity(worker), options=options,
-                    purpose=opts.purpose, releaseSource=source, startsPerBank=starts, cases=inputs(options, starts))
+                    purpose=opts.purpose, releaseSource=source, cases=inputs(options))
         if opts.baseline:
             if not opts.baseline.is_absolute():
                 parser.error("Use an absolute baseline path")

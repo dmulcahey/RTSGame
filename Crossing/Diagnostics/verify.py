@@ -14,6 +14,8 @@ import watch_stops as stops
 
 def compare(reference, candidate):
     """Check equal state, command/event history and every filtered report."""
+    if runner.opening_key(reference, required=True) != runner.opening_key(candidate, required=True):
+        raise ValueError("Different private opening")
     a, b = (runner.read(d / "case.json") for d in (reference, candidate))
     if runner.survey_stamp(a) != runner.survey_stamp(b):
         raise ValueError("Different survey geometry")
@@ -70,6 +72,39 @@ def compare(reference, candidate):
     return count
 
 
+def route_receipt(route, seat, blocked):
+    """No fog in this control. Check both reported cuts, including high words."""
+    span, slots = route["span"], route["spanCount"]
+    if (type(span) is not int or type(slots) is not int or not 0 <= span < slots or
+            route["seat"] != seat or route["blocked"] is not blocked or
+            route["faction"] != ("FarShore" if seat == 0 else "Custodians") or
+            type(route["worksRelease"]) is not int or route["worksRelease"] <= 0):
+        raise ValueError("Invalid carrier control")
+    trace = route["trace"]
+    first, last = trace[0], trace[-1]
+    for row in trace:
+        for key in ("openMask", "knownMask"):
+            words = row[key]
+            if (not isinstance(words, list) or len(words) != (slots+63)//64 or
+                    any(type(w) is not int or not 0 <= w < 1 << 64 for w in words)):
+                raise ValueError("Invalid passage words")
+            mask = sum(word << (64*i) for i, word in enumerate(words))
+            if row["stage"] == "ready":
+                if not mask or mask >> slots or mask & (1 << span):
+                    raise ValueError("Invalid starting passages")
+            elif mask != (0 if blocked and row["stage"] in ("cut", "safe-hold") else 1 << span):
+                raise ValueError("Wrong available crossing")
+        if row["openMask"] != row["knownMask"]:
+            raise ValueError("No-fog crossing disagreement")
+    if any(row["cargo"] != 7 or any(row[k] != first[k] for k in ("stock", "delivered", "rack"))
+           for row in trace[:-1]):
+        raise ValueError("Early depot credit or missing cargo")
+    civic = min(first["rack"], route["worksRelease"]) if seat == 1 else 0
+    if (last["cargo"] or first["rack"] - last["rack"] != civic or
+            any(last[k] - first[k] != 7 + civic for k in ("stock", "delivered"))):
+        raise ValueError("Incorrect delivered amount or civic rack debit")
+
+
 def route_controls(run):
     for seat in (0, 1):
         for mode, outcome in (("blocked", "blocked-return"), ("detour", "detour")):
@@ -86,9 +121,7 @@ def route_controls(run):
                      and lead["actor"] == route["worker"] and lead["reason"] == "route"]
             if len(holds) != int(mode == "blocked"):
                 raise ValueError(f"Carrier hold misclassified in {case}")
-            first, last = route["trace"][0], route["trace"][-1]
-            if last["cargo"] or last["stock"] - first["stock"] != 7:
-                raise ValueError(f"Incorrect delivered amount in {case}")
+            route_receipt(route, seat, mode == "blocked")
             run(name + "-repeat", "--replay", case)
 
 
@@ -117,9 +150,10 @@ def exception_batch(worker, root):
 def verify(worker, root, ticks, *, purpose):
     root.mkdir(parents=True, exist_ok=False)
 
-    def run(name, *args, expected=0):
+    def run(name, *args, expected=0, compare_from=None):
         folder = root / name
-        code = runner.main(["--purpose", purpose, "--worker", str(worker), "--out", str(folder), *map(str, args)])
+        origin = ["--same-opening", str(compare_from)] if compare_from else []
+        code = runner.main(["--purpose", purpose, "--worker", str(worker), "--out", str(folder), *origin, *map(str, args)])
         if code != expected:
             raise ValueError(f"Unexpected outcome for {name}. Inspect {folder}/worker.log")
         return folder
@@ -143,13 +177,16 @@ def verify(worker, root, ticks, *, purpose):
                                                 for row in report["denied"]):
         raise ValueError("Expected a legal powered project wait on the lobby opening")
     results = []
+    # Preserve the compact sampling position when available without
+    # requiring that every physical survey have the same set of openings.
     for name, scenario, west, compact, starts, winner in [
             ("wide", "live", 1, 0, 0, None), ("compact", "live", 0, 1, 8, None),
             ("strike", "strike", 0, 0, 0, 0), ("draw", "draw", 1, 0, 0, "draw")]:
         for speed in (1, 8, 10, 0):
             case = run(f"{name}-{speed}", "--", "--ticks", ticks, "--speed", speed,
                        "--pace", 0, "--observe", 1, "--scenario", scenario, "--west", west,
-                       "--compact", compact, "--starts", starts)
+                       "--compact", compact, "--ordinal" if compact else "--starts", starts,
+                       compare_from=root / f"{name}-1" if speed != 1 else None)
             result = runner.read(case / "result.json")
             seats, draw = stops.case_roster(runner.read(case / "case.json"))
             outcome = stops.outcome(result["winner"], seats, draw)
@@ -172,7 +209,7 @@ def verify(worker, root, ticks, *, purpose):
     # Separate real wall-clock pacing from the long virtual-clock comparisons.
     for speed in (1, 10):
         case = run(f"paced-{speed}", "--", "--speed", speed, "--ticks", 300, "--interval", 150, "--fields", 1,
-                   "--observe", 1)
+                   "--observe", 1, compare_from=root / "paced-1" if speed != 1 else None)
         count = compare(root / "paced-1", case)
         results.append(dict(case=case.name, checkpoints=count, **runner.read(case / "result.json")))
     runner.save(root / "verified.json", results)

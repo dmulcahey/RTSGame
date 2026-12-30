@@ -23,9 +23,12 @@ namespace Crossing
             {
                 Scenario.Run(name, () =>
                 {
-                    result = DuelChecks.HaulTrial().ObserveReturn(seat, blocked, beat);
+                    var (game,receiver,span,from,node)=DuelChecks.PaidReturnSetup(seat, ProbeHistory.Opening);
+                    beat(game.Tick);
+                    result=game.ObserveReturn(seat,blocked,beat,receiver,span,from,node);
+                    Probe.SealRoute(result.tick);
                     if (result.incident) throw new Incident(result.detail);
-                }, reproduce, silent:true);
+                }, reproduce, silent:true, verification:ProbeHistory.Progress());
             }
             catch (Incident incident)
             {
@@ -37,91 +40,86 @@ namespace Crossing
         }
     }
 
-    public static partial class DuelChecks
-    {
-        // The same fixed-pad, no-fog control as RidgePassageChecks.PassageChecks.
-        internal static Duel HaulTrial() =>
-            Match(Preset((GridField("fog"), 0), (GridField("alloyRecovery"), 100)));
-    }
-
     public sealed partial class Duel
     {
         internal (int tick, bool incident, string detail, object evidence)
-            ObserveReturn(int seat, bool blocked, Action<int> beat)
+            ObserveReturn(int seat, bool blocked, Action<int> beat, int receiver, int span, (int X,int Y) from, int node)
         {
-            // PassageHaul stages this load directly. Here we must also capture
-            // the transition and issue a public order after a deliberate cut.
-            int pad = seat * 3 + 1;
-            Recording?.BeforeFixture();
-            var depot = RidgeAdd(seat, Hull.Depot, layout.Pad(pad));
-            depot.Pad = pad;
-            var worker = units.First(u => u.Seat == seat && u.Kind == Hull.Worker);
-            int direction = seat == 0 ? -1 : 1;
-            int startX = OriginX - direction * 14000;
-            worker.X = startX;
-            worker.Y = layout.MainY;
-            RidgeStop(worker);
-            const int load = 7;
-            int node = HomeNode(homePads[seat]);
-            worker.Cargo = load;
-            worker.LoadNode = worker.NodeId = node;
-            worker.Slot = 2;
-            worker.Duty = Duty.Alloy;
-            int before = stock[seat];
-            RidgeReturn(worker);
-            Recording?.Staged();
-            if (worker.Receiver != depot.Id || !(worker.Path?.Count > 0) || worker.Speed <= 0)
+            var depot=SiteOf(Find(receiver)!);
+            const int load=7;
+            int before=stock[seat], delivered=study[seat].Delivered, rack=works[seat].Rack;
+            int civic=sides[seat]==Side.Custodians ? Math.Min(rack,Config.WorksRelease) : 0;
+            bool Unpaid()=>stock[seat]==before && study[seat].Delivered==delivered && works[seat].Rack==rack;
+            var source=layout.PickupAt(node,SlotCount/2);
+            Unit worker;
+            using (new Scenario.Edit(this))
+            {
+                if(!RidgeConvoy.Fits(CurrentPassages,Hull.Worker,from.X,from.Y))
+                    throw new InvalidOperationException("Missing dry loaded approach");
+                worker=RidgeAdd(seat,Hull.Worker,from);
+                worker.Cargo=load;
+                worker.LoadNode=worker.NodeId=node;
+                worker.Slot=SlotCount/2;
+                worker.Duty=Duty.Alloy;
+                RidgeReturn(worker);
+            }
+            if (worker.Receiver != receiver || !(worker.Path?.Count > 0) || worker.Speed <= 0)
                 throw new InvalidOperationException("Missing initial loaded depot route");
 
+            // System.Text.Json would otherwise emit only Count and IsEmpty.
+            // Use each report's own slots and do not merge seat and host knowledge.
+            static ulong[] Words(RidgeMap map) =>
+                Enumerable.Range(0,PassageSet.WordCount(map.SpanCount)).Select(map.OpenMask.Word).ToArray();
             var trace = new List<object>();
             var monitor = new MatchAudit();
             void Mark(string stage) => trace.Add(new {
                 stage, tick = Tick, x = worker.MapX, y = worker.MapY, cargo = worker.Cargo,
                 stock = stock[seat], held = worker.RouteHeld, standby = worker.Standby.ToString(),
-                openMask = CurrentPassages.OpenMask, knownMask = TravelFor(seat).OpenMask,
+                delivered=study[seat].Delivered, rack=works[seat].Rack,
+                openMask=Words(CurrentPassages), knownMask=Words(TravelFor(seat)),
                 receiver = worker.Receiver, path = OrderedNorth(worker.Id).Select(p => new { p.X, p.Y }).ToArray()
             });
             (int, bool, string, object) Finish(string outcome, bool incident, string detail)
             {
                 Mark(outcome);
                 return (Tick, incident, detail, new {
-                    outcome, seat, blocked, fixture = "PassageHaul", starts = 0, freePlacement = false,
+                    outcome, seat, blocked, fixture = "PassageHaul", starts=StartDraw, freePlacement=layout.FreePlacement,
+                    span, spanCount=layout.SpanCount, worksRelease=Config.WorksRelease, faction=sides[seat].ToString(),
                     west = Side.FarShore.ToString(), board = layout.Blueprint(), rules = Config.Encode(),
-                    stagedCargo = load, worker = worker.Id, depot = depot.Id, node, trace, leads = monitor.CarrierLeads
+                    stagedCargo = load, worker = worker.Id, depot = receiver, node, pickup=new {source.X,source.Y}, trace, leads = monitor.CarrierLeads
                 });
             }
 
             Mark("ready");
             using (new Scenario.Edit(this))
             {
-                if (!blocked) ChangeSpan(2, true);
-                ChangeSpan(0, false);
-                ChangeSpan(1, false);
+                if (!blocked) ChangeSpan(span,true);
+                for(int i=0;i<layout.PublicCount;i++) ChangeSpan(i,false);
                 ObservePassages();
             }
             Mark("cut");
             AuditCarriers(monitor);
-            if (worker.Cargo != load || stock[seat] != before)
+            if (worker.Cargo != load || !Unpaid())
                 return Finish("lost-load", true, "Span closure changed cargo or credited ore remotely");
             if (blocked)
             {
-                if (CurrentPassages.OpenMask != 0 || TravelFor(seat).OpenMask != 0)
+                if (!CurrentPassages.OpenMask.IsEmpty || !TravelFor(seat).OpenMask.IsEmpty)
                     throw new InvalidOperationException("The control did not close every ground link");
                 for (int i = 0; i < Rate; i++)
                 {
                     Step();
                     AuditCarriers(monitor);
-                    if (worker.Cargo != load || stock[seat] != before)
+                    if (worker.Cargo != load || !Unpaid())
                         return Finish("lost-load", true, "Cargo changed during the safety hold");
                     if (!worker.RouteHeld || worker.Standby != Standby.Unsafe || worker.Path?.Count > 0 ||
-                        worker.X != startX || worker.Y != layout.MainY)
+                        worker.X != from.X || worker.Y != from.Y)
                         return Finish("unsafe", true, "Carrier failed to hold at an impassable cut");
                 }
                 Mark("safe-hold");
                 beat(Tick);
                 using (new Scenario.Edit(this))
                 {
-                    ChangeSpan(2, true);
+                    ChangeSpan(span,true);
                     ObservePassages();
                 }
                 // A closure cancels the previous task. Do not infer AI recovery.
@@ -130,10 +128,14 @@ namespace Crossing
                 Mark("manual-recovery");
             }
 
-            if (worker.Receiver != depot.Id || !(worker.Path?.Count > 0))
-                return Finish("no-route", true, "Open middle crossing did not restore a depot route");
-            var drop = layout.DeliveryAt(pad, worker.Slot, false);
-            int budget = Rate * 85000 / worker.Speed + Rate; // Existing PassageHaul bound.
+            if (worker.Receiver != receiver || worker.Path==null ||
+                !CrossesDeck(CurrentPassages,span,worker.X,worker.Y,worker.Path))
+                return Finish("no-route", true, "Alternate crossing did not restore a depot route");
+            var drop=(X:worker.DeliveryX,Y:worker.DeliveryY);
+            if (drop!=depot.Delivery(worker.Slot,true) && drop!=depot.Delivery(worker.Slot,false))
+                return Finish("wrong-face",true,"Worker did not target a valid receiving face");
+            int budget=checked((int)Math.Ceiling(Rate*RidgeStanding.RouteLength(
+                worker.MapX,worker.MapY,new(worker.Path!.Reverse()))/worker.Speed)+Rate);
             bool crossed = false;
             while (worker.Cargo > 0 && budget-- > 0)
             {
@@ -142,23 +144,23 @@ namespace Crossing
                 if (Tick % (Rate * 5) == 0) beat(Tick);
                 if (worker.Health <= 0 || CurrentPassages.Blocked(worker.MapX, worker.MapY))
                     return Finish("invalid-crossing", true, "Carrier lost or entered a closed deck");
-                if (Math.Abs(worker.X - OriginX) < 1000)
+                if (CurrentPassages.OnFailedSection(span,worker.MapX,worker.MapY))
                 {
-                    var offset = worker.Y - layout.SpanY(2);
-                    if (Math.Sign(offset) != direction || Math.Abs(offset) > LaneHalfWidth)
-                        return Finish("wrong-lane", true, "Carrier crossed outside its alternate lane");
+                    if (!CurrentPassages.Open(span) || !RidgeConvoy.Fits(CurrentPassages,Hull.Worker,worker.MapX,worker.MapY))
+                        return Finish("wrong-lane",true,"Carrier entered an unusable alternate lane");
                     if (!crossed) Mark("crossed");
                     crossed = true;
                 }
-                if (worker.Cargo > 0 && (worker.Cargo != load || stock[seat] != before))
+                if (worker.Cargo > 0 && (worker.Cargo != load || !Unpaid()))
                     return Finish("in-transit-loss", true, "Cargo or stock changed before delivery");
             }
-            if (!crossed || worker.Cargo != 0 || stock[seat] != before + load ||
+            if (!crossed || worker.Cargo != 0 || stock[seat]!=before+load+civic ||
+                study[seat].Delivered!=delivered+load+civic || works[seat].Rack!=rack-civic ||
                 Distance2(worker, drop.X, drop.Y) > 1)
                 return Finish("delivery-failed", true, "Expected one physical seven-unit depot delivery");
             return blocked
                 ? Finish("blocked-return", true, "Staged loss of every crossing. Safe hold, explicit recovery and full delivery verified.")
-                : Finish("detour", false, "Automatic middle crossing and full depot delivery verified.");
+                : Finish("detour", false, "Automatic alternate crossing and full depot delivery verified.");
         }
     }
 }

@@ -2,12 +2,15 @@ import csv
 import hashlib
 import json
 import tempfile
+import sys
 import unittest
 from pathlib import Path
 
 import runner
 from verify import compare
-from compare import rendered
+# benchmark/compare.py can be earlier on the path after importing the runner.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from Diagnostics.compare import rendered
 import pairs
 import watch_stops as stops
 import watch_graphics
@@ -32,11 +35,22 @@ class ParityTests(unittest.TestCase):
             for row in self.rows:
                 row["fieldHashes"] = {"units[0].Health": "full"}
         for folder, speed in zip(self.paths, (1, 10)):
+            runner.save(folder / "opening.json", dict(key="A"*64))
             runner.save(folder / "case.json", dict(speed=speed, interval=30, ticks=budget, fields=fields,
                         board="fixture,0123456789ABCDEF", code="88888888", **roster))
             runner.save(folder / "result.json", dict(self.rows[-1], status="passed", stateHash="xyz",
                                                     kind="window" if winner == -1 else "terminal"))
             self.trace(folder)
+
+    def test_private_deposits_must_match_on_identical_public_boards(self):
+        self.write([30, 60, 85])
+        self.assertEqual(compare(*self.paths), 3)
+        runner.save(self.paths[1] / "opening.json", dict(key="B"*64))
+        with self.assertRaisesRegex(ValueError, "Different private opening"):
+            compare(*self.paths)
+        (self.paths[1] / "opening.json").unlink()
+        with self.assertRaisesRegex(ValueError, "Missing private opening"):
+            compare(*self.paths)
 
     def trace(self, folder):
         (folder / "checkpoints.jsonl").write_text("\n".join(map(json.dumps, self.rows)))

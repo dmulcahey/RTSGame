@@ -7,9 +7,32 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // Only reachable, known alloy can supply this load. The home seam
+        // may belong to a completely different catchment. A continuing
+        // gather duty must still have its ingress after the bridge loss.
+        internal int PassageSupply(int seat,RidgeMap cut,(int X,int Y) start)
+        {
+            long Distance((int X,int Y) p)
+            {
+                long dx=(long)p.X-start.X,dy=(long)p.Y-start.Y;
+                return dx*dx+dy*dy;
+            }
+            var sources=Enumerable.Range(0,cut.DrySites)
+                .Where(id=>SupplyKnown(seat,id) && !RidgeLayout.IsRare(cut.Site(id).Type))
+                .Select(id=>(id,stand:cut.PickupAt(id,SlotCount/2)))
+                .OrderBy(row=>Distance(row.stand));
+            foreach(var (id,p) in sources)
+            {
+                if(!OpenProjectStand(Hull.Worker,p.X,p.Y)) continue;
+                if(FieldRoute(p.X,p.Y,start.X,start.Y,cut)!=null &&
+                    FieldRoute(start.X,start.Y,p.X,p.Y,cut)!=null) return id;
+            }
+            return -1;
+        }
+
         // Deliberately stage one inbound load after both real deployments
         // and payment for the receiving depot. Preserve its slot and load.
-        internal void PassageHaul(int seat,bool bypass,int receiver,int slotId,(int X,int Y) start)
+        internal void PassageHaul(int seat,bool bypass,int receiver,int slotId,(int X,int Y) start,int node)
         {
             const int slot=SlotCount/2;
             var depot=SiteOf(Find(receiver)!);
@@ -24,7 +47,7 @@ namespace Crossing
                     throw new Exception($"No dry loaded approach on {layout.Code}");
                 w=RidgeAdd(seat,Hull.Worker,start);
                 w.Cargo=load;
-                w.LoadNode=w.NodeId=HomeNode(homePads[seat]);
+                w.LoadNode=w.NodeId=node;
                 w.Slot=slot;
                 w.Duty=Duty.Alloy;
                 RidgeReturn(w);
@@ -45,7 +68,9 @@ namespace Crossing
                 }
                 if (w.Receiver!=receiver || w.Path==null ||
                     !CrossesDeck(CurrentPassages,slotId,w.X,w.Y,w.Path))
-                    throw new Exception("Loaded worker did not take the only safe bridge");
+                    throw new Exception($"Unserved loaded trip on {layout.Code} deck={slotId} receiver={w.Receiver}/{receiver} " +
+                        $"start={start} drop=({w.DeliveryX},{w.DeliveryY}) slot={w.Slot} " +
+                        $"path={string.Join("/",w.Path?.ToArray()??Array.Empty<(int,int)>())}");
             }
             var drop=(X:w.DeliveryX,Y:w.DeliveryY);
             if((drop!=depot.Delivery(slot,true) && drop!=depot.Delivery(slot,false)) ||
@@ -163,52 +188,120 @@ namespace Crossing
     {
         private static void PaidReturn(int seat,bool bypass)
         {
+            var (game,receiver,span,from,node)=PaidReturnSetup(seat);
+            game.PassageHaul(seat,bypass,receiver,span,from,node);
+        }
+
+        // The diagnostic carrier trace shares the occupied, commissioned
+        // setup. The gameplay case keeps its own movement and stock assertions.
+        internal static (Duel Game,int Receiver,int Span,(int X,int Y) From,int Node) PaidReturnSetup(int seat,
+            Func<RidgeMap,Side,RidgeMap>? opening=null)
+        {
             var clear=Preset((GridField("fog"),0),(GridField("alloyRecovery"),100),(GridField("startAlloy"),500));
-            // The no-bypass control needs an isolated reach. Do not
-            // mistake a world with a dry alternate for a planner failure.
-            bool Island(RidgeMap m,int slot)
-            {
-                var a=m.Approach(slot,0);
-                var b=m.Approach(slot,1);
-                return RidgeConvoy.Plan(m,Hull.Worker,a.X,a.Y,b.X,b.Y)!=null &&
-                    RidgeConvoy.Plan(m.WithPassages(default),Hull.Worker,a.X,a.Y,b.X,b.Y)==null;
-            }
-            var survey=PassageBoard(m=>FieldSlot(m,i=>Island(m,i))>=0,"paid return",true,615);
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,clear,false,survey);
-            var m=d.View(seat).Layout;
-            int span=FieldSlot(m,i=>Island(m,i));
-            Require(span>=0,"The paid-return control was lost after occupation");
+            var survey=PassageBoard(map=>map.PublicCount>0 && FieldSlot(map)>=0,"paid return",true,615);
+            if(opening!=null) survey=opening(survey,Side.FarShore);
+            var d=CrossingMatch(survey,clear);
+            if(opening!=null) Require(d.CheckpointTerrain.SameDeposits(survey),"Paid return changed private deposits");
+            Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
+            Until(d,clear.WorksSeat+Rate,()=>d.View(seat).HomeWorks.Online,"Home works never commissioned");
+
+            // The ready seat now sees both settlements, every active seam and
+            // the commissioned works. Select a complete physical arrangement
+            // before moving a worker or spending anything on the depot.
+            var view=d.View(seat);
+            var m=view.Layout;
             int builder=Own(d,seat,Hull.Worker).Id;
-            var from=m.Approach(span,1-seat);
-            var landing=m.Approach(span,seat);
-            RidgeSite Yard()
+            string reason=RidgeSiting.Ready(view,builder,Hull.Depot);
+            Require(reason.Length==0,$"Cannot fund a receiving depot on {m.Code}: {reason}");
+            var cut=m.WithPassages(default);
+            int gap=m.Scale.Gap(Hull.Worker,Hull.Worker);
+            int landings=0,isolated=0,lots=0,faces=0,crews=0;
+            (int Span,(int X,int Y) Start,RidgeSite Yard,(int X,int Y) Stand,int Node) FindReturn()
             {
-                int step=RidgeMap.ReliefPitch,dir=seat==0 ? -1 : 1;
-                for(int depth=1;depth<=16;depth++)
-                for(int side=-depth;side<=depth;side++)
+                // Try both directions on this one occupied survey. Neither
+                // end belongs to a faction. Never infer isolation from X.
+                for(int span=m.PublicCount;span<m.SpanCount;span++)
                 {
-                    int x=landing.X+dir*depth*step,y=landing.Y+side*step;
-                    var site=RidgeSiting.Site(m,0,seat,Hull.Depot,x,y);
-                    if(!m.Fits(site) || site.Blocks(landing.X,landing.Y,m.Scale.Wall(Hull.Worker))) continue;
-                    var face=site.Delivery(SlotCount/2,true);
-                    if(!RidgeConvoy.Clear(m,Hull.Worker,face.X,face.Y,landing.X,landing.Y)) continue;
-                    foreach(var stand in site.WorkFrontage(m))
+                    if(!m.CanBridge(span,m.SpanNearY(span),m.SpanFarY(span))) continue;
+                    var alternate=SeatedSpan(cut,span);
+                    for(int side=0;side<2;side++)
                     {
-                        if(!d.OpenForStage(builder,stand.X,stand.Y)) continue;
-                        d.StageReach(builder,stand);
-                        if(RidgeSiting.Probe(d.View(seat),builder,Hull.Depot,x,y)=="") return site;
+                        var start=m.Approach(span,side);
+                        var landing=m.Approach(span,1-side);
+                        if(!d.OpenProjectStand(Hull.Worker,start.X,start.Y) ||
+                            !d.OpenProjectStand(Hull.Worker,landing.X,landing.Y) ||
+                            alternate.CheckLandPassage(Hull.Worker,start.X,start.Y,landing.X,landing.Y)
+                                !=RidgeMap.LandPassage.Clear) continue;
+                        landings++;
+                        if(Duel.FieldRoute(start.X,start.Y,landing.X,landing.Y,m)==null ||
+                            Duel.FieldRoute(start.X,start.Y,landing.X,landing.Y,cut)!=null) continue;
+                        isolated++;
+                        int node=d.PassageSupply(seat,cut,start);
+                        if(node<0) continue;
+                        var pickup=m.PickupAt(node,SlotCount/2);
+                        // Existing local placement rings. Check the future
+                        // footprint as well as the approach to each face.
+                        foreach(var p in SurveyStands(m,landing))
+                        {
+                            if(Math.Max(Math.Abs(p.X-landing.X),Math.Abs(p.Y-landing.Y))>RidgeHomestead.Radius) break;
+                            var site=RidgeSiting.Site(m,0,seat,Hull.Depot,p.X,p.Y);
+                            if(RidgeConvoy.Blocks(site,Hull.Worker,landing.X,landing.Y) ||
+                                !m.Fits(site) || RidgeSiting.InUse(view,site,builder) ||
+                                RidgeSiting.Probe(view,builder,Hull.Depot,p.X,p.Y)!="") continue;
+                            lots++;
+                            bool north=site.ToLocal(pickup.X,pickup.Y).Y<0;
+                            // A loaded order may reserve a different slot after a cut.
+                            // Place the receiving frontage inland beyond the far end
+                            // plate. A legal early exit onto dry ground cannot witness
+                            // a full traverse, even if its opposite stand could.
+                            var far=m.BridgeAnchor(span,1-side);
+                            long dx=landing.X-start.X,dy=landing.Y-start.Y;
+                            bool Inland((int X,int Y) point) =>
+                                (point.X-far.X)*dx+(point.Y-far.Y)*dy>=0;
+                            if(!Inland(site.Delivery(0,north)) ||
+                                !Inland(site.Delivery(SlotCount-1,north))) continue;
+                            int lane=Duel.ReceivingLane(site,pickup,north,SlotCount/2);
+                            var face=site.Delivery(lane,north);
+                            if(!d.OpenProjectStand(Hull.Worker,face.X,face.Y) ||
+                                !m.Visible(face.X,face.Y,p.X,p.Y)) continue;
+                            faces++;
+                            var occupied=m.WithSites(m.Structures.Append(site).ToArray(),m.Supports);
+                            if(!occupied.CanBridge(span,m.SpanNearY(span),m.SpanFarY(span)) ||
+                                !RidgeConvoy.Fits(occupied,Hull.Worker,face.X,face.Y)) continue;
+                            var lost=occupied.WithPassages(default);
+                            if(Duel.FieldRoute(landing.X,landing.Y,face.X,face.Y,lost)==null ||
+                                Duel.FieldRoute(pickup.X,pickup.Y,start.X,start.Y,lost)==null) continue;
+                            // The initial load, denial, and replacement
+                            // must concern the same accessible receiver.
+                            var detour=SeatedSpan(lost,span);
+                            var route=Duel.FieldRoute(start.X,start.Y,face.X,face.Y,detour);
+                            if(route==null || !Duel.CrossesDeck(detour,span,start.X,start.Y,route) ||
+                                Duel.FieldRoute(start.X,start.Y,face.X,face.Y,occupied)==null ||
+                                Duel.FieldRoute(start.X,start.Y,face.X,face.Y,lost)!=null) continue;
+                            foreach(var stand in RidgeSiting.WorkFaces(m,site))
+                            {
+                                crews++;
+                                if(!d.OpenForStage(builder,stand.X,stand.Y) ||
+                                    !RidgeConvoy.Fits(occupied,Hull.Worker,stand.X,stand.Y) ||
+                                    Math.Max(Math.Abs(stand.X-face.X),Math.Abs(stand.Y-face.Y))<gap ||
+                                    Math.Max(Math.Abs(stand.X-landing.X),Math.Abs(stand.Y-landing.Y))<gap) continue;
+                                return (span,start,site,stand,node);
+                            }
+                        }
                     }
                 }
-                throw new InvalidOperationException($"No supported receiving yard at {landing} on {m.Code}");
+                throw new InvalidOperationException($"No paid return on {m.Code} for seat {seat}: " +
+                    $"{m.FieldCount} sites, {landings} landings, {isolated} isolated, {lots} lots, {faces} faces, {crews} stands");
             }
-            var yard=Yard();
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Return readiness");
-            Order(d,seat,Maneuver.Found,0,(int)WorksAction.Commission);
-            Order(d,seat,Maneuver.PlaceDepot,builder,yard.X,yard.Y);
-            Until(d,clear.Duration(Hull.Depot)+clear.WorksSeat+Rate,()=>d.View(seat).HomeWorks.Online &&
-                d.View(seat).Units.Any(u=>u.Kind==Hull.Depot && u.Seat==seat && u.BuildTicks==0),
-                "Receiving depot or kiln never commissioned");
-            d.PassageHaul(seat,bypass,Own(d,seat,Hull.Depot).Id,span,from);
+            var choice=FindReturn();
+            d.StageReach(builder,choice.Stand);
+            int before=d.View(seat).Stock;
+            Order(d,seat,Maneuver.PlaceDepot,builder,choice.Yard.X,choice.Yard.Y);
+            Require(d.View(seat).Stock==before-clear.Price(Hull.Depot),"Depot payment changed");
+            Until(d,clear.Duration(Hull.Depot)+Rate,()=>d.View(seat).Units.Any(u=>
+                u.Kind==Hull.Depot && u.Seat==seat && u.BuildTicks==0 && u.X==choice.Yard.X && u.Y==choice.Yard.Y),
+                "Receiving depot never commissioned");
+            return (d,Own(d,seat,Hull.Depot).Id,choice.Span,choice.Start,choice.Node);
         }
 
         private static void PassageChecks()

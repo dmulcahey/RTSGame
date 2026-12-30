@@ -56,6 +56,15 @@ namespace Crossing
             File.WriteAllText(PathOf(name+".tmp"),JsonSerializer.Serialize(data));
             File.Move(PathOf(name+".tmp"),PathOf(name),true);
         }
+        // Route trials have no mapped frame counter. Publish the actual
+        // terminal tick atomically before the recorder traverses its history.
+        internal static void SealRoute(int tick)
+        {
+            Completed = tick;
+            File.WriteAllBytes(PathOf("progress.tmp"), BitConverter.GetBytes(tick));
+            File.Move(PathOf("progress.tmp"), PathOf("progress.bin"));
+            Beat(tick, "route-verification");
+        }
         internal static void Beat(int tick,string phase)
         {
             Write("heartbeat.json",new {tick,phase});
@@ -274,7 +283,6 @@ namespace Crossing
 
         public static int Main(string[] args)
         {
-            if(args.Length==1 && args[0]=="--starts-per-bank") { Console.WriteLine(RidgeMap.StartsPerBank); return 0; }
             try { return Run(args); }
             catch(Exception e) { Console.Error.WriteLine(e); return 3; }
         }
@@ -326,7 +334,12 @@ namespace Crossing
             }
             int speed=Number("speed",10,0,10), ticks=Number("ticks",300,1,216000);
             int seed=Number("seed",68231,0,int.MaxValue);
-            int starts=Number("starts",0,0,RidgeMap.PairedDrawCount-1);
+            // A batch ordinal is a sampling sequence, never a user-specified draw.
+            // Keep explicit requests strict. Capacity exists only after surveying.
+            int? ordinal=flags.ContainsKey("--ordinal") ? Number("ordinal",0,0,int.MaxValue) : null;
+            if(ordinal.HasValue && flags.ContainsKey("--starts"))
+                throw new ArgumentException("Choose a batch ordinal or an explicit opening.");
+            int requested=Number("starts",0,0,int.MaxValue);
             var west=Number("west",1,0,1)==1?Side.FarShore:Side.Custodians;
             bool compact=Number("compact",0,0,1)==1, pace=Number("pace",1,0,1)==1;
             bool lobby=Number("lobby",0,0,1)==1;
@@ -356,12 +369,23 @@ namespace Crossing
                 throw new ArgumentException("Unknown option or fixture");
             Beat(0,"setup");
             var map=RidgeWatch.LiveBoard(seed,compact,lobby);
-            var watch = scenario == "live" ? RidgeWatch.LiveControl(west, map, starts) :
-                new RidgeWatch(west, DuelChecks.StrikeRules(), map, starts);
+            int pairedDraws=map.PairedDrawCount;
+            if(pairedDraws<=0) throw new InvalidDataException("Survey has no paired openings.");
+            if(ordinal.HasValue) requested=ordinal.Value%pairedDraws;
+            if(requested>=pairedDraws)
+                throw new ArgumentException($"Opening {requested} is outside this survey's {pairedDraws} paired choices.");
+            map = ProbeHistory.Opening(map, west);
+            var watch = scenario == "live" ? RidgeWatch.LiveControl(west, map, requested) :
+                new RidgeWatch(west, DuelChecks.StrikeRules(), map, requested);
+            int starts=watch.AssignedOpening;
+            if((uint)starts>=pairedDraws || !watch.AppliedOpening(requested))
+                throw new InvalidDataException("The occupied opening disagrees with the requested draw.");
             var game=watch.Match;
+            if (!game.CheckpointTerrain.SameDeposits(map))
+                throw new InvalidDataException("Deployment replaced the requested private opening.");
             serials=new int[game.SeatCount+1];
             recording = new ProbeHistory(game, scenario + "/" + fault, args, folder);
-            Write("case.json",new {seed,compact,lobby,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
+            Write("case.json",new {seed,compact,lobby,ordinal,requested,pairedDraws,starts,west=west.ToString(),board=map.Blueprint(),code=map.Code,
                 seats=game.SeatCount, paired=game.Participants.Paired, draw=RidgeOutcome.Draw,
                 rules=game.Config.Encode(),rulesDigest=game.Config.Digest,scenario,fault,trigger,ticks,speed,pace,interval,fields,lite,audit,observe,rate=Duel.Rate,thinkTicks=game.Config.ThinkTicks,
                 runtime=Environment.Version.ToString(),freePlacement=true,measurementVersion=1});

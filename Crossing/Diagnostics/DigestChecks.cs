@@ -37,9 +37,20 @@ namespace Crossing
             var before=EncodeDigestValue(map);
             Require(map.PickupRows==null,"Diagnostic read populated survey pickups");
             _=map.PickupAt(0,0);
-            Require(map.PickupRows!=null && before.SequenceEqual(EncodeDigestValue(map)) &&
-                !before.SequenceEqual(EncodeDigestValue(map.WithPassages(0))),
-                "Pickup warmth changed the digest or a real closure disappeared");
+            Require(map.PickupRows!=null && before.SequenceEqual(EncodeDigestValue(map)),
+                "Pickup warmth changed the digest");
+            var linked=map.OpenMask.IsEmpty ? PassageBoard(m=>!m.OpenMask.IsEmpty,"closure digest") : map;
+            Require(!EncodeDigestValue(linked).SequenceEqual(EncodeDigestValue(linked.WithPassages(default))),
+                "A real closure disappeared from the digest");
+            var empty=EncodeDigestValue(default(PassageSet));
+            for(int i=0;i<PassageSet.WordCount(RidgeMap.MaxPassages);i++)
+            {
+                int id=Math.Min((i+1)*64,RidgeMap.MaxPassages)-1;
+                var high=PassageSet.Only(id);
+                Require(!high.IsEmpty && !empty.SequenceEqual(EncodeDigestValue(high)) &&
+                    empty.SequenceEqual(EncodeDigestValue(high.Without(id))),
+                    $"Passage digest lost slot {id}");
+            }
             ProjectionChecks();
             SealedCheckpoint();
             OrderedSites();
