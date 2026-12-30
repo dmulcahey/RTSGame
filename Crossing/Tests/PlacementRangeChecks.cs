@@ -73,9 +73,6 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
-        // Completed work is staged here to isolate the wall, route and sight
-        // consumers. Choose the first pair of free approaches on each diagonal
-        // before applying any cuts. Revisit when hulls or stand forms change.
         private static bool OverlapsSteel(RidgeSite site,RidgeMap.TidalSpan span,int width)
         {
             // Independently project the four actual corners onto both
@@ -95,12 +92,16 @@ namespace Crossing
             return !Separate(1,0) && !Separate(0,1) && !Separate(tx,ty) && !Separate(-ty,tx);
         }
 
+        // Completed work isolates the wall, route and sight consumers. Free
+        // endpoints can straddle a cliff. Choose each positive by immutable
+        // ground support before cutting and retain the unsupported detour.
         private static void WoodlandLanes(RidgeMap field)
         {
             const Hull small=Hull.Worker,large=Hull.Eccentric;
             const int step=RidgeMap.CutLayer.Pitch;
             int narrow=RidgeFelling.GroupWidth(field.Scale,small)-2*RidgeMap.MaxFlare;
             int wide=RidgeFelling.GroupWidth(field.Scale,large);
+            bool checkedDetour=false;
             void Cross(int direction)
             {
                 for(int tree=0;tree<field.GroveCount;tree++)
@@ -112,6 +113,9 @@ namespace Crossing
                     {
                         int ax=x-reach,ay=y-direction*reach,bx=x+reach,by=y+direction*reach;
                         if(!RidgeConvoy.Fits(field,large,ax,ay) || !RidgeConvoy.Fits(field,large,bx,by)) continue;
+                        bool supported=field.SupportsTravel(large,ax,ay,bx,by);
+                        if(!supported && (checkedDetour || field.SupportsTravel(small,ax,ay,bx,by) ||
+                            field.SupportsTravel(large,ax,ay,bx,by,RidgeConvoy.Bearing(bx-ax,by-ay)))) continue;
                         bool Clear(RidgeMap m,Hull kind)=>RidgeConvoy.Clear(m,kind,ax,ay,bx,by);
                         RidgeMap Line(int width,int end)
                         {
@@ -120,6 +124,7 @@ namespace Crossing
                             {
                                 int j=i*step-reach;
                                 disks[i]=new RidgeMap.Cut(x+j,y+direction*j,width);
+                                Require(disks[i].Valid(field,false),"Invalid staged woodland cut");
                             }
                             return field.ExtendCuts(disks);
                         }
@@ -133,11 +138,25 @@ namespace Crossing
                         Require(slit.Visible(ax,ay,bx,by) && slit.WoodlandSight(ax,ay,bx,by) && !Clear(slit,small) &&
                             !tight.Visible(x,y-p.Depth,x,y+p.Depth),"A clear ray granted vehicle access or erased the sides");
                         var route=RidgeConvoy.Plan(tight,small,ax,ay,bx,by);
+                        if(!supported)
+                        {
+                            int worker=field.Scale.Wall(small),vehicle=field.Scale.Wall(large);
+                            Require(tight.WoodlandClear(ax,ay,bx,by,worker,worker) &&
+                                broad.WoodlandClear(ax,ay,bx,by,vehicle,vehicle) &&
+                                !Clear(tight,small) && !Clear(broad,large) && route is { Count:>1 },
+                                "A completed cut crossed unsupported ground or lost the worker detour");
+                            CheckSurveySegments(tight,route!,(ax,ay),(bx,by),small,"Woodland detour ");
+                            checkedDetour=true;
+                            continue;
+                        }
+                        string lane=$"Angled lane at {x},{y} direction {direction} reach {reach}";
                         Require(Clear(tight,small) && RidgeConvoy.Clear(tight,small,bx,by,ax,ay) &&
-                            route!=null && route.Count==1 && route.Peek()==(bx,by) && !Clear(tight,large) &&
-                            Clear(broad,large) && RidgeConvoy.Clear(broad,large,bx,by,ax,ay) &&
-                            !RidgeConvoy.Fits(tight,large,x,y) && RidgeConvoy.Fits(broad,large,x,y),
-                            "Angled lane admitted the wrong hull or lost the return route");
+                            route!=null && route.Count==1 && route.Peek()==(bx,by),
+                            $"{lane} lost direct worker transit or return");
+                        Require(!Clear(tight,large) && !RidgeConvoy.Fits(tight,large,x,y),
+                            $"{lane} admitted a large hull through the narrow cut");
+                        Require(Clear(broad,large) && RidgeConvoy.Clear(broad,large,bx,by,ax,ay) &&
+                            RidgeConvoy.Fits(broad,large,x,y),$"{lane} blocked a large hull after widening");
                         var point=new RidgeSite(-1,0,Hull.Depot,x,y,step,step,scale:field.Scale);
                         var overlap=new RidgeSite(-1,0,Hull.Depot,x,y,p.Width,p.Depth,scale:field.Scale);
                         bool Placed()=>!field.SiteObstaclesClear(point) && tight.SiteObstaclesClear(point) &&
@@ -160,6 +179,7 @@ namespace Crossing
                 throw new InvalidOperationException("No exterior woodland crossing for this diagonal");
             }
             Cross(-1); Cross(1);
+            Require(checkedDetour,"Missing unsupported woodland crossing");
             var cover=field.Cover(0,0);
             var rock=field.TerrainRows[0];
             int rx=(rock.L+rock.R)/2,ry=(rock.T+rock.B)/2;

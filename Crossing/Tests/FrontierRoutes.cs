@@ -294,13 +294,17 @@ namespace Crossing
 
         private static void FrontierSurvey(int seat)
         {
-            var d=Match();
+            var d=DeployedMatch();
             var v=d.View(seat);
             var map=v.Layout;
             int id=map.ServiceId(v.HomePad);
+            Require(RidgeFeature.Relay(id) && v.Features[id].RelaySight,"Occupied home has no relay");
             var relay=map.ServicePoint(id);
             Require(d.SurveyedNorth(seat,relay.X,relay.Y) && RidgeVision.Current(v,relay.X,relay.Y),"Missing relay");
             v.Units=Array.Empty<Contact>();
+            // The cold workshop can overlap the relay. Isolate each eye on this cut.
+            var workshop=v.HomeWorks;
+            v.HomeWorks=default;
             Require(RidgeVision.Current(v,relay.X,relay.Y),"Service alone lost observation");
             var signal=v.Features[id];
             signal.Health=0;
@@ -309,6 +313,7 @@ namespace Crossing
             Require(!RidgeVision.Current(v,relay.X,relay.Y),"Dead relay invented observation");
             // A cold Far Shore workshop also supplies legal observation.
             // Prove its contribution and isolate the patrol before measuring.
+            v.HomeWorks=workshop;
             if(RidgeActions.ShopVision(v.Own,v.HomeWorks,v.Config,v.Tick)>0)
             {
                 var shop=v.HomeWorks.Point(map,seat);

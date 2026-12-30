@@ -54,6 +54,14 @@ namespace Crossing
             Require(!Submit(game,RidgeBridgePermit.Place(map,builder,slot,near+1,far+1)),"Reassigned a paid bridge");
             var lots=LotGame(0,false,3);
             var before=lots.View(0);
+            // TravelOrBuild needs a known, reachable premium berth. Keep
+            // the untouched lot opening as a refusal before reserving a site.
+            var travel=new Directive(Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
+            var packet=SeatPacket(before);
+            Require(before.HomeWorks.Phase==SitePhase.Cold &&
+                !CampusReport.TryDestination(before,0,true,out _,out _) && !Submit(lots,travel) &&
+                packet.SequenceEqual(SeatPacket(lots.View(0))),"Unavailable shop travel changed the opening");
+
             var workers=before.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).ToArray();
             int id=workers[0].Id;
             var lot=LotPoint(lots,0,id,Hull.Depot,-1);
@@ -84,13 +92,25 @@ namespace Crossing
                 RidgeCapacity.SiteCount(new RuleQuery(lots,0))==RidgeCapacity.SiteCount(before),
                 "Cancelled site still reserved");
 
-            var shop=LotGame(0,false,3);
-            var report=shop.View(0);
-            Require(CampusReport.TryDestination(report,0,true,out int x,out int z) &&
-                Submit(shop,new Directive(Maneuver.Found,0,(int)WorksAction.TravelOrBuild)),
-                "Campus destination or order changed");
+            // Stage the survey through a real observer. The direct rule must
+            // accept exactly the destination offered to the commanding seat.
+            var shop=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,before.Config,false,ShopSurvey(0));
+            Require(shop.Apply(0,Ready) && shop.Apply(1,Ready),"Surveyed shop readiness");
+            var report=SurveyInvestment(shop,0);
+            Require(CampusReport.TryDestination(report,0,true,out int x,out int y),
+                "Missing surveyed shop destination");
+            var terrain=report.Layout;
+            long reach=terrain.Scale.Get("FS-Anchored").Width;
+            Require(Enumerable.Range(terrain.FoundingSites,terrain.DrySites-terrain.FoundingSites).Any(node=>
+                {
+                    if(!report.KnownSeam(node) || !terrain.TrySite(node,out var seam) || IsRare(seam.Type)) return false;
+                    long dx=(long)x-seam.X,dy=(long)y-seam.Y;
+                    return dx*dx+dy*dy<=reach*reach;
+                }),"Shop destination lacks known expansion alloy");
+            Require(Submit(shop,travel),"Direct rule refused the surveyed shop destination");
             var works=shop.View(0).HomeWorks;
-            Require((works.TargetX,works.TargetY)==(x,z),"Campus moved to a different lot");
+            Require(works.Phase==SitePhase.Moving && (works.TargetX,works.TargetY)==(x,y),
+                "Campus moved to a different lot");
             Console.WriteLine("PASS direct siting, ordered reservations, private bridge work and campus destinations");
         }
     }
