@@ -68,8 +68,8 @@ namespace Crossing
             Console.WriteLine($"PASS {last.InputCount} held operations, entry boundary {RecordedMatch.MaximumEntries}, sealed prefix and continuation");
         }
 
-        // Use the same deployment, clear ground and fixture operations as the
-        // service tests. The archive retains the edit, even after a fork.
+        // Use the production deployment and check the actual mobile
+        // footprints before staging. The archive retains the edit after a fork.
         internal static RecordedMatch StageUnits(string keys, int seed, int starts, int ticks)
         {
             var names = keys.Split(',');
@@ -85,15 +85,12 @@ namespace Crossing
             using var recording = game.Record(HostRecordings.SnapshotEvery,HostRecordings.FingerprintEvery,
                 watch:true,seed:seed);
             CapacityStart(game);
-            var field = game.View(0);
-            var origin = CivicGround(field);
-            int x = origin.X;
-            foreach (var unit in units)
-            {
-                var kind = unit.Kind!.Value;
-                game.CivicFixture(0,kind,x,origin.Y);
-                x += game.Scale.Gap(kind,units[^1].Kind!.Value) + RidgeLayout.Clearance;
-            }
+            var first=units[0].Kind!.Value;
+            var stands=units.Length==1 ? new[]{(Kind:first,DX:0)} :
+                new[]{(Kind:first,DX:0),
+                    (Kind:units[1].Kind!.Value,DX:game.Scale.Gap(first,units[1].Kind!.Value)+RidgeLayout.Clearance)};
+            var origin=CivicUnitGround(game,0,stands);
+            foreach(var (kind,dx) in stands) game.CivicFixture(0,kind,origin.X+dx,origin.Y);
             while (game.Tick < ticks && game.Winner < 0) game.Step();
             var result = recording.Capture();
             Require(result.Staged && result.EndTick == ticks,"Incomplete staged unit recording");

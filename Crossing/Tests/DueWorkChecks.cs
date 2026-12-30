@@ -96,6 +96,34 @@ namespace Crossing
         internal int IntactPasses => dueWork.IntactPasses;
         internal int StrengthBuilds => dueWork.StrengthBuilds;
 
+        // Fill the actual packed casualty reader to its contact limit.
+        // These deliberately overlapping idle rows never advance the world
+        // or enter a recording. They exercise roster storage and settlement.
+        internal void CheckPackedCasualtyRoster()
+        {
+            using var edit=new Scenario.Edit(this);
+            units.Hot.Reserve(RidgeCapacity.Contacts);
+            if(Config.SiteLimit!=RidgeCapacity.Sites || Config.Capacity!=RidgeCapacity.Mobile)
+                throw new InvalidOperationException("Packed role counts require the full site and mobile policy");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var actors=units.ForSeat(seat).Actors;
+                var home=actors.Single(u=>u.Kind==Hull.Base);
+                int sites=actors.Count(u=>RidgeDesigns.Building(u.Kind)), mobile=actors.Count-sites;
+                // Unfinished towers occupy sites without qualifying for survival.
+                // Leaving the last Base as the only deciding site catches a lost tail.
+                for(;sites<RidgeCapacity.Sites;sites++)
+                    RidgeAdd(seat,Hull.Tower,(home.MapX,home.MapY)).BuildTicks=1;
+                for(;mobile<RidgeCapacity.Mobile;mobile++)
+                    RidgeAdd(seat,Hull.Worker,(home.MapX,home.MapY));
+                var rows=units.ForSeat(seat).Actors;
+                if(rows.Count(u=>RidgeDesigns.Building(u.Kind))!=RidgeCapacity.Sites ||
+                    rows.Count(u=>RidgeStats.Mobile(u.Kind))!=RidgeCapacity.Mobile)
+                    throw new InvalidOperationException("Packed casualty control lost a live site or mobile row");
+            }
+            CheckIntactRoster(true);
+        }
+
         // Isolated invalid and boundary controls. Move the only qualifying
         // building on a bank to the final packed and ordered slot. Changing
         // only health or completion must invalidate an earlier answer.
@@ -119,9 +147,11 @@ namespace Crossing
                 if(survivors!=mask || !units.SequenceEqual(live) || IntactPasses-prior!=(intact ? 1 : 0))
                     throw new InvalidOperationException("Lost survivor, changed roster order or skipped a death");
             }
+            if(units.Count(u=>u.Seat==0 && u.BuildTicks==0 && RidgeDesigns.Qualifies(u.Kind))!=1)
+                throw new InvalidOperationException("Expected one deciding base in the final slot");
             if(!full)
             {
-                if(n%(sizeof(uint)*8)==0 || units.Count(u=>u.Seat==0 && RidgeDesigns.Qualifies(u.Kind))!=1)
+                if(n%(sizeof(uint)*8)==0)
                     throw new InvalidOperationException("Expected final partial page with deciding base");
                 home.BuildTicks=1;
                 Check(true);
@@ -431,7 +461,32 @@ namespace Crossing
                 $"ordered={ordered} fatal={fatal} fatalRetry={fatalRetry}");
         }
 
-        // Start both competitors from the same verified production cut.
+        // Choose a short, clear approach to an actual skew landing. Keep
+        // the first step before handoff so Stop must refund both branches.
+        private static Directive StageDueEngineering(Duel game,Contact builder)
+        {
+            var field=game.View(builder.Seat).Layout;
+            int approach=Math.Max(RidgeMap.ReliefPitch,3*builder.Speed/Duel.Rate);
+            for(int span=field.PublicCount;span<field.SpanCount;span++)
+            {
+                int west=field.SpanNearY(span),east=field.SpanFarY(span);
+                if(west==east || !field.CanBridge(span,west,east)) continue;
+                int near=RidgeBridgePermit.EndOf(field,span,builder.X,builder.Y,west,east);
+                foreach(int end in new[]{near,1-near})
+                {
+                    var face=RidgeBridgePermit.BridgeFace(field,span,end,west,east,builder.Kind,0);
+                    int x=face.X+(end==0 ? -approach : approach);
+                    if(!game.OpenForStage(builder.Id,x,face.Y) ||
+                        !game.OpenForStage(builder.Id,face.X,face.Y) ||
+                        !game.ClearWatchLane(builder.Seat,builder.Kind,x,face.Y,face.X,face.Y)) continue;
+                    game.StageReach(builder.Id,(x,face.Y));
+                    return RidgeBridgePermit.Place(field,builder.Id,span,west,east);
+                }
+            }
+            throw new InvalidOperationException($"No clear skew landing approach on {field.Code}.");
+        }
+
+        // Start both variants from the same verified play-and-fixture cut.
         // Closing their orders again must immediately suppress both scans.
         private static void RecordedFieldOrders()
         {
@@ -439,31 +494,39 @@ namespace Crossing
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,board);
             using var setup=Scenario.Record(game,seed:IndustrialSeed);
             CapacityStart(game);
-            int builder=Own(game,0,Hull.Worker).Id, passenger=Own(game,1,Hull.Worker).Id, home=Own(game,1,Hull.Base).Id;
-            var field=game.View(0).Layout;
-            var (span,west,east)=SkewLanding(field);
-            var place=RidgeBridgePermit.Place(field,builder,span,west,east);
+            var crew=Own(game,0,Hull.Worker);
+            int builder=crew.Id, passenger=Own(game,1,Hull.Worker).Id, home=Own(game,1,Hull.Base).Id;
+            var place=StageDueEngineering(game,crew);
+            game.StageDoor(home,passenger);
+            Console.WriteLine($"CHECK due field orders on {game.View(0).Layout.Code}, span {place.X}, tick {game.Tick}");
             var ready=setup.Capture();
             ready.Verify();
             byte[] Run(bool scan)
             {
                 var branch=ready.Fork(game.Tick,ready.InputCount);
                 using var journal=Scenario.Record(branch,Duel.Rate,1);
-                int stock=branch.View(0).Stock;
+                var before=branch.View(0);
+                int fee=branch.Config.BridgePrice(before.Own,true);
                 Scenario.Order(branch,0,place);
+                var booked=Actor(branch,0,builder);
+                Require(booked.PaidAlloy==fee && branch.View(0).Stock==before.Stock-fee &&
+                    (booked.X,booked.Y)!=(booked.TargetX,booked.TargetY),"No paid bridge approach before work");
                 Order(branch,1,Maneuver.Shelter,passenger,home);
                 branch.CountDueWork(scan);
                 branch.Step();
                 int expected=scan ? game.ActorMembership.Field : 1;
+                var walking=Actor(branch,0,builder);
                 Require(branch.IntactPasses==(scan ? 0 : 1) &&
                     branch.SpanVisits==expected && branch.BoardingVisits==expected &&
-                    Actor(branch,0,builder).State==Work.Engineer && branch.IsWalkingToPost(passenger),
+                    walking.State==Work.Engineer && walking.PaidAlloy==fee &&
+                    (walking.X,walking.Y)!=(booked.X,booked.Y) && branch.IsWalkingToPost(passenger),
                     "An assigned approach missed its first check");
                 Order(branch,0,Maneuver.Stop,builder);
                 Order(branch,1,Maneuver.Stop,passenger);
                 branch.Step();
                 Require(branch.IntactPasses==(scan ? 0 : 2) &&
-                    branch.View(0).Stock==stock && !branch.IsWalkingToPost(passenger) &&
+                    branch.View(0).Stock==before.Stock && Actor(branch,0,builder).PaidAlloy==0 &&
+                    !branch.IsWalkingToPost(passenger) &&
                     branch.SpanVisits==(scan ? 2*expected : 1) && branch.BoardingVisits==branch.SpanVisits,
                     "Cancellation retained a pending order or bridge payment");
                 CapacityReplay(journal,branch);
@@ -481,10 +544,14 @@ namespace Crossing
             // double-pay. Per-producer rebuilding would mask that bug.
             for(int seat=0;seat<2;seat++)
             {
-                var game=Match();
-                int home=Own(game,seat,Hull.Base).Id, yard=game.ExtraWorks(seat);
+                var game=DeployedMatch();
+                int home=Own(game,seat,Hull.Base).Id, yard=game.FrontierDepot(seat).Id;
                 var view=game.View(seat);
-                int goal=RidgeRecruitment.From(view).Strength(Hull.Patrol)+1;
+                var roster=RidgeRecruitment.From(view);
+                Require(roster.Check(Actor(game,seat,home),Hull.Patrol)==Standby.Ready &&
+                    roster.Check(Actor(game,seat,yard),Hull.Patrol)==Standby.Ready,
+                    "Both occupied producers must be able to fill the same order");
+                int goal=roster.Strength(Hull.Patrol)+1;
                 int before=game.StrengthBuilds;
                 Order(game,seat,Maneuver.Maintain,home,(int)Hull.Patrol,goal);
                 Order(game,seat,Maneuver.Maintain,yard,(int)Hull.Patrol,goal);
@@ -496,20 +563,68 @@ namespace Crossing
                     Actor(game,seat,home).Queued==1 && Actor(game,seat,yard).Queued==0,
                     "Standing orders repeated a roster or paid twice");
             }
+            Console.WriteLine("PASS simultaneous standing producers on both seats");
+            byte[] Idle(Duel game,bool scan)
+            {
+                game.CountDueWork(scan);
+                int first=game.View(0).Units.First(c=>c.Kind==Hull.Worker && c.Seat==0).Id;
+                int last=game.View(1).Units.Last(c=>c.Kind==Hull.Worker && c.Seat==1).Id;
+                int count=game.ActorMembership.Field;
+                using var journal=Scenario.Record(game,2,1);
+                Order(game,0,Maneuver.Duty,first,(int)Duty.Service);
+                Order(game,1,Maneuver.Duty,last,(int)Duty.Service);
+                game.CheckDueInputs(scan);
+                game.CheckTickGraph();
+                Require(game.StandingVisits==(scan ? count : 2) && game.WorkVisits==(scan ? count : 0) &&
+                    game.FarVisits==(scan ? game.View(1).Units.Count(c=>c.Seat==1) : 0),
+                    "Idle rows or a final-page posting escaped the work selection");
+                int baseline=scan ? count : 0;
+                Require(game.TerrainVisits==2*baseline && game.SpanVisits==baseline && game.BoardingVisits==baseline,
+                    "Idle terrain, engineering or boarding scan");
+                CapacityReplay(journal,game);
+                Console.WriteLine($"DUE fields scan={scan} actors={count} terrain={game.TerrainVisits} span={game.SpanVisits} board={game.BoardingVisits}");
+                Console.WriteLine($"DUE idle scan={scan} actors={count} work={game.WorkVisits} standing={game.StandingVisits} far={game.FarVisits}");
+                return journal.Capture().Encode();
+            }
+
+            var idle=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
+            CapacityStart(idle);
+            idle.StageActiveRoster();
+            idle.MarkStagedFixture();
+            CompareDueWork(idle,Idle,"Idle workload changed its archive");
+
+            DueWorkTransitions();
+        }
+
+        // A production opening rolls private deposits and can settle
+        // a different paired draw for the same public survey. Begin
+        // both executions with one realized authority and its knowledge.
+        private static void CompareDueWork(Duel start,Func<Duel,bool,byte[]> execute,string mismatch)
+        {
+            var knowledge=start.CaptureKnowledge();
+            var origin=start.CaptureCheckpoint();
+            byte[] Branch(bool scan)
+            {
+                var game=origin.Restore();
+                game.RestoreKnowledge(knowledge);
+                Require(origin.State.SequenceEqual(game.SaveState()),
+                    "Restored due-work branch changed its opening authority");
+                return execute(game,scan);
+            }
+            byte[] baseline;
+            using(RidgePreparation.Control(1)) baseline=Branch(true);
+            using(RidgePreparation.Control(2,reverse:true))
+                Require(baseline.SequenceEqual(Branch(false)),mismatch);
+        }
+
+        internal static void DueWorkTransitions()
+        {
             // Compare identical orders, every mark, the replay and actor
             // state. Include a blocked-off interval between duty deadlines,
             // a paid spawn and a cooling cycle that becomes inactive.
-            byte[] Run(bool scan)
+            int duration=RidgeConfig.Setting(GridField("Worker.ticks")).Min;
+            byte[] Run(Duel game,bool scan,int rim)
             {
-                int duration=RidgeConfig.Setting(GridField("Worker.ticks")).Min;
-                var rules=CapacityRules(("Worker.ticks",duration),("deployTicks",0),("startAlloy",2000));
-                var game=CapacityGame(rules,solo:false,
-                    survey:RidgeMap.Generate(ScenarioRules.DefaultSeed));
-                CapacityStart(game);
-                var spot=CivicGround(game.View(1));
-                int rim=game.CivicFixture(1,Hull.Eccentric,spot.X,spot.Y);
-                game.ChargeRim(rim);
-                game.MarkStagedFixture();
                 game.CountDueWork(scan);
                 int worker=Own(game,0,Hull.Worker).Id, hq=Own(game,0,Hull.Base).Id;
                 int before=game.ActorMembership.Field;
@@ -536,40 +651,14 @@ namespace Crossing
                 return journal.Capture().Encode();
             }
 
-            byte[] Idle(bool scan)
-            {
-                var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
-                CapacityStart(game);
-                game.StageActiveRoster();
-                game.MarkStagedFixture();
-                game.CountDueWork(scan);
-                int first=game.View(0).Units.First(c=>c.Kind==Hull.Worker && c.Seat==0).Id;
-                int last=game.View(1).Units.Last(c=>c.Kind==Hull.Worker && c.Seat==1).Id;
-                int count=game.ActorMembership.Field;
-                using var journal=Scenario.Record(game,2,1);
-                Order(game,0,Maneuver.Duty,first,(int)Duty.Service);
-                Order(game,1,Maneuver.Duty,last,(int)Duty.Service);
-                game.CheckDueInputs(scan);
-                game.CheckTickGraph();
-                Require(game.StandingVisits==(scan ? count : 2) && game.WorkVisits==(scan ? count : 0) &&
-                    game.FarVisits==(scan ? game.View(1).Units.Count(c=>c.Seat==1) : 0),
-                    "Idle rows or a final-page posting escaped the work selection");
-                int baseline=scan ? count : 0;
-                Require(game.TerrainVisits==2*baseline && game.SpanVisits==baseline && game.BoardingVisits==baseline,
-                    "Idle terrain, engineering or boarding scan");
-                CapacityReplay(journal,game);
-                Console.WriteLine($"DUE fields scan={scan} actors={count} terrain={game.TerrainVisits} span={game.SpanVisits} board={game.BoardingVisits}");
-                Console.WriteLine($"DUE idle scan={scan} actors={count} work={game.WorkVisits} standing={game.StandingVisits} far={game.FarVisits}");
-                return journal.Capture().Encode();
-            }
-
-            byte[] idle,active;
-            using(RidgePreparation.Control(1)) { idle=Idle(true); active=Run(true); }
-            using(RidgePreparation.Control(2,reverse:true))
-            {
-                Require(idle.SequenceEqual(Idle(false)),"Idle workload changed its archive");
-                Require(active.SequenceEqual(Run(false)),"Ordered work changed an input or fingerprint");
-            }
+            var active=CapacityGame(CapacityRules(("Worker.ticks",duration),("deployTicks",0),("startAlloy",2000)),
+                solo:false,survey:RidgeMap.Generate(ScenarioRules.DefaultSeed));
+            CapacityStart(active);
+            var spot=CivicUnitGround(active,1,(Hull.Eccentric,0));
+            int civic=active.CivicFixture(1,Hull.Eccentric,spot.X,spot.Y);
+            active.ChargeRim(civic);
+            active.MarkStagedFixture();
+            CompareDueWork(active,(game,scan)=>Run(game,scan,civic),"Ordered work changed an input or fingerprint");
             Scenario.Isolated(() =>
             {
                 var field=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false);
@@ -580,10 +669,20 @@ namespace Crossing
                 CapacityStart(cut);
                 cut.StageActiveRoster();
                 using(var reverse=RidgePreparation.Control(2,reverse:true)) cut.CheckIntactRoster(false);
-                var full=FullStorageGame(CapacityRules(("fog",0)));
+            });
+            DueWorkPackedTail();
+            Console.WriteLine("PASS due work, deadlines, cooling, paid spawn, stale reentry control and exact replay");
+        }
+
+        private static void DueWorkPackedTail()
+        {
+            Scenario.Isolated(() =>
+            {
+                var full=CapacityGame(CapacityRules(("fog",0),("capacity",RidgeCapacity.Mobile),
+                    ("siteLimit",RidgeCapacity.Sites)),solo:false);
                 CapacityStart(full);
-                full.FillStorage();
-                full.CheckIntactRoster(true);
+                full.CheckPackedCasualtyRoster();
+                Console.WriteLine($"PASS full packed casualty field at {RidgeCapacity.Contacts} rows");
                 var paid=CapacityGame(solo:false);
                 CapacityStart(paid);
                 for(int seat=0;seat<paid.SeatCount;seat++)
@@ -596,7 +695,7 @@ namespace Crossing
                     Require(game.WakeAfterReentry(stale)!=stale,"Stale membership was not detected");
                 }
             });
-            Console.WriteLine("PASS due work, deadlines, cooling, paid spawn, stale reentry control and exact replay");
+            Console.WriteLine("PASS linked producer deaths and stale reentry control");
         }
     }
 }

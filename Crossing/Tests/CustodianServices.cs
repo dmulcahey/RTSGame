@@ -117,8 +117,16 @@ namespace Crossing
             }
         }
 
-        private static (int X, int Y) CivicGround(DuelView v) =>
-            CivicGround(v, 38000, 32000, (Hull.Depot, 0, 0));
+        // Mobile fixtures only need the units' physical footprints on
+        // the occupied survey. Start the search at the assigned home.
+        private static (int X,int Y) CivicUnitGround(Duel game,int seat,params (Hull Kind,int DX)[] units)
+        {
+            var home=Own(game,seat,Hull.Base);
+            var map=game.View(seat).Layout;
+            foreach(var (x,y) in SurveyStands(map,(home.X,home.Y)))
+                if(units.All(u=>game.OpenProjectStand(u.Kind,x+u.DX,y))) return (x,y);
+            throw new InvalidOperationException($"No open ground on {map.Code} for seat {seat}: {string.Join(", ",units)}");
+        }
 
         // Check mobile clearance on the actual operating area. Test each
         // intended building separately against the surveyed foundations.
