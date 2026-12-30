@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import pwd
 import re
 import select
 import subprocess
@@ -21,6 +22,55 @@ def worker_args():
     workers = os.environ.get("MERIDIAN_JOB_WORKERS")
     require(not workers or re.fullmatch(r"[1-9][0-9]*", workers), "Invalid Editor worker count.")
     return ["-job-worker-count", workers] if workers else []
+
+
+def test_player_identity(project):
+    settings = workspace.input_path(project, "ProjectSettings/ProjectSettings.asset")
+    source = settings.read_text(encoding="utf-8")
+    lines = source.split("\n")
+    header = ["%YAML 1.1", "%TAG !u! tag:unity3d.com,2011:", "--- !u!129 &1", "PlayerSettings:"]
+    require(lines[:4] == header and not re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f\u2028\u2029]", source),
+            "Editor tests require canonical Unity PlayerSettings.")
+    expected = dict(companyName="Meridian", productName="The Crossing")
+    identity = {}
+    # Unity writes one top-level PlayerSettings mapping with plain keys.
+    # Refuse alternate YAML forms here so a second identity cannot override the first.
+    for line in lines[4:]:
+        if not line or line.startswith(("   ", "  - ")):
+            continue
+        member = re.fullmatch(r"  ([A-Za-z0-9_]+(?: [A-Za-z0-9_]+)*):(?: (.*))?", line)
+        require(member, "Editor tests require canonical Unity PlayerSettings.")
+        key, value = member.groups()
+        if key in expected:
+            require(key not in identity, f"Duplicate Editor test player identity key: {key}")
+            identity[key] = value
+    require(identity == expected, "Editor tests require the Meridian / The Crossing player identity.")
+    return identity["companyName"], identity["productName"]
+
+
+def test_write_protection(project):
+    require(sys.platform == "darwin", "Editor test write protection requires macOS.")
+    company, product = test_player_identity(project)
+    home = Path(pwd.getpwuid(os.getuid()).pw_dir)
+    require(home.is_absolute(), "Editor test write protection requires an absolute account home.")
+    home = home.resolve(strict=True)
+    require(home.is_dir() and home != home.parent, "Invalid Editor test account home.")
+    locations = (home / "Library/Application Support", home / "Library/Caches")
+    roots = []
+    # The Editor can read persistent data from any of these macOS locations.
+    for location in locations:
+        data = location / company / product
+        alternate = location / f"unity.{company}.{product}"
+        require(data.resolve() == data and alternate.resolve() == alternate,
+                "Redirected macOS player data. Editor test launch refused.")
+        roots.extend((data.parent, alternate))
+    profile = "(version 1)(allow default)"
+    command = ["/usr/bin/sandbox-exec"]
+    for index, root in enumerate(roots):
+        parameter = f"PLAYER_DATA_{index}"
+        command.extend(("-D", f"{parameter}={root}"))
+        profile += f'(deny file-write* (subpath (param "{parameter}")))'
+    return [*command, "-p", profile]
 
 
 def package_manager(editor_pid):
@@ -233,6 +283,7 @@ class Editor:
 
     def test(self, value):
         selection = test_name(value)
+        protection = test_write_protection(self.project)
         logs = self.project / "Logs"
         scratch(logs)
         require(logs.resolve(strict=True) == logs, "Redirected Editor log directory.")
@@ -245,7 +296,8 @@ class Editor:
         xml, perf = folder / "tests.xml", folder / "performance.json"
         # Both test packages register callbacks. Without -runTests AND
         # -perfTestResults the performance package uses its default saver.
-        command = [*self.command(), "-runTests", "-testPlatform", "EditMode",
+        # The child inherits the write denial before Unity can run either writer.
+        command = [*protection, *self.command(), "-runTests", "-testPlatform", "EditMode",
                    "-testFilter", f"^{re.escape(selection)}$", "-testResults", xml, "-perfTestResults", perf]
         print(json.dumps(dict(selection=selection, directory=str(folder))), flush=True)
         started = time.time_ns()

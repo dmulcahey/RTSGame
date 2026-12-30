@@ -340,6 +340,35 @@ class Pipeline(unittest.TestCase):
             self.assertEqual(process.wait(timeout=1), 0)
         wait_for_exit([process.pid])
 
+    @unittest.skipUnless(sys.platform == "darwin", "macOS Editor test write protection")
+    def test_editor_sandbox_allows_scratch_report_and_blocks_inherited_fallback(self):
+        with tempfile.TemporaryDirectory(prefix="editor protection ") as folder:
+            account = Path(folder).resolve()
+            saved_reports = [account / location / name / "TestResults.xml"
+                             for location in ("Library/Application Support", "Library/Caches")
+                             for name in ("Meridian/The Crossing", "unity.Meridian.The Crossing")]
+            for saved_report in saved_reports:
+                saved_report.parent.mkdir(parents=True)
+                saved_report.write_text("existing")
+            scratch_report = account / "owned-results.xml"
+            with patch.object(editor_pipeline.pwd, "getpwuid", return_value=Mock(pw_dir=str(account))):
+                protection = editor_pipeline.test_write_protection(toolchain.PROJECT)
+            writer = """
+                report() { /bin/sh -c 'printf "%s" fresh > "$1"' report-writer "$1"; }
+                report "$1" || exit 3
+                shift
+                for file in "$@"; do
+                    if report "$file"; then exit 4; fi
+                done
+            """
+            result = subprocess.run([*protection, "/bin/sh", "-c", writer, "editor-writer",
+                                     scratch_report, *saved_reports],
+                                    capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(scratch_report.read_text(), "fresh")
+            for saved_report in saved_reports:
+                self.assertEqual(saved_report.read_text(), "existing")
+
     def test_completed_is_not_acceptance(self):
         for status in ("queued", "running", "failed", "cancelled", "superseded", "compiling", "resolving"):
             with self.assertRaises(ValueError):
@@ -367,10 +396,18 @@ class BatchEditor(unittest.TestCase):
         self.project = Path(temp.name).resolve() / "Crossing"
         self.logs = self.project / "Logs"
         self.logs.mkdir(parents=True)
+        self.account = self.project.parent / "Real account"
+        self.account.mkdir()
+        self.settings = self.project / "ProjectSettings/ProjectSettings.asset"
+        self.settings.parent.mkdir()
+        shutil.copyfile(toolchain.PROJECT / "ProjectSettings/ProjectSettings.asset", self.settings)
         self.tools = dict(project=str(self.project), versions=dict(editor="6000.7.1f1", revision="abc"),
                           paths=dict(editor="/pinned/Unity", unity="/pinned/unity-cli"))
         self.enterContext(patch.object(editor_pipeline, "resolve", return_value=self.tools))
-        self.enterContext(patch.dict(os.environ, MERIDIAN_JOB_WORKERS="3"))
+        self.enterContext(patch.object(sys, "platform", "darwin"))
+        self.account_lookup = self.enterContext(patch.object(editor_pipeline.pwd, "getpwuid",
+                                                            return_value=Mock(pw_dir=str(self.account))))
+        self.enterContext(patch.dict(os.environ, MERIDIAN_JOB_WORKERS="3", HOME=str(self.project / "Alternate home")))
         self.output = self.enterContext(patch("sys.stdout", new_callable=io.StringIO))
         self.errors = self.enterContext(patch("sys.stderr", new_callable=io.StringIO))
         self.launch = self.enterContext(patch.object(subprocess, "Popen", side_effect=self.write_result))
@@ -414,10 +451,21 @@ class BatchEditor(unittest.TestCase):
             verify.assert_called_once_with(self.project.parent, lease.return_value.__enter__.return_value)
             lease.return_value.__exit__.assert_called_once()
         self.launch.assert_called_once_with(
-            ["/pinned/Unity", "-batchmode", "-nographics", "-noaudio", "-job-worker-count", "3",
+            ["/usr/bin/sandbox-exec",
+             "-D", f"PLAYER_DATA_0={self.account}/Library/Application Support/Meridian",
+             "-D", f"PLAYER_DATA_1={self.account}/Library/Application Support/unity.Meridian.The Crossing",
+             "-D", f"PLAYER_DATA_2={self.account}/Library/Caches/Meridian",
+             "-D", f"PLAYER_DATA_3={self.account}/Library/Caches/unity.Meridian.The Crossing", "-p",
+             '(version 1)(allow default)'
+             '(deny file-write* (subpath (param "PLAYER_DATA_0")))'
+             '(deny file-write* (subpath (param "PLAYER_DATA_1")))'
+             '(deny file-write* (subpath (param "PLAYER_DATA_2")))'
+             '(deny file-write* (subpath (param "PLAYER_DATA_3")))',
+             "/pinned/Unity", "-batchmode", "-nographics", "-noaudio", "-job-worker-count", "3",
              "-projectPath", self.project, "-logFile", self.log, "-runTests", "-testPlatform", "EditMode",
              "-testFilter", r"^Crossing\.Editor\.ExampleTests\.Run$", "-testResults", self.xml,
              "-perfTestResults", self.perf], cwd=self.project, stdin=subprocess.DEVNULL)
+        self.account_lookup.assert_called_once_with(os.getuid())
         receipt = json.loads(self.output.getvalue().splitlines()[-1])
         self.assertEqual(receipt["tests"], dict(total=1, passed=1))
         self.assertIsNone(receipt["performanceResults"])
@@ -459,6 +507,54 @@ class BatchEditor(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "stale lock"):
             Editor(self.project).test(self.selected)
         self.launch.assert_not_called()
+
+    def test_refuses_editor_without_account_write_protection(self):
+        with patch.object(sys, "platform", "linux"), self.assertRaisesRegex(ValueError, "requires macOS"):
+            Editor(self.project).test(self.selected)
+        with patch.object(self.account_lookup.return_value, "pw_dir", "relative-home"), \
+                self.assertRaisesRegex(ValueError, "absolute account home"):
+            Editor(self.project).test(self.selected)
+        redirected = self.account / "Library/Application Support/Meridian/The Crossing"
+        redirected.parent.mkdir(parents=True)
+        redirected.symlink_to(self.project, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Redirected macOS player data"):
+            Editor(self.project).test(self.selected)
+        redirected.unlink()
+        alternate = self.account / "Library/Application Support/unity.Meridian.The Crossing"
+        alternate.symlink_to(self.project, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "Redirected macOS player data"):
+            Editor(self.project).test(self.selected)
+        self.launch.assert_not_called()
+        self.assertFalse(list(self.logs.iterdir()))
+
+    def test_refuses_other_or_ambiguous_player_identity_before_launch(self):
+        source = self.settings.read_text()
+        for key, value, alternatives in (
+                ("companyName", "Meridian", ("SyntheticCompany", "meridian", "../Meridian", '"Meridian"')),
+                ("productName", "The Crossing", ("Another Game", "the Crossing", "The  Crossing", "The Crossing."))):
+            item = f"  {key}: {value}"
+            for alternate in ("", *(f"  {key}: {name}" for name in alternatives),
+                              f"{item}\n{item}", f'{item}\n  "{key}": Elsewhere',
+                              f"{item}\n  {key} : Elsewhere"):
+                with self.subTest(key=key, replacement=alternate), self.assertRaisesRegex(
+                        ValueError, "player identity|canonical Unity PlayerSettings"):
+                    self.settings.write_text(source.replace(item + "\n", alternate + "\n"))
+                    Editor(self.project).test(self.selected)
+        self.settings.unlink()
+        alternate_settings = self.project.parent / "AlternateSettings.asset"
+        alternate_settings.write_text(source)
+        self.settings.symlink_to(alternate_settings)
+        with self.assertRaisesRegex(ValueError, "Link in"):
+            Editor(self.project).test(self.selected)
+        self.launch.assert_not_called()
+        self.assertFalse(list(self.logs.iterdir()))
+
+    def test_missing_sandbox_never_retries_editor_unprotected(self):
+        self.launch.side_effect = FileNotFoundError("/usr/bin/sandbox-exec")
+        with self.assertRaises(FileNotFoundError):
+            Editor(self.project).test(self.selected)
+        self.launch.assert_called_once()
+        self.assertEqual(self.launch.call_args.args[0][0], "/usr/bin/sandbox-exec")
 
     def test_rejects_false_success(self):
         valid = self.report
