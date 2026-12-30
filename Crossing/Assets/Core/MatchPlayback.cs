@@ -242,8 +242,10 @@ namespace Crossing
         internal MatchPosition Stamp(int tick,int applied) => new MatchPosition(source,tick,applied);
         internal void Check(MatchPosition point)
         {
-            if(point.Source!=source || point.Tick>End.Tick || point.Applied>End.Applied)
+            // A stamp must name an exact boundary. Only At accepts -1 as a request.
+            if(point.Source!=source || point.Applied<0)
                 throw new ArgumentException("Position outside this published history.",nameof(point));
+            _=At(point.Tick,point.Applied);
         }
 
         public MatchCursor Open(MatchPosition point)
@@ -598,22 +600,33 @@ namespace Crossing
         internal void Follow(MatchTimeline publication,MatchPosition point,MatchPosition? prior,CancellationToken token)
         {
             publication.Check(match.End);
+            publication.Check(point);
+            if(prior.HasValue)
+            {
+                // Equal counters alone cannot authorize reuse of a rolling reader.
+                publication.Check(prior.Value);
+                if(point.Tick<prior.Value.Tick || point.Applied<prior.Value.Applied)
+                    throw new ArgumentException("Continuous review cannot go backwards.",nameof(point));
+            }
+            token.ThrowIfCancellationRequested();
             match=publication;
             if(prior.HasValue)
             {
-                match.Check(point);
-                if(!ready || Tick!=prior.Value.Tick || Applied!=prior.Value.Applied) Seek(prior.Value,token);
+                if(!ready || Tick!=prior.Value.Tick || Applied!=prior.Value.Applied) SeekValidated(prior.Value,token);
                 Advance(point.Tick,point.Applied,token);
             }
-            else Seek(point,token);
+            else SeekValidated(point,token);
         }
 
-        public void Seek(MatchPosition point) => Seek(point,default);
-        private void Seek(MatchPosition point,CancellationToken token)
+        public void Seek(MatchPosition point)
         {
             match.Check(point);
+            SeekValidated(point,default);
+        }
+
+        private void SeekValidated(MatchPosition point,CancellationToken token)
+        {
             int tick=point.Tick,applied=point.Applied;
-            token.ThrowIfCancellationRequested();
             int checkpoint=match.Checkpoint(tick,applied);
             int mark=match.Checkpoints.Span[checkpoint];
             if (!ready || tick < Tick || applied < Applied || match.Marks[mark].Tick > Tick) Restore(checkpoint,token);

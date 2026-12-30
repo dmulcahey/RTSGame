@@ -155,20 +155,66 @@ namespace Crossing
             var prefix=watch.History;
             var opening=watch.Position;
             var early=watch.Observe(last);
-            var bytes=journal.Capture().Encode();
+            var captured=journal.Capture();
+            var bytes=captured.Encode();
             var reader=prefix.Open(opening);
+            // Equal ordinals in another archive never identify this journal.
+            Require(Reject(()=>reader.Follow(prefix,opening,captured.Timeline.End,default)) &&
+                Reject(()=>reader.Seek(prefix.Stamp(opening.Tick,opening.Applied-1))) &&
+                Reject(()=>reader.Seek(prefix.Stamp(opening.Tick,-1))) &&
+                reader.Position.Equals(opening),"Accepted a foreign rolling cursor or an invalid exact boundary");
+            reader.Follow(prefix,opening,opening,default);
             var surrender=new Directive(Maneuver.Concede);
-            Require(game.Apply(last-1,surrender) && !game.Apply(last-1,surrender),
-                "Expected an accepted and a refused operation at one tick");
+            Require(game.Apply(last-1,surrender),"Expected an accepted surrender");
+            var middle=watch.Position;
+            var checkpoint=MatchRecording.Checkpoint(game,middle.Applied);
+            var permitted=SeatPacket(watch.Observe(last));
+            Require(!game.Apply(last-1,surrender),"Repeated surrender must be refused");
             var after=watch.Position;
             Require(after.Tick==opening.Tick && after.Applied==opening.Applied+2 &&
                 Reject(()=>reader.Seek(after)) && Reject(()=>prefix.Open(default)) &&
                 Reject(()=>prefix.At(after.Tick,after.Applied)) && Reject(()=>reader.Observe(seats)),
                 "History accepted future operations, missing source or an invalid audience");
-            var later=watch.History.Open(after);
-            Require(later.Observe(last).ActiveMask!=early.ActiveMask &&
+            // Insert a real checkpoint between the commands without giving the
+            // replay a different input, clock, permission or world state.
+            var pair=journal.Capture();
+            var marks=pair.Marks.ToList();
+            marks.Insert(marks.Count-1,checkpoint);
+            var restart=RecordedMatch.Decode(new RecordedMatch(pair.Inputs,marks.ToArray(),
+                pair.SnapshotEvery,pair.FingerprintEvery,pair.Seed,scale:pair.Scale).Encode(),pair.Scale);
+            restart.Verify();
+            var replay=restart.Open(middle.Tick,middle.Applied);
+            int expected=early.ActiveMask & ~(1<<(last-1));
+            Require(middle.Applied==opening.Applied+1 && restart.Input(opening.Applied).Accepted &&
+                !restart.Input(middle.Applied).Accepted && replay.LoadedMark==marks.Count-2 &&
+                replay.Applied==middle.Applied && replay.Observe(last).ActiveMask==expected &&
+                SeatPacket(replay.Observe(last)).SequenceEqual(permitted),"Lost the mid-tick checkpoint or its private facts");
+            replay.Seek(after.Tick,after.Applied);
+            Require(replay.Applied==after.Applied && replay.Observe(last).ActiveMask==expected &&
+                replay.Game.SaveState().SequenceEqual(game.SaveState()) && watch.Position.Equals(after) &&
+                Reject(()=>replay.Seek(middle)),"Restart changed the surrender, live journal or cursor scope");
+            replay.Seek(opening.Tick,opening.Applied);
+            Require(SeatPacket(replay.Observe(last)).SequenceEqual(SeatPacket(early)),
+                "Restart leaked a later operation into the opening view");
+            var publication=watch.History;
+            // Observe the binding through the public seek fence. The cursor
+            // position alone cannot distinguish two prefixes of one journal.
+            bool wrongTargetRejected=Reject(()=>reader.Follow(publication,captured.Timeline.End,null,default));
+            bool wrongTargetKeptPrefix=reader.Position.Equals(opening) && Reject(()=>reader.Seek(after));
+            var later=prefix.Open(opening);
+            using var cancellation=new CancellationTokenSource();
+            cancellation.Cancel();
+            bool cancelled=false;
+            try { later.Follow(publication,after,null,cancellation.Token); }
+            catch(OperationCanceledException error) when(error.CancellationToken==cancellation.Token) { cancelled=true; }
+            bool cancellationKeptPrefix=later.Position.Equals(opening) && Reject(()=>later.Seek(after));
+            Require(wrongTargetRejected && wrongTargetKeptPrefix && cancelled && cancellationKeptPrefix,
+                $"Rejected discontinuous follow changed its cursor binding: target rejected={wrongTargetRejected}, " +
+                $"target kept prefix={wrongTargetKeptPrefix}, cancelled={cancelled}, cancellation kept prefix={cancellationKeptPrefix}");
+            later.Follow(publication,after,null,default);
+            Require(later.Position.Equals(after) && later.Observe(last).ActiveMask==expected &&
                 reader.Observe(last).ActiveMask==early.ActiveMask && reader.Position.Equals(opening),
-                "Overlapping readers shared a same-tick result");
+                "Discontinuous follow lost a same-tick operation or changed an independent reader");
             later.Seek(opening);
             Require(SeatPacket(later.Observe(last)).SequenceEqual(SeatPacket(early)) &&
                 later.Observe(RidgeWatch.All).IsAllSeatsObserver && !later.Observe(0).IsAllSeatsObserver,
@@ -434,7 +480,11 @@ namespace Crossing
             Refuse<InvalidOperationException>(() => live.SingleStep());
             using var capture = live.StartRecording();
             Refuse<InvalidOperationException>(() => live.StartRecording());
-            live.Advance(31_000_000);
+            // Explicit 30 Hz contract, independent of the accumulator.
+            Require(live.Tick==0 && live.Advance(0)==0 && live.Tick==0 &&
+                live.Advance(10_000_000)==300 && live.Tick==300 &&
+                live.Advance(21_000_000)==630 && live.Tick==930,
+                "Watch confused elapsed microseconds, tick duration and absolute position.");
             var match = RecordedMatch.Decode(capture.Capture().Encode());
             Require(match.SourceVersion == RecordedMatch.FileVersion &&
                 match.CheckpointCount > 1 && match.InputCount > 0,
@@ -512,7 +562,7 @@ namespace Crossing
             Require(verify.ReplayPosition == (point.Tick, point.Applied), "Retry skipped the first divergence");
 
             // Seat-only clips cannot synthesize the missing audience stream.
-            var solo = Match(solo:true);
+            var solo = DeployedMatch(solo:true);
             Advance(solo, 7);
             using var record = solo.Record(3, 1);
             var empty = new RidgeWatch(record.Capture());
