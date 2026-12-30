@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import affected
 import checks
+from test_checks import fixture_unit
 from KitTransfer.test_source_rights import Example
 import workspace
 
@@ -143,7 +144,9 @@ class WarmInputs(unittest.TestCase):
         if kind == "syntax":
             self.assertEqual(argv[:2], ["bash", "-n"])
         else:
-            self.assertEqual(argv[-2:], ["_unit", self.root / "Crossing" / key])
+            project = self.root / "Crossing"
+            self.assertEqual(argv[-2:], ["_unit", project / key])
+            argv = fixture_unit(project, project / key, synthetic_seal=True)
         output = folder / (kind + ".log")
         with output.open("xb") as log:
             status = subprocess.run(argv, stdout=log, stderr=log, timeout=10).returncode
@@ -218,6 +221,20 @@ class WarmInputs(unittest.TestCase):
                     self.assertIn(key, affected.reuse(good, plan)["run"])
                 else:
                     self.assert_relabelled_failure_rejected(plan, kind)
+
+    def test_stale_python_provider_refuses_before_execution(self):
+        key = "Tools/test_lod.py"
+        provider = self.write("Crossing/" + key, b"import unittest\n")
+        plan = dict(self.plan(), selected=[key], inventory={key: dict(provider="python")})
+        provider.write_text("print('stale provider entered')\n")
+        with self.assertRaisesRegex(ValueError, "Staged input changed"):
+            affected.verified_source()
+        folder = self.base / "stale-provider"
+        folder.mkdir()
+        self.assertEqual(self.provider(plan, folder, "render"), 1)
+        log = (folder / "render.log").read_text()
+        self.assertIn("Changed or undeclared sealed check", log)
+        self.assertNotIn("stale provider entered", log)
 
     def test_approval_renewal_revocation_and_missing_product(self):
         app = self.base / release.APP

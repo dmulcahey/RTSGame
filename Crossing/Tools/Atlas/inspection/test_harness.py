@@ -35,10 +35,23 @@ def snapshot(root):
 class Overlay(unittest.TestCase):
     def setUp(self):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.source = HERE.parents[2]
+        source_root = self.source.parent
+        if os.path.lexists(source_root/ws.SEAL):
+            source_registry = life.home(create=False)
+            registered_source = ws.source_rights.registered_source
+
+            def authenticate_source(root):
+                if root != source_root:
+                    return registered_source(root)
+                # Read the launcher's registration for its own source only.
+                with patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(source_registry)):
+                    return registered_source(root)
+
+            self.enterContext(patch.object(ws.source_rights, 'registered_source', authenticate_source))
         self.registry = self.base/'registry'
         self.registry.mkdir(mode=0o700)
         self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.registry)))
-        self.source = HERE.parents[2]
         self.prepared = self.base/'prepared'
         self.root = self.base/'other-owned-project'
         self.owner = uuid4().hex

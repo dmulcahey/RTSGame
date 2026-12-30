@@ -12,6 +12,31 @@ from unittest.mock import patch
 import checks
 
 
+def fixture_unit(project, path, *, synthetic_seal=False):
+    # The fixture explicitly selects the owned project in its child. The CLI
+    # always resolves production providers inside its own source workspace.
+    code = """
+from contextlib import nullcontext
+from pathlib import Path
+import sys
+from unittest.mock import patch
+tools, project, sealed, *args = sys.argv[1:]
+sys.path.insert(0, tools)
+import checks
+checks.PROJECT = Path(project)
+registry = patch.object(checks.workspace_lifecycle, "check_seal") if sealed == "1" else nullcontext()
+with registry:
+    sys.exit(checks.cli(args))
+"""
+    return [sys.executable, "-B", "-c", code, str(Path(checks.__file__).parent),
+            project, str(int(synthetic_seal)), "_unit", path]
+
+
+def track_fixture(project, *paths):
+    subprocess.run(["git", "init", "-q", "--template=", project.parent], check=True)
+    subprocess.run(["git", "add", "--", *paths], cwd=project, check=True)
+
+
 def diagnostic_fixture(out, payload=b"assembly"):
     root = out.resolve() / "preflight/Release/diagnostics"
     worker = root / "artifacts/bin/Diagnostics/release/Diagnostics"
@@ -100,6 +125,31 @@ class ProviderInventory(unittest.TestCase):
         with patch.object(checks.workspace_lifecycle, "check_seal"):
             with self.assertRaisesRegex(ValueError, "Link in .*declared.sh"):
                 checks.inventory({})
+
+    def test_unit_rechecks_the_sealed_provider_before_import(self):
+        self.test.write_text(
+            "import fcntl, unittest\nfrom pathlib import Path\n"
+            "class Case(unittest.TestCase):\n"
+            "    def test_is_held(self):\n"
+            "        with (Path(__file__).parents[2] / '.crossing-source.json').open() as lease:\n"
+            "            with self.assertRaises(BlockingIOError):\n"
+            "                fcntl.flock(lease, fcntl.LOCK_EX | fcntl.LOCK_NB)\n")
+        metadata = self.root.stat()
+        key = "Crossing/Tools/test_declared.py"
+        seal = dict(version=1, path=str(self.root), device=metadata.st_dev, inode=metadata.st_ino,
+                    files={key: checks.workspace.sha(self.test)})
+        (self.root / checks.workspace.SEAL).write_text(json.dumps(seal))
+        with patch.object(checks.workspace_lifecycle, "check_seal") as registered, \
+                patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
+            self.assertEqual(checks.unit_checks(self.test), 0)
+            registered.assert_called_once_with(self.root, seal)
+            registered.reset_mock()
+            self.test.write_text("print('ran changed sealed bytes')\n")
+            with patch.object(checks.importlib.util, "spec_from_file_location") as load:
+                with self.assertRaisesRegex(ValueError, "Changed or undeclared sealed check"):
+                    checks.unit_checks(self.test)
+                load.assert_not_called()
+            registered.assert_called_once_with(self.root, seal)
 
 
 class Dispatch(unittest.TestCase):
@@ -341,17 +391,22 @@ class Cases(unittest.TestCase):
     def test_observation(self):
         self.assertEqual(observed, {})
 """
+        project = self.root / "checkout/Crossing"
         paths = []
         for n in (1, 2):
-            folder = self.root / str(n)
-            folder.mkdir()
+            folder = project / "Tools" / str(n)
+            folder.mkdir(parents=True)
             (folder / "helper.py").write_text(f"observed = {n}")
             module = folder / "test_observed.py"
             module.write_text(test.format(n))
             paths.append(module)
-        selected = [str(p.relative_to(self.root)) for p in paths]
+        track_fixture(project, *paths)
+        selected = [str(p.relative_to(project)) for p in paths]
         plan = dict(selected=selected, inventory={name: dict(provider="python") for name in selected})
-        with patch.object(checks, "PROJECT", self.root), patch.object(checks, "admission", return_value=nullcontext()):
+        command = checks.runner.command
+        with patch.object(checks, "PROJECT", project), patch.object(checks, "admission", return_value=nullcontext()), \
+                patch.object(checks.runner, "command",
+                             side_effect=lambda argv, **options: command(fixture_unit(project, argv[-1]), **options)):
             opts = checks.options(["integration", "--jobs", "1", "--out", str(self.root / "run")])
             self.assertEqual(checks.dispatch(opts, plan), 0)
         self.assertEqual(len(list((self.root / "run").glob("check-*.log"))), 2)
@@ -585,6 +640,14 @@ esac
     def test_wait_reaches_preparation_and_only_owned_slots(self):
         # Keep deliberate dispatch failures out of the enclosing project's
         # lifecycle counters. Its real light lease still covers this module.
+        project = self.root / "checkout/Crossing"
+        tools = project / "Tools"
+        tools.mkdir(parents=True)
+        (tools / "test_route.py").write_text("# inert provider\n")
+        (project / checks.affected.EXAMPLES).write_text("# inert workflow\n")
+        launcher = tools / "scenario.sh"
+        launcher.write_text("exit 70\n")
+        launcher.chmod(0o700)
         for profile, args, normal, measure in (("full", [], 600, 1800),
                                                ("targeted", ["--wait", "0"], 0, 0),
                                                ("full", ["--wait", "2700.5"], 2700.5, 2700.5)):
@@ -621,7 +684,7 @@ esac
                     job.log.touch()
                     return [(job.name, 0, job.log, {}, None)]
                 opts.out = self.root / str(normal)
-                with patch.object(checks, "execute", run):
+                with patch.object(checks, "PROJECT", project), patch.object(checks, "execute", run):
                     self.assertEqual(checks.dispatch(opts, plan), 0)
 
     def test_wait_refused_before_build(self):
@@ -850,6 +913,14 @@ while not (Path(root) / other).is_file():
                      scale: dict(provider="python"), "catalogue": dict(provider="control")}
         plan = dict(selected=selected, assembly="fixture", build=checks.build_id(build), inventory=inventory)
         real_execute = checks.execute
+        project = self.root / "checkout/Crossing"
+        provider_path = project / "Tools/test_fixture.py"
+        provider_path.parent.mkdir(parents=True)
+        provider_path.write_text("# inert provider\n")
+        (project / scale).write_text("# inert scale fixture\n")
+        catalogue = project / "Rules/RidgeScale.json"
+        catalogue.parent.mkdir()
+        catalogue.write_text("{}")
         for bad in (*guards, scale, "catalogue", None):
             out = self.root / str(bad)
             folder = out / "suites"
@@ -888,7 +959,8 @@ while not (Path(root) / other).is_file():
                 attempted.append(job.name)
                 job.log.touch()
                 return [(job.name, int(job.name == bad), job.log, dict(queue_s=1, run_s=2), None)]
-            with self.subTest(bad=bad), patch.object(checks, "execute", provider), patch("builtins.print"), \
+            with self.subTest(bad=bad), patch.object(checks, "PROJECT", project), \
+                    patch.object(checks, "execute", provider), patch("builtins.print"), \
                     patch.object(checks.scenario, "batch", side_effect=batch) as launched, \
                     patch.object(checks.scenario, "submit", submit):
                 if bad:
@@ -1118,15 +1190,154 @@ while not (Path(root) / other).is_file():
             if fault != "swapped":
                 self.assertEqual(list(checks.runner.read(out / "results.json")), ["b.sh"])
 
+    def test_unit_loads_the_named_file_beside_a_package_with_the_same_name(self):
+        project = self.root / "checkout/Crossing"
+        nested = project / "Tools/nested"
+        nested.mkdir(parents=True)
+        provider = nested / "test_leaf.py"
+        (nested / "leaf_fixture.py").write_text("VALUE = 5\n")
+        package = nested / provider.stem
+        package.mkdir()
+        (package / "__init__.py").write_text("print('wrong provider')\n")
+        provider.write_text(
+            "import unittest\nfrom leaf_fixture import VALUE\n"
+            "class Case(unittest.TestCase):\n"
+            "    def test_selected(self): self.assertEqual(VALUE, 5)\n"
+            "print(__file__)\n")
+        track_fixture(project, provider)
+        command = fixture_unit(project, str(provider.relative_to(project)))
+        good = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=15)
+        self.assertEqual(good.returncode, 0, good.stderr)
+        self.assertEqual(good.stdout, f"{provider}\n")
+        provider.unlink()
+        missing = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=15)
+        self.assertEqual(missing.returncode, 1, missing.stderr)
+        self.assertIn("No module named 'test_leaf'", missing.stderr)
+        self.assertEqual(missing.stdout, "")
+
+    def test_dispatch_refuses_provider_changed_while_waiting_for_admission(self):
+        project = self.root / "checkout/Crossing"
+        key = "Tools/test_bound.py"
+        provider = project / key
+        provider.parent.mkdir(parents=True)
+        provider.write_text("import unittest\nclass Case(unittest.TestCase):\n    def test_ready(self): pass\n")
+        track_fixture(project, provider)
+        expected = checks.workspace.sha(provider)
+        plan = dict(selected=[key], inventory={key: dict(provider="python")})
+
+        def admission(job, _):
+            self.assertEqual(checks.workspace.sha(provider), expected)
+            provider.write_text("print('ran while changed')\n" + provider.read_text())
+            return nullcontext()
+
+        out = self.root / "run"
+        command = checks.runner.command
+        with patch.object(checks, "PROJECT", project), patch.object(checks, "admission", admission), \
+                patch.object(checks.runner, "command",
+                             side_effect=lambda argv, **options: command(fixture_unit(project, argv[-1]), **options)):
+            opts = checks.options(["integration", "--jobs", "1", "--out", str(out)])
+            self.assertEqual(checks.dispatch(opts, plan), 1)
+        log = (out / "check-001.log").read_text()
+        self.assertIn("Changed selected check", log)
+        self.assertNotIn("ran while changed", log)
+
+    def test_unit_rejects_changed_selected_bytes_before_module_code(self):
+        project = self.root / "checkout/Crossing"
+        provider = project / "Tools/test_bound.py"
+        provider.parent.mkdir(parents=True)
+        good_source = (
+            "import unittest\nclass Case(unittest.TestCase):\n"
+            "    def test_selected(self): self.assertEqual(2 + 3, 5)\n")
+        provider.write_text(good_source)
+        expected = checks.workspace.sha(provider)
+        track_fixture(project, provider)
+        command = fixture_unit(project, provider)
+
+        def run():
+            return subprocess.run(command, cwd=project, env=dict(os.environ, **{checks.PROVIDER_SHA256: expected}),
+                                  capture_output=True, text=True, timeout=15)
+
+        self.assertEqual(run().returncode, 0)
+        provider.write_text("print('ran changed bytes')\n" + good_source)
+        refused = run()
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn("Changed selected check", refused.stderr)
+        self.assertEqual(refused.stdout, "")
+        provider.unlink()
+        provider.write_text(good_source)
+        self.assertEqual(run().returncode, 0)
+
+    def test_unit_refuses_unowned_and_undeclared_provider_paths(self):
+        project = self.root / "checkout/Crossing"
+        local = project / "Tools/test_local.py"
+        local.parent.mkdir(parents=True)
+        other = self.root / "outside.py"
+        source = "print('unexpected provider entered')\n"
+        other.write_text(source)
+        local.write_text(source)
+        isolated = subprocess.run(fixture_unit(project, local), cwd=project, capture_output=True,
+                                  text=True, timeout=15)
+        self.assertEqual(isolated.returncode, 1, isolated)
+        self.assertIn("requires a Git checkout or registered source seal", isolated.stderr)
+        self.assertEqual(isolated.stdout, "")
+        tracked = local.with_name("test_declared.py")
+        tracked.touch()
+        track_fixture(project, tracked)
+        expected = checks.workspace.sha(other)
+        for path in (other, local):
+            with self.subTest(path=path):
+                result = subprocess.run(fixture_unit(project, path), cwd=project, capture_output=True,
+                                        text=True, timeout=15,
+                                        env=dict(os.environ, **{checks.PROVIDER_SHA256: expected}))
+                self.assertEqual(result.returncode, 1, result)
+                self.assertEqual(result.stdout, "")
+
+    def test_unit_refuses_early_exit_from_import_and_test_discovery(self):
+        project = self.root / "checkout/Crossing"
+        file = project / "Tools/test_exiting.py"
+        file.parent.mkdir(parents=True)
+        file.touch()
+        track_fixture(project, file)
+        for source in ("raise SystemExit(0)\n",
+                       "def load_tests(*args): raise SystemExit(0)\n"):
+            file.write_text(source)
+            result = subprocess.run(fixture_unit(project, file), cwd=project, capture_output=True,
+                                    text=True, timeout=15)
+            self.assertEqual(result.returncode, 1, result)
+            self.assertIn("Provider exited before completing tests", result.stderr)
+            self.assertNotIn(checks.UNIT_COMPLETED, result.stderr)
+
+    def test_dispatch_requires_completion_even_if_provider_exits_zero(self):
+        project = self.root / "checkout/Crossing"
+        key = "Tools/test_early_exit.py"
+        file = project / key
+        file.parent.mkdir(parents=True)
+        file.write_text("import os\nos._exit(0)\n")
+        track_fixture(project, file)
+        plan = dict(selected=[key], inventory={key: dict(provider="python")})
+        command = checks.runner.command
+        out = self.root / "run"
+        with patch.object(checks, "PROJECT", project), patch.object(checks, "admission", return_value=nullcontext()), \
+                patch.object(checks.runner, "command",
+                             side_effect=lambda argv, **options: command(fixture_unit(project, argv[-1]), **options)):
+            opts = checks.options(["integration", "--jobs", "1", "--out", str(out)])
+            self.assertEqual(checks.dispatch(opts, plan), 1)
+        self.assertIn("did not report completed assertions", (out / "check-001.log").read_text())
+        self.assertEqual(json.loads((out / "summary.json").read_text())["passed"], 0)
+
     def test_empty_skipped_failed_and_missing_providers(self):
         # The launcher can exit 1 before importing a provider. Prove which
         # fixture ran and why it failed, with the same working path on both sides.
-        file = self.root / "test_external.py"
+        project = self.root / "checkout/Crossing"
+        file = project / "Tools/test_external.py"
+        file.parent.mkdir(parents=True)
+        file.touch()
+        track_fixture(project, file)
         test = ("import unittest\nclass T(unittest.TestCase):\n"
                 "    def test_x(self):\n        print(__file__)\n        {}\n")
 
         def invoke(status, *, ran=False):
-            result = subprocess.run([sys.executable, "-B", checks.__file__, "_unit", file],
+            result = subprocess.run(fixture_unit(project, file), cwd=project,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, status, result.stderr)
             self.assertEqual(result.stdout, f"{file}\n" if ran else "", result.stderr)
@@ -1136,7 +1347,9 @@ while not (Path(root) / other).is_file():
 
         def passing():
             file.write_text(test.format("self.assertEqual(2 + 3, 5)"))
-            self.assertEqual(invoke(0, ran=True).splitlines()[-1], "OK")
+            result = invoke(0, ran=True)
+            self.assertIn("OK", result.splitlines())
+            self.assertIn(checks.UNIT_COMPLETED + checks.workspace.sha(file), result)
 
         passing()
         file.unlink()

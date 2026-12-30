@@ -3,7 +3,8 @@ import argparse
 from collections import deque
 from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
-import importlib
+import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -27,6 +28,8 @@ import workspace_lifecycle
 TOOLS = PROJECT / "Tools"
 BENCH = PROJECT.parent / "benchmark/run-comparison.sh"
 ROOTS = ("Tools", "Diagnostics", "Tests")
+PROVIDER_SHA256 = "CROSSING_CHECK_PROVIDER_SHA256"
+UNIT_COMPLETED = "CROSSING_UNIT_COMPLETED "
 # Most modules use private fixtures. The scale resolver actually builds in
 # Builds/Tools/Scale and must reserve the source project for that operation.
 PROJECT_TESTS = {"Tools/test_scale.py"}
@@ -43,34 +46,84 @@ ADMISSION = MANAGED_TESTS | {
 }
 
 
-def unit_checks(paths):
-    """Import one directory at a time. A sibling's tests cannot hide an empty module."""
-    sys.path.insert(0, str(paths[0].parent))
-    suite = unittest.TestSuite()
-    for path in paths:
-        module = importlib.import_module(path.stem)
-        if Path(module.__file__).resolve() != path.resolve():
-            raise ValueError(f"Imported another provider for {path}")
-        tests = unittest.defaultTestLoader.loadTestsFromModule(module)
-        if not tests.countTestCases():
-            raise ValueError(f"No tests in {path}")
-        suite.addTests(tests)
-    expected = suite.countTestCases()
-    result = unittest.TextTestRunner().run(suite)
-    if result.skipped or result.expectedFailures or result.testsRun != expected:
-        raise ValueError(f"Mandatory assertions missing, skipped or expected to fail: {result.skipped}")
-    return int(not result.wasSuccessful())
+def provider_path(name):
+    parts = Path(name).parts
+    return (len(parts) > 1 and parts[0] in ROOTS and
+            not {"bin", "obj", "__pycache__", ".venv"}.intersection(parts) and
+            (Path(name).match("test_*.py") or name.endswith(".sh")))
+
+
+def unit_checks(path, expected=None):
+    """Run the selected physical project file with its source held through completion."""
+    path = path.absolute()
+    if path.suffix != ".py" or not path.is_relative_to(PROJECT):
+        raise ValueError("Expected a Python provider in this project")
+    name = path.relative_to(PROJECT).as_posix()
+    if not provider_path(name):
+        raise ValueError(f"Unrecognized Python provider {name}")
+    root = PROJECT.parent
+    with ExitStack() as ownership:
+        seal = None
+        if os.path.lexists(root / workspace.SEAL):
+            seal = ownership.enter_context(workspace.lease(root, None, read_only=True))
+            workspace_lifecycle.check_seal(root, seal)
+        path = workspace.input_path(PROJECT, name)
+        if not path.is_file():
+            raise ModuleNotFoundError(f"No module named '{path.stem}'")
+        if seal is None:
+            if not (root / ".git").exists():
+                raise ValueError("Provider requires a Git checkout or registered source seal")
+            tracked = runner.command(["git", "--literal-pathspecs", "ls-files", "-z", "--", name],
+                                     cwd=PROJECT, timeout=15, stdout=subprocess.PIPE)
+            tracked.check_returncode()
+            if os.fsdecode(tracked.stdout) != name + "\0":
+                raise ValueError(f"Undeclared checkout check {name}")
+        source = path.read_bytes()
+        digest = hashlib.sha256(source).hexdigest()
+        if expected is not None and digest != expected:
+            raise ValueError(f"Changed selected check {path}")
+        if seal is not None and seal["files"].get(path.relative_to(root).as_posix()) != digest:
+            raise ValueError(f"Changed or undeclared sealed check {name}")
+
+        spec = importlib.util.spec_from_file_location(path.stem, path)
+        if spec is None or path.stem in sys.modules:
+            raise ValueError(f"Cannot load unique provider {path}")
+        code = compile(source, str(path), "exec", dont_inherit=True)
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(path.parent))
+        sys.modules[spec.name] = module
+        try:
+            exec(code, module.__dict__)
+            suite = unittest.defaultTestLoader.loadTestsFromModule(module)
+            expected_cases = suite.countTestCases()
+            if not expected_cases:
+                raise ValueError(f"No tests in {path}")
+            result = unittest.TextTestRunner().run(suite)
+        except SystemExit as exc:
+            raise ValueError(f"Provider exited before completing tests: {name}") from exc
+        finally:
+            sys.modules.pop(spec.name, None)
+            sys.path.pop(0)
+        if result.skipped or result.expectedFailures or result.testsRun != expected_cases:
+            raise ValueError(f"Mandatory assertions missing, skipped or expected to fail: {result.skipped}")
+        if not result.wasSuccessful():
+            return 1
+    print(UNIT_COMPLETED + digest, file=sys.stderr, flush=True)
+    return 0
+
+
+def unit_completed(log, expected, offset=0):
+    """Require one completion witness from the expected provider."""
+    marker = (UNIT_COMPLETED + expected + "\n").encode()
+    with open(log, "rb") as evidence:
+        evidence.seek(offset)
+        return sum(line == marker for line in evidence) == 1
 
 
 def provider_files(entries, *, sealed):
     candidates = set()
     for name, expected in entries:
-        parts = Path(name).parts
-        if len(parts) < 2 or parts[0] not in ROOTS:
-            continue
-        if {"bin", "obj", "__pycache__", ".venv"}.intersection(parts):
-            continue
-        if not (Path(name).match("test_*.py") or name.endswith(".sh")):
+        if not provider_path(name):
             continue
         path = workspace.input_path(PROJECT, name)
         if not path.is_file():
@@ -418,6 +471,7 @@ class Check:
     timeout: float
     wait: float
     diagnostic_proof: str | None = None
+    provider_sha256: str | None = None
 
     @property
     def writes_project(self):
@@ -515,9 +569,15 @@ def execute(check, *, schedule=None):
                 if check.resource == "blender":
                     argv = background.scheduled(argv)
                 env = dict(os.environ, TMPDIR=str(work), TMP=str(work), TEMP=str(work))
+                env.pop(PROVIDER_SHA256, None)
+                if check.provider_sha256 is not None:
+                    env[PROVIDER_SHA256] = check.provider_sha256
                 process = runner.command(argv, cwd=check.project, timeout=check.timeout, stdout=stream,
                                          stderr=subprocess.STDOUT, env=env)
                 code = process.returncode
+                if not code and check.provider_sha256 is not None and not unit_completed(check.log, check.provider_sha256):
+                    stream.write(b"ERROR: Python provider did not report completed assertions.\n")
+                    code = 1
                 if check.name == "scenario-examples" and not code:
                     verify_examples(work / "examples")
                 if receipt is not None:
@@ -823,8 +883,12 @@ def execute_plan(opts, plan, out, order, keys, results):
     def task(index, spec):
         name, argv, resource = spec
         wait = opts.measure_wait if resource == "measure" else opts.wait
+        provider = plan["inventory"].get(name, {}).get("provider")
+        source = None
+        if provider in ("python", "atlas"):
+            source = workspace.sha(workspace.input_path(PROJECT, name))
         return Check(name, argv, resource, out / f"check-{index:03d}.log", PROJECT, opts.timeout, wait,
-                     diagnostic_proof if name == "scorecard" else None)
+                     diagnostic_proof if name == "scorecard" else None, provider_sha256=source)
 
     providers = [task(i, spec) for i, spec in enumerate(independent(plan), 1)]
     deferred_index = len(providers) + 1
@@ -932,7 +996,9 @@ def main(argv):
     entered = time.monotonic()
     os.umask(0o077)
     if argv[:1] == ["_unit"]:
-        return unit_checks([Path(p) for p in argv[1:]])
+        if len(argv) != 2:
+            raise ValueError("Expected one Python provider")
+        return unit_checks(Path(argv[1]), os.environ.pop(PROVIDER_SHA256, None))
     if argv == ["_skill_shell"]:
         return skill_shell()
     opts = options(argv)

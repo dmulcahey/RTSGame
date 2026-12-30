@@ -34,6 +34,7 @@ import time
 sys.path[:0] = ["Tools", "../benchmark"]
 import isolation
 import workspace
+from checks import unit_completed
 
 project = Path.cwd()
 root = project.parent
@@ -109,13 +110,15 @@ def build(seal):
             pass  # Reject a busy destination before building anything.
         with workspace.input_path(project, "Logs/checks.log").open("wb", buffering=0) as log:
             with isolation.slot("light", wait=600, project=project):
-                for command in (
-                    [*python, "Tools/test_scale.py", "RosterStorage.test_roster_size_never_sets_thread_stack_size"],
-                    [*python, "Tools/checks.py", "_unit", "Tools/test_stage_smoke.py"],
-                    [*python, "Tools/toolchain.py", "editor"],
-                    [*python, "Tools/toolchain.py", "sign"],
-                ):
-                    isolation.command(command, stdout=log, check=True)
+                isolation.command([*python, "Tools/test_scale.py", "RosterStorage.test_roster_size_never_sets_thread_stack_size"],
+                                  stdout=log, check=True)
+                provider = "Tools/test_stage_smoke.py"
+                offset = log.tell()
+                isolation.command([*python, "Tools/checks.py", "_unit", provider], stdout=log, stderr=log, check=True)
+                workspace.require(unit_completed(log.name, seal["files"]["Crossing/" + provider], offset),
+                                  "Stage Python provider did not report completed assertions")
+                for tool in ("editor", "sign"):
+                    isolation.command([*python, "Tools/toolchain.py", tool], stdout=log, check=True)
             isolation.command(["./Tools/check.sh", "preflight", "--target", "checks"], stdout=log, check=True)
             print(f"Stage {purpose} preflight passed in {time.monotonic()-started:.1f}s, seal {source}", flush=True)
             with workspace.input_path(project, "Logs/server-build.log").open("wb") as host:

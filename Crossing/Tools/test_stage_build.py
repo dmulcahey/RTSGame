@@ -4,6 +4,7 @@ Keep the release boundary cheap to test on every launcher edit. The Stage owner
 must revisit these controls when the production preflight or handoff changes.
 """
 import fcntl
+import inspect
 import json
 import os
 from pathlib import Path
@@ -16,6 +17,7 @@ import sys
 import tempfile
 import unittest
 
+import checks
 import workspace
 
 
@@ -28,7 +30,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+
+from checks import UNIT_COMPLETED
 
 parent = Path.cwd().parents[1]
 failure = os.environ.get("STOP")
@@ -69,7 +74,7 @@ def verify_lock(signing):
         if signing:
             raise RuntimeError("unlocked promotion")
 
-def command(args, *, check, env=None, stdout=None):
+def command(args, *, check, env=None, stdout=None, stderr=None):
     if not check:
         raise RuntimeError("unchecked child")
     signing = args[-1] == "./Tools/sign.sh"
@@ -96,6 +101,12 @@ def command(args, *, check, env=None, stdout=None):
         name = " ".join(args)
     if record(name):
         raise subprocess.CalledProcessError(42, args)
+    if args[2:4] == ["Tools/checks.py", "_unit"] and failure == "fixture exits early":
+        subprocess.run([sys.executable, "-c", "import os; os._exit(0)"], check=True, stderr=stderr)
+    elif args[2:4] == ["Tools/checks.py", "_unit"] or (
+            args[2:3] == ["Tools/test_scale.py"] and failure == "fixture exits early"):
+        digest = json.loads(Path("../.crossing-source.json").read_text())["files"]["Crossing/Tools/test_stage_smoke.py"]
+        (stderr if stderr is not None else stdout).write((UNIT_COMPLETED + digest + "\n").encode())
 
 @contextmanager
 def process(args, **kwargs):
@@ -134,10 +145,19 @@ class StageBuild(unittest.TestCase):
         self.script = tools/"build.sh"
         shutil.copy(Path(__file__).with_name("build.sh"), self.script)
         shutil.copy(Path(workspace.__file__), tools/"workspace.py")
+        (tools/"checks.py").write_text(
+            f"UNIT_COMPLETED = {checks.UNIT_COMPLETED!r}\n" + inspect.getsource(checks.unit_completed))
+        (tools/"test_stage_smoke.py").write_text("# inert Stage provider\n")
         (tools/"KitTransfer").mkdir()
-        shutil.copy(Path(workspace.source_rights.__file__), tools/"KitTransfer/source_rights.py")
+        source_rights = tools/"KitTransfer/source_rights.py"
+        shutil.copy(Path(workspace.source_rights.__file__), source_rights)
         declaration = workspace.source_rights.PRODUCTS
         shutil.copy(declaration, tools/"KitTransfer/products.json")
+        # The replica has no registry. Pin the parent's reviewed manifest;
+        # the actual rights and source readers still verify its copied bytes.
+        reviewed = workspace.source_rights._reviewed_digest()
+        with source_rights.open("a") as fixture:
+            fixture.write(f"\ndef _reviewed_digest():\n    return {reviewed!r}\n")
         for master in json.loads(declaration.read_bytes())["masters"]:
             target = tools/"KitTransfer"/master
             target.parent.mkdir(exist_ok=True, parents=True)
@@ -220,6 +240,12 @@ class StageBuild(unittest.TestCase):
                 self.assertEqual(history[-2], job)
                 self.assertNotIn(self.official, history)
         self.launch(success=True)
+
+    def test_zero_exit_without_completed_provider_stops_stage(self):
+        events = self.launch(stop="fixture exits early")
+        self.assertEqual(events[-2:], [self.fixtures, "released"])
+        self.assertNotIn(self.compile, events)
+        self.assertNotIn(self.editor, events)
 
     def test_busy_destination_and_diagnostic_import(self):
         path = self.project/"Builds/Tools"
