@@ -107,16 +107,11 @@ sys.exit(status)
 """
 
 def inputs():
-    files = [scenario.HOST, PROJECT/scenario.FIELD_RULES]
-    captions = PROJECT/"Assets/StreamingAssets/Film/dialogue.vtt"
-    if os.path.lexists(captions):
-        files.append(captions)
-    return scenario.hashes(files)
+    return scenario.hashes([scenario.HOST, PROJECT/scenario.FIELD_RULES])
 
 def prepare_defaults(root, dll, outputs, controls, runtime):
     jobs = scenario.interleave(scenario.discover_jobs(dll, defaults), lambda job: job)
-    # The checks use current-directory-relative resources, including the
-    # optional caption check. Keep diagnostic records outside disposable copies.
+    # Keep diagnostic records outside disposable copies.
     parent = os.environ.get("CROSSING_RECORD_DIR")
     if parent and not Path(parent).is_absolute():
         raise ValueError("CROSSING_RECORD_DIR must be absolute")

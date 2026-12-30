@@ -266,7 +266,7 @@ internal static partial class Checks
         new("ROLE_SURVEY", Policy.Managed, "construction", NetworkChecks.RoleSurvey),
         new("RIDGE_MANAGED", Policy.Managed, "construction production combat death repair capture jamming supply salvage engineering bridges shelter grid research movement", () => RunProbes(DuelChecks.RidgeFocus, DuelChecks.SiteTrial, DuelChecks.ReachChecks, DuelChecks.FrontierArea, DuelChecks.FrontierRoutes, DuelChecks.WatchPressure, DuelChecks.WatchParity)),
         new("DUEL_MANAGED", Policy.Managed, "movement harvest alloy rare construction production research combat death repair capture jamming supply salvage engineering bridges shelter grid", DuelChecks.Run, DuelChecks.MatchFamilies),
-        new("LAYOUT", Policy.Managed, "interface", LayoutChecks.Run),
+        new("LAYOUT", Policy.Managed, "interface", () => RunFamilies("LAYOUT"), LayoutFamilies),
         new("NETWORK", Policy.Host, "network", NetworkChecks.Run, NetworkChecks.Families),
         new("HOST_CADENCE", Policy.Managed, "network movement combat bridges", DuelChecks.HostCadenceChecks),
     };

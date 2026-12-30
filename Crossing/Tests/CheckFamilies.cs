@@ -50,14 +50,16 @@ internal static partial class Checks
         internal bool Openings => Suite == "SCALE" && Case.Test == Deliveries;
     }
 
-    // The supplemental parser is part of Stage only. Run no production or
-    // rendering work here. Direct LAYOUT continues to check the pointer alone.
+    private static IEnumerable<Family> LayoutFamilies()
+    {
+        yield return new(nameof(LayoutChecks), LayoutChecks.Run);
+        yield return new(nameof(FilmChecks), FilmChecks.Run);
+    }
+
     private static Family[] Discover(string suite)
     {
         var entry = Resolve(suite);
-        var families = suite == "LAYOUT"
-            ? new[] { new Family(nameof(LayoutChecks), entry.Test), new Family(nameof(FilmChecks), FilmChecks.Run) }
-            : (entry.Families ?? throw new InvalidDataException("No families for " + suite))().ToArray();
+        var families = (entry.Families ?? throw new InvalidDataException("No families for " + suite))().ToArray();
         ValidateFamilies(suite, families);
         return families;
     }
@@ -103,7 +105,11 @@ internal static partial class Checks
                 ValidateFamilies(suite, cases.Select(f => f.Finish == true ? f with { Name = "Renamed" } : f)
                     .Append(new Family("Added", () => { })).ToArray());
             }
-            if (suite == "LAYOUT") Reject(suite, cases.Where(f => f.Test != FilmChecks.Run).ToArray());
+            if (suite == "LAYOUT")
+            {
+                Reject(suite, cases.Where(f => f.Test != LayoutChecks.Run).ToArray());
+                Reject(suite, cases.Where(f => f.Test != FilmChecks.Run).ToArray());
+            }
             if (suite == "ACTION_QUERY")
             {
                 static bool Formation(Family f) => f.Test == DuelChecks.FormationQuery;
@@ -199,11 +205,6 @@ internal static partial class Checks
         {
             if (args[index + 1] != OpeningControls()) throw new InvalidDataException("Changed opening controls.");
             Console.WriteLine("OPENINGS shared " + args[index + 1]);
-        }
-        else if (job.Suite == "LAYOUT")
-        {
-            if (job.Case.Test == Resolve(job.Suite).Test) Suite(job.Suite);
-            else job.Case.Run(job.Suite);
         }
         else RunSelected(job);
         if (Seal() != seal) throw new InvalidDataException("Controls changed during checks.");

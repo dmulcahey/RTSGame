@@ -2422,7 +2422,7 @@ class StageDefaults(unittest.TestCase):
                 return
             case, env = opts["cwd"], opts["env"]
             self.assertEqual((case/scenario.FIELD_RULES).read_text(), rules.name)
-            self.assertEqual((case/caption.relative_to(project)).read_text(), caption.name)
+            self.assertFalse((case/caption.relative_to(project)).exists())
             self.assertEqual((case/host.relative_to(project)).exists(), case.name in ("NETWORK", "DRILL"))
             self.assertEqual(Path(argv[1]).read_text(), dll.name)
             self.assertEqual(env["RIDGE_SEEDS"], "53")
