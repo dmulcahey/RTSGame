@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+import os
 import sys
 
 INPUTS = "geometry transforms rig materials textures shaders lighting camera environment simulation rendering tool".split()
@@ -138,10 +139,37 @@ def fingerprint(c, name, inputs):
     return digest({k:inputs[k] for k in keys})
 
 
+def run_files(folder, names):
+    """Resolve exact evidence roles within a generated run or output folder."""
+    files = []
+    for name in names:
+        relative = Path(name)
+        require(relative.parts and not relative.is_absolute() and ".." not in relative.parts,
+                f"invalid run evidence path {name}")
+        path = folder/relative
+        require(path.is_file() and path.resolve() == Path(os.path.abspath(path)) and path.stat().st_size > 0,
+                f"missing, empty or linked run evidence {path}")
+        files.append(path)
+    return files
+
+
+def event_proof(root, event):
+    names = event["evidence"]
+    if "run" in event:
+        run = Path(event["run"])
+        require(len(run.parts) == 2 and run.parts[0] == "runs" and run.name != "..",
+                "invalid Atlas run directory")
+        relative = [Path(name) for name in names]
+        require(run/"report.json" in relative and all(p.is_relative_to(run) for p in relative),
+                "unbound Atlas run evidence")
+        run_files(root/run, [p.relative_to(run) for p in relative])
+    return hashes(root, names)
+
+
 def intact(root, row):
     try:
-        return hashes(root,list(row["proof"])) == row["proof"]
-    except (OSError,ValueError):
+        return event_proof(root,row["event"]) == row["proof"]
+    except (OSError,ValueError,KeyError,TypeError):
         return False
 
 
@@ -193,7 +221,7 @@ def validate(root,c,event,rows,inputs):
     proof = {}
     if kind in ("check","defect","resolution"):
         require(event["status"] in STATUSES,"invalid status")
-        proof = hashes(root,event["evidence"])
+        proof = event_proof(root,event)
     if kind in ("check","resolution"):
         fields(event,("reviewer","note"))
         if kind=="resolution" or event["check"] in ("complete_review","unity"):

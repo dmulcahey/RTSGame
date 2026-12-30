@@ -91,6 +91,7 @@ class AtlasCommands(unittest.TestCase):
     def execute(self,cmd,**kwargs):
         self.assertTrue(kwargs["check"])
         kwargs["stdout"].write("captured proof\n")
+        (kwargs["cwd"]/"incidental.log").write_text("diagnostic only")
         if "--mesh" in cmd:
             self.assertEqual(cmd[:4],[str(self.wrapper.resolve()),"--mesh",kwargs["env"]["ATLAS_SLOT"],"run"])
             self.assertIn("--background",cmd)
@@ -290,7 +291,16 @@ class AtlasCommands(unittest.TestCase):
         (run/"output").mkdir(parents=True)
         log = run/"output/metal.log"
         log.write_text("ENTER Market\nCHECK-PASS Market\nPASS siting driver 4 frames\n")
-        cli["revisions"].record_result(archive,"surface","pass",["runs/fixture/output/metal.log"],"capture")
+        cases = [{"asset": "CU-N01", "name": "close-auto"}]
+        (self.root/"basis").write_text(json.dumps({"cases": cases}))
+        inputs = ["metal.log", "atlas-plan.json", "atlas-frames.jsonl", "atlas-motion.jsonl",
+                  "atlas-submissions.jsonl", "CU-N01-close-auto.png", "CU-N01-close-auto-absent.png"]
+        for filename in inputs[1:]:
+            (run/"output"/filename).write_text(filename)
+        extra = run/"0.log"
+        extra.write_text("diagnostic only")
+        proof = [str((run/"output"/filename).relative_to(archive)) for filename in inputs]
+        cli["revisions"].record_result(archive,"surface","pass",[*proof,"runs/fixture/0.log"],"capture")
         event = ledger.history(archive)[-1]["hash"]
         self.checks["surface"] = spec = dict(type="retained", capture=str(run),
                 groups="Market", event=event, assembly="basis")
@@ -303,7 +313,20 @@ class AtlasCommands(unittest.TestCase):
         first = self.invoke("validate","--check","surface")
         self.assertEqual(first["results"][0]["scope"], "retained capture only")
         self.assertEqual(first["results"][0]["driver_frames"], 4)
+        extra.unlink()
         self.assertEqual(self.invoke("validate","--check","surface")["results"][0]["action"], "reuse")
+        added = {"asset": "CU-N01", "name": "other"}
+        for name in ("CU-N01-other.png", "CU-N01-other-absent.png"):
+            (run/"output"/name).write_text("unbound")
+        (self.root/"basis").write_text(json.dumps({"cases": [*cases, added]}))
+        with self.assertRaisesRegex(ValueError, "unbound analyzer inputs"):
+            self.invoke("validate","--check","surface")
+        (self.root/"basis").write_text(json.dumps({"cases": cases}))
+        target = run/"output/CU-N01-close-auto.png"
+        target.write_text("changed consumed frame")
+        with self.assertRaisesRegex(ValueError, "differs from the original capture"):
+            self.invoke("validate","--check","surface")
+        target.write_text(target.name)
         spec["event"] = "wrong"
         self.save()
         with self.assertRaisesRegex(ValueError, "capture event"):
@@ -470,9 +493,19 @@ class AtlasCommands(unittest.TestCase):
         def compare(cmd, **kwargs):
             out = Path(cmd[cmd.index("--lod")-1])
             out.mkdir()
-            (out/"preflight.json").write_text(json.dumps({"status":verdict}))
-            for name in ("score.json","camera.json","clay.png","mask.png","original.png","index.html"):
+            (out/"preflight.json").write_text(json.dumps({"status": verdict, "component_selectors": {"beam": {}}}))
+            (out/"config.json").write_text(json.dumps({"components": {"beam": {}}}))
+            for name in ("projected.json", "parts.json", "score.json", "camera.json", "clay.png", "mask.png",
+                         "original.png", "index.html", "reverse.png", "front.png", "side.png", "plan.png",
+                         "reference-mask.png", "exclusion-mask.png", "silhouette-diff.png", "landmark-offsets.png"):
                 (out/name).write_text("proof")
+            beam = out/"components/beam"
+            beam.mkdir(parents=True)
+            (beam/"measurements.json").write_text('{"candidate_source":"clay.png"}')
+            for name in ("evaluated.json", "owners.raw", "reference.png", "candidate.png", "clay.png",
+                         "mask.png", "neighbors.png", "overlay.png", "offsets.png", "section.png"):
+                (beam/name).write_text("proof")
+            (out/"components/index.html").write_text("review page")
             return subprocess.CompletedProcess(cmd, 0)
         self.calls.side_effect = compare
         result = self.invoke("compare")
@@ -483,6 +516,21 @@ class AtlasCommands(unittest.TestCase):
             self.assertEqual(snapshot["geometry"], {"component":"Hold"})
             self.assertEqual(snapshot["status"], "hold")
         self.calls.assert_called_once()
+        [original] = result["results"]
+        self.assertEqual(original["missing_review_outputs"], [])
+        folder = Path(original["folder"])
+        removed = {"output/index.html", "output/components/index.html", "output/reverse.png"}
+        archived = ledger.history(self.root)
+        [comparison] = [row for row in archived if row["event"]["kind"] == "check"]
+        self.assertTrue(removed.isdisjoint(original["evidence"]))
+        self.assertTrue(removed.issubset(original["review_outputs"]))
+        for filename in removed:
+            (folder/filename).unlink()
+        [reused] = self.invoke("compare", "--changed")["results"]
+        self.assertEqual(reused["action"], "reuse")
+        self.assertEqual(set(reused["missing_review_outputs"]), removed)
+        self.calls.assert_called_once()
+        self.assertEqual(ledger.history(self.root), archived)
         (self.root/"config").write_text(json.dumps(self.config | dict(lod=1)))
         self.assertNotIn("component", self.invoke("state")["geometry"])
         (self.root/"config").write_text(json.dumps(self.config))
@@ -524,6 +572,10 @@ class AtlasCommands(unittest.TestCase):
         self.assertEqual(self.calls.call_count,3)
         self.assertEqual(first["status"],"hold")
         self.assertIn("complete_review",first["decisions"])
+        for result in first["results"]:
+            (Path(result["folder"])/"incidental.log").unlink()
+        # The Blender console is diagnostics; the observations stdout is the actual verdict.
+        (Path(first["results"][1]["folder"])/"0.log").unlink()
         repeat = self.invoke("verify","--changed")
         self.assertEqual(self.calls.call_count,3)
         self.assertEqual([x["folder"] for x in repeat["results"]],[x["folder"] for x in first["results"]])
@@ -538,12 +590,26 @@ class AtlasCommands(unittest.TestCase):
 
     def test_missing_prerequisite_proof(self):
         first = self.invoke("verify","--check","motion")
-        receipt = Path(first["results"][0]["folder"])/"0.log"
-        receipt.write_text("invalidated")
+        proof = Path(first["results"][0]["folder"])/"output/preflight.json"
+        proof.unlink()
         plan = self.invoke("verify","--dry-run","--check","motion")
         self.assertEqual(plan["states"]["component"],"stale")
         self.assertEqual(plan["states"]["motion"],"blocked")
         self.assertEqual([x["action"] for x in plan["results"]],["planned","planned"])
+
+    def test_run_rejects_linked_proof_before_recording_a_pass(self):
+        def substitute(cmd, **kwargs):
+            verdict = kwargs["cwd"]/"output/preflight.json"
+            outside = self.cases/"other.json"
+            outside.write_text('{"status":"Pass"}')
+            verdict.symlink_to(outside)
+
+        self.calls.side_effect = substitute
+        result, code = cli["main"](self.options("preflight"))
+        self.assertEqual(code, 1)
+        self.assertEqual(result["states"]["component"], "hold")
+        self.assertIn("linked run evidence", result["results"][0]["error"])
+        self.assertNotIn("component", result["reuse"])
 
     def test_failed_dependency_stops_execution(self):
         self.calls.side_effect = subprocess.CalledProcessError(17,["engine"])
@@ -732,6 +798,38 @@ class AtlasCommands(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'input revision changed'):
             self.invoke('verify')
         self.assertEqual(self.invoke('inspect')['reuse'],[])
+
+    def test_worker_evidence_is_sealed_before_journal_recording(self):
+        normal = self.submit.side_effect
+
+        def replace_verdict(fn, ready, width):
+            task = ready()
+            result = fn(task)
+            verdict = task[-1]/"output/preflight.json"
+            self.assertEqual(result["evidence"]["output/preflight.json"],
+                             hashlib.sha256(verdict.read_bytes()).hexdigest())
+            self.assertEqual(result["status"], "pass")
+            verdict.write_text('{"status":"Hold"}')
+            yield 0, result
+
+        self.submit.side_effect = replace_verdict
+        with self.assertRaisesRegex(ValueError, "worker evidence changed before recording"):
+            self.invoke("preflight")
+        self.assertFalse(any(row["event"]["kind"] == "check" for row in ledger.history(self.root)))
+        self.submit.side_effect = normal
+        [valid] = self.invoke("preflight")["results"]
+        [entry] = [row for row in ledger.history(self.root) if row["event"]["kind"] == "check"]
+        self.assertEqual(entry["proof"][entry["event"]["run"]+"/output/preflight.json"],
+                         valid["evidence"]["output/preflight.json"])
+        self.assertEqual(self.invoke("preflight", "--changed")["results"][0]["action"], "reuse")
+
+    def test_required_report_stays_bound(self):
+        first = self.invoke("verify","--check","surface")
+        folder = Path(first["results"][0]["folder"])
+        (folder/"report.json").unlink()
+        state = self.invoke("inspect")
+        self.assertEqual(state["states"]["surface"], "stale")
+        self.assertNotIn("surface", state["reuse"])
 
     def test_lost_proof_before_final_report(self):
         def lose(fn,ready,width):

@@ -280,11 +280,15 @@ class Revisions(unittest.TestCase):
         self.scope_checks()
         previous=self.root/"old"
         previous.mkdir()
-        (previous/"parts").mkdir()
-        nested=previous/"parts/trace"
-        nested.write_text("trace")
+        camera=previous/"camera.json"
+        camera.write_text("{}")
+        (previous/"config.json").write_text("{}")
+        incidental=previous/"render.log"
+        incidental.write_text("trace")
+        config=self.root/"config.json"
+        config.write_text(json.dumps({"plate":str(self.root/"plate")}))
         commands=self.root/"commands.json"
-        recipes={"component":{"type":"compare","previous":"old","tools":["measure"]},
+        recipes={"component":{"type":"compare","previous":"old","config":config.name,"tools":["measure"]},
                  "surface":{"type":"material","config":"near","files":["far"]}}
         commands.write_text(json.dumps({"checks":recipes}))
         with self.assertRaisesRegex(ValueError, "missing text for stage"):
@@ -305,9 +309,11 @@ class Revisions(unittest.TestCase):
         (self.root/"helper.py").write_text("changed synthetic code")
         self.assertEqual(r.sync(self.root)["run"], ["component","complete_review","unity"])
         (self.root/"helper.py").write_text("synthetic code")
-        nested.write_text("other")
+        incidental.unlink()
+        self.assertEqual(r.sync(self.root)["run"],[])
+        camera.write_text('{"target":[0,0,0]}')
         self.assertEqual(r.sync(self.root)["run"],["component","complete_review","unity"])
-        nested.write_text("trace")
+        camera.write_text("{}")
         recipes["surface"]["type"]="isolate"
         commands.write_text(json.dumps({"checks":recipes}))
         self.assertEqual(r.sync(self.root)["run"],["surface","complete_review","unity"])

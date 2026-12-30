@@ -14,8 +14,8 @@ else:
 RESERVED = {"complete_review", "unity"}
 
 
-ACTION_FILES = ("config","stage","camera","previous","effects","materials","regions",
-                "assembly","controls","spec","trace","geometry","player","capture")
+ACTION_FILES = ("config","stage","camera","effects","materials","regions",
+                "assembly","controls","spec","trace","geometry","player")
 UNITY_RECIPES = ("playback", "inspection", "materials")
 ROOT = Path(__file__).resolve().parents[4]
 GROUP_CHECKER = ROOT/".agents/skills/crossing-playtest/scripts/check_groups.py"
@@ -104,6 +104,13 @@ def indirect_inputs(root, recipe, declared):
     config = e.parse(path.read_text())
     if kind == "compare":
         yield media(ROOT/config["plate"],root.resolve())
+        if "previous" in recipe:
+            previous = root/recipe["previous"]
+            names = ["config.json", "camera.json"]
+            if config.get("components"):
+                finish = previous/"finish.png"
+                names.append("finish.png" if finish.exists() or finish.is_symlink() else "clay.png")
+            yield from e.run_files(previous, names)
         return
     if "trace" in recipe:
         path = (root/recipe["trace"]).resolve(strict=True)
@@ -129,19 +136,55 @@ def unity_groups(recipe):
     return labels
 
 
-def check_capture(root, recipe, files):
-    """Recheck an immutable Atlas run against its original journal, never a new pin."""
-    run = Path(recipe["capture"])
-    base = (root/run).resolve()
-    e.require(base.parent.name == "runs" and base.parents[1].name == root.name,
-              "expected a retained Atlas run for this asset")
-    event = next((r for r in e.history(base.parents[1]) if r["hash"] == recipe["event"]), None)
+def capture_evidence(root, recipe):
+    """The driver and each analyzer's actual capture-side inputs."""
+    names = {"metal.log"}
+    if "assembly" in recipe:
+        names.update(("atlas-plan.json", "atlas-frames.jsonl", "atlas-motion.jsonl",
+                      "atlas-submissions.jsonl"))
+        for case in e.parse((root/recipe["assembly"]).read_text())["cases"]:
+            label = case["asset"]+"-"+case["name"]
+            names.update((label+".png", label+"-absent.png"))
+        if "controls" in recipe:
+            for control in json.loads((root/recipe["controls"]).read_text()):
+                names.add(control["baseline"])
+                for label in control["labels"]:
+                    names.update((label+".png", label+"-absent.png"))
+    if "materials" in recipe:
+        for case in e.parse((root/recipe["materials"]).read_text())["cases"]:
+            prefix = case["view"]+"-inspect-"
+            names.update((prefix+"baseline.jpg", prefix+case["name"]+".jpg"))
+    if "effects" in recipe:
+        names.add("native.csv")
+        for index, case in enumerate(e.parse((root/recipe["effects"]).read_text())["samples"]):
+            for replay in range(2):
+                names.update(f"fx-{case['surface']}-{index}-{replay}-{tick}.jpg" for tick in case["capture"])
+            if case["surface"] != "water":
+                names.update("patrol1"+suffix+".jpg" for suffix in
+                             ("before", "0", "-noChips", "-restored", "-quiet", "-recovered"))
+    return sorted(names)
+
+
+def check_capture(root, recipe):
+    """Verify the capture bytes this claim consumes against the original journal."""
+    run = root/recipe["capture"]
+    base = run.resolve(strict=True)
+    e.require(base == Path(os.path.abspath(run)) and base.parent.name == "runs"
+              and base.parents[1].name == root.name, "expected an owned retained Atlas run for this asset")
+    archive = base.parents[1]
+    event = next((r for r in e.history(archive) if r["hash"] == recipe["event"]), None)
     e.require(event and event["asset"] == root.name and event["event"].get("kind") == "check"
               and event["event"].get("status") == "pass",
               "missing successful capture event")
-    actual = {str(Path("runs")/run.name/Path(k).relative_to(run)):v for k,v in files.items()
-              if Path(k).is_relative_to(run)}
-    e.require(actual and actual == event["proof"], "retained run differs from the original capture")
+    inputs = e.run_files(base/"output", capture_evidence(root, recipe))
+    relative = [str(path.relative_to(archive)) for path in inputs]
+    proof = event["proof"]
+    e.require(all(name in proof for name in relative), "retained capture has unbound analyzer inputs")
+    actual = e.hashes(archive, relative)
+    e.require(all(proof[name] == sha for name, sha in actual.items()),
+              "retained run differs from the original capture")
+    return {str(Path(recipe["capture"])/path.relative_to(base)): actual[name]
+            for path,name in zip(inputs,relative)}
 
 
 def _recipes(root,files,signatures):
@@ -212,6 +255,10 @@ def _recipes(root,files,signatures):
             else:
                 e.require(item.is_file() and not item.is_symlink(),f"missing or linked action input {path}")
                 members.add(path)
+        if recipe["type"] == "retained":
+            capture = check_capture(root, recipe)
+            files.update(capture)
+            members.update(capture)
         declared = known | {(root/name).resolve():name for name in members}
         for item in (*adapter_inputs(recipe), *indirect_inputs(root,recipe,declared)):
             e.require(item.is_file() and not item.is_symlink(),f"missing or linked adapter input {item}")
@@ -223,8 +270,6 @@ def _recipes(root,files,signatures):
             policy = ROOT/"Crossing/Tools"/LOD_READER
             code.setdefault(str(policy), declared.get(policy, str(policy)))
             stage_inputs[name] = {path: files[key] for path, key in code.items()}
-        if recipe["type"] == "retained":
-            check_capture(root, recipe, files)
         signatures[name] = e.digest([signatures[name],recipe,{k:files[k] for k in members}])
 
     # Fold the exact transitive prerequisites into each dependent signature.
@@ -342,7 +387,7 @@ def _row(c, rows, inputs, event, proof, signature, revision, reuse):
     return row
 
 
-def _run(folder,write,events=(),revision=None):
+def _run(folder,write,events=(),revision=None,*,expected_proof=None):
     root = Path(folder)
     rows = e.history(root)
     manifest, current, signatures = _scan(root)
@@ -359,6 +404,7 @@ def _run(folder,write,events=(),revision=None):
     changed = sorted(k for k in values.keys()|prior_values.keys() if values.get(k)!=prior_values.get(k))
     view, projected, plan, inputs = _view(root,rows,manifest,signatures)
     pending = []
+    worker_row = None
     if not prev or prev["content_revision"]!=current:
         update = dict(kind="revision",manifest=manifest,changed=changed,changed_files=changed_files,
                       run=plan["run"],reuse=plan["reuse"],open_defects=plan["open_defects"])
@@ -377,7 +423,11 @@ def _run(folder,write,events=(),revision=None):
                       "missing regressions")
         proof,_ = e.validate(root,view,event,projected,values)
         sig = signatures[event["check"]] if event["kind"]=="check" else None
-        pending.append(_row(c,rows+pending,inputs,event,proof,sig,current,plan["reuse"]))
+        row = _row(c,rows+pending,inputs,event,proof,sig,current,plan["reuse"])
+        if expected_proof is not None and event["kind"]=="check":
+            e.require(proof==expected_proof,"Atlas worker evidence changed before recording")
+            worker_row = row
+        pending.append(row)
         view, projected, plan, inputs = _view(root,rows+pending,manifest,signatures)
     if write and pending:
         marker = root/".recording"
@@ -385,6 +435,8 @@ def _run(folder,write,events=(),revision=None):
         try:
             e.require(e.history(root)==rows,"concurrent write, retry")
             e.require(_scan(root)[1]==current,"input changed during snapshot")
+            if worker_row is not None:
+                e.require(e.intact(root,worker_row),"Atlas worker evidence changed before recording")
             with (root/"history.jsonl").open("a") as f:
                 f.write("".join(json.dumps(r,sort_keys=True,allow_nan=False)+"\n" for r in pending))
         finally:
@@ -404,13 +456,16 @@ def record_event(folder,event,revision=None):
     return _run(folder,True,(event,),revision)
 
 
-def record_result(folder,check,status,evidence,note,revision=None,*,timing=None):
-    """Technical execution only. Never accept an asset or close an artistic hold."""
+def record_result(folder,check,status,evidence,note,revision=None,*,timing=None,run=None,expected_proof=None):
+    """Record technical execution, including the worker's exact bytes for an Atlas run."""
     e.require(check not in RESERVED,"independent review required")
+    e.require((run is None)==(expected_proof is None),"Atlas run requires worker evidence")
     events = [dict(kind="check",check=check,status=status,
         evidence=[str(p) for p in evidence],reviewer="atlas tool",note=note)]
+    if run is not None:
+        events[0]["run"] = str(run)
     if timing is not None:
         # Keep the check and its accounting in one guarded journal append.
         e.require(timing.get("kind")=="time","expected timing event")
         events.append(timing)
-    return _run(folder,True,events,revision)
+    return _run(folder,True,events,revision,expected_proof=expected_proof)

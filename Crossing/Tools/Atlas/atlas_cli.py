@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 import fcntl
 from functools import cache
 from itertools import count
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -186,6 +187,81 @@ def check_unity_groups(spec, lines):
     return runpy.run_path(str(revisions.GROUP_CHECKER))["check"](entered, protocol)
 
 
+def comparison_artifacts(spec, folder):
+    """Separate reusable measurements and their witnesses from review delivery."""
+    output = folder/'output'
+    proof = ['output/'+name for name in (
+        'preflight.json', 'config.json', 'projected.json', 'parts.json',
+        'score.json', 'camera.json', 'clay.png', 'mask.png', 'original.png')]
+    review = ['output/'+name for name in (
+        'index.html', 'reverse.png', 'front.png', 'side.png', 'plan.png',
+        'reference-mask.png', 'exclusion-mask.png', 'silhouette-diff.png', 'landmark-offsets.png')]
+    finish = output/'finish.png'
+    if finish.exists() or finish.is_symlink():
+        review.append('output/finish.png')
+    verdict, applied = ledger.run_files(output, ['preflight.json', 'config.json'])
+    preflight = ledger.parse(verdict.read_text())
+    config = ledger.parse(applied.read_text())
+    if preflight['component_selectors']:
+        review.append('output/components/index.html')
+    for component in preflight['component_selectors']:
+        directory = f'output/components/{component}'
+        [measurements] = ledger.run_files(folder, [directory+'/measurements.json'])
+        selected = ledger.parse(measurements.read_text())['candidate_source']
+        ledger.require(selected in ('clay.png', 'finish.png'), 'Unbound comparison source')
+        witness = 'output/'+selected
+        if witness not in proof:
+            proof.append(witness)
+        proof.extend(directory+'/'+name for name in ('measurements.json', 'evaluated.json', 'owners.raw'))
+        images = ['reference.png', 'candidate.png', 'clay.png', 'mask.png', 'neighbors.png',
+                  'overlay.png', 'offsets.png', 'section.png']
+        if 'previous' in spec:
+            images.append('previous.png')
+        if config['components'][component].get('outline'):
+            images.append('difference.png')
+        review.extend(directory+'/'+name for name in images)
+    return proof, review
+
+
+def run_evidence(root, spec, folder):
+    """Name the witnesses for this adapter's successful technical claim."""
+    kind = spec['type']
+    review = []
+    if kind == 'preflight':
+        names = ['output/preflight.json']
+    elif kind == 'compare':
+        names, review = comparison_artifacts(spec, folder)
+    elif kind in (*revisions.UNITY_RECIPES, 'retained'):
+        analyzers = sum(binding in spec for binding in revisions.ANALYZERS)
+        if kind == 'retained':
+            # Capture evidence is independently bound by the retained recipe's signature.
+            names = [f'{i}.log' for i in range(analyzers)]
+        else:
+            names = ['output/'+name for name in revisions.capture_evidence(root, spec)]
+            names.extend(f'{i}.log' for i in range(1, analyzers+1))
+    elif kind in ('frames', 'motion'):
+        # The observations CLI emits its structured verdict to stdout.
+        names = ['0.log']
+    elif kind == 'bounds':
+        if 'geometry' in spec:
+            catalogue = levels.read()
+            names = [f'output/bounds/{key}.bounds.json' for kit in ('HeavyCU', 'HeavyFS')
+                     for key in catalogue.keys(kit)]
+        else:
+            names = ['output/envelope.json']
+    elif kind == 'regions':
+        names = ['output/regions']
+    else:
+        raise ValueError(f'No Atlas evidence contract for {kind}')
+    ledger.require(names, f'No required Atlas proof for {kind}')
+    proof = [str(file.relative_to(folder)) for file in ledger.run_files(folder, names)]
+    return proof, review
+
+
+def report_bytes(result):
+    return (json.dumps(result, indent=2, allow_nan=False)+'\n').encode()
+
+
 def run(task):
     """A worker owns just its new run directory. Only the submitter updates the case."""
     root, name, spec, revision, timeout, slot, folder = task
@@ -219,31 +295,39 @@ def run(task):
                 with (out/'metal.log').open(errors='replace') as log:
                     result['driver_frames'] = check_unity_groups(spec, log)
         if spec['type'] in ('compare','preflight'):
-            screen=json.loads((out/'preflight.json').read_text())
-            result['geometry']=screen['status']
+            [verdict] = ledger.run_files(out, ['preflight.json'])
+            screen = ledger.parse(verdict.read_text())
+            result['geometry'] = screen['status']
             if spec['type']=='preflight' and screen['status'].lower()!='pass':
                 raise ValueError('Correct evaluated geometry before export')
-            if spec['type']=='compare':
-                for f in ['score.json','camera.json','clay.png','mask.png','original.png','index.html']:
-                    if not (out/f).stat().st_size:raise ValueError('Missing comparison '+f)
+        proof, review = run_evidence(root, spec, folder)
+        result['evidence'] = ledger.hashes(folder, proof)
+        if review:
+            result['review_outputs'] = review
         result['status']='pass'
     except (OSError,ValueError,KeyError,subprocess.CalledProcessError) as exc:
         result['error']=str(exc)
     result['seconds']=time.monotonic()-start
-    (folder/'report.json').write_text(json.dumps(result,indent=2)+'\n')
+    (folder/'report.json').write_bytes(report_bytes(result))
     return result
 
 
 def record(task, result):
     root, name, spec, revision, _, _, folder = task
     if (result['check'] != name or result['revision'] != revision or result['folder'] != str(folder)
-            or result['status'] not in ('pass', 'hold') or result['action'] != 'run'
-            or result != ledger.parse((folder/'report.json').read_text())):
+            or result['status'] not in ('pass', 'hold') or result['action'] != 'run'):
         raise ValueError(f'Unexpected Atlas result for {root.name}/{name}')
-    files=[str(f.relative_to(root)) for f in sorted(folder.rglob('*')) if f.is_file() and f.stat().st_size]
-    return revisions.record_result(root,name,result['status'],files,
+    proof, _ = run_evidence(root, spec, folder) if result['status'] == 'pass' else ([], [])
+    evidence = result.get('evidence', {})
+    if not isinstance(evidence, dict) or set(proof) != set(evidence):
+        raise ValueError(f'Unexpected Atlas evidence for {root.name}/{name}')
+    run = folder.relative_to(root)
+    expected = {str(run/path): evidence[path] for path in proof}
+    expected[str(run/'report.json')] = hashlib.sha256(report_bytes(result)).hexdigest()
+    return revisions.record_result(root,name,result['status'],list(expected),
         'Technical '+spec['type']+' operation only. Geometry: '+str(result.get('geometry','separate'))+
-        '. Review images and resolve artistic defects independently.',revision=revision,
+        '. Review images and resolve artistic defects independently.',revision=revision,run=run,
+        expected_proof=expected,
         timing=dict(kind='time',category=spec.get('category','render'),
                     seconds=result['seconds'],note=name+' '+str(folder)))
 
@@ -303,9 +387,14 @@ def prepare(opts, asset, stack):
 def reuse(root, name, history=None):
     rows = ledger.history(root) if history is None else history
     row=next(r for r in reversed(rows) if r['event']['kind']=='check' and r['event']['check']==name)
-    folder=next((str((root/k).parent) for k in row['proof'] if k.endswith('/report.json')),None)
+    run = row['event'].get('run')
+    folder = str(root/run) if run else next(
+        (str((root/k).parent) for k in row['proof'] if k.endswith('/report.json')),None)
     saved=json.loads((Path(folder)/'report.json').read_text()) if folder else {}
-    return dict(action='reuse',check=name,status='pass',folder=folder,geometry=saved.get('geometry'),seconds=0)
+    result = dict(action='reuse',check=name,status='pass',folder=folder,geometry=saved.get('geometry'),seconds=0)
+    if saved.get('review_outputs'):
+        result['review_outputs'] = saved['review_outputs']
+    return result
 
 
 def engine_slots(planned, opts, retain):
@@ -425,6 +514,15 @@ def finish(opts, case):
     for result in report['results']:
         if recipes[result['check']]['type'] == 'retained':
             result['scope'] = 'retained capture only'
+        if review := result.get('review_outputs'):
+            folder = Path(result['folder'])
+            missing = []
+            for name in review:
+                try:
+                    ledger.run_files(folder, [name])
+                except (OSError, ValueError):
+                    missing.append(name)
+            result['missing_review_outputs'] = missing
     if opts.action=='inspect':
         report['contract']=c
         report['dependencies']=state['manifest']['dependencies']
