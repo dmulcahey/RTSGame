@@ -945,6 +945,33 @@ class Batches(unittest.TestCase):
             host.unlink()
             rejected()
 
+    def test_native_host_refuses_linked_outputs_and_accepts_restored_paths(self):
+        project = self.root / "Crossing"
+        host = project / "Builds/Host/CrossingServer"
+        receipt = project / "Builds/Tools/native-host.json"
+        host.parent.mkdir(parents=True)
+        receipt.parent.mkdir()
+        host.write_bytes(b"native fixture")
+        host.chmod(0o700)
+        source = {"files": {"Core.cs": "original"}}
+        receipt.write_text(json.dumps(dict(source=source, binary=scenario.digest(host))))
+
+        with patch.object(scenario.managed, "host_inputs", return_value=(source, {})):
+            scenario.managed.require_host(project)
+            for path in (host.parent, receipt.parent, receipt):
+                with self.subTest(path=path):
+                    directory = path.is_dir()
+                    outside = self.root / (path.name + ".outside")
+                    path.rename(outside)
+                    path.symlink_to(outside, target_is_directory=directory)
+                    try:
+                        with self.assertRaisesRegex(ValueError, "Missing or stale native host"):
+                            scenario.managed.require_host(project)
+                    finally:
+                        path.unlink()
+                        outside.rename(path)
+                    scenario.managed.require_host(project)
+
     def test_only_sealed_reference_is_reusable(self):
         key = "case"
         path = self.root / "receipt.json"

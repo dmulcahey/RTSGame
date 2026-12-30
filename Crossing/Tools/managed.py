@@ -123,8 +123,12 @@ def host_inputs(project, *, restore=False, artifacts=None):
 
 def host_matches(project, source):
     binary = project/"Builds/Host/CrossingServer"
+    receipt = project/"Builds/Tools/native-host.json"
     try:
-        record = toolchain.read(project/"Builds/Tools/native-host.json")
+        if (binary.resolve(strict=True) != binary or receipt.resolve(strict=True) != receipt
+                or not receipt.is_file()):
+            return False
+        record = toolchain.read(receipt)
         return (os.access(binary, os.X_OK) and record["source"] == source
                 and record["binary"] == projections.digest(binary))
     except (KeyError, ValueError, TypeError, OSError):
