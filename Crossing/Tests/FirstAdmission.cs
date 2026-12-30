@@ -19,11 +19,15 @@ internal static class FirstAdmission
         string token=Guid.NewGuid().ToString("N");
         int hp=Enumerable.Range(0,RidgeConfig.Count).Single(i=>RidgeConfig.Setting(i).Key=="healthPercent");
         if (!RidgeConfig.Standard.TrySet(hp,110,out var agreed)) throw new InvalidOperationException("Test setup");
-        using var helper=Process.Start(new ProcessStartInfo
+        var launch=new ProcessStartInfo
         {
             FileName=exe,UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,
             ArgumentList={"--duel","127.0.0.1","0",token,((int)Arena.Ridge).ToString(),agreed.Encode()}
-        }) ?? throw new IOException("No helper");
+        };
+        // This raw wire probe does not request a capture-status pipe. Its
+        // successful concession requires the retired helper's completed recording.
+        Scenario.RouteNativeCapture(launch, _ => { }, requireCompletion:true);
+        using var helper=Process.Start(launch) ?? throw new IOException("No helper");
         try
         {
             var ready=helper.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromMilliseconds(DuelSession.StartupTimeoutMs)).GetAwaiter().GetResult();

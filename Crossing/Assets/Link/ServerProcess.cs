@@ -141,6 +141,10 @@ namespace Crossing
             };
             if(status!=null) info.EnvironmentVariables[DuelSession.LibraryPipe]="1";
             else info.EnvironmentVariables.Remove(DuelSession.LibraryPipe);
+#if CROSSING_CHECKS
+            if (status != null && (arguments[0] is "--bot" or "--duel"))
+                status = Scenario.RouteNativeCapture(info, status);
+#endif
             child=Process.Start(info) ?? throw new IOException("Server unavailable.");
             Id=child.Id;
             Input=child.StandardInput.BaseStream;

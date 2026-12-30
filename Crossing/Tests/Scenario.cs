@@ -1,9 +1,12 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
 using System.Threading;
 using static Crossing.ScenarioFiles;
 
@@ -45,6 +48,11 @@ namespace Crossing
         private readonly string? output;
         private readonly bool quiet;
         private static string DefaultReproduction => current.Value?.reproduce ?? "Tools/scenario.sh suite RIDGE_FOCUS";
+
+        internal const string CaseRecordingDirectory = "CROSSING_CASE_RECORD_DIR";
+
+        internal static bool OwnsRecordingRoot(string root) => Path.IsPathFullyQualified(root) &&
+            string.Equals(root, Environment.GetEnvironmentVariable(CaseRecordingDirectory), StringComparison.Ordinal);
 
         private Scenario(string title, string replay, string? destination, bool silent, string? key)
         {
@@ -130,6 +138,7 @@ namespace Crossing
                     scope.native = new NativeCapture();
                 test();
                 scope.Finish();
+                if (key != null) scope.native?.PublishEvidence();
                 if (scope.suite != null) completed.Value?.Invoke(scope.suite, title);
             }
             catch (Exception error)
@@ -164,53 +173,124 @@ namespace Crossing
             finally { completed.Value = prior; }
         }
 
-        // Only native suites redirect their own child processes. An existing
-        // recording directory may contain other runs, even simultaneous ones.
+        // The test assembly isolates each child capture. Production launches
+        // still use the host's ordinary private recording and rotation path.
+        internal static Action<string> RouteNativeCapture(ProcessStartInfo launch, Action<string> status, bool requireCompletion = false) =>
+            current.Value?.native?.Route(launch, status, requireCompletion) ?? status;
+
         internal sealed class NativeCapture : IDisposable
         {
+            private sealed class ChildCapture
+            {
+                internal readonly string Folder;
+                internal bool ExpectCompletion;
+                internal ChildCapture(string folder, bool requireCompletion)
+                {
+                    Folder = folder;
+                    ExpectCompletion = requireCompletion;
+                }
+            }
+
             internal readonly string Original = Home;
+            private readonly bool ownedCase;
             private readonly string folder;
-            private const string Root = "CROSSING_RECORD_DIR", Keep = "CROSSING_RECORD_KEEP";
+            private readonly List<ChildCapture> children = new();
+            private const string Root = DuelSession.DeveloperRecordingDirectory;
             private readonly string? previous = Environment.GetEnvironmentVariable(Root);
-            private readonly string? retention = Environment.GetEnvironmentVariable(Keep);
 
             internal NativeCapture()
             {
+                ownedCase = OwnsRecordingRoot(Original);
                 folder = DirectoryFor(Path.Combine(DirectoryFor(Original), "hosts-" + Guid.NewGuid().ToString("N")));
                 Environment.SetEnvironmentVariable(Root, folder);
-                Environment.SetEnvironmentVariable(Keep, "1000"); // rotate after preserving failure evidence
             }
 
-            internal void StoreManaged(string directory, RecordedMatch history)
+            internal Action<string> Route(ProcessStartInfo launch, Action<string> status, bool requireCompletion = false)
             {
-                // Only the child host needs deferred rotation. Other traces
-                // in a mixed suite respect the caller's original budget.
-                Environment.SetEnvironmentVariable(Keep, retention);
-                try { HostRecordings.Store(directory, history, false); }
-                finally { Environment.SetEnvironmentVariable(Keep, "1000"); }
+                if (!launch.Environment.TryGetValue(Root, out string? targetRoot) ||
+                    !string.Equals(targetRoot, folder, StringComparison.Ordinal)) return status;
+                string target = DirectoryFor(Path.Combine(folder, "host-" + Guid.NewGuid().ToString("N")));
+                var child = new ChildCapture(target, requireCompletion);
+                lock (children) children.Add(child);
+                launch.Environment[Root] = target;
+                return line =>
+                {
+                    if (line == DuelSession.CaptureSaved) Volatile.Write(ref child.ExpectCompletion, true);
+                    status(line);
+                };
             }
 
-            internal string[] Histories() => Histories(folder);
-            internal static string[] Histories(string folder) => new[] { "completed", "failed" }
-                .Select(part => new DirectoryInfo(Path.Combine(folder, part)))
-                .Where(d => d.Exists && d.LinkTarget == null)
-                .SelectMany(d => d.GetFiles("host-*.rcm"))
-                .Where(f => f.LinkTarget == null && Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name)[5..], "N", out _))
-                .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal)
-                .Select(f => f.FullName).ToArray();
+            private ChildCapture[] Children()
+            {
+                lock (children) return children.ToArray();
+            }
+
+            internal void PublishEvidence()
+            {
+                if (!ownedCase) return;
+                foreach (var child in Children())
+                {
+                    string[] histories = Histories(child.Folder);
+                    if (histories.Length > 1 || Volatile.Read(ref child.ExpectCompletion) &&
+                        (histories.Length != 1 || Part(histories[0]) != "completed"))
+                        throw new InvalidDataException("Missing or duplicate required native recording.");
+                    foreach (string history in histories) DeclareHistory(history);
+                }
+                if (Histories(folder).Length != 0)
+                    throw new InvalidDataException("Native case recording has no child owner.");
+            }
+
+            private void DeclareHistory(string history)
+            {
+                Declare(history);
+                if (Part(history) == "failed") Declare(Path.ChangeExtension(history, ".txt"));
+
+                void Declare(string path)
+                {
+                    var file = new FileInfo(path);
+                    if (file.LinkTarget != null || !file.Exists)
+                        throw new InvalidDataException("Missing or substituted native recording evidence.");
+                    using var input = file.OpenRead();
+                    long bytes = input.Length;
+                    if (bytes <= 0) throw new InvalidDataException("Empty native recording evidence.");
+                    string hash = Convert.ToHexString(SHA256.HashData(input));
+                    if (input.Position != bytes || input.Length != bytes)
+                        throw new InvalidDataException("Changed native recording evidence.");
+                    string relative = Path.GetRelativePath(Original, path).Replace(Path.DirectorySeparatorChar, '/');
+                    Console.WriteLine($"HOST_EVIDENCE {relative} {hash} {bytes.ToString(CultureInfo.InvariantCulture)}");
+                }
+            }
+
+            private static string Part(string path) => Path.GetFileName(Path.GetDirectoryName(path))!;
+
+            internal string[] Histories() => new[] { folder }.Concat(Children().Select(child => child.Folder))
+                .SelectMany(Histories).OrderByDescending(File.GetLastWriteTimeUtc)
+                .ThenBy(path => path, StringComparer.Ordinal).ToArray();
+
+            internal static string[] Histories(string folder) => new DirectoryInfo(folder).LinkTarget != null
+                ? Array.Empty<string>()
+                : new[] { "completed", "failed" }
+                    .Select(part => new DirectoryInfo(Path.Combine(folder, part)))
+                    .Where(d => d.Exists && d.LinkTarget == null)
+                    .SelectMany(d => d.GetFiles("host-*.rcm"))
+                    .Where(f => f.LinkTarget == null && Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name)[5..], "N", out _))
+                    .OrderByDescending(f => f.LastWriteTimeUtc).ThenBy(f => f.Name, StringComparer.Ordinal)
+                    .Select(f => f.FullName).ToArray();
 
             public void Dispose()
             {
                 Environment.SetEnvironmentVariable(Root, previous);
-                Environment.SetEnvironmentVariable(Keep, retention);
+                // The worker's verifier and its retry/reconciliation readers
+                // are the last consumers of this case's required evidence.
+                if (ownedCase) return;
                 try
                 {
-                    // Move the unmodified originals. Store only the newest
-                    // completion through the shared bounded rotation policy.
+                    // Publish optional diagnostics into the caller's original
+                    // directory only after the test has consumed its captures.
                     string? newest = null;
                     foreach (string source in Histories())
                     {
-                        string part = Path.GetFileName(Path.GetDirectoryName(source))!;
+                        string part = Part(source);
                         if (part == "completed" && newest == null) { newest = source; continue; }
                         string target = Path.Combine(DirectoryFor(Path.Combine(Original, part)), Path.GetFileName(source));
                         File.Move(source, target);
@@ -222,12 +302,15 @@ namespace Crossing
                         HostRecordings.Store(Original, RecordedMatch.Read(Read(newest)), false);
                         File.Delete(newest);
                     }
-                    foreach (string part in new[] { "completed", "failed" })
+                    foreach (string capture in Children().Select(child => child.Folder).Append(folder))
                     {
-                        string directory = Path.Combine(folder, part);
-                        if (Directory.Exists(directory)) Directory.Delete(directory);
+                        foreach (string part in new[] { "completed", "failed" })
+                        {
+                            string directory = Path.Combine(capture, part);
+                            if (Directory.Exists(directory)) Directory.Delete(directory);
+                        }
+                        Directory.Delete(capture);
                     }
-                    Directory.Delete(folder);
                 }
                 catch (Exception e) { Console.Error.WriteLine($"Unfiled host evidence in {folder}. {e.Message}"); }
             }
@@ -402,7 +485,9 @@ namespace Crossing
         private void Finish()
         {
             if (matches.Count == 0) return;
-            string directory = Path.Combine(output ?? native?.Original ?? Home, "simulator");
+            string root = output ?? native?.Original ?? Home;
+            string directory = Path.Combine(root, "simulator");
+            bool required = OwnsRecordingRoot(root);
             int staged = 0;
             foreach (var trace in matches)
             {
@@ -412,13 +497,12 @@ namespace Crossing
                     var history = trace.Sealed ?? trace.Capture.Capture();
                     if (!ReferenceEquals(history, trace.VerifiedSetup)) VerifyTrace(history);
                     if (history.Staged) staged++;
-                    if (native == null) HostRecordings.Store(directory, history, false);
-                    else native.StoreManaged(directory, history);
+                    if (required) HostRecordings.StoreRequired(directory, history);
+                    else HostRecordings.Store(directory, history, false);
                 }
                 catch (Exception error) { error.Data["Match"] = trace.Game; throw; }
             }
-            // A regression writes to its own destination with its own rotation
-            // policy. Never charge its files to the surrounding suite.
+            // The worker reconciles every declaration with its case-owned files.
             if (!quiet)
             {
                 string scope = completed.Value == null ? "RECORDED" : "RERUN";

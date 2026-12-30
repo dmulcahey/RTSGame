@@ -885,6 +885,7 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
     native = host_for(args, names)
     env = case_environment()
     env["CROSSING_RECORD_DIR"] = str(folder / "records")
+    env["CROSSING_CASE_RECORD_DIR"] = env["CROSSING_RECORD_DIR"]
     log = folder / "output.log"
     started = time.monotonic()
     observed = row.get("inputs", {})

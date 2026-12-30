@@ -366,6 +366,7 @@ class Batches(unittest.TestCase):
             self.assertEqual(Path(env["HOME"]), project)
             self.assertEqual(Path(env["TMPDIR"]), project)
             self.assertEqual(Path(env["CROSSING_RECORD_DIR"]), self.root / key / "records")
+            self.assertEqual(env["CROSSING_CASE_RECORD_DIR"], env["CROSSING_RECORD_DIR"])
             self.assertEqual(env["CROSSING_RECORD_KEEP"], "1000")
             self.assertNotIn("CROSSING_RIDGE_FOCUS", env)
             self.assertNotIn("RIDGE_SEEDS", env)
@@ -373,7 +374,8 @@ class Batches(unittest.TestCase):
             stdout.write(b"PASS isolated\n")
             return 0
         with patch.object(scenario, "invoke", side_effect=check), \
-             patch.dict(os.environ, CROSSING_RIDGE_FOCUS="1", RIDGE_SEEDS="5", CROSSING_RECORD_KEEP="1"):
+             patch.dict(os.environ, CROSSING_RIDGE_FOCUS="1", RIDGE_SEEDS="5", CROSSING_RECORD_KEEP="1",
+                        CROSSING_CASE_RECORD_DIR="/unrelated-session"):
             for key in ("one", "two"):
                 item = (frozen, dict(key=key, args=["suite", "M"]), self.root,
                         Namespace(timeout=3, wait=5), self.names, {}, ["suite", "M"])

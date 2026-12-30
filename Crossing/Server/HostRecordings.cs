@@ -95,7 +95,16 @@ namespace Crossing
             MatchLibrary.WriteNew(path, content.Length, MatchLibrary.Available(Path.GetDirectoryName(path)!),
                 writer => writer.Write(content));
 
-        internal static string Store(string directory, RecordedMatch match, bool failed,Func<string,long?>? freeSpace=null)
+        internal static string Store(string directory, RecordedMatch match, bool failed,Func<string,long?>? freeSpace=null) =>
+            Persist(directory, match, failed, !failed, freeSpace);
+
+#if CROSSING_CHECKS
+        // A test worker's private case owns these controls through verification.
+        internal static string StoreRequired(string directory, RecordedMatch match) =>
+            Persist(directory, match, failed: false, rotate: false, freeSpace: null);
+#endif
+
+        private static string Persist(string directory, RecordedMatch match, bool failed, bool rotate, Func<string,long?>? freeSpace)
         {
             var root = PrivateDirectory(directory);
             var folder = PrivateDirectory(Path.Combine(root.FullName, failed ? "failed" : "completed"));
@@ -105,7 +114,7 @@ namespace Crossing
                 MatchLibrary.WriteNew(path,data.Length,(freeSpace??MatchLibrary.Available)(folder.FullName),data.Drain);
             // Only completed host captures take part in rotation. Never
             // replace an older file, follow a link or prune failures.
-            if (!failed)
+            if (rotate)
             {
                 foreach (var old in folder.GetFiles(prefix + "*.rcm")
                     .Where(f => (f.Attributes & FileAttributes.ReparsePoint) == 0 &&

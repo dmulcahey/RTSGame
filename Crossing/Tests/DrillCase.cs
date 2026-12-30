@@ -216,10 +216,12 @@ internal sealed class DrillCase
 
     private static void Store(byte[] bytes)
     {
-        var root = DirectoryFor(Path.Combine(Home, "drill"));
+        string home = Home;
+        var root = DirectoryFor(Path.Combine(home, "drill"));
         var folder = HostRecordings.PrivateDirectory(Path.Combine(root, "completed"));
         const string prefix = "exercise-";
         Save(Path.Combine(folder.FullName, prefix + Guid.NewGuid().ToString("N") + ".drill"), bytes);
+        if (Scenario.OwnsRecordingRoot(home)) return;
         foreach (var old in folder.GetFiles(prefix + "*.drill")
             .Where(f => (f.Attributes & FileAttributes.ReparsePoint) == 0 &&
                 Guid.TryParseExact(Path.GetFileNameWithoutExtension(f.Name).Substring(prefix.Length), "N", out _))

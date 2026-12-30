@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -186,8 +187,15 @@ namespace Crossing
             string unrelated = HostRecordings.Store(root, source, true);
             using (var capture = new Scenario.NativeCapture())
             {
-                for (int i = 0; i < 3; i++) HostRecordings.Store(Home, source, false);
-                var partial = HostRecordings.Store(Home, source, true);
+                for (int i = 0; i < 3; i++)
+                {
+                    var host = new ProcessStartInfo();
+                    capture.Route(host, _ => { });
+                    HostRecordings.Store(host.Environment[DuelSession.DeveloperRecordingDirectory]!, source, false);
+                }
+                var interrupted = new ProcessStartInfo();
+                capture.Route(interrupted, _ => { });
+                var partial = HostRecordings.Store(interrupted.Environment[DuelSession.DeveloperRecordingDirectory]!, source, true);
                 Save(Path.ChangeExtension(partial, ".txt"), new byte[] { 1 });
                 Require(Home != root && capture.Histories().Length == 4 && !capture.Histories().Contains(unrelated),
                     "Grouped native recording leaked across runs or rotated prematurely.");
@@ -195,6 +203,97 @@ namespace Crossing
             Require(Home == root && HostRecordings.Keep == 2 && Directory.GetFiles(Path.Combine(root, "completed")).Length == 2 &&
                 File.Exists(unrelated) && Directory.GetFiles(Path.Combine(root, "failed"), "*.txt").Length == 1,
                 "Native recording controls, failures or interruption note lost.");
+        }
+
+        internal static void RequiredControlRetention()
+        {
+            var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore, survey: RidgeMap.Generate(68231));
+            using var history = Scenario.Record(game, 3, 2);
+            Scenario.Advance(Ready(game), 6);
+            var source = history.Capture();
+            source.Verify();
+            Scenario.Isolated(() => RequiredRecordings(source));
+        }
+
+        private static void RequiredRecordings(RecordedMatch source)
+        {
+            string root = DirectoryFor(Path.Combine(Home, "owned-controls"));
+            string simulator = Path.Combine(root, "simulator");
+            const string recordRoot = DuelSession.DeveloperRecordingDirectory, keep = "CROSSING_RECORD_KEEP";
+            string? previousRoot = Environment.GetEnvironmentVariable(recordRoot);
+            string? previousKeep = Environment.GetEnvironmentVariable(keep);
+            string? previousCase = Environment.GetEnvironmentVariable(Scenario.CaseRecordingDirectory);
+            try
+            {
+                Environment.SetEnvironmentVariable(recordRoot, root);
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory, root);
+                Environment.SetEnvironmentVariable(keep, null);
+                Require(HostRecordings.Keep == 16 && Scenario.OwnsRecordingRoot(root) &&
+                    !Scenario.OwnsRecordingRoot(simulator), "Wrong case authority or ordinary retention default.");
+                var game = new Duel(Arena.Ridge, Side.Custodians, Side.FarShore,
+                    survey: RidgeMap.Generate(68231));
+                Scenario.Run("required recorder", () =>
+                {
+                    for (int i = 0; i < 17; i++)
+                    {
+                        using var capture = Scenario.Record(game);
+                        if (i == 0) Ready(game);
+                        Scenario.Advance(game, 1);
+                    }
+                }, "required recorder", root, silent:true);
+                string[] initial = Directory.GetFiles(Path.Combine(simulator, "completed"), "*.rcm");
+                Require(initial.Length == 17 && initial.Select(f => ReadHistory(f).EndTick)
+                    .OrderBy(t => t).SequenceEqual(Enumerable.Range(1, 17)), "Case lost a recorder through the ordinary default.");
+
+                Environment.SetEnvironmentVariable(keep, "1000");
+                Require(HostRecordings.Keep == 1000, "The upper routine retention control was not active.");
+                string last = initial[0];
+                for (int i = initial.Length; i < 1001; i++)
+                    last = HostRecordings.StoreRequired(simulator, source);
+                Require(Directory.GetFiles(Path.Combine(simulator, "completed"), "*.rcm").Length == 1001 &&
+                    initial.All(File.Exists) && ReadHistory(last).FinalFingerprint == source.FinalFingerprint,
+                    "A required control aged out of its live worker case.");
+
+                Environment.SetEnvironmentVariable(keep, null);
+                string routine = Path.Combine(root, "routine");
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory, routine);
+                for (int i = 0; i < 17; i++) HostRecordings.Store(routine, source, false);
+                Require(Directory.GetFiles(Path.Combine(routine, "completed"), "*.rcm").Length == 16,
+                    "A case marker changed ordinary host rotation.");
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory, root);
+
+                string native;
+                var originalOutput = Console.Out;
+                using var declarations = new StringWriter();
+                try
+                {
+                    Console.SetOut(declarations);
+                    using var capture = new Scenario.NativeCapture();
+                    var launch = new ProcessStartInfo();
+                    Action<string> status = capture.Route(launch, _ => { });
+                    native = HostRecordings.Store(launch.Environment[recordRoot]!, source, false);
+                    status(DuelSession.CaptureSaved);
+                    capture.PublishEvidence();
+                    Require(declarations.ToString().Contains("HOST_EVIDENCE hosts-", StringComparison.Ordinal),
+                        "The worker omitted its native recording declaration.");
+                    File.Delete(native);
+                    bool rejected = false;
+                    try { capture.PublishEvidence(); }
+                    catch (InvalidDataException) { rejected = true; }
+                    Require(rejected, "Missing acknowledged native recording was accepted.");
+                    native = HostRecordings.Store(launch.Environment[recordRoot]!, source, false);
+                }
+                finally { Console.SetOut(originalOutput); }
+                Require(File.Exists(native) && ReadHistory(native).FinalFingerprint == source.FinalFingerprint,
+                    "Native disposal rotated a required recording.");
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(recordRoot, previousRoot);
+                Environment.SetEnvironmentVariable(keep, previousKeep);
+                Environment.SetEnvironmentVariable(Scenario.CaseRecordingDirectory, previousCase);
+            }
+            Console.WriteLine("PASS case-owned 17 and 1001 required controls, ordinary rotation and missing acknowledged native evidence");
         }
 
         private static void Regress(string root)
