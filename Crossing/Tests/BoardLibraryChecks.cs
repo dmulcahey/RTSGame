@@ -1023,6 +1023,7 @@ namespace Crossing
         public static void BoardLibraryChecks()
         {
             PrivateDepositGeometry();
+            DepositAccessChecks();
             OccupiedDepositAccess();
             OccupiedCrewAccess();
             PrivateTravelGeometry();

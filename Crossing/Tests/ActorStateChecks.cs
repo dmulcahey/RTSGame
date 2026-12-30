@@ -152,9 +152,9 @@ namespace Crossing
         {
             // Artificial codec-only graphs and rejected payloads never enter
             // a live simulation or become a recorded gameplay condition.
-            Scenario.Isolated(() => Require(Match().ActorMemoryFixture(),
+            Scenario.Isolated(() => Require(DeployedMatch().ActorMemoryFixture(),
                 "Lost casualty ring, clinic, path, terms or sub-millimetre position"));
-            var d = Match();
+            var d = DeployedMatch();
             int home = Own(d, 0, Hull.Base).Id, worker = Own(d, 0, Hull.Worker).Id;
             d.StageDoor(home, worker, loaded: true);
             Order(d, 0, Maneuver.HoldPost, home, 1);
@@ -168,7 +168,7 @@ namespace Crossing
 
             var cfg = Preset((GridField("startAlloy"), 0), (GridField("startingWorkers"), 1),
                 (GridField("startingGuards"), 1), (GridField("deployTicks"), 3));
-            d = Match(cfg);
+            d = DeployedMatch(cfg);
             home = Own(d, 0, Hull.Base).Id;
             int donor = Own(d, 0, Hull.Patrol).Id;
             d.StrikeSite(Own(d, 0, Hull.Worker).Id);
@@ -218,7 +218,7 @@ namespace Crossing
                 "Restored freight lost the original shop detail, destination or single release");
 
             Scenario.Probe(SnapshotFields);
-            Scenario.Isolated(()=>Match().CheckRoomLifetime());
+            Scenario.Isolated(()=>DeployedMatch().CheckRoomLifetime());
             Scenario.Isolated(RejectActorHeaders);
             Console.WriteLine("PASS actor state: private crew, clinic, paths, guests, refit, packing, release and corrupt references");
         }
@@ -230,7 +230,7 @@ namespace Crossing
             foreach (var (word, invalid) in new[] { (0, int.MaxValue), (1, 0), (1, -1), (1, int.MinValue),
                 (2, RidgeCapacity.PairedSeats), (3, 256) })
             {
-                var bad = Match();
+                var bad = DeployedMatch();
                 byte[] bytes = bad.ActorBytes();
                 using var writer = new BinaryWriter(new MemoryStream(bytes));
                 writer.BaseStream.Position = word * sizeof(int);

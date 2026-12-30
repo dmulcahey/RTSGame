@@ -40,10 +40,11 @@ namespace Crossing
 
         internal void Decision(DuelView view)
         {
+            view.RequireControllerView();
             var bank=banks[view.Seat];
             bank.decisions++;
             bank.lastDecision=view.Tick;
-            bank.lastVisibleEnemies=view.Units.Count(c=>c.Seat!=view.Seat);
+            bank.lastVisibleEnemies=view.Units.Count(c=>view.Hostile(c.Seat));
             foreach(var key in lanes.Keys.ToArray())
                 if(key.seat==view.Seat && !view.Units.Any(c=>c.Seat==key.seat && c.Id==key.actor && c.Kind==Hull.Worker))
                     lanes.Remove(key);

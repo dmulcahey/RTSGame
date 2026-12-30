@@ -9,44 +9,82 @@ namespace Crossing
     {
         public static void TacticalTargets()
         {
+            // A seed fixes terrain only. Hold the authority's deposit draw
+            // fixed across both sides of each firing boundary as well.
+            var board=RidgeMap.Generate(68231).WithPrivateDeposits();
             for(int bank=0;bank<2;bank++)
             {
+                Duel Start(Side side)=>TargetBoard(board,bank,side);
                 foreach(Hull kind in new[]{Hull.Procession,Hull.Mover,Hull.Cradle,Hull.Hall,Hull.Clinic,
                     Hull.Substation,Hull.Crane,Hull.Radiator,Hull.Workshop})
-                    NearFace(bank,kind);
+                    NearFace(Start(RidgeDesigns.Get(kind).Side),bank,kind);
                 foreach(Hull kind in new[]{Hull.Procession,Hull.Hall})
                     foreach(int margin in new[]{0,1})
                     {
-                        StationaryGun(bank,kind,margin);
-                        SweepFace(bank,kind,margin,false);
-                        SweepFace(bank,kind,margin,true);
+                        StationaryGun(Start(Side.Custodians),bank,kind,margin);
+                        SweepFace(Start(Side.Custodians),bank,kind,margin,false);
+                        SweepFace(Start(Side.Custodians),bank,kind,margin,true);
                     }
-                TurnCarrier(bank);
-                Broadside(bank);
-                CancelSweep(bank);
+                TurnCarrier(Start(Side.Custodians),bank);
+                Broadside(Start(Side.Custodians),bank);
+                CancelSweep(Start(Side.FarShore),bank);
                 Console.WriteLine($"PASS bank {bank} large contact, 1 mm boundary, turning and broadside pursuit, player and AI sweep, cancellation.");
             }
         }
 
-        private static Duel TargetBoard(int seat,Side side)
+        private static Duel TargetBoard(RidgeMap board,int seat,Side side)
         {
-            var board=RidgeMap.Generate(68231);
             var cfg=Preset((GridField("weatherTicks"),0));
             var other=side==Side.FarShore?Side.Custodians:Side.FarShore;
             var d=Scenario.Open(Arena.Ridge,seat==0?side:other,seat==1?side:other,cfg,false,board,freePlacement:true);
+            Require(d.Tick==0 && board.HasPrivateDeposits && board.SameSurvey(d.TestPhysicalDeposits) &&
+                board.SameDeposits(d.TestPhysicalDeposits),"Tactical branch changed the opening survey or deposits");
             Require(d.Apply(0,Ready) && d.Apply(1,Ready),"Target board readiness");
             return d;
         }
 
-        private static void NearFace(int bank,Hull kind)
+        // Stage the geometry on the occupied survey before issuing any order.
+        // Both sides of each one-mm boundary need the same unobstructed lane.
+        // Patrol fires from its station. Tower and Eccentric fire from the rim.
+        private static (int X,int Y,int Edge,int GunX) TargetLane(Duel d,int seat,
+            Hull kind,Hull gun,int direction,int margin=0,int turn=0)
         {
-            var body=RidgeDesigns.Get(kind);
-            var d=TargetBoard(bank,body.Side);
+            var map=d.TestPhysicalDeposits;
+            var size=d.Scale.Site(kind);
+            int half=RidgeDesigns.Building(kind) || turn!=0 ? size.HalfX : size.HalfY;
+            var weapon=d.Scale.Site(gun);
+            int rim=gun==Hull.Patrol ? 0 : Math.Min(weapon.HalfX,weapon.HalfY);
+            int range=d.Config.Range(gun);
+            bool Open(int owner,Hull role,int x,int y)
+            {
+                if(RidgeStats.Mobile(role)) return d.OpenProjectStand(role,x,y);
+                var lot=new RidgeSite(0,owner,role,x,y,scale:d.Scale);
+                return map.Fits(lot) && d.IndustrialFootprintClear(lot);
+            }
+            foreach(var (x,y) in SurveyStands(map))
+            {
+                if(!Open(seat,kind,x,y) || map.Overhead(x,y)!=RidgeMap.Canopy.Open ||
+                    turn!=0 && !map.TurnClear(kind,x,y,x,y-turn)) continue;
+                int edge=x-direction*half;
+                int station=edge-direction*(range+rim);
+                bool Clear(int sx)
+                {
+                    if(!Open(1-seat,gun,sx,y) || !map.FireLine(sx,y,edge,y) ||
+                        !map.FireLine(sx+direction*rim,y,edge,y)) return false;
+                    if(gun!=Hull.Eccentric) return true;
+                    int arc=d.Config.Speed(gun,Side.FarShore)*d.Config.Period(gun)/Duel.Rate;
+                    return map.TurnClear(gun,sx,y-arc,sx,y+arc);
+                }
+                if(Clear(station) && (gun==Hull.Patrol || Clear(station-direction)))
+                    return (x,y,edge,station-direction*margin);
+            }
+            throw new InvalidOperationException($"No clear {gun} lane to {kind} on {map.Code} seat {seat}");
+        }
+
+        private static void NearFace(Duel d,int bank,Hull kind)
+        {
             int other=1-bank,dir=2*bank-1;
-            int x=OriginX+dir*150000,y=SouthY-150000;
-            bool fixedSite=RidgeDesigns.Building(kind);
-            int edge=x-dir*(fixedSite?body.Width:body.Depth)/2;
-            int sx=edge-dir*d.Config.Range(Hull.Patrol);
+            var (x,y,edge,sx)=TargetLane(d,bank,kind,Hull.Patrol,dir);
             int gun=d.StageLandmarkActor(other,Hull.Patrol,sx,y);
             int target=d.StageLandmarkActor(bank,kind,x,y);
             Order(d,other,Maneuver.Operate,gun,(int)FieldOp.Deploy);
@@ -55,7 +93,7 @@ namespace Crossing
             var enemy=before.Units.Single(c=>c.Id==target);
             Require(actor.Detail.Deployed && RidgeTargeting.Point(actor,enemy)==(edge,y) &&
                 RidgeTargeting.CanAttack(before,actor,enemy),"Near face unreachable "+kind);
-            if(fixedSite)
+            if(RidgeDesigns.Building(kind))
             {
                 Require(before.Layout.Structures.Any(s=>s.Id==target) &&
                     before.Layout.FireLine(sx,y,edge,y) && !before.Layout.Clear(sx,y,edge,y) &&
@@ -83,20 +121,19 @@ namespace Crossing
             }
         }
 
-        private static void StationaryGun(int bank,Hull kind,int margin)
+        private static void StationaryGun(Duel d,int bank,Hull kind,int margin)
         {
-            var d=TargetBoard(bank,Side.Custodians);
-            int dir=2*bank-1,x=OriginX+dir*150000,y=SouthY-150000;
-            var body=RidgeDesigns.Get(kind);
-            int edge=x-dir*(body.Speed==0?body.Width:body.Depth)/2;
-            int gun=d.StageLandmarkActor(1-bank,Hull.Tower,edge-dir*(d.Config.Range(Hull.Tower)+margin),y);
+            var (x,y,edge,sx)=TargetLane(d,bank,kind,Hull.Tower,2*bank-1,margin);
+            int gun=d.StageLandmarkActor(1-bank,Hull.Tower,sx,y);
             int target=d.StageLandmarkActor(bank,kind,x,y);
             Order(d,1-bank,Maneuver.Stance,gun,(int)FirePolicy.Hold);
             var report=ShelterPacket(d,1-bank);
             var tower=report.Units.Single(c=>c.Id==gun);
             var enemy=report.Units.Single(c=>c.Id==target);
             bool legal=margin==0;
-            Require(RidgeTargeting.CanAttack(report,tower,enemy)==legal &&
+            var line=RidgeTargeting.Shot(report,tower,enemy);
+            Require((line.TX,line.TY)==(edge,y) && Math.Abs(line.X-edge)==d.Config.Range(Hull.Tower)+margin &&
+                RidgeTargeting.CanAttack(report,tower,enemy)==legal &&
                 d.Apply(1-bank,new Directive(Maneuver.Attack,gun,target))==legal,
                 $"Tower preview mismatch {kind} at {margin} mm");
             d.Step();
@@ -104,17 +141,16 @@ namespace Crossing
                 $"Tower shot mismatch {kind} at {margin} mm");
         }
 
-        private static void TurnCarrier(int bank)
+        private static void TurnCarrier(Duel d,int bank)
         {
-            var d=TargetBoard(bank,Side.Custodians);
-            int dir=2*bank-1,x=OriginX+dir*150000,y=SouthY-150000;
-            int edge=x-dir*RidgeDesigns.Get(Hull.Cradle).Width/2;
-            int gun=d.StageLandmarkActor(1-bank,Hull.Patrol,edge-dir*d.Config.Range(Hull.Patrol),y);
+            const int turn=3000;
+            var (x,y,edge,sx)=TargetLane(d,bank,Hull.Cradle,Hull.Patrol,2*bank-1,turn:turn);
+            int gun=d.StageLandmarkActor(1-bank,Hull.Patrol,sx,y);
             int carrier=d.StageLandmarkActor(bank,Hull.Cradle,x,y);
             d.Step();
             Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=carrier),
                 "Guard fired through the empty broadside");
-            March(d,bank,carrier,(x,y-3000));
+            March(d,bank,carrier,(x,y-turn));
             d.Step();
             var report=ShelterPacket(d,1-bank);
             var turned=report.Units.Single(c=>c.Id==carrier);
@@ -125,25 +161,56 @@ namespace Crossing
             Require((impact.TX,impact.TY)==(edge,y),"Round missed the turned broadside");
         }
 
-        private static void Broadside(int bank)
+        private static void Broadside(Duel d,int bank)
         {
-            var d=TargetBoard(bank,Side.Custodians);
-            int x=OriginX+(2*bank-1)*150000,y=SouthY-150000;
-            int gap=Duel.Gap(Hull.Patrol,Hull.Procession);
+            var map=d.TestPhysicalDeposits;
+            int gap=d.Scale.Gap(Hull.Patrol,Hull.Procession);
+            int run=gap+200;
+            var (x,y)=OpenStrip(map,run,run,accept:(a,b)=>
+                d.OpenProjectStand(Hull.Procession,a,b) && d.OpenProjectStand(Hull.Patrol,a,b+run) &&
+                map.FireLine(a,b+run,a,b) && map.Overhead(a,b)==RidgeMap.Canopy.Open);
             int ship=d.StageLandmarkActor(bank,Hull.Procession,x,y);
-            int gun=d.StageLandmarkActor(1-bank,Hull.Patrol,x,y+gap+200);
+            int gun=d.StageLandmarkActor(1-bank,Hull.Patrol,x,y+run);
+            var hull=new RidgeSite(Actor(d,bank,ship));
+            int wall=d.Scale.Wall(Hull.Patrol);
+            var previous=(X:x,Y:y+run);
+            bool Clear((int X,int Y) a,(int X,int Y) b) =>
+                !hull.Blocks(b.X,b.Y,wall) && !hull.IntersectsPath(a.X,a.Y,b.X,b.Y,wall,wall,false);
+            // A stationary broadside leaves a legal strip inside the turn
+            // radius. A path through the body is illegal even with clear ends.
+            var side=(X:x,Y:y+hull.HalfY+wall+RidgeLayout.Clearance);
+            Require(side.Y-y<gap-1 && Clear(previous,side) && !Clear(previous,(x,y-run)),
+                "Broadside needs clear lateral space and an obstructed centre line");
             Order(d,1-bank,Maneuver.Operate,gun,(int)FieldOp.Deploy);
             Order(d,1-bank,Maneuver.Attack,gun,ship);
             d.Step();
-            Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=ship) && !Actor(d,1-bank,gun).Detail.Deployed,
+            var guard=Actor(d,1-bank,gun);
+            Require(d.View(1-bank).Events.All(e=>e.Source!=gun && e.Target!=ship) && !guard.Detail.Deployed,
                 "Guard fired at empty turning space");
+            long tx=guard.TargetX-x,ty=guard.TargetY-y;
+            Require(tx*tx+ty*ty>(long)gap*gap,"Pursuit assigned a stand inside turning space");
             int health=Actor(d,bank,ship).Health;
+            bool inside=false;
+            void CheckPass()
+            {
+                var p=d.PassageLocation(gun);
+                var vehicle=Actor(d,bank,ship);
+                long dx=p.X-x,dy=p.Y-y;
+                bool room=dx*dx+dy*dy>=(long)(gap-1)*(gap-1);
+                Require((vehicle.X,vehicle.Y)==(x,y) && vehicle.Heading==hull.Heading &&
+                    Clear(previous,p),$"Guard crossed the parked broadside at tick {d.Tick}, {previous} to {p}");
+                if(!room && !inside)
+                {
+                    Console.WriteLine($"Broadside {bank} tick={d.Tick} centre=({x},{y}) guard={p} turn={gap} wall={wall} edge={hull.Distance(p.X,p.Y):F1}");
+                    inside=true;
+                }
+                previous=p;
+            }
+            CheckPass();
             for(int i=0;i<Duel.Rate*60;i++)
             {
                 d.Step();
-                var p=d.PassageLocation(gun);
-                long dx=p.X-x,dy=p.Y-y;
-                Require(dx*dx+dy*dy>=(long)(gap-1)*(gap-1),"Guard entered turning space");
+                CheckPass();
                 if(i%Duel.Rate==0 && Actor(d,bank,ship).Health<health) return;
             }
             throw new InvalidOperationException($"No legal approach from the side {d.PassageLocation(gun)}");
@@ -151,16 +218,16 @@ namespace Crossing
 
         // The Eccentric orbits the pivot but fires at the near face. The AI
         // must stop a legal approach and reacquire on its next decision.
-        private static void SweepFace(int bank,Hull kind,int margin,bool automatic)
+        private static void SweepFace(Duel d,int bank,Hull kind,int margin,bool automatic)
         {
             int other=1-bank,dir=2*other-1;
-            var d=TargetBoard(bank,Side.Custodians);
-            var body=RidgeDesigns.Get(kind);
-            int x=OriginX+dir*150000,y=SouthY-150000;
-            int edge=x-dir*(RidgeDesigns.Building(kind)?body.Width:body.Depth)/2;
-            int sx=edge-dir*(d.Config.Range(Hull.Eccentric)+margin);
+            var (x,y,edge,sx)=TargetLane(d,bank,kind,Hull.Eccentric,dir,margin);
             int gun=d.StageLandmarkActor(other,Hull.Eccentric,sx,y);
             int target=d.StageLandmarkActor(bank,kind,x,y);
+            var initial=ShelterPacket(d,other);
+            var line=RidgeTargeting.Shot(initial,initial.Units.Single(c=>c.Id==gun),initial.Units.Single(c=>c.Id==target));
+            Require((line.TX,line.TY)==(edge,y) && Math.Abs(line.X-edge)==d.Config.Range(Hull.Eccentric)+margin,
+                $"Sweep did not straddle the firing boundary for {kind} at {margin} mm");
             bool legal=margin==0;
             if(automatic)
             {
@@ -178,7 +245,7 @@ namespace Crossing
             }
             else
             {
-                var v=ShelterPacket(d,other);
+                var v=initial;
                 var actor=v.Units.Single(c=>c.Id==gun);
                 Require((RidgeActions.Need(v,actor,FieldOp.Sweep,target)=="")==legal &&
                     d.Apply(other,new Directive(Maneuver.Operate,gun,(int)FieldOp.Sweep,target))==legal,
@@ -193,13 +260,17 @@ namespace Crossing
                 $"Sweep target or pivot at {margin} mm from {kind}, AI={automatic}");
         }
 
-        private static void CancelSweep(int bank)
+        private static void CancelSweep(Duel d,int bank)
         {
-            var d=TargetBoard(bank,Side.FarShore);
-            var p=d.View(bank).Layout.SurveyPoint(bank,100000,198743);
+            var map=d.TestPhysicalDeposits;
+            const int offset=2300,depth=6000;
+            var p=OpenStrip(map,depth,offset,accept:(x,y)=>
+                d.OpenProjectStand(Hull.Eccentric,x,y) && d.OpenProjectStand(Hull.Worker,x,y+depth) &&
+                d.OpenProjectStand(Hull.Worker,x+offset,y+depth) && map.FireLine(x,y,x,y+depth) &&
+                map.FireLine(x,y,x+offset,y+depth) && map.TurnClear(Hull.Eccentric,x-offset,y,x+offset,y));
             int gun=d.StageLandmarkActor(bank,Hull.Eccentric,p.X,p.Y);
-            int one=d.StageLandmarkActor(1-bank,Hull.Worker,p.X,p.Y+6000);
-            int two=d.StageLandmarkActor(1-bank,Hull.Worker,p.X+2300,p.Y+6000);
+            int one=d.StageLandmarkActor(1-bank,Hull.Worker,p.X,p.Y+depth);
+            int two=d.StageLandmarkActor(1-bank,Hull.Worker,p.X+offset,p.Y+depth);
             Order(d,bank,Maneuver.Operate,gun,(int)FieldOp.Sweep,one);
             d.Step();
             Require(!d.Apply(bank,new Directive(Maneuver.Attack,gun,gun)) &&

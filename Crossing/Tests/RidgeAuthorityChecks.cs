@@ -479,8 +479,58 @@ namespace Crossing
                 d.Scale==limited && right.Scale==overlay && AuthorityMatch(a).Scale==a,"Branch or rematch leaked context");
         }
 
+        // One independently read public survey may serve both seats. Every report
+        // still needs its own wire, knowledge, scale and placement checks.
+        private static void StandaloneSurveyPackets()
+        {
+            var survey=RidgeMap.Generate(0);
+            Duel Start()=>Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,survey:survey);
+            var d=Start();
+            var west=d.View(0);
+            var east=d.View(1);
+            int eastNode=RidgeLayout.HomeNode(east.HomePad);
+            var bytes=SeatPacket(west,out var first);
+            var repeated=SeatPacket(west,out var warm);
+            var ground=first.Layout.Survey;
+            Require(!ReferenceEquals(survey,ground) && !ground.SourceSeed.HasValue &&
+                ReferenceEquals(warm.Layout.Survey,ground) && !ReferenceEquals(first.Layout,warm.Layout) &&
+                repeated.SequenceEqual(bytes) && first.Layout.SameDeposits(west.Layout) &&
+                !first.Layout.TrySite(eastNode,out _) && !warm.Layout.TrySite(eastNode,out _),"Invalid cold/warm disclosure");
+            var control=SeatPacket(west,out var independent,previous:null);
+            Require(!ReferenceEquals(independent.Layout.Survey,ground) && control.SequenceEqual(bytes) &&
+                independent.Layout.SameDeposits(warm.Layout) && independent.Remaining.SequenceEqual(warm.Remaining) &&
+                independent.Units.Select(c=>c.Id).SequenceEqual(warm.Units.Select(c=>c.Id)),"Independent cold receiver changed");
+            SeatPacket(east,out var opposite);
+            Require(ReferenceEquals(opposite.Layout.Survey,ground) && opposite.Layout.TrySite(eastNode,out _) &&
+                !opposite.Layout.TrySite(RidgeLayout.HomeNode(west.HomePad),out _) &&
+                !first.Layout.TrySite(eastNode,out _),"Opposite authorizations collided");
+            var other=Start();
+            var peer=other.View(0);
+            SeatPacket(peer,out var changed);
+            Require(!other.TestPhysicalDeposits.SameDeposits(d.TestPhysicalDeposits) &&
+                ReferenceEquals(changed.Layout.Survey,ground) && changed.Layout.SameDeposits(peer.Layout) &&
+                !changed.Layout.HasPrivateDeposits && !first.Layout.TrySite(eastNode,out _),"A different draw reused private rows");
+            SeatPacket(first,out var detached);
+            Require(!ReferenceEquals(detached.Layout.Survey,ground),"A detached packet bypassed cold verification");
+            Scenario.Audience(d);
+            RejectRecording(()=>SeatPacket(d.AudienceView()),"observer as a player packet");
+            void Refuse(RidgeMap stale,string reason) {
+                try { SeatPacket(west,out _,preparedSurvey:stale); }
+                catch(System.IO.InvalidDataException e) when(e.Message==reason) { return; }
+                throw new InvalidOperationException("Accepted a stale public survey");
+            }
+            var shifted=RidgeMap.ShiftedFixtureYard(west.Layout.Scale);
+            Require(Enumerable.Range(0,RidgeMap.Fields).All(i=>shifted[i]==survey[i]) &&
+                shifted.SurveyStamp!=survey.SurveyStamp,"Missing independent geometry control");
+            Refuse(shifted,"Changed public survey geometry.");
+            Refuse(RidgeMap.Generate(68231),"Changed public survey.");
+            Require(SeatPacket(west,out var again).SequenceEqual(bytes) &&
+                ReferenceEquals(again.Layout.Survey,ground) && !again.Layout.TrySite(eastNode,out _),"Rejected read changed the valid receiver");
+        }
+
         internal static void RidgeAuthority()
         {
+            StandaloneSurveyPackets();
             AuthorityFixture();
             AuthorityGeometry();
             AuthorityRules();

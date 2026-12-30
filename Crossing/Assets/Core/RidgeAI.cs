@@ -90,6 +90,7 @@ namespace Crossing
             internal ControllerInput(DuelView rules,bool patrol,int foreign,ControllerPage[]? pages=null,
                 int pageCount=0,ControllerSelection? selection=null)
             {
+                rules.RequireControllerView();
                 view=rules; Patrol=patrol; Foreign=foreign;
                 this.pages=pages; this.pageCount=pageCount; this.selection=selection;
             }
@@ -146,6 +147,7 @@ namespace Crossing
             var view=patrol ? new DuelView
             {
                 Tick=Tick,Map=map,Config=Config,Seat=seat,Fit=study[seat].Fit,NetworkActive=NetworkOn(seat),
+                HomePad=homePads[seat],
                 GuardSpeedMmPerSecond=GuardSpeedMmPerSecond,
                 // Patrol skips GroundSurvey, but fire lines still need the
                 // same disclosed obstacles as ordinary player commands.
@@ -465,8 +467,16 @@ namespace Crossing
                 foreach(int seat in seats.Rows)
                 {
                     var item=work[seat]!;
-                    if(!item.Ready || item.Input.Rules.Seat!=seat || item.Input.Rules.Tick!=game.Tick)
+                    // Validate every prepared view and task before any seat can issue.
+                    // A same-tick replacement can have different sight and command rights.
+                    var rules=item.Input.Rules;
+                    if(!item.Ready || rules==null || rules.Seat!=seat || rules.Tick!=game.Tick ||
+                        !game.InPlay(seat) || rules.ActiveMask!=game.ActiveMask ||
+                        rules.SightMask!=game.SightMask(seat) ||
+                        rules.ControlMask!=(game.Participants.ControlMask(seat)&game.ActiveMask) ||
+                        (item.Input.Patrol ? item.Plan!=null : !ReferenceEquals(item.Plan?.View,rules)))
                         throw new InvalidOperationException("Incomplete controller cut.");
+                    item.Selection.Check(rules);
                 }
                 foreach(int seat in seats.Rows)
                 {
@@ -495,7 +505,6 @@ namespace Crossing
         private void RidgeThink(ControllerInput input,ControllerBatch.Work? prepared=null)
         {
             var view=input.Rules;
-            if (!view.IsParticipantSeat(view.Seat)) throw new ArgumentOutOfRangeException(nameof(view));
             if (!view.InPlay(view.Seat)) return;
             var opponent = opponents[view.Seat] ??= new RidgeOpponent();
 #if CROSSING_PROBE

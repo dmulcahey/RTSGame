@@ -1136,7 +1136,7 @@ namespace Crossing
         // orders, cancellation, paid stores and same-poll reassignment.
         private static void SupplyCompetition()
         {
-            var opening=Match();
+            var opening=DeployedMatch();
             var checkpoint=opening.SaveState();
             byte[] Dispatch(bool scan)
             {

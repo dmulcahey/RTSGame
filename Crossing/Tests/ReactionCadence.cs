@@ -12,13 +12,35 @@ namespace Crossing
         private static (int guard, int raider) PatrolContact(Duel d, int seat)
         {
             int sign = seat == 0 ? -1 : 1;
-            int y = d.View(seat).Layout.MainY;
+            var home = d.View(seat);
             int guard = Own(d, seat, Hull.Patrol).Id;
             int raider = Own(d, 1 - seat, Hull.Patrol).Id;
             Order(d, seat, Maneuver.Stop, guard);
             Order(d, 1 - seat, Maneuver.Stop, raider);
-            d.StageReach(guard, (RidgeLayout.OriginX + sign * 12000, y));
-            d.StageReach(raider, (RidgeLayout.OriginX + sign * 8000, y));
+            // Both actors must be in this patrol's assigned district. Preserve the 4 m feint.
+            var map = d.TestPhysicalDeposits;
+            // Other guards keep their live assignments. Keep the intruder outside
+            // their pursuit envelope, even after another response interval of travel.
+            var peers = home.Units.Where(c => c.Seat == seat && c.Kind == Hull.Patrol && c.Id != guard).ToArray();
+            bool Isolated(int x, int y)
+            {
+                foreach (var peer in peers)
+                {
+                    long dx = peer.X - x, dy = peer.Y - y;
+                    long limit = RidgeAdvance.Sight(home, peer.Kind) + 2L * FrontierCampus.ReactionSeconds * peer.Speed +
+                        2L * RidgeBody.Bound(Hull.Patrol, map.Scale);
+                    if (dx * dx + dy * dy <= limit * limit) return false;
+                }
+                return true;
+            }
+            var (x,y) = OpenStrip(map, 2000, RidgeLayout.Clearance, across:true,
+                anchor:home.Layout.Pad(home.HomePad), accept:(u,v) =>
+                    Isolated(u-sign*2000,v) &&
+                    map.InHomeland(home.HomePad,u+sign*2000,v) && map.InHomeland(home.HomePad,u-sign*2000,v) &&
+                    d.OpenForStage(guard,u+sign*2000,v) && d.OpenForStage(raider,u-sign*2000,v) &&
+                    map.FireLine(u-2000,v,u+2000,v));
+            d.StageReach(guard, (x + sign * 2000, y));
+            d.StageReach(raider, (x - sign * 2000, y));
             Require(d.View(seat).Units.Single(c => c.Seat != seat).Id == raider &&
                 Actor(d, seat, guard).AttackId < 0, "Home patrol needs one fresh, visible raider");
             return (guard, raider);
@@ -38,9 +60,10 @@ namespace Crossing
             // patrol can answer it before planning. A slower one must wait.
             foreach (int seat in new[] { 0, 1 })
             {
+                var survey = RidgeMap.Reference.WithPrivateDeposits();
                 Duel Opening(int patrol)
                 {
-                    var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, Rules(30, patrol), true);
+                    var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, Rules(30, patrol), true, survey);
                     Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Patrol readiness");
                     d.Step();
                     while (d.Tick < 16) { d.Think(seat); d.Step(); }
@@ -53,6 +76,9 @@ namespace Crossing
                 var retreat = Own(fast, 1 - seat, Hull.Patrol);
                 var (guard, raider) = PatrolContact(fast, seat);
                 var baseline = fast.View(seat);
+                // The patrol cut omits the economic survey. It still needs its own assigned
+                // homeland, including the nonzero one, without disclosing rival starts.
+                fast.CheckControllerInputs();
                 foreach (var d in new[] { slow, missed, normal })
                 {
                     Require(PatrolContact(d, seat) == (guard, raider), "Opening roster changed");
@@ -111,7 +137,7 @@ namespace Crossing
 
         private static void PatrolWireAndPause(int planning, int reaction)
         {
-            var d = Match(solo: true);
+            var d = DeployedMatch(solo: true);
             Advance(d, 16);
             var (guard, raider) = PatrolContact(d, 1);
             Order(d, 0, Maneuver.Pause, 1);
@@ -152,14 +178,15 @@ namespace Crossing
             Require(d.Paused && d.Tick == 17 && Actor(d, 1, guard).AttackId == raider, "Paused step missed the response");
             Adjust(d, reaction, 0);
             Require(d.Config.PatrolInterval == 90, "Zero failed to rejoin the edited planning interval");
-            var pair = Match(d.Config);
+            var pair = DeployedMatch(d.Config);
             Require(!pair.Apply(0, new Directive(Maneuver.Tune, reaction, 15)) &&
                 !pair.Apply(1, new Directive(Maneuver.Tune, reaction, 15)), "Paired clients edited AI timing");
         }
 
         private static void PatrolWatch(RidgeConfig rules)
         {
-            RidgeWatch Open(int speed) => Scenario.Watch(Side.Custodians, rules, RidgeMap.Reference, 0, speed:speed);
+            var survey = RidgeMap.Reference.WithPrivateDeposits();
+            RidgeWatch Open(int speed) => Scenario.Watch(Side.Custodians, rules, survey, 0, speed:speed);
             var slow = Open(10);
             var fast = Open(80);
             var reversed = Open(10).WatchFixture;

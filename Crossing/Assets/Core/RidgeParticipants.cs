@@ -232,6 +232,15 @@ namespace Crossing
         private ReportRows<CampusReport> storedCampuses=Array.Empty<CampusReport>();
         public ReportRows<CampusReport> Campuses { get => storedCampuses; set { RequireWriter(); storedCampuses=value; } }
         public bool IsParticipantSeat(int seat) => (uint)seat<(uint)SeatCount;
+
+        // Full Watch and the first controller both use ledger zero. Fog and
+        // allied sight affect disclosed rows, never the kind of audience.
+        internal void RequireControllerView()
+        {
+            if(IsAllSeatsObserver || !IsParticipantSeat(Seat))
+                throw new InvalidOperationException("Expected a participant controller view.");
+        }
+
         public bool InPlay(int seat) => IsParticipantSeat(seat) && (ActiveMask & (1<<seat))!=0;
         public bool Hostile(int seat) => InPlay(seat) && (HostileMask & (1<<seat))!=0;
         public bool Friendly(int seat) => InPlay(seat) && (FriendlyMask & (1<<seat))!=0;

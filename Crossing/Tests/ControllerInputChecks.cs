@@ -239,6 +239,8 @@ namespace Crossing
             var a=v.Layout;
             var b=full.Layout;
             if(v.IsAllSeatsObserver || v.Seat!=full.Seat || v.Tick!=full.Tick || v.Config!=full.Config ||
+                v.HomePad!=full.HomePad || v.HomeFor(full.Seat)!=full.HomePad ||
+                input.Patrol && v.HomePads.Where((pad,seat)=>seat!=full.Seat).Any(pad=>pad!=-1) ||
                 v.Map!=full.Map || v.Own!=full.Own || v.Fit!=full.Fit || v.NetworkActive!=full.NetworkActive ||
                 v.Paired!=full.Paired || v.ActiveMask!=full.ActiveMask || v.FriendlyMask!=full.FriendlyMask ||
                 v.HostileMask!=full.HostileMask || v.ControlMask!=full.ControlMask || v.SightMask!=full.SightMask ||
@@ -308,7 +310,12 @@ namespace Crossing
             internal Action<int,Work>? Inspect;
             internal int Discards;
             internal RidgePreparation.Sample Schedule;
-            partial void Joined() => Schedule=RidgePreparation.Last;
+            internal Action<Work,Work>? AtJoin;
+            partial void Joined()
+            {
+                Schedule=RidgePreparation.Last;
+                AtJoin?.Invoke(work[seats.Rows[0]]!,work[seats.Rows[1]]!);
+            }
             internal bool Retired => !active && seats.Count==0 && Scouts.Retired && work.All(item=>item==null ||
                 item.Input.Rules==null && item.Plan==null && item.Reactions==0 && !item.Ready &&
                 item.Selection.Retired && item.Scratch.Roles.Retired);
@@ -441,6 +448,47 @@ namespace Crossing
                     $"reverse={reverse} inverted={invert} retry={sample.Retried} picks={picks.Sum()}");
             }
             finally { batch.Inspect=null; }
+        }
+
+        // BOT1. Inject only between preparation and settlement, after the workers
+        // return. One allied opening covers mixed proposals and actual withdrawal.
+        internal void CheckControllerJoin()
+        {
+            var batch=controllerScratch;
+            var replacement=ControllerView(1);
+            if(replacement.Patrol || !Controls(0,1) || !CanSeeThrough(0,1))
+                throw new Exception("Expected planning with allied sight and command.");
+            void Reject(Action<ControllerBatch.Work,ControllerBatch.Work> change)
+            {
+                byte[]? expected=null;
+                int cursor=-1;
+                batch.AtJoin=(first,second)=>
+                {
+                    change(first,second);
+                    expected=SaveState();
+                    cursor=Recording!.InputCount;
+                };
+                try
+                {
+                    ThinkSelectedControllers(new[]{0,1});
+                    throw new Exception("Mixed controller task reached settlement.");
+                }
+                catch(InvalidOperationException e) when(e.Message=="Incomplete controller cut." ||
+                    e.Message=="Expired controller selection.") { }
+                finally { batch.AtJoin=null; }
+                if(expected==null || !batch.Retired || Recording!.InputCount!=cursor ||
+                    !SaveState().SequenceEqual(expected))
+                    throw new Exception("Invalid controller work changed commands, memory or claims.");
+            }
+            Reject((a,b)=>b.Input=a.Input);
+            Reject((a,b)=>b.Input=replacement);
+            Reject((a,b)=>b.Input=new ControllerInput(b.Input.Rules,true,b.Input.Foreign));
+            Reject((a,b)=>(a.Plan,b.Plan)=(b.Plan,a.Plan));
+            Reject((a,b)=>
+            {
+                if(!Apply(1,new Directive(Maneuver.Concede)) || Controls(0,1) || CanSeeThrough(0,1))
+                    throw new Exception("Failed to revoke a real grant after preparation.");
+            });
         }
 
         internal void CheckGroupPicks() => RidgeOpponent.CheckGroupPicks(this,View(0));
@@ -1103,6 +1151,8 @@ namespace Crossing
                 CheckGrantedStations(false);
                 grants.Capture().Verify();
                 allies.CheckGroupPicks();
+                allies.CheckControllerJoin();
+                grants.Capture().Verify();
             }
             multi.CheckSurveyReuse();
             var dense=ActiveRoster(multi.SeatCount*Duel.SurveyThreshold,multi.SeatCount,2);

@@ -3,6 +3,7 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Collections.Generic;
+using System.Runtime.CompilerServices;
 using static Crossing.RidgeLayout;
 namespace Crossing
 {
@@ -57,6 +58,27 @@ namespace Crossing
         }
 
         private static byte[] SeatPacket(DuelView v) => SeatPacket(v,out _);
+
+        // Standalone snapshots have no prior viewer. Cold-read each local
+        // survey once and retain only its independently decoded public ground
+        // while that exact source lives. Detached inputs and explicit stream
+        // readers keep their own cold starts. Never key by seed or map code.
+        private static readonly ConditionalWeakTable<RidgeMap,RidgeMap> seatSurveys=new();
+        private static byte[] SeatPacket(DuelView v,out DuelView x)
+        {
+            var source=v.Layout.Survey;
+            if(!source.SourceSeed.HasValue || v.IsAllSeatsObserver)
+                return SeatPacket(v,out x,previous:null);
+            seatSurveys.TryGetValue(source,out var prior);
+            var bytes=SeatPacket(v,out x,preparedSurvey:prior);
+            var ground=x.Layout.Survey;
+            Require(!ReferenceEquals(ground,source) && ground.DepositProposal && !ground.HasPrivateDeposits &&
+                (prior==null || ReferenceEquals(ground,prior)) && ground.SameSurvey(source) &&
+                !ReferenceEquals(x.Layout,v.Layout) && !x.Layout.HasPrivateDeposits && x.Layout.SameDeposits(v.Layout),
+                "Independent seat packet reused private state or changed survey");
+            if(prior==null) seatSurveys.GetValue(source,_=>ground);
+            return bytes;
+        }
 
         // Give each ordered seat stream its own receiver. Send every full
         // packet and cold-decode the first one. The wire reader validates

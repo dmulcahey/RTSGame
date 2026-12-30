@@ -87,6 +87,21 @@ namespace Crossing
                 RidgeActions.CanDirect(seat,own) && RidgeActions.CanDirect(seat,visible) &&
                 !RidgeActions.CanDirect(seat,friend) && !RidgeActions.CanDirect(full,full.ReportedContact(own.Id)!) &&
                 new RidgeSeatOverview(full).SelectableMobile==0,"Visible, commanding and owning were conflated");
+            // Shared faction, hostility and control queries are legal. Neither
+            // the projected nor live rule query can read the unseen enemy.
+            void CheckParticipant(DuelView report)
+            {
+                var input=Duel.ProbeControllerInput(report);
+                var query=new RuleQuery(input);
+                Require(ReferenceEquals(input,report) && query.FactionOf(2)==seat.Own && query.Hostile(2) &&
+                    query.Contact(unseen.Id)==null && query.Contact(friend.Id) is {HasOwnerFacts:false} row &&
+                    RidgeActions.CanDirect(input,row),"Controller lost public facts or disclosed private ones");
+            }
+            var live=new RuleQuery(game,seat.Seat);
+            Require(live.FactionOf(2)==seat.Own && live.Hostile(2) && live.Contact(unseen.Id)==null &&
+                live.Contact(friend.Id) is {HasOwnerFacts:false},"Live rule query bypassed participant sight");
+            CheckParticipant(seat);
+            DenyObservation(()=>Duel.ProbeControllerInput(full),"Full as controller input");
             var lens=new RidgeWatch.Lens();
             DenyObservation(()=>lens.Cut(full,0),"Full as seat zero");
             DenyObservation(()=>lens.Cut(seat,-1),"seat zero as Full");
@@ -114,6 +129,7 @@ namespace Crossing
                 !decoded.IsAllSeatsObserver && decoded.Seat==0 && decoded.SightMask==3 && decoded.ControlMask==3 &&
                 decoded.ReportedContact(unseen.Id)==null && decoded.ReportedContact(friend.Id)?.HasOwnerFacts==false,
                 "DL43 private directory, grants or decoded contacts changed");
+            CheckParticipant(decoded);
             int before=record.InputCount;
             Require(game.Apply(1,new Directive(Maneuver.Concede)) && !game.Controls(0,1) &&
                 !game.CanSeeThrough(0,1),"Withdrawal left a live grant");
@@ -216,6 +232,10 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
+        // BOT1. Exercise the same private constructor used before planning.
+        internal static DuelView ProbeControllerInput(DuelView view) =>
+            new ControllerInput(view,false,view.Units.Count(c=>c.Seat!=view.Seat)).Rules;
+
         internal int CommitmentOffset(byte[] state)
         {
             using var data=new MemoryStream(state,false);
