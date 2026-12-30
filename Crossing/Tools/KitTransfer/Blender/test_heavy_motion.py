@@ -70,6 +70,39 @@ class HeavyMotionTests(unittest.TestCase):
                 with self.assertRaises(AssertionError):
                     verify(company.replace(before, after), rig.draw.replace(before, after))
 
+    def test_rig_preflight_survives_optimization(self):
+        script = Path(__file__).with_name('heavy_rig_check.py')
+        assets = motion.root/'Crossing/Assets'
+        company = assets/'Client/RidgeCompany.cs'
+        factory = assets/'Walkers/WalkerFactory.cs'
+        read = Path.read_text
+        controls = (
+            (company, 'PropertyToID("_RidgeDeckPose")', 'PropertyToID("_BrokenDeckPose")',
+             'CPU deck pose property mismatch'),
+            (factory, 'HeavySplay(farShore));', 'HeavySplay(false));', 'Heavy splay material binding mismatch'),
+            (factory, 'new Vector2(.110f,.714f)', 'new Vector2(.125f,.714f)',
+             'FS material vectors disagree with signed pivots'),
+        )
+
+        for level in (0, 1, 2):
+            program = compile(script.read_bytes(), str(script), 'exec', optimize=level)
+            with self.subTest(optimize=level, fault=None), patch.object(sys, 'stdout', io.StringIO()) as output:
+                exec(program, {'__file__': str(script)})
+                for chassis in ('CU', 'FS'):
+                    self.assertIn(f'{chassis} material vectors reproduce 12 signed centres', output.getvalue())
+            for file, before, after, message in controls:
+                with self.subTest(optimize=level, fault=message):
+                    original = file.read_text()
+                    self.assertEqual(original.count(before), 1)
+
+                    def read_fault(path):
+                        return original.replace(before, after) if path == file else read(path)
+
+                    with patch.object(Path, 'read_text', read_fault), patch.object(sys, 'stdout', io.StringIO()) as output:
+                        with self.assertRaisesRegex(AssertionError, message):
+                            exec(program, {'__file__': str(script)})
+                        self.assertEqual(output.getvalue(), '')
+
     def test_independent_authored_collections(self):
         catalogue = self.mixed_catalogue()
         keys = collection_keys(catalogue, ('Cutwater','CutwaterGlass'))
@@ -158,6 +191,22 @@ class HeavyProbeTests(unittest.TestCase):
     """Check the writer at its CLI boundary without running Unity or touching real leases."""
     def setUp(self):
         self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        caller_registry = os.environ.get('CROSSING_WORKSPACE_HOME')
+        registered_source = ws.source_rights.registered_source
+
+        def authenticate_source(root):
+            if root != motion.root:
+                return registered_source(root)
+            # The sealed caller and the synthetic probe have different registries.
+            # Verify the real caller against the launcher's registry every time.
+            with patch.dict(os.environ):
+                if caller_registry is None:
+                    os.environ.pop('CROSSING_WORKSPACE_HOME', None)
+                else:
+                    os.environ['CROSSING_WORKSPACE_HOME'] = caller_registry
+                return registered_source(root)
+
+        self.enterContext(patch.object(ws.source_rights, 'registered_source', authenticate_source))
         self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.base/'registry')))
         rights = self.base/'synthetic-rights'
         rights.mkdir(mode=0o700)

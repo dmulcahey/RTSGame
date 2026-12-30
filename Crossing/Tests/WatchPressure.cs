@@ -10,11 +10,14 @@ namespace Crossing
         internal static void WatchPressure()
         {
             ProducerAllocationChecks();
+            // One authority draw supplies both branches. A public survey can
+            // produce different private deposits and occupied home districts.
+            var survey = RidgeMap.Reference.WithPrivateDeposits();
             foreach (Side west in new[] { Side.FarShore, Side.Custodians })
             {
                 Duel Opening()
                 {
-                    var d = Scenario.Open(Arena.Ridge, west, Side.FarShore);
+                    var d = Scenario.Open(Arena.Ridge, west, RidgeSeats.OtherFaction(west), survey: survey);
                     Scenario.Audience(d);
                     return d;
                 }
@@ -23,19 +26,31 @@ namespace Crossing
                 ab.WatchTick();
                 ba.WatchTick(true);
                 Require(ab.Tick == 1 && ba.Tick == 1, "Observer deployment order");
+                int assigned = ab.Deployment?.AssignedDraw ?? -1;
+                Require(ab.AllActiveSeatsReady && ba.AllActiveSeatsReady && assigned >= 0 &&
+                    ba.Deployment?.AssignedDraw == assigned && ab.ResourceFixtureMap.SameSurvey(ba.ResourceFixtureMap) &&
+                    ab.ResourceFixtureMap.SameDeposits(ba.ResourceFixtureMap),
+                    $"First-contact branches have different authority inputs for {west}");
+                for (int seat = 0; seat < ab.SeatCount; seat++)
+                    Require(SeatPacket(ab.View(seat)).SequenceEqual(SeatPacket(ba.View(seat))),
+                        $"Occupied opening differs before first-contact staging for {west}, seat {seat}, draw {assigned}");
                 // Only the contact's position is staged. The opponents have yet
                 // to choose their opening economic and military orders.
                 foreach (var d in new[] { ab, ba })
                 {
+                    var first = Own(d, 0, Hull.Patrol);
+                    var second = Own(d, 1, Hull.Patrol);
+                    StageWatchContact(d, first, second);
                     for (int seat = 0; seat < 2; seat++)
                     {
-                        var v = d.View(seat);
-                        var unit = Own(d, seat, Hull.Patrol);
-                        d.SetObserverFixture(unit.Id, (RidgeLayout.OriginX + (2 * seat - 1) * 3000, v.Layout.MainY));
+                        int rival = seat == 0 ? second.Id : first.Id;
+                        var opponents = d.View(seat).Units.Where(c => c.Seat != seat).ToArray();
+                        Require(opponents.Length == 1 && opponents[0].Id == rival, "First contact was not isolated");
                     }
-                    for (int seat = 0; seat < 2; seat++)
-                        Require(d.View(seat).Units.Count(c => c.Seat != seat) == 1, "First contact was not isolated");
                 }
+                for (int seat = 0; seat < ab.SeatCount; seat++)
+                    Require(SeatPacket(ab.View(seat)).SequenceEqual(SeatPacket(ba.View(seat))),
+                        $"Staged first-contact inputs differ for {west}, seat {seat}, draw {assigned}");
                 var guards=new[]{Own(ab,0,Hull.Patrol).Id,Own(ab,1,Hull.Patrol).Id};
                 var shots=new long[guards.Length];
                 var struck=new bool[guards.Length];
@@ -45,7 +60,9 @@ namespace Crossing
                     ab.WatchTick();
                     ba.WatchTick(true);
                     Require(ab.Tick == i + 2 && ab.Tick == ba.Tick, "Decision clock diverged");
-                    var events=ab.WatchReport(-1).Events;
+                    var events=ab.WatchReport(RidgeWatch.All).Events;
+                    Require(events.SequenceEqual(ba.WatchReport(RidgeWatch.All).Events),
+                        $"First-contact event order changed {west}, tick {ab.Tick}, draw {assigned}");
                     for(int seat=0;seat<guards.Length;seat++)
                     {
                         if(i==0)
@@ -60,7 +77,7 @@ namespace Crossing
                     }
                     for (int seat = 0; seat < 2; seat++)
                         Require(SeatPacket(ab.View(seat)).SequenceEqual(SeatPacket(ba.View(seat))),
-                            $"First-contact order changed {west}, tick {ab.Tick}, seat {seat}");
+                            $"First-contact order changed {west}, tick {ab.Tick}, seat {seat}, draw {assigned}");
                 }
                 Require(struck.All(hit=>hit),"First contact needs real reciprocal hits");
                 Console.WriteLine($"PASS first contact {west} both AI evaluation orders, reciprocal fire and both reports through tick {ab.Tick}");
@@ -68,6 +85,59 @@ namespace Crossing
 
             SharedWatchRows();
             HeldVolleys();
+        }
+
+        private static void StageWatchContact(Duel game, Contact first, Contact second)
+        {
+            var ground = game.OccupiedFixtureGround;
+            var roster = game.WatchReport(RidgeWatch.All).Units
+                .Where(c => c.Id != first.Id && c.Id != second.Id).ToArray();
+            int spacing = game.Scale.Gap(first.Kind, second.Kind);
+            int half = Math.Max(3000, spacing / 2 + 2);
+            var sides = new[] { game.View(first.Seat).Own, game.View(second.Seat).Own };
+
+            bool ClearBore(Contact gun, Contact target, (int X, int Y) from, (int X, int Y) to)
+            {
+                int aimZ = ground.SupportGrade(to.X, to.Y) + game.Scale.For(sides[target.Seat], target.Kind).Height / 2;
+                var ray = new RidgeFlightSweep.Segment(from.X, from.Y, ground.SupportGrade(from.X, from.Y),
+                    to.X, to.Y, aimZ);
+                return ground.FireLine(from.X, from.Y, to.X, to.Y) &&
+                    RidgeMountGeometry.TryPatrol(game.Scale, sides[gun.Seat], out var mount) &&
+                    mount.TryAim(ray, gun.FaceX, gun.FaceY, out var bore) &&
+                    RidgeFlightSweep.Terrain(bore, ground, out _) == RidgeFlightSweep.TerrainResult.Clear;
+            }
+
+            bool TryStage((int X, int Y) left, (int X, int Y) right)
+            {
+                double distance = Battlefield.Length(left.X - right.X, left.Y - right.Y);
+                if (distance <= spacing || distance > Math.Min(first.Reach, second.Reach) ||
+                    game.ResourceFixtureMap.Blocked(left.X, left.Y) || game.ResourceFixtureMap.Blocked(right.X, right.Y) ||
+                    !game.OpenForStage(first.Id, left.X, left.Y) || !game.OpenForStage(second.Id, right.X, right.Y) ||
+                    ground.Overhead(left.X, left.Y) != RidgeMap.Canopy.Open ||
+                    ground.Overhead(right.X, right.Y) != RidgeMap.Canopy.Open)
+                    return false;
+                foreach (var actor in roster)
+                {
+                    var other = actor.Seat == first.Seat ? right : left;
+                    int sight = Math.Max(game.Config.Sight(actor.Kind), game.Config.Sight(Hull.Patrol));
+                    int clear = RidgeTactics.MaximumSight(game.Config, sight) + game.Scale.Sweep(actor.Kind);
+                    if (Battlefield.Length(other.X - actor.X, other.Y - actor.Y) <= clear) return false;
+                }
+                if (!ClearBore(first, second, left, right) || !ClearBore(second, first, right, left)) return false;
+                game.SetObserverFixture(first.Id, left);
+                game.SetObserverFixture(second.Id, right);
+                return true;
+            }
+
+            // The chart origin does not identify a drivable crossing. Prefer
+            // real deck stations, then search the connected mainland.
+            for (int span = 0; span < ground.PublicCount; span++)
+                if (ground.Open(span) && ground.Spans[span].Length > 2 * half &&
+                    TryStage(DeckStation(ground, span, -half), DeckStation(ground, span, half))) return;
+            foreach (int home in ground.Homelands)
+                foreach (var (x, y) in ground.MainlandSites(home))
+                    if (TryStage((x - half, y), (x + half, y)) || TryStage((x, y - half), (x, y + half))) return;
+            throw new InvalidOperationException($"No isolated reciprocal Patrol positions on {ground.Code}");
         }
 
         private static void SharedWatchRows()
@@ -80,10 +150,7 @@ namespace Crossing
             var enemy=Own(game,1,Hull.Patrol);
             var home=Own(game,1,Hull.Base);
             var worker=Own(game,0,Hull.Worker);
-            int y=game.View(0).Layout.MainY;
-            int gap=game.Scale.Gap(Hull.Patrol,Hull.Patrol);
-            game.SetObserverFixture(patrol.Id,(RidgeLayout.OriginX-gap,y));
-            game.SetObserverFixture(enemy.Id,(RidgeLayout.OriginX+gap,y));
+            StageWatchContact(game,patrol,enemy);
             Scenario.Order(game,0,new Directive(Maneuver.Attack,patrol.Id,enemy.Id));
             Scenario.Order(game,1,new Directive(Maneuver.Train,home.Id,(int)Hull.Worker));
             Scenario.Order(game,1,new Directive(Maneuver.Grid,home.Id,RidgeGrid.Suspended));
@@ -110,6 +177,7 @@ namespace Crossing
             var prior=SeatPacket(first[west]);
             // A different sighting and grid budget can be published at the
             // same tick. Neither may alter a previously returned report.
+            Require(game.OpenForStage(enemy.Id,enemy.X,enemy.Y),"Original Patrol stand is occupied");
             game.SetObserverFixture(enemy.Id,(enemy.X,enemy.Y));
             Scenario.Order(game,1,new Directive(Maneuver.Grid,home.Id,RidgeGrid.Normal));
             var next=game.WatchReports();
@@ -119,11 +187,36 @@ namespace Crossing
                 Row(next[west],patrol.Id).AttackId==-1 && Row(next[all],patrol.Id).AttackId==enemy.Id &&
                 Row(next[east],home.Id).GridHeld==0 && Row(first[east],home.Id).GridHeld!=0 &&
                 prior.SequenceEqual(SeatPacket(first[west])),"Target or grid edits crossed a Watch publication");
+            Require(!game.Apply(0,new Directive(Maneuver.Attack,patrol.Id,enemy.Id)),
+                "A previously accepted attack was still legal after losing sight of the same Patrol");
 
             // The enemy sees the post and the approach, never its policy or
             // boarding reservation. Full can reuse the exact owner rows.
             var post=Own(game,0,Hull.Base);
-            game.SetObserverFixture(enemy.Id,(worker.X,worker.Y));
+            var ground = game.OccupiedFixtureGround;
+            var body = RidgeBody.From(post, game.View(post.Seat).Own);
+            var target = (worker.X, worker.Y);
+            int sight = RidgeAdvance.Sight(next[east], enemy);
+            Require(sight > 0 && next[east].ReportedContact(post.Id) == null &&
+                next[east].ReportedContact(worker.Id) == null, "Expected a hidden post and worker before observation");
+            Require(!game.OpenForStage(enemy.Id,worker.X,worker.Y),"The worker's occupied stand admitted a Patrol");
+
+            bool ClearRay((int X, int Y) from, (int X, int Y) to) =>
+                Battlefield.Length(to.X - from.X, to.Y - from.Y) <= sight &&
+                ground.FireLine(from.X, from.Y, to.X, to.Y);
+            // The observer needs an optical path to the worker and to a post
+            // face. An HQ exit is only one possible point and may be occupied.
+            var approach = SurveyStands(ground, target)
+                .TakeWhile(p => Math.Max(Math.Abs(p.X - worker.X), Math.Abs(p.Y - worker.Y)) <= sight)
+                .Where(p => !game.ResourceFixtureMap.Blocked(p.X, p.Y) && game.OpenForStage(enemy.Id, p.X, p.Y) &&
+                    ClearRay(p, target) && ClearRay(p, body.Nearest(p.X, p.Y)))
+                .Select(p => ((int X, int Y)?)p).FirstOrDefault() ??
+                throw new InvalidOperationException($"No supported observer position for worker {worker.Id} and post {post.Id} on {ground.Code}");
+            game.SetObserverFixture(enemy.Id,approach);
+            var visible = game.View(enemy.Seat);
+            Require(!visible.Controls(post.Seat) && !game.CanSeeThrough(enemy.Seat, post.Seat) &&
+                visible.ReportedContact(post.Id) is { Sighting: > 0 } && visible.ReportedContact(worker.Id) is { Sighting: > 0 },
+                "The hostile Patrol did not establish ordinary sight of the post and worker");
             Scenario.Order(game,0,new Directive(Maneuver.HoldPost,post.Id,1));
             Scenario.Order(game,0,new Directive(Maneuver.Shelter,worker.Id,post.Id));
             var shelter=game.WatchReports();
@@ -138,13 +231,19 @@ namespace Crossing
 
         private static void HeldVolleys()
         {
-            // Exercise stock gameplay past its admitted audience window. The
-            // same seventy guards die before crossing the installed reserve,
-            // so also exercise that boundary with a legal endurance preset.
+            // Exercise stock gameplay past its admitted audience window, then
+            // keep genuine volleys going long enough to exercise the installed reserve.
             ObserveVolleys(RidgeConfig.Standard, installed: false);
-            var endurance = CapacityRules(("Patrol.hp", RidgeConfig.Setting(GridField("Patrol.hp")).Max),
+            ObserveVolleys(WatchEnduranceRules(), installed: true);
+        }
+
+        private static RidgeConfig WatchEnduranceRules()
+        {
+            int damage = Math.Max(RidgeConfig.Setting(GridField("Patrol.damage")).Min,
+                RidgeConfig.Standard.Damage(Hull.Patrol) / 2);
+            return CapacityRules(("Patrol.hp", RidgeConfig.Setting(GridField("Patrol.hp")).Max),
+                ("Patrol.damage", damage),
                 ("Patrol.periodTicks", RidgeConfig.Setting(GridField("Patrol.periodTicks")).Min));
-            ObserveVolleys(endurance, installed: true);
         }
 
         private static void ObserveVolleys(RidgeConfig rules, bool installed)
@@ -157,13 +256,21 @@ namespace Crossing
             int window = Duel.Rate * RidgeWatch.Maximum * delayMs / (1000 * RidgeWatch.Scale);
             Require(window == 12, "Update the observation window if the clock changes");
             var frequent = Duel.RidgeVolleyFixture(repair: true, config: rules);
-            var skipped = Duel.RidgeVolleyFixture(repair: true, config: rules);
+            // Hold the occupied fight fixed while varying the observation cadence.
+            // A second construction can roll new deposits and move the firing grid.
+            var opening = frequent.CaptureCheckpoint();
+            var skipped = opening.Restore();
+            Require(skipped.StagedSource && skipped.SourceSeed == (frequent.Recording?.SourceSeed ?? frequent.SourceSeed),
+                "Volley comparison lost its staged recording source");
+            Require(skipped.Tick == 0 && skipped.AllActiveSeatsReady && opening.State.SequenceEqual(skipped.SaveState()),
+                "Volley cadence branches did not start from the same occupied fight");
+            Scenario.Staged(skipped);
             int threshold = installed ? BattleEvent.Limit : BattleEvent.ObserverWindow(rules, skipped.Participants);
             // Require damaging impacts across separate windows as well as
             // serial pressure. Empty ticks and flight segments alone fail.
             const int minimum=16;
             int volleys=skipped.Config.Hits(Hull.Patrol) / skipped.Config.Damage(Hull.Patrol) + 1;
-            int maximum=minimum + volleys * skipped.Config.Period(Hull.Patrol) / window;
+            int maximum=checked(minimum + volleys * skipped.Config.Period(Hull.Patrol) / window);
             Scenario.Audience(frequent);
             Scenario.Audience(skipped);
             // Read the desk's presentation stream in addition to the raw
@@ -172,6 +279,7 @@ namespace Crossing
             int active = RidgeWatch.All;
             long cut = lens.Read(skipped, active).EventSerial;
             var seen = new long[3];
+            var retired = new bool[3];
             int[] repairs = new int[3], deaths = new int[3], hitWindows = new int[3];
             int frames = 0;
             for (; frames < maximum && (hitWindows.Min() < minimum || seen.Min() <= threshold); frames++)
@@ -210,6 +318,7 @@ namespace Crossing
                 {
                     int k = bank + 1;
                     var v=views[k];
+                    retired[k] |= v.Events.Length != 0 && v.Events[0].Serial > 1;
                     var events = v.Events.Where(e => e.Serial > seen[k]).ToArray();
                     Require(events.SequenceEqual(expected[k]), $"Lost or duplicated event in view {bank} at {v.Tick}");
                     if (events.Any(e => e.Phase == RidgeEventPhase.Impact && e.Damage > 0)) hitWindows[k]++;
@@ -225,6 +334,7 @@ namespace Crossing
             }
             Require(seen.Min() > threshold && deaths.Min() >= 1 && hitWindows.Min() >= minimum,
                 $"No sustained pressure or lethal event, target >{threshold}, seen {seen.Min()}, lethal {deaths.Min()}, damaging windows {hitWindows.Min()}");
+            Require(retired.All(value => value), "A Watch view did not retire any older combat events");
             Require(repairs[0] == 7 && repairs[1] == 7 && repairs[2] == 0, "Paid service lost or leaked");
             Console.WriteLine($"PASS {4*frames} held-tick perspective switches, no stale cues, next volleys and private histories intact");
             Console.WriteLine($"PASS observer 8x {delayMs}ms gaps x{frames}, target >{threshold}, Full/A/B events {string.Join("/", seen)}, repair {string.Join("/", repairs)}, lethal {string.Join("/", deaths)}, damaging windows {string.Join("/", hitWindows)}");

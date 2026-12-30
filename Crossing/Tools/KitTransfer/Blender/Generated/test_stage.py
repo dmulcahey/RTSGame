@@ -39,7 +39,7 @@ class Staging(unittest.TestCase):
             assets = Path('Crossing/Assets')
             def omit(directory, names):
                 return [n for n in names if (Path(directory)/n).is_file() and
-                        not n.endswith(('.cs', '.vfx', '.hlsl'))]
+                        not n.endswith(('.cs', '.vfx', '.hlsl', '.shader'))]
             shutil.copytree(base/assets, destination/assets, ignore=omit)
 
         with tempfile.TemporaryDirectory() as tmp, patch.object(stage.kit_editor, 'copy_project', sources):
@@ -47,7 +47,8 @@ class Staging(unittest.TestCase):
             probe = (project/'Assets/Valley/GeneratedShapes.cs').read_text()
             self.assertCountEqual(re.findall(r'\bCollect\(\s*"([^"]+)"', probe), KEYS)
             self.assertEqual(projections.check(project, cache=False)[1], 'verified')
-            for name in ('Server/HostCadence.cs', 'Diagnostics/Probe.cs'):
+            for name in ('Server/HostCadence.cs', 'Diagnostics/Probe.cs',
+                         'Assets/Valley/Resources/Valley/ValleyRiver.shader'):
                 with self.subTest(reader=name):
                     reader = project/name
                     data = (stage.ROOT/'Crossing'/name).read_bytes()
