@@ -49,14 +49,16 @@ class EditorTestCompilation(unittest.TestCase):
         assets = self.project/'Assets'
         plants = assets/preflight.PLANTS
         editor = assets/'Editor/Suite.cs'
-        for path in (self.nunit, self.output.parent/'standard.dll', self.output.parent/'csc.dll',
+        engine = self.scripting/'Managed/UnityEngine/UnityEngine.CoreModule.dll'
+        for path in (self.nunit, engine, self.output.parent/'standard.dll', self.output.parent/'csc.dll',
                      self.output.parent/'dotnet', self.project/'ProjectSettings/ProjectVersion.txt',
                      self.project/'Packages/manifest.json', assets/'Core/Crossing.Core.asmdef',
                      assets/'Link/Crossing.Link.asmdef', assets/'Core/Game.cs', assets/'Link/Link.cs',
                      assets/'Client/Game.cs', plants.with_suffix('.cs'), editor):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'fixture')
-        shutil.copyfile(preflight.PROJECT/'Assets'/preflight.PLANTS, plants)
+        for path in (plants, assets/'Core/Crossing.Core.asmdef', assets/'Link/Crossing.Link.asmdef'):
+            shutil.copyfile(preflight.PROJECT/'Assets'/path.relative_to(assets), path)
         commands = {}
         def emit(command, cwd, log, env):
             path = Path(next(arg[5:] for arg in command if str(arg).startswith('-out:')))
@@ -76,8 +78,33 @@ class EditorTestCompilation(unittest.TestCase):
             defines = next(arg for arg in command if str(arg).startswith('-define:'))
             self.assertEqual('UNITY_INCLUDE_TESTS' in defines, name == dedicated)
             self.assertEqual('-r:' + str(self.nunit) in command, name == dedicated)
+            self.assertEqual('-r:' + str(engine) in command,
+                             name not in ('Crossing.Core.dll', 'Crossing.Link.dll'), name)
             self.assertEqual(editor in command, name in (assembly, dedicated))
         self.assertIn('-r:' + str(self.output/'Assembly-CSharp.dll'), commands[dedicated])
+        compile_layers()
+        self.assertEqual(commands, {})
+        # Keep the real engine-free positive controls above. Mutate only
+        # assembly inputs after warming. Revisit when Unity's partitions or
+        # permitted Core/Link references change. No Unity launch is needed.
+        core = assets/'Core/Crossing.Core.asmdef'
+        link = assets/'Link/Crossing.Link.asmdef'
+        for path, change in ((core, dict(noEngineReferences=False)),
+                             (core, dict(references=['Crossing.PlantCommands'])),
+                             (core, dict(precompiledReferences=['UnityEngine.CoreModule.dll'])),
+                             (link, dict(references=[])), (link, dict(noEngineReferences=False))):
+            before = path.read_bytes()
+            preflight.write_json(path, json.loads(before) | change)
+            with self.subTest(path=path, change=change), self.assertRaisesRegex(ValueError, 'Simulation assembly'):
+                compile_layers()
+            self.assertEqual(commands, {})
+            path.write_bytes(before)
+        for path in (assets/'Core/Nested.asmdef', assets/'Client/Render.asmref'):
+            preflight.write_json(path, dict(reference='Crossing.Core'))
+            with self.assertRaisesRegex(ValueError, 'Unmodelled Unity assembly'):
+                compile_layers()
+            self.assertEqual(commands, {})
+            path.unlink()
         compile_layers()
         self.assertEqual(commands, {})
         self.nunit.write_bytes(b'changed NUnit')
@@ -86,6 +113,11 @@ class EditorTestCompilation(unittest.TestCase):
         editor.write_text('changed editor source')
         compile_layers()
         self.assertEqual(list(commands), [assembly, dedicated])
+        # Explicit defaults and a different JSON key order are equivalent.
+        preflight.write_json(core, dict(references=[], allowUnsafeCode=False) | json.loads(core.read_bytes()))
+        compile_layers()
+        self.assertIn('Crossing.Core.dll', commands)
+        self.assertIn('-r:' + str(self.output/'Crossing.Core.dll'), commands['Crossing.Link.dll'])
 
 
 class InitializationOrder(unittest.TestCase):

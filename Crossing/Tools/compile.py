@@ -110,6 +110,29 @@ def include_watch(project, product):
             product[assembly].append(source)
 
 
+def simulation_assemblies(assets):
+    # Preflight supplies only framework references to Core, then adds Core
+    # to Link. Unity must enforce that same boundary, including on cache hits.
+    core = assets/'Core/Crossing.Core.asmdef'
+    link = assets/'Link/Crossing.Link.asmdef'
+    for path, dependencies in ((core, []), (link, [core.stem])):
+        definition = toolchain.read(path)
+        if (not isinstance(definition, dict) or definition.get('name') != path.stem or
+                definition.get('noEngineReferences') is not True or
+                definition.get('references', []) != dependencies or
+                definition.get('allowUnsafeCode', False) is not False or
+                definition.get('autoReferenced', True) is not True or
+                any(definition.get(key, []) != [] for key in ('precompiledReferences', 'optionalUnityReferences',
+                    'includePlatforms', 'excludePlatforms', 'defineConstraints', 'versionDefines'))):
+            raise ValueError(f'Simulation assembly disagrees with preflight: {path}')
+    # A nested definition or another folder redirected into Core would make
+    # the source partitions used by the compiler below incomplete.
+    for path in assets.rglob('*.asm*'):
+        if path.suffix in ('.asmdef', '.asmref') and path not in (core, link, assets/PLANTS):
+            raise ValueError(f'Unmodelled Unity assembly boundary: {path}')
+    return core, link
+
+
 def plant_commands(assets):
     # Only the callback copying native BRG results can use unsafe code.
     path = assets/PLANTS
@@ -159,6 +182,7 @@ def unity(project, target, output, extra, references, defines, env, profile):
         player_refs.extend(sorted(platform.glob('UnityEditor*.dll')))
         player_refs.extend(p for p in sorted(packages.glob('Unity*.dll')) if 'Editor' in p.name)
     assets = project/'Assets'
+    core_definition, link_definition = simulation_assemblies(assets)
     plants = plant_commands(assets)
     product = {'Core':[], 'Link':[], 'Editor':[], 'Client':[], 'PlantCommands':[]}
     for source in sorted(assets.rglob('*.cs')):
@@ -176,7 +200,7 @@ def unity(project, target, output, extra, references, defines, env, profile):
     if target == 'diagnostic-client':
         include_watch(project, product)
     shared = [Path(__file__).resolve(), Path(toolchain.__file__).resolve(), paths['csc'], paths['dotnet'],
-              assets/'Core/Crossing.Core.asmdef', assets/'Link/Crossing.Link.asmdef',
+              core_definition, link_definition,
               project/'ProjectSettings/ProjectVersion.txt']
     package_inputs = [project/'Packages/packages-lock.json', project/'Packages/manifest.json']
     # Seal exactly the inputs to each compiler invocation. An unchanged client
@@ -237,8 +261,8 @@ def unity(project, target, output, extra, references, defines, env, profile):
         info[name] = dict(sources=len(sources), compiled=bool(reasons), seconds=duration, invalidated=reasons)
         print(f"{target} {out.relative_to(output).with_suffix('')} {len(sources)} files · {reasons[0] if reasons else 'unchanged'}")
         return out
-    core = build('Core','Crossing.Core',[])
-    link = build('Link','Crossing.Link',[core])
+    core = build('Core',core_definition.stem,[])
+    link = build('Link',link_definition.stem,[core])
     commands = build('PlantCommands',plants.stem,[],True)
     app = build('Client','Assembly-CSharp',[core,link,commands],True)
     if target == 'editor':
