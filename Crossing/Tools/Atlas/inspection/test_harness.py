@@ -11,6 +11,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -24,6 +25,27 @@ import workspace as ws
 import workspace_lifecycle as life
 
 HERE = Path(__file__).resolve().parent
+
+# Public search tokens for the text transforms. This deliberately uncompilable
+# input has no historical script, capture data or usable diagnostic behavior.
+SPECTATOR_TOKENS = b'''#error Synthetic text-transform fixture
+            Save("menu");
+                File.WriteAllBytes(root+"/"+label+".jpg",image.EncodeToJPG(95));
+if(photo.Item1=="plate"){
+            foreach(var c in cameras)if(c.enabled&&c.targetTexture!=null)
+var originalMap=Resources.Load<Texture2D>("Valley/metal_plate_02_Diffuse");
+                Debug.Log($"PASS transit {tag} hull #{gun} retained; open water, exact stop and moving wake");
+                int flyPeak=0;
+            IEnumerator Battle(){
+foreach(int seat in new[]{0,1})
+new[]{false,true}
+d.ShotTestHeavy(seat,ox+side*3450,y,false,false)
+d.ShotTestHeavy(1-seat,ox-side*3450,y,false,lethal)
+string scene=(lethal?"loss":"hit")+seat;
+                var v=desk.Report!;
+                if(lethal){
+("Battle",Battle())
+'''
 
 
 def snapshot(root):
@@ -107,9 +129,13 @@ class Overlay(unittest.TestCase):
     def attach(self, **args):
         return stage.attach_watch(self.root/'Crossing',self.prepared,self.owner,**args)
 
-    def refuse(self, action):
+    def refuse(self, action, reason=None):
         before = snapshot(self.base)
-        with self.assertRaises((ValueError,OSError,SystemExit)):
+        if reason is None:
+            error = self.assertRaises((ValueError, OSError, SystemExit))
+        else:
+            error = self.assertRaisesRegex(ValueError, reason)
+        with error:
             action()
         self.assertEqual(snapshot(self.base),before)
         self.assertEqual(self.external.read_bytes(),b'untouched')
@@ -393,21 +419,18 @@ class Overlay(unittest.TestCase):
         record.rename(self.base/'detached')
         self.refuse(self.attach)
 
-    def test_pinned_private_inputs(self):
-        # Supply a private D0 driver explicitly. Never fetch or run it. The absent-input
-        # refusal remains covered on every checkout. No fixture means no positive proof.
-        source = os.environ.get('CROSSING_TEST_SPECTATOR_PROOF')
-        if not source:
-            self.skipTest('Private SpectatorProof required for the historical composition witness')
-        path = Path(source)
-        self.assertEqual(ws.sha(path),'0ca6e525fcf89ed00f25179f2d32eeacf9a7999debfb690ac827fd18cbf724fa')
+    def spectator_layer(self, path):
+        key = stage.ASSETS+stage.DRIVER
+        meta = self.base/'driver.meta'
+        meta.write_text('fileFormatVersion: 2\nguid: 8f1916cbbf1c4c478ac11e12d927a146')
+        return self.layer('fixture.json', [(key, None, path), (key+'.meta', None, meta)])
+
+    def check_spectator_compositions(self, path):
         original = stage._read(path)
         driver = self.base/'driver'
         driver.write_bytes(original)
         key = stage.ASSETS+stage.DRIVER
-        meta = self.base/'driver.meta'
-        meta.write_text('fileFormatVersion: 2\nguid: 8f1916cbbf1c4c478ac11e12d927a146')
-        fixture = self.layer('fixture.json',[(key,None,driver),(key+'.meta',None,meta)])
+        fixture = self.spectator_layer(driver)
         for mode in ['effects','inspection','assembly','assembly-effects']:
             with self.subTest(mode=mode):
                 self.prepared = self.base/(mode+'-prepared')
@@ -430,6 +453,35 @@ class Overlay(unittest.TestCase):
                     self.assertIn('guideTest',(self.root/stage.ASSETS/'Client/AtlasInspection.cs').read_text())
                 self.assertEqual(driver.read_bytes(),original)
                 self.assertEqual(path.read_bytes(),original)
+
+    def test_spectator_compositions(self):
+        path = self.base/'synthetic-proof'
+        path.write_bytes(SPECTATOR_TOKENS)
+        # Supply one test pin in this process only. Both stage operations still
+        # hash the supplied bytes, check rights and recreate the real overlay.
+        with patch.object(stage, 'PROOFS', frozenset({sha256(SPECTATOR_TOKENS).hexdigest()})):
+            self.check_spectator_compositions(path)
+
+    def test_spectator_proof_refuses_unapproved_input(self):
+        path = self.base/'proof'
+        for contents in (b'unrecognized proof', SPECTATOR_TOKENS):
+            with self.subTest(synthetic=contents == SPECTATOR_TOKENS):
+                path.write_bytes(contents)
+                fixture = self.spectator_layer(path)
+                self.refuse(lambda: stage.prepare_watch(self.source, self.prepared, [fixture], mode='effects'),
+                            'Expected a pinned private SpectatorProof fixture')
+        # Even a sealed workspace with a matching receipt cannot attach a synthetic
+        # preimage under the actual production allowlist.
+        path.write_bytes(SPECTATOR_TOKENS)
+        fixture = self.spectator_layer(path)
+        with patch.object(stage, 'PROOFS', frozenset({sha256(SPECTATOR_TOKENS).hexdigest()})):
+            self.prepare(mode='effects', layers=[fixture])
+        self.refuse(lambda: self.attach(mode='effects'), 'Expected a pinned private SpectatorProof fixture')
+
+    def review_pinned_private_input(self):
+        path = self.private_spectator_proof
+        self.assertEqual(ws.sha(path),'0ca6e525fcf89ed00f25179f2d32eeacf9a7999debfb690ac827fd18cbf724fa')
+        self.check_spectator_compositions(path)
 
 
 class Harness(unittest.TestCase):
@@ -467,4 +519,12 @@ class Harness(unittest.TestCase):
             self.assertTrue((HERE.parents[2]/'Assets/Valley/Resources/Valley/Kits'/(c['kit']+'.prefab')).is_file())
             self.assertIn(c['forced'],(-1,0,1,2))
 
-if __name__=='__main__':unittest.main()
+if __name__ == '__main__':
+    if sys.argv[1:2] == ['--private-spectator-proof']:
+        from argparse import ArgumentParser
+        parser = ArgumentParser(description='Check authorized historical CU-W01 composition without running the driver.')
+        parser.add_argument('--private-spectator-proof', type=Path, required=True)
+        review = Overlay('review_pinned_private_input')
+        review.private_spectator_proof = parser.parse_args().private_spectator_proof
+        sys.exit(not unittest.TextTestRunner(verbosity=2).run(review).wasSuccessful())
+    unittest.main()
