@@ -1,7 +1,8 @@
 """Dispatch contracts with disposable external modules and the real test loader."""
 import json
+from io import StringIO
 import os
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stderr
 from pathlib import Path
 import subprocess
 import sys
@@ -82,13 +83,14 @@ class ProviderInventory(unittest.TestCase):
 
     def test_checkout_uses_the_git_index_and_allows_source_edits(self):
         (self.root / ".git").mkdir()
-        listing = b"Tools/declared.sh\0Tools/test_declared.py\0"
+        listing = b"Crossing/Tools/declared.sh\0Crossing/Tools/test_declared.py\0"
         with patch.object(checks.runner, "command",
                           return_value=subprocess.CompletedProcess([], 0, listing)) as git:
             items = checks.inventory({})
             git.assert_called_once_with(
-                ["git", "ls-files", "-z", "--", "Tools", "Diagnostics", "Tests"],
-                cwd=self.project, timeout=15, stdout=subprocess.PIPE)
+                ["git", "--literal-pathspecs", "ls-files", "-z", "--", "Crossing/Tools",
+                 "Crossing/Diagnostics", "Crossing/Tests", ".agents/skills/"],
+                cwd=self.root, timeout=15, stdout=subprocess.PIPE)
             self.assertEqual({k: v["provider"] for k, v in items.items() if k.startswith("Tools/")},
                              {"Tools/declared.sh": "shell", "Tools/test_declared.py": "python"})
             self.test.write_text("# further tracked edit\n")
@@ -154,7 +156,17 @@ class ProviderInventory(unittest.TestCase):
         (self.root / checks.workspace.SEAL).write_text(json.dumps(seal))
         with patch.object(checks.workspace_lifecycle, "check_seal") as registered, \
                 patch.object(sys, "path", sys.path.copy()), patch.dict(sys.modules):
-            self.assertEqual(checks.unit_checks(self.test), 0)
+            with redirect_stderr(StringIO()) as nested:
+                self.assertEqual(checks.unit_checks(self.test), 0)
+            log = self.root / "nested-unit.log"
+            log.write_text(nested.getvalue())
+            expected = seal["files"][key]
+            case = "test_declared.Case.test_is_held"
+            report = checks.unit_report(log, "Tools/test_declared.py", expected, [case])
+            self.assertIsNotNone(report)
+            self.assertEqual(report["executed"], [case])
+            self.assertEqual(report["results"], [dict(id=case, status="passed")])
+            self.assertTrue(checks.unit_completed(log, expected))
             registered.assert_called_once_with(self.root, seal)
             registered.reset_mock()
             self.test.write_text("print('ran changed sealed bytes')\n")
@@ -163,6 +175,62 @@ class ProviderInventory(unittest.TestCase):
                     checks.unit_checks(self.test)
                 load.assert_not_called()
             registered.assert_called_once_with(self.root, seal)
+
+    def test_skill_provider_uses_the_same_sealed_source_and_exact_case_results(self):
+        key = ".agents/skills/crossing-atlas-edition/scripts/test_edition.py"
+        provider = self.root / key
+        provider.parent.mkdir(parents=True)
+        dependency = provider.with_name("edition_fixture.py")
+        dependency.write_text("SUBJECTS = 7\n")
+        provider.write_text(
+            "from edition_fixture import SUBJECTS\nimport unittest\n"
+            "class Case(unittest.TestCase):\n"
+            "    def test_subjects(self): self.assertEqual(SUBJECTS, 7)\n")
+        files = {p.relative_to(self.root).as_posix(): checks.workspace.sha(p) for p in (provider, dependency)}
+        metadata = self.root.stat()
+        seal = dict(version=1, path=str(self.root), device=metadata.st_dev, inode=metadata.st_ino, files=files)
+        (self.root / checks.workspace.SEAL).write_text(json.dumps(seal))
+        child = fixture_unit(self.project, provider, synthetic_seal=True)
+
+        def run():
+            return subprocess.run(child, cwd=self.project, capture_output=True, text=True, timeout=15)
+
+        with patch.object(checks.workspace_lifecycle, "check_seal"):
+            items = checks.inventory({})
+            opts = checks.options(["targeted", key])
+            self.assertEqual(checks.select(opts, {}, items), [key])
+            self.assertEqual(list(checks.independent(dict(selected=[key], inventory=items)))[0][1][-1], provider)
+            opts.selectors = [str(provider)]
+            with self.assertRaisesRegex(ValueError, "Missing requested provider"):
+                checks.select(opts, {}, items)
+            good = run()
+            self.assertEqual(good.returncode, 0, good.stderr)
+            log = self.root / "good.log"
+            log.write_text(good.stderr)
+            case = "test_edition.Case.test_subjects"
+            row = checks.unit_report(log, key, files[key], [case])
+            self.assertEqual(row["results"], [dict(id=case, status="passed")])
+            for selector, digest, cases in (
+                    ("Tools/test_edition.py", files[key], [case]), (key, files[key], [case, case]),
+                    (key, "0"*64, [case])):
+                self.assertIsNone(checks.unit_report(log, selector, digest, cases))
+            log.write_text(good.stderr * 2)
+            self.assertIsNone(checks.unit_report(log, key, files[key], [case]))
+
+            dependency.write_text("print('undeclared dependency executed')\nSUBJECTS = 7\n")
+            changed = run()
+            self.assertEqual(changed.returncode, 1, changed.stderr)
+            self.assertIn("Changed sealed Python dependency", changed.stderr)
+            self.assertEqual(changed.stdout, "")
+            external = Path(self.enterContext(tempfile.TemporaryDirectory()))
+            outside = external / "external.py"
+            outside.write_text(dependency.read_text())
+            dependency.unlink()
+            dependency.symlink_to(outside)
+            linked = run()
+            self.assertEqual(linked.returncode, 1, linked.stderr)
+            self.assertIn("Link in ", linked.stderr)
+            self.assertEqual(linked.stdout, "")
 
 
 class Dispatch(unittest.TestCase):
@@ -290,14 +358,26 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "DRILL_MANAGED"):
             checks.affected.selection(["Assets/Core/FormationSlots.cs"], caps, items)
 
-    def test_unknown_changes_require_full_coverage_and_native_trust(self):
-        paths = ["Assets/Client/RidgeSight.cs", "Assets/Core/MatchState.cs"]
-        for changes in ([paths[0], "new.cs"], paths, ["Tools/compile.py"], ["other/RidgeSight.cs"]):
-            plan = checks.affected.selection(changes, {}, self.items)
-            self.assertEqual(plan["checks"], self.choose("full"))
-            opts = checks.options(["targeted", "--changed", changes[0]])
-            with self.assertRaisesRegex(ValueError, "trusted helper"):
-                checks.dispatch(opts, dict(inventory=self.items, selected=plan["checks"]))
+    def test_mixed_changes_select_the_owner_union_and_keep_shared_checks_once(self):
+        paths = ["Assets/Core/RidgeFormation.cs", "Assets/Valley/Resources/Valley/ValleyRiver.shader",
+                 ".agents/skills/crossing-simulation/SKILL.md", "Tools/compile.py"]
+        items = checks.inventory({k: dict(execution="managed") for k in
+                                  ("SCENARIOS", "SCALE", "DRILL_MANAGED", "ROSTER_WIRE", "NETWORK", "UNRELATED")})
+        caps = dict(movement=["SCALE", "DRILL_MANAGED"], network=["ROSTER_WIRE", "NETWORK"])
+        leaves = [checks.affected.selection([path], caps, items) for path in paths]
+        expected = {key for leaf in leaves for key in leaf["checks"]}
+        for changed in (paths, paths[::-1]):
+            plan = checks.affected.selection(changed, caps, items)
+            self.assertEqual(plan["area"], "mixed")
+            self.assertEqual(plan["checks"], [k for k in items if k in expected])
+            self.assertEqual(plan["official"], ["SCALE", "NETWORK"])
+            self.assertNotIn("UNRELATED", plan["checks"])
+            self.assertEqual(plan["unclassified"], [])
+
+    def test_changed_paths_refuse_invalid_inputs_and_modes(self):
+        opts = checks.options(["targeted", "B"])
+        with self.assertRaisesRegex(ValueError, "trusted helper"):
+            checks.dispatch(opts, dict(inventory=self.items, selected=self.choose("targeted", "B")))
         for changes in ([], ["/tmp/source"], ["../Assets/Core/MatchState.cs"], ["file", "Crossing/file"]):
             with self.assertRaises(ValueError):
                 checks.affected.selection(changes, {}, self.items)
@@ -413,7 +493,7 @@ class Cases(unittest.TestCase):
             module = folder / "test_observed.py"
             module.write_text(test.format(n))
             paths.append(module)
-        track_fixture(project, *paths)
+        track_fixture(project, *paths, *(p.with_name("helper.py") for p in paths))
         selected = [str(p.relative_to(project)) for p in paths]
         plan = dict(selected=selected, inventory={name: dict(provider="python") for name in selected})
         command = checks.runner.command
@@ -1741,11 +1821,22 @@ while not (Path(root) / other).is_file():
             "class Case(unittest.TestCase):\n"
             "    def test_selected(self): self.assertEqual(VALUE, 5)\n"
             "print(__file__)\n")
-        track_fixture(project, provider)
+        track_fixture(project, provider, nested / "leaf_fixture.py")
         command = fixture_unit(project, str(provider.relative_to(project)))
         good = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=15)
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertEqual(good.stdout, f"{provider}\n")
+        # A custom path entry can point to a real Python dependency outside the
+        # checkout. The check must reject it before executing that dependency.
+        external = self.root / "external"
+        external.mkdir()
+        (external / "outside_fixture.py").write_text("print('outside code entered')\n")
+        provider.write_text("import sys\n" + f"sys.path.insert(0, {str(external)!r})\n"
+                            "import outside_fixture\n" + provider.read_text())
+        refused = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=15)
+        self.assertEqual(refused.returncode, 1, refused.stderr)
+        self.assertIn("Import outside verified source and toolchain: outside_fixture", refused.stderr)
+        self.assertEqual(refused.stdout, "")
         provider.unlink()
         missing = subprocess.run(command, cwd=project, capture_output=True, text=True, timeout=15)
         self.assertEqual(missing.returncode, 1, missing.stderr)
@@ -1903,8 +1994,45 @@ while not (Path(root) / other).is_file():
         file.write_text(test.format("self.fail('provider sentinel')"))
         failed = invoke(1, ran=True).splitlines()
         self.assertIn("AssertionError: provider sentinel", failed)
-        self.assertEqual(failed[-1], "FAILED (failures=1)")
+        self.assertIn("FAILED (failures=1)", failed)
         passing()
+
+    def test_real_loader_rejects_missing_duplicate_and_unexpected_case_outcomes(self):
+        project = self.root / "checkout/Crossing"
+        provider = project / "Tools/test_contract.py"
+        provider.parent.mkdir(parents=True)
+        source = (
+            "import unittest\nclass Case(unittest.TestCase):\n"
+            "    def test_one(self): self.assertTrue(True)\n"
+            "    def test_two(self): self.assertTrue(True)\n")
+        provider.write_text(source)
+        track_fixture(project, provider)
+
+        def run(more):
+            provider.write_text(source + more)
+            return subprocess.run(fixture_unit(project, provider), cwd=project, capture_output=True,
+                                  text=True, timeout=15)
+
+        good = run("")
+        self.assertEqual(good.returncode, 0, good.stderr)
+        for hook in ("[Case('test_one')]", "[Case('test_one'), Case('test_one')]"):
+            with self.subTest(hook=hook):
+                refused = run(f"def load_tests(*args): return unittest.TestSuite({hook})\n")
+                self.assertEqual(refused.returncode, 1, refused.stderr)
+                self.assertIn("Missing, duplicate or substituted tests", refused.stderr)
+                self.assertNotIn(checks.UNIT_COMPLETED, refused.stderr)
+        for verdict, action in (("unexpected-success", "self.assertEqual(1, 1)"),
+                                ("expected-failure", "self.assertEqual(1, 2)")):
+            with self.subTest(verdict=verdict):
+                refused = run("    @unittest.expectedFailure\n"
+                              f"    def test_three(self): {action}\n")
+                self.assertEqual(refused.returncode, 1, refused.stderr)
+                key = "Tools/test_contract.py"
+                log = self.root / "outcome.log"
+                log.write_text(refused.stderr)
+                outcome = checks.unit_report(log, key, checks.workspace.sha(provider), None)
+                self.assertIn(dict(id="test_contract.Case.test_three", status=verdict), outcome["results"])
+                self.assertNotIn(checks.UNIT_COMPLETED, refused.stderr)
 
 
 class Reuse(unittest.TestCase):
@@ -2149,17 +2277,45 @@ class StageDefaults(unittest.TestCase):
         dll = Path(directory) / "Checks.dll"
         dll.write_bytes(b"fixture")
         build = dict(source={}, outputs={}, builds=0)
-        inventory = {"NETWORK": dict(provider="native"), "A": dict(provider="managed")}
+        inventory = {"NETWORK": dict(provider="native"), "ROLE_HOST": dict(provider="native"),
+                     "ROSTER_SCHEMA": dict(provider="managed"), "SCENARIOS": dict(provider="managed"),
+                     "SCALE_OPENING": dict(provider="managed"), "UNRELATED": dict(provider="managed"),
+                     "Tools/test_scenario.py": dict(provider="python")}
+        capabilities = {"network": ["NETWORK", "ROSTER_SCHEMA", "ROLE_HOST"],
+                        "movement": ["SCALE_OPENING", "SCENARIOS"]}
         with patch.object(checks, "inventory", return_value=inventory), \
                 patch.object(checks.isolation, "producer", return_value=nullcontext({})), \
                 patch.object(checks.isolation, "require_counter_access"), \
                 patch.object(checks.affected, "workspace_id", return_value=None), \
                 patch.object(checks.scenario, "prepare", side_effect=lambda **kw: nullcontext((dll, build))), \
-                patch.object(checks.discovery, "suites", return_value=({}, {"network": ["NETWORK"]})), \
-                patch.object(checks, "dispatch", side_effect=AssertionError("queued")):
-            for selectors in (["cap:network"], ["--changed", "Crossing/Assets/Core/Unclassified.cs"]):
-                with self.subTest(selectors=selectors), self.assertRaisesRegex(ValueError, "purpose"):
-                    checks.main(["targeted", *selectors, "--allow-native", "1"])
+                patch.object(checks.discovery, "suites", return_value=({}, capabilities)), \
+                patch.object(checks, "dispatch", return_value=0) as dispatch:
+            with self.assertRaisesRegex(ValueError, "purpose"):
+                checks.main(["targeted", "cap:network", "--allow-native", "1"])
+            dispatch.assert_not_called()
+            changed = "Assets/Core/Unclassified.cs"
+            for allow_native in ("0", "1"):
+                with self.subTest(allow_native=allow_native):
+                    self.assertEqual(checks.main(["targeted", "--changed", f"Crossing/{changed}",
+                                                  "--allow-native", allow_native]), 0)
+                    plan = dispatch.call_args.args[1]
+                    expected = ["ROSTER_SCHEMA", "SCENARIOS", "Tools/test_scenario.py"]
+                    if allow_native == "1":
+                        expected.insert(0, "ROLE_HOST")
+                    self.assertEqual(plan["selected"], expected)
+                    self.assertEqual(plan["affected"]["official"], ["NETWORK", "SCALE_OPENING"])
+                    self.assertEqual(plan["affected"]["unclassified"], [changed])
+                    self.assertNotIn("UNRELATED", plan["affected"]["checks"])
+                    out = Path(directory) / f"report-{allow_native}"
+                    out.mkdir()
+                    checks.atomic(out / "plan.json", plan)
+                    rows = {key: dict(status=0) for key in expected}
+                    self.assertEqual(checks.summarize(out, plan, expected, rows, checks.time.monotonic()), 0)
+                    summary = checks.runner.read(out / "summary.json")
+                    self.assertEqual(summary["heldOfficial"], ["NETWORK", "SCALE_OPENING"])
+                    self.assertEqual(summary["heldNative"], ["ROLE_HOST"] if allow_native == "0" else [])
+                    self.assertEqual(summary["passed"], len(expected))
+                    self.assertEqual(summary["unclassified"], [changed])
 
     def test_default_dispatch(self):
         import io

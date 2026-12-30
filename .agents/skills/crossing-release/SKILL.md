@@ -5,6 +5,12 @@ description: Build or verify The Crossing’s signed Revision 1 Mac player, perf
 
 # Build and verify the Mac player
 
+For automated release-tool tests, use the ordinary runner in an owned checkout with a fresh absolute output path. These tests grant no release or installation authority.
+
+```sh
+Crossing/Tools/check.sh targeted .agents/skills/crossing-release/scripts/test_release.py --out "$run"
+```
+
 Start at the original Git root. Check `git status -sb`, `git rev-parse HEAD`, the requested inputs and authority. Resolve [pinned tools](../../../Crossing/Tools/dependencies/README.md#resolve-one-operation). Use hands-off, offscreen checks with [player memory safety](../../../Crossing/Tools/Scheduling.md#player-memory-safety) on every launch. Protect personal saves, active sessions and the installed game. Foreground testing needs its own permission.
 
 | Request | Scope |

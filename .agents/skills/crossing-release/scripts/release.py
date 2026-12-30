@@ -694,7 +694,9 @@ def exercise(root, helper, checks, *, purpose):
                 results[index] = result["status"]
                 if result["ticket"] == "RIDGE_FOCUS" and result["status"] == 0:
                     export = result.get("export")
-                stopped = scenario.stop_submissions(result) or stopped
+                # Helper reports have their own ticket and signed export contract.
+                # Forward the validated exit status to the common scheduler.
+                stopped = scenario.stop_submissions(result["status"], official=True) or stopped
             unresolved = [suite for i, suite in enumerate(suites) if results.get(i) != 0]
             require(not unresolved, f"Failed or missing signed helper checks {unresolved}")
             require(sha(host) == helper and scenario.siblings(dll) == outputs, "Helper or checks changed")

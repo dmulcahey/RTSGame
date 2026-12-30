@@ -23,10 +23,10 @@ Crossing/Tools/python.sh -B .agents/skills/crossing-atlas-edition/scripts/check_
 
 For the field supplement use `finish` and `atlas-images.json`. The read-only check verifies selected originals, conversions, captions and held IDs, then compares every staged `dist` path and file digest with the reviewed edition and checks the included chapters’ approvals. It does not run site JavaScript. Check filters and visual quality separately. For a read-only audit stop here. [Verify the final outgoing archive](#check-export-contents), hosting configuration and delivered bytes separately under the applicable authorization.
 
-Run the focused acceptance and rejection cases on temporary fixtures from the same root.
+For the automated fixture checks, use the ordinary runner in an owned workspace. Set `run` to a fresh absolute output path. These checks require no private edition.
 
 ```sh
-Crossing/Tools/python.sh -B .agents/skills/crossing-atlas-edition/scripts/test_edition.py
+Crossing/Tools/check.sh targeted .agents/skills/crossing-atlas-edition/scripts/test_edition.py --out "$run"
 ```
 
 ## Check export contents

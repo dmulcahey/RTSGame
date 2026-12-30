@@ -88,11 +88,6 @@ class Routing(unittest.TestCase):
                 for key in expected:
                     with self.assertRaisesRegex(ValueError,"Missing affected providers"):
                         affected.selection([path],{}, {k:v for k,v in inventory.items() if k!=key})
-        for paths in (["Tools/KitTransfer/Blender/unlisted.py"],
-                      ["Tools/KitTransfer/Blender/atlas_metrics.py","Assets/Client/RidgeSight.cs"]):
-            self.assertEqual(affected.selection(paths,{},inventory)["area"],"full")
-
-
     def test_atlas_dispatch_and_heavy_stage_have_exact_routes(self):
         inventory = checks.inventory({"SCALE": dict(execution="managed")})
         cli = "Tools/Atlas/atlas_cli.py"
@@ -113,13 +108,33 @@ class Routing(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "Missing affected providers"):
                         affected.selection(paths, {}, missing)
 
-        for paths in ([cli, "Assets/Client/RidgeSight.cs"],
-                      [heavy, "Tools/KitTransfer/Blender/unlisted.py"],
-                      ["Tools/lod.py"]):
-            with self.subTest(paths=paths):
-                plan = affected.selection(paths, {}, inventory)
-                self.assertEqual(plan["area"], "full")
-                self.assertEqual(plan["checks"], list(inventory))
+        new_adapter = "Tools/KitTransfer/Blender/unlisted.py"
+        plan = affected.selection([heavy, new_adapter], {}, inventory)
+        self.assertEqual(plan["areas"], ["boundary", "visual"])
+        self.assertEqual(plan["unclassified"], [new_adapter])
+        self.assertEqual(set(plan["checks"]), base | {comparison, "Tools/KitTransfer/test_source_rights.py",
+                                                      "Tools/KitTransfer/test_transfer.py"})
+        lod = affected.selection(["Tools/lod.py"], {}, inventory)
+        self.assertEqual(lod["area"], "visual")
+        self.assertEqual(set(lod["checks"]), base | {"Tools/test_lod.py", "Tools/Atlas/inspection/test_lod_views.py"})
+
+    def test_mixed_skill_code_and_guides_select_every_owner_once(self):
+        inventory = checks.inventory({})
+        edition = ".agents/skills/crossing-atlas-edition/scripts/"
+        release_tools = ".agents/skills/crossing-release/scripts/"
+        paths = [edition + "check_edition.py", release_tools + "release.py",
+                 release_tools + "test_release.py", "Crossing/Tests/SCENARIOS.md"]
+        expected = {edition + "test_edition.py", release_tools + "test_release.py",
+                    "skill-shell", "Tools/test_workflow.py"}
+        for changed in (paths, paths[::-1]):
+            plan = affected.selection(changed, {}, inventory)
+            self.assertEqual(plan["areas"], ["guides", "skill tools"])
+            self.assertEqual(plan["checks"], [key for key in inventory if key in expected])
+            self.assertEqual(plan["official"], [])
+            self.assertEqual(plan["unclassified"], [])
+        inventory.pop(edition + "test_edition.py")
+        with self.assertRaisesRegex(ValueError, "test_edition.py"):
+            affected.selection(paths, {}, inventory)
 
 
 class WarmInputs(unittest.TestCase):

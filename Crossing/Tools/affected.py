@@ -16,9 +16,14 @@ GUIDE_EXTENSIONS = {".md", ".markdown", ".mdx", ".mdown", ".mkd", ".mdwn", ".mkd
 EXAMPLES = "Tools/scenario_examples.sh"
 ROUTING = "Tools/affected.py"
 VERIFIER = "Crossing/" + ROUTING
+SKILLS = ".agents/skills/"
+SKILL_TESTS = {
+    SKILLS + "crossing-atlas-edition/scripts/": "test_edition.py",
+    SKILLS + "crossing-release/scripts/": "test_release.py",
+}
 
 # The Atlas recorder and the dispatcher must agree about adapter ownership.
-# Keep shared engine, policy and export paths on the conservative route.
+# Use the shared engine and export routes for inputs outside these adapters.
 ATLAS = "Tools/Atlas/"
 BLENDER = "Tools/KitTransfer/Blender/"
 VISUAL = {
@@ -38,15 +43,19 @@ VISUAL = {
     ATLAS+"evidence/revisions.py": (ATLAS+"evidence/test_evidence.py","Tools/test_affected.py"),
     ATLAS+"evidence/test_revisions.py": (ATLAS+"evidence/test_evidence.py",),
     ATLAS+"test_cli.py": (),
+    "Tools/"+revisions.LOD_READER: ("Tools/test_lod.py", ATLAS+"inspection/test_lod_views.py"),
 }
 
 
+def repository_key(provider):
+    return provider if provider.startswith(SKILLS) else "Crossing/" + provider
+
+
 def owner(path):
-    # Narrow only exact owners. In particular, shared protocol, rules, build
-    # files and unclassified include files always require the entire inventory.
+    # Exact routes precede shared-boundary checks.
     if path == EXAMPLES:
         return "examples"
-    if path in (ROUTING, "Tools/test_affected.py"):
+    if path in (ROUTING, "Tools/checks.py", "Tools/check.sh", "Tools/test_affected.py", "Tools/test_checks.py"):
         return "routing"
     if path in VISUAL:
         return "visual"
@@ -76,34 +85,28 @@ def owner(path):
     if path in ("Assets/Core/RidgeAdmin.cs", "Assets/Client/RidgeAdmin.cs", "Assets/Client/Admin.cs",
                 "Tests/LiveScopes.cs"):
         return "admin"
-    if Path(path).suffix.lower() in GUIDE_EXTENSIONS and (path in workspace.ROOT_GUIDES or path == "Crossing/README.md"
-            or path.startswith((".agents/skills/", "Tools/", "Tests/", "Assets/", "Server/", "Diagnostics/",
+    if Path(path).suffix.lower() in GUIDE_EXTENSIONS and (path in workspace.ROOT_GUIDES or path in
+            tuple("Crossing/" + name for name in workspace.ROOT_GUIDES)
+            or path.startswith((SKILLS, "Tools/", "Tests/", "Assets/", "Server/", "Diagnostics/",
                                 "SourceAssets/", "benchmark/", "Rules/", "Native/", "Packages/", "ProjectSettings/"))):
         return "guides"
+    if any(path.startswith(root) for root in SKILL_TESTS):
+        return "skill tools"
+    if path == "Tools/compile.py":
+        return "compiler"
+    if path in (".gitignore", "Crossing/.gitignore") or path.startswith(".github/workflows/"):
+        return "checkout"
 
 
-def selection(changed, capabilities, items):
-    if not changed:
-        raise ValueError("Missing changed paths")
-    # Both README files are independently editable. Keep their identities distinct.
-    paths = [name if name == "Crossing/README.md" else workspace.relative(name).removeprefix("Crossing/")
-             for name in changed]
-    if len(paths) != len(set(paths)):
-        raise ValueError("Duplicate changed path")
-    if any(path.startswith("design/review/") for path in paths):
-        raise ValueError("Use the private review owner. These inputs have no verified public workspace identity.")
-    areas = {owner(path) for path in paths}
-    owners = areas - {"guides"} or areas
-    area = next(iter(owners)) if len(owners) == 1 and None not in owners else "full"
+def owner_checks(area, paths):
     needs = []
-    if area == "full":
-        return dict(changed=paths, area=area, checks=list(items),
-                    followup=["Review unclassified or cross-cutting inputs for separate player and asset checks."])
-    # The compiled tags own membership. Explicit keys fill gaps in those tags,
-    # e.g. replay and limits. Never silently skip a deleted owner or empty tag.
-    required = set() if area in ("guides", "examples", "routing", "registry", "products", "visual") else {"spelling"}
+    required = set()
     tags = []
-    if area in ("formation", "sight", "codec", "admin"):
+    gameplay = ("formation", "sight", "codec", "admin")
+    views = ("walker", "water", "sight", "admin", "formation")
+    if area in gameplay + views:
+        required.add("spelling")
+    if area in gameplay:
         required.update(("SCENARIOS", "Tools/test_scenario.py"))
         tags.append("network")
     if area == "formation":
@@ -145,12 +148,89 @@ def selection(changed, capabilities, items):
         required.update(("Tools/KitTransfer/test_source_rights.py", "Tools/test_affected.py",
                          "Tools/test_workspace.py", "Tools/test_stage_build.py", ATLAS+"library/test_uses.py"))
         needs.append("Verify the complete product set and release package separately against current approvals.")
-    if "guides" in areas:
+    elif area == "guides":
         required.update(("skill-shell", "Tools/test_workflow.py"))
         needs.append("Review guidance and exercise affected examples. Spelling covers source.")
-    if area in ("walker", "water", "sight", "admin", "formation"):
+    elif area == "skill tools":
+        required.update(root + name for root, name in SKILL_TESTS.items()
+                        if any(path.startswith(root) for path in paths))
+    elif area == "compiler":
+        required.update(("Tools/test_compile.py", "Tools/test_checks.py", "Tools/test_stage_build.py"))
+    elif area == "checkout":
+        required.update(("Tools/test_checks.py", "Tools/test_workspace.py", "Tools/test_workflow.py"))
+    if area in views:
         required.update(("Tools/test_watch.py", "Tools/test_watch_stops.py"))
         needs.append("Run matched offscreen Watch checks separately. Dispatcher tests cover the harness only.")
+    return required, tags, needs
+
+
+def boundary_checks(path, items):
+    # The tracked inventory supplies direct providers and sibling tests.
+    # For unfamiliar inputs, keep a bounded set of checks at real boundaries
+    # and report the paths that still need explicit consumer review.
+    if items.get(path, {}).get("provider") in ("shell", "python", "atlas", "blender"):
+        return {path}, (), False
+    source = Path(path)
+    test = str(source.with_name("test_" + source.name))
+    direct = {test} if source.suffix == ".py" and test in items else set()
+    if path.startswith(("Assets/Core/", "Rules/")):
+        return {"ROSTER_SCHEMA", "SCENARIOS", "Tools/test_scenario.py"}, ("movement", "network"), True
+    if path.startswith(("Assets/Link/", "Server/")):
+        return {"ROSTER_SCHEMA", "Tools/test_multiplayer.py"}, ("network",), True
+    if path.startswith(("Assets/", "ProjectSettings/", "Packages/", "Native/")):
+        return {"Tools/test_compile.py", "Tools/test_watch.py", "Tools/test_stage_smoke.py", "SCALE"}, (), True
+    if path.startswith("SourceAssets/"):
+        return {"Tools/test_figures.py", "Tools/KitTransfer/test_source_rights.py",
+                ATLAS+"library/test_uses.py"}, (), True
+    if path.startswith(("Tests/", "Diagnostics/")):
+        return direct | {"SCENARIOS", "Tools/test_scenario.py"}, (), True
+    if path.startswith("Tools/Atlas/"):
+        return direct | {ATLAS+"test_cli.py", ATLAS+"evidence/test_revisions.py"}, (), True
+    if path.startswith("Tools/KitTransfer/"):
+        return direct | {"Tools/KitTransfer/test_source_rights.py", "Tools/KitTransfer/test_transfer.py"}, (), True
+    if path.startswith("benchmark/"):
+        return {"Tools/test_isolation_lifecycle.py", "Tools/test_submissions.py"}, (), True
+    return direct | {"Tools/test_checks.py", "Tools/test_workflow.py"}, (), True
+
+
+def selection(changed, capabilities, items):
+    if not changed:
+        raise ValueError("Missing changed paths")
+    # Root and project guides and filters can change independently.
+    paths = []
+    for name in changed:
+        path = workspace.relative(name).removeprefix("Crossing/")
+        if name.startswith("Crossing/") and (path in workspace.ROOT_GUIDES + (".gitignore",) or
+                                             path.startswith((".agents/", ".github/", "benchmark/"))):
+            path = name
+        paths.append(path)
+    if len(paths) != len(set(paths)):
+        raise ValueError("Duplicate changed path")
+    if any(path == "design" or path.startswith("design/") for path in paths):
+        raise ValueError("Use the private review owner. These inputs have no verified public workspace identity.")
+
+    by_area = {}
+    for path in paths:
+        by_area.setdefault(owner(path) or "boundary", []).append(path)
+    required, tags, needs, unclassified = set(), {}, [], []
+    for area, owned_paths in sorted(by_area.items()):
+        if area == "boundary":
+            for path in owned_paths:
+                checks, roles, unresolved = boundary_checks(path, items)
+                required.update(checks)
+                tags.update(dict.fromkeys(roles))
+                if unresolved:
+                    unclassified.append(path)
+            continue
+        checks, roles, followup = owner_checks(area, owned_paths)
+        required.update(checks)
+        tags.update(dict.fromkeys(roles))
+        needs.extend(line for line in followup if line not in needs)
+    if unclassified:
+        needs.append("Trace consumers of unclassified inputs and exercise any remaining checks directly.")
+
+    # Compiled membership is authoritative. A missing provider is a coverage
+    # error even when executing it would require a separate grant.
     for tag in tags:
         if not capabilities.get(tag):
             raise ValueError(f"No compiled provider for cap:{tag}")
@@ -158,7 +238,21 @@ def selection(changed, capabilities, items):
     missing = required - items.keys()
     if missing:
         raise ValueError(f"Missing affected providers: {sorted(missing)}")
-    return dict(changed=paths, area=area, checks=[k for k in items if k in required], followup=needs)
+    checks = [key for key in items if key in required]
+    official = scenario.suite_policy("OfficialSuites") if any(
+        items[key]["provider"] in ("managed", "native") for key in checks) else set()
+    areas = sorted(by_area)
+    return dict(changed=paths, area=areas[0] if len(areas) == 1 else "mixed", areas=areas,
+                checks=checks, official=[key for key in checks if key in official],
+                unclassified=unclassified, followup=needs)
+
+
+def authorized_checks(affected, inventory, purpose, allow_native):
+    if purpose == "official":
+        return affected["checks"]
+    official = set(affected["official"])
+    return [key for key in affected["checks"] if key not in official and
+            (allow_native or inventory[key]["provider"] != "native")]
 
 
 def verified_source():
@@ -186,7 +280,10 @@ def reference(folder, plan):
     if (previous["profile"] != "targeted" or not plan["workspace"] or
             any(previous[k] != plan[k] for k in ("workspace", "build", "assembly", "inventory",
                                                   "capabilities", "affected", "timeout")) or
-            previous["selected"] != plan["affected"]["checks"] or summary["complete"] is not True or
+            previous["selected"] != (authorized_checks(
+                plan["affected"], plan["inventory"], previous["purpose"], previous["allowNative"])
+                if "official" in plan["affected"] else plan["affected"]["checks"]) or
+            summary["complete"] is not True or
             summary["plan"] != digest(folder / "plan.json") or summary["results"] != digest(folder / "results.json")):
         raise ValueError("Incomplete or mismatched affected run. Use the same sealed copy, configuration and sources.")
     expected = list(previous["selected"])
@@ -305,7 +402,7 @@ def dependencies(plan, seal, build):
                 if not shell:
                     raise ValueError("Missing Bash for syntax check")
                 cache[kind] = digest(Path(shell).resolve(strict=True))
-            inputs = [cache[kind], files["Crossing/" + key]]
+            inputs = [cache[kind], files[repository_key(key)]]
         else:
             if kind not in cache:
                 subset = ("Crossing/Assets/", "Crossing/SourceAssets/") if kind == "render" else ("Crossing/",)
@@ -315,7 +412,7 @@ def dependencies(plan, seal, build):
                     cache[kind] += scenario.projections.digest(plugin)
             inputs = [cache[kind], group(lambda _: True) if key == "skill-shell" else None]
             if policies[key]["provider"] == "python":
-                inputs.append(files["Crossing/" + key])
+                inputs.append(files[repository_key(key)])
         if kind != "syntax":
             inputs.append(config)
         keys[key] = dict(kind=kind, inputs=scenario.fingerprint([base, key, policies[key], inputs]),

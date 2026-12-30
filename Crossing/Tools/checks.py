@@ -4,6 +4,7 @@ from collections import deque
 from contextlib import ExitStack, nullcontext
 from copy import deepcopy
 from dataclasses import dataclass
+from importlib.machinery import PathFinder, SourceFileLoader
 import hashlib
 import importlib.util
 import json
@@ -29,8 +30,10 @@ import workspace_lifecycle
 TOOLS = PROJECT / "Tools"
 BENCH = PROJECT.parent / "benchmark/run-comparison.sh"
 ROOTS = ("Tools", "Diagnostics", "Tests")
+SKILLS = affected.SKILLS
 PROVIDER_SHA256 = "CROSSING_CHECK_PROVIDER_SHA256"
 UNIT_COMPLETED = "CROSSING_UNIT_COMPLETED "
+UNIT_RESULTS = "CROSSING_UNIT_RESULTS "
 # Most modules use private fixtures. The scale resolver actually builds in
 # Builds/Tools/Scale and must reserve the source project for that operation.
 PROJECT_TESTS = {"Tools/test_scale.py"}
@@ -49,68 +52,219 @@ ADMISSION = MANAGED_TESTS | {
 
 def provider_path(name):
     parts = Path(name).parts
+    if {"bin", "obj", "__pycache__", ".venv"}.intersection(parts):
+        return False
+    if name.startswith(SKILLS):
+        return len(parts) == 5 and parts[3] == "scripts" and Path(name).match("test_*.py")
     return (len(parts) > 1 and parts[0] in ROOTS and
-            not {"bin", "obj", "__pycache__", ".venv"}.intersection(parts) and
             (Path(name).match("test_*.py") or name.endswith(".sh")))
+
+
+def provider_key(name):
+    workspace.relative(name)
+    if not provider_path(name):
+        raise ValueError(f"Unrecognized check provider {name}")
+    return affected.repository_key(name)
+
+
+def tracked_files(*paths):
+    root = PROJECT.parent
+    if not (root / ".git").exists():
+        raise ValueError("Check discovery requires a Git checkout or a registered source seal")
+    tracked = runner.command(["git", "--literal-pathspecs", "ls-files", "-z", "--", *paths],
+                             cwd=root, timeout=15, stdout=subprocess.PIPE)
+    tracked.check_returncode()
+    return filter(None, os.fsdecode(tracked.stdout).split("\0"))
+
+
+class ProviderImport(PathFinder):
+    """Load checked-in Python modules from the current source, without cached bytecode."""
+
+    def __init__(self, root, files):
+        self.root, self.files = root, files
+        prefixes = (Path(sys.prefix).resolve(), Path(sys.base_prefix).resolve())
+        paths = (Path(entry).resolve() for entry in sys.path if Path(entry).is_absolute())
+        self.platform = tuple(path for path in paths if any(path.is_relative_to(base) for base in prefixes))
+
+    def find_spec(self, fullname, path=None, target=None):
+        spec = super().find_spec(fullname, path, target)
+        if spec is None:
+            return None
+        if spec.origin is None:
+            for location in spec.submodule_search_locations or ():
+                directory = Path(location).absolute()
+                if directory.is_relative_to(self.root):
+                    key = directory.relative_to(self.root).as_posix()
+                    if directory.resolve() != directory or not any(name.startswith(key + "/") for name in self.files):
+                        raise ImportError(f"Undeclared or linked checkout package: {fullname}")
+                elif not self.installed(directory):
+                    raise ImportError(f"Import outside verified source and toolchain: {fullname}")
+            return spec
+        source = Path(spec.origin).absolute()
+        if not source.is_relative_to(self.root):
+            if not self.installed(source):
+                raise ImportError(f"Import outside verified source and toolchain: {fullname}")
+            return spec
+        key = source.relative_to(self.root).as_posix()
+        if key not in self.files or type(spec.loader) is not SourceFileLoader:
+            raise ImportError(f"Undeclared checkout Python source: {key}")
+        source = workspace.input_path(self.root, key)
+        content = source.read_bytes()
+        expected = self.files[key]
+        if expected is not None and hashlib.sha256(content).hexdigest() != expected:
+            raise ImportError(f"Changed sealed Python dependency: {key}")
+        spec.loader = VerifiedSource(fullname, str(source), content)
+        return spec
+
+    def installed(self, path):
+        return any(path.resolve().is_relative_to(directory) for directory in self.platform)
+
+
+class VerifiedSource(SourceFileLoader):
+    def __init__(self, name, path, content):
+        super().__init__(name, path)
+        self.content = content
+
+    def get_code(self, fullname):
+        return self.source_to_code(self.content, self.path)
+
+
+class UnitResult(unittest.TextTestResult):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.started = []
+        self.succeeded = []
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.started.append(test.id())
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.succeeded.append(test.id())
+
+
+def case_ids(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from case_ids(test)
+        else:
+            yield test.id()
 
 
 def unit_checks(path, expected=None):
     """Run the selected physical project file with its source held through completion."""
     path = path.absolute()
-    if path.suffix != ".py" or not path.is_relative_to(PROJECT):
-        raise ValueError("Expected a Python provider in this project")
-    name = path.relative_to(PROJECT).as_posix()
-    if not provider_path(name):
-        raise ValueError(f"Unrecognized Python provider {name}")
     root = PROJECT.parent
+    if path.suffix != ".py" or not path.is_relative_to(root):
+        raise ValueError("Expected a Python provider in this project")
+    key = path.relative_to(root).as_posix()
+    name = key.removeprefix("Crossing/")
+    if provider_key(name) != key:
+        raise ValueError(f"Unrecognized Python provider {key}")
     with ExitStack() as ownership:
         seal = None
         if os.path.lexists(root / workspace.SEAL):
             seal = ownership.enter_context(workspace.lease(root, None, read_only=True))
             workspace_lifecycle.check_seal(root, seal)
-        path = workspace.input_path(PROJECT, name)
+        path = workspace.input_path(root, key)
         if not path.is_file():
             raise ModuleNotFoundError(f"No module named '{path.stem}'")
-        if seal is None:
-            if not (root / ".git").exists():
-                raise ValueError("Provider requires a Git checkout or registered source seal")
-            tracked = runner.command(["git", "--literal-pathspecs", "ls-files", "-z", "--", name],
-                                     cwd=PROJECT, timeout=15, stdout=subprocess.PIPE)
-            tracked.check_returncode()
-            if os.fsdecode(tracked.stdout) != name + "\0":
-                raise ValueError(f"Undeclared checkout check {name}")
+        if seal is None and not (root / ".git").exists():
+            raise ValueError("Provider requires a Git checkout or registered source seal")
+        files = seal["files"] if seal is not None else dict.fromkeys(tracked_files())
         source = path.read_bytes()
         digest = hashlib.sha256(source).hexdigest()
         if expected is not None and digest != expected:
             raise ValueError(f"Changed selected check {path}")
-        if seal is not None and seal["files"].get(path.relative_to(root).as_posix()) != digest:
+        if seal is not None and files.get(key) != digest:
             raise ValueError(f"Changed or undeclared sealed check {name}")
+        if key not in files:
+            raise ValueError(f"Undeclared checkout check {name}")
 
         spec = importlib.util.spec_from_file_location(path.stem, path)
         if spec is None or path.stem in sys.modules:
             raise ValueError(f"Cannot load unique provider {path}")
         code = compile(source, str(path), "exec", dont_inherit=True)
         module = importlib.util.module_from_spec(spec)
+        original_path, original_finders = sys.path.copy(), sys.meta_path.copy()
+        # Dispatcher tests run the same loader against their own sealed
+        # fixtures. Replace the current guard for that verified root, then
+        # restore it in finally. Never put the unrestricted finder back.
+        slots = [i for i, finder in enumerate(original_finders)
+                 if finder is PathFinder or type(finder) is ProviderImport]
+        if len(slots) != 1:
+            raise ValueError("Expected one source import finder")
         sys.path.insert(0, str(path.parent))
+        sys.meta_path[slots[0]] = ProviderImport(root, files)
         sys.modules[spec.name] = module
         try:
             exec(code, module.__dict__)
-            suite = unittest.defaultTestLoader.loadTestsFromModule(module)
-            expected_cases = suite.countTestCases()
-            if not expected_cases:
+            loader = unittest.TestLoader()
+            # Enumerate the module's ordinary test declarations independently
+            # of a custom load_tests hook and independently of result counts.
+            declared = sorted(case_ids(loader.suiteClass(
+                loader.loadTestsFromTestCase(cls) for cls in vars(module).values()
+                if isinstance(cls, type) and issubclass(cls, unittest.TestCase)
+            )))
+            suite = loader.loadTestsFromModule(module)
+            if loader.errors:
+                raise ValueError(f"Invalid test discovery in {name}")
+            if not declared:
                 raise ValueError(f"No tests in {path}")
-            result = unittest.TextTestRunner().run(suite)
+            if len(set(declared)) != len(declared) or sorted(case_ids(suite)) != declared:
+                raise ValueError(f"Missing, duplicate or substituted tests in {name}")
+            result = unittest.TextTestRunner(resultclass=UnitResult).run(suite)
         except SystemExit as exc:
             raise ValueError(f"Provider exited before completing tests: {name}") from exc
         finally:
             sys.modules.pop(spec.name, None)
-            sys.path.pop(0)
-        if result.skipped or result.expectedFailures or result.testsRun != expected_cases:
+            sys.path[:] = original_path
+            sys.meta_path[:] = original_finders
+        outcomes = dict.fromkeys(result.succeeded, "passed")
+        for witnesses, status in ((result.failures, "failed"), (result.errors, "error"),
+                                  (result.skipped, "skipped"), (result.expectedFailures, "expected-failure")):
+            for test, _ in witnesses:
+                # Several failing/skipped subtests are one failed method.
+                outcomes[getattr(test, "test_case", test).id()] = status
+        for test in result.unexpectedSuccesses:
+            outcomes[test.id()] = "unexpected-success"
+        exact = (result.testsRun == len(declared) and sorted(result.started) == declared
+                 and set(outcomes) == set(declared) and len(result.succeeded) == len(set(result.succeeded)))
+        report = dict(provider=name, sha256=digest, declared=declared, executed=result.started,
+                      results=[dict(id=case, status=outcomes.get(case, "not-run")) for case in declared])
+        print(UNIT_RESULTS + json.dumps(report, separators=(",", ":")), file=sys.stderr, flush=True)
+        if result.skipped or result.expectedFailures or not exact:
             raise ValueError(f"Mandatory assertions missing, skipped or expected to fail: {result.skipped}")
         if not result.wasSuccessful():
             return 1
     print(UNIT_COMPLETED + digest, file=sys.stderr, flush=True)
     return 0
+
+
+def unit_report(log, name, expected, cases):
+    """Read only current-invocation outcomes with an exact, unique test identity."""
+    with log.open("rb") as evidence:
+        prefix = UNIT_RESULTS.encode()
+        rows = [line.removeprefix(prefix) for line in evidence if line.startswith(prefix)]
+    if len(rows) != 1:
+        return None
+    try:
+        row = json.loads(rows[0], object_pairs_hook=workspace.unique)
+        declared, executed, results = row["declared"], row["executed"], row["results"]
+        if (set(row) != {"provider", "sha256", "declared", "executed", "results"}
+                or row["provider"] != name or row["sha256"] != expected or not declared
+                or any(not isinstance(case, str) or not case for case in declared + executed)
+                or sorted(set(declared)) != declared or len(set(executed)) != len(executed)
+                or not set(executed).issubset(declared) or cases is not None and declared != cases
+                or not isinstance(results, list) or [test["id"] for test in results] != declared
+                or any(set(test) != {"id", "status"} or test["status"] not in
+                       ("passed", "failed", "error", "skipped", "expected-failure", "unexpected-success", "not-run")
+                       for test in results)):
+            return None
+    except (ValueError, TypeError, AttributeError, KeyError, UnicodeError):
+        return None
+    return row
 
 
 def unit_completed(log, expected, offset=0):
@@ -123,10 +277,13 @@ def unit_completed(log, expected, offset=0):
 
 def provider_files(entries, *, sealed):
     candidates = set()
-    for name, expected in entries:
+    for key, expected in entries:
+        if not key.startswith(("Crossing/", SKILLS)):
+            continue
+        name = key.removeprefix("Crossing/")
         if not provider_path(name):
             continue
-        path = workspace.input_path(PROJECT, name)
+        path = workspace.input_path(PROJECT.parent, provider_key(name))
         if not path.is_file():
             raise ValueError(f"Missing declared check {name}")
         if sealed and (not workspace.is_digest(expected) or workspace.sha(path) != expected):
@@ -142,16 +299,9 @@ def files():
         # in its seal and has the same authority in a Git-less export.
         with workspace.lease(root, None, read_only=True) as seal:
             workspace_lifecycle.check_seal(root, seal)
-            return provider_files(((key.removeprefix("Crossing/"), digest)
-                                   for key, digest in seal["files"].items()
-                                   if key.startswith("Crossing/")), sealed=True)
-    if not (root / ".git").exists():
-        raise ValueError("Check discovery requires a Git checkout or a registered source seal")
-    tracked = runner.command(["git", "ls-files", "-z", "--", *ROOTS], cwd=PROJECT,
-                             timeout=15, stdout=subprocess.PIPE)
-    tracked.check_returncode()
-    return provider_files(((key, None) for key in os.fsdecode(tracked.stdout).split("\0")),
-                          sealed=False)
+            return provider_files(seal["files"].items(), sealed=True)
+    paths = [*("Crossing/" + name for name in ROOTS), SKILLS]
+    return provider_files(((key, None) for key in tracked_files(*paths)), sealed=False)
 
 
 def controls():
@@ -228,7 +378,7 @@ def skill_shell():
 def inventory(names):
     items = {key: dict(provider=row["execution"], **row) for key, row in names.items()}
     for name in files():
-        path = PROJECT / name
+        path = PROJECT.parent / provider_key(name)
         provider = "python"
         if name.endswith(".sh"):
             provider = "shell"
@@ -342,8 +492,9 @@ def independent(plan):
             if kind == "atlas" and not atlas:
                 import toolchain
                 atlas = toolchain.resolve("atlas")["paths"]["python"]
-            yield name, [atlas if kind == "atlas" else sys.executable, "-B",
-                         Path(__file__).resolve(), "_unit", PROJECT / name], "managed" if name in MANAGED_TESTS else "light"
+            yield name, [atlas if kind == "atlas" else sys.executable, "-E", "-s", "-B",
+                         Path(__file__).resolve(), "_unit", PROJECT.parent / provider_key(name)], (
+                             "managed" if name in MANAGED_TESTS else "light")
         elif kind == "shell":
             yield name, ["bash", "-n", PROJECT / name], "light"
         elif kind == "control":
@@ -515,6 +666,7 @@ class Check:
     wait: float
     diagnostic_proof: str | None = None
     provider_sha256: str | None = None
+    provider_cases: list | None = None
 
     @property
     def writes_project(self):
@@ -618,6 +770,7 @@ def execute(check, *, schedule=None, settled=None):
                 stream.write(f"ERROR: {reason}\n".encode())
                 return [(check.name, 1, check.log, {}, reason)]
         receipt = None
+        report = None
         try:
             with admission(check, work) as receipt:
                 if check.diagnostic_proof is not None:
@@ -634,9 +787,13 @@ def execute(check, *, schedule=None, settled=None):
                 process = runner.command(argv, cwd=check.project, timeout=check.timeout, stdout=stream,
                                          stderr=subprocess.STDOUT, env=env)
                 code = process.returncode
-                if not code and check.provider_sha256 is not None and not unit_completed(check.log, check.provider_sha256):
-                    stream.write(b"ERROR: Python provider did not report completed assertions.\n")
-                    code = 1
+                if check.provider_sha256 is not None:
+                    report = unit_report(check.log, check.name, check.provider_sha256, check.provider_cases)
+                    if not code and (report is None or sorted(report["executed"]) != report["declared"]
+                                     or any(row["status"] != "passed" for row in report["results"])
+                                     or not unit_completed(check.log, check.provider_sha256)):
+                        stream.write(b"ERROR: Python provider did not report completed assertions.\n")
+                        code = 1
                 if check.name == "scenario-examples" and not code:
                     verify_examples(work / "examples")
                 if receipt is not None:
@@ -644,7 +801,10 @@ def execute(check, *, schedule=None, settled=None):
         except subprocess.TimeoutExpired:
             stream.write(b"\nCheck exceeded its wall limit.\n")
             code = 124
-    return [(check.name, code, check.log, receipt or {}, None)]
+    timing = dict(receipt or {})
+    if report is not None:
+        timing["python"] = report
+    return [(check.name, code, check.log, timing, None)]
 
 
 def first_error(log):
@@ -778,10 +938,16 @@ def summarize(out, plan, order, results, started, blocker=None, *, phases=None):
     if (out / "suites/receipt.json").is_file():
         report["suiteReceipt"] = scenario.digest(out / "suites/receipt.json")
     if "affected" in plan:
-        projected = set(plan["affected"]["checks"])
+        change = plan["affected"]
+        projected = set(change["checks"])
         if "scorecard" in projected:
             projected.add("diagnostic-build")
-        report["followup"] = plan["affected"]["followup"]
+        report["followup"] = change["followup"]
+        report["unclassified"] = change.get("unclassified", [])
+        held = projected - set(plan["selected"])
+        report["heldOfficial"] = [key for key in change.get("official", []) if key in held]
+        report["heldNative"] = [key for key in change["checks"] if key in held and
+                                key not in report["heldOfficial"] and plan["inventory"][key]["provider"] == "native"]
         if plan["profile"] == "full":
             baseline = plan.get("baseline", {}).get("statuses", {})
             report["missedFailures"] = [k for k in order if k in results and k not in projected
@@ -949,7 +1115,7 @@ def execute_plan(opts, plan, out, order, keys, results):
             if type(code) is not int or log is None:
                 raise ValueError(f"Invalid status or missing evidence for {key}")
             row = dict(status=code, evidence=str(evidence), log=log)
-            row.update({k: timing[k] for k in ("queue_s", "run_s", "started_s", "ended_s", "nested") if k in timing})
+            row.update({k: timing[k] for k in ("queue_s", "run_s", "started_s", "ended_s", "nested", "python") if k in timing})
             if key in ("diagnostic-build", "scenario-examples"):
                 row["nested"] = list(nested_leases(evidence))
             if code:
@@ -968,9 +1134,10 @@ def execute_plan(opts, plan, out, order, keys, results):
         provider = plan["inventory"].get(name, {}).get("provider")
         source = None
         if provider in ("python", "atlas"):
-            source = workspace.sha(workspace.input_path(PROJECT, name))
+            source = workspace.sha(workspace.input_path(PROJECT.parent, provider_key(name)))
         return Check(name, argv, resource, out / f"check-{index:03d}.log", PROJECT, opts.timeout, wait,
-                     diagnostic_proof if name == "scorecard" else None, provider_sha256=source)
+                     diagnostic_proof if name == "scorecard" else None, provider_sha256=source,
+                     provider_cases=plan.get("pythonCases", {}).get(name))
 
     providers = [task(i, spec) for i, spec in enumerate(independent(plan), 1)]
     deferred_index = len(providers) + 1
@@ -1160,18 +1327,29 @@ def _dispatch(opts):
                 inventory=items, capabilities=capabilities)
     if opts.changed:
         plan["affected"] = affected.selection(opts.changed, capabilities, items)
+        plan["allowNative"] = bool(opts.allow_native)
         if opts.profile == "targeted":
-            opts.selectors = plan["affected"]["checks"]
+            opts.selectors = affected.authorized_checks(
+                plan["affected"], items, opts.purpose, plan["allowNative"])
         if not opts.plan or opts.audit_selection:
             plan["workspace"] = affected.workspace_id()
         if opts.audit_selection:
             plan["baseline"] = affected.reference(opts.audit_selection, plan)
     plan["selected"] = select(opts, capabilities, items)
+    if opts.expect:
+        expected = runner.read(opts.expect).get("pythonCases", {})
+        if not isinstance(expected, dict):
+            raise ValueError("Invalid expected Python test inventory")
+        for key, ids in expected.items():
+            if (items.get(key, {}).get("provider") not in ("python", "atlas") or not isinstance(ids, list) or not ids
+                    or any(not isinstance(case, str) or not case for case in ids) or sorted(set(ids)) != ids):
+                raise ValueError(f"Invalid expected Python test inventory for {key}")
+        if expected:
+            plan["pythonCases"] = {key: expected[key] for key in plan["selected"] if key in expected}
     if not opts.plan:
-        # Recheck expanded tags, changed-path fallbacks and the prior inventory.
-        # A local request must never silently run or silently omit a long suite.
-        selection = plan.get("affected", {})
-        require_scope(opts.purpose, plan["selected"], selection.get("area"))
+        # Recheck expanded tags and the final admitted set. Changed-path plans
+        # retain held IDs; explicit scoped requests still fail at the gate.
+        require_scope(opts.purpose, plan["selected"])
     if opts.profile == "targeted" and not opts.changed and (opts.reuse or not opts.plan and any(
             affected.scope(k, items[k]) for k in plan["selected"])):
         if not opts.reuse:
@@ -1196,4 +1374,7 @@ def cli(argv):
 
 
 if __name__ == "__main__":
+    # The registered dispatcher test imports checks. Use this same module
+    # so nested checks recognize the guard that this invocation installed.
+    sys.modules.setdefault("checks", sys.modules[__name__])
     sys.exit(cli(sys.argv[1:]))
