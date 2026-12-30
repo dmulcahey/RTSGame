@@ -608,6 +608,45 @@ class Comparisons(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "opposite"):
             pairs.compare(self.left, self.right, "mirror")
 
+    def test_capture_uses_verified_frames_and_identity_without_mutating_them(self):
+        from test_watch_stops import StopTests
+        fixture = StopTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        fixture.stored_experiment()
+        folder, source = fixture.out, fixture.source
+        baseline = pairs.capture(folder, source, "west")
+        metadata, identity = folder/"frames.jsonl", folder/"identity.json"
+        original_metadata, original_identity = metadata.read_bytes(), identity.read_bytes()
+        substituted_rows = [json.loads(line) for line in original_metadata.splitlines()]
+        substituted_rows[0]["pixelsSha256"] = "b"*64
+        substituted_identity = json.loads(original_identity)
+        substituted_identity["inputs"]["Assembly-CSharp.dll"] = "c"*64
+        verified = []
+        recheck_capture = pairs.stops.recheck_capture
+
+        def recheck_capture_then_change(*args):
+            result = recheck_capture(*args)
+            verified.append(result[3])
+            metadata.write_text("".join(json.dumps(row)+"\n" for row in substituted_rows))
+            identity.write_bytes(pairs.stops.canonical(substituted_identity))
+            return result
+
+        def recheck_then_change(*args):
+            return recheck_capture_then_change(*args)[0]
+
+        with patch.object(pairs.stops, "recheck_capture", side_effect=recheck_capture_then_change), \
+                patch.object(pairs.stops, "recheck", side_effect=recheck_then_change):
+            self.assertEqual(pairs.capture(folder, source, "west"), baseline)
+        self.assertEqual(verified, [json.loads(original_identity)])
+        with self.assertRaisesRegex(ValueError, "Changed Watch summary or capture identity"):
+            pairs.capture(folder, source, "west")
+        identity.write_bytes(original_identity)
+        with self.assertRaisesRegex(ValueError, "stale or blank readback"):
+            pairs.capture(folder, source, "west")
+        metadata.write_bytes(original_metadata)
+        self.assertEqual(pairs.capture(folder, source, "west"), baseline)
+
     def test_timed_shot_rejects_callbacks_anywhere_in_the_sequence(self):
         import watch_stops as stops
         # The selected shot itself has no subject and no profiler.

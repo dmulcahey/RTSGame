@@ -908,6 +908,35 @@ class StopTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'resolution'):
             stops.recheck(other, self.source)
 
+    def test_comparison_keeps_the_verified_harness_when_an_identity_is_replaced(self):
+        self.exploratory(marked=False)
+        with tempfile.TemporaryDirectory() as root:
+            other = shutil.copytree(self.out, Path(root)/'other')
+            self.assertEqual(stops.compare(self.out, other)['matched'], len(self.rows))
+            path = other/'identity.json'
+            before = path.read_bytes()
+            identity = json.loads(before)
+            identity['inputs']['Assembly-CSharp.dll'] = 'b'*64
+            path.write_bytes(stops.canonical(identity))
+            watch.save_summary(other, stops.verify(other, self.source))
+            verified = stops.recheck(other, self.source)
+            with self.assertRaisesRegex(stops.Inconclusive, 'harness differs'):
+                stops.compare(self.out, other, verified)
+            retained = stops._retained
+
+            def replace_after_binding(folder, *args):
+                snapshot = retained(folder, *args)
+                if folder == other:
+                    path.write_bytes(before)
+                return snapshot
+
+            with patch.object(stops, '_retained', side_effect=replace_after_binding), \
+                 self.assertRaisesRegex(stops.Inconclusive, 'harness differs'):
+                stops.compare(self.out, other, verified)
+            self.assertEqual(path.read_bytes(), before)
+            with self.assertRaisesRegex(ValueError, 'capture identity'):
+                stops.recheck(other, self.source)
+
     def test_direct_comparison_checks_the_candidate_scene_before_pixels(self):
         result = self.synthetic()
         watch.save_summary(self.out, result)

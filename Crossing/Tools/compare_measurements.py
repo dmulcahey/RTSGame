@@ -92,14 +92,13 @@ def scenario_failure(log):
 
 
 def capture(folder, source, shot=None):
-    report = stops.recheck(folder, source)
-    identity = json.loads(read(folder / "identity.json"))
+    report, _, rows, checked_identity = stops.recheck_capture(folder, source)
+    identity = dict(checked_identity, inputs=checked_identity["inputs"].copy())
     replay = Path(json.loads(read(folder / "case.json"))["replay"])
     require(replay.is_absolute() and replay.is_file() and not replay.is_symlink()
             and scenario.digest(replay) == source, "Stale Watch recording")
     player = identity.pop("player")
     require(valid_hash(player) and report["binding"]["player"] == player, "Unpinned player")
-    raw = [json.loads(line) for line in read(folder / "frames.jsonl").splitlines()]
     # Keep harness, request and plan fixed. Player content and generated build ID
     # travel together when the player is the explicitly tested factor.
     binaries = {k: identity["inputs"].pop(k) for k in list(identity["inputs"])
@@ -128,7 +127,7 @@ def capture(folder, source, shot=None):
     # The same player can choose async or sync without an explicit switch.
     factors = dict(factors, readback=report["readback"]["mode"])
     result = {}
-    for row in raw:
+    for row in rows:
         if shot is not None and row["name"] != shot:
             continue
         key = row["name"] if shot is None else "shot"

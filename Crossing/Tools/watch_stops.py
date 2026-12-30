@@ -1038,19 +1038,23 @@ def _retained(folder, batch=None):
 
 
 def compatible(previous, folder):
-    report, before = retained(previous)
+    """Return the checked baseline only when the current capture has the same inputs."""
+    baseline = _retained(previous)
+    report, before, prior = baseline
     require(resolution(report['resolution']) == requested_size(folder), 'Different Watch replay resolution', Inconclusive)
     prior_experiment = before.get('experiment')
     require(not prior_experiment or prior_experiment['pinned'], 'Unpinned Watch experiment', Inconclusive)
     if (folder/'summary.json').exists():
-        _, after = retained(folder)
+        _, after, current = _retained(folder)
         if before['player'] and after['player']:
             require(before['player'] == after['player'], 'Different diagnostic player', Inconclusive)
         require(prior_experiment == after.get('experiment'), 'Different or unpinned Watch experiment', Inconclusive)
-    current = json.loads(read(folder/'identity.json'))
-    prior = json.loads(read(previous/'identity.json'))
+    else:
+        # A new sequence has an identity before its first frame and summary.
+        from workspace import unique
+        current = json.loads(read(folder/'identity.json'), object_pairs_hook=unique)
     require(prior == current, 'Version, source, player, overlay, plan or harness differs. Review separately.', Inconclusive)
-    return current['source']
+    return baseline
 
 
 def recheck(folder, source):
@@ -1059,7 +1063,11 @@ def recheck(folder, source):
 
 def recheck_capture(folder, source=None):
     """Return the verdict with the exact request, frame rows and identity it checked."""
-    baseline, scope, identity = _retained(folder)
+    return _recheck_capture(folder, source, _retained(folder))
+
+
+def _recheck_capture(folder, source, retained_inputs):
+    baseline, scope, identity = retained_inputs
     if source is None:
         source = identity['source']
     result, spec, records = _verify(folder, source, _bound(folder, source, None, identity))
@@ -1158,7 +1166,8 @@ def finish_preview(folder, result, additional):
 def compare(previous, folder, verified=None):
     """Recheck the old private evidence. Never rewrite a baseline after a difference."""
     require(previous.resolve() != folder.resolve(), 'Use two independent captures')
-    result = recheck(previous, compatible(previous, folder))
+    baseline = compatible(previous, folder)
+    result, _, a, identity = _recheck_capture(previous, None, baseline)
     if not (folder/'summary.json').exists():
         # A newly captured sequence has not yet been committed to a batch.
         import watch_experiment
@@ -1166,20 +1175,24 @@ def compare(previous, folder, verified=None):
         prior = result['binding'].get('experiment')
         require((current and current['observed']) == (prior and prior['observed']),
                 'Different Watch experiment', Inconclusive)
-    def frames(path, report):
-        raw = read(path/'frames.jsonl')
-        require(sha(raw) == report['metadata'], 'Changed Watch comparison frames')
-        return [json.loads(line) for line in raw.splitlines()]
-    # The launcher passes the just-verified result. Standalone callers must
-    # also decode both sides and check every descriptor and readback.
-    candidate = verified if verified is not None else verify(folder, result['source'])
+    if verified is None:
+        candidate, _, b = _verify(folder, result['source'], _bound(folder, result['source'], None, identity))
+    else:
+        # The launcher already decoded the candidate. Check the exact descriptor
+        # and row bytes before using that work, even on the offline replay path.
+        candidate = verified
+        if 'player' in identity:
+            require(candidate.get('identity') == sha(canonical(identity)), 'Changed Watch comparison identity')
+        raw = read(folder/'frames.jsonl')
+        require(sha(raw) == candidate['metadata'], 'Changed Watch comparison frames')
+        from workspace import unique
+        b = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
     require(candidate['drawWitnesses'] == result['drawWitnesses'], 'Different draw witness activation', Inconclusive)
     require(candidate['resolution'] == result['resolution'], 'Different Watch replay resolution', Inconclusive)
     require(candidate['scenes'] == result['scenes'], 'Different Watch internal scene resolutions', Inconclusive)
     require(feature_evidence.fixed(result['features']) == feature_evidence.fixed(candidate['features']),
             'Different Watch graphics or display mode', Inconclusive)
     require(result['readback']['mode'] == candidate['readback']['mode'], 'Different Watch readback paths', Inconclusive)
-    a,b = frames(previous, result), frames(folder, candidate)
     require(len(a) == len(b), 'Different numbers of frames')
     for old,new in zip(a,b):
         match(old,new,('name','build')+POSITION+PRIVATE+CAMERA+LIGHT+SUBJECT+DRAW+PRESENTATION+('pixelsSha256',))
