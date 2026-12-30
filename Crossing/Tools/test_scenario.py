@@ -729,6 +729,93 @@ class Batches(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "substituted check family assertions"):
                         scenario.verify_settled_case(folder, jobs, dict(result, assertions=altered))
 
+    def test_native_recording_evidence_is_checked_at_worker_acceptance(self):
+        row = dict(key="N.NativeCase", args=["suite", "N"], inputs={})
+        opts = Namespace(allow_native=1, purpose="official", timeout=1, wait=0)
+        names = {"N": dict(entry("N", True), recording="Host")}
+        scope = Path("hosts-" + "1"*32)
+        complete = scope / ("host-" + "2"*32) / "completed" / ("host-" + "3"*32 + ".rcm")
+        failed = scope / ("host-" + "4"*32) / "failed" / ("host-" + "5"*32 + ".rcm")
+        companion = failed.with_suffix(".txt")
+
+        def publish(dll, args, native, *rest, env, stdout, fragment, **kwargs):
+            self.assertTrue(native)
+            records = Path(env["CROSSING_CASE_RECORD_DIR"])
+            stdout.write(b"PASS native assertion\n")
+            for name in (complete, failed, companion):
+                file = records / name
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_bytes(b"test digest evidence")
+                checksum = scenario.digest(file).upper()
+                if mode == "no declaration" and name == complete:
+                    continue
+                if mode == "wrong checksum" and name == complete:
+                    checksum = "0"*64
+                length = file.stat().st_size
+                if mode == "wrong length" and name == complete:
+                    length += 1
+                if mode == "no companion" and name == companion:
+                    file.unlink()
+                    continue
+                line = f"HOST_EVIDENCE {name.as_posix()} {checksum} {length}\n".encode()
+                stdout.write(line)
+                if mode == "duplicate declaration" and name == complete:
+                    stdout.write(line)
+            return 0
+
+        def submit(case):
+            with patch.object(scenario, "invoke", side_effect=publish):
+                return scenario.submit(case)
+
+        for mode in ("valid", "no declaration", "wrong checksum", "wrong length",
+                     "no companion", "duplicate declaration"):
+            with self.subTest(mode=mode):
+                out = self.root / mode
+                out.mkdir()
+                case = (None, row, out, opts, names, {}, row["args"])
+                result = submit(case)
+                self.assertEqual(result.status, int(mode != "valid"))
+                if mode != "valid":
+                    self.assertRegex(result.row["error"], "native recording")
+                    continue
+                folder = out / row["key"]
+                scenario.verify_settled_case(folder, None, result.row)
+                self.assertEqual(result.row["simulation"], dict(count=0, sha256=scenario.fingerprint([])))
+                file = folder / "records" / complete
+                original = file.read_bytes()
+                file.write_bytes(b"x"*len(original))
+                with self.assertRaisesRegex(ValueError, "Changed native recording evidence"):
+                    scenario.verify_settled_case(folder, None, result.row)
+                file.write_bytes(original)
+                extra = file.with_name("host-" + "6"*32 + ".rcm")
+                extra.write_bytes(original)
+                with self.assertRaisesRegex(ValueError, "Undeclared native recording evidence"):
+                    scenario.verify_settled_case(folder, None, result.row)
+                extra.unlink()
+                scenario.verify_settled_case(folder, None, result.row)
+
+    def test_saved_family_native_recording_cannot_be_reused_after_mutation(self):
+        row = dict(key="family", args=["suite", "N"], inputs={})
+        job = dict(key="N.NativeCase", suite="N", ticket="A"*64)
+        archive = self.root / "prior"
+        history = Path("hosts-" + "1"*32) / ("host-" + "2"*32) / "completed" / ("host-" + "3"*32 + ".rcm")
+        file = archive / "records" / history
+        file.parent.mkdir(parents=True)
+        file.write_bytes(b"saved native control")
+        log = archive / "output.log"
+        log.write_text(f"PASS captured\nHOST_EVIDENCE {history.as_posix()} {scenario.digest(file).upper()} "
+                       f"{file.stat().st_size}\nFAMILY {job['key']} passed elapsed_us=1\n"
+                       f"STAGE verified {job['key']} {job['ticket']}\n")
+        proof = dict(log=scenario.digest(log), assertions=scenario.fingerprint(["PASS captured"]),
+                     simulation=scenario.simulation(archive, False, []))
+        next_case = self.root / "valid"
+        self.assertIsNotNone(scenario.restore_part(next_case, archive, job, row, proof, "prior"))
+        self.assertEqual((next_case / "records" / history).read_bytes(), file.read_bytes())
+        file.write_bytes(b"stale native control")
+        refused = self.root / "refused"
+        self.assertIsNone(scenario.restore_part(refused, archive, job, row, proof, "prior"))
+        self.assertFalse(refused.exists())
+
     def test_family_failure_drains_and_monitor_loss_stops(self):
         # Exercise the actual pull callback. The second job is already running
         # when the first fails. An ordinary error cannot discard its evidence.

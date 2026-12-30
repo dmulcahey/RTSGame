@@ -830,7 +830,65 @@ def passing_line(line):
     return line.startswith(("PASS ", "PASS\t")) or line.rstrip("\r\n") == "PASS"
 
 
-def case_log(path, *, copy_to=None, assertions=None):
+HOST_EVIDENCE = "HOST_EVIDENCE"
+HOST_ID = r"host-[0-9a-f]{32}"
+HOST_SCOPE = r"hosts-[0-9a-f]{32}"
+HOST_PHASE = r"(?:completed|failed)"
+HOST_DIRECTORY = re.compile(rf"{HOST_SCOPE}(?:/{HOST_ID}(?:/{HOST_PHASE})?)?")
+HOST_FILE = re.compile(rf"{HOST_SCOPE}/{HOST_ID}/{HOST_PHASE}/{HOST_ID}\.(?:rcm|txt)")
+HOST_DECLARATION = re.compile(rf"{HOST_EVIDENCE} ({HOST_FILE.pattern}) ([A-F0-9]{{64}}) ([1-9][0-9]{{0,18}})\n?")
+
+
+def verify_host_evidence(folder, declarations):
+    """Reconcile the publishing host's evidence against its private worker files."""
+    declared = {}
+    for line in declarations:
+        match = HOST_DECLARATION.fullmatch(line)
+        if not match or match[1] in declared:
+            raise ValueError("Malformed or duplicate native recording declaration")
+        declared[match[1]] = match[2].lower(), int(match[3])
+
+    histories = set()
+    for name in declared:
+        path = Path(name)
+        if path.suffix == ".rcm":
+            if path.parent.parent in histories:
+                raise ValueError("Duplicate native recording for one host")
+            histories.add(path.parent.parent)
+            if path.parent.name == "failed" and path.with_suffix(".txt").as_posix() not in declared:
+                raise ValueError("Missing failed native recording companion")
+        elif path.parent.name != "failed" or path.with_suffix(".rcm").as_posix() not in declared:
+            raise ValueError("Unexpected native recording companion")
+
+    root = Path(os.path.abspath(folder / "records"))
+    actual = {}
+    if root.is_symlink() or root.exists() and (root.resolve(strict=True) != root or not root.is_dir()):
+        raise ValueError("Missing or linked native recording root")
+    for scope in root.glob("hosts-*"):
+        if scope.is_symlink() or not scope.is_dir() or not HOST_DIRECTORY.fullmatch(scope.name):
+            raise ValueError("Invalid native recording scope")
+        for entry in scope.rglob("*"):
+            name = entry.relative_to(root).as_posix()
+            if entry.is_symlink() or entry.is_dir() and not HOST_DIRECTORY.fullmatch(name):
+                raise ValueError("Unexpected or linked native recording evidence")
+            if entry.is_dir():
+                continue
+            if name not in declared:
+                raise ValueError("Undeclared native recording evidence")
+            info = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ValueError("Substituted native recording evidence")
+            actual[name] = (entry, info.st_size)
+    if actual.keys() != declared.keys():
+        raise ValueError("Missing native recording evidence")
+    for name, (path, size) in actual.items():
+        expected, expected_size = declared[name]
+        if size != expected_size or digest(path) != expected:
+            raise ValueError("Changed native recording evidence")
+    return {path: declared[name][0] for name, (path, _) in actual.items()}
+
+
+def case_log(path, *, copy_to=None, assertions=None, hosts=None):
     """Read assertion evidence and its byte identity together."""
     require_case_log(path)
     checksum = hashlib.sha256()
@@ -847,6 +905,8 @@ def case_log(path, *, copy_to=None, assertions=None):
                         assertions.append(line.rstrip("\r\n"))
                 if line.startswith("RECORDED "):
                     recorded.append(line.strip())
+                if hosts is not None and line.startswith(HOST_EVIDENCE):
+                    hosts.append(line)
                 if line.startswith(("FAILED", "FAIL ", "ERROR", "Expected", "Unhandled", "Scenario failed.")):
                     errors.append(line.strip()[:320])
                 if line.strip():
@@ -854,8 +914,8 @@ def case_log(path, *, copy_to=None, assertions=None):
     return dict(log=checksum.hexdigest(), pass_lines=passed, recorded=recorded), errors, tail
 
 
-def check_case_log(path, result, *, copy_to=None, assertions=None):
-    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions)
+def check_case_log(path, result, *, copy_to=None, assertions=None, hosts=None):
+    evidence, errors, _ = case_log(path, copy_to=copy_to, assertions=assertions, hosts=hosts)
     if not result.get("status") and any(line.startswith(("FAILED", "FAIL ", "Unhandled", "Scenario failed."))
                                         for line in errors):
         raise ValueError(f"Failure marker in passing case output for {path.parent.name}")
@@ -866,15 +926,20 @@ def check_case_log(path, result, *, copy_to=None, assertions=None):
 def verify_case_evidence(folder, row):
     if type(row.get("status")) is not int or type(row.get("pass_lines")) is not int:
         raise ValueError("Invalid case status or assertion count")
-    check_case_log(folder / "output.log", row)
+    hosts = []
+    check_case_log(folder / "output.log", row, hosts=hosts)
+    if "tickets" not in row and (not row["status"] or "simulation" in row or "outcome" in row):
+        verify_host_evidence(folder, hosts)
     command = row["args"][0]
     if command == "suite" and not row["status"] and (not row["pass_lines"] or "simulation" not in row):
         raise ValueError("Missing passing assertions or simulated histories")
     if "simulation" in row and row["simulation"] != simulation(folder, row["native"], row["recorded"]):
         raise ValueError(f"Changed simulated histories for {folder.name}")
-    if (not row["status"] and command in ("replay", "verify", "record", "fork")
-            and row.get("outcome") != row["log"]):
-        raise ValueError("Missing or changed recording outcome")
+    if not row["status"] and command in ("replay", "verify", "record", "fork"):
+        if row.get("outcome") != row["log"]:
+            raise ValueError("Missing or changed recording outcome")
+        if command in ("record", "fork"):
+            require_case_file(folder / "history.rcm")
 
 
 def verify_settled_case(folder, jobs, row):
@@ -999,7 +1064,14 @@ def run_case(dll, row, folder, opts, names, runtime=None, command=None, fragment
                 raise
             code = 1
             stream.write(f"\nERROR {exc}\n".encode())
-    evidence, errors, tail = case_log(log)
+    hosts = []
+    evidence, errors, tail = case_log(log, hosts=hosts)
+    if not code:
+        try:
+            verify_host_evidence(folder, hosts)
+        except (OSError, ValueError) as error:
+            code = 1
+            errors.insert(0, str(error))
     if fragment and not code:
         marker = f"STAGE verified {fragment['key']} {fragment['ticket']}"
         if not tail or tail[-1] != marker:
@@ -1125,10 +1197,9 @@ def joined_family(item, jobs, completed):
     return CaseCompletion(merged["status"], merged["native"], merged)
 
 
-def family_log(part, job, status, expected, *, combined=None):
+def family_log(part, job, status, expected, *, combined=None, hosts=None):
     key, ticket = job["key"], job["ticket"]
-    if part.is_symlink() or part.parent.is_symlink() or not part.is_file():
-        raise ValueError("Missing or linked check family log")
+    require_case_log(part)
     checksum = hashlib.sha256()
     markers, assertions, cases, recorded = [], [], [], []
     with part.open("rb") as log:
@@ -1141,6 +1212,8 @@ def family_log(part, job, status, expected, *, combined=None):
                     raise ValueError("Failure marker in passing family output")
                 if text.startswith("RECORDED "):
                     recorded.append(text.strip())
+                if hosts is not None and text.startswith(HOST_EVIDENCE):
+                    hosts.append(text)
                 if passing_line(text):
                     assertions.append(text.rstrip("\r\n"))
             if line.startswith(b"STAGE verified "):
@@ -1163,6 +1236,7 @@ def verify_families(folder, jobs, result):
         if "tickets" in result or "assertions" in result or (folder / "parts").exists():
             raise ValueError("Unowned check family result")
         return
+    verify_host_evidence(folder, [])
     receipts = result["tickets"]
     parts = folder / "parts"
     if set(result.get("assertions", {})) != {job["key"] for job in jobs}:
@@ -1172,6 +1246,9 @@ def verify_families(folder, jobs, result):
             or folder.is_symlink() or parts.is_symlink() or not parts.is_dir()
             or {p.name for p in parts.iterdir()} != {j["key"] for j in jobs}):
         raise ValueError("Missing or duplicate check family result")
+    # Pairing or comparison may reject a suite whose worker cases all
+    # completed. Those cases still have their original joined proof.
+    independently_failed = any(ticket["status"] for ticket in receipts) or "simulation" not in result
     combined = hashlib.sha256()
     for job, row in zip(jobs, receipts, strict=True):
         key, ticket = job["key"], job["ticket"]
@@ -1180,8 +1257,11 @@ def verify_families(folder, jobs, result):
                 or type(row["status"]) is not int or row["status"] and not result["status"]):
             raise ValueError("Substituted check family")
         part = folder / "parts" / key / "output.log"
-        report, assertions = family_log(part, job, row["status"], row["log"], combined=combined)
-        if result["status"] and not row["status"]:
+        hosts = []
+        report, assertions = family_log(part, job, row["status"], row["log"], combined=combined, hosts=hosts)
+        if not row["status"]:
+            verify_host_evidence(part.parent, hosts)
+        if result["status"] and independently_failed and not row["status"]:
             if row.get("simulation") != simulation(part.parent, result["native"], report["recorded"]):
                 raise ValueError("Changed successful sibling histories")
         elif "simulation" in row:
@@ -1220,23 +1300,24 @@ def restore_part(folder, archived, job, row, proof, parent):
     try:
         if archived.resolve(strict=True) != archived:
             raise ValueError("Linked prior family folder")
-        evidence, assertions = family_log(log, job, 0, proof["log"])
-        records = archived / "records"
+        hosts = []
+        evidence, assertions = family_log(log, job, 0, proof["log"], hosts=hosts)
+        host_files = verify_host_evidence(archived, hosts)
         if assertions != proof["assertions"] or set(proof) != {"log", "assertions", "simulation"}:
             raise ValueError("Changed prior family assertions")
-        histories = [file for directory, pattern in (("simulator", "*.rcm"), ("drill", "*.drill"))
-                     for file in (records / directory / "completed").glob(pattern)]
+        histories, drills = case_histories(archived)
         with tempfile.TemporaryDirectory(prefix=".retry-", dir=folder.parent) as temp:
             part = Path(temp) / "part"
             freeze(log, part / "output.log", proof["log"])
-            for file in histories:
-                if file.resolve(strict=True) != file:
-                    raise ValueError("Linked prior family history")
+            for file in (*histories, *drills):
                 freeze(file, part / file.relative_to(archived), digest(file))
+            for file, expected in host_files.items():
+                freeze(file, part / file.relative_to(archived), expected)
+            verify_host_evidence(part, hosts)
             if proof["simulation"] != simulation(part, False, evidence["recorded"]):
                 raise ValueError("Changed prior family histories")
             part.rename(folder)
-    except (FileNotFoundError, ValueError):
+    except (OSError, ValueError):
         return None  # This ticket must run; its siblings may still qualify.
     now = time.monotonic()
     return dict(row, **evidence, native=False, status=0, simulation=proof["simulation"],
