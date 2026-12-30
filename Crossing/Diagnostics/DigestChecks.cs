@@ -18,6 +18,16 @@ namespace Crossing
             return plan;
         }
 
+        internal void StageDigestOrders(int id,Directive[] legs)
+        {
+            var actor=Find(id)!;
+            var pending=new Unit.PendingOrders(actor);
+            foreach(var leg in legs) pending.Enqueue(leg);
+            actor.Orders=pending;
+        }
+
+        internal bool DigestOrdersPublished(int id) => Find(id)!.Orders?.Version!=null;
+
         internal void OffsetDigestDonor(int site,bool position)
         {
             var donor=Find(site)!.Training.Peek().Donor!;
@@ -34,11 +44,17 @@ namespace Crossing
             // requested is not. Exercise an actually cold pickup table and
             // retain a control that changes the recorded passage status.
             var map=RidgeMap.Generate(0, false, RidgeConfig.Standard.CoverCount);
+            int node=RidgeLayout.HomeNode(map.Homelands[0]);
+            Require(map.TrySite(node,out _) && !map.WetNode(node) && map.PickupRows==null,
+                "Expected a known dry opening with cold pickup rows");
             var before=EncodeDigestValue(map);
             Require(map.PickupRows==null,"Diagnostic read populated survey pickups");
-            _=map.PickupAt(0,0);
-            Require(map.PickupRows!=null && before.SequenceEqual(EncodeDigestValue(map)),
-                "Pickup warmth changed the digest");
+            var proposed=map.OpeningPickup(node,0);
+            Require(map.PickupRows==null,"Opening probe populated survey pickups");
+            Require(map.PickupAt(node,0)==proposed && map.PickupRows!=null,
+                "Dry pickup did not publish the surveyed stand");
+            Require(before.SequenceEqual(EncodeDigestValue(map)),"Pickup warmth changed the digest");
+            CutDigest(map);
             var linked=map.OpenMask.IsEmpty ? PassageBoard(m=>!m.OpenMask.IsEmpty,"closure digest") : map;
             Require(!EncodeDigestValue(linked).SequenceEqual(EncodeDigestValue(linked.WithPassages(default))),
                 "A real closure disappeared from the digest");
@@ -52,15 +68,22 @@ namespace Crossing
                     $"Passage digest lost slot {id}");
             }
             ProjectionChecks();
+            DeploymentDigest();
             SealedCheckpoint();
             OrderedSites();
             OrderedRoute();
+            OrderedQueue();
             UnsupportedCollections();
             NestedActor();
             var game=CapacityGame();
             CapacityStart(game);
+            DepositDigest(game.CheckpointTerrain);
             var crew=game.CapacityFixture(0,Hull.Worker,30);
             var original=Digest.Capture(game);
+            Require(game.Participants.Paired && game.Deployment!=null &&
+                original["<Deployment>k__BackingField"]==Probe.Hash(EncodeDigestValue(game.StartDraw)) &&
+                original["<Deployment>k__BackingField"]!=Probe.Hash(EncodeDigestValue(game.StartDraw+1)) &&
+                original.ContainsKey("homePads"),"Paired draw or occupied pads absent from digest");
             void Same(Duel other,string phase)
             {
                 var now=Digest.Capture(other);
@@ -94,8 +117,102 @@ namespace Crossing
                 "Actor damage missing from diagnostic state");
             var scale=RidgeScale.Default;
             var wider=scale.With(new RidgeScaleEdit("CU-Base",width:scale.For(Side.Custodians,Hull.Base).Width+10));
-            Require(Digest.Capture(AuthorityMatch(scale))["layout"]!=Digest.Capture(AuthorityMatch(wider))["layout"],
-                "Different physical scale produced the same layout digest");
+            var baseline=AuthorityMatch(scale);
+            var resized=AuthorityMatch(wider,baseline.CheckpointTerrain);
+            Require(baseline.CheckpointTerrain.SameDeposits(resized.CheckpointTerrain) &&
+                Digest.Capture(baseline)["layout"]!=Digest.Capture(resized)["layout"],
+                "Different physical scale produced the same layout digest on fixed deposits");
+            Console.WriteLine("PASS diagnostic digest: owner state, derived reads, restore and ordered archive fields");
+        }
+
+        // Stage one completed station inside an actual standing trunk group.
+        // Exercise the real map and its public survey across the first face read.
+        private static void CutDigest(RidgeMap survey)
+        {
+            var original=EncodeDigestValue(survey);
+            var field=survey.ForDeployment();
+            var uncut=EncodeDigestValue(field);
+            int id=Enumerable.Range(RidgeFeature.Fixed,RidgeFeature.WoodLimit-RidgeFeature.Fixed)
+                .First(i=>RidgeFeature.Exists(field,i));
+            var body=field.StandingWood(id)[0];
+            int x=(body.L+body.R)/2,y=(body.T+body.B)/2;
+            var station=new RidgeMap.Cut(x,y,RidgeFelling.MinWidth);
+            Require(station.Valid(field,false) && field.NeedsCut(station) &&
+                RidgeFeature.WoodlotContains(field,id,x,y) && field.SpaceFor(RidgeMap.CutCapacity),
+                "Expected intact woodland and an unused clearing allowance");
+            var cut=field.ExtendCuts(new[]{station});
+            Require(cut.CutAt(x,y) && !RidgeFeature.WoodlotContains(cut,id,x,y) &&
+                cut.SpaceFor(RidgeMap.CutCapacity-1) && !cut.SpaceFor(RidgeMap.CutCapacity),
+                "The station did not clear real woodland and consume exactly one slot");
+            var cold=EncodeDigestValue(cut);
+            var faces=cut.GroveLips(id);
+            var warm=EncodeDigestValue(cut);
+            Require(!faces.IsEmpty && !faces.SequenceEqual(field.GroveLips(id)) &&
+                faces.SequenceEqual(cut.GroveLips(id)),"No stable changed face on the cleared grove");
+            Require(cold.SequenceEqual(warm) && warm.SequenceEqual(EncodeDigestValue(cut)),
+                "Reading a cleared grove face changed its digest");
+            Require(original.SequenceEqual(EncodeDigestValue(survey)) && uncut.SequenceEqual(EncodeDigestValue(field)),
+                "A cut or face query changed the original survey or an uncut view");
+            Require(!uncut.SequenceEqual(cold) &&
+                uncut.SequenceEqual(EncodeDigestValue(cut.WithCuts(RidgeMap.CutLayer.Empty))),
+                "A physical clearing disappeared from the digest or survived removal");
+            Require(EncodeDigestValue(cut.Cuts).SequenceEqual(EncodeDigestValue(new[]{station})),
+                "Clearing digest lost the completed station");
+            var wider=new RidgeMap.Cut(x,y,station.Width+1);
+            var widened=cut.ExtendCuts(new[]{wider});
+            Require(widened.SpaceFor(RidgeMap.CutCapacity-1) && !widened.SpaceFor(RidgeMap.CutCapacity) &&
+                !cold.SequenceEqual(EncodeDigestValue(widened)) &&
+                EncodeDigestValue(widened.Cuts).SequenceEqual(EncodeDigestValue(new[]{wider})),
+                "Widening a known station lost its width or spent another slot");
+        }
+
+        private static void DeploymentDigest()
+        {
+            var roster=new RidgeRoster(MatchFixtures.People(4,teamSize:2,sight:true));
+            var deployment=new RidgeDeployment(roster,RidgeMap.Reference,MatchFixtures.Rules(roster.Count));
+            var game=new Duel(deployment);
+            CommitRoster(game);
+            const string key="<Deployment>k__BackingField";
+            var ordered=Enumerable.Range(0,roster.Count).Select(seat=>deployment[seat]).ToArray();
+            string value=Digest.Capture(game)[key];
+            Require(!game.Participants.Paired &&
+                value==Probe.Hash(EncodeDigestValue(ordered)) &&
+                value!=Probe.Hash(EncodeDigestValue(ordered.Reverse().ToArray())) &&
+                value==Digest.Capture(Duel.RestoreState(game.SaveState()))[key],
+                "Custom deployment lost its ordered founders across capture or restore");
+        }
+
+        private static void DepositDigest(RidgeMap host)
+        {
+            // Compare the same disclosed ID on the same survey. The host draws
+            // a different legal position from the original navigable shoal.
+            var survey=host.Survey;
+            int id=host.SiteTotal-1;
+            var proposal=survey.Site(id);
+            var actual=host.Site(id);
+            Require(host.WetNode(id) && proposal!=actual,"Missing displaced shoal control");
+            RidgeMap Report(int x,int y)=>survey.WithDeposits(new[]{(id,x,y)},false);
+            var first=Report(proposal.X,proposal.Y);
+            var second=Report(actual.X,actual.Y);
+            Require(first.DisclosedDeposits==second.DisclosedDeposits &&
+                !EncodeDigestValue(first).SequenceEqual(EncodeDigestValue(second)),
+                "A moved deposit disappeared from the digest");
+
+            // Reuse this match's placement. Only one private yield changes.
+            var codes=Enumerable.Range(0,host.SiteTotal).Select(host.DepositYield).ToArray();
+            var original=FixtureDeposits(host,survey,codes);
+            codes[id]^=1;
+            var edited=FixtureDeposits(host,survey,codes);
+            Require(original.DepositYield(id)!=edited.DepositYield(id) &&
+                !EncodeDigestValue(original).SequenceEqual(EncodeDigestValue(edited)),
+                "A private yield change disappeared from the digest");
+            var disclosed=default(SeamMask).With(id);
+            var originalSeat=original.WithDisclosedDeposits(disclosed);
+            var editedSeat=edited.WithDisclosedDeposits(disclosed);
+            Require(!originalSeat.HasPrivateDeposits && !editedSeat.HasPrivateDeposits &&
+                originalSeat.TrySite(id,out var known) && known==actual &&
+                EncodeDigestValue(originalSeat).SequenceEqual(EncodeDigestValue(editedSeat)),
+                "A private yield changed the digest of otherwise identical seat knowledge");
         }
 
         private static byte[] EncodeDigestValue(object value)
@@ -108,7 +225,7 @@ namespace Crossing
 
         private static void OrderedRoute()
         {
-            var game=Match();
+            var game=DeployedMatch();
             game.Step();
             int id=Own(game,0,Hull.Worker).Id;
             var before=Digest.Capture(game);
@@ -134,8 +251,56 @@ namespace Crossing
                 "Map site encoding lost array type or order");
         }
 
+        private static void OrderedQueue()
+        {
+            const int ownerSeat=0, guestSeat=1;
+            var game=DeployedMatch();
+            int id=Own(game,ownerSeat,Hull.Worker).Id;
+            var map=game.CheckpointTerrain;
+            var home=map.Pad(map.Homelands[0]);
+            var legs=new[]
+            {
+                new Directive(Maneuver.March,id,home.X,home.Y,flags:OrderFlags.Append),
+                new Directive(Maneuver.March,id,home.X,home.Y+1,flags:OrderFlags.Append)
+            };
+            var guest=Packet(game.View(guestSeat));
+            var before=Digest.Capture(game);
+            game.StageDigestOrders(id,legs);
+            var populated=Digest.Capture(game);
+            var changes=populated.Where(kv=>kv.Value!=before[kv.Key]).ToArray();
+            Require(changes.Length==1 && changes[0].Key.EndsWith(".Orders",StringComparison.Ordinal) &&
+                changes[0].Value==Probe.Hash(EncodeDigestValue(legs)) && !game.DigestOrdersPublished(id),
+                "Digest lost the logical queue or published a private inspection");
+            // A direct seat view copies orders. The host publisher pins the
+            // queue sequence so a later publication can reuse its suffix.
+            var publish=game.NetworkPublisher();
+            var owner=publish(1<<ownerSeat).View(ownerSeat).Units.Single(unit=>unit.Id==id);
+            Require(game.DigestOrdersPublished(id),"Host publication did not pin the queue");
+            Require(owner.OrderInputs.Length==legs.Length &&
+                legs[0].Same(owner.OrderInputs[0]) && legs[1].Same(owner.OrderInputs[1]),
+                "The owner publication lost or reordered queued legs");
+            Require(guest.SequenceEqual(Packet(game.View(guestSeat))),
+                "A private queue changed the other seat's packet");
+            Require(populated.SequenceEqual(Digest.Capture(game)),
+                "Publishing a private queue changed the authoritative digest");
+            var restored=Duel.RestoreState(game.SaveState());
+            Require(populated.SequenceEqual(Digest.Capture(restored)), "Queued legs changed on restore");
+            var reversed=legs.Reverse().ToArray();
+            restored.StageDigestOrders(id,reversed);
+            var reordered=Digest.Capture(restored).Where(kv=>kv.Value!=populated[kv.Key]).ToArray();
+            Require(reordered.Length==1 && reordered[0].Key==changes[0].Key &&
+                reordered[0].Value==Probe.Hash(EncodeDigestValue(reversed)), "Digest missed a queue reversal");
+        }
+
         private static void UnsupportedCollections()
         {
+            // A cut owns an ordered station array. An arbitrary tuple-keyed
+            // lookup must still be refused, including inside another value.
+            bool rejected=false;
+            try { EncodeDigestValue(new[]{new Dictionary<(int,int),int>{[(1,2)]=3}}); }
+            catch(InvalidDataException error) when(error.Message.StartsWith("Unsupported table key ",StringComparison.Ordinal))
+            { rejected=true; }
+            Require(rejected,"Accepted a tuple-keyed diagnostic table");
             foreach(var unsupported in new object[]{new HashSet<int>{2,1},new RidgeMap.Rows<int>(new[]{2,1}),
                 new HashSet<(int X,int Y)>{(2,1),(1,2)}})
             {
@@ -150,7 +315,7 @@ namespace Crossing
         {
             // A real refit removes the donor from the roster. The training
             // queue is now the only owner of both parts of its archive row.
-            var game=Match(Preset((GridField("startAlloy"),0),(GridField("startingWorkers"),1),
+            var game=DeployedMatch(Preset((GridField("startAlloy"),0),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),1),(GridField("deployTicks"),3)));
             int site=Own(game,0,Hull.Base).Id, donor=Own(game,0,Hull.Patrol).Id;
             game.StrikeSite(Own(game,0,Hull.Worker).Id);
@@ -173,7 +338,7 @@ namespace Crossing
 
         private static void SealedCheckpoint()
         {
-            var game=Match(solo:true);
+            var game=DeployedMatch(solo:true);
             using var history=game.Record(snapshotEvery:2,fingerprintEvery:1);
             var start=history.ProbeCheckpoint();
             game.Step();
@@ -192,9 +357,13 @@ namespace Crossing
         {
             var map=RidgeWatch.LiveBoard(68231,false,false);
             var watch=RidgeWatch.LiveControl(Side.FarShore,map,0);
-            var control=RidgeWatch.LiveControl(Side.FarShore,map,0).Match;
-            var work=new Probe.Projection();
             var game=watch.Match;
+            // A public survey does not determine the host's placement. Start
+            // both controllers on separate copies of this exact private draw.
+            var fixedMap=FixtureDeposits(game.CheckpointTerrain,map);
+            var control=RidgeWatch.LiveControl(Side.FarShore,fixedMap,0).Match;
+            Require(game.SaveState().SequenceEqual(control.SaveState()),"Projection controls started on different matches");
+            var work=new Probe.Projection();
             const int steps=3;
             for(int i=0;i<steps;i++)
             {
@@ -204,8 +373,12 @@ namespace Crossing
                 var packets=work.Oracle(game);
                 Require(game.SaveState().SequenceEqual(control.SaveState()),"Projection changed the match");
                 if(i==steps-1)
+                {
+                    Require(Digest.Capture(game).SequenceEqual(Digest.Capture(control)),
+                        "Projection changed the authoritative diagnostic digest");
                     Require(packets.SequenceEqual(Enumerable.Range(0,control.SeatCount)
                         .Select(seat=>Probe.Hash(Packet(control.View(seat))))),"Projection changed seat packets");
+                }
             }
             Require(work.Intermediate.Calls==steps && work.SeatViews.Calls==steps*control.SeatCount &&
                 work.PacketChecks.Calls==work.SeatViews.Calls,"Incomplete projection cost accounting");

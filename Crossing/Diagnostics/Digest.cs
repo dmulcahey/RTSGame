@@ -11,6 +11,18 @@ using System.Text;
 
 namespace Crossing
 {
+    public sealed partial class RidgeMap
+    {
+        // The digest visits live map storage. Pickup rows, district indexes
+        // and working faces can all be rebuilt from the stored ground.
+        internal static bool IsDigestCache(FieldInfo field) =>
+            (field.DeclaringType==typeof(SurveyResources) && field.Name==nameof(SurveyResources.Pickups) &&
+                field.FieldType==typeof((int,int)[])) ||
+            (field.DeclaringType==typeof(RidgeMap) &&
+                ((field.Name==nameof(woodCut) && field.FieldType==typeof(WoodCut)) ||
+                 (field.Name==nameof(districts) && field.FieldType==typeof(DryDistricts))));
+    }
+
     public sealed partial class Duel
     {
         // The save writer reads one hot and one cold row per actor. Recover
@@ -55,6 +67,10 @@ namespace Crossing
                 bool Included(FieldInfo f)
                 {
                     if(type==typeof(Duel) && f.Name is "audience" or "audienceSerial") return false;
+                    if(RidgeMap.IsDigestCache(f)) return false;
+                    // Rebuilt alongside siteBuffer from authorized equipment before each read.
+                    if(f.DeclaringType==typeof(Duel) && f.Name==nameof(supportBuffer) &&
+                        f.FieldType==typeof(List<RidgeSite>)) return false;
                     // Include the installed profile just once at the map.
                     if(type==typeof(RidgeMap) && f.Name=="<Scale>k__BackingField") return true;
                     return !MatchSchema.Derived(type,f.Name);
@@ -66,7 +82,21 @@ namespace Crossing
             {
                 var value=field.GetValue(field.DeclaringType==typeof(ValuesRow) ? hot :
                     field.DeclaringType==typeof(Unit.ReportValues) ? cold : source);
+                // The codec writes the ordered legs. The actor backlink and
+                // inspection token belong to the live queue's implementation.
+                if(value is Unit.PendingOrders orders) return orders.ToArray();
                 if(source is not Duel game) return value;
+                // Follow the recorded identity. Paired games retain their occupied
+                // pads even when the founding rehearsal has gone away. A custom
+                // roster retains each founder's exact ordered start.
+                if(field.Name=="<Deployment>k__BackingField" && field.FieldType==typeof(RidgeDeployment))
+                {
+                    if(game.Participants.Paired) return game.StartDraw;
+                    var roster=game.Deployment ?? throw new InvalidDataException("Missing roster deployment");
+                    var starts=new RidgeStart[game.SeatCount];
+                    for(int seat=0;seat<starts.Length;seat++) starts[seat]=roster[seat];
+                    return starts;
+                }
                 if(value is BattleHistory[] streams)
                     return streams.Select(h=>new Queue<BattleEvent>(h.ToArray())).ToArray();
                 if(value!=null) return value;
@@ -144,6 +174,9 @@ namespace Crossing
                 // MatchSchema defines only this immutable wrapper as an
                 // ordered array. Keep its array identity, rank and length.
                 if (value is RidgeMap.Rows<RidgeSite> sites) value=sites.Span.ToArray();
+                // MatchTerrain and the seat codec persist the ordered completed
+                // stations. Strips, tile ranges and the width lookup derive from them.
+                if (value is RidgeMap.CutLayer layer) value=layer.Cuts;
                 var type = Duel.DigestRow.ArchiveType(value);
                 output.Write((byte)1);
                 output.Write(type.FullName ?? type.Name);
