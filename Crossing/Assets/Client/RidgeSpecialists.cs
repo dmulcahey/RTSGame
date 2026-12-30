@@ -115,7 +115,7 @@ namespace Crossing
             _=>"Select a worker, producer or specialist to see its operations."
         };
 
-        private static string OperationStatus(DuelView v,Contact u,bool summary=false)
+        internal static string OperationStatus(DuelView v,Contact u,bool summary=false)
         {
             var d=u.Detail;
             bool held=PatchHeld(u);
@@ -149,10 +149,12 @@ namespace Crossing
             }
             if (u.Kind==Hull.Mover && d.Load>0)
             {
-                if (summary) return $"{state} · #{d.Load}"+(d.Destination>0 ? $" · Crane #{d.Destination}" : "");
+                int packed=v.PackedBuildingId(u);
+                if (packed==0) return state;
+                if (summary) return $"{state} · #{packed}"+(d.Destination>0 ? $" · Crane #{d.Destination}" : "");
                 string end=d.Destination>0 ? $" · Crane #{d.Destination}" : "";
                 string remaining=d.Total>0 && d.Left>0 ? " · "+JobTime(d.Left) : "";
-                return $"{state} · {RidgeTitle(d.Payload,v.Own)} #{d.Load}"+end+remaining;
+                return $"{state} · {RidgeTitle(d.Payload,v.Own)} #{packed}"+end+remaining;
             }
             if (u.Kind==Hull.Cradle)
             {

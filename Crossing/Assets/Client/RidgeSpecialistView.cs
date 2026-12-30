@@ -664,9 +664,9 @@ namespace Crossing
                 skid.localScale = new RidgeSpecialistFit(payload,fit.Snapshot).Scale;
             }
 
-            // Both actors have been presented before this pass. Only the
-            // observing bank's linked reports can move a case or reveal a
-            // drop point. Use the one real skid throughout the hand-off.
+            // Both actors have been presented before this pass. Use only
+            // linked reports authorized for this viewer. One real skid
+            // carries the load throughout the hand-off.
             internal void Lift(RidgeSpecialistView owner,DuelView view,Contact mover)
             {
                 var d = mover.Detail;
@@ -682,11 +682,12 @@ namespace Crossing
                 var drive = new RidgeLiftPose(d);
                 if (delivery)
                 {
-                    if (!Packed(d.Payload)) return;
+                    int packedId = view.PackedBuildingId(mover);
+                    if (packedId == 0 || !Packed(d.Payload)) return;
                     payload = d.Payload;
                     skid = payload == Hull.Workshop ? workshop! : radiator!;
                     if (landing == null || landing.Scale != mover.Scale) landing = new Contact(mover.Scale);
-                    landing.Id = d.Load;
+                    landing.Id = packedId;
                     landing.Seat = Seat;
                     landing.Kind = payload;
                     landing.X = d.SurveyX;

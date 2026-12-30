@@ -103,6 +103,34 @@ namespace Crossing
             return (epoch, sequence, first, second);
         }
 
+        // Positive sequences answer submitted directives. Zero carries a
+        // later job transition or the end of a queued leg. In particular,
+        // a decision cannot deploy an actor or settle a reservation.
+        private static bool ValidOutcome(long sequence, in RidgeOrderResult result, DuelView view)
+        {
+            if (result.Seat != view.Seat || sequence < 0 || result.Tick < 0 || result.Tick > view.Tick ||
+                result.Reason > RidgeReason.Occupied || result.Ticket < 0 || result.Alloy < 0 || result.Rare < 0 ||
+                result.Actor < 0 || result.Pending < 0) return false;
+            if (sequence > 0)
+                return result.Actor == 0 && result.Reason != RidgeReason.QueueEnded &&
+                    result.Stage is RidgeOrderStage.Refused or RidgeOrderStage.Accepted or
+                        RidgeOrderStage.Queued or RidgeOrderStage.Reserved;
+            if (result.Unit <= 0) return false;
+            if (result.Ticket == 0)
+                return result.Stage == RidgeOrderStage.Refused && result.Reason == RidgeReason.QueueEnded &&
+                    result.Actor == 0 && result.Alloy == 0 && result.Rare == 0 && result.Pending == 0;
+            if (result.Stage == RidgeOrderStage.Blocked)
+                return result.Reason == RidgeReason.Returning && result.Actor == 0;
+            if (result.Reason != RidgeReason.None) return false;
+            return result.Stage switch
+            {
+                RidgeOrderStage.Reserved or RidgeOrderStage.Destroyed => result.Actor == 0,
+                RidgeOrderStage.Completed => result.Actor > 0,
+                RidgeOrderStage.Cancelled => true, // A returned donor retains its actor ID.
+                _ => false
+            };
+        }
+
         internal static void WriteReport(BinaryWriter w, int epoch, long revision, DuelView view,
             BattleEvent[] events, long through, (long Sequence, RidgeOrderResult Result)[] outcomes)
         {
@@ -120,7 +148,7 @@ namespace Crossing
             WriteRows(w,view,Section.Sighting);
             foreach (var (sequence, result) in outcomes)
             {
-                if (result.Seat != view.Seat) throw new InvalidDataException();
+                if (!ValidOutcome(sequence, result, view)) throw new InvalidDataException("Invalid order outcome.");
                 w.Write(sequence);
                 w.Write(result.Tick);
                 w.Write(result.Unit);
@@ -600,12 +628,9 @@ namespace Crossing
                     var reason = (RidgeReason)r.ReadByte();
                     var job = new Job { Id = r.ReadInt32(), Alloy = r.ReadInt32(), Rare = r.ReadInt32() };
                     int actor = r.ReadInt32(), pending = r.ReadInt32();
-                    if (sequence < 0 || stage > RidgeOrderStage.Destroyed || tick < 0 || tick > view.Tick ||
-                        reason > RidgeReason.Occupied || job.Id < 0 || job.Alloy < 0 || job.Rare < 0 ||
-                        actor < 0 || pending < 0 || sequence == 0 && job.Id == 0 && reason != RidgeReason.QueueEnded)
-                        throw new InvalidDataException();
-                    outcomes[i] = (sequence, new RidgeOrderResult(tick, view.Seat, unit, stage,
-                        reason, job, actor, pending));
+                    var result = new RidgeOrderResult(tick, view.Seat, unit, stage, reason, job, actor, pending);
+                    if (!ValidOutcome(sequence, result, view)) throw new InvalidDataException("Invalid order outcome.");
+                    outcomes[i] = (sequence, result);
                 }
                 if (bounded && r.BaseStream.Position != r.BaseStream.Length) throw new InvalidDataException();
                 bool cut = published != null && audience.Changed(view);

@@ -20,6 +20,8 @@ namespace Crossing
             Seat=seat;
         }
 
+        // Borrow the supplied report. The caller owns its publication,
+        // session and audience checks. This constructor grants no access.
         internal RuleQuery(DuelView view)
         {
             this.game=null;
@@ -34,7 +36,7 @@ namespace Crossing
         internal Side FactionOf(int seat) => game!=null ? game.RuleSide(seat) : view!.FactionOf(seat);
         internal bool Hostile(int seat) => game!=null ? game.Hostile(Seat,seat) : view!.Hostile(seat);
         // Specialist operations belong to the owner. A command grant covers
-        // March and Attack only, and a public observation cannot issue orders.
+        // March and Attack only, and an all-seats observer cannot issue orders.
         internal bool CanOrderSpecialist(Contact actor) =>
             actor.Seat==Seat && (game!=null ? game.InPlay(Seat) :
                 RidgeActions.CanDirect(view!,actor) && ReferenceEquals(actor,view!.ReportedContact(actor.Id)));

@@ -101,6 +101,14 @@ namespace Crossing
                 {
                     var carrier=cut.ReportedContact(courier)!;
                     var hand=cut.ReportedContact(other.Id)!;
+                    Require(!RidgeStanding.CanSetDuty(cut,carrier,Duty.Alloy) &&
+                        !RidgeStanding.CanSetDuty(cut,carrier,Duty.Rare) &&
+                        RidgeStanding.CanSetDuty(cut,carrier,Duty.Service) &&
+                        RidgeStanding.CanSetDuty(cut,hand,Duty.Alloy) &&
+                        RidgeStanding.CanSetDuty(cut,hand,Duty.Rare) &&
+                        !RidgeStanding.CanSetDuty(cut,empty,Duty.Alloy) &&
+                        RidgeStanding.CanSetDuty(start,empty,Duty.Alloy),
+                        "Standing choices lost the paid pack, eligible hand or held cut");
                     Require(RidgeStanding.WorkerGatherEligibility(cut,carrier,node).Contains("ammunition") &&
                         RidgeStanding.WorkerGatherEligibility(cut,hand,node)=="" &&
                         RidgeStanding.WorkerGatherEligibility(cut,hand,-1)!="" &&
@@ -111,6 +119,10 @@ namespace Crossing
                 }
                 CheckCut(report);
                 CheckCut(wire);
+                Require(!RidgeStanding.CanSetDuty(game.View(1-seat),other,Duty.Alloy) &&
+                    !RidgeStanding.CanSetDuty(report,other,Duty.ReturnOnContact),
+                    "Foreign report or mismatched worker role enabled standing duty.");
+                if(seat==0) StandingAssignmentCodecs(paid.Restore(),seat,other.Id);
                 foreach(var flags in new[]{OrderFlags.None,OrderFlags.Append})
                     Require(!game.Apply(seat,new Directive(Maneuver.Gather,courier,node,flags:flags)) &&
                         !game.Apply(1-seat,new Directive(Maneuver.Gather,other.Id,node,flags:flags)) &&
@@ -136,7 +148,10 @@ namespace Crossing
                 var stopped=SeatPacket(duty.View(seat));
                 Require(!duty.Apply(seat,new Directive(Maneuver.Duty,courier,(int)Duty.Alloy)) &&
                     !duty.Apply(seat,new Directive(Maneuver.Duty,courier,(int)Duty.Rare)) &&
-                    stopped.SequenceEqual(SeatPacket(duty.View(seat))),"Standing duty took a paid pack");
+                    !duty.Apply(1-seat,new Directive(Maneuver.Duty,other.Id,(int)Duty.Alloy)) &&
+                    !duty.Apply(seat,new Directive(Maneuver.Duty,other.Id,(int)Duty.ReturnOnContact)) &&
+                    stopped.SequenceEqual(SeatPacket(duty.View(seat))),
+                    "Standing duty admitted an ammunition carrier, foreign seat or mismatched role");
                 Order(duty,seat,Maneuver.Duty,other.Id,(int)Duty.Alloy);
                 Until(duty,Duel.Rate,()=>Actor(duty,seat,other.Id).NodeId>=0,"Standing duty lost the eligible worker");
                 Require(Actor(duty,seat,courier).AmmoPack==loaded.AmmoPack,"Duty discarded the courier's ammunition");

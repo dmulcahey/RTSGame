@@ -250,6 +250,15 @@ namespace Crossing
             return checked((int)data.Position+1+sizeof(int));
         }
 
+        // Mutate only a restored test copy, away from its recording.
+        internal byte[] WorkerAssignmentBytes(int id,Duty duty,Standby standby)
+        {
+            var worker=Find(id)!;
+            var saved=(worker.Duty,worker.Standby);
+            try { worker.Duty=duty; worker.Standby=standby; return SaveState(); }
+            finally { (worker.Duty,worker.Standby)=saved; }
+        }
+
         internal void WriteInvalidCommitment(int seat,int value)
         {
             int original=plans[seat];
@@ -305,6 +314,80 @@ namespace Crossing
                 "Legal commitment did not survive both formats");
             Require(failures.Count==0,"Invalid readiness accepted by "+string.Join(", ",failures));
             Console.WriteLine($"PASS binary deployment commitments, independent checkpoint and {NetworkChecks.WireLabel} refusals");
+        }
+
+        private static void StandingAssignmentCodecs(Duel game,int seat,int id)
+        {
+            Order(game,seat,Maneuver.Duty,id,(int)Duty.Alloy);
+            var state=game.SaveState();
+            var copy=Duel.RestoreState(state,game.Scale);
+            var view=game.View(seat);
+            var worker=view.ReportedContact(id)!;
+            var packet=SeatPacket(view,out var decoded,preparedSurvey:view.Layout.Survey);
+            Require(worker.Duty==Duty.Alloy && worker.Standby==Standby.Ready &&
+                copy.View(seat).ReportedContact(id)!.Duty==Duty.Alloy &&
+                decoded.ReportedContact(id)!.Duty==Duty.Alloy,
+                "Legal worker standing order did not survive both formats");
+
+            static int Changed(byte[] a,byte[] b)
+            {
+                if(a.Length!=b.Length) throw new Exception("Assignment length changed.");
+                int at=Enumerable.Range(0,a.Length).Single(i=>a[i]!=b[i]);
+                if(a[at]!=1 || b[at]!=2) throw new Exception("Unexpected duty code.");
+                return at;
+            }
+            byte[] Row(Contact row)
+            {
+                using var stream=new MemoryStream();
+                using var writer=new BinaryWriter(stream);
+                DuelWire.WriteContact(writer,view,row);
+                return stream.ToArray();
+            }
+            var row=Row(worker);
+            int start=packet.AsSpan().IndexOf(row);
+            Require(start>=0 && packet.AsSpan().LastIndexOf(row)==start,"Missing unique owned worker row.");
+            var control=worker.Fork();
+            control.Duty=Duty.Rare;
+            int wire=start+Changed(row,Row(control));
+            var archive=copy.SaveState();
+            int duty=Changed(archive,copy.WorkerAssignmentBytes(id,Duty.Rare,Standby.Ready));
+            static void RefuseAssignment(Action transfer,string action)
+            {
+                try { transfer(); }
+                catch(InvalidDataException e) when(e.Message=="Invalid actor assignment.") { return; }
+                throw new InvalidOperationException("Accepted invalid assignment: "+action);
+            }
+
+            foreach(bool waiting in new[]{false,true})
+            {
+                var wrong=worker.Fork();
+                if(waiting) wrong.Standby=Standby.EscortEnded;
+                else wrong.Duty=Duty.ReturnOnContact;
+                RefuseAssignment(()=>Row(wrong),"sent worker assignment");
+                RefuseAssignment(()=>copy.WorkerAssignmentBytes(id,wrong.Duty,wrong.Standby),"saved worker assignment");
+                var incoming=(byte[])packet.Clone();
+                var saved=(byte[])archive.Clone();
+                // Published codes 14 and 4 belong to other roles. The private
+                // packet has byte fields and the checkpoint has Int32 fields.
+                byte code=waiting ? (byte)14 : (byte)4;
+                incoming[wire+(waiting ? 1 : 0)]=code;
+                saved[duty+(waiting ? sizeof(int) : 0)]=code;
+                void Read()
+                {
+                    using var reader=new BinaryReader(new MemoryStream(incoming,false));
+                    Require(reader.ReadByte()==DuelWire.Playing,"Missing private packet.");
+                    DuelWire.ReadView(reader,scale:game.Scale,preparedSurvey:view.Layout.Survey);
+                }
+                RefuseAssignment(Read,"received worker assignment");
+                RefuseAssignment(()=>Duel.RestoreState(saved,game.Scale),"restored worker assignment");
+            }
+            Require(archive.SequenceEqual(copy.SaveState()),"Adverse assignment changed the legal worker.");
+            Scenario.Audience(copy);
+            var observer=copy.WatchReport(RidgeWatch.All);
+            var subject=observer.ReportedContact(id);
+            Require(observer.IsAllSeatsObserver && subject!=null &&
+                !RidgeStanding.CanSetDuty(observer,subject,Duty.Rare),"Watch issued a private duty.");
+            Console.WriteLine("PASS standing roles in private wire and save, and all-seats observer refusal");
         }
     }
 }

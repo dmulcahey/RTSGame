@@ -39,7 +39,6 @@ internal static partial class NetworkChecks
         Require(history.Decide(game, 0, first, client.Dequeue().Order, out var accepted, out var lost) &&
             accepted && lost.Stage == RidgeOrderStage.Reserved && lost.Ticket > 0 && lost.Alloy > 0 && lost.Pending == 1,
             "first reservation");
-        OutcomeEnvelope(game.View(0),lost);
         long applied = game.Operation;
         Require(!history.Decide(game,game.SeatCount,first,train,out _,out _) &&
             !history.Decide(game,1,first,train,out _,out _) && game.Operation==applied,
@@ -70,6 +69,7 @@ internal static partial class NetworkChecks
         Require(!history.Decide(game, 0, 1, train, out _, out _) && game.Operation == applied + 1 &&
             history.Decide(game, 0, 2, train, out accepted, out replay) && !accepted && replay.Equals(repeated),
             "oldest surviving or expired retry misidentified");
+        OutcomeEnvelope(game,history,lost);
         Console.WriteLine($"PASS paused tick {lost.Tick}, lost acknowledgement, changed/gapped/expired retries, two paid tickets, neutral refusal");
     }
 
@@ -948,7 +948,7 @@ internal static partial class NetworkChecks
     private static void OrderOverflow(DuelView last)
     {
         var writer = new DuelHost.ViewWriter();
-        var ticket = new RidgeOrderResult(last.Tick,0,Headquarters(last).Id,RidgeOrderStage.Completed,
+        var ticket = new RidgeOrderResult(last.Tick,0,Headquarters(last).Id,RidgeOrderStage.Destroyed,
             job:new Job{Id=1});
         using var stream = new MemoryStream();
         writer.Start(stream);
@@ -1181,8 +1181,9 @@ internal static partial class NetworkChecks
         Console.WriteLine("PASS incompatible capacity and physical dimensions rejected and idle partial sender disconnected without occupying the command queue");
     }
 
-    private static void OutcomeEnvelope(DuelView owner,RidgeOrderResult paid)
+    private static void OutcomeEnvelope(Duel game,DuelHost.Commands history,RidgeOrderResult paid)
     {
+        var owner=game.View(0);
         using var frame=new MemoryStream();
         using var writer=new BinaryWriter(frame);
         using var reader=new BinaryReader(frame);
@@ -1203,10 +1204,68 @@ internal static partial class NetworkChecks
         try { receiver.Read(reader,null,out _,bounded:true); }
         catch(InvalidDataException) { rejected=true; }
         Require(rejected && receiver.Revision==0,"undersized result table advanced report");
-        Set(1);
+        // Pin the deployed 38-byte row independently of the codec.
+        long row=frame.Length-38;
+        frame.Position=row;
+        Require(reader.ReadInt64()==1 && reader.ReadInt32()==paid.Tick && reader.ReadInt32()==paid.Unit &&
+            reader.ReadByte()==3 && reader.ReadByte()==0 && reader.ReadInt32()==paid.Ticket &&
+            reader.ReadInt32()==paid.Alloy && reader.ReadInt32()==paid.Rare &&
+            reader.ReadInt32()==0 && reader.ReadInt32()==1,"JOB1 paid row changed");
+        void Origin(long sequence,byte stage)
+        {
+            frame.Position=row;
+            writer.Write(sequence);
+            frame.Position=row+16;
+            writer.Write(stage);
+            Set(1);
+        }
+        void Reject(long sequence,byte stage)
+        {
+            Origin(sequence,stage);
+            try { receiver.Read(reader,null,out _,bounded:true); }
+            catch(InvalidDataException) when(receiver.Epoch==0 && receiver.Revision==0) { return; }
+            throw new InvalidOperationException("JOB1 receipt crossed decision and job origins");
+        }
+        Reject(1,7); // A cancellation settlement cannot answer a submission.
+        Reject(0,1); // An ordinary acceptance needs a submission sequence.
+        Origin(1,3);
         receiver.Read(reader,null,out var rows,bounded:true);
         Require(receiver.Revision==1 && rows.Length==1 && rows[0].Sequence==1 && rows[0].Result.Equals(paid),
             "paid receipt changed after exact frame recovery");
+
+        // Exercise the real authority for a quoted cancellation and its settlement.
+        var transitions=new List<RidgeOrderResult>();
+        var cancel=new Directive(Maneuver.CancelJob,paid.Unit,paid.Ticket);
+        long submission=history.Received+1;
+        game.OrderChanged+=transitions.Add;
+        bool decided=history.Decide(game,0,submission,cancel,out bool accepted,out var decision);
+        game.OrderChanged-=transitions.Add;
+        Require(decided && accepted && transitions.Count==1,"JOB1 cancellation did not issue one transition");
+        var settlement=transitions[0];
+        var afterCancellation=game.View(0);
+        frame.SetLength(0);
+        frame.Position=0;
+        bool senderRefused=false;
+        try { DuelTransport.WriteReport(writer,1,1,afterCancellation,afterCancellation.Events.ToArray(),1,
+            new[]{(submission,settlement)}); }
+        catch(InvalidDataException) { senderRefused=true; }
+        Require(senderRefused,"JOB1 sender labelled a settlement as a decision");
+        frame.SetLength(0);
+        frame.Position=0;
+        DuelTransport.WriteReport(writer,1,1,afterCancellation,afterCancellation.Events.ToArray(),2,
+            new[]{(submission,decision),(0L,settlement)});
+        frame.Position=0;
+        Require(reader.ReadByte()==DuelTransport.Report,"JOB1 cancellation frame");
+        using var cancelled=new DuelTransport.Receiver();
+        var after=cancelled.Read(reader,null,out rows,bounded:true);
+        Require(rows.Length==2 && rows[0].Sequence==submission && rows[1].Sequence==0 &&
+            rows[0].Result.Stage==RidgeOrderStage.Accepted && !rows[0].Result.Settled &&
+            rows[1].Result.Stage==RidgeOrderStage.Cancelled && rows[1].Result.Settled &&
+            rows[0].Result.Ticket==paid.Ticket && rows[1].Result.Ticket==paid.Ticket &&
+            rows[0].Result.Alloy==paid.Alloy && rows[1].Result.Alloy==paid.Alloy &&
+            after.Stock==owner.Stock+paid.Alloy && after.Rare==owner.Rare+paid.Rare &&
+            !Headquarters(after).Jobs.ToArray().Any(j=>j.Id==paid.Ticket),
+            "JOB1 cancellation acceptance and settlement lost their distinct origins");
     }
 
     // Exercise the real client queue and packet codec. These are command

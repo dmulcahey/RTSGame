@@ -283,17 +283,24 @@ namespace Crossing
             }
         }
 
+        // An assay describes a physical footprint. A deposit index and its
+        // geographic bank do not identify an actor or its owner.
+        internal static (RidgeSite Footprint,RidgeSize Size) AssayFootprint(RidgeMap map,int node)
+        {
+            var p=map.Site(node);
+            var size=map.Scale.DryOre(p.Type);
+            return (new RidgeSite(0,-1,Hull.Worker,p.X,p.Y,size.HalfX,size.HalfY,scale:map.Scale),size);
+        }
+
         // Fit the entire disclosed footprint once, including enclosed ridges
         // between corners. The three loads, pickup sockets, pointer target and
         // stock symbol share the top of this slab. No private state enters it.
         internal static (Vector3 Floor,float Depth) AssayBed(RidgeMap map,int node)
         {
-            var p=map.Site(node);
-            var size=map.Scale.DryOre(p.Type);
-            var area=new RidgeSite(node,p.Seat,Hull.Worker,p.X,p.Y,size.HalfX,size.HalfY,scale:map.Scale);
+            var (area,size)=AssayFootprint(map,node);
             var range=area.Grade(map);
-            var point=RidgeField.World(p.X,p.Y,map.Station);
-            point.y=Mathf.Max(map.Grade(p.X,p.Y)*.001f+PadHeight*size.ScaleY,range.High*.001f);
+            var point=RidgeField.World(area.X,area.Y,map.Station);
+            point.y=Mathf.Max(map.Grade(area.X,area.Y)*.001f+PadHeight*size.ScaleY,range.High*.001f);
             return (point,Mathf.Max(PlateDepth*size.ScaleY,point.y-range.Low*.001f));
         }
 

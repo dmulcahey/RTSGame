@@ -234,6 +234,11 @@ namespace Crossing.Editor
             {
                 var p=map.Site(i);
                 var size=map.Scale.DryOre(p.Type);
+                var (footprint,_)=RidgeIndustry.AssayFootprint(map,i);
+                Assert.AreEqual(-1,footprint.Seat,$"Deposit class assigned an owner to assay {i}");
+                Assert.AreEqual(0,footprint.Id,$"Deposit index became an actor ID for assay {i}");
+                Assert.AreEqual((p.X,p.Y,size.HalfX,size.HalfY),
+                    (footprint.X,footprint.Y,footprint.LocalHalfX,footprint.LocalHalfY));
                 var bed=RidgeIndustry.AssayBed(map,i);
                 var target=RidgeIndustry.AssayBounds(bed.Floor,size);
                 var surface=RidgeField.World(p.X,p.Y,map.Station);
@@ -384,6 +389,31 @@ namespace Crossing.Editor
                 Assert.Greater(forms.Count,1,"All shoals repeat one composition");
             }
             finally { Object.DestroyImmediate(root); }
+        }
+
+        [Test]
+        public void SpecialistStatusUsesTheCurrentAuthorizedFreightIdentity()
+        {
+            const int mover=107, workshop=207, radiator=208, crane=307;
+            var payload=new FieldDetail { Load=workshop,Payload=Hull.Workshop,Mode=FieldOp.Relocate,
+                Destination=crane,Health=10,Maximum=10 };
+            var owner=new Contact { Id=mover,Seat=0,Kind=Hull.Mover,Health=20,State=Work.Move,Detail=payload };
+            var observed=new Contact { Id=mover,Seat=0,Kind=Hull.Mover,Health=20,Detail=payload.Observed(Hull.Mover) };
+            DuelView Cut(int seat,Contact actor) => new DuelView { Seat=seat,Units=new[]{actor} }.PairedView();
+            var own=Cut(0,owner);
+            var rival=Cut(1,observed);
+            Assert.AreEqual(1,observed.Detail.Load);
+            Assert.AreEqual("Delivering · #207 · Crane #307",DuelDesk.OperationStatus(own,owner,summary:true));
+            Assert.AreEqual("Delivering",DuelDesk.OperationStatus(rival,observed,summary:true));
+            Assert.AreEqual("Delivering",DuelDesk.OperationStatus(rival,owner,summary:true));
+
+            payload.Load=radiator;
+            payload.Payload=Hull.Radiator;
+            var replacement=new Contact { Id=mover,Seat=0,Kind=Hull.Mover,Health=20,State=Work.Move,Detail=payload };
+            var current=Cut(0,replacement);
+            Assert.AreEqual("Delivering · #208 · Crane #307",DuelDesk.OperationStatus(current,replacement,summary:true));
+            Assert.AreEqual("Delivering",DuelDesk.OperationStatus(current,owner,summary:true),
+                "Held actor identity was reused for a different load");
         }
 
         [Test]

@@ -221,13 +221,12 @@ namespace Crossing
             {
                 if(u.Seat!=v.Seat || !selected.Contains(u.Id) || u.BuildTicks!=0 || u.Health<=0) continue;
                 if(op==Maneuver.Stance ? !RidgeStanding.Armed(u.Kind) :
-                    (u.Kind!=Hull.Worker && u.Kind!=Hull.Scout) || !RidgeStanding.ValidDuty(u.Kind,(Duty)value) ||
-                    value==(int)Duty.Service && u.Cargo>0) continue;
+                    !RidgeStanding.CanSetDuty(v,u,(Duty)value)) continue;
                 if(!Send(new Directive(op,u.Id,value))) break;
                 sent++;
             }
             if(sent>0) Acknowledge($"Standing order requested   ·   {sent} eligible");
-            else Notice("Select an eligible unit. Repair crews must unload first.");
+            else Notice("Select an eligible unit. Check cargo and ammunition.");
         }
 
         internal static readonly Rect OrdersCard=new(16,119,500,451);
@@ -238,16 +237,19 @@ namespace Crossing
             Contact? warning=facts.Warning, local=null;
             int waits=facts.Waits,armed=0,free=0,defending=0,holding=0;
             int workers=0,ore=0,rare=0,service=0,available=0,scouts=0,retreat=0,active=0;
+            int alloyHands=0,rareHands=0;
             if(ordersOpen) foreach(int i in selectedRows)
             {
                 var u=v.Units[i];
-                if(u.BuildTicks>0) continue;
+                if(u.Seat!=v.Seat || u.BuildTicks!=0 || u.Health<=0) continue;
                 if(WaitingForOrders(u)) local??=u;
                 if(u.Duty!=Duty.Off) active++;
                 if(u.Kind==Hull.Worker)
                 {
                     workers++;
-                    if(u.Cargo==0) available++;
+                    if(RidgeStanding.CanSetDuty(v,u,Duty.Alloy)) alloyHands++;
+                    if(RidgeStanding.CanSetDuty(v,u,Duty.Rare)) rareHands++;
+                    if(RidgeStanding.CanSetDuty(v,u,Duty.Service)) available++;
                     if(u.Duty==Duty.Alloy) ore++;
                     if(u.Duty==Duty.Rare) rare++;
                     if(u.Duty==Duty.Service) service++;
@@ -336,11 +338,14 @@ namespace Crossing
                 Note(190,"WORKERS    /    KNOWN SAFE ROUTES",Mint,14,true);
                 void Job(int col,string title,Duty job,int count,bool can) => Choice(col,217,4,title+(count>0?"  "+count:""),
                     ()=>SetPolicy(Maneuver.Duty,(int)job),can,count>0,new HudTarget(first?.Id??0,(int)job));
-                Job(0,"Alloy",Duty.Alloy,ore,workers>0);
-                Job(1,"Rare",Duty.Rare,rare,workers>0);
+                Job(0,"Alloy",Duty.Alloy,ore,alloyHands>0);
+                Job(1,"Rare",Duty.Rare,rare,rareHands>0);
                 Job(2,"Repair here",Duty.Service,service,available>0);
                 Job(3,"Manual",Duty.Off,0,active>0);
-                if(workers>0 && available<workers) Note(255,"Loaded workers must unload before repair duty.",Quiet,15);
+                if(alloyHands<workers || rareHands<workers)
+                    Note(255,available<workers ? "Deliver ammo to gather. Unload ore to repair." :
+                        "Deliver ammunition before gathering.",Quiet,15);
+                else if(available<workers) Note(255,"Loaded workers must unload before repair duty.",Quiet,15);
                 else Note(255,"Repair near this post. Gatherers stay on the same resource.",Quiet,15,
                     compact:"Repair nearby. Gatherers keep the same resource.");
                 ui.Button(new Rect(32,287,228,38),"Scout   /   withdraw  "+(retreat>0?retreat.ToString():""),

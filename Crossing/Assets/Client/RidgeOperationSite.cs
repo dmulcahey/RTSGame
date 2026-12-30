@@ -12,11 +12,11 @@ namespace Crossing
         private Directive operationSite;
         private int operationSeat,operationSurvey,operationLoad,operationCrane;
 
-        private static Hull? OperationSiteKind(Contact actor,Directive d)
+        private static Hull? OperationSiteKind(DuelView v,Contact actor,Directive d)
         {
             if (d.Action==Maneuver.Train && d.Y==0 && d.X>0 && d.X<=(int)RidgeDesigns.Last &&
                 RidgeDesigns.Landmark((Hull)d.X)) return (Hull)d.X;
-            if (d.Action==Maneuver.Operate && actor.Kind==Hull.Mover && actor.Detail.Load>0 &&
+            if (d.Action==Maneuver.Operate && v.PackedBuildingId(actor)>0 &&
                 (FieldOp)d.X is FieldOp.Relocate or FieldOp.Unload &&
                 actor.Detail.Payload is Hull.Workshop or Hull.Radiator) return actor.Detail.Payload;
             return null;
@@ -25,7 +25,7 @@ namespace Crossing
         private static string ExactOperationNeed(DuelView v,Contact actor,Directive d)
         {
             if (actor.Seat!=v.Seat || actor.Id!=d.Unit ||
-                actor.Health<=0 || actor.BuildTicks!=0 || OperationSiteKind(actor,d) is not Hull kind)
+                actor.Health<=0 || actor.BuildTicks!=0 || OperationSiteKind(v,actor,d) is not Hull kind)
                 return "Operator or payload unavailable.";
             return d.Action==Maneuver.Train ? RidgeDesigns.Eligible(v,actor,kind,d) :
                 Crossing.RidgeActions.Need(v,actor,d);
@@ -35,7 +35,7 @@ namespace Crossing
         {
             if (v!=view || !CanCommand || !selected.Contains(d.Unit)) return false;
             var actor=RidgeSelection.Find(v,d.Unit);
-            if (actor==null || actor.Seat!=v.Seat || !OperationSiteKind(actor,d).HasValue) return false;
+            if (actor==null || actor.Seat!=v.Seat || !OperationSiteKind(v,actor,d).HasValue) return false;
             CloseOperations();
             CancelBuild();
             campusOpen=tacticsOpen=crossingsOpen=rosterOpen=utilitiesOpen=ordersOpen=clean=false;
@@ -44,7 +44,7 @@ namespace Crossing
             operationSeat=v.Seat;
             operationSurvey=v.Layout.Fingerprint;
             operationSite=d;
-            operationLoad=actor.Detail.Load;
+            operationLoad=v.PackedBuildingId(actor);
             operationCrane=d.Action==Maneuver.Train ? actor.Id :
                 (FieldOp)d.X==FieldOp.Relocate ? d.Y : actor.Detail.Destination;
             var crane=RidgeSelection.Find(v,operationCrane);
@@ -65,7 +65,7 @@ namespace Crossing
             var actor=RidgeSelection.Find(v,operationSite.Unit);
             var receiver=RidgeSelection.Find(v,operationCrane);
             if (actor==null || actor.Seat!=operationSeat || receiver==null || receiver.Seat!=operationSeat ||
-                !OperationSiteKind(actor,operationSite).HasValue || operationLoad!=actor.Detail.Load ||
+                !OperationSiteKind(v,actor,operationSite).HasValue || operationLoad!=v.PackedBuildingId(actor) ||
                 operationSite.Action==Maneuver.Operate && (FieldOp)operationSite.X==FieldOp.Unload &&
                     actor.Detail.Destination!=operationCrane) return null;
             return actor;
@@ -101,7 +101,7 @@ namespace Crossing
         private void DrawOperationSite(DuelView v)
         {
             var actor=SiteOperator(v);
-            if (actor==null || OperationSiteKind(actor,operationSite) is not Hull kind) return;
+            if (actor==null || OperationSiteKind(v,actor,operationSite) is not Hull kind) return;
             string reason="Choose a position near the highlighted facility.";
             Color colour=White;
             if ((!siteOverHud || fixedPoint.HasValue) && TrySiteGround(v,FieldPixel,out int x,out int y))
@@ -133,7 +133,7 @@ namespace Crossing
         private void DrawOperationSiteCard(DuelView v)
         {
             var actor=SiteOperator(v);
-            if (actor==null || OperationSiteKind(actor,operationSite) is not Hull kind) return;
+            if (actor==null || OperationSiteKind(v,actor,operationSite) is not Hull kind) return;
             ui.Card(OperationSiteCard);
             string action=operationSite.Action==Maneuver.Train ? "Assemble" : "Unload";
             ui.Fit(new Rect(28,124,314,28),$"{action} {RidgeOrders.Name(kind)}   ·   #{operationCrane}",16,White,true);

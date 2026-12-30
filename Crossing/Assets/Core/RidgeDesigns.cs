@@ -20,6 +20,12 @@ namespace Crossing
         public bool Deployed, Fitted, Offline, Returning;
         public int SurveyX, SurveyY;
 
+        // A Ward remembers its crew replacement count. A Mover retains
+        // the detached building's identity. Only own or archive rows use this.
+        internal readonly bool ValidOwnedLoad(Hull kind) => Load==0 || Load>0 &&
+            (kind==Hull.Ward || kind==Hull.Mover && Payload is (Hull.Workshop or Hull.Radiator) &&
+                Health>0 && Health<=Maximum);
+
         // A scouted posture is public. Routes, cooling budgets, crew IDs,
         // reserved origin, destination and the contents of a job are private.
         public readonly FieldDetail Observed(Hull kind) => new FieldDetail

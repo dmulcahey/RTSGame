@@ -203,7 +203,7 @@ namespace Crossing
         {
             if (PlacingCampus) return WorksGhost(v,x,y,heading).Footprint(v.Seat,v.Own);
             if (!positioningOperation) return RidgeSiting.Site(v.Layout,0,v.Seat,placement??Hull.Base,x,y,heading);
-            if (SiteOperator(v) is Contact owner && OperationSiteKind(owner,operationSite) is Hull kind)
+            if (SiteOperator(v) is Contact owner && OperationSiteKind(v,owner,operationSite) is Hull kind)
                 return new RidgeSite(operationLoad,v.Seat,kind,x,y,heading,v.Layout.Scale);
             return null;
         }

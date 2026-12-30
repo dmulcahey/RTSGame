@@ -249,7 +249,7 @@ namespace Crossing
                     DrawSiteFootprint(WorksGhost(v,x,y,d.Heading).Footprint(v.Seat,v.Own),Amber);
                 else if ((d.Flags&OrderFlags.Exact)!=0 &&
                     d.Action is Maneuver.Train or Maneuver.Operate && RidgeSelection.Find(v,d.Unit) is Contact owner &&
-                    owner.Seat==v.Seat && OperationSiteKind(owner,d) is Hull payload)
+                    owner.Seat==v.Seat && OperationSiteKind(v,owner,d) is Hull payload)
                 {
                     (x,y)=(d.X2,d.Y2);
                     DrawSiteFootprint(new RidgeSite(0,v.Seat,payload,x,y,d.Heading,v.Layout.Scale),Amber);

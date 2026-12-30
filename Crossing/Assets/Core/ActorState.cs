@@ -65,6 +65,7 @@ namespace Crossing
             units.Transfer(stream, actors.RosterEntry, RidgeCapacity.Save.Contacts);
             stream.List(quarters, actors.Room, RidgeCapacity.Save.Contacts);
             stream.List(houseLifts, actors.Lift);
+            actors.CheckPackedActors();
             foreach (var feeds in clinicFeeds) stream.List(feeds, actors.Feed);
             for (int i = 0; i < cancelledJobs.Length; i++)
             {
@@ -93,6 +94,7 @@ namespace Crossing
             private PaidTicketSet paid;
             private readonly RidgeCapacity.SeatClaims[] claims;
             private readonly int mobile,combined;
+            private HashSet<int>? packedMovers;
 
             internal ActorTable(MatchStream stream, Duel game)
             {
@@ -135,7 +137,8 @@ namespace Crossing
                     return linked;
                 }
                 MatchStream.Check(id > 0 && seen.Count < 200_000 && !seen.ContainsKey(id), "Invalid actor definition.");
-                MatchStream.Check(game.Participants.Paired || id < game.nextId[0], "Unissued actor identity.");
+                // Capture can change the current seat. Check the stream encoded by the ID.
+                MatchStream.Check(RidgeCapacity.Issued(id,game.nextId), "Unissued actor identity.");
                 int seat = s.Number(u?.Seat ?? 0);
                 MatchStream.Check(historical ? game.IsParticipantSeat(seat) : game.InPlay(seat), "Invalid actor seat.");
                 Hull kind = u?.Kind ?? default;
@@ -156,6 +159,8 @@ namespace Crossing
                         if((game.layout.FreePlacement && kind==Hull.Worker &&
                             u.State==Work.Build && u.Foundation<=0) ||
                             (kind==Hull.Mover && u.Detail.Load>0)) ++used.Reserved;
+                        if(kind==Hull.Mover && u.Detail.Load>0)
+                            (packedMovers??=new HashSet<int>()).Add(u.Id);
                     }
                     room=Math.Min(room,used.FreeMobile(mobile,combined));
                     MatchStream.Check(used.Fits(mobile,game.Scale.Profile.Sites,combined),
@@ -192,6 +197,9 @@ namespace Crossing
                 Unit.PendingOrders.Transfer(s,u,ref cold);
                 s.Field(ref u.Service); s.Field(ref cold.Veteran);
                 Detail(ref cold.Detail);
+                MatchStream.Check(cold.Detail.ValidOwnedLoad(u.Kind) &&
+                    (u.Kind!=Hull.Mover || cold.Detail.Load==0 || RidgeCapacity.Issued(cold.Detail.Load,game.nextId)),
+                    "Invalid saved field load.");
                 s.Field(ref row.Maximum); s.Field(ref row.Damage); s.Field(ref row.Speed); s.Field(ref row.Range); s.Field(ref row.Period);
                 s.Field(ref u.BasisHealth); s.Field(ref u.BasisMax); s.Field(ref u.LastScaledHealth); s.Field(ref u.LastScaledMax);
                 s.Field(ref row.Health); s.Field(ref row.Pending); s.Field(ref row.Cooldown);
@@ -236,6 +244,8 @@ namespace Crossing
                 var repairs = s.Rules(u.RepairTerms);
                 s.Field(ref u.Returning); s.Field(ref cold.HasRally); s.Field(ref cold.DropOnly);
                 s.Field(ref cold.Fire); s.Field(ref cold.Duty); s.Field(ref cold.Standby); s.Field(ref cold.Product);
+                MatchStream.Check(RidgeStanding.ValidAssignment(u.Kind,row.State,cold.Fire,cold.Duty,cold.Standby),
+                    "Invalid actor assignment.");
                 s.Field(ref cold.Maintain); s.Field(ref cold.RallyNode); s.Field(ref u.CheckAt);
                 // A global slot can be valid on a larger survey only. Keep
                 // the unassigned sentinel distinct from an inactive site.
@@ -325,13 +335,24 @@ namespace Crossing
             internal HouseLift Lift(HouseLift? lift)
             {
                 var mover = Actor(lift?.Mover);
-                var lot = Actor(lift?.Lot);
-                MatchStream.Check(mover.Kind == Hull.Mover && mover != lot && mover.Seat == lot.Seat, "Invalid lift actors.");
+                bool packed=mover.Detail.Load!=0;
+                // A packed lot is a separate definition. A live building or
+                // a lot already assigned to another lift cannot back this load.
+                var lot = Actor(lift?.Lot,owned:packed);
+                MatchStream.Check(mover.Kind==Hull.Mover && lot.Kind is (Hull.Workshop or Hull.Radiator) &&
+                    mover.Seat==lot.Seat, "Invalid lift actors.");
+                if(packed && mover.Health>0)
+                    MatchStream.Check(packedMovers?.Remove(mover.Id)==true,"Invalid saved lift carrier.");
                 var before = lift?.Before ?? default;
                 MatchStream.Check(before.DamagedBraces==GuardBrace.None,"Invalid brace condition on a lifted structure.");
                 Detail(ref before);
+                MatchStream.Check(before.ValidOwnedLoad(lot.Kind) && (mover.Detail.Load==0 ||
+                    mover.Detail.Load==lot.Id && mover.Detail.Payload==lot.Kind), "Invalid saved lift payload.");
                 return s.Reading ? new HouseLift(mover, lot, before) : lift!;
             }
+
+            internal void CheckPackedActors() =>
+                MatchStream.Check((packedMovers?.Count ?? 0)==0,"Packed mover has no saved lift.");
 
             internal ClinicFeed Feed(ClinicFeed feed)
             {

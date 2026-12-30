@@ -59,9 +59,29 @@ namespace Crossing
         };
         private static bool Point(int x,int y) => x>=RidgeLayout.MinX && x<=RidgeLayout.MaxX &&
             y>=RidgeMap.LowestY && y<=RidgeLayout.MaxY;
-        public static bool ValidDuty(Hull kind,Duty job) => job==Duty.Off ||
+        private static bool ValidDuty(Hull kind,Duty job) => job==Duty.Off ||
             (kind==Hull.Worker && (job==Duty.Alloy || job==Duty.Rare || job==Duty.Service)) ||
             (kind==Hull.Scout && job==Duty.ReturnOnContact);
+
+        // Checkpoints and private packets carry the same role restrictions.
+        // Activity, standing policy and waiting reason vary independently.
+        internal static bool ValidAssignment(Hull kind,Work state,FirePolicy fire,Duty duty,Standby standby) =>
+            state<=Work.Land && (state is not (Work.Commission or Work.Fell) || kind==Hull.Worker) &&
+            (state!=Work.Land || kind==Hull.Ferry) &&
+            fire<=FirePolicy.Hold && (fire==FirePolicy.Free || Armed(kind)) &&
+            ValidDuty(kind,duty) && standby<=Standby.EscortEnded &&
+            (standby!=Standby.EscortEnded || kind==Hull.Patrol);
+
+        // A repeated non-service duty is a no-op. Service resets the work post.
+        internal static bool CanSetDuty(Hull kind,Duty current,int cargo,int ammo,Duty job) =>
+            (kind==Hull.Worker || kind==Hull.Scout) && ValidDuty(kind,job) &&
+            (job==current && job!=Duty.Service || (job!=Duty.Service || cargo==0) &&
+                (ammo==0 || job is not (Duty.Alloy or Duty.Rare)));
+
+        public static bool CanSetDuty(DuelView view,Contact actor,Duty job) =>
+            !view.IsAllSeatsObserver && view.InPlay(view.Seat) && actor.Seat==view.Seat &&
+            actor.Health>0 && actor.BuildTicks==0 && ReferenceEquals(view.ReportedContact(actor.Id),actor) &&
+            CanSetDuty(actor.Kind,actor.Duty,actor.Cargo,actor.AmmoPack,job);
 
         // Survey amounts are raw units. A dated inland measurement can
         // guide the next trip. Exposed shores require a current reading.
@@ -215,11 +235,10 @@ namespace Crossing
                     return true;
                 case Maneuver.Duty:
                     Duty job=(Duty)o.X;
-                    if((u.Kind!=Hull.Worker && u.Kind!=Hull.Scout) || !RidgeStanding.ValidDuty(u.Kind,job)) return false;
+                    if(!RidgeStanding.CanSetDuty(u.Kind,u.Duty,u.Cargo,u.AmmoPack,job)) return false;
                     if(job==u.Duty && job!=Duty.Service) return true;
                     // A carried load is never sold or dropped by a reassignment.
                     // Allow the current haul to finish before changing its source.
-                    if((job==Duty.Service && u.Cargo>0) || (u.AmmoPack>0 && (job==Duty.Alloy || job==Duty.Rare))) return false;
                     if(u.Kind==Hull.Worker)
                     {
                         bool same=u.NodeId>=0 && (job==Duty.Alloy || job==Duty.Rare) &&

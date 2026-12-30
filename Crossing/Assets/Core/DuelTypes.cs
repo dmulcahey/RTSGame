@@ -25,17 +25,18 @@ namespace Crossing
         None = 0, Append = 1, Direct = 2, Exact = 4, Cautious = 8, AttackMove = 16, Reset = 32, Via = 64
     }
 
-    // Map coordinates are metres for the tactical boards and millimetres for Ridge.
-    // On Ridge, Unit identifies the selected actor. March and Rally take coordinates,
-    // Gather, Attack and Repair take an ID in X. Build takes pad X and hull Y.
-    // Train takes hull X, Y is zero for purchase or the chosen crew ID for retraining.
-    // PlaceDock and Land take the exact shore anchor. The server alone decides which seat acts.
+    // DirectiveCodec.RidgeFrame interprets the payload by action and flags.
+    // March and Rally use signed survey millimetres. Gather, Attack and
+    // Repair carry an ID in X. Unit identifies an actor only for actor orders.
+    // The server alone decides which seat acts.
     public readonly struct Directive
     {
         public readonly Maneuver Action;
         public readonly int Unit, X, Y;
-        // Clockwise tenths of a degree around world up. The second point
-        // is available to orders with two anchors, such as a span, a drop or a march via a shared point.
+        // Bearings use clockwise tenths of a degree around world up.
+        // Exact ClearSite encodes full lane width here in millimetres.
+        // Read it through RidgeFelling.Width. The link alone also packs a
+        // second actor ID here and unpacks it before command admission.
         public readonly int Heading, X2, Y2;
         public readonly OrderFlags Flags;
 
@@ -52,13 +53,15 @@ namespace Crossing
         }
     }
 
-    // These rows are private to a seat. They have no independent world position.
+    // A wreck retains the fallen actor's ID and position. Sight filters salvage reports.
     public struct Wreck
     {
         public int Id, X, Y, Amount;
         public Hull Kind;
         public bool Reusable;
     }
+
+    // A private production ticket has a seat-local ID. A refit donor keeps its actor ID.
     public struct Job
     {
         public int Id, Duration, Alloy, Rare, DeployTicks, DonorId;
@@ -66,12 +69,15 @@ namespace Crossing
         public bool Returning;
     }
 
+    // The host carries this off-map actor. Only its seat and full observers see the row.
     public struct Resident
     {
         public CrewInfo Crew;
         public int Id, Host, Health, Maximum, Veteran;
         public Hull Kind;
         public bool Leaving;
+        // Ferry berth (one-based) and distance from that berth in mm.
+        // Both fields are zero for guests in a building.
         public int DeckSlot, Ramp;
     }
     // A producer fills a detached report by index. Publication closes writes
@@ -1627,6 +1633,18 @@ namespace Crossing
         private bool storedAllSeatsObserver;
         public bool IsAllSeatsObserver { get => storedAllSeatsObserver; internal set { RequireWriter(); storedAllSeatsObserver=value; } }
         public bool Reports(Contact actor) => IsAllSeatsObserver || actor.Seat==Seat;
+        internal int ActorIdLimit => RidgeCapacity.LastId(Paired ? RidgeCapacity.PairedSeats : 1);
+
+        // A public mover carries a presence flag. Resolve the private ID
+        // only for an owner row in this report's authorized contact set.
+        public int PackedBuildingId(Contact? mover)
+        {
+            if(mover==null || mover.Kind!=Hull.Mover || !Reports(mover) || !mover.HasOwnerFacts ||
+                !ReferenceEquals(ReportedContact(mover.Id),mover)) return 0;
+            int id=mover.Detail.Load;
+            return id>0 ? id : 0;
+        }
+
         private ReportRows<Resident> storedResidents=Array.Empty<Resident>();
         public ReportRows<Resident> Residents { get => storedResidents; set { RequireWriter(); storedResidents=value; } }
         private ReportRows<CrewInfo> storedHonourRoll=Array.Empty<CrewInfo>();

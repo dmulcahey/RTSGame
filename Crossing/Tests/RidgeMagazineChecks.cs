@@ -182,7 +182,7 @@ namespace Crossing
 
         private static Duel CourierBoard(int seat, out int worker, out int gun, int stock = 10,bool solo=true)
         {
-            var d = Match(Preset((GridField("startAlloy"),stock),(GridField("packCost"),8),
+            var d = DeployedMatch(Preset((GridField("startAlloy"),stock),(GridField("packCost"),8),
                 (GridField("packTicks"),6),(GridField("magazine"),4)),solo:solo);
             worker = Own(d,seat,Hull.Worker).Id;
             gun = d.EmptyGun(seat);

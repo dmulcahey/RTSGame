@@ -153,7 +153,7 @@ namespace Crossing
                     order.Action==Maneuver.CancelResearch &&
                     RidgeSelection.Find(v,order.Unit) is Contact lab ? RidgeAdvance.StudyAt(v,lab).Id :
                     order.Action==Maneuver.Operate && (order.Flags&OrderFlags.Exact)!=0 ?
-                    RidgeSelection.Find(v,order.Unit)?.Detail.Load ?? 0 : 0 });
+                    v.PackedBuildingId(RidgeSelection.Find(v,order.Unit)) : 0 });
             plans[plans.Count-1].Orders.Add(order);
             planVersion++;
             addingPlan=true;
@@ -265,7 +265,7 @@ namespace Crossing
                     return RidgeOrders.Train(v,one,(Hull)d.X,o=>o.Y==d.Y)>0;
                 case Maneuver.Operate:
                     if ((d.Flags&OrderFlags.Exact)!=0)
-                        return plan.Foundation==u.Detail.Load && ExactOperationNeed(v,u,d).Length==0;
+                        return plan.Foundation==v.PackedBuildingId(u) && ExactOperationNeed(v,u,d).Length==0;
                     return Crossing.RidgeActions.Need(v,u,d).Length==0;
                 case Maneuver.CancelJob:
                     return d.Y==0 && ProductionSite(v,u) && d.X>0 &&
@@ -278,9 +278,7 @@ namespace Crossing
                         RidgeOrders.Build(v,one,d.X,(Hull)d.Y).Allowed;
                 case Maneuver.Recover: return RidgeWreckRecovery.Allows(v,d);
                 case Maneuver.Stance: return RidgeStanding.Armed(u.Kind);
-                case Maneuver.Duty: return (u.Kind==Hull.Worker || u.Kind==Hull.Scout) &&
-                    RidgeStanding.ValidDuty(u.Kind,(Duty)d.X) &&
-                    (d.X!=(int)Duty.Service || u.Cargo==0);
+                case Maneuver.Duty: return RidgeStanding.CanSetDuty(v,u,(Duty)d.X);
                 case Maneuver.Maintain: return RidgeStanding.Producer(u.Kind) &&
                     (d.Y==0 || RidgeAdvance.CanTrain(v,u.Kind,(Hull)d.X));
                 case Maneuver.Shelter:

@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 
 namespace Crossing
@@ -418,6 +419,80 @@ namespace Crossing
             Console.WriteLine($"Pose writes bound={bind} tail={n-1} short={(bind?7:0)}");
         }
 
+        // The actor-table prefix is a signed row count and first definition.
+        // Change just that word before a real decode. The receiver must not
+        // replace the live owner, even if the forged number is otherwise legal.
+        internal void CheckActorIdentityArchive()
+        {
+            var bytes=ActorBytes();
+            var current=units[0];
+            var key=current.Key;
+            var version=units.MembershipVersion;
+            using(var r=new BinaryReader(new MemoryStream(bytes)))
+                if(r.ReadInt32()!=units.Count || r.ReadInt32()!=current.Id)
+                    throw new InvalidOperationException("Actor archive prefix changed.");
+            foreach(int id in nextId.Append(0).Append(int.MaxValue-nextId.Length+1))
+            {
+                var corrupt=(byte[])bytes.Clone();
+                using(var w=new BinaryWriter(new MemoryStream(corrupt)))
+                {
+                    w.BaseStream.Position=sizeof(int);
+                    w.Write(id);
+                }
+                try { ReadActorBytes(corrupt); throw new InvalidOperationException("Accepted forged actor "+id); }
+                catch(InvalidDataException e) when(e.Message==(id==0 ? "Invalid actor definition." : "Unissued actor identity.")) { }
+                if(units.MembershipVersion!=version || units.Hot.Resolve(key)!=current || !ActorBytes().SequenceEqual(bytes))
+                    throw new InvalidOperationException("Rejected archive changed the actor owner.");
+            }
+        }
+
+        // Codec-only staged identities. No operating order or gameplay result
+        // is inferred from overlapping actors. All live IDs come from RidgeAdd.
+        internal (int Ward,int Mover,int Shop) StageIdentityPayloads()
+        {
+            var anchor=units[0];
+            var p=(anchor.MapX,anchor.MapY);
+            var ward=RidgeAdd(0,Hull.Ward,p);
+            ward.FieldLoad=1;
+            var mover=RidgeAdd(1,Hull.Mover,p);
+            var shop=RidgeAdd(1,Hull.Workshop,p);
+            houseLifts.Add(new HouseLift(mover,shop));
+            if(!units.Remove(shop)) throw new InvalidOperationException("Failed to stage packed building.");
+            RefreshBuildings();
+            mover.FieldLoad=shop.Id;
+            mover.FieldPayload=shop.Kind;
+            mover.FieldHealth=shop.Health;
+            mover.FieldMaximum=shop.Maximum;
+            return (ward.Id,mover.Id,shop.Id);
+        }
+
+        internal void CheckPackedActorArchiveRefusals(int moverId,int shopId)
+        {
+            var mover=Find(moverId)!;
+            var lift=houseLifts.Single(x=>x.Mover==mover);
+            var original=ActorBytes();
+
+            void Refuse(string expected)
+            {
+                try { ActorBytes(); }
+                catch(InvalidDataException e) when(e.Message==expected) { return; }
+                throw new InvalidOperationException("Accepted impossible saved lift: "+expected);
+            }
+
+            houseLifts.Remove(lift);
+            Refuse("Packed mover has no saved lift.");
+            houseLifts.Add(lift);
+            units.Add(lift.Lot);
+            Refuse("Invalid actor reference.");
+            if(!units.Remove(lift.Lot))
+                throw new InvalidOperationException("Failed to detach the test lot.");
+            mover.FieldLoad=mover.Id;
+            Refuse("Invalid saved lift payload.");
+            mover.FieldLoad=shopId;
+            if(!original.SequenceEqual(ActorBytes()))
+                throw new InvalidOperationException("Lift controls did not recover the original actor table.");
+        }
+
         internal void CheckActorColumns()
         {
             void Check(bool value,string message)
@@ -450,9 +525,14 @@ namespace Crossing
             }
             var actor=units[0];
             var first=actor.Key;
+            Check(hot.Resolve(new ActorKey(hot,-1,first.Generation))==null &&
+                hot.Resolve(new ActorKey(hot,int.MaxValue,first.Generation))==null &&
+                hot.Resolve(new ActorKey(hot,first.Slot,0))==null && hot.Resolve(first)==actor,
+                "invalid key resolved or displaced a live actor");
             var initial=SaveState();
             var fork=RestoreState(initial,Scale);
             Check(fork.units.Hot.Resolve(first)==null && fork.SaveState().SequenceEqual(initial),"cross-world handle or cold restore");
+            fork.CheckActorIdentityArchive();
             fork.CheckPhaseList(this);
             while(units.Count<2*ActorRoster.IndexFrom) RidgeAdd(actor.Seat,Hull.Worker,(actor.MapX,actor.MapY));
             Verify();
@@ -613,10 +693,79 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static void CheckActorIdentityPackets(RidgeMap survey)
+        {
+            var staged=CapacityGame(CapacityRules(("fog",0)),solo:false,survey:survey);
+            CapacityStart(staged);
+            Scenario.Audience(staged);
+            var ids=staged.StageIdentityPayloads();
+            var original=staged.SaveState();
+            var restored=Duel.RestoreState(original,staged.Scale);
+            Require(restored.SaveState().SequenceEqual(original),"Packed identity changed across restore");
+            restored.CheckPackedActorArchiveRefusals(ids.Mover,ids.Shop);
+            var bytes=SeatPacket(staged.View(1),out var own);
+            Require(bytes.SequenceEqual(SeatPacket(restored.View(1))),"Restored owner packet drift");
+            SeatPacket(staged.View(0),out var other);
+            var ward=other.ReportedContact(ids.Ward)!;
+            var observed=other.ReportedContact(ids.Mover)!;
+            var mover=own.ReportedContact(ids.Mover)!;
+            Require(ids.Shop>1 && own.PackedBuildingId(mover)==ids.Shop && observed.Detail.Load==1 &&
+                other.PackedBuildingId(observed)==0 && own.PackedBuildingId(observed)==0 &&
+                ward.Detail.Load==1 && other.PackedBuildingId(ward)==0 &&
+                own.ReportedContact(ids.Ward)!.Detail.Load==0,"Role or perspective changed the cargo identity");
+
+            var lens=new RidgeWatch.Lens();
+            var full=lens.Read(staged,RidgeWatch.All);
+            var fullMover=full.ReportedContact(ids.Mover)!;
+            var filtered=lens.Read(staged,0);
+            var filteredMover=filtered.ReportedContact(ids.Mover)!;
+            Require(full.IsAllSeatsObserver && fullMover.Seat!=full.Seat &&
+                full.PackedBuildingId(fullMover)==ids.Shop && !filtered.IsAllSeatsObserver &&
+                filteredMover.Detail.Load==1 && filtered.PackedBuildingId(filteredMover)==0 &&
+                filtered.PackedBuildingId(fullMover)==0 && full.PackedBuildingId(mover)==0 &&
+                full.PackedBuildingId(full.ReportedContact(ids.Ward))==0,
+                "Watch perspective conflated a packed identity, public payload or Ward count");
+
+            // Mutate a decoded, private test copy. The packet must reach the
+            // decoder and fail at the intended field, never a later parse.
+            void Reject(string expected)
+            {
+                try { SeatPacket(own); }
+                catch(InvalidDataException e) when(e.Message==expected) { return; }
+                throw new InvalidOperationException("Accepted malformed packet: "+expected);
+            }
+            var worker=own.Units.First(c=>c.Seat==1 && c.Kind==Hull.Worker);
+            var saved=worker.Detail;
+            worker.Detail=new FieldDetail { Load=1 };
+            Reject("Invalid owned field load.");
+            worker.Detail=saved;
+            var load=mover.Detail;
+            var wrong=load;
+            wrong.Load=worker.Id;
+            mover.Detail=wrong;
+            Reject("Invalid packed actor identity.");
+            wrong.Load=int.MaxValue-1;
+            mover.Detail=wrong;
+            Reject("Invalid packed actor identity.");
+            mover.Detail=load;
+            int id=worker.Id;
+            const int last=int.MaxValue-2; // two creation streams
+            worker.Id=last;
+            SeatPacket(own,out var limit);
+            Require(limit.ReportedContact(last)?.Kind==Hull.Worker,"Last representable actor ID lost");
+            worker.Id=last+1;
+            Reject("Invalid contact identity.");
+            worker.Id=0;
+            Reject("Invalid contact identity.");
+            worker.Id=id;
+            Require(bytes.SequenceEqual(SeatPacket(staged.View(1))),"Malformed packet changed the source");
+        }
+
         internal static void ActorColumnsChecks()
         {
             var game=CapacityGame(solo:false);
             CapacityStart(game);
+            Scenario.Isolated(()=>CheckActorIdentityPackets(game.View(0).Layout.Survey));
             game.CheckActorColumns();
             Duel.CheckDirtyGroups(false);
             Duel.CheckDirtyGroups(true);

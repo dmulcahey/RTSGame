@@ -203,11 +203,13 @@ namespace Crossing
                 throw new InvalidDataException("Invalid contact owner.");
             if(!RidgeAdvance.ValidDepotState(c.FieldStage,c.Kind,c.BuildTicks))
                 throw new InvalidDataException("Invalid depot network state.");
+            bool own = c.Seat == v.Seat;
+            if(own && !RidgeStanding.ValidAssignment(c.Kind,c.State,c.Fire,c.Duty,c.Standby))
+                throw new InvalidDataException("Invalid actor assignment.");
             w.Write(c.Id); w.Write(c.Seat); w.Write((byte)c.Kind);
             w.Write(c.X); w.Write(c.Y); w.Write(c.Health); w.Write(c.Maximum);
             // Never serialize the rival's intent or economic state. Visible
             // foundations and the current public firing cue remain observable.
-            bool own = c.Seat == v.Seat;
             if (own) { w.Write(c.TargetX); w.Write(c.TargetY); }
             w.Write(c.FiringAt);
             w.Write(own || !RidgeStats.Mobile(c.Kind) ? c.Pad : -1);
@@ -1182,6 +1184,10 @@ namespace Crossing
             {
                 u.FaceX=r.ReadInt32(); u.FaceY=r.ReadInt32();
                 u.Detail=ReadDetail(r,u.Kind,u.Seat==v.Seat);
+                // Only an owned mover identifies a second, detached actor.
+                if(u.Seat==v.Seat && u.Kind==Hull.Mover && u.Detail.Load>0 &&
+                    (u.Detail.Load>v.ActorIdLimit || !ids.Add(u.Detail.Load)))
+                    throw new InvalidDataException("Invalid packed actor identity.");
                 if(Math.Abs((long)u.FaceX)>1000000 || Math.Abs((long)u.FaceY)>1000000)
                     throw new InvalidDataException();
                 if(u.Seat!=v.Seat) continue;
@@ -1247,7 +1253,8 @@ namespace Crossing
                     Health=Amount(r), Maximum=Amount(r), Veteran=r.ReadByte(), Leaving=Flag(r) };
                 z.Crew=ReadCrew(r,z.Kind,z.Veteran);
                 z.DeckSlot=Amount(r); z.Ramp=Amount(r);
-                if(z.Id==0 || !RidgeDesigns.Supports(v.Own,z.Kind) || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
+                if(z.Id==0 || z.Id>v.ActorIdLimit) throw new InvalidDataException("Invalid resident identity.");
+                if(!RidgeDesigns.Supports(v.Own,z.Kind) || !RidgeStats.Mobile(z.Kind) || z.Health==0 ||
                     z.Maximum<z.Health) throw new InvalidDataException();
                 var host=v.ReportedContact(z.Host);
                 if(!ids.Add(z.Id) || host==null || host.Seat!=v.Seat || host.BuildTicks!=0 ||
@@ -1329,8 +1336,9 @@ namespace Crossing
                     X = r.ReadInt32(), Y = r.ReadInt32(), Health = r.ReadInt32(), Maximum = r.ReadInt32()
                 };
                 if (!v.InPlay(c.Seat) || c.Kind > RidgeDesigns.Last ||
-                    !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind) ||
-                    c.Id <= 0 || !ids.Add(c.Id)) throw new InvalidDataException();
+                    !RidgeDesigns.Supports(v.FactionOf(c.Seat),c.Kind)) throw new InvalidDataException();
+                if(c.Id<=0 || c.Id>v.ActorIdLimit || !ids.Add(c.Id))
+                    throw new InvalidDataException("Invalid contact identity.");
                 bool own = c.Seat == v.Seat;
                 c.Faction = v.FactionOf(c.Seat);
                 c.TargetX = own ? r.ReadInt32() : c.X;
@@ -1415,8 +1423,8 @@ namespace Crossing
             d.Partner=Value(); d.Load=Value(); d.OriginX=r.ReadInt32(); d.OriginY=r.ReadInt32();
             d.Destination=Value(); d.Health=Value(); d.Maximum=Value();
             d.SurveyX=r.ReadInt32(); d.SurveyY=r.ReadInt32();
-            if(d.Left>d.Total || !Point(d.OriginX,d.OriginY) || !Point(d.SurveyX,d.SurveyY) ||
-               kind==Hull.Mover && d.Load>0 && (d.Health<=0 || d.Health>d.Maximum || d.Payload==default))
+            if(!d.ValidOwnedLoad(kind)) throw new InvalidDataException("Invalid owned field load.");
+            if(d.Left>d.Total || !Point(d.OriginX,d.OriginY) || !Point(d.SurveyX,d.SurveyY))
                 throw new InvalidDataException("Invalid field progress");
             return d;
         }
@@ -1472,10 +1480,9 @@ namespace Crossing
                 if(!Building(c.PlannedKind) ||
                     c.FoundationId<0 || c.BuildTotal<=0 || !OnMap(c.PlannedX,c.PlannedY)) throw new InvalidDataException();
             }
-            if(c.Fire>FirePolicy.Hold || c.Fire!=FirePolicy.Free && !RidgeStanding.Armed(c.Kind) ||
-                !RidgeStanding.ValidDuty(c.Kind,c.Duty) || c.Standby>Standby.EscortEnded ||
-                c.Standby==Standby.EscortEnded && c.Kind!=Hull.Patrol ||
-                (uint)c.Maintain>c.Scale.Profile.Mobile || c.Maintain==0 && c.Product!=default ||
+            if(!RidgeStanding.ValidAssignment(c.Kind,c.State,c.Fire,c.Duty,c.Standby))
+                throw new InvalidDataException("Invalid actor assignment.");
+            if((uint)c.Maintain>c.Scale.Profile.Mobile || c.Maintain==0 && c.Product!=default ||
                 c.Maintain!=0 && !RidgeEconomy.CanTrain(c.Kind,c.Product) ||
                 (c.Maintain!=0 || c.RallyNode>=0) && !RidgeStanding.Producer(c.Kind) ||
                 c.HasRally && !RidgeEconomy.Trainer(c.Kind) ||
@@ -1485,9 +1492,7 @@ namespace Crossing
                 (uint)c.Queued > c.Scale.Profile.Queue ||
                 c.QueueTotal < 0 || c.BuildTotal < 0 || c.PaidAlloy < 0 || c.PaidRare < 0 ||
                 !OnMap(c.RallyX, c.RallyY) || c.WorkTicks < 0 || c.Next > RidgeDesigns.Last ||
-                c.Queued==0 && c.Next!=default || c.State > Work.Land ||
-                (c.State==Work.Commission || c.State==Work.Fell) && c.Kind!=Hull.Worker ||
-                c.State==Work.Land && c.Kind!=Hull.Ferry)
+                c.Queued==0 && c.Next!=default)
                 throw new InvalidDataException();
         }
 
