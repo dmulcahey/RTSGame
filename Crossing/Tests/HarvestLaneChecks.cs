@@ -1591,10 +1591,18 @@ namespace Crossing
                 Require(history.Inputs.Count(i=>!i.Accepted && i.Order.Action==Maneuver.Gather)==rejected+1+repeated,
                     "Refused Gather commands disappeared from the recording");
                 var verified=CapacityReplay(record,game);
-                // Force cargo only on the detached adverse control. The journal
-                // continues to describe the real authorized order/refusal stream.
+                // Seal the legal order stream before forcing cargo. The live
+                // branch has warm refusal caches that the replay does not.
+                record.Dispose();
+                Require(game.Recording==null,"The adverse pickup would enter the legal recording");
                 verified.UseCandidateScans(scan,false);
-                Scenario.Isolated(()=>verified.CheckLoadedPickup(first,node));
+                Scenario.Isolated(()=>
+                {
+                    game.CheckLoadedPickup(first,node);
+                    verified.CheckLoadedPickup(first,node);
+                    Require(game.SaveState().SequenceEqual(verified.SaveState()),
+                        "A warmed pickup lane and its replay disagreed on loaded delivery");
+                });
                 return history.Encode();
             }
             Require(Orders(true).SequenceEqual(Orders(false)),"Pickup hints changed recorded orders or match state");

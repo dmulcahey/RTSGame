@@ -245,7 +245,11 @@ namespace Crossing
                     if (owner == null || owner != current.Value || owner.manualSources || captured == null ||
                         !ReferenceEquals(input, captured) || saved == null)
                         throw new InvalidOperationException("Expected this case's captured situation.");
-                    return Track(saved.Restore(Key(input)), saved.Label, snapshotEvery, fingerprintEvery);
+                    // A restored branch can close its valid recording before
+                    // the test mutates that same live game for an adverse control.
+                    var game = saved.Restore(Key(input));
+                    Record(game, snapshotEvery, fingerprintEvery, origin: saved.Label);
+                    return game;
                 }
             }
 
