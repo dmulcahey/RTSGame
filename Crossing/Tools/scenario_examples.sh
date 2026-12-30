@@ -19,7 +19,11 @@ printf 'Private cases in %s\n' "$cases"
 # 1. Admit both checkout inputs before running any test that consumes them.
 "$scenario" fixture checkout --output "$cases"
 "$scenario" list
-"$scenario" suite BOARD_LIBRARY
+# Exercise direct suite dispatch. BOARD_LIBRARY runs under its own provider.
+"$scenario" suite WATCH_READBACK | tee "$cases/suite.log"
+grep -Fxq 'PASS Watch readback identity, ordered publication, failure, backpressure, drain and target teardown' "$cases/suite.log"
+if "$scenario" suite UNKNOWN_WALKTHROUGH_CASE > "$cases/invalid-suite.log" 2>&1; then exit 1; fi
+grep -Fq 'Unknown scenario suite' "$cases/invalid-suite.log"
 "$scenario" rules --key capacity --output "$cases/control.txt" > "$cases/capacity.json"
 "$scenario" rules --rules "$cases/control.txt" > "$cases/rules.json"
 "$scenario" local-settings > "$cases/device.json"

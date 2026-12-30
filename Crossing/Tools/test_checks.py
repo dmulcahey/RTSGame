@@ -566,6 +566,16 @@ cases="$TMPDIR/examples"
 [[ "$CROSSING_RECORD_SNAPSHOT" == 60 && "$CROSSING_RECORD_FINGERPRINT" == 15 ]]
 printf '%s\n' "$*" >> "$TMPDIR/trace"
 case "$1" in
+  suite)
+    if [[ "$2" == UNKNOWN_WALKTHROUGH_CASE ]]; then
+      if [[ "$fault" == accepted-invalid ]]; then exit 0; fi
+      if [[ "$fault" == invalid-unrelated ]]; then echo 'Cannot launch'; exit 1; fi
+      echo 'Unknown scenario suite'; exit 1
+    fi
+    [[ "$2" == WATCH_READBACK ]]
+    if [[ "$fault" != missing-readback ]]; then
+      echo 'PASS Watch readback identity, ordered publication, failure, backpressure, drain and target teardown'
+    fi;;
   fixture)
     [[ "$*" == "fixture checkout --output $cases" ]]
     cp "$BUNDLES/watch-clock/original.rcm" "$cases/game.rcm"
@@ -632,19 +642,20 @@ esac
             self.assertEqual((work / "position-trace").read_text().splitlines(),
                              ["PositionIssue", "wrong-issue-steps", "wrong-issue-command"])
             self.assertEqual([line.split()[0] for line in calls], (
-                "fixture list suite rules rules local-settings local-settings record batch batch replay list "
+                "fixture list suite suite rules rules local-settings local-settings record batch batch replay list "
                 "batch batch run record run run regress batch batch").split())
             self.assertEqual(cases.stat().st_mode & 0o777, 0o700)
-            self.assertIn("--jobs 1", calls[13])
-            self.assertEqual(calls[12], "batch --no-build --plan comparison.json --out batch")
-            self.assertEqual(calls[13],
+            self.assertIn("--jobs 1", calls[14])
+            self.assertEqual(calls[13], "batch --no-build --plan comparison.json --out batch")
+            self.assertEqual(calls[14],
                              "batch --jobs 1 --no-build --plan comparison.json --compare batch/receipt.json --out again")
-            self.assertEqual(calls.count("suite BOARD_LIBRARY"), 1)
+            self.assertEqual([line for line in calls if line.startswith("suite ")],
+                             ["suite WATCH_READBACK", "suite UNKNOWN_WALKTHROUGH_CASE"])
             self.assertEqual(json.loads((cases / "comparison.json").read_text()), [
                 {"key": "layout", "args": ["suite", "LAYOUT"]},
                 {"key": "at-89", "args": ["replay", "game.rcm", "--at", "89"]},
             ])
-            self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[17])
+            self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[18])
             self.assertEqual(calls[-1], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
             self.assertEqual((work / "batches").read_text().splitlines(), ["failed 1", "retry 1"])
             rows = json.loads((cases / "branches.json").read_text())
@@ -657,6 +668,10 @@ esac
             self.assertEqual(checks.runner.read(cases / "admin.json")["steps"][-1]["expect"],
                              {"view.Tick":2, "view.Paused":True, "view.ConfigRevision":1, "view.Rule.fog":0})
             guide.write_text("Ordinary prose. No executable examples.\n")
+        for fault in ("missing-readback", "accepted-invalid", "invalid-unrelated"):
+            result = run(fault)
+            self.assertNotEqual(result.returncode, 0, result.stdout)
+            self.assertFalse((self.root / fault / "examples/produced-watch.rcm").exists())
         interrupted = run("compare-interrupt")
         self.assertEqual(interrupted.returncode, 130, interrupted.stdout)
         stop = self.root / "compare-interrupt"
@@ -695,7 +710,7 @@ esac
                         batch = cases / attempt
                         self.assertEqual((batch / "receipt.sha256").is_file(), fault != attempt + "-unsealed")
                         self.assertEqual((batch / "wrong-tick/output.log").is_file(), fault != attempt + "-missing")
-        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 21)
+        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 22)
 
     def example_comparison(self, history, point, name, prior=None, *, variant=None,
                            layout_log="PASS Retina mouse, resized surface, full screen, pillarbox and black bar rejection\n",
