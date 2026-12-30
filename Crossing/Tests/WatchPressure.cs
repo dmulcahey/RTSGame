@@ -87,22 +87,21 @@ namespace Crossing
             HeldVolleys();
         }
 
-        private static void StageWatchContact(Duel game, Contact first, Contact second)
+        internal static void StageWatchContact(Duel game, Contact first, Contact second)
         {
             var ground = game.OccupiedFixtureGround;
             var roster = game.WatchReport(RidgeWatch.All).Units
                 .Where(c => c.Id != first.Id && c.Id != second.Id).ToArray();
             int spacing = game.Scale.Gap(first.Kind, second.Kind);
             int half = Math.Max(3000, spacing / 2 + 2);
-            var sides = new[] { game.View(first.Seat).Own, game.View(second.Seat).Own };
 
             bool ClearBore(Contact gun, Contact target, (int X, int Y) from, (int X, int Y) to)
             {
-                int aimZ = ground.SupportGrade(to.X, to.Y) + game.Scale.For(sides[target.Seat], target.Kind).Height / 2;
+                int aimZ = ground.SupportGrade(to.X, to.Y) + game.Scale.For(game.Participants[target.Seat].Faction, target.Kind).Height / 2;
                 var ray = new RidgeFlightSweep.Segment(from.X, from.Y, ground.SupportGrade(from.X, from.Y),
                     to.X, to.Y, aimZ);
                 return ground.FireLine(from.X, from.Y, to.X, to.Y) &&
-                    RidgeMountGeometry.TryPatrol(game.Scale, sides[gun.Seat], out var mount) &&
+                    RidgeMountGeometry.TryPatrol(game.Scale, game.Participants[gun.Seat].Faction, out var mount) &&
                     mount.TryAim(ray, gun.FaceX, gun.FaceY, out var bore) &&
                     RidgeFlightSweep.Terrain(bore, ground, out _) == RidgeFlightSweep.TerrainResult.Clear;
             }

@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 
@@ -178,12 +179,14 @@ namespace Crossing
             Require(game.Tick==1 && game.AllActiveSeatsReady,"deployment failed");
         }
 
-        private static void Replay(Duel game)
+        private static void Replay(Duel game,bool staged=false)
         {
             var recording=RecordedMatch.Read(game.Recording!.Capture().Encode());
             recording.Verify();
-            Require(!recording.Staged && recording.FinalFingerprint==RecordedMatch.Hex(MatchRecording.Fingerprint(game.SaveState())) &&
-                game.SaveState().SequenceEqual(recording.Fork(game.Tick).SaveState()),"raw replay fingerprint drift");
+            var state=game.SaveState();
+            Require(recording.Staged==staged && !recording.StagedAtStart &&
+                recording.FinalFingerprint==RecordedMatch.Hex(MatchRecording.Fingerprint(state)) &&
+                state.SequenceEqual(recording.Fork(game.Tick).SaveState()),"raw replay fingerprint or origin drift");
         }
 
         private static void RejectEdit(Action write)
@@ -385,46 +388,88 @@ namespace Crossing
             Console.WriteLine("PASS private march queue, held replacement, stop and visible rival");
         }
 
-        private static void Combat()
+        internal static void Combat()
         {
-            // Use the lowest legal patrol health to reach a real casualty
-            // within a few firing cycles, without staging positions or damage.
-            const int count=RidgeCapacity.Participants;
-            int hp=RidgeConfig.IndexOf("Patrol.hp");
-            Require(MatchFixtures.Rules(count).TrySet(hp,RidgeConfig.Setting(hp).Min,out var rules),"patrol health");
+            // Record real eight-seat deployment. The valid authored contact
+            // skips the approach. Orders, flight and loss remain live.
+            const int count=RidgeCapacity.Participants, victim=1, observer=0;
+            int hp=RidgeConfig.IndexOf("Patrol.hp"), damage=RidgeConfig.IndexOf("Patrol.damage");
+            Require(MatchFixtures.Rules(count).TrySet(hp,RidgeConfig.Setting(hp).Min,out var affordable),
+                "patrol health");
+            Require(affordable.TrySet(damage,RidgeConfig.Setting(damage).Max,out var rules),"patrol damage");
             var roster=new RidgeRoster(MatchFixtures.People(count));
             var game=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,rules));
-            using var history=Scenario.Record(game);
+            using var history=Scenario.Record(game,watch:true);
             Ready(game);
-            var viewer=game.SeatCount-1;
-            var first=game.View(viewer);
-            var impact=first.Events.First(e=>e.Source>0 && first.Units.Any(c=>c.Id==e.Source && c.Seat==viewer) &&
-                first.Units.Any(c=>c.Id==e.Target && first.Hostile(c.Seat)));
-            using var feed=new Feed();
-            using var other=new Feed();
-            feed.Send(first);
-            other.Send(game.View(0));
-            Scenario.Order(game,viewer,new Directive(Maneuver.Attack,impact.Source,impact.Target));
-            bool fired=false,death=false;
-            for(int i=0;i<Duel.Rate*4 && !(fired && death);i++)
-            {
-                game.Step();
-                var view=game.View(viewer);
-                var frame=feed.Encode(view);
-                if(frame.Wire[0]==DuelTransport.Changes)
-                    other.Reject(frame.Wire,"another participant's change");
-                var delivered=feed.Deliver(frame);
-                game.CheckViewerRows(delivered);
-                game.CheckViewerRows(other.Send(game.View(0)));
-                fired|=delivered.Events.Any(e=>e.Source==impact.Source && e.Target==impact.Target);
-                death|=delivered.Events.Any(e=>e.Lethal && delivered.Units.All(c=>c.Id!=e.Target));
-            }
-            Require(fired && death && feed.Deltas>0 && feed.Anchors>1,
-                $"combat at tick {game.Tick}, hit={fired}, lethal={death}, deltas={feed.Deltas}, anchors={feed.Anchors}");
-            game.Step();
-            game.CheckViewerRows(feed.Send(game.View(viewer)));
+            Require(game.SeatCount==count,"combat roster was reduced");
+            for(int seat=0;seat<count;seat++) game.CheckViewerRows(game.View(seat));
             Replay(game);
-            Console.WriteLine($"PASS ordered combat and death for seat {viewer}, {feed.Deltas} deltas ({feed.Resized} resized), {feed.Anchors} full");
+
+            int viewer=game.SeatCount-1;
+            Contact Patrol(int seat) => game.View(seat).Units.First(c=>c.Seat==seat && c.Kind==Hull.Patrol);
+            var gun=Patrol(viewer);
+            var target=Patrol(victim);
+            var bystander=Patrol(observer);
+            Scenario.Order(game,viewer,new Directive(Maneuver.Stance,gun.Id,(int)FirePolicy.Hold));
+            Scenario.Order(game,victim,new Directive(Maneuver.Stance,target.Id,(int)FirePolicy.Hold));
+            using(new Scenario.Edit(game)) DuelChecks.StageWatchContact(game,gun,target);
+
+            using var feed=new Feed();
+            using var struck=new Feed();
+            using var other=new Feed();
+            var first=feed.Send(game.View(viewer));
+            var defender=struck.Send(game.View(victim));
+            var hidden=other.Send(game.View(observer));
+            Require(first.Hostile(victim) && first.ReportedContact(target.Id)?.Seat==victim &&
+                defender.ReportedContact(gun.Id)?.Seat==viewer, "authored Patrols lack reciprocal hostile contact");
+            Require(hidden.ReportedContact(gun.Id)==null && hidden.ReportedContact(target.Id)==null &&
+                !game.Apply(observer,new Directive(Maneuver.Attack,bystander.Id,target.Id)),
+                "hidden combat contact was disclosed or could be targeted");
+
+            Scenario.Order(game,viewer,new Directive(Maneuver.Attack,gun.Id,target.Id));
+            var launches=new HashSet<long>();
+            bool fired=false, death=false, victimDeath=false, wrongAudienceChecked=false;
+            for(int i=0;i<Duel.Rate*4 && !(fired && death && victimDeath);i++)
+            {
+                var frame=feed.Encode(game.View(viewer));
+                if(frame.Wire[0]==DuelTransport.Changes)
+                {
+                    other.Reject(frame.Wire,"another participant's change");
+                    wrongAudienceChecked=true;
+                }
+                var delivered=feed.Deliver(frame);
+                var casualty=struck.Send(game.View(victim));
+                var unseen=other.Send(game.View(observer));
+                game.CheckViewerRows(delivered);
+                game.CheckViewerRows(casualty);
+                game.CheckViewerRows(unseen);
+                Require(unseen.ReportedContact(gun.Id)==null && unseen.ReportedContact(target.Id)==null &&
+                    unseen.Events.Length==0,"combat reached an unauthorized report");
+
+                foreach(var e in delivered.Events)
+                {
+                    if(e.Phase==RidgeEventPhase.Launch && e.Source==gun.Id)
+                    {
+                        Require(e.Target==-1 && e.Damage==0,"launch disclosed the shot outcome early");
+                        launches.Add(e.Serial);
+                    }
+                    if(e.Phase!=RidgeEventPhase.Impact || e.Target!=target.Id || !launches.Contains(e.LaunchSerial))
+                        continue;
+                    Require(e.Source==-1,"impact disclosed its source outside the launch link");
+                    fired|=e.Damage>0;
+                    death|=e.Lethal && delivered.ReportedContact(target.Id)==null;
+                }
+                victimDeath|=casualty.Events.Any(e=>e.Phase==RidgeEventPhase.Impact && e.Target==target.Id &&
+                    e.Lethal && e.Damage>0) && casualty.ReportedContact(target.Id)==null;
+                game.Step();
+            }
+            Require(fired && death && victimDeath && wrongAudienceChecked && feed.Deltas>0 && feed.Anchors>1,
+                $"combat at tick {game.Tick}, hit={fired}, lethal={death}/{victimDeath}, " +
+                $"foreign delta rejected={wrongAudienceChecked}, deltas={feed.Deltas}, anchors={feed.Anchors}");
+            game.CheckViewerRows(feed.Send(game.View(viewer)));
+            Replay(game,staged:true);
+            Console.WriteLine($"PASS ordinary eight-seat opening and authored ordered combat and death for seat {viewer}, " +
+                $"{feed.Deltas} deltas ({feed.Resized} resized), {feed.Anchors} full");
         }
 
         // Exercise the byte codec directly. A much larger independent
