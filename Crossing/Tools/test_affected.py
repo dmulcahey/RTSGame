@@ -1,0 +1,361 @@
+"""Dispatcher controls for stale approvals and omitted readers.
+
+Use a tiny owned source seal, retained syntax result and the actual rights,
+package and registry readers. Revisit with each new external dependency.
+No game build, licensing service or installed application is involved.
+"""
+import ast
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+import affected
+import checks
+from KitTransfer.test_source_rights import Example
+import workspace
+
+ROOT = checks.PROJECT.parent
+RELEASE = ".agents/skills/crossing-release/scripts/release.py"
+with patch.object(sys, "path", [str((ROOT / RELEASE).parent), *sys.path]):
+    import release
+
+
+class Routing(unittest.TestCase):
+    def test_declared_changes_reach_the_actual_providers(self):
+        inventory = checks.inventory({})
+        for path, expected in (
+                ("Tools/scenario_examples.sh", {"Tools/scenario_examples.sh", "scenario-examples", "Tools/test_checks.py"}),
+                ("Diagnostics/registry.json", {"Diagnostics/test_registry.py", "Diagnostics/test_discovery.py",
+                                                "Tools/test_checks.py"}),
+                ("Tools/KitTransfer/products.json", {"Tools/KitTransfer/test_source_rights.py",
+                                                      "Tools/test_affected.py", "Tools/test_stage_build.py",
+                                                      "Tools/Atlas/library/test_uses.py"}),
+                ("Tools/affected.py", {"Tools/test_checks.py", "Tools/test_affected.py"})):
+            with self.subTest(path=path):
+                plan = affected.selection(["Crossing/" + path], {}, inventory)
+                self.assertNotEqual(plan["area"], "full")
+                self.assertLessEqual(expected, set(plan["checks"]))
+                self.assertEqual(checks.select(checks.options(["targeted", *plan["checks"]]), {}, inventory),
+                                 plan["checks"])
+                for name in expected:
+                    with self.assertRaisesRegex(ValueError, "Missing affected providers"):
+                        affected.selection([path], {}, {k: v for k, v in inventory.items() if k != name})
+        prose = affected.selection(["Tests/SCENARIOS.md"], {}, inventory)
+        self.assertIn("skill-shell", prose["checks"])
+        self.assertNotIn("scenario-examples", prose["checks"])
+        both = affected.selection(["Tests/SCENARIOS.md", "Tools/scenario_examples.sh"], {}, inventory)
+        self.assertNotEqual(both["area"], "full")
+        self.assertLessEqual({"skill-shell", "scenario-examples"}, set(both["checks"]))
+
+    def test_private_authority_is_outside_the_public_dispatch(self):
+        with self.assertRaisesRegex(ValueError, "private"):
+            affected.selection(["design/review/private/status.json"], {}, {})
+
+    def test_shared_visual_inputs_reach_transitive_consumers(self):
+        inventory = checks.inventory({"SCALE": dict(execution="managed")})
+        for path, expected in (
+                ("Tools/KitTransfer/Blender/atlas_metrics.py",
+                 {"Tools/KitTransfer/Blender/test_atlas_metrics.py","Tools/KitTransfer/Blender/test_atlas_compare.py",
+                  "Tools/KitTransfer/Blender/test_atlas_components.py"}),
+                ("Tools/Atlas/inspection/observations.py",{"Tools/Atlas/inspection/test_observations.py"}),
+                ("Tools/Atlas/regions/atlas_regions.py",{"Tools/Atlas/regions/test_regions.py",
+                                                       "Tools/Atlas/inspection/test_inspection.py"}),
+                ("Tools/Atlas/evidence/revisions.py",{"Tools/Atlas/evidence/test_evidence.py"}),
+                ("Assets/Walkers/Resources/WalkerPose.hlsl",{"Tools/KitTransfer/Blender/test_heavy_motion.py",
+                    "Tools/test_walker_indirect.py","Tools/test_valley_variants.py","Tools/Atlas/library/test_uses.py"}),
+                ("Assets/Valley/Resources/Valley/ValleyRiver.shader",{"Tools/test_valley_variants.py"})):
+            with self.subTest(changed=path):
+                result = affected.selection([path], {}, inventory)
+                self.assertNotEqual(result["area"],"full")
+                if path.startswith("Tools/Atlas/") or "Blender/" in path:
+                    expected.update(("Tools/Atlas/test_cli.py","Tools/Atlas/evidence/test_revisions.py"))
+                    self.assertNotIn("SCALE", result["checks"])
+                self.assertLessEqual(expected, set(result["checks"]))
+                for key in expected:
+                    with self.assertRaisesRegex(ValueError,"Missing affected providers"):
+                        affected.selection([path],{}, {k:v for k,v in inventory.items() if k!=key})
+        for paths in (["Tools/KitTransfer/Blender/unlisted.py"],
+                      ["Tools/KitTransfer/Blender/atlas_metrics.py","Assets/Client/RidgeSight.cs"]):
+            self.assertEqual(affected.selection(paths,{},inventory)["area"],"full")
+
+
+class WarmInputs(unittest.TestCase):
+    key = "Tools/scenario_examples.sh"
+
+    def setUp(self):
+        self.base = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.root = self.base / "checkout"
+        self.root.mkdir(mode=0o700)
+        private = self.base / "Quixel"
+        private.mkdir(mode=0o700)
+        self.enterContext(patch.object(workspace.source_rights, "PRIVATE", private))
+        self.source = Example(private)
+        self.source.bind(self.enterContext(ExitStack()))
+        self.write(workspace.source_rights.PRODUCT_KEY, self.source.project.read_bytes())
+        self.write(self.source.key, self.source.permitted)
+        self.write(affected.VERIFIER, (ROOT / affected.VERIFIER).read_bytes())
+        self.registry = self.write("Crossing/Diagnostics/registry.json",
+                                   (ROOT / "Crossing/Diagnostics/registry.json").read_bytes())
+        self.script = self.write("Crossing/" + self.key, (ROOT / "Crossing" / self.key).read_bytes())
+        self.prose = self.write("Crossing/Tests/SCENARIOS.md", b"# Instructions\n")
+        self.enterContext(patch.object(affected, "PROJECT", self.root / "Crossing"))
+        self.first = self.plan()
+        self.prior = self.base / "result"
+        self.prior.mkdir()
+        self.assertEqual(self.syntax(self.first, self.prior), 0)
+        self.assertEqual(self.retry()["matches"][self.key]["decision"], "reprocessed")
+
+    def write(self, name, content):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        return path
+
+    def plan(self):
+        info = self.root.stat()
+        seal = dict(version=1, revision="c"*40, path=str(self.root), device=info.st_dev, inode=info.st_ino,
+                    files=workspace.files(self.root), executables=[], privateSources=workspace.source_rights.inventory_id())
+        checks.atomic(self.root / workspace.SEAL, seal)
+        identity, sealed = affected.verified_source()
+        plan = dict(profile="targeted", purpose="local", selected=[self.key], workspace=identity,
+                    timeout=30, inventory={self.key: dict(provider="shell")})
+        plan["dependencies"] = affected.dependencies(plan, sealed, None)
+        return plan
+
+    def syntax(self, plan, folder):
+        return self.provider(plan, folder, "syntax")
+
+    def provider(self, plan, folder, kind):
+        # Run the actual parser or Python provider. Never execute the shell input.
+        with patch.object(checks, "PROJECT", self.root / "Crossing"):
+            (key, argv, _), = checks.independent(plan)
+        if kind == "syntax":
+            self.assertEqual(argv[:2], ["bash", "-n"])
+        else:
+            self.assertEqual(argv[-2:], ["_unit", self.root / "Crossing" / key])
+        output = folder / (kind + ".log")
+        with output.open("xb") as log:
+            status = subprocess.run(argv, stdout=log, stderr=log, timeout=10).returncode
+        rows = {key: dict(status=status, evidence=str(output), log=workspace.sha(output), cause=kind)}
+        checks.atomic(folder / "plan.json", plan)
+        checks.atomic(folder / "results.json", rows)
+        return checks.summarize(folder, plan, [key], rows, time.monotonic())
+
+    def retry(self):
+        return affected.reuse(self.prior, self.plan())
+
+    def test_changed_fixture_runs_again_and_rejects_bad_command(self):
+        self.prose.write_text("# Different instructions\n")
+        current = self.plan()
+        out = self.base / "warm"
+        opts = checks.options(["targeted", self.key, "--reuse", str(self.prior), "--out", str(out)])
+        current["reuse"] = affected.reuse(self.prior, current)
+        self.assertEqual(current["reuse"]["run"], {})
+        self.assertEqual(checks.dispatch(opts, current), 0)
+        self.assertEqual(checks.runner.read(out / "summary.json")["reprocessed"], 1)
+        self.script.write_text("if then\n")
+        with self.assertRaisesRegex(ValueError, "Staged input changed"):
+            affected.verified_source()
+        changed = self.plan()
+        self.assertEqual(affected.reuse(out, changed)["run"], {self.key: "inputs changed"})
+        retry = self.base / "retry"
+        retry.mkdir()
+        self.assertEqual(self.syntax(changed, retry), 1)
+        self.assertEqual(affected.reuse(retry, changed)["run"], {self.key: "previous failure"})
+
+    def assert_relabelled_failure_rejected(self, plan, kind):
+        key, = plan["selected"]
+        failed = self.base / (kind + "-failed")
+        failed.mkdir()
+        self.assertEqual(self.provider(plan, failed, kind), 1)
+        self.assertEqual(affected.reuse(failed, plan)["run"], {key: "previous failure"})
+        rows = checks.runner.read(failed / "results.json")
+        output = Path(rows[key]["evidence"])
+        self.assertIn("syntax error" if kind == "syntax" else "FAILED (failures=1)", output.read_text())
+        rows[key]["status"] = 0
+        # A mutable summary can agree with a forged status, even if the
+        # original diagnostic has been erased and every digest refreshed.
+        for erase in (False, True):
+            with self.subTest(kind=kind, erase=erase):
+                if erase:
+                    output.write_bytes(b"")
+                    rows[key]["log"] = workspace.sha(output)
+                checks.atomic(failed / "results.json", rows)
+                checks.summarize(failed, plan, [key], rows, time.monotonic())
+                retry = affected.reuse(failed, plan)
+                self.assertNotIn(key, retry["matches"])
+                self.assertIn(key, retry["run"])
+
+    def test_forged_success_cannot_hide_parser_failure(self):
+        self.script.write_text("if then\n")
+        self.assert_relabelled_failure_rejected(self.plan(), "syntax")
+
+    def test_mutable_python_results_require_fresh_provider(self):
+        for kind, key in (("render", "Tools/test_lod.py"), ("source", "Tools/test_multiplayer.py")):
+            for value in (1, 2):
+                source = ("import unittest\nclass Case(unittest.TestCase):\n"
+                          f"    def test_extent(self): self.assertEqual(1, {value})\n")
+                self.write("Crossing/" + key, source.encode())
+                plan = dict(self.plan(), selected=[key], inventory={key: dict(provider="python")})
+                _, seal = affected.verified_source()
+                plan["dependencies"] = affected.dependencies(plan, seal, None)
+                self.assertEqual(plan["dependencies"][key]["kind"], kind)
+                if value == 1:
+                    good = self.base / (kind + "-good")
+                    good.mkdir()
+                    self.assertEqual(self.provider(plan, good, kind), 0)
+                    self.assertIn(key, affected.reuse(good, plan)["run"])
+                else:
+                    self.assert_relabelled_failure_rejected(plan, kind)
+
+    def test_approval_renewal_revocation_and_missing_product(self):
+        app = self.base / release.APP
+        data = app / "Contents/Resources/Data/resources.assets"
+        data.parent.mkdir(parents=True)
+        data.write_bytes(self.source.permitted)
+        files, original = release.product_files(app)
+        # Independently check the three authored vertices in the packaged derivative.
+        rows = dict(line.strip().split(" = ") for line in self.source.mesh.read_text().splitlines() if " = " in line)
+        points = ast.literal_eval(rows["point3f[] points"])
+        triangle = ast.literal_eval(rows["int[] faceVertexIndices"])
+        self.assertEqual(list(struct.iter_unpack("<3f",data.read_bytes())), [points[i] for i in triangle])
+        self.assertEqual(files[data.relative_to(app).as_posix()][2],
+                         affected.verified_source()[1]["files"][self.source.key])
+        data.write_bytes(self.source.permitted + self.source.image.read_bytes())
+        with self.assertRaisesRegex(ValueError, "Extractable"):
+            release.product_files(app)
+        data.write_bytes(self.source.permitted)
+        self.source.review.write_text(json.dumps(self.source.approval | dict(reviewer="second")))
+        with self.assertRaisesRegex(ValueError, "private source"):
+            affected.verified_source()
+        self.assertNotEqual(original, release.product_files(app)[1])
+        self.assertEqual(self.retry()["run"], {self.key: "inputs changed"})
+        for decision in ("held", "revoked"):
+            self.source.review.write_text(json.dumps(self.source.approval | dict(decision=decision)))
+            with self.subTest(decision=decision), self.assertRaisesRegex(ValueError, "private source"):
+                affected.verified_source()
+            with self.assertRaisesRegex(ValueError, "private source"):
+                release.product_files(app)
+        self.source.review.write_text(json.dumps(self.source.approval))
+        self.assertEqual(self.retry()["run"], {})
+        (self.root / self.source.key).unlink()
+        with self.assertRaisesRegex(ValueError, "product"):
+            self.plan()
+
+    def test_same_bytes_in_another_workspace_and_unrelated_acquisition(self):
+        (self.source.root.parent/"6573ca9b-1c45-42f9-83f2-19ec389adea6").mkdir(mode=0o700)
+        self.assertEqual(affected.workspace_id(),self.first["workspace"])
+        self.assertEqual(self.retry()["run"],{})
+        self.root=shutil.copytree(self.root,self.base/"second")
+        with patch.object(affected,"PROJECT",self.root/"Crossing"):
+            with self.assertRaisesRegex(ValueError,"workspace"):
+                affected.verified_source()  # copied seal is still pinned to the original
+            self.assertEqual(self.retry()["run"],{self.key:"inputs changed"})
+
+    def test_relabelled_provider_cannot_reuse_a_matching_digest(self):
+        plan = dict(self.first, inventory={self.key:dict(provider="python")})
+        checks.atomic(self.prior/"plan.json",plan)
+        summary = checks.runner.read(self.prior/"summary.json")
+        checks.atomic(self.prior/"summary.json",summary | dict(plan=workspace.sha(self.prior/"plan.json")))
+        with self.assertRaisesRegex(ValueError,"provider"):
+            self.retry()
+
+    def test_independent_readers_refuse_interrupted_evidence_then_recover(self):
+        # Both readers hold the owned seal together, each rechecking current
+        # grants, files and retained output independently. No shared verdict.
+        ready = threading.Barrier(2)
+        def read():
+            with workspace.lease(self.root, None, read_only=True):
+                ready.wait(timeout=10)
+                stamp, seal = affected.verified_source()
+                plan = dict(self.first,workspace=stamp)
+                plan["dependencies"] = affected.dependencies(plan,seal,None)
+                return affected.reuse(self.prior,plan)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [pool.submit(read) for _ in range(2)]
+            first,second = [job.result() for job in jobs]
+        self.assertEqual(first,second)
+        self.assertEqual(first["matches"][self.key]["decision"],"reprocessed")
+        summary = self.prior/"summary.json"
+        saved = summary.read_bytes()
+        checks.atomic(summary,checks.runner.read(summary) | dict(complete=False))
+        with self.assertRaisesRegex(ValueError,"Incomplete"):
+            self.retry()
+        summary.write_bytes(saved)
+        self.assertEqual(first,self.retry())
+
+    def test_protected_inputs_cannot_disappear_or_change_behind_a_warm_key(self):
+        _, seal = affected.verified_source()
+        with self.assertRaisesRegex(ValueError, "approval"):
+            affected.dependencies(self.first, dict(seal, privateSources=None), None)
+        manifest = self.source.project.read_bytes()
+        product = json.loads(manifest)
+        product["protected"]["pilot"]["status"] = "held"
+        self.source.project.write_text(json.dumps(product))
+        with self.source.reviewed(), self.assertRaisesRegex(ValueError, "Held"):
+            affected.verified_source()
+        self.source.project.write_bytes(manifest)
+        self.assertEqual(self.retry()["run"], {})
+        self.source.image.write_bytes(b"not the reviewed texture")
+        with self.assertRaisesRegex(ValueError, "private source"):
+            affected.verified_source()
+
+    def test_managed_selectors_and_approval_scope_are_bound_but_prose_is_not(self):
+        suite = dict(key="SIGHT_SHOT", host=False, execution="managed", recording="Managed",
+                     capabilities=["combat", "interface"])
+        names, tags = checks.coverage_registry.selectors([suite])
+        key = suite["key"]
+        target = str(affected.PROJECT / "Tests/bin/Checks.dll")
+        build = dict(source=dict(profile=dict(TargetPath=target), files={}), outputs={})
+        plan = dict(self.first, inventory={key: dict(suite, provider=names[key]["execution"])},
+                    capabilities=tags, selected=[key])
+        def inputs(**changes):
+            _, seal = affected.verified_source()
+            return affected.dependencies(plan | changes, seal, build)[key]["inputs"]
+        with patch.dict(os.environ, MERIDIAN_CONTENTION=""), \
+                patch.object(checks.scenario.managed.toolchain, "resolve", return_value=dict(versions={})):
+            original = inputs()
+            self.assertNotEqual(original, inputs(capabilities=tags | {"combat": []}))
+            self.assertNotEqual(original, inputs(purpose="official", releaseSource="a"*64))
+            self.prose.write_text("# Different instructions\n")
+            self.plan()
+            self.assertEqual(original, inputs())
+            self.source.review.write_text(json.dumps(self.source.approval | dict(reviewer="second")))
+            self.plan()
+            self.assertNotEqual(original, inputs())
+
+    def test_registry_and_selector_changes_cannot_preserve_the_verdict(self):
+        registry = checks.coverage_registry
+        suite = dict(key="SIGHT_SHOT", host=False, execution="managed", recording="Managed",
+                     capabilities=["combat", "interface"])
+        self.assertEqual(registry.selectors([suite])[1]["combat"], ["SIGHT_SHOT"])
+        original = self.registry.read_bytes()
+        altered = json.loads(original)
+        altered["unrelated"] = altered.pop("combat")
+        self.registry.write_text(json.dumps(altered))
+        self.assertEqual(self.retry()["run"], {self.key: "inputs changed"})
+        with patch.object(registry, "REGISTRY", json.loads(self.registry.read_bytes())), \
+                self.assertRaisesRegex(ValueError, "combat"):
+            registry.selectors([suite])
+        self.registry.write_bytes(original)
+        self.assertEqual(self.retry()["run"], {})
+        for key in (RELEASE, "Crossing/Tests/test_case.json", "Crossing/Tools/test_fixture.json"):
+            with self.subTest(input=key):
+                path = self.write(key, b"{}")
+                self.assertEqual(self.retry()["run"], {self.key: "inputs changed"})
+                path.unlink()
+
+
+if __name__ == "__main__":
+    unittest.main()

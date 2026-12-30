@@ -4,60 +4,17 @@ Use a private recording of current production gameplay. For a failure, keep the 
 
 ## Run a first case
 
-These seven generated-match examples document an ordered exercise. Keep them as reference while the dispatcher blocks `scenario-examples`. Do not extract or execute commands from this document. Choose an independently reviewed suite through [project checks](../README.md#project-checks) or use the [investigation guide](#investigate-a-failed-run) for an existing failure.
+From `Crossing` in a [disposable workspace](../Tools/dependencies/README.md#use-a-disposable-workspace), run `Tools/check.sh targeted scenario-examples`. The dispatcher runs one [reviewed workflow](../Tools/scenario_examples.sh) in a private Bash session. It executes the seven stages in order and never runs this guide or the [optional private capture recipes](#investigate-a-captured-position). Add `--jobs 1` to serialize nested batches. For a previous failure go directly to [investigation](#investigate-a-failed-run).
 
-The launcher builds the .NET 11 checks and resolves arguments from the caller's directory. Use a new owner-only, physical folder outside the checkout. Recordings can expose every participant’s private information. Never distribute them through a live connection or place them in a player library. Never modify a player save or an original recording.
+The launcher builds the .NET 11 checks and resolves arguments from the caller's directory. Choose a new private folder outside the checkout for `--out`, or use the temporary default. The check log identifies the private cases folder. The workflow calls it `$cases`. It holds the generated recording, rules, device settings, branch outputs and retry receipts. Recordings can expose every participant’s private information. Never distribute them through a live connection, put them in a player library or modify a player save or original recording.
 
-```sh
-set -eu
-umask 077
-cases="$(mktemp -d "${TMPDIR:-/tmp}/crossing-examples.XXXXXXXX")"
-cases="$(cd "$cases" && pwd -P)"
-export CROSSING_RECORD_DIR="$cases/evidence"
-export CROSSING_RECORD_SNAPSHOT=60 CROSSING_RECORD_FINGERPRINT=15
-printf 'Private cases in %s\n' "$cases"
-Tools/scenario.sh list
-Tools/scenario.sh suite BOARD_LIBRARY
-Tools/scenario.sh rules --key capacity --output "$cases/control.txt" > "$cases/capacity.json"
-Tools/scenario.sh rules --rules "$cases/control.txt" > "$cases/rules.json"
-Tools/scenario.sh local-settings > "$cases/device.json"
-printf '%s\n' 'qualityFloor=90' 'previewMs=1200' > "$cases/local.txt"
-Tools/scenario.sh local-settings --batch 1 --file "$cases/local.txt" > "$cases/effective.json"
-Tools/scenario.sh record --seed 68231 --starts 7 --ticks 300 --rules "$cases/control.txt" --output "$cases/game.rcm"
-scenario="$PWD/Tools/scenario.sh"
-(
-  cd "$cases"
-  cat > branches.json <<'JSON'
-[
-  {"key":"history","args":["verify","game.rcm"]},
-  {"key":"at-89","args":["replay","game.rcm","--at","89"]},
-  {"key":"west-window","args":["replay","game.rcm","--work-from","87","--at","89","--seat","0"]},
-  {"key":"control","args":["fork","game.rcm","--at","89","--ticks","90","--ai","recorded"]},
-  {"key":"fresh","args":["fork","game.rcm","--at","89","--ticks","90","--ai","both"]}
-]
-JSON
-  "$scenario" batch --no-build --plan branches.json --out branches
-  cat > children.json <<'JSON'
-[
-  {"key":"control","args":["verify","branches/control/history.rcm"]},
-  {"key":"fresh","args":["verify","branches/fresh/history.rcm"]}
-]
-JSON
-  "$scenario" batch --no-build --plan children.json --out children
-)
-cat "$cases/branches/at-89/output.log"
-```
+The first stage exercises discovery and `BOARD_LIBRARY`, round-trips the capacity preset, validates local settings and records 300 ticks on seed 68231 with starting draw 7. The session requests snapshots every 60 ticks and fingerprints every 15. Independent batch cases use their own recording settings.
 
 `record` starts a generated Ridge AI match. Use `--solo 1` for West with a host-controlled opponent. The game loads the same preset format as Admin. A positive tick count records both solo commitments. Use `--ticks 0` for an uncommitted start. The requested cover count applies when generating the survey. A known survey seed must agree with the recorded seed. `verify` replays the full history and checks authoritative fingerprints. `RestoredTick` identifies the checkpoint selected by `replay`. Reconstructing a seat’s observations can start earlier. Check the resulting tick, `Applied` count and observations. To stop among orders issued at the same tick, give `replay` or `fork` an absolute `--applied` count from the beginning of this archive, including earlier ticks. Omit it for the position after that tick's recorded inputs.
 
 The five independent commands read the same recording. The two-tick window checks both the authoritative state and West’s report. Each fork writes its own `history.rcm`. Verify both branches together once those files exist. For a single replay use `Tools/scenario.sh replay "$cases/game.rcm" --at 89`. For a single fork use `Tools/scenario.sh fork "$cases/game.rcm" --at 89 --ticks 90 --ai recorded --output "$cases/one.rcm"`.
 
-To check replay work in the same Bash session, compare `outputs` in `$cases/sampled.json` with `$cases/branches/west-window/output.log`. This example opens before the orders at tick 87 and includes every order through tick 89.
-
-```sh
-Tools/scenario.sh replay "$cases/game.rcm" --work-from 87 --at 89 --seat 0 --sample-forks 1 > "$cases/sampled.json"
-cat "$cases/sampled.json"
-```
+The second stage samples one fork for seat 0. It opens before the orders at tick 87 and includes every order through tick 89. The dispatcher compares `outputs` in `$cases/sampled.json` and `$cases/branches/west-window/output.log` and checks the final state and cursor against the separate replay at tick 89.
 
 See [replay work](#investigate-a-captured-position) for the difference between a cold seek and a warm sample.
 
@@ -128,13 +85,7 @@ Only `suite RIDGE_FOCUS` selects the abbreviated network coverage on a fresh run
 
 Run `Tools/scenario.sh suite REPORT_DEMAND` to exercise a slow private reader, cancellation and loss of shared command. A late acknowledgment for the revoked view must leave the writer without a baseline. The next authorized view starts with a full report. The test also assigns a fresh connection to the same seat after restoring the recording. It does not exercise a public reconnect flow. The suite includes staged controls and checks queue and write durations internally in local `Stopwatch` ticks. The reported history and row copy counts measure logical bytes and cannot establish allocation size.
 
-The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Choose a new output directory that does not yet exist. These examples depend on shell state from the first case. [Keep them as reference](#run-a-first-case) until the ordered workflow is verified.
-
-```sh
-Tools/scenario.sh list --json >"$cases/selectors.json"
-Tools/scenario.sh batch --out "$cases/batch" BOARD_LIBRARY LAYOUT
-Tools/scenario.sh batch --jobs 1 --out "$cases/again" --no-build --compare "$cases/batch/receipt.json" BOARD_LIBRARY LAYOUT
-```
+The batch launcher prepares one Checks build, freezes the executable and submits independent cases to the [scheduler](../Tools/Scheduling.md). Each case gets a separate process, working directory, temporary files, home, recordings and log. The scheduler sets the default concurrency. Use `--jobs N` to cap submissions or `--jobs 1` to reproduce the plan serially. Choose a new output directory that does not yet exist. Stage 3 of the [ordered workflow](#run-a-first-case) lists the selectors, runs `BOARD_LIBRARY` and `LAYOUT` together and compares a serial rerun against the first receipt.
 
 Use the same selectors in the same order to compare outcomes. To mix commands, pass `--plan FILE` with a JSON array of objects. For example, `[{"key":"opening","args":["suite","BOARD_LIBRARY"]}]` names one output. All inputs must exist before launch and stay unchanged. Finish a recording in one batch before using it in another. Keep actions that share state in one scenario.
 
@@ -176,39 +127,13 @@ Record on the current geometry. Verify [field orders and private views](SCENARIO
 
 ## Declare the behavior you want to test
 
-```sh
-cat > "$cases/clock.json" <<'JSON'
-{
-  "version": 3,
-  "tick": 89,
-  "steps": [
-    {"expect":{"view.Tick":89}},
-    {"remember":{"start":"view.Tick"}},
-    {"advance":1},
-    {"waitUntil":{"expect":{"view.Tick":91},"timeout":30}},
-    {"expect":{"view.Tick":{"delta":"$start","eq":2}}}
-  ]
-}
-JSON
-Tools/scenario.sh run "$cases/clock.json" "$cases/game.rcm" --output "$cases/first"
-```
+In stage 4 the clock script opens at tick 89, remembers that tick, advances once, waits for tick 91 and checks the two-tick difference.
 
 [Scenario steps](SCENARIO-STEPS.md) follow the recorded game through each reached tick. Start at an exact `applied` count to inspect a partial tick. Reads and waits keep the original orders. The first `order` or explicit `ai` selection branches at the current cursor. The result keeps the replayed prefix. Set `ai` to an ordered list of seat IDs to test fresh decisions or `[]` to continue without them. Never infer AI quality from recorded orders.
 
 For a legal Admin change, capture a solo start. Restore before deployment, follow both commitments, then pause as West, edit the fog rule at revision zero and authorize one step. Check the reported fog value, revision and held clock independently. The parent remains available for a control.
 
-```sh
-Tools/scenario.sh record --solo 1 --rules "$cases/control.txt" --seed 68231 --starts 0 --ticks 3 --output "$cases/solo.rcm"
-cat > "$cases/admin.json" <<'JSON'
-{"version":3,"tick":0,"applied":0,"steps":[
-  {"advance":1},{"expect":{"view.ConfigRevision":0,"view.Rule.fog":1}},
-  {"order":{"action":"Pause","unit":1}},
-  {"order":{"action":"Tune","unit":"Rule.fog","x":0,"y":0}},
-  {"order":{"action":"Step"}},{"advance":1},
-  {"expect":{"view.Tick":2,"view.Paused":true,"view.ConfigRevision":1,"view.Rule.fog":0}}]}
-JSON
-Tools/scenario.sh run "$cases/admin.json" "$cases/solo.rcm" --output "$cases/edited"
-```
+Stage 5 uses the same preset on a separate Solo recording. Check ticks 1 and 2 in the [Admin script](../Tools/scenario_examples.sh).
 
 Live and replayed orders use the same submission path, including refused attempts and compatible scout march preparation. Preserve order, tick, seat, origin, decision boundaries and the exact cut. Compare work counters as well as receipts, final state and authorized views. `SHARED_ROUTE` compares recorded dispatch against a cut after every attempt. `CONTROLLER_INPUTS` covers changed crossing duties, cancellation and damaged plans. Use [isolated benchmarks](../../benchmark/run-comparison.sh) for timings.
 
@@ -224,14 +149,7 @@ For a current game capture, read the actual tick and applied count from its rece
 
 ## Carry a case forward
 
-```sh
-set -- "$cases/first/regressions"/run-*
-test "$#" -eq 1
-test -f "$1/baseline.json"
-first="$1"
-Tools/scenario.sh run "$cases/clock.json" "$cases/game.rcm" --baseline "$first/baseline.json" --output "$cases/check"
-Tools/scenario.sh regress "$first" --output "$cases/repeat"
-```
+Stage 6 requires exactly one clock baseline. It runs the clock case against that baseline, then repeats it from the regression bundle.
 
 Use `run CASE MATCH --baseline PRIOR` with the exact current script and recording or `regress BUNDLE` with their complete bundle. Each attempt writes a fresh directory with `original.json` and `original.rcm`. A successful case writes `history.rcm` and `baseline.json`. The [regression runner](ScenarioCase.cs) checks the input hashes, assertion count, verified branch history and final fingerprint. A matching endpoint can hide a changed command or intermediate checkpoint.
 
@@ -241,27 +159,7 @@ On failure, inspect `review.json` and any available history. For a failed pinned
 
 Use `Tools/scenario.sh batch --retry "$receipt" --first --out "$new"` for a **completed, sealed** failed batch. The first failure is the earliest failed case in plan order. Omit `--first` to retry every failed command. Preserve the original directory, logs, histories and referenced inputs. Review the commands before running them. The retry reads the original paths and uses the current build. Check both input and build hashes. Choose the [reproduction command by bundle type](#investigate-a-failed-run). After interruption, inspect the partial receipt and logs, then run the approved plan again in a fresh directory. Only a sealed batch can authorize a retry or comparison.
 
-This deliberate negative control expects tick 90 at tick 89. Both attempts must fail on that exact assertion. Use only the disposable recording from the first example.
-
-```sh
-(
-  cd "$cases"
-  cat > wrong.json <<'JSON'
-{"version":3,"tick":89,"steps":[{"expect":{"view.Tick":90}}]}
-JSON
-  cat > plan.json <<'JSON'
-[{"key":"wrong-tick","args":["run","wrong.json","game.rcm"]}]
-JSON
-  if "$scenario" batch --plan plan.json --out failed --no-build; then exit 1; fi
-)
-receipt="$cases/failed/receipt.json"
-new="$cases/retry"
-if Tools/scenario.sh batch --retry "$receipt" --first --out "$new"; then exit 1; fi
-for attempt in "$cases/failed" "$new"; do
-  test -s "$attempt/receipt.sha256"
-  grep -F 'view.Tick expected eq 90, actual 89' "$attempt/wrong-tick/output.log"
-done
-```
+Stage 7 uses the disposable recording from the first case. It expects `view.Tick expected eq 90, actual 89` from the original case and the first-failure retry. The dispatcher verifies both sealed results, the original inputs and the retry’s link to the first receipt.
 
 ## Investigate a failed run
 

@@ -1,5 +1,6 @@
 """Dispatch contracts with disposable external modules and the real test loader."""
 import json
+import os
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
 import subprocess
@@ -132,7 +133,8 @@ class Dispatch(unittest.TestCase):
                 ("Assets/Core/MatchState.cs", "codec", "SCENARIOS SCENARIO_LIMITS SAVE_HOST RECORDED_PAIR"),
                 ("Assets/Client/RidgeAdmin.cs", "admin", "RIDGE_MANAGED REACH SCENARIOS FUTURE_NET"),
                 (".agents/skills/crossing-simulation/SKILL.md", "guides", "skill-shell Tools/test_workflow.py"),
-                ("Tests/SCENARIOS.md", "guides", "scenario-examples skill-shell")):
+                ("Tests/SCENARIOS.md", "guides", "skill-shell Tools/test_workflow.py"),
+                ("Tools/scenario_examples.sh", "examples", "scenario-examples Tools/test_checks.py Tools/scenario_examples.sh")):
             with self.subTest(path=path):
                 plan = checks.affected.selection([path], caps, items)
                 self.assertEqual(plan["area"], area)
@@ -141,6 +143,7 @@ class Dispatch(unittest.TestCase):
                 self.assertNotIn("UNKNOWN", plan["checks"])
                 if area == "guides":
                     self.assertNotIn("spelling", plan["checks"])  # The launcher scans game sources.
+                    self.assertNotIn("scenario-examples", plan["checks"])
                 if area in ("walker", "water"):
                     self.assertIn("offscreen Watch", " ".join(plan["followup"]))
         with self.assertRaisesRegex(ValueError, "cap:network"):
@@ -278,11 +281,206 @@ class Cases(unittest.TestCase):
             self.assertEqual(checks.dispatch(opts, plan), 0)
         self.assertEqual(len(list((self.root / "run").glob("check-*.log"))), 2)
 
-    def test_documented_batches_respect_serial_profile(self):
-        opts = checks.options(["full", "--jobs", "1"])
-        _, command, _ = next(checks.deferred(opts, self.root, ["scenario-examples"], {}))
-        self.assertEqual(command[:3], ["env", "CROSSING_MAX_JOBS=1", "bash"])
-        self.assertIn("Tools/scenario.sh batch", command[-1])
+    def test_scenario_examples_guard_before_preparation_or_output(self):
+        project = self.root / "source/Crossing"
+        fixture = project / checks.affected.EXAMPLES
+        fixture.parent.mkdir(parents=True)
+        launcher = fixture.with_name("scenario.sh")
+        launcher.write_text("exit 70\n")
+        launcher.chmod(0o700)
+        guide = project / "Tests/SCENARIOS.md"
+        guide.parent.mkdir()
+        guide.write_text("```sh\nexit 71\n```\n")
+        out = self.root / "unused"
+        opts = checks.options(["targeted", "scenario-examples", "--out", str(out)])
+        with patch.object(checks, "PROJECT", project), patch.object(checks.scenario, "prepare") as prepare:
+            for kind in ("missing", "linked"):
+                if kind == "linked":
+                    fixture.symlink_to(guide)
+                with self.subTest(kind=kind), self.assertRaisesRegex(ValueError, "scenario input"):
+                    checks._dispatch(opts)
+            with self.assertRaisesRegex(ValueError, "outside the checkout"):
+                checks.scenario_workflow(project / "output")
+            prepare.assert_not_called()
+            self.assertFalse(out.exists())
+
+    # A command spy exercises the real ordered shell in a disposable project
+    # without recursively dispatching another simulator from a Python check.
+    # Actual outcomes belong to the scenario-examples selector.
+    def test_scenario_examples_share_one_private_session_and_respect_job_limits(self):
+        project = self.root / "source with spaces/Crossing"
+        fixture = project / checks.affected.EXAMPLES
+        fixture.parent.mkdir(parents=True)
+        fixture.write_bytes((checks.PROJECT / checks.affected.EXAMPLES).read_bytes())
+        guide = project / "Tests/SCENARIOS.md"
+        guide.parent.mkdir()
+        guide.write_text("```sh\nexit 72\n```\n```bash\nexit 73\n```\n")
+        launcher = fixture.with_name("scenario.sh")
+        launcher.write_text(r'''#!/bin/bash
+set -eu
+cases="$TMPDIR/examples"
+[[ "$CROSSING_MAX_JOBS" == 1 && "$CROSSING_RECORD_DIR" == "$cases/evidence" ]]
+[[ "$CROSSING_RECORD_SNAPSHOT" == 60 && "$CROSSING_RECORD_FINGERPRINT" == 15 ]]
+printf '%s\n' "$*" >> "$TMPDIR/trace"
+case "$1" in
+  record) printf 'history' > "${!#}";;
+  run)
+    if [[ "${!#}" == "$cases/first" ]]; then
+      mkdir -p "$cases/first/regressions/run-1"
+      echo '{}' > "$cases/first/regressions/run-1/baseline.json"
+      if [[ "$fault" == duplicate ]]; then mkdir "$cases/first/regressions/run-2"; fi
+    fi;;
+  batch)
+    if [[ "${!#}" == branches ]]; then
+      [[ "$PWD" == "$cases" && -s game.rcm && -s branches.json ]]
+      mkdir -p branches/at-89
+      echo '{}' > branches/at-89/output.log
+    elif [[ "${!#}" == children ]]; then
+      [[ "$PWD" == "$cases" && -s children.json && -s branches/at-89/output.log ]]
+    elif [[ "$*" == *"plan.json"* || "$2" == "--retry" ]]; then
+      attempt=failed
+      if [[ "$2" == "--retry" ]]; then attempt=retry; fi
+      if [[ "$fault" == "$attempt-success" ]]; then exit 0; fi
+      if [[ "$fault" == interrupt ]]; then exit 130; fi
+      mkdir -p "$cases/$attempt/wrong-tick"
+      if [[ "$fault" != "$attempt-unsealed" ]]; then echo seal > "$cases/$attempt/receipt.sha256"; fi
+      if [[ "$fault" != "$attempt-missing" ]]; then echo failure > "$cases/$attempt/wrong-tick/output.log"; fi
+      exit 1
+    fi;;
+esac
+''')
+        launcher.chmod(0o700)
+        with patch.object(checks, "PROJECT", project), patch.dict(os.environ, CROSSING_MAX_JOBS="1"):
+            opts = checks.options(["targeted", "scenario-examples", "--jobs", "2"])
+            _, command, resource = next(checks.deferred(opts, self.root, opts.selectors, {}))
+        self.assertIsNone(resource)
+        self.assertEqual(command, ["env", "CROSSING_MAX_JOBS=1", "/bin/bash", "-p", fixture])
+
+        def run(fault):
+            work = self.root / fault
+            work.mkdir(mode=0o700, exist_ok=True)
+            return checks.runner.command(command, timeout=10, cwd=project,
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                         env=dict(os.environ, TMPDIR=str(work), fault=fault))
+
+        for fault in ("good", "different-guide"):
+            result = run(fault)
+            self.assertEqual(result.returncode, 0, result.stdout)
+            work = self.root / fault
+            cases = work / "examples"
+            calls = (work / "trace").read_text().splitlines()
+            self.assertEqual([line.split()[0] for line in calls], (
+                "list suite rules rules local-settings local-settings record batch batch replay list "
+                "batch batch run record run run regress batch batch").split())
+            self.assertEqual(cases.stat().st_mode & 0o777, 0o700)
+            self.assertIn("--jobs 1", calls[12])
+            self.assertIn(f"--compare {cases}/batch/receipt.json BOARD_LIBRARY LAYOUT", calls[12])
+            self.assertIn(f"--baseline {cases}/first/regressions/run-1/baseline.json", calls[16])
+            self.assertEqual(calls[-1], f"batch --retry {cases}/failed/receipt.json --first --out {cases}/retry")
+            rows = json.loads((cases / "branches.json").read_text())
+            self.assertEqual([r["key"] for r in rows], ["history", "at-89", "west-window", "control", "fresh"])
+            self.assertEqual([r["args"][-1] for r in rows[-2:]], ["recorded", "both"])
+            self.assertEqual([r["args"][1] for r in json.loads((cases / "children.json").read_text())],
+                             ["branches/control/history.rcm", "branches/fresh/history.rcm"])
+            self.assertEqual(checks.runner.read(cases / "clock.json")["steps"][-1],
+                             {"expect":{"view.Tick":{"delta":"$start","eq":2}}})
+            self.assertEqual(checks.runner.read(cases / "admin.json")["steps"][-1]["expect"],
+                             {"view.Tick":2, "view.Paused":True, "view.ConfigRevision":1, "view.Rule.fog":0})
+            guide.write_text("Ordinary prose. No executable examples.\n")
+        for fault in ("good", "interrupt", "duplicate", "failed-success", "failed-unsealed", "failed-missing",
+                      "retry-success", "retry-unsealed", "retry-missing"):
+            with self.subTest(fault=fault):
+                self.assertNotEqual(run(fault).returncode, 0)
+        self.assertEqual(len((self.root / "good/trace").read_text().splitlines()), 20)
+
+    def test_scenario_examples_require_the_sampled_view_and_sealed_failed_case(self):
+        # Feed the same receipt reader the runner uses when authorizing a retry.
+        # Even a freshly resealed wrong attempt must fail the workflow.
+        root = self.root
+        history = root / "game.rcm"
+        history.write_text("game.rcm")
+        checks.runner.save(root / "wrong.json", {"version":3, "tick":89, "steps":[{"expect":{"view.Tick":90}}]})
+        outputs = {"seat": 0, "from": 87, "tick": 89, "inputs": 2, "views": "west", "final": "state"}
+        window = dict(start=9, applied=11, outputs=outputs)
+        point = dict(Tick=89, Applied=11, fingerprint="state",
+                     cursor=dict(tick=89, applied=11, sourceSha256=checks.scenario.digest(history)))
+        for name, result in (("west-window", window), ("at-89", point)):
+            path = root / "branches" / name
+            path.mkdir(parents=True)
+            checks.runner.save(path / "output.log", result)
+        sample = dict(window, allocations=dict(seeks=[{}]))
+        checks.runner.save(root / "sampled.json", sample)
+        args = ["run", str(root / "wrong.json"), str(history)]
+        target = "Tests/bin/Checks.dll"
+        source = dict(profile=dict(TargetPath=str(root / target)))
+        error = ("Scenario failed. Scenario step 1, tick 89, seat 0: view.Tick expected eq 90, actual 89. "
+                 "Stock=10 Rare=40 Paused=False Ready=True Winner=-1")
+
+        def seal(name, prior=None, status=2, *, reason=error, text=None, source=source, assembly="dll", target=target):
+            path = root / name
+            log = path / "wrong-tick/output.log"
+            log.parent.mkdir(parents=True, exist_ok=True)
+            log.write_text((reason if text is None else text) + " \nFirst failure bundle \"owned scratch\"\n")
+            checks.runner.save(path / "build.json", dict(source=source, outputs={target:assembly}))
+            rows = [dict(key="wrong-tick", args=args, status=status, error=reason, log=checks.scenario.digest(log),
+                         inputs=checks.scenario.case_inputs(args), pass_lines=0)]
+            receipt = path / "receipt.json"
+            checks.runner.save(receipt, dict(schema=checks.scenario.BATCH_SCHEMA, target=target, assembly=assembly,
+                prior=prior, build=checks.scenario.digest(path / "build.json"), source=checks.scenario.fingerprint(source),
+                results=rows, complete=True, requested=1, failures=1, firstFailure="wrong-tick",
+                workload=checks.scenario.workload(rows)))
+            digest = checks.scenario.digest(receipt)
+            (path / "receipt.sha256").write_text(digest)
+            return dict(path=str(receipt), mode="retry-first", sha256=digest)
+
+        prior = seal("failed")
+        seal("retry", prior)
+        checks.verify_examples(root)
+        for altered in (dict(sample, outputs=dict(outputs, views="east")), dict(sample, applied=12), dict(sample, start=8)):
+            checks.runner.save(root / "sampled.json", altered)
+            with self.assertRaisesRegex(ValueError, "sampled view"):
+                checks.verify_examples(root)
+        checks.runner.save(root / "sampled.json", sample)
+        replay = root / "branches/at-89/output.log"
+        for delta in (dict(sourceSha256="1"*64), dict(tick=88), dict(applied=12)):
+            checks.runner.save(replay, dict(point, cursor=dict(point["cursor"], **delta)))
+            with self.assertRaisesRegex(ValueError, "recording cursor"):
+                checks.verify_examples(root)
+        checks.runner.save(replay, point)
+        for fault in (dict(reason=error.replace("actual 89", "actual 899")),
+                      dict(reason=error.replace("actual 89", "actual 88")),
+                      dict(reason=error.replace("seat 0", "seat 1")),
+                      dict(reason=error.replace("step 1", "step 2")),
+                      dict(text="Scenario failed. Broken setup\n" + error),
+                      dict(reason="Scenario failed. Broken setup", text=error),
+                      dict(text=error.replace("seat 0", "seat 1"))):
+            for name in ("failed", "retry"):
+                with self.subTest(name=name, fault=fault), self.assertRaisesRegex(ValueError, "wrong-tick"):
+                    prior = seal("failed", **(fault if name == "failed" else {}))
+                    seal("retry", prior, **(fault if name == "retry" else {}))
+                    checks.verify_examples(root)
+        prior = seal("failed")
+        for fault in (dict(source=dict(source, modified=True)), dict(assembly="changed"), dict(target="bin/Checks.dll"),
+                      dict(reason=error.replace("Stock=10", "Stock=11"))):
+            seal("retry", prior, **fault)
+            with self.subTest(fault=fault), self.assertRaisesRegex(ValueError, "wrong-tick"):
+                checks.verify_examples(root)
+        for parent, code in ((None, 2), (dict(prior, sha256="unknown"), 2), (prior, 124)):
+            seal("retry", parent, code)
+            with self.assertRaisesRegex(ValueError, "wrong-tick"):
+                checks.verify_examples(root)
+        seal("retry", prior)
+        (root / "retry/receipt.sha256").write_text("broken")
+        with self.assertRaisesRegex(ValueError, "batch receipt"):
+            checks.verify_examples(root)
+        seal("retry", prior)
+        history.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "recording cursor"):
+            checks.verify_examples(root)
+        point["cursor"]["sourceSha256"] = checks.scenario.digest(history)
+        checks.runner.save(replay, point)
+        with self.assertRaisesRegex(ValueError, "wrong-tick"):
+            checks.verify_examples(root)
 
     def test_wait_reaches_preparation_and_only_owned_slots(self):
         # Keep deliberate dispatch failures out of the enclosing project's
@@ -918,7 +1116,7 @@ class Reuse(unittest.TestCase):
             with patch.object(checks.scenario, "harness", return_value={}), \
                     patch.object(checks.affected, "environment", return_value=flag), \
                     patch.object(checks.scenario.managed.toolchain, "resolve", return_value={"versions": {}}):
-                return checks.affected.dependencies(plan, dict(files=files, executables=[]), build)
+                return checks.affected.dependencies(plan, dict(files=files, executables=[], privateSources="a"*64), build)
         previous = keys()
         self.assertEqual(set(previous), {managed, render, "skill-shell"})
         self.assertEqual(previous, keys())
@@ -939,7 +1137,11 @@ class Reuse(unittest.TestCase):
 
     def test_failure_retry_preserves_only_independent_passes_and_original_provenance(self):
         order = ["one.sh", "two.sh"]
-        plan = dict(profile="targeted", selected=order, inventory={k: dict(provider="shell") for k in order},
+        self.enterContext(patch.object(checks.affected, "PROJECT", self.root))
+        self.enterContext(patch.object(checks, "PROJECT", self.root))
+        for script in order:
+            (self.root / script).write_text("exit 99\n")  # Valid syntax. Must never execute.
+        plan = dict(profile="targeted", selected=order, timeout=10, inventory={k: dict(provider="shell") for k in order},
                     workspace="source", dependencies={k: dict(inputs=k, verifier="test", kind="syntax") for k in order})
         attempted = []
         def run(name, prior=None):
@@ -951,8 +1153,8 @@ class Reuse(unittest.TestCase):
                 details["reuse"] = checks.affected.reuse(prior, plan)
             def execute(job):
                 attempted.append(job.name)
-                job.log.write_text("result")
                 code = int(name == "first" and job.name == "two.sh")
+                job.log.write_text("interrupted" if code else "")
                 return [(job.name, code, job.log, dict(queue_s=1, run_s=2), None)]
             with patch.object(checks, "execute", execute), patch.object(checks.affected, "workspace_id", return_value="source"):
                 self.assertEqual(checks.dispatch(checks.options(args), details), int(name == "first"))
@@ -969,8 +1171,8 @@ class Reuse(unittest.TestCase):
         self.assertEqual(list(checks.runner.read(second/"results.json")), order)
         for path, count in ((second, 1), (third, 0)):
             summary = checks.runner.read(path/"summary.json")
-            self.assertEqual([summary[k] for k in ("executed", "reused", "queue_s", "run_s")],
-                             [count, 2-count, count, 2*count])
+            self.assertEqual([summary[k] for k in ("executed", "reprocessed", "reused", "queue_s", "run_s")],
+                             [count, 2-count, 0, count, 2*count])
         (first/"check-001.log").write_text("different")
         with self.assertRaisesRegex(ValueError, "retained evidence"):
             checks.affected.reuse(third, plan)

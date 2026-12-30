@@ -436,17 +436,29 @@ def backend_inputs(contents):
     return mono
 
 
+def _mesh_policy(lod):
+    # Region analysis imports this policy. The staged receipt covers generated
+    # assets only, so a changed analyzer can otherwise look like an exact match.
+    from Atlas.inspection.stage import TOOLS, watch_inputs
+    _, _, policy = watch_inputs(lod)
+    return {key:sha(read(INSPECTION.parent/Path(key).relative_to(TOOLS))) for key in policy}
+
+
 def bind(folder, request_path, source, player, root, player_hash):
     from Atlas.inspection.stage import verified_watch
     require(player.is_file(), 'Build the disposable diagnostics player')
     require(valid_hash(player_hash), 'Missing diagnostic player identity')
     receipt = root / 'AtlasInspection/staged.json'
     require(receipt.is_file(), 'Stage the Watch inspection overlay before building diagnostics')
-    with verified_watch(root, read(receipt)) as (_, lod):
-        return _bind_sequence(folder, request_path, source, player, root, player_hash, receipt, lod)
+    with verified_watch(root, read(receipt)) as (seal, lod):
+        policy = _mesh_policy(lod)
+        for key, digest in policy.items():
+            require(seal['files'].get(key) == digest == sha(read(root/key)),
+                    'Changed Watch mesh policy '+key)
+        return _bind_sequence(folder, request_path, source, player, root, player_hash, receipt, lod, policy)
 
 
-def _bind_sequence(folder, request_path, source, player, root, player_hash, receipt, lod):
+def _bind_sequence(folder, request_path, source, player, root, player_hash, receipt, lod, policy):
     import numpy
     import PIL
     from workspace import unique
@@ -472,7 +484,9 @@ def _bind_sequence(folder, request_path, source, player, root, player_hash, rece
                 sha(read(scale_session.SOURCE)) == spec['session']['revision'], 'Wrong scale build or revision')
         inputs += [Path(scale_session.__file__), scale_session.SEAL]
     inputs += backend_inputs(player.parents[1])
-    identity = dict(player=player_hash, lod=lod, inputs={p.name:sha(read(p)) for p in inputs},
+    bindings = {p.name:sha(read(p)) for p in inputs}
+    bindings.update({Path(key).name:value for key,value in policy.items()})
+    identity = dict(player=player_hash, lod=lod, inputs=bindings,
                     numpy=numpy.__version__, pillow=PIL.__version__, request=sha(request),
                     sequence=sha(canonical(plan)), source=source)
     (folder/'request.json').write_bytes(request)
@@ -737,8 +751,11 @@ def bound(folder, source, plan=None):
     raw = read(folder/'request.json')
     spec = json.loads(raw, object_pairs_hook=unique)
     encoded = read(folder/'sequence.json')
-    identity = json.loads(read(folder/'identity.json'))
+    identity = json.loads(read(folder/'identity.json'), object_pairs_hook=unique)
     require(type(identity.get('lod')) is bool, 'Missing LOD overlay identity')
+    if 'player' in identity:
+        for key, digest in _mesh_policy(identity['lod']).items():
+            require(identity['inputs'].get(Path(key).name) == digest, 'Changed Watch mesh policy '+key)
     expected = prepare(spec, source, requested_size(folder), lod=identity['lod'])
     require((plan is None or plan == expected) and encoded == canonical(expected) and
             identity['request'] == sha(raw) and identity['sequence'] == sha(encoded)

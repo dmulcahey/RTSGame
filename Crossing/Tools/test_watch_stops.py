@@ -45,6 +45,10 @@ class StopTests(unittest.TestCase):
     def ready(self, spec=None):
         return stops.prepare(spec or self.spec, self.source)
 
+    def policy(self):
+        return {name:stops.sha((stops.INSPECTION.parent/name).read_bytes())
+                for name in ('mesh_policy.py','retired-figures.json')}
+
     def test_private_follow_deltas_and_loss(self):
         # Plans catch a missing seat, discontinuous acquisition or a hidden
         # target before launch. Only the player has authoritative visibility.
@@ -425,7 +429,7 @@ class StopTests(unittest.TestCase):
         plan = stops.prepare(self.spec, self.source, size)
         request, payload = stops.canonical(self.spec), stops.canonical(plan)
         identity = dict(request=stops.sha(request), sequence=stops.sha(payload), source=self.source, lod=False,
-                        inputs={'Assembly-CSharp.dll':'a'*64})
+                        inputs={**self.policy(),'Assembly-CSharp.dll':'a'*64})
         (self.out/'case.json').write_bytes(stops.canonical(dict(graphics='native', configuration='fixed',
                                                               width=width, height=height)))
         (self.out/'request.json').write_bytes(request)
@@ -805,7 +809,8 @@ class StopTests(unittest.TestCase):
         harness = watch.harness()
         identity = self.out/'identity.json'
         identity.write_bytes(stops.canonical(dict(json.loads(identity.read_bytes()), player=batch['player'],
-            inputs={**harness['inputs'], 'Assembly-CSharp.dll':'a'*64}, numpy=harness['numpy'], pillow=harness['pillow'])))
+            inputs={**harness['inputs'], **self.policy(), 'Assembly-CSharp.dll':'a'*64},
+            numpy=harness['numpy'], pillow=harness['pillow'])))
         summary = watch.save_summary(self.out, self.check())
         row.update(identity=watch.digest(identity), summary=watch.digest(summary))
         case = self.out/'case.json'
@@ -1136,13 +1141,7 @@ class StopTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Changed Watch experiment'):
                 watch.batch(watch.parse_case(command+[str(root/'wrong-experiment')]))
 
-    def test_standalone_capture_pins_player_and_inputs_on_both_sides_of_comparison(self):
-        root = self.out.resolve()
-        project = attached_sequence(self)
-        replay, first, repeat = root/'game.rcm', root/'first', root/'repeat'
-        replay.write_bytes(b'synthetic')
-        self.cursor['sourceSha256'] = self.source = watch.digest(replay)
-        self.synthetic(NATIVE)
+    def backend(self, project):
         player = project/'Diagnostics.app/Contents/MacOS/The Crossing'
         managed = player.parents[1]/'Resources/Data/Managed'
         player.parent.mkdir(parents=True)
@@ -1151,6 +1150,49 @@ class StopTests(unittest.TestCase):
         managed.mkdir(parents=True)
         for name in ('Assembly-CSharp.dll','Crossing.Core.dll','Crossing.Link.dll','Crossing.PlantCommands.dll'):
             (managed/name).write_bytes(b'ReplaySequence CheckStopAudiences WatchMetal ScaleSession StopFingerprint PlantCommands')
+        return player, managed
+
+    def test_watch_policy_matches_both_the_sealed_overlay_and_the_verifier(self):
+        project = attached_sequence(self)
+        player, _ = self.backend(project)
+        request = self.out/'spec.json'
+        request.write_bytes(stops.canonical(self.spec))
+        def bind(name):
+            folder = self.out/name
+            folder.mkdir()
+            (folder/'case.json').write_bytes(stops.canonical(dict(configuration='fixed',
+                width=stops.SIZE[0], height=stops.SIZE[1])))
+            stops.bind(folder,request,self.source,player,project,watch.digest(player))
+            return json.loads((folder/'identity.json').read_bytes())
+        first = bind('first')
+        for key, digest in self.policy().items():
+            self.assertEqual(first['inputs'].get(key),digest)
+            staged = project/'Crossing/Tools/Atlas'/key
+            original = staged.read_bytes()
+            staged.write_bytes(original+b'\n')
+            with self.assertRaisesRegex(ValueError,'policy'):
+                bind('stale-'+key)
+            staged.write_bytes(original)
+            read = stops.read
+            def changed(path):
+                return read(path)+(b'\n' if path==stops.INSPECTION.parent/key else b'')
+            with patch.object(stops,'read',side_effect=changed):
+                with self.assertRaisesRegex(ValueError,'policy'):
+                    bind('other-'+key)
+                with self.assertRaisesRegex(ValueError,'policy'):
+                    stops.bound(self.out/'first',self.source)
+        (self.out/'unrelated.md').write_text('No change to the capture')
+        self.assertEqual(first,bind('again'))
+        self.assertEqual(stops.bound(self.out/'first', self.source)[2], first)
+
+    def test_standalone_capture_pins_player_and_inputs_on_both_sides_of_comparison(self):
+        root = self.out.resolve()
+        project = attached_sequence(self)
+        replay, first, repeat = root/'game.rcm', root/'first', root/'repeat'
+        replay.write_bytes(b'synthetic')
+        self.cursor['sourceSha256'] = self.source = watch.digest(replay)
+        self.synthetic(NATIVE)
+        player, managed = self.backend(project)
 
         def capture(args, folder, config, plan, available):
             available()

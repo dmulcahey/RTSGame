@@ -1,5 +1,9 @@
 import json
+from pathlib import Path
+import shutil
+import sys
 import unittest
+from unittest.mock import patch
 
 import atlas_evidence as e
 import revisions as r
@@ -22,6 +26,122 @@ class Revisions(unittest.TestCase):
 
     def scope_checks(self):
         self.scope.write_text(json.dumps(self.data))
+
+    def test_real_adapters_change_their_dependents_and_preserve_unrelated_checks(self):
+        # Mutable copies of the actual tools, never the live checkout or private journal.
+        repo = Path(r.__file__).resolve().parents[4]
+        copy = self.root/"repo"
+        recipes = dict(component=dict(type="compare",config="camera.json",stage="near"),
+                       surface=dict(type="frames",trace="take.jsonl",requires=["component"]),
+                       motion=dict(type="bounds",spec="far"))
+        (self.root/"commands.json").write_text(json.dumps(dict(checks=recipes)))
+        (self.root/"camera.json").write_text(json.dumps(dict(plate=str(self.root/"plate"))))
+        (self.root/"take.jsonl").write_text("{}\n")
+        inputs = r.sync(self.root,write=False)["manifest"]["files"]
+        for file in map(Path, inputs):
+            if file.is_relative_to(repo):
+                dest = copy/file.relative_to(repo)
+                dest.parent.mkdir(parents=True,exist_ok=True)
+                shutil.copyfile(file,dest)
+        with patch.object(r,"ROOT",copy,create=True):
+            self.pass_checks()
+            start = r.sync(self.root,write=False)
+            self.assertEqual(start["status"],"pass")
+            for name, invalid in (
+                    ("Tools/KitTransfer/Blender/atlas_metrics.py",["component","surface"]),
+                    ("Tools/KitTransfer/Blender/atlas_render.py",["component","surface"]),
+                    ("Tools/KitTransfer/Blender/atlas_preflight.py",["component","surface"]),
+                    ("Assets/Resources/RidgeLod.json",["component","surface"]),
+                    ("Tools/Atlas/inspection/observations.py",["surface"]),
+                    ("Tools/Atlas/motion/envelope.py",["motion"]),
+                    ("Tools/Atlas/atlas_cli.py",["component","motion","surface"]),
+                    ("Assets/Core/FormationSlots.cs",[])):
+                with self.subTest(changed=name):
+                    target=copy/"Crossing"/name
+                    target.parent.mkdir(parents=True,exist_ok=True)
+                    if not target.exists():
+                        shutil.copyfile(repo/"Crossing"/name,target)
+                    content=target.read_bytes()
+                    target.write_bytes(content+b"\n")
+                    updated=r.sync(self.root,write=False)
+                    self.assertEqual(updated["run"],invalid+(["complete_review","unity"] if invalid else []))
+                    if invalid:
+                        with self.assertRaisesRegex(ValueError,"revision changed"):
+                            r.record_result(self.root,invalid[0],"pass",["capture"],"late",start["revision"])
+                    target.write_bytes(content)
+                    self.assertEqual(r.sync(self.root,write=False)["status"],"pass")
+            # observations.audit consumes this adjacent plan only if present.
+            (self.root/"atlas-plan.json").write_text('{"cases":[]}')
+            self.assertEqual(r.sync(self.root,write=False)["run"],["surface","complete_review","unity"])
+
+    def test_registered_region_images_and_bound_rig_are_inputs(self):
+        recipes=dict(component=dict(type="regions",config="views.json"),
+                     motion=dict(type="bounds",geometry="near",trace="far"))
+        (self.root/"commands.json").write_text(json.dumps(dict(checks=recipes)))
+        for key in ("image","silhouette","absent"):
+            (self.root/(key+".bin")).write_bytes(b"registered")
+        (self.root/"views.json").write_text(json.dumps(dict(frames={
+            "near":dict(image="image.bin",silhouette="silhouette.bin",absent="absent.bin")})))
+        self.pass_checks()
+        files=r.sync(self.root,write=False)["manifest"]["files"]
+        for name in ("heavy_rig_check.py","heavy_motion.py","vertex_channels.py","WalkerPose.hlsl",
+                     "CrossingWalker.shader","RidgeCompany.cs","RidgeMotion.cs","RidgeLod.json"):
+            self.assertIn(name,{Path(p).name for p in files})
+        for key in ("image","silhouette","absent"):
+            item=self.root/(key+".bin")
+            item.write_bytes(b"replacement")
+            self.assertEqual(r.sync(self.root,write=False)["run"],["component","complete_review","unity"])
+            item.write_bytes(b"registered")
+
+    def test_region_trace_uses_only_registered_shots_and_cannot_escape_its_inputs(self):
+        shot=dict(asset="A",name="play-auto",image="visible",absent="control")
+        trace=self.root/"atlas-frames.jsonl"
+        (self.root/"views.json").write_text(json.dumps(dict(asset="A",coverage="gameplay")))
+        (self.root/"commands.json").write_text(json.dumps(dict(checks={"component":dict(
+            type="regions",config="views.json",trace=trace.name)})))
+        for name in ("visible","control","other"):
+            (self.root/name).write_bytes(b"registered")
+        trace.write_text(json.dumps(shot)+"\n"+json.dumps(dict(shot,name="close-auto",image="other")))
+        self.pass_checks()
+        (self.root/"other").write_bytes(b"different view")
+        self.assertEqual(r.sync(self.root,write=False)["status"],"pass")
+        (self.root/"control").write_bytes(b"changed control")
+        self.assertEqual(r.sync(self.root,write=False)["run"],["component","complete_review","unity"])
+        trace.write_text(json.dumps(dict(shot,image=str(Path(__file__).resolve()))))
+        with self.assertRaisesRegex(ValueError,"undeclared"):
+            r.sync(self.root,write=False)
+
+    def test_motion_requires_the_actual_submissions_for_its_trace(self):
+        with patch.object(sys,"path",[str(Path(__file__).resolve().parents[1]/"inspection"),*sys.path]):
+            from observations import trajectories
+        trace = self.root/"atlas-motion.jsonl"
+        schedule = self.root/"atlas-submissions.jsonl"
+        pose = [1,0,0,0, 0,1,0,0, 0,0,1,0]
+        child = dict(path="trunk",outside=False,bounds=[-1,-1,-1,1,1,1],matrix=pose)
+        trace.write_text(json.dumps(dict(frame=2,instance=1,kit="CU",matrix=pose,children=[child]))+"\n")
+        checks = dict(motion=dict(type="motion",trace=trace.name,geometry="geometry"),
+                      surface=dict(type="frames",trace="near",requires=["motion"]))
+        (self.root/"commands.json").write_text(json.dumps(dict(checks=checks)))
+        with self.assertRaisesRegex(ValueError,"atlas-submissions"):
+            r.sync(self.root,write=False)
+        schedule.write_text(json.dumps(dict(frame=2,instances=[1],planes=[1,0,0,4]*6))+"\n")
+        valid = schedule.read_bytes()
+        result = trajectories(trace)
+        self.assertEqual(result["problems"],[])
+        (self.root/"capture").write_text(json.dumps(result))
+        self.pass_checks()
+        current = r.sync(self.root,write=False)
+        self.assertEqual(current["status"],"pass")
+        schedule.write_bytes(valid.replace(b"[1]",b"[2]"))
+        self.assertIn([(2,1),"unscheduled instance"],trajectories(trace)["problems"])
+        self.assertEqual(r.sync(self.root,write=False)["run"],["motion","surface","complete_review","unity"])
+        schedule.unlink()
+        with self.assertRaisesRegex(ValueError,"atlas-submissions"):
+            r.sync(self.root,write=False)
+        schedule.write_bytes(valid)
+        restored = r.sync(self.root,write=False)
+        self.assertEqual(restored["revision"],current["revision"])
+        self.assertEqual(restored["status"],"pass")
 
     def pass_checks(self):
         for k in r.sync(self.root)["run"]:

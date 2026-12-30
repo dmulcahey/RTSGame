@@ -24,7 +24,6 @@ import submissions
 
 TOOLS = PROJECT / "Tools"
 BENCH = PROJECT.parent / "benchmark/run-comparison.sh"
-DOC = PROJECT / "Tests/SCENARIOS.md"
 ROOTS = ("Tools", "Diagnostics", "Tests")
 # Most modules use private fixtures. The scale resolver actually builds in
 # Builds/Tools/Scale and must reserve the source project for that operation.
@@ -306,10 +305,74 @@ def diagnostic_worker(out, expected=None):
     return worker, proof
 
 
+def scenario_workflow(out):
+    """One fixed checkout-local operation. Neither a guide nor a caller picks the program."""
+    if out is not None and out.resolve().is_relative_to(PROJECT.parent):
+        raise ValueError("Choose private scenario evidence outside the checkout")
+    fixture = PROJECT / affected.EXAMPLES
+    launcher = PROJECT / "Tools/scenario.sh"
+    for path in (fixture, launcher):
+        if not path.is_file() or path.resolve() != path or not path.stat().st_size:
+            raise ValueError(f"Missing or linked scenario input {path}")
+    if not os.access(launcher, os.X_OK):
+        raise ValueError("The scenario launcher must be executable")
+    return fixture
+
+
+def verify_examples(cases):
+    """A replay with the wrong audience or a failed launch cannot satisfy the exercise."""
+    sampled = runner.read(cases / "sampled.json")
+    window = runner.read(cases / "branches/west-window/output.log")
+    point = runner.read(cases / "branches/at-89/output.log")
+    outputs = window["outputs"]
+    cursor = point["cursor"]
+    history = cases / "game.rcm"
+    if (sampled["outputs"] != outputs or (outputs["seat"], outputs["from"], outputs["tick"]) != (0, 87, 89)
+            or sampled["start"] != window["start"] or sampled["applied"] != window["applied"]
+            or window["start"] + outputs["inputs"] != window["applied"]
+            or point["Tick"] != cursor["tick"] or point["Tick"] != 89 or point["Applied"] != cursor["applied"]
+            or point["Applied"] != window["applied"] or cursor["sourceSha256"] != scenario.digest(history)
+            or point["fingerprint"] != outputs["final"]
+            or len(sampled["allocations"]["seeks"]) != 1):
+        raise ValueError("Scenario replay changed the sampled view or recording cursor")
+
+    prior = original = None
+    script = cases / "wrong.json"
+    if runner.read(script) != {"version": 3, "tick": 89, "steps": [{"expect": {"view.Tick": 90}}]}:
+        raise ValueError("Changed wrong-tick scenario")
+    command = ["run", str(script), str(history)]
+    expected = re.compile(r"Scenario failed\. Scenario step 1, tick 89, seat 0: view\.Tick expected eq 90, actual 89\. "
+                          r"Stock=-?[0-9]+ Rare=-?[0-9]+ Paused=(True|False) Ready=(True|False) Winner=-?[0-9]+")
+    for name in ("failed", "retry"):
+        receipt = cases / name / "receipt.json"
+        data = runner.read(receipt)
+        digest, rows = scenario.reference(receipt, data["target"])
+        if (data.get("prior") != prior or len(rows) != 1 or rows[0]["key"] != "wrong-tick"
+                or rows[0]["args"] != command or rows[0]["status"] != 2
+                or rows[0]["inputs"] != scenario.case_inputs(command)):
+            raise ValueError(f"Expected the original wrong-tick case and its sealed retry in {name}")
+        # The sealed row must describe the actual failure, not an expected
+        # substring somewhere after a setup error or in a different attempt.
+        error = rows[0].get("error", "")
+        with (receipt.parent / "wrong-tick/output.log").open() as log:
+            failures = [line.strip() for line in log if line.startswith(
+                ("FAILED", "FAIL ", "ERROR", "Expected", "Unhandled", "Scenario failed."))]
+        identity = (data["source"], data["assembly"], data["target"], error)
+        if (not expected.fullmatch(error) or failures != [error] or rows[0]["pass_lines"]
+                or original is not None and identity != original):
+            raise ValueError(f"Changed wrong-tick build or failure in {name}")
+        original = identity
+        prior = dict(path=str(receipt), sha256=digest, mode="retry-first")
+
+
 def deferred(opts, out, checks, results, proof=None):
     """The examples reuse the build. Measurements and fixtures retain their ordering."""
     if "scenario-examples" in checks:
-        raise ValueError("Scenario execution requires the reviewed stateful workflow. Documentation is not executable.")
+        command = ["/bin/bash", "-p", scenario_workflow(out)]
+        if opts.jobs is not None:
+            command[:0] = ["env", f"CROSSING_MAX_JOBS={submissions.limit(opts.jobs)}"]
+        # The nested launchers acquire their own managed and native leases.
+        yield "scenario-examples", command, None
     if "scorecard" in checks:
         worker = opts.worker or diagnostic_worker(out, proof)[0]
         yield "scorecard", [BENCH, "--scorecard", "--worker", worker.resolve(strict=True), "--out", out / "scorecard"], "measure"
@@ -431,6 +494,8 @@ def execute(check, *, schedule=None):
                 process = runner.command(argv, cwd=check.project, timeout=check.timeout, stdout=stream,
                                          stderr=subprocess.STDOUT, env=env)
                 code = process.returncode
+                if check.name == "scenario-examples" and not code:
+                    verify_examples(work / "examples")
                 if receipt is not None:
                     receipt["result"] = code
         except subprocess.TimeoutExpired:
@@ -593,6 +658,8 @@ def blocker(exc):
 
 def dispatch(opts, plan):
     selected = plan["selected"]
+    if "scenario-examples" in selected:
+        plan["scenarioWorkflow"] = scenario.digest(scenario_workflow(opts.out))
     keys = [key for key in selected if plan["inventory"][key]["provider"] in ("managed", "native")]
     if any(plan["inventory"][key]["provider"] == "native" for key in keys) and not opts.allow_native:
         raise ValueError("Native suites require a trusted helper. Supply --allow-native 1.")
@@ -624,6 +691,8 @@ def dispatch(opts, plan):
                 if suites:
                     phases["admission"] = receipts
                 execute_plan(opts, dict(plan, selected=pending), out, order, suites, results)
+        if "scenarioWorkflow" in plan and scenario.digest(scenario_workflow(out)) != plan["scenarioWorkflow"]:
+            raise ValueError("Scenario workflow changed during checks")
         if opts.reuse and affected.reuse(opts.reuse, plan) != plan["reuse"]:
             raise ValueError("Reuse evidence changed during checks")
         if plan.get("workspace") and affected.workspace_id() != plan["workspace"]:
@@ -847,6 +916,8 @@ def main(argv):
 
 def _dispatch(opts):
     started = time.monotonic()
+    if "scenario-examples" in opts.selectors:
+        scenario_workflow(opts.out)
     if opts.out and not opts.plan and (opts.out.exists() or opts.out.is_symlink()):
         raise ValueError("Choose a new evidence directory")
     if len(set(opts.selectors)) != len(opts.selectors):

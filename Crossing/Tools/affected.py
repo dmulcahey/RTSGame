@@ -4,18 +4,52 @@ import os
 from pathlib import Path
 import platform
 import shutil
+import subprocess
 import sys
 
 import scenario
 from scenario import PROJECT, digest, runner
 import workspace
+from Atlas.evidence import revisions
 
 GUIDE_EXTENSIONS = {".md", ".markdown", ".mdx", ".mdown", ".mkd", ".mdwn", ".mkdn", ".mdtxt", ".rmd", ".qmd"}
+EXAMPLES = "Tools/scenario_examples.sh"
+ROUTING = "Tools/affected.py"
+VERIFIER = "Crossing/" + ROUTING
+
+# The Atlas recorder and the dispatcher must agree about adapter ownership.
+# Keep shared engine, policy and export paths on the conservative route.
+ATLAS = "Tools/Atlas/"
+BLENDER = "Tools/KitTransfer/Blender/"
+VISUAL = {
+    **{"Tools/"+name: (BLENDER+"test_atlas_compare.py", BLENDER+"test_atlas_components.py",
+                       BLENDER+"test_atlas_metrics.py") for name in revisions.COMPARE},
+    "Tools/"+revisions.PREFLIGHT: (BLENDER+"test_atlas_preflight.py", BLENDER+"test_atlas_compare.py"),
+    ATLAS+"preflight.py": (BLENDER+"test_atlas_preflight.py",),
+    "Tools/"+revisions.OBSERVATIONS: (ATLAS+"inspection/test_observations.py",),
+    "Tools/"+revisions.REGIONS: (ATLAS+"regions/test_regions.py", ATLAS+"regions/test_appearance.py",
+                                 ATLAS+"inspection/test_inspection.py", ATLAS+"inspection/test_lod_views.py",
+                                 "Tools/test_watch_stops.py", "Tools/test_watch.py"),
+    ATLAS+"motion/heavy_bounds.py": (BLENDER+"test_heavy_motion.py",),
+    ATLAS+"evidence/revisions.py": (ATLAS+"evidence/test_evidence.py","Tools/test_affected.py"),
+    ATLAS+"evidence/test_revisions.py": (ATLAS+"evidence/test_evidence.py",),
+    ATLAS+"test_cli.py": (),
+}
 
 
 def owner(path):
     # Narrow only exact owners. In particular, shared protocol, rules, build
     # files and unclassified include files always require the entire inventory.
+    if path == EXAMPLES:
+        return "examples"
+    if path in (ROUTING, "Tools/test_affected.py"):
+        return "routing"
+    if path in VISUAL:
+        return "visual"
+    if path == "Diagnostics/registry.json":
+        return "registry"
+    if path == workspace.source_rights.PRODUCT_KEY.removeprefix("Crossing/"):
+        return "products"
     if path in ("Assets/Core/FormationSlots.cs", "Assets/Core/RidgeFormation.cs",
                 "Assets/Client/FormationView.cs", "Assets/Client/RidgeOrders.cs",
                 "Tests/FormationChecks.cs", "Tests/ArmyMoveChecks.cs"):
@@ -40,7 +74,7 @@ def owner(path):
         return "admin"
     if Path(path).suffix.lower() in GUIDE_EXTENSIONS and (path in workspace.ROOT_GUIDES or path == "Crossing/README.md"
             or path.startswith((".agents/skills/", "Tools/", "Tests/", "Assets/", "Server/", "Diagnostics/",
-                                "SourceAssets/", "benchmark/"))):
+                                "SourceAssets/", "benchmark/", "Rules/", "Native/", "Packages/", "ProjectSettings/"))):
         return "guides"
 
 
@@ -52,15 +86,18 @@ def selection(changed, capabilities, items):
              for name in changed]
     if len(paths) != len(set(paths)):
         raise ValueError("Duplicate changed path")
+    if any(path.startswith("design/review/") for path in paths):
+        raise ValueError("Use the private review owner. These inputs have no verified public workspace identity.")
     areas = {owner(path) for path in paths}
-    area = next(iter(areas)) if len(areas) == 1 and None not in areas else "full"
+    owners = areas - {"guides"} or areas
+    area = next(iter(owners)) if len(owners) == 1 and None not in owners else "full"
     needs = []
     if area == "full":
         return dict(changed=paths, area=area, checks=list(items),
                     followup=["Review unclassified or cross-cutting inputs for separate player and asset checks."])
     # The compiled tags own membership. Explicit keys fill gaps in those tags,
     # e.g. replay and limits. Never silently skip a deleted owner or empty tag.
-    required = set() if area == "guides" else {"spelling"}
+    required = set() if area in ("guides", "examples", "routing", "registry", "products", "visual") else {"spelling"}
     tags = []
     if area in ("formation", "sight", "codec", "admin"):
         required.update(("SCENARIOS", "Tools/test_scenario.py"))
@@ -71,22 +108,41 @@ def selection(changed, capabilities, items):
     elif area == "sight":
         tags.extend(("combat", "interface"))
         required.update(("SIGHT_SHOT", "WATCH_PRESSURE", "RIDGE_ROLES", "RIDGE_MANAGED"))
+        required.add("Tools/test_valley_variants.py")
     elif area == "codec":
         tags.append("memory")
         required.update(("SCENARIO_LIMITS", "SAVE_HOST", "RECORDED_PAIR", "scenario-examples"))
     elif area == "admin":
         required.update(("SITING", "ESTUARY", "TRAIL", "REACH", "RIDGE_MANAGED", "LAYOUT"))
     elif area in ("walker", "water"):
-        required.update(("Tools/test_lod.py", "Tools/test_compile.py", "SCALE"))
+        required.update(("Tools/test_lod.py", "Tools/test_compile.py", "Tools/test_valley_variants.py",
+                         ATLAS+"library/test_uses.py", "SCALE"))
         if area == "walker":
-            required.update(("Tools/KitTransfer/Blender/test_lod_stage.py", "Tools/Atlas/inspection/test_lod_views.py"))
+            required.update((BLENDER+"test_lod_stage.py", ATLAS+"inspection/test_lod_views.py",
+                             BLENDER+"test_heavy_motion.py", "Tools/test_walker_indirect.py",
+                             ATLAS+"evidence/test_revisions.py"))
         needs.append("Compile shaders in Unity and verify matched " +
                      ("deformation, motion and shadow passes." if area == "walker"
                       else "water, reflection formats and camera journeys."))
-    elif area == "guides":
+    elif area == "visual":
+        required.update((ATLAS+"test_cli.py", ATLAS+"evidence/test_revisions.py"))
+        for path in paths:
+            required.update(VISUAL.get(path, ()))
+        needs.append("Recheck affected private Atlas recipes and dependent views against their declared inputs. "
+                     "Dispatcher checks cannot approve artwork or authorize a player run.")
+    elif area == "examples":
+        required.update((EXAMPLES, "scenario-examples", "Tools/test_checks.py"))
+    elif area in ("routing", "registry"):
+        required.update(("Tools/test_checks.py", "Tools/test_affected.py", "Tools/test_scenario.py"))
+        if area == "registry":
+            required.update(("Diagnostics/test_registry.py", "Diagnostics/test_discovery.py",
+                             "Tools/test_feature_evidence.py"))
+    elif area == "products":
+        required.update(("Tools/KitTransfer/test_source_rights.py", "Tools/test_affected.py",
+                         "Tools/test_workspace.py", "Tools/test_stage_build.py", ATLAS+"library/test_uses.py"))
+        needs.append("Verify the complete product set and release package separately against current approvals.")
+    if "guides" in areas:
         required.update(("skill-shell", "Tools/test_workflow.py"))
-        if "Tests/SCENARIOS.md" in paths:
-            required.add("scenario-examples")
         needs.append("Review guidance and exercise affected examples. Spelling covers source.")
     if area in ("walker", "water", "sight", "admin", "formation"):
         required.update(("Tools/test_watch.py", "Tools/test_watch_stops.py"))
@@ -107,6 +163,9 @@ def verified_source():
         return None
     with workspace.lease(root, None, read_only=True) as seal:
         workspace.verify(root, seal)
+        # Checking each present file cannot detect an omitted approved product.
+        if workspace.source_rights.require_products(seal["files"], prepared=True) != seal["privateSources"]:
+            raise ValueError("Changed project approval during verification")
         return digest(root / workspace.SEAL), seal
 
 
@@ -158,7 +217,6 @@ def reference(folder, plan):
 # external state. Time-sensitive suites, hosts, Unity and measurements run fresh.
 RENDER = {"Tools/test_lod.py", "Tools/test_valley_variants.py", "Tools/test_figures.py", "figures"}
 STATIC = RENDER | {"Tools/test_multiplayer.py", "skill-shell", "catalogue"}
-VERIFIER = "Crossing/Tools/affected.py"
 
 
 def scope(key, policy):
@@ -199,17 +257,29 @@ def compiler_inputs(source):
 
 def dependencies(plan, seal, build):
     """Derive actual per-provider keys from the verified seal, never --changed."""
+    if not workspace.is_digest(seal.get("privateSources")):
+        raise ValueError("Missing verified project approval identity")
     policies = plan["inventory"]
     kinds = {k: scope(k, policies[k]) for k in plan["selected"]}
     files = seal["files"]
     executable = set(seal["executables"])
     def group(predicate):
         return scenario.fingerprint({k: [v, k in executable] for k, v in files.items() if predicate(k)})
-    tools = group(lambda k: k != VERIFIER and k.startswith(("Crossing/Tools/", "Crossing/Diagnostics/", "benchmark/"))
-                  and not Path(k).name.startswith("test_") and Path(k).suffix.lower() not in GUIDE_EXTENSIONS)
+    # Test fixtures may themselves start with test_. Only Python test modules
+    # are independent providers. Tools also import the release skill scripts.
+    tools = group(lambda k: k != VERIFIER and k.startswith(("Crossing/Tools/", "Crossing/Diagnostics/",
+                                                           "Crossing/Tests/", "benchmark/", ".agents/skills/"))
+                  and not Path(k).match("test_*.py") and Path(k).suffix.lower() not in GUIDE_EXTENSIONS)
     config = group(lambda k: k.startswith(("Crossing/Packages/", "Crossing/ProjectSettings/",
-                                          "Crossing/Native/", "Crossing/Rules/")))
-    base = [tools, environment(), plan["timeout"]]
+                                          "Crossing/Native/", "Crossing/Rules/"))
+                   and Path(k).suffix.lower() not in GUIDE_EXTENSIONS)
+    # The opaque approval digest binds the protected reviews and the product
+    # manifest. Never put a private grant, receipt or path in a check plan.
+    # A reseal may change only prose. A byte-identical copy owned by another
+    # workspace may not inherit that workspace's retained results.
+    binding = [seal.get(k) for k in ("version", "path", "device", "inode", "owner", "lifecycle")]
+    base = [binding, tools, seal["privateSources"], environment(), plan["timeout"], plan.get("purpose"),
+            plan.get("releaseSource")]
     cache, keys = {}, {}
     for key, kind in kinds.items():
         if not kind:
@@ -224,7 +294,7 @@ def dependencies(plan, seal, build):
             # scenario.run_case resets switches, and seeds live in Checks sources.
             args = ["suite", key]
             required = scenario.runtime_files(args, policies, 0)
-            inputs = [cache[kind], args, scenario.hashes(required)]
+            inputs = [cache[kind], args, scenario.hashes(required), plan.get("capabilities", {})]
         elif kind == "syntax":
             if kind not in cache:
                 shell = shutil.which("bash")
@@ -300,6 +370,19 @@ def validate_suites(folder, plan, summary, results):
             raise ValueError(f"Inconsistent raw suite evidence for {key}")
 
 
+def recheck_syntax(key, output, timeout):
+    """A silent log alone cannot prove that the parser ran or succeeded."""
+    if output.stat().st_size:
+        return False
+    script = workspace.input_path(PROJECT, key)
+    try:
+        result = runner.command(["bash", "-n", script], cwd=PROJECT, timeout=timeout,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0 and not result.stdout
+
+
 def reuse(folder, plan):
     """Flatten prior reuse to the original verified run, including mixed retries."""
     snapshot = prior_run(folder)
@@ -320,6 +403,8 @@ def reuse(folder, plan):
                   previous["workspace"] == plan["workspace"] and previous["build"] != plan["build"]))):
             run[key] = "inputs changed"
             continue
+        if previous["inventory"][key] != plan["inventory"][key]:
+            raise ValueError(f"Changed retained provider for {key}")
         source = rows[key].get("origin", identity)
         root = Path(source["path"])
         if root not in originals:
@@ -327,6 +412,8 @@ def reuse(folder, plan):
         original, summary, results, sealed = originals[root]
         raw = results[key]
         if (sealed != source or "origin" in raw or raw["status"] or raw["log"] != rows[key]["log"]
+                or original["inventory"][key] != plan["inventory"][key]
+                or original["dependencies"][key]["kind"] != current["kind"]
                 or original["dependencies"][key]["inputs"] != current["inputs"]
                 or current["kind"] == "suite" and original["assembly"] != plan["assembly"]):
             raise ValueError(f"Changed original evidence for {key}")
@@ -340,6 +427,15 @@ def reuse(folder, plan):
         if changed and current["kind"] != "suite":
             run[key] = "verifier changed without replayable raw data"
             continue
+        if current["kind"] == "syntax":
+            if not recheck_syntax(key, path, plan["timeout"]):
+                run[key] = "unconfirmed syntax result"
+                continue
+        elif current["kind"] != "suite":
+            # These providers have no independently replayable assertions.
+            # Neither self-hashed mutable output nor scraping 'OK' proves exit.
+            run[key] = "requires fresh execution"
+            continue
         matches[key] = dict(status=0, log=raw["log"], evidence=str(path), origin=source,
-                            decision="reprocessed" if changed else "reused")
+                            decision="reprocessed" if changed or current["kind"] == "syntax" else "reused")
     return dict(source=identity, matches=matches, run=run)

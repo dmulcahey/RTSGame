@@ -1,8 +1,10 @@
 """Versioned, scoped checks over the Atlas evidence journal. See README.md."""
 from datetime import datetime, timezone
 from pathlib import Path
+import ast
 import hashlib
 import json
+import os
 
 if __package__:
     from . import atlas_evidence as e
@@ -15,12 +17,105 @@ RESERVED = {"complete_review", "unity"}
 ACTION_FILES = ("config","stage","camera","previous","effects","materials","regions",
                 "assembly","controls","spec","trace","geometry","player","capture")
 UNITY_RECIPES = ("playback", "inspection", "materials")
-GROUP_CHECKER = Path(__file__).resolve().parents[4]/".agents/skills/crossing-playtest/scripts/check_groups.py"
+ROOT = Path(__file__).resolve().parents[4]
+GROUP_CHECKER = ROOT/".agents/skills/crossing-playtest/scripts/check_groups.py"
 ANALYZERS = {
     "effects": ("effects/verify.py",),
     "materials": ("inspection/verify.py", "inspection/check_workers.py", "regions/atlas_regions.py"),
     "assembly": ("inspection/assembly_check.py", "inspection/observations.py"),
 }
+
+# Operational dependencies of atlas_cli.jobs, in addition to the author's
+# stage, tools and files. Paths are relative to Crossing/Tools for dispatch.
+COMPARE = tuple("KitTransfer/Blender/atlas_"+name+".py" for name in (
+    "compare","render","metrics","view","components","component_report"))
+PREFLIGHT = "KitTransfer/Blender/atlas_preflight.py"
+OBSERVATIONS = "Atlas/inspection/observations.py"
+REGIONS = "Atlas/regions/atlas_regions.py"
+MESH_POLICY = ("Atlas/mesh_policy.py","Atlas/retired-figures.json")
+
+
+def adapter_inputs(recipe):
+    kind = recipe["type"]
+    tools = ROOT/"Crossing/Tools"
+    yield from (tools/name for name in ("Atlas/atlas_cli.py","Atlas/evidence/revisions.py",
+        "Atlas/evidence/atlas_evidence.py","KitTransfer/Blender/background.py","toolchain.py",
+        "dependencies/requirements.txt"))
+    if kind in ("compare","preflight",*UNITY_RECIPES):
+        yield Path(os.environ.get("ATLAS_WRAPPER", ROOT/"benchmark/run-comparison.sh")).resolve(strict=True)
+    if kind in ("compare","preflight","inspection","materials","retained","frames","motion","regions") or any(
+            binding in recipe for binding in ("assembly","materials")):
+        yield from (tools/name for name in MESH_POLICY)
+    if kind in ("compare","preflight") or kind == "bounds" and "geometry" in recipe:
+        yield tools/"lod.py"
+        yield ROOT/"Crossing/Assets/Resources/RidgeLod.json"
+    if kind in ("compare","preflight"):
+        yield tools/PREFLIGHT
+        yield from (tools/name for name in (COMPARE if kind == "compare" else ("Atlas/preflight.py",)))
+    elif kind in ("frames","motion"):
+        yield tools/OBSERVATIONS
+    elif kind == "regions":
+        yield tools/REGIONS
+    elif kind == "bounds" and "geometry" in recipe:
+        yield tools/"Atlas/motion/heavy_bounds.py"
+        yield tools/"KitTransfer/Blender/vertex_channels.py"
+        # Importing the rig probe executes its checks. Read its declared inputs
+        # without running the probe or maintaining a second list of rig sources.
+        probe = tools/"KitTransfer/Blender/heavy_motion.py"
+        declarations = [node.value for node in ast.parse(probe.read_bytes()).body
+                        if isinstance(node,ast.Assign) and any(isinstance(t,ast.Name) and t.id=="INPUTS"
+                                                               for t in node.targets)]
+        e.require(len(declarations)==1,"missing or ambiguous rig inputs")
+        inputs = e.strings(list(ast.literal_eval(declarations[0])),"rig inputs")
+        e.require(str(probe.relative_to(ROOT)) in inputs and all(name.startswith("Crossing/")
+                  and ".." not in Path(name).parts for name in inputs),"unbound rig probe")
+        yield from (ROOT/name for name in inputs)
+    elif kind == "bounds":
+        yield tools/"Atlas/motion/envelope.py"
+
+
+def indirect_inputs(root, recipe, declared):
+    """Follow secondary data reads in the compare, frame and region adapters."""
+    def media(path, base):
+        # An image label in a generated trace cannot authorize a read outside
+        # that capture. External files must already be declared by the author.
+        item = path.resolve()
+        e.require(not path.is_symlink() and (item.is_relative_to(base) or item in declared),
+                  f"undeclared or linked adapter input {path}")
+        return item
+
+    kind = recipe["type"]
+    if kind in ("frames","motion") and "trace" in recipe:
+        trace = (root/recipe["trace"]).resolve(strict=True)
+        # observations.trajectories requires the submitted instance inventory.
+        # Its log/geometry mode has no sibling. Frame plans are optional.
+        if kind == "motion" and trace.suffix == ".jsonl":
+            yield trace.with_name("atlas-submissions.jsonl")
+        elif kind == "frames" and ".jsonl" in trace.suffixes:
+            plan = trace.with_name("atlas-plan.json")
+            if plan.exists():
+                yield plan
+    if kind not in ("compare","regions") or "config" not in recipe:
+        return
+    path = (root/recipe["config"]).resolve(strict=True)
+    config = e.parse(path.read_text())
+    if kind == "compare":
+        yield media(ROOT/config["plate"],root.resolve())
+        return
+    if "trace" in recipe:
+        path = (root/recipe["trace"]).resolve(strict=True)
+        prefix = {"fixed":"close-","gameplay":"play-"}[config["coverage"]]
+        with path.open() as stream:
+            for line in stream:
+                frame = e.parse(line)
+                if frame["asset"]==config["asset"] and frame["name"].startswith(prefix):
+                    yield media(path.parent/frame["image"],path.parent)
+                    yield media(path.parent/frame["absent"],path.parent)
+    else:
+        for frame in config["frames"].values():
+            for name in ("image","silhouette","absent"):
+                if name in frame:
+                    yield media(path.parent/frame[name],path.parent)
 
 
 def unity_groups(recipe):
@@ -52,7 +147,8 @@ def _recipes(root,files,signatures):
         return {}
     recipes = e.parse(source.read_text()).get("checks",{})
     e.require(isinstance(recipes,dict),"invalid action recipes")
-    atlas = Path(__file__).resolve().parents[1]
+    atlas = ROOT/"Crossing/Tools/Atlas"
+    known = {(root/name).resolve():name for name in files}
     for name, recipe in recipes.items():
         e.require(name in signatures and name not in RESERVED, f"unknown or reserved action {name}")
         e.fields(recipe, ("type",))
@@ -68,16 +164,13 @@ def _recipes(root,files,signatures):
                 e.fields(recipe, ("player",))
                 e.require((root/recipe["player"]).is_file(), "missing player executable")
             # A receipt from the old subset check cannot satisfy the exact inventory.
-            paths.extend([str(GROUP_CHECKER), str(atlas/"atlas_cli.py")])
+            paths.append(str(GROUP_CHECKER))
             for binding, scripts in ANALYZERS.items():
                 if binding in recipe:
                     e.fields(recipe, (binding,))
                     paths.extend(str(atlas/script) for script in scripts)
             if "materials" in recipe:
                 e.fields(recipe, ("regions",))
-        if recipe['type'] in ('compare','preflight','inspection','materials','retained','frames','regions'):
-            # A policy change also invalidates old receipts that predate this dependency.
-            paths.extend(str(atlas / filename) for filename in ('mesh_policy.py', 'retired-figures.json'))
         for key in ("files","tools"):
             paths.extend(e.strings(recipe.get(key,[]),key,empty=True))
         members = set()
@@ -98,8 +191,12 @@ def _recipes(root,files,signatures):
                 e.require(children,f"empty input folder {path}")
                 members.update(children)
             else:
-                e.require(item.is_file(),f"missing action input {path}")
+                e.require(item.is_file() and not item.is_symlink(),f"missing or linked action input {path}")
                 members.add(path)
+        declared = known | {(root/name).resolve():name for name in members}
+        for item in (*adapter_inputs(recipe), *indirect_inputs(root,recipe,declared)):
+            e.require(item.is_file() and not item.is_symlink(),f"missing or linked adapter input {item}")
+            members.add(declared.get(item,str(item)))
         missing = sorted(members-files.keys())
         if missing:
             files.update(e.hashes(root,missing))

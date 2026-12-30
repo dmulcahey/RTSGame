@@ -35,8 +35,10 @@ class AtlasCommands(unittest.TestCase):
             (self.root/name).write_text(name)
             c["inputs"][name] = [name]
         c["references"] = ["plate"]
-        for name in ("plate","config","stage","trace","basis"):
+        for name in ("plate","stage","trace","basis"):
             (self.root/name).write_text(name)
+        self.config = dict(asset=self.root.name, plate=str(self.root/"plate"))
+        (self.root/"config").write_text(json.dumps(self.config))
         contract.write_text(json.dumps(c))
         self.checks = {
             "component":dict(type="preflight",config="config",stage="stage",cost=10),
@@ -348,9 +350,9 @@ class AtlasCommands(unittest.TestCase):
             self.assertEqual(snapshot["geometry"], {"component":"Hold"})
             self.assertEqual(snapshot["status"], "hold")
         self.calls.assert_called_once()
-        (self.root/"config").write_text("changed")
+        (self.root/"config").write_text(json.dumps(self.config | dict(lod=1)))
         self.assertNotIn("component", self.invoke("state")["geometry"])
-        (self.root/"config").write_text("config")
+        (self.root/"config").write_text(json.dumps(self.config))
         self.assertEqual(self.invoke("inspect")["geometry_holds"], ["component"])
         verdict = "Pass"
         self.invoke("compare", "--force")
