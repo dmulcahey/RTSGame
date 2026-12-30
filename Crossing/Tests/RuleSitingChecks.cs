@@ -13,16 +13,17 @@ namespace Crossing
 
     public static partial class DuelChecks
     {
+        private static bool SubmitSiting(Duel game,Directive order)
+        {
+            int before=game.ReportConstructions;
+            bool result=game.Apply(0,order);
+            Require(before==game.ReportConstructions,$"{order.Action} built a report");
+            return result;
+        }
+
         internal static void RuleSitingChecks()
         {
             PlacementRangeChecks();
-            static bool Submit(Duel game,Directive order)
-            {
-                int before=game.ReportConstructions;
-                bool result=game.Apply(0,order);
-                Require(before==game.ReportConstructions,$"{order.Action} built a report");
-                return result;
-            }
 
             var map=PassageBoard(m=>FieldSlot(m)>=0,"legal field construction");
             var game=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,map);
@@ -34,7 +35,7 @@ namespace Crossing
             foreach(var position in new[]{lead,home})
             {
                 bool ok=RidgeHomestead.CanPlaceCrew(opening,lead.Id,position.X,position.Y);
-                Require(ok==(position==lead) && Submit(game,new Directive(Maneuver.FoundHome,lead.Id,
+                Require(ok==(position==lead) && SubmitSiting(game,new Directive(Maneuver.FoundHome,lead.Id,
                     position.X,position.Y,flags:OrderFlags.Exact))==ok,"Opening overlap or placement changed");
             }
             Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Siting readiness");
@@ -43,7 +44,7 @@ namespace Crossing
             int near=map.SpanNearY(slot),far=map.SpanFarY(slot);
             int builder=StageBridgeWorker(game,0,slot);
             var bridge=RidgeBridgePermit.Place(map,builder,slot,near,far);
-            Require(RidgeBridgePermit.Allows(game.View(0),bridge) && Submit(game,bridge),"Bridge permit changed");
+            Require(RidgeBridgePermit.Allows(game.View(0),bridge) && SubmitSiting(game,bridge),"Bridge permit changed");
             foreach(int seat in new[]{0,1})
             {
                 var publicRows=game.View(seat).Passages;
@@ -51,7 +52,7 @@ namespace Crossing
                 Require(rows.SequenceEqual(publicRows) && rows[slot].Builder==(seat==0 ? builder : 0),
                     "Bridge work or its private reservation changed");
             }
-            Require(!Submit(game,RidgeBridgePermit.Place(map,builder,slot,near+1,far+1)),"Reassigned a paid bridge");
+            Require(!SubmitSiting(game,RidgeBridgePermit.Place(map,builder,slot,near+1,far+1)),"Reassigned a paid bridge");
             var lots=LotGame(0,false,3);
             var before=lots.View(0);
             // TravelOrBuild needs a known, reachable premium berth. Keep
@@ -59,14 +60,14 @@ namespace Crossing
             var travel=new Directive(Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
             var packet=SeatPacket(before);
             Require(before.HomeWorks.Phase==SitePhase.Cold &&
-                !CampusReport.TryDestination(before,0,true,out _,out _) && !Submit(lots,travel) &&
+                !CampusReport.TryDestination(before,0,true,out _,out _) && !SubmitSiting(lots,travel) &&
                 packet.SequenceEqual(SeatPacket(lots.View(0))),"Unavailable shop travel changed the opening");
 
             var workers=before.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Worker).ToArray();
             int id=workers[0].Id;
             var lot=LotPoint(lots,0,id,Hull.Depot,-1);
-            Require(Submit(lots,new Directive(Maneuver.PlaceDepot,id,lot.X,lot.Y)) &&
-                !Submit(lots,new Directive(Maneuver.PlaceTower,workers[1].Id,lot.X,lot.Y)),
+            Require(SubmitSiting(lots,new Directive(Maneuver.PlaceDepot,id,lot.X,lot.Y)) &&
+                !SubmitSiting(lots,new Directive(Maneuver.PlaceTower,workers[1].Id,lot.X,lot.Y)),
                 "Placement reservation failed");
             var after=lots.View(0);
             var query=new RuleQuery(lots,0);
@@ -88,30 +89,66 @@ namespace Crossing
                 "Empty assembly query described non-producers");
             foreach(var actor in query.Visible) Require(actor.Health>0,"Invalid disclosure control");
             Require(lots.RuleRowsVisited-start>claims,"Full rule scan failed to expose excess work");
-            Require(Submit(lots,new Directive(Maneuver.Stop,id)) &&
+            Require(SubmitSiting(lots,new Directive(Maneuver.Stop,id)) &&
                 RidgeCapacity.SiteCount(new RuleQuery(lots,0))==RidgeCapacity.SiteCount(before),
                 "Cancelled site still reserved");
 
-            // Stage the survey through a real observer. The direct rule must
-            // accept exactly the destination offered to the commanding seat.
-            var shop=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,before.Config,false,ShopSurvey(0));
+            RuleSitingInvestment();
+            Console.WriteLine("PASS direct siting, ordered reservations, private bridge work and campus destinations");
+        }
+
+        // The keyboard command needs a positive investment opportunity,
+        // which a random private deposit draw is allowed to omit.
+        internal static void RuleSitingInvestment()
+        {
+            const int node=28;
+            var survey=InvestmentGround(0,Side.FarShore);
+            var rows=Enumerable.Range(0,survey.SiteTotal).Select(id=>
+            {
+                var site=survey.Site(id);
+                return (Id:id,site.X,site.Y);
+            }).ToArray();
+            Require(node>=survey.FoundingSites && node<survey.DrySites &&
+                !IsRare(survey.DepositClass(node).Type),"Investment fixture needs expansion alloy");
+            // A proven loading face on this production survey. Anchor
+            // geometry, the folded drive and the observer are checked live.
+            rows[node]=(node,-1_100_782,-973_366);
+            var authority=survey.WithDeposits(rows,true,new ushort[rows.Length]);
+            var config=Preset((GridField("startAlloy"),1800),(GridField("startingWorkers"),3),
+                (GridField("startingGuards"),0),(GridField("weatherTicks"),0));
+            var shop=Scenario.Staged(new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,config,false,authority));
             Require(shop.Apply(0,Ready) && shop.Apply(1,Ready),"Surveyed shop readiness");
-            var report=SurveyInvestment(shop,0);
+            var first=shop.View(0);
+            var travel=new Directive(Maneuver.Found,0,(int)WorksAction.TravelOrBuild);
+            var hq=first.Units.Single(c=>c.Seat==0 && c.Kind==Hull.Base);
+            var blocked=new Directive(Maneuver.SiteWorks,0,hq.X,hq.Y);
+            var packet=SeatPacket(first);
+            Require(first.Config.Fog && first.HomeWorks.Phase==SitePhase.Cold &&
+                first.TryProspect(node,out _) && !first.Layout.TrySite(node,out _) &&
+                !first.KnownSeam(node) && first.Remaining[node]<0 &&
+                !CampusReport.TryDestination(first,0,true,out _,out _) &&
+                !SubmitSiting(shop,travel) && !SubmitSiting(shop,blocked) &&
+                packet.SequenceEqual(SeatPacket(shop.View(0))),
+                "Undiscovered alloy or the occupied foundation admitted a site order");
+
+            var report=SurveyInvestment(shop,0,node);
+            Require(report.Layout.TrySite(node,out var seam) && seam==authority.Site(node) &&
+                !report.Observed(node) && report.KnownSeam(node) &&
+                report.SurveyTick(node)==report.Tick && report.Remaining[node]>0,
+                "Travel requires an actual retained survey");
             Require(CampusReport.TryDestination(report,0,true,out int x,out int y),
                 "Missing surveyed shop destination");
-            var terrain=report.Layout;
-            long reach=terrain.Scale.Get("FS-Anchored").Width;
-            Require(Enumerable.Range(terrain.FoundingSites,terrain.DrySites-terrain.FoundingSites).Any(node=>
-                {
-                    if(!report.KnownSeam(node) || !terrain.TrySite(node,out var seam) || IsRare(seam.Type)) return false;
-                    long dx=(long)x-seam.X,dy=(long)y-seam.Y;
-                    return dx*dx+dy*dy<=reach*reach;
-                }),"Shop destination lacks known expansion alloy");
-            Require(Submit(shop,travel),"Direct rule refused the surveyed shop destination");
+            long reach=report.Layout.Scale.Get("FS-Anchored").Width;
+            long dx=(long)x-seam.X,dy=(long)y-seam.Y;
+            Require(dx*dx+dy*dy<=reach*reach &&
+                CampusReport.Preview(report,0,x,y).Length==0 &&
+                CampusReport.AnchorPreview(report,x,y).Length==0,
+                "Shop destination lacks surveyed expansion alloy or occupied ground clearance");
+            Require(SubmitSiting(shop,travel),"Direct rule refused the surveyed shop destination");
             var works=shop.View(0).HomeWorks;
             Require(works.Phase==SitePhase.Moving && (works.TargetX,works.TargetY)==(x,y),
                 "Campus moved to a different lot");
-            Console.WriteLine("PASS direct siting, ordered reservations, private bridge work and campus destinations");
+            Console.WriteLine("PASS prime shop siting: absent, occupied and retained survey controls");
         }
     }
 }

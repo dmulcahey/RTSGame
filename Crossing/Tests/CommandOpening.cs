@@ -16,7 +16,7 @@ namespace Crossing
         // Staged disclosure for an investment test, never planner input.
         // The host chooses a real pickup to visit. Return the worker to the
         // opening crew and let only the retained survey drive the decision.
-        private static DuelView SurveyInvestment(Duel game,int seat)
+        private static DuelView SurveyInvestment(Duel game,int seat,int? requiredNode=null)
         {
             var first=game.View(seat);
             var map=game.ResourceFixtureMap;
@@ -24,9 +24,10 @@ namespace Crossing
             var rig=first.HomeWorks;
             bool Offered(DuelView v)=>CampusReport.TryDestination(v,0,true,out int x,out int y) &&
                 CampusReport.PrimeAt(v.Layout,x,y);
-            if(Offered(first)) return first;
+            if(!requiredNode.HasValue && Offered(first)) return first;
             var prospects=Enumerable.Range(map.FoundingSites,map.DrySites-map.FoundingSites)
-                .Where(i=>first.TryProspect(i,out _) && !RidgeLayout.IsRare(map.DepositClass(i).Type))
+                .Where(i=>(!requiredNode.HasValue || i==requiredNode.Value) &&
+                    first.TryProspect(i,out _) && !RidgeLayout.IsRare(map.DepositClass(i).Type))
                 .OrderBy(i=>Battlefield.Length(map.Site(i).X-rig.X,map.Site(i).Y-rig.Y));
             foreach(int id in prospects)
             {
@@ -36,10 +37,11 @@ namespace Crossing
                     .Where(p=>game.OpenForStage(eye.Id,p.X,p.Y)).Take(1).ToArray();
                 if(stand.Length==0) continue;
                 game.StageReach(eye.Id,stand[0]);
-                // Validate the staged observer before advancing the first
-                // scheduled decision. A rejected point teaches nothing.
+                // A generic search screens candidate opportunities before
+                // the first decision. For a specified fixture, check the
+                // berth after the observer leaves the actual footprint.
                 var probe=game.View(seat);
-                if(!probe.Observed(id) || !Offered(probe))
+                if(!probe.Observed(id) || !requiredNode.HasValue && !Offered(probe))
                 {
                     game.StageReach(eye.Id,(eye.X,eye.Y));
                     continue;
@@ -52,10 +54,11 @@ namespace Crossing
                     known.KnownSeam(id) && known.Layout.TrySite(id,out var p) && p==map.Site(id) &&
                     known.SurveyTick(id)==seen.Tick && !known.Layout.HasPrivateDeposits,
                     $"Missing retained survey {id} for seat {seat}");
-                Require(Offered(known),"The surveyed berth disappeared after the observer returned");
+                Require(Offered(known),$"No usable berth for surveyed alloy {id} after the observer returned");
                 return known;
             }
-            throw new InvalidOperationException($"No surveyed prime berth on {map.Code} home {first.HomePad}");
+            throw new InvalidOperationException($"No surveyed prime berth on {map.Code} home {first.HomePad}"+
+                (requiredNode.HasValue ? $" for alloy {requiredNode.Value}" : ""));
         }
 
         // Compare accepted commands and visible inputs. Only the rival's
