@@ -678,7 +678,8 @@ namespace Crossing
             Console.WriteLine($"EXIT {survey.Code} blockedTicks={Duel.Rate} released={jobs.Length} afterTicks={d.Tick-release}");
         }
 
-        // Stop each new scout where it emerges. The open twin keeps automatic
+        // Stop each new scout where it emerges. Count stands left clear by
+        // terrain and the original crew. The open twin keeps automatic
         // dispatch. Fund one more order than all doors plus a queued successor
         // with a legal match preset, leaving costs and production clocks alone.
         private static void CarryingThroughput(RidgeMap survey)
@@ -686,17 +687,39 @@ namespace Crossing
             const Hull kind=Hull.Scout;
             const int count=RidgeSite.ExitCount+2;
             var cfg=CapacityRules(("startAlloy",count*RidgeConfig.Standard.Price(kind)));
+            RidgeMap? opening=null;
+            int draw=0,applied=-1;
+            var expected=Array.Empty<(int X,int Y)>();
             int Run(bool park)
             {
                 var d=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,cfg,
-                    survey:survey);
+                    survey:opening??survey,deployments:draw);
                 CapacityStart(d);
+                opening??=d.CheckpointTerrain;
+                Require(d.CheckpointTerrain.SameDeposits(opening),"Exit controls need the same occupied terrain");
                 int start=d.Tick, host=Own(d,0,Hull.Base).Id;
                 var existing=d.View(0).Units.Where(u=>u.Seat==0 && u.Kind==kind).Select(u=>u.Id).ToHashSet();
                 for(int i=0;i<count;i++) Order(d,0,Maneuver.Train,host,(int)kind);
                 var paid=Actor(d,0,host).Jobs;
                 int stock=d.View(0).Stock, blockedAt=0, delay=0;
                 var parked=new List<int>();
+                var terrain=d.View(0).Layout;
+                var hq=new RidgeSite(Actor(d,0,host));
+                applied=d.View(0).HomePad;
+                var founders=d.View(0).Units.Where(u=>u.Speed>0 && !RidgeStats.Marine(u.Kind)).ToArray();
+                var supported=Enumerable.Range(0,RidgeSite.ExitCount)
+                    .Select(i=>RidgeConvoy.Door(hq,kind,i))
+                    .Where(p=>RidgeConvoy.Fits(terrain,kind,p.X,p.Y)).ToArray();
+                var doors=supported.Where(p=>!founders.Any(u=>Covers(u,p))).ToArray();
+                Require(doors.Length>0 && doors.Distinct().Count()==doors.Length,
+                    $"{survey.Code} no scout stands or overlapping exits");
+                if(!park) expected=doors;
+                else Require(doors.SequenceEqual(expected),"Exit comparison changed the opening");
+                bool Covers(Contact u,(int X,int Y) p)
+                {
+                    long dx=u.X-p.X,dy=u.Y-p.Y,gap=terrain.Scale.Gap(kind,u.Kind);
+                    return dx*dx+dy*dy<gap*gap;
+                }
                 for(int i=0;i<paid.Length;i++)
                 {
                     int cycle=paid[i].Duration+paid[i].DeployTicks;
@@ -704,25 +727,50 @@ namespace Crossing
                     var producer=Actor(d,0,host);
                     if(producer.State==Work.Blocked)
                     {
-                        Require(park && i==RidgeSite.ExitCount && blockedAt==0 &&
+                        Require(park && i==doors.Length && parked.Count==i && blockedAt==0 &&
                             producer.Queued==count-i && producer.QueueTicks==0 && producer.DeployTicks==0,
                             $"{survey.Code} unexpected exit blockage park={park} released={i} tick={d.Tick}");
+                        // Each expected scout must be on a distinct stand. Independently
+                        // account for every remaining supported door with a present body.
+                        var bodies=d.View(0).Units.Where(u=>u.Speed>0 && !RidgeStats.Marine(u.Kind)).ToArray();
+                        Require(supported.All(p=>bodies.Any(u=>Covers(u,p))) &&
+                            doors.All(p=>bodies.Any(u=>parked.Contains(u.Id) && At(u,p))),
+                            $"{survey.Code} held an open exit or lost a parked scout at {d.Tick}");
                         blockedAt=i;
                         int since=d.Tick;
                         Advance(d,Duel.Rate);
                         Require(Actor(d,0,host).Jobs.SequenceEqual(paid.Skip(i)) && d.View(0).Stock==stock,
                             $"{survey.Code} changed held claims at {d.Tick}");
                         // Clear with player orders. No removing actors or rewinding clocks.
-                        var map=d.View(0).Layout;
+                        var report=d.View(0);
+                        var map=report.Layout;
+                        var traffic=report.Units.Where(u=>u.Speed>0 && !RidgeStats.Marine(u.Kind)).ToArray();
+                        bool ordered=false;
                         foreach(int id in parked)
                         {
                             var unit=Actor(d,0,id);
-                            int gap=map.Scale.Gap(kind,kind);
-                            var goal=(X:unit.X+Math.Sign(unit.X-producer.X)*2*gap,
-                                Y:unit.Y+Math.Sign(unit.Y-producer.Y)*2*gap);
-                            if(RidgeConvoy.Clear(map,kind,unit.X,unit.Y,goal.X,goal.Y))
+                            int gap=map.Scale.Gap(unit.Kind,kind);
+                            // A deposit can block the radial step away from a door.
+                            // An adjacent clear shoulder is just as useful for a player.
+                            var options=Enumerable.Range(0,RidgeSite.Faces).Select(i=>
+                            {
+                                var heading=RidgeHeading.At(i*RidgeHeading.Turn/RidgeSite.Faces);
+                                return (X:unit.X+(int)Math.Round(heading.Cos*2*gap),
+                                        Y:unit.Y+(int)Math.Round(heading.Sin*2*gap));
+                            }).OrderByDescending(p=>(long)(p.X-unit.X)*(unit.X-producer.X)+
+                                (long)(p.Y-unit.Y)*(unit.Y-producer.Y));
+                            foreach(var goal in options)
+                            {
+                                if(doors.Any(p=>Battlefield.Length(p.X-goal.X,p.Y-goal.Y)<gap) ||
+                                    traffic.Any(other=>other.Id!=id && RidgeFleet.Obstructs(other.X,other.Y,
+                                        unit.X,unit.Y,goal.X,goal.Y,map.Scale.Gap(unit.Kind,other.Kind))) ||
+                                    !RidgeConvoy.Clear(map,unit.Kind,unit.X,unit.Y,goal.X,goal.Y)) continue;
                                 March(d,0,id,goal);
+                                ordered=true;
+                                break;
+                            }
                         }
+                        Require(ordered,$"{survey.Code} no reachable shoulder at {d.Tick}");
                         Until(d,cycle,()=>Actor(d,0,host).Queued<count-i,
                             $"{survey.Code} no legal recovery from {i} occupied exits");
                         delay=d.Tick-since;
@@ -738,16 +786,53 @@ namespace Crossing
                         Order(d,0,Maneuver.Stop,born[0].Id);
                     }
                 }
-                Require(paid.Length==count && park==(blockedAt>0) &&
+                Require(paid.Length==count && (park ? blockedAt==doors.Length : blockedAt==0) &&
                     d.Tick-start==paid.Sum(j=>j.Duration+j.DeployTicks)+delay,
                     $"{survey.Code} exit comparison incomplete park={park} blockedAt={blockedAt}");
                 Console.WriteLine($"FLOW {survey.Code} rules={cfg.Digest:X8} park={park} released={count} "+
-                    $"firstHeldOrder={(park?blockedAt+1:0)} elapsedTicks={d.Tick-start} delayTicks={delay} "+
-                    $"recoveryTicks={(park?delay-Duel.Rate:0)}");
+                    $"draw={draw} supported={supported.Length} usable={doors.Length} firstHeldOrder={(park?blockedAt+1:0)} "+
+                    $"elapsedTicks={d.Tick-start} delayTicks={delay} recoveryTicks={(park?delay-Duel.Rate:0)}");
                 return d.Tick-start-delay;
             }
-            int open=Run(false),recovered=Run(true);
-            Require(open==recovered,$"{survey.Code} production cadence changed after clearing a door");
+            // Exercise the offered district even when the terrain closes some doors.
+            // Keep an additional full-capacity control on that same private survey.
+            void Compare()
+            {
+                int open=Run(false),recovered=Run(true);
+                Require(open==recovered,$"{survey.Code} production cadence changed after clearing a door");
+            }
+            Compare();
+            if(expected.Length<RidgeSite.ExitCount)
+            {
+                var map=opening!;
+                var roster=RidgeRoster.Pair(Side.Custodians,Side.FarShore,false);
+                var visited=new HashSet<int>{applied};
+                var ground=map.ForDeployment().WithActiveDeposits(cfg);
+                var requested=new HashSet<int>{map.PairedHomes(0).First};
+                for(draw=0;draw<map.PairedDrawCount;draw++)
+                {
+                    if(!requested.Add(map.PairedHomes(draw).First)) continue;
+                    var offer=RidgeDeployment.CreatePair(roster,map,cfg,draw);
+                    if(!visited.Add(offer[0].Pad)) continue;
+                    var home=offer.Home(0);
+                    bool Ready((int X,int Y) p)
+                    {
+                        if(!RidgeConvoy.Fits(ground,kind,p.X,p.Y)) return false;
+                        for(int k=0;k<home.Crew.Length;k++)
+                            if(RidgeHomestead.Included(cfg,k) && Duel.TargetOverlap(kind,p.X,p.Y,
+                                RidgeHomestead.Role(k),home.Crew[k].X,home.Crew[k].Y,ground.Scale)) return false;
+                        return true;
+                    }
+                    if(Enumerable.Range(0,RidgeSite.ExitCount)
+                        .Select(i=>RidgeConvoy.Door(home.Site,kind,i)).All(Ready))
+                    {
+                        Compare();
+                        if(expected.Length==RidgeSite.ExitCount) break;
+                    }
+                }
+                Require(expected.Length==RidgeSite.ExitCount,$"{map.Code} missing full scout capacity control");
+            }
+            Console.WriteLine($"PASS {survey.Code} open cadence, occupied exits and recovery");
         }
 
         // Both unique leads use their original actors, one per seat and deck.
