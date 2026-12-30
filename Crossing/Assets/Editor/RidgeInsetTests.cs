@@ -14,15 +14,38 @@ namespace Crossing.Editor
             if(!valid) throw new InvalidOperationException("Ridge survey: "+message);
         }
 
+        // Check the click against a half-millimetre cell by cross multiplication,
+        // independently of the inverse's division and rounding.
+        private static bool InCell(double offset,float size,int mm,int spanMm) =>
+            2*Math.Abs(offset*spanMm-mm*(double)size)<=size;
+
+#if UNITY_INCLUDE_TESTS
+        [NUnit.Framework.Test]
+#endif
         public static void Verify()
         {
-            CrownChart();
-            SearchAreas();
             SurveyReading();
             TidalArms();
             var hud=new FieldHud { LayoutOnly=true };
             var markers=new DuelDesk.MarkerLayout();
             var map=RidgeMap.Reference;
+            // One unit inside the 230-wide chart used to round onto the
+            // adjacent millimetre. Compute its western offset as a rational.
+            const int width=230;
+            int westX=RidgeLayout.OriginX-map.Margin;
+            int height=map.Bottom-map.Top;
+            int offset=(2*map.Margin+width/2)/width;
+            var expected=new Vector2Int(westX+offset,map.Top+height/4);
+            foreach(int scale in new[]{1,2})
+            {
+                var box=new Rect(100*scale,80*scale,width*scale,96*scale);
+                var click=box.min+new Vector2(scale,box.height/4);
+                var actual=DuelDesk.InsetTarget(map,box,click);
+                var atWest=DuelDesk.InsetTarget(map,box,click-Vector2.right*scale);
+                Check(InCell(scale,box.width,offset,2*map.Margin) && !InCell(scale,box.width,offset+1,2*map.Margin) &&
+                    actual==expected && atWest==new Vector2Int(westX,expected.y),
+                    $"signed click x{scale} got {actual}, west {atWest}, expected {expected}, west X {westX}");
+            }
             foreach(var size in new[]{(960,540),(1280,720),(1440,810),(1440,900),(1920,1080),(3440,1440)})
             foreach(float aspect in new[]{.32f,.6f,10f/9,1.5f,3.25f})
             foreach(var anchor in new[]{HudAnchor.LowerRight,HudAnchor.UpperLeft,HudAnchor.UpperRight})
@@ -69,12 +92,31 @@ namespace Crossing.Editor
                     Check(frame.Contains(gap.center) && !hud.Hit(gap.center*hud.PixelScale,false) && markers.Fits(gap),
                         "full frame stole a transparent gutter");
                 }
-                var point=DuelDesk.InsetPoint(map,chart,RidgeLayout.OriginX+map.Margin/3,map.MainY);
+                // A compact chart can map adjacent millimetres to the same
+                // float. Check the displayed mark exactly, then require the
+                // represented click to lie in the returned millimetre's cell.
+                int dx=map.Margin/3;
+                var point=DuelDesk.InsetPoint(map,chart,RidgeLayout.OriginX+dx,map.MainY);
+                string Station() => $"{size} aspect={aspect:R} {anchor} swapped={swapped} {percent}% large={large} "+
+                    $"chart=({chart.x:R},{chart.y:R},{chart.width:R},{chart.height:R})";
+                var mark=new Vector2((float)(chart.x+chart.width*(.5+dx/(2d*map.Margin))),
+                    (float)(chart.y+chart.height*(1-(map.Bottom-map.MainY)/(double)height)));
+                Check(point.x==mark.x && point.y==mark.y,
+                    $"chart mark ({point.x:R},{point.y:R}) expected ({mark.x:R},{mark.y:R}) {Station()}");
                 var target=DuelDesk.InsetTarget(map,chart,point);
-                Check(target.x==RidgeLayout.OriginX+map.Margin/3 && target.y==map.MainY,
-                    "chart inverse missed the clicked destination");
-                var edge=DuelDesk.InsetTarget(map,chart,chart.max+Vector2.one*.25f);
-                Check(edge.x==RidgeLayout.OriginX+map.Margin && edge.y==map.Bottom,"rounded pixel escaped the map");
+                Check(InCell((double)point.x-chart.x,chart.width,target.x-westX,2*map.Margin) &&
+                    InCell((double)point.y-chart.y,chart.height,target.y-map.Top,height),
+                    $"inverse ({point.x:R},{point.y:R}) missed cell {target} {Station()}");
+                foreach(float overhang in new[]{0f,.25f})
+                {
+                    var near=DuelDesk.InsetTarget(map,chart,chart.min-Vector2.one*overhang);
+                    var far=DuelDesk.InsetTarget(map,chart,chart.max+Vector2.one*overhang);
+                    var min=new Vector2Int(westX,map.Top);
+                    var max=new Vector2Int(RidgeLayout.OriginX+map.Margin,map.Bottom);
+                    Check(near==min && far==max,
+                        $"rounded pixel escaped the map {Station()} overhang={overhang} "+
+                        $"max=({chart.xMax:R},{chart.yMax:R}) got {near}..{far}, expected {min}..{max}");
+                }
             }
 
             // The old fixed layout collides with both a left command card

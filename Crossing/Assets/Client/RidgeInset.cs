@@ -39,15 +39,25 @@ namespace Crossing
             insetSurvey = null;
         }
 
+        // One float step on a compact, right-aligned chart can span several
+        // millimetres. Round only at the final screen or survey coordinate.
         internal static Vector2 InsetPoint(RidgeMap map, Rect box, int x, int y) =>
-            new Vector2(box.center.x + box.width * ((x - OriginX) / (2f * map.Margin)),
-                box.y + box.height * ((y - map.Top) / (float)(map.Bottom - map.Top)));
+            new Vector2((float)(box.x + (x - (double)OriginX + map.Margin) * box.width / (2 * map.Margin)),
+                (float)(box.y + (y - (double)map.Top) * box.height / (map.Bottom - map.Top)));
 
         // Actual snaps the drawn extent outwards at fractional scale. The
         // last painted pixel must still aim inside the survey.
-        internal static Vector2Int InsetTarget(RidgeMap map, Rect box, Vector2 point) =>
-            new Vector2Int(OriginX + Mathf.RoundToInt(2f * map.Margin * (Mathf.Clamp01((point.x-box.x)/box.width)-.5f)),
-                map.Top + Mathf.RoundToInt((map.Bottom-map.Top)*Mathf.Clamp01((point.y-box.y)/box.height)));
+        internal static Vector2Int InsetTarget(RidgeMap map, Rect box, Vector2 point)
+        {
+            // Use the same stored float endpoints as the projected corner.
+            // A wider start+size intermediate can put that corner inside.
+            var end=box.max;
+            static int Offset(float at,float start,float size,float limit,int spanMm) =>
+                at<=start ? 0 : at>=limit ? spanMm :
+                    (int)System.Math.Round(((double)at-start)*spanMm/size);
+            return new Vector2Int(OriginX-map.Margin+Offset(point.x,box.x,box.width,end.x,2*map.Margin),
+                map.Top+Offset(point.y,box.y,box.height,end.y,map.Bottom-map.Top));
+        }
 
         private static Vector2 InsetWorld(RidgeMap map,Rect box,Vector3 p) =>
             InsetPoint(map,box,OriginX+Mathf.RoundToInt(1000*p.x),map.MainY-Mathf.RoundToInt(1000*p.z));
