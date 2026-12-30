@@ -18,7 +18,7 @@ namespace Crossing
             return (map.SpanX(id),map.SpanY(id));
         }
 
-        internal static int Straight(RidgeMap map,Hull kind)
+        internal static IEnumerable<int> StraightLanes(RidgeMap map,Hull kind)
         {
             foreach(int id in Enumerable.Range(0,map.PublicCount).OrderBy(i=>map.Spans[i].Length))
             {
@@ -26,8 +26,13 @@ namespace Crossing
                 var a=map.Approach(id,0);
                 var b=map.Approach(id,1);
                 if(RidgeConvoy.Clear(map,kind,a.X,a.Y,b.X,b.Y) &&
-                    RidgeConvoy.Clear(map,kind,b.X,b.Y,a.X,a.Y)) return id;
+                    RidgeConvoy.Clear(map,kind,b.X,b.Y,a.X,a.Y)) yield return id;
             }
+        }
+
+        internal static int Straight(RidgeMap map,Hull kind)
+        {
+            foreach(int id in StraightLanes(map,kind)) return id;
             throw new InvalidOperationException($"No straight two-way {kind} control on {map.Code}");
         }
 

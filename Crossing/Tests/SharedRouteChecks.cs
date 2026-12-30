@@ -141,18 +141,36 @@ namespace Crossing
             var entry=game.View(0);
             var ids=entry.Units.Where(c=>c.Seat==0 && c.Kind==Hull.Patrol).Take(2).Select(c=>c.Id).ToArray();
             var map=entry.Layout;
-            int span=SurveyedTrip.Straight(map,Hull.Patrol);
+            int victim=Own(game,1,Hull.Worker).Id;
+            int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol);
+            int reach=game.Config.Reach(Hull.Patrol);
+            // A straight deck alone does not imply two clear approaches and
+            // an unobstructed pursuit on its far side. Use the first crossing
+            // that actually supports the complete drill on this survey.
+            (int Span,int Target) Pursuit()
+            {
+                int straight=0,approaches=0;
+                foreach(int id in SurveyedTrip.StraightLanes(map,Hull.Patrol))
+                {
+                    straight++;
+                    var from=map.Approach(id,0);
+                    var to=map.Approach(id,1);
+                    int goalX=to.X+gap;
+                    if(!RidgeConvoy.Clear(map,Hull.Patrol,from.X,from.Y-gap,goalX,to.Y) ||
+                        !RidgeConvoy.Clear(map,Hull.Patrol,from.X,from.Y+gap,goalX,to.Y)) continue;
+                    approaches++;
+                    for(int x=goalX+reach+gap;x>goalX+reach;x--)
+                        if(RidgeConvoy.Clear(map,Hull.Worker,goalX,to.Y,x,to.Y) &&
+                            map.FireLine(goalX,to.Y,x,to.Y)) return (id,x);
+                }
+                throw new InvalidOperationException($"No clear bridge pursuit on {map.Code}: " +
+                    $"{straight} straight patrol crossings, {approaches} with both approaches");
+            }
+            var (span,target)=Pursuit();
             var west=map.Approach(span,0);
             var east=map.Approach(span,1);
-            int victim=Own(game,1,Hull.Worker).Id;
-            int gap=map.Scale.Gap(Hull.Patrol,Hull.Patrol),goal=east.X+gap;
+            int goal=east.X+gap;
             Require(ids.Length==2 && map.FreePlacement && map.Open(span),"Missing bridge or patrol pair");
-            // The target must be visible but outside both final weapon
-            // ranges. Keep the actual eastern terrain and its cover.
-            int reach=game.Config.Reach(Hull.Patrol);
-            int target=Enumerable.Range(0,gap).Select(i=>goal+reach+gap-i)
-                .First(x=>RidgeConvoy.Clear(map,Hull.Worker,goal,east.Y,x,east.Y) &&
-                    map.FireLine(goal,east.Y,x,east.Y));
             CapacityStart(game);
             ApproachWorks(game,(0,ids[0],(west.X,west.Y-gap)),(0,ids[1],(west.X,west.Y+gap)),
                 (1,victim,(target,east.Y)));
