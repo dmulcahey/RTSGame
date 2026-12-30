@@ -136,32 +136,25 @@ namespace Crossing
                 return clear;
             }
             const float minimum=2*RidgeSettlements.DriveReach;
-            // Compound groves can wrap the work face or leave a
-            // channel through their bounds. Prefer the actual clear
-            // approach. Fade the wheel marks before its first blocked
-            // shoulder, never at an arbitrary point in an open field.
             float straight=Open(limit,0);
-            if(straight>=minimum && straight<limit)
-            {
-                reach=straight;
-                return true;
-            }
             float best=0,turn=0;
-            void Approach(int x,int y)
+            bool Approach(int x,int y,bool projected)
             {
                 float run=(float)(-site.Along(x,y)-pier.DryLength)*.001f;
                 float offset=(float)site.Across(x,y)*.001f;
                 // Only a nearby facing edge with a shallow turn. Stop on
                 // the open side of the public reservation, never inside it.
-                if (run<minimum || run>limit ||
-                    3*Mathf.Abs(offset)>run || best>0 && run*run+offset*offset>=best*best+turn*turn ||
-                    Open(run,offset)<run) return;
-                best=run;
-                turn=offset;
+                if(run<minimum || run>limit || 3*Mathf.Abs(offset)>run) return false;
+                bool closer=best==0 || run*run+offset*offset<best*best+turn*turn;
+                if((!projected && !closer) || Open(run,offset)<run) return false;
+                if(closer) (best,turn)=(run,offset);
+                return true;
             }
             const int setback=half+RidgeLayout.Clearance;
-            // The shoreline region does not own the neighbouring woods.
-            // Project the installed centreline onto actual exposed faces.
+            const int pitch=RidgeMap.ReliefPitch/4;
+            int reachBox=pier.DryLength+2*RidgeCoast.Slope;
+            // A failed projection can miss an open approach elsewhere along
+            // the same exposed face. Keep its actual setbacks and shoulders.
             for(int id=0;id<RidgeFeature.Limit;id++)
             {
                 if(!RidgeFeature.IsGrove(id) || !RidgeFeature.Exists(chart,id)) continue;
@@ -172,12 +165,21 @@ namespace Crossing
                     int x=edge.L+(acrossX ? 0 : Math.Sign(site.DX)*setback);
                     int y=edge.T+(acrossX ? Math.Sign(site.DY)*setback : 0);
                     int dx=edge.R-edge.L,dy=edge.B-edge.T;
+                    if(site.X<x-reachBox || site.X>x+dx+reachBox ||
+                        site.Y<y-reachBox || site.Y>y+dy+reachBox) continue;
                     double a=site.Across(x,y),b=site.Across(x+dx,y+dy);
                     double t=a==b ? 0 : Math.Clamp(a/(a-b),0,1);
-                    Approach(x+(int)Math.Round(t*dx),y+(int)Math.Round(t*dy));
+                    if(Approach(x+(int)Math.Round(t*dx),y+(int)Math.Round(t*dy),projected:true)) continue;
+                    int span=Math.Max(dx,dy);
+                    for(int d=0;d<span;d+=pitch)
+                        Approach(x+(acrossX ? d : 0),y+(acrossX ? 0 : d),projected:false);
+                    Approach(x+dx,y+dy,projected:false);
                 }
             }
-            reach=best;
+            // Prefer a full run to a reachable grove over a straight mark
+            // that stops short at an obstruction. Keep the truncated mark
+            // when it is the only grounded approach.
+            reach=best>0 ? best : straight>=minimum && straight<limit ? straight : 0;
             bend=turn;
             return reach>0;
         }

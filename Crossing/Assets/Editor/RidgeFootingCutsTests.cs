@@ -189,10 +189,7 @@ namespace Crossing.Editor
 
             // Inspect a real turn against the current public stand before
             // probing a private overlay and an observer change.
-            Check(RidgeMap.TryRollBoard(9,true,RidgeConfig.Standard.CoverCount,null,out var oblique),
-                "Missing compact service survey.");
-            var chart=oblique.WithSites(Array.Empty<RidgeSite>());
-            var dock=ValleyMeshDataTests.CurvedService(chart,0);
+            var (chart,dock)=ValleyMeshDataTests.CurvedService();
             var body=new Contact { Id=21,Kind=Hull.Dock,Seat=0,Health=1,
                 X=dock.X,Y=dock.Y,Heading=dock.Heading,BuildTotal=10,BuildTicks=0 };
             var v=new DuelView { Seat=0,Map=Arena.Ridge,Layout=chart,Units=new[]{body} }
@@ -254,14 +251,11 @@ namespace Crossing.Editor
 
             // The two straight lanes terminate against real dry obstructions.
             // Check both crews at a cardinal installation and an oblique one.
-            void Lane(int seed,bool compact,int bearing)
+            void Lane(bool cardinal)
             {
-                Check(RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,
-                    null,out var roll),"Missing current survey with working shore.");
-                var survey=roll.WithSites(Array.Empty<RidgeSite>());
-                var site=ValleyMeshDataTests.Berth(survey,0,bearing,p=>
-                    RidgeFootingCuts.TryService(survey,p,out float length,out float offset) &&
-                    offset==0 && length*1000<RidgeCoast.Slope);
+                var (survey,site)=ValleyMeshDataTests.StraightService(cardinal);
+                int bearing=site.Heading;
+                Check((bearing%RidgeHeading.QuarterTurn==0)==cardinal,"Wrong installed service bearing.");
                 int x=site.X,y=site.Y;
                 var pier=site.Pier;
                 const int half=(int)(RidgeSettlements.DriveHalfWidth*1000);
@@ -297,8 +291,8 @@ namespace Crossing.Editor
                     Check(receiver.Observe(null) && receiver.Texels==0,"Dock wear survived its report.");
                 }
             }
-            Lane(68231,true,0);
-            Lane(-288792590,false,2949);
+            Lane(cardinal:true);
+            Lane(cardinal:false);
 
             // The old west-facing control can still snap but its sill is
             // unsupported. A pointer projection alone cannot secure a lane.
@@ -348,15 +342,13 @@ namespace Crossing.Editor
             worker.y=.001f*survey.Grade(load.X,load.Y);
             var front=RidgeField.World(p.X,p.Y,survey.Station);
             var edge=worker+Vector3.right*site.LocalHalfX*.002f;
-            // Deliberate decorations at a real loading position and well
-            // outside it. The solid inventory is the separate control in
-            // RidgePlantingTests.CheckRootOccupancy.
+            // Stage juvenile crowns at the loading socket and beyond the
+            // verge. A mature crown can reach the HQ wall even when the
+            // receiver faces away. This control isolates the loading run.
+            const float juvenileHeight=3;
             Check(!survey.HighlandRoot(load.X,load.Y),"Control overlaps a solid tree.");
             foreach(var at in new[]{worker,edge})
-            {
-                tile.AddStand("QuayTierWood",Matrix4x4.Translate(at));
-                tile.AddStand("QuayTierLeaf",Matrix4x4.Translate(at));
-            }
+                ValleyTerrain.Crown(tile,tile,at,2,juvenileHeight,0,1);
             plants.Add(tile,root);
             var planes=GeometryUtility.CalculateFrustumPlanes(Matrix4x4.Ortho(-100,100,-100,100,-100,100)
                 *Matrix4x4.Translate(-front));
@@ -439,7 +431,9 @@ namespace Crossing.Editor
                         else if(foot==edge) verge++;
                     }
                 });
-                Check((opening==0)==joined && verge>0,"Wrong nurse trees removed at a work bay.");
+                Check(opening==(joined ? 0 : 2) && verge==2,
+                    $"Pad {pad}: heading {contact.Heading}, offset {contact.X-p.X} mm, " +
+                    $"reported={present}, joined={joined}, opening parts={opening}, verge parts={verge}.");
             }
             Observe(false,false);
             Observe(true,true);
@@ -755,7 +749,12 @@ namespace Crossing.Editor
             Verify(index,view,view.Units);
             Check(index.Observe(null) && index.Texels==0 && !index.Observe(null),"Reset retained observed sites.");
             Verify(index,view,view.Units);
+            // The survey and the observer's contact list are independent.
+            // Keep the reported HQ across the survey change, then withdraw
+            // its report and confirm no foundation remains bound.
             view.Layout=RidgeMap.Reference;
+            Verify(index,view,new[]{rival});
+            view.Units=Array.Empty<Contact>();
             Verify(index,view,Array.Empty<Contact>());
         }
     }

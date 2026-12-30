@@ -442,49 +442,48 @@ namespace Crossing
             {
                 if(!InstalledApron(v,c,out var site))continue;
 
-                // Both installations occupy the paving and clear its rock.
-                // Only DockCU has BluewayApron's tapered shoe and 4.03 m
-                // cheeks. DockFS sits flush on an uninterrupted bearing.
-                var faction=v.FactionOf(c.Seat);
-                bool shoe=faction==Side.Custodians;
-                const int rear=-1450, half=4050, front=ValleyTerrain.TalusReach;
-                var pier=site.Pier;
-                // RidgeLanding wraps a load-bearing skirt and drain around
-                // the dry sill. Clear that same reported surface as foliage.
-                // Never extend its extra width along the wet slip.
-                var firm=RidgeFootingCuts.FirmExtent(pier);
-                var factor=RidgeKit.Factor(map.Scale.For(faction,Hull.Dock));
-                if(site.Heading%900==0 && (site.DX==0 || site.DY==0) && factor.x==1 && factor.z==1)
-                {
-                    // Preserve the original millimetre boundaries exactly.
-                    Rect Footprint(int back,int width,int ahead)
-                    {
-                        var box=site.Bounds(back,ahead,width);
-                        var a=RidgeField.World(box.L,box.B,map.Station);
-                        var b=RidgeField.World(box.R,box.T,map.Station);
-                        return Rect.MinMaxRect(a.x,a.z,b.x,b.z);
-                    }
-                    cuts.Add(new ValleyMesh.Apron(Footprint(rear,half,front),
-                        Footprint(-pier.DryLength,pier.DockHalf,pier.WetLength),true,shoe,
-                        Footprint(firm.Rear,firm.Half,0)));
-                    continue;
-                }
-
-                // Display places the shell back from the rounded fleet centre
-                // by the scaled pier offset. Apply the shell scale only once.
-                var bearing=Quaternion.Euler(0,RidgeFleetView.Heading(map,c,0),0);
-                var lip=RidgeFleetView.Centre(map,c)+bearing*(Vector3.back*(pier.Offset*.001f));
-                // Rock runout is a survey distance perpendicular to the
-                // shoreline, independent of the pier's angle and depth.
-                var n=site.Normal;
-                var toe=RidgeField.World(site.X+Mathf.RoundToInt((float)n.X*front),
-                    site.Y+Mathf.RoundToInt((float)n.Y*front),map.Station);
-                var normal=new Vector3((float)n.X,0,-(float)n.Y);
-                cuts.Add(new ValleyMesh.Apron(half*.001f*factor.x,rear*.001f*factor.z,
-                    pier.DockHalf*.001f,-pier.DryLength*.001f,lip,bearing,normal,toe,
-                    pier.WetLength*.001f,shoe,
-                    Rect.MinMaxRect(-firm.Half*.001f,firm.Rear*.001f,firm.Half*.001f,0)));
+                cuts.Add(DockApron(map,c,v.FactionOf(c.Seat),site,site.Normal));
             }
+        }
+
+        internal static ValleyMesh.Apron DockApron(RidgeMap map,Contact unit,Side faction,ShoreSite site,
+            (double X,double Y) shoreNormal)
+        {
+            // Both installations clear the full paving. DockFS sits flush
+            // and leaves the uninterrupted bearing under its hull.
+            bool shoe=faction==Side.Custodians;
+            const int rear=-1450,half=4050,front=ValleyTerrain.TalusReach;
+            var pier=site.Pier;
+            var firm=RidgeFootingCuts.FirmExtent(pier);
+            var factor=RidgeKit.Factor(map.Scale.For(faction,Hull.Dock));
+            if(site.Heading%RidgeHeading.QuarterTurn==0 && (shoreNormal.X==0 || shoreNormal.Y==0) &&
+                factor.x==1 && factor.z==1)
+            {
+                // Preserve the surveyed millimetre boundaries exactly.
+                Rect Footprint(int back,int width,int ahead)
+                {
+                    var box=site.Bounds(back,ahead,width);
+                    var a=RidgeField.World(box.L,box.B,map.Station);
+                    var b=RidgeField.World(box.R,box.T,map.Station);
+                    return Rect.MinMaxRect(a.x,a.z,b.x,b.z);
+                }
+                return new ValleyMesh.Apron(Footprint(rear,half,front),
+                    Footprint(-pier.DryLength,pier.DockHalf,pier.WetLength),true,shoe,
+                    Footprint(firm.Rear,firm.Half,0));
+            }
+
+            // Display places the shell back from the rounded fleet centre
+            // by the scaled pier offset. Apply the shell scale only once.
+            var bearing=Quaternion.Euler(0,RidgeFleetView.Heading(map,unit,0),0);
+            var lip=RidgeFleetView.Centre(map,unit)+bearing*(Vector3.back*(pier.Offset*.001f));
+            // Rock runout follows the survey normal, not the installed yaw.
+            var toe=RidgeField.World(site.X+Mathf.RoundToInt((float)shoreNormal.X*front),
+                site.Y+Mathf.RoundToInt((float)shoreNormal.Y*front),map.Station);
+            var normal=new Vector3((float)shoreNormal.X,0,-(float)shoreNormal.Y);
+            return new ValleyMesh.Apron(half*.001f*factor.x,rear*.001f*factor.z,
+                pier.DockHalf*.001f,-pier.DryLength*.001f,lip,bearing,normal,toe,
+                pier.WetLength*.001f,shoe,
+                Rect.MinMaxRect(-firm.Half*.001f,firm.Rear*.001f,firm.Half*.001f,0));
         }
 
 #if CROSSING_DIAGNOSTICS && !UNITY_EDITOR

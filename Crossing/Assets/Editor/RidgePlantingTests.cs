@@ -892,9 +892,8 @@ namespace Crossing.Editor
             var outside=Bed(8050);
             float reach=0,bend=0;
             if(turn)
-                Check(RidgeFootingCuts.TryService(chart,site,out reach,out bend) &&
-                    Mathf.Abs(bend)*.5f>RidgeSettlements.DriveHalfWidth+2*RidgePlanting.WindMargin,
-                    "Missing service curve or straight-axis negative control lies on the turn.");
+                Check(RidgeFootingCuts.TryService(chart,site,out reach,out bend) && bend!=0,
+                    "Missing service curve.");
             Vector3 Drive(float t,float across)
             {
                 float d=Mathf.Lerp(RidgeSettlements.DriveHalfWidth,reach,t);
@@ -906,12 +905,17 @@ namespace Crossing.Editor
             Vector3 track=default,verge=default;
             if(turn)
             {
-                // The oblique apron can overlap the midpoint. Prove the
-                // half-bend there, then require two independent roots clear
-                // of both reserved rectangles before measuring submissions.
+                // Verify both padded boundaries at half travel. The lane
+                // and chord can still overlap here, so measure independent
+                // on- and off-track roots farther along the real turn.
                 var lane=new RidgePlanting.ServiceLane(chart,site);
-                bool Inside(Vector3 p)=>lane.Contains(new Vector2(p.x,p.z),2*RidgePlanting.WindMargin);
-                Check(Inside(Drive(.5f,.5f*bend)) && !Inside(Drive(.5f,0)),"Wrong half-bend or chord.");
+                const float margin=2*RidgePlanting.WindMargin;
+                const float half=RidgeSettlements.DriveHalfWidth+margin;
+                const float inset=RidgePlanting.WindMargin/4;
+                bool Inside(Vector3 p)=>lane.Contains(new Vector2(p.x,p.z),margin);
+                foreach(int sign in new[]{-1,1})
+                    Check(Inside(Drive(.5f,.5f*bend+sign*(half-inset))) &&
+                        !Inside(Drive(.5f,.5f*bend+sign*(half+inset))),"Wrong half-bend boundary.");
                 bool Outside(Vector3 p,(int L,int T,int R,int B) b)
                 {
                     double x=RidgeLayout.OriginX+p.x*1000d,y=chart.MainY-p.z*1000d;
@@ -919,7 +923,7 @@ namespace Crossing.Editor
                     return x<b.L-pad || x>b.R+pad || y<b.T-pad || y>b.B+pad;
                 }
                 bool Clear(Vector3 p)=>Outside(p,site.DockBounds) && Outside(p,RidgeFootingCuts.FirmBounds(site));
-                const float t=.75f;
+                const float t=ValleyMeshDataTests.ServiceVergeFraction;
                 track=Drive(t,bend*t*t*(3-2*t));
                 verge=Drive(t,0);
                 Check(Clear(track) && Clear(verge) && Inside(track) && !Inside(verge),
@@ -1468,9 +1472,17 @@ namespace Crossing.Editor
                 Check(highland.Add((x,y)),"A highland stem was surveyed twice.");
                 slopes[x<RidgeLayout.OriginX ? 0 : 1]++;
             }
-            var patch=ValleyTerrain.Verges(chart,default,(0,2,5,0)).Plants!;
-            var pending=new HashSet<(string,Matrix4x4)>(patch);
-            Check(pending.Count>0,"Expected a seeded interior patch.");
+            // A legal inland cell can be bare on one survey. Require a
+            // populated patch on each survey before comparing its plants
+            // with the independently generated full pass.
+            List<(string,Matrix4x4)>? patch=null;
+            foreach(var (bank,column,row) in new[]{(0,2,5),(1,2,5),(0,4,5),(1,4,5),(0,10,10),(1,10,10)})
+            {
+                patch=ValleyTerrain.Verges(chart,default,(bank,column,row,0)).Plants;
+                if(patch is { Count:>0 }) break;
+            }
+            Check(patch is { Count:>0 },$"No seeded interior patch on {chart.Code}.");
+            var pending=new HashSet<(string,Matrix4x4)>(patch!);
             foreach (var (key,m) in floor.Plants!)
             {
                 int x=RidgeLayout.OriginX+Mathf.RoundToInt(m.m03*1000);
@@ -1779,15 +1791,17 @@ namespace Crossing.Editor
             var berth=ValleyMeshDataTests.Berth(map,0,null,p=>
                 RidgeFootingCuts.TryService(map,p,out float run,out float bend) &&
                 bend==0 && run>=2*RidgeSettlements.DriveReach);
-            var blocked=ValleyMeshDataTests.Berth(map,0,null,p=>!RidgeFootingCuts.TryService(map,p,out _,out _));
-            foreach(var p in new[]{berth,blocked})
+            var (blockedMap,blocked)=ValleyMeshDataTests.BlockedService();
+            void CheckLane(RidgeMap chart,ShoreSite site,bool clear)
             {
-                var point=p.At(-p.Pier.DryLength-(int)(RidgeSettlements.DriveReach*1000));
-                var root=RidgeField.World(point.X,point.Y,map.Station);
-                var lane=new RidgePlanting.ServiceLane(map,p);
-                Check(lane.Contains(new Vector2(root.x,root.z),0)==(p.X==berth.X && p.Y==berth.Y),
+                var point=site.At(-site.Pier.DryLength-(int)(RidgeSettlements.DriveReach*1000));
+                var root=RidgeField.World(point.X,point.Y,chart.Station);
+                var lane=new RidgePlanting.ServiceLane(chart,site);
+                Check(lane.Contains(new Vector2(root.x,root.z),0)==clear,
                     "A blocked service lane cleared plants or an open lane kept them.");
             }
+            CheckLane(map,berth,true);
+            CheckLane(blockedMap,blocked,false);
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
             try
             {
@@ -1802,13 +1816,9 @@ namespace Crossing.Editor
 #endif
         public static void CurvedDockKeepsTheStraightVerge()
         {
-            // The original wide survey above supplies a straight run and
-            // a blocked stand. This independent compact draw has an actual
-            // facing grove within reach of a legally rotated landing.
-            Check(RidgeMap.TryRollBoard(9,true,RidgeConfig.Standard.CoverCount,null,out var survey),
-                "Missing compact service survey.");
-            var map=survey.WithSites(Array.Empty<RidgeSite>());
-            var berth=ValleyMeshDataTests.CurvedService(map,0);
+            // The legal survey fixture has an actual facing grove close
+            // enough for a turned loading lane.
+            var (map,berth)=ValleyMeshDataTests.CurvedService();
             var surface=new Material(Resources.Load<Shader>("Valley/ValleySurface"));
             try
             {

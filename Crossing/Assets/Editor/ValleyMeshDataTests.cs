@@ -887,6 +887,8 @@ namespace Crossing.Editor
                     Check(Array.IndexOf(components,collider)<Array.IndexOf(components,filter) &&
                         collider.sharedMesh==original && filter.sharedMesh==surface,
                         "Attached a visual mesh before the dry collider.");
+                    Check((collider.cookingOptions & MeshColliderCookingOptions.UseFastMidphase)==0,
+                        "The tidal picker retained fast midphase cooking for a large dry mesh.");
                     filter.sharedMesh=cut;
                     Check(collider.sharedMesh==original &&
                         collider.Raycast(new Ray(Vector3.up,Vector3.down),out var hit,2) && hit.point.y==0,
@@ -934,94 +936,280 @@ namespace Crossing.Editor
             finally { foreach(var mesh in owned) Object.DestroyImmediate(mesh); }
         }
 
-        // Use the same candidate fronts as a shore crew, including cut
-        // banks. A fixed bearing is a separate control from finding a drive
-        // on the actual shore. Never rotate a requested installation.
-        internal static ShoreSite Berth(RidgeMap map,int? seat,int? bearing,Func<ShoreSite,bool>? accept=null)
-        {
-            var sea=map.Coast;
-            var lots=map.FreePlacement ? map : map.WithSites(Array.Empty<RidgeSite>());
-            int candidates=0,aligned=0,supported=0,fitting=0;
-            // Use a single survey origin to rank candidate fronts. Neither
-            // coast implies a starting location or an occupied headquarters.
-            var home=map.Pad(map.Homelands[0]);
-            for(int bank=0;bank<RidgeMap.Banks;bank++)
-            {
-                if(seat.HasValue && seat.Value!=bank) continue;
-                foreach(var p in sea.Beaches(bank,home.X,home.Y,true))
-                {
-                    candidates++;
-                    int heading=bearing??p.Heading;
-                    if(!sea.TryDock(p.X,p.Y,out var site,heading:heading) ||
-                        site.Region!=bank || site.Heading!=heading) continue;
-                    aligned++;
-                    // The finished sill is fixed to the tide. Check the complete
-                    // dry plate independently of the lip and worker sample.
-                    var pier=site.Pier;
-                    var mid=site.At((-pier.DryLength-1)/2);
-                    var apron=new RidgeSite(0,bank,Hull.Dock,mid.X,mid.Y,pier.DockHalf,
-                        pier.DryLength/2,heading,map.Scale);
-                    if(apron.Grade(map).High>RidgeCoast.BankHeight) continue;
-                    supported++;
-                    if(!lots.Fits(RidgeSiting.Site(lots,21,bank,Hull.Dock,site.X,site.Y,heading))) continue;
-                    fitting++;
-                    if(accept==null || accept(site)) return site;
-                }
-            }
-            throw new InvalidOperationException($"Missing tidal test site {seat?.ToString()??"either bank"} at {bearing?.ToString()??"survey heading"} on {map.Code}. "+
-                $"Survey candidates={candidates} aligned={aligned} sill={supported} fitted={fitting} accepted=0.");
-        }
-
-        // A bank-normal snap need not face a grove. Slide within one
-        // frontage on an actual supported shelf, then exercise the player's
-        // one-degree controls within one coarse (15 degree) turn.
-        internal static ShoreSite CurvedService(RidgeMap map,int seat)
+        // Use the production lot query for the exact lip and installed bearing.
+        // The survey's ordinary samples try useful fronts first. A nearby legal
+        // lip can fit between those samples, including on a cut bank.
+        private static bool TryBerth(RidgeMap map,int? bank,int? bearing,Func<ShoreSite,bool>? accept,
+            out ShoreSite site,out string evidence,Func<ShoreSite,IEnumerable<int>>? turns=null,int owner=0)
         {
             var coast=map.Coast;
+            var lots=map.FreePlacement ? map : map.WithSites(Array.Empty<RidgeSite>());
             var home=map.Pad(map.Homelands[0]);
-            foreach(var anchor in coast.Beaches(seat,home.X,home.Y,true))
+            var sampled=new HashSet<(int X,int Y,int Bank)>();
+            var tried=new HashSet<(int X,int Y,int Heading)>();
+            ShoreSite chosen=default;
+            int aligned=0,fitted=0,vetoed=0,inverseDrop=0,launchDrop=0,raisedSill=0,otherFitDrop=0;
+            bool Fit(int x,int y,int region,int heading,int reach)
             {
-                if(!map.Fits(RidgeSiting.Site(map,21,seat,Hull.Dock,anchor.X,anchor.Y,anchor.Heading))) continue;
-                for(int d=-coast.DockFrontHalf;d<=coast.DockFrontHalf;d+=RidgeMap.ReliefPitch/4)
+                if(!coast.TryDock(x,y,out var candidate,reach,heading) || candidate.Region!=region ||
+                    !tried.Add((candidate.X,candidate.Y,heading))) return false;
+                aligned++;
+                var lot=RidgeSiting.Site(lots,21,owner,Hull.Dock,candidate.X,candidate.Y,heading);
+                if(!lots.Fits(lot))
                 {
-                    var point=anchor.At(0,d);
-                    if(!coast.TryDock(point.X,point.Y,out var lip,reach:RidgeMap.ReliefPitch/2)) continue;
-                    for(int turn=-150;turn<=150;turn+=10)
+                    // Diagnose the refusal after the real placement query.
+                    // A measured point above the tide is sufficient evidence
+                    // of a raised sill. Other failures stay unclassified.
+                    if(!RidgeSiting.TryShore(lots,lot,out _)) inverseDrop++;
+                    else if(!RidgeFleet.CanLaunch(lots,candidate,owner)) launchDrop++;
+                    else if(RaisedApron(lots,candidate)) raisedSill++;
+                    else otherFitDrop++;
+                    return false;
+                }
+                fitted++;
+                if(accept!=null && !accept(candidate))
+                {
+                    vetoed++;
+                    return false;
+                }
+                chosen=candidate;
+                return true;
+            }
+            bool Offer(int x,int y,int region,int reach)
+            {
+                if(region>=RidgeMap.Banks || (bank.HasValue && bank.Value!=region) ||
+                    !sampled.Add((x,y,region))) return false;
+                if(bearing.HasValue) return Fit(x,y,region,bearing.Value,reach);
+                if(!coast.TryDock(x,y,out var normal,reach) || normal.Region!=region) return false;
+                if(turns==null) return Fit(normal.X,normal.Y,region,normal.Heading,0);
+                foreach(int heading in turns(normal))
+                    if(Fit(normal.X,normal.Y,region,heading,0)) return true;
+                return false;
+            }
+            bool Search()
+            {
+                for(int region=0;region<RidgeMap.Banks;region++)
+                {
+                    if(bank.HasValue && bank.Value!=region) continue;
+                    foreach(var p in coast.Beaches(region,home.X,home.Y,true))
+                        if(Offer(p.X,p.Y,region,0)) return true;
+                }
+                int margin=coast.DockFrontHalf;
+                const int step=RidgeMap.ReliefPitch/2;
+                foreach(var edge in coast.Shores)
+                {
+                    if(edge.Region>=RidgeMap.Banks || (bank.HasValue && bank.Value!=edge.Region)) continue;
+                    for(int d=margin;d<=edge.Length-margin;d+=step)
                     {
-                        int heading=(lip.Heading+turn+3600)%3600;
-                        if(heading%900==0 || !coast.TryDock(lip.X,lip.Y,out var site,heading:heading) ||
-                            site.Region!=seat || !map.Fits(RidgeSiting.Site(map,21,seat,Hull.Dock,site.X,site.Y,heading))) continue;
-                        if(RidgeFootingCuts.TryService(map,site,out _,out float bend) &&
-                            Mathf.Abs(bend)*.5f>RidgeSettlements.DriveHalfWidth+2*RidgePlanting.WindMargin)
-                            return site;
+                        var p=edge.At(d);
+                        if(Offer(p.X,p.Y,edge.Region,0)) return true;
                     }
                 }
+                foreach(var cut in coast.Cuts)
+                {
+                    if(cut.Region>=RidgeMap.Banks || (bank.HasValue && bank.Value!=cut.Region)) continue;
+                    long dx=cut.EndX-(long)cut.X,dy=cut.EndY-(long)cut.Y;
+                    double length=Math.Sqrt(dx*dx+dy*dy);
+                    for(int d=margin;d<=length-margin;d+=step)
+                    {
+                        int x=cut.X+(int)Math.Round(d*dx/length),y=cut.Y+(int)Math.Round(d*dy/length);
+                        // Use pointer projection to snap from the rounded
+                        // sample. Fit always revalidates the exact dry lip.
+                        if(Offer(x,y,cut.Region,2)) return true;
+                    }
+                }
+                return false;
             }
-            throw new InvalidOperationException($"No supported oblique service turn on {map.Code} bank {seat}.");
+            bool found=Search();
+            site=chosen;
+            evidence=$"Survey {map.Code} candidates={sampled.Count} aligned={aligned} fitted={fitted} " +
+                $"featureRejected={vetoed} inverseDrop={inverseDrop} launchDrop={launchDrop} " +
+                $"raisedSill={raisedSill} otherFitDrop={otherFitDrop}.";
+            return found;
+        }
+
+        // A caller testing an exact bearing never gets a rotated substitute.
+        internal static ShoreSite Berth(RidgeMap map,int? seat,int? bearing,Func<ShoreSite,bool>? accept=null)
+        {
+            if(TryBerth(map,seat,bearing,accept,out var site,out string evidence)) return site;
+            throw new InvalidOperationException($"Missing tidal test site {seat?.ToString()??"either bank"} at " +
+                $"{bearing?.ToString()??"survey heading"}. {evidence}");
+        }
+
+        private static bool RaisedApron(RidgeMap map,ShoreSite site)
+        {
+            var pier=site.Pier;
+            foreach(int depth in new[]{1,pier.DryLength/2,pier.DryLength})
+            foreach(int side in new[]{-1,0,1})
+            {
+                var p=site.At(-depth,side*pier.DockHalf);
+                if(map.Grade(p.X,p.Y)>RidgeCoast.BankHeight) return true;
+            }
+            return false;
+        }
+
+        // Fixed, bounded production inputs already used by the terrain and
+        // coast controls. An admitted roll still has to furnish the requested
+        // geometry. Seat and preferred geography are chosen independently.
+        private static IEnumerable<(int seed,bool compact)> TidalSurveys(bool compact)
+        {
+            int[] seeds=compact ? new[]{68231,615,-288792590,9} : new[]{-288792590,68231,615,9};
+            foreach(int seed in seeds) yield return (seed,compact);
+            foreach(int seed in seeds) yield return (seed,!compact);
+        }
+
+        private static IEnumerable<int> ServiceBearings(ShoreSite lip)
+        {
+            yield return lip.Heading;
+            const int degree=RidgeHeading.Turn/360;
+            for(int turn=degree;turn<=15*degree;turn+=degree)
+            {
+                yield return (lip.Heading+turn)%RidgeHeading.Turn;
+                yield return (lip.Heading-turn+RidgeHeading.Turn)%RidgeHeading.Turn;
+            }
+        }
+
+        private static RidgeMap ServiceSurvey(bool compact=true)
+        {
+            Check(RidgeMap.TryRollBoard(68231,compact,RidgeConfig.Standard.CoverCount,null,out var chart),
+                "Missing dock service survey.");
+            return chart.WithSites(Array.Empty<RidgeSite>());
+        }
+
+        private static bool FittedDock(RidgeMap map,int x,int y,int heading,out ShoreSite site)
+        {
+            if(!map.Coast.TryDock(x,y,out site,heading:heading)) return false;
+            var lot=RidgeSiting.Site(map,21,0,Hull.Dock,x,y,heading);
+            if(!map.Fits(lot)) return false;
+            var occupied=map.WithSites(new[]{lot});
+            var duplicate=RidgeSiting.Site(occupied,22,0,Hull.Dock,x,y,heading);
+            return RidgeFleet.CanLaunch(occupied,site,0) && !occupied.Fits(duplicate) &&
+                !map.Coast.TryDock(x,y,out _,heading:(heading+RidgeHeading.HalfTurn)%RidgeHeading.Turn);
+        }
+
+        internal static (RidgeMap map,ShoreSite site) StraightService(bool cardinal)
+        {
+            var map=ServiceSurvey(compact:!cardinal);
+            var (x,y,heading)=cardinal ? (1449501,-675561,RidgeHeading.HalfTurn) : (-1062500,-1045880,3518);
+            Check(FittedDock(map,x,y,heading,out var site) &&
+                RidgeFootingCuts.TryService(map,site,out float run,out float bend) &&
+                bend==0 && run>=2*RidgeSettlements.DriveReach && run*1000<RidgeCoast.Slope,
+                $"Missing occupied straight service approach on {map.Code} at {x},{y},{heading}.");
+            return (map,site);
+        }
+
+        internal const float ServiceVergeFraction=.75f;
+
+        internal static (RidgeMap map,ShoreSite site) CurvedService()
+        {
+            var map=ServiceSurvey();
+            // Witnesses from the current survey. Revalidate the installed
+            // berth and the production-selected drive before using either.
+            foreach(var (x,y,heading) in new[]{(-809428,-1200060,3214),
+                (-808569,-1201000,3214),(-809428,-1200060,3184)})
+            {
+                if(!FittedDock(map,x,y,heading,out var site) ||
+                    !RidgeFootingCuts.TryService(map,site,out float run,out float bend)) continue;
+                const float t=ServiceVergeFraction;
+                float separation=Mathf.Abs(bend)*t*t*(3-2*t);
+                if(separation<=RidgeSettlements.DriveHalfWidth+2*RidgePlanting.WindMargin) continue;
+                Debug.Log($"Curved service {map.Code} {x},{y} bearing={heading} run={run:F3} bend={bend:F3}");
+                return (map,site);
+            }
+            throw new InvalidOperationException($"No occupied oblique service turn on {map.Code}.");
+        }
+
+        internal static (RidgeMap map,ShoreSite site) BlockedService()
+        {
+            var evidence=new List<string>();
+            foreach(var (seed,compact) in TidalSurveys(false))
+            {
+                if(!RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var survey))
+                {
+                    evidence.Add($"Seed {seed}/{compact} rejected by survey roll.");
+                    continue;
+                }
+                var map=survey.WithSites(Array.Empty<RidgeSite>());
+                bool Matches(ShoreSite site)=>!RidgeFootingCuts.TryService(map,site,out _,out _) && BlockedDrive(map,site);
+                if(TryBerth(map,null,null,Matches,out var normal,out _)) return (map,normal);
+                if(TryBerth(map,null,null,Matches,out var berth,out string result,ServiceBearings))
+                {
+                    Debug.Log($"Blocked service {map.Code} near {berth.X},{berth.Y} at {berth.Heading}. {result}");
+                    return (map,berth);
+                }
+                evidence.Add(result);
+            }
+            throw new InvalidOperationException($"Missing supported dock with blocked service track. {string.Join(" ",evidence)}");
+        }
+
+        private static bool BlockedDrive(RidgeMap map,ShoreSite site)
+        {
+            const int half=(int)(RidgeSettlements.DriveHalfWidth*1000);
+            const int minimum=(int)(2*RidgeSettlements.DriveReach*1000);
+            var pier=site.Pier;
+            for(int d=half;d<=minimum;d+=RidgeMap.ReliefPitch/4)
+            for(int side=-1;side<=1;side++)
+            {
+                var p=site.At(-pier.DryLength-d,side*half);
+                if(map.Blocked(p.X,p.Y) || map.Grade(p.X,p.Y)<=RidgeCoast.Water) return true;
+            }
+            return false;
         }
 
         internal static (DuelView report,Contact unit,ShoreSite site) TidalFixture(
             int seat,int bearing,bool wide=false,bool deep=false,Func<RidgeMap,ShoreSite,bool>? accept=null)
         {
-            // These two current draws supply the west and east working
-            // shelves. Recheck the exact bearing after applying the actual
-            // scaled footprint. A successful pointer projection is insufficient.
-            Check(RidgeMap.TryRollBoard(seat==0 ? 68231 : -288792590,seat==0,
-                RidgeConfig.Standard.CoverCount,null,out var chart),"Missing tidal profile survey.");
-            if(wide || deep)
+            const int turn=RidgeHeading.Turn;
+            int angle=bearing>RidgeHeading.HalfTurn ? bearing-turn : bearing;
+            bool cardinal=angle==0;
+            // A cardinal bearing can rest on an oblique coast. Placement
+            // authority decides whether the actual dry and wet ends fit.
+            IEnumerable<int> Bearings(ShoreSite p)
             {
-                var dock=chart.Scale.For(Side.Custodians,Hull.Dock);
-                chart=chart.WithScale(chart.Scale.With(new RidgeScaleEdit(dock.Key,
-                    wide ? dock.Width*11/10 : dock.Width,deep ? dock.Depth*11/10 : dock.Depth)));
+                if(cardinal)
+                {
+                    if(p.Heading%RidgeHeading.QuarterTurn==0) yield return p.Heading;
+                    if(p.Heading!=bearing) yield return bearing;
+                    yield break;
+                }
+                int heading=(p.Heading+angle+turn)%turn;
+                if(heading%RidgeHeading.QuarterTurn!=0) yield return heading;
             }
-            var map=chart.WithSites(Array.Empty<RidgeSite>());
-            var site=Berth(map,seat,bearing,p=>accept==null || accept(map,p));
-            return InstalledDock(map,site);
+            var evidence=new List<string>();
+            foreach(var (seed,compact) in TidalSurveys(seat==0))
+            {
+                if(!RidgeMap.TryRollBoard(seed,compact,RidgeConfig.Standard.CoverCount,null,out var chart))
+                {
+                    evidence.Add($"Seed {seed}/{compact} rejected by survey roll.");
+                    continue;
+                }
+                if(wide || deep)
+                {
+                    var dock=chart.Scale.For(Side.Custodians,Hull.Dock);
+                    chart=chart.WithScale(chart.Scale.With(new RidgeScaleEdit(dock.Key,
+                        wide ? dock.Width*11/10 : dock.Width,deep ? dock.Depth*11/10 : dock.Depth)));
+                }
+                var map=chart.WithSites(Array.Empty<RidgeSite>());
+                bool Matches(ShoreSite p)=>accept==null || accept(map,p);
+                // Preserve the original preferred bank for known controls.
+                // A second section can supply the same legal player pose.
+                foreach(int bank in new[]{seat,1-seat})
+                {
+                    if(TryBerth(map,bank,null,Matches,out var site,out string result,Bearings,owner:seat))
+                    {
+                        Debug.Log($"Tidal fixture {map.Code} seat={seat} bank={site.Region} at {site.X},{site.Y} " +
+                            $"heading={site.Heading} turn={angle} wide={wide} deep={deep}. {result}");
+                        return InstalledDock(map,site,seat);
+                    }
+                    evidence.Add($"bank {bank}: {result}");
+                }
+            }
+            throw new InvalidOperationException($"Missing tidal test site for seat {seat}, turn {angle}, " +
+                $"wide={wide}, deep={deep}. {string.Join(" ",evidence)}");
         }
 
-        private static (DuelView report,Contact unit,ShoreSite site) InstalledDock(RidgeMap map,ShoreSite site)
+        private static (DuelView report,Contact unit,ShoreSite site) InstalledDock(RidgeMap map,ShoreSite site,int seat)
         {
-            int seat=site.Region;
             var unit=new Contact { Id=1,Kind=Hull.Dock,Health=1,Seat=seat,X=site.X,Y=site.Y,
                 Heading=site.Heading };
             var report=new DuelView { Seat=seat,Map=Arena.Ridge,Layout=map,Units=new[]{unit} }
@@ -1075,39 +1263,74 @@ namespace Crossing.Editor
         }
 
         // A dry return below zero can be hit after the nominal ground
-        // plane but before the tidal datum. Pick a real surveyed station
-        // with an unoccluded oblique approach towards the interior.
+        // plane but before tide. Test an ordinary oblique approach and a
+        // second one whose tidal point crosses the side of the sea chart.
         private static void CheckReturnPick(RidgeMap map,ValleySea.Chart chart,MeshCollider ground)
         {
-            const float angle=35*Mathf.Deg2Rad;
-            var axis=new Vector3(Mathf.Cos(angle),-Mathf.Sin(angle),0);
+            const float angle=35*Mathf.Deg2Rad,standoff=20,tolerance=.002f;
+            const int sample=RidgeMap.ReliefPitch/8,guard=100;
             var sea=map.Coast;
+            float mouth=(map.MainY-sea.ShelfTop)*.001f;
+            bool ordinary=false,seam=false;
             foreach(int x in chart.X)
             {
-                int offset=RidgeLayout.OriginX-sea.SideStart-x;
-                if(offset<=0 || offset>3*RidgeMap.ReliefPitch) continue;
+                int radius=Math.Abs(x-RidgeLayout.OriginX);
+                if(radius<=sea.SideStart || radius>sea.MaximumSideEnd) continue;
+                int side=Math.Sign(x-RidgeLayout.OriginX);
                 foreach(int y in chart.Y)
                 {
                     if(y<=sea.ShelfTop || y>=sea.Bottom) continue;
-                    int h=map.Grade(x,y);
-                    if(h>=-100 || h<=RidgeCoast.Water+100 || sea.Wet(x,y) || map.Blocked(x,y)) continue;
-                    if(offset>=(h-RidgeCoast.Water)/Mathf.Tan(angle)) continue;
-                    bool clear=true;
-                    for(int d=250;d<16000;d+=250)
-                        if(map.Grade(x-d,y)>=h+d*Mathf.Tan(angle)) { clear=false; break; }
-                    if(!clear) continue;
+                    int height=map.Grade(x,y);
+                    if(height>=-guard || height<=RidgeCoast.Water+guard || sea.Wet(x,y)) continue;
                     var target=RidgeField.World(x,y,map.Station);
-                    target.y=h*.001f;
-                    var ray=new Ray(target-axis*20,axis);
-                    float flat=-ray.origin.y/ray.direction.y;
-                    float limit=ValleyScene.GroundLimit(ray,map,(map.MainY-map.ShelfTop)*.001f);
-                    Check(!ground.Raycast(ray,out _,flat),$"{map.Code} return reached from a flat cut at {x},{y}");
-                    Check(ground.Raycast(ray,out var hit,limit) && (hit.point-target).sqrMagnitude<.000004f,
-                        $"{map.Code} clipped dry return {x},{y} target {target} got {hit.point} limits {flat}/{limit}");
-                    return;
+                    target.y=height*.001f;
+                    bool Try(Vector3 direction,bool crossesSeam)
+                    {
+                        var ray=new Ray(target-direction*standoff,direction);
+                        float flat=ValleyScene.GroundLimit(ray,null,mouth);
+                        float tide=(ValleyFall.Water-ray.origin.y)/ray.direction.y;
+                        if(flat<=0 || flat>=standoff || tide<=standoff)return false;
+                        if(crossesSeam)
+                        {
+                            int zero=RidgeLayout.OriginX+Mathf.RoundToInt(ray.GetPoint(flat).x*1000);
+                            int low=RidgeLayout.OriginX+Mathf.RoundToInt(ray.GetPoint(tide).x*1000);
+                            if(zero<sea.Left || zero>sea.Right || Math.Abs(zero-RidgeLayout.OriginX)<sea.SideStart ||
+                                Math.Abs(low-RidgeLayout.OriginX)>=sea.SideStart) return false;
+                        }
+                        float slope=-direction.y/Mathf.Abs(direction.x);
+                        int run=Mathf.FloorToInt(standoff*Mathf.Abs(direction.x)*1000);
+                        for(int d=sample;d<run;d+=sample)
+                            if(map.Grade(x+side*d,y)>=height+d*slope)return false;
+                        if(map.Grade(x+side*run,y)>=height+run*slope)return false;
+
+                        // The obsolete zero-plane limit must miss the same
+                        // dry surface. Test the ordinary reader's full ray.
+                        Check(!ground.Raycast(ray,out _,flat),$"{map.Code} return reached before zero at {x},{y}");
+                        float limit=ValleyScene.GroundLimit(ray,map,mouth);
+                        Check(Mathf.Abs(limit-tide)<tolerance &&
+                            ground.Raycast(ray,out var hit,limit) &&
+                            (hit.point-target).sqrMagnitude<tolerance*tolerance,
+                            $"{map.Code} clipped dry return {x},{y} target {target:F5}, " +
+                            $"zero={flat:F4} limit={limit:F4} tide={tide:F4} acrossSeam={crossesSeam}");
+                        Debug.Log($"Dry return {map.Code} at {x},{y} height={height}mm " +
+                            $"zero={flat:F4} tide={tide:F4} acrossSeam={crossesSeam}");
+                        return true;
+                    }
+
+                    if(!ordinary && !map.Blocked(x,y))
+                        ordinary=Try(new Vector3(-side*Mathf.Cos(angle),-Mathf.Sin(angle),0),false);
+                    if(!seam)
+                    {
+                        // Aim half a survey cell inside the boundary at
+                        // tide, deriving the angle from the actual terrain.
+                        int inside=RidgeLayout.OriginX+side*(sea.SideStart-RidgeMap.ReliefPitch/2);
+                        var direction=new Vector3(inside-x,RidgeCoast.Water-height,0).normalized;
+                        seam=Try(direction,true);
+                    }
+                    if(ordinary && seam)return;
                 }
             }
-            throw new InvalidOperationException($"Missing exposed negative return on {map.Code}.");
+            throw new InvalidOperationException($"Missing exposed negative return on {map.Code}, ordinary={ordinary}, acrossSeam={seam}.");
         }
 
         // A smooth dry return can be steeper than the old cliff heuristic.
@@ -1184,143 +1407,231 @@ namespace Crossing.Editor
 
         // A level survey used to produce an entirely blank dry mineral
         // channel. Check its real mesh against the unmodified public chart.
-        private static void CheckEstuary(RidgeMap map,MeshCollider dry,MeshCollider bed)
+        private static void CheckEstuary(RidgeMap map,Mesh surface,MeshCollider dry,MeshCollider bed,
+            Action<string,bool,string> Expect)
         {
             var sea=map.Coast!;
-            var chart=new ValleySea.Chart(map,sea);
-            var basin=CheckedEstuary(map,chart);
-            var surface=basin.Bank.Surface.Bake("Estuary ledges",true);
-            try
+            const int origin=RidgeLayout.OriginX;
+            const float water=ValleyFall.Water,lip=RidgeCoast.BankHeight*.001f;
+            int changed=0,cuts=0,mineral=0,mass=0,contact=0,depth=0;
+            int flank=0,fracture=0;
+            // Use the same legal fitted sites as the dock controls. A
+            // longest axis-aligned edge can disappear on an oblique map.
+            var work=new ShoreSite[RidgeMap.Banks];
+            int fitted=0,rocky=0,left=0,right=0;
+            var shoreStrips=new int[RidgeMap.Banks];
+            var crossingFaces=new int[RidgeMap.Banks];
+            var joinedStrip=new int[RidgeMap.Banks];
+            Array.Fill(joinedStrip,-1);
+            var negativeExposure=new double[RidgeMap.Banks];
+            var positiveExposure=new double[RidgeMap.Banks];
+            var maxNegative=new double[RidgeMap.Banks];
+            var maxPositive=new double[RidgeMap.Banks];
+            const double workingArea=.01/2;
+            bool Rocky(ShoreSite site)
             {
-                dry.sharedMesh=basin.Bank.Ground.Bake("Estuary ground",true);
-                bed.sharedMesh=basin.Scenery.Single(x=>x.Name=="Submerged cuts").Geometry.Bake("Estuary bed",true);
-                const int origin=RidgeLayout.OriginX;
-                const float water=ValleyFall.Water,lip=RidgeCoast.BankHeight*.001f;
-                int changed=0,cuts=0,mineral=0,mass=0,contact=0,depth=0;
-                int flank=0,fracture=0;
-                // Exercise the actual menu's longest north-facing working
-                // station on each bank. A tall course on a remote cape
-                // cannot rescue a blank loading beach at command range.
-                var work=new ShoreEdge[RidgeMap.Banks];
-                foreach(var e in sea.Shores)
-                    if(e.Region<RidgeMap.Banks && e.DY<0 && e.Length>work[e.Region].Length)work[e.Region]=e;
-                int turns=0;
+                var normal=site.Normal;
+                const int foot=5400;
+                int x=site.X-(int)Math.Round(foot*normal.X),y=site.Y-(int)Math.Round(foot*normal.Y);
+                int head=sea.DryGrade(site.X,site.Y);
+                // An emerged ledge or a backed bench can carry rock.
+                // A flat low working beach can deliberately shed its ribs.
+                return head>RidgeCoast.Water+170 || sea.DryGrade(x,y)-head>210;
+            }
+            for(int bank=0;bank<RidgeMap.Banks;bank++)
+            {
+                bool found=TryBerth(map,bank,null,null,out var site,out string evidence,ServiceBearings,bank);
+                Expect("working berth",found,evidence);
+                if(!found)continue;
+                fitted|=1<<bank;
+                var exit=site.Exit;
+                Expect("protected working launch",RidgeFleet.CanLaunch(map,site,bank) &&
+                    sea.Navigable(exit.X,exit.Y) &&
+                    !sea.TryDock(site.X,site.Y,out _,heading:(site.Heading+RidgeHeading.HalfTurn)%RidgeHeading.Turn),
+                    $"{map.Code} berth at {site.X},{site.Y} bearing {site.Heading}, exit={exit}");
+                bool carriesRock=Rocky(site) ||
+                    TryBerth(map,bank,null,Rocky,out site,out _,ServiceBearings,bank);
+                if(!carriesRock)continue;
+                work[bank]=site;
+                rocky|=1<<bank;
+            }
+            double FacingArea(Vector3 a,Vector3 b,Vector3 c,double east,double south,float level)
+            {
+                if(Mathf.Min(a.y,Mathf.Min(b.y,c.y))>=level ||
+                    Mathf.Max(a.y,Mathf.Max(b.y,c.y))<=level)return 0;
+                var face=Vector3.Cross(b-a,c-a);
+                double outward=face.x*east-face.z*south,sideways=face.x*south+face.z*east;
+                return outward>0 && RidgeCoast.RockStrike*Math.Abs(sideways)>outward
+                    ? Math.Sign(sideways)*outward*.5 : 0;
+            }
+            var basePoint=Vector3.up*water;
+            var highPoint=basePoint+Vector3.up;
+            var angle=basePoint+Vector3.right+Vector3.forward;
+            float controlLevel=water+.01f;
+            double whole=FacingArea(basePoint,angle,highPoint,0,-1,controlLevel),pieces=0;
+            for(int part=0;part<8;part++)
+                pieces+=FacingArea(Vector3.Lerp(basePoint,angle,part/8f),
+                    Vector3.Lerp(basePoint,angle,(part+1)/8f),highPoint,0,-1,controlLevel);
+            Expect("working face adverse control",
+                FacingArea(basePoint,basePoint+Vector3.right,highPoint,0,-1,controlLevel)==0 &&
+                whole>workingArea && Math.Abs(whole-pieces)<1e-6,
+                $"{map.Code} smooth wall, inclined face or subdivided copy selected incorrectly");
+            foreach(var cut in sea.Cuts)
+            {
+                if(cut.Region>=RidgeMap.Banks)continue;
+                int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                if(Math.Min(Math.Abs(dx),Math.Abs(dy))<100)continue;
+                // A probe in each half of the same rectangle. A fill
+                // using only bounding boxes fails at least one.
+                for(int sign=-1;sign<=1;sign+=2)
+                {
+                    int x=cut.X+dx/2-sign*Math.Sign(dy)*Math.Abs(dx)/4;
+                    int y=cut.Y+dy/2+sign*Math.Sign(dx)*Math.Abs(dy)/4;
+                    var p=RidgeField.World(x,y,map.Station);
+                    var ray=new Ray(new Vector3(p.x,map.HighGround*.001f+1,p.z),Vector3.down);
+                    bool land=dry.Raycast(ray,out var hit,Mathf.Infinity);
+                    bool wet=bed.Raycast(ray,out var floor,Mathf.Infinity);
+                    bool supported=land==(sign>0) && wet==(sign<0) && sea.Wet(x,y)==wet;
+                    Expect("working cut halves",supported,$"{map.Code} estuary at {x},{y} dry={land} bed={wet} expected dry={sign>0}");
+                    if(supported && land)
+                        Expect("working cut public grade",Mathf.Abs(hit.point.y-map.Grade(x,y)*.001f)<.001f,
+                            $"{map.Code} dry cut at {x},{y}, grade={map.Grade(x,y)}mm picker={hit.point.y*1000:F3}mm");
+                    if(supported && wet)
+                        Expect("working cut submerged depth",floor.point.y<water,$"{map.Code} wet cut at {x},{y} bed={floor.point.y:F5}");
+                    // A solid rectangular fill classifies both halves as land.
+                    if(sign<0 && wet && !land) changed|=1<<cut.Region;
+                }
+                cuts++;
+            }
+            var uv=new List<Vector4>();
+            surface.GetUVs(0,uv);
+            var pnts=surface.vertices;
+            var colors=surface.colors32;
+            var faces=surface.triangles;
+            int top=pnts.Length-dry.sharedMesh.vertexCount;
+            for(int k=0;k<faces.Length;k+=3)
+            {
+                int i=faces[k];
+                if(uv[i].w!=21)continue;
+                var a=pnts[i];
+                int side=a.x<0 ? 1 : 2;
+                const int rows=13,lipRow=3,strip=(rows-1)*6;
+                if(i+2*rows<=top && k+strip<=faces.Length && uv[i].x>=0 && uv[i].y==0 &&
+                    faces[k+1]==i+1 && faces[k+2]==i+rows+1)
+                {
+                    var near=pnts[i+lipRow];var far=pnts[i+rows+lipRow];
+                    var anchor=.5f*(near+far);
+                    for(int bank=0;bank<RidgeMap.Banks;bank++)
+                    {
+                        if((rocky&(1<<bank))==0)continue;
+                        var site=work[bank];var normal=site.Normal;
+                        double eastOfSite=origin+anchor.x*1000.0-site.X,southOfSite=map.MainY-anchor.z*1000.0-site.Y;
+                        double across=southOfSite*normal.X-eastOfSite*normal.Y;
+                        // The strip is a public coast tangent, independent
+                        // of the potentially rotated installed gangway.
+                        if(Math.Abs(eastOfSite*normal.X+southOfSite*normal.Y)>ValleyTerrain.TalusReach ||
+                            Math.Abs(across)>site.Pier.DockHalf)continue;
+                        bool indexed=true;
+                        for(int r=0;r<rows-1;r++)
+                        {
+                            int j=k+6*r,u=i+r,v=u+1,w=v+rows,z=u+rows;
+                            indexed&=faces[j]==u && faces[j+1]==v && faces[j+2]==w &&
+                                faces[j+3]==u && faces[j+4]==w && faces[j+5]==z;
+                        }
+                        if(!indexed)continue;
+                        shoreStrips[bank]++;
+                        if(joinedStrip[bank]!=i)
+                        {
+                            negativeExposure[bank]=0;
+                            positiveExposure[bank]=0;
+                        }
+                        joinedStrip[bank]=i+rows;
+                        Vector3 tangent=far-near;
+                        tangent.y=0;
+                        if(tangent.sqrMagnitude<=0)continue;
+                        for(int j=k+6*lipRow;j<k+6*8;j+=3)
+                        {
+                            var u=pnts[faces[j]];var v=pnts[faces[j+1]];var w=pnts[faces[j+2]];
+                            var mid=(u+v+w)/3;
+                            float t=Mathf.Clamp01(Vector3.Dot(mid-near,tangent)/tangent.sqrMagnitude);
+                            float height=Mathf.Lerp(near.y,far.y,t);
+                            if(height<=water)continue;
+                            float plane=.5f*(water+height);
+                            if(Mathf.Min(u.y,Mathf.Min(v.y,w.y))<plane &&
+                                Mathf.Max(u.y,Mathf.Max(v.y,w.y))>plane)crossingFaces[bank]++;
+                            double facing=FacingArea(u,v,w,normal.X,normal.Y,plane);
+                            if(facing<0)negativeExposure[bank]-=facing;
+                            if(facing>0)positiveExposure[bank]+=facing;
+                        }
+                        maxNegative[bank]=Math.Max(maxNegative[bank],negativeExposure[bank]);
+                        maxPositive[bank]=Math.Max(maxPositive[bank],positiveExposure[bank]);
+                        if(negativeExposure[bank]>workingArea)left|=1<<bank;
+                        if(positiveExposure[bank]>workingArea)right|=1<<bank;
+                    }
+                }
+                // Require both outer returns well behind the north-facing cape.
+                if(a.z>(map.MainY-sea.ShelfTop)*.001f || Mathf.Abs(a.x)<=sea.SideStart*.001f)continue;
+                if(i>=top)
+                {
+                    int gx=origin+Mathf.RoundToInt(a.x*1000),gy=map.MainY-Mathf.RoundToInt(a.z*1000);
+                    if(a.y>water && colors[i].a>=255*ValleyTerrain.CapeSlate && uv[i].x<1 &&
+                        Mathf.Abs(a.y-sea.DryGrade(gx,gy)*.001f)<.001f)mineral|=side;
+                    // The old renderer stops at level tide flats except
+                    // on named northern summits. Inspect both rising
+                    // outer returns well inland of any surf contact.
+                    if(a.y>lip+.25f && uv[i].x>ValleyTerrain.OutcropSetback &&
+                        colors[i].a>=255*ValleyTerrain.CapeSlate) flank|=side;
+                    continue;
+                }
+                if(uv[i].x!=-1)continue;
+                var b=pnts[faces[k+1]];var c=pnts[faces[k+2]];
+                var centre=(a+b+c)/3;
+                int x=origin+Mathf.RoundToInt(1000*centre.x);
+                int y=map.MainY-Mathf.RoundToInt(1000*centre.z);
+                float low=Mathf.Min(a.y,Mathf.Min(b.y,c.y)),high=Mathf.Max(a.y,Mathf.Max(b.y,c.y));
+                if(low<water && high>water) contact|=side;
+                if(low<water-RidgeCoast.Draft*.001f)depth|=side;
+                // A mineral tint alone cannot stand in for a fracture.
+                // Compare a real exposed plate on each side against the
+                // picking triangle. Permit 1 mm for collider precision
+                // on the existing 70 mm maximum surface separation.
+                if((fracture&side)==0 && low>lip+.25f && Vector3.Cross(b-a,c-a).y>.01f &&
+                    sea.Grade(x,y)>RidgeCoast.BankHeight)
+                {
+                    var ray=new Ray(centre+Vector3.up,Vector3.down);
+                    if(dry.Raycast(ray,out var ground,2))
+                    {
+                        float proud=centre.y-ground.point.y;
+                        if(proud>.002f && proud<=.071f)fracture|=side;
+                    }
+                }
+                if(low<=lip+.12f || !sea.Wet(x,y))continue;
+                // A visible crown on an oblique parcel must remain
+                // inside its wet half and protected from turning hulls.
                 foreach(var cut in sea.Cuts)
                 {
-                    if(cut.Region>=RidgeMap.Banks)continue;
-                    int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
-                    if(Math.Min(Math.Abs(dx),Math.Abs(dy))<100)continue;
-                    // A probe in each half of the same rectangle. A fill
-                    // using only bounding boxes fails at least one.
-                    for(int sign=-1;sign<=1;sign+=2)
-                    {
-                        int x=cut.X+dx/2-sign*Math.Sign(dy)*Math.Abs(dx)/4;
-                        int y=cut.Y+dy/2+sign*Math.Sign(dx)*Math.Abs(dy)/4;
-                        var p=RidgeField.World(x,y,map.Station);
-                        var ray=new Ray(new Vector3(p.x,map.HighGround*.001f+1,p.z),Vector3.down);
-                        bool land=dry.Raycast(ray,out var hit,Mathf.Infinity);
-                        bool wet=bed.Raycast(ray,out var floor,Mathf.Infinity);
-                        Check(land==(sign>0) && wet==(sign<0) && sea.Wet(x,y)==wet &&
-                            (land ? Mathf.Abs(hit.point.y-map.Grade(x,y)*.001f)<.001f : floor.point.y<water),
-                            $"{map.Code} estuary at {x},{y} dry={land} bed={wet} expected dry={sign>0}");
-                        // A solid rectangular fill classifies both halves as land.
-                        if(sign<0 && wet && !land) changed|=1<<cut.Region;
-                    }
-                    cuts++;
-                }
-                var uv=new List<Vector4>();
-                surface.GetUVs(0,uv);
-                var pnts=surface.vertices;
-                var colors=surface.colors32;
-                var faces=surface.triangles;
-                int top=pnts.Length-dry.sharedMesh.vertexCount;
-                for(int k=0;k<faces.Length;k+=3)
-                {
-                    int i=faces[k];
-                    if(uv[i].w!=21)continue;
-                    var a=pnts[i];
-                    int side=a.x<0 ? 1 : 2;
-                    if(i<top && uv[i].x==-1 && a.y>lip+.12f)
-                    {
-                        int bank=a.x<0 ? 0 : 1;
-                        var edge=work[bank];
-                        int along=origin+Mathf.RoundToInt(a.x*1000)-edge.X;
-                        int front=edge.Y-map.MainY+Mathf.RoundToInt(a.z*1000);
-                        if(front>0 && front<=ValleyTerrain.TalusReach && along>=0 && along<=edge.Length)
-                        {
-                            int end=Math.Min(along,edge.Length-along);
-                            Check(end<map.Marine.LandingHalf,
-                                $"{map.Code} raised stone occupying a working ramp {along}/{edge.Length}");
-                            turns|=1<<(bank*2+(along>edge.Length/2 ? 1 : 0));
-                        }
-                    }
-                    // Require both outer returns well behind the north-facing cape.
-                    if(a.z>(map.MainY-sea.ShelfTop)*.001f || Mathf.Abs(a.x)<=sea.SideStart*.001f)continue;
-                    if(i>=top)
-                    {
-                        if(a.y==lip && colors[i].a>=255*ValleyTerrain.CapeSlate && uv[i].x<1) mineral|=side;
-                        // The old renderer stops at level tide flats except
-                        // on named northern summits. Inspect both rising
-                        // outer returns well inland of any surf contact.
-                        if(a.y>lip+.25f && uv[i].x>ValleyTerrain.OutcropSetback &&
-                            colors[i].a>=255*ValleyTerrain.CapeSlate) flank|=side;
-                        continue;
-                    }
-                    if(uv[i].x!=-1)continue;
-                    var b=pnts[faces[k+1]];var c=pnts[faces[k+2]];
-                    var centre=(a+b+c)/3;
-                    int x=origin+Mathf.RoundToInt(1000*centre.x);
-                    int y=map.MainY-Mathf.RoundToInt(1000*centre.z);
-                    float low=Mathf.Min(a.y,Mathf.Min(b.y,c.y)),high=Mathf.Max(a.y,Mathf.Max(b.y,c.y));
-                    if(low<water && high>water) contact|=side;
-                    if(low<water-RidgeCoast.Draft*.001f)depth|=side;
-                    // A mineral tint alone cannot stand in for a fracture.
-                    // Compare a real exposed plate on each side against the
-                    // picking triangle. Permit 1 mm for collider precision
-                    // on the existing 70 mm maximum surface separation.
-                    if((fracture&side)==0 && low>lip+.25f && Vector3.Cross(b-a,c-a).y>.01f &&
-                        sea.Grade(x,y)>RidgeCoast.BankHeight)
-                    {
-                        var ray=new Ray(centre+Vector3.up,Vector3.down);
-                        if(dry.Raycast(ray,out var ground,2))
-                        {
-                            float proud=centre.y-ground.point.y;
-                            if(proud>.002f && proud<=.071f)fracture|=side;
-                        }
-                    }
-                    if(low<=lip+.12f || !sea.Wet(x,y))continue;
-                    // A visible crown on an oblique parcel must remain
-                    // inside its wet half and protected from turning hulls.
-                    foreach(var cut in sea.Cuts)
-                    {
-                        var box=cut.Bounds;
-                        if(cut.Region>=RidgeMap.Banks || x<box.L || x>box.R || y<box.T || y>box.B)continue;
-                        long dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
-                        long clearance=cut.Cross(x,y)+(Math.Abs(dx)+Math.Abs(dy))*map.Marine.StandOff;
-                        Check(clearance>=map.Marine.HullRadius*Math.Sqrt(dx*dx+dy*dy) && !sea.Navigable(x,y),
-                            $"{map.Code} exposed course projects into the turning lane at {x},{y}");
-                        if(Vector3.Cross(b-a,c-a).y>.01f)mass|=side;
-                        break;
-                    }
-                }
-                const int both=(1<<RidgeMap.Banks)-1;
-                Check(flank==both && fracture==both,
-                    $"{map.Code} rising dry returns need mineral and grounded plates on both banks, got {flank}/{fracture}");
-                Check(changed==both &&
-                    mineral==both && mass==both && contact==both && depth==both && turns==(1<<(2*RidgeMap.Banks))-1,
-                    $"{map.Code} estuary changed={changed} rock={mineral} ledges={mass} wet={contact} depth={depth} turns={turns}");
-                Debug.Log($"Estuary {map.Code} cuts={cuts} solidFillRejected={changed} ledges={mass} turns={turns} slopes={flank}/{fracture} triangles={faces.Length/3}");
-            }
-            finally
-            {
-                Object.DestroyImmediate(surface);
-                foreach(var floor in new[]{dry,bed})
-                {
-                    var mesh=floor.sharedMesh;
-                    floor.sharedMesh=null;
-                    if(mesh!=null)Object.DestroyImmediate(mesh);
+                    var box=cut.Bounds;
+                    if(cut.Region>=RidgeMap.Banks || x<box.L || x>box.R || y<box.T || y>box.B)continue;
+                    long dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
+                    long clearance=cut.Cross(x,y)+(Math.Abs(dx)+Math.Abs(dy))*map.Marine.StandOff;
+                    Expect("turning lane clearance",clearance>=map.Marine.HullRadius*Math.Sqrt(dx*dx+dy*dy) && !sea.Navigable(x,y),
+                        $"{map.Code} exposed course projects into the turning lane at {x},{y}");
+                    if(Vector3.Cross(b-a,c-a).y>.01f)mass|=side;
+                    break;
                 }
             }
+            const int both=(1<<RidgeMap.Banks)-1;
+            Expect("rising dry returns",flank==both && fracture==both,
+                $"{map.Code} rising dry returns need mineral and grounded plates on both banks, got {flank}/{fracture}");
+            Expect("working estuary coverage",changed==both && mineral==both && mass==both && contact==both && depth==both,
+                $"{map.Code} estuary changed={changed} rock={mineral} ledges={mass} wet={contact} depth={depth}");
+            Expect("working rock faces",fitted==both && rocky==both && left==both && right==both,
+                $"{map.Code} fitted banks={fitted}, rocky banks={rocky}, opposed faces={left}/{right}, " +
+                $"strips={shoreStrips[0]}/{shoreStrips[1]}, crossed mid-freeboard={crossingFaces[0]}/{crossingFaces[1]}, " +
+                $"projected area west {maxNegative[0]:F4}/{maxPositive[0]:F4}m², east {maxNegative[1]:F4}/{maxPositive[1]:F4}m², " +
+                $"sites={work[0].X},{work[0].Y}/{work[1].X},{work[1].Y}");
+            Debug.Log($"Estuary {map.Code} cuts={cuts} solidFillRejected={changed} ledges={mass} fitted={fitted} " +
+                $"working faces={left}/{right} slopes={flank}/{fracture} triangles={faces.Length/3}");
         }
 
         // Both surfaces consume these UVs. A matching pair can still feed
@@ -1530,16 +1841,31 @@ namespace Crossing.Editor
             // can pass every grid-corner check while missing a unit's feet.
             const int pitch=RidgeMap.ReliefPitch,half=pitch/2;
             const int origin=RidgeLayout.OriginX;
+            var capeFailures=new List<string>();
+            var failures=new Dictionary<(string Survey,string Check),(int Count,string First)>();
+            void Expect(string survey,string check,bool passed,string message)
+            {
+                if(passed)return;
+                var key=(survey,check);
+                if(failures.TryGetValue(key,out var prior))failures[key]=(prior.Count+1,prior.First);
+                else failures.Add(key,(1,message));
+            }
+            void Observe(string survey,string check,Action verify)
+            {
+                try { verify(); }
+                catch(InvalidOperationException error) { Expect(survey,check,false,error.Message); }
+            }
             int treads=0;
             bool fieldWitness=false;
             foreach (bool compact in new[]{false,true})
             {
                 var map=RidgeMap.Generate(compact ? 615 : 68231,compact).WithSites(Array.Empty<RidgeSite>());
                 var coast=map.Coast!;
-                Check(map.Tributaries.Length>0 && coast.Cuts.Length>0,"Missing relief or coastal cuts");
-                treads+=CheckTreads(map,coast);
-                CheckMouth(map);
-                fieldWitness|=CheckRiver(map,compact);
+                Expect(map.Code,"survey inputs",map.Tributaries.Length>0 && coast.Cuts.Length>0,
+                    "Missing relief or coastal cuts");
+                Observe(map.Code,"return treads",()=>treads+=CheckTreads(map,coast));
+                Observe(map.Code,"inlet handoff",()=>CheckMouth(map));
+                Observe(map.Code,"river and private deck",()=>fieldWitness|=CheckRiver(map,compact));
                 var probes=new List<(int X,int Y,float Height,float Wrong)>();
                 foreach (int sign in new[]{-1,1})
                 foreach (bool home in new[]{true,false})
@@ -1560,8 +1886,10 @@ namespace Crossing.Editor
                     }
                     // At the cell centre NW/SE must support the probe.
                     // Require a distinguishable negative control per bank.
-                    Check(best>4 && map.Grade(px,py)==(good+1)/2,
-                        $"{map.Code} missing nonplanar cell at bank {sign}, home {home}, delta {best}/2 mm");
+                    bool distinct=best>4 && map.Grade(px,py)==(good+1)/2;
+                    Expect(map.Code,"interior fixture",distinct,
+                        $"Missing nonplanar cell at bank {sign}, home {home}, delta {best}/2 mm");
+                    if(!distinct)continue;
                     probes.Add((px,py,good*.0005f,bad*.0005f));
                 }
 
@@ -1622,7 +1950,7 @@ namespace Crossing.Editor
                                 collider.sharedMesh=mesh;
                                 start.y=bounds.max.y+1;
                                 if (!collider.Raycast(new Ray(start,Vector3.down),out var hit,bounds.size.y+2)) continue;
-                                Check(Mathf.Abs(hit.point.y-p.Height)<.001f && Mathf.Abs(hit.point.y-p.Wrong)>.001f,
+                                Expect(map.Code,"interior triangle",Mathf.Abs(hit.point.y-p.Height)<.001f && Mathf.Abs(hit.point.y-p.Wrong)>.001f,
                                     $"{map.Code} {tile.Name} {p.X},{p.Y} expected {p.Height}, got {hit.point.y}, reversed {p.Wrong}");
                                 probes.RemoveAt(k);
                             }
@@ -1630,35 +1958,42 @@ namespace Crossing.Editor
                         finally { collider.sharedMesh=null; Object.DestroyImmediate(mesh); }
                         if (probes.Count==0 && inland.Count==0) break;
                     }
-                    Check(probes.Count==0,$"{map.Code} missed {probes.Count} interior probes");
-                    Check(inland.Count==0,$"{map.Code} inland joints missing {inland.Count}, first {inland.FirstOrDefault()}");
+                    Expect(map.Code,"interior probe coverage",probes.Count==0,$"{map.Code} missed {probes.Count} interior probes");
+                    Expect(map.Code,"inland joints",inland.Count==0,$"{map.Code} inland joints missing {inland.Count}, first {inland.FirstOrDefault()}");
 
                     // These probes lie strictly inside the two halves of
                     // each oblique patch. A rectangular mesh leaves either
                     // a gap or an overlap. No rendered ornament is a floor.
                     var bed=owner.AddComponent<MeshCollider>();
-                    CheckCoast(map);
-                    CheckEstuary(map,collider,bed);
+                    Observe(map.Code,"coastal structural prerequisites",()=>CheckCoast(map));
                     void CheckCoast(RidgeMap profile)
                     {
                         var sea=profile.Coast!;
                         var chart=new ValleySea.Chart(profile,sea);
                         var basin=CheckedEstuary(profile,chart);
+                        ValleyMesh.WeatherTidalStone(basin.Bank);
                         int checkedCuts=0,changedBanks=0;
                         var missing=new HashSet<(int X,int Y)>(tidal);
+                        var shoreOwner=new GameObject("Tidal survey contact controls");
+                        Mesh? ground=null,visual=null;
                         try
                         {
-                            collider.sharedMesh=basin.Bank.Ground.Bake("Dry survey",true);
-                            Joints(profile,collider.sharedMesh,missing);
+                            ground=basin.Bank.Ground.Bake("Dry survey",true);
+                            visual=basin.Bank.Surface.Bake("Inlet wall",true);
+                            // The runtime picker disables the fast PhysX cook
+                            // before assigning this large mesh. Test that same path.
+                            var (filter,picker)=ValleyScene.AttachTidalBank(shoreOwner,ground,visual);
+                            Joints(profile,picker.sharedMesh,missing);
                             var submerged=basin.Scenery.Single(x=>x.Name=="Submerged cuts");
                             var outcrop=basin.Scenery.Single(x=>x.Name=="Shore outcrops");
-                            Check(outcrop.Shadows && !submerged.Shadows,$"{profile.Code} misplaced shore caster");
-                            CheckCleavage(profile,sea,collider,outcrop.Geometry);
-                            CheckGullyPicks(profile,sea,chart,collider);
-                            CheckOutcropPicks(profile,sea,chart,collider);
-                            CheckOuterSlope(profile,sea,chart,collider);
-                            if(!compact) CheckReturnPick(profile,chart,collider);
-                            Check(missing.Count==0,$"{profile.Code} tidal joints missing {missing.Count}, first {missing.FirstOrDefault()}");
+                            Expect(profile.Code,"shore caster",outcrop.Shadows && !submerged.Shadows,"Misplaced shore caster");
+                            Observe(profile.Code,"cleavage",()=>CheckCleavage(profile,sea,picker,outcrop.Geometry));
+                            Observe(profile.Code,"gully picks",()=>CheckGullyPicks(profile,sea,chart,picker));
+                            Observe(profile.Code,"outcrop picks",()=>CheckOutcropPicks(profile,sea,chart,picker));
+                            Observe(profile.Code,"outer slope",()=>CheckOuterSlope(profile,sea,chart,picker));
+                            if(!compact) Observe(profile.Code,"dry return",()=>CheckReturnPick(profile,chart,picker));
+                            Expect(profile.Code,"tidal joints",missing.Count==0,
+                                $"Missing {missing.Count}, first {missing.FirstOrDefault()}");
                             bed.sharedMesh=submerged.Geometry.Bake("Wet survey",true);
                             // ValleySea visits rows in the opposite order. Its
                             // SW-NE split and the opaque bed must agree inside
@@ -1689,18 +2024,16 @@ namespace Crossing.Editor
                                 start.y=ValleyFall.Water+1;
                                 bool found=bed.Raycast(new Ray(start,Vector3.down),out var hit,Mathf.Infinity);
                                 float actual=ValleyFall.Water-hit.point.y;
-                                Check(found && Mathf.Abs(actual-expected)<.001f && Mathf.Abs(actual-previous)>.01f,
+                                Expect(profile.Code,"wet triangle",found && Mathf.Abs(actual-expected)<.001f && Mathf.Abs(actual-previous)>.01f,
                                     $"{profile.Code} wet cell {i},{j} hit={found} depth={actual}, sounding={expected}, opposite={previous}");
                                 surveyed|=side;
                             }
-                            Check(surveyed==3,$"{profile.Code} wet diagonal bank coverage {surveyed}");
+                            Expect(profile.Code,"wet triangle coverage",surveyed==3,$"{profile.Code} wet diagonal bank coverage {surveyed}");
                             // The visible inlet previously fell in a straight
                             // line while the dry mesh followed an eased grade.
                             // Require every sampled joint in the authored wall,
                             // excluding the dry triangles in that same batch.
                             var rim=new HashSet<(int X,int Y)>();
-                            var raised=new HashSet<(int X,int Y)>();
-                            var visual=basin.Bank.Surface.Bake("Inlet wall",true);
                             try
                             {
                                 float channel=profile.NorthOutletHalf*.001f;
@@ -1711,15 +2044,16 @@ namespace Crossing.Editor
                                 var faces=new HashSet<Vector3>();
                                 var vertices=visual.vertices;
                                 var deposits=new HashSet<int>();
-                                int ledges=0,reefs=0;
+                                int reefs=0;
                                 float height=0;
-                                var extensions=new HashSet<(int X,int Y)>();
                                 // Only indexed faces on the exposed cut can
                                 // witness a rendered return. Exclude the shared
                                 // dry tail and decorative rocks in this batch.
                                 var indices=visual.triangles;
-                                CheckCapeBeds(profile,sea,chart,visual,collider,
-                                    bed.sharedMesh,vertices,uv,indices);
+                                Observe(profile.Code,"cape prerequisites",()=>CheckCapeBeds(profile,sea,chart,visual,picker,
+                                    bed.sharedMesh,vertices,uv,indices,capeFailures));
+                                Observe(profile.Code,"estuary prerequisites",()=>CheckEstuary(profile,visual,picker,bed,
+                                    (name,passed,detail)=>Expect(profile.Code,name,passed,detail)));
                                 foreach (int i in indices)
                                 {
                                     var v=vertices[i];
@@ -1732,59 +2066,20 @@ namespace Crossing.Editor
                                     if (uv[i].w!=21 || uv[i].y!=0 || uv[i].x<0) continue;
                                     float rise=v.y-RidgeCoast.BankHeight*.001f;
                                     var sample=(origin+Mathf.RoundToInt(v.x*1000),profile.MainY-Mathf.RoundToInt(v.z*1000));
-                                    if (Mathf.Abs(rise)<.0001f) rim.Add(sample);
-                                    if (rise>.001f) raised.Add(sample);
+                                    // This face test is about the lateral foreland.
+                                    // The same tag also marks ordinary inland shore
+                                    // sweeps and their intentionally backed heels.
+                                    if(Mathf.Abs(v.y*1000-sea.DryGrade(sample.Item1,sample.Item2))<1)
+                                        rim.Add(sample);
                                     int offset=Math.Abs(sample.Item1-origin)-sea.SideStart;
                                     if(offset<=0 || sample.Item2>=sea.BaseY ||
                                         offset>ValleyTerrain.OutcropReach*1000)continue;
                                     int bit=sample.Item1<origin ? 1 : 2;
                                     float freeboard=v.y-ValleyFall.Water;
                                     height=Mathf.Max(height,rise);
-                                    if(rise>ValleyTerrain.TalusReach*.001f)ledges|=bit;
-                                    if(freeboard>=-RidgeCoast.Draft*.001f-.001f)
-                                        extensions.Add(sample);
-                                    else if(freeboard<-.001f*(RidgeCoast.Draft+100) && freeboard>-2)
+                                    if(freeboard<-.001f*(RidgeCoast.Draft+100) && freeboard>-2)
                                         reefs|=bit;
                                 }
-                                // The exposed stone is part of the actual cut.
-                                // Compare it with the indexed bearing, not a
-                                // second copy of the authored section. Test a
-                                // flat wall as the negative control on both banks.
-                                var anchors=rim.Where(a=>Math.Abs(a.X-origin)>sea.SideStart && a.Y<sea.BaseY).ToArray();
-                                bool Sheltered((int X,int Y) p)
-                                {
-                                    // Dilate the actual public triangle by the
-                                    // routing square, then fit the entire hull
-                                    // disk, including a turn, within that set.
-                                    int r=profile.Marine.HullRadius;
-                                    int exclusion=profile.Marine.StandOff;
-                                    int gap=exclusion-r;
-                                    foreach(var cut in sea.Cuts)
-                                    {
-                                        if(cut.Region>=RidgeMap.Banks)continue;
-                                        var b=cut.Bounds;
-                                        if(p.X<b.L-gap || p.X>b.R+gap || p.Y<b.T-gap || p.Y>b.B+gap)continue;
-                                        long dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
-                                        double clearance=cut.Cross(p.X,p.Y)+(Math.Abs(dx)+Math.Abs(dy))*exclusion;
-                                        if(clearance>=r*Math.Sqrt(dx*dx+dy*dy))return true;
-                                    }
-                                    return false;
-                                }
-                                bool Compact((int X,int Y) p)=>anchors.Any(a=>
-                                    ((long)a.X-p.X)*(a.X-p.X)+((long)a.Y-p.Y)*(a.Y-p.Y)<=
-                                    ValleyTerrain.TalusReach*ValleyTerrain.TalusReach);
-                                int ridges=0;
-                                foreach (var p in raised)
-                                {
-                                    bool attached=Compact(p) || Sheltered(p);
-                                    Check(attached && sea.Wet(p.X,p.Y),
-                                        $"{profile.Code} detached or inland cut stone at {p}");
-                                    int radius=Math.Abs(p.X-origin)-sea.SideStart;
-                                    if (radius>=RidgeCoast.DryLength && radius<=RidgeCoast.DryLength+RidgeCoast.DockHalf)
-                                        ridges|=p.X<origin ? 1 : 2;
-                                }
-                                Check(ridges==(1<<RidgeMap.Banks)-1,
-                                    $"{profile.Code} missing exposed return, banks={ridges}, raised={raised.Count}");
                                 {
                                     // The old narrow ribs had tall vertices
                                     // but no slanted crown broader than a
@@ -1797,23 +2092,6 @@ namespace Crossing.Editor
                                         var face=Vector3.Cross(b-a,c-a);
                                         return span>1 && face.y>.23f && face.normalized.y>.70f &&
                                             Mathf.Abs(face.x)+Mathf.Abs(face.z)>.022f;
-                                    }
-                                    // Tall ledges alone can leave a smooth wall at the
-                                    // quay. On the first quarter of the shortest return,
-                                    // require opposing facets across mid-freeboard. Use
-                                    // existing indexed rock faces in this same mesh pass.
-                                    const float middle=.5f*(lip+ValleyFall.Water);
-                                    float turn=sea.SideStart*.001f;
-                                    float outer=turn+RidgeCoast.DryLength*.001f/4;
-                                    bool Working(Vector3 p)=>Mathf.Abs(p.x)>turn && Mathf.Abs(p.x)<outer &&
-                                        p.z>(profile.MainY-sea.BaseY)*.001f;
-                                    int Facing(Vector3 a,Vector3 b,Vector3 c)
-                                    {
-                                        if(Mathf.Min(a.y,Mathf.Min(b.y,c.y))>=middle ||
-                                            Mathf.Max(a.y,Mathf.Max(b.y,c.y))<=middle)return 0;
-                                        var face=Vector3.Cross(b-a,c-a);
-                                        if(face.z<=.01f || RidgeCoast.RockStrike*Mathf.Abs(face.x)<=face.z)return 0;
-                                        return face.x<0 ? -1 : 1;
                                     }
                                     // A fin can still have a broad crown. Require a
                                     // bank-facing slope with at least half as much
@@ -1828,98 +2106,62 @@ namespace Crossing.Editor
                                     }
                                     var rockColors=visual.colors32;
                                     bool Tinted(Color32 tone)=>tone.r!=tone.g || tone.b!=tone.g;
+                                    const int bothBanks=(1<<RidgeMap.Banks)-1;
                                     int backs=0;
-                                    int caps=0,planes=0,left=0,right=0,minerals=0;
+                                    int caps=0,planes=0,minerals=0;
+                                    const float stainLimit=RidgeCoast.BankHeight*.001f-ValleyFall.Water;
                                     for(int j=0;j<indices.Length;j+=3)
                                     {
                                         int a=indices[j],b=indices[j+1],c=indices[j+2];
                                         if(uv[a].w!=21 || uv[a].x<0 || uv[a].y!=0)continue;
                                         int bank=vertices[a].x<0 ? 1 : 2;
-                                        if(Working(vertices[a]) && Working(vertices[b]) && Working(vertices[c]))
-                                        {
-                                            int facing=Facing(vertices[a],vertices[b],vertices[c]);
-                                            if(facing<0)left|=bank;
-                                            if(facing>0)right|=bank;
-                                        }
+                                        if(uv[a].x<1 && uv[a].z>0 && uv[a].z<stainLimit && Tinted(rockColors[a]))
+                                            minerals|=bank;
                                         if(Back(vertices[a],vertices[b],vertices[c]))backs|=bank;
                                         if(!Crown(vertices[a],vertices[b],vertices[c]))continue;
-                                        if(Tinted(rockColors[a]) || Tinted(rockColors[b]) || Tinted(rockColors[c])) minerals|=bank;
+                                        Expect(profile.Code,"unweathered upper crest",!Tinted(rockColors[a]) &&
+                                            !Tinted(rockColors[b]) && !Tinted(rockColors[c]),
+                                            $"Protected crest has shoreline stain at {vertices[a]:F5}");
                                         caps|=bank;
                                         planes++;
                                     }
-                                    var tide=Vector3.up*ValleyFall.Water;
                                     var rimPoint=Vector3.up*lip;
-                                    Check(Facing(tide,tide+Vector3.right,rimPoint)==0 &&
-                                        Facing(tide,tide+Vector3.right+Vector3.forward,rimPoint)<0 &&
-                                        left==ridges && right==ridges && minerals==ridges,
-                                        $"{profile.Code} missing working rock faces on banks {left}/{right}");
+                                    Expect(profile.Code,"weathered tidal faces",minerals==bothBanks,
+                                        $"{profile.Code} stain on eligible tidal faces={minerals}");
                                     var root=new Vector3(0,lip+.67f,0);
                                     var end=root+new Vector3(2,.27f,0);
                                     var nose=root+Vector3.forward;
-                                    Check(Crown(root,nose,end) && !Crown(root,nose,end*.2f+root*.8f) &&
-                                        caps==ridges,$"{profile.Code} missing inclined broad shoulders on banks {caps}");
-                                    Check(Back(rimPoint,nose,rimPoint+Vector3.right) &&
-                                        !Back(rimPoint,root,rimPoint+Vector3.right) && backs==ridges,
+                                    Expect(profile.Code,"inclined broad shoulders",Crown(root,nose,end) && !Crown(root,nose,end*.2f+root*.8f) &&
+                                        caps==bothBanks,$"{profile.Code} missing inclined broad shoulders on banks {caps}");
+                                    Expect(profile.Code,"landward shoulders",Back(rimPoint,nose,rimPoint+Vector3.right) &&
+                                        !Back(rimPoint,root,rimPoint+Vector3.right) && backs==bothBanks,
                                         $"{profile.Code} missing landward rock shoulders on banks {backs}");
-                                    int exposed=0,rejected=0;
-                                    foreach(var p in extensions)
-                                    {
-                                        if(Compact(p))continue;
-                                        // Test the actual vertices through the
-                                        // full draft. Shift one beyond the
-                                        // shoulder as a known invalid case.
-                                        int r=profile.Marine.HullRadius;
-                                        Check(Sheltered(p) && sea.Wet(p.X,p.Y) && !sea.Navigable(p.X,p.Y-r),
-                                            $"{profile.Code} open water through ledge at {p}");
-                                        exposed++;
-                                        if(!Sheltered((p.X,p.Y-2*profile.Marine.StandOff)))rejected++;
-                                    }
-                                    Check(exposed>0 && rejected>0 && ledges==ridges && reefs==ridges,
-                                        $"{profile.Code} missing fractured section {exposed}/{rejected} banks={ledges}/{reefs}");
-                                    Debug.Log($"Cape face {profile.Code} raised={height:F3}m sheltered={exposed} " +
-                                        $"rejected={rejected} reefs={reefs} caps={planes} vertices={vertices.Length} triangles={indices.Length/3}");
+                                    CheckForelandDraft(profile,sea,vertices,uv,indices,
+                                        (name,passed,detail)=>Expect(profile.Code,name,passed,detail));
+                                    Debug.Log($"Cape face {profile.Code} raised={height:F3}m reefs={reefs} caps={planes} " +
+                                        $"vertices={vertices.Length} triangles={indices.Length/3}");
                                 }
-                                // On the open return, check detached deposits
-                                // against the public cut itself. Require both
-                                // exposed tops and bases below the drafted toe.
-                                int tops=0,roots=0;
-                                foreach(int i in deposits)
-                                {
-                                    var v=vertices[i];
-                                    int x=origin+Mathf.RoundToInt(v.x*1000),y=profile.MainY-Mathf.RoundToInt(v.z*1000);
-                                    bool near=false;
-                                    foreach(var cut in sea.Cuts)
-                                    {
-                                        if(cut.Region>=RidgeMap.Banks) continue;
-                                        long dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y,d2=dx*dx+dy*dy;
-                                        long along=(x-cut.X)*dx+(y-cut.Y)*dy;
-                                        if(along<0 || along>d2) continue;
-                                        double cross=cut.Cross(x,y);
-                                        const int reach=ValleyTerrain.TalusReach+1; // Rounded to millimetres.
-                                        if(cross<0 && cross*cross<=d2*reach*reach) { near=true; break; }
-                                    }
-                                    Check(near && sea.Wet(x,y) && v.y<RidgeCoast.BankHeight*.001f,
-                                        $"{profile.Code} high, dry or offshore stone at {v}");
-                                    int mask=x<origin ? 1 : 2;
-                                    if (v.y>ValleyFall.Water) tops|=mask;
-                                    if (v.y<ValleyFall.Water-RidgeCoast.Draft*.001f) roots|=mask;
-                                }
-                                Check(tops==ridges && roots==ridges,$"{profile.Code} cape stone tops={tops}, roots={roots}");
-                                Debug.Log($"Cape stone {profile.Code} raised={raised.Count} banks={ridges} depositVertices={deposits.Count}");
+                                Observe(profile.Code,"cape stone prerequisites",()=>CheckCapeStones(profile,sea,picker,
+                                    vertices,uv,indices,deposits,(name,passed,detail)=>Expect(profile.Code,name,passed,detail)));
                                 int west=0,east=0;
-                                foreach (var p in collider.sharedMesh.vertices)
+                                foreach (var p in picker.sharedMesh.vertices)
                                 {
                                     if (channel==0 || Mathf.Abs(p.x)!=channel || p.z<=mouth || p.z>=toe) continue;
-                                    Check(faces.Contains(p),$"{profile.Code} disconnected inlet wall at {p}");
+                                    Expect(profile.Code,"inlet wall contact",faces.Contains(p),$"{profile.Code} disconnected inlet wall at {p}");
                                     if (p.x<0) west++; else east++;
                                 }
-                                Check(channel==0 ? faces.Count==0 : west>0 && east>0,
+                                Expect(profile.Code,"inlet wall coverage",channel==0 ? faces.Count==0 : west>0 && east>0,
                                     $"{profile.Code} inlet walls disagree with the surveyed opening");
                             }
-                            finally { Object.DestroyImmediate(visual); }
+                            finally
+                            {
+                                filter.sharedMesh=null;
+                                Object.DestroyImmediate(visual);
+                                visual=null;
+                            }
                             foreach (var cut in sea.Cuts)
                             {
-                                Check(rim.Contains((cut.X,cut.Y)) && rim.Contains((cut.EndX,cut.EndY)),
+                                Expect(profile.Code,"rendered lip",rim.Contains((cut.X,cut.Y)) && rim.Contains((cut.EndX,cut.EndY)),
                                     $"{profile.Code} missing rendered lip from {cut.X},{cut.Y} to {cut.EndX},{cut.EndY}");
                                 int dx=cut.EndX-cut.X,dy=cut.EndY-cut.Y;
                                 // One quarter of the bounding box on either
@@ -1933,11 +2175,15 @@ namespace Crossing.Editor
                                     var start=RidgeField.World(sx,sy,profile.Station);
                                     start.y=profile.HighGround*.001f+1;
                                     var ray=new Ray(start,Vector3.down);
-                                    bool land=collider.Raycast(ray,out var top,Mathf.Infinity);
+                                    bool land=picker.Raycast(ray,out var top,Mathf.Infinity);
                                     bool wet=bed.Raycast(ray,out _,Mathf.Infinity);
-                                    Check(land==(sign>0) && wet==(sign<0) && sea.Wet(sx,sy)==wet &&
-                                        (!land || Mathf.Abs(top.point.y-sea.Grade(sx,sy)*.001f)<.001f),
-                                        $"{profile.Code} cut at {sx},{sy} expected dry {sign>0}, ground={land}, bed={wet}, y={top.point.y}");
+                                    bool supported=land==(sign>0) && wet==(sign<0) && sea.Wet(sx,sy)==wet;
+                                    Expect(profile.Code,"coastal cut halves",supported,
+                                        $"{profile.Code} cut at {sx},{sy} expected dry {sign>0}, ground={land}, bed={wet}");
+                                    if(supported && land)
+                                        Expect(profile.Code,"coastal cut public grade",
+                                            Mathf.Abs(top.point.y-sea.Grade(sx,sy)*.001f)<.001f,
+                                            $"{profile.Code} dry cut at {sx},{sy}, grade={sea.Grade(sx,sy)}mm picker={top.point.y*1000:F3}mm");
                                     if (cut.Region<RidgeMap.Banks && sign>0 && land && !wet)
                                         changedBanks|=1<<cut.Region;
                                 }
@@ -1946,72 +2192,343 @@ namespace Crossing.Editor
                         }
                         finally
                         {
-                            foreach (var floor in new[]{collider,bed})
-                            {
-                                var mesh=floor.sharedMesh;
-                                floor.sharedMesh=null;
-                                if (mesh!=null) Object.DestroyImmediate(mesh);
-                            }
+                            Object.DestroyImmediate(shoreOwner);
+                            if(ground!=null) Object.DestroyImmediate(ground);
+                            if(visual!=null) Object.DestroyImmediate(visual);
+                            var submerged=bed.sharedMesh;
+                            bed.sharedMesh=null;
+                            if(submerged!=null) Object.DestroyImmediate(submerged);
                         }
-                        Check(checkedCuts>0,$"{profile.Code} has no testable oblique patches");
-                        Check(changedBanks==(1<<RidgeMap.Banks)-1,$"{profile.Code} an empty cut passed on one bank");
+                        Expect(profile.Code,"oblique cut fixture",checkedCuts>0,$"{profile.Code} has no testable oblique patches");
+                        Expect(profile.Code,"oblique cut coverage",changedBanks==(1<<RidgeMap.Banks)-1,$"{profile.Code} an empty cut passed on one bank");
                         Debug.Log($"Survey triangles {profile.Code} wrongDiagonalRejected=4 feeder=2 emptyFillRejected={changedBanks} cuts={checkedCuts}/{sea.Cuts.Length}");
                     }
                 }
                 finally { Object.DestroyImmediate(owner); }
             }
-            Check(fieldWitness,"No oblique, legal private field-deck disclosure control in the selected survey cases.");
-            Check(treads==2*RidgeMap.Banks,$"Missing dry return controls, got {treads}");
+            Expect("both","field-deck witness",fieldWitness,"No oblique legal private field-deck disclosure control");
+            Expect("both","dry return coverage",treads==2*RidgeMap.Banks,$"Missing dry return controls, got {treads}");
+            Check(failures.Count==0 && capeFailures.Count==0,string.Join("\n",failures.Select(p=>
+                $"{p.Key.Survey} {p.Key.Check}: {p.Value.Count} failed; {p.Value.First}").Concat(capeFailures)));
         }
 
-        // A ray ending above the rock face must miss. A longer ray
-        // must hit the actual mesh at the surveyed height.
+        private static void CheckCapeStones(RidgeMap map,RidgeCoast sea,MeshCollider dry,
+            Vector3[] v,List<Vector4> uv,int[] ix,HashSet<int> deposits,Action<string,bool,string> Expect)
+        {
+            const int both=(1<<RidgeMap.Banks)-1;
+            const float tide=ValleyFall.Water,draft=tide-RidgeCoast.Draft*.001f;
+            float turn=sea.SideStart*.001f,edge=(map.MainY-sea.BaseY)*.001f;
+            bool Window(Vector3 p)=>p.z>edge && Mathf.Abs(p.x)>turn &&
+                Mathf.Abs(p.x)<turn+ValleyTerrain.OutcropReach;
+            bool Tagged(int k)=>uv[k].w==21 && uv[k].y==0 && uv[k].x==-1;
+            var adjacent=new Dictionary<(Vector3,Vector3),int>();
+            var parent=new Dictionary<int,int>();
+            int Find(int k)
+            {
+                while(parent[k]!=k){parent[k]=parent[parent[k]];k=parent[k];}
+                return k;
+            }
+            void Join(int face,Vector3 a,Vector3 b)
+            {
+                if(a.Equals(b))return;
+                if(adjacent.TryGetValue((b,a),out int other))parent[Find(face)]=Find(other);
+                else adjacent[(a,b)]=face;
+            }
+            var faces=new List<int>();
+            for(int i=0;i<ix.Length;i+=3)
+            {
+                int a=ix[i],b=ix[i+1],c=ix[i+2];
+                if(!Tagged(a) && !Tagged(b) && !Tagged(c))continue;
+                if(!Window(v[a]) && !Window(v[b]) && !Window(v[c]))continue;
+                Expect("whole stone tag",Tagged(a)&&Tagged(b)&&Tagged(c),$"partial tag at face {i/3}");
+                faces.Add(i);parent.Add(i,i);
+                Join(i,v[a],v[b]);Join(i,v[b],v[c]);Join(i,v[c],v[a]);
+            }
+            // Finite chord, including the endpoint bisector. Keep both the authored
+            // reach and the effective hull clearance. No angular inflation.
+            double Shortest(int x,int y)
+            {
+                double nearest=double.PositiveInfinity;
+                void Include(int ax,int ay,int bx,int by)
+                {
+                    double dx=bx-ax,dy=by-ay;
+                    double t=Math.Clamp(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy),0,1);
+                    double u=x-ax-t*dx,w=y-ay-t*dy;
+                    nearest=Math.Min(nearest,Math.Sqrt(u*u+w*w));
+                }
+                foreach(var c in sea.Cuts)
+                    if(c.Region<RidgeMap.Banks)Include(c.X,c.Y,c.EndX,c.EndY);
+                foreach(var e in sea.Shores)
+                {
+                    if(e.Region>=RidgeMap.Banks)continue;
+                    var end=e.At(e.Length);Include(e.X,e.Y,end.X,end.Y);
+                }
+                return nearest;
+            }
+            bool Protected(double run)=>run<=ValleyTerrain.TalusReach+1 &&
+                run<map.Marine.StandOff-map.Marine.HullRadius;
+            bool Veneer(float lift)=>lift>=-.019f && lift<=.071f;
+            bool Span(bool crossing,float high,float low)=>crossing && high>tide && low<draft;
+            Expect("stone adverse",Veneer(.05f) && !Veneer(.08f) &&
+                Protected(ValleyTerrain.TalusReach) && !Protected(ValleyTerrain.TalusReach+2) &&
+                Span(true,tide+.1f,draft-.1f) && !Span(true,tide+.1f,draft) &&
+                !Span(false,tide+.1f,draft-.1f),"floating veneer, offshore stone or missing keel accepted");
+            int paired=0,nearby=0,anyWet=0,anyRoots=0,anyTop=0;
+            var seen=new HashSet<int>();
+            foreach(var piece in faces.GroupBy(Find))
+            {
+                bool sampled=false,wet=false,land=false,seated=false,skin=true,crossing=false;
+                float high=float.NegativeInfinity,low=float.PositiveInfinity;
+                var first=v[ix[piece.Key]];
+                foreach(int i in piece)
+                {
+                    var a=v[ix[i]];var b=v[ix[i+1]];var c=v[ix[i+2]];
+                    float lo=Mathf.Min(a.y,Mathf.Min(b.y,c.y)),hi=Mathf.Max(a.y,Mathf.Max(b.y,c.y));
+                    crossing|=lo<tide && hi>tide;
+                    low=Mathf.Min(low,lo);high=Mathf.Max(high,hi);
+                    var mid=(a+b+c)/3;
+                    if(skin) skin=dry.Raycast(new Ray(mid+Vector3.up,Vector3.down),out var h,2) &&
+                        Veneer(mid.y-h.point.y);
+                    for(int j=0;j<3;j++)
+                    {
+                        int k=ix[i+j];
+                        if(deposits.Contains(k)){sampled=true;seen.Add(k);}
+                        var p=v[k];
+                        int x=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),y=map.MainY-Mathf.RoundToInt(p.z*1000);
+                        if(!sea.Wet(x,y))
+                        {
+                            land=true;
+                            seated|=p.y<=sea.DryGrade(x,y)*.001f+.001f;
+                            continue;
+                        }
+                        wet=true;
+                        double run=Shortest(x,y);
+                        Expect("stone wet bearing",Protected(run) && !sea.Navigable(x,y),
+                            $"piece {first:F5}, vertex {p:F5}, shore {run:F2}mm");
+                    }
+                }
+                int mask=first.x<0 ? 1 : 2;
+                bool rooted=low<draft;
+                bool full=wet && Span(crossing,high,low);
+                if(full)nearby|=mask;
+                if(!sampled)continue;
+                // A buried dry heel may support a sloping shelf. All-wet detached
+                // debris has no landward support and keeps the original height cap.
+                bool support=land ? skin || seated || rooted : rooted && high<RidgeCoast.BankHeight*.001f;
+                Expect("detached deposit support",support,
+                    $"piece {first:F5} dry={land} wet={wet} veneer={skin} seated={seated} range={low:F4}..{high:F4}");
+                if(wet)anyWet|=mask;
+                if(rooted)anyRoots|=mask;
+                if(high>tide)anyTop|=mask;
+                if(full && support)paired|=mask;
+            }
+            Expect("stone accounting",seen.SetEquals(deposits),$"checked {seen.Count}/{deposits.Count} tagged vertices");
+            Expect("detached deposit height coverage",paired==both,
+                $"wet={anyWet} tops={anyTop} roots={anyRoots} connected={paired} full foreland={nearby}");
+        }
+
+        // The continuous shore strip owns thirteen rows, including the
+        // deliberately landward heel. Identify complete indexed strips
+        // before assigning draft coverage to their seaward rows.
+        private static void CheckForelandDraft(RidgeMap map,RidgeCoast sea,
+            Vector3[] vertices,List<Vector4> uv,int[] indices,Action<string,bool,string> Expect)
+        {
+            const int rows=13,rimRow=3,shallowToe=8,stripIndices=(rows-1)*6;
+            const float rounding=.001f;
+            const int both=(1<<RidgeMap.Banks)-1;
+            int hullGap=map.Marine.StandOff-map.Marine.HullRadius;
+            var stations=new HashSet<int>();
+            var cuts=sea.Cuts.ToArray().Where(c=>c.Region<RidgeMap.Banks && c.Bounds.T<sea.BaseY).ToArray();
+            var joints=new HashSet<Vector2>();
+            foreach(var cut in cuts)
+            {
+                joints.Add(new Vector2((cut.X-RidgeLayout.OriginX)*.001f,(map.MainY-cut.Y)*.001f));
+                joints.Add(new Vector2((cut.EndX-RidgeLayout.OriginX)*.001f,(map.MainY-cut.EndY)*.001f));
+            }
+            int neutral=0,knees=0;
+            static bool Contained(Vector2 start,Vector2 end,Vector2 probe,float tolerance)
+            {
+                var segment=end-start;
+                float t=segment.sqrMagnitude>0 ? Vector2.Dot(probe-start,segment)/segment.sqrMagnitude : 0;
+                return (probe-Vector2.Lerp(start,end,t)).sqrMagnitude<=tolerance*tolerance;
+            }
+            Expect("ledge knee control",Contained(Vector2.zero,Vector2.right,Vector2.right*.5f,rounding) &&
+                !Contained(Vector2.zero,Vector2.right,Vector2.right*(1+2*rounding),rounding) &&
+                !Contained(Vector2.zero,Vector2.right,Vector2.right*.5f+Vector2.up*(2*rounding),rounding),
+                "Midpoint, displaced or overextended knee");
+            int seaward=0,deep=0,raised=0;
+            bool Foreland(Vector3 p)
+            {
+                float offset=Mathf.Abs(p.x)-sea.SideStart*.001f;
+                return offset>0 && offset<ValleyTerrain.OutcropReach && p.z>(map.MainY-sea.BaseY)*.001f;
+            }
+            static double Segment(double x,double y,int ax,int ay,int bx,int by)
+            {
+                double dx=(double)bx-ax,dy=(double)by-ay;
+                double t=Math.Clamp(((x-ax)*dx+(y-ay)*dy)/(dx*dx+dy*dy),0,1);
+                double u=x-ax-t*dx,v=y-ay-t*dy;
+                return Math.Sqrt(u*u+v*v);
+            }
+            bool Protected(double distance)=>distance<hullGap;
+            Expect("draft adverse control",Protected(Segment(15395,14605,0,0,30000,30000)) &&
+                !Protected(Segment(15707,14293,0,0,30000,30000)) &&
+                Segment(-300,400,0,0,0,-1000)==500,
+                "Oblique hull margin or finite segment endpoint");
+            bool Strip(int at,int lower)
+            {
+                for(int row=0;row<rows-1;row++)
+                {
+                    int i=at+6*row,a=lower+row,b=a+1,c=b+rows,d=a+rows;
+                    if(indices[i]!=a || indices[i+1]!=b || indices[i+2]!=c ||
+                        indices[i+3]!=a || indices[i+4]!=c || indices[i+5]!=d)return false;
+                }
+                return true;
+            }
+            for(int i=0;i+stripIndices<=indices.Length;i+=3)
+            {
+                int at=indices[i];
+                if(indices[i+1]!=at+1 || indices[i+2]!=at+rows+1 || at+2*rows>vertices.Length ||
+                    uv[at].w!=21 || uv[at].y!=0 || uv[at].x<0)continue;
+                if(!Foreland(vertices[at+rimRow]) && !Foreland(vertices[at+rows+rimRow]))continue;
+                if(!Strip(i,at))continue;
+                if(stations.Add(at))CheckStation(at);
+                if(stations.Add(at+rows))CheckStation(at+rows);
+                i+=stripIndices-3;
+            }
+            void CheckStation(int at)
+            {
+                var rim=vertices[at+rimRow];
+                if(!Foreland(rim))return;
+                int bank=rim.x<0 ? 1 : 2;
+                double x=RidgeLayout.OriginX+rim.x*1000.0,y=map.MainY-rim.z*1000.0;
+                double nearest=double.PositiveInfinity;
+                foreach(var cut in cuts)
+                {
+                    var b=cut.Bounds;
+                    if(x<b.L-1 || x>b.R+1 || y<b.T-1 || y>b.B+1)continue;
+                    nearest=Math.Min(nearest,Segment(x,y,cut.X,cut.Y,cut.EndX,cut.EndY));
+                }
+                foreach(var edge in sea.Shores)
+                {
+                    var end=edge.At(edge.Length);
+                    if(x<Math.Min(edge.X,end.X)-1 || x>Math.Max(edge.X,end.X)+1 ||
+                        y<Math.Min(edge.Y,end.Y)-1 || y>Math.Max(edge.Y,end.Y)+1)continue;
+                    nearest=Math.Min(nearest,Segment(x,y,edge.X,edge.Y,end.X,end.Y));
+                }
+                Expect("profile rim support",nearest<1,$"Rim {rim:F5} is {nearest:F3}mm from the finite shore");
+                if(nearest>=1)return;
+                // In plan the exposed knee stays inside its rooted shoulder
+                // and washline. The two incident sections meet without a
+                // fracture at an actual chart endpoint. Preserve the original
+                // gravel interpolation there, independently of mineral grade.
+                Vector2 Plan(int row)=>new(vertices[at+row].x,vertices[at+row].z);
+                var shoulder=Plan(rimRow+1);
+                var knee=Plan(rimRow+2);
+                var washline=Plan(rimRow+3);
+                Expect("ledge knee bounds",Contained(shoulder,washline,knee,rounding),
+                    $"Rim {rim:F5}, shoulder {shoulder:F5}, knee {knee:F5}, washline {washline:F5}");
+                knees++;
+                if(joints.Contains(Plan(rimRow)) && (washline-shoulder).magnitude>4*rounding)
+                {
+                    var original=Vector2.Lerp(shoulder,washline,.44f);
+                    Expect("neutral ledge joint",(knee-original).magnitude<=rounding,
+                        $"Rim {rim:F5}, knee {knee:F5}, neutral {original:F5}");
+                    neutral|=bank;
+                }
+                var heel=vertices[at];
+                int hx=RidgeLayout.OriginX+Mathf.RoundToInt(heel.x*1000),hy=map.MainY-Mathf.RoundToInt(heel.z*1000);
+                bool buried=heel.y<=sea.DryGrade(hx,hy)*.001f+rounding;
+                var toe=vertices[at+shallowToe];
+                float ox=toe.x-rim.x,oz=toe.z-rim.z;
+                bool landward=(heel.x-rim.x)*ox+(heel.z-rim.z)*oz<=rounding*rounding;
+                Expect("landward heel",buried && landward,
+                    $"Heel {heel:F5} lacks backed landward support relative to rim {rim:F5}");
+                float offset=Mathf.Abs(rim.x)-sea.SideStart*.001f;
+                if(buried && landward && offset>=RidgeCoast.DryLength*.001f &&
+                    offset<=(RidgeCoast.DryLength+RidgeCoast.DockHalf)*.001f &&
+                    Mathf.Max(vertices[at+1].y,vertices[at+2].y)>rim.y+rounding)
+                    raised|=bank;
+                for(int row=rimRow+1;row<=shallowToe;row++)
+                {
+                    var p=vertices[at+row];
+                    double dx=(p.x-rim.x)*1000.0,dz=(p.z-rim.z)*1000.0;
+                    double run=Math.Sqrt(dx*dx+dz*dz);
+                    int px=RidgeLayout.OriginX+Mathf.RoundToInt(p.x*1000),py=map.MainY-Mathf.RoundToInt(p.z*1000);
+                    bool wet=run<=1 || sea.Wet(px,py);
+                    // The point is within the stand-off minus hull margin
+                    // of a true shore segment. Triangle inequality rules
+                    // out a legal hull centre reaching its above-draft face.
+                    bool safe=run<=ValleyTerrain.TalusReach+1 && Protected(run+nearest) && wet;
+                    Expect("foreland draft",safe,$"Rim {rim:F5}, row {row} at {p:F5}, outward run={run:F3}mm wet={wet}");
+                    if(safe && run>1)seaward|=bank;
+                }
+                for(int row=shallowToe+1;row<rows;row++)
+                {
+                    var p=vertices[at+row];
+                    bool below=p.y<ValleyFall.Water-RidgeCoast.Draft*.001f;
+                    Expect("foreland reef depth",below,$"Rim {rim:F5}, reef row {row} at {p:F5}");
+                    if(below)deep|=bank;
+                }
+            }
+            Expect("neutral ledge coverage",neutral==both,$"Real chart joint banks {neutral}");
+            Debug.Log($"Ledge knees {map.Code} stations={knees} neutral banks={neutral}");
+            Expect("foreland draft coverage",seaward==both && deep==both,
+                $"Stations={stations.Count}, shallow coverage={seaward}, deep coverage={deep}");
+            Expect("exposed return",raised==both,$"Stations={stations.Count}, raised local crowns={raised}");
+        }
+
+        // Separate the mineral bed from the combined dry grade. The
+        // crest and falling face select the rock; the collider must meet
+        // the complete surveyed surface at both.
         private static void CheckOutcropPicks(RidgeMap map,RidgeCoast next,
             ValleySea.Chart chart,MeshCollider floor)
         {
+            const int toleranceMillimetres=10,minContrast=2*toleranceMillimetres;
             int banks=0,checks=0;
             float worst=0;
             void Pick(int x,int y,int rise)
             {
                 var point=RidgeField.World(x,y,map.Station);
-                point.y=map.Grade(x,y)*.001f;
+                point.y=next.Grade(x,y)*.001f;
                 var axis=new Vector3(x<RidgeLayout.OriginX ? .31f : -.31f,-1,.21f).normalized;
                 var ray=new Ray(point-axis*8,axis);
                 float limit=ValleyScene.GroundLimit(ray,map,(map.MainY-next.ShelfTop)*.001f);
                 bool saw=floor.Raycast(ray,out var hit,limit);
                 float error=(hit.point-point).magnitude*1000;
-                var start=point;
-                start.y=next.Grade(x,y)*.001f+8;
-                var vertical=new Ray(start,Vector3.down);
+                var vertical=new Ray(point+Vector3.up*8,Vector3.down);
                 bool blocked=floor.Raycast(vertical,out _,8+rise*.0005f);
-                Check(saw && error<10 && blocked && !floor.Raycast(vertical,out _,8-rise*.0005f),
+                Check(saw && error<toleranceMillimetres && blocked &&
+                    !floor.Raycast(vertical,out _,8-rise*.0005f),
                     $"{map.Code} outcrop {x},{y} expected={point} hit={hit.point} error={error:F3}mm blocked={blocked}");
                 worst=Mathf.Max(worst,error);
                 checks++;
             }
             foreach(var p in next.OutcropPeaks)
             {
-                int height=next.Grade(p.X,p.Y)-RidgeCoast.BankHeight;
-                Check(height>0 && height==next.RockRise(p.X,p.Y) && !next.Wet(p.X,p.Y),
-                    $"{map.Code} missing dry outcrop at {p}");
+                int height=next.RockRise(p.X,p.Y);
+                Check(height>0 && !next.Wet(p.X,p.Y),$"{map.Code} missing dry outcrop at {p}");
+                Check(map.Grade(p.X,p.Y)==next.Grade(p.X,p.Y),$"{map.Code} outcrop ground disagrees at {p}");
                 Pick(p.X,p.Y,height);
                 int y=p.Y,rise;
                 do
                 {
                     y-=RidgeMap.ReliefPitch/8;
-                    rise=next.Grade(p.X,y)-RidgeCoast.BankHeight;
+                    rise=next.RockRise(p.X,y);
                 }
                 while(y>next.Top && 2*rise>height);
                 Check(4*rise>=height && 2*rise<=height && !next.Wet(p.X,y),
-                    $"{map.Code} no descending dry face at {p.X},{y}, rise={rise}/{height}");
+                    $"{map.Code} no descending dry face at {p.X},{y}, rock rise={rise}/{height}");
                 Pick(p.X,y,rise);
                 banks|=p.X<RidgeLayout.OriginX ? 1 : 2;
             }
             Check(banks==(1<<RidgeMap.Banks)-1,
                 $"{map.Code} missing outcrop coverage on banks {banks}");
-            // Reconstruct the shorter of the two corner diagonals.
-            // Peak and corner probes miss the rise inside this cell.
-            var gaps=new (int X,int Y,int Rise,int Miss)[RidgeMap.Banks];
+
+            // Reconstruct the old corner-only chord independently of
+            // PhysX and the mesh refiner. The same chord must also cut
+            // across the mineral bed; a stronger terrain-only mismatch
+            // would not exercise the interrupted rock.
+            var gaps=new (int X,int Y,int Rock,int Grade,int Chord,int RockDelta,int Signal)[RidgeMap.Banks];
             for(int j=0;j+1<chart.Y.Length;j++)
             {
                 int t=chart.Y[j],b=chart.Y[j+1];
@@ -2019,41 +2536,134 @@ namespace Crossing.Editor
                 for(int i=0;i+1<chart.X.Length;i++)
                 {
                     int l=chart.X[i],r=chart.X[i+1];
-                    if(!next.CrossesOutcrop(l,t,r,b))continue;
-                    int nw=next.Grade(l,t),se=next.Grade(r,b);
+                    if(!chart.Dry[i,j] || chart.Split(i,j,out _) || !next.CrossesOutcrop(l,t,r,b))continue;
                     int x=l+(r-l)/2,y=t+(b-t)/2;
-                    int rise=next.RockRise(x,y),miss;
-                    {
-                        int ne=next.Grade(r,t),sw=next.Grade(l,b);
-                        int twice=Math.Abs(nw-se)<=Math.Abs(ne-sw) ? nw+se : ne+sw;
-                        miss=next.Grade(x,y)-twice/2;
-                    }
+                    int rock=next.RockRise(x,y);
+                    if(rock<=minContrast || next.Wet(x,y))continue;
+                    int nw=next.Grade(l,t),ne=next.Grade(r,t),sw=next.Grade(l,b),se=next.Grade(r,b);
+                    bool primary=Math.Abs(nw-se)<=Math.Abs(ne-sw);
+                    int chord=(primary ? nw+se : ne+sw)/2;
+                    int rockChord=(primary ? next.RockRise(l,t)+next.RockRise(r,b) :
+                        next.RockRise(r,t)+next.RockRise(l,b))/2;
+                    int grade=next.Grade(x,y),delta=grade-chord,rockDelta=rock-rockChord;
+                    if(Math.Sign(delta)!=Math.Sign(rockDelta))continue;
                     int bank=x<RidgeLayout.OriginX ? 0 : 1;
-                    if(miss>gaps[bank].Miss)gaps[bank]=(x,y,rise,miss);
+                    int signal=Math.Min(Math.Abs(delta),Math.Abs(rockDelta));
+                    if(signal>gaps[bank].Signal)gaps[bank]=(x,y,rock,grade,chord,rockDelta,signal);
                 }
             }
             foreach(var gap in gaps)
             {
-                if(map.Expanded)Check(gap.Miss>RidgeMap.ReliefPitch/8 && gap.Rise>RidgeMap.ReliefPitch/8,
-                    $"{map.Code} missing outcrop diagonal control {gap}");
-                if(gap.Rise>RidgeMap.ReliefPitch/8)Pick(gap.X,gap.Y,gap.Rise);
+                if(map.Expanded)Check(gap.Signal>minContrast,
+                    $"{map.Code} missing rock-specific outcrop chord control {gap}");
+                if(gap.Signal<=minContrast)continue;
+                Pick(gap.X,gap.Y,gap.Rock);
+
+                // A ray stopping halfway between the two levels gives
+                // opposite results on the real grade and the old chord.
+                var point=RidgeField.World(gap.X,gap.Y,map.Station);
+                point.y=Math.Max(gap.Grade,gap.Chord)*.001f+8;
+                var vertical=new Ray(point,Vector3.down);
+                float cut=point.y-(gap.Grade+gap.Chord)*.0005f;
+                bool blocked=floor.Raycast(vertical,out _,cut);
+                Check(blocked==(gap.Grade>gap.Chord) &&
+                    floor.Raycast(vertical,out var hit,point.y-gap.Grade*.001f+.01f) &&
+                    Mathf.Abs(hit.point.y*1000-gap.Grade)<toleranceMillimetres &&
+                    Mathf.Abs(hit.point.y*1000-gap.Chord)>toleranceMillimetres,
+                    $"{map.Code} outcrop chord {gap} blocked={blocked}");
             }
             Debug.Log($"Outcrop picks {map.Code} probes={checks} worst={worst:F3}mm " +
                 $"gaps={gaps[0]}/{gaps[1]}");
         }
 
-        // A filled channel can agree at every summit. Locate a dry
-        // concavity on both flanks and aim a ray above its actual floor.
+        // Bin the uncooked faces once. The normal and ray intersection
+        // use double precision on the original mesh vertices, independently
+        // of PhysX. Only faces in the projected ray's small footprint matter.
+        private sealed class GullyRayReference
+        {
+            private readonly Vector3[] vertices;
+            private readonly int[] faces;
+            private readonly Dictionary<(int X,int Z),List<int>> cells=new();
+
+            private static int Cell(double metres)=>(int)Math.Floor(metres/8);
+
+            internal GullyRayReference(Mesh mesh)
+            {
+                vertices=mesh.vertices;
+                faces=mesh.triangles;
+                for(int face=0;face<faces.Length;face+=3)
+                {
+                    var a=vertices[faces[face]];
+                    var b=vertices[faces[face+1]];
+                    var c=vertices[faces[face+2]];
+                    int left=Cell(Math.Min(a.x,Math.Min(b.x,c.x)));
+                    int right=Cell(Math.Max(a.x,Math.Max(b.x,c.x)));
+                    int near=Cell(Math.Min(a.z,Math.Min(b.z,c.z)));
+                    int far=Cell(Math.Max(a.z,Math.Max(b.z,c.z)));
+                    for(int x=left;x<=right;x++)
+                    for(int z=near;z<=far;z++)
+                    {
+                        if(!cells.TryGetValue((x,z),out var bucket))
+                            cells.Add((x,z),bucket=new List<int>());
+                        bucket.Add(face);
+                    }
+                }
+            }
+
+            internal (double Front,double Back) First(Ray ray,double limit)
+            {
+                var origin=ray.origin;
+                var axis=ray.direction;
+                double endX=origin.x+axis.x*limit,endZ=origin.z+axis.z*limit;
+                double front=double.PositiveInfinity,back=double.PositiveInfinity;
+                for(int x=Cell(Math.Min(origin.x,endX));x<=Cell(Math.Max(origin.x,endX));x++)
+                for(int z=Cell(Math.Min(origin.z,endZ));z<=Cell(Math.Max(origin.z,endZ));z++)
+                {
+                    if(!cells.TryGetValue((x,z),out var bucket))continue;
+                    foreach(int face in bucket)
+                    {
+                        var a=vertices[faces[face]];
+                        var b=vertices[faces[face+1]];
+                        var c=vertices[faces[face+2]];
+                        // Solve the ray against the face plane and its
+                        // barycentric domain. Positive determinant faces the eye.
+                        double ex=(double)b.x-a.x,ey=(double)b.y-a.y,ez=(double)b.z-a.z;
+                        double fx=(double)c.x-a.x,fy=(double)c.y-a.y,fz=(double)c.z-a.z;
+                        double px=axis.y*fz-axis.z*fy,py=axis.z*fx-axis.x*fz,pz=axis.x*fy-axis.y*fx;
+                        double det=ex*px+ey*py+ez*pz;
+                        if(det==0)continue;
+                        double dx=(double)origin.x-a.x,dy=(double)origin.y-a.y,dz=(double)origin.z-a.z;
+                        double u=(dx*px+dy*py+dz*pz)/det;
+                        if(u<0 || u>1)continue;
+                        double qx=dy*ez-dz*ey,qy=dz*ex-dx*ez,qz=dx*ey-dy*ex;
+                        double v=(axis.x*qx+axis.y*qy+axis.z*qz)/det;
+                        if(v<0 || u+v>1)continue;
+                        double t=(fx*qx+fy*qy+fz*qz)/det;
+                        if(t<0 || t>limit)continue;
+                        if(det>0)front=Math.Min(front,t);
+                        else back=Math.Min(back,t);
+                    }
+                }
+                return (front,back);
+            }
+        }
+
+        // A filled channel can agree at every summit. Test the maximum
+        // concavity even if its floor is hidden along the fixed oblique ray,
+        // then test the strongest exposed concavity on that same flank.
         private static void CheckGullyPicks(RidgeMap map,RidgeCoast next,
             ValleySea.Chart chart,MeshCollider ground)
         {
             const int origin=RidgeLayout.OriginX;
+            const float range=8,tolerance=.001f;
+            var reference=new GullyRayReference(ground.sharedMesh);
+            Check(!Physics.queriesHitBackfaces,$"{map.Code} gully picker querying back faces");
             for(int bank=0;bank<RidgeMap.Banks;bank++)
             {
                 var peak=next.SpurPeak(bank);
                 Check(!next.Wet(peak.X,peak.Y) && next.RockRise(peak.X,peak.Y)>0,
                     $"{map.Code} missing dry crest on bank {bank}");
-                var best=new (int X,int Y,int Drop)[2];
+                var candidates=new[]{new List<(int X,int Y,int Drop)>(),new List<(int X,int Y,int Drop)>()};
                 foreach(int x in chart.X)
                 {
                     if((x<origin ? 0 : 1)!=bank || Math.Abs(x-origin)<=next.SideStart ||
@@ -2065,24 +2675,63 @@ namespace Crossing.Editor
                         const int reach=RidgeMap.ReliefPitch;
                         if(next.Wet(x-reach,y) || next.Wet(x+reach,y))continue;
                         int drop=(next.Grade(x-reach,y)+next.Grade(x+reach,y))/2-next.Grade(x,y);
-                        if(drop>best[side].Drop)best[side]=(x,y,drop);
+                        if(drop>10)candidates[side].Add((x,y,drop));
                     }
                 }
-                foreach(var p in best)
+                var axis=new Vector3(bank==0 ? .31f : -.31f,-1,.21f).normalized;
+                for(int side=0;side<candidates.Length;side++)
                 {
-                    Check(p.Drop>10 && !next.Wet(p.X,p.Y),$"{map.Code} missing cut on bank {bank} at {p}");
-                    var target=RidgeField.World(p.X,p.Y,map.Station);
-                    target.y=map.Grade(p.X,p.Y)*.001f;
-                    var axis=new Vector3(bank==0 ? .31f : -.31f,-1,.21f).normalized;
-                    var ray=new Ray(target-axis*8,axis);
-                    float limit=ValleyScene.GroundLimit(ray,map,(map.MainY-next.ShelfTop)*.001f);
-                    var start=target;
-                    start.y=target.y+p.Drop*.001f+8;
-                    bool blocked=ground.Raycast(new Ray(start,Vector3.down),out _,8+p.Drop*.0005f);
-                    Check(ground.Raycast(ray,out var hit,limit) && (hit.point-target).sqrMagnitude<.000001f &&
-                        !blocked,$"{map.Code} gully at {p} target={target}, hit={hit.point}, blocked={blocked}");
+                    var flank=candidates[side];
+                    Check(flank.Count>0,$"{map.Code} missing cut on bank {bank} flank {side}");
+                    bool maximum=true,visible=false;
+                    foreach(var p in flank.OrderByDescending(p=>p.Drop))
+                    {
+                        var target=RidgeField.World(p.X,p.Y,map.Station);
+                        target.y=map.Grade(p.X,p.Y)*.001f;
+                        var ray=new Ray(target-axis*range,axis);
+                        float limit=ValleyScene.GroundLimit(ray,map,(map.MainY-next.ShelfTop)*.001f);
+                        Check(limit>=range,$"{map.Code} gully {p} clipped before floor at {limit:F4}m");
+                        var expected=reference.First(ray,limit);
+                        bool exposed=expected.Front< double.PositiveInfinity &&
+                            (ray.GetPoint((float)expected.Front)-target).sqrMagnitude<tolerance*tolerance;
+                        if(!maximum && !exposed)continue;
+
+                        var vertical=new Ray(target+Vector3.up*(range+p.Drop*.001f),Vector3.down);
+                        Check(!ground.Raycast(vertical,out _,range+p.Drop*.0005f) &&
+                            ground.Raycast(vertical,out var direct,range+p.Drop*.001f+tolerance) &&
+                            (direct.point-target).sqrMagnitude<tolerance*tolerance,
+                            $"{map.Code} gully {p} lost the dry floor or filled the cut at {target:F5}");
+
+                        bool found=ground.Raycast(ray,out var hit,limit);
+                        if(exposed)
+                        {
+                            Check(found && (hit.point-target).sqrMagnitude<tolerance*tolerance,
+                                $"{map.Code} exposed gully {p} expected {target:F5}, " +
+                                $"reference={expected.Front:F5}m, PhysX found={found} {hit.point:F5}");
+                            Debug.Log($"Gully picks {map.Code} bank={bank} flank={side} exposed={p} maximum={maximum}");
+                            visible=true;
+                            break;
+                        }
+
+                        bool nearFace=expected.Front<range-tolerance;
+                        bool backFace=expected.Back<=range+tolerance;
+                        double sky=ground.sharedMesh.bounds.max.y-ray.origin.y+1;
+                        bool buriedEye=sky>0 &&
+                            reference.First(new Ray(ray.origin,Vector3.up),sky).Back<double.PositiveInfinity;
+                        Check(nearFace || backFace || buriedEye,
+                            $"{map.Code} gully {p} has no independent occluder, front={expected.Front:F5}m " +
+                            $"back={expected.Back:F5}m target {target:F5}");
+                        Check(found==!double.IsPositiveInfinity(expected.Front) &&
+                            (!found || ((hit.point-target).sqrMagnitude>=tolerance*tolerance &&
+                                Math.Abs(hit.distance-expected.Front)<tolerance)),
+                            $"{map.Code} hidden gully {p} geometry front={expected.Front:F5}m " +
+                            $"back={expected.Back:F5}m, PhysX found={found} {hit.point:F5} at {hit.distance:F5}m");
+                        Debug.Log($"Gully picks {map.Code} bank={bank} flank={side} hidden maximum={p} " +
+                            $"front={expected.Front:F5}m back={expected.Back:F5}m buriedEye={buriedEye}");
+                        maximum=false;
+                    }
+                    Check(visible,$"{map.Code} no exposed cut on bank {bank} flank {side} at the fixed angle");
                 }
-                Debug.Log($"Gully picks {map.Code} bank={bank} near={best[0]} outer={best[1]} clearAboveFloor=true");
             }
         }
 
@@ -2291,21 +2940,89 @@ namespace Crossing.Editor
         // Reuse the two surveyed sizes, the physical grade and the
         // actual assembled triangle stream. A material confined to the
         // grid used to miss every split vertex along the diagonal lip.
+        private readonly struct CapeFront
+        {
+            internal readonly Vector3 Position;
+            internal readonly float Alpha,Gap,Freeboard;
+            internal CapeFront(Vector3 position,float alpha,float gap,float freeboard)
+            { Position=position; Alpha=alpha; Gap=gap; Freeboard=freeboard; }
+            internal static CapeFront Blend(CapeFront a,CapeFront b,float t)=>
+                new(Vector3.LerpUnclamped(a.Position,b.Position,t),Mathf.LerpUnclamped(a.Alpha,b.Alpha,t),
+                    Mathf.LerpUnclamped(a.Gap,b.Gap,t),Mathf.LerpUnclamped(a.Freeboard,b.Freeboard,t));
+        }
+
+        // Shader inputs interpolate over the indexed dry face. A fully
+        // pigmented vertex below the crest gate cannot witness exposure.
+        // Conversely, no single stored vertex needs to satisfy every gate
+        // if a positive-area piece of its physical face satisfies them.
+        private static bool CapeFrontArea(CapeFront a,CapeFront b,CapeFront c,
+            int side,float inner,float outer,float crest,float lip,out Vector3 witness)
+        {
+            const float alpha=192;
+            witness=default;
+            Span<CapeFront> from=stackalloc CapeFront[8],to=stackalloc CapeFront[8];
+            from[0]=a; from[1]=b; from[2]=c;
+            int length=3;
+            float Distance(CapeFront p,int edge)=>edge switch
+            {
+                0=>p.Alpha-alpha,1=>p.Freeboard-crest,2=>lip-p.Gap,
+                3=>side*p.Position.x-inner,_=>outer-side*p.Position.x
+            };
+            for(int edge=0;edge<5;edge++)
+            {
+                int clipped=0;
+                var prior=from[length-1];
+                float previous=Distance(prior,edge);
+                for(int i=0;i<length;i++)
+                {
+                    var p=from[i];
+                    float distance=Distance(p,edge);
+                    if((previous<0)!=(distance<0))to[clipped++]=CapeFront.Blend(prior,p,previous/(previous-distance));
+                    if(distance>=0)to[clipped++]=p;
+                    prior=p;
+                    previous=distance;
+                }
+                if(clipped<3)return false;
+                var swap=from; from=to; to=swap;
+                length=clipped;
+            }
+            for(int i=1;i+1<length;i++)
+            {
+                var p=from[0];var q=from[i];var r=from[i+1];
+                var area=Vector3.Cross(q.Position-p.Position,r.Position-p.Position);
+                if(area.y<=0)continue;
+                var mid=CapeFront.Blend(CapeFront.Blend(p,q,.5f),r,1f/3);
+                if(mid.Alpha<alpha || mid.Freeboard<=crest || mid.Gap>=lip ||
+                    side*mid.Position.x<=inner || side*mid.Position.x>=outer)continue;
+                witness=mid.Position;
+                return true;
+            }
+            return false;
+        }
+
         private static void CheckCapeBeds(RidgeMap map,RidgeCoast sea,ValleySea.Chart chart,
             Mesh visual,MeshCollider ground,Mesh submerged,Vector3[] vertices,
-            List<Vector4> uv,int[] indices)
+            List<Vector4> uv,int[] indices,List<string> failures)
         {
             const int origin=RidgeLayout.OriginX;
-            const float lip=RidgeCoast.BankHeight*.001f;
+            const float lip=RidgeCoast.BankHeight*.001f,water=ValleyFall.Water;
             int tail=vertices.Length-ground.sharedMesh.vertexCount;
             var normals=ground.sharedMesh.normals;
             var colors=visual.colors32;
-            var points=new Dictionary<int,float>();
+            const VertexAttribute normalLane=VertexAttribute.Normal;
+            Check(visual.GetVertexAttributeFormat(normalLane)==VertexAttributeFormat.Float32 &&
+                visual.GetVertexAttributeDimension(normalLane)==3,$"{map.Code} cape visual normal layout");
+            using var visualData=Mesh.AcquireReadOnlyMeshData(visual);
+            int normalStream=visualData[0].GetVertexAttributeStream(normalLane);
+            int normalStride=visualData[0].GetVertexBufferStride(normalStream)/sizeof(float);
+            int normalOffset=visualData[0].GetVertexAttributeOffset(normalLane)/sizeof(float);
+            var visualNormalData=visualData[0].GetVertexData<float>(normalStream);
+            var points=new HashSet<(int X,int Y)>();
             void Mark(int x,int y)
             {
                 int radius=Math.Abs(x-origin)-sea.SideStart;
                 if(radius==RidgeCoast.DockHalf || radius==RidgeCoast.DryLength)
-                    points[x-origin]=(map.MainY-y)*.001f;
+                    points.Add((x,y));
             }
             foreach (var cut in sea.Cuts)
             {
@@ -2321,7 +3038,8 @@ namespace Crossing.Editor
             // The unraised run between woodland and beach is a material
             // contact only. Check against the sealed survey, including the
             // actual pier size, independent of the material selector.
-            int service=RidgePier.For(map.Scale).ServiceDistance;
+            var pier=RidgePier.For(map.Scale);
+            int service=pier.ServiceDistance;
             int last=sea.ShelfTop-RidgeCoast.Slope;
             foreach (var seam in sea.Seams)
                 last=Math.Min(last,seam.Y-service-Mathf.CeilToInt(1000*ValleyTerrain.StrandRadius));
@@ -2343,6 +3061,67 @@ namespace Crossing.Editor
                 return (shelf || p.y>lip) && radius>ValleyTerrain.OutcropSetback &&
                     radius<ValleyTerrain.OutcropReach;
             }
+            // The dry top also carries scour on the real tidal fringe and
+            // mineral on sloping returns. Those follow the water line and
+            // public coastal land, including terrain below the old bank lip.
+            var workingShore=sea.Shores.ToArray().Where(e=>e.Region<RidgeMap.Banks &&
+                e.Length>=2*sea.DockFrontHalf).ToArray();
+            bool ShoreExposure(Vector3 p,Vector3 normal,int x,int y,int a,int b)
+            {
+                var band=chart.Band[a,b];
+                if(p.y<=lip && band.Gap<ValleyTerrain.OutcropDepth && y<sea.Bottom)return true;
+
+                int radius=Math.Abs(x-origin);
+                if((radius<=sea.SideStart && y>=sea.ShelfTop) || y>=sea.Bottom || band.Gap<=0 ||
+                    (map.NorthOutletHalf>0 && radius<=map.NorthOutletHalf) ||
+                    (y<sea.ShelfTop && sea.RockRise(x,y)>0))return false;
+                if(p.y>lip && normal.y<.999f)return true;
+                foreach(var edge in workingShore)
+                {
+                    int dx=x-edge.X,dy=y-edge.Y;
+                    int landward=-edge.DX*dx-edge.DY*dy;
+                    int along=-edge.DY*dx+edge.DX*dy;
+                    if(landward>0 && landward<=pier.DryLength+RidgeCoast.Slope &&
+                        Math.Max(-along,along-edge.Length)<ValleyTerrain.OutcropDepth*1000)return true;
+                }
+                return false;
+            }
+            float PublicHeight(int x,int y,bool clipped)
+            {
+                if(clipped)return sea.DryGrade(x,y)*.001f;
+                // These two shared borders retain the straight segment
+                // joining the inland relief knots, even when the chart
+                // inserts an extra station for a shore chord elsewhere.
+                int radius=Math.Abs(x-origin);
+                bool mouth=y==sea.ShelfTop && radius<=sea.SideStart;
+                if(!mouth && (y<sea.ShelfTop || radius!=sea.SideStart))return sea.Grade(x,y)*.001f;
+                const int pitch=RidgeMap.ReliefPitch;
+                int at=mouth ? x : y;
+                int offset=at-(mouth ? origin : RidgeLayout.SouthY);
+                int cell=(int)Math.Floor(offset/(double)pitch)*pitch+(mouth ? origin : RidgeLayout.SouthY);
+                int left=Math.Max(cell,mouth ? origin-sea.SideStart : sea.ShelfTop);
+                int right=Math.Min(cell+pitch,mouth ? origin+sea.SideStart : sea.Bottom);
+                if(at<=left || at>=right)return sea.Grade(x,y)*.001f;
+                int from=mouth ? sea.Grade(left,y) : sea.Grade(x,left);
+                int to=mouth ? sea.Grade(right,y) : sea.Grade(x,right);
+                return (float)(from+(to-from)*(at-left)/(double)(right-left))*.001f;
+            }
+            // The shader blends three bedding projections using the
+            // surveyed normal. A steep dry crest can legitimately face
+            // more across the coast than upward. Check both meshes against
+            // the public grade tangents, including the irregular split edge.
+            static bool MatchesNormal(Vector3 expected,Vector3 actual)=>
+                (expected-actual).sqrMagnitude<1e-8f;
+            Vector3 SurveyNormal(int x,int y)
+            {
+                const int reach=250;
+                var east=new Vector3(2*reach,sea.DryGrade(x+reach,y)-sea.DryGrade(x-reach,y),0);
+                var north=new Vector3(0,sea.DryGrade(x,y-reach)-sea.DryGrade(x,y+reach),2*reach);
+                return Vector3.Cross(north,east).normalized;
+            }
+            var steep=new Vector3(1,2,3).normalized;
+            Check(!MatchesNormal(steep,Vector3.up) && !MatchesNormal(steep,-steep),
+                $"{map.Code} flattened or reversed dry normal admitted");
             // Compare the actual stored float coordinates on both sides.
             // Mono can keep an inline mm-to-m product at extra precision
             // after the mesh coordinate has already rounded to binary32.
@@ -2351,6 +3130,58 @@ namespace Crossing.Editor
             var row=Array.ConvertAll(chart.Y,y=>RidgeField.World(origin,y,map.Station).z);
             bool Station(Vector3 p,int a,int b)=>
                 a>=0 && b>=0 && p.x==column[a] && p.z==row[b];
+            // Exact grade seams can introduce dry vertices into a
+            // partially clipped chart cell. Require real parcel bounds,
+            // a survey lattice crossing and the closed dry polygon.
+            var publicCuts=sea.Cuts.ToArray();
+            bool CutContact(Vector3 point,int x,int y,int a,int b,out int columnIndex,out int rowIndex)
+            {
+                const int pitch=RidgeMap.ReliefPitch;
+                int dx=x-sea.Left,dy=y-sea.Top;
+                int diagonal=Math.Abs((dx-dy)%pitch);
+                columnIndex=a;rowIndex=b;
+                if(dx%pitch!=0 && dy%pitch!=0 && diagonal>1 && diagonal<pitch-1)return false;
+                bool parcel=false;
+                foreach(var cut in publicCuts)
+                {
+                    var bounds=cut.Bounds;
+                    if(x>=bounds.L && x<=bounds.R && y>=bounds.T && y<=bounds.B &&
+                        cut.Cross(x,y)>=-(Math.Abs((long)cut.EndX-cut.X)+Math.Abs((long)cut.EndY-cut.Y)))
+                    { parcel=true;break; }
+                }
+                if(!parcel)return false;
+                Vector2 Position(int k)
+                {
+                    if(k>=0)return new Vector2(column[k%width],row[k/width]);
+                    var seam=chart.Seam[~k];
+                    return new Vector2(seam.X,seam.Z);
+                }
+                bool Contains(int[] land)
+                {
+                    bool positive=false,negative=false;
+                    for(int k=0;k<land.Length;k++)
+                    {
+                        var u=Position(land[k]);var v=Position(land[(k+1)%land.Length]);
+                        double vx=(double)v.x-u.x,vz=(double)v.y-u.y;
+                        double cross=vx*(point.z-(double)u.y)-vz*(point.x-(double)u.x);
+                        // Compare closed geometry at the half-mm rounding
+                        // boundary of the public integer survey.
+                        double rounding=.0005*(Math.Abs(vx)+Math.Abs(vz));
+                        positive|=cross>rounding;
+                        negative|=cross< -rounding;
+                    }
+                    return land.Length>=3 && !(positive && negative);
+                }
+                for(int j=Math.Max(0,b-1);j<=Math.Min(row.Length-2,b+1);j++)
+                for(int i=Math.Max(0,a-1);i<=Math.Min(width-2,a+1);i++)
+                {
+                    if(point.x<column[i] || point.x>column[i+1] || point.z>row[j] || point.z<row[j+1])continue;
+                    if(chart.Split(i,j,out var cell) ? !Contains(cell.Land) : !chart.Dry[i,j])continue;
+                    columnIndex=i;rowIndex=j;
+                    return true;
+                }
+                return false;
+            }
             var known=RidgeField.World(chart.X[0],chart.Y[0],map.Station);
             var near=known+new Vector3(.00025f,0,0);
             Check(Station(known,0,0) && !Station(known,-1,0) &&
@@ -2373,9 +3204,9 @@ namespace Crossing.Editor
                 Check(ground.Raycast(ray,out var hit,limit),$"{map.Code} missed headland at {x},{y}");
                 return Mathf.Abs(hit.point.y-point.y)*1000;
             }
-            // Sample a real exposed face from each side. A low light
-            // segment must meet both the collider and the visible caster,
-            // while a ray above the summit stays clear.
+            // Sample a real exposed face from each side. Establish the
+            // obstructed approach on the survey, then test the physical
+            // and visual triangles with the same low and lifted rays.
             const int eye=RidgeTactics.SensorHeight,step=RidgeMap.ReliefPitch/8;
             foreach(int side in new[]{-1,1})
             {
@@ -2386,29 +3217,49 @@ namespace Crossing.Editor
                     int y=peak.Y,reach=step;
                     while(reach<=RidgeCoast.DockHalf && sea.RockRise(peak.X-side*reach,y)>0) reach+=step;
                     int lane=peak.X-side*reach;
-                    if(reach>RidgeCoast.DockHalf || Math.Abs(lane-origin)>=sea.SideStart ||
-                        sea.Wet(lane,y) || map.Grade(lane,y)!=RidgeCoast.BankHeight) continue;
+                    if(reach>RidgeCoast.DockHalf || Math.Abs(lane-origin)>=sea.SideStart || sea.Wet(lane,y)) continue;
+                    int from=map.Grade(lane,y)+2*eye,to=map.Grade(peak.X,y)-eye;
+                    int obstruction=-1,obstructionRock=0;
+                    double penetration=0;
+                    bool dry=true;
+                    for(int d=0;d<=reach;d+=step/2)
+                    {
+                        int x=lane+side*d;
+                        dry&=!sea.Wet(x,y);
+                        double line=((long)(reach-d)*from+(long)d*to)/(double)reach;
+                        double excess=map.Grade(x,y)-line;
+                        penetration=Math.Max(penetration,excess);
+                        if(obstruction>=0 || excess<0)continue;
+                        obstruction=d;
+                        obstructionRock=sea.RockRise(x,y);
+                    }
+                    if(!dry || obstruction<=0 || obstructionRock<=0)continue;
+
                     int first=0,rise=0;
                     float error=0;
                     for(int d=0;d<=reach;d+=step)
                     {
                         int x=lane+side*d;
-                        rise=map.Grade(x,y)-RidgeCoast.BankHeight;
+                        rise=sea.RockRise(x,y);
                         bool mineral=ValleyTerrain.ForeshoreSlate(map,sea,x,y,out float slate);
                         error=Mathf.Max(error,Contact(x,y));
-                        Check(!sea.Wet(x,y) && rise==sea.RockRise(x,y) && error<10 &&
+                        Check(!sea.Wet(x,y) && map.Grade(x,y)==sea.Grade(x,y) && error<10 &&
                             mineral==(rise>0) && (mineral || slate==0) && (rise==0 || d>0),
-                            $"{map.Code} exposed face {x},{y} rise={rise} mineral={mineral} error={error:F3}mm");
+                            $"{map.Code} exposed face {x},{y} rock={rise} mineral={mineral} error={error:F3}mm");
                         if(rise>0 && first==0) first=d;
                     }
                     Check(first>0 && rise>2*eye,$"{map.Code} missing slope transition on side {side}");
                     var start=RidgeField.World(lane,y,map.Station);
-                    start.y=lip+2*eye*.001f;
-                    var axis=new Vector3(side*reach,-eye,0)*.001f;
+                    start.y=from*.001f;
+                    var axis=new Vector3(side*reach,to-from,0)*.001f;
                     bool shaded=ground.Raycast(new Ray(start,axis),out var hit,axis.magnitude);
-                    start.y=ground.sharedMesh.bounds.max.y+2*eye*.001f;
-                    Check(shaded && !ground.Raycast(new Ray(start,axis),out _,axis.magnitude),
-                        $"{map.Code} wrong crest shadow geometry on side {side}, shaded={shaded}");
+                    start.y+=(float)(penetration+2*eye)*.001f;
+                    bool clear=!ground.Raycast(new Ray(start,axis),out _,axis.magnitude);
+                    int hitX=origin+Mathf.RoundToInt(hit.point.x*1000);
+                    Check(shaded && clear && sea.RockRise(hitX,y)>0 &&
+                        Mathf.Abs(hit.point.y*1000-sea.Grade(hitX,y))<10,
+                        $"{map.Code} wrong crest shadow geometry on side {side}, " +
+                        $"survey obstruction={obstruction}mm rock={obstructionRock}mm, shaded={shaded} clear={clear} hit={hit.point}");
                     int k=indices.Length-(int)ground.sharedMesh.GetIndexCount(0)+3*hit.triangleIndex;
                     int a=indices[k],b=indices[k+1],c=indices[k+2];
                     var w=hit.barycentricCoordinate;
@@ -2445,29 +3296,80 @@ namespace Crossing.Editor
                 samples++;
                 interior|=bank;
             }
-            int tips=0,fronts=0,inland=0,split=0;
+            // Independent material and support checks share this bake.
+            // Keep one example and a count per check and bank, and never use
+            // an invalid vertex as proof of coverage in the same pass.
+            var violations=new Dictionary<(string Kind,int Bank),(int Count,string Detail)>();
+            void Violation(string kind,int bank,string detail)
+            {
+                var key=(kind,bank);
+                if(violations.TryGetValue(key,out var prior))violations[key]=(prior.Count+1,prior.Detail);
+                else violations.Add(key,(1,detail));
+            }
+            bool MineralCarrier(Vector3 p,Vector4 edge,bool dryTail)=>
+                dryTail && edge.w==21 && edge.y>=1 && edge.y<=2 &&
+                (p.y>water || edge.y==1) && Mathf.Abs(edge.z-(p.y-water))<.001f;
+            var belowTide=Vector3.up*(water-.075f);
+            var belowTag=new Vector4(0,1,belowTide.y-water,21);
+            if(!MineralCarrier(belowTide,belowTag,true) || MineralCarrier(belowTide,belowTag,false) ||
+                MineralCarrier(belowTide,belowTag+new Vector4(0,.01f,0,0),true) ||
+                MineralCarrier(belowTide,belowTag+new Vector4(0,0,.01f,0),true))
+                Violation("tidal mineral control",0,"dry ownership, meadow light or freeboard");
+            int tips=0,fronts=0,inland=0,split=0,shoreExposure=0,tidalCarriers=0;
+            var frontPigment=new int[RidgeMap.Banks];
+            var frontVertices=new HashSet<int>();
+            var materialSeen=new HashSet<int>();
             foreach(int i in indices)
             {
                 var p=vertices[i];
                 int bank=p.x<0 ? 1 : 2;
-                // Both adjacent chords must meet in the same projecting
-                // brow. Two copies of the top normal alone cannot pass.
-                if(i<tail && uv[i].w==21 && uv[i].y==0 && uv[i].x>=0 && p.y>lip+.12f &&
-                    points.TryGetValue(Mathf.RoundToInt(1000*p.x),out float at) &&
-                    p.z>at+.34f && seen.Add(i) && !corners.Add(p))
-                    tips|=bank;
-                if(colors[i].a==0)continue;
-                Check(i>=tail && Eligible(p,uv[i]),$"{map.Code} exposed stone outside the dry cape at {p}");
-                if(!seen.Add(i))continue;
-                Vector3 n=normals[i-tail];
-                Check(n.y>=Mathf.Max(Mathf.Abs(n.x),Mathf.Abs(n.z)),
-                    $"{map.Code} exposed bed normal outside ground projection {n} at {p}");
-                int tolerance=0;
-                if(!seams.TryGetValue(new Vector2(p.x,p.z),out var original))
+                // The adjacent indexed shore sections must meet at their
+                // surveyed joint even when the tide leaves a low bank here.
+                // The separate crown tests check the projecting silhouette.
+                if(i<tail && uv[i].w==21 && uv[i].y==0 && uv[i].x>=0)
                 {
-                    int x=origin+Mathf.RoundToInt(1000*p.x),y=map.MainY-Mathf.RoundToInt(1000*p.z);
-                    int a=Array.BinarySearch(chart.X,x),b=Array.BinarySearch(chart.Y,y);
-                    bool grid=Station(p,a,b);
+                    int jointX=origin+Mathf.RoundToInt(1000*p.x);
+                    int jointY=map.MainY-Mathf.RoundToInt(1000*p.z);
+                    if(points.Contains((jointX,jointY)) && Mathf.Abs(p.y*1000-sea.DryGrade(jointX,jointY))<1 &&
+                        seen.Add(i) && !corners.Add(p))
+                        tips|=bank;
+                }
+                if(colors[i].a==0 || !materialSeen.Add(i))continue;
+                var edge=uv[i];
+                bool immersed=p.y<=water;
+                // A triangle can straddle tide. Its dry-tail vertices keep
+                // continuous mineral inputs and signed freeboard, while the
+                // shader enables exposure only on the emerged fragments.
+                if(!MineralCarrier(p,edge,i>=tail))
+                {
+                    Violation("mineral carrier",bank,$"{p:F5}, tag={edge}, dryTail={i>=tail}");
+                    continue;
+                }
+                int x=origin+Mathf.RoundToInt(p.x*1000),y=map.MainY-Mathf.RoundToInt(p.z*1000);
+                int a=Array.BinarySearch(chart.X,x),b=Array.BinarySearch(chart.Y,y);
+                bool grid=Station(p,a,b);
+                bool clipped=seams.TryGetValue(new Vector2(p.x,p.z),out var original);
+                int sampleColumn=a<0 ? ~a-1 : a,sampleRow=b<0 ? ~b-1 : b;
+                bool refinedCut=!grid && !clipped &&
+                    CutContact(p,x,y,sampleColumn,sampleRow,out sampleColumn,out sampleRow);
+                Vector3 n=normals[i-tail];
+                var expected=p.y==lip ? Vector3.up : SurveyNormal(x,y);
+                int vertex=i*normalStride+normalOffset;
+                var rendered=new Vector3(visualNormalData[vertex],visualNormalData[vertex+1],visualNormalData[vertex+2]);
+                bool normal=MatchesNormal(expected,n) && MatchesNormal(expected,rendered);
+                if(!normal) Violation("dry bed normal",bank,
+                    $"{p:F5}, survey={expected:F5}, picker={n:F5}, visual={rendered:F5}");
+                bool cape=Eligible(p,edge);
+                bool shore=grid && ShoreExposure(p,expected,x,y,a,b);
+                float height=PublicHeight(x,y,clipped || refinedCut);
+                bool support=(clipped && edge.x==0 || refinedCut || sea.Dry(x,y,0,0) && (cape || shore)) &&
+                    Mathf.Abs(p.y-height)<.001f && n.y>0;
+                if(!support) Violation("surveyed dry support",bank,
+                    $"{p:F5}, grade={height:F5}, seam={clipped}, grid={grid}, cape={cape}, shore={shore}, normal={n}");
+                int tolerance=0;
+                bool splitChart=clipped;
+                if(!clipped)
+                {
                     if(grid)original=chart.Band[a,b].Deposit;
                     else
                     {
@@ -2475,65 +3377,81 @@ namespace Crossing.Editor
                         // another mineral scan. Allow only byte rounding
                         // in the two successive interpolation directions.
                         float sx=origin+p.x/.001f,sy=map.MainY-p.z/.001f;
-                        int Below(int found,float at,int rounded)=>found<0 ? ~found-1 :
-                            found-(at<rounded ? 1 : 0);
-                        a=Below(a,sx,x);
-                        b=Below(b,sy,y);
-                        Check(a>=0 && a+1<width && b>=0 && b+1<chart.Y.Length &&
-                            chart.Dry[a,b] && !chart.Split(a,b,out _),$"{map.Code} refined wet cell at {p}");
+                        int Below(int found,float value,int rounded)=>found<0 ? ~found-1 :
+                            found-(value<rounded ? 1 : 0);
+                        a=refinedCut ? sampleColumn : Below(a,sx,x);
+                        b=refinedCut ? sampleRow : Below(b,sy,y);
+                        if(!refinedCut && (a<0 || a+1>=width || b<0 || b+1>=chart.Y.Length ||
+                            !chart.Dry[a,b] || chart.Split(a,b,out _)))
+                        {
+                            Violation("refined dry cell",bank,$"{p:F5}, cell={a},{b}");
+                            continue;
+                        }
                         float u=(sx-chart.X[a])/(chart.X[a+1]-chart.X[a]);
                         float v=(sy-chart.Y[b])/(chart.Y[b+1]-chart.Y[b]);
-                        Color32 Row(int n)=>Color32.Lerp(chart.Band[a,n].Deposit,chart.Band[a+1,n].Deposit,u);
+                        Color32 Row(int index)=>Color32.Lerp(chart.Band[a,index].Deposit,chart.Band[a+1,index].Deposit,u);
                         original=Color32.Lerp(Row(b),Row(b+1),v);
                         tolerance=2;
-                        refined++;
                     }
+                }
+                var c=colors[i];
+                bool sediment=Math.Abs(c.r-original.r)<=tolerance && Math.Abs(c.g-original.g)<=tolerance &&
+                    Math.Abs(c.b-original.b)<=tolerance;
+                if(!sediment) Violation("sediment, cover or reach",bank,$"{p:F5}, actual={c}, expected={original}");
+                if(!support || !normal || !sediment)continue;
+                if(immersed)tidalCarriers++;
+                if(shore && !cape)shoreExposure|=bank;
+                if(splitChart && !immersed)split|=bank;
+                if(cape && !splitChart)
+                {
+                    if(!grid)refined++;
                     if(p.y>lip)
                     {
-                        Check(Mathf.Abs(p.y-sea.Grade(x,y)*.001f)<.001f,$"{map.Code} ungrounded exposed bed at {p}");
                         if(Math.Abs(x-origin)<sea.SideStart)forest|=bank;
                         if(grid)Rise(a,b,bank);
                     }
                 }
-                else
+                if(cape && p.y==lip && Mathf.Abs(p.x)<sea.SideStart*.001f)
                 {
-                    Check(p.y==lip,$"{map.Code} raised landing lip at {p}");
-                    split|=bank;
-                }
-                var c=colors[i];
-                Check(Math.Abs(c.r-original.r)<=tolerance && Math.Abs(c.g-original.g)<=tolerance &&
-                    Math.Abs(c.b-original.b)<=tolerance,
-                    $"{map.Code} exposure rewrote sediment, cover or reach at {p}");
-                if (p.y==lip && Mathf.Abs(p.x)<sea.SideStart*.001f)
-                {
-                    Check(n==Vector3.up && !Eligible(p,new Vector4(service*.001f-.01f,1,uv[i].z,21)),
-                        $"{map.Code} raised a flat bed or accepted it inside the service apron at {p}");
+                    if(n!=Vector3.up || Eligible(p,new Vector4(service*.001f-.01f,1,edge.z,21)))
+                        Violation("flat terrace or service apron",bank,$"{p:F5}, normal={n}");
                     if (c.a>=128) fans|=bank;
                 }
-                if(c.a>=192 && uv[i].x<1)fronts|=bank;
-                if(c.a>=64 && uv[i].x>3)inland|=bank;
+                if((cape || shore || splitChart || refinedCut) && !immersed && edge.x<1 &&
+                    Mathf.Abs(p.x)>sea.SideStart*.001f &&
+                    Mathf.Abs(p.x)<sea.SideStart*.001f+ValleyTerrain.OutcropReach)
+                {
+                    int bankIndex=p.x<0 ? 0 : 1;
+                    frontPigment[bankIndex]=Math.Max(frontPigment[bankIndex],c.a);
+
+                }
+                if((cape || shore || splitChart || refinedCut) && c.a>=192)frontVertices.Add(i);
+                if(!cape)continue;
+                if(c.a>=64 && edge.x>3)inland|=bank;
             }
             int both=(1<<RidgeMap.Banks)-1;
             {
-                Check(interior==both && summits.Count==RidgeMap.Banks,
-                    $"{map.Code} no exposed headland interior={interior} summits={summits.Count}");
+                if(interior!=both || summits.Count!=RidgeMap.Banks)
+                    Violation("headland interior",both,$"interior={interior} summits={summits.Count}");
                 foreach(var t in summits.Values)
                 {
                     float error=Contact(t.X,t.Y);
-                    Check(error<1 && t.Rise-error>1,
-                        $"{map.Code} summit {t.X},{t.Y} rise={t.Rise}mm error={error}mm");
+                    if(!(error<1 && t.Rise-error>1))
+                        Violation("summit contact",t.X<origin ? 1 : 2,$"at {t.X},{t.Y}, rise={t.Rise}mm error={error}mm");
                     Debug.Log($"Headland knot {map.Code} {t.X},{t.Y} rise={t.Rise}mm error={error:F3}mm");
                 }
-                Check(forest==both && refined>0,$"{map.Code} unregistered forest={forest}, refined={refined}");
+                if(forest!=both || refined==0) Violation("forest relief",both,$"forest={forest}, refined={refined}");
                 for(int bank=0;bank<RidgeMap.Banks;bank++)
                 {
                     var peak=sea.SpurPeak(bank);
                     float error=Contact(peak.X,peak.Y);
-                    Check(sea.RockRise(peak.X,peak.Y)>0 && error<10,$"{map.Code} peak {bank} error={error}mm");
+                    if(!(sea.RockRise(peak.X,peak.Y)>0 && error<10))
+                        Violation("peak contact",1<<bank,$"at {peak.X},{peak.Y}, error={error}mm");
                 }
                 Debug.Log($"Headland cells {map.Code} count={samples} exposedMidpoints={refined} " +
                     $"coarse={unrefined:F3}mm worst={worst:F3}mm at {worstX},{worstY}");
-                Check(unrefined>10 && worst<10,$"{map.Code} headland contact coarse={unrefined}, actual={worst} mm");
+                if(!(unrefined>10 && worst<10))
+                    Violation("headland contact",both,$"coarse={unrefined}, actual={worst} mm at {worstX},{worstY}");
             }
             // A hard cut to a fixed turf colour made the survey envelope
             // visible. Exercise the actual contact mesh and its wet control
@@ -2548,11 +3466,11 @@ namespace Crossing.Editor
                 int y=map.MainY-Mathf.RoundToInt(p.z*1000);
                 int opening=p.y>ValleyFall.Water ? map.MeadowLight(x,y) : 0;
                 if(uv[i].w!=21 || !Bound(uv[i].y,opening))
-                    throw new InvalidOperationException($"{map.Code} cape {p} expected opening {opening}, got {uv[i]}");
+                    Violation("dry-top meadow",p.x<0 ? 1 : 2,$"{p:F5}, expected opening={opening}, actual={uv[i]}");
                 if(opening>0)open|=p.x<0 ? 1 : 2;
             }
-            Check(open==both && Bound(1,0) && Bound(2,1000) && !Bound(1,1000) && !Bound(2,0),
-                $"{map.Code} lost dry meadow or accepted wet meadow light");
+            if(!(open==both && Bound(1,0) && Bound(2,1000) && !Bound(1,1000) && !Bound(2,0)))
+                Violation("meadow control",both,$"open banks={open}");
             using(var beds=Mesh.AcquireReadOnlyMeshData(submerged))
             {
                 const VertexAttribute lane=VertexAttribute.TexCoord0;
@@ -2562,62 +3480,186 @@ namespace Crossing.Editor
                 var data=beds[0].GetVertexData<float>(stream);
                 for(int i=0;i<submerged.vertexCount;i++)
                     if(!Bound(data[i*stride+offset+1],0))
-                        throw new InvalidOperationException($"{map.Code} dry meadow light in submerged bed at {i}");
+                        Violation("submerged meadow",0,$"vertex {i}");
             }
-            Check(submerged.colors32.All(c=>c.a==0),$"{map.Code} mineral mask in submerged bed");
-            Check(tips==both && fronts==both && inland==both && split==both,
-                $"{map.Code} broken formation tips={tips} fronts={fronts} inland={inland} split={split}");
+            int wetMineral=submerged.colors32.Count(c=>c.a!=0);
+            if(wetMineral>0) Violation("submerged mineral",0,$"vertices={wetMineral}");
+            CapeFront Sample(int index)=>new(vertices[index],colors[index].a,uv[index].x,uv[index].z);
+            CapeFront Control(float x,float z,float freeboard,float pigment)=>
+                new(new Vector3(x,water+freeboard,z),pigment,.2f,freeboard);
+            const float crest=.45f,lipBand=1;
+            var pigment=Control(11,0,.40f,255);
+            bool Low(float threshold)=>CapeFrontArea(pigment,Control(11,1,.40f,255),Control(12,0,.40f,255),
+                1,10,13,threshold,lipBand,out _);
+            if(!Low(0) || Low(crest) ||
+                !CapeFrontArea(pigment,Control(11,1,.60f,128),Control(12,0,.60f,128),1,10,13,crest,lipBand,out _) ||
+                CapeFrontArea(Control(11,0,.60f,191),Control(11,1,.60f,191),Control(12,0,.60f,191),
+                    1,10,13,crest,lipBand,out _))
+                Violation("front exposure control",both,"low pigment, weak crest or interpolated exposed area");
+            float inner=sea.SideStart*.001f,outer=inner+ValleyTerrain.OutcropReach;
+            float capeBase=(map.MainY-sea.BaseY)*.001f;
+            // A low alluvial lip can carry mineral without reaching the
+            // shader crest. Ask the public grade, independently of paint
+            // and the rendered freeboard, where both can occupy one face.
+            CapeFront Survey(int i)
+            {
+                var p=vertices[i];
+                int x=origin+Mathf.RoundToInt(p.x*1000),y=map.MainY-Mathf.RoundToInt(p.z*1000);
+                return new CapeFront(p,255,uv[i].x,(sea.DryGrade(x,y)-RidgeCoast.Water)*.001f);
+            }
+            bool Pick(int a,int b,int c,int side,float threshold,float band,float minZ)
+            {
+                if(!CapeFrontArea(Sample(a),Sample(b),Sample(c),side,inner,outer,threshold,band,out var point) ||
+                    point.z<=minZ)return false;
+                var ray=new Ray(point+Vector3.up,Vector3.down);
+                return ground.Raycast(ray,out var hit,2) && Mathf.Abs(hit.point.y-point.y)<.001f;
+            }
+            int lipPigment=0,possible=0,atLip=0;
+            for(int i=0;i<indices.Length;i+=3)
+            {
+                int a=indices[i],b=indices[i+1],c=indices[i+2];
+                if(a<tail || b<tail || c<tail)continue;
+                float gap=Mathf.Min(uv[a].x,Mathf.Min(uv[b].x,uv[c].x));
+                if(gap>=ValleyTerrain.OutcropDepth)continue;
+                int side=vertices[a].x<0 ? -1 : 1,bank=side<0 ? 1 : 2;
+                float x=side*vertices[a].x,y=side*vertices[b].x,z=side*vertices[c].x;
+                if(Mathf.Min(x,Mathf.Min(y,z))>=outer || Mathf.Max(x,Mathf.Max(y,z))<=inner)continue;
+                if(gap<lipBand && (possible&bank)==0 &&
+                    CapeFrontArea(Survey(a),Survey(b),Survey(c),side,inner,outer,crest,lipBand,out _))possible|=bank;
+                if(!frontVertices.Contains(a) && !frontVertices.Contains(b) && !frontVertices.Contains(c))continue;
+                if(gap<lipBand && (atLip&bank)==0 && Pick(a,b,c,side,crest,lipBand,float.NegativeInfinity))
+                    atLip|=bank;
+                // A lateral return far south can meet the joint gate.
+                // It cannot stand in for either northern cape witness.
+                if(gap<lipBand && (lipPigment&bank)==0 && Pick(a,b,c,side,0,lipBand,capeBase))lipPigment|=bank;
+                if((fronts&bank)==0 && Pick(a,b,c,side,crest,ValleyTerrain.OutcropDepth,capeBase))fronts|=bank;
+            }
+            if(tips!=both || fronts!=both || inland!=both || split!=both || lipPigment!=both || atLip!=possible)
+                Violation("cape formation",both,$"tips={tips} fronts={fronts} inland={inland} split={split}, " +
+                    $"emerged pigment maxima={frontPigment[0]}/{frontPigment[1]}, cape lip={lipPigment}, " +
+                    $"crest at lip picked={atLip}, surveyed={possible}");
             var example=new Vector3((sea.SideStart+RidgeCoast.DockHalf)*.001f,lip,0);
             var land=new Vector4(0,1,lip-ValleyFall.Water,21);
-            Check(Eligible(example,land) && !Eligible(example,land-new Vector4(0,1,0,0)) &&
-                !Eligible(new Vector3(sea.SideStart*.001f,lip,0),land) &&
-                !Eligible(example-Vector3.up,land),"Cape controls missed the wet face, apron or false grade.");
+            if(!(Eligible(example,land) && !Eligible(example,land-new Vector4(0,1,0,0)) &&
+                !Eligible(new Vector3(sea.SideStart*.001f,lip,0),land) && !Eligible(example-Vector3.up,land)))
+                Violation("cape adverse control",both,"wet face, apron or false grade");
+            if(violations.Count>0)
+            {
+                string detail=string.Join("\n",violations.Select(p=>
+                    $"{map.Code} {p.Key.Kind}, bank mask {p.Key.Bank}, count={p.Value.Count}: {p.Value.Detail}"));
+                Debug.Log(detail);
+                failures.Add(detail);
+            }
             Debug.Log($"Cape beds {map.Code} tips={tips} fronts={fronts} inland={inland} split={split} " +
+                $"lipPigment={lipPigment} crestAtLip={atLip}/{possible} shoreExposure={shoreExposure} tidalCarriers={tidalCarriers} " +
                 $"dryVertices={ground.sharedMesh.vertexCount} dryTriangles={ground.sharedMesh.GetIndexCount(0)/3}");
         }
 
-        // Look for actual ledge vertices beyond the old turned front plane.
-        // Merely retaining the unused original vertices is harmless. Inspect
-        // referenced triangles and require their lowered replacements.
+        // Find a real indexed floor under the toe. The triangle test uses
+        // world coordinates so a readback can check the actual floor even
+        // at a shared edge, where a physics ray can miss a closed mesh.
+        private static void CoveredToe(HashSet<Vector2> points,Vector3[] vertices,int[] triangles)
+        {
+            if(points.Count==0) return;
+            var pending=points.ToArray();
+            for(int i=0;i<triangles.Length && points.Count>0;i+=3)
+            {
+                var a=vertices[triangles[i]];
+                var b=vertices[triangles[i+1]];
+                var c=vertices[triangles[i+2]];
+                if(Mathf.Min(a.y,Mathf.Min(b.y,c.y))>=ValleyFall.Water) continue;
+                float left=Mathf.Min(a.x,Mathf.Min(b.x,c.x)),right=Mathf.Max(a.x,Mathf.Max(b.x,c.x));
+                float back=Mathf.Min(a.z,Mathf.Min(b.z,c.z)),front=Mathf.Max(a.z,Mathf.Max(b.z,c.z));
+                double ux=b.x-(double)a.x,uz=b.z-(double)a.z;
+                double vx=c.x-(double)a.x,vz=c.z-(double)a.z;
+                double det=ux*vz-uz*vx;
+                if(det>=0) continue;
+                foreach(var p in pending)
+                {
+                    if(p.x<left || p.x>right || p.y<back || p.y>front || !points.Contains(p)) continue;
+                    double x=p.x-(double)a.x,z=p.y-(double)a.z;
+                    double u=x*vz-z*vx,v=ux*z-uz*x;
+                    if(u>0 || v>0 || det-u-v>0) continue;
+                    double depth=a.y+(u*(b.y-(double)a.y)+v*(c.y-(double)a.y))/det;
+                    if(depth<ValleyFall.Water) points.Remove(p);
+                }
+            }
+        }
+
+        // Look for real ledge vertices beyond the old turned front plane.
+        // A continuous bank face supplies its own lowered floor. A detached
+        // stone is removed from the paving and needs underlying contact.
         private static void CheckWetLedge(RidgeMap map,ShoreSite site,List<ValleyMesh.Apron> cuts)
         {
-            var bank=CheckedEstuary(map).Bank;
-            var mesh=bank.Surface.Bake("Survey ledge",true);
+            var basin=CheckedEstuary(map);
+            var mesh=basin.Bank.Surface.Bake("Survey ledge",true);
             Mesh? clipped=null;
+            var needsFloor=new HashSet<Vector2>();
+            int removed=0,lowered=0,detached=0;
             try
             {
                 var vertices=mesh.vertices;
+                var indices=mesh.triangles;
+                var uv=new List<Vector4>();
+                mesh.GetUVs(0,uv);
                 var ledge=new HashSet<int>();
-                var lowered=new HashSet<Vector3>();
+                var bank=new HashSet<int>();
                 var origin=RidgeField.World(site.X,site.Y,map.Station);
                 var normal=site.Normal;
-                foreach(int i in mesh.triangles)
+                bool Detached(int i)=>uv[i].w==21 && uv[i].y==0 && uv[i].x==-1;
+                for(int tri=0;tri<indices.Length;tri+=3)
                 {
-                    var p=vertices[i];
-                    double x=site.X+(p.x-origin.x)*1000,y=site.Y-(p.z-origin.z)*1000;
-                    double wet=(x-site.X)*normal.X+(y-site.Y)*normal.Y;
-                    if(wet<=0 || wet>=ValleyTerrain.TalusReach-2)continue;
-                    if(Math.Abs(site.Across(x,y))>=4000 ||
-                       site.Along(x,y)<=ValleyTerrain.TalusReach+2) continue;
-                    ledge.Add(i);
-                    lowered.Add(p-Vector3.up*.94f);
+                    bool rock=Detached(indices[tri]) && Detached(indices[tri+1]) && Detached(indices[tri+2]);
+                    for(int k=0;k<3;k++)
+                    {
+                        int i=indices[tri+k];
+                        var p=vertices[i];
+                        double x=site.X+(p.x-origin.x)*1000,y=site.Y-(p.z-origin.z)*1000;
+                        double wet=(x-site.X)*normal.X+(y-site.Y)*normal.Y;
+                        if(wet<=0 || wet>=ValleyTerrain.TalusReach-2) continue;
+                        if(Math.Abs(site.Across(x,y))>=4000 || site.Along(x,y)<=ValleyTerrain.TalusReach+2) continue;
+                        ledge.Add(i);
+                        if(!rock) bank.Add(i);
+                    }
                 }
                 Check(ledge.Count>0,$"No exposed wet ledge at {site.Heading}.");
-                clipped=bank.Surface.WithoutAprons(cuts).Bake("Cut ledge",true);
+                removed=ledge.Count;
+                lowered=bank.Count;
+                var loweredBank=new HashSet<Vector3>();
+                foreach(int i in ledge)
+                {
+                    var p=vertices[i];
+                    if(bank.Contains(i)) loweredBank.Add(p-Vector3.up*.94f);
+                    else needsFloor.Add(new Vector2(p.x,p.z));
+                }
+                detached=needsFloor.Count;
+                clipped=basin.Bank.Surface.WithoutAprons(cuts).Bake("Cut ledge",true);
                 var output=clipped.vertices;
-                foreach(int i in clipped.triangles)
+                var drawn=clipped.triangles;
+                foreach(int i in drawn)
                 {
                     Check(!ledge.Contains(i),"A wet ledge survived the dock cut.");
-                    lowered.Remove(output[i]);
+                    loweredBank.Remove(output[i]);
                 }
-                Check(lowered.Count==0,"The toe lost its submerged floor.");
-                Debug.Log($"Tidal wet ledge bearing={site.Heading} lowered={ledge.Count}");
+                Check(loweredBank.Count==0,$"The toe lost {loweredBank.Count} lowered bank vertices at {site.Heading}.");
+                CoveredToe(needsFloor,output,drawn);
             }
             finally
             {
                 if(clipped!=null) Object.DestroyImmediate(clipped);
                 Object.DestroyImmediate(mesh);
             }
+            int bedContacts=needsFloor.Count;
+            if(bedContacts>0)
+            {
+                var bed=basin.Scenery.Single(x=>x.Name=="Submerged cuts").Geometry.Bake("Submerged toe floor",true);
+                try { CoveredToe(needsFloor,bed.vertices,bed.triangles); }
+                finally { Object.DestroyImmediate(bed); }
+                Check(needsFloor.Count==0,$"The toe lacks indexed submerged contact at {site.Heading}: " +
+                    $"{string.Join(", ",needsFloor.Take(4))}.");
+            }
+            Debug.Log($"Tidal wet ledge bearing={site.Heading} removed={removed} loweredBank={lowered} " +
+                $"detachedContacts={detached} submergedBedContacts={bedContacts}");
         }
 
         // A visible stratum pierced the starboard paving about eight
@@ -2709,9 +3751,10 @@ namespace Crossing.Editor
 #endif
         public static void TidalCutsFollowInstalledDock()
         {
-            static void Verify(int seat,int bearing,bool wide=false,bool deep=false)
+            static void Verify(int seat,int bearing,bool wide=false,bool deep=false,
+                (DuelView report,Contact unit,ShoreSite site)? fixture=null)
             {
-                var (report,unit,site)=TidalFixture(seat,bearing,wide,deep);
+                var (report,unit,site)=fixture??TidalFixture(seat,bearing,wide,deep);
                 var map=report.Layout;
                 bool scaled=wide || deep;
                 var cuts=new List<ValleyMesh.Apron>();
@@ -2743,7 +3786,7 @@ namespace Crossing.Editor
 
                 var centre=RidgeField.World(site.X,site.Y,map.Station);
                 var floor=TidalFloor(centre);
-                bool Matches(ValleyMesh.Apron cut)
+                bool Matches(ValleyMesh.Apron cut,(double X,double Y) n)
                 {
                     var mesh=floor.WithoutAprons(new List<ValleyMesh.Apron>{cut}).Bake("Installed tidal cut",true);
                     var owner=new GameObject("Tidal clip test");
@@ -2761,7 +3804,6 @@ namespace Crossing.Editor
                         }
                         // Shore-normal reach stays fixed while both side
                         // walls and the rear follow the installed shoe.
-                        var n=site.Normal;
                         double cosine=site.Along(site.X+n.X,site.Y+n.Y);
                         double Front(int across)
                         {
@@ -2795,9 +3837,35 @@ namespace Crossing.Editor
                     }
                     finally { Object.DestroyImmediate(owner);Object.DestroyImmediate(mesh); }
                 }
-                Check(Matches(installed),$"Dock cut missed bearing={bearing}, scaled={scaled}.");
+                Check(Matches(installed,site.Normal),$"Dock cut missed bearing={bearing}, scaled={scaled}.");
                 if(oriented)
-                    Check(!Matches(old),"A fixed bank rectangle passed a changed dock.");
+                    Check(!Matches(old,site.Normal),"A fixed bank rectangle passed a changed dock.");
+                if(!scaled && site.Heading==0 && site.DX!=0 && site.DY!=0)
+                {
+                    // Geometry-only control. Keep the lawful occupied pose
+                    // above and explicitly supply an exact north normal to
+                    // the same reader for its world-rectangle contract.
+                    var exact=ValleyScene.DockApron(map,unit,Side.Custodians,site,(0,-1));
+                    Rect North(int rear,int half,int front)
+                    {
+                        var a=RidgeField.World(site.X-half,site.Y-rear,map.Station);
+                        var b=RidgeField.World(site.X+half,site.Y-front,map.Station);
+                        return Rect.MinMaxRect(a.x,a.z,b.x,b.z);
+                    }
+                    var pier=site.Pier;
+                    Check(!exact.Oriented && exact.FullPier && exact.CutShoe &&
+                        exact.Area==North(-1450,4050,ValleyTerrain.TalusReach) &&
+                        exact.Paving==North(-pier.DryLength,pier.DockHalf,pier.WetLength) &&
+                        exact.Firm==North(-pier.ServiceDistance-200,pier.DockHalf+2600,0),
+                        "Exact cardinal shoal lost its survey-millimetre corners.");
+                    const double almost=0.001;
+                    var oblique=ValleyScene.DockApron(map,unit,Side.Custodians,site,
+                        (almost,-Math.Sqrt(1-almost*almost)));
+                    Check(oblique.Oriented && Matches(exact,(0,-1)) && !Matches(exact,site.Normal),
+                        "The exact-normal geometry and the occupied slanted toe were not distinguished.");
+                    CheckPaving(map,site,exact,narrow);
+                    Debug.Log($"Exact cardinal clip geometry passed on {map.Code} with a supplied axis normal.");
+                }
                 if(bearing!=0 && !scaled) CheckWetLedge(map,site,cuts);
                 {
                     unit.Heading=(site.Heading+1800)%3600;
@@ -2824,7 +3892,14 @@ namespace Crossing.Editor
                 report.Units=Array.Empty<Contact>();
                 Expect(0);
             }
-            Verify(0,0);
+            var cardinal=ServiceSurvey();
+            Check(FittedDock(cardinal,-1062500,-1045880,0,out var cardinalCut) &&
+                cardinalCut.DX!=0 && cardinalCut.DY!=0,"Missing occupied cardinal dock on its oblique coast.");
+            Verify(0,0,fixture:InstalledDock(cardinal,cardinalCut,0));
+            IEnumerable<int> ExactAxis(ShoreSite p)=>p.Heading%RidgeHeading.QuarterTurn==0 ?
+                new[]{p.Heading} : Array.Empty<int>();
+            if(TryBerth(cardinal,null,null,p=>p.DX==0 || p.DY==0,out var axis,out _,ExactAxis))
+                Verify(0,0,fixture:InstalledDock(cardinal,axis,0));
             Verify(0,73);
             Verify(1,3527);
             Verify(0,0,wide:true);
@@ -2857,15 +3932,15 @@ namespace Crossing.Editor
 #endif
         public static void TidalProbeRestoresViewer()
         {
-            var map=RidgeMap.Generate(68231).WithSites(Array.Empty<RidgeSite>());
-            var (report,_,site)=InstalledDock(map,Berth(map,null,73));
+            var (report,_,site)=TidalFixture(0,73);
+            var map=report.Layout;
             var occupied=map.WithSites(new[]{RidgeSiting.Site(map,1,site.Region,Hull.Dock,site.X,site.Y,site.Heading)});
             Check(!occupied.Fits(RidgeSiting.Site(occupied,2,site.Region,Hull.Dock,site.X,site.Y,site.Heading)) &&
                 !map.Coast.TryDock(site.X,site.Y,out _,heading:(site.Heading+1800)%3600),
                 "An occupied or reversed tidal installation passed.");
             bool missing=false;
             int vetoes=0;
-            try { Berth(report.Layout,null,73,_=>{ vetoes++; return false; }); }
+            try { Berth(map,site.Region,site.Heading,_=>{ vetoes++; return false; }); }
             catch(InvalidOperationException e) when(e.Message.StartsWith("Missing tidal test site ")) { missing=true; }
             Check(vetoes>0 && missing,"A missing test berth was replaced or accepted despite a veto.");
             var cuts=new List<ValleyMesh.Apron>();
