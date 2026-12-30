@@ -430,16 +430,19 @@ namespace Crossing
         // crew positions or conclusions survive the current quote.
         internal static bool IsolatedApron(RidgeMap map,int sx,int sy,(int X,int Y) face,int budget=TrailSide) =>
             map.FreePlacement && !RidgeConvoy.Large(Hull.Worker) && budget>0 && budget<=TrailSide &&
-            TerrainPocket(map,face.X,face.Y,sx,sy,map.Scale.Wall(Hull.Worker),map.Coast,budget);
+            TerrainPocket(map,face.X,face.Y,sx,sy,map.Scale.Wall(Hull.Worker),budget);
 
         // A negative proof for the installed square clearance layer only.
         // Every position in a cell covers its centre, with room for wire
         // rounding. Every continuous clear sweep therefore visits a chain
         // of possible cells, including diagonal and exact corner crossings.
         // Exclude no cell on the evidence of a tree, structure or route hint.
-        // Touching the map boundary or the search bound proves nothing.
+        // The installed convoy walls keep centres at least half-.5 mm
+        // inside the map. Even a clipped edge cell must therefore have an
+        // in-map witness. Continue through the outer coast beyond the
+        // relief grid. A full queue still proves nothing.
         private static bool TerrainPocket(RidgeMap map,double sx,double sy,int tx,int ty,int half,
-            RidgeCoast? coast=null,int budget=TrailSide)
+            int budget=2*TrailSide)
         {
             const int pitch=RidgeMap.ReliefPitch,offset=pitch/2;
             int left=OriginX-map.Margin;
@@ -448,37 +451,39 @@ namespace Crossing
             var grid=map.ReliefSurface;
             int Centre(double p,int lo)=>lo+pitch*(int)Math.Floor((p-lo)/pitch)+offset;
             int startX=Centre(sx,grid.Left),startY=Centre(sy,grid.Top);
-            if(!map.Contains(startX,startY,pitch) || map.TerrainBarrier(startX,startY)) return false;
+            if(!map.Contains(startX,startY) || map.TerrainBarrier(startX,startY)) return false;
 
-            // Reuse the trail scratch. A one-based chain holds both
-            // inspected barriers and the live FIFO, local to this request.
+            // The same two-sided budget as the final survey search.
+            // A FIFO needs only coordinates and a hash chain, so even
+            // that many cells fit inside the previous scratch allowance.
+            var coast=map.Coast;
             int columns=(2*map.Margin/pitch+1)|1;
             int Bucket(int x,int y)=>((y-map.Top)/pitch*columns+(x-left)/pitch)%TrailSide;
             var heads=ArrayPool<int>.Shared.Rent(TrailSide);
-            var points=ArrayPool<TrailPoint>.Shared.Rent(TrailSide);
+            var points=ArrayPool<(int X,int Y,int Next)>.Shared.Rent(budget);
             try
             {
                 Array.Clear(heads,0,TrailSide);
                 int count=1;
-                points[0]=new TrailPoint { X=startX,Y=startY };
+                points[0]=(startX,startY,0);
                 heads[Bucket(startX,startY)]=1;
                 for(int from=0;from<count;from++)
                 {
                     int x=points[from].X,y=points[from].Y;
                     if(Math.Abs(tx-x)<=offset && Math.Abs(ty-y)<=offset) return false;
-                    if(from!=0 && (map.TerrainBarrier(x,y) || coast!=null &&
-                        (coast.WaterIndex.Contains(x,y) || !coast.CutsClear(x,y,x,y,0,0)))) continue;
-                    if(!map.Contains(x,y,pitch)) return false;
+                    if(from!=0 && (map.TerrainBarrier(x,y) || coast.WaterIndex.Contains(x,y) ||
+                        !coast.CutsClear(x,y,x,y,0,0))) continue;
                     for(int j=-1;j<=1;j++)
                     for(int i=-1;i<=1;i++)
                     {
                         if(i==0 && j==0) continue;
                         int a=x+i*pitch,b=y+j*pitch;
+                        if(!map.Contains(a,b)) continue;
                         int bucket=Bucket(a,b),id=heads[bucket]-1;
                         while(id>=0 && (points[id].X!=a || points[id].Y!=b)) id=points[id].Next-1;
                         if(id>=0) continue;
                         if(count==budget) return false;
-                        points[count]=new TrailPoint { X=a,Y=b,Next=heads[bucket] };
+                        points[count]=(a,b,heads[bucket]);
                         heads[bucket]=++count;
                     }
                 }
@@ -486,7 +491,7 @@ namespace Crossing
             }
             finally
             {
-                ArrayPool<TrailPoint>.Shared.Return(points);
+                ArrayPool<(int,int,int)>.Shared.Return(points);
                 ArrayPool<int>.Shared.Return(heads);
             }
         }

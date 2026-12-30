@@ -1416,7 +1416,9 @@ namespace Crossing
                     // Only the installed, full land layer proves that the
                     // same walls and clearance apply. Keep the proof local
                     // even when a prepared lane shares the goal and turns.
-                    bool probe=portals!=null && land!=null && land.Index==index &&
+                    // An aligned chassis can be narrower than its turning
+                    // clearance. Its centre need not cover a square witness.
+                    bool probe=convoy==null && portals!=null && land!=null && land.Index==index &&
                         parked==null && geometry.Length>CornerRows.Limit &&
                         !CornerRows.WithinReach(x,y,tx,ty);
                     if(probe && batch==null && TerrainPocket(oriented,x,y,tx,ty,halfX)) return default;

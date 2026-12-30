@@ -228,6 +228,74 @@ namespace Crossing
                 throw new InvalidOperationException("Missing open or obstructed survey crossings");
         }
 
+        // The first field order on occupied 68231W, draw 165. Both ends
+        // fit and share a dry district, but the worker's steep basin reaches
+        // the south map edge. The old proof abandoned this command and ran
+        // every remote approach on each face before returning NoLane.
+        internal static void CheckBridgeBasin(RidgeMap map)
+        {
+            const int x=1549868,y=-910906,tx=238919,ty=-719081;
+            const int step=RidgeMap.ReliefPitch;
+            var layer=map.ConvoyWalls(Hull.Worker);
+            int half=layer.HalfX;
+            if(!RidgeConvoy.Fits(map,Hull.Worker,x,y) || !RidgeConvoy.Fits(map,Hull.Worker,tx,ty) ||
+                layer.Portals==null || layer.Portals.Disconnected(map,x,y,tx,ty) ||
+                TerrainPocket(map,x,y,tx,ty,step/2+1) || TerrainPocket(map,x,y,tx,ty,half,TrailSide) ||
+                !TerrainPocket(map,x,y,tx,ty,half))
+                throw new InvalidOperationException("Missing large closed worker basin or incomplete proof used");
+            using(var sample=new ClearanceSample(layer,false))
+                if(RidgeConvoy.Plan(map,Hull.Worker,x,y,tx,ty)!=null ||
+                    sample.Selected!=2 || sample.Unindexed!=0)
+                    throw new InvalidOperationException("Sealed bridge order reopened a remote approach search");
+
+            // Use the real directed body sweeps, independent of the flood.
+            // Keep the outer shelf and the final legal mm at the border.
+            bool Both((int X,int Y) a,(int X,int Y) b)
+            {
+                if(!RidgeConvoy.Clear(map,Hull.Worker,a.X,a.Y,b.X,b.Y) ||
+                   !RidgeConvoy.Clear(map,Hull.Worker,b.X,b.Y,a.X,a.Y)) return false;
+                if(TerrainPocket(map,a.X,a.Y,b.X,b.Y,half) || TerrainPocket(map,b.X,b.Y,a.X,a.Y,half))
+                    throw new InvalidOperationException($"Physical closure hid a clear sweep from {a} to {b}");
+                return true;
+            }
+            bool edge=false,shelf=false,steel=false;
+            int row=map.Bottom-half;
+            for(int col=OriginX-map.Margin+half;col+2*step<=OriginX+map.Margin-half;col+=step)
+                if(Both((col,row),(col+2*step,row)))
+                {
+                    if(RidgeConvoy.Clear(map,Hull.Worker,col,row+1,col+2*step,row+1))
+                        throw new InvalidOperationException("Crossed the last legal boundary millimetre");
+                    edge=true;
+                    break;
+                }
+            var grid=map.ReliefSurface;
+            foreach(var shore in map.Coast.Shores)
+            {
+                var p=shore.At(shore.Length/2).Service;
+                if(p.Y>=grid.Top && p.X>=grid.Left && p.X<=grid.Right) continue;
+                if(!Both(p,(p.X+step,p.Y)) && !Both(p,(p.X-step,p.Y)) &&
+                   !Both(p,(p.X,p.Y+step)) && !Both(p,(p.X,p.Y-step))) continue;
+                shelf=true;
+                break;
+            }
+            var breached=map.WithPassages(default);
+            foreach(int id in map.OpenMask)
+            {
+                var a=map.Approach(id,0);
+                var b=map.Approach(id,1);
+                if(map.InlandGrade(map.SpanX(id),map.SpanY(id))>=RidgeCoast.Water ||
+                   !Both(a,b)) continue;
+                if(RidgeConvoy.Clear(breached,Hull.Worker,a.X,a.Y,b.X,b.Y) ||
+                   RidgeConvoy.Clear(breached,Hull.Worker,b.X,b.Y,a.X,a.Y) || !Both(a,b))
+                    throw new InvalidOperationException("Breach leaked between directed clearance reports");
+                steel=true;
+                break;
+            }
+            if(!edge || !shelf || !steel)
+                throw new InvalidOperationException($"Missing directed bridge control edge={edge} shelf={shelf} steel={steel}");
+            Console.WriteLine("PASS closed 68231W approach, legal border and shelf travel, raised and breached deck");
+        }
+
         internal static void CheckBridgeTrafficOrder()
         {
             var parked=new List<(int L,int T,int R,int B)>{(10,10,20,20)};
@@ -969,6 +1037,7 @@ namespace Crossing
             // Equal wall arrays can belong to different bridge snapshots.
             var open=RidgeMap.Generate(68231,false)
                 .WithSites(Array.Empty<RidgeSite>());
+            Battlefield.CheckBridgeBasin(open);
             var lane=SurveyedTrip.CornerLane(open);
             var barrier=new[] { lane.Box };
             Stack<(int,int)>? Across(RidgeMap ground)=>Battlefield.Route(
