@@ -1800,22 +1800,28 @@ namespace Crossing
         // The game thread drains new events and the corresponding latest state
         // together. A final frame remains consumable after the socket closes.
         // Latest is for observation only and can skip intermediate volleys.
-        public DuelView? Consume()
+        // A paused tick can contain several reports. Copy the optional
+        // decisions under the same inbox → pending order as Publish.
+        public DuelView? Consume(List<OrderReceipt>? receipts = null)
         {
+            receipts?.Clear();
             lock (inbox)
             {
                 var view = latest;
                 if (!unread || view == null) return null;
-                unread = false;
                 // Validated batches are consecutive and never overlap. Reuse
                 // the sealed tail when it is exactly this reader's unread run.
                 bool same = inbox.Count == view.Events.Length &&
                     (inbox.Count == 0 || inbox.Peek().Serial == view.Events[0].Serial);
                 var events = same ? view.Events : ReportRows<BattleEvent>.Snapshot(inbox);
-                inbox.Clear();
                 // Local expiry never advances the receiver's wire baseline.
                 long through = Math.Max(expired, view.EffectsThrough);
-                return same && through == view.EffectsThrough ? view : view.WithEvents(events, through);
+                var report = same && through == view.EffectsThrough ? view : view.WithEvents(events, through);
+                if (receipts != null)
+                    lock (pending) pending.Drain(receipts);
+                inbox.Clear();
+                unread = false;
+                return report;
             }
         }
 

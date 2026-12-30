@@ -12,6 +12,7 @@ namespace Crossing
     internal sealed partial class DuelDesk
     {
         private DuelLink? receiptLink;
+        private readonly List<OrderReceipt> reportReceipts = new();
         // One journal per live desk. Keep the original wire history available to
         // issue capture and Watch even when a whole gesture shares a HUD line.
         private readonly OrderJournal journal=new OrderJournal();
@@ -268,12 +269,13 @@ namespace Crossing
         private void ReadOrders(DuelLink? link)
         {
             if(link!=receiptLink) ResetReceipts(link);
-            if(link==null) return;
-            while(link.TryReadReceipt(out var receipt))
+            if(link==null) { reportReceipts.Clear(); return; }
+            foreach(var receipt in reportReceipts)
             {
                 if(view==null || view.Seat!=receipt.Result.Seat || ridge==null) continue;
                 ReceiveOrder(receipt);
             }
+            reportReceipts.Clear();
             if(view==null || watch!=null) marchIntent.Clear();
             else marchIntent.Refresh(view,Clock.GetTimestamp());
         }

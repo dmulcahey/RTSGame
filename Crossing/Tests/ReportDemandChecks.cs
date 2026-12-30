@@ -1,6 +1,7 @@
 #nullable enable
 using System;
 using System.Buffers;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -21,8 +22,125 @@ internal static partial class NetworkChecks
         QueuedGrant();
         FreshSession();
         CancelledReport();
+        ReceiptPublicationCut();
         OrderOverflow(FrozenGame().View(0));
         Console.WriteLine("PASS private projection on demand, ordered retry, grant cut, recovery and bounded admission");
+    }
+
+    private static void ReceiptPublicationCut()
+    {
+        var game=FrozenGame();
+        int tick=game.Tick;
+        const int seat=0;
+        using var listener=new TcpListener(IPAddress.Loopback,0);
+        listener.Start(1);
+        string token=Guid.NewGuid().ToString("N");
+        using var link=new DuelLink("127.0.0.1",((IPEndPoint)listener.LocalEndpoint).Port,token,Side.FarShore,true,
+            preparedSurvey:game.View(seat).Layout.Survey);
+        Wait(listener.Pending,"receipt cut connection");
+        using var peer=new DuelHost.Peer(listener.AcceptTcpClient());
+        var invite=Encoding.ASCII.GetBytes(token);
+        Wait(()=>peer.CheckInvite(invite)==true,"receipt cut admission");
+        Require(peer.Bind(game,seat),"receipt cut seat");
+        game.OrderChanged+=peer.Notify;
+        var publish=game.NetworkPublisher();
+        var receipts=new List<OrderReceipt>();
+
+        void Report()
+        {
+            var before=link.Latest;
+            Wait(()=>
+            {
+                Require(peer.Request(out bool due),"receipt cut demand: "+peer.Disconnect);
+                return due;
+            },"receipt cut writer release");
+            var world=publish(1<<seat);
+            Require(peer.Send(world.View(seat),world.Number),"receipt cut send: "+peer.Disconnect);
+            Wait(()=>link.Closed || !ReferenceEquals(before,link.Latest),"receipt cut publication");
+            Require(link.Latest is { } current && !ReferenceEquals(before,current) && current.Tick==tick &&
+                current.Seat==seat && current.Winner==game.Winner,"wrong receipt cut publication");
+        }
+
+        long Command(Directive order)
+        {
+            Require(link.Send(order,out long sequence),"receipt cut order");
+            bool applied=false;
+            Wait(()=>
+            {
+                Require(peer.Receive(game,seat,out bool changed),"receipt cut receive: "+peer.Disconnect);
+                applied|=changed;
+                return peer.ReceivedOrders==sequence;
+            },"receipt cut decision");
+            Require(applied,"receipt cut command did not take effect");
+            return sequence;
+        }
+
+        DuelView Consume() =>
+            link.Consume(receipts) ?? throw new InvalidOperationException("missing receipt cut report");
+
+        try
+        {
+            Report();
+            var opening=Consume();
+            var hq=Headquarters(opening);
+            int price=opening.Config.Price(Hull.Worker);
+            Require(opening.Paused && hq.Jobs.Length==0 && price>0 && receipts.Count==0,
+                "receipt cut opening state");
+
+            var train=new Directive(Maneuver.Train,hq.Id,(int)Hull.Worker);
+            long operation=game.Operation;
+            long paidSequence=Command(train);
+            long firstDecision=peer.LastDecision;
+            Require(link.Retry(paidSequence),"receipt cut retry in flight");
+            Wait(()=>
+            {
+                Require(peer.Receive(game,seat,out bool changed) && !changed,"receipt cut repeated paid work");
+                return peer.LastDecision>firstDecision;
+            },"receipt cut retry admission");
+            Require(peer.ReceivedOrders==paidSequence && game.Operation==operation+1,"receipt cut retry advanced authority");
+
+            // Force a real later publication before the held cut reaches its HUD receipt step.
+            Report();
+            var later=link.Latest!;
+            Require(later.Stock==opening.Stock-price && Headquarters(later).Jobs.Length==1,
+                "missing independently visible debit and queued Worker");
+            Require(receipts.Count==0 && hq.Jobs.Length==0,"later paid decision reached the held opening report");
+            var paid=Consume();
+            Require(paid!=opening && paid.Paused && paid.Stock==opening.Stock-price && receipts.Count==1,
+                "paid publication did not carry exactly one decision");
+            var reservation=receipts[0];
+            var job=Headquarters(paid).Jobs.Single();
+            int ticket=reservation.Result.Ticket;
+            Require(reservation.Sequence==paidSequence && reservation.Order.Equals(train) &&
+                reservation.Result.Seat==seat && reservation.Result.Tick==tick &&
+                reservation.Result.Stage==RidgeOrderStage.Reserved && reservation.Result.Alloy==price &&
+                ticket>0 && job.Id==ticket && job.Kind==Hull.Worker && !link.Retry(paidSequence),
+                "wrong paid decision or duplicate retry");
+
+            long cancel=Command(new Directive(Maneuver.CancelJob,hq.Id,ticket));
+            Report();
+            Require(receipts.Count==1 && receipts[0].Sequence==paidSequence && Headquarters(paid).Jobs.Single().Id==ticket,
+                "later settlement changed the held paid cut");
+            var refund=Consume();
+            Require(refund!=paid && refund.Paused && refund.Stock==opening.Stock && Headquarters(refund).Jobs.Length==0 &&
+                receipts.Count==2 && receipts[0].Sequence==cancel && receipts[0].Result.Stage==RidgeOrderStage.Accepted &&
+                !receipts[1].Decision && receipts[1].Result.Stage==RidgeOrderStage.Cancelled &&
+                receipts[1].Result.Seat==seat && receipts[1].Result.Tick==tick && receipts[1].Result.Ticket==ticket,
+                "refund publication lost its decision or settlement");
+
+            long final=Command(new Directive(Maneuver.Concede));
+            Report();
+            Wait(()=>link.Closed,"receipt cut terminal close");
+            Require(refund.Winner<0 && receipts.Count==2 && receipts[0].Sequence==cancel,
+                "terminal decision reached the held refund report");
+            var terminal=Consume();
+            Require(terminal.Winner==1 && receipts.Count==1 && receipts[0].Sequence==final &&
+                receipts[0].Result.Stage==RidgeOrderStage.Accepted && receipts[0].Result.Tick==tick &&
+                link.Consume(receipts)==null && receipts.Count==0 && !link.TryReadReceipt(out _),
+                "terminal cut was lost or replayed");
+            Console.WriteLine("PASS receipt publication cut: held opening, paid retry, refund and terminal on one paused tick");
+        }
+        finally { game.OrderChanged-=peer.Notify; }
     }
 
     private static DuelView? Offer(DuelHost.ViewWriter writer, Duel game, int seat,

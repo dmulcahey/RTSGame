@@ -119,6 +119,15 @@ namespace Crossing
             return true;
         }
 
+        // The paired view is still held by the link. Copy into the caller's
+        // scratch before removing any entry, even if the buffer must grow.
+        internal void Drain(List<OrderReceipt> batch)
+        {
+            foreach (var receipt in receipts) batch.Add(receipt);
+            receipts.Clear();
+            unreadDecisions = 0;
+        }
+
         internal bool TryRead(out OrderReceipt receipt)
         {
             if (receipts.Count == 0) { receipt = default; return false; }

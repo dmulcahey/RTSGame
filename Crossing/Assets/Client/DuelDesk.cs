@@ -339,7 +339,7 @@ namespace Crossing
             // Reading in reverse order cannot mistake a win for a drop.
             bool closed = link?.Closed == true;
             // Single drain for this desk. Present and HUD share this authorized snapshot.
-            var latest = link?.Consume();
+            var latest = link?.Consume(reportReceipts);
             if (latest != null && latest != view)
             {
                 if (view == null) side = latest.Own;
