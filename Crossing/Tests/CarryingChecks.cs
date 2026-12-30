@@ -335,6 +335,24 @@ namespace Crossing
             return true;
         }
 
+        // Close the dry alternatives without moving either endpoint. An
+        // intact deck has to carry the original line through this cordon.
+        private static void CheckIsolatedReturn(RidgeMap broken,Hull kind,int span,int west,int y,int east)
+        {
+            int cx=broken.SpanX(span),cy=broken.SpanY(span),width=broken.LaneClearance(span);
+            var cordon=new List<(int,int,int,int)> {
+                (cx,broken.Top,cx,cy-width),(cx,cy+width,cx,broken.Bottom)
+            };
+            var restored=broken.WithPassages(PassageSet.Only(span));
+            var through=RidgeConvoy.Plan(restored,kind,west,y,east,y,cordon);
+            Require(RidgeConvoy.Fits(broken,kind,west,y) && RidgeConvoy.Fits(broken,kind,east,y) &&
+                through!=null && through.Count==1 && through.Peek()==(east,y) &&
+                Duel.CrossesDeck(restored,span,west,y,through) &&
+                Battlefield.Clear(cordon.ToArray(),west,y,east,y) &&
+                RidgeConvoy.Plan(broken,kind,west,y,east,y,cordon)==null,
+                $"{broken.Code} {kind} failed isolated return control at {span}");
+        }
+
         // Every vehicle narrow enough for the field deck must complete a
         // real crossing. Pick the starts by independent physical sweeps,
         // before asking for a route.
@@ -426,7 +444,17 @@ namespace Crossing
                 {
                     Require(!Duel.CrossesDeck(cut,span,west,y,detour),
                         $"{map.Code} {kind} used the lost crossing {span}");
-                    CheckBypass(cut,kind,backup,west,y,east,detour);
+                    if(Duel.CrossesDeck(cut,backup,west,y,detour))
+                        CheckBypass(cut,kind,backup,west,y,east,detour);
+                    else
+                    {
+                        // A natural return can be shorter than a usable
+                        // bridge approach. Verify this same route with all
+                        // decks broken, then deny only the isolated crossing.
+                        var broken=cut.WithPassages(default);
+                        CheckLandDetour(broken,kind,west,y,east,detour);
+                        CheckIsolatedReturn(broken,kind,span,west,y,east);
+                    }
                 }
                 else if(fits)
                 {
@@ -626,18 +654,7 @@ namespace Crossing
             Require(broken.OpenMask.IsEmpty,$"{survey.Code} scout failed to observe breach, known={broken.OpenMask}");
             // Isolate the horizontal opening with the same traffic limits
             // on both reports. Keep both dry endpoints and the load fixed.
-            int cx=broken.SpanX(entry),cy=broken.SpanY(entry),width=broken.LaneClearance(entry);
-            var cordon=new List<(int,int,int,int)> {
-                (cx,broken.Top,cx,cy-width),(cx,cy+width,cx,broken.Bottom)
-            };
-            var restored=broken.WithPassages(PassageSet.Only(entry));
-            var through=RidgeConvoy.Plan(restored,Hull.Worker,goal.X,y,origin,y,cordon);
-            Require(RidgeConvoy.Fits(broken,Hull.Worker,goal.X,y) && RidgeConvoy.Fits(broken,Hull.Worker,origin,y) &&
-                through!=null && through.Count==1 && through.Peek()==(origin,y) &&
-                Duel.CrossesDeck(restored,entry,goal.X,y,through) &&
-                Battlefield.Clear(cordon.ToArray(),goal.X,y,origin,y) &&
-                RidgeConvoy.Plan(broken,Hull.Worker,goal.X,y,origin,y,cordon)==null,
-                $"{survey.Code} failed isolated return control at {entry}");
+            CheckIsolatedReturn(broken,Hull.Worker,entry,goal.X,y,origin);
             // Without the cordon a real land route must still be usable.
             var back=RidgeConvoy.Plan(broken,Hull.Worker,goal.X,y,origin,y);
             if(back==null)
@@ -647,7 +664,7 @@ namespace Crossing
                 CheckLandDetour(broken,Hull.Worker,goal.X,y,origin,back);
                 March(d,0,id,(origin,y));
                 CheckLandDetour(broken,Hull.Worker,goal.X,y,origin,new Stack<(int,int)>(d.OrderedNorth(id).Reverse()));
-                Require(!Go(d,0,id,cx,cy),$"{survey.Code} accepted the missing deck as a destination");
+                Require(!Go(d,0,id,broken.SpanX(entry),broken.SpanY(entry)),$"{survey.Code} accepted the missing deck as a destination");
             }
             Require(Actor(d,0,id).Cargo==load,$"{survey.Code} lost cargo on refusal");
             Console.WriteLine($"PASS EVAC {survey.Code} closed={entry} via={(land?"land":string.Join(",",via))} bypassTick={crossing} "+
@@ -876,6 +893,75 @@ namespace Crossing
                     $"Lead {seat} failed to reach the opposite landing");
         }
 
+        // A supported straight lane must stay supported when split where
+        // the rounded leading edge first touches a relief cell. Exercise
+        // both travel bearings and reverse the exact same short segment.
+        private static void HeavyDeckSubsteps(RidgeMap map,int span,int y,int west,int east,int speed)
+        {
+            const Hull kind=Hull.Heavy;
+            const int pitch=RidgeMap.ReliefPitch;
+            const double quarterMillimetre=.25;
+            int wall=map.Scale.Wall(kind);
+            double step=(double)speed/Duel.Rate;
+            int origin=map.ReliefSurface.Left;
+            int start=origin+(west-origin)/pitch*pitch;
+            for(int cell=start;cell<=east;cell+=pitch)
+            for(int direction=-1;direction<=1;direction+=2)
+            {
+                double touch=cell+direction*(wall+quarterMillimetre);
+                double approach=touch+direction*step;
+                if(Math.Min(touch,approach)<west || Math.Max(touch,approach)>east) continue;
+                Require(map.SupportsTravel(kind,approach,y,touch,y) &&
+                    map.SupportsTravel(kind,touch,y,approach,y),
+                    $"{map.Code} Heavy span {span} lost supported substep at relief seam {cell}/{y}, direction {direction}");
+            }
+        }
+
+        private static void HeavyDeckDenials(RidgeMap map,int span,int speed)
+        {
+            const Hull kind=Hull.Heavy;
+            const int pitch=RidgeMap.ReliefPitch;
+            var deck=map.Deck(span);
+            int x=map.SpanX(span),y=map.SpanY(span),wall=map.Scale.Wall(kind);
+            double step=(double)speed/Duel.Rate;
+            var broken=map.WithPassages(map.OpenMask.Without(span));
+            Require(map.SupportsTravel(kind,x,y,x+step,y) &&
+                !broken.SupportsTravel(kind,x,y,x+step,y),
+                $"{map.Code} Heavy span {span} did not refuse the breached deck");
+
+            // Pick a real face by its slopes and footprint relative to the
+            // installed steel. Its raw mesh must be steep and the entire
+            // face must lack a deck. This does not use a failed route or
+            // movement decision to select the expected refusal.
+            var grid=map.ReliefSurface;
+            int firstX=Math.Max(0,(deck.Left-grid.Left)/pitch);
+            int lastX=Math.Min((grid.Right-grid.Left)/pitch,(deck.Right-grid.Left)/pitch+1);
+            int band=wall+4*pitch;
+            int firstY=Math.Max(0,(deck.Top-band-grid.Top)/pitch);
+            int lastY=Math.Min((grid.Bottom-grid.Top)/pitch,(deck.Bottom+band-grid.Top)/pitch+1);
+            static bool Steep(long dx,long dy)=>dx*dx+dy*dy>(long)RidgeMap.CliffRise*RidgeMap.CliffRise;
+            for(int row=firstY;row<lastY;++row)
+            for(int col=firstX;col<lastX;++col)
+            {
+                int nw=grid.Height(col,row),ne=grid.Height(col+1,row);
+                int sw=grid.Height(col,row+1),se=grid.Height(col+1,row+1);
+                bool upper=Steep(ne-nw,se-ne);
+                if(!upper && !Steep(se-sw,sw-nw)) continue;
+                int left=grid.Left+col*pitch,top=grid.Top+row*pitch;
+                bool steel=false;
+                foreach(ref readonly var other in map.TidalSpans)
+                    if(other.Overlap(left,top,left+pitch,top+pitch)) { steel=true; break; }
+                if(steel) continue;
+                int px=left+(upper?3:1)*pitch/4,py=top+(upper?1:3)*pitch/4;
+                double shortStep=Math.Min(step,pitch/8d);
+                Require(!map.SupportsTravel(kind,px,py,px+shortStep,py) &&
+                    !map.SupportsTravel(kind,px+shortStep,py,px,py),
+                    $"{map.Code} Heavy accepted a short step on an unsupported steep face at {px}/{py}");
+                return;
+            }
+            throw new InvalidOperationException($"{map.Code} Heavy span {span} lost its unsupported steep-face control");
+        }
+
         // Repeat the original mixed journey at increasing concurrent loads.
         // Other ground classes run full-width rows on both bridges. Bound the
         // column by unobstructed travel in the same one-minute leg window.
@@ -964,6 +1050,12 @@ namespace Crossing
                 int east=map.SpanX(span)+reach+pitch*row,west=map.SpanX(span)-reach-pitch*(rows-1-row);
                 int id=d.SpanFixture(seat,role,span,east-map.SpanX(span),dy,ore:role==Hull.Worker);
                 column.Add(id,(span,y,west,east));
+            }
+            if(kind==Hull.Heavy)
+            {
+                foreach(var c in column.Values.Distinct())
+                    HeavyDeckSubsteps(map,c.Span,c.Y,c.West,c.East,speed);
+                HeavyDeckDenials(map,pair[1],speed);
             }
             int staged=d.View(seat).Units.Where(a=>column.TryGetValue(a.Id,out var c) && c.Span==pair[0]).Sum(a=>a.Cargo);
             Require((staged>0)==(mixed || kind==Hull.Worker),$"{label} unexpected starting load");

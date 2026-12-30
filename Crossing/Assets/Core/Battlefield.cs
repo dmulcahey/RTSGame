@@ -158,11 +158,13 @@ namespace Crossing
 
         // Clip a segment against both axes of each closed wall. One predicate for
         // movement, line of fire and vision, including shots parallel to a wall.
+        internal const double ClipMargin = .5;
+
         internal static bool Clip(double a, double d, double low, double high, ref double enter, ref double leave)
         {
             // Margin also keeps rounded integer snapshots out of blocked cells.
-            if (d == 0) return a >= low - 0.5 && a <= high + 0.5;
-            double t = (low - 0.5 - a) / d, u = (high + 0.5 - a) / d;
+            if (d == 0) return a >= low - ClipMargin && a <= high + ClipMargin;
+            double t = (low - ClipMargin - a) / d, u = (high + ClipMargin - a) / d;
             enter = Math.Max(enter, Math.Min(t, u));
             leave = Math.Min(leave, Math.Max(t, u));
             return enter <= leave;

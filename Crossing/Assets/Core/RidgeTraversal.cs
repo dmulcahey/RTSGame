@@ -53,7 +53,7 @@ namespace Crossing
                 EY=Math.Abs(S)*hx+Math.Abs(C)*hy;
                 // Battlefield.Clip already allows half a millimetre.
                 // Preserve independent X and Y rounding on a diagonal.
-                Diagonal=Math.Abs(C-S)*hx+Math.Abs(C+S)*hy+.5;
+                Diagonal=Math.Abs(C-S)*hx+Math.Abs(C+S)*hy+Battlefield.ClipMargin;
             }
 
             internal long Limit=>(long)Math.Min(CrossGrade,LongGrade)*Math.Min(CrossGrade,LongGrade);
@@ -74,7 +74,7 @@ namespace Crossing
             private bool Axis(double x,double y,double a,double b,double extent,bool upper,
                 ref double enter,ref double leave)
             {
-                extent+=(Math.Abs(a)+Math.Abs(b)-1)*.5;
+                extent+=(Math.Abs(a)+Math.Abs(b)-1)*Battlefield.ClipMargin;
                 double adjacent=upper ? a : b,far=a+b;
                 double low=Math.Min(0,Math.Min(adjacent,far))*ReliefPitch-extent;
                 double high=Math.Max(0,Math.Max(adjacent,far))*ReliefPitch+extent;
@@ -171,8 +171,18 @@ namespace Crossing
                     double first=at+Step*(Math.Min(c,0)+Math.Min(s,0));
                     double last=at+Step*(Math.Max(c,0)+Math.Max(s,0));
                     double start=span.Along(x0,y0),end=span.Along(x1,y1);
-                    double lo=Math.Max(first,Math.Min(start,end)-along);
-                    double hi=Math.Min(last,Math.Max(start,end)+along);
+                    double near=Math.Min(start,end)-along,far=Math.Max(start,end)+along;
+                    double lo=Math.Max(first,near),hi=Math.Min(last,far);
+                    if(hi<lo)
+                    {
+                        // The cell test includes rounded contact just outside
+                        // the physical hull. Its margin-only contact still
+                        // needs support. Keep the original interval whenever
+                        // the hull itself overlaps the cell.
+                        double margin=Battlefield.ClipMargin*(Math.Abs(c)+Math.Abs(s));
+                        lo=Math.Max(first,near-margin);
+                        hi=Math.Min(last,far+margin);
+                    }
                     if(lo<0 || hi>span.Length || hi<lo) continue;
                     double rise=(span.EndHeight-span.StartHeight)*((double)Step/span.Length);
                     if(!body.Tilt(c*rise,s*rise))return true;
@@ -182,10 +192,10 @@ namespace Crossing
 
             internal bool Clear(in Footing body,ReadOnlySpan<TidalSpan> spans=default)
             {
-                double lowX=Math.Min(body.X,body.X+body.DX)-body.EX-.5;
-                double highX=Math.Max(body.X,body.X+body.DX)+body.EX+.5;
-                double lowY=Math.Min(body.Y,body.Y+body.DY)-body.EY-.5;
-                double highY=Math.Max(body.Y,body.Y+body.DY)+body.EY+.5;
+                double lowX=Math.Min(body.X,body.X+body.DX)-body.EX-Battlefield.ClipMargin;
+                double highX=Math.Max(body.X,body.X+body.DX)+body.EX+Battlefield.ClipMargin;
+                double lowY=Math.Min(body.Y,body.Y+body.DY)-body.EY-Battlefield.ClipMargin;
+                double highY=Math.Max(body.Y,body.Y+body.DY)+body.EY+Battlefield.ClipMargin;
                 if(highX<left || lowX>right || highY<top || lowY>bottom) return true;
                 if(coast!=null && lowY>=coast.ShelfTop && lowX>=OriginX-coast.SideStart &&
                     highX<=OriginX+coast.SideStart) return true;
@@ -198,8 +208,8 @@ namespace Crossing
                     double begin=0,end=1;
                     if(!Battlefield.Clip(body.Y,body.DY,t-body.EY,t+Tile+body.EY,ref begin,ref end)) continue;
                     double x0=body.X+body.DX*begin,x1=body.X+body.DX*end;
-                    int first=Math.Max(0,(int)Math.Ceiling((Math.Min(x0,x1)-body.EX-left-.5)/Tile)-1);
-                    int last=Math.Min(columns-1,(int)Math.Floor((Math.Max(x0,x1)+body.EX-left+.5)/Tile));
+                    int first=Math.Max(0,(int)Math.Ceiling((Math.Min(x0,x1)-body.EX-left-Battlefield.ClipMargin)/Tile)-1);
+                    int last=Math.Min(columns-1,(int)Math.Floor((Math.Max(x0,x1)+body.EX-left+Battlefield.ClipMargin)/Tile));
                     for(int i=first;i<=last;i++)
                     {
                         int l=left+i*Tile;
