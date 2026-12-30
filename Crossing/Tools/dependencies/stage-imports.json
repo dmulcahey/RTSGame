@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "cases": {
+    "unity-6000.7.1f1-stage": {
+      "projectVersion": "ae20ba5acb5f301326dbc63334f1ce9a837a1da36c4ed2f2d85079646468a166",
+      "changes": {
+        "Crossing/Assets/Settings/PC_RPAsset.asset": [
+          "8e8d1dc70aef626b105c21af68fea2eadf7c1ab05393659b44a68efc4fa7c7ae",
+          "fa5bf93052871ecea1a843c056f7607bd906749308b00f6e970d264515527c45"
+        ],
+        "Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta": [
+          "9e08a2bad38fdfa1ee3109ee7de3bc99f1112fcd8d22cd725c6d798486029072",
+          "5a311780a4b4095286d280098f20e1d0bc080ee8d15d4ab058dc46c92c21a498"
+        ],
+        "Crossing/ProjectSettings/ProjectSettings.asset": [
+          "296728163f93a3abd62d1f44892663fb0ad401ed0bf6a8a9bf1049b40b62dde0",
+          "5f1e7c5042376f610dbcafe6367d5e114097294720b974340c6fbf7663f30282"
+        ]
+      }
+    }
+  }
+}

@@ -23,7 +23,7 @@ Use null for absent files. Sources are relative to the overlay directory. Use
 Plan reads an intact base without writing. Layers are numbered from 1. A take
 can share an identical overlay result. To replace it, use another overlay with
 that result as its before hash. Conflicting writes or stale bases fail the plan.
-Warm is a diagnostic pilot only. Schedule from the original checkout with
+Warm imports are for diagnostics. Schedule from the original checkout with
 an independent unsealed evidence directory as --project. Warm takes both
 workspace pins exclusively. Supply a reviewed build receipt with the donor
 seal SHA-256 (source), explicit changed import hashes (imports), and diagnostics
@@ -62,6 +62,7 @@ SEAL = '.crossing-source.json'
 DEFAULT_RETENTION = 'disposable'
 ROOTS = ('Crossing', 'benchmark', '.agents/skills')
 ROOT_GUIDES = ('AGENTS.md', 'README.md')
+CHECKOUT_FILES = (*ROOT_GUIDES, '.gitignore', '.github/workflows/crossing-checkout.yml')
 GENERATED = ('Crossing/Library', 'Crossing/Builds', 'Crossing/Logs', 'Crossing/Temp',
              'Crossing/obj', 'Crossing/UserSettings', 'Crossing/Recordings', 'Crossing/MemoryCaptures')
 SESSION = ('Crossing/Temp', 'Crossing/Logs', 'Crossing/UserSettings', 'Crossing/Recordings')
@@ -70,6 +71,8 @@ PLAYER_PLUGIN = 'Contents/PlugIns/' + Path(PLUGIN).name
 BUILT_PLUGIN = 'Crossing/Builds/Diagnostics/The Crossing.app/' + PLAYER_PLUGIN
 STAGED = 'AtlasInspection/staged.json'
 WARM_MARKER = '.crossing-diagnostic-import'
+PROJECT_VERSION = 'Crossing/ProjectSettings/ProjectVersion.txt'
+STAGE_IMPORTS = 'Crossing/Tools/dependencies/stage-imports.json'
 IMPORT_WRITES = {'Crossing/ProjectSettings/ProjectSettings.asset',
                  'Crossing/Assets/Settings/PC_RPAsset.asset',
                  'Crossing/Assets/Valley/Resources/Valley/wasteland_clouds_puresky_2k.hdr.meta'}
@@ -153,9 +156,11 @@ def excluded(key):
 
 
 def controlled(key):
-    require((relative(key) in ROOT_GUIDES or key.startswith(tuple(p + '/' for p in ROOTS))) and not excluded(key)
-            and not key.startswith(PLUGIN + '/') and '__pycache__' not in key.casefold().split('/')
-            and not any(x.startswith('.') and x not in ('.agents', '.gitignore') for x in key.split('/')),
+    relative(key)
+    require(key in CHECKOUT_FILES or (
+                key.startswith(tuple(p + '/' for p in ROOTS)) and not excluded(key)
+                and not key.startswith(PLUGIN + '/') and '__pycache__' not in key.casefold().split('/')
+                and not any(x.startswith('.') and x not in ('.agents', '.gitignore') for x in key.split('/'))),
             f'Outside staged source roots: {key}')
 
 
@@ -352,7 +357,7 @@ def _checkout_candidates(folder, tree):
     if not tree or sys.platform != 'darwin' or ROOT.stat().st_dev != folder.stat().st_dev:
         return set()
     try:
-        index = git('ls-files', '--stage', '-z', '--', *ROOTS, *ROOT_GUIDES).decode().split('\0')
+        index = git('ls-files', '--stage', '-z', '--', *ROOTS, *CHECKOUT_FILES).decode().split('\0')
     except subprocess.CalledProcessError:
         return set()
     candidates = set()
@@ -473,13 +478,13 @@ def _stream_archive(stream, folder, tree, candidates, api):
 
 
 def export(folder, revision):
-    listing = git('ls-tree', '-r', '-z', revision, '--', *ROOTS, *ROOT_GUIDES).decode().split('\0')
+    listing = git('ls-tree', '-r', '-z', revision, '--', *ROOTS, *CHECKOUT_FILES).decode().split('\0')
     exports = list(ROOTS)
     tree = {}
     for row in filter(None, listing):
         head, key = row.split('\t', 1)
         controlled(key)
-        if key in ROOT_GUIDES:
+        if key in CHECKOUT_FILES:
             exports.append(key)
         mode, kind, oid = head.split()
         require(mode in ('100644', '100755') and kind == 'blob', f'Unsupported git entry {key}')
@@ -502,7 +507,7 @@ def export(folder, revision):
             proc.wait()
             raise
     initial = files(folder)
-    require(initial.keys() == tree.keys() and 'Crossing/ProjectSettings/ProjectVersion.txt' in initial,
+    require(initial.keys() == tree.keys() and PROJECT_VERSION in initial,
             'Incomplete Git archive')
     source_rights.require_products(initial)
     return initial
@@ -652,6 +657,94 @@ def lease(dest, owner, *, read_only=False):
                     'Changed workspace seal during read')
 
 
+def verify_managed_inputs(root, seal, observed):
+    """Admit freshly read managed dependencies under the caller's read-only lease.
+
+    The owning reader measures this invocation's inputs before and after the
+    consuming operation. This binds those bytes and modes to the registered
+    source seal without reopening unrelated assets or repeating the hashes.
+    """
+    import workspace_lifecycle as life
+    life.check_seal(root, seal)
+    require(isinstance(observed, dict) and observed, "Missing managed inputs")
+    executables = set(seal['executables'])
+    physical = {}
+    for key, digest in observed.items():
+        controlled(key)
+        require(is_digest(digest) and seal['files'].get(key) == digest,
+                f'Changed or undeclared managed input: {key}')
+        path = input_path(root, key)
+        require(path.is_file() and bool(path.stat().st_mode & 0o111) == (key in executables),
+                f'Missing managed input or changed executable metadata: {key}')
+        if (key.startswith(source_rights.ASSETS) and not key.endswith('.cs')
+                or key.startswith('Crossing/Tools/KitTransfer/Blender/') and key.endswith(('.blend', '.json'))):
+            physical[key] = path
+    if physical:
+        manifest = seal['files'].get(source_rights.PRODUCT_KEY)
+        require(is_digest(manifest) and manifest == source_rights._reviewed_digest()
+                == sha(input_path(root, source_rights.PRODUCT_KEY)), 'Changed managed asset approval')
+        public_inventory = hashlib.sha256(bytes.fromhex(manifest)).hexdigest()
+        if seal['privateSources'] != public_inventory:
+            authority, verified = source_rights.checked_inputs(physical.items())
+            require(authority == seal['privateSources'] and verified == {key: observed[key] for key in physical},
+                    'Changed managed asset rights or bytes')
+
+
+def _committed_stage_imports(root, seal, actual):
+    # An explicit overlay can stage arbitrary reviewed development changes.
+    # Only the commit behind this registered copy owns its Stage import rule.
+    expected = seal['files'].get(STAGE_IMPORTS)
+    require(is_digest(expected) and expected == actual.get(STAGE_IMPORTS),
+            'Unreviewed Stage import writes: missing or changed policy')
+    registered = source_rights.registered_source(root)
+    revision = registered['revision']
+    require(re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', revision) and revision == seal['revision']
+            and expected == registered['files'].get(STAGE_IMPORTS),
+            'Unreviewed Stage import writes: policy registration mismatch')
+    origin = Path(registered['sourceCheckout']['path'])
+    repo = origin/'.git'
+    info = repo.lstat()
+    require(stat.S_ISDIR(info.st_mode) and repo.resolve(strict=True) == repo
+            and info.st_uid == os.getuid() and not info.st_mode & 0o022,
+            'Unsafe Stage import policy origin')
+    args = ['/usr/bin/git', '--git-dir=' + str(repo), '--no-optional-locks',
+            '--no-lazy-fetch', '--no-replace-objects', 'cat-file']
+    env = {'PATH': os.defpath, 'GIT_CONFIG_NOSYSTEM': '1',
+           'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_ALLOW_PROTOCOL': ''}
+    key = revision + ':' + STAGE_IMPORTS
+    try:
+        size = int(subprocess.check_output([*args, '-s', key], cwd=origin,
+                                           stderr=subprocess.DEVNULL, env=env, timeout=10))
+        require(0 < size <= 64 * 1024, 'Invalid committed Stage import policy size')
+        data = subprocess.check_output([*args, 'blob', key], cwd=origin,
+                                       stderr=subprocess.DEVNULL, env=env, timeout=10)
+    except subprocess.SubprocessError as error:
+        raise ValueError('Missing committed Stage import policy') from error
+    require(len(data) == size and hashlib.sha256(data).hexdigest() == expected,
+            'Stage import policy must match the registered source commit')
+    return json.loads(data, object_pairs_hook=unique)
+
+
+def _require_stage_import(imports, version, pairs):
+    require(isinstance(imports, dict) and imports.keys() == {'schema', 'cases'}
+            and type(imports['schema']) is int and imports['schema'] == 1
+            and isinstance(imports['cases'], dict) and imports['cases'], 'Invalid Stage import policy')
+    approved = set()
+    for name, case in imports['cases'].items():
+        require(re.fullmatch(r'[a-z0-9][a-z0-9.-]*', name) and isinstance(case, dict)
+                and case.keys() == {'projectVersion', 'changes'} and is_digest(case['projectVersion'])
+                and isinstance(case['changes'], dict) and case['changes']
+                and case['changes'].keys() <= IMPORT_WRITES
+                and all(isinstance(pair, list) and len(pair) == 2 and all(map(is_digest, pair))
+                        and pair[0] != pair[1] for pair in case['changes'].values()),
+                'Invalid Stage import case')
+        signature = case['projectVersion'], tuple(sorted((key, *pair) for key, pair in case['changes'].items()))
+        require(signature not in approved, 'Duplicate Stage import case')
+        approved.add(signature)
+    signature = version, tuple(sorted((key, *pair) for key, pair in pairs.items()))
+    require(signature in approved, 'Unreviewed Stage import writes')
+
+
 def _verified(dest, seal, *, staged=None, imported=False):
     require(is_digest(seal.get('privateSources')), 'Missing or changed private source inventory')
     actual, modes = _checked_files(dest, staged=staged, private_sources=seal['privateSources'])
@@ -660,13 +753,11 @@ def _verified(dest, seal, *, staged=None, imported=False):
     if imported:
         changes = {key: actual[key] for key in IMPORT_WRITES & expected.keys() & actual.keys()
                    if actual[key] != expected[key]}
-        # Two independent Stage imports produced these exact before/after pairs.
-        # Check the actual reviewed bytes, never just an allowed filename.
-        pairs = {key: [expected[key], value] for key, value in changes.items()}
-        digest = hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest()
-        require(not changes or digest == "7e7d86fdbb061d47206144fc7f25b211acab7dacfce559ddb6d80350b0bcb64d",
-                "Unreviewed Stage import writes")
-        expected = expected | changes
+        if changes:
+            pairs = {key: [expected[key], value] for key, value in changes.items()}
+            imports = _committed_stage_imports(dest, seal, actual)
+            _require_stage_import(imports, expected.get(PROJECT_VERSION), pairs)
+            expected = expected | changes
     changed = sorted(k for k in actual.keys() | expected.keys()
                      if k not in actual or k not in expected or actual[k] != expected[k])
     require(not changed, f'Staged input changed: {changed[:3]}')

@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import ctypes
 import errno
 import fcntl
+import hashlib
 import io
 import json
 import os
@@ -65,12 +66,173 @@ class Fixture(unittest.TestCase):
                 mock.patch.object(ws.source_rights, 'require_products', return_value=ws.source_rights.inventory_id()):
             return ws.create(self.dest, self.rev, layers, take)
 
-    def test_only_project_guides_may_join_the_source_roots(self):
-        for guide in ('AGENTS.md', 'README.md'):
-            ws.controlled(guide)
-        for path in ('private.md', '.gitignore', 'AGENTS.md/private', '../README.md', 'design/notes.md'):
+    def git_checkout(self):
+        checkout = self.root/'checkout'
+        checkout.mkdir()
+        env = dict(PATH=os.defpath, GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, GIT_ALLOW_PROTOCOL='')
+
+        def git(*args):
+            return subprocess.check_output(['/usr/bin/git', '-C', checkout, *args], env=env)
+
+        git('init', '-q', '--template=')
+        return checkout, git
+
+    def commit(self, git):
+        git('add', '-f', '--all')
+        git('-c', 'user.name=Checkout Fixture', '-c', 'user.email=fixture@example.invalid',
+            'commit', '-qm', 'Checkout fixture')
+        return git('rev-parse', 'HEAD').decode().strip()
+
+    def test_only_explicit_root_files_may_join_the_source_roots(self):
+        for path in ('AGENTS.md', 'README.md', '.gitignore', '.github/workflows/crossing-checkout.yml'):
+            ws.controlled(path)
+        for path in ('private.md', '.gitignore/local', 'AGENTS.md/private', '../README.md', 'design/notes.md',
+                     '.agents/private.md', '.github/private.yml', '.github/workflows/other.yml',
+                     '.github/workflows/crossing-checkout.yml/private'):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 ws.controlled(path)
+
+    def test_git_export_contains_only_approved_tracked_checkout_files(self):
+        checkout, git = self.git_checkout()
+        expected = {
+            '.gitignore', 'AGENTS.md', 'README.md', '.github/workflows/crossing-checkout.yml',
+            '.agents/skills/crossing-release/SKILL.md', 'Crossing/ProjectSettings/ProjectVersion.txt',
+            'benchmark/isolation.py',
+        }
+        withheld = {'.agents/private.md', '.github/workflows/other.yml', 'design/private.md'}
+        for key in expected | withheld:
+            file = checkout/key
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(key)
+        revision = self.commit(git)
+        (checkout/'Crossing'/'untracked.txt').write_text('local')
+        # Product lineage has its own tests. Check the actual export and seal
+        # scanner with a tiny Git tree and independently expected path set.
+        approved = {key: ws.sha(checkout/key) for key in expected}
+        with mock.patch.object(ws, 'ROOT', checkout), \
+                mock.patch.object(ws.source_rights, 'checked_inputs',
+                                  side_effect=lambda entries: (self.reviewed, {key: ws.sha(path)
+                                                                               for key, path in entries})), \
+                mock.patch.object(ws.source_rights, 'require_products'):
+            self.dest.mkdir()
+            self.assertEqual(ws.export(self.dest, revision), approved)
+            cold = self.root/'cold-export'
+            cold.mkdir()
+            with mock.patch.object(ws, '_checkout_candidates', return_value=set()):
+                self.assertEqual(ws.export(cold, revision), approved)
+            workflow = checkout/'.github/workflows/crossing-checkout.yml'
+            workflow.unlink()
+            workflow.symlink_to('other.yml')
+            unsafe = self.commit(git)
+            with self.assertRaisesRegex(ValueError, 'Unsupported git entry'):
+                ws.export(self.dest, unsafe)
+
+    def test_managed_source_admits_selected_inputs_without_asset_scan(self):
+        bounds = 'Crossing/Assets/Valley/Resources/Valley/Kits/CombatPatrolCU_LOD0.asset'
+        unrelated = 'Crossing/Assets/Valley/Unrelated.cs'
+        self.baseline.update({key: self.h for key in (unrelated, unrelated+'.meta')})
+        approved = []
+        for key in (bounds, bounds+'.meta', ws.source_rights.PRODUCT_KEY):
+            file = self.root/Path(key).name
+            file.write_bytes((ws.ROOT/key).read_bytes())
+            approved.append((key, None, file))
+        self.build(self.overlay('physical sources', approved))
+        source = self.dest/self.key
+        physical = self.dest/bounds
+        (self.dest/unrelated).write_text('changed rendering input')
+        with ws.lease(self.dest, None, read_only=True) as seal, \
+                mock.patch.object(ws.source_rights, 'checked_inputs',
+                                  side_effect=AssertionError('unrelated assets read')):
+            observed = {self.key: ws.sha(source), bounds: ws.sha(physical)}
+            ws.verify_managed_inputs(self.dest, seal, observed)
+            registry = self.dest/ws.source_rights.PRODUCT_KEY
+            approved_registry = registry.read_bytes()
+            registry.write_bytes(approved_registry + b'\n')
+            with self.assertRaisesRegex(ValueError, 'Changed managed asset approval'):
+                ws.verify_managed_inputs(self.dest, seal, observed)
+            registry.write_bytes(approved_registry)
+            original = physical.read_bytes()
+            changed = original.replace(b'm_Extent: {x: 0.39974892,', b'm_Extent: {x: 0.49974892,')
+            self.assertNotEqual(changed, original)
+            physical.write_bytes(changed)
+            with self.assertRaisesRegex(ValueError, 'Changed or undeclared managed input'):
+                ws.verify_managed_inputs(self.dest, seal, observed | {bounds: ws.sha(physical)})
+            with self.assertRaisesRegex(ValueError, 'Changed or undeclared managed input'):
+                ws.verify_managed_inputs(self.dest, seal, observed | {'Crossing/Assets/Unlisted.asset': self.h})
+            source.chmod(0o700)
+            with self.assertRaisesRegex(ValueError, 'changed executable metadata'):
+                ws.verify_managed_inputs(self.dest, seal, {self.key: ws.sha(source)})
+            source.unlink()
+            source.symlink_to(self.original)
+            with self.assertRaisesRegex(ValueError, 'Link in'):
+                ws.verify_managed_inputs(self.dest, seal, {self.key: self.h})
+
+    def test_reviewed_stage_case_matches_the_signed_build_imports(self):
+        imports = json.loads((ws.ROOT/ws.STAGE_IMPORTS).read_bytes())
+        case = imports['cases']['unity-6000.7.1f1-stage']
+        pairs = case['changes']
+        # Independent reference: both build 20a457ef and 823968a9 recorded
+        # this exact import fingerprint before Stage policy was data driven.
+        self.assertEqual(
+            hashlib.sha256(json.dumps(pairs, sort_keys=True).encode()).hexdigest(),
+            '7e7d86fdbb061d47206144fc7f25b211acab7dacfce559ddb6d80350b0bcb64d')
+        version = 'ae20ba5acb5f301326dbc63334f1ce9a837a1da36c4ed2f2d85079646468a166'
+        ws._require_stage_import(imports, version, pairs)
+        key = 'Crossing/ProjectSettings/ProjectSettings.asset'
+        with self.assertRaisesRegex(ValueError, 'Unreviewed Stage import writes'):
+            ws._require_stage_import(imports, version, pairs | {key: [pairs[key][0], self.h]})
+        with self.assertRaisesRegex(ValueError, 'Unreviewed Stage import writes'):
+            ws._require_stage_import(imports, self.h, pairs)
+
+    def test_stage_imports_require_exact_bytes_and_a_committed_case(self):
+        checkout, git = self.git_checkout()
+        policy = checkout/ws.STAGE_IMPORTS
+        policy.parent.mkdir(parents=True)
+        import_file = self.root/'stage-imports.json'
+        key = 'Crossing/ProjectSettings/ProjectSettings.asset'
+        self.baseline.update({key: self.h, ws.PROJECT_VERSION: self.h})
+        import_changes = self.dest/key
+
+        def stage(payload, *, commit):
+            text = json.dumps(payload)
+            if commit:
+                policy.write_text(text)
+                self.rev = self.commit(git)
+            import_file.write_text(text)
+            layer = self.overlay('policy', [(ws.STAGE_IMPORTS, None, import_file)])
+            with mock.patch.object(ws, 'ROOT', checkout):
+                self.build(layer)
+            marker = self.dest/ws.SEAL
+            return json.loads(marker.read_bytes()), ws.sha(marker)
+
+        first = dict(projectVersion=self.h, changes={key: [self.h, hashlib.sha256(b'unity import').hexdigest()]})
+        payload = dict(schema=1, cases={'initial-case': first})
+        seal, stamp = stage(payload, commit=True)
+        import_changes.write_bytes(b'unity import')
+        with mock.patch.object(ws.source_rights, 'registered_source', return_value=seal):
+            self.assertEqual(ws.verify_stage_import(self.dest, seal, stamp), {key: ws.sha(import_changes)})
+            import_changes.write_bytes(b'unity import\n')
+            with self.assertRaisesRegex(ValueError, 'Unreviewed Stage import writes'):
+                ws.verify_stage_import(self.dest, seal, stamp)
+
+        second_data = b'new supported import'
+        second = dict(projectVersion=self.h, changes={key: [self.h, hashlib.sha256(second_data).hexdigest()]})
+        payload['cases']['next-reviewed-case'] = second
+        for committed in (False, True):
+            with self.subTest(committed=committed):
+                self.dest = self.root/f'candidate-{committed}'
+                seal, stamp = stage(payload, commit=committed)
+                (self.dest/key).write_bytes(second_data)
+                with mock.patch.object(ws.source_rights, 'registered_source', return_value=seal):
+                    if committed:
+                        self.assertEqual(ws.verify_stage_import(self.dest, seal, stamp),
+                                         {key: ws.sha(self.dest/key)})
+                        (self.dest/self.key).write_text('changed non-import source')
+                        with self.assertRaisesRegex(ValueError, 'Staged input changed'):
+                            ws.verify_stage_import(self.dest, seal, stamp)
+                    else:
+                        with self.assertRaisesRegex(ValueError, 'must match the registered source commit'):
+                            ws.verify_stage_import(self.dest, seal, stamp)
 
     def test_only_generated_tool_bytecode_and_regular_plugin_are_excluded(self):
         # A cache-shaped directory in Unity inputs must never hide a source
