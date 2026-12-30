@@ -8,7 +8,7 @@ namespace Crossing
 {
     public sealed partial class Duel
     {
-        // Withdraw beyond the actual exposed lip plus one movement step.
+        // Withdraw from sight of the exposed lip and clear the full work deck.
         internal void StageBeyondBridge(int id,int span,int end)
         {
             var eye=Find(id)!;
@@ -17,12 +17,19 @@ namespace Crossing
             int sign=end==0 ? -1 : 1;
             int radius=RidgeTactics.MaximumSight(Config,Config.Sight(eye.Kind))+step+1;
             var anchor=map.BridgeAnchor(span,end);
+            var size=Scale.For(sides[eye.Seat],eye.Kind);
+            int heading=RidgeConvoy.Bearing(eye.FaceX,eye.FaceY);
             int x0=map.SpanX(span)+sign*(map.GapHalf(span)+1+radius);
             for(int run=0;run<=radius;run+=RidgeMap.ReliefPitch)
             foreach(int dy in new[]{0,run,-run})
             {
                 int x=x0+sign*run,y=anchor.Y+dy;
-                if(!RidgeOpen(eye,x,y))continue;
+                // On a skew deck the lip's X distance alone can leave the
+                // withdrawn observer standing on a surviving approach plate.
+                var body=new RidgeSite(id,eye.Seat,eye.Kind,x,y,size.HalfX,size.HalfY,heading,Scale);
+                if(map.MeetsLanding(span,map.SpanNearY(span),map.SpanFarY(span),body) ||
+                    !RidgeOpen(eye,x,y))continue;
+                using var edit = new Scenario.Edit(this);
                 StageReach(id,(x,y));
                 ObservePassages();
                 return;
@@ -70,13 +77,6 @@ namespace Crossing
             return one;
         }
 
-        private static Duel OnePermit(RidgeMap map)
-        {
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,SingleLimit(),false,map, freePlacement:false);
-            Require(d.Apply(0,Ready) && d.Apply(1,Ready),"One outer commitment");
-            return d;
-        }
-
         // Choose controls by the conditions they exercise. In particular a
         // long public deck can hide the opponent standing at its other end.
         private static bool RepairRaceSite(RidgeMap m,int i,RidgeConfig cfg)
@@ -116,69 +116,76 @@ namespace Crossing
                     "opposing public repair",compact,compact ? 615 : 68231);
                 Require(RidgeMap.TryBlueprint(survey.Blueprint(),out var map) && map.SameSurvey(survey),
                     "Fixed deck survey changed on reload");
+                map=map.WithPrivateDeposits();
                 int cases=0;
                 foreach(int i in Enumerable.Range(0,map.PublicCount).Where(k=>RepairRaceSite(map,k,cfg)))
                 foreach(int first in new[]{0,1})
                 foreach(bool reverse in new[]{false,true})
                 {
-                    int second=1-first;
-                    var d=FreeStart(map);
-                    d.CutPublicSpans();
-                    int Add(int seat,int end)
-                    {
-                        var face=CrewStand(map,i,end);
-                        int id=TerrainStand(d,map,seat,Hull.Worker,face.X,face.Y);
-                        if(d.View(seat).Passages[i].LastSeen<0)
-                            CheckPermit(d,seat,new Directive(Maneuver.Engineer,id,i),false);
-                        if(d.View(seat).Layout.Open(i))
-                        {
-                            int eye=ReportLoss(d,map,seat,i,end);
-                            d.StageBeyondBridge(eye,i,end);
-                        }
-                        return id;
-                    }
-                    int win=Add(first,reverse ? 1 : 0),lose=Add(second,reverse ? 0 : 1);
-                    int cost=first==0?60:80;
-                    int other=first==0?80:60;
-                    int ticks=first==0?60:30;
-                    string label=$"{map.Code} span={i} first={first} reverse={reverse}";
-                    void Send(int seat)=>CheckPermit(d,seat,new Directive(Maneuver.Engineer,seat==first?win:lose,i),true);
-                    Send(reverse?second:first);
-                    var hidden=PermitView(d,reverse?first:second);
-                    Require(hidden.Passages[i].Builder==0 && hidden.Passages[i].Total==0 &&
-                        hidden.Stock==1000,"Remote intent exposed "+label);
-                    Send(reverse?first:second);
-                    Require(Actor(d,first,win).PaidAlloy==cost && Actor(d,second,lose).PaidAlloy==other &&
-                        d.View(first).Stock==1000-cost && d.View(second).Stock==1000-other,"Escrow "+label);
-                    d.Step();
-                    var lead=PermitView(d,first);
-                    var lost=PermitView(d,second);
-                    Require(lead.Passages[i].Builder==win && lead.Passages[i].Left==ticks-1 &&
-                        lead.Stock==1000-cost && lost.Stock==1000 && !lost.Layout.Open(i) &&
-                        Actor(d,second,lose).Standby==Standby.NoLane && Actor(d,second,lose).PaidAlloy==0,
-                        $"Two crews paid on one crossing {label} stock={lead.Stock}/{lost.Stock} left={lead.Passages[i].Left}/{lost.Passages[i].Left}");
-                    Require(lost.Passages[i].Builder==0 && lost.Passages[i].Total==0 &&
-                        lost.Units.All(u=>u.Id!=win),"Fog exposed the winning engineer "+label);
-                    // Stop on the bounced crew cannot refund twice.
-                    Order(d,second,Maneuver.Stop,lose);
-                    Advance(d,ticks-2);
-                    Require(!d.View(first).Layout.Open(i) && d.View(first).Passages[i].Left==1 &&
-                        d.View(second).Stock==1000,"Unexpected completion time or duplicate refund "+label);
-                    d.Step();
-                    var a=PermitView(d,first);
-                    // A long span can open outside the losing crew's sight.
-                    if(!d.View(second).Layout.Open(i))
-                    {
-                        TerrainStand(d,map,second,Hull.Scout,map.SpanX(i),map.SpanY(i));
-                    }
-                    var b=PermitView(d,second);
-                    Require(a.Layout.Open(i) && b.Layout.Open(i) && a.Stock==1000-cost && b.Stock==1000 &&
-                        a.Passages[i].Builder==0 && b.Passages[i].Builder==0,"Final charge "+label);
+                    Scenario.Probe(()=>FixedRepairRace(map,i,first,reverse),
+                        $"fixed repair {map.Code} span {i} seat {first} reverse {reverse}");
                     cases++;
                 }
                 Require(cases>0,"Missing opposing repair races");
                 Console.WriteLine($"PASS {map.Code} {cases} opposing fixed deck handoffs, either worker and order sequence, one payment, one refund, fog");
             }
+        }
+
+        private static void FixedRepairRace(RidgeMap map,int i,int first,bool reverse)
+        {
+            int second=1-first;
+            var d=CrossingMatch(map,RiverSettings());
+            d.CutPublicSpans();
+            int Add(int seat,int end)
+            {
+                var face=CrewStand(map,i,end);
+                int id=TerrainStand(d,map,seat,Hull.Worker,face.X,face.Y);
+                if(d.View(seat).Passages[i].LastSeen<0)
+                    CheckPermit(d,seat,new Directive(Maneuver.Engineer,id,i),false);
+                if(d.View(seat).Layout.Open(i))
+                {
+                    int eye=ReportLoss(d,map,seat,i,end);
+                    d.StageBeyondBridge(eye,i,end);
+                }
+                return id;
+            }
+            int win=Add(first,reverse ? 1 : 0),lose=Add(second,reverse ? 0 : 1);
+            int cost=first==0?60:80;
+            int other=first==0?80:60;
+            int ticks=first==0?60:30;
+            string label=$"{map.Code} span={i} first={first} reverse={reverse}";
+            void Send(int seat)=>CheckPermit(d,seat,new Directive(Maneuver.Engineer,seat==first?win:lose,i),true);
+            Send(reverse?second:first);
+            var hidden=PermitView(d,reverse?first:second);
+            Require(hidden.Passages[i].Builder==0 && hidden.Passages[i].Total==0 &&
+                hidden.Stock==1000,"Remote intent exposed "+label);
+            Send(reverse?first:second);
+            Require(Actor(d,first,win).PaidAlloy==cost && Actor(d,second,lose).PaidAlloy==other &&
+                d.View(first).Stock==1000-cost && d.View(second).Stock==1000-other,"Escrow "+label);
+            d.Step();
+            var lead=PermitView(d,first);
+            var lost=PermitView(d,second);
+            Require(lead.Passages[i].Builder==win && lead.Passages[i].Left==ticks-1 &&
+                lead.Stock==1000-cost && lost.Stock==1000 && !lost.Layout.Open(i) &&
+                Actor(d,second,lose).Standby==Standby.NoLane && Actor(d,second,lose).PaidAlloy==0,
+                $"Two crews paid on one crossing {label} stock={lead.Stock}/{lost.Stock} left={lead.Passages[i].Left}/{lost.Passages[i].Left}");
+            Require(lost.Passages[i].Builder==0 && lost.Passages[i].Total==0 &&
+                lost.Units.All(u=>u.Id!=win),"Fog exposed the winning engineer "+label);
+            // Stop on the bounced crew cannot refund twice.
+            Order(d,second,Maneuver.Stop,lose);
+            Advance(d,ticks-2);
+            Require(!d.View(first).Layout.Open(i) && d.View(first).Passages[i].Left==1 &&
+                d.View(second).Stock==1000,"Unexpected completion time or duplicate refund "+label);
+            d.Step();
+            var a=PermitView(d,first);
+            // A long span can open outside the losing crew's sight.
+            if(!d.View(second).Layout.Open(i))
+            {
+                TerrainStand(d,map,second,Hull.Scout,map.SpanX(i),map.SpanY(i));
+            }
+            var b=PermitView(d,second);
+            Require(a.Layout.Open(i) && b.Layout.Open(i) && a.Stock==1000-cost && b.Stock==1000 &&
+                a.Passages[i].Builder==0 && b.Passages[i].Builder==0,"Final charge "+label);
         }
 
         private static void ReducedLimitRaces()
@@ -197,7 +204,7 @@ namespace Crossing
                 int price=near?150:120,other=near?120:150;
                 (Duel game,int high,int lower) Scene(bool pending)
                 {
-                    var game=Scenario.Open(Arena.Ridge,west,east,RiverSettings(),true,map, freePlacement:false);
+                    var game=Scenario.Open(Arena.Ridge,west,east,RiverSettings(),true,map);
                     Require(game.Apply(0,Ready) && game.Apply(1,Ready),"Limit race readiness");
                     int high=highSite.Stage(game,0,0,run);
                     int lower=lowSite.Stage(game,1,1);
@@ -245,14 +252,14 @@ namespace Crossing
 
         private static void EmptyBreachSight()
         {
-            var map=PassageBoard(m=>m.PublicCount>0,"hidden public breach");
+            var map=PassageBoard(m=>m.PublicCount>0,"hidden public breach").WithPrivateDeposits();
             foreach(int seat in new[]{0,1})
             {
                 int slot=Enumerable.Range(0,map.PublicCount).OrderByDescending(i=>map.SpanHalfLength(i)).First();
                 int cx=map.SpanX(slot),cy=map.SpanY(slot);
                 (Duel game,int gun) Stage(bool collapse)
                 {
-                    var d=FreeStart(map);
+                    var d=CrossingMatch(map,RiverSettings());
                     int gun=d.EmptyGun(seat);
                     d.StageBeyondBridge(gun,slot,seat);
                     int eye=TerrainStand(d,map,seat,Hull.Worker,cx,cy);
@@ -388,7 +395,7 @@ namespace Crossing
                 return false;
             }
             var map=PassageBoard(Suitable,"separate timed field permits",compact,compact ? 119 : 68231);
-            return (map,first,second);
+            return (map.WithPrivateDeposits(),first,second);
         }
 
         // Stage the gun on the real running surface rather than an imaginary
@@ -416,7 +423,7 @@ namespace Crossing
                 int sign = seat == 0 ? -1 : 1, rival = 1 - seat;
                 int price = seat == 0 ? 120 : 150, ticks = seat == 0 ? 90 : 60;
                 int outer=first.Slot,low=second.Slot;
-                var d = OnePermit(board);
+                var d = CrossingMatch(board,SingleLimit());
                 int speed = d.Config.Speed(Hull.Worker, d.View(rival).Own);
                 int step = speed / Duel.Rate;
                 Require(step > 0 && speed % Duel.Rate == 0 && ObserverRun % step == 0,
@@ -471,8 +478,8 @@ namespace Crossing
                 // A rival commissions at the far end of the shared outer
                 // permit. Before scouting, an unseen deck cannot reject or
                 // discount our own distant dispatch, or become a breach target.
-                var built = OnePermit(board);
-                var empty = OnePermit(board);
+                var built = CrossingMatch(board,SingleLimit());
+                var empty = CrossingMatch(board,SingleLimit());
                 int travelTicks = ObserverRun / step;
                 var arrival=second.Face(rival);int approach=arrival.X;
                 (int Builder, int Observer) Stage(Duel game)
@@ -583,7 +590,7 @@ namespace Crossing
         {
             int outer=first.Slot,low=second.Slot;
             int rival = 1 - seat, fee = rival == 0 ? 120 : 150;
-            var d = OnePermit(board);
+            var d = CrossingMatch(board,SingleLimit());
             // The southern crew arrives just before the northern seal.
             // Its reservation may be accepted remotely. The handoff must
             // return it intact without disclosing the other paid job.
@@ -611,8 +618,7 @@ namespace Crossing
 
             // Discover a different locked alignment after that deck is
             // already down. Legal sight can update while the clock is frozen.
-            var r = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, SingleLimit(), rival == 0, board, freePlacement:false);
-            Require(r.Apply(0, Ready) && r.Apply(1, Ready), "Replacement fixture readiness");
+            var r = CrossingMatch(board,SingleLimit(),solo:rival==0);
             int crew = first.Stage(r,seat,seat);
             // In the solo case the opposing bot never receives a wire view.
             Require(r.Apply(seat,first.OrderAt(crew)),"Crew failed to place the disputed deck");
@@ -642,8 +648,7 @@ namespace Crossing
         private static void BridgeQuoteChange()
         {
             var (board,site,_)=PermitSurvey(false);
-            var d = Scenario.Open(Arena.Ridge, Side.FarShore, Side.Custodians, RidgeConfig.Standard, true, board, freePlacement:false);
-            Require(d.Apply(0, Ready) && d.Apply(1, Ready), "Quote fixture readiness");
+            var d = CrossingMatch(board,RidgeConfig.Standard,solo:true);
             int id=site.Stage(d,0,0);
             var order=site.OrderAt(id);
             d.Step();
@@ -740,7 +745,7 @@ namespace Crossing
             int limit=GridField("outerLimit");
             int N=first.Slot,S=second.Slot;
             int price=side==Side.FarShore?120:150,ticks=side==Side.FarShore?90:60;
-            var d=Scenario.Open(Arena.Ridge,side,side==Side.FarShore?Side.Custodians:Side.FarShore,SingleLimit(),true,m, freePlacement:false);
+            var d=Scenario.Open(Arena.Ridge,side,side==Side.FarShore?Side.Custodians:Side.FarShore,SingleLimit(),true,m);
             Require(d.Apply(0,Ready)&&d.Apply(1,Ready),"Live permits readiness");
             int a=first.Stage(d,0,0);
             int b=second.Stage(d,0,0,ShortRun);
@@ -794,7 +799,7 @@ namespace Crossing
             foreach(var site in new[]{first,second})
             {
                 int span=site.Slot;
-                var d=FreeStart(m);
+                var d=CrossingMatch(m,RiverSettings());
                 d.CutPublicSpans();
                 d.Step();
                 var unobserved=PermitView(d,seat);
@@ -871,7 +876,7 @@ namespace Crossing
         {
             int high=site.Slot;
             int second=1-first;
-            var d=FreeStart(m);
+            var d=CrossingMatch(m,RiverSettings());
             int Worker(int seat)=>site.Stage(d,seat,seat);
             int winner=Worker(first),other=Worker(second);
             CheckPermit(d,second,site.OrderAt(other),true);

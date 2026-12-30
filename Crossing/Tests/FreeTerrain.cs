@@ -8,13 +8,6 @@ namespace Crossing
 {
     public static partial class DuelChecks
     {
-        private static Duel FreeStart(RidgeMap board)
-        {
-            var d=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,board, freePlacement:false);
-            Require(d.Apply(0, Ready) && d.Apply(1,Ready),"free survey deployment");
-            return d;
-        }
-
         // The fixture places actors directly. Verify physical clearance
         // on the current board before introducing any traffic or observer.
         private static int TerrainStand(Duel d,RidgeMap board,int seat,Hull role,int x,int y)
@@ -47,13 +40,13 @@ namespace Crossing
                         !RidgeConvoy.Clear(m,Hull.Heavy,a.X,a.Y,b.X,b.Y);
                 }
                 var board=PassageBoard(m=>FieldSlot(m,k=>Suitable(m,k))>=0,
-                    "supported off-grid heavy crossing",true);
+                    "supported off-grid heavy crossing",true).WithPrivateDeposits();
                 int slot=FieldSlot(board,k=>Suitable(board,k));
                 int spanY=board.SpanNearY(slot)+displacement;
                 var (lo,hi)=board.BridgeBand(slot);
                 Require(!board.CanBridge(slot,lo-1,lo-1) && !board.CanBridge(slot,hi+1,hi+1),
                     "Unbounded field landing");
-                var d=FreeStart(board); var quiet=FreeStart(board);
+                var d=CrossingMatch(board,RiverSettings()); var quiet=CrossingMatch(board,RiverSettings());
                 var proposed=board.WithGround(board.OpenMask.With(slot),slot,spanY,board.ClearedMask,farY:spanY);
                 var foot=CrewStand(proposed,slot,seat);
                 var start=CrewStand(proposed,slot,seat,Hull.Heavy);
@@ -142,7 +135,7 @@ namespace Crossing
         }
         private static void OpenGrove(int seat,RidgeMap board)
         {
-            var d=FreeStart(board);var control=FreeStart(board);
+            var d=CrossingMatch(board,RiverSettings());var control=CrossingMatch(board,RiverSettings());
             int id=CuttingStand(board,seat);
             var g=CuttingPoint(board,id);
             int a=g.Y+g.Depth+2100,b=g.Y;

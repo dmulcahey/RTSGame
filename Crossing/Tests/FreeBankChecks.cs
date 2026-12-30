@@ -50,9 +50,6 @@ namespace Crossing
             throw new InvalidOperationException($"No supported straight field landing on {field.Code}");
         }
 
-        private static int WorkFace(RidgeMap survey,int span,Func<int,bool> accepts) =>
-            StraightLanding(survey,(i,y)=>i==span && accepts(y)).Y;
-
         private static bool ServiceableRow(RidgeMap field,int span,int y)
         {
             for(int end=0;end<2;end++)
@@ -68,10 +65,17 @@ namespace Crossing
             for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
             {
                 bool compact=seat!=0;
+                int seed=compact ? 119 : 11;
                 var survey=PassageBoard(m=>m.PublicCount>0 && m.FieldCount>=3 &&
                     StraightSites(m).Any(p=>ServiceableRow(m,p.Span,p.Y)),
-                    "multiple independent field projects",compact,compact ? 119 : 11);
-                BankGeometry(survey,seat);
+                    "multiple independent field projects",compact,seed);
+                var geometrySurvey=survey;
+                var geometry=BankFootprint(survey,seat);
+                if(!geometry.HasValue)
+                    geometrySurvey=PassageBoard(m=>(geometry=BankFootprint(m,seat)).HasValue,
+                        $"buildable tower overlapping a bridge shoe for seat {seat}",compact,seed);
+                BankGeometry(geometrySurvey,seat,geometry!.Value);
+
                 var host=survey.WithPrivateDeposits();
                 FieldAndExtras(host,seat);
                 CompetingLandings(host,seat);
@@ -81,7 +85,35 @@ namespace Crossing
             }
         }
 
-        private static void BankGeometry(RidgeMap survey,int seat)
+        private static IEnumerable<RidgeSite> ShoeTowers(RidgeMap map,int span,int west,int east,int end,int seat,int id)
+        {
+            var size=map.Scale.Site(Hull.Tower);
+            int half=map.FullHalfWidth(span);
+            int edge=half+size.HalfY-1;
+            int anchor=map.BridgeAnchor(span,end).X;
+            int y=end==0 ? west : east;
+            int sign=end==0 ? -1 : 1;
+            foreach(int offset in new[]{0,half,-half,edge,-edge,half/2,-half/2})
+            foreach(int bite in id>=0 ? new[]{1} : new[]{1,Math.Min(RidgeMap.ReliefPitch,size.HalfX)})
+            {
+                int x=anchor+sign*(size.HalfX-bite);
+                var tower=new RidgeSite(id,seat,Hull.Tower,x,y+offset,0,map.Scale);
+                if(map.Fits(tower) && map.MeetsLanding(span,west,east,tower)) yield return tower;
+            }
+        }
+
+        // A worker service pad does not promise a dry, level tower footprint.
+        // Select this overlap control independently of the live convoy survey.
+        private static (int Span,int Y,RidgeSite Tower)? BankFootprint(RidgeMap survey,int seat)
+        {
+            var free=survey.WithSites(Array.Empty<RidgeSite>());
+            foreach(var (span,y) in StraightSites(free))
+            foreach(var tower in ShoeTowers(free,span,y,y,seat,seat,130))
+                return (span,y,tower);
+            return null;
+        }
+
+        private static void BankGeometry(RidgeMap survey,int seat,(int Span,int Y,RidgeSite Tower) control)
         {
             var free=survey.WithSites(Array.Empty<RidgeSite>());
             Require(free.FreePlacement && !survey.FreePlacement && free.Survey==survey &&
@@ -109,20 +141,18 @@ namespace Crossing
 
             // A real shore tower touches the service edge. Shift it one mm
             // towards the centre and the physical and reported cases diverge.
-            int sign=seat==0 ? -1 : 1;
-            var size=free.Scale.Site(Hull.Tower);
-            RidgeSite TowerAt(int span,int at,int shift)=>new RidgeSite(130,seat,Hull.Tower,
-                free.BridgeAnchor(span,seat).X+sign*(size.HalfX-1),at+shift,0,free.Scale);
-            var (slot,y)=StraightLanding(free,(i,at)=>free.Fits(TowerAt(i,at,0)));
+            var (slot,y,tower)=control;
             int half=free.FullHalfWidth(slot);
-            var tower=TowerAt(slot,y,0);
-            int touch=half+size.HalfY;
-            Require(!free.MeetsLanding(slot,y,y,TowerAt(slot,y,touch)) &&
-                free.MeetsLanding(slot,y,y,TowerAt(slot,y,touch-1)) &&
+            int touch=half+tower.HalfY;
+            RidgeSite AtOffset(int shift)=>new RidgeSite(tower.Id,seat,Hull.Tower,
+                tower.X,y+shift,0,free.Scale);
+            Require(free.Fits(tower) && free.MeetsLanding(slot,y,y,tower) &&
+                !free.MeetsLanding(slot,y,y,AtOffset(touch)) &&
+                free.MeetsLanding(slot,y,y,AtOffset(touch-1)) &&
                 !free.DecksOverlap(slot,y,y,slot,y+2*half,y+2*half) &&
                 free.DecksOverlap(slot,y,y,slot,y+2*half-1,y+2*half-1),
                 "Flush contact and positive overlap disagreed at the steel edge");
-            var support=new RidgeSite(-1,seat,Hull.Depot,tower.X,tower.Y,size.HalfX,size.HalfY);
+            var support=new RidgeSite(-1,seat,Hull.Depot,tower.X,tower.Y,tower.HalfX,tower.HalfY,scale:free.Scale);
             var busy=survey.WithSites(new[]{tower});
             var equipment=survey.WithSites(Array.Empty<RidgeSite>(),new[]{support});
             Require(!busy.CanBridge(slot,y) && !equipment.CanBridge(slot,y) &&
@@ -148,7 +178,7 @@ namespace Crossing
             var prior=equipment.WithReportedWorks(mask,ys,mask,0,farSites:ends);
             Require(refused && partial.Open(slot) && partial.SpanY(slot)==y &&
                 partial.Structures.Single().Id==tower.Id && prior.Supports.Single().Id==support.Id &&
-                partial.Blocked(tower.X,y) && busy.BuiltMask==free.PublicMask,
+                partial.Blocked(tower.X,tower.Y) && busy.BuiltMask==free.PublicMask,
                 "Physical overlap accepted or a remembered obstacle disappeared");
             refused=false;
             ends[slot]++;
@@ -174,13 +204,19 @@ namespace Crossing
                 var map=prior.Layout;
                 int cost=d.Config.BridgePrice(prior.Own,true);
                 int ticks=d.Config.BridgeTicks(prior.Own,true);
-                var (slot,y)=StraightLanding(map,(i,at)=>ServiceableRow(map,i,at));
+                int extra=-1;
+                var (slot,y)=StraightLanding(map,(i,at)=>
+                {
+                    if(!ServiceableRow(map,i,at)) return false;
+                    var work=RidgeBridgePermit.BridgeFace(map,i,seat,at,at,Hull.Worker,0);
+                    if(!d.OpenProjectStand(Hull.Worker,work.X,work.Y)) return false;
+                    extra=FieldSlot(map,j=>j!=i &&
+                        !map.DecksOverlap(i,at,at,j,map.SpanNearY(j),map.SpanFarY(j)) &&
+                        d.OpenProjectStand(Hull.Worker,CrewStand(map,j,seat).X,CrewStand(map,j,seat).Y));
+                    return extra>=0;
+                });
                 var face=RidgeBridgePermit.BridgeFace(map,slot,seat,y,y,Hull.Worker,0);
                 int a=TerrainStand(d,map,seat,Hull.Worker,face.X,face.Y);
-                int extra=FieldSlot(map,i=>i!=slot &&
-                    !map.DecksOverlap(slot,y,y,i,map.SpanNearY(i),map.SpanFarY(i)) &&
-                    d.OpenProjectStand(Hull.Worker,CrewStand(map,i,seat).X,CrewStand(map,i,seat).Y));
-                Require(extra>=0,"Second independent permit missing");
                 var other=CrewStand(map,extra,seat);
                 int b=TerrainStand(d,map,seat,Hull.Worker,other.X,other.Y);
                 var opening=ShelterPacket(d,seat);
@@ -288,41 +324,111 @@ namespace Crossing
                 retry.Layout.SpanNearY(slot)==y && retry.Layout.SpanFarY(slot)==y,"Released shoe could not be reused");
         }
 
-        // A builder and an engineer can reach opposite banks in the same
-        // tick. Only the first physical handoff spends the materials.
+        private readonly struct FacilitySite
+        {
+            internal readonly int Slot,West,East;
+            internal readonly (int X,int Y) Engineer,NearWork,FarWork;
+            internal readonly RidgeSite Near,Far;
+
+            internal FacilitySite(int slot,int west,int east,(int X,int Y) engineer,
+                RidgeSite near,(int X,int Y) nearWork,RidgeSite far,(int X,int Y) farWork)
+            {
+                Slot=slot;West=west;East=east;Engineer=engineer;
+                Near=near;NearWork=nearWork;Far=far;FarWork=farWork;
+            }
+        }
+
+        private static FacilitySite? FacilityWitness(Duel game,int seat)
+        {
+            var map=game.OccupiedFixtureGround;
+            int rival=1-seat;
+            var own=game.View(seat);
+            var opposed=game.View(rival);
+            var occupants=own.Units.Where(u=>u.Seat==seat)
+                .Concat(opposed.Units.Where(u=>u.Seat==rival)).ToArray();
+            long sight=RidgeTactics.MaximumSight(game.Config,game.Config.Sight(Hull.Worker));
+            bool Distant((int X,int Y) a,(int X,int Y) b)
+            {
+                long dx=(long)a.X-b.X,dy=(long)a.Y-b.Y;
+                return dx*dx+dy*dy>sight*sight;
+            }
+            bool Open((int X,int Y) at)=>game.OpenProjectStand(Hull.Worker,at.X,at.Y);
+            bool Collides((int X,int Y) a,(int X,int Y) b)=>
+                Duel.TargetOverlap(Hull.Worker,a.X,a.Y,Hull.Worker,b.X,b.Y,map.Scale);
+            bool CrewClear(RidgeSite lot)=>!occupants.Any(u=>
+                Duel.BlocksFoundation(lot,own.FactionOf(u.Seat),u.Kind,u.X,u.Y,u.Heading));
+            IEnumerable<(int Slot,int West,int East)> Permits()
+            {
+                foreach(var (slot,y) in StraightSites(map)) yield return (slot,y,y);
+                for(int i=map.PublicCount;i<map.SpanCount;i++)
+                    if(map.TryBridgeSite(i,map.SpanNearY(i),out int west,out int east) && west!=east)
+                        yield return (i,west,east);
+            }
+            foreach(var (slot,west,east) in Permits())
+            {
+                var crew=RidgeBridgePermit.BridgeFace(map,slot,0,west,east,Hull.Worker,0);
+                if(!Open(crew)) continue;
+                foreach(var near in ShoeTowers(map,slot,west,east,0,seat,-1).Where(CrewClear))
+                {
+                    foreach(var local in RidgeSiting.WorkFaces(map,near).Where(p=>Open(p) && !Collides(p,crew)))
+                    foreach(var far in ShoeTowers(map,slot,west,east,1,rival,-1).Where(CrewClear))
+                    {
+                        if(!Distant((far.X,far.Y),crew) || !Distant((far.X,far.Y),local)) continue;
+                        foreach(var away in RidgeSiting.WorkFaces(map,far).Where(Open))
+                            if(Distant(away,crew) && Distant(away,local))
+                                return new FacilitySite(slot,west,east,crew,near,local,far,away);
+                    }
+                }
+            }
+            return null;
+        }
+
+        // Competing paid work needs separate supported footprints and work
+        // faces. Its visibility checks are independent of deck alignment.
         private static void FacilityLanding(RidgeMap survey,int seat)
         {
-            // Stage opposite work faces on the same private realization.
-            // Reverse the player roles without requiring a mirrored map.
-            var live=NewFreeRiver(survey);
-            var quiet=NewFreeRiver(survey);
-            var field=live.View(seat).Layout;
-            int rival=1-seat;
-            var size=survey.Scale.Site(Hull.Tower);
-            int stand=size.HalfY+survey.Scale.Service(Hull.Worker);
-            int TowerX(int slot,int end)=>field.BridgeAnchor(slot,end).X+
-                (end==0 ? -1 : 1)*(size.HalfX-RidgeMap.ReliefPitch);
-            bool Face(int i,int end,int owner,int y)
+            var rules=RiverSettings();
+            RidgeMap? authority=null;
+            Duel? prepared=null;
+            FacilitySite? witness=null;
+            bool Prepare(RidgeMap map)
             {
-                int x=TowerX(i,end);
-                var lot=new RidgeSite(-1,owner,Hull.Tower,x,y,0,survey.Scale);
-                return field.Fits(lot) && field.MeetsLanding(i,y,y,lot) &&
-                    live.OpenProjectStand(Hull.Worker,x,y-stand) &&
-                    RidgeSiting.WorkFaces(field,lot).Contains((x,y-stand));
+                RidgeMap field;
+                Duel trial;
+                try
+                {
+                    field=map.WithPrivateDeposits();
+                    trial=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,rules,false,field);
+                }
+                catch(ArgumentException e) when(RidgeMap.IsUnavailable(e)) { return false; }
+                var selected=FacilityWitness(trial,seat);
+                if(!selected.HasValue) return false;
+                authority=field;
+                prepared=trial;
+                witness=selected;
+                return true;
             }
-            var (slot,landing)=StraightLanding(field,(i,y)=>Face(i,0,seat,y) && Face(i,1,rival,y) &&
-                ServiceableRow(field,i,y) && field.Spans[i].TX-field.Spans[i].X>live.Config.Sight(Hull.Worker));
-            var face=RidgeBridgePermit.BridgeFace(field,slot,0,landing,landing,Hull.Worker,0);
-            int near=TowerX(slot,0),far=TowerX(slot,1);
+            if(!Prepare(survey))
+                _=PassageBoard(Prepare,$"opposed supported tower and bridge handoff for seat {seat}",seat!=0);
+            var control=witness!.Value;
+            Console.WriteLine($"CHECK tower and bridge handoff {authority!.Code} seat {seat}, span {control.Slot}, shoes {control.West}/{control.East}");
+            var live=Scenario.Staged(prepared!);
+            Require(live.Apply(0,Ready) && live.Apply(1,Ready),"Mixed landing readiness");
+            var quiet=NewFreeRiver(authority!);
+            var field=live.View(seat).Layout;
+            int rival=1-seat,slot=control.Slot,west=control.West,east=control.East;
+            var near=control.Near;
+            var far=control.Far;
+            bool FarSupport(RidgeSite site)=>site.X==far.X && site.Y==far.Y;
             (int Crew,int Local,int Away) Stage(Duel d) =>
-                (TerrainStand(d,field,seat,Hull.Worker,face.X,face.Y),
-                 TerrainStand(d,field,seat,Hull.Worker,near,landing-stand),
-                 TerrainStand(d,field,rival,Hull.Worker,far,landing-stand));
+                (TerrainStand(d,field,seat,Hull.Worker,control.Engineer.X,control.Engineer.Y),
+                 TerrainStand(d,field,seat,Hull.Worker,control.NearWork.X,control.NearWork.Y),
+                 TerrainStand(d,field,rival,Hull.Worker,control.FarWork.X,control.FarWork.Y));
             var team=Stage(live);
             Require(team==Stage(quiet),"Different mixed starts");
-            var local=new Directive(Maneuver.PlaceTower,team.Local,near,landing);
-            var away=new Directive(Maneuver.PlaceTower,team.Away,far,landing);
-            var bridge=RidgeBridgePermit.Place(field,team.Crew,slot,landing,landing);
+            var local=new Directive(Maneuver.PlaceTower,team.Local,near.X,near.Y);
+            var away=new Directive(Maneuver.PlaceTower,team.Away,far.X,far.Y);
+            var bridge=RidgeBridgePermit.Place(field,team.Crew,slot,west,east);
             int start=live.Config.StartAlloy;
             // A paid but travelling crew has no physical claim yet.
             // Releasing either order must refund before handoff.
@@ -333,11 +439,11 @@ namespace Crossing
             Require(live.View(seat).Stock==start,"Unstarted orders lost escrow");
             CheckPermit(live,seat,bridge,true);
             live.Step(); quiet.Step();
-            Require(RidgeSiting.Probe(ShelterPacket(live,seat),team.Local,Hull.Tower,near,landing).Length>0 &&
+            Require(RidgeSiting.Probe(ShelterPacket(live,seat),team.Local,Hull.Tower,near.X,near.Y).Length>0 &&
                 !live.Apply(seat,local),"Own bridge crew and foundation both reserved");
             // A hidden rival proposal is never a map obstacle.
             foreach (var d in new[]{live,quiet})
-                Require(RidgeSiting.Probe(ShelterPacket(d,rival),team.Away,Hull.Tower,far,landing).Length==0 &&
+                Require(RidgeSiting.Probe(ShelterPacket(d,rival),team.Away,Hull.Tower,far.X,far.Y).Length==0 &&
                     d.Apply(rival,away),"Opposite seat exposed remote bridge order");
             Require(SeatPacket(live.View(rival)).SequenceEqual(SeatPacket(quiet.View(rival))),
                 "Unequal hidden mixed booking receipts");
@@ -350,8 +456,8 @@ namespace Crossing
             Require(live.View(seat).Stock==spent && builder.PaidAlloy==live.Config.Price(Hull.Tower) &&
                 bounced.Stock+builder.PaidAlloy==start && builder.RouteHeld && builder.State==Work.Build &&
                 builder.Standby==Standby.NoLane && bounced.Passages[slot].Builder==0 &&
-                bounced.Layout.Structures.All(s=>s.X!=far || s.Y!=landing),
-                $"Late tower race {survey.Code} y={landing}, seat={seat}, stock={live.View(seat).Stock}/{bounced.Stock} " +
+                bounced.Layout.Structures.All(s=>!FarSupport(s)),
+                $"Late tower race {field.Code} shoes={west}/{east}, seat={seat}, stock={live.View(seat).Stock}/{bounced.Stock} " +
                 $"crew={Actor(live,rival,team.Away).Standby} builder={bounced.Passages[slot].Builder}");
             Order(live,rival,Maneuver.Stop,team.Away);
             Require(live.View(rival).Stock==start && Actor(live,rival,team.Away).PaidAlloy==0,
@@ -361,7 +467,7 @@ namespace Crossing
             Advance(live,2);
             var foundation=ShelterPacket(live,rival);
             Require(foundation.Stock==start-live.Config.Price(Hull.Tower) &&
-                foundation.Layout.Structures.Any(s=>s.X==far && s.Y==landing),
+                foundation.Layout.Structures.Any(FarSupport),
                 "Reissued foundation missing or incorrectly charged");
             // Reverse the race. The tower is beyond the builder's sight.
             CheckPermit(live,seat,bridge,true);
@@ -370,17 +476,17 @@ namespace Crossing
             var engineer=Actor(live,seat,team.Crew);
             Require(noLane.Stock+engineer.PaidAlloy==spent && engineer.PaidAlloy==start-spent &&
                 engineer.Standby==Standby.Unsafe && engineer.State==Work.Engineer &&
-                noLane.Layout.CanBridge(slot,landing) && noLane.Layout.Structures.All(s=>s.X!=far || s.Y!=landing),
-                $"Hidden foundation {survey.Code} stock={noLane.Stock} crew={engineer.Standby} escrow={engineer.PaidAlloy}");
+                noLane.Layout.CanBridge(slot,west,east) && noLane.Layout.Structures.All(s=>!FarSupport(s)),
+                $"Hidden foundation {field.Code} stock={noLane.Stock} crew={engineer.Standby} escrow={engineer.PaidAlloy}");
             Order(live,seat,Maneuver.Stop,team.Crew);
             Require(live.View(seat).Stock==spent,"Hidden foundation consumed the bridge escrow");
-            var building=foundation.Layout.Structures.Single(s=>s.X==far && s.Y==landing);
+            var building=foundation.Layout.Structures.Single(FarSupport);
             var lookout=Enumerable.Range(0,RidgeSite.ExitCount).Select(i=>RidgeConvoy.Door(building,Hull.Scout,i))
-                .First(p=>live.OpenProjectStand(Hull.Scout,p.X,p.Y) && foundation.Layout.FireLine(p.X,p.Y,far,landing));
+                .First(p=>live.OpenProjectStand(Hull.Scout,p.X,p.Y) && foundation.Layout.FireLine(p.X,p.Y,far.X,far.Y));
             TerrainStand(live,field,seat,Hull.Scout,lookout.X,lookout.Y);
             live.Step();
             var spotted=ShelterPacket(live,seat);
-            Require(spotted.Layout.Structures.Any(s=>s.Id==building.Id) && !spotted.Layout.CanBridge(slot,landing),
+            Require(spotted.Layout.Structures.Any(s=>s.Id==building.Id) && !spotted.Layout.CanBridge(slot,west,east),
                 "Scouted foundation did not obstruct the landing");
             CheckPermit(live,seat,bridge,false);
         }

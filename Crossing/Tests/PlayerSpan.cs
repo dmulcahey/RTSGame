@@ -27,7 +27,7 @@ namespace Crossing
                     var test=m.WithGround(m.OpenMask.With(i),i,y,m.ClearedMask,farY:far);
                     return RidgeConvoy.Clear(test,Hull.Worker,a.X,a.Y,b.X,b.Y);
                 }
-                var map=PassageBoard(m=>FieldSlot(m,k=>Usable(m,k))>=0,"player-selected bridge",compact);
+                var map=PassageBoard(m=>FieldSlot(m,k=>Usable(m,k))>=0,"player-selected bridge",compact).WithPrivateDeposits();
                 int slot=FieldSlot(map,k=>Usable(map,k));
                 int y=map.SpanNearY(slot)+shift,far=map.SpanFarY(slot)+shift;
                 var (lo,hi)=map.BridgeBand(slot);
@@ -40,8 +40,8 @@ namespace Crossing
                     $"Crossing {slot} lost its physical bounds or overlaps a public deck.");
                 var from=RidgeBridgePermit.BridgeFace(map,slot,seat,y,far,Hull.Worker,0);
                 var to=RidgeBridgePermit.BridgeFace(map,slot,rival,y,far,Hull.Worker,0);
-                var live=FreeStart(map);
-                var idle=FreeStart(map);
+                var live=CrossingMatch(map,cfg);
+                var idle=CrossingMatch(map,cfg);
                 int worker=TerrainStand(live,map,seat,Hull.Worker,from.X,from.Y);
                 Require(worker==TerrainStand(idle,map,seat,Hull.Worker,from.X,from.Y),"Mismatched control crew");
                 int stock=live.View(seat).Stock;

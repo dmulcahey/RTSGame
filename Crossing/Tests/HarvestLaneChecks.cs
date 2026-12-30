@@ -125,7 +125,7 @@ namespace Crossing
             foreach(var stand in stands.OrderBy(p=>RidgeSpan(p.X,p.Y,centre.X,centre.Y)))
                 if(GroundDoorOpen(host,host,Hull.Patrol,stand,false))
                     return StageLandmarkActor(1-site.Seat,Hull.Patrol,stand.X,stand.Y);
-            throw new InvalidOperationException($"No clear patrol stand on HQ {site.Id} receiving face");
+            return 0;
         }
 
         // Detached seat reports isolate job memory from physical occupancy.
@@ -521,6 +521,7 @@ namespace Crossing
             // A synthetic surveyed yard isolates the reservation geometry.
             // The separate recorded control exercises a deployed free yard.
             units.Clear();
+            RefreshBuildings();
             int node=HomeNode(homePads[0]);
             var left=layout.PickupAt(node,0);
             var right=layout.PickupAt(node,SlotCount-1);
@@ -565,6 +566,7 @@ namespace Crossing
         internal void CheckReservationStorage()
         {
             units.Clear();
+            RefreshBuildings();
             int node=HomeNode(homePads[0]);
             var point=layout.PickupAt(node,0);
             var worker=RidgeAdd(0,Hull.Worker,point);
@@ -1096,26 +1098,47 @@ namespace Crossing
                 var initial=branch.View(0);
                 int worker=RidgeHomestead.OpeningId(0,1),node=HomeNode(initial.HomePad);
                 branch.BeginSupplyChecks(scan);
+                // A second cycle starts at the receiving face. Its route
+                // can be longer than the opening worker's short first leg.
+                // Bound travel separately from the real extraction clock.
+                int Travel(int seat,int id)
+                {
+                    int speed=Actor(branch,seat,id).Speed;
+                    Require(speed>0,"Expected a mobile home hauler");
+                    return (RidgeHomestead.SearchReach*Duel.Rate+speed-1)/speed;
+                }
+                DuelView Drop(DuelView prior,int seat,int id,int seam,bool home,int cycle)
+                {
+                    int travel=Travel(seat,id);
+                    Until(branch,travel+branch.Config.GatherTicks,()=>branch.HarvestSample(id).Cargo>0,
+                        $"No load on seat {seat} haul {cycle}");
+                    var carrier=Actor(branch,seat,id);
+                    int load=carrier.Cargo;
+                    var loaded=branch.View(seat);
+                    Require(load>0 && (!home || load==branch.Config.Load(false)) &&
+                        prior.Remaining[seam]-loaded.Remaining[seam]==load && prior.Stock==loaded.Stock &&
+                        branch.HarvestSample(id).Source==seam,
+                        $"Incorrect extraction or early credit on seat {seat} haul {cycle}");
+                    Until(branch,travel,()=>branch.HarvestSample(id).Cargo==0,
+                        $"No loaded return on seat {seat} haul {cycle}");
+                    var delivered=branch.View(seat);
+                    int paid=delivered.Delivered-prior.Delivered;
+                    int mined=prior.Remaining[seam]-delivered.Remaining[seam];
+                    int released=prior.HomeWorks.Rack-delivered.HomeWorks.Rack;
+                    Require(mined==load && paid==mined+(home ? released : 0) &&
+                        delivered.Stock-prior.Stock==paid && Actor(branch,seat,id).Cargo==0,
+                        $"Incorrect delivery, stock or rack accounting on seat {seat} haul {cycle}");
+                    Console.WriteLine($"PASS supply scan={scan}, seat={seat}, haul={cycle}, load={load}, paid={paid}, tick={branch.Tick}");
+                    return delivered;
+                }
                 Order(branch,0,Maneuver.Gather,worker,node);
-                Until(branch,20*Duel.Rate,()=>branch.View(0).Delivered>initial.Delivered,"Missing home delivery");
-                var final=branch.View(0);
-                int paid=final.Delivered-initial.Delivered;
-                int mined=initial.Remaining[node]-final.Remaining[node];
-                int released=initial.HomeWorks.Rack-final.HomeWorks.Rack;
-                Require(mined==branch.Config.Load(false) && paid==mined+released &&
-                    final.Stock-initial.Stock==paid && Actor(branch,0,worker).Cargo==0,
-                    "The recorded home delivery changed stock, cargo or extraction");
-                Until(branch,20*Duel.Rate,()=>branch.View(0).Delivered>final.Delivered,"Missing repeat delivery");
+                var first=Drop(initial,0,worker,node,true,1);
+                Drop(first,0,worker,node,true,2);
                 Order(branch,0,Maneuver.Stop,worker);
                 var east=branch.View(1);
                 int seam=HomeNode(east.HomePad);
                 Order(branch,1,Maneuver.Gather,rig,seam);
-                Until(branch,60*Duel.Rate,()=>branch.View(1).Delivered>east.Delivered,"Missing industrial delivery");
-                var delivered=branch.View(1);
-                int received=delivered.Delivered-east.Delivered;
-                Require(received>0 && delivered.Stock-east.Stock==received &&
-                    east.Remaining[seam]-delivered.Remaining[seam]==received && Actor(branch,1,rig).Cargo==0,
-                    "The Thimble credited an incorrect delivery");
+                Drop(east,1,rig,seam,false,1);
                 visited=branch.SupplyWork;
                 work=branch.SupplySelection;
                 CapacityReplay(recording,branch);
@@ -1183,6 +1206,7 @@ namespace Crossing
                 return journal.Capture().Encode();
             }
             Require(Build(true).SequenceEqual(Build(false)),"Paid dispatch or construction replay changed");
+            Console.WriteLine("PASS paid depot approach, one charge, released builder and exact replay under both supply selectors");
         }
 
         private static void PaidBridgeRetry()
@@ -1191,15 +1215,22 @@ namespace Crossing
             var game=new Duel(Arena.Ridge,Side.FarShore,Side.Custodians,RiverSettings(),false,survey);
             using var capture=Scenario.Record(game,seed:IndustrialSeed);
             CapacityStart(game);
+            var worker=Own(game,0,Hull.Worker);
+            int crew=worker.Id;
+            // Bound the approach independently of the opening's position.
+            // The order must still enter through the live field permit.
+            var order=StageDueEngineering(game,worker);
             var before=game.View(0);
-            int crew=Own(game,0,Hull.Worker).Id;
-            var (span,west,east)=SkewLanding(before.Layout);
-            int paid=before.Stock-game.Config.BridgePrice(before.Own,true);
-            var order=RidgeBridgePermit.Place(before.Layout,crew,span,west,east);
+            int fee=game.Config.BridgePrice(before.Own,true);
+            int paid=before.Stock-fee;
+            Console.WriteLine($"CHECK paid bridge retry on {before.Layout.Code}, span {order.X}, tick {game.Tick}");
             game.VerifyBridgeCrews(0);
             Scenario.Order(game,0,order);
             game.VerifyBridgeCrews(1);
-            Require(game.View(0).Stock==paid,"Bridge approach did not take escrow");
+            var booked=Actor(game,0,crew);
+            Require(game.View(0).Stock==paid && booked.PaidAlloy==fee && !booked.RouteHeld &&
+                (booked.X,booked.Y)!=(booked.TargetX,booked.TargetY),
+                "Bridge approach did not route and take escrow before handoff");
             var journal=capture.Capture();
             journal.Verify();
             var fork=journal.Fork(game.Tick,journal.InputCount);
@@ -1207,62 +1238,115 @@ namespace Crossing
             fork.VerifyBridgeCrews(1);
             Order(fork,0,Maneuver.Stop,crew);
             fork.VerifyBridgeCrews(0);
-            Require(fork.View(0).Stock==before.Stock,"Paid approach did not refund");
+            Require(fork.View(0).Stock==before.Stock && Actor(fork,0,crew).PaidAlloy==0,
+                "Paid approach did not refund");
             Scenario.Order(fork,0,order);
             fork.VerifyBridgeCrews(1);
             game.VerifyBridgeCrews(1);
-            Require(fork.View(0).Stock==paid,"Retry charged twice");
+            Require(fork.View(0).Stock==paid && Actor(fork,0,crew).PaidAlloy==fee,"Retry charged twice");
             Advance(fork,1);
+            var walking=Actor(fork,0,crew);
+            Require(walking.State==Work.Engineer && walking.PaidAlloy==fee && !walking.RouteHeld &&
+                walking.WorkTicks==booked.WorkTicks && (walking.X,walking.Y)!=(booked.X,booked.Y),
+                "Retried engineer did not advance toward the landing before work");
             CapacityReplay(retry,fork).VerifyBridgeCrews(1);
+            Console.WriteLine("PASS paid bridge approach, refund, retry and restored crew membership");
         }
 
-        // Exercise the surveyed pickups above in a live controller turn.
-        // The raid on each unloading face is staged. Normal orders assign
-        // the crews, and both controllers must choose legal towers.
+        private static void WorkingBridge()
+        {
+            var crossing=IndustrialStart(1,Side.FarShore);
+            IndustrialReady(crossing,0,false);
+            crossing.CheckWorkingBridge();
+        }
+
+        // Stage visible threats at both receiving fronts. Reverse the
+        // factions on the same accepted starts and keep the original
+        // ore-side attack as a distinct posture. The controller chooses
+        // whether to buy a tower. Require each physical start to witness a
+        // genuine paid tower and run the independent blocked-door controls.
         private static void HarvestSiting(RidgeMap survey)
         {
             const int seats=RidgeCapacity.PairedSeats;
-            var roster=new RidgeRoster(MatchFixtures.People(seats,computers:true));
-            var field=new Duel(new RidgeDeployment(roster,survey,MatchFixtures.Rules(seats)));
-            field.OpenAudience();
-            field.WatchTick();
-            for(int seat=0;seat<seats;seat++)
+            var people=MatchFixtures.People(seats,computers:true);
+            var deployment=new RidgeDeployment(new RidgeRoster(people),survey,MatchFixtures.Rules(seats));
+            var starts=Enumerable.Range(0,seats).Select(seat=>deployment[seat]).ToArray();
+            var exchanged=new RidgeRoster(people.Select(p=>new RidgeParticipant(p.Id,p.Team,
+                RidgeSeats.OtherFaction(p.Faction),p.Controller)).ToArray());
+            var reverse=RidgeDeployment.Restore(exchanged,deployment.Map,deployment.Config,starts);
+            var witnessed=new System.Collections.Generic.HashSet<Side>();
+            var witnessedStarts=new System.Collections.Generic.HashSet<int>();
+            foreach(bool opposite in new[]{false,true})
+            foreach(var opening in new[]{deployment,reverse})
             {
-                var opening=field.View(seat);
-                int node=HomeNode(opening.HomePad);
-                foreach(var u in opening.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker))
-                    Scenario.Order(field,seat,new Directive(Maneuver.Gather,u.Id,node,flags:OrderFlags.Direct));
-                var site=new RidgeSite(Own(field,seat,Hull.Base));
-                var pickup=opening.Layout.PickupAt(node,SlotCount/2);
-                int attacker=field.StageHarvestRaid(site,site.ToLocal(pickup.X,pickup.Y).Y<0);
-                Require(field.View(seat).Units.Any(u=>u.Id==attacker),$"Seat {seat} cannot see the raid");
+                var field=new Duel(opening);
+                field.OpenAudience();
+                field.WatchTick();
+                for(int seat=0;seat<seats;seat++)
+                {
+                    var view=field.View(seat);
+                    int node=HomeNode(view.HomePad);
+                    foreach(var u in view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker))
+                        Scenario.Order(field,seat,new Directive(Maneuver.Gather,u.Id,node,flags:OrderFlags.Direct));
+                    var site=new RidgeSite(Own(field,seat,Hull.Base));
+                    var pickup=view.Layout.PickupAt(node,SlotCount/2);
+                    bool oreSide=site.ToLocal(pickup.X,pickup.Y).Y<0;
+                    int attacker=field.StageHarvestRaid(site,opposite ? !oreSide : oreSide);
+                    if(opposite && attacker==0)
+                    {
+                        Console.WriteLine($"No physically clear patrol stand opposite the ore at {view.Layout.Code}, home {view.HomePad}");
+                        attacker=field.StageHarvestRaid(site,oreSide);
+                    }
+                    Require(attacker>0 && field.View(seat).ReportedContact(attacker)!=null,
+                        $"No legal visible raid on home {view.HomePad}, seat {seat}");
+                }
+                field.CheckWatchOpening(seats*(RidgeCapacity.OpeningMobiles(field.Config)+1));
+                using var recording=Scenario.Record(field,watch:true,seed:survey.SourceSeed);
+                field.WatchTick();
+                var history=recording.Capture();
+                history.Verify();
+                var replay=history.Open(history.StartTick,0);
+                for(int index=0;index<history.InputCount;index++)
+                {
+                    var input=history.Inputs[index];
+                    var order=input.Order;
+                    if(input.Origin!=InputOrigin.Controller || order.Action!=Maneuver.PlaceTower || !input.Accepted)
+                        continue;
+                    int seat=input.Seat;
+                    replay.Seek(input.Tick,index);
+                    var view=replay.Game.View(seat);
+                    var map=view.Layout;
+                    var tower=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,order.Y,order.Heading);
+                    var built=map.WithSites(map.Structures.Append(tower).ToArray(),map.Supports);
+                    var crew=view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Gather).ToArray();
+                    var targets=crew.Select(u=>(u.TargetX,u.TargetY)).ToHashSet();
+                    int node=HomeNode(view.HomePad);
+                    Require(crew.Length==SlotCount && crew.Any(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)) &&
+                        targets.Count==SlotCount && Enumerable.Range(0,SlotCount).All(i=>targets.Contains(map.PickupAt(node,i))) &&
+                        crew.All(u=>RidgeConvoy.Fits(built,u.Kind,u.TargetX,u.TargetY) &&
+                            RidgeConvoy.Plan(built,u.Kind,u.X,u.Y,u.TargetX,u.TargetY)!=null),
+                        $"Tower would close a reserved pickup or approach for seat {seat} on {map.Code}");
+                    replay.Seek(input.Tick,index+1);
+                    var after=replay.Game.View(seat);
+                    var builder=after.ReportedContact(order.Unit);
+                    Require(builder!=null && builder.Seat==seat && builder.Placement &&
+                        builder.PlannedKind==Hull.Tower && (builder.PlannedX,builder.PlannedY)==(order.X,order.Y) &&
+                        builder.PaidAlloy==view.Config.Price(Hull.Tower) && after.Stock==view.Stock-builder.PaidAlloy,
+                        $"Tower bid did not become a paid claim for seat {seat} on {map.Code}");
+                    var incoming=crew.Where(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY))
+                        .OrderBy(u=>tower.Distance(u.TargetX,u.TargetY)).First();
+                    Duel.CheckHarvestDoors(view,incoming,tower);
+                    witnessed.Add(view.Own);
+                    witnessedStarts.Add(view.HomePad);
+                    Console.WriteLine($"PASS {view.Own} paid tower preserves every pickup on {map.Code}, home {view.HomePad}, opposite={opposite}");
+                }
             }
-            field.CheckWatchOpening(seats*(RidgeCapacity.OpeningMobiles(field.Config)+1));
-            using var recording=Scenario.Record(field,watch:true,seed:survey.SourceSeed);
-            field.WatchTick();
-            var history=recording.Capture();
-            history.Verify();
-            var game=history.Fork(history.StartTick,0);
-            for(int seat=0;seat<game.SeatCount;seat++)
-            {
-                var view=game.View(seat);
-                var order=history.Inputs.Single(r=>r.Tick==history.StartTick && r.Seat==seat &&
-                    r.Origin==InputOrigin.Controller && r.Order.Action==Maneuver.PlaceTower && r.Accepted).Order;
-                var map=view.Layout;
-                var tower=RidgeSiting.Site(map,0,seat,Hull.Tower,order.X,order.Y,order.Heading);
-                var built=map.WithSites(map.Structures.Append(tower).ToArray(),map.Supports);
-                var crew=view.Units.Where(u=>u.Seat==seat && u.Kind==Hull.Worker && u.State==Work.Gather).ToArray();
-                var targets=crew.Select(u=>(u.TargetX,u.TargetY)).ToHashSet();
-                int node=HomeNode(view.HomePad);
-                Require(crew.Length==SlotCount && crew.Any(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY)) &&
-                    targets.Count==SlotCount && Enumerable.Range(0,SlotCount).All(i=>targets.Contains(map.PickupAt(node,i))) &&
-                    crew.All(u=>RidgeConvoy.Fits(built,u.Kind,u.TargetX,u.TargetY) &&
-                        RidgeConvoy.Plan(built,u.Kind,u.X,u.Y,u.TargetX,u.TargetY)!=null),
-                    $"Tower would close a reserved pickup or approach for seat {seat} on {map.Code}");
-                var incoming=crew.Where(u=>(u.X,u.Y)!=(u.TargetX,u.TargetY))
-                    .OrderBy(u=>tower.Distance(u.TargetX,u.TargetY)).First();
-                Duel.CheckHarvestDoors(view,incoming,tower);
-            }
+            foreach(var start in starts)
+                Require(witnessedStarts.Contains(start.Pad),
+                    $"No paid harvest-defence tower on physical home {start.Pad} of {survey.Code} across both fronts");
+            foreach(var participant in people)
+                Require(witnessed.Contains(participant.Faction),
+                    $"No paid harvest-defence tower for {participant.Faction} on {survey.Code} across both deployments");
         }
 
         internal static void HarvestLaneChecks()
@@ -1280,7 +1364,7 @@ namespace Crossing
             var survey=ResourceGeometry();
             HarvestSiting(survey);
             HarvestSiting(RidgeMap.Generate(survey.SourceSeed!.Value,compact:true));
-            PaidBridgeRetry();
+            Scenario.Probe(PaidBridgeRetry);
             PaidSite();
             Scenario.Isolated(()=>
             {
@@ -1289,31 +1373,41 @@ namespace Crossing
                 field.CheckEconomicBodies(ScaleLot(field,Hull.Depot,field.Scale.Gap(Hull.Heavy,Hull.Worker),
                     heading:137,seat:0));
             });
-            Scenario.Isolated(()=>
-            {
-                var crossing=IndustrialStart(1,Side.FarShore);
-                IndustrialReady(crossing,0,false);
-                crossing.CheckWorkingBridge();
-            });
+            Scenario.Isolated(WorkingBridge);
             Scenario.Isolated(SupplyCompetition);
             RecordedSupply();
             Scenario.Isolated(()=>CapacityGame(solo:false).CheckSupplyVolume());
-            // Stage both isolated reservation controls on the same host
-            // realization that the free-placement order comparison records.
-            // Never restore a private yard from a public proposal.
+            ReservationOrders();
+        }
+
+        private static void ReservationOrders()
+        {
             var orderMap=RidgeMap.Generate(68231).WithPrivateDeposits();
-            Duel ReservationYard()=>new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,
-                survey:orderMap,freePlacement:false);
-            Scenario.Isolated(()=>ReservationYard().CheckPickupChanges());
-            Scenario.Isolated(()=>ReservationYard().CheckReservationStorage());
+            var rules=CapacityRules(("capacity",Duel.IndexedRoster));
+            var nominal=orderMap.PairedHomes(0);
+            Require(!CampusReport.TryOpening(orderMap,nominal.First,Side.Custodians,rules,out _) ||
+                !CampusReport.TryOpening(orderMap,nominal.Second,Side.FarShore,rules,out _),
+                "The forced nominal-opening control no longer demonstrates the unsupported campus");
+            var opening=CapacityGame(rules,solo:false,survey:orderMap);
+            CapacityStart(opening);
+            for(int viewer=0;viewer<opening.SeatCount;viewer++)
+            {
+                var view=opening.View(viewer);
+                Require(view.Layout.FreePlacement && view.HomeWorks.Phase!=SitePhase.None &&
+                    CampusReport.TryOpening(orderMap,view.HomePad,view.Own,view.Config,out _),
+                    $"Missing served occupied opening for reservation seat {viewer}");
+            }
+            Require(orderMap.SameDeposits(opening.ResourceFixtureMap),"Gather scan control changed private deposits");
+            var start=opening.CaptureCheckpoint();
+            Scenario.Isolated(()=>start.Restore().CheckPickupChanges());
+            Scenario.Isolated(()=>start.Restore().CheckReservationStorage());
+            opening.StageActiveRoster();
+            var (seat,node)=opening.StageHarvestQueue();
+            var yard=opening.CaptureCheckpoint();
             // Only the candidate query may vary between these two runs.
             byte[] Orders(bool scan)
             {
-                var game=CapacityGame(CapacityRules(("capacity",Duel.IndexedRoster)),solo:false,survey:orderMap);
-                CapacityStart(game);
-                Require(orderMap.SameDeposits(game.ResourceFixtureMap),"Gather scan control changed deposits");
-                game.StageActiveRoster();
-                var (seat,node)=game.StageHarvestQueue();
+                var game=yard.Restore();
                 game.UseCandidateScans(scan,false);
                 var view=game.View(seat);
                 var crew=view.Units.Where(c=>c.Seat==seat && c.Kind==Hull.Worker).ToArray();
