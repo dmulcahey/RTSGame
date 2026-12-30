@@ -222,7 +222,7 @@ namespace Crossing
                             if(route!=null)
                             {
                                 report??=NorthReport(worker,map);
-                                route=FrontierCampus.AvoidThreats(report.Value,worker.Speed,x,y,p.X,p.Y,route,game:this);
+                                route=FrontierCampus.AvoidThreats(report.Value,worker.Speed,x,y,p.X,p.Y,route,traffic,this);
                             }
                             // Keep a destination for the visible warning and
                             // later retry only when no active leg is available.

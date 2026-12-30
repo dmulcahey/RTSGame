@@ -1267,6 +1267,7 @@ namespace Crossing
 
         internal static void HarvestLaneChecks()
         {
+            Scenario.Probe(FrontierReceivingTraffic);
             Scenario.Isolated(SupplyBidChecks);
             Scenario.Isolated(()=>
             {
