@@ -94,6 +94,7 @@ namespace Crossing
             PressureTrace("reinforcements", 10, 210);
             PressureTrace("AI", 16, 145);
             PressureTrace("combat-checkpoint", 12, 250);
+            Scenario.Probe(Battlefield.CheckBridgeTrafficOrder);
         }
 
         private static void RosterCadence(HostCadence clock)

@@ -228,6 +228,101 @@ namespace Crossing
                 throw new InvalidOperationException("Missing open or obstructed survey crossings");
         }
 
+        internal static void CheckBridgeTrafficOrder()
+        {
+            var parked=new List<(int L,int T,int R,int B)>{(10,10,20,20)};
+            if(!TrafficAtStart(parked,8,12,100,100) ||
+                TrafficAtStart(parked,100,100,8,12) ||
+                TrafficAtStart(parked,0,0,30,30) ||
+                TrafficAtStart(null,8,12,100,100))
+                throw new InvalidOperationException("Bridge traffic ordering lost closer obstacles or stable ties");
+
+            var map=RidgeMap.Reference;
+            var portals=map.ConvoyWalls(Hull.Patrol).Portals ??
+                throw new InvalidOperationException("Bridge order control needs real surveyed turning portals");
+            (int X,int Y) entry=default,exit=default;
+            bool found=false;
+            foreach(var pair in portals.Forward)
+            {
+                if(!pair.Turns || !OffLattice(pair.From.Turn) || !OffLattice(pair.To.Turn)) continue;
+                (entry,exit)=(pair.From.Turn,pair.To.Turn);
+                found=true;
+                break;
+            }
+            if(!found) throw new InvalidOperationException("Bridge order control needs a non-lattice surveyed pair");
+            var start=(X:entry.X+7,Y:entry.Y+9);
+            var goal=(X:exit.X+43,Y:exit.Y+17);
+
+            // Admit exactly one directed split and no implicit lattice
+            // shortcut. Independently check its two emitted turns and
+            // ensure a blocked start never prices the valid far leg.
+            foreach(bool open in new[]{false,true})
+            foreach(bool approachFirst in new[]{false,true})
+            {
+                int arrival=0;
+                bool Directed(double ax,double ay,double bx,double by)
+                {
+                    if((ax,ay)==start && (bx,by)==entry) return open;
+                    if((ax,ay)==entry && (bx,by)==exit) return true;
+                    if((ax,ay)!=exit || (bx,by)!=goal) return false;
+                    arrival++;
+                    return true;
+                }
+                var path=new Stack<(int X,int Y)>();
+                path.Push(goal);
+                if(Trail(map,start.X,start.Y,goal.X,goal.Y,Directed,path,portals,out _,
+                    traffic:true,approachFirst:approachFirst)!=open ||
+                    (open ? !path.SequenceEqual(new[]{entry,exit,goal}) : path.Count!=1) ||
+                    (arrival>0)!=(open || !approachFirst))
+                    throw new InvalidOperationException("Bridge leg order changed the escape or evaluated a ruled-out exit");
+            }
+
+            // Each leg needs its own bend one step off the leg origin.
+            // The two surveyed portals must still be joined explicitly.
+            const int step=RidgeMap.ReliefPitch;
+            var nearTurn=(X:start.X,Y:start.Y+step);
+            var farTurn=(X:exit.X,Y:exit.Y+step);
+            if(!map.Contains(nearTurn.X,nearTurn.Y) || !map.Contains(farTurn.X,farTurn.Y))
+                throw new InvalidOperationException("Bridge assembly control needs room for both turns");
+
+            foreach(bool approachFirst in new[]{false,true})
+            {
+                var path=new Stack<(int X,int Y)>();
+                path.Push(goal);
+                bool sawFarTurn=false;
+                if(Route(false,true) || path.Count!=1 || path.Peek()!=goal || sawFarTurn==approachFirst)
+                    throw new InvalidOperationException($"Denied bridge entry leaked turns or searched the wrong leg (approach first {approachFirst})");
+                if(Route(true,false) || path.Count!=1 || path.Peek()!=goal)
+                    throw new InvalidOperationException($"Denied bridge arrival leaked turns (approach first {approachFirst})");
+                if(!Route(true,true) || !path.SequenceEqual(new[]{nearTurn,entry,exit,farTurn,goal}))
+                    throw new InvalidOperationException($"Bridge traversal lost the exact order of turns (approach first {approachFirst})");
+
+                Console.WriteLine($"PASS Directed bridge approachFirst={approachFirst} restored={path.Count} turns after entry and arrival denials");
+
+                bool Route(bool entryOpen,bool arrivalOpen)
+                {
+                    bool Directed(double ax,double ay,double bx,double by)
+                    {
+                        var from=(ax,ay);
+                        var to=(bx,by);
+                        if(from==start) return to==nearTurn;
+                        if(from==nearTurn) return to==entry && entryOpen;
+                        if(from==entry) return to==exit;
+                        if(from==exit && to==farTurn) { sawFarTurn=true; return true; }
+                        return from==farTurn && to==goal && arrivalOpen;
+                    }
+                    return Trail(map,start.X,start.Y,goal.X,goal.Y,Directed,path,portals,out _,
+                        traffic:true,approachFirst:approachFirst);
+                }
+            }
+
+            bool OffLattice((int X,int Y) p)
+            {
+                const int pitch=RidgeMap.ReliefPitch/2;
+                return (p.X-(RidgeLayout.OriginX-map.Margin))%pitch!=0 || (p.Y-map.Top)%pitch!=0;
+            }
+        }
+
         internal static void CheckTrailWitness(RidgeMap map)
         {
             // Directed interior links, a fractional endpoint and the exact
@@ -250,11 +345,16 @@ namespace Crossing
         // entrance. A legal double-length step may still cross the gap.
         internal static void CheckPairedTrail(RidgeMap map)
         {
-            const int step=RidgeMap.AccessPitch;
-            int x=RidgeLayout.OriginX-2*step*SmallGraph;
-            int y=map.Top+2*step*((map.Bottom-map.Top)/(4*step));
-            int join=x+2*step,goal=x+4*step;
-            var path=new Stack<(int X,int Y)>();
+            const int step=RidgeMap.AccessPitch,coarse=2*step;
+            // The two grids share the survey bounds as their phase.
+            int west=RidgeLayout.OriginX-map.Margin;
+            int x=west+coarse*(map.Margin/coarse-SmallGraph);
+            int y=map.Top+coarse*((map.Bottom-map.Top)/(2*coarse));
+            int join=x+coarse,goal=join+coarse;
+            if(!map.Contains(x,y) || !map.Contains(goal,y))
+                throw new InvalidOperationException("Narrow approach control needs room for both sweeps");
+
+            foreach(bool traffic in new[]{false,true})
             foreach(bool open in new[]{false,true})
             {
                 bool Directed(double ax,double ay,double bx,double by)
@@ -262,12 +362,14 @@ namespace Crossing
                     if(bx==goal && by==y) return open && ax==join && ay==y;
                     return bx!=join || by!=y || open && ax==x && ay==y;
                 }
+                var path=new Stack<(int X,int Y)>();
                 if(SeekTrail(map,x,y,goal,y,Directed,path,CornerRows.Limit+SmallGraph,
-                    false,out bool full,step,paired:true) || full!=open || path.Count!=0)
-                    throw new InvalidOperationException("Incorrect survey retry after narrow approach");
+                    false,out bool full,step,paired:true,traffic:traffic) || full!=open || path.Count!=0)
+                    throw new InvalidOperationException(
+                        $"Incorrect survey retry after narrow approach (open {open}, traffic {traffic}, full {full}, turns {path.Count})");
                 if(open && (!SeekTrail(map,x,y,goal,y,Directed,path,CornerRows.Limit,
-                    false,out _,2*step,finalAttempt:true) || path.Count!=1 || path.Peek()!=(join,y)))
-                    throw new InvalidOperationException("Lost a legal coarse approach");
+                    false,out _,coarse,finalAttempt:true) || path.Count!=1 || path.Peek()!=(join,y)))
+                    throw new InvalidOperationException($"Lost a legal coarse approach (traffic {traffic})");
             }
         }
 
@@ -429,6 +531,7 @@ namespace Crossing
             Battlefield.CheckCrossSections(RidgeMap.Reference);
             Battlefield.CheckTrailWitness(RidgeMap.Reference);
             Battlefield.CheckPairedTrail(RidgeMap.Reference);
+            Battlefield.CheckBridgeTrafficOrder();
             ClosedBasin();
             LocalWallWords();
             WallQueries();

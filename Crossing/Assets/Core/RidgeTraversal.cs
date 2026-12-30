@@ -300,7 +300,7 @@ namespace Crossing
         private static bool Trail(RidgeMap map,double sx,double sy,int tx,int ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
             RidgeMap.BridgePortals? portals,out bool closed,int probeHalf=0,ConvoyLink? link=null,
-            ForwardCorners? attempts=null,bool traffic=false)
+            ForwardCorners? attempts=null,bool traffic=false,bool approachFirst=false)
         {
             // A different footprint, parked body, sweep or map can
             // change the order of the bounded search. Resolve afresh.
@@ -320,6 +320,7 @@ namespace Crossing
             int saved=route.Count;
             var forward=portals.Forward;
             var reverse=portals.Reverse;
+            Stack<(int X,int Y)>? approach=null;
             for(int i=0;i<forward.Length;i++)
             {
                 if(!forward[i].Turns)continue;
@@ -333,7 +334,25 @@ namespace Crossing
                     var (entryX,entryY)=leg.From.Turn;
                     var (exitX,exitY)=leg.To.Turn;
                     if(!traffic && attempts?.FailedApproach(sx,sy,entryX,entryY)==true ||
-                        !clear(entryX,entryY,exitX,exitY) || !Leg(exitX,exitY,tx,ty))continue;
+                        !clear(entryX,entryY,exitX,exitY))continue;
+
+                    // The two searches are independent. When known
+                    // traffic crowds the start, prove it can reach this
+                    // entry before searching the far approach. Preserve
+                    // crossing order and assemble the same directed turns.
+                    if(approachFirst && link==null && (entryX!=sx || entryY!=sy))
+                    {
+                        approach??=new Stack<(int X,int Y)>();
+                        approach.Clear();
+                        approach.Push((entryX,entryY));
+                        if(!Leg(sx,sy,entryX,entryY,attempts?.BridgeSearch,approach) ||
+                            !Leg(exitX,exitY,tx,ty)) continue;
+                        if(exitX!=tx || exitY!=ty) route.Push((exitX,exitY));
+                        Prepend(null,route,approach);
+                        return true;
+                    }
+
+                    if(!Leg(exitX,exitY,tx,ty)) continue;
                     if(exitX!=tx || exitY!=ty)route.Push((exitX,exitY));
                     if(entryX!=sx || entryY!=sy)route.Push((entryX,entryY));
                     if(Leg(sx,sy,entryX,entryY,attempts?.BridgeSearch))return true;
@@ -344,8 +363,8 @@ namespace Crossing
             same?.StopHere(sx,sy,tx,ty);
             return false;
 
-            bool Leg(double x,double y,int bx,int by,TrailSearch? landing=null)=>
-                clear(x,y,bx,by) || TerrainTrail(map,x,y,bx,by,clear,route,out _,link:link,attempts:landing,traffic:traffic);
+            bool Leg(double x,double y,int bx,int by,TrailSearch? landing=null,Stack<(int X,int Y)>? leg=null)=>
+                clear(x,y,bx,by) || TerrainTrail(map,x,y,bx,by,clear,leg??route,out _,link:link,attempts:landing,traffic:traffic);
         }
 
         private static bool TerrainTrail(RidgeMap map,double sx,double sy,int tx,int ty,
@@ -804,6 +823,26 @@ namespace Crossing
                 LatticeCut(reverse,paired,true);
                 return false;
             }
+            bool check=(finalAttempt || paired) && link==null && meet==null;
+            bool ClosedTerminal()
+            {
+                if(!ClosedTrailEnd(map,gx,gy,pitch,tx,ty,Open)) return false;
+                if(!paired) return true;
+                // A filled paired strip earns the same lattice at full
+                // budget and a coarser try. Certify both before dropping it.
+                var other=Origin(2*pitch);
+                return ClosedTrailEnd(map,other.X,other.Y,2*pitch,tx,ty,Open);
+            }
+
+            // Parked traffic can seal the destination before the search
+            // starts. Use the exact incoming proof before exploring the
+            // strip. On uncertainty, preserve all ordered searches.
+            if(check && traffic)
+            {
+                if(ClosedTerminal()) return false;
+                check=false;
+            }
+
             // Keep only visited cells, with one-based chains so clearing
             // heads is sufficient on pool reuse. Compare exact coordinates
             // even at the off-lattice origin. Never enumerate hash order.
@@ -822,21 +861,12 @@ namespace Crossing
                 int from=0;
                 // Convoys and joins can leave the lattice or terminate on
                 // another point. The first strips also set later budgets.
-                bool check=(finalAttempt || paired) && link==null && meet==null;
                 while(from>=0)
                 {
                     if(check && count>=CornerRows.Limit)
                     {
                         check=false;
-                        if(ClosedTrailEnd(map,gx,gy,pitch,tx,ty,Open))
-                        {
-                            if(!paired) return false;
-                            // Filling the survey strip earns two more tries:
-                            // this same lattice at full budget, and a coarser
-                            // one. Prove the latter separately before skipping.
-                            var other=Origin(2*pitch);
-                            if(ClosedTrailEnd(map,other.X,other.Y,2*pitch,tx,ty,Open)) return false;
-                        }
+                        if(ClosedTerminal()) return false;
                     }
                     ref var current=ref points[from];
                     double ax=from==0 ? sx : current.X,ay=from==0 ? sy : current.Y;

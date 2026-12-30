@@ -1301,6 +1301,25 @@ namespace Crossing
             Duel.RouteBatch.Lane? batch=null,CornerRows? prime=null,RidgeMap.ClearanceLayer? land=null) =>
             Resolve(x,y,tx,ty,parked,survey,geometry,sea,halfX,halfY,piers,index,game,batch,prime,land).AsStack();
 
+        private static bool TrafficAtStart(List<(int L,int T,int R,int B)>? parked,
+            double x,double y,int tx,int ty)
+        {
+            if(parked==null) return false;
+            static double Distance2(double px,double py,(int L,int T,int R,int B) box)
+            {
+                double dx=Math.Max(0,Math.Max(box.L-px,px-box.R));
+                double dy=Math.Max(0,Math.Max(box.T-py,py-box.B));
+                return dx*dx+dy*dy;
+            }
+            double start=double.PositiveInfinity,arrival=double.PositiveInfinity;
+            foreach(var box in parked)
+            {
+                start=Math.Min(start,Distance2(x,y,box));
+                arrival=Math.Min(arrival,Distance2(tx,ty,box));
+            }
+            return start<arrival;
+        }
+
         internal static Leg Resolve(double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? parked,RidgeMap? survey,
             (int L,int T,int R,int B)[] geometry,RidgeCoast? sea,
@@ -1968,7 +1987,8 @@ namespace Crossing
             // at an obstacle's tangents. Search the stamped terrain once
             // before denying an installed path that exhausted every turn.
             if(trail && Free(startX,startY,startX,startY) && Trail(oriented!,startX,startY,tx,ty,Free,route,portals,out _,link:Link(),
-                attempts:Approaches(),traffic:parked!=null))
+                attempts:Approaches(),traffic:parked!=null,
+                approachFirst:TrafficAtStart(parked,startX,startY,tx,ty)))
             {
                 if(frozen==null) shared?.Remember(startX,startY,route);
                 return new Leg(route);
