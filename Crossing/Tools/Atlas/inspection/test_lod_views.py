@@ -172,7 +172,8 @@ class Views(unittest.TestCase):
                 rows.append(row)
         (target/'frames.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
         (target/'summary.json').write_bytes(stops.canonical(stops.verify(target,capture.source)))
-        inputs = views.read_capture(target)
+        summary, request, frames, _ = stops.recheck_capture(target)
+        inputs = request, frames, summary
         result = views.inspect(target,*inputs,seed,expected,*call)
         self.assertEqual([t['levels'] for t in result['transitions']],[[0,1],[1,0]])
         if instrument:
@@ -205,11 +206,11 @@ class Views(unittest.TestCase):
         log = target/'unity.log'
         log.write_bytes(files['unity.log'] + b'Ridge readback sync\n')
         with self.assertRaisesRegex(ValueError, 'ambiguous Watch readback'):
-            views.read_capture(target)
+            stops.recheck_capture(target)
         log.write_bytes(files['unity.log'])
         (target/(spec['expected'][1]+'.png')).unlink()
         with self.assertRaisesRegex(ValueError,'Missing'):
-            views.read_capture(target)
+            stops.recheck_capture(target)
 
     def test_every_inventory_and_cull(self):
         for n in range(1,9):
@@ -290,6 +291,47 @@ class Views(unittest.TestCase):
                 views.body_draw(row,catalogue,kit,15,False,previous=1)
             with patch.dict(profile,shadow=2),patch.dict(body,prior=1,tier=1,mesh=keys[1],selected=1,motion=1):
                 self.assertEqual(views.body_draw(row,catalogue,kit,15,False,previous=1),1)
+
+    def test_lod_consumers_require_verified_frame_inputs(self):
+        from test_watch_stops import StopTests
+        capture = StopTests()
+        capture.setUp()
+        self.addCleanup(capture.doCleanups)
+        capture.stored_batch()
+        baseline = stops.recheck_capture(capture.out)
+        summary, request, rows, identity = baseline
+        self.assertEqual(summary, stops.recheck(capture.out, capture.source))
+        main, hidden, _ = rows
+        data = dict(centre=ZERO, extent=dict(x=1,y=1,z=1))
+        self.assertEqual(views.body_visibility(capture.out, main, hidden, data, GUARD), 41*61)
+
+        spec_file, identity_file = capture.out/'request.json', capture.out/'identity.json'
+        spec_bytes, identity_bytes = spec_file.read_bytes(), identity_file.read_bytes()
+        next_request, next_identity = deepcopy(request), deepcopy(identity)
+        next_request['shots'][0]['pose'][-2:] = [55,7]
+        next_identity['inputs']['Assembly-CSharp.dll'] = 'b'*64
+        decode = stops.decode
+
+        def decode_then_change(folder, row, size):
+            decode(folder, row, size)
+            if row['name'] == 'west-restored':
+                spec_file.write_bytes(stops.canonical(next_request))
+                identity_file.write_bytes(stops.canonical(next_identity))
+
+        with patch.object(stops, 'decode', side_effect=decode_then_change):
+            self.assertEqual(stops.recheck_capture(capture.out), baseline)
+        spec_file.write_bytes(spec_bytes)
+        with self.assertRaisesRegex(ValueError, 'Changed Watch binding'):
+            stops.recheck_capture(capture.out)
+        identity_file.write_bytes(identity_bytes)
+        spec_file.write_bytes(stops.canonical(next_request))
+        with self.assertRaisesRegex(ValueError, 'Changed capture inputs'):
+            stops.recheck_capture(capture.out)
+        spec_file.write_bytes(spec_bytes)
+
+        (capture.out/'west-absent.png').write_bytes((capture.out/'west.png').read_bytes())
+        with self.assertRaisesRegex(ValueError, 'west-absent incomplete or changed PNG image'):
+            views.body_visibility(capture.out, main, hidden, data, GUARD)
 
     def test_body_zoom_and_absence(self):
         seed = fixture(1)[4]

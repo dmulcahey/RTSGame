@@ -1,10 +1,14 @@
 """Consumer controls. Deliberately omit a runtime attachment and force broad verification."""
+from contextlib import redirect_stdout
 import hashlib
+from io import StringIO
 import json
 from pathlib import Path
 import re
+import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 import uses as u
 from Atlas.library import components, masters
@@ -20,18 +24,68 @@ class Uses(unittest.TestCase):
                           dict(native={'PublicLiftGlass_LOD0.asset':'pinned'})},unknown=[])
         rows = [dict(frame=4,name='slot',parts=[dict(path='Moving/PublicLiftGlass',tier=0,draw=4,
                      materials=['RidgeGlass'],mesh='PublicLiftGlass_LOD0')])]
-        self.assertFalse(u.compare(prediction,rows)['misses'])
+        self.assertEqual(u.compare(prediction,rows)['mapped_draws'], 1)
         prediction['consumers']['OtherGlass'] = dict(native={})
         matched = u.compare(prediction,rows)
         self.assertEqual(matched['unobserved'], ['OtherGlass'])
         self.assertEqual(matched['coverage'], 'observed draws covered')
+        rows[0]['parts'].append(dict(rows[0]['parts'][0], path='Moving/WrongTier', tier=1))
+        result = u.compare(prediction,rows)
+        self.assertEqual((result['matching_draws'], result['mapped_draws']), (2, 1))
+        self.assertEqual(result['verification'],'full assembly')
+        self.assertEqual([miss['path'] for miss in result['misses']], ['Moving/WrongTier'])
         prediction['consumers'].clear()
         result = u.compare(prediction,rows)
-        self.assertEqual(result['verification'],'full assembly')
+        self.assertEqual((result['matching_draws'], result['mapped_draws']), (2, 0))
         self.assertEqual(result['misses'][0]['path'],'Moving/PublicLiftGlass')
         rows[0]['frame'] = 5
         with self.assertRaises(ValueError):
             u.compare(prediction,rows)
+
+    def test_material_cli_compares_the_rows_checked_by_watch(self):
+        from test_watch_stops import StopTests
+        capture = StopTests()
+        capture.setUp()
+        self.addCleanup(capture.doCleanups)
+        synthetic = capture.synthetic
+
+        def with_material(size):
+            synthetic(size)
+            for row in capture.rows:
+                for part in row['parts']:
+                    part['materials'] = ['RidgeGlass']
+            return capture.check()
+
+        with patch.object(capture, 'synthetic', side_effect=with_material):
+            capture.stored_batch()
+        folder = capture.out
+        recording = folder.parents[1]/'game.rcm'
+        metadata = folder/'frames.jsonl'
+        original = metadata.read_bytes()
+        changed = [json.loads(line) for line in original.splitlines()]
+        for row in changed:
+            for part in row['parts']:
+                part['materials'] = []
+        recheck_capture = u.watch_stops.recheck_capture
+
+        def recheck_then_change(*args):
+            result = recheck_capture(*args)
+            metadata.write_text(''.join(json.dumps(row)+'\n' for row in changed))
+            return result
+
+        prediction = dict(source='RidgeGlass.mat', consumers={'hq':
+                          dict(native={'hq_LOD1.asset': 'synthetic'})}, unknown=[])
+        argv = ['uses.py', 'RidgeGlass.mat', '--stop', str(folder), '--recording', str(recording), '--full']
+        output = StringIO()
+        with patch.object(sys, 'argv', argv), patch.object(u, 'plan', side_effect=lambda *_: dict(prediction)), \
+                redirect_stdout(output):
+            with patch.object(u.watch_stops, 'recheck_capture', side_effect=recheck_then_change):
+                self.assertEqual(u.main(), 0)
+            with self.assertRaisesRegex(ValueError, 'Previous result or metadata changed'):
+                u.main()
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['stop']['metadata'], hashlib.sha256(original).hexdigest())
+        self.assertEqual(report['comparison']['mapped_draws'], 2)
 
     def test_material_and_indirect_prefab(self):
         with tempfile.TemporaryDirectory() as tmp:

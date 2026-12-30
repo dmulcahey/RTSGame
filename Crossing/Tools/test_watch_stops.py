@@ -524,6 +524,28 @@ class StopTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'crossed a reset'):
             stops.readback_evidence(self.out, log.read_text(), shots, self.rows)
 
+    def test_recheck_refuses_frame_metadata_changed_during_verification(self):
+        self.stored_batch()
+        metadata = self.out/'frames.jsonl'
+        original = metadata.read_bytes()
+        self.assertEqual(stops.recheck(self.out, self.source)['metadata'], stops.sha(original))
+        altered = copy.deepcopy(self.rows)
+        for row in (altered[0], altered[-1]):
+            row['parts'][0]['materials'] = ['synthetic revised material']
+        metadata.write_text(''.join(json.dumps(row)+'\n' for row in altered))
+        read = stops.read
+
+        def read_then_restore(path):
+            raw = read(path)
+            if path == metadata and raw != original:
+                metadata.write_bytes(original)
+            return raw
+
+        with patch.object(stops, 'read', side_effect=read_then_restore):
+            with self.assertRaisesRegex(ValueError, 'metadata changed during verification'):
+                stops.recheck(self.out, self.source)
+        self.assertEqual(metadata.read_bytes(), original)
+
     def test_changed_or_forged_presentation_cannot_enter_watch_comparisons(self):
         report = self.synthetic()
         watch.save_summary(self.out, report)
@@ -614,12 +636,37 @@ class StopTests(unittest.TestCase):
         absent=(self.out/'west-absent.png')
         original=absent.read_bytes()
         absent.write_bytes((self.out/'west.png').read_bytes())
+        left, right = rows['west'], rows['west-absent']
+        invisible = dict(right, frameSha256=left['frameSha256'], pixelsSha256=left['pixelsSha256'])
         with self.assertRaisesRegex(stops.Inconclusive,'invisible'):
-            stops.visibility(self.out,self.shot,rows)
+            stops.visibility(self.out,self.shot,dict(rows, **{'west-absent': invisible}))
+        absent.write_bytes(original)
         failed=copy.deepcopy(rows)
         failed['west-restored']['pixelsSha256']=stops.sha(original)
         with self.assertRaisesRegex(ValueError,'pixelsSha256'):
             stops.visibility(self.out,self.shot,failed)
+
+    def test_isolation_refuses_png_changed_after_decode(self):
+        report = self.synthetic()
+        self.assertEqual(report['coverage']['west']['changed'], 41*61)
+        absent = self.out/'west-absent.png'
+        replacement = self.out/'replacement.png'
+        with Image.open(absent) as image:
+            image.putpixel((image.width//2, image.height//2), (0,128,0))
+            image.save(replacement)
+        changed = replacement.read_bytes()
+        replacement.unlink()
+        decode = stops.decode
+
+        def decode_then_change(folder, row, size):
+            decode(folder, row, size)
+            if row['name'] == 'west-absent':
+                absent.write_bytes(changed)
+
+        with patch.object(stops, 'decode', side_effect=decode_then_change):
+            with self.assertRaisesRegex(ValueError, 'west-absent incomplete or changed PNG image'):
+                self.check()
+        self.assertEqual(absent.read_bytes(), changed)
 
     def test_motion_needs_visible_transition(self):
         self.synthetic()

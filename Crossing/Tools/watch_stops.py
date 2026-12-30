@@ -652,12 +652,17 @@ def check_cut(row, action):
                 f"{row['name']} stale particles, traces or lights after cut")
 
 
-def decode(folder, row, size=SIZE):
-    from PIL import Image
-    from io import BytesIO
+def read_png(folder, row):
     data = read(folder/(row['name']+'.png'))
     require(data.endswith(b'\0\0\0\0IEND\xaeB\x60\x82') and sha(data) == row['frameSha256'],
             f"{row['name']} incomplete or changed PNG image")
+    return data
+
+
+def decode(folder, row, size=SIZE):
+    from PIL import Image
+    from io import BytesIO
+    data = read_png(folder, row)
     with Image.open(BytesIO(data)) as im:
         require(im.format == 'PNG' and im.mode == 'RGB' and im.size == size, f"{row['name']} format or size changed")
         im.verify()
@@ -671,7 +676,8 @@ def decode(folder, row, size=SIZE):
 def delta(folder, left, right):
     import numpy as np
     from PIL import Image
-    with Image.open(folder/(left+'.png')) as a, Image.open(folder/(right+'.png')) as b:
+    from io import BytesIO
+    with Image.open(BytesIO(read_png(folder, left))) as a, Image.open(BytesIO(read_png(folder, right))) as b:
         return np.max(abs(np.asarray(a,dtype=np.int16)-np.asarray(b,dtype=np.int16)),axis=2)
 
 
@@ -708,7 +714,7 @@ def visibility(folder, spec, rows, size=SIZE):
     x0,y0 = map(int,low)
     x1,y1 = map(int,high)
     require(x1 > x0 and y1 > y0, f'{name} mask misses subject', Inconclusive)
-    changed = delta(folder,name,absent['name'])
+    changed = delta(folder,main,absent)
     x,y,w,h = spec['guard']
     require(x+w <= x0 or x >= x1 or y+h <= y0 or y >= y1, f'{name} unrelated region overlaps mask', Inconclusive)
     require(not changed[y:y+h,x:x+w].any(), f'{name} unrelated region changed', Inconclusive)
@@ -748,10 +754,15 @@ def draw_witnesses(records, requested):
 def bound(folder, source, plan=None):
     """Validate a retained request and the exact player instructions without decoding images."""
     from workspace import unique
+    identity = json.loads(read(folder/'identity.json'), object_pairs_hook=unique)
+    return _bound(folder, source, plan, identity)
+
+
+def _bound(folder, source, plan, identity):
+    from workspace import unique
     raw = read(folder/'request.json')
     spec = json.loads(raw, object_pairs_hook=unique)
     encoded = read(folder/'sequence.json')
-    identity = json.loads(read(folder/'identity.json'), object_pairs_hook=unique)
     require(type(identity.get('lod')) is bool, 'Missing LOD overlay identity')
     if 'player' in identity:
         for key, digest in _mesh_policy(identity['lod']).items():
@@ -827,10 +838,15 @@ def check_privacy(group, rows):
 
 
 def verify(folder, source, plan=None):
-    spec, expected, identity = bound(folder, source, plan)
+    return _verify(folder, source, bound(folder, source, plan))[0]
+
+
+def _verify(folder, source, inputs):
+    spec, expected, identity = inputs
     size = resolution(expected['resolution'])
     from workspace import unique
-    records = [json.loads(line, object_pairs_hook=unique) for line in read(folder/'frames.jsonl').splitlines()]
+    metadata = read(folder/'frames.jsonl')
+    records = [json.loads(line, object_pairs_hook=unique) for line in metadata.splitlines()]
     rows = {r['name']: r for r in records}
     end = progress(folder)
     labels = spec['expected']
@@ -942,12 +958,14 @@ def verify(folder, source, plan=None):
     config = json.loads(case, object_pairs_hook=unique)
     if 'preview_keep' in config:
         extra['preview'] = dict(case=sha(case), keep=preview_stills(spec, config['preview_keep']))
-    return dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'], readback=readback,
-                features=features, resolution=list(size), **scenes,
-                sequence=identity['sequence'], source=source,
-                metadata=sha(read(folder/'frames.jsonl')), frames=len(rows), positions=len(positions),
-                uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers,
-                drawWitnesses=witnesses)
+    require(read(folder/'frames.jsonl') == metadata, 'Watch frame metadata changed during verification')
+    report = dict(**extra, version=2 if 'player' in identity else 1, build=records[0]['build'], readback=readback,
+                  features=features, resolution=list(size), **scenes,
+                  sequence=identity['sequence'], source=source,
+                  metadata=sha(metadata), frames=len(rows), positions=len(positions),
+                  uniqueImages=len({r['pixelsSha256'] for r in records}), coverage=coverage, tiers=tiers,
+                  drawWitnesses=witnesses)
+    return report, spec, records
 
 
 def batch_receipt(root, optional=False):
@@ -972,6 +990,11 @@ def batch_receipt(root, optional=False):
 
 def retained(folder, batch=None):
     """Check the original capture pins, never the currently installed player."""
+    report, scope, _ = _retained(folder, batch)
+    return report, scope
+
+
+def _retained(folder, batch=None):
     import watch_experiment
     require(not (folder/'failure.json').exists(), 'Retained run failed')
     require(not any(os.path.lexists(folder/name) for name in ('preview.pending', 'preview.json')),
@@ -982,7 +1005,7 @@ def retained(folder, batch=None):
     size = resolution(report.get('resolution'))
     require(size == requested_size(folder), 'Changed Watch replay resolution')
     raw = read(folder/'identity.json')
-    identity = json.loads(raw)
+    identity = json.loads(raw, object_pairs_hook=unique)
     pin = folder/'summary.sha256'
     scope = dict(scope='historical-unpinned', player=None)
     if report['version'] != 1 or 'identity' in report or 'player' in identity or pin.exists():
@@ -1011,7 +1034,7 @@ def retained(folder, batch=None):
     claim = watch_experiment.retained(folder, batch, result)
     if claim:
         scope['experiment'] = claim
-    return report, scope
+    return report, scope, identity
 
 
 def compatible(previous, folder):
@@ -1031,11 +1054,18 @@ def compatible(previous, folder):
 
 
 def recheck(folder, source):
-    baseline, scope = retained(folder)
-    result = verify(folder,source)
+    return recheck_capture(folder, source)[0]
+
+
+def recheck_capture(folder, source=None):
+    """Return the verdict with the exact request, frame rows and identity it checked."""
+    baseline, scope, identity = _retained(folder)
+    if source is None:
+        source = identity['source']
+    result, spec, records = _verify(folder, source, _bound(folder, source, None, identity))
     require(canonical(result) == canonical({k:v for k,v in baseline.items() if k!='comparison'}),
             'Previous result or metadata changed')
-    return dict(result, binding=scope)
+    return dict(result, binding=scope), spec, records, identity
 
 
 def preview_stills(spec, keep):

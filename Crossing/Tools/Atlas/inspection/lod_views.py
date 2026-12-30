@@ -13,14 +13,6 @@ from Atlas.inspection.stop_geometry import LEVEL
 from watch_stops import require, Inconclusive
 
 
-def read_capture(folder):
-    identity = json.loads(stops.read(folder/'identity.json'))
-    summary = stops.recheck(folder, identity['source'])
-    spec = json.loads(stops.read(folder/'request.json'))
-    records = [json.loads(line) for line in stops.read(folder/'frames.jsonl').splitlines()]
-    return spec, records, summary
-
-
 def measure(row, catalogue, kit, group, digest, *, suppressed=False):
     """Derive extent from the actual eye, projection and scaled assembly, never the requested range."""
     profile = catalogue.policy(kit)
@@ -260,7 +252,7 @@ def body_visibility(folder, main, hidden, data, guard):
     x0,y0 = np.floor(projected.min(axis=0)).astype(int)
     x1,y1 = np.ceil(projected.max(axis=0)).astype(int)
     x,y,w,h = guard
-    changed = stops.delta(folder, main['name'], hidden['name'])
+    changed = stops.delta(folder, main, hidden)
     require((x+w <= x0 or x >= x1 or y+h <= y0 or y >= y1) and not changed[y:y+h,x:x+w].any(),
             'Body guard overlapped or changed', Inconclusive)
     pixels = int(np.count_nonzero(changed[y0:y1,x0:x1]))
@@ -363,7 +355,7 @@ def main():
     try:
         catalogue = lod.read()
         digest = stops.sha((lod.ROOT/lod.SOURCE).read_bytes())
-        spec, records, _ = read_capture(args.seed)
+        _, spec, records, identity = stops.recheck_capture(args.seed)
         seed, = [r for r in records if r['name'] == args.shot]
         item, = [s for s in spec['shots'] if s['name'] == args.shot]
         call = catalogue,args.kit,args.group,digest,args.guard
@@ -373,9 +365,9 @@ def main():
                 stream.write(stops.canonical(expected[0]))
             print(json.dumps(dict(kit=args.kit, samples=len(expected[1]), frames=len(expected[0]['expected']))))
         else:
-            identity, current = (json.loads(stops.read(folder/'identity.json')) for folder in (args.seed,args.verify))
+            summary, request, frames, current = stops.recheck_capture(args.verify)
             require(identity['inputs'] == current['inputs'], 'Seed and walk used different players or harnesses')
-            result = inspect(args.verify,*read_capture(args.verify),seed,expected,*call)
+            result = inspect(args.verify,request,frames,summary,seed,expected,*call)
             print(json.dumps(result,allow_nan=False))
     except (ValueError, KeyError, TypeError, IndexError, OSError) as e:
         parser.exit(2, f'LOD inspection {"inconclusive" if isinstance(e,Inconclusive) else "failed"}: {e}\n')

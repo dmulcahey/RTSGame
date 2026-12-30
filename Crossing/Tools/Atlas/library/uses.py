@@ -544,7 +544,7 @@ def plan(root, source, *, design=None):
 
 
 def compare(prediction, rows):
-    """Test all draws in a registered STOP workload. A missed binding disables narrowing."""
+    """Compare reported witnesses for the requested material. A missed binding disables narrowing."""
     observed, missing = set(), []
     material = Path(prediction['source'])
     require(material.suffix=='.mat','Use a material for the STOP binding comparison')
@@ -563,7 +563,7 @@ def compare(prediction, rows):
                     (match and (int(match[2])!=part['tier'] or
                                 f'{key}_LOD{match[2]}.asset' not in predicted['native']))):
                 missing.append(dict(frame=row['name'],path=part['path'],mesh=part['mesh']))
-    return dict(matching_draws=count,observed=sorted(observed),misses=missing,
+    return dict(matching_draws=count,mapped_draws=count-len(missing),observed=sorted(observed),misses=missing,
                 unobserved=sorted(prediction['consumers'].keys()-observed),
                 coverage='incomplete' if missing or not count else 'observed draws covered',
                 verification='full assembly' if missing or not count or prediction['unknown'] else 'check unobserved uses')
@@ -586,8 +586,7 @@ def main():
                            if row.get('expected_master')==path), 'No registered native group for '+path)
             raise ValueError(reason)
     if args.stop:
-        report['stop'] = watch_stops.recheck(args.stop,sha(args.recording))
-        rows = [json.loads(x) for x in (args.stop/'frames.jsonl').read_text().splitlines()]
+        report['stop'], _, rows, _ = watch_stops.recheck_capture(args.stop,sha(args.recording))
         report['comparison'] = compare(report,rows)
     if not args.full:
         report['consumers'] = sorted(report['consumers'])
