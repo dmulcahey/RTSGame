@@ -45,10 +45,10 @@ class Fixture(unittest.TestCase):
                                             file=b.name if b else None) for k, a, b in entries}))
         return path
 
-    def build(self, *layers):
+    def build(self, *layers, take=()):
         with mock.patch.object(ws, 'git', return_value=self.rev.encode()), mock.patch.object(ws, 'export', self.export), \
                 mock.patch.object(ws.source_rights, 'require_products', return_value=ws.source_rights.inventory_id()):
-            return ws.create(self.dest, self.rev, layers)
+            return ws.create(self.dest, self.rev, layers, take)
 
     def test_only_project_guides_may_join_the_source_roots(self):
         for guide in ('AGENTS.md', 'README.md'):
@@ -367,6 +367,82 @@ class Fixture(unittest.TestCase):
             self.assertEqual(ws.files(self.dest), self.baseline)
             with self.assertRaisesRegex(ValueError, 'Repeated --take'):
                 ws.main([*plan, '--take', self.key, '--take', self.key])
+
+    def test_take_cannot_implicitly_replace_an_overlay(self):
+        # A diagnostic edit was silently lost when a bulk --take happened
+        # to cover the same production path. Exercise both planner and writer.
+        checkout = self.root/'checkout'
+        edit = checkout/self.key
+        edit.parent.mkdir(parents=True)
+        edit.write_text('working change')
+        instrumented = self.root/'instrumented'
+        instrumented.write_text('diagnostic change')
+        layer = self.overlay('diagnostic', [(self.key, self.h, instrumented)])
+        with mock.patch.object(ws, 'ROOT', checkout):
+            self.build()
+            plan = ['plan', str(self.dest), '--overlay', str(layer)]
+            report = ws.main([*plan, '--take', self.key])
+            self.assertFalse(report['ready'])
+            self.assertEqual(report['invalidated_checks'], 'all')
+            self.assertEqual(report['writes'][-1], dict(layer=2, path=self.key, kind='conflicting',
+                             requires=1, expected=ws.sha(instrumented), actual=ws.sha(edit)))
+            self.assertEqual(ws.files(self.dest), self.baseline)
+            self.dest = self.root/'conflict'
+            with mock.patch.object(ws.shutil, 'copyfile') as copy:
+                with self.assertRaisesRegex(ValueError, 'Conflicting --take'):
+                    self.build(layer, take=[self.key])
+                copy.assert_not_called()
+            self.assertFalse(self.dest.exists())
+
+            # Explicitly depend on the diagnostic change. An identical take
+            # shares the final write, while another file can still be added.
+            merged = self.root/'merged'
+            merged.write_bytes(edit.read_bytes())
+            follow = self.overlay('dependent', [(self.key, ws.sha(instrumented), merged)])
+            other = 'Crossing/Tools/independent.py'
+            (checkout/other).parent.mkdir(parents=True)
+            (checkout/other).write_text('separate change')
+            good = ws.main([*plan, '--overlay', str(follow), '--take', self.key, '--take', other])
+            self.assertTrue(good['ready'])
+            self.assertEqual([row['kind'] for row in good['writes']],
+                             ['disjoint', 'dependent', 'shared', 'disjoint'])
+            self.assertEqual(good['writes'][2]['requires'], 2)
+            self.assertEqual(self.build(layer, follow, take=[self.key, other])['changes'], 3)
+            self.assertEqual(ws.sha(self.dest/self.key), ws.sha(merged))
+            self.assertEqual(ws.sha(self.dest/other), ws.sha(checkout/other))
+            self.assertTrue(ws.main(['verify', str(self.dest)])['verified'])
+
+    def test_take_collisions_include_creation_deletion_and_return_to_base(self):
+        key = 'Crossing/Tools/script.py'
+        add = self.overlay('add', [(key, None, self.original)])
+        delete = self.overlay('delete', [(key, self.h, None)])
+        noop = self.overlay('noop', [(key, self.h, self.original)])
+        file = self.root/key
+        file.parent.mkdir(parents=True)
+
+        def check(layers, base, expected):
+            report = {}
+            steps, result, _ = ws.source_plan(layers, [key], base, report=report)
+            self.assertEqual(report['writes'][-1]['kind'], expected)
+            if expected == 'shared':
+                self.assertTrue(report['ready'])
+                self.assertEqual(len(steps), 1)
+            else:
+                self.assertEqual((report['ready'], steps, result), (False, [], {}))
+                with self.assertRaisesRegex(ValueError, 'Conflicting --take'):
+                    ws.source_plan(layers, [key], base)
+
+        with mock.patch.object(ws, 'ROOT', self.root):
+            check([add], {}, 'conflicting')
+            check([delete], {key:self.h}, 'shared')
+            file.write_bytes(self.original.read_bytes())
+            check([delete], {key:self.h}, 'conflicting')
+            check([add], {}, 'shared')
+            file.chmod(0o700)
+            check([add], {}, 'conflicting')
+            file.write_text('different')
+            check([noop], {key:self.h}, 'conflicting')
+            check([delete, add], {key:self.h}, 'conflicting')
 
     def prepare_warm(self, *, change=None, watch=None, fixture=None, shaders=None):
         self.donor = self.dest

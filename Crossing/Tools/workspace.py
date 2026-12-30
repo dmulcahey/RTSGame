@@ -19,8 +19,9 @@ relative paths to current SHA-256 values or null for approved deletions.
 An overlay maps repository paths to {before, after, file}. Hashes are SHA-256.
 Use null for absent files. Sources are relative to the overlay directory. Use
 --take for an explicit file from this checkout, including additions/deletions.
-Plan reads an intact base without writing. Layers are numbered from 1. Identical
-writes share one source. Any unresolved ordering or stale base fails the plan.
+Plan reads an intact base without writing. Layers are numbered from 1. A take
+can share an identical overlay result. To replace it, use another overlay with
+that result as its before hash. Conflicting writes or stale bases fail the plan.
 Warm is a diagnostic pilot only. Schedule from the original checkout with
 an independent unsealed evidence directory as --project. Warm takes both
 workspace pins exclusively. Supply a reviewed build receipt with the donor
@@ -277,7 +278,7 @@ def source_plan(paths, take, initial, *, report=None):
         controlled(key)
         source = input_path(ROOT, key)
         h = observe(source)
-        pending.append((len(paths)+1, key, source if h else None, None, h))
+        pending.append((len(paths)+1, key, source if h else None, initial.get(key), h))
 
     # Even a superseded overlay is copied into staging before the next
     # layer replaces it. Inspect every source before the first write.
@@ -289,18 +290,24 @@ def source_plan(paths, take, initial, *, report=None):
     writers, history, rows = {}, {}, []
     for index, (layer, key, source, before, after) in enumerate(pending):
         actual = result.get(key)
-        if layer > len(paths):
-            before = actual
-            require(before is not None or after is not None, f'Missing removal target {key}')
+        checkout = layer > len(paths)
         prior = writers.get(key)
         row = dict(layer=layer, path=key, kind='disjoint')
         rows.append(row)
         if prior:
             row.update(kind='dependent', requires=prior[0])
-            if (before, after) == prior[1:3] and (before is not None or
+            if after == prior[2] and (checkout or before == prior[1]) and (prior[1] is not None or
                     bool(source.stat().st_mode & 0o111) == bool(prior[3].stat().st_mode & 0o111)):
                 row['kind'] = 'shared'
                 continue
+            # A take carries no parent hash. Never infer consent to overwrite
+            # a selected layer, even when a chain returned to the base bytes.
+            if checkout:
+                require(report is not None, f'Conflicting --take for {key} after overlay {prior[0]}. '
+                        'Use an overlay with an explicit before hash.')
+                row.update(kind='conflicting', expected=actual, actual=after)
+                continue
+        require(before is not None or after is not None, f'Missing removal target {key}')
         if before != actual:
             require(report is not None, f'Stale overlay base for {key}')
             row.update(kind='conflicting' if before in history.get(key, ()) else 'stale',
@@ -310,7 +317,7 @@ def source_plan(paths, take, initial, *, report=None):
                     row.update(kind='out_of_order', requires=later)
                     break
             continue
-        if before != after:
+        if before != after or not prior:
             writers[key] = layer, before, after, source
             history.setdefault(key, set()).add(before)
         if after is None:
