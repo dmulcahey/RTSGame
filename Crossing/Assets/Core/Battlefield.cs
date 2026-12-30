@@ -457,7 +457,9 @@ namespace Crossing
             {
                 internal readonly double X,Y;
                 internal readonly int TX,TY;
-                internal Miss(double x,double y,int tx,int ty) { X=x; Y=y; TX=tx; TY=ty; }
+                internal readonly RouteResolution Resolution;
+                internal Miss(double x,double y,int tx,int ty,RouteResolution resolution)
+                { X=x; Y=y; TX=tx; TY=ty; Resolution=resolution; }
             }
             // A divided bend can try both ends of the same alternate
             // deck in succession. Retain only the last two exact refusals.
@@ -470,28 +472,31 @@ namespace Crossing
             internal const int RecentStops=sizeof(ulong)*8;
             private readonly Miss?[] stops=new Miss?[RecentStops];
             private int nextStop;
-            internal bool Stopped(double x,double y,int tx,int ty)
+            internal RouteResolution? Stopped(double x,double y,int tx,int ty)
             {
                 for(int i=0;i<stops.Length;i++)
                 {
                     var row=Volatile.Read(ref stops[i]);
-                    if(row!=null && x==row.X && y==row.Y && tx==row.TX && ty==row.TY) return true;
+                    if(row!=null && x==row.X && y==row.Y && tx==row.TX && ty==row.TY) return row.Resolution;
                 }
-                return false;
+                return null;
             }
-            internal void StopHere(double x,double y,int tx,int ty) =>
-                Volatile.Write(ref stops[Interlocked.Increment(ref nextStop)&(RecentStops-1)],new Miss(x,y,tx,ty));
+            internal void StopHere(double x,double y,int tx,int ty,RouteResolution resolution) =>
+                Volatile.Write(ref stops[Interlocked.Increment(ref nextStop)&(RecentStops-1)],
+                    new Miss(x,y,tx,ty,resolution));
 
-            internal bool FailedApproach(double x,double y,int tx,int ty)
+            internal RouteResolution? FailedApproach(double x,double y,int tx,int ty)
             {
                 var prior=Volatile.Read(ref approach);
-                if(!Matches(prior) && !Matches(Volatile.Read(ref otherApproach))) return false;
-                bool Matches(Miss? row)=>row!=null && x==row.X && y==row.Y && tx==row.TX && ty==row.TY;
+                if(!Matches(prior)) prior=Volatile.Read(ref otherApproach);
+                if(!Matches(prior)) return null;
                 ReusedApproach();
-                return true;
+                return prior!.Resolution;
+
+                bool Matches(Miss? row)=>row!=null && x==row.X && y==row.Y && tx==row.TX && ty==row.TY;
             }
-            internal void RefusedApproach(double x,double y,int tx,int ty) =>
-                Volatile.Write(ref otherApproach,Interlocked.Exchange(ref approach,new Miss(x,y,tx,ty)));
+            internal void RefusedApproach(double x,double y,int tx,int ty,RouteResolution resolution) =>
+                Volatile.Write(ref otherApproach,Interlocked.Exchange(ref approach,new Miss(x,y,tx,ty,resolution)));
 
             internal void Exhausted(ReadOnlySpan<Corner> nodes,double x,double y)
             {
@@ -1045,6 +1050,7 @@ namespace Crossing
         {
             private int tx,ty,next;
             private (int,int,int,int)[] traffic=Array.Empty<(int,int,int,int)>();
+            private const int Missing=-1, Incomplete=-2;
             // The repeated-order trial cycles through three distinct starts.
             // Bound retained path storage to three corner rows, regardless
             // of army size. An evicted start simply runs forward again.
@@ -1070,26 +1076,31 @@ namespace Crossing
                 for(int i=0;i<starts.Length;i++) starts[i].Count=0;
             }
 
-            internal bool Copy(double x,double y,Stack<(int,int)> route)
+            internal bool Copy(double x,double y,Stack<(int,int)> route,out RouteResolution resolution)
             {
+                resolution=RouteResolution.Unreachable;
                 foreach(var start in starts)
                 {
                     if(start.Count==0 || start.X!=x || start.Y!=y) continue;
                     // Every successful stack contains at least its goal.
-                    // A saved failure (-1) returns an empty stack here.
+                    // Empty stacks preserve the distinction between a
+                    // completed miss and work stopped at a search bound.
                     route.Clear();
                     for(int i=start.Count-1;i>=0;i--) route.Push(start.Path![i]);
+                    if(start.Count>0) resolution=RouteResolution.Found;
+                    else if(start.Count==Incomplete) resolution=RouteResolution.Incomplete;
                     return true;
                 }
                 return false;
             }
 
-            internal void Remember(double x,double y,Stack<(int,int)>? route)
+            internal void Remember(double x,double y,Leg leg)
             {
                 ref var start=ref starts[next];
                 next=(next+1)%starts.Length;
                 start.X=x; start.Y=y;
-                start.Count=route?.Count??-1;
+                var route=leg.Path;
+                start.Count=route?.Count ?? (leg.Resolution==RouteResolution.Incomplete ? Incomplete : Missing);
                 if(route==null) return;
                 if(start.Path==null || start.Path.Length<route.Count) start.Path=new (int,int)[route.Count];
                 route.CopyTo(start.Path,0);
@@ -1276,14 +1287,19 @@ namespace Crossing
             return table;
         }
 
+        internal enum RouteResolution : byte { Unreachable, Found, Incomplete }
+
         // Only the straight, fully checked leg can be installed as one
-        // inline point. A failed route has neither a point nor a turn stack.
+        // inline point. A stopped search cannot supply a path.
         internal readonly struct Leg
         {
+            internal readonly RouteResolution Resolution;
             internal readonly (int X,int Y)? Direct;
             internal readonly Stack<(int X,int Y)>? Path;
-            internal Leg(int x,int y) { Direct=(x,y); Path=null; }
-            internal Leg(Stack<(int X,int Y)>? path) { Direct=null; Path=path; }
+            internal Leg(int x,int y) { Resolution=RouteResolution.Found; Direct=(x,y); Path=null; }
+            internal Leg(Stack<(int X,int Y)> path) { Resolution=RouteResolution.Found; Direct=null; Path=path; }
+            private Leg(RouteResolution resolution) { Resolution=resolution; Direct=null; Path=null; }
+            internal static Leg Incomplete => new Leg(RouteResolution.Incomplete);
 
             internal Stack<(int X,int Y)>? AsStack()
             {
@@ -1325,7 +1341,7 @@ namespace Crossing
             (int L,int T,int R,int B)[] geometry,RidgeCoast? sea,
             int halfX,int halfY,RidgeSite[]? piers,WallIndex? index,Duel? game,
             Duel.RouteBatch.Lane? batch,CornerRows? prime,RidgeMap.ClearanceLayer? land,
-            bool primeForward=false,bool whole=false,Hull? convoy=null)
+            bool primeForward=false,bool whole=false,Hull? convoy=null,bool incomplete=false)
         {
             if (survey == null && sea == null) throw new ArgumentNullException(nameof(survey));
             var oriented=halfX>=0 && halfY>=0 && sea==null ? survey : null;
@@ -1422,9 +1438,11 @@ namespace Crossing
                         parked==null && geometry.Length>CornerRows.Limit &&
                         !CornerRows.WithinReach(x,y,tx,ty);
                     if(probe && batch==null && TerrainPocket(oriented,x,y,tx,ty,halfX)) return default;
-                    if(Trail(oriented,x,y,tx,ty,Free,route,portals,out bool closed,
-                        probe && batch!=null ? halfX : 0,Link(),Approaches(),parked!=null)) return new Leg(route);
+                    var terrain=Trail(oriented,x,y,tx,ty,Free,route,portals,out bool closed,
+                        probe && batch!=null ? halfX : 0,Link(),Approaches(),parked!=null);
+                    if(terrain==RouteResolution.Found) return new Leg(route);
                     if(closed) return default;
+                    incomplete|=terrain==RouteResolution.Incomplete;
                 }
                 trail=false;
             }
@@ -1453,7 +1471,7 @@ namespace Crossing
             // author a denial. Use independent scratch for the complete
             // ordered retry because this lane still owns its columns.
             Leg Retry(double sx,double sy) => Resolve(sx,sy,tx,ty,parked,survey,geometry,sea,halfX,halfY,
-                piers,index,null,null,null,land,whole:true,convoy:convoy);
+                piers,index,null,null,null,land,whole:true,convoy:convoy,incomplete:incomplete);
             double districtBound=double.PositiveInfinity;
             if(cache?.Regional==true)
             {
@@ -1464,10 +1482,11 @@ namespace Crossing
             int fixedWalls=geometry.Length;
             var shared=frozen!=null ? batch!.Goal : prime==null ? cache?.Destination : null;
             if(shared!=null && !shared.Matches(tx,ty,walls.AsSpan(fixedWalls))) shared=null;
-            if(frozen==null && shared!=null && shared.Copy(x,y,route))
+            if(frozen==null && shared!=null && shared.Copy(x,y,route,out var cached))
             {
                 RouteCopied();
-                return route.Count==0 ? default : new Leg(route);
+                if(cached==RouteResolution.Found) return new Leg(route);
+                return incomplete || cached==RouteResolution.Incomplete ? Leg.Incomplete : default;
             }
             bool traffic=false;
             bool Edge(int a,int b,double ax,double ay,int bx,int by)
@@ -1965,8 +1984,9 @@ namespace Crossing
                             shared!.Learned=Learn(nodes.Slice(0,count),lower,learned);
                     }
                     for(int i=nodes[0].Via;i>=0;i=nodes[i].Via) route.Push((nodes[i].X,nodes[i].Y));
-                    if(frozen==null) shared?.Remember(startX,startY,route);
-                    return new Leg(route);
+                    var answer=new Leg(route);
+                    if(frozen==null) shared?.Remember(startX,startY,answer);
+                    return answer;
                 }
                 // A failed narrowed search never owns a denial. Restore
                 // the complete ordered graph before returning no path.
@@ -1988,15 +2008,22 @@ namespace Crossing
             // Clear ground under a straight ray does not guarantee support
             // at an obstacle's tangents. Search the stamped terrain once
             // before denying an installed path that exhausted every turn.
-            if(trail && Free(startX,startY,startX,startY) && Trail(oriented!,startX,startY,tx,ty,Free,route,portals,out _,link:Link(),
-                attempts:Approaches(),traffic:parked!=null,
-                approachFirst:TrafficAtStart(parked,startX,startY,tx,ty)))
+            if(trail && Free(startX,startY,startX,startY))
             {
-                if(frozen==null) shared?.Remember(startX,startY,route);
-                return new Leg(route);
+                var terrain=Trail(oriented!,startX,startY,tx,ty,Free,route,portals,out _,link:Link(),
+                    attempts:Approaches(),traffic:parked!=null,
+                    approachFirst:TrafficAtStart(parked,startX,startY,tx,ty));
+                if(terrain==RouteResolution.Found)
+                {
+                    var answer=new Leg(route);
+                    if(frozen==null) shared?.Remember(startX,startY,answer);
+                    return answer;
+                }
+                incomplete|=terrain==RouteResolution.Incomplete;
             }
-            if(frozen==null) shared?.Remember(startX,startY,null);
-            return default;
+            var miss=incomplete ? Leg.Incomplete : default;
+            if(frozen==null) shared?.Remember(startX,startY,miss);
+            return miss;
         }
     }
 }

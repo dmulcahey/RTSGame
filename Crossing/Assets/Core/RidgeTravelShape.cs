@@ -110,12 +110,12 @@ namespace Crossing
             internal Stack<(int X,int Y)>? Approach;
         }
 
-        private static Stack<(int X,int Y)>? AcrossDeck(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
+        private static Battlefield.Leg AcrossDeck(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
             int heading,List<(int L,int T,int R,int B)>? traffic)
         {
             var portals=map.ConvoyWalls(kind).Portals!;
             var narrow=portals.Straight;
-            if(narrow.IsEmpty) return null;
+            if(narrow.IsEmpty) return default;
             int half=map.Scale.Site(kind).HalfX;
             var parked=traffic?.ToArray();
             var steps=new DeckStep[portals.NarrowDirections];
@@ -151,7 +151,7 @@ namespace Crossing
                 };
                 usable=true;
             }
-            if(!usable) return null;
+            if(!usable) return default;
 
             // A bank name cannot prove that either shore connects. Search
             // each fitted direction at most once, using the real turn graph
@@ -159,6 +159,7 @@ namespace Crossing
             Stack<(int X,int Y)>? best=null;
             double limit=double.PositiveInfinity;
             int winner=-1,current=-1;
+            bool incomplete=false;
             do
             {
                 double sx=x,sy=y,cost=0;
@@ -168,7 +169,7 @@ namespace Crossing
                     step.Closed=true;
                     sx=step.Exit.X; sy=step.Exit.Y; cost=step.Cost;
                     var finish=step.Ends ? new Stack<(int X,int Y)>() :
-                        map.TurnRoute(kind,sx,sy,tx,ty,traffic,game);
+                        PlanTurn(sx,sy,tx,ty);
                     if(finish!=null)
                     {
                         double total=cost+RidgeStanding.RouteLength(sx,sy,finish);
@@ -188,7 +189,7 @@ namespace Crossing
                         double least=cost+approach+leg.Length;
                         if(least<leg.Cost && least+leg.Remaining<limit)
                         {
-                            var path=leg.Starts ? null : map.TurnRoute(kind,sx,sy,a,b,traffic,game);
+                            var path=leg.Starts ? null : PlanTurn(sx,sy,a,b);
                             if(path!=null || leg.Starts)
                             {
                                 double actual=cost+leg.Length+(path==null ? 0 : RidgeStanding.RouteLength(sx,sy,path));
@@ -206,11 +207,11 @@ namespace Crossing
                 }
                 current=next;
             } while(current>=0);
-            if(best==null) return null;
+            if(best==null) return incomplete ? Battlefield.Leg.Incomplete : default;
 
             // A viable trip over steel need not beat an ordinary road.
-            if(map.TurnClear(kind,x,y,x,y) && map.TurnRoute(kind,x,y,tx,ty,traffic,game) is { } road &&
-                RidgeStanding.RouteLength(x,y,road)<limit) return road;
+            if(map.TurnClear(kind,x,y,x,y) && PlanTurn(x,y,tx,ty) is { } road &&
+                RidgeStanding.RouteLength(x,y,road)<limit) return new Battlefield.Leg(road);
             for(int i=winner;i>=0;i=steps[i].Previous)
             {
                 ref readonly var step=ref steps[i];
@@ -222,7 +223,14 @@ namespace Crossing
                         before<0 ? y : steps[before].Exit.Y);
                 }
             }
-            return best;
+            return new Battlefield.Leg(best);
+
+            Stack<(int X,int Y)>? PlanTurn(double sx,double sy,int goalX,int goalY)
+            {
+                var result=map.TurnLeg(kind,sx,sy,goalX,goalY,traffic,game);
+                incomplete|=result.Resolution==Battlefield.RouteResolution.Incomplete;
+                return result.AsStack();
+            }
         }
     }
 

@@ -77,22 +77,26 @@ namespace Crossing
             Plan(null,map,kind,x,y,tx,ty,traffic,heading);
 
         internal static Stack<(int X,int Y)>? Plan(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
+            List<(int L,int T,int R,int B)>? traffic=null,int heading=-1) =>
+            PlanLeg(game,map,kind,x,y,tx,ty,traffic,heading).AsStack();
+
+        internal static Battlefield.Leg PlanLeg(Duel? game,RidgeMap map,Hull kind,double x,double y,int tx,int ty,
             List<(int L,int T,int R,int B)>? traffic=null,int heading=-1)
         {
-            if (!map.Contains(tx,ty)) return null;
-            if (!Large(kind)) return map.TurnRoute(kind,x,y,tx,ty,traffic,game);
+            if (!map.Contains(tx,ty)) return default;
+            if (!Large(kind)) return map.TurnLeg(kind,x,y,tx,ty,traffic,game);
             if (Aligned(map,kind,x,y,tx,ty,heading) &&
                 (traffic==null || Battlefield.Clear(traffic.ToArray(),x,y,tx,ty)))
-            {
-                var straight = new Stack<(int,int)>();
-                straight.Push((tx,ty));
-                return straight;
-            }
+                return new Battlefield.Leg(tx,ty);
+
             // The ordinary corner graph has no nodes on a deck
             // narrower than the turning disc. Align on dry ground.
-            if (map.ConvoyWalls(kind).Portals!=null && AcrossDeck(game,map,kind,x,y,tx,ty,heading,traffic) is { } deck) return deck;
-            if (!Fits(map,kind,tx,ty)) return null;
-            return map.TurnClear(kind,x,y,x,y) ? map.TurnRoute(kind,x,y,tx,ty,traffic,game) : null;
+            var deck=map.ConvoyWalls(kind).Portals!=null
+                ? AcrossDeck(game,map,kind,x,y,tx,ty,heading,traffic) : default;
+            if(deck.Resolution==Battlefield.RouteResolution.Found) return deck;
+            if(!Fits(map,kind,tx,ty) || !map.TurnClear(kind,x,y,x,y)) return deck;
+            var road=map.TurnLeg(kind,x,y,tx,ty,traffic,game);
+            return road.Resolution==Battlefield.RouteResolution.Unreachable ? deck : road;
         }
     }
 

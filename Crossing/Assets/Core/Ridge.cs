@@ -10,7 +10,7 @@ namespace Crossing
     {
         DestinationInvalid, DestinationOccupied, Cached, Planned, Failed,
         PassageChecked, PassageInvalidated, SiteInvalidated,
-        RetryDeferred, RetryPlanned, RetryFailed
+        RetryDeferred, RetryPlanned, RetryFailed, SearchIncomplete
     }
 
     // Keep the match reference inside the authorized query. A preview
@@ -65,20 +65,24 @@ namespace Crossing
                 return RouteResult(u,RidgeRouteSignal.DestinationInvalid,false);
             if (u.TargetX == x && u.TargetY == y && (u.Path?.Count > 0 || Distance2(u, x, y) < .000001))
                 return RouteResult(u,RidgeRouteSignal.Cached,true);
-            if(!Navigation.Marches.Install(this,u.Id,x,y,out bool success))
+            if(!Navigation.Marches.Install(this,u.Id,x,y,out var result))
             {
                 // Only an ordinary land leg can go straight
                 // into the actor's inline goal. Keep lane composition and
                 // chassis alignment on their existing planning paths.
                 var map=PassagePlan(u,u.X,u.Y);
-                var leg=!RidgeConvoy.Large(u.Kind) && !UsesTrafficLanes(map)
-                    ? map.TurnLeg(u.Kind,u.X,u.Y,x,y,null,this)
-                    : new Battlefield.Leg(FieldRoute(u,x,y,map));
+                var leg=RidgeConvoy.PlanLeg(this,map,u.Kind,u.X,u.Y,x,y,
+                    heading:RidgeConvoy.Large(u.Kind) ? TravelHeading(u) : -1);
+                if(leg.Resolution==Battlefield.RouteResolution.Found &&
+                    !RidgeConvoy.Large(u.Kind) && UsesTrafficLanes(map))
+                    leg=new Battlefield.Leg(TrafficLanes(leg.AsStack()!,u.X,u.Y,map,u.Kind));
                 if(leg.Direct is { } point) u.SetPreparedPath(stackalloc (int,int)[1] { point });
                 else if(leg.Path!=null) u.SetPath(leg.Path);
-                else return RouteResult(u,RidgeRouteSignal.Failed,false);
+                result=leg.Resolution;
             }
-            else if(!success) return RouteResult(u,RidgeRouteSignal.Failed,false);
+            if(result!=Battlefield.RouteResolution.Found)
+                return RouteResult(u,result==Battlefield.RouteResolution.Incomplete
+                    ? RidgeRouteSignal.SearchIncomplete : RidgeRouteSignal.Failed,false);
             u.TargetX = x;
             u.TargetY = y;
             u.Retry = u.Stalled = u.AvoidId = u.Turn = 0;
@@ -699,11 +703,13 @@ namespace Crossing
 #endif
                         continue;
                     }
-                    var path=Battlefield.Route(r.SX,r.SY,r.X,r.Y,null,layer,geometry.Boxes,
-                        halfX:wall,halfY:wall,index:geometry.Index,game:writer,batch:lane,land:geometry);
+                    var leg=Battlefield.Resolve(r.SX,r.SY,r.X,r.Y,null,layer,geometry.Boxes,
+                        sea:null,halfX:wall,halfY:wall,piers:null,index:geometry.Index,game:writer,
+                        batch:lane,prime:null,land:geometry);
+                    var path=leg.AsStack();
                     lane.Remaining--;
                     lane.Samples++;
-                    r.Count=path?.Count ?? -1;
+                    r.Count=path?.Count ?? (leg.Resolution==Battlefield.RouteResolution.Incomplete ? SearchIncomplete : NoRoute);
                     r.Offset=0;
                     if(writer==null && r.Count>TurnStride)
                     {
@@ -851,9 +857,11 @@ namespace Crossing
                 catch { End(); throw; }
             }
 
-            internal bool Install(Duel game,int actor,int x,int y,out bool success)
+            private const int NoRoute=-1,SearchIncomplete=-2;
+
+            internal bool Install(Duel game,int actor,int x,int y,out Battlefield.RouteResolution resolution)
             {
-                success=false;
+                resolution=Battlefield.RouteResolution.Unreachable;
                 if(!ready || game.Phase!=RidgePhase.Command || !actors.TryGetValue(actor,out int i)) return false;
                 ref readonly var r=ref requests.Span[i];
                 if(r.Count==0) return false;
@@ -868,8 +876,12 @@ namespace Crossing
                     return false;
                 }
                 actors.Remove(actor);
-                success=r.Count>0;
-                if(success) u.SetPreparedPath(turns.Span.Slice(r.Offset,r.Count));
+                if(r.Count>0)
+                {
+                    resolution=Battlefield.RouteResolution.Found;
+                    u.SetPreparedPath(turns.Span.Slice(r.Offset,r.Count));
+                }
+                else if(r.Count==SearchIncomplete) resolution=Battlefield.RouteResolution.Incomplete;
 #if CROSSING_CHECKS || CROSSING_DIAGNOSTICS
                 Work.Used++;
 #endif
@@ -924,7 +936,12 @@ namespace Crossing
             Hull kind=Hull.Worker,Duel? game=null)
         {
             var path=RidgeConvoy.Plan(game,map,kind,sx,sy,x,y);
-            if(path==null || !UsesTrafficLanes(map) || RidgeConvoy.Large(kind)) return path;
+            return path==null || !UsesTrafficLanes(map) || RidgeConvoy.Large(kind)
+                ? path : TrafficLanes(path,sx,sy,map,kind);
+        }
+
+        private static Stack<(int X,int Y)> TrafficLanes(Stack<(int X,int Y)> path,double sx,double sy,RidgeMap map,Hull kind)
+        {
             var points=path.ToArray();
             path.Clear();
             int wall=map.Scale.Wall(kind);

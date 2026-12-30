@@ -116,28 +116,79 @@ namespace Crossing
         {
             var turns=new Turn[]{default,new Turn(10,0,-1)};
             var rows=new ForwardCorners(turns,10,1,1,1);
-            rows.StopHere(.25,0,10,0);
-            if(!rows.Stopped(.25,0,10,0) || rows.Stopped(.26,0,10,0) || rows.Stopped(.25,1,10,0) ||
-                rows.Stopped(.25,0,10,1) || rows.Stopped(.25,0,11,0) || rows.Stopped(10,0,0,0) ||
-                rows.FailedApproach(.25,0,10,0) || new ForwardCorners(turns,10,1,1,1).Stopped(.25,0,10,0))
+            rows.StopHere(.25,0,10,0,RouteResolution.Incomplete);
+            if(rows.Stopped(.25,0,10,0)!=RouteResolution.Incomplete || rows.Stopped(.26,0,10,0)!=null || rows.Stopped(.25,1,10,0)!=null ||
+                rows.Stopped(.25,0,10,1)!=null || rows.Stopped(.25,0,11,0)!=null || rows.Stopped(10,0,0,0)!=null ||
+                rows.FailedApproach(.25,0,10,0)!=null || new ForwardCorners(turns,10,1,1,1).Stopped(.25,0,10,0)!=null)
                 throw new InvalidOperationException("Repeated terrain refusal escaped the exact input.");
-            for(int i=0;i<ForwardCorners.RecentStops;i++) rows.StopHere(i,0,i+1,0);
-            if(rows.Stopped(.25,0,10,0) || !rows.Stopped(0,0,1,0))
+            for(int i=0;i<ForwardCorners.RecentStops;i++) rows.StopHere(i,0,i+1,0,RouteResolution.Unreachable);
+            if(rows.Stopped(.25,0,10,0)!=null || rows.Stopped(0,0,1,0)!=RouteResolution.Unreachable)
                 throw new InvalidOperationException("Wrong eviction order in the recent terrain refusals.");
-            rows.RefusedApproach(.25,0,10,0);
-            rows.RefusedApproach(.25,0,20,0);
-            if(!rows.FailedApproach(.25,0,20,0) || rows.FailedApproach(.25,0,20,1))
+            rows.RefusedApproach(.25,0,10,0,RouteResolution.Incomplete);
+            rows.RefusedApproach(.25,0,20,0,RouteResolution.Unreachable);
+            if(rows.FailedApproach(.25,0,20,0)!=RouteResolution.Unreachable || rows.FailedApproach(.25,0,20,1)!=null)
                 throw new InvalidOperationException("Paired bridge ends confused.");
             var second=rows.BridgeSearch;
             second.SaveCut(true,new TrailCut(.25,0,0,0,10,0,1024));
             if(rows.TraceCut(true)!=null || rows.BridgeSearch.TraceCut(true)==null ||
                 rows.BridgeSearch.TraceCut(false)!=null || new ForwardCorners(turns,10,1,1,1).BridgeSearch.TraceCut(true)!=null)
                 throw new InvalidOperationException("Approach lattice escaped its own direction or clearance.");
-            if(!rows.FailedApproach(.25,0,10,0) || rows.FailedApproach(.5,0,10,0) ||
-                rows.FailedApproach(.25,1,10,0) || rows.FailedApproach(.25,0,10,1) ||
-                rows.FailedApproach(.25,0,11,0) || rows.FailedApproach(10,0,0,0) ||
-                new ForwardCorners(turns,10,1,1,1).FailedApproach(.25,0,10,0))
+            if(rows.FailedApproach(.25,0,10,0)!=RouteResolution.Incomplete || rows.FailedApproach(.5,0,10,0)!=null ||
+                rows.FailedApproach(.25,1,10,0)!=null || rows.FailedApproach(.25,0,10,1)!=null ||
+                rows.FailedApproach(.25,0,11,0)!=null || rows.FailedApproach(10,0,0,0)!=null ||
+                new ForwardCorners(turns,10,1,1,1).FailedApproach(.25,0,10,0)!=null)
                 throw new InvalidOperationException("Leaked an alternate crossing refusal");
+        }
+
+        // Explicit directed edges are the oracle. The winding route is
+        // legal, but the forward search can spend its slots on dead ends.
+        internal static void CheckBoundedTrail(RidgeMap map)
+        {
+            const int step=RidgeMap.ReliefPitch;
+            var start=(X:OriginX-8*step,Y:map.Top+8*step);
+            var turn=(X:start.X-step,Y:start.Y);
+            var bend=(X:turn.X,Y:turn.Y-step);
+            var goal=(X:start.X,Y:bend.Y);
+            var dead=(X:start.X+step,Y:start.Y);
+            var extra=(X:dead.X,Y:dead.Y+step);
+            var path=new Stack<(int X,int Y)>();
+            bool shortExit=false,cut=false;
+            bool Sweep(double x,double y,double tx,double ty)
+            {
+                var a=(x,y);
+                var b=(tx,ty);
+                return a==start && (b==turn || b==dead || b==extra) ||
+                    a==turn && (shortExit ? b==goal : !cut && b==bend) ||
+                    a==bend && b==goal;
+            }
+            (bool Found,bool Full) Search(int limit,bool reverse=false)
+            {
+                path.Clear();
+                path.Push(goal);
+                bool found=SeekTrail(map,start.X,start.Y,goal.X,goal.Y,Sweep,path,limit,reverse,out bool full);
+                return (found,full);
+            }
+            if(Search(3)!=(false,true) || Search(3,reverse:true)!=(true,false) ||
+                !path.SequenceEqual(new[]{turn,bend,goal}))
+                throw new InvalidOperationException("A spent forward budget hid a valid directed winding route.");
+
+            shortExit=true;
+            if(!Search(3).Found || !path.SequenceEqual(new[]{turn,goal}))
+                throw new InvalidOperationException("Filling scratch abandoned a reachable turn already on the heap.");
+
+            shortExit=false;
+            cut=true;
+            if(Search(8)!=(false,false) || Search(8,reverse:true)!=(false,false))
+                throw new InvalidOperationException("Changed clearance left a route through a removed edge.");
+
+            var cache=new SharedDestination();
+            cache.Reset(goal.X,goal.Y,default);
+            cache.Remember(start.X,start.Y,Leg.Incomplete);
+            if(!cache.Copy(start.X,start.Y,path,out var result) || result!=RouteResolution.Incomplete || path.Count!=0)
+                throw new InvalidOperationException("A repeat query lost its incomplete outcome.");
+            cache.Reset(goal.X,goal.Y,default);
+            if(cache.Copy(start.X,start.Y,path,out _))
+                throw new InvalidOperationException("An incomplete query survived replacement of its owning inputs.");
         }
 
         internal static void CheckLatticeCut(RidgeMap map)
@@ -244,7 +295,7 @@ namespace Crossing
                 !TerrainPocket(map,x,y,tx,ty,half))
                 throw new InvalidOperationException("Missing large closed worker basin or incomplete proof used");
             using(var sample=new ClearanceSample(layer,false))
-                if(RidgeConvoy.Plan(map,Hull.Worker,x,y,tx,ty)!=null ||
+                if(RidgeConvoy.PlanLeg(null,map,Hull.Worker,x,y,tx,ty).Resolution!=RouteResolution.Unreachable ||
                     sample.Selected!=2 || sample.Unindexed!=0)
                     throw new InvalidOperationException("Sealed bridge order reopened a remote approach search");
 
@@ -370,8 +421,8 @@ namespace Crossing
                 }
                 var path=new Stack<(int X,int Y)>();
                 path.Push(goal);
-                if(Trail(map,start.X,start.Y,goal.X,goal.Y,Directed,path,portals,out _,
-                    traffic:true,approachFirst:approachFirst)!=open ||
+                if((Trail(map,start.X,start.Y,goal.X,goal.Y,Directed,path,portals,out _,
+                    traffic:true,approachFirst:approachFirst)==RouteResolution.Found)!=open ||
                     (open ? !path.SequenceEqual(new[]{entry,exit,goal}) : path.Count!=1) ||
                     (arrival>0)!=(open || !approachFirst))
                     throw new InvalidOperationException("Bridge leg order changed the escape or evaluated a ruled-out exit");
@@ -412,7 +463,7 @@ namespace Crossing
                         return from==farTurn && to==goal && arrivalOpen;
                     }
                     return Trail(map,start.X,start.Y,goal.X,goal.Y,Directed,path,portals,out _,
-                        traffic:true,approachFirst:approachFirst);
+                        traffic:true,approachFirst:approachFirst)==RouteResolution.Found;
                 }
             }
 

@@ -297,7 +297,7 @@ namespace Crossing
     public static partial class Battlefield
     {
         static partial void RepeatedStop();
-        private static bool Trail(RidgeMap map,double sx,double sy,int tx,int ty,
+        private static RouteResolution Trail(RidgeMap map,double sx,double sy,int tx,int ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
             RidgeMap.BridgePortals? portals,out bool closed,int probeHalf=0,ConvoyLink? link=null,
             ForwardCorners? attempts=null,bool traffic=false,bool approachFirst=false)
@@ -305,14 +305,15 @@ namespace Crossing
             // A different footprint, parked body, sweep or map can
             // change the order of the bounded search. Resolve afresh.
             var same=!traffic && probeHalf==0 && link==null ? attempts : null;
-            if(same?.Stopped(sx,sy,tx,ty)==true)
+            if(same?.Stopped(sx,sy,tx,ty) is { } prior)
             {
                 closed=false;
                 RepeatedStop();
-                return false;
+                return prior;
             }
-            if(TerrainTrail(map,sx,sy,tx,ty,clear,route,out closed,probeHalf,link,attempts,traffic)) return true;
-            if(closed || portals==null || !portals.Through) return false;
+            var terrain=TerrainTrail(map,sx,sy,tx,ty,clear,route,out closed,probeHalf,link,attempts,traffic);
+            if(terrain==RouteResolution.Found || closed || portals==null || !portals.Through) return terrain;
+            bool incomplete=terrain==RouteResolution.Incomplete;
             // The remaining crossing may be far outside the search strip
             // between the ends of a broken deck. Split at real turning
             // points in this seat's clearance layer. Both approaches and
@@ -333,8 +334,12 @@ namespace Crossing
                     ref readonly var leg=ref (pass==first ? ref forward[i] : ref reverse[i]);
                     var (entryX,entryY)=leg.From.Turn;
                     var (exitX,exitY)=leg.To.Turn;
-                    if(!traffic && attempts?.FailedApproach(sx,sy,entryX,entryY)==true ||
-                        !clear(entryX,entryY,exitX,exitY))continue;
+                    if(!traffic && attempts?.FailedApproach(sx,sy,entryX,entryY) is { } failed)
+                    {
+                        incomplete|=failed==RouteResolution.Incomplete;
+                        continue;
+                    }
+                    if(!clear(entryX,entryY,exitX,exitY)) continue;
 
                     // The two searches are independent. When known
                     // traffic crowds the start, prove it can reach this
@@ -349,30 +354,42 @@ namespace Crossing
                             !Leg(exitX,exitY,tx,ty)) continue;
                         if(exitX!=tx || exitY!=ty) route.Push((exitX,exitY));
                         Prepend(null,route,approach);
-                        return true;
+                        return RouteResolution.Found;
                     }
 
                     if(!Leg(exitX,exitY,tx,ty)) continue;
                     if(exitX!=tx || exitY!=ty)route.Push((exitX,exitY));
                     if(entryX!=sx || entryY!=sy)route.Push((entryX,entryY));
-                    if(Leg(sx,sy,entryX,entryY,attempts?.BridgeSearch))return true;
-                    if(!traffic)attempts?.RefusedApproach(sx,sy,entryX,entryY);
+                    var entry=TryLeg(sx,sy,entryX,entryY,attempts?.BridgeSearch);
+                    if(entry==RouteResolution.Found) return entry;
+                    incomplete|=entry==RouteResolution.Incomplete;
+                    if(!traffic) attempts?.RefusedApproach(sx,sy,entryX,entryY,entry);
                     while(route.Count>saved)route.Pop();
                 }
             }
-            same?.StopHere(sx,sy,tx,ty);
-            return false;
+            var result=incomplete ? RouteResolution.Incomplete : RouteResolution.Unreachable;
+            same?.StopHere(sx,sy,tx,ty,result);
+            return result;
 
-            bool Leg(double x,double y,int bx,int by,TrailSearch? landing=null,Stack<(int X,int Y)>? leg=null)=>
-                clear(x,y,bx,by) || TerrainTrail(map,x,y,bx,by,clear,leg??route,out _,link:link,attempts:landing,traffic:traffic);
+            RouteResolution TryLeg(double x,double y,int bx,int by,TrailSearch? landing=null,
+                Stack<(int X,int Y)>? leg=null) => clear(x,y,bx,by) ? RouteResolution.Found :
+                TerrainTrail(map,x,y,bx,by,clear,leg??route,out _,link:link,attempts:landing,traffic:traffic);
+
+            bool Leg(double x,double y,int bx,int by,TrailSearch? landing=null,Stack<(int X,int Y)>? leg=null)
+            {
+                var status=TryLeg(x,y,bx,by,landing,leg);
+                incomplete|=status==RouteResolution.Incomplete;
+                return status==RouteResolution.Found;
+            }
         }
 
-        private static bool TerrainTrail(RidgeMap map,double sx,double sy,int tx,int ty,
+        private static RouteResolution TerrainTrail(RidgeMap map,double sx,double sy,int tx,int ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
             out bool closed,int probeHalf=0,ConvoyLink? link=null,TrailSearch? attempts=null,bool traffic=false)
         {
-            if(GroundTrail(map,sx,sy,tx,ty,clear,route,out closed,probeHalf,link,attempts,traffic)) return true;
-            if(closed) return false;
+            var ground=GroundTrail(map,sx,sy,tx,ty,clear,route,out closed,probeHalf,link,attempts,traffic);
+            if(ground==RouteResolution.Found || closed) return ground;
+            bool incomplete=ground==RouteResolution.Incomplete;
             // A route into a distant valley can hit the search bound even
             // though the survey already provides a continuous switchback.
             // Use those turns as hints only. Recheck all segments against
@@ -409,16 +426,21 @@ namespace Crossing
                             route.Push(inward ? (r.TX,r.TY) : (r.X,r.Y));
                         }
                         if(entryX!=sx || entryY!=sy) route.Push((entryX,entryY));
-                        if(Leg(sx,sy,entryX,entryY)) return true;
+                        if(Leg(sx,sy,entryX,entryY)) return RouteResolution.Found;
                         while(route.Count>saved) route.Pop();
                     }
                 }
                 first=last;
             }
-            return false;
+            return incomplete ? RouteResolution.Incomplete : RouteResolution.Unreachable;
 
-            bool Leg(double x,double y,int bx,int by) =>
-                clear(x,y,bx,by) || GroundTrail(map,x,y,bx,by,clear,route,out _,link:link);
+            bool Leg(double x,double y,int bx,int by)
+            {
+                if(clear(x,y,bx,by)) return true;
+                var result=GroundTrail(map,x,y,bx,by,clear,route,out _,link:link);
+                incomplete|=result==RouteResolution.Incomplete;
+                return result==RouteResolution.Found;
+            }
         }
 
         private const int TrailCells=(1<<RidgeTileRanges.Shift)/RidgeMap.ReliefPitch;
@@ -513,7 +535,7 @@ namespace Crossing
         // fills its strip, retry with a tile on each side per relief cell.
         // Bound each side by one tile per corner-cache entry. Never
         // allocate a map per actor or bypass the exact wall-graph retry.
-        private static bool GroundTrail(RidgeMap map,double sx,double sy,int tx,int ty,
+        private static RouteResolution GroundTrail(RidgeMap map,double sx,double sy,int tx,int ty,
             Func<double,double,double,double,bool> clear,Stack<(int X,int Y)> route,
             out bool closed,int probeHalf=0,ConvoyLink? link=null,TrailSearch? attempts=null,bool traffic=false)
         {
@@ -528,16 +550,16 @@ namespace Crossing
             // separate searches. Carry the same chassis and traffic into
             // both legs, but begin each with ordinary turning clearance.
             if(link!=null) link.Runs=link.ReverseFull=false;
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,limit,false,out bool front)) return true;
+            if(Seek(limit,false,out bool front)) return RouteResolution.Found;
             // Prepared marches often finish on the first strip. If that
             // misses, a certified closure makes every other lattice, road
             // and corner retry impossible for this particular traveller.
             if(probeHalf>0 && TerrainPocket(map,sx,sy,tx,ty,probeHalf))
             {
                 closed=true;
-                return false;
+                return RouteResolution.Unreachable;
             }
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out bool back)) return true;
+            if(Seek(limit,true,out bool back)) return RouteResolution.Found;
             const int side=TrailSide;
             int width=Math.Min(side,limit*(2*cells+1));
             // A worker and its goal can both miss a narrow passage seen
@@ -546,41 +568,59 @@ namespace Crossing
             // The endpoints can have different legal approaches.
             // Exhaustion on one says nothing about the other. Preserve each
             // frontier independently and sweep only in the ordered direction.
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out bool full,RidgeMap.AccessPitch,link,paired:true,attempts:attempts,traffic:traffic)) return true;
+            if(Seek(width,false,out bool full,RidgeMap.AccessPitch,link,paired:true,owner:attempts,dynamicTraffic:traffic)) return RouteResolution.Found;
             bool other;
             if(link!=null) other=link.ReverseFull;
-            else if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,true,out other,RidgeMap.AccessPitch,paired:true,attempts:attempts,traffic:traffic)) return true;
+            else if(Seek(width,true,out other,RidgeMap.AccessPitch,paired:true,owner:attempts,dynamicTraffic:traffic)) return RouteResolution.Found;
             // On a long detour the full strip can fill before reaching a
             // distant shore. Skip alternate lattice points without increasing
             // storage. Each longer segment still needs the exact same sweep.
-            if(full && SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _,2*RidgeMap.AccessPitch,finalAttempt:true) ||
-                other && SeekTrail(map,sx,sy,tx,ty,clear,route,width,true,out _,2*RidgeMap.AccessPitch,finalAttempt:true)) return true;
-            if(width>limit && (front && SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _,finalAttempt:true) ||
-                back && SeekTrail(map,sx,sy,tx,ty,clear,route,width,true,out _,finalAttempt:true))) return true;
+            bool coarseFront=false,coarseBack=false;
+            if(full && Seek(width,false,out coarseFront,2*RidgeMap.AccessPitch,finalAttempt:true) ||
+                other && Seek(width,true,out coarseBack,2*RidgeMap.AccessPitch,finalAttempt:true))
+                return RouteResolution.Found;
+            bool widenFine=front && back;
+            if(width>limit && (front && Seek(width,false,out front,finalAttempt:true) ||
+                back && Seek(width,true,out back,finalAttempt:true))) return RouteResolution.Found;
             // A narrow pass can have several separate turning pockets.
             // Only after the normal join fails, search the same lattice
             // with straight approaches between certified turns.
+            bool runs=false;
             if(link!=null)
             {
                 link.Runs=true;
-                if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,false,out _,RidgeMap.AccessPitch,link)) return true;
+                if(Seek(width,false,out bool aligned,RidgeMap.AccessPitch,link)) return RouteResolution.Found;
+                runs=aligned || link.ReverseFull;
                 // Check a second alignment through the survey cell centres.
-                if(SeekTrail(map,sx,sy,tx,ty,clear,route,width,
-                    false,out _,RidgeMap.AccessPitch,link,opposite:true)) return true;
+                if(Seek(width,false,out bool offset,RidgeMap.AccessPitch,link,opposite:true))
+                    return RouteResolution.Found;
+                runs|=offset || link.ReverseFull;
             }
             // A gap between coarse samples may be the only way out of a
             // valley. When both searches filled their strips, give the
             // denser half-cell search the full survey budget too. Keep a
             // shorter probe when either frontier emptied near its endpoint.
-            int fine=front && back ? width : Math.Min(width,limit*cells);
-            if(SeekTrail(map,sx,sy,tx,ty,clear,route,fine,false,out _,RidgeMap.ReliefPitch/2,finalAttempt:true) ||
-                SeekTrail(map,sx,sy,tx,ty,clear,route,fine,true,out _,RidgeMap.ReliefPitch/2,finalAttempt:true)) return true;
+            int fine=widenFine ? width : Math.Min(width,limit*cells);
+            if(Seek(fine,false,out bool fineFront,RidgeMap.ReliefPitch/2,finalAttempt:true) ||
+                Seek(fine,true,out bool fineBack,RidgeMap.ReliefPitch/2,finalAttempt:true))
+                return RouteResolution.Found;
             // Nearby points across an inlet can be several valleys apart
             // on foot. If the survey search filled its strip, use both
             // full sides of the existing budget. Their straight-line
             // distance is not a bound on the extent of a drainage divide.
-            return full && SeekTrail(map,sx,sy,tx,ty,clear,route,2*side,false,out _,RidgeMap.AccessPitch,finalAttempt:true,attempts:attempts,traffic:traffic) ||
-                other && SeekTrail(map,sx,sy,tx,ty,clear,route,2*side,true,out _,RidgeMap.AccessPitch,finalAttempt:true,attempts:attempts,traffic:traffic);
+            // A completed retry on the same lattice supersedes its short
+            // attempt. Keep limits hit on other alignments distinct.
+            bool joined=link!=null && (full || other);
+            if(full && Seek(2*side,false,out full,RidgeMap.AccessPitch,finalAttempt:true,owner:attempts,dynamicTraffic:traffic) ||
+                other && Seek(2*side,true,out other,RidgeMap.AccessPitch,finalAttempt:true,owner:attempts,dynamicTraffic:traffic))
+                return RouteResolution.Found;
+            return front || back || full || other || coarseFront || coarseBack || fineFront || fineBack || runs || joined
+                ? RouteResolution.Incomplete : RouteResolution.Unreachable;
+
+            bool Seek(int budget,bool reverse,out bool filled,int spacing=0,ConvoyLink? convoy=null,
+                bool opposite=false,bool finalAttempt=false,bool paired=false,TrailSearch? owner=null,bool dynamicTraffic=false) =>
+                SeekTrail(map,sx,sy,tx,ty,clear,route,budget,reverse,out filled,spacing,convoy,
+                    opposite:opposite,finalAttempt:finalAttempt,paired:paired,attempts:owner,traffic:dynamicTraffic);
         }
 
         private struct TrailPoint : IFrontierEntry
@@ -666,7 +706,11 @@ namespace Crossing
                 bool found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out ReverseFull,spacing,this,Link);
                 // Let a destination offset meet the original frontier.
                 if(!found && Runs && !opposite)
-                    found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out _,spacing,this,Link,opposite:true);
+                {
+                    found=SeekTrail(map,sx,sy,tx,ty,clear,route,limit,true,out bool offsetFull,
+                        spacing,this,Link,opposite:true);
+                    ReverseFull|=offsetFull;
+                }
                 joined=hit;
                 return found;
             }
@@ -904,6 +948,10 @@ namespace Crossing
                         if(!map.Contains(x,y)) continue;
                         double cost=current.Cost+Length(x-ax,y-ay);
                         if(!Improves(x,y,cost,out int bucket,out int id)) continue;
+                        // Once a legal edge overflowed, further new rows
+                        // cannot contribute to a simple lattice frontier.
+                        // A convoy run can still reach an admitted turn.
+                        if(full && id<0 && (link==null || !link.Runs)) continue;
                         if(!Open(ax,ay,x,y))
                         {
                             if(from==0 || link==null || !link.Runs ||
@@ -913,7 +961,9 @@ namespace Crossing
                         }
                         if(id<0)
                         {
-                            if(count==limit) { full=true; return Join(count); }
+                            // Stop admitting rows when scratch is full. The existing frontier
+                            // can still reach the terminal or complete a directed join.
+                            if(count==limit) { full=true; continue; }
                             id=count++;
                             // id is beyond the active heap. Its Heap field
                             // cannot contain a queued index yet.
@@ -933,7 +983,7 @@ namespace Crossing
                 }
                 // A rounded origin that occupies a lattice vertex can
                 // suppress that vertex. It cannot certify another search.
-                if(!traffic && attempts!=null && count>=CornerRows.Limit && (originX!=gx || originY!=gy))
+                if(!full && !traffic && attempts!=null && count>=CornerRows.Limit && (originX!=gx || originY!=gy))
                 {
                     var cut=new TrailCut(sx,sy,gx,gy,tx,ty,count);
                     for(int i=1;i<count;i++) cut.Mark(points[i].X,points[i].Y);
