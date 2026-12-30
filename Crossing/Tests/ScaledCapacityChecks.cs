@@ -566,28 +566,91 @@ namespace Crossing
                 catch(InvalidDataException) { return; }
                 invalid.Add(name);
             }
-            void ReadWrong(int offset,int value)
+            void ReadWrong(int position,int value)
             {
                 var wrong=(byte[])wire.Clone();
-                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(wrong.AsSpan(at+offset),value);
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(wrong.AsSpan(position),value);
                 using var reader=new BinaryReader(new MemoryStream(wrong,false));
                 Require(reader.ReadByte()==2,"Unexpected report type");
                 DuelWire.ReadView(reader,scale:v.Layout.Scale,preparedSurvey:v.Layout.Survey);
             }
-            Refuse(()=>ReadWrong(4,second),"wire producer");
-            Refuse(()=>ReadWrong(8,active.Lab.Left-1),"wire clock");
-            Refuse(()=>ReadWrong(19,active.Lab.Paid+1),"wire price");
-            decoded.ResearchSite=second;
+            Refuse(()=>ReadWrong(at+4,second),"wire producer");
+            Refuse(()=>ReadWrong(at+8,active.Lab.Left-1),"wire clock");
+            Refuse(()=>ReadWrong(at+19,active.Lab.Paid+1),"wire price");
+            // DL43 owner row, independent of the sender and the first-lab
+            // summary. Leave the first row untouched and duplicate its subject.
+            using var tools=new MemoryStream();
+            using(var values=new BinaryWriter(tools,System.Text.Encoding.UTF8,true))
+            {
+                values.Write(5); values.Write(30); values.Write(30);
+                values.Write(100); values.Write(15);
+            }
+            byte[] terms=tools.ToArray();
+            int index=wire.AsSpan().IndexOf(terms);
+            Require(index>0 && wire.AsSpan(index+1).IndexOf(terms)<0,"Missing unique DL43 Tools row");
+            Refuse(()=>ReadWrong(index,3),"duplicate incoming subject");
             using var sink=new BinaryWriter(Stream.Null);
+            var changed=decoded.ReportedContact(second)!;
+            var duplicate=changed.Lab;
+            duplicate.Id=3;
+            changed.Lab=duplicate;
+            Refuse(()=>DuelWire.WriteView(sink,decoded),"duplicate outgoing subject");
+            changed.Lab=other.Lab;
+            decoded.ResearchSite=second;
             Refuse(()=>DuelWire.WriteView(sink,decoded),"sender producer");
             if(RidgeAdvance.StudyAt(cancelled,other).Id!=0) invalid.Add("retired ticket on current report");
             Require(invalid.Count==0,"Unverified research state accepted: "+string.Join(", ",invalid));
         }
 
-        private static void CapacityLabs()
+        private static void CheckStudyCheckpoint(Duel game,int first,int second)
+        {
+            var saved=game.SaveState();
+            var restored=Duel.RestoreState(saved,game.Scale);
+            var view=restored.View(0);
+            Require(restored.SaveState().SequenceEqual(saved) &&
+                view.ResearchSite==first && view.Research==3 && view.ResearchTicks==20 &&
+                view.ReportedContact(second)!.Lab.Id==5 && view.ReportedContact(second)!.Lab.Left==30,
+                "Valid research checkpoint lost one of the active labs");
+
+            int At(Action<BinaryWriter> row)
+            {
+                using var stream=new MemoryStream();
+                using var writer=new BinaryWriter(stream);
+                row(writer);
+                var bytes=stream.ToArray();
+                int at=saved.AsSpan().IndexOf(bytes);
+                Require(at>0 && saved.AsSpan(at+1).IndexOf(bytes)<0,"Ambiguous v10 research record");
+                return at;
+            }
+
+            void Refuse(int at,int value,string message)
+            {
+                var changed=(byte[])saved.Clone();
+                System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(changed.AsSpan(at),value);
+                try { Duel.RestoreState(changed,game.Scale); }
+                catch(InvalidDataException e) when(e.Message==message) { return; }
+                throw new InvalidOperationException("Accepted contradictory v10 research record: "+message);
+            }
+
+            // Independent checkpoint terms from the staged recipe and the
+            // declared v10 field order. Mutate exactly one word at a time.
+            Require(System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(saved.AsSpan(4))==10,
+                "Unknown checkpoint version in fixed v10 control");
+            int summary=At(w=>{
+                w.Write(1); w.Write(0); w.Write(0); w.Write(3); w.Write(20);
+                w.Write(false); w.Write(400); w.Write(120); w.Write(0); w.Write(false);
+                w.Write(first); w.Write(30);
+            });
+            Refuse(summary+34,second,"Saved research summary does not match the first depot.");
+            int tools=At(w=>{ w.Write(5); w.Write(30); w.Write(30); w.Write(100); w.Write(15); });
+            Refuse(tools,3,"Invalid saved research producers.");
+        }
+
+        internal static void CapacityLabs()
         {
             var c = CapacityRules(("startAlloy", 2000), ("startRare", 500), ("fog", 0),
                 ("baseCompute", 8), ("basePower", 8), ("doctrine.ticks", 30), ("fit.ticks", 30),
+                ("fit.alloy", 100), ("fit.rare", 15),
                 ("siege.ticks", 30), ("network.ticks", 30), ("doctrine.requiredAlloy", 0),
                 ("doctrine.requiredRare", 0), ("fit.requiredAlloy", 0), ("fit.requiredRare", 0),
                 ("siege.requiredAlloy", 0), ("siege.requiredRare", 0), ("network.requiredAlloy", 0), ("network.requiredRare", 0));
@@ -610,21 +673,64 @@ namespace Crossing
             Advance(d, 10);
             Require(Actor(d,0,labs[0]).Lab.Left == 20 && Actor(d,0,labs[1]).Lab.Left == 30 &&
                 Actor(d,0,labs[2]).Lab.Left == 20, "A stopped lab blocked unrelated work");
+            CheckStudyCheckpoint(d,labs[0],labs[1]);
             var fork = CapacityReplay(history, d);
             var casualty = history.Capture().Fork(d.Tick);
             int beforeLoss = casualty.View(0).Stock;
             casualty.StrikeSite(labs[0]);
+            var beforeSettlement=Duel.RestoreState(casualty.SaveState(),casualty.Scale);
             casualty.Step();
+            beforeSettlement.Step();
+            Require(beforeSettlement.SaveState().SequenceEqual(casualty.SaveState()),
+                "Restored casualty cut changed study retirement");
             Require(casualty.View(0).Stock == beforeLoss && casualty.View(0).ResearchSite == labs[1] &&
                 Actor(casualty,0,labs[2]).Lab.Left == 19 && !casualty.View(0).Siege,
                 "Destroying one lab refunded the order, unlocked the project or lost independent work");
+            var terminal=history.Capture().Fork(d.Tick);
+            terminal.StrikeSite(labs[0]);
+            foreach(var rival in terminal.View(1).Units.Where(u=>u.Seat==1))
+                terminal.StrikeSite(rival.Id);
+            terminal.Step();
+            var final=ShelterPacket(terminal,0);
+            Require(terminal.Winner==0 && final.ResearchSite==labs[1] && final.ResearchTicks==30 &&
+                final.Stock==beforeLoss && !final.Siege &&
+                Duel.RestoreState(terminal.SaveState(),terminal.Scale).View(0).ResearchSite==labs[1],
+                "Terminal casualty left the retired depot in the research summary");
+
             int stock = fork.View(0).Stock;
             Adjust(fork, GridField("fit.alloy"), 10);
+            Adjust(fork, GridField("fit.rare"), 5);
+            Adjust(fork, GridField("fit.ticks"), 60);
+            using var branch=Scenario.Record(fork);
+            int rare=fork.View(0).Rare;
             Order(fork,0,Maneuver.CancelResearch,labs[1]);
+            int cancelled=branch.InputCount;
             VerifyStudyOwner(current,labs[0],labs[1],fork.View(0));
             Require(!fork.Apply(0,new Directive(Maneuver.CancelResearch,labs[1])) &&
                 fork.View(0).Stock == stock + c.ProjectAlloy(RidgeAdvance.Tools) &&
                 Actor(fork,0,labs[0]).Lab.Left == 20, "Refund used the new quote or changed another lab");
+            // Same tick, producer and project. Only the recorded commands
+            // distinguish cancellation from the new payment.
+            Order(fork,0,Maneuver.Research,labs[1],RidgeAdvance.Tools);
+            int restarted=branch.InputCount;
+            Require(!fork.Apply(0,new Directive(Maneuver.Research,labs[1],RidgeAdvance.Tools)),
+                "Duplicate study admitted");
+            var replay=RecordedMatch.Read(branch.Capture().Encode(),fork.Scale);
+            replay.Verify();
+            var cursor=replay.Open(fork.Tick,cancelled);
+            var refunded=cursor.Observe(0);
+            Require(refunded.Stock==stock+100 && refunded.Rare==rare+15 &&
+                refunded.ReportedContact(labs[1])!.Lab.Id==0,"Original two-currency refund lost on seek");
+            cursor.Advance(fork.Tick,restarted);
+            var replacement=cursor.Observe(0);
+            var newLab=replacement.ReportedContact(labs[1])!;
+            Require(replacement.ResearchSite==labs[0] && replacement.ResearchTicks==20 &&
+                newLab.GridMode==RidgeGrid.Suspended && newLab.Lab.Id==5 && newLab.Lab.Left==60 &&
+                newLab.Lab.Total==60 && newLab.Lab.Paid==10 && newLab.Lab.PaidRare==5 &&
+                replacement.Stock==stock+90 && replacement.Rare==rare+10 &&
+                fork.View(0).Stock==replacement.Stock && fork.View(0).Rare==replacement.Rare &&
+                RidgeAdvance.StudyAt(replacement,current.ReportedContact(labs[1])!).Id==0,
+                "Same-depot restart lost its own quote, charge, cursor or report scope");
             Order(d,0,Maneuver.Grid,labs[1],RidgeGrid.Normal);
             Advance(d, 20);
             Require(d.View(0).Siege && d.View(0).NetworkBuilt && d.View(0).Fit == 0 &&
@@ -633,6 +739,26 @@ namespace Crossing
             Require(d.View(0).Fit == RidgeAdvance.Tools && d.View(0).Research == 0, "Restored lab failed to finish once");
             CapacityReplay(history, d);
             Console.WriteLine("PASS independent siege, equipment and network studies, doctrine lock, per-site pause and original refund");
+        }
+
+        internal static void StudyWithdrawal()
+        {
+            var roster=new RidgeRoster(MatchFixtures.People(3));
+            var rules=CapacityRules(("startAlloy",1200),("startRare",200),
+                ("doctrine.requiredAlloy",0),("doctrine.requiredRare",0));
+            var game=new Duel(new RidgeDeployment(roster,RidgeMap.Reference,rules));
+            CommitRoster(game);
+            int lab=game.FrontierDepot(0).Id;
+            Order(game,0,Maneuver.Research,lab,1);
+            var live=game.View(0);
+            Require(live.ResearchSite==lab && live.ReportedContact(lab)!.Lab.Id==1,"Missing paid withdrawal control");
+            Order(game,0,Maneuver.Concede,0);
+            var departed=game.View(0);
+            Require(game.Winner==RidgeOutcome.Playing && !game.InPlay(0) &&
+                departed.ResearchSite==-1 && departed.Research==0 &&
+                departed.Stock==live.Stock && departed.Rare==live.Rare &&
+                Duel.RestoreState(game.SaveState(),game.Scale).View(0).ResearchSite==-1,
+                "Withdrawn seat retained or received a refund for a retired study");
         }
 
         private static void CapacityStorage()

@@ -193,6 +193,17 @@ namespace Crossing
             left is 1 or 2 && right is 1 or 2 ||
             left is Optics or Tools && right is Optics or Tools;
 
+        // Reports and checkpoints can contain several paid labs. Apply
+        // the same subject exclusion as admission across their active rows.
+        internal static bool TryClaimSubject(ref int claimed,int project)
+        {
+            if(project<1 || project>LastProject) return false;
+            for(int id=1;id<=LastProject;id++)
+                if((claimed&(1<<id))!=0 && SameSubject(id,project)) return false;
+            claimed|=1<<project;
+            return true;
+        }
+
         // Lowering a live limit preserves paid dispatches and foundations.
         // Their owners can still complete a second depot under the new cap.
         public static string NetworkRequirement(DuelView v) => NetworkRequirement(new RuleQuery(v));
@@ -384,6 +395,43 @@ namespace Crossing
                     return;
                 }
             study[seat].Clear();
+        }
+
+        private void ForfeitStudy(Unit depot)
+        {
+            if(depot.Lab.Id==0) return;
+            depot.Lab=default;
+            if(study[depot.Seat].Site==depot.Id) RefreshStudy(depot.Seat);
+        }
+
+        private void CheckSavedStudy(int seat)
+        {
+            Unit? first=null, pendingCasualty=null;
+            int claimed=0;
+            foreach(var depot in units.ForSeat(seat).Depots)
+            {
+                if(depot.Lab.Id==0) continue;
+                if(depot.Health<=0)
+                {
+                    // An offscreen fixture can record the exact cut after
+                    // damage and before the ordered casualty settlement.
+                    if(first==null) pendingCasualty??=depot;
+                    continue;
+                }
+                MatchStream.Check(depot.Training.Count==0 && RidgeAdvance.TryClaimSubject(ref claimed,depot.Lab.Id),
+                    "Invalid saved research producers.");
+                first??=depot;
+            }
+            var summary=study[seat];
+            bool Matches(Unit? depot)
+            {
+                var lab=depot?.Lab??default;
+                return summary.Site==(depot?.Id??-1) && summary.Id==lab.Id &&
+                    summary.Left==lab.Left && summary.Total==lab.Total &&
+                    summary.Paid==lab.Paid && summary.PaidRare==lab.PaidRare;
+            }
+            MatchStream.Check(Matches(first) || pendingCasualty!=null && Matches(pendingCasualty),
+                "Saved research summary does not match the first depot.");
         }
 
         private bool CancelStudy(Unit site)

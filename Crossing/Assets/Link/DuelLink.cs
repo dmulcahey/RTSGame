@@ -157,10 +157,16 @@ namespace Crossing
 
         // DL43 carries a convenience summary of the first active depot in
         // roster order. A viewer owns only their own paid tickets.
-        private static void ObserveStudy(ref Contact? first,DuelView v,Contact c)
+        private static void ObserveStudy(ref Contact? first,ref int active,DuelView v,Contact c)
         {
-            if(first==null && c.Seat==v.Seat && c.Kind==Hull.Depot && c.Health>0 && c.Lab.Id!=0)
-                first=c;
+            if(c.Seat!=v.Seat || c.Lab.Id==0) return;
+            if(c.Health<=0 || c.Queued!=0 || !DirectiveCodec.ValidStudy(c.Kind,c.BuildTicks,c.GridMode,c.Lab))
+                throw new InvalidDataException("Invalid active research producer.");
+            // A suspended study still holds its subject. Use the admission
+            // rule without repricing a paid job against newer settings.
+            if(!RidgeAdvance.TryClaimSubject(ref active,c.Lab.Id))
+                throw new InvalidDataException("Research subject assigned to multiple depots.");
+            first??=c;
         }
 
         private static void CheckStudySummary(DuelView v,Contact? first)
@@ -180,11 +186,12 @@ namespace Crossing
             Span<RidgeCapacity.SeatClaims> claims=stackalloc RidgeCapacity.SeatClaims[RidgeCapacity.Participants];
             claims.Clear();
             Contact? firstStudy=null;
+            int activeStudies=0;
             foreach(var c in v.Contacts)
             {
                 if(!v.InPlay(c.Seat)) throw new InvalidDataException("Invalid contact owner.");
                 ChargeContact(ref claims[c.Seat],c,c.Seat==v.Seat,limit,profile.Sites,combined);
-                ObserveStudy(ref firstStudy,v,c);
+                ObserveStudy(ref firstStudy,ref activeStudies,v,c);
             }
             CheckStudySummary(v,firstStudy);
             CheckOwner(v,claims[v.Seat],v.Residents.Length);
@@ -1305,6 +1312,7 @@ namespace Crossing
             v.Units = new Contact[count];
             var ids = new HashSet<int>();
             Contact? firstStudy=null;
+            int activeStudies=0;
             // A partially observed enemy is charged only for disclosed rows.
             int mobile=RidgeCapacity.MobilePerSeat(seats,scale.Profile,0);
             int combined=RidgeCapacity.CombinedPerSeat(seats,scale.Profile);
@@ -1330,7 +1338,7 @@ namespace Crossing
                 // The physical allocation survives lower live policy limits.
                 // Check paid occupancy before allocating any job arrays.
                 ChargeContact(ref claims[c.Seat],c,own,mobile,scale.Profile.Sites,combined);
-                ObserveStudy(ref firstStudy,v,c);
+                ObserveStudy(ref firstStudy,ref activeStudies,v,c);
                 v.Units[i] = c;
             }
             ReadRidgeState(r,v,previous,scale,claims[v.Seat],ids,preparedSurvey,deadline);

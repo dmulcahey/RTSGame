@@ -573,6 +573,7 @@ namespace Crossing
             io.Field(ref lab.Branch); io.Field(ref lab.Delivered); io.Field(ref lab.Fit); io.Field(ref lab.Id);
             io.Field(ref lab.Left); io.Field(ref lab.Linked); io.Field(ref lab.Paid); io.Field(ref lab.PaidRare);
             io.Field(ref lab.Rare); io.Field(ref lab.Siege); io.Field(ref lab.Site); io.Field(ref lab.Total);
+            if(io.Reading) CheckSavedStudy(seat);
 
             io.Field(ref previousWorks[seat]);
             ref var yard = ref works[seat];

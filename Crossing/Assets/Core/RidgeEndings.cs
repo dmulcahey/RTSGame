@@ -55,6 +55,7 @@ namespace Crossing
                 {
                     opponents[i]=null;
                     reports[i]=null;
+                    study[i].Clear();
                 }
                 if((Participants.SightMask(i) & lost)==0) continue;
                 // Revoke live intelligence immediately. An ally leaving cannot

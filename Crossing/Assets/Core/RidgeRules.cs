@@ -372,6 +372,7 @@ namespace Crossing
                 if (u.Health <= 0)
                 {
                     DestroyOrders(u);
+                    if(u.Kind==Hull.Depot) ForfeitStudy(u);
                     CrewLost(u);
                     if (u.Kind == Hull.Worker) ReleaseTask(u);
                     else if (u.Kind==Hull.Clinic) CivicRelease(u);
