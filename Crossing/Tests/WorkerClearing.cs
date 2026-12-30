@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Buffers.Binary;
 using System.Linq;
 using System.IO;
 using static Crossing.RidgeLayout;
@@ -340,6 +341,17 @@ namespace Crossing
         private static void LaneProfiles(RidgeMap map,RidgeConfig config)
         {
             var scale=map.Scale;
+            // The bearing and width encodings overlap numerically. The
+            // action tag has to distinguish them even with identical bits.
+            var turnOrder=new Directive(Maneuver.March,1,OriginX,map.MainY,2700);
+            var cutOrder=new Directive(Maneuver.ClearSite,1,OriginX,map.MainY,2700,
+                OrderFlags.Exact,OriginX,map.MainY-RidgeMap.StationStep);
+            Require(DirectiveCodec.RidgeFrame(turnOrder,false) && DirectiveCodec.RidgeFrame(cutOrder,false) &&
+                RidgeFelling.Width(cutOrder)==2700,"Invalid bearing and width controls.");
+            bool rejected=false;
+            try { _=RidgeFelling.Width(turnOrder); }
+            catch(ArgumentException e) when(e.ParamName=="d") { rejected=true; }
+            Require(rejected,"A march bearing became a lane width.");
             int widest=0,profiles=0;
             for(int h=0;h<=(int)RidgeDesigns.Last;h++)
             {
@@ -367,7 +379,8 @@ namespace Crossing
                 {
                     var command=new Directive(Maneuver.ClearSite,1,OriginX,map.MainY,width,
                         OrderFlags.Exact,OriginX,map.MainY-RidgeMap.StationStep);
-                    Require(DirectiveCodec.RidgeFrame(command,false),$"Lane excluded {kind} at {width} mm.");
+                    Require(DirectiveCodec.RidgeFrame(command,false) && RidgeFelling.Width(command)==width,
+                        $"Lane excluded {kind} at {width} mm.");
                 }
             }
             Require(profiles>0 && widest==scale.MaximumLaneWidth,"No land profile uses the final lane width.");
@@ -565,6 +578,45 @@ namespace Crossing
             Console.WriteLine($"PASS clearing wire {n} rows, {bytes} bytes including ushort, overflow and malformed controls");
         }
 
+        private static int LaneStationTicks(int width,int groveTicks) =>
+            checked((int)Math.Ceiling((decimal)width*RidgeSite.Access*groveTicks /
+                (4L*RidgeMap.BridgeHalfWidth*RidgeMap.BridgeHalfWidth)));
+
+        private static void CheckLaneClockPacket(DuelView view,RidgeMap.Cut station,int remaining,int limit)
+        {
+            Require(view.Tick>limit && view.Tick<=RidgeFelling.MaxTicks,
+                $"Expected an elapsed tick above the station limit and within the grove limit. Tick {view.Tick}, station {limit}.");
+            Require(view.LaneWork.Length==1 && view.LaneWork[0].Same(station) && view.LaneWork[0].Left==remaining,
+                "The report did not retain the first lane station's remaining work.");
+
+            // One count, three signed mm fields, one remaining-work field.
+            // Define the legacy layout independently of both codec directions.
+            var expected=new byte[18];
+            BinaryPrimitives.WriteUInt16LittleEndian(expected,1);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(2),station.X);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(6),station.Y);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(10),station.Width);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(14),remaining);
+            using var bytes=new MemoryStream();
+            using var writer=new BinaryWriter(bytes);
+            using var reader=new BinaryReader(bytes);
+            DuelWire.WriteCutRows(writer,view.Layout,view.LaneWork,true,0);
+            Require(bytes.ToArray().SequenceEqual(expected),"Pending lane packet changed its packed layout.");
+            bytes.Position=0;
+            var read=DuelWire.ReadCutRows(reader,view.Layout,true,0);
+            Require(bytes.Position==expected.Length && read.Length==1 && read[0].Same(station) &&
+                read[0].Left==remaining,"The legal pending lane row lost its remaining duration.");
+
+            // Change just the remaining value. This is a valid global grove
+            // duration and the actual match tick, but too long for this width.
+            bytes.Position=expected.Length-sizeof(int);
+            writer.Write(view.Tick);
+            bytes.Position=0;
+            try { _=DuelWire.ReadCutRows(reader,view.Layout,true,0); }
+            catch(InvalidDataException) { return; }
+            throw new InvalidOperationException("Absolute match tick was accepted as the remaining lane duration.");
+        }
+
         // Deliberately staged geometry. Identical knowledge reached via
         // different scouting directions must produce the same route corners
         // and closest working lips. A wider pass cannot regrow a narrow one.
@@ -633,17 +685,27 @@ namespace Crossing
                 stripped.Reusable=false; obstruction.Wrecks=new[]{stripped};
                 Require(RidgeFelling.PreviewLane(obstruction,hand,x,y,x2,y2,width).Allowed,
                     "Recoverable parts still blocked a work face after removing the hull.");
+                var firstStation=new RidgeFelling.Lane(lane.Order).At(lane.First);
+                int stationLimit=LaneStationTicks(firstStation.Width,RidgeFelling.MaxTicks);
+                Advance(d,Math.Max(0,stationLimit+1-d.Tick));
                 Scenario.Order(d,seat,lane.Order);
                 Until(d,3*Duel.Rate,()=>Actor(d,seat,hand).WorkTicks>0,"Lane crew never reached the first station.");
                 int left=Actor(d,seat,hand).WorkTicks;
+                Require(left==LaneStationTicks(firstStation.Width,d.Config.FellTicks)-1,
+                    "Elapsed time changed the independently calculated work after the first cutting tick.");
                 var before=ShelterPacket(d,seat);
                 Require(before.Layout.CutPatches.IsEmpty && before.LaneWork.Length==1 && before.LaneWork[0].Left==left &&
                     ShelterPacket(d,1-seat).LaneWork.Length==0,$"Partial lane mismatch: ours {before.LaneWork.Length}, left {left}, rival {ShelterPacket(d,1-seat).LaneWork.Length}, patches {before.Layout.CutPatches.Length}.");
+                CheckLaneClockPacket(before,firstStation,left,stationLimit);
                 Scenario.Order(d,seat,lane.Order);
                 Require(Actor(d,seat,hand).WorkTicks==left,"Repeat restarted lane work.");
                 Order(d,seat,Maneuver.Stop,hand);
-                d.Step();
+                const int heldTicks=3;
+                Advance(d,heldTicks);
                 var interrupted=ShelterPacket(d,seat);
+                Require(interrupted.Tick==before.Tick+heldTicks && Actor(d,seat,hand).WorkTicks==0 &&
+                    interrupted.Layout.Blocked(x2,y2),"The stopped crew retained work or elapsed time opened the lane.");
+                CheckLaneClockPacket(interrupted,firstStation,left,stationLimit);
                 var resume=RidgeFelling.PreviewLane(interrupted,hand,x,y,x2,y2,width);
                 Require(resume.Allowed && resume.Ticks==lane.Ticks-1 && interrupted.Layout.CutPatches.IsEmpty,
                     $"Interrupted lane changed the quote: {lane.Ticks} to {resume.Ticks} ({resume.Reason}).");

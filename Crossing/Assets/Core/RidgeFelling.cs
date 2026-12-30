@@ -490,13 +490,14 @@ namespace Crossing
         // Exact ClearSite has two anchored points. Its scalar is a full
         // width in survey mm, never a bearing. Ordinary ClearSite names a
         // single feature and has no extension.
-        public static int Width(Directive d)=>d.Heading;
+        public static int Width(Directive d)=>LaneFrame(d) ? d.Heading :
+            throw new ArgumentException("Expected an exact lane order.",nameof(d));
         public static bool LaneFrame(Directive d)=>
             d.Action==Maneuver.ClearSite && d.Flags==OrderFlags.Exact && d.Unit>0 &&
-            Width(d)>=MinWidth && Width(d)<=MaximumFrameWidth && DirectiveCodec.Point(d.X,d.Y) &&
+            d.Heading>=MinWidth && d.Heading<=MaximumFrameWidth && DirectiveCodec.Point(d.X,d.Y) &&
             DirectiveCodec.Point(d.X2,d.Y2) && (d.X!=d.X2 || d.Y!=d.Y2);
         internal static bool ValidLane(Directive d,RidgeScaleSnapshot scale)=>
-            LaneFrame(d) && Width(d)<=scale.MaximumLaneWidth;
+            LaneFrame(d) && d.Heading<=scale.MaximumLaneWidth;
 
         public static RidgeLaneOffer PreviewLane(DuelView view,int workerId,int x,int y,int x2,int y2,int widthMm,
             IReadOnlyCollection<int>? ids=null) =>
