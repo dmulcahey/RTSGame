@@ -1142,6 +1142,25 @@ class Ownership(unittest.TestCase):
         (self.dest/resolution).write_text('{}')
         self.assertIn(prefix+'stock.cs', selected())
 
+    def test_live_pin_does_not_delay_cleanup_after_last_use(self):
+        self.create()
+        first = life.attach(self.dest, 'managed')
+        last = life.attach(self.dest, 'light')
+        try:
+            self.now += life.DEFAULTS['grace_s'] + 1
+            active = self.state()
+            result = life.recover()
+            self.assertFalse(result['retired'])
+            self.assertIn('Workspace pin busy', result['protected'][0]['reason'])
+            self.assertEqual(active, self.state())
+        finally:
+            with mock.patch.object(ws, 'ROOT', self.dest):
+                life.release(first, 0)
+                self.assertTrue(self.dest.is_dir())
+                life.release(last, 0)
+        self.assertEqual(self.state()['retry'], 0)
+        self.assertTrue(life.recover()['retired'])
+
     def test_sealed_launcher_defers_until_owning_checkout(self):
         self.create()
         with mock.patch.object(ws, 'ROOT', self.dest):

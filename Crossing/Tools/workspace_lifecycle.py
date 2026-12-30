@@ -111,6 +111,10 @@ def _atomic(path, data):
             tmp.unlink(missing_ok=True)
 
 
+class _PinBusy(BlockingIOError):
+    """An existing workspace owner still holds the guard."""
+
+
 def _lock(path, mode, *, downgrade=False, create=True, fresh=False):
     flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(path, flags | (os.O_CREAT if create else 0) | (os.O_EXCL if fresh else 0), 0o600)
@@ -124,7 +128,7 @@ def _lock(path, mode, *, downgrade=False, create=True, fresh=False):
             if path.suffix != '.pin':
                 raise
             access = 'reader' if mode & fcntl.LOCK_SH else 'exclusive'
-            raise BlockingIOError(exc.errno, f'Workspace pin busy ({access} access requested)') from exc
+            raise _PinBusy(exc.errno, f'Workspace pin busy ({access} access requested)') from exc
         require(os.path.samestat(info, os.fstat(fd)) and os.path.samestat(info, path.lstat()),
                 'Replaced lifecycle lock')
         return os.fdopen(fd, 'r+')
@@ -1219,6 +1223,10 @@ def _defer(root, item, exc, limits, now):
         current = _load(path)
         if current != item:
             return None
+        # An active reader is expected to deny the exclusive lock. Do not
+        # charge a failed maintenance attempt or defer its last-use cleanup.
+        if isinstance(exc, _PinBusy) and current['consumers']:
+            return dict(path=item['path'], reason=str(exc))
         current['attempts'] += 1
         current.update(retry=now + limits['retry_s'], recovery=str(exc))
         _save(root, current)
