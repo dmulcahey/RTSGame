@@ -254,8 +254,7 @@ def plan(root, source, *, design=None):
     contract('Client/RidgeCompany','"Valley/Kits/Heavy"','kind == Hull.Patrol && side == Side.FarShore')
     contract('Client/RidgeCombatMount','"CombatHeavyCU"','"CombatHeavyFS"','"QuayReel"')
     contract('Client/RidgeVessels','"Cutwater"','key+"Gun"','key+"Glass"')
-    battery = 'Client/RidgeBatteryDatum' if 'Crossing/Assets/Client/RidgeBatteryDatum.cs' in code else 'Client/RidgeBuildingFit'
-    contract(battery,'"CutwaterGun"')
+    contract('Client/RidgeBatteryDatum','"CutwaterGun"','"SundogGun"',compact=True)
     # A source-selected finish also replaces Unity's default material on older
     # prefabs. Keep every literal match in scope, even if unseen in this view.
     transient = {}
@@ -354,9 +353,17 @@ def plan(root, source, *, design=None):
         roles['CommandKilnFS'].add('FS-Base')
     for kit in ('Cutwater','CutwaterGlass','CutwaterGun'):
         roles[kit].add('CU-Cutter')
-    roles['ScoutMountCU'].update(('CU-Scout','CU-Tower','CU-Signal'))
-    roles['ScoutPaddleCU'].update(('CU-Tower','CU-Signal'))
-    roles['ScoutFanFS'].add('FS-Signal')
+    # Instrument users are live even without the optional private Atlas.
+    # The transfer family owns membership. Both factions share their field
+    # instrument with the signal post. Only the CU gallery reuses it too.
+    for kit in NATIVE['Scout']:
+        side = kit[-2:]
+        require(side in ('CU','FS'), 'Unknown Scout instrument faction '+kit)
+        roles[kit].update((side+'-Scout',side+'-Signal'))
+        if side=='CU':
+            roles[kit].add('CU-Tower')
+        if kit in names:
+            reverse['Crossing/Assets/Client/RidgeScoutRig.cs'].add(names[kit])
     for gun, side in (('CutwaterGun','CU'), ('SundogGun','FS')):
         for shared in (gun, 'CombatMantle'+side):
             roles[shared].update((side+'-Tower',side+'-Base'))
@@ -429,6 +436,20 @@ def plan(root, source, *, design=None):
         elif k not in DIRECT:
             missing.add('missing prefab '+k)
         readers = sorted(p for p,s in code.items() if '"'+parent+'"' in s or '"'+k+'_LOD"' in s)
+        if k in NATIVE['Scout']:
+            # Record the callers that consume the resolved fitting, even
+            # where the kit key never appears in the caller. A historical
+            # user or a test containing the key cannot replace a live selector.
+            selectors = ['Client/RidgeRoles','Client/RidgeBuildingFit']
+            if k.endswith('CU'):
+                selectors.append('Client/RidgeBuildingWorks')
+            else:
+                readers.append('Crossing/Assets/Client/RidgeRigParts.cs')
+            for script in selectors:
+                contract(script,'"'+k+'"',compact=True)
+            readers.extend('Crossing/Assets/'+script+'.cs' for script in (
+                'Client/RidgeScoutRig','Client/RidgeCollectors','Client/RidgeWalkerFit',
+                'Client/RidgeLod','Valley/ValleyScene','Valley/RidgeKit'))
         if k=='WestCounterGlass':
             readers.extend(('Crossing/Assets/Client/RidgeIndustry.cs','Crossing/Assets/Valley/RidgeWest.cs'))
         if k in ('PatrolCU','WorkerCU','WorkerFS'):

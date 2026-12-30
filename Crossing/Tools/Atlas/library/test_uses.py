@@ -276,6 +276,73 @@ class Discovery(unittest.TestCase):
                 self.put(path,sources[path])
                 self.assertIn(path+' selection changed',drift['unknown'])
 
+    def test_battery_requires_its_own_selector(self):
+        self.put_parts(['CutwaterGun'])
+        source = u.KITS+'CutwaterGun.prefab'
+        owner = 'Crossing/Assets/Client/RidgeBatteryDatum.cs'
+        former = 'Crossing/Assets/Client/RidgeBuildingFit.cs'
+        actual = (u.ROOT/owner).read_text()
+        self.put(former,actual)
+        self.assertIn(owner+' selection changed',u.plan(self.root,source)['unknown'])
+        self.put(owner,actual)
+        current = u.plan(self.root,source)
+        self.assertNotIn(owner+' selection changed',current['unknown'])
+        self.assertEqual(current['dependencies'][owner],u.sha(self.root/owner))
+        self.put(owner,actual.replace('"SundogGun"', '/* "SundogGun" */ "Other"'))
+        self.assertIn(owner+' selection changed',u.plan(self.root,source)['unknown'])
+
+    def test_shared_instruments_without_private_history(self):
+        """A Scout change must reach the moving rig and its real stationary users."""
+        self.map.unlink()
+        self.map.with_name('lock.json').unlink()
+        city = {'CU-Scout','CU-Signal','CU-Tower'}
+        expected = {'ScoutPaddleCU':city, 'ScoutMountCU':city, 'ScoutFanFS':{'FS-Scout','FS-Signal'}}
+        self.put_parts([*expected,'QuayReel'])
+        client = 'Crossing/Assets/Client/'
+        rig,collector,roles = (client+name+'.cs' for name in ('RidgeScoutRig','RidgeCollectors','RidgeRoles'))
+        scripts = [rig,collector,roles,client+'RidgeBuildingFit.cs',client+'RidgeBuildingWorks.cs',
+                   client+'RidgeRigParts.cs',client+'RidgeWalkerFit.cs',client+'RidgeLod.cs',
+                   'Crossing/Assets/Valley/ValleyScene.cs','Crossing/Assets/Valley/RidgeKit.cs']
+        for path in scripts:
+            self.put(path,(u.ROOT/path).read_text())
+        for part,users in expected.items():
+            with self.subTest(part=part):
+                path = u.KITS+part+'_LOD0.asset'
+                plan = u.plan(self.root,path)
+                self.assertEqual(set(plan['consumers']),{part})
+                item = plan['consumers'][part]
+                self.assertEqual(set(item['users']),users)
+                self.assertEqual(set(self.discover(part)['consumers'][part]['users']),users)
+                for script in scripts:
+                    if script.endswith('RidgeBuildingWorks.cs') and part=='ScoutFanFS':
+                        continue
+                    if script.endswith('RidgeRigParts.cs') and part!='ScoutFanFS':
+                        continue
+                    self.assertIn(script,item['readers'])
+                    self.assertEqual(plan['dependencies'][script],u.sha(self.root/script))
+                    self.assertNotIn(script+' selection changed',plan['unknown'])
+                self.assertTrue(any('Private Atlas unavailable' in s for s in plan['unknown']))
+                original = (self.root/path).read_text()
+                self.put(path,original+' changed')
+                changed = u.plan(self.root,path)['consumers'][part]
+                self.assertIsNone(changed['editable'])
+                self.assertEqual(set(changed['users']),users)
+                self.put(path,original)
+
+        original = (self.root/roles).read_text()
+        self.put(roles,original.replace('"ScoutPaddleCU"', ' /* mount */ "ScoutPaddleCU" '))
+        self.assertEqual(set(u.plan(self.root,rig)['consumers']),set(expected))
+        paddle = u.KITS+'ScoutPaddleCU.prefab'
+        self.assertNotIn(roles+' selection changed',u.plan(self.root,paddle)['unknown'])
+        self.put(roles,original.replace('"ScoutPaddleCU"', '/*"ScoutPaddleCU"*/ "Other"'))
+        self.assertIn(roles+' selection changed',u.plan(self.root,paddle)['unknown'])
+        self.assertNotIn(roles+' selection changed',u.plan(self.root,u.KITS+'ScoutFanFS.prefab')['unknown'])
+        self.put(roles,original)
+        before = u.plan(self.root,paddle)
+        self.put(collector,(self.root/collector).read_text()+'\n// dependent collector revision')
+        self.assertNotEqual(before['dependencies'][collector],u.plan(self.root,paddle)['dependencies'][collector])
+        self.assertNotIn(collector,u.plan(self.root,u.KITS+'QuayReel.prefab')['dependencies'])
+
     def test_landing_and_shaft_are_field_dependencies_without_historical_links(self):
         parts = ['CampusShaft','CampusGlazing','BluewayRamp']
         self.put_parts(parts)

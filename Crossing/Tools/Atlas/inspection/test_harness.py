@@ -89,7 +89,9 @@ class Overlay(unittest.TestCase):
                     lifecycle=dict(home=str(self.registry),id=self.identity))
         seal['privateSources'] = ws.source_rights.inventory_id()
         (self.root/ws.SEAL).write_text(json.dumps(seal))
+        allocated = sum((self.root/key).stat().st_blocks * 512 for key in files)
         self.state = dict(**record, id=self.identity, retention='held', consumers={}, reserve=0,
+                          allocated=allocated, failures=0, workloads=0,
                           status='ready',seal=ws.sha(self.root/ws.SEAL))
         (self.registry/'gate').touch(mode=0o600)
         pin = self.registry/(self.identity+'.pin')

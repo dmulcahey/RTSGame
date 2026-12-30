@@ -16,6 +16,7 @@ from PIL import Image, ImageDraw
 import watch
 import watch_experiment
 import watch_stops as stops
+import workspace
 import compare_measurements as pairs
 from test_feature_evidence import BATCH
 from test_watch import NATIVE, attached_sequence, scene_log
@@ -1193,6 +1194,9 @@ class StopTests(unittest.TestCase):
         self.cursor['sourceSha256'] = self.source = watch.digest(replay)
         self.synthetic(NATIVE)
         player, managed = self.backend(project)
+        # Observe custody of the attached fixture through capture and offline
+        # verification using the registry created by attached_sequence.
+        self.enterContext(patch.object(workspace, 'ROOT', project))
 
         def capture(args, folder, config, plan, available):
             available()
