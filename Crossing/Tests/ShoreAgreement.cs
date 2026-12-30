@@ -530,25 +530,24 @@ namespace Crossing
         // Clamped near and far faces used to erase every erosion station
         // across 60 m of the inner arm and 44 m of the outer headland.
         // Trace the production chords in their own alongshore direction.
-        private static void FoldedReach(RidgeMap map,bool outer,int start,int end)
+        private static bool FoldedReach(RidgeMap map,bool outer,int start,int end,bool original)
         {
             var sea=map.Coast;
-            var points=new System.Collections.Generic.Dictionary<int,int>();
-            void Add(int at,int across)
-            {
-                if(at>=start && at<=end)points[at]=across;
-            }
-            void Face(int x,int y,int endX,int endY,int region)
+            // A return has two oppositely directed lips over the same
+            // station interval. Reject mixed cuts from adjacent landforms.
+            var lips=new System.Collections.Generic.List<(int A,int U,int B,int V,bool Front)>();
+            void Face(int x,int y,int u,int v,int region)
             {
                 if(outer)
                 {
-                    if(region!=0 || y>=sea.BaseY || endX<=x)return;
-                    Add(x,y); Add(endX,endY);
+                    if(region!=0 || Math.Min(x,u)<OriginX-sea.SideStart ||
+                        Math.Max(y,v)>=sea.ShelfTop || x==u)return;
+                    lips.Add(x<u ? (x,y,u,v,true) : (u,v,x,y,false));
                 }
                 else
                 {
-                    if(region!=1 || x<=OriginX+sea.SideStart || endY>=y)return;
-                    Add(y,x); Add(endY,endX);
+                    if(region!=1 || Math.Min(x,u)<OriginX+sea.SideStart || y==v)return;
+                    lips.Add(v<y ? (v,u,y,x,true) : (y,x,v,u,false));
                 }
             }
             foreach(var face in sea.Shores)
@@ -557,6 +556,39 @@ namespace Crossing
                 Face(face.X,face.Y,p.X,p.Y,face.Region);
             }
             foreach(var face in sea.Cuts)Face(face.X,face.Y,face.EndX,face.EndY,face.Region);
+            var opposite=lips.Where(p=>!p.Front).ToLookup(p=>(p.A,p.B));
+            var chain=lips.Where(p=>p.Front && (!outer || Math.Max(p.U,p.V)<sea.BaseY) &&
+                opposite[(p.A,p.B)].Any(q=>q.U>=p.U && q.V>=p.V && (q.U>p.U || q.V>p.V)))
+                .OrderBy(p=>p.A).ToArray();
+            int length=end-start;
+            if(chain.Length==0 || chain[^1].B-chain[0].A<length)
+            {
+                Console.WriteLine($"FOLD no matching reach {map.SurveyStamp:X16} outer={outer} edges={chain.Length}");
+                return false;
+            }
+            for(int j=1;j<chain.Length;j++)
+                Require((chain[j-1].B,chain[j-1].V)==(chain[j].A,chain[j].U),
+                    $"{map.Code} disconnected or overlapping fold at {chain[j].A}");
+            // Keep the prior range if the same arm covers it. Otherwise
+            // fix the window by extent alone, before measuring any result.
+            bool retained=original && chain[0].A<=start && chain[^1].B>=end;
+            if(!retained)
+            {
+                start=chain[0].A+(chain[^1].B-chain[0].A-length)/2;
+                end=start+length;
+            }
+            // Both selected lips are dry at increasing transverse mm.
+            int Cross((int A,int U,int B,int V,bool Front) p,int at)
+            {
+                long n=(long)(p.V-p.U)*(at-p.A);
+                int d=p.B-p.A;
+                return p.U+(int)(n/d+(n%d>0 ? 1 : 0));
+            }
+            int At(int s)=>Cross(chain.First(p=>p.A<=s && s<=p.B),s);
+            var points=chain.Where(p=>p.A>start && p.A<end).ToDictionary(p=>p.A,p=>p.U);
+            points.Add(start,At(start));
+            points.Add(end,At(end));
+            Console.WriteLine($"FOLD witness {map.SurveyStamp:X16} seed={map.SourceSeed} outer={outer} interval={start}/{end}");
 
             // A translated or tilted wall also fails. Look for more than
             // one cell of transverse relief between the end bearings.
@@ -566,28 +598,61 @@ namespace Crossing
                 return points.Keys.Any(s=>Math.Abs((long)(across(s)-first)*(end-start)-
                     (long)span*(s-start))>(long)RidgeMap.ReliefPitch*(end-start));
             }
+            bool haveEnds=points.ContainsKey(start) && points.ContainsKey(end);
+            long pitchArea=(long)RidgeMap.ReliefPitch*(end-start);
+            long deviation=haveEnds ? points.Max(p=>Math.Abs((long)(p.Value-points[start])*(end-start)-
+                (long)(points[end]-points[start])*(p.Key-start))) : -1;
+            string stations=string.Join(" ",points.OrderBy(p=>p.Key).Select(p=>$"{p.Key}/{p.Value}"));
             Require(points.ContainsKey(start) && points.ContainsKey(end) &&
                 Curved(s=>points[s]) && !Curved(s=>points[start]+(s-start)/2),
-                map.Code+" loss of shoreline curvature");
+                $"{map.Code} loss of shoreline curvature survey={map.SurveyStamp:X16} outer={outer} " +
+                $"start={start}/{points.ContainsKey(start)} end={end}/{points.ContainsKey(end)} " +
+                $"deviationMm2={deviation} thresholdMm2={pitchArea} stations={stations}");
             foreach(var (at,across) in points)
             {
                 bool Wet(int offset)=>outer ? sea.Wet(at,across+offset) : sea.Wet(across+offset,at);
                 Require(Wet(-1) && !Wet(1),map.Code+" detached waterline");
             }
-            if(outer)return;
-            // Existing clear passage through this sound, in survey mm.
-            const int lane=1391116;
-            Require(sea.Clear(lane,start,lane,end) &&
+            if(outer)
+            {
+                Console.WriteLine($"PASS {map.Code} headland curvature and opposing tide contacts at {points.Count} stations");
+                return true;
+            }
+            // A new arm has a new fairway. Fix it midway to the mainland
+            // at the centre row. Never search by sailing or draft results.
+            int lane=1391116;
+            if(!retained)
+            {
+                int row=start+length/2,lee=At(row);
+                var shore=lips.Where(p=>!p.Front && p.A<=row && row<p.B)
+                    .Select(p=>Cross(p,row)).Where(x=>x<lee).ToArray();
+                Require(shore.Length==1,$"{map.Code} missing or ambiguous opposing mainland");
+                lane=shore[0]+(lee-shore[0])/2;
+            }
+            Require(sea.Clear(lane,start,lane,end) && sea.Clear(lane,end,lane,start) &&
                 points.Keys.All(s=>sea.Depth(lane,s)>=RidgeCoast.Draft),
-                map.Code+" return passage silted up");
+                $"{map.Code} return passage silted up at {lane}/{start} to {lane}/{end}");
+            Console.WriteLine($"PASS {map.Code} inner shore, opposing tide contacts and two-way draft at {points.Count} stations");
+            return true;
         }
+
+        private static void CheckFold(int seed,bool outer,int start,int end)
+        {
+            var original=RidgeMap.Generate(seed,false,RidgeConfig.Standard.CoverCount);
+            if(FoldedReach(original,outer,start,end,true))return;
+            // Only structurally absent reaches return false. A real
+            // straight, detached or silted reach must stop immediately.
+            PassageBoard(m=>FoldedReach(m,outer,start,end,false),
+                outer ? "44 m exposed headland" : "60 m sheltered return");
+        }
+
+        private static void ReturnShore()=>CheckFold(-512811929,false,-850000,-790000);
+        private static void OuterHeadland()=>CheckFold(57040387,true,-44000,0);
 
         internal static void ShoreAgreement()
         {
-            FoldedReach(RidgeMap.Generate(-512811929,false,RidgeConfig.Standard.CoverCount),
-                outer:false,-850000,-790000);
-            FoldedReach(RidgeMap.Generate(57040387,false,RidgeConfig.Standard.CoverCount),
-                outer:true,-44000,0);
+            ReturnShore();
+            OuterHeadland();
             var cfg=Preset((GridField("startAlloy"),1200),(GridField("startingWorkers"),1),
                 (GridField("startingGuards"),0),(GridField("weatherTicks"),0));
             var rock=new bool[RidgeCapacity.PairedSeats];

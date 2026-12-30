@@ -298,6 +298,10 @@ namespace Crossing
             private bool Find(int component,int pad,int first)
             {
                 int offset=pad*CampusSites;
+                int node=HomeNode(pad);
+                var ore=map.Scale.DryOre(0);
+                var seam=map.PreferredSite(node);
+                var pickup=map.SurveyPickup((map.InlandResource(node).Seat,0,seam.X,seam.Y),SlotCount/2,node);
                 bool Room(int slot,string key,bool anchor)
                 {
                     var size=map.Scale.Get(key);
@@ -376,7 +380,15 @@ namespace Crossing
                                 !Supports(door.X,door.Y,point.X,point.Y)) continue;
                         }
                         else if(DividesDistrict(component,body,paired ? prior : null)) continue;
+                        // A clear loading row can still lose its return to the HQ.
+                        // Trial the occupied formation before shortening the search.
+                        var previous=works[offset+slot];
                         works[offset+slot]=body;
+                        if(!SuppliesHome(node,seam.X,seam.Y,pickup.Y,ore.HalfX,ore.HalfY))
+                        {
+                            works[offset+slot]=previous;
+                            continue;
+                        }
                         nearest=distance;
                     }
                     return nearest!=long.MaxValue;

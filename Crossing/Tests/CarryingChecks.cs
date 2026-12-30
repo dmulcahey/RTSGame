@@ -88,42 +88,96 @@ namespace Crossing
         private static void WardLanding()
         {
             const Hull kind=Hull.Ward;
-            bool Fits(RidgeMap survey,int i)
+            // Retain the original false-positive fixture. Both straight
+            // translations fit separately, but the second would yaw a Ward
+            // on unsupported ground. An alternate legal route is allowed.
             {
-                if(survey.SpanNearY(i)!=survey.SpanFarY(i) || survey.Scale.Wall(kind)<=survey.LaneClearance(i))
-                    return false;
-                var a=survey.Approach(i,0);
-                var b=survey.Approach(i,1);
-                int x=a.X+Battlefield.CornerPad,y=a.Y+survey.LaneClearance(i)+Battlefield.CornerPad;
-                return RidgeConvoy.Clear(survey,kind,x,y,a.X,a.Y) &&
-                    RidgeConvoy.Clear(survey,kind,a.X,a.Y,b.X,b.Y) && !RidgeConvoy.Clear(survey,kind,x,y,b.X,b.Y);
+                var field=RidgeMap.Generate(615,true,RidgeConfig.Standard.CoverCount).ForDeployment();
+                int id=Enumerable.Range(0,field.PublicCount).Single(i=>
+                    field.BridgeAnchor(i,0)==(480000,-458000) && field.BridgeAnchor(i,1)==(514000,-458000));
+                var one=field.WithPassages(PassageSet.Only(id));
+                var a=one.Approach(id,0);
+                var b=one.Approach(id,1);
+                var t=TurnAt(one,id,kind,0);
+                int x=a.X+Battlefield.CornerPad,y=a.Y+one.LaneClearance(id)+Battlefield.CornerPad;
+                int arrival=RidgeConvoy.Bearing(a.X-x,a.Y-y);
+                Require(RidgeConvoy.Fits(one,kind,x,y,arrival) && !RidgeConvoy.Fits(one,kind,x,y) &&
+                    !RidgeConvoy.Fits(one,kind,a.X,a.Y) && !RidgeConvoy.Fits(one,kind,t.X,t.Y) &&
+                    RidgeConvoy.Clear(one,kind,x,y,a.X,a.Y,arrival) &&
+                    RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y) &&
+                    !RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y,arrival) &&
+                    !RidgeConvoy.Clear(one,kind,x,y,b.X,b.Y) &&
+                    !RidgeConvoy.Clear(one.WithPassages(default),kind,a.X,a.Y,b.X,b.Y),
+                    $"Ward lost incompatible-heading control on {one.Code} {id}");
+                var alternative=RidgeConvoy.Plan(one,kind,x,y,b.X,b.Y,heading:arrival);
+                if(alternative!=null)
+                {
+                    Require(alternative.Count>0 && alternative.Last()==b,"Ward alternate stopped short");
+                    foreach(var p in alternative)
+                    {
+                        Require(RidgeConvoy.Clear(one,kind,x,y,p.X,p.Y,arrival),
+                            $"Ward turned without clearance at {x}/{y}");
+                        if((x,y)!=p)arrival=RidgeConvoy.Bearing(p.X-x,p.Y-y);
+                        (x,y)=p;
+                    }
+                }
             }
-            var survey=PassageBoard(m=>Enumerable.Range(0,m.PublicCount).Any(i=>Fits(m,i)),
-                "Ward landing",true,615).ForDeployment();
+
+            // Choose physical prerequisites before consulting the planner. A
+            // pair of aligned sweeps with incompatible headings is no turn.
+            bool Fits(RidgeMap m,int i)
+            {
+                if(!m.Open(i) || m.SpanNearY(i)!=m.SpanFarY(i) || m.Scale.Wall(kind)<=m.LaneClearance(i))
+                    return false;
+                var one=m.WithPassages(PassageSet.Only(i));
+                var a=TurnAt(one,i,kind,0);
+                var b=TurnAt(one,i,kind,1);
+                int x=a.X+Battlefield.CornerPad,y=a.Y+one.LaneClearance(i)+Battlefield.CornerPad;
+                return one.TurnClear(kind,x,y,a.X,a.Y) && one.TurnClear(kind,a.X,a.Y,x,y) &&
+                    RidgeConvoy.Fits(one,kind,b.X,b.Y) &&
+                    RidgeConvoy.Clear(one,kind,a.X,a.Y,b.X,b.Y) &&
+                    RidgeConvoy.Clear(one,kind,b.X,b.Y,a.X,a.Y) &&
+                    !RidgeConvoy.Clear(one,kind,x,y,b.X,b.Y);
+            }
+            var survey=PassageBoard(m=>
+            {
+                var deployed=m.ForDeployment();
+                return Enumerable.Range(0,deployed.PublicCount).Any(i=>Fits(deployed,i));
+            },"Ward landing",true,615).ForDeployment();
             int span=Enumerable.Range(0,survey.PublicCount).First(i=>Fits(survey,i));
             var map=survey.WithPassages(PassageSet.Only(span));
-            var west=map.Approach(span,0);
-            var east=map.Approach(span,1);
+            var west=TurnAt(map,span,kind,0);
+            var east=TurnAt(map,span,kind,1);
             int width=map.LaneClearance(span);
             var offset=(X:west.X+Battlefield.CornerPad,Y:west.Y+width+Battlefield.CornerPad);
             var mid=(X:map.SpanX(span),Y:map.SpanY(span));
-            Require(map.Scale.Wall(kind)>width && RidgeConvoy.Clear(map,kind,offset.X,offset.Y,west.X,west.Y) &&
+            int bearing=RidgeConvoy.Bearing(1,0);
+            Require(map.Scale.Wall(kind)>width && offset.X>west.X && offset.X<east.X &&
+                offset.Y>west.Y+width && map.TurnClear(kind,offset.X,offset.Y,west.X,west.Y) &&
+                map.TurnClear(kind,west.X,west.Y,offset.X,offset.Y) &&
+                RidgeConvoy.Fits(map,kind,west.X,west.Y) && RidgeConvoy.Fits(map,kind,east.X,east.Y) &&
+                RidgeConvoy.Fits(map,kind,mid.X,mid.Y,bearing) && !RidgeConvoy.Fits(map,kind,mid.X,mid.Y) &&
                 RidgeConvoy.Clear(map,kind,west.X,west.Y,east.X,east.Y) &&
                 !RidgeConvoy.Clear(map,kind,offset.X,offset.Y,east.X,east.Y) &&
                 !RidgeConvoy.Clear(map.WithPassages(default),kind,west.X,west.Y,east.X,east.Y),
                 $"Lost Ward turn, narrow crossing or closed control on {map.Code}");
+            Console.WriteLine($"WARD positive survey={map.SurveyStamp:X16} seed={survey.SourceSeed} span={span} "+
+                $"turn={west} offset={offset} goal={east}");
             var traffic=new List<(int,int,int,int)>{(mid.X-1,mid.Y-width,mid.X+1,mid.Y+width)};
             foreach(var (start,goal) in new[]{(offset,east),(east,offset),(offset,mid),(mid,offset)})
             {
                 int heading=start==mid ? RidgeConvoy.Bearing(-1,0) : -1;
                 var path=RidgeConvoy.Plan(map,kind,start.X,start.Y,goal.X,goal.Y,heading:heading);
-                Require(path!=null && path.Contains(west) && path.Last()==goal,
-                    $"Ward missed dry turn {west} on {start} to {goal}");
+                string trace=path==null ? "null" : string.Join(" ",path);
+                Require(path!=null && path.Count>0 && path.Contains(west) && path.Last()==goal,
+                    $"Ward missed dry turn {west} on {start} to {goal} survey={map.SurveyStamp:X16} " +
+                    $"seed={survey.SourceSeed} span={span} path={trace}");
                 var at=start;
                 foreach(var p in path!)
                 {
-                    Require(RidgeConvoy.Clear(map,kind,at.X,at.Y,p.X,p.Y),
+                    Require(RidgeConvoy.Clear(map,kind,at.X,at.Y,p.X,p.Y,heading),
                         $"Ward clipped surveyed ground at {at} to {p}");
+                    if(at!=p)heading=RidgeConvoy.Bearing(p.X-at.X,p.Y-at.Y);
                     at=p;
                 }
                 if(start!=mid && goal!=mid)
@@ -131,6 +185,7 @@ namespace Crossing
                         RidgeConvoy.Plan(map,kind,start.X,start.Y,goal.X,goal.Y,traffic)==null,
                         $"Ward missed the real deck or entered a parked hull from {start}");
             }
+            Console.WriteLine($"PASS Ward turning clearance, reciprocal deck and midpoint routes and occupied refusal on {map.Code}");
         }
 
         // Sample a separate square lattice at each class's own minimum spacing.

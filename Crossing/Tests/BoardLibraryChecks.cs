@@ -641,6 +641,7 @@ namespace Crossing
                         $"Invalid board capacity {capacity} accepted");
                 }
             }
+            Console.WriteLine("PASS survey records, stamps and invalid wire and blueprint fields");
         }
 
         // Menu draws are signed. Verify normalization before replaying the
@@ -719,6 +720,7 @@ namespace Crossing
                     "Invalid cover edit replaced the original survey");
                 Console.WriteLine($"BOARD draw={seed} compact={compact} seed={map.SourceSeed} board={map.Code} stamp={map.SurveyStamp:X16}");
             }
+            Console.WriteLine("PASS normalized coast draws, Watch openings, private home pads and cover edits");
         }
 
         // The public survey and a seat's filtered layers outlive individual
@@ -820,6 +822,20 @@ namespace Crossing
             var config=RidgeConfig.Standard;
             Require(RidgeMap.TryRollBoard(draw,false,config.CoverCount,null,out var survey),
                 "Occupied frontage regression failed to generate.");
+            // This draw admitted starter 15 with a clear ore row but a sealed
+            // return. Check that exact public anchor before the private draw.
+            const int starter=15;
+            int pad=survey.Homelands.ToArray().Single(i=>RidgeLayout.HomeNode(i)==starter);
+            var ore=survey.Site(starter);
+            _=survey.WithDeposits(new[]{(starter,ore.X,ore.Y)},false);
+            var location=survey.Pad(pad);
+            foreach(var faction in new[]{Side.Custodians,Side.FarShore})
+            {
+                RidgeMap? ground=null;
+                var opening=RidgeHomestead.Proposal(survey.ForDeployment(),0,
+                    new RidgeStart(pad,location.X,location.Y),config,true,faction,ref ground);
+                Require(opening.Allowed,$"Starter {starter} lost {faction} service on {survey.Code}: {opening.Reason}");
+            }
             var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,config,true,survey);
             game.ThinkControllers();
             Require(game.Apply(0,Ready) && game.BothReady,"Occupied frontage did not start.");
@@ -963,6 +979,13 @@ namespace Crossing
             OccupiedDepositAccess();
             PrivateTravelGeometry();
             PrivateDepositActivation();
+            SurveyRecords();
+            FreshCoasts();
+            SavedBoardLibrary();
+        }
+
+        private static void SavedBoardLibrary()
+        {
             var root=Directory.CreateTempSubdirectory("RidgeBoardLibrary-");
             try
             {
@@ -983,8 +1006,6 @@ namespace Crossing
                 Require(RidgeConfig.TryCreate(draft,out var ore),"Map-specific deposit setup");
                 Require(initial.TrySet(0,initial[0]+RidgeConfig.Setting(0).Step,out var local) &&
                     host.TrySetDefault(local,out _),"Other draft setup");
-                SurveyRecords();
-                FreshCoasts();
                 var basis=RidgeMap.Generate(68231,false,ore.CoverCount);
                 Require(RidgeMap.TryRollBoard(68231,false,ore.CoverCount,null,out var regular) &&
                     regular.SameSurvey(basis) && RidgeMap.SurveyDimensions(false)==(regular.Width,regular.Height),
@@ -1086,25 +1107,39 @@ namespace Crossing
                     "Opening a map replaced the personal default");
                 Require(!guest.TryOpenBoard(1,initial,out _,out _,out _),
                     "A different profile opened the host's private map");
+                var shared=loadedA.Map.WithPrivateDeposits();
+                Duel OpenPair(int draw)=>Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,shared,draw);
+                var game=OpenPair(0);
                 for(int seat=0;seat<2;seat++)
                 {
                     Require(a.Dress(seat)==loadedA.Map.Dress(seat) &&
                         Enumerable.Range(0,a.GroveCount).All(i=>a.GroveBodies(seat,i).SequenceEqual(loadedA.Map.GroveBodies(seat,i))) &&
                         Enumerable.Range(0,a.SiteTotal).All(i=>a.Site(i)==loadedA.Map.Site(i)),
                         "A after B changed the public terrain, cover or sites");
-                    // Change the hidden participant alone on exactly the same
-                    // private geology. Draw arithmetic cannot establish that.
-                    var shared=loadedA.Map.WithPrivateDeposits();
-                    var alternatives=Enumerable.Range(0,shared.PairedDrawCount)
-                        .GroupBy(i=>seat==0 ? shared.PairedHomes(i).Second : shared.PairedHomes(i).First)
-                        .First(g=>g.Count()>=2).Take(2).ToArray();
-                    var game=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,shared,alternatives[0]);
-                    var other=Scenario.Open(Arena.Ridge,Side.Custodians,Side.FarShore,loadedA.Setup,false,shared,alternatives[1]);
-                    Require(game.View(seat).HomePad!=other.View(seat).HomePad &&
-                        game.View(1-seat).HomeFor(seat)<0 &&
-                        SeatPacket(game.View(1-seat)).SequenceEqual(SeatPacket(other.View(1-seat))) &&
-                        game.BoardAgreement==other.BoardAgreement,
-                        "Map fixed a private opening or exposed a change to the enemy");
+                    // A requested draw may be reassigned for joint clearance.
+                    // Select by actual occupied homes before inspecting any packets.
+                    int observer=1-seat,held=game.View(observer).HomePad,changed=game.View(seat).HomePad;
+                    bool witnessed=false;
+                    for(int draw=1;draw<shared.PairedDrawCount;draw++)
+                    {
+                        var pair=shared.PairedHomes(draw);
+                        if((observer==0 ? pair.First : pair.Second)!=held ||
+                            (seat==0 ? pair.First : pair.Second)==changed) continue;
+                        var other=OpenPair(draw);
+                        int alternate=other.View(seat).HomePad;
+                        if(other.View(observer).HomePad!=held || alternate==changed) continue;
+                        var before=game.View(observer);
+                        var after=other.View(observer);
+                        Require(before.HomeFor(seat)<0 && after.HomeFor(seat)<0 &&
+                            SeatPacket(before).SequenceEqual(SeatPacket(after)) &&
+                            !SeatPacket(game.View(seat)).SequenceEqual(SeatPacket(other.View(seat))) &&
+                            game.BoardAgreement==other.BoardAgreement,
+                            $"Changing seat {seat} from {changed} to {alternate} compromised seat {observer} at {held}");
+                        Console.WriteLine($"BOARD observer={observer} held={held} hidden={changed}->{alternate} identical private report");
+                        witnessed=true;
+                        break;
+                    }
+                    Require(witnessed,$"No distinct occupied alternative for seat {seat} with seat {observer} fixed at {held}");
                 }
                 // A correct outer checksum cannot make an obsolete survey current.
                 Require(host.TrySaveBoard(title,a,null,out int fourth,out _) && fourth==4,
