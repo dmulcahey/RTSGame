@@ -12,6 +12,15 @@ TOOLS = HERE.parents[1]
 ROOT = TOOLS.parents[1]
 
 
+def private_path(path, *sources):
+    """Guard authoring output and scratch before the first write, even in other copies."""
+    if (not path.is_absolute() or path.resolve() != path or not path.parent.is_dir()
+            or any(path.is_relative_to(root) for root in (ROOT, *sources))
+            or any(os.path.lexists(p/'.git') or os.path.lexists(p/'.crossing-source.json')
+                   for p in (path, *path.parents))):
+        raise ValueError('Use a direct private path outside every checkout and sealed workspace')
+
+
 def tool(operation, key, **overrides):
     """Use the project resolver without modifying a caller's environment."""
     result = subprocess.run([sys.executable, "-B", str(TOOLS / "toolchain.py"),
@@ -26,7 +35,7 @@ def tool(operation, key, **overrides):
 def command(script, *args, source=None, binary=None):
     """Keep config and user scripts separate for the lifetime of the subprocess."""
     blender = tool("blender", "blender", **({"ATLAS_BLENDER": binary} if binary is not None else {}))
-    with tempfile.TemporaryDirectory(prefix="crossing-blender-") as home:
+    with tempfile.TemporaryDirectory(prefix="crossing-blender-", dir="/private/tmp") as home:
         cmd = ["/usr/bin/env"]
         for key in sorted(os.environ):
             if key.startswith(("PYTHON", "BLENDER_")):
@@ -67,8 +76,8 @@ def export():
              if getattr(args, name)]
     if args.master == "Heavy" and flags:
         parser.error("Optional source and view flags apply only to Cutwater")
-    if (not args.out.is_absolute() or not args.out.parent.is_dir() or args.out.exists()
-            or args.out.is_symlink() or args.out.resolve().is_relative_to(ROOT)):
+    private_path(args.out)
+    if args.out.exists() or args.out.is_symlink():
         parser.error("Use a fresh absolute destination outside the checkout with an existing parent")
     source = (HERE / (args.master + ".blend")).resolve(strict=True)
     script = HERE / (args.master.lower() + "_export.py")

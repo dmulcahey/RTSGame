@@ -66,7 +66,11 @@ ABSOLUTE = re.compile(rb'\0(?:/[\w .-]+/|[A-Za-z]:[\\/]|\\\\)[^\0-\x1f]{2,}\0')
 def clean(source: Path, destination: Path) -> int:
     """Write a new copy, preserving compression mode. Return fields cleared."""
     from compression import zstd  # Host only. Blender embeds an older Python.
+    from background import private_path
 
+    if destination.is_symlink():
+        raise FileExistsError(destination)
+    private_path(destination)
     raw = source.read_bytes()
     compressed = raw.startswith(b'\x28\xb5\x2f\xfd')
     try:

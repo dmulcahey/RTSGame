@@ -22,8 +22,8 @@ class PortableTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.source = Path(tmp.name) / 'source.blend'
-        self.target = Path(tmp.name) / 'clean.blend'
+        self.source = Path(tmp.name).resolve() / 'source.blend'
+        self.target = Path(tmp.name).resolve() / 'clean.blend'
 
     @staticmethod
     def block(directory, kind=854):
@@ -63,6 +63,18 @@ class PortableTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'schema'):
             portable.clean(self.source, self.target)
         self.assertFalse(self.target.exists())
+
+    def test_refuses_checkout_or_sealed_destination_before_writing(self):
+        self.source.write_bytes(self.header + self.block(b'/home/example/') + self.trailer)
+        for marker in ('.git', '.crossing-source.json'):
+            base = self.target.parent / marker[1:]
+            nested = base / 'Crossing'
+            nested.mkdir(parents=True)
+            (base / marker).touch()
+            output = nested / self.target.name
+            with self.assertRaisesRegex(ValueError, 'private path'):
+                portable.clean(self.source, output)
+            self.assertFalse(output.exists())
 
     def test_never_overwrites_existing_files_or_links(self):
         scene = self.header + self.block(b'/home/example/') + self.trailer

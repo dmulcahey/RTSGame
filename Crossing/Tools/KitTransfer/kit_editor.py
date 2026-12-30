@@ -107,7 +107,7 @@ def guard(before, after, outputs, metadata=()):
 
 
 def inspect_editor(origin, root, family=None, *, staged=None, before=None,
-                   outputs=(), metadata=(), warm=False):
+                   outputs=(), metadata=(), warm=False, slots=None):
     """Read a registered import or its private authoring copy, never a product.
 
     Compare every input against the source independently of the incremental
@@ -115,6 +115,12 @@ def inspect_editor(origin, root, family=None, *, staged=None, before=None,
     """
     seal = source_rights.registered_source(origin)
     inputs = seal['files']
+    if slots is not None:
+        from lod_stage import SlotReference
+        require(origin != root and type(slots) is SlotReference and isinstance(family, BlenderMaster)
+                and not warm and slots.added <= set(family.changed), 'Expected cold private tier transfer')
+        slots.check(origin, seal, family.name)
+        inputs = slots.files
     staged = staged or {}
     additions = set()
     if origin == root:
@@ -129,7 +135,7 @@ def inspect_editor(origin, root, family=None, *, staged=None, before=None,
                 'Expected an owned private KitTransfer Editor copy')
         expected = {k:h for k,h in inputs.items() if k != PLUGIN+'.meta' and
                     k.startswith(('Crossing/Assets/', 'Crossing/Packages/', 'Crossing/ProjectSettings/'))}
-        kits = {KITS+k+'.asset' for k in keys(family,root=origin)}
+        kits = {KITS+k+'.asset' for k in keys(family,root=slots.root if slots else origin)}
         if isinstance(family,BlenderMaster) and not (warm and before is None):
             kits.intersection_update(KITS+k+'.asset' for k in family.changed)
         writers = set(script_inputs(origin,family))
@@ -183,13 +189,14 @@ def master_result(text, origin, family, mode):
     require(sorted(rows)==sorted(expected), 'Missing, extra or mismatched Blender master result')
 
 
-def batch(origin, root, folder, family, exchange, mode, wait):
+def batch(origin, root, folder, family, exchange, mode, wait, *, slots=None):
     """Each invocation takes an Editor slot only for execution and drain."""
     import isolation
     master = isinstance(family,BlenderMaster)
     require(mode in ('Apply','Verify') if master else
             mode in ('Import', 'Export', 'Verify') and family in FAMILIES | NATIVE, 'Invalid native operation')
-    names = keys(family,root=origin)
+    reference = slots.root if slots else origin
+    names = keys(family,root=reference)
     project = root / 'Crossing'
     require(not (project/'Temp/UnityLockfile').exists(), 'Active editor')
     info = resolve('editor', origin/'Crossing')
@@ -218,6 +225,10 @@ def batch(origin, root, folder, family, exchange, mode, wait):
             env.pop('CROSSING_KIT_ORIGIN', None)
             env.pop('RIDGE_MASTER_SOURCE', None)
             env.pop('RIDGE_MASTER_INPUT', None)
+            env.pop('RIDGE_MASTER_SLOTS', None)
+            if slots:
+                slots.check(origin, source_rights.registered_source(origin), family.name)
+                env['RIDGE_MASTER_SLOTS'] = str(slots.root)
             if master:
                 env.update(RIDGE_MASTER_SOURCE=str(origin),RIDGE_MASTER_INPUT=str(exchange))
             elif family == 'Heavy':
@@ -237,7 +248,7 @@ def batch(origin, root, folder, family, exchange, mode, wait):
     require(not os.path.lexists(root/PLUGIN), 'Unexpected window bundle')
     text = log.read_text(errors='replace')
     if master:
-        master_result(text,origin,family,mode)
+        master_result(text,reference,family,mode)
     elif family == 'Heavy':
         require(sorted(re.findall(r'^HEAVY (\w+) \d+ vertices ', text, re.M)) == sorted(names),
                 'Incomplete Heavy editor report')
@@ -272,7 +283,7 @@ def copy_project(origin, root):
         shutil.copytree(origin/'Crossing'/name, root/'Crossing'/name, ignore=omit)
 
 
-def stage(origin, root, family, pending=None):
+def stage(origin, root, family, pending=None, *, slots=None):
     """Import a clean copy without a shared Library or the disposable FBX."""
     copy_project(origin,root)
     staged = {}
@@ -282,7 +293,11 @@ def stage(origin, root, family, pending=None):
         shutil.copyfile(original, target)
         staged[path] = sha(original)
     require(not (root/FBX).exists() and not (root/(FBX+'.meta')).exists(), 'Unexpected Cutwater input')
-    for key in keys(family,root=origin):
+    if slots:
+        for path, stamp in slots.changes.items():
+            shutil.copyfile(input_path(slots.root, path), input_path(root, path))
+            require(sha(root/path) == stamp, 'Changed private slot '+path)
+    for key in keys(family,root=slots.root if slots else origin):
         name = KITS+key+'.asset'
         require((root/name).is_file() and (root/(name+'.meta')).is_file(), 'Missing '+name)
         if pending is not None:
@@ -323,9 +338,13 @@ def check_warm(origin, family, owner):
     return True
 
 
-def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
+def native(origin, folder, family, exchange, pending=None, *, wait, owner=None, slots=None):
+    import background
+    background.private_path(folder, origin)
     require(not owner or pending is None, 'Verification requires a cold import')
-    names = keys(family,root=origin)
+    require(not (slots and owner), 'Private slots require a cold import')
+    private = {'slots':slots} if slots else {}
+    names = keys(family,root=slots.root if slots else origin)
     slot = warm_path(origin,family) if owner else folder
     root = slot/'editor'
     reused = bool(owner and check_warm(origin,family,owner))
@@ -342,7 +361,7 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
         if owner:
             slot.mkdir(mode=0o700,parents=True)
         root.mkdir()
-        staged = stage(origin, root, family, pending)
+        staged = stage(origin, root, family, pending, **private)
     direct = native_master(family,exchange)
     if family in AUTHORS:
         script = AUTHORS[family]
@@ -362,7 +381,7 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
             native_input = (pending or exchange)/(key+'.asset')
             if native_input.is_file():
                 inputs[KITS+native_input.name] = sha(native_input)
-    before, _ = inspect_editor(origin, root, family, staged=inputs, warm=reused)
+    before, _ = inspect_editor(origin, root, family, staged=inputs, warm=reused, **private)
     require(all(before[k] == h for k, h in staged.items()), 'Staged writer mismatch')
     metas = {name+'.meta' for name in staged}
     method = 'Verify' if pending is not None else 'Export'
@@ -382,9 +401,9 @@ def native(origin, folder, family, exchange, pending=None, *, wait, owner=None):
         before, _ = inspect_editor(origin, root, family, staged=inputs,
                                   before=before | {FBX:inputs[FBX]}, warm=reused)
         metas = {FBX+'.meta'}
-    versions = batch(origin, root, folder, family, exchange, method, wait)
+    versions = batch(origin, root, folder, family, exchange, method, wait, **private)
     after, changes = inspect_editor(origin, root, family, staged=inputs, before=before,
-                                    outputs=writes, metadata=metas, warm=reused)
+                                    outputs=writes, metadata=metas, warm=reused, **private)
     result = dict(scripts=staged, versions=versions, imports=imports,
                   writes=changes, warm=reused)
     if owner:

@@ -360,6 +360,27 @@ namespace Crossing.Editor
             Require(direct.Count==selected.Count,"incomplete prefab links");
         }
 
+        // Only the Python transfer can supply a privately regenerated reference.
+        // Check the exact file set it pinned before comparing the Editor inputs.
+        private static string SlotReference()
+        {
+            string root = Folder("RIDGE_MASTER_SLOTS");
+            Require(!File.Exists(Path.Combine(root,".crossing-source.json")) &&
+                    !Directory.Exists(Path.Combine(root,".git")),"registered draft");
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            string Hash(byte[] data) => BitConverter.ToString(sha.ComputeHash(data)).Replace("-","").ToLowerInvariant();
+            var inventory = new System.Text.StringBuilder();
+            foreach (var file in Directory.EnumerateFiles(root,"*",SearchOption.AllDirectories)
+                                          .OrderBy(f=>f,StringComparer.Ordinal))
+            {
+                LocalFile(file);
+                inventory.Append(file[(root.Length+1)..]).Append('\0').Append(Hash(File.ReadAllBytes(file))).Append('\n');
+            }
+            Require(Hash(System.Text.Encoding.UTF8.GetBytes(inventory.ToString()))==Path.GetFileName(root),
+                    "tier reference changed");
+            return Path.Combine(root,"Crossing");
+        }
+
         public static void Verify() => Run(false);
         public static void Apply() => Run(true);
 
@@ -384,6 +405,12 @@ namespace Crossing.Editor
                         !File.Exists(Path.Combine(directory.FullName,".git")) &&
                         (directory.Attributes & FileAttributes.ReparsePoint)==0,"protected project");
             Unchanged(source,"ProjectSettings/ProjectVersion.txt");
+            if (Environment.GetEnvironmentVariable("RIDGE_MASTER_SLOTS")!=null)
+            {
+                Require(!warm,"cold import required for new tiers");
+                source = SlotReference();
+                Require(source!=project.FullName,"independent tier reference required");
+            }
             // Validate the entire request against native data before the first write.
             var levels = Inventory(source,input).Select(file=>new Level(file,source,apply)).ToArray();
             Require(levels.Select(m=>m.Guid).Distinct().Count()==levels.Length,"duplicate native selection");

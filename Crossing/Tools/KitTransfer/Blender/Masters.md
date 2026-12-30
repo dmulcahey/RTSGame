@@ -76,19 +76,17 @@ Omit complete components by vertex group, simplify a temporary mesh using a rati
 
 ## Stage a reviewed draft
 
-Continue in the same shell with the original `D`, `B`, `NAME`, `V` and `REV`. This example assumes the fourth-level plan above was supplied to `derive`. Use the clean source revision that provided the original master and the same overlay on both copies. The initial overlay reserves new GUIDs and seeds their slots from the last original mesh. **Never install that draft.**
+Continue in the same shell with the original `D`, `B`, `NAME`, `V` and `REV`. This example assumes the fourth-level plan above was supplied to `derive`. Create two clean, sealed copies of the reviewed original revision. Use an owned private parent for the draft, case and candidate outside every checkout and sealed copy. On each cold transfer, `--draft` recreates the new slots from the last original mesh and checks the catalogue, prefab and IDs against the draft. Never apply the seeded overlay to a workspace or install it.
 
-For a refresh without added tiers omit the overlay and replace the five `--allow` entries with the [actual expected channel changes](../TRANSFER.md#edit-one-master). Keep camera and position bindings in the separate Watch receipt. Supplying `--camera` and `--position` to the geometry transfer would change the request that staging checks.
+For a refresh without added tiers replace `--draft "$D/draft"` in the transfer helper with `--manifest "$D/draft/$NAME.json" --exchange "$D/draft/bin" --export-proof "$D/draft/proof.json"`. Replace the five `--allow` entries with the [actual expected channel changes](../TRANSFER.md#edit-one-master). Keep camera and position bindings in the separate Watch receipt. Supplying `--camera` and `--position` to the geometry transfer would change the request that staging checks.
 
 ```sh
 for role in author reader
 do
-    "$V" -B Crossing/Tools/workspace.py create "$D/$role" --rev "$REV" \
-        --overlay "$D/draft/overlay.json" > "$D/$role.json"
+    "$V" -B Crossing/Tools/workspace.py create "$D/$role" --rev "$REV" > "$D/$role.json"
 done
 draft_transfer() {
-    "$V" -B "$B/../transfer.py" "$@" --manifest "$D/draft/$NAME.json" \
-        --exchange "$D/draft/bin" --export-proof "$D/draft/proof.json" \
+    "$V" -B "$B/../transfer.py" "$@" --draft "$D/draft" \
         --allow "${NAME}_LOD3=position" --allow "${NAME}_LOD3=normal" \
         --allow "${NAME}_LOD3=color" --allow "${NAME}_LOD3=uv0" --allow "${NAME}_LOD3=indices"
 }
@@ -105,17 +103,29 @@ Review the request and declared edits in `$D/plan.json`. Keep both copies, draft
 request="$(draft_field "$D/plan.json" request)"
 draft_transfer export "$D/author" "$NAME" "$D/case" --expect "$request" > "$D/export.json"
 receipt="$(draft_field "$D/export.json" receipt)"
-draft_transfer reopen "$D/reader" "$NAME" "$D/case" --receipt "$receipt" > "$D/reopened.json"
-test "$(draft_field "$D/reopened.json" status)" = reopened
 "$V" -B "$B/masters.py" stage "$NAME" --draft "$D/draft" \
-    --reader "$D/reader" --receipt "$receipt" --reopened "$D/reopened.json" --out "$D/reviewed"
-"$V" -B Crossing/Tools/workspace.py create "$D/candidate" --rev "$REV" \
-    --overlay "$D/reviewed/overlay.json" > "$D/candidate.json"
+    --reader "$D/reader" --receipt "$receipt" --case "$D/case" --out "$D/reviewed" > "$D/staged.json"
+```
+
+Staging runs its own cold Verify on the reader. A saved summary cannot authorize staging. Keep the attempt path and the verified digest of its `reopen.json` from `$D/staged.json`. Staging leaves a private candidate containing the independently reopened native bytes, revised Blender pair and any new level bindings. Keep the checkout unchanged. A successful transfer does not authorize product changes. Check the original file hashes and obtain independent [product review](../README.md#check-product-inputs) of the exact candidate, including any changed sources and rights. Keep restricted material private. Hold workspace admission until the reviewed revision contains the approved changes and the matching inventory.
+
+Have the integrator confirm the exact inventory through the [product review authority](../README.md#check-product-inputs) in the owning checkout. Hold if that authority is unavailable. Never move refs or weaken admission to make a draft pass.
+
+Set `REVIEWED` to the authorized revision and create a clean candidate. After verification, match each `after` digest in `$D/reviewed/overlay.json` by path against `files` in `$D/candidate/.crossing-source.json`. The command prints a summary. Stop on any difference before reopening the master.
+
+```sh
+"$V" -B Crossing/Tools/workspace.py create "$D/candidate" --rev "${REVIEWED:?reviewed revision required}" > "$D/candidate.json"
+"$V" -B Crossing/Tools/workspace.py verify "$D/candidate"
+```
+
+After that comparison, reopen the approved pair.
+
+```sh
 "$V" -B "$D/candidate/Crossing/Tools/KitTransfer/Blender/masters.py" verify "$NAME" \
     --out "$D/checked" --proof "$D/verified.json"
 ```
 
-The final overlay packages the independently read native bytes, revised Blender pair and approved changes to levels and bindings. It leaves the checkout untouched. Compare the affected assembly in [Watch](../../Watch.md) and inspect [natural transitions](../../Atlas/inspection/README.md#inspect-natural-display-transitions) in both directions. Check operation, shadows, reflection, restoration and affected consumers. Keep final artistic acceptance independent. Transfer only the reviewed paths after checking the original file hashes. Keep private receipts outside Git and [retire the copies](../TRANSFER.md#recover-a-fixture).
+Compare the affected assembly in [Watch](../../Watch.md) and inspect [natural transitions](../../Atlas/inspection/README.md#inspect-natural-display-transitions) in both directions. Check operation, shadows, reflection, restoration and affected consumers. Keep final artistic acceptance independent. Keep private receipts outside Git and [retire the copies](../TRANSFER.md#recover-a-fixture).
 
 ## New designs
 

@@ -7,6 +7,7 @@ reopen COPY FAMILY CASE --receipt SHA [inputs]            # fresh COPY of the sa
 
 COPY is a sealed workspace.py export. Use absolute private paths and a fresh CASE.
 For registered kits pass NAME as FAMILY with --exchange DIR --export-proof JSON.
+Use --draft DIR instead for new levels from masters.py derive.
 Heavy and Cutwater have dedicated writers. See TRANSFER.md for recovery controls.
 """
 import argparse
@@ -35,6 +36,7 @@ import toolchain
 from workspace import require, sha, input_path
 
 ROLES = ('geometry', 'material', 'rig', 'bounds')
+WAIT = 5400
 
 
 def digest(obj):
@@ -257,7 +259,12 @@ def geometry(spec):
     return digest(dict(spec,inputs={k:v for k,v in spec['inputs'].items() if k not in ('camera','position')}))
 
 
-def request(args, seal):
+def request(args, seal, slots=None):
+    if slots:
+        # Only the read-only geometry checks see the regenerated references.
+        # Never replace the registered workspace seal for admission or provenance.
+        args = argparse.Namespace(**(vars(args) | dict(copy=slots.root)))
+        seal = dict(files=slots.files)
     family = args.family
     inputs, pins, registration = {}, {}, {}
     adapters = [Path(__file__),Path(editor.__file__),Path(lod.__file__)]
@@ -287,18 +294,30 @@ def request(args, seal):
     if not args.exchange:
         adapters.append(Path(background.__file__))
     files,scope = dependencies(args.copy,family,seal)
-    return master, dict(version=2, family=args.family, inputs=pins, edits=changes(family,args.allow,root=args.copy),
+    edits = changes(family,args.allow,root=args.copy)
+    if slots:
+        require(slots.added and slots.added <= edits.keys(), 'Every new slot requires a changed exchange')
+        registration['slots'] = dict(slots.changes)
+        # A private exchange is not a review of new rights. Check the actual
+        # master and streams against the live private-source restrictions.
+        expected = {master.name:pins['master'], args.manifest.name:pins['manifest'],
+                    args.export_proof.name:pins['proof']}
+        expected.update({'bin/'+key:h for key,h in info['export']['files'].items()})
+        observed = workspace.source_rights.inspect_kit(
+            ((key, input_path(master.parent, key)) for key in expected), slots.seal)
+        require(observed == expected, 'Changed private tier exchange')
+    return master, dict(version=2, family=args.family, inputs=pins, edits=edits,
                         dependencies=files,lod=scope,
                         adapter={p.name:sha(p) for p in adapters}, **registration)
 
 
-def build(args, spec, master, attempt, origin, before=None):
+def build(args, spec, master, attempt, origin, before=None, slots=None):
     pending = attempt/'pending'
     pending.mkdir()
     exchange = pending/'exchange'
     payload = pending/'payload'
     payload.mkdir()
-    source, family = args.copy, blend.family(spec)
+    source, family = slots.root if slots else args.copy, blend.family(spec)
     before = before or cohort(source,family)
     if args.exchange:
         exchange.mkdir()
@@ -328,7 +347,9 @@ def build(args, spec, master, attempt, origin, before=None):
     if args.exchange and not spec['edits']:
         root, evidence = source, dict(engine='none',unchanged=True)
     else:
-        evidence = editor.native(source,attempt,family,exchange,wait=args.wait,**warm)
+        if slots:
+            warm['slots'] = slots
+        evidence = editor.native(args.copy,attempt,family,exchange,wait=args.wait,**warm)
         require(exchange_files(exchange,family,source)==manifest, 'Writer changed its exchange')
         root = (editor.warm_path(source,family) if args.warm else attempt)/'editor'
     after = cohort(root,family,exchange)
@@ -382,16 +403,47 @@ def retire_editor(attempt, owner, project):
         print(f'KitTransfer cleanup incomplete at {root}: {exc}', file=sys.stderr)
 
 
-def execute(args, seal):
-    source = args.copy
-    workspace.verify(source,seal)
-    master, spec = request(args,seal)
+def identity(path):
+    info = path.lstat()
+    require(path.resolve(strict=True) == path and info.st_uid == os.getuid(), 'Changed private transfer path')
+    return [str(path), info.st_dev, info.st_ino]
+
+
+def reader_proof(args, seal, slots, family, record, report, attempt, output):
+    """Match the actual cold batch against the approved export before staging."""
+    versions = report['versions']
+    require(report['warm'] is False and not report['imports']
+            and report['scripts'] == {k:sha(p) for k,p in editor.script_inputs(args.copy, family).items()}
+            and versions and versions == record['export']['versions']
+            and versions['editor'] and versions['revision'], 'Incomplete or mismatched cold Verify')
+    log = input_path(attempt, 'Verify.log')
+    data = log.read_bytes()
+    editor.master_result(data.decode(errors='replace'), slots.root if slots else args.copy, family, 'Verify')
+    return dict(version=1, reader=identity(args.copy), seal=digest(seal), attempt=identity(attempt),
+                output=str(output), parent=identity(output.parent), log=identity(log),
+                sha256=hashlib.sha256(data).hexdigest(), request=digest(record['request']))
+
+
+def execute(args, seal, *, publish=None, output=None):
+    from lod_stage import reference
+    if args.action != 'inspect':
+        background.private_path(args.case, args.copy)
+    workspace.verify(args.copy,seal)
+    with reference(args.copy, seal, args.draft, args.family) as slots:
+        return _execute(args, seal, slots, publish, output)
+
+
+def _execute(args, seal, slots, publish, output):
+    source = slots.root if slots else args.copy
+    master, spec = request(args,seal,slots)
     family = blend.family(spec)
     before = None
     if args.exchange:
         before = cohort(source,family)
         blend.check_exchange(args.exchange,spec,before)
     origin = provenance(seal)
+    if args.exchange:
+        origin['tierSource'] = [seal['device'], seal['inode']]
     result = dict(request=digest(spec),geometry=geometry(spec),family=args.family)
     if args.exchange:
         result.update(changed=spec['edits'],unchanged=not spec['edits'])
@@ -399,7 +451,7 @@ def execute(args, seal):
         return dict(result,inputs=spec,provenance=origin,levels=before or cohort(source,family))
     case = args.case
     require(case.is_absolute() and case.resolve()==case and case.name and case.parent.is_dir() and
-            not any(case.is_relative_to(base) or base.is_relative_to(case) for base in (ROOT,source,Path.cwd())),
+            not any(case.is_relative_to(base) or base.is_relative_to(case) for base in (ROOT,args.copy,source,Path.cwd())),
             'Use a private absolute folder outside the source and checkout')
     if args.action!='reopen':
         require(args.expect==result['request'], 'Wrong request digest. Inspect the reviewed inputs again.')
@@ -409,6 +461,8 @@ def execute(args, seal):
         case.mkdir(mode=0o700)
         write(case/'request.json',spec)
     require(case.stat().st_uid==os.getuid() and case.stat().st_mode & 0o077==0, 'Unowned case')
+    if args.exchange:
+        origin['case'] = identity(case)
     toolchain.scratch(case, master.stat().st_size)
     marker = input_path(case,'request.json')
     with marker.open() as lock:
@@ -426,6 +480,14 @@ def execute(args, seal):
         require(reviewed==spec, 'Different inputs from first attempt')
         if args.action=='reopen':
             record = validate(ready,args.receipt,spec,source)
+            if slots or publish:
+                require(record['provenance']['tierSource'] != origin['tierSource'],
+                        'Use a separate tier reader')
+            if publish:
+                require(record['provenance']['case'] == origin['case']
+                        and record['provenance']['revision'] == seal['revision']
+                        and record['provenance']['files'] == origin['files'],
+                        'Different export case or source revision')
             require((before or cohort(source,family))==record['before'], 'Source no longer matches review')
         else:
             require(not os.path.lexists(ready), 'Refusing to replace a complete transfer')
@@ -433,20 +495,33 @@ def execute(args, seal):
         owner = attempt.stat()
         result['attempt'] = str(attempt)
         if args.action=='reopen':
-            report = editor.native(source,attempt,family,ready/'exchange',ready/'payload',wait=args.wait)
+            report = editor.native(args.copy,attempt,family,ready/'exchange',ready/'payload',wait=args.wait,
+                                   **({'slots':slots} if slots else {}))
             levels = cohort(attempt/'editor',family,ready/'exchange')
             require(levels==record['after'], 'Reopened mesh mismatch')
-            validate(ready,args.receipt,spec,source)
         else:
-            receipt = build(args,spec,master,attempt,origin,before)
+            receipt = build(args,spec,master,attempt,origin,before,slots)
             validate(attempt/'pending',receipt,spec,source)
         cold = args.action=='reopen' or (not args.warm and (not args.exchange or bool(spec['edits'])))
         if cold:
             project = (attempt/'editor').lstat()
-        workspace.verify(source,seal)
-        require(request(args,seal)[1]==spec, 'Reviewed inputs changed during transfer')
+        # Staging still has a mutable authoring step after Verify. Make the
+        # normal final checks at publication, under the same lease and lock.
+        def finish():
+            workspace.verify(args.copy,seal)
+            require(request(args,seal,slots)==(master,spec), 'Reviewed inputs changed during transfer')
+            if args.action=='reopen':
+                validate(ready,args.receipt,spec,source)
+        if not publish:
+            finish()
         if args.action=='reopen':
-            write(attempt/'reopen.json',dict(receipt=args.receipt,verify=report,levels=levels,provenance=origin))
+            checked = dict(receipt=args.receipt,verify=report,levels=levels,provenance=origin)
+            if publish:
+                checked['completion'] = reader_proof(args, seal, slots, family, record, report, attempt, output)
+            proof = attempt/'reopen.json'
+            write(proof, checked)
+            if publish:
+                pin, stamp = identity(proof), sha(proof)
             result.update(receipt=args.receipt,status='reopened')
         else:
             require(not os.path.lexists(ready), 'Destination changed during transfer')
@@ -454,6 +529,24 @@ def execute(args, seal):
             result.update(receipt=receipt,status='exported')
         if cold:
             retire_editor(attempt,owner,project)
+        if publish:
+            # The only authority is this invocation's successful, cold reopen.
+            # A saved summary, even if it names a valid prior attempt, cannot
+            # substitute for the current read. Keep the case and reader leased.
+            def confirm():
+                finish()
+                if slots:
+                    slots.check(args.copy, seal, family.name)
+                require(os.path.samestat(owner, attempt.lstat()) and identity(case) == origin['case']
+                        and identity(input_path(attempt, 'reopen.json')) == pin and sha(proof) == stamp
+                        and digest(read(proof)) == digest(checked)
+                        and reader_proof(args, seal, slots, family, record, report, attempt, output)
+                            == checked['completion'], 'Changed cold reader evidence')
+                require(workspace.source_rights.registered_source(args.copy) == seal
+                        and os.path.samestat(os.fstat(lock.fileno()), input_path(case,'request.json').lstat())
+                        and read(marker) == spec, 'Changed registered reader or request')
+            staged = publish(spec, record, ready, master, slots.files if slots else seal['files'], confirm)
+            return dict(staged, attempt=str(attempt), verified=stamp)
         return result
 
 
@@ -470,12 +563,13 @@ def main(argv=None):
             sub.add_argument('--'+option,type=Path)
         sub.add_argument('--exchange',type=Path,help='Flat native .bin directory from masters.py export')
         sub.add_argument('--export-proof',type=Path,help='Matching masters.py export --proof JSON')
+        sub.add_argument('--draft',type=Path,help='Private additional tiers from masters.py derive, cold only')
         sub.add_argument('--manifest',type=Path,help='Registration JSON beside the original Blender master')
         sub.add_argument('--allow',action='append',default=[],metavar='KEY=ROLE',
                          help='For --exchange: '+', '.join(blend.ATTRIBUTES)+'. Other routes: '+', '.join(ROLES))
         if verb!='inspect':
             sub.add_argument('case',type=Path)
-            sub.add_argument('--wait',type=int,default=5400,help='Maximum wait per engine phase in seconds')
+            sub.add_argument('--wait',type=int,default=WAIT,help='Maximum wait per engine phase in seconds')
         if verb in ('export','recover'):
             sub.add_argument('--expect',required=True,help='Reviewed request SHA-256')
             sub.add_argument('--warm',action='store_true',help='Keep a private author Library inside COPY')
@@ -483,6 +577,12 @@ def main(argv=None):
         if verb in ('reopen','recover'):
             sub.add_argument('--receipt',required=verb=='reopen',help='Export receipt SHA-256')
     args = p.parse_args(argv)
+    if args.draft:
+        require(not any((args.master,args.manifest,args.exchange,args.export_proof,args.warm,
+                         args.camera,args.position)), 'Supply only the cold draft and expected edits')
+        args.manifest = args.draft/(args.family+'.json')
+        args.exchange = args.draft/'bin'
+        args.export_proof = args.draft/'proof.json'
     require(bool(args.exchange)==bool(args.export_proof) and (args.exchange or
             (not args.manifest and args.family in editor.FAMILIES|editor.NATIVE)),
             'A registered master requires --exchange DIR --export-proof FILE')

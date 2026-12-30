@@ -178,9 +178,9 @@ def prove(plan, bins, exact):
     return dict(name=plan['name'], blend_sha256=plan['blend_sha256'], files=files)
 
 
-def new_path(path):
-    require(path.is_absolute() and path.parent.is_dir() and not path.exists()
-            and not path.is_symlink() and path.resolve() == path and not path.is_relative_to(ROOT),
+def new_path(path, *sources):
+    background.private_path(path, ROOT, *sources)
+    require(not path.exists() and not path.is_symlink(),
             'Use a fresh absolute destination outside the checkout with an existing parent')
 
 
@@ -248,10 +248,10 @@ def derive(args):
 
 
 def execute(args):
-    new_path(args.out)
     if args.action == 'stage':
         import lod_stage
         return lod_stage.candidate(args)
+    new_path(args.out)
     if args.action == 'derive':
         return derive(args)
     if args.proof:
@@ -295,6 +295,7 @@ def execute(args):
         new_path(args.out)
         (library if args.action == 'extract' else bins).rename(args.out)
         if args.proof:
+            new_path(args.proof)
             with args.proof.open('x') as f:
                 json.dump(report, f, indent=2, sort_keys=True)
                 f.write('\n')
@@ -312,11 +313,11 @@ def main():
     p.add_argument('--normals', choices=('auto','authored','geometry'), default='auto',
                    help='Required for edited shapes. Geometry updates only changed surfaces.')
     p.set_defaults(proof=None)
-    p = subs.add_parser('stage', help='Build a private candidate overlay from an independently reopened draft.')
+    p = subs.add_parser('stage', help='Reopen a reviewed export on a separate cold reader and stage the verified output.')
     p.add_argument('name')
     p.add_argument('--draft', type=Path, required=True, help='Output of derive')
     p.add_argument('--reader', type=Path, required=True, help='Sealed copy used for reopen')
-    p.add_argument('--reopened', type=Path, required=True, help='JSON result of transfer.py reopen')
+    p.add_argument('--case', type=Path, required=True, help='Private case from transfer.py export')
     p.add_argument('--receipt', required=True, help='Receipt hash from the reviewed export')
     p.add_argument('--out', type=Path, required=True, help='New private destination for the final overlay')
     p.set_defaults(proof=None)
