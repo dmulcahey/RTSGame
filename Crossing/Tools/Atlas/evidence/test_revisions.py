@@ -51,6 +51,7 @@ class Revisions(unittest.TestCase):
                     ("Tools/KitTransfer/Blender/atlas_metrics.py",["component","surface"]),
                     ("Tools/KitTransfer/Blender/atlas_render.py",["component","surface"]),
                     ("Tools/KitTransfer/Blender/atlas_preflight.py",["component","surface"]),
+                    ("Tools/KitTransfer/Blender/atlas_stage.py",["component","surface"]),
                     ("Assets/Resources/RidgeLod.json",["component","surface"]),
                     ("Tools/Atlas/inspection/observations.py",["surface"]),
                     ("Tools/Atlas/motion/envelope.py",["motion"]),
@@ -286,8 +287,24 @@ class Revisions(unittest.TestCase):
         recipes={"component":{"type":"compare","previous":"old","tools":["measure"]},
                  "surface":{"type":"material","config":"near","files":["far"]}}
         commands.write_text(json.dumps({"checks":recipes}))
+        with self.assertRaisesRegex(ValueError, "missing text for stage"):
+            r.sync(self.root, write=False)
+        recipes["component"]["stage"] = "near"
+        (self.root/"helper.py").write_text("synthetic code")
+        recipes["component"]["stage_code"] = ["helper.py"]
+        commands.write_text(json.dumps({"checks":recipes}))
         self.pass_checks()
-        self.assertEqual(r.sync(self.root)["manifest"]["recipes"],recipes)
+        initial = r.sync(self.root)
+        self.assertEqual(initial["manifest"]["recipes"], recipes)
+        policy = str(r.ROOT/"Crossing/Tools"/r.LOD_READER)
+        self.assertEqual(initial["manifest"]["stage_inputs"]["component"], {
+            str(self.root/"near"): initial["manifest"]["files"]["near"],
+            str(self.root/"helper.py"): initial["manifest"]["files"]["helper.py"],
+            policy: initial["manifest"]["files"][policy],
+        })
+        (self.root/"helper.py").write_text("changed synthetic code")
+        self.assertEqual(r.sync(self.root)["run"], ["component","complete_review","unity"])
+        (self.root/"helper.py").write_text("synthetic code")
         nested.write_text("other")
         self.assertEqual(r.sync(self.root)["run"],["component","complete_review","unity"])
         nested.write_text("trace")

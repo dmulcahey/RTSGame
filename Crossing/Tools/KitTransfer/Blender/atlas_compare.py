@@ -2,19 +2,18 @@
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
-import shutil
 import subprocess
-import sys
 import time
 
 import numpy as np
 from PIL import Image
 import background
 from atlas_metrics import exclusions, polygon
+from atlas_stage import comparison_catalogue, parse_inputs
 
-sys.path.insert(0, str(background.TOOLS))
-import lod
+ROOT = background.ROOT
 
 
 def fit(config, size):
@@ -76,25 +75,28 @@ def options(argv=None):
     parser.add_argument('out', type=Path)
     parser.add_argument('--blender', help='Override the project Blender executable')
     parser.add_argument('--lod', type=int, default=0, help='Primary kit level, starting at 0')
+    parser.add_argument('--stage-inputs', help=argparse.SUPPRESS)
     parser.add_argument('--fit', action='store_true')
     parser.add_argument('--camera', type=Path, help='Lock to an earlier camera.json')
     parser.add_argument('--quick', action='store_true', help='Matched view only')
     parser.add_argument('--previous', type=Path, help='Earlier comparison directory under the same camera')
     args = parser.parse_args(argv)
-    book = lod.read()
-    try:
-        book.comparison_level(args.lod)
-    except ValueError as error:
-        parser.error(str(error))
     if args.camera and args.fit:
         parser.error('Choose fitting or a saved camera')
+    try:
+        args.standalone = args.stage_inputs is None
+        requested = None if args.standalone else parse_inputs(args.stage_inputs)
+        book, args.stage_inputs = comparison_catalogue(ROOT, requested)
+        book.comparison_level(args.lod)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
     return args
 
 
 def main():
     args = options()
     start = time.monotonic()
-    root = Path(__file__).resolve().parents[4]
+    root = ROOT
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     config = json.loads(args.config.read_text())
@@ -116,7 +118,15 @@ def main():
     if camera.get('bound_hit'):
         config['confidence'] = 'low'
     # Preserve the requested pose and registration, including all uncertainties.
-    config['stage_sha256'] = hashlib.sha256(args.stage.read_bytes()).hexdigest()
+    inputs = args.stage_inputs
+    if args.standalone:
+        stage = args.stage.resolve(strict=True)
+        inputs[str(stage)] = hashlib.sha256(stage.read_bytes()).hexdigest()
+    else:
+        stage = Path(os.path.abspath(args.stage))
+        if str(stage) not in inputs:
+            raise ValueError(f'Undeclared Atlas stage code {stage}')
+    config['stage_sha256'] = inputs[str(stage)]
     config.update(sha256=digest, lod=args.lod, size=size, quick=args.quick)
     for name, data in [('config', config), ('camera', camera)]:
         (out/(name+'.json')).write_text(json.dumps(data,indent=2))
@@ -125,9 +135,8 @@ def main():
     if args.previous:
         from atlas_component_report import check_previous
         check_previous(config, camera, args.previous)
-    shutil.copyfile(args.stage, out/'source-stage.py')
     with background.command(Path(__file__).with_name('atlas_render.py').resolve(),
-                            root, args.stage.resolve(), out, binary=args.blender) as command:
+                            root, stage, out, json.dumps(inputs,separators=(',',':')), binary=args.blender) as command:
         with (out/'render.log').open('w') as log:
             result = subprocess.run(command, stdout=log, stderr=subprocess.STDOUT)
             if result.returncode:

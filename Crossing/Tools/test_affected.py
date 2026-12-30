@@ -69,6 +69,8 @@ class Routing(unittest.TestCase):
                 ("Tools/KitTransfer/Blender/atlas_metrics.py",
                  {"Tools/KitTransfer/Blender/test_atlas_metrics.py","Tools/KitTransfer/Blender/test_atlas_compare.py",
                   "Tools/KitTransfer/Blender/test_atlas_components.py"}),
+                ("Tools/KitTransfer/Blender/atlas_stage.py",
+                 {"Tools/KitTransfer/Blender/test_atlas_compare.py"}),
                 ("Tools/Atlas/inspection/observations.py",{"Tools/Atlas/inspection/test_observations.py"}),
                 ("Tools/Atlas/regions/atlas_regions.py",{"Tools/Atlas/regions/test_regions.py",
                                                        "Tools/Atlas/inspection/test_inspection.py"}),
@@ -89,6 +91,35 @@ class Routing(unittest.TestCase):
         for paths in (["Tools/KitTransfer/Blender/unlisted.py"],
                       ["Tools/KitTransfer/Blender/atlas_metrics.py","Assets/Client/RidgeSight.cs"]):
             self.assertEqual(affected.selection(paths,{},inventory)["area"],"full")
+
+
+    def test_atlas_dispatch_and_heavy_stage_have_exact_routes(self):
+        inventory = checks.inventory({"SCALE": dict(execution="managed")})
+        cli = "Tools/Atlas/atlas_cli.py"
+        heavy = "Tools/KitTransfer/Blender/heavy_stage.py"
+        comparison = "Tools/KitTransfer/Blender/test_atlas_compare.py"
+        base = {"Tools/Atlas/test_cli.py", "Tools/Atlas/evidence/test_revisions.py"}
+        for paths, expected in (
+                ([cli], base),
+                ([heavy], base | {comparison}),
+                ([comparison], base | {comparison}),
+                ([cli, heavy, comparison], base | {comparison})):
+            with self.subTest(paths=paths):
+                plan = affected.selection(paths, {}, inventory)
+                self.assertEqual(plan["area"], "visual")
+                self.assertEqual(set(plan["checks"]), expected)
+                for provider in expected:
+                    missing = {key: value for key, value in inventory.items() if key != provider}
+                    with self.assertRaisesRegex(ValueError, "Missing affected providers"):
+                        affected.selection(paths, {}, missing)
+
+        for paths in ([cli, "Assets/Client/RidgeSight.cs"],
+                      [heavy, "Tools/KitTransfer/Blender/unlisted.py"],
+                      ["Tools/lod.py"]):
+            with self.subTest(paths=paths):
+                plan = affected.selection(paths, {}, inventory)
+                self.assertEqual(plan["area"], "full")
+                self.assertEqual(plan["checks"], list(inventory))
 
 
 class WarmInputs(unittest.TestCase):

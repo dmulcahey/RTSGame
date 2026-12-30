@@ -1,5 +1,6 @@
 """Run with Crossing/Tools/python.sh --atlas Crossing/Tools/Atlas/test_cli.py. No real engine launches."""
 from contextlib import ExitStack, nullcontext
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,8 +10,9 @@ import shlex
 import subprocess
 import sys
 import tempfile
+from types import ModuleType, SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 cli = runpy.run_path(str(Path(__file__).with_name("atlas_cli.py")))
@@ -161,8 +163,8 @@ class AtlasCommands(unittest.TestCase):
 
     def test_engine_requires_isolated_lane(self):
         with patch.dict(os.environ,ATLAS_SLOT="../live"):
-            with self.assertRaises(ValueError):
-                list(cli["jobs"](self.root,self.checks["component"],self.cases))
+            with self.assertRaisesRegex(ValueError, "isolated run-comparison"):
+                self.invoke("preflight")
         self.calls.assert_not_called()
 
     def test_invalid_slot_fails_before_other_submissions(self):
@@ -315,7 +317,9 @@ class AtlasCommands(unittest.TestCase):
 
     def test_preflight_does_not_inherit_user_scripts(self):
         with patch.dict(os.environ, PYTHONPATH="host-site", BLENDER_USER_SCRIPTS="live"):
-            job = cli["jobs"](self.root, self.checks["component"], self.cases)
+            manifest = cli["revisions"].sync(self.root, write=False)["manifest"]
+            spec = dict(self.checks["component"], stage_inputs=manifest["stage_inputs"]["component"])
+            job = cli["jobs"](self.root, spec, self.cases)
             try:
                 cmd = next(job)
                 for key in ("PYTHONPATH", "BLENDER_USER_SCRIPTS"):
@@ -329,6 +333,135 @@ class AtlasCommands(unittest.TestCase):
                 job.close()
             self.assertFalse(home.exists())
         self.calls.assert_not_called()
+
+    def test_stage_readers_execute_only_the_planned_bytes(self):
+        stage = self.root/'stage'
+        witness = self.root/'callback.txt'
+        entered = self.root/'stage-entered.txt'
+        sibling = self.root/'fixture_atlas_sibling.py'
+        nested_source = b"TOKEN = 'fixture sibling'\n"
+        sibling.write_bytes(nested_source)
+        source = (
+            "from pathlib import Path\nfrom atlas_stage import load_stage_code\n"
+            "def stage(root, asset, lod):\n"
+            f"    assert (str(root), asset, lod) == ({str(cli['ROOT'])!r}, {self.root.name!r}, 0)\n"
+            f"    Path({str(entered)!r}).write_text('entered')\n"
+            f"    token = load_stage_code(Path(__file__).with_name({sibling.name!r}))['TOKEN']\n"
+            f"    Path({str(witness)!r}).write_text(token + ' at ' + __file__)\n"
+        ).encode()
+        replacement = source.replace(b"at '", b"substituted '")
+        self.assertNotEqual(replacement, source)
+        stage.write_bytes(source)
+        surface = self.checks["component"]
+        ordinary = self.root/'ordinary.py'
+        ordinary.write_text("raise AssertionError('ordinary data is not stage code')\n")
+        surface["files"] = [ordinary.name]
+        unused = self.root/'unused_stage.py'
+        unused.write_text("raise AssertionError('unused dependency executed')\n")
+        surface["stage_code"] = [sibling.name, str(unused)]
+        collected = []
+        reset = Mock()
+        bpy = ModuleType("bpy")
+        bpy.ops = SimpleNamespace(wm=SimpleNamespace(read_factory_settings=reset))
+        bpy.context = SimpleNamespace(scene=SimpleNamespace(objects=[]))
+        modules = {name:ModuleType(name) for name in ("bpy_extras", "bpy_extras.object_utils", "mathutils")}
+        modules["bpy_extras.object_utils"].world_to_camera_view = object()
+        modules["mathutils"].Vector = object()
+        preflight = ModuleType("atlas_preflight")
+        class FixtureGeometryBoundary(Exception):
+            pass
+        def observe(objects, config, out):
+            collected.append((config["asset"], config["lod"], out))
+            raise FixtureGeometryBoundary
+        preflight.run = observe
+        modules.update(bpy=bpy, atlas_preflight=preflight)
+
+        for action in ("preflight","compare"):
+            with self.subTest(action=action):
+                surface["type"] = action
+                self.save()
+                state = cli["revisions"].sync(self.root, write=False)
+                inputs = state["manifest"]["stage_inputs"]["component"]
+                (self.root/(action+'-unrelated.py')).write_text("raise AssertionError('unrelated acquisition executed')\n")
+                self.assertEqual(cli["revisions"].sync(self.root, write=False)["revision"], state["revision"])
+                expected = inputs[str(stage)]
+                self.assertEqual(inputs[str(sibling)], hashlib.sha256(nested_source).hexdigest())
+                self.assertNotIn(str(ordinary), inputs)
+                encoded = json.dumps(inputs)
+                self.assertEqual(expected, hashlib.sha256(source).hexdigest())
+                out = self.root/action
+                out.mkdir()
+                if action == "preflight":
+                    script = Path(__file__).with_name("preflight.py")
+                    args = ["--",encoded,str(self.root/"config"),str(stage),str(out),"0"]
+                else:
+                    script = cli["BLENDER"]/"atlas_render.py"
+                    (out/"config.json").write_text(json.dumps(
+                        dict(self.config, lod=0, stage_sha256=expected)))
+                    (out/"camera.json").write_text("{}")
+                    args = ["--",str(cli["ROOT"]),str(stage),str(out),encoded]
+                with patch.dict(sys.modules, modules), patch.object(sys, "path", sys.path.copy()), \
+                        patch.object(sys, "argv", [str(script), *args]):
+                    stage.write_bytes(replacement)
+                    with self.assertRaisesRegex(ValueError, "changed Atlas stage"):
+                        runpy.run_path(str(script))
+                    self.assertFalse(witness.exists())
+                    self.assertFalse((out/"source-stage.py").exists())
+                    stage.rename(out/"unavailable-stage")
+                    with self.assertRaises(FileNotFoundError):
+                        runpy.run_path(str(script))
+                    self.assertFalse(witness.exists())
+                    stage.write_bytes(source)
+                    sibling.write_bytes(nested_source.replace(b'fixture sibling', b'changed sibling'))
+                    with self.assertRaisesRegex(ValueError, "changed Atlas stage"):
+                        runpy.run_path(str(script))
+                    self.assertFalse(witness.exists())
+                    sibling.rename(out/"unavailable-sibling")
+                    with self.assertRaises(FileNotFoundError):
+                        runpy.run_path(str(script))
+                    self.assertFalse(witness.exists())
+                    sibling.write_bytes(nested_source)
+                    unused_source = unused.read_text()
+                    unused.write_text("raise AssertionError('changed unused dependency executed')\n")
+                    with self.assertRaisesRegex(ValueError, "changed Atlas stage"):
+                        runpy.run_path(str(script))
+                    unused.write_text(unused_source)
+                    reset.assert_not_called()
+                    self.assertFalse(entered.exists())
+                    self.assertFalse((out/"source-stage.py").exists())
+
+                    reset.side_effect = lambda *, use_empty: sibling.write_bytes(b"TOKEN = 'late drift'\n")
+                    with self.assertRaisesRegex(ValueError, "changed Atlas stage"):
+                        runpy.run_path(str(script))
+                    reset.assert_called_once_with(use_empty=True)
+                    self.assertTrue(entered.exists())
+                    self.assertFalse(witness.exists())
+                    entered.rename(out/"late-stage-entered.txt")
+                    sibling.write_bytes(nested_source)
+                    reset.reset_mock(side_effect=True)
+
+                    with patch.object(sys, "argv", [json.dumps({str(stage): expected})
+                            if arg == encoded else arg for arg in sys.argv]):
+                        # Extraneous files are absent from the declared stage code map.
+                        # The nested reader cannot use a file absent from this scope.
+                        with self.assertRaisesRegex(ValueError, "Undeclared Atlas stage code"):
+                            runpy.run_path(str(script))
+                    reset.assert_called_once_with(use_empty=True)
+                    self.assertTrue(entered.exists())
+                    self.assertFalse(witness.exists())
+                    entered.rename(out/"undeclared-stage-entered.txt")
+                    reset.reset_mock()
+                    with self.assertRaises(FixtureGeometryBoundary):
+                        runpy.run_path(str(script))
+                    reset.assert_called_once_with(use_empty=True)
+                    reset.reset_mock()
+                    self.assertEqual(witness.read_text(), f"fixture sibling at {stage}")
+                    witness.rename(out/"callback.txt")
+                    entered.rename(out/"valid-stage-entered.txt")
+                    self.assertEqual(collected[-1], (self.root.name, 0, out))
+                    if action == "compare":
+                        self.assertEqual((out/"source-stage.py").read_bytes(), source)
+        self.assertEqual(len(collected), 2)
 
     def test_geometry_hold_survives_inspection_but_not_stale_or_replaced_proof(self):
         self.checks["component"]["type"] = "compare"

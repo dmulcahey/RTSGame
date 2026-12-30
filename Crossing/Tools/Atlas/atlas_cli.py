@@ -101,13 +101,15 @@ def jobs(root, spec, args, slot=None):
         return [str(wrapper),'--mesh',lane,mode,*args]
     if kind in ('compare','preflight'):
         lod=str(levels.read().comparison_level(spec.get('lod',0)))
+        stage_inputs=json.dumps(spec['stage_inputs'],separators=(',',':'))
+        stage=os.path.abspath(root/spec['stage'])
         if kind=='preflight':
             prefix=wrap('run')
-            with background.command(HERE/'preflight.py',path('config'),path('stage'),args,lod) as cmd:
+            with background.command(HERE/'preflight.py',stage_inputs,path('config'),stage,args,lod) as cmd:
                 yield prefix+cmd
         else:
-            cmd=[python(),'-B',str(BLENDER/'atlas_compare.py'),path('config'),path('stage'),str(args),
-                 '--lod',lod]
+            cmd=[python(),'-B',str(BLENDER/'atlas_compare.py'),path('config'),stage,str(args),
+                 '--lod',lod,'--stage-inputs',stage_inputs]
             for key in ('camera','previous'):
                 if key in spec:cmd.extend(['--'+key,path(key)])
             yield wrap('run',*cmd)
@@ -378,6 +380,9 @@ def execute(cases, opts, retain):
                 runs.mkdir(exist_ok=True)
                 prefix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S.%fZ-')
                 folder = Path(tempfile.mkdtemp(dir=runs, prefix=prefix))
+                if spec['type'] in ('preflight','compare'):
+                    inputs = case.state['manifest']['stage_inputs'][name]
+                    spec = dict(spec, stage_inputs=inputs)
                 task = (root, name, spec, case.report['revision'], opts.timeout, lane, folder)
                 active[next(positions)] = case, task, claims
                 del pending[key]

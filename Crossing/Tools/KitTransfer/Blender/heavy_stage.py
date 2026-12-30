@@ -112,9 +112,8 @@ def stage(root, asset, lod):
     from mathutils import Vector
     sys.path.insert(0, str(Path(root)/'Crossing/Tools/Atlas'))
     import mesh_policy
-    sys.path.insert(0, str(Path(root)/'Crossing/Tools'))
-    from lod import read
-    catalogue = read(root)
+    from atlas_stage import LOD_READER, load_stage_code
+    catalogue = load_stage_code(Path(root)/LOD_READER)['read'](root)
     mount = _Mount(root, asset)
     body = 'Heavy'+asset[:2]
     if not bpy.app.background or type(lod) is not int or lod not in catalogue.levels(body):

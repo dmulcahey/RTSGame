@@ -1,7 +1,6 @@
 """Blender background half of atlas_compare.py. Never save the source scene."""
 import json
 from pathlib import Path
-import runpy
 import shutil
 import sys
 
@@ -9,16 +8,22 @@ import bpy
 from bpy_extras.object_utils import world_to_camera_view
 from mathutils import Vector
 
-root, stage, out = map(Path, sys.argv[-3:])
-cfg = json.loads((out/'config.json').read_text())
-view = json.loads((out/'camera.json').read_text())
-bpy.ops.wm.read_factory_settings(use_empty=True)
-sys.path.insert(0, str(stage.parent))
-runpy.run_path(str(stage))['stage'](root, cfg['asset'], cfg['lod'])
-scene = bpy.context.scene
-staged = [o for o in scene.objects if not o.hide_render]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import atlas_preflight
+from atlas_stage import checked_inputs, parse_inputs, run_stage
+
+root, stage, out = map(Path, sys.argv[-4:-1])
+cfg = json.loads((out/'config.json').read_text())
+view = json.loads((out/'camera.json').read_text())
+inputs = parse_inputs(sys.argv[-1])
+if cfg['stage_sha256'] != inputs.get(str(stage)):
+    raise ValueError('Atlas stage identity differs from the comparison command')
+source = checked_inputs(stage, inputs)
+(out/'source-stage.py').write_bytes(source)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+run_stage(stage, source, root, cfg['asset'], cfg['lod'], inputs)
+scene = bpy.context.scene
+staged = [o for o in scene.objects if not o.hide_render]
 record = atlas_preflight.run(staged, cfg, out)
 cfg['components'] = {key: dict(cfg['components'][key], **selectors)
                      for key, selectors in record['component_selectors'].items()}

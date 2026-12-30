@@ -30,6 +30,8 @@ ANALYZERS = {
 COMPARE = tuple("KitTransfer/Blender/atlas_"+name+".py" for name in (
     "compare","render","metrics","view","components","component_report"))
 PREFLIGHT = "KitTransfer/Blender/atlas_preflight.py"
+STAGE = "KitTransfer/Blender/atlas_stage.py"
+LOD_READER = "lod.py"
 OBSERVATIONS = "Atlas/inspection/observations.py"
 REGIONS = "Atlas/regions/atlas_regions.py"
 MESH_POLICY = ("Atlas/mesh_policy.py","Atlas/retired-figures.json")
@@ -47,10 +49,11 @@ def adapter_inputs(recipe):
             binding in recipe for binding in ("assembly","materials")):
         yield from (tools/name for name in MESH_POLICY)
     if kind in ("compare","preflight") or kind == "bounds" and "geometry" in recipe:
-        yield tools/"lod.py"
+        yield tools/LOD_READER
         yield ROOT/"Crossing/Assets/Resources/RidgeLod.json"
     if kind in ("compare","preflight"):
         yield tools/PREFLIGHT
+        yield tools/STAGE
         yield from (tools/name for name in (COMPARE if kind == "compare" else ("Atlas/preflight.py",)))
     elif kind in ("frames","motion"):
         yield tools/OBSERVATIONS
@@ -144,15 +147,31 @@ def check_capture(root, recipe, files):
 def _recipes(root,files,signatures):
     source = root/"commands.json"
     if not source.exists():
-        return {}
+        return {}, {}
     recipes = e.parse(source.read_text()).get("checks",{})
     e.require(isinstance(recipes,dict),"invalid action recipes")
     atlas = ROOT/"Crossing/Tools/Atlas"
     known = {(root/name).resolve():name for name in files}
+    stage_inputs = {}
     for name, recipe in recipes.items():
         e.require(name in signatures and name not in RESERVED, f"unknown or reserved action {name}")
         e.fields(recipe, ("type",))
+        code = {}
+        if recipe["type"] in ("compare", "preflight"):
+            e.fields(recipe, ("stage",))
+            dependencies = e.strings(recipe.get("stage_code", []), "stage_code", empty=True)
+            e.require(all(Path(path).suffix == ".py" for path in dependencies),
+                      "expected Python stage code dependencies")
+            for path in [recipe["stage"], *dependencies]:
+                item = root/path
+                e.require(item.is_file() and not item.is_symlink(),
+                          f"missing or linked action input {path}")
+                physical = os.path.abspath(item)
+                e.require(str(item.resolve(strict=True)) == physical, f"linked Atlas stage code {path}")
+                e.require(physical not in code, f"duplicate Atlas stage code {path}")
+                code[physical] = path
         paths = [recipe[k] for k in ACTION_FILES if e.text(recipe.get(k))]
+        paths.extend(code.values())
         if recipe["type"] in (*UNITY_RECIPES, "retained"):
             unity_groups(recipe)
             if recipe["type"] == "retained":
@@ -200,6 +219,10 @@ def _recipes(root,files,signatures):
         missing = sorted(members-files.keys())
         if missing:
             files.update(e.hashes(root,missing))
+        if code:
+            policy = ROOT/"Crossing/Tools"/LOD_READER
+            code.setdefault(str(policy), declared.get(policy, str(policy)))
+            stage_inputs[name] = {path: files[key] for path, key in code.items()}
         if recipe["type"] == "retained":
             check_capture(root, recipe, files)
         signatures[name] = e.digest([signatures[name],recipe,{k:files[k] for k in members}])
@@ -221,7 +244,7 @@ def _recipes(root,files,signatures):
 
     for key in recipes:
         visit(key,[])
-    return recipes
+    return recipes, stage_inputs
 
 
 def _scan(root):
@@ -256,9 +279,11 @@ def _scan(root):
         signatures[key] = e.digest({"scoped-v1":{k:values[k] for k in keys}})
     # Preserve exact input membership and old definitions, including retired paths.
     manifest = dict(contract=contract,dependencies=scope,files=files,inputs=values)
-    recipes = _recipes(root,files,signatures)
+    recipes, stage_inputs = _recipes(root,files,signatures)
     if recipes:
         manifest["recipes"] = recipes
+    if stage_inputs:
+        manifest["stage_inputs"] = stage_inputs
     revision = e.digest(manifest)
     if scope or recipes:
         for key in RESERVED:
