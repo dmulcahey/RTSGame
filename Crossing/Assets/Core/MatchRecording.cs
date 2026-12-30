@@ -293,7 +293,7 @@ namespace Crossing
         private readonly MatchInputJournal inputs = new();
         private readonly Journal<MatchMark> marks = new();
         private readonly Journal<int> checkpoints = new();
-        private readonly MatchKnowledge knowledge=new();
+        private readonly MatchKnowledge knowledge;
         private readonly object identity=new();
         private long size,expanded;
         private bool closed;
@@ -352,7 +352,13 @@ namespace Crossing
             frequency = fingerprintEvery;
             seed = sourceSeed;
             stagedAtStart = game.StagedSource;
-            Mark(true);
+            var opening=Checkpoint(game,0);
+            // A new journal on a played world owns the seat knowledge at
+            // its opening. Its checkpoint alone cannot reconstruct it.
+            knowledge=opening.Tick==0 && game.Revision==0 ? new MatchKnowledge() :
+                MatchKnowledge.Window(game,opening);
+            expanded=size=knowledge.WindowBytes;
+            RetainMark(opening);
         }
 
         internal MatchRecording(Duel match, RecordedMatch prior)
@@ -536,6 +542,8 @@ namespace Crossing
             if (payload || entries > RecordedMatch.MaximumEntries - spare - inputs.Count - marks.Count)
             {
                 string label = payload ? "byte" : "entry";
+                if (marks.Count==0)
+                    throw new InvalidDataException($"Opening exceeds the archive {label} limit.");
                 Error = $"Recording reached the archive {label} limit. Last sealed tick {LastSealedTick}, input {LastSealedInput}.";
                 Dispose();
                 return false;
@@ -864,9 +872,14 @@ namespace Crossing
         {
             var mark=checkpoint ? Checkpoint(game,inputs.Count) :
                 new MatchMark(game.Tick,inputs.Count,Fingerprint(game),null);
+            RetainMark(mark);
+        }
+
+        private void RetainMark(MatchMark mark)
+        {
             if (!Reserve(RecordedMatch.MarkBytes + mark.StoredBytes,savings:mark.Savings)) return;
             AppendMark(mark);
-            if(checkpoint) knowledge.Remember(marks.Count-1,game);
+            if(mark.HasState) knowledge.Remember(marks.Count-1,game);
         }
 
         // Recovery never certifies the half-applied step that raised an

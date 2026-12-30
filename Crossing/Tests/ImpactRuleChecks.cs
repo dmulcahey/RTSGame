@@ -39,12 +39,21 @@ namespace Crossing
 
         // Read the actual release point before issuing paid orders. The
         // production training path must still deploy the Heavy here.
-        internal (int X,int Y) ImpactExit(int seat)
+        internal bool TryImpactExit(int seat,out (int X,int Y) exit)
         {
             var baseUnit=units.Single(u=>u.Seat==seat && u.Kind==Hull.Base);
-            if(!ReleaseDoor(baseUnit,baseUnit,Hull.Heavy,false,out var exit))
-                throw new InvalidOperationException("No open Heavy training exit");
-            return exit;
+            return ReleaseDoor(baseUnit,baseUnit,Hull.Heavy,false,out exit);
+        }
+
+        // Failure evidence only. Read the actual route writer's state at
+        // the failed cursor without changing either owner report or path.
+        internal string ImpactMarchStatus(int id)
+        {
+            var actor=Find(id);
+            if(actor==null)return $"Guard {id} missing";
+            return $"Guard {id} at ({actor.X:R},{actor.Y:R}), target ({actor.TargetX},{actor.TargetY}), "+
+                $"state {actor.State}, health {actor.Health}, route {actor.Path?.Count ?? 0}, "+
+                $"stalled {actor.Stalled}, avoid {actor.AvoidId}, retry {actor.Retry}, standby {actor.Standby}";
         }
 
         internal void LaunchLossPilot(int gun,int victim,int expected)
@@ -119,19 +128,23 @@ namespace Crossing
             Require(start.Participants.Paired && !source.Staged && source.StartTick==0 &&
                 source.Seed==ScenarioRules.DefaultSeed && source.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted),
                 "Expected a paid paired opening");
-            var board=start.View(0).Layout.Survey.WithScale(source.Scale);
-            var game=ScenarioRules.Start(start.Config,ScenarioRules.DefaultSeed,start.StartDraw,
-                guardProjectileSpeed:source.GuardSpeedMmPerSecond);
+            var board=start.CheckpointSurvey;
+            var game=new Duel(Arena.Ridge,start.West,start.East,start.Config,survey:board,
+                deployments:start.StartDraw,guardProjectileSpeed:source.GuardSpeedMmPerSecond);
             using var recording=Scenario.Record(game,source.SnapshotEvery,source.FingerprintEvery,
                 start.CanWatch,source.Seed);
+            Require(game.StartDraw==start.StartDraw && game.CheckpointSurvey.SameDeposits(board) &&
+                game.SaveState().AsSpan().SequenceEqual(start.SaveState()),
+                "Paid replay changed its initial development, private deposits or rules");
             var replay=recording.ReplayPlayerPrefix(source,source.EndTick,source.InputCount);
             var result=RecordedMatch.Read(replay.Encode());
             result.Verify();
             var opening=result.Fork(0,0);
             var end=result.Fork(result.EndTick);
             Require(opening.BoardCode==board.Code && end.BoardCode==board.Code &&
-                opening.View(0).Layout.SameSurvey(board) && end.View(0).Layout.SameSurvey(board),
-                "Combat replay changed its survey");
+                opening.CheckpointSurvey.SameSurvey(board) && end.CheckpointSurvey.SameSurvey(board) &&
+                opening.CheckpointSurvey.SameDeposits(board) && end.CheckpointSurvey.SameDeposits(board),
+                "Combat replay changed its survey or private deposits");
             Require(!result.Staged && result.InputCount==source.InputCount &&
                 result.EndTick==source.EndTick && opening.GuardSpeedMmPerSecond==source.GuardSpeedMmPerSecond &&
                 end.GuardSpeedMmPerSecond==source.GuardSpeedMmPerSecond &&
@@ -147,9 +160,90 @@ namespace Crossing
             return result;
         }
 
-        // Recreate the approved paid opening through the same production
-        // game used by scenario record. No external fixture, staged state or
-        // fresh controller decisions. Both actors use the same survey and training exit.
+        // The target is the actual exit of a Heavy recruited from the
+        // ordinary HQ. A foreign Guard must march there after deployment.
+        // Select among normal paired draws on one realized authority survey.
+        private static (Duel Game,int Gun,(int X,int Y) Exit,(int X,int Y) Guard,
+            (int X,int Y) Facing,int ArrivalTicks) ImpactOpening(RidgeMap survey,RidgeConfig config,int seat)
+        {
+            const int separation=6300;
+            var map=survey.WithPrivateDeposits();
+            double Distance((int X,int Y) a,(int X,int Y) b)
+            {
+                double x=(long)a.X-b.X,y=(long)a.Y-b.Y;
+                return Math.Sqrt(x*x+y*y);
+            }
+            double Nearness(int draw)
+            {
+                var p=map.PairedHomes(draw);
+                return Distance(map.Pad(p.First),map.Pad(p.Second));
+            }
+            foreach(int draw in Enumerable.Range(0,map.PairedDrawCount).OrderBy(Nearness))
+            {
+                Duel game;
+                try { game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:map,deployments:draw); }
+                catch(ArgumentException error) when(RidgeMap.IsUnavailable(error)) { continue; }
+
+                // Use the exact paired draw again when rerecording. The
+                // ordinary constructor may substitute an unavailable draw.
+                if(game.StartDraw!=draw || !game.TryImpactExit(seat,out var exit))continue;
+                int other=1-seat;
+                var deployment=game.View(other);
+                var receiving=game.View(seat);
+                var guard=Own(game,other,Hull.Patrol);
+                var from=(X:guard.X,Y:guard.Y);
+                // The fixture director may compare two owner reports. Neither
+                // player nor the game planner receives the opponent's list.
+                var occupancy=deployment.Units.Where(c=>c.Seat==other && c.Id!=guard.Id)
+                    .Concat(receiving.Units.Where(c=>c.Seat==seat))
+                    .Where(c=>c.Health>0 && c.Speed>0)
+                    .ToArray();
+                var choices=new List<((int X,int Y) Point,(int X,int Y) Facing)>();
+                foreach(var face in new[]{(X:0,Y:1),(X:0,Y:-1),(X:1,Y:0),(X:-1,Y:0)})
+                {
+                    var point=(X:exit.X+face.X*separation,Y:exit.Y+face.Y*separation);
+                    if(point==from || deployment.Layout.InHomeland(deployment.HomePad,point.X,point.Y) ||
+                        !RidgeConvoy.Fits(deployment.Layout,Hull.Patrol,point.X,point.Y) ||
+                        !RidgeConvoy.Fits(receiving.Layout,Hull.Patrol,point.X,point.Y) ||
+                        !deployment.Layout.FireLine(point.X,point.Y,exit.X,exit.Y) ||
+                        !receiving.Layout.FireLine(exit.X,exit.Y,point.X,point.Y))
+                        continue;
+                    var blocker=occupancy.FirstOrDefault(c=>
+                        Duel.TargetOverlap(Hull.Patrol,point.X,point.Y,c.Kind,c.X,c.Y,map.Scale));
+                    if(blocker!=null)
+                    {
+                        Console.WriteLine($"PAID_IMPACT occupied draw={draw} seat={seat} goal={point} "+
+                            $"blocker={blocker.Id}/{blocker.Kind} at=({blocker.X},{blocker.Y})");
+                        continue;
+                    }
+                    choices.Add((point,face));
+                }
+                if(choices.Count==0)continue;
+                // Prefer an exact direct sweep. If it fails, try the first
+                // bounded ordinary terrain strips once for this draw.
+                var selected=choices.OrderBy(c=>Distance(from,c.Point)).First();
+                foreach(var candidate in choices)
+                {
+                    var p=candidate.Point;
+                    if(!RidgeConvoy.Clear(deployment.Layout,Hull.Patrol,from.X,from.Y,p.X,p.Y))continue;
+                    selected=candidate;
+                    break;
+                }
+                var goal=selected.Point;
+                var route=Battlefield.GuardOpeningStrip(deployment.Layout,guard.X,guard.Y,goal.X,goal.Y);
+                if(route==null)continue;
+                Require(!RidgeHomestead.CanPlaceCrew(deployment,guard.Id,goal.X,goal.Y),
+                    "The foreign training-exit control allowed precommit placement.");
+                int travel=checked((int)Math.Ceiling(RidgeStanding.RouteLength(from.X,from.Y,route)*Duel.Rate/guard.Speed));
+                Console.WriteLine($"PAID_IMPACT selected draw={draw} seat={seat} guard={guard.Id} from={from} "+
+                    $"goal={goal} heavyExit={exit} turns={route.Count} estimatedTicks={travel}");
+                return (game,guard.Id,exit,goal,selected.Facing,checked(2*travel+100*Duel.Rate));
+            }
+            throw new InvalidOperationException("No verified paid Heavy-exit approach on "+survey.Code+
+                ". The bounded fixture search does not establish that the survey is disconnected.");
+        }
+
+        // Drive and record the real approach, production and firing.
         private static RecordedMatch CaptureImpact(int seat,bool tie)
         {
             const int seed=ScenarioRules.DefaultSeed;
@@ -157,36 +251,66 @@ namespace Crossing
                 ("weatherTicks",40*Rate),("progression",0),("heavyYard",0),
                 ("Patrol.damage",1),("guardVsHeavy",50),("frontalGuard",tie ? 50 : 60),
                 ("guardVsBuilding",tie ? 50 : 20));
-            var game=ScenarioRules.Start(config,seed,0);
+            var (game,gun,stand,destination,approach,arrivalTicks)=ImpactOpening(RidgeMap.Generate(seed),config,seat);
             using var history=Scenario.Record(game,watch:true,seed:seed);
-            int other=1-seat,gun=Own(game,other,Hull.Patrol).Id;
-            const int separation=6300,faceOffset=2000;
-            var stand=game.ImpactExit(seat);
-            var deployment=game.View(other);
-            var approach=new[]{(X:0,Y:1),(X:0,Y:-1),(X:1,Y:0),(X:-1,Y:0)}.First(v=>
-                RidgeHomestead.CanPlaceCrew(deployment,gun,stand.X+v.X*separation,stand.Y+v.Y*separation) &&
-                deployment.Layout.FireLine(stand.X,stand.Y,stand.X+v.X*separation,stand.Y+v.Y*separation));
-            int gx=stand.X+approach.X*separation,gy=stand.Y+approach.Y*separation;
-            PlaceBridgeCrew(game,other,gun,gx,gy);
+            int other=1-seat;
+            const int faceOffset=2000;
+            var (gx,gy)=destination;
             Scenario.Order(game,0,Ready);
             Scenario.Order(game,1,Ready);
-            // Hold all friendly shooters in roster order. The hostile patrol
-            // approaches the Heavy's training exit before the first tick.
+            // Hold all friendly shooters before giving the hostile Guard
+            // its real march. Train only after it occupies the chosen stand.
             foreach(int id in new[]{1,3,15,17,19})
                 Order(game,seat,Maneuver.Stance,id+seat,(int)FirePolicy.Hold);
             Order(game,other,Maneuver.Stance,gun,(int)FirePolicy.Hold);
+            March(game,other,gun,destination);
+            try
+            {
+                Until(game,arrivalTicks,()=>
+                {
+                    var patrol=Actor(game,other,gun);
+                    return (patrol.X,patrol.Y)==destination;
+                },"Guard arrived at the paid Heavy's training exit");
+            }
+            catch(InvalidOperationException)
+            {
+                Console.WriteLine($"PAID_IMPACT failed approach tick={game.Tick} "+
+                    $"goal={destination} heavyExit={stand} {game.ImpactMarchStatus(gun)}");
+                throw;
+            }
+            Require(game.TryImpactExit(seat,out var open) && open==stand,
+                "Actual Guard approach blocked or changed the Heavy training exit");
             Order(game,seat,Maneuver.Train,Own(game,seat,Hull.Base).Id,(int)Hull.Heavy);
             Advance(game,config.Duration(Hull.Heavy));
-            int tank=Own(game,seat,Hull.Heavy).Id;
+            var released=Own(game,seat,Hull.Heavy);
+            int tank=released.Id;
+            Require((released.X,released.Y)==stand && released.Health==180 && released.FiringAt==-1,
+                $"Paid Heavy release tick {game.Tick}: expected {stand}, got ({released.X},{released.Y}) "+
+                $"HP {released.Health}, fire target {released.FiringAt}");
+            // Production runs after movement. The new Heavy has a real
+            // automatic muster order. Stop it before its first travel tick.
             Order(game,seat,Maneuver.Stance,tank,(int)FirePolicy.Hold);
-            game.Step();
             Order(game,seat,Maneuver.Stop,tank);
+            game.Step();
             var target=Actor(game,seat,tank);
             var guard=Actor(game,other,gun);
             Require((target.X,target.Y,guard.X,guard.Y)==(stand.X,stand.Y,gx,gy) &&
-                target.FiringAt==-1 && guard.FiringAt==-1 && target.Health==180 && guard.Health==120,
-                "Paid approach, held-fire or placement changed");
+                target.FiringAt==-1 && guard.FiringAt==-1 && target.Health==180 && guard.Health==120 &&
+                target.Fire==FirePolicy.Hold && guard.Fire==FirePolicy.Hold &&
+                target.State==Work.Idle && guard.State==Work.Idle && game.AudienceView().EventSerial==0,
+                $"Paid impact readiness tick {game.Tick}: Heavy ({target.X},{target.Y}) from {stand}, "+
+                $"HP {target.Health}, {target.State}/{target.Fire}, fire target {target.FiringAt}; "+
+                $"Guard ({guard.X},{guard.Y}) from {destination}, HP {guard.Health}, "+
+                $"{guard.State}/{guard.Fire}, fire target {guard.FiringAt}");
             Order(game,seat,Maneuver.Face,tank,stand.X+approach.X*faceOffset,stand.Y+approach.Y*faceOffset);
+            var heavyView=game.View(seat);
+            var guardView=game.View(other);
+            var seenGuard=heavyView.ReportedContact(gun);
+            var seenHeavy=guardView.ReportedContact(tank);
+            Require(seenGuard?.Seat==other && seenHeavy?.Seat==seat &&
+                RidgeTargeting.Shot(heavyView,Actor(game,seat,tank),seenGuard!).InReach &&
+                RidgeTargeting.Shot(guardView,Actor(game,other,gun),seenHeavy!).InReach,
+                "Actual Heavy and Guard need mutually authorized shots from their stands");
             Order(game,seat,Maneuver.Attack,tank,gun);
             Order(game,other,Maneuver.Attack,gun,tank);
             int launch=game.Tick+1,second=launch+config.Period(Hull.Patrol);
@@ -198,7 +322,11 @@ namespace Crossing
                 impact.Outcome==(tie ? RidgeImpactOutcome.Hull : RidgeImpactOutcome.ZeroHull),
                 "The second launch did not reach the intended hull");
             var tape=history.Capture();
-            Require(tape.InputCount==15 && tape.EndTick==impact.Tick+1 && !tape.Staged,"Paid input sequence changed");
+            Require(tape.StartTick==0 && tape.InputCount==15 && tape.EndTick==impact.Tick+1 && !tape.Staged &&
+                tape.Inputs.All(i=>i.Accepted && i.Origin==InputOrigin.Player) &&
+                tape.Inputs.Count(i=>i.Seat==other && i.Order.Action==Maneuver.March &&
+                    i.Order.Unit==gun && (i.Order.X,i.Order.Y)==destination)==1,
+                "Paid input sequence or recorded Guard approach changed");
             return tape;
         }
 
@@ -340,8 +468,10 @@ namespace Crossing
                 tape.Verify();
                 int ready=tape.Input(tape.InputCount-1).Tick;
                 var before=tape.Fork(ready);
-                Require(!tape.Staged && before.CanWatch && ready==before.Config.Duration(Hull.Heavy)+1,
-                    "Expected legal paid opening");
+                var train=tape.Inputs.Single(i=>i.Seat==s && i.Order.Action==Maneuver.Train &&
+                    i.Order.X==(int)Hull.Heavy);
+                Require(!tape.Staged && before.CanWatch && ready==train.Tick+before.Config.Duration(Hull.Heavy)+1,
+                    "Expected same paid training and first-fire interval after the Guard arrived");
                 int gun=16-s,tank=21+s,expected=tie ? 1 : 0;
                 Console.WriteLine($"Paid seat={s} tie={tie} SHA256={Convert.ToHexString(SHA256.HashData(bytes))}");
                 Require(Actor(before,s,tank).Health==180 && Actor(before,s,tank).Rounds==16,"Launch control");

@@ -387,19 +387,19 @@ namespace Crossing
             var speedSetting=Enumerable.Range(0,RidgeConfig.Count).Select(i=>RidgeConfig.Setting(i))
                 .Single(setting=>setting.Key=="speedPercent");
             var config=CapacityRules(("startAlloy",310),("weatherTicks",0),("speedPercent",speedSetting.Max));
-            var game=new Duel(Arena.Ridge,Side.Custodians,Side.FarShore,config,survey:map,
-                guardProjectileSpeed:Duel.GuardProjectileSpeed.Min);
+            var (game,stands)=GuardEncounter.Opening(map,config,west,east);
             // Preserve every order of the paid approach. Only the short
             // post-contact window needs a checkpoint on every tick.
             using(var approach=Scenario.Record(game,watch:true,seed:seed))
             {
-                GuardEncounter.Approach(game,west,east);
+                GuardEncounter.Approach(game,west,east,chosen:stands);
                 var opening=approach.Capture();
                 Require(!opening.Staged && opening.StartTick==0 && opening.EndTick==game.Tick &&
                     opening.InputCount==6 && opening.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted),
                     "Guard approach was staged or not fully accepted");
             }
             int contact=game.Tick;
+            var openingView=FlightArchiveSample(game);
             using var history=Scenario.Record(game,1,1,watch:true,seed:seed);
             Order(game,0,Maneuver.Attack,west,east);
             Order(game,1,Maneuver.Attack,east,west);
@@ -416,7 +416,42 @@ namespace Crossing
                 tape.Inputs.All(i=>i.Origin==InputOrigin.Player && i.Accepted) &&
                 game.BoardCode==map.Code && game.Config.Equals(config),
                 $"Unexpected Guard contact {game.BoardCode}/{game.Config.Digest}, {tape.InputCount} inputs, tick {game.Tick}");
+            // Starting the second journal must retain what each seat learned
+            // on the approach, even before the two new orders are applied.
+            var reopened=RecordedMatch.Decode(tape.Encode());
+            Require(reopened.Timeline.Knowledge.WindowBytes>0 && reopened.InputCount==2,
+                "Missing Guard approach knowledge or attack orders");
+            CheckFlightArchiveSample(openingView,reopened.Fork(contact,0),"late archive opening");
             return tape;
+        }
+
+        private static (byte[] state,string full,byte[] west,byte[] east) FlightArchiveSample(Duel game)
+        {
+            var state=game.SaveState();
+            Require(state.SequenceEqual(game.PlainCheckpoint()),"Buffered and direct checkpoint fields differ");
+            return (state,RidgeWatchWorkload.ObservationHash(game.AudienceView()),
+                ObservationBytes(game.View(0)),ObservationBytes(game.View(1)));
+        }
+
+        private static void CheckFlightArchiveSample(
+            (byte[] state,string full,byte[] west,byte[] east) expected,Duel game,string path)
+        {
+            static string Difference(byte[] a,byte[] b)
+            {
+                int count=Math.Min(a.Length,b.Length),i=0;
+                while(i<count && a[i]==b[i])i++;
+                return $"{i} of {a.Length}/{b.Length} bytes";
+            }
+
+            var actual=FlightArchiveSample(game);
+            string where=$"Guard {path} at {game.Tick}";
+            Require(expected.state.AsSpan().SequenceEqual(actual.state),
+                $"{where} changed canonical state at {Difference(expected.state,actual.state)}");
+            Require(expected.full==actual.full,$"{where} changed the Full audience");
+            Require(expected.west.AsSpan().SequenceEqual(actual.west),
+                $"{where} changed the west report at {Difference(expected.west,actual.west)}");
+            Require(expected.east.AsSpan().SequenceEqual(actual.east),
+                $"{where} changed the east report at {Difference(expected.east,actual.east)}");
         }
 
         // A clip made after a segment must carry both shots. Starting the
@@ -431,13 +466,7 @@ namespace Crossing
                 if(cut<0 && full.Events.Count(e=>e.Tick==game.Tick && e.Phase==RidgeEventPhase.Segment)==2 &&
                     !full.Events.Any(e=>e.Phase is RidgeEventPhase.Impact or RidgeEventPhase.Expire))
                     cut=game.Tick;
-                if(cut>=0)
-                {
-                    var state=game.SaveState();
-                    Require(state.SequenceEqual(game.PlainCheckpoint()),"Buffered and direct checkpoint fields differ");
-                    live.Add((state,RidgeWatchWorkload.ObservationHash(full),
-                        ObservationBytes(game.View(0)),ObservationBytes(game.View(1))));
-                }
+                if(cut>=0) live.Add(FlightArchiveSample(game));
             });
             Require(cut>0 && cut<tape.EndTick,"Missing simultaneous in-flight cut");
             // The last live round ends with Full and each seat's launch link.
@@ -490,12 +519,7 @@ namespace Crossing
                 var expected=live[tick-cut];
                 foreach(var cursor in new[]{reader,seek})
                 {
-                    var game=cursor.VerifiedGame;
-                    Require(expected.state.SequenceEqual(game.SaveState()) &&
-                        expected.full==RidgeWatchWorkload.ObservationHash(game.AudienceView()) &&
-                        expected.west.SequenceEqual(ObservationBytes(game.View(0))) &&
-                        expected.east.SequenceEqual(ObservationBytes(game.View(1))),
-                        $"Guard {(cursor==reader ? "clip" : "seek")} changed state or audience at {tick}");
+                    CheckFlightArchiveSample(expected,cursor.VerifiedGame,cursor==reader ? "clip" : "seek");
                 }
             }
             var events=reader.VerifiedGame.AudienceView().Events;
@@ -725,11 +749,13 @@ namespace Crossing
                 game.Step();
                 return record.Capture();
             }
-            var usual=Played(relief);
-            var fast=Played(relief,speed.Max);
+            // One realized private mineral draw for the speed-only comparison.
+            var authority=relief.WithPrivateDeposits();
+            var usual=Played(authority);
+            var fast=Played(authority,speed.Max);
             ArchiveEventGrammar(fast.Fork(fast.EndTick));
-            WideArchiveFence(Start(relief));
-            var flying=Start(relief,speed.Min);
+            WideArchiveFence(Start(authority));
+            var flying=Start(authority,speed.Min);
             using(var ledger=flying.Record(watch:true))
             {
                 Require(flying.Apply(0,Ready) && flying.Apply(1,Ready),"Flight archive deployment");
@@ -756,6 +782,10 @@ namespace Crossing
             BracedArchive(fast,library);
             var quiet=usual.Fork(0,0);
             var other=fast.Fork(0,0);
+            var normalized=other.SaveState();
+            ChangeSpeed(normalized,speed.Initial);
+            Require(normalized.AsSpan().SequenceEqual(quiet.SaveState()),
+                "Projectile speed control changed another opening input");
             Require(RidgeWatchWorkload.ObservationHash(quiet.AudienceView())!=
                 RidgeWatchWorkload.ObservationHash(other.AudienceView()),"Watch ignored a speed-only change");
             var note=new MatchIssue(quiet.View(0),0,Array.Empty<int>(),0,IssueTest.None,0);
