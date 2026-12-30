@@ -112,10 +112,14 @@ namespace Crossing
                     throw new InvalidOperationException("Opening requires an authenticated lobby participant.");
 
             Side first = players[0].Side;
-            Side other = solo ? RidgeSeats.OtherFaction(first) : players[1].Side;
+            if (players.Count == RidgeCapacity.PairedSeats && ReferenceEquals(players[0], players[1]))
+                throw new ArgumentException("The lobby needs two distinct peers.", nameof(players));
+            // Solo supplies one request. The paired game assigns both factions,
+            // including when two players ask for the same one.
+            Side secondRequest = solo ? first : players[1].Side;
             try
             {
-                return new Duel(Arena.Ridge, first, other, rules, solo, survey, draw,
+                return new Duel(Arena.Ridge, first, secondRequest, rules, solo, survey, draw,
                     guardProjectileSpeed:guardSpeed);
             }
             catch (ArgumentException error) when (RidgeMap.IsUnavailable(error))

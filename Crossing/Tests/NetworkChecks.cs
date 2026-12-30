@@ -2149,6 +2149,10 @@ internal static partial class NetworkChecks
         using (var denied = Admit(false).Peer)
         {
             Wait(() => wrong.Closed, "wrong invitation stayed connected");
+            bool unauthorized = false;
+            try { DuelHost.FreshOpening(authority, noWorks, true, new[] { denied }, 0); }
+            catch (InvalidOperationException) { unauthorized = true; }
+            Require(unauthorized && denied.Disconnect.Length != 0, "uninvited peer entered a fresh opening");
             Require(wrong.Status == "Invite rejected" && wrong.Latest == null,
                 "wrong invitation obtained an opening response or a report");
         }
@@ -2182,8 +2186,19 @@ internal static partial class NetworkChecks
         using var owner = Join(token, Side.FarShore);
         var acceptedOwner = Admit(true);
         using var ownerPeer = acceptedOwner.Peer;
-        using var guest = Join(token, Side.Custodians);
+        using var guest = Join(token, Side.FarShore);
         using var guestPeer = Admit(true).Peer;
+        void ExpectInvalidLobby(bool solo, params DuelHost.Peer[] peers)
+        {
+            bool refused = false;
+            try { DuelHost.FreshOpening(authority, noWorks, solo, peers, 0); }
+            catch (ArgumentException error) when (error.ParamName == "players") { refused = true; }
+            Require(refused && ownerPeer.AwaitingOpening && guestPeer.AwaitingOpening &&
+                owner.Latest == null && guest.Latest == null, "invalid lobby changed authenticated peers");
+        }
+        ExpectInvalidLobby(false, ownerPeer);
+        ExpectInvalidLobby(true, ownerPeer, guestPeer);
+        ExpectInvalidLobby(false, ownerPeer, ownerPeer);
         var game = DuelHost.FreshOpening(authority, noWorks, false, new[] { ownerPeer, guestPeer }, 0)
             ?? throw new InvalidOperationException("the supported occupied control was refused");
         using var seats = new DuelHost.MatchPeers(game);
@@ -2191,6 +2206,9 @@ internal static partial class NetworkChecks
             seats.Publish(new HostCadence(Stopwatch.Frequency, TextWriter.Null), Stopwatch.StartNew(), true),
             "the supported host could not publish both seats");
         WaitForOpenings("supported opening", owner, guest);
+        Require(owner.Latest!.Own == Side.FarShore && guest.Latest!.Own == Side.Custodians &&
+            owner.Latest.FactionOf(1) == Side.Custodians && guest.Latest.FactionOf(0) == Side.FarShore,
+            "paired game failed to resolve equal faction requests");
         foreach (var (link, seat) in new[] { (owner, 0), (guest, 1) })
         {
             var view = link.Latest!;

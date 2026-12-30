@@ -50,7 +50,7 @@ COLLAPSE = re.compile(r'\b(?:owner0|seat0|zeroOwner|firstOwner|ownerBit|ownerMas
                       r'\)\s*[!=]=\s*\(|\[\s*[^\]]*\?\s*[01]\s*:\s*[01]\b', re.I)
 FACTION = re.compile(r'\b(?:Side|Faction)\s*\.\s*(?:Custodians|FarShore)|\b(?:Own|Faction|OtherFaction)\b')
 OTHER = re.compile(r'\bOtherFaction\s*\(')
-PAIRED = re.compile(r'\b(?:Paired|PairedSeats|Pair|bot)\b|\bnew\s+Duel\s*\(')
+PAIRED = re.compile(r'\b(?:Paired|Pair)\b|\bnew\s+Duel\s*\(')
 BANK = re.compile(rf'\b(?:bank|homeBank|bankId|coast)\s*=(?:>)?\s*{PATH}\s*(?:$|[%&])|'
                   rf'\(\s*(?:Bank|RidgeBank)\s*\)\s*{PATH}', re.I)
 # A participant no longer implies an outer coast. In particular the old

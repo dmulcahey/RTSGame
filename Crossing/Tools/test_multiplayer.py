@@ -12,6 +12,19 @@ class Multiplayer(unittest.TestCase):
     def test_product(self):
         multiplayer.check(preflight.PROJECT)
 
+    def test_lobby_pairing_is_explicit(self):
+        # The production lobby checks the invited peers. A name alone
+        # cannot establish their relationship in another expression.
+        def check(expression):
+            code = f'class DuelHost {{ Side Choose() {{ return {expression}; }} }}'
+            return multiplayer.findings([('Host.cs', code)])
+
+        for people in ('players', 'members'):
+            self.assertEqual([], check(f'solo ? first : {people} [ 1 ] /* joined */ .Side'))
+            for flag in ('solo', 'bot', 'localComputer', f'{people}.Count == RidgeCapacity.PairedSeats'):
+                bad = f'{flag} ? RidgeSeats.OtherFaction(first) : {people}[1].Side'
+                self.assertIn('opponent faction inference', check(bad)[0])
+
     def test_reject_paired_assumptions(self):
         faults = {
             'fixed two-player array': (
