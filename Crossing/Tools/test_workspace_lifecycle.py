@@ -21,6 +21,7 @@ import unittest
 from unittest import mock
 
 import workspace as ws
+from test_workspace import fixture_registry
 import workspace_archive as archive
 import workspace_lifecycle as life
 
@@ -30,9 +31,11 @@ class Ownership(unittest.TestCase):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
         self.root = self.directory/'registry'
         self.dest = self.directory/'workspace'
-        self.enterContext(mock.patch.object(ws, 'ROOT', self.directory/'source-checkout'))
+        source_checkout = self.directory/'source-checkout'
+        source_checkout.mkdir()
+        self.enterContext(mock.patch.object(ws, 'ROOT', source_checkout))
         self.key = 'Crossing/Tools/worker.py'
-        self.enterContext(mock.patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.root)))
+        fixture_registry(self, self.root)
         self.maintenance = self.enterContext(mock.patch.object(life, '_maintenance', return_value=nullcontext()))
         self.idle = self.enterContext(mock.patch.object(life, '_quiescent'))
         self.enterContext(mock.patch.object(archive, '_tree', return_value=('a'*40, {})))

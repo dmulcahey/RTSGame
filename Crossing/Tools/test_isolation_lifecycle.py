@@ -516,6 +516,46 @@ esac
         self.hooks.release.assert_called_once_with(self.token, 7)
         self.assertEqual(self.log.getvalue().count('MERIDIAN_JOB '), 1)
 
+    def test_job_receipt_preserves_boot_identity_and_telemetry_failure(self):
+        known_boot = '1234567890abcdef1234567890abcdef'
+        for boot, telemetry_error, job_error in (
+                (known_boot, None, None), (None, None, None),
+                (None, RuntimeError('boot lookup failed'), SystemExit(29))):
+            with self.subTest(boot=boot, telemetry_error=telemetry_error):
+                self.log.seek(0)
+                self.log.truncate()
+                self.hooks.release.reset_mock()
+                result = 7 if job_error is None else job_error.code
+                observed = []
+
+                def read_boot():
+                    self.outside()
+                    self.hooks.release.assert_called_once_with(self.token, result)
+                    observed.append(boot)
+                    if telemetry_error:
+                        raise telemetry_error
+                    return boot
+
+                outcome = nullcontext() if job_error is None else self.assertRaises(SystemExit)
+                with patch.object(lifecycle, '_boot', side_effect=read_boot) as lookup, outcome:
+                    with isolation.slot('light', project=self.project) as receipt:
+                        with isolation.slot('light', project=self.child) as nested:
+                            self.assertEqual(nested, {})
+                            lookup.assert_not_called()
+                            self.assertEqual(self.log.getvalue().count('MERIDIAN_JOB '), 0)
+                            receipt['result'] = result
+                            if job_error:
+                                raise job_error
+                if job_error:
+                    self.assertEqual(outcome.exception.code, result)
+                self.assertEqual(observed, [boot])
+                lookup.assert_called_once_with()
+                self.assertEqual(self.log.getvalue().count('MERIDIAN_JOB '), 1)
+                event = json.loads(self.log.getvalue().rsplit('MERIDIAN_JOB ', 1)[1])
+                self.assertEqual(event['boot'], boot)
+                self.assertEqual(event['result'], result)
+                self.assertEqual(event['run_s'], round(event['ended_s'] - event['started_s'], 4))
+
     def test_game_reservation_at_admission_and_spawn(self):
         # Stage, Watch and isolated measurements share the player monitor.
         # Exercise the actual queue and lease with a fabricated host. A stale
@@ -728,7 +768,7 @@ esac
             return workspace.files(folder)
         def state():
             return lifecycle._load(lifecycle._record(store, dest))
-        self.enterContext(patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(store)))
+        test_workspace.fixture_registry(self, store)
         self.enterContext(patch.object(lifecycle, '_process', return_value=dict(pid=os.getpid(), boot=None, start=None)))
         self.enterContext(patch.object(lifecycle.shutil, 'disk_usage', return_value=SimpleNamespace(
             free=lifecycle.DEFAULTS['minimum_free_bytes'] * 2)))

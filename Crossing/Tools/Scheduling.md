@@ -95,7 +95,7 @@ Aim for decisive preflight within two minutes on ready inputs. From a sealed can
 
 Read `timing.elapsed_s` in `summary.json` for time from dispatcher entry through dispatch completion. It includes preparation, handoffs and dispatch. Shell startup, final reporting and cleanup are outside that interval. `timing.inventory` and `timing.admission` distinguish managed discovery and the frozen runtime check. `timing.leases` includes these reservations and any recorded child jobs for self-scheduled providers. Top-level `queue_s` and `run_s` still sum timed selectors alone. Reused results add no new execution. Check `unobserved` and `unplaced` for missing evidence.
 
-For a longer run, keep each stage's complete stderr. Include preflight, checks, host builds, history verification, Editor and packaging as applicable. Supply one unique name per log from the same machine and boot. Include the separate diagnostic build and scenario example logs when they own reservations. This example reads private evidence without running jobs or installing a profile.
+For a longer run, keep each stage's complete stderr. Include preflight, checks, host builds, history verification, Editor and packaging as applicable. Supply one unique name per log. The timeline requires the same recorded boot identity for every reservation. Logs with unavailable or older missing boot identity still support individual job durations. Include the separate diagnostic build and scenario example logs when they own reservations. This example reads private evidence without running jobs or installing a profile.
 
 ```sh
 benchmark/run-comparison.sh --calibrate --timeline preflight="$run/preflight.log" checks="$run/check.log" host="$run/host.log"

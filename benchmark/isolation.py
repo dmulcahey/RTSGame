@@ -790,125 +790,132 @@ def _slot(resource, wait, project, trial=None, experiment=None, *, landscape=Fal
     desk_owners = None
     # Attach before queueing. Release after the child group, gate and descriptor,
     # outside both the queue and execution clocks.
-    with ExitStack() as stack:
-        try:
-            # No queue row, scheduler lock or reader pin while waiting on
-            # another reservation. Back off between full registry scans.
-            pending = None
-            disk_wait = 0
-            delay = .2
-            while True:
-                try:
-                    stack.enter_context(_workspace(source.path if source else project, job, receipt, pending))
-                    break
-                except _lifecycle().ReservationOverlap as overlap:
-                    blocked = time.monotonic()
-                    if not wait or resource not in INITIAL:
-                        raise
-                    needs_wait = overlap.wait_needed()
-                    if pending is None:
-                        started = blocked
-                        receipt['reason'] = str(overlap)
-                    # Keep the latest claims for revalidation without resetting the deadline.
-                    pending = overlap.with_traceback(None)
-                if needs_wait:
+    try:
+        with ExitStack() as stack:
+            try:
+                # No queue row, scheduler lock or reader pin while waiting on
+                # another reservation. Back off between full registry scans.
+                pending = None
+                disk_wait = 0
+                delay = .2
+                while True:
+                    try:
+                        stack.enter_context(_workspace(source.path if source else project, job, receipt, pending))
+                        break
+                    except _lifecycle().ReservationOverlap as overlap:
+                        blocked = time.monotonic()
+                        if not wait or resource not in INITIAL:
+                            raise
+                        needs_wait = overlap.wait_needed()
+                        if pending is None:
+                            started = blocked
+                            receipt['reason'] = str(overlap)
+                        # Keep the latest claims for revalidation without resetting the deadline.
+                        pending = overlap.with_traceback(None)
+                    if needs_wait:
+                        _same_project(project, job, source)
+                        _pause(receipt, min(delay, _remaining(receipt, started, wait)))
+                        delay = min(delay * 2, 4)
                     _same_project(project, job, source)
-                    _pause(receipt, min(delay, _remaining(receipt, started, wait)))
-                    delay = min(delay * 2, 4)
-                _same_project(project, job, source)
-                disk_wait = wait - _remaining(receipt, started, wait)
-            if pending:
-                _same_project(project, job, source)
-            lease = stack.enter_context(_open())
-            # Successful attachment and descriptor setup remain outside both
-            # clocks. Only the time blocked by storage consumes queue time.
-            started = time.monotonic() - disk_wait
-            contended = pending is not None
-            while True:
-                with _registry() as state:
-                    # A wakeup or registry lock can consume the entire remainder.
-                    if contended:
-                        _remaining(receipt, started, wait)
-                    if pin is None:
-                        pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
-                        fcntl.flock(pin, fcntl.LOCK_EX)
-                        job['lease'] = Path(pin.name).name
-                    # The supervised desk needs an idle machine, but a long
-                    # owner can still share with unrelated functional work.
-                    # Freeze the original leases once. Later arrivals never
-                    # extend this yield. Enroll and drain normally on release.
-                    if live_desk and not enrolled:
-                        active = {j['lease'] for j in state['jobs']
-                                  if j['active'] and j['resource'] in INITIAL and not j.get('trial')}
-                        desk_owners = active if desk_owners is None else desk_owners & active
-                    if enrolled:
-                        job = next(item for item in state['jobs'] if item['lease'] == job['lease'])
-                    elif not desk_owners and (resource != 'calibration' or _calibration_ready(state, job['lease'], wait)):
-                        state['jobs'].append(job)
-                        enrolled = True
-                    reason = (_admit(state, job, lease, receipt) if enrolled
-                              else 'live desk yielding to original owners' if desk_owners
-                              else 'yielding to functional work or an earlier calibration')
-                receipt['queue_s'] = round(time.monotonic() - started, 4)
-                if not reason:
-                    break
-                receipt['reason'] = reason
-                contended = live_desk or resource in INITIAL and not trial
-                peers = desk_owners or ()
-                if contended and reason == CLASS_LIMIT:
-                    peers = [item['lease'] for item in state['jobs']
-                             if item['active'] and item['resource'] == resource]
-                _pause(receipt, min(4 if desk_owners else .20, _remaining(receipt, started, wait)), peers)
-            _same_project(project, job, source)
-            # A successful sensor pass can itself be late. Unwind the lease
-            # before publishing credentials or starting the command clock.
-            if contended:
-                _remaining(receipt, started, wait)
-            begin = time.monotonic()
-            receipt.update(reason='admitted', result=0, started_s=begin)
-            os.environ.update(MERIDIAN_OWNER=str(job['pid']), MERIDIAN_TICKET=job['ticket'])
-            if job['workers'] is not None:
-                os.environ['MERIDIAN_JOB_WORKERS'] = str(job['workers'])
-            else:
-                os.environ.pop('MERIDIAN_JOB_WORKERS', None)
-            if wait:
-                print(f'{resource} slot acquired after {receipt["queue_s"]:.3f}s', file=sys.stderr)
-            yield receipt
-        except BaseException as exc:
-            receipt['result'] = (exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int)
-                                 else 130 if isinstance(exc, KeyboardInterrupt) else 1)
-            raise
-        finally:
-            if begin is not None:
-                receipt['ended_s'] = time.monotonic()
-                receipt['run_s'] = round(receipt['ended_s'] - begin, 4)
-                for key, value in saved.items():
-                    if value is None:
-                        os.environ.pop(key, None)
-                    else:
-                        os.environ[key] = value
-            elif started is not None:
-                receipt['queue_s'] = round(time.monotonic() - started, 4)
-            if pin is not None:
-                try:
+                    disk_wait = wait - _remaining(receipt, started, wait)
+                if pending:
+                    _same_project(project, job, source)
+                lease = stack.enter_context(_open())
+                # Successful attachment and descriptor setup remain outside both
+                # clocks. Only the time blocked by storage consumes queue time.
+                started = time.monotonic() - disk_wait
+                contended = pending is not None
+                while True:
                     with _registry() as state:
-                        if begin is not None:
-                            receipt['per_min'] = _finish(state, job, receipt['run_s'], receipt['result'],
-                                                         receipt.get('scenario'))
-                        state['jobs'] = [item for item in state['jobs'] if item['lease'] != job['lease']]
-                        if resource == 'calibration' and not enrolled:
-                            state['calibrations'] = [p for p in state.get('calibrations', [])
-                                                     if p['lease'] != job['lease']]
-                        if begin is not None and not any(item['active'] for item in state['jobs']):
-                            state['idle_since'] = time.monotonic()
-                        Path(pin.name).unlink(missing_ok=True)
-                finally:
-                    pin.close()
-            if started is not None:
-                for field in ('blocked_s', 'reservation_s'):
-                    if field in receipt:
-                        receipt[field] = {k: round(v, 4) for k, v in receipt[field].items()}
-                print('MERIDIAN_JOB ' + json.dumps(receipt, separators=(',', ':')), file=sys.stderr)
+                        # A wakeup or registry lock can consume the entire remainder.
+                        if contended:
+                            _remaining(receipt, started, wait)
+                        if pin is None:
+                            pin = tempfile.NamedTemporaryFile(dir=_directory(), prefix='lease-', delete=False)
+                            fcntl.flock(pin, fcntl.LOCK_EX)
+                            job['lease'] = Path(pin.name).name
+                        # The supervised desk needs an idle machine, but a long
+                        # owner can still share with unrelated functional work.
+                        # Freeze the original leases once. Later arrivals never
+                        # extend this yield. Enroll and drain normally on release.
+                        if live_desk and not enrolled:
+                            active = {j['lease'] for j in state['jobs']
+                                      if j['active'] and j['resource'] in INITIAL and not j.get('trial')}
+                            desk_owners = active if desk_owners is None else desk_owners & active
+                        if enrolled:
+                            job = next(item for item in state['jobs'] if item['lease'] == job['lease'])
+                        elif not desk_owners and (resource != 'calibration' or _calibration_ready(state, job['lease'], wait)):
+                            state['jobs'].append(job)
+                            enrolled = True
+                        reason = (_admit(state, job, lease, receipt) if enrolled
+                                  else 'live desk yielding to original owners' if desk_owners
+                                  else 'yielding to functional work or an earlier calibration')
+                    receipt['queue_s'] = round(time.monotonic() - started, 4)
+                    if not reason:
+                        break
+                    receipt['reason'] = reason
+                    contended = live_desk or resource in INITIAL and not trial
+                    peers = desk_owners or ()
+                    if contended and reason == CLASS_LIMIT:
+                        peers = [item['lease'] for item in state['jobs']
+                                 if item['active'] and item['resource'] == resource]
+                    _pause(receipt, min(4 if desk_owners else .20, _remaining(receipt, started, wait)), peers)
+                _same_project(project, job, source)
+                # A successful sensor pass can itself be late. Unwind the lease
+                # before publishing credentials or starting the command clock.
+                if contended:
+                    _remaining(receipt, started, wait)
+                begin = time.monotonic()
+                receipt.update(reason='admitted', result=0, started_s=begin)
+                os.environ.update(MERIDIAN_OWNER=str(job['pid']), MERIDIAN_TICKET=job['ticket'])
+                if job['workers'] is not None:
+                    os.environ['MERIDIAN_JOB_WORKERS'] = str(job['workers'])
+                else:
+                    os.environ.pop('MERIDIAN_JOB_WORKERS', None)
+                if wait:
+                    print(f'{resource} slot acquired after {receipt["queue_s"]:.3f}s', file=sys.stderr)
+                yield receipt
+            except BaseException as exc:
+                receipt['result'] = (exc.code if isinstance(exc, SystemExit) and isinstance(exc.code, int)
+                                     else 130 if isinstance(exc, KeyboardInterrupt) else 1)
+                raise
+            finally:
+                if begin is not None:
+                    receipt['ended_s'] = time.monotonic()
+                    receipt['run_s'] = round(receipt['ended_s'] - begin, 4)
+                    for key, value in saved.items():
+                        if value is None:
+                            os.environ.pop(key, None)
+                        else:
+                            os.environ[key] = value
+                elif started is not None:
+                    receipt['queue_s'] = round(time.monotonic() - started, 4)
+                if pin is not None:
+                    try:
+                        with _registry() as state:
+                            if begin is not None:
+                                receipt['per_min'] = _finish(state, job, receipt['run_s'], receipt['result'],
+                                                             receipt.get('scenario'))
+                            state['jobs'] = [item for item in state['jobs'] if item['lease'] != job['lease']]
+                            if resource == 'calibration' and not enrolled:
+                                state['calibrations'] = [p for p in state.get('calibrations', [])
+                                                         if p['lease'] != job['lease']]
+                            if begin is not None and not any(item['active'] for item in state['jobs']):
+                                state['idle_since'] = time.monotonic()
+                            Path(pin.name).unlink(missing_ok=True)
+                    finally:
+                        pin.close()
+    finally:
+        if started is not None:
+            # Report after releasing the scheduler descriptor and workspace pin.
+            # A failed optional boot probe must not change the command outcome.
+            receipt['boot'] = None
+            with suppress(Exception):
+                receipt['boot'] = _lifecycle()._boot()
+            for field in ('blocked_s', 'reservation_s'):
+                if field in receipt:
+                    receipt[field] = {k: round(v, 4) for k, v in receipt[field].items()}
+            print('MERIDIAN_JOB ' + json.dumps(receipt, separators=(',', ':')), file=sys.stderr)
 
 
 @contextmanager

@@ -19,12 +19,21 @@ sys.path.insert(0, str(ws.ROOT/'benchmark'))
 import isolation
 
 
+def fixture_registry(test, directory):
+    # Resolve the verified runner's source before selecting the isolated
+    # registry used by this test. Product contents are still checked normally.
+    reviewed = ws.source_rights._reviewed_digest()
+    test.enterContext(mock.patch.object(ws.source_rights, '_reviewed_digest', return_value=reviewed))
+    test.enterContext(mock.patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(directory)))
+    return reviewed
+
+
 class Fixture(unittest.TestCase):
     def setUp(self):
         scratch = tempfile.TemporaryDirectory(prefix="owned fixture ")
         self.addCleanup(scratch.cleanup)
         self.root = Path(scratch.name).resolve()
-        self.enterContext(mock.patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(self.root/'registry')))
+        self.reviewed = fixture_registry(self, self.root/'registry')
         self.dest = self.root/'isolated copy'
         self.original = self.root/'source'
         self.original.write_text('original')
@@ -1415,10 +1424,21 @@ esac
         for script in (git, tar):
             script.chmod(0o700)
         env = dict(os.environ, PATH=str(binary)+os.pathsep+os.environ['PATH'], PROBE=str(self.root))
+        launch = '''
+from pathlib import Path
+import runpy, sys
+from unittest.mock import patch
+reviewed, script, *args = sys.argv[1:]
+sys.path.insert(0, str(Path(script).parent))
+from KitTransfer import source_rights
+sys.argv = [script, *args]
+with patch.object(source_rights, '_reviewed_digest', return_value=reviewed):
+    runpy.run_path(script, run_name='__main__')
+'''
         for sig, group in ((signal.SIGTERM, False), (signal.SIGHUP, True)):
             with self.subTest(sig=sig, group=group):
                 files = [self.root/'archive', self.root/'consumer']
-                with subprocess.Popen([sys.executable, '-B', ws.__file__, 'create', self.dest],
+                with subprocess.Popen([sys.executable, '-B', '-c', launch, self.reviewed, ws.__file__, 'create', self.dest],
                                       env=env, start_new_session=True) as parent:
                     deadline = time.monotonic()+5
                     while not all(p.is_file() and p.stat().st_size for p in files) and time.monotonic()<deadline:
@@ -1494,8 +1514,10 @@ class Isolation(unittest.TestCase):
     def test_outer_slot_retires_disposable_copy_after_release(self):
         import workspace_archive as archive
         folder = self.root.resolve()
-        self.enterContext(mock.patch.object(ws, 'ROOT', folder/'source-checkout'))
-        self.enterContext(mock.patch.dict(os.environ, CROSSING_WORKSPACE_HOME=str(folder/'registry')))
+        source_checkout = folder/'source-checkout'
+        source_checkout.mkdir()
+        self.enterContext(mock.patch.object(ws, 'ROOT', source_checkout))
+        fixture_registry(self, folder/'registry')
         self.enterContext(mock.patch.object(life, '_quiescent'))
         self.enterContext(mock.patch.object(archive, '_tree', return_value=('a'*40, {})))
         self.enterContext(mock.patch.object(archive, '_blobs', return_value=mock.MagicMock()))

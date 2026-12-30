@@ -110,9 +110,13 @@ class Calibration(unittest.TestCase):
     # The handoff from inventory to dispatch once hid a 72 s managed wait.
     # Keep the real queue clock and overlap conventions in sync with isolation.
     def test_timeline_accounts_for_preparation_and_overlap(self):
-        def job(resource, start, stop, wait):
-            return 'MERIDIAN_JOB ' + json.dumps(dict(resource=resource, result=0,
-                started_s=start, ended_s=stop, queue_s=wait, run_s=round(stop - start, 4))) + '\n'
+        boot = '1234567890abcdef1234567890abcdef'
+        def job(resource, start, stop, wait, *, identity=boot):
+            row = dict(resource=resource, result=0, started_s=start, ended_s=stop,
+                       queue_s=wait, run_s=round(stop - start, 4))
+            if identity is not None:
+                row['boot'] = identity
+            return 'MERIDIAN_JOB ' + json.dumps(row) + '\n'
 
         first = self.base / 'prepare.log'
         second = self.base / 'dispatch.log'
@@ -126,6 +130,12 @@ class Calibration(unittest.TestCase):
         self.assertEqual((items['jobs'], items['queue_s'], items['run_s']), (3, 78, 5))
         self.assertEqual((items['queue_wall_s'], items['overlap_s'], items['occupied_s']), (75, 1, 79))
         self.assertEqual((result['span_s'], result['unobserved_s']), (81, 2))
+        ordered_editor = json.loads(job('editor', 81, 82, 1).removeprefix('MERIDIAN_JOB '))
+        second.write_text('MERIDIAN_JOB ' + json.dumps(ordered_editor, sort_keys=True) + '\n'
+                          + job('native', 75, 78, 5))
+        equivalent = cal.timeline([args[2], args[1]])
+        for key in ('observed', 'span_s', 'unobserved_s', 'failed'):
+            self.assertEqual(equivalent[key], result[key])
         with self.assertRaisesRegex(ValueError, 'Repeated'):
             cal.main(args + ['copy=' + str(first)])
         for bad in ('', 'MERIDIAN_JOB {}', 'MERIDIAN_JOB {', job('light', 5, 4, 0),
@@ -133,7 +143,23 @@ class Calibration(unittest.TestCase):
             second.write_text(bad)
             with self.assertRaises(ValueError):
                 cal.main(args)
-        second.write_text('MERIDIAN_JOB ' + json.dumps(dict(resource='managed', result=1,
+        for identity in (None, 'malformed'):
+            second.write_text(job('native', 75, 78, 5, identity=identity))
+            with self.assertRaisesRegex(ValueError, 'Missing or invalid scheduler boot identity'):
+                cal.main(args)
+        other_boot = 'abcdef1234567890abcdef1234567890'
+        for duplicate in (boot, other_boot):
+            record = job('native', 75, 78, 5)
+            second.write_text(record.replace('MERIDIAN_JOB {', 'MERIDIAN_JOB {"boot": ' + json.dumps(duplicate) + ', ', 1))
+            with self.subTest(duplicate=duplicate), self.assertRaisesRegex(ValueError, 'Duplicate boot'):
+                cal.main(args)
+        second.write_text(job('native', 75, 78, 5) + job('editor', 81, 82, 1, identity=other_boot))
+        with self.assertRaisesRegex(ValueError, 'Scheduler boot differs in dispatch'):
+            cal.main(args)
+        second.write_text(job('editor', 81, 82, 1, identity=other_boot))
+        with self.assertRaisesRegex(ValueError, 'Scheduler boot differs in dispatch'):
+            cal.main(args)
+        second.write_text('MERIDIAN_JOB ' + json.dumps(dict(resource='managed', result=1, boot=boot,
                             started_s=None, ended_s=None, queue_s=7, run_s=0)))
         failed = cal.timeline(['blocked=' + str(second)])
         self.assertEqual((failed['observed']['unplaced'], failed['observed']['queue_s'], failed['failed']),

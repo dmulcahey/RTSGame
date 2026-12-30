@@ -493,8 +493,10 @@ def exercise(out, exercise, wait=0, timeout=3600):
 def timeline(logs):
     """Account for one same-boot run. A queue overlapping execution is not extra wall time."""
     from checks import lease_totals
+    from workspace import unique
 
     stages, seen, stamps, jobs = {}, set(), set(), []
+    boot = None
     for entry in logs:
         name, sep, filename = entry.partition('=')
         require(sep and name and filename and name not in stages, 'Use a unique STAGE=LOG for each input')
@@ -505,12 +507,17 @@ def timeline(logs):
                 digest.update(line)
                 if not line.startswith(b'MERIDIAN_JOB '):
                     continue
-                job = json.loads(line[len(b'MERIDIAN_JOB '):])
+                job = json.loads(line[len(b'MERIDIAN_JOB '):], object_pairs_hook=unique)
                 require(isinstance(job, dict) and type(job.get('result')) is int and
                         isinstance(job.get('resource'), str) and job['resource'] and
                         'started_s' in job and 'ended_s' in job and
                         all(finite(job.get(k)) and job[k] >= 0 for k in ('queue_s', 'run_s')),
                         f'Incomplete scheduler record in {name}')
+                observed_boot = job.get('boot')
+                require(isinstance(observed_boot, str) and re.fullmatch(r'[0-9a-f]{32}', observed_boot),
+                        f'Missing or invalid scheduler boot identity in {name}. Cannot combine monotonic intervals.')
+                require(boot is None or observed_boot == boot, f'Scheduler boot differs in {name}')
+                boot = observed_boot
                 a, b = job['started_s'], job['ended_s']
                 if a is None and b is None:
                     require(job['result'] != 0 and job['run_s'] == 0, f'Missing job interval in {name}')
