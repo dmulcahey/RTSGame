@@ -1686,8 +1686,11 @@ class Isolation(unittest.TestCase):
         stub.write_text("""#!/bin/bash
 set -eu
 case "$*" in
-  '-B ../benchmark/isolation.py owned editor'|'-B ../benchmark/isolation.py check crossing-editor-preview'|'-') ;;
+  '-B ../benchmark/isolation.py owned editor') echo owned;;
+  '-B ../benchmark/isolation.py check crossing-editor-preview') echo preview;;
+  '-') ;;
   '-B Tools/toolchain.py editor --path editor') echo "$PWD/Tools/python.sh";;
+  '-B -c '*) exec "$TEST_PYTHON" "$@";;
   '-batchmode '*|'-B Tools/editor_pipeline.py') echo engine; exit "$ENGINE_RESULT";;
   '-B ../benchmark/isolation.py check crossing-editor-exit-preview') echo survey; exit "$SURVEY_RESULT";;
   '-B Tools/unity_log.py '*) echo log;;
@@ -1695,17 +1698,42 @@ case "$*" in
 esac
 """)
         stub.chmod(0o700)
+        (tools / 'editor_pipeline.py').write_text('''
+from os import environ
+from pathlib import Path
+
+def editor_write_protection(project):
+    if project != Path.cwd() or environ['PROTECTION'] == 'invalid':
+        raise ValueError('Invalid protection fixture')
+    return [str(project / 'Tools' / environ['PROTECTION'])]
+''')
+        protector = tools / 'protect'
+        protector.write_text('#!/bin/bash\necho protected\nexec "$@"\n')
+        protector.chmod(0o700)
+        admitted = dict(self.env, MERIDIAN_OWNER='fixture', TEST_PYTHON=sys.executable, PROTECTION='protect')
         for mode in ('import', 'pipeline'):
             for engine, survey in ((0, 0), (0, 17), (13, 0), (13, 17)):
                 with self.subTest(mode=mode, engine=engine, survey=survey):
-                    env = dict(self.env, MERIDIAN_OWNER='fixture', ENGINE_RESULT=str(engine), SURVEY_RESULT=str(survey))
+                    env = dict(admitted, ENGINE_RESULT=str(engine), SURVEY_RESULT=str(survey))
                     result = subprocess.run(['/bin/bash', launcher, mode], env=env,
                                             text=True, capture_output=True, timeout=10)
                     self.assertEqual(result.returncode, engine or survey, result.stderr)
-                    expected = ['engine', 'survey']
+                    expected = ['owned', 'preview']
+                    if mode == 'import':
+                        expected.append('protected')
+                    expected.extend(('engine', 'survey'))
                     if mode == 'import' and not result.returncode:
                         expected.append('log')
                     self.assertEqual(result.stdout.splitlines(), expected)
+
+        for protection in ('missing-protector', 'invalid'):
+            with self.subTest(protection=protection):
+                env = dict(admitted, PROTECTION=protection, ENGINE_RESULT='0', SURVEY_RESULT='17')
+                result = subprocess.run(['/bin/bash', launcher, 'import'], env=env,
+                                        text=True, capture_output=True, timeout=10)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('Editor import protection failed:', result.stderr)
+                self.assertEqual(result.stdout.splitlines(), ['owned', 'preview', 'survey'])
 
     def test_editor_exit_drains_own_helpers_without_waiting_for_a_peer(self):
         # A failed launch can outlive the shell child. Keep the lease until

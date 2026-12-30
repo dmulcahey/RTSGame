@@ -99,5 +99,25 @@ esac
 if [[ -n "${MERIDIAN_JOB_WORKERS:-}" ]]; then
   opts+=(-job-worker-count "$MERIDIAN_JOB_WORKERS")
 fi
-run_editor "$engine" -batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}"
+args=(-batchmode "${graphics[@]}" -projectPath "$PWD" -logFile "$PWD/Logs/$1.log" "${opts[@]}")
+if [[ "$1" == import ]]; then
+  # Keep the scheduler and its process surveys outside the Editor sandbox.
+  run_editor ./Tools/python.sh -B -c '
+import os
+from pathlib import Path
+import sys
+
+project = Path.cwd()
+sys.path.insert(0, str(project / "Tools"))
+from editor_pipeline import editor_write_protection
+
+try:
+    protection = editor_write_protection(project)
+    os.execv(protection[0], [*protection, *sys.argv[1:]])
+except (OSError, ValueError) as error:
+    sys.exit(f"Editor import protection failed: {error}")
+' "$engine" "${args[@]}"
+else
+  run_editor "$engine" "${args[@]}"
+fi
 ./Tools/python.sh -B Tools/unity_log.py "Logs/$1.log"
