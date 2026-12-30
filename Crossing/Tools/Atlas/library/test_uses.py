@@ -312,6 +312,10 @@ class Discovery(unittest.TestCase):
                 self.assertEqual(set(plan['consumers']),{part})
                 item = plan['consumers'][part]
                 self.assertEqual(set(item['users']),users)
+                master = masters.MASTERS+part+'.blend'
+                self.assertEqual(item['editable'],master)
+                self.assertIsNone(item['generator'])
+                self.assertEqual(set(u.plan(self.root,master)['consumers']),{part})
                 self.assertEqual(set(self.discover(part)['consumers'][part]['users']),users)
                 for script in scripts:
                     if script.endswith('RidgeBuildingWorks.cs') and part=='ScoutFanFS':
@@ -342,6 +346,35 @@ class Discovery(unittest.TestCase):
         self.put(collector,(self.root/collector).read_text()+'\n// dependent collector revision')
         self.assertNotEqual(before['dependencies'][collector],u.plan(self.root,paddle)['dependencies'][collector])
         self.assertNotIn(collector,u.plan(self.root,u.KITS+'QuayReel.prefab')['dependencies'])
+
+    def test_scout_historical_source_status_is_separate_from_live_inputs(self):
+        part = 'ScoutPaddleCU'
+        self.put_parts([part])
+        prefab = u.KITS+part+'.prefab'
+        old_author = u.KIT_TOOLS+'RidgeBodyGeometry.cs'
+        pins = json.loads(self.manifest.read_text())
+        pins[old_author] = self.put(old_author,'historical Scout author')
+        self.data['releaseInputs']['sha256'] = self.put('inputs.json',json.dumps(pins))
+        self.data['masters'][part] = dict(prefab=prefab,owner=old_author,
+            meshes=[[u.KITS+part+'_LOD0.asset','4300000']],users=['CU-Scout'])
+        self.seal()
+        plan = u.plan(self.root,prefab)
+        item = plan['consumers'][part]
+        self.assertEqual(item['historical_owner'],old_author)
+        self.assertEqual(item['historical_source'],'matches')
+        self.assertEqual(item['editable'],masters.MASTERS+part+'.blend')
+        self.assertIsNone(item['generator'])
+        self.assertNotIn(old_author,plan['dependencies'])
+        self.assertFalse(u.plan(self.root,old_author)['consumers'])
+
+        self.put(old_author,'collector author')
+        changed = u.plan(self.root,prefab)
+        self.assertEqual(changed['consumers'][part]['historical_source'],'changed')
+        self.assertEqual(changed['dependencies'],plan['dependencies'])
+        (self.root/old_author).unlink()
+        missing = u.plan(self.root,prefab)
+        self.assertEqual(missing['consumers'][part]['historical_source'],'missing')
+        self.assertEqual(missing['dependencies'],plan['dependencies'])
 
     def test_landing_and_shaft_are_field_dependencies_without_historical_links(self):
         parts = ['CampusShaft','CampusGlazing','BluewayRamp']

@@ -8,6 +8,8 @@ Use Blender for production edits. Heavy and Cutwater keep their [dedicated write
 
 Choose the exact prefab name, or `WalkerCU` or `WalkerFS` for the two direct mesh sets. One master covers all linked levels. For example, `WatchTowerCU` includes both base and turret, and `CampusBogie` includes the arm and track. `PublicLift` and `PublicLiftGlass` are separate masters. The parked truck has a different owner.
 
+Use the registered [Scout mount](Blender/Masters/ScoutMountCU.blend), [paddle](Blender/Masters/ScoutPaddleCU.blend) and [fan](Blender/Masters/ScoutFanFS.blend) for Scout verification and recovery. Check all declared levels, the mount's `Bearing` and the fan's moving partitions. The original C# Scout author is preserved in Git at `910365215ffe85036be814175bc940ca3d3f32d0` for the matching historical snapshot and evidence.
+
 Read the [shared profile](../../Assets/Resources/RidgeLod.json) through [lod.py](../lod.py) for the selected workspace. Each part declares one to eight contiguous levels beginning at `_LOD0`. The profile also specifies screen thresholds, hysteresis, shadow and reflection limits, motion classes and any moving partitions. Use the part names for profile lookup, even when a single Blender file contains multiple parts. From the Git root, this lists the tower parts and their current transitions.
 
 ```sh
@@ -70,13 +72,12 @@ transfer_field "$D/reopen.json" status
 
 ## Dedicated writers and recovery controls
 
-The following routes omit `--exchange`. Use Heavy and Cutwater for ongoing authoring. The Scout C# and native Tower and PublicLift routes preserve earlier controls and recovery cases. Use the registered Blender masters for new edits to those designs.
+The following routes omit `--exchange`. Use Heavy and Cutwater for ongoing authoring. The native Tower and PublicLift routes preserve earlier controls and recovery cases. Use the registered Blender masters for new edits to those designs.
 
 | Family | Input without `--exchange` | Native parts | Optional `--master` |
 |---|---|---|---|
 | Heavy | [Heavy.blend](Blender/Heavy.blend) | HeavyCU, HeavyFS | Reviewed `Heavy.blend` |
 | Cutwater | [Cutwater.blend](Blender/Cutwater.blend) | Cutwater, CutwaterGlass | Reviewed `Cutwater.blend` |
-| Scout | [RidgeBodyGeometry.cs](RidgeBodyGeometry.cs) | ScoutMountCU, ScoutPaddleCU, ScoutFanFS | Trusted `RidgeBodyGeometry.cs` control |
 | Tower | Current CU and FS tower prefab meshes | Each tower's base and turret | Directory of native levels, or the explicit [RidgeTowersAuthor.cs](RidgeTowersAuthor.cs) candidate |
 | PublicLift | Current public car and glazing | PublicLift, PublicLiftGlass | Directory with all body and glass levels |
 
@@ -157,7 +158,7 @@ For the **dedicated writers and recovery controls**, the roles are `geometry` fo
 
 * Heavy keeps the [evaluated corner and envelope writer](Blender/Heavy.md). The reader compares native vertices and winding against each declared binary and its swept bounds.
 * Cutwater checks each current native digest against the sealed source before writing. The importer compiles before the FBX arrives. Only changed streams are saved. The cold reader loads no FBX and verifies the complete marine assembly.
-* Scout and the explicit tower candidate use their original C# builders. The reader compares the regenerated and imported levels. Native Tower and PublicLift edits preserve the reviewed prefab links, materials and level inventory without regenerating a different design.
+* The explicit tower candidate uses its C# author. The reader compares regenerated and imported levels. Native Tower and PublicLift edits preserve the reviewed prefab links, materials and level inventory.
 
 At acceptance reopen on a separately sealed reader with a fresh Library. For [draft staging](Blender/Masters.md#stage-a-reviewed-draft), pass the export directory with `--case` to `masters.py stage`. It runs the cold Verify itself. Use standalone `reopen` for verification without staging. Retain the independent verification and repeat the affected player views, assembly and motion checks. For a [registered draft](Blender/Masters.md#add-detail-levels) going to `masters.py stage`, omit both `--camera` and `--position` throughout transfer. Stage reconstructs a geometry-only request. Bind the camera and position separately in the [Watch sequence](../Watch.md#compare-a-sequence-of-settled-stops). Other transfer routes can pin `--camera FILE --position FILE` together on every step.
 

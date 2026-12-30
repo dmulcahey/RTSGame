@@ -22,6 +22,7 @@ ROOT = TOOLS.parents[1]
 VALLEY = KITS.removesuffix('Kits/')
 KIT_TOOLS = 'Crossing/Tools/KitTransfer/'
 SCALE = 'Crossing/Rules/RidgeScale.json'
+SCOUT_FITTINGS = ('ScoutMountCU', 'ScoutPaddleCU', 'ScoutFanFS')
 
 
 def references(root):
@@ -76,10 +77,10 @@ def owner(kit, bindings=None):
 
 
 def previous_owner(kit, bindings):
+    if kit in SCOUT_FITTINGS:
+        return None
     if bindings.parents.get(kit):
         return bindings.record(kit)[1].get('owner')  # Never guess between multiple parents.
-    if kit in NATIVE['Scout']:
-        return KIT_TOOLS+AUTHORS['Scout']
     # Known adapters also work in sealed copies without the private Atlas.
     for family, parts in FAMILIES.items():
         if kit in parts:
@@ -323,7 +324,8 @@ def plan(root, source, *, design=None):
             roles[kit].update(measured[parent])
             if not previous:
                 # Include every possible use in the affected scope. Grant none ownership.
-                reverse[record['owner']].add(names[kit])
+                if kit not in SCOUT_FITTINGS:
+                    reverse[record['owner']].add(names[kit])
                 if record.get('prefab'):
                     reverse[record['prefab']].add(names[kit])
         if source == candidate(kit):
@@ -354,11 +356,10 @@ def plan(root, source, *, design=None):
     for kit in ('Cutwater','CutwaterGlass','CutwaterGun'):
         roles[kit].add('CU-Cutter')
     # Instrument users are live even without the optional private Atlas.
-    # The transfer family owns membership. Both factions share their field
-    # instrument with the signal post. Only the CU gallery reuses it too.
-    for kit in NATIVE['Scout']:
+    # Both factions share their field instrument with the signal post.
+    # The CU gallery also uses its faction's two parts.
+    for kit in SCOUT_FITTINGS:
         side = kit[-2:]
-        require(side in ('CU','FS'), 'Unknown Scout instrument faction '+kit)
         roles[kit].update((side+'-Scout',side+'-Signal'))
         if side=='CU':
             roles[kit].add('CU-Tower')
@@ -436,7 +437,7 @@ def plan(root, source, *, design=None):
         elif k not in DIRECT:
             missing.add('missing prefab '+k)
         readers = sorted(p for p,s in code.items() if '"'+parent+'"' in s or '"'+k+'_LOD"' in s)
-        if k in NATIVE['Scout']:
+        if k in SCOUT_FITTINGS:
             # Record the callers that consume the resolved fitting, even
             # where the kit key never appears in the caller. A historical
             # user or a test containing the key cannot replace a live selector.
@@ -507,8 +508,14 @@ def plan(root, source, *, design=None):
                     if not guid or f'm_Mesh: {{fileID: {local}, guid: {guid[1]}' not in prefab.read_text():
                         missing.add('changed native ID link '+path)
         historical = record.get('owner')
+        historical_digest = evidence.get(historical)
+        if historical and historical_digest is None and k in SCOUT_FITTINGS:
+            # Report the retired source without making it a live input.
+            historical_file = input_path(root,historical)
+            if historical_file.is_file():
+                historical_digest = sha(historical_file)
         rows[k] = dict(**author, historical_owner=historical,
-            historical_source=bindings.state(historical,evidence.get(historical)) if historical else 'unrecorded',
+            historical_source=bindings.state(historical,historical_digest) if historical else 'unrecorded',
             generator=previous if previous and previous.endswith(('.py','.cs')) else None,
             parent=parent, users=sorted(roles[k]), readers=sorted(set(readers)), native_state=states,
             recorded_materials=record.get('materials',[]), historical_mode=record.get('mode'), candidate_only=staged,

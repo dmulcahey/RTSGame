@@ -330,11 +330,11 @@ class Guard(unittest.TestCase):
 
     def test_current_masters_and_exact_native_inventory(self):
         catalogue = t.lod.read(self.source)
+        self.assertEqual(set(t.editor.NATIVE),{'Tower','PublicLift'})
         for family,parts in t.editor.NATIVE.items():
             plan = t.main(['inspect',str(self.source),family])
             self.assertEqual(set(plan['levels']),{k for p in parts for k in catalogue.keys(p)})
-            self.assertEqual(set(plan['inputs']['inputs']),{family} if family=='Scout' else
-                             {k+'.asset' for k in t.editor.keys(family)})
+            self.assertEqual(set(plan['inputs']['inputs']),{k+'.asset' for k in t.editor.keys(family)})
         author = self.source/t.editor.TOOLS/t.editor.AUTHORS['Tower']
         plan = t.main(['inspect',str(self.source),'Tower','--master',str(author)])
         self.assertEqual(plan['inputs']['inputs'],{'Tower':t.sha(author)})
@@ -351,6 +351,22 @@ class Guard(unittest.TestCase):
         (other/'PublicLiftGlass_LOD0.asset').unlink()
         with self.assertRaisesRegex(ValueError,'native tiers'):
             t.main(args)
+
+    def test_retired_scout_author_is_refused_before_lease(self):
+        author = self.root/'RidgeBodyGeometry.cs'
+        author.write_text('historical control')
+        actions = {'inspect':[], 'export':['--expect','reviewed'],
+                   'recover':['--expect','reviewed','--receipt','complete'],
+                   'reopen':['--receipt','complete']}
+        with patch.object(t.workspace,'lease',side_effect=AssertionError('unexpected source lease')):
+            for action,options in actions.items():
+                case = [] if action=='inspect' else [str(self.case)]
+                for master in ([],['--master',str(author)]):
+                    with self.subTest(action=action,master=bool(master)):
+                        with self.assertRaisesRegex(ValueError,'requires --exchange'):
+                            t.main([action,str(self.source),'Scout',*case,*options,*master])
+        self.assertFalse(self.case.exists())
+        self.assertEqual(t.workspace.files(self.source),self.before)
 
     def resize(self,part,count):
         set_count(self.source,part,count)
@@ -933,6 +949,29 @@ class MasterExchange(unittest.TestCase):
             self.assertEqual(t.read(ready/'receipt.json')['export'],dict(engine='none',unchanged=True))
             self.assertEqual('already complete',self.invoke('recover','--expect',plan['request'],
                     '--receipt',exported['receipt'],exchange=ready/'exchange')['status'])
+
+    def test_registered_scout_mount_refuses_changed_bearing(self):
+        original_kits = masters.KITS
+        name = 'ScoutMountCU'
+        for path in original_kits.glob(name+'*'):
+            shutil.copyfile(path,self.kits/path.name)
+        for path in original_kits.parent.glob('RidgeWorks.mat*'):
+            shutil.copyfile(path,self.kits.parent/path.name)
+        prefab = self.kits/(name+'.prefab')
+        original = prefab.read_text()
+        policies = t.lod.read(self.source)
+        with patch.object(masters,'ROOT',self.source), patch.object(masters,'KITS',self.kits):
+            plan = masters.setup(name,policies)
+            masters.bind(plan,masters.MASTERS)
+            bearing, = [node for node in plan['nodes'] if node['name']=='Bearing']
+            self.assertEqual(bearing['position'],[0,.10306035,-.008940203])
+            self.assertEqual(bearing['rotation'],[0,0,0,1])
+            self.assertEqual(bearing['scale'],[1,1,1])
+            changed = original.replace('y: 0.10306035','y: 0.15306035')
+            self.assertNotEqual(changed,original)
+            prefab.write_text(changed)
+            with self.assertRaisesRegex(ValueError,'companion is stale'):
+                masters.bind(masters.setup(name,policies),masters.MASTERS)
 
     def test_private_changed_kit_cannot_redefine_the_source_or_siblings(self):
         root = self.root/'editor'

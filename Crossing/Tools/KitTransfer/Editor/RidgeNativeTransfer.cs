@@ -36,9 +36,6 @@ namespace Crossing.Editor
                     key+" mesh or topology");
             RidgeVertexLayout.Cutwater.CheckNative(mesh);
             RidgeVertexLayout.Edges.Read(mesh);
-            if (key[..^5]=="ScoutFanFS")
-                Require(mesh!.GetIndexCount(0)==RidgeLod.Part("ScoutFanFS",key[^1]-'0').total,
-                        key+" moving part inventory");
             var box = mesh!.bounds;
             box.Expand(.0001f);
             Require(mesh.vertices.All(p=>float.IsFinite(p.sqrMagnitude) && box.Contains(p)) &&
@@ -78,13 +75,6 @@ namespace Crossing.Editor
                             : AssetDatabase.GetAssetPath(material)==Valley+"RidgeWorks.mat",key+" material");
                     }
                 }
-                if (family=="Scout")
-                    foreach (var (socket,position) in RidgeBodyGeometry.Sockets(name))
-                    {
-                        var mount = root.transform.Find(socket);
-                        Require(mount && mount.localPosition==position && mount.localRotation==Quaternion.identity &&
-                                mount.localScale==Vector3.one,name+"/"+socket+" attachment");
-                    }
             }
             Require(linked.SetEquals(meshes.Keys),"incomplete or repeated levels");
         }
@@ -96,9 +86,9 @@ namespace Crossing.Editor
         {
             Require(Application.isBatchMode && !EditorApplication.isPlayingOrWillChangePlaymode,"editor state");
             string family = Environment.GetEnvironmentVariable("CROSSING_KIT_FAMILY") ?? "";
-            Require(family is "Tower" or "Scout" or "PublicLift",family);
+            Require(family is "Tower" or "PublicLift",family);
             bool direct = Environment.GetEnvironmentVariable("CROSSING_NATIVE_MASTER")=="1";
-            Require(family=="Tower" || direct==(family=="PublicLift"),"unexpected master kind");
+            Require(family=="Tower" || direct,"unexpected master kind");
             var keys = (Environment.GetEnvironmentVariable("CROSSING_KIT_KEYS") ?? "").Split(',');
             var expected = Environment.GetEnvironmentVariable("CROSSING_KIT_BASE")?.Split(',');
             if (export) Require(expected?.Length==keys.Length,"missing sealed inputs");
@@ -121,8 +111,7 @@ namespace Crossing.Editor
                     targets.Add(key,mesh);
                     if (export) Require(expected![i]==key+"="+Digest(path),key+" changed before transfer");
                     if (direct) continue;
-                    var source = family=="Tower" ? RidgeTowersAuthor.Take(key[..^5],key[^1]-'0')
-                                 : RidgeBodyGeometry.Take(key[..^5],key[^1]-'0');
+                    var source = RidgeTowersAuthor.Take(key[..^5],key[^1]-'0');
                     sources.Add(key,source);
                     Inspect(source,key);
                     Require(!export || AssetDatabase.IsOpenForEdit(path),path+" protected");

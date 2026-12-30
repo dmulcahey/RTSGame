@@ -156,7 +156,7 @@ def exchange_files(folder, family, root=lod.ROOT):
         require(set(manifest)=={k+'.bin' for k in names}, 'Wrong Blender master inventory')
     elif family in editor.NATIVE:
         if editor.native_master(family,folder):
-            require(family!='Scout' and set(manifest)=={k+'.asset' for k in names}, 'Wrong native levels')
+            require(set(manifest)=={k+'.asset' for k in names}, 'Wrong native levels')
         else:
             require(set(manifest)=={editor.AUTHORS[family]}, 'Wrong authored source')
     elif family=='Cutwater':
@@ -182,8 +182,8 @@ def dependencies(source, family, seal):
     scheduler or a new overlay on unrelated gameplay cannot change these bytes.
     """
     selected = {editor.TOOLS+s for s,_ in editor.scripts(family)}
-    # The compiled native reader references both C# authors. Only the one
-    # actually evaluated is an input and its exact bytes are pinned as master.
+    # The native reader compiles the tower author but only evaluates it if
+    # explicitly selected. In that case its exact bytes are pinned as master.
     if family in editor.NATIVE:
         selected.difference_update(editor.TOOLS+s for s in editor.AUTHORS.values())
     selected.update((editor.TOOLS+'Editor/RidgeVertexLayout.cs','Crossing/Tools/lod.py',

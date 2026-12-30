@@ -17,9 +17,9 @@ from workspace import PLUGIN, SEAL, input_path, require, sha, source_entries, so
 
 KITS = 'Crossing/Assets/Valley/Resources/Valley/Kits/'
 FAMILIES = {'Heavy': ('HeavyCU', 'HeavyFS'), 'Cutwater': ('Cutwater', 'CutwaterGlass')}
-AUTHORS = {'Tower': 'RidgeTowersAuthor.cs', 'Scout': 'RidgeBodyGeometry.cs'}
+AUTHORS = {'Tower': 'RidgeTowersAuthor.cs'}
 NATIVE = {'Tower': ('WatchTowerCU_Base','WatchTowerCU_Turret','WatchTowerFS_Base','WatchTowerFS_Turret'),
-          'Scout': ('ScoutMountCU','ScoutPaddleCU','ScoutFanFS'), 'PublicLift': ('PublicLift','PublicLiftGlass')}
+          'PublicLift': ('PublicLift','PublicLiftGlass')}
 TOOLS = 'Crossing/Tools/KitTransfer/'
 FBX = 'Crossing/Assets/Editor/Cutwater.fbx'
 # Two known first-import changes. Neither can enter the collected native payload.

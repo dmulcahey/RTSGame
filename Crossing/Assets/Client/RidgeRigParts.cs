@@ -55,9 +55,9 @@ namespace Crossing
         {
             var key = (source,range,fixedAxle);
             if (parts.TryGetValue(key,out var known)) return known;
-            // RidgeBodyGeometry.Fan orders seat, strut and foil. The first
-            // section is identical to ScoutMountCU. RidgeCombatGeometry.Cordon
-            // orders race, tube and fixed details. Only the tube recoils.
+            // The Scout fan's LOD policy separates the fixed seat, moving arm
+            // and foil. The Patrol policy separates the race, recoiling barrel
+            // and fixed details.
             int start=range.start,end=range.end,total=range.total;
             if (source.subMeshCount!=1 || source.GetIndexCount(0)!=total || fan && end==total ||
                 fixedAxle && (!fan || range.stop-range.axle==end-start))
