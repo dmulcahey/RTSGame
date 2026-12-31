@@ -362,13 +362,35 @@ namespace Crossing
             var workers = view.Units.Where(u => u.Seat == 0 && u.Kind == Hull.Worker).Take(2).ToArray();
             int mover = workers[0].Id, blocker = workers[1].Id;
             int gap = game.Scale.Gap(Hull.Worker, Hull.Worker);
-            var deck = (X: view.Layout.SpanX(0), Y: view.Layout.SpanY(0));
+            // Follow the surveyed deck axis. The first deck and its world-X
+            // extension need not offer three worker gaps of walkable steel.
+            var map=view.Layout;
+            ((int X,int Y) Start,(int X,int Y) Park,(int X,int Y) Goal) Lane()
+            {
+                foreach(int id in Enumerable.Range(0,map.PublicCount).Where(map.Open)
+                    .OrderByDescending(id=>map.Spans[id].Length))
+                {
+                    var span=map.Spans[id];
+                    int x=map.SpanX(id), y=map.SpanY(id);
+                    int Step(double axis)=>Math.Sign(axis)*(int)Math.Ceiling(gap*Math.Abs(axis));
+                    int dx=Step(span.Cos), dy=Step(span.Sin);
+                    int sx=x-dx, sy=y-dy, tx=x+2*dx, ty=y+2*dy;
+                    if(span.Contains(sx,sy) && span.Contains(tx,ty) &&
+                        RidgeConvoy.Fits(map,Hull.Worker,x,y) &&
+                        RidgeConvoy.Fits(map,Hull.Worker,sx,sy) &&
+                        RidgeConvoy.Fits(map,Hull.Worker,tx,ty) &&
+                        RidgeConvoy.Clear(map,Hull.Worker,sx,sy,tx,ty))
+                        return ((sx,sy),(x,y),(tx,ty));
+                }
+                throw new InvalidOperationException($"No open worker passing lane on {map.Code}");
+            }
+            var (start,deck,goal)=Lane();
             Order(game, 0, Maneuver.Stop, blocker);
             Order(game, 0, Maneuver.Stop, mover);
             game.StageReach(blocker, deck);
-            game.StageReach(mover, (deck.X - gap, deck.Y));
+            game.StageReach(mover, start);
             using var record = game.Record(1, 1);
-            March(game, 0, mover, (deck.X + 2 * gap, deck.Y));
+            March(game, 0, mover, goal);
             game.Step();
             Require(At(Actor(game, 0, blocker), deck) && game.PassingWorker(mover, blocker, rules.WorksEnabled),
                 "No active turn against the parked worker");
