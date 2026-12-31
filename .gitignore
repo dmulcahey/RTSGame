@@ -1,6 +1,11 @@
 # Only the game and shared development tools belong in this repository.
 /*
 !/.gitignore
+!/.github/
+/.github/*
+!/.github/workflows/
+/.github/workflows/*
+!/.github/workflows/crossing-checkout.yml
 !/README.md
 !/AGENTS.md
 # Allow only these project workflows. Exclude local tool state.

@@ -31,6 +31,7 @@ TOOLS = PROJECT / "Tools"
 BENCH = PROJECT.parent / "benchmark/run-comparison.sh"
 ROOTS = ("Tools", "Diagnostics", "Tests")
 SKILLS = affected.SKILLS
+CHECKOUT_INVENTORY = "Crossing/Tools/checkout_inventory.json"
 PROVIDER_SHA256 = "CROSSING_CHECK_PROVIDER_SHA256"
 UNIT_COMPLETED = "CROSSING_UNIT_COMPLETED "
 UNIT_RESULTS = "CROSSING_UNIT_RESULTS "
@@ -392,6 +393,49 @@ def inventory(names):
     items["scorecard"] = dict(provider="diagnostic")
     items["compare"] = dict(provider="diagnostic")
     return items
+
+
+def checkout_python_cases(items):
+    """Bind the portable Python providers to the reviewed checkout case inventory."""
+    root = PROJECT.parent
+    path = workspace.input_path(root, CHECKOUT_INVENTORY)
+    if not path.is_file():
+        raise ValueError("Missing checkout Python case inventory")
+    if os.path.lexists(root / workspace.SEAL):
+        with workspace.lease(root, None, read_only=True) as seal:
+            workspace_lifecycle.check_seal(root, seal)
+            expected = seal["files"].get(CHECKOUT_INVENTORY)
+            data = path.read_bytes()
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise ValueError("Changed or undeclared sealed checkout Python case inventory")
+    else:
+        if list(tracked_files(CHECKOUT_INVENTORY)) != [CHECKOUT_INVENTORY]:
+            raise ValueError("Undeclared checkout Python case inventory")
+        data = path.read_bytes()
+    catalogue = json.loads(data, object_pairs_hook=workspace.unique)
+    if (not isinstance(catalogue, dict) or type(catalogue.get("schema")) is not int or catalogue["schema"] != 1
+            or not isinstance(catalogue.get("inventory"), dict)):
+        raise ValueError("Invalid checkout Python provider inventory")
+    declared = catalogue.get("pythonCases")
+    if not isinstance(declared, dict):
+        raise ValueError("Missing or invalid checkout Python case inventory")
+    live = {key: row["provider"] for key, row in items.items() if row["provider"] in ("python", "atlas")}
+    saved = {key: row["provider"] for key, row in catalogue["inventory"].items()
+             if isinstance(row, dict) and row.get("provider") in ("python", "atlas")}
+    if live != saved:
+        missing = sorted(live.keys() - saved.keys())
+        extra = sorted(saved.keys() - live.keys())
+        changed = sorted(key for key in live.keys() & saved.keys() if live[key] != saved[key])
+        raise ValueError(f"Checkout Python providers differ. Missing: {missing}. Extra: {extra}. Changed: {changed}.")
+    if declared.keys() != live.keys():
+        missing = sorted(live.keys() - declared.keys())
+        extra = sorted(declared.keys() - live.keys())
+        raise ValueError(f"Checkout Python case inventories differ. Missing: {missing}. Extra: {extra}.")
+    for key, ids in declared.items():
+        if (not isinstance(ids, list) or not ids or any(not isinstance(case, str) or not case for case in ids)
+                or sorted(set(ids)) != ids):
+            raise ValueError(f"Invalid checkout Python case IDs for {key}")
+    return declared
 
 
 def select(opts, capabilities, items):
@@ -788,7 +832,13 @@ def execute(check, *, schedule=None, settled=None):
                                          stderr=subprocess.STDOUT, env=env)
                 code = process.returncode
                 if check.provider_sha256 is not None:
-                    report = unit_report(check.log, check.name, check.provider_sha256, check.provider_cases)
+                    report = unit_report(check.log, check.name, check.provider_sha256, None)
+                    if report is not None and check.provider_cases is not None and report["declared"] != check.provider_cases:
+                        missing = sorted(set(check.provider_cases) - set(report["declared"]))
+                        extra = sorted(set(report["declared"]) - set(check.provider_cases))
+                        stream.write(f"ERROR: Checkout Python cases differ for {check.name}. "
+                                     f"Missing: {missing}. Extra: {extra}.\n".encode())
+                        code = 1
                     if not code and (report is None or sorted(report["executed"]) != report["declared"]
                                      or any(row["status"] != "passed" for row in report["results"])
                                      or not unit_completed(check.log, check.provider_sha256)):
@@ -1336,20 +1386,14 @@ def _dispatch(opts):
         if opts.audit_selection:
             plan["baseline"] = affected.reference(opts.audit_selection, plan)
     plan["selected"] = select(opts, capabilities, items)
-    if opts.expect:
-        expected = runner.read(opts.expect).get("pythonCases", {})
-        if not isinstance(expected, dict):
-            raise ValueError("Invalid expected Python test inventory")
-        for key, ids in expected.items():
-            if (items.get(key, {}).get("provider") not in ("python", "atlas") or not isinstance(ids, list) or not ids
-                    or any(not isinstance(case, str) or not case for case in ids) or sorted(set(ids)) != ids):
-                raise ValueError(f"Invalid expected Python test inventory for {key}")
-        if expected:
-            plan["pythonCases"] = {key: expected[key] for key in plan["selected"] if key in expected}
     if not opts.plan:
         # Recheck expanded tags and the final admitted set. Changed-path plans
         # retain held IDs; explicit scoped requests still fail at the gate.
         require_scope(opts.purpose, plan["selected"])
+    if opts.plan or opts.profile != "targeted" or any(
+            items[key]["provider"] in ("python", "atlas") for key in plan["selected"]):
+        expected = checkout_python_cases(items)
+        plan["pythonCases"] = {key: expected[key] for key in plan["selected"] if key in expected}
     if opts.profile == "targeted" and not opts.changed and (opts.reuse or not opts.plan and any(
             affected.scope(k, items[k]) for k in plan["selected"])):
         if not opts.reuse:

@@ -1,0 +1,86 @@
+name: Crossing checkout checks
+"on":
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Ordinary checkout selection
+        type: choice
+        required: true
+        default: quick
+        options:
+          - quick
+          - unity-editmode
+          - unity-editmode-metal
+          - unity-editmode-host
+          - portable
+
+permissions: {}
+
+jobs:
+  checkout:
+    runs-on:
+      group: crossing-approved-checkout
+      labels: crossing-checkout-arm64-${{ inputs.mode }}
+    env:
+      CHECKOUT_MODE: ${{ inputs.mode }}
+    steps:
+      - name: Run the selected ordinary checks from the exact candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if [[ "$GITHUB_EVENT_NAME" != workflow_dispatch ||
+                "$GITHUB_REF" != refs/heads/main || "$GITHUB_REF_PROTECTED" != true ||
+                ! "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ || "$GITHUB_WORKFLOW_SHA" != "$GITHUB_SHA" ||
+                "$(/usr/bin/uname -s)" != Darwin || "$(/usr/bin/uname -m)" != arm64 ]]; then
+            echo "Blocked: expected a protected main dispatch on the dedicated macOS arm64 runner."
+            exit 2
+          fi
+          case "$CHECKOUT_MODE" in
+            quick) args=(quick);;
+            unity-editmode|unity-editmode-metal) args=(editor --editor-role "$CHECKOUT_MODE");;
+            unity-editmode-host) args=(editor --editor-role "$CHECKOUT_MODE" --allow-native);;
+            portable)
+              args=(portable --allow-native --editor-role unity-editmode
+                    --editor-role unity-editmode-metal --editor-role unity-editmode-host);;
+            *) echo "Blocked: unknown checkout selection."; exit 2;;
+          esac
+          # The dedicated runner supplies the isolated exact checkout and pinned tools.
+          cd "$GITHUB_WORKSPACE"
+          git_check() {
+            /usr/bin/env -i PATH=/usr/bin:/bin GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
+              GIT_NO_REPLACE_OBJECTS=1 GIT_ALLOW_PROTOCOL= GIT_OPTIONAL_LOCKS=0 \
+              /usr/bin/git --no-lazy-fetch -c core.fsmonitor=false "$@"
+          }
+          if [[ ! -d .git || -L .git || -e .git/objects/info/alternates ||
+                -L .git/objects/info/alternates || -e .git/commondir || -L .git/commondir ]]; then
+            echo "Blocked: the runner must supply an independent checkout."
+            exit 2
+          fi
+          revision="$(git_check rev-parse --verify HEAD)"
+          remotes="$(git_check remote)"
+          changes="$(git_check status --porcelain=v1 --untracked-files=all --ignored)"
+          if ! git_check ls-files -v -z | (
+            count=0
+            while IFS= read -r -d '' row; do
+              [[ "$row" == "H "* ]] || exit 1
+              count=$((count + 1))
+            done
+            (( count > 0 ))
+          ); then
+            echo "Blocked: checkout index contains missing or hidden tracked inputs."
+            exit 2
+          fi
+          if [[ "$revision" != "$GITHUB_SHA" || -n "$remotes" || -n "$changes" ]]; then
+            echo "Blocked: the runner did not provide a clean, self-contained checkout of this candidate."
+            exit 2
+          fi
+          output="$(mktemp -d "$RUNNER_TEMP/crossing-checkout.XXXXXXXX")"
+          if ./Crossing/Tools/check.sh checkout "${args[@]}" --revision "$GITHUB_SHA" \
+              --run-dir "$output/run" > "$output/diagnostics.log" 2>&1; then
+            printf 'The %s checkout selection passed.\n' "$CHECKOUT_MODE"
+          else
+            status=$?
+            echo "The checkout selection failed or was blocked. Inspect isolated runner diagnostics."
+            exit "$status"
+          fi

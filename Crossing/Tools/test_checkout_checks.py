@@ -1,0 +1,117 @@
+"""Adverse controls for the checkout result join without launching an Editor."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+import checkout_checks as checkout
+from checkout_checks import checks, workspace
+
+
+class Dispatch(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name).resolve()
+        self.folder = self.root / "out"
+        self.folder.mkdir()
+        source = self.root / "Crossing/Tools/test_guard.py"
+        source.parent.mkdir(parents=True)
+        source.write_bytes(b"# fixed tracked fixture\n")
+        (self.root / workspace.SEAL).write_bytes(b"fixed candidate seal")
+        self.key = "Tools/test_guard.py"
+        self.log = self.folder / "check.log"
+        self.expected = dict(profile="targeted", purpose="local", build="build", assembly="assembly",
+                             selected=[self.key], inventory={self.key: {"provider": "python"}},
+                             pythonCases={self.key: ["test_guard.Guard.test_actual"]})
+        self.digest = workspace.sha(source)
+        self.cases = self.expected["pythonCases"][self.key]
+        self.seal = {"files": {"Crossing/" + self.key: self.digest}}
+
+    def outcomes(self, *, marker=True, status="passed", omitted=False, duplicate=False, digest=None):
+        report = dict(provider=self.key, sha256=digest or self.digest, declared=self.cases,
+                      executed=self.cases, results=[dict(id=self.cases[0], status=status)])
+        self.log.write_text(checks.UNIT_RESULTS + json.dumps(report) + "\n"
+                            + (checks.UNIT_COMPLETED + self.digest + "\n" if marker else ""))
+        plan = self.folder / "plan.json"
+        plan.write_text(json.dumps(self.expected))
+        result = dict(status=0, log=workspace.sha(self.log), evidence=str(self.log), python=report)
+        body = json.dumps({self.key: result}) if not omitted else "{}"
+        if duplicate:
+            body = "{" + body[1:-1] + "," + body[1:-1] + "}"
+        rows = self.folder / "results.json"
+        rows.write_text(body)
+        (self.folder / "summary.json").write_text(json.dumps(dict(
+            plan=workspace.sha(plan), results=workspace.sha(rows),
+            complete=True, requested=1, passed=1, failed=0, missing=[], blocker=None)))
+
+    def verify(self):
+        return checkout.verify_dispatch(self.folder, self.expected, self.root, self.seal)
+
+    def test_exact_current_python_result(self):
+        self.outcomes()
+        self.assertEqual(list(self.verify()), [self.key])
+
+    def test_refuses_missing_duplicate_stale_or_skipped_results(self):
+        controls = (dict(omitted=True), dict(duplicate=True), dict(digest="0" * 64),
+                    dict(status="skipped"), dict(marker=False))
+        for values in controls:
+            with self.subTest(values=values):
+                self.outcomes(**values)
+                with self.assertRaises(ValueError):
+                    self.verify()
+        self.outcomes()
+        self.log.write_bytes(b"changed provider log")
+        with self.assertRaisesRegex(ValueError, "Invalid current result"):
+            self.verify()
+
+
+class EditorOutcome(unittest.TestCase):
+    def setUp(self):
+        scratch = TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.project = Path(scratch.name).resolve() / "Crossing"
+        config = self.project / "ProjectSettings/ProjectVersion.txt"
+        config.parent.mkdir(parents=True)
+        config.write_text("m_EditorVersion: 6000.7.1f1\nm_EditorVersionWithRevision: 6000.7.1f1 (d6f3d73be958)\n")
+        self.folder = self.project / "Logs/pipeline-test-owned"
+        self.folder.mkdir(mode=0o700, parents=True)
+        (self.folder / "editor.log").write_text("owned log\n")
+        self.role = "unity-editmode"
+        self.method = "Crossing.Editor.ReceiptChecks.Run"
+        self.key = "tool:public/test/nunit/ReceiptChecks.Run"
+        self.xml = self.folder / "tests.xml"
+        assembly = self.project / "Library/ScriptAssemblies/Assembly-CSharp-Editor.dll"
+        self.xml.write_text(f"""<test-run testcasecount="1" result="Passed" total="1" passed="1"
+          failed="0" inconclusive="0" skipped="0">
+          <test-suite type="Assembly" fullname="{assembly}" testcasecount="3" result="Passed">
+            <properties><property name="_PID" value="321"/><property name="platform" value="EditMode"/></properties>
+            <test-case fullname="{self.method}" classname="Crossing.Editor.ReceiptChecks" methodname="Run" result="Passed"/>
+          </test-suite></test-run>""")
+        self.announced = dict(selection=self.role, directory=str(self.folder))
+        self.outcome = dict(project=str(self.project), editor="6000.7.1f1", revision="d6f3d73be958",
+                            pid=321, selection=self.role, testResults=str(self.xml), assemblyCases=3,
+                            caseIds=[self.key], tests=dict(total=1, passed=1))
+
+    def verify(self, rows, previous=()):
+        output = "\n".join(map(json.dumps, rows)).encode()
+        return checkout.verify_editor(output, self.project, self.role, {self.method: (self.key, ())},
+                                      3, set(previous), 1)
+
+    def test_exact_one_current_role_result(self):
+        self.assertEqual(self.verify([self.announced, self.outcome]), self.outcome)
+
+    def test_refuses_missing_duplicate_wrong_role_or_stale_result(self):
+        wrong = deepcopy(self.outcome)
+        wrong["selection"] = "unity-editmode-metal"
+        controls = ([self.announced], [self.announced, self.outcome, self.outcome], [self.announced, wrong])
+        for rows in controls:
+            with self.subTest(rows=rows), self.assertRaises(ValueError):
+                self.verify(rows)
+        with self.assertRaisesRegex(ValueError, "Stale"):
+            self.verify([self.announced, self.outcome], previous=[self.folder])
+        self.xml.write_text(self.xml.read_text().replace('testcasecount="3"', 'testcasecount="4"'))
+        with self.assertRaisesRegex(ValueError, "count"):
+            self.verify([self.announced, self.outcome])

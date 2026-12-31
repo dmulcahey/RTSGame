@@ -1,0 +1,392 @@
+"""Run local checkout selections using the existing workspace and checks owners."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import subprocess
+import sys
+import time
+
+import checks
+import editor_pipeline
+import scenario
+import workspace
+import workspace_lifecycle
+
+
+ROOT = scenario.PROJECT.parent
+CATALOGUE = "Crossing/Tools/checkout_inventory.json"
+
+
+def record(path):
+    return json.loads(workspace.input_path(path.parent, path.name).read_bytes(), object_pairs_hook=workspace.unique)
+
+
+def private_directory(path):
+    info = path.lstat()
+    workspace.require(path.is_absolute() and path.resolve() == path and stat.S_ISDIR(info.st_mode)
+                      and info.st_uid == os.getuid() and not info.st_mode & 0o077,
+                      "Expected a direct, owner-private run parent")
+
+
+def command(root, *args, env=None, capture=False):
+    return subprocess.run([root / "Crossing/Tools/check.sh", *args], cwd=root, env=env,
+                          check=True, stdout=subprocess.PIPE if capture else None).stdout
+
+
+def checkout(opts):
+    env = dict(os.environ, DOTNET_CLI_HOME=str(opts.run_dir / "dotnet"))
+    if (ROOT / workspace.SEAL).is_file():
+        return ROOT, env
+    git_dir = ROOT / ".git"
+    workspace.require(git_dir.is_dir() and git_dir.resolve() == git_dir
+                      and not any(os.path.lexists(git_dir / key)
+                                  for key in ("objects/info/alternates", "commondir")),
+                      "Expected a direct checkout with a self-contained Git object store")
+    git_env = dict({key: value for key, value in env.items() if not key.startswith("GIT_")},
+                   GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                   GIT_ALLOW_PROTOCOL="", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
+    git = ["/usr/bin/git", "-C", ROOT, "--no-lazy-fetch", "-c", "core.fsmonitor=false"]
+    identity = subprocess.check_output([*git, "rev-parse", "--verify", "HEAD"],
+                                       env=git_env, timeout=15, text=True).strip()
+    remotes = subprocess.check_output([*git, "remote"], env=git_env, timeout=15)
+    changes = subprocess.check_output(
+        [*git, "status", "--porcelain=v1", "--untracked-files=all", "--ignored"], env=git_env, timeout=30)
+    index = subprocess.check_output([*git, "ls-files", "-v", "-z"], env=git_env, timeout=30)
+    workspace.require(identity == opts.revision and not changes and not remotes and index
+                      and all(entry.startswith(b"H ") for entry in index.split(b"\0")[:-1]),
+                      "Expected the clean exact tracked checkout")
+    os.environ["CROSSING_WORKSPACE_HOME"] = env["CROSSING_WORKSPACE_HOME"] = str(opts.run_dir / "registry")
+    git_env["CROSSING_WORKSPACE_HOME"] = env["CROSSING_WORKSPACE_HOME"]
+    project = opts.run_dir / "project"
+    subprocess.run([ROOT / "Crossing/Tools/python.sh", "-B", "Crossing/Tools/workspace.py",
+                    "create", project, "--rev", opts.revision, "--retention", "disposable"],
+                   cwd=ROOT, env=git_env, check=True, stdout=subprocess.DEVNULL)
+    return project, env
+
+
+def plan(root, args, env):
+    return json.loads(command(root, *args, "--plan", env=env, capture=True),
+                      object_pairs_hook=workspace.unique)
+
+
+def non_suite_inventory(catalogue, providers, selected, files, *, allow_native):
+    portable = set(catalogue["scope"]["portable"])
+    official = scenario.suite_policy("OfficialSuites")
+    routes, blocked = {}, {}
+    workspace.require(catalogue["nonSuiteRouteColumns"] == ["originalId", "sourceFile", "owner", "admission", "binding"],
+                      "Unknown non-suite checkout inventory format")
+    for route, source, owner, scope, binding in catalogue["nonSuiteRoutes"]:
+        workspace.require(route.startswith("tool:public/") and route not in routes and
+                          source.startswith("Crossing/") and source in files
+                          and isinstance(owner, str) and bool(owner),
+                          f"Invalid or duplicate non-suite route {route}")
+        routes[route] = dict(source=source, owner=owner, scope=scope, **binding)
+        if scope not in portable:
+            workspace.require(set(binding) == {"held"} and bool(binding["held"]),
+                              f"Missing explicit hold for {route}")
+            continue
+        if "blocked" in binding:
+            workspace.require(set(binding) <= {"blocked", "heldEffect"} and bool(binding["blocked"]),
+                              f"Invalid unresolved binding for {route}")
+            blocked[route] = binding["blocked"]
+            continue
+        provider = binding.get("provider")
+        workspace.require(set(binding) <= {"provider", "witness", "runner", "heldEffect", "sharedRun"} and
+                          bool(binding.get("witness")) and provider in providers and provider not in official,
+                          f"Invalid executable binding for {route}")
+        execution = providers[provider]["provider"]
+        workspace.require(binding.get("runner") == ("native" if execution == "native" else None),
+                          f"Wrong runner class for {route}")
+        if execution == "native" and not allow_native:
+            blocked[route] = "native-checks runner not selected"
+        elif provider not in selected:
+            blocked[route] = f"required local provider {provider} is not selectable"
+    return routes, blocked
+
+
+def inventory(catalogue, providers):
+    expected = catalogue["inventory"]
+    workspace.require(catalogue["schema"] == 1 and expected.keys() == providers.keys()
+                      and all(all(providers[key].get(field) == value for field, value in row.items())
+                              for key, row in expected.items()),
+                      "Tracked checkout catalogue differs from actual check discovery")
+    portable = set(catalogue["scope"]["portable"])
+    official = scenario.suite_policy("OfficialSuites")
+    held = sorted(official & providers.keys())
+    known_classes = portable | set(catalogue["scope"]["held"])
+    workspace.require(all(row[4] in known_classes for row in catalogue["managedRoutes"])
+                      and all(row[5] in known_classes for row in catalogue["editorTests"])
+                      and all(row[3] in known_classes for row in catalogue["nonSuiteRoutes"]),
+                      "Unknown portable or held checkout classification")
+    suite_keys = {key for key, row in providers.items() if row["provider"] in {"managed", "native"}}
+    workspace.require({row[1] for row in catalogue["managedRoutes"]} == suite_keys,
+                      "Missing or substituted compiled suite classifications")
+    managed = {row[1] for row in catalogue["managedRoutes"] if row[4] in portable}
+    selected = sorted(key for key, row in providers.items() if key not in official and
+                      (key in managed or row["provider"] in {"python", "atlas", "shell", "control", "blender", "examples"}))
+    # The dispatcher does not yet establish these cases through local suite selectors.
+    # Record their exact stable IDs instead of treating a selected parent as proof.
+    blocked = {row[0]: "requires a local case route" for row in catalogue["managedRoutes"]
+               if row[4] in portable and row[1] not in selected}
+    return selected, held, blocked
+
+
+def verify_dispatch(folder, expected, root, seal):
+    dispatch = record(folder / "plan.json")
+    results = record(folder / "results.json")
+    summary = record(folder / "summary.json")
+    selected = expected["selected"]
+    seal_id = workspace.sha(root / workspace.SEAL)
+    workspace.require(all(dispatch[k] == expected[k] for k in ("profile", "purpose", "inventory",
+                                                             "selected", "build", "assembly", "pythonCases"))
+                      and dispatch.get("workspace", seal_id) == seal_id
+                      and dispatch.get("affected") == expected.get("affected")
+                      and dispatch.get("capabilities") == expected.get("capabilities")
+                      and summary["plan"] == workspace.sha(folder / "plan.json")
+                      and summary["results"] == workspace.sha(folder / "results.json")
+                      and list(results) == selected and summary["complete"] is True
+                      and all(type(summary[key]) is int for key in ("requested", "passed", "failed"))
+                      and summary["requested"] == len(results) == summary["passed"]
+                      and summary["failed"] == 0 and not summary["missing"] and not summary["blocker"],
+                      "Incomplete, stale or inconsistent checkout execution")
+    python_providers = {key for key in selected if expected["inventory"][key]["provider"] in {"python", "atlas"}}
+    workspace.require(expected["pythonCases"].keys() == python_providers, "Missing tracked Python assertions")
+    for key, row in results.items():
+        log = Path(row["evidence"])
+        workspace.require(type(row["status"]) is int and row["status"] == 0 and "origin" not in row
+                          and log.is_relative_to(folder)
+                          and workspace.sha(workspace.input_path(folder, str(log.relative_to(folder)))) == row["log"],
+                          f"Invalid current result for {key}")
+        if key in python_providers:
+            path = checks.provider_key(key)
+            digest = seal["files"][path]
+            cases = expected["pythonCases"][key]
+            observed = checks.unit_report(log, key, digest, cases)
+            workspace.require(bool(observed) and observed == row.get("python") and bool(cases)
+                              and sorted(observed["executed"]) == cases
+                              and [test["id"] for test in observed["results"]] == cases
+                              and all(test["status"] == "passed" for test in observed["results"])
+                              and checks.unit_completed(log, digest)
+                              and workspace.sha(workspace.input_path(root, path)) == digest,
+                              f"Incomplete, stale or skipped Python assertions for {key}")
+    return results
+
+
+def verify_non_suite(folder, results, routes, blocked):
+    """Only join routes to providers that completed in this invocation."""
+    ticket_providers = {row["provider"] for row in routes.values()
+                        if row.get("sharedRun") == "local-tickets" and row["provider"] in results}
+    if ticket_providers:
+        path = folder / "suites" / "receipt.json"
+        batch = record(path)
+        summary = record(folder / "summary.json")
+        workspace.require(summary["suiteReceipt"] == workspace.sha(path) and batch["complete"] is True and
+                          batch["purpose"] == "local" and ticket_providers <= batch["families"].keys(),
+                          "Missing local compiled ticket dispatch")
+        for provider in ticket_providers:
+            jobs = batch["families"][provider]
+            outcome, = (row for row in batch["results"] if row["key"] == provider)
+            workspace.require(jobs and outcome["args"] == ["suite", provider] and outcome["status"] == 0
+                              and set(outcome["assertions"]) == {job["key"] for job in jobs}
+                              and outcome["log"] == results[provider]["log"]
+                              and all(job["command"] == ["--suite-jobs", provider] for job in jobs),
+                              f"Invalid local list or ticket execution for {provider}")
+    return {route: ("held" if "held" in row else
+                    "blocked" if route in blocked else
+                    "passed" if row["provider"] in results else "not-selected")
+            for route, row in routes.items()}
+
+
+def verify_editor(output, project, role, selection, denominator, previous, started):
+    """Bind a completed scheduler process to this invocation's exact NUnit leaves."""
+    rows = [json.loads(line, object_pairs_hook=workspace.unique)
+            for line in output.splitlines() if line.startswith(b"{")]
+    workspace.require(len(rows) == 2 and set(rows[0]) == {"selection", "directory"}
+                      and rows[0]["selection"] == role,
+                      f"Missing or duplicate Editor results for {role}")
+    result = rows[1]
+    version_source = workspace.input_path(project, "ProjectSettings/ProjectVersion.txt").read_text()
+    version = re.fullmatch(r"m_EditorVersion: ([0-9.]+f[0-9]+)\s+"
+                           r"m_EditorVersionWithRevision: \1 \(([a-f0-9]{12})\)\s*", version_source)
+    folder = Path(rows[0]["directory"])
+    workspace.require(version and result["editor"] == version[1] and result["revision"] == version[2]
+                      and result["project"] == str(project) and result["selection"] == role
+                      and type(result["pid"]) is int and result["pid"] > 0
+                      and type(result["assemblyCases"]) is int and result["assemblyCases"] == denominator
+                      and result["caseIds"] == [key for key, _ in selection.values()]
+                      and folder.parent == project / "Logs" and folder.name.startswith("pipeline-test-")
+                      and folder not in previous and folder.resolve() == folder
+                      and result["testResults"] == str(folder / "tests.xml"),
+                      f"Stale, incomplete or foreign Editor result for {role}")
+    private_directory(folder)
+    xml = workspace.input_path(folder, "tests.xml")
+    editor_log = workspace.input_path(folder, "editor.log")
+    for path in (xml, editor_log):
+        info = path.stat()
+        workspace.require(info.st_uid == os.getuid() and info.st_mtime_ns >= started,
+                          f"Stale or foreign Editor evidence for {role}")
+    verified = editor_pipeline.verify_nunit(xml, role, project, result["pid"],
+                                            inventory=selection, denominator=denominator)
+    workspace.require(result["tests"] == verified, f"Changed Editor result for {role}")
+    return result
+
+
+def run_editor_roles(root, roles, env, destination):
+    project = root / "Crossing"
+    results, seen = {}, set()
+    for role in roles:
+        selection, denominator = editor_pipeline.editor_selection(project, role)
+        previous = set((project / "Logs").glob("pipeline-test-*"))
+        started = time.time_ns()
+        with (destination / (role + ".log")).open("xb+") as output:
+            subprocess.run([project / "Tools/editor.sh", "pipeline", "test-role", role],
+                           cwd=root, env=env, stdout=output, check=True)
+            output.seek(0)
+            result = verify_editor(output.read(), project, role, selection, denominator, previous, started)
+        workspace.require(not seen.intersection(result["caseIds"]), "Duplicate Editor case across runner roles")
+        seen.update(result["caseIds"])
+        results[role] = result
+    return results
+
+
+def check_sealed(root, revision):
+    with workspace.lease(root, None, read_only=True) as seal:
+        workspace_lifecycle.check_seal(root, seal)
+        workspace.require(seal["revision"] == revision and not seal["changes"],
+                          "Expected an unmodified seal for the exact candidate")
+        workspace.verify(root, seal)
+        return seal, workspace.sha(root / workspace.SEAL)
+
+
+def editor_plan(catalogue, project):
+    roles, exact_ids = {}, set()
+    cases, _ = editor_pipeline.editor_cases(workspace.input_path(project, "Tools/checkout_inventory.json"))
+    for role in editor_pipeline.EDITOR_ROLES:
+        scoped = {name: (key, args) for name, (key, args, runner, portable) in cases.items()
+                  if runner == role and portable}
+        if scoped:
+            plan, count = editor_pipeline.editor_selection(project, role)
+            workspace.require(plan == scoped, f"Changed frozen Editor plan for {role}")
+            ids = [key for key, _ in plan.values()]
+            exact_ids.update(ids)
+            roles[role] = dict(cases=ids, leaves=sum(max(1, len(args)) for _, args in plan.values()),
+                               assemblyCases=count)
+    portable = set(catalogue["scope"]["portable"])
+    ordinary = [row[0] for row in catalogue["editorTests"] if row[5] in portable]
+    workspace.require(len(ordinary) == len(exact_ids) and set(ordinary) == exact_ids,
+                      "Incomplete or duplicate ordinary Editor role inventory")
+    return roles
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("mode", choices=("discover", "quick", "affected", "editor", "portable"))
+    parser.add_argument("--revision", required=True)
+    parser.add_argument("--run-dir", type=Path, required=True)
+    parser.add_argument("--changed", action="append", default=[])
+    parser.add_argument("--allow-native", action="store_true")
+    parser.add_argument("--editor-role", choices=editor_pipeline.EDITOR_ROLES, action="append", default=[])
+    opts = parser.parse_args()
+    workspace.require(bool(opts.changed) == (opts.mode == "affected"),
+                      "Only affected requires one or more --changed paths")
+    workspace.require(len(opts.editor_role) == len(set(opts.editor_role))
+                      and (not opts.editor_role or opts.mode in {"discover", "editor", "portable"})
+                      and (opts.mode != "editor" or len(opts.editor_role) == 1),
+                      "Editor needs one exact role. Duplicate or inapplicable roles are invalid.")
+    workspace.require("unity-editmode-host" not in opts.editor_role or opts.allow_native,
+                      "The Editor host role requires --allow-native")
+    workspace.require(re.fullmatch("[0-9a-f]{40}", opts.revision), "Supply the exact candidate commit")
+    private_directory(opts.run_dir.parent)
+    workspace.require(not opts.run_dir.is_relative_to(ROOT), "Keep checkout evidence outside the tested tree")
+    os.umask(0o077)
+    opts.run_dir.mkdir(mode=0o700)
+    root, env = checkout(opts)
+
+    seal, seal_id = check_sealed(root, opts.revision)
+    catalogue = record(root / CATALOGUE)
+    discovered = plan(root, ["full"], env)
+    portable, held, blocked = inventory(catalogue, discovered["inventory"])
+    native = {key for key in portable if discovered["inventory"][key]["provider"] == "native"}
+    if not opts.allow_native:
+        blocked.update({key: "native-checks runner not selected" for key in native})
+    routes, route_blocks = non_suite_inventory(catalogue, discovered["inventory"], portable, seal["files"],
+                                              allow_native=opts.allow_native)
+    blocked.update(route_blocks)
+    editor_roles = editor_plan(catalogue, root / "Crossing")
+    workspace.require(set(opts.editor_role) <= editor_roles.keys(), "Selected Editor role has no ordinary cases")
+    for role in editor_roles.keys() - set(opts.editor_role):
+        blocked.update({case: role + " runner not selected" for case in editor_roles[role]["cases"]})
+    report = dict(revision=opts.revision, portableSelectors=portable, heldSelectors=held,
+                  blocked=blocked, nonSuiteRoutes=routes, editorRoles=editor_roles, catalogue=catalogue)
+    report_path = opts.run_dir / "inventory.json"
+    scenario.atomic(report_path, report)
+
+    if opts.mode == "discover":
+        workspace.require(check_sealed(root, opts.revision)[1] == seal_id, "Checkout seal changed during discovery")
+        return 0
+    if opts.mode == "portable" and blocked:
+        print(f"Blocked: {len(blocked)} portable bindings or cases remain unresolved. See inventory.json.", file=sys.stderr)
+        return 2
+    run_checks = opts.mode != "editor"
+    native_arg = ["--allow-native", "1"] if opts.allow_native else []
+    make_host = "unity-editmode-host" in opts.editor_role
+    if run_checks:
+        if opts.mode == "affected":
+            args = ["targeted", *native_arg]
+            for path in opts.changed:
+                args += ["--changed", workspace.relative(path)]
+        elif opts.mode == "quick":
+            args = ["quick", *native_arg]
+        else:
+            args = ["targeted", *native_arg, *portable]
+        # Make the runner reconcile against this invocation's complete discovery
+        # even for tools-only focused dispatches.
+        discovery = opts.run_dir / "plan.json"
+        scenario.atomic(discovery, discovered)
+        args += ["--expect", discovery]
+        expected = plan(root, args, env)
+        scenario.require_scope("local", expected["selected"])
+        make_host |= any(expected["inventory"][key]["provider"] == "native" for key in expected["selected"])
+    if make_host:
+        subprocess.run([root / "Crossing/Tools/host.sh"], cwd=root, env=env, check=True)
+    if run_checks:
+        folder = opts.run_dir / "checks"
+        command(root, *args, "--out", folder, env=env)
+        results = verify_dispatch(folder, expected, root, seal)
+        report["nonSuiteOutcomes"] = verify_non_suite(folder, results, routes, blocked)
+    if opts.editor_role:
+        report["editorOutcomes"] = run_editor_roles(root, opts.editor_role, env, opts.run_dir)
+    workspace.require(check_sealed(root, opts.revision)[1] == seal_id, "Checkout seal changed during execution")
+
+    if opts.mode == "portable":
+        editor_outcomes = report["editorOutcomes"]
+        workspace.require(editor_outcomes.keys() == editor_roles.keys()
+                          and all(editor_outcomes[role]["caseIds"] == editor_roles[role]["cases"]
+                                  and editor_outcomes[role]["tests"] == dict(
+                                      total=editor_roles[role]["leaves"], passed=editor_roles[role]["leaves"])
+                                  for role in editor_roles)
+                          and list(results) == portable
+                          and all(value in {"passed", "held"} for value in report["nonSuiteOutcomes"].values()),
+                          "Portable aggregate is incomplete")
+    scenario.atomic(report_path, report)
+    if opts.mode == "affected":
+        summary = record(folder / "summary.json")
+        if summary.get("heldNative") or summary.get("unclassified"):
+            print("Blocked: affected coverage needs a native runner or owner route. See summary.json.",
+                  file=sys.stderr)
+            return 2
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except subprocess.CalledProcessError as error:
+        sys.exit(error.returncode if error.returncode > 0 else 128 - error.returncode)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f"Blocked checkout checks: {error}", file=sys.stderr)
+        sys.exit(2)

@@ -16,6 +16,7 @@ case "${1:-}" in
     [[ $# == 1 ]] || { echo "Usage: Tools/check.sh spelling" >&2; exit 2; }
     crossing_spelling
     exit 0;;
+  checkout) shift; exec ./Tools/python.sh -B Tools/checkout_checks.py "$@";;
   preflight) shift; exec ./Tools/python.sh -B Tools/compile.py "$@";;
   quick|targeted|integration|full) exec ./Tools/python.sh -B Tools/checks.py "$@";;
   --purpose)
@@ -30,6 +31,7 @@ case "${1:-}" in
   -h|--help)
     cat <<'EOF'
 Usage: Tools/check.sh preflight|quick|targeted|integration|full|spelling [options]
+       Tools/check.sh checkout discover|quick|affected|editor|portable --revision COMMIT --run-dir OUT [options]
        Tools/check.sh --purpose official [--openings /absolute/path/to/suites/receipt.json]
 Run from the project folder. Use absolute evidence paths for all profiles.
 Stage, integration, full and long suites require --purpose official on a sealed release workspace.

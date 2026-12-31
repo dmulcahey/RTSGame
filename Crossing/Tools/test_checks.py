@@ -176,6 +176,78 @@ class ProviderInventory(unittest.TestCase):
                 load.assert_not_called()
             registered.assert_called_once_with(self.root, seal)
 
+    def test_portable_dispatch_requires_the_exact_tracked_case_inventory(self):
+        local = "Tools/test_declared.py"
+        edition = ".agents/skills/crossing-atlas-edition/scripts/test_edition.py"
+        release = ".agents/skills/crossing-release/scripts/test_release.py"
+        providers = {local: self.test, edition: self.root / edition, release: self.root / release}
+        prefix = "import unittest\nclass Case(unittest.TestCase):\n"
+        passing = "    def test_control(self): self.assertEqual(1, 1)\n"
+        retained = "    def test_retained(self): self.assertEqual(2, 2)\n"
+        for path in providers.values():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(prefix + passing + retained)
+        contract = self.root / checks.CHECKOUT_INVENTORY
+        cases = {key: [f"{path.stem}.Case.test_control", f"{path.stem}.Case.test_retained"]
+                 for key, path in providers.items()}
+        policy = {key: {"provider": "python"} for key in providers}
+        valid = dict(schema=1, inventory=policy, pythonCases=cases)
+        contract.write_text(json.dumps(valid))
+        track_fixture(self.project, contract, *providers.values(), self.shell)
+
+        command = checks.runner.command
+
+        def worker(argv, **kwargs):
+            if "_unit" in argv:
+                argv = fixture_unit(self.project, argv[-1])
+            return command(argv, **kwargs)
+
+        def run(label, *selection):
+            output = self.root / label
+            return checks.main(["targeted", *(selection or tuple(providers)), "--jobs", "1", "--out", str(output)])
+
+        with patch.object(checks.scenario.projections, "check"), \
+                patch.object(checks.isolation, "producer", return_value=nullcontext({})), \
+                patch.object(checks.affected, "verified_source", return_value=None), \
+                patch.object(checks, "admission", return_value=nullcontext()), \
+                patch.object(checks.runner, "command", side_effect=worker):
+            self.assertEqual(run("all"), 0)
+            outcome = checks.runner.read(self.root / "all/results.json")
+            for key, expected in cases.items():
+                self.assertEqual(outcome[key]["python"]["executed"], expected)
+
+            contract.unlink()
+            with self.assertRaisesRegex(ValueError, "Missing checkout Python case inventory"):
+                run("missing", edition)
+            self.assertFalse((self.root / "missing").exists())
+            invalid = (
+                ("old-schema", dict(valid, schema=0), "Invalid checkout Python provider"),
+                ("absent", dict(schema=1, inventory=policy), "Missing or invalid"),
+                ("partial", dict(valid, pythonCases={local: cases[local]}), "case inventories differ"),
+                ("deleted-provider", dict(valid, inventory={local: policy[local]}), "providers differ"),
+                ("duplicate", dict(valid, pythonCases={**cases, release: cases[release] * 2}), "Invalid checkout Python case IDs"),
+            )
+            for label, snapshot, reason in invalid:
+                with self.subTest(label=label):
+                    contract.write_text(json.dumps(snapshot))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        run(label, local)
+                    self.assertFalse((self.root / label).exists())
+
+            contract.write_text(json.dumps(valid))
+            for label, source, reason in (
+                    ("missing-live", prefix + passing, "Missing: ['test_declared.Case.test_retained']"),
+                    ("extra-live", prefix + passing + retained.replace("test_retained", "test_added") + retained,
+                     "Extra: ['test_declared.Case.test_added']"),
+                    ("skipped-live", prefix + passing + retained.replace("self.assertEqual(2, 2)", "self.skipTest('sentinel')"),
+                     "Mandatory assertions missing, skipped")):
+                with self.subTest(label=label):
+                    self.test.write_text(source)
+                    self.assertEqual(run(label, local), 1)
+                    self.assertIn(reason, (self.root / label / "check-001.log").read_text())
+            self.test.write_text(prefix + passing + retained)
+            self.assertEqual(run("restored"), 0)
+
     def test_skill_provider_uses_the_same_sealed_source_and_exact_case_results(self):
         key = ".agents/skills/crossing-atlas-edition/scripts/test_edition.py"
         provider = self.root / key
@@ -2334,6 +2406,8 @@ class StageDefaults(unittest.TestCase):
                 patch.object(checks.affected, "workspace_id", return_value=None), \
                 patch.object(checks.scenario, "prepare", side_effect=lambda **kw: nullcontext((dll, build))), \
                 patch.object(checks.discovery, "suites", return_value=({}, capabilities)), \
+                patch.object(checks, "checkout_python_cases",
+                             return_value={"Tools/test_scenario.py": ["test_scenario.Fixture.test_control"]}), \
                 patch.object(checks, "dispatch", return_value=0) as dispatch:
             with self.assertRaisesRegex(ValueError, "purpose"):
                 checks.main(["targeted", "cap:network", "--allow-native", "1"])

@@ -12,6 +12,35 @@ Check schema, origin, decoded content and the rights and data allowlist automati
 
 Run ordinary tests with checkout-relative inputs and declared tools. A current assertion determines the result. A prior run, private archive or installed game cannot be a prerequisite. Keep routine outputs in the run directory and retain only needed diagnoses. Genuine historical playback and official qualification keep their own authorization.
 
+## Check a clean checkout
+
+Start at the root of an isolated Apple silicon checkout. Supply a direct `.git` directory, local objects, no remotes, no hidden index entries and only the exact candidate’s tracked files. During the reset, the [rights reader](../Tools/KitTransfer/source_rights.py) requires the approved `refs/heads/main` and, when that base predates the product registry, `refs/crossing/reviewed-products`. Missing reviewed inputs block the run. Never assign those refs to the candidate to satisfy a check.
+
+Use the [locked toolchain](../Tools/dependencies/README.md). With approved wheels cached and setup authorized, run `./Crossing/Tools/python.sh --setup --offline`. Supply the selected SDK, runtime and other [runner prerequisites](../Tools/checkout_inventory.json). Keep credentials, prior outputs and private sources outside the runner. Set `run_root` to a new, direct, absolute directory with mode 700 outside the checkout. Each selection needs a fresh output path.
+
+```bash
+revision="$(git rev-parse --verify HEAD)"
+./Crossing/Tools/check.sh checkout discover --revision "$revision" --run-dir "$run_root/discover"
+./Crossing/Tools/check.sh checkout quick --revision "$revision" --run-dir "$run_root/quick"
+./Crossing/Tools/check.sh checkout affected --revision "$revision" --run-dir "$run_root/affected" \
+  --changed Crossing/Assets/Core/FormationSlots.cs
+./Crossing/Tools/check.sh checkout editor --revision "$revision" --run-dir "$run_root/editor" \
+  --editor-role unity-editmode
+./Crossing/Tools/check.sh checkout editor --revision "$revision" --run-dir "$run_root/host" \
+  --editor-role unity-editmode-host --allow-native
+./Crossing/Tools/check.sh checkout portable --revision "$revision" --run-dir "$run_root/portable" \
+  --allow-native --editor-role unity-editmode --editor-role unity-editmode-metal \
+  --editor-role unity-editmode-host
+```
+
+`discover` reconciles discovery and lists unresolved bindings without running the cases. `quick` and `affected` cover only the selected ordinary providers. Read `checks/summary.json` for separate Editor work, other follow-ups and held official checks. `portable` requires all ordinary bindings and runner roles. Missing prerequisites, incomplete results or unresolved bindings block acceptance.
+
+The three Editor roles require the pinned Editor, modules, packages and a test entitlement. `unity-editmode` and `unity-editmode-host` use Null graphics. The host role and native checks require `--allow-native`, the same-source native helper, its AOT and Xcode dependencies and isolated local links. `unity-editmode-metal` requires Metal activation and readback. Run only authorized offscreen checks.
+
+Inspect `inventory.json`, `checks/` and each `<role>.log` under `$run_root/<selection>/`. The launcher creates a disposable export under `project/` unless invoked in an exact registered export. Find NUnit XML under the export’s `Crossing/Logs/pipeline-test-*/tests.xml`. Keep generated evidence private.
+
+The [CI workflow](../../.github/workflows/crossing-checkout.yml) uses the same commands. Exercise its parsed shell step offline with matching isolation and both success and failure controls. This verifies local behavior only. Provisioning, qualification and dispatch of the protected-main runner group require separate authority.
+
 ## Run a first case
 
 From `Crossing` in a [disposable workspace](../Tools/dependencies/README.md#use-a-disposable-workspace), run `Tools/check.sh targeted scenario-examples`. The dispatcher runs one [reviewed workflow](../Tools/scenario_examples.sh) in a private Bash session. It executes the seven stages in order and never runs this guide or the [optional private capture recipes](#investigate-a-captured-position). Add `--jobs 1` to serialize nested batches. For a previous failure go directly to [investigation](#investigate-a-failed-run).

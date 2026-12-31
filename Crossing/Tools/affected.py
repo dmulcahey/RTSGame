@@ -106,7 +106,8 @@ def owner(path):
         return "compiler"
     if path in ("Tools/editor.sh", "Tools/editor_pipeline.py", "Tools/checkout_inventory.json"):
         return "editor cases"
-    if path in (".gitignore", "Crossing/.gitignore") or path.startswith(".github/workflows/"):
+    if path in (".gitignore", "Crossing/.gitignore", "Tools/checkout_checks.py",
+                "Tools/test_checkout_checks.py") or path.startswith(".github/workflows/"):
         return "checkout"
 
 
@@ -178,7 +179,8 @@ def owner_checks(area, paths):
         required.update(("Tools/test_toolchain.py", "Tools/test_checks.py"))
         needs.append("Exercise affected NUnit cases on their assigned Editor runners.")
     elif area == "checkout":
-        required.update(("Tools/test_checks.py", "Tools/test_workspace.py", "Tools/test_workflow.py"))
+        required.update(("Tools/test_checks.py", "Tools/test_checkout_checks.py",
+                         "Tools/test_workspace.py", "Tools/test_workflow.py"))
     if area in views:
         required.update(("Tools/test_watch.py", "Tools/test_watch_stops.py"))
         needs.append("Run matched offscreen Watch checks separately. Dispatcher tests cover the harness only.")
