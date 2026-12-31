@@ -2515,7 +2515,7 @@ namespace Crossing
                 X=here.X,Y=here.Y-((int)Math.Ceiling(Math.Sqrt(2)*radius)+2)};
             var carrier=new Contact(Scale){Seat=seat,Kind=Hull.Thimble,X=here.X,Y=here.Y+1};
             var chute=RidgeConvoy.Door(new RidgeSite(source),carrier.Kind,3);
-            Path? Enter(RidgeHarvestFacts facts) => facts.Approach(map,carrier,source,chute.X,chute.Y);
+            Path? Enter(RidgeHarvestFacts facts) => facts.Approach(map,carrier,source,null,chute.X,chute.Y);
             var haul=HarvestFacts(seat);
             var shown=new RidgeHarvestFacts(report);
             var route=Receiver();
@@ -2534,10 +2534,10 @@ namespace Crossing
                 RequireOwnedRoute(()=>Receiver(),"Receiver");
                 RequireOwnedRoute(()=>SafeTripFrom(worker,here,goal),"Standing");
                 RequireOwnedRoute(()=>live.WorkerRoute(map,contact,goal.X,goal.Y),"Rule");
-                RequireOwnedRoute(()=>haul.Approach(map,contact,null,goal.X,goal.Y),"Haul");
+                RequireOwnedRoute(()=>haul.Approach(map,contact,null,haul.Departure(contact),goal.X,goal.Y),"Haul");
                 RequireOwnedRoute(()=>Enter(haul),"Chute");
                 Require(preview.WorkerRoute(map,contact,goal.X,goal.Y)!.SequenceEqual(across!) &&
-                    shown.Approach(map,contact,null,goal.X,goal.Y)!.SequenceEqual(across!) &&
+                    shown.Approach(map,contact,null,shown.Departure(contact),goal.X,goal.Y)!.SequenceEqual(across!) &&
                     Enter(shown)!.SequenceEqual(delivery!),"Detached routes borrowed or changed live turns");
             }
             Require(Receiver()!.SequenceEqual(route!) && MatchRecording.Fingerprint(this).SequenceEqual(before),

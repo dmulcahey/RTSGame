@@ -1383,7 +1383,7 @@ namespace Crossing
         private const int TrafficX=8000, TrafficY=13000;
         private const int LocalReach=1<<RidgeTileRanges.Shift;
 
-        private static bool TrafficHit(double x,double y,double tx,double ty,(int L,int T,int R,int B) box)
+        internal static bool TrafficHit(double x,double y,double tx,double ty,(int L,int T,int R,int B) box)
         {
             double enter=0,leave=1;
             return Battlefield.Clip(x,tx-x,box.L,box.R,ref enter,ref leave) &&
@@ -1625,6 +1625,8 @@ namespace Crossing
                 RejoinPastTraffic(u,PassagePlan(u,sx,sy),sx,sy,boxes,traffic.Queue,out pending);
             if (rejoined || pending && (traffic.Held || !WiderSearch(previous,Tick,u.Id,u.Speed,u.Stalled)))
                 return null;
+            if(u.Kind==Hull.Thimble && u.Cargo>0 && HarvestChute(u.Seat,u.Detail.Partner,sx,sy,grid) is RidgeSite chute)
+                return RidgeActions.FromChute(this,PassagePlan(u,sx,sy),chute,sx,sy,TravelHeading(u),u.TargetX,u.TargetY,boxes);
             return sea ? RidgeFleet.Plan(TravelFor(u.Seat),sx,sy,u.TargetX,u.TargetY,u.Seat,boxes,this) :
                 u.Kind==Hull.Thimble && u.Detail.Mode==FieldOp.Transfer && !u.Returning &&
                     Find(u.Detail.Partner) is { Kind: Hull.Sifter } rig ?

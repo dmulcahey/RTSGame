@@ -70,12 +70,30 @@ namespace Crossing
             live!=null ? live.HarvestSafe(Seat,Layout,speed,x,y,path) :
                 FrontierCampus.Safe(Layout,Config,hostiles,contacts,speed,x,y,path);
 
-        internal Stack<(int X,int Y)>? Approach(RidgeMap board,Contact mover,Contact? source,int x,int y)
+        internal Stack<(int X,int Y)>? Approach(RidgeMap board,Contact mover,Contact? source,RidgeSite? departure,int x,int y)
         {
             if(source!=null && (mover.X,mover.Y)!=(x,y))
                 return RidgeActions.ToChute(live,board,new RidgeSite(source),mover.Kind,
                     mover.X,mover.Y,x,y,mover.Heading,null);
+            if(departure is RidgeSite rig)
+                return RidgeActions.FromChute(live,board,rig,mover.X,mover.Y,mover.Heading,x,y);
             return board.PickupApproach(live,mover.Kind,mover.X,mover.Y,x,y,mover.Heading);
+        }
+
+        internal RidgeSite? Departure(Contact mover)
+        {
+            if(mover.Kind!=Hull.Thimble || mover.Cargo<=0) return null;
+            if(live!=null) return live.HarvestChute(Seat,mover.Detail.Partner,mover.X,mover.Y);
+            RidgeSite? fallback=null;
+            foreach(var c in contacts)
+            {
+                if(c.Seat!=Seat || c.Kind!=Hull.Sifter || c.Health<=0) continue;
+                var rig=new RidgeSite(c);
+                if(!RidgeActions.InsideChute(Layout,rig,mover.X,mover.Y)) continue;
+                if(c.Id==mover.Detail.Partner) return rig;
+                fallback??=rig;
+            }
+            return fallback;
         }
 
         internal int Count => count;
@@ -129,6 +147,34 @@ namespace Crossing
 
     public sealed partial class Duel
     {
+        internal RidgeSite? HarvestChute(int seat,int partner,double x,double y) => HarvestChute(seat,partner,x,y,null);
+
+        private RidgeSite? HarvestChute(int seat,int partner,double x,double y,CandidateGrid? grid)
+        {
+            RidgeSite? Behind(Unit rig)
+            {
+                if(rig.Seat!=seat || rig.Kind!=Hull.Sifter || rig.Health<=0) return null;
+                var site=SiteOf(rig);
+                return RidgeActions.InsideChute(layout,site,x,y) ? site : null;
+            }
+            if(partner>0 && Find(partner) is Unit original && Behind(original) is RidgeSite source) return source;
+            // Consuming the last source load releases both partner IDs.
+            // The own rig still occupies its real rear aisle during retries.
+            grid??=PositionCandidates();
+            if(grid==null)
+            {
+                foreach(var actor in units.ForSeat(seat).Industrial)
+                    if(Behind(actor) is RidgeSite fallback) return fallback;
+                return null;
+            }
+            Span<uint> rows=stackalloc uint[grid.Words];
+            grid.Targets(rows,Round(x),Round(y),Scale.Gap(Hull.Thimble,Hull.Sifter)+1);
+            var scan=new CandidateRows(rows,units.Count);
+            for(int i=scan.Next();i>=0;i=scan.Next())
+                if(Behind(units[i]) is RidgeSite fallback) return fallback;
+            return null;
+        }
+
         // Match the owner fields used by HarvestQuote and CargoQuote. A
         // loaded carrier without a standing assignment has no reported seam.
         private Contact HarvestContact(Unit u) => new Contact

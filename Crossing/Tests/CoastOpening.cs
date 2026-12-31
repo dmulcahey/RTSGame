@@ -182,18 +182,18 @@ namespace Crossing
             int misses=RidgeMap.PickupFailures,hits=RidgeMap.RepeatedPickups;
             for(int pass=0;pass<2;pass++)
                 foreach(var (x,y) in goals)
-                    Require(facts.Approach(field,rig,null,x,y)==null,"Collector entered an occupied foundation");
+                    Require(facts.Approach(field,rig,null,facts.Departure(rig),x,y)==null,"Collector entered an occupied foundation");
             Require(RidgeMap.PickupFailures-misses==goals.Length && RidgeMap.RepeatedPickups-hits==goals.Length,
                 "Industrial face rejected without a search or searched twice");
             var (tx,ty)=goals[0];
             rig.Heading=RidgeHeading.QuarterTurn;
-            Require(facts.Approach(field,rig,null,tx,ty)==null && RidgeMap.PickupFailures-misses==goals.Length+1,
+            Require(facts.Approach(field,rig,null,facts.Departure(rig),tx,ty)==null && RidgeMap.PickupFailures-misses==goals.Length+1,
                 "Collector heading reused a different approach");
             rig.Kind=Hull.Thimble;
-            Require(facts.Approach(field,rig,null,tx,ty)==null && RidgeMap.PickupFailures-misses==goals.Length+2,
+            Require(facts.Approach(field,rig,null,facts.Departure(rig),tx,ty)==null && RidgeMap.PickupFailures-misses==goals.Length+2,
                 "Collector role reused a different approach");
             rig.Kind=Hull.Sluice;rig.Heading=0;
-            Require(facts.Approach(open,rig,null,tx,ty)?.Last()==(tx,ty),
+            Require(facts.Approach(open,rig,null,facts.Departure(rig),tx,ty)?.Last()==(tx,ty),
                 "Collector did not retry after a foundation changed");
         }
 

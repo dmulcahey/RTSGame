@@ -142,13 +142,14 @@ namespace Crossing
             // Keep the best safe route within the first usable rear-bay class.
             // Straight distance bounds the rest, with stable ties in offer order.
             options.Sort();
+            var departure=source==null && options.Count>0 ? v.Departure(mover) : null;
             HarvestLeg best=default;
             double length=double.PositiveInfinity;
             bool blocked=false;
             foreach(var p in options)
             {
                 if(best.Path!=null && (p.RearBlocked!=blocked || p.Bound>=length*length)) break;
-                var path=v.Approach(board,mover,source,p.X,p.Y);
+                var path=v.Approach(board,mover,source,departure,p.X,p.Y);
                 if(path==null) continue;
                 double cost=RidgeStanding.RouteLength(mover.X,mover.Y,path);
                 if(cost>=length || !risk && FrontierCampus.Applies(mover.X,mover.Y,p.X,p.Y) &&
@@ -162,11 +163,14 @@ namespace Crossing
 
         // A parked rig occupies less than its turning circle. A hauler has
         // to enter the last leg straight, even after diverting around traffic.
+        private static (int X,int Y) ChuteLead(RidgeSite rig,int gap) =>
+            rig.ToWorld(0,(int)Math.Ceiling(Math.Sqrt(2)*gap)+2);
+
         internal static Stack<(int X,int Y)>? ToChute(Duel? game,RidgeMap board,RidgeSite rig,Hull kind,
             double x,double y,int tx,int ty,int heading,List<(int L,int T,int R,int B)>? traffic)
         {
             int r=board.Scale.Gap(rig.Kind,kind);
-            var lead=rig.ToWorld(0,(int)Math.Ceiling(Math.Sqrt(2)*r)+2);
+            var lead=ChuteLead(rig,r);
             int aim=RidgeConvoy.Bearing(tx-lead.X,ty-lead.Y);
             if(!RidgeConvoy.Clear(board,kind,lead.X,lead.Y,tx,ty,aim)) return null;
             if(Math.Abs(x-rig.X)>r || Math.Abs(y-rig.Y)>r)
@@ -178,6 +182,37 @@ namespace Crossing
             if(path==null) return null;
             Battlefield.Append(game,path,(tx,ty));
             return path;
+        }
+
+        // Finish reversing along the same axis before planning a turn. A
+        // terrain-only straight approach can require an impossible pivot
+        // inside the source Sifter's physical turning envelope.
+        internal static bool InsideChute(RidgeMap board,RidgeSite rig,double x,double y)
+        {
+            double dx=x-rig.X,dy=y-rig.Y;
+            int gap=board.Scale.Gap(rig.Kind,Hull.Thimble);
+            var rear=RidgeConvoy.Door(rig,Hull.Thimble,3);
+            return dx*dx+dy*dy<(long)gap*gap && dx*(rear.X-rig.X)+dy*(rear.Y-rig.Y)>0 &&
+                RidgeHeading.SameAxis(RidgeConvoy.Bearing(rear.X-rig.X,rear.Y-rig.Y),RidgeConvoy.Bearing(dx,dy));
+        }
+
+        internal static Stack<(int X,int Y)>? FromChute(Duel? game,RidgeMap board,RidgeSite rig,
+            double x,double y,int heading,int tx,int ty,List<(int L,int T,int R,int B)>? traffic=null)
+        {
+            int gap=board.Scale.Gap(rig.Kind,Hull.Thimble)+2;
+            var lead=ChuteLead(rig,gap);
+            if(!RidgeHeading.SameAxis(RidgeConvoy.Bearing(lead.X-x,lead.Y-y),heading) ||
+                !RidgeConvoy.Clear(board,Hull.Thimble,x,y,lead.X,lead.Y,heading)) return null;
+            var source=(rig.X-gap,rig.Y-gap,rig.X+gap,rig.Y+gap);
+            // The partner's oriented body already admits the straight rear
+            // strip. Keep every other known traffic reservation on that leg.
+            traffic??=new List<(int,int,int,int)>();
+            foreach(var box in traffic)
+                if(box!=source && Duel.TrafficHit(x,y,lead.X,lead.Y,box)) return null;
+            if(!traffic.Contains(source)) traffic.Add(source);
+            var route=RidgeConvoy.Plan(game,board,Hull.Thimble,lead.X,lead.Y,tx,ty,traffic,heading);
+            route?.Push(lead);
+            return route;
         }
     }
 
