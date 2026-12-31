@@ -435,7 +435,7 @@ def shared_span_owners(selector):
         return {(root, f"{site}/seat-{seat}/doctrine-{branch}"):
                 tuple(f"power-cut-{site}-{seat}/doctrine-{branch}{arm}" for arm in ("", "/no-raid"))
                 for branch in (1, 2)}
-    return {}
+    return flight_trail_span_owners(selector)
 
 
 def reviewed_probe_suffix(owner, predicate, children):
@@ -489,6 +489,43 @@ def reviewed_probe_suffix(owner, predicate, children):
             return None
         return next(iter(candidates), None)
     return owner if predicate in (owner, owner.rsplit(".", 1)[-1]) else None
+
+
+FLIGHT_OWNER = "DuelChecks.FlightContacts"
+FLIGHT_ROOT = f"case:public/FLIGHT_CONTACTS/{FLIGHT_OWNER}"
+FLIGHT_TIMED = (*(f"dock-approach/seat-{seat}/{fit}" for seat in (0, 1) for fit in ("normal", "canted")),
+                "real-paid-guard-transit")
+FLIGHT_DIRECT = ("wide/ordered-ally-and-tower", "compact/contacts", "resized-guard-sections",
+                 *(f"{test}/{fit}" for test in ("brace", "ground") for fit in ("native", "resized")),
+                 "dock-sections/seat-0", "dock-sections/seat-1",
+                 *(f"GuardLane/{mode}" for mode in ("clear", "displaced", "victim-killed", "shooter-killed", "friendly", "zero")),
+                 *(f"{test}/{mode}" for test in ("GuardVolley", "GuardPromotion") for mode in ("scalar", "indexed")),
+                 "GuardClock/unequal-interval-order", "GuardSight/visible-at-launch", "GuardSight/hidden-at-launch",
+                 "GuardSightCut/window", "GuardSegmentSight/segment", "GuardSegmentPublication/publication",
+                 "GuardRejected/rejected-mount")
+FLIGHT_CASES = {f"FLIGHT_CONTACTS.{name.replace('/', '.')}": name for name in (*FLIGHT_TIMED, *FLIGHT_DIRECT)}
+TRAIL_OWNER = "DuelChecks.TrailChecks"
+TRAIL_ROOT = f"case:public/TRAIL/{TRAIL_OWNER}"
+TRAIL_CASES = {
+    **{f"TRAIL.{TRAIL_OWNER}.NorthConvoy.{width.capitalize()}.{seat}":
+       (f"NorthConvoy/{width}/seat-{seat}", "north-convoy")
+       for width in ("wide", "compact") for seat in (0, 1)},
+    **{f"TRAIL.{TRAIL_OWNER}.CrewThrough.{seat}.{side}":
+       (f"CrewThrough/seat-{seat}/side-{sign}", "crew-through")
+       for seat in (0, 1) for side, sign in (("West", -1), ("East", 1))},
+}
+FLIGHT_TRAIL_BINDINGS = {(FLIGHT_ROOT, name): selector for selector, name in FLIGHT_CASES.items()} | {
+    (TRAIL_ROOT, name): selector for selector, (name, _) in TRAIL_CASES.items()}
+
+
+def flight_trail_span_owners(selector):
+    if selector in FLIGHT_CASES:
+        name = FLIGHT_CASES[selector]
+        return {(FLIGHT_ROOT, name): (name,)} if name in FLIGHT_TIMED else {}
+    if selector in TRAIL_CASES:
+        name, span = TRAIL_CASES[selector]
+        return {(TRAIL_ROOT, name): (span,)}
+    return {}
 
 
 RETAKE_PRESSURE = "RetakeChecks.RETAKE_PRESSURE"
@@ -660,8 +697,25 @@ def reviewed_gameplay(catalogue, admissions):
                                   for key, (_, direct) in ENDINGS_BINDINGS.items()},
                       "Missing or reclassified original Endings case")
     retake_cases = set()
+    flight = {(root, name): kind for root, name, kind in additional if root == FLIGHT_ROOT}
+    workspace.require(flight == {(FLIGHT_ROOT, name): short if name in FLIGHT_DIRECT else eligible
+                                 for name in FLIGHT_CASES.values()},
+                      "Missing or reclassified original FlightContacts case")
+    trail = {(root, name): kind for root, name, kind in additional
+             if root == TRAIL_ROOT and name.startswith(("NorthConvoy/", "CrewThrough/"))}
+    workspace.require(trail == {(TRAIL_ROOT, name): eligible for name, _ in TRAIL_CASES.values()},
+                      "Missing or reclassified original Trail convoy case")
     for root, name, kind in additional + roster_fixed:
         _, provider, owner, _, _, _ = routes[root]
+        if (root, name) in FLIGHT_TRAIL_BINDINGS:
+            selector = FLIGHT_TRAIL_BINDINGS[root, name]
+            workspace.require(selector.split(".", 1)[1] in catalogue["managedProbeChildren"].get(owner, ()),
+                              f"Unregistered reviewed gameplay selector for {root}/{name}")
+            expected.append((root, name, selector))
+            continue
+        if provider == "TRAIL":
+            # Other Trail probes still execute their original grouped cases.
+            continue
         if (root, name) in STANDING_SELECTORS:
             selector = STANDING_SELECTORS[root, name]
             workspace.require(selector.split(".", 1)[1] in catalogue["managedProbeChildren"].get(owner, ()),
@@ -1133,7 +1187,80 @@ def verify_idle_visits(lines):
     ], "Missing or changed idle scan or indexed visits")
 
 
+def verify_flight_trail_outcomes(path, selector):
+    lines = path.read_text().splitlines()
+    if selector in FLIGHT_CASES:
+        leaf = FLIGHT_CASES[selector]
+        workspace.require([line for line in lines if line.startswith("PASS FlightContacts/")] ==
+                          [f"PASS FlightContacts/{leaf}"], f"Missing or repeated FlightContacts outcome for {selector}")
+        if leaf == "real-paid-guard-transit":
+            paid = [line for line in lines if line.startswith("PASS paid Guard Steps ")]
+            pattern = r"PASS paid Guard Steps ([0-9]+)\.\.([0-9]+), impacts ([0-9]+)/([0-9]+), hull losses ([1-9][0-9]*)/([1-9][0-9]*)"
+            match = re.fullmatch(pattern, paid[0]) if len(paid) == 1 else None
+            workspace.require(match is not None, "Missing paid Guard impact outcomes")
+            launch, last, first, second = map(int, match.groups()[:4])
+            workspace.require(launch < min(first, second) <= max(first, second) < last,
+                              "Paid Guard impacts were outside the observed transit")
+            metrics, outcomes = {}, {}
+            for line in lines:
+                scenario.timing_evidence(line, metrics, outcomes)
+            row = metrics.get(selector.casefold())
+            if row and row["Complete"]:
+                workspace.require(row["LiveTicks"] == last - launch + 1,
+                                  "Paid Guard timing omitted observed flight steps")
+        elif leaf.startswith("dock-approach/"):
+            _, audience, fit = leaf.split("/")
+            owner = int(audience[-1])
+            # DockCant uses 73 tenths from the local normal, mirrored by seat.
+            heading = 0 if fit == "normal" else (73 if owner == 0 else 3600 - 73)
+            proof = [line for line in lines if line.startswith("PASS staged Guard ")]
+            pattern = (rf"PASS staged Guard {1-owner} to Dock {owner}/{heading} at -?[0-9]+,-?[0-9]+ "
+                       r"via -?[0-9]+,-?[0-9]+, fired at -?[0-9]+,-?[0-9]+")
+            workspace.require(len(proof) == 1 and re.fullmatch(pattern, proof[0]),
+                              f"Missing fitted Dock approach outcome for {selector}")
+        return
+
+    predicate, _ = TRAIL_CASES[selector]
+    if predicate.startswith("NorthConvoy/"):
+        _, width, audience = predicate.split("/")
+        seat = int(audience[-1])
+        proofs = [line for line in lines if line.startswith("PASS field convoy ")]
+        pattern = (rf"PASS field convoy compact={width == 'compact'} seat={seat} slot=([0-9]+) "
+                   r"carrier=[1-9][0-9]* guard=[1-9][0-9]* cargo=7 maxGap=[1-9][0-9]* openMask=([0-9A-F]+) paid=[0-9]+")
+        match = re.fullmatch(pattern, proofs[0]) if len(proofs) == 1 else None
+        workspace.require(match is not None, f"Missing reserved cargo or convoy traversal for {selector}")
+        slot, mask = match.groups()
+        slot = int(slot)
+        workspace.require(slot < 4 * len(mask) and int(mask[-1 - slot // 4], 16) & 1 << (slot % 4),
+                          f"Convoy used a closed field installation for {selector}")
+        return
+
+    _, audience, side = predicate.split("/")
+    seat, sign = int(audience[-1]), int(side.removeprefix("side-"))
+    final = [line for line in lines if line.startswith("PASS Frontier CrewThrough ")]
+    workspace.require(final == [f"PASS Frontier CrewThrough seat={seat} side={sign}: "
+                                "actual hold, seven paid once, physical outbound dispatch and manual escort stop"],
+                      f"Missing held and completed crew transit for {selector}")
+    legs = [line for line in lines if line.startswith("CREW ")]
+    workspace.require(len(legs) == 2, f"Missing or repeated crew journey leg for {selector}")
+    board, last_arrival = None, 0
+    for expected_leg, line in zip(("to receiver", "to ore"), legs, strict=True):
+        pattern = (rf"CREW (\S+) seat={seat} side={sign} {expected_leg} carrier=([0-9]+) guard=([0-9]+) "
+                   r"arrived=([0-9]+) maxGapMm=([0-9]+) finalGapMm=([0-9]+) paid=7")
+        match = re.fullmatch(pattern, line)
+        workspace.require(match is not None, f"Missing actual crew arrival for {selector}/{expected_leg}")
+        current = match[1]
+        carrier, guard, arrived, maximum, final_gap = map(int, match.groups()[1:])
+        workspace.require((board is None or board == current) and last_arrival < min(carrier, guard)
+                          and max(carrier, guard) <= arrived and 0 < final_gap <= maximum,
+                          f"Crew journey changed its board, progression or spacing for {selector}/{expected_leg}")
+        board, last_arrival = current, arrived
+
+
 def verify_reviewed_probe_outcomes(path, selector):
+    if selector in FLIGHT_CASES or selector in TRAIL_CASES:
+        verify_flight_trail_outcomes(path, selector)
+        return
     suffix = selector.partition(".")[2]
     scout = re.fullmatch(r"DuelChecks\.ScoutOrders\.(Approaches|Landing|BlockedLanding|Defended|Priority|Remembered|LegacyRemembered)\.([01])",
                          suffix)
@@ -1485,6 +1612,22 @@ def verify_partition_transitions(selector, owners, by_name):
                               and decision["LiveUs"] > 0 and decision["AcceptedOrders"] >= 1,
                               f"Missing legal exposure or controller decision for {selector}/{predicate}")
         return
+    if selector in FLIGHT_CASES or selector in TRAIL_CASES:
+        span, = by_name.values()
+        if selector in FLIGHT_CASES:
+            # Two paid attack commands for the reciprocal flight, one
+            # explicit approach command for a fitted Dock.
+            paid = FLIGHT_CASES[selector] == "real-paid-guard-transit"
+            require_span(span, minimum=3, accepted=2 if paid else 1, rejected=0)
+        elif TRAIL_CASES[selector][1] == "north-convoy":
+            # Three field permits, the engineer's exit and both travellers'
+            # orders. The shifted repeat permit must be refused.
+            require_span(span, minimum=2, accepted=6, rejected=1)
+        else:
+            # Fifteen held-route ticks, then separate laden and outbound legs.
+            require_span(span, minimum=17, accepted=4, rejected=0)
+        workspace.require(span["ActorRows"] > 0, f"Missing occupied flight or Trail transition for {selector}")
+        return
 
     if selector == TACTICAL_GROUP:
         for (_, predicate), (name,) in owners.items():
@@ -1651,6 +1794,14 @@ def account_gameplay_timing(reviewed, managed_execution):
                                   and row.get("Complete") is False and row.get("LiveTicks") == 0,
                                   f"Direct StandingChecks assertion reported live timing for {selector}")
                 standing_direct_covered += 1
+                disposition = "direct-assertion"
+            elif FLIGHT_CASES.get(selector) in FLIGHT_DIRECT:
+                workspace.require(short_direct and identity == (FLIGHT_ROOT, FLIGHT_CASES[selector]),
+                                  "Misbound direct FlightContacts assertion")
+                workspace.require(row is None or row.get("CaseId") == selector and row.get("Passed") is True
+                                  and row.get("Complete") is False and row.get("LiveTicks") == 0,
+                                  f"Direct FlightContacts assertion reported live timing for {selector}")
+                totals["shortDirectCovered"] += 1
                 disposition = "direct-assertion"
             elif row is None:
                 disposition = "missing-timing"

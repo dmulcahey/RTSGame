@@ -536,16 +536,20 @@ namespace Crossing
         // packaged helper suite, including both banks of the escorted trip.
         internal static void TrailChecks()
         {
-            // Each subcase verifies and releases its recordings before the next.
-            // A later failure must never bundle unrelated completed histories.
-            Scenario.Probe(BridgePermits);
-            Scenario.Probe(RecruitmentChecks);
-            Scenario.Probe(WildChecks);
-            Scenario.Probe(PlayerSpan);
-            Scenario.Probe(FreeTerrain);
-            Scenario.Probe(NorthConvoy);
-            Scenario.Probe(CrewThrough);
-            Scenario.Probe(ConvoyDecision);
+            foreach (var family in TrailFamilies())
+                Scenario.Probe(family.Test, family.ProbeTitle ?? family.Name);
+        }
+
+        internal static IEnumerable<Checks.Family> TrailFamilies()
+        {
+            // Keep the unpartitioned owners and the original probe scopes.
+            foreach (Action probe in new Action[] { BridgePermits, RecruitmentChecks, WildChecks, PlayerSpan, FreeTerrain })
+                yield return Checks.Family.Probe(probe, $"DuelChecks.TrailChecks.{probe.Method.Name}")
+                    with { ProbeTitle=probe.Method.Name };
+            foreach (var family in NorthConvoyFamilies()) yield return family;
+            foreach (var family in CrewThroughFamilies()) yield return family;
+            yield return Checks.Family.Probe(ConvoyDecision, "DuelChecks.TrailChecks.ConvoyDecision")
+                with { ProbeTitle=nameof(ConvoyDecision) };
         }
     }
 }

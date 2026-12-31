@@ -1,5 +1,6 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using static Crossing.RidgeFlightSweep;
 
@@ -102,7 +103,10 @@ namespace Crossing
         {
             var sea=map.Coast;
             var home=FleetOrigin(map,owner);
-            var banks=ChartBeaches(sea,home.X,home.Y,dock:true);
+            var banks=ChartBeaches(sea,home.X,home.Y,dock:true).ToArray();
+            bool wetControl=owner==0 && yawOffset==0;
+            (ShoreSite Dock,(int X,int Y) Gun,(int X,int Y) Crew)? shorelineCentre=null;
+            int launchable=0, dryStands=0, exposed=0, clear=0, wetCentres=0, wetBodies=0;
             // Five metres alongshore from the firing witness is outside
             // both fitted reaches. Try the witness line first, then sample
             // toward the water on the survey pitch for a clear approach.
@@ -115,10 +119,12 @@ namespace Crossing
                 if(!sea.TryDock(p.X,p.Y,out var s,heading:bearing) || s.Region!=p.Region ||
                     !map.Fits(RidgeSiting.Site(map,0,owner,Hull.Dock,s.X,s.Y,s.Heading)) ||
                     !RidgeFleet.CanLaunch(map,s,owner)) continue;
+                launchable++;
                 var stand=s.At(-row,-16500);
                 var start=approach ? s.At(-rear,-21500) : s.At(-row,-16000);
                 if(!RidgeConvoy.Fits(map,Hull.Patrol,start.X,start.Y) ||
                     !RidgeConvoy.Fits(map,Hull.Patrol,stand.X,stand.Y)) continue;
+                dryStands++;
                 // A valid bearing can leave a low receiver buried in the
                 // shore. Use an exposed apron, never a flat-grade sentinel.
                 bool Exposed(int depth)
@@ -127,11 +133,25 @@ namespace Crossing
                     return map.Grade(support.X,support.Y)<RidgeCoast.Water+821;
                 }
                 if(!Exposed(row) || rear!=row && !Exposed(rear)) continue;
+                exposed++;
                 if(approach && !RidgeConvoy.Clear(map,Hull.Patrol,start.X,start.Y,stand.X,stand.Y)) continue;
-                if(owner==0 && yawOffset==0)
+                clear++;
+                if(wetControl)
                 {
                     var lip=s.At(0,-16500);
-                    if(!sea.Wet(lip.X,lip.Y)) continue;
+                    bool wetCentre=sea.Wet(lip.X,lip.Y);
+                    if(wetCentre) wetCentres++;
+                    if(!FlightLipOverlapsWater(map,1-owner,lip) ||
+                        RidgeConvoy.Fits(map,Hull.Patrol,lip.X,lip.Y)) continue;
+                    wetBodies++;
+                    // The exact centre can be a dry shoreline lattice point
+                    // while the turn footprint crosses into water.
+                    if(approach && !wetCentre)
+                    {
+                        shorelineCentre??=(s,start,default);
+                        continue;
+                    }
+                    if(!approach && !wetCentre) continue;
                 }
                 if(approach) return (s,start,default);
                 if(owner==1 && RidgeConvoy.Fits(map,Hull.Worker,s.Service.X,s.Service.Y)) continue;
@@ -145,7 +165,17 @@ namespace Crossing
                         !Duel.BlocksFoundation(lot,faction,Hull.Worker,q.X,q.Y,0) &&
                         Battlefield.Length(start.X-q.X,start.Y-q.Y)>=gap) return (s,start,q);
             }
-            throw new InvalidOperationException($"No legal Dock contact for seat {owner}/{yawOffset}, approach {approach}");
+            if(shorelineCentre is {} exact) return exact;
+            throw new InvalidOperationException($"No legal Dock contact for seat {owner}/{yawOffset}, approach {approach}, " +
+                $"survey {map.Code}: anchors={banks.Length}, launchable={launchable}, dry={dryStands}, " +
+                $"exposed={exposed}, clear={clear}, wet-centre={wetCentres}, wet-body={wetBodies}");
+        }
+
+        private static bool FlightLipOverlapsWater(RidgeMap map,int seat,(int X,int Y) lip)
+        {
+            int wall=map.Scale.Wall(Hull.Patrol);
+            var footprint=new RidgeSite(0,seat,Hull.Patrol,lip.X,lip.Y,wall,wall,scale:map.Scale);
+            return map.Coast.OverlapsWater(footprint);
         }
 
         // Survey zero has exposed low apron plates for the two staged owners.
@@ -153,14 +183,59 @@ namespace Crossing
         // movement, target visibility, cooldown and flight use the real host.
         private static Duel DockTrial(RidgeConfig rules)=>ScaleBattle(rules,map:RidgeMap.Generate(0));
 
-        private static void DockApproach(RidgeConfig rules,int owner,int heading)
+        internal sealed record FlightDockInputs(int Owner,bool Canted,int Dock,int Gun,
+            int DockX,int DockY,int Heading,int GunX,int GunY);
+
+        internal static string FlightDockApproachRecipe(int owner,bool canted) =>
+            $"flight-dock-approach-{owner}-{(canted ? "canted" : "normal")}";
+
+        private static RidgeConfig FlightContactRules() => Preset((GridField("fog"),0));
+
+        internal static (Duel Game,FlightDockInputs Inputs) AuthorFlightDockApproach(int owner,bool canted)
         {
-            var game=DockTrial(rules);
-            int seat=1-owner;
-            var layout=game.View(seat).Layout;
-            var (shore,start,_)=FlightPier(layout,owner,heading,true);
+            var survey=Scenario.Situation.Proposals(RidgeMap.Generate(0));
+            var game=ScaleBattle(FlightContactRules(),map:survey);
+            int heading=canted ? DockCant(owner) : 0;
+            var (shore,start,_)=FlightPier(game.View(1-owner).Layout,owner,heading,true);
             int dock=game.StageScaleActor(owner,Hull.Dock,(shore.X,shore.Y),shore.Heading);
-            int gun=game.StageScaleActor(seat,Hull.Patrol,start);
+            int gun=game.StageScaleActor(1-owner,Hull.Patrol,start);
+            return (game,new FlightDockInputs(owner,canted,dock,gun,shore.X,shore.Y,shore.Heading,start.X,start.Y));
+        }
+
+        internal static bool AtFlightDockApproachCut(Duel game,FlightDockInputs inputs,int owner,bool canted)
+        {
+            int seat=1-owner;
+            if(!AtFlightStart(game,0,RidgeScale.Default) || inputs.Owner!=owner || inputs.Canted!=canted ||
+                game.View(owner).ReportedContact(inputs.Dock) is not { Kind:Hull.Dock } dock || dock.Seat!=owner ||
+                game.View(seat).ReportedContact(inputs.Gun) is not { Kind:Hull.Patrol } guard || guard.Seat!=seat ||
+                (dock.X,dock.Y,dock.Heading)!=(inputs.DockX,inputs.DockY,inputs.Heading) ||
+                (guard.X,guard.Y)!=(inputs.GunX,inputs.GunY) || dock.BuildTicks!=0 ||
+                dock.Health!=dock.Maximum || guard.Health!=guard.Maximum || guard.AttackId>=0 ||
+                game.GuardCooldownForCheck(inputs.Gun)!=0 || game.GuardRoundsForCheck()!=0) return false;
+            var coast=game.View(seat).Layout.Coast;
+            if(!coast.TryDock(inputs.DockX,inputs.DockY,out var natural)) return false;
+            int expectedHeading=(natural.Heading+(canted ? DockCant(owner) : 0))%RidgeHeading.Turn;
+            return inputs.Heading==expectedHeading &&
+                (!canted || expectedHeading%RidgeHeading.QuarterTurn!=0) &&
+                coast.TryDock(inputs.DockX,inputs.DockY,out var shore,heading:inputs.Heading) &&
+                (shore.X,shore.Y,shore.Heading,shore.Region)==
+                    (inputs.DockX,inputs.DockY,expectedHeading,natural.Region);
+        }
+
+        internal static void VerifyFlightDockApproachHistory(Duel game,RecordedMatch cut) =>
+            VerifyFlightContactHistory(game,cut,5);
+
+        private static void DockApproach(int owner,bool canted)
+        {
+            var (game,inputs)=Scenario.Situation.Load<FlightDockInputs>(FlightDockApproachRecipe(owner,canted),
+                startGameplay:false);
+            int seat=1-owner, heading=canted ? DockCant(owner) : 0;
+            int dock=inputs.Dock, gun=inputs.Gun;
+            var layout=game.View(seat).Layout;
+            Require(layout.Coast.TryDock(inputs.DockX,inputs.DockY,out var shore,heading:inputs.Heading),
+                "Saved Dock lost its surveyed apron");
+            var start=(X:inputs.GunX,Y:inputs.GunY);
+            using var gameplay=Scenario.TimedGameplay(game,$"dock-approach/seat-{owner}/{(canted ? "canted" : "normal")}");
             var view=game.View(seat);
             var target=view.Units.Single(u=>u.Id==dock);
             var patrol=view.Units.Single(u=>u.Id==gun);
@@ -179,6 +254,7 @@ namespace Crossing
                 var bad=ScalePiece(Hull.Patrol,lip.X,lip.Y,seat:seat);
                 bad.Reach=patrol.Reach;
                 Require(RidgeTargeting.Shot(view,bad,target).InReach &&
+                    FlightLipOverlapsWater(view.Layout,seat,lip) &&
                     !RidgeConvoy.Fits(view.Layout,Hull.Patrol,lip.X,lip.Y),$"{label} wet control");
                 double gap=Math.Sqrt(new RidgeShotLine(proof.X,proof.Y,proof.TX,proof.TY).Square);
                 Require(Math.Abs(gap-8162.44)<1,$"{label} expected 8162 mm to material, got {gap}");
@@ -249,15 +325,98 @@ namespace Crossing
             throw new InvalidOperationException($"Survey {map.Code} lacks level and graded Guard sites {level}/{hill-2}");
         }
 
-        // Staged contact cuts, not a launch, damage or performance claim.
-        // Use the real scale, march commands, travel writer and combat grid.
-        internal static void FlightContacts()
+        private static readonly Lazy<RidgeScaleSnapshot> ResizedFlightContactScale=new(() =>
         {
-            CheckClosedExpiry();
-            CheckFlightDurations();
-            var rules=Preset((GridField("fog"),0));
+            var basis=RidgeScale.Default;
+            RidgeScaleEdit Resize(Side side)
+            {
+                var size=basis.For(side,Hull.Patrol);
+                return new RidgeScaleEdit(size.Key,size.Width*95/100,size.Depth*110/100,size.Height*107/100);
+            }
+            return basis.With(Resize(Side.FarShore),Resize(Side.Custodians));
+        });
+
+        internal static RidgeScaleSnapshot FlightContactScale(bool resized) =>
+            resized ? ResizedFlightContactScale.Value : RidgeScale.Default;
+
+        private static bool AtFlightStart(Duel game,int seed,RidgeScaleSnapshot scale) =>
+            game.Tick==0 && game.SourceSeed==seed && game.AllActiveSeatsReady && !game.Solo && !game.Paused &&
+            game.StagedSource && game.Scale.PhysicalRevision==scale.PhysicalRevision &&
+            game.Config.Equals(FlightContactRules()) &&
+            game.Participants.SameAs(RidgeRoster.Pair(Side.FarShore,Side.Custodians,false));
+
+        private static void VerifyFlightContactHistory(Duel game,RecordedMatch cut,int inputs)
+        {
+            Require(cut.StartTick==0 && cut.EndTick==0 && game.Tick==0 && cut.InputCount==inputs &&
+                cut.Staged && !cut.StagedAtStart,"Flight contact lost its original deployment or fixture history");
+            for(int seat=0;seat<RidgeCapacity.PairedSeats;seat++)
+            {
+                var item=cut.Input(seat);
+                Require(item.Origin==InputOrigin.Player && item.Seat==seat && item.Tick==0 &&
+                    item.Accepted && item.Order.Same(Ready),"Missing original flight contact readiness");
+            }
+            for(int i=RidgeCapacity.PairedSeats;i<inputs;i++)
+            {
+                var item=cut.Input(i);
+                Require(item.Origin==InputOrigin.Fixture && item.Seat==-1 && item.Tick==0 &&
+                    item.Accepted && item.Data!=null,"Missing original flight contact fixture");
+            }
+        }
+
+        internal sealed record FlightPostureActor(int Id,int X,int Y);
+        internal sealed record FlightPostureInputs(bool Resized,bool Brace,FlightPostureActor[] Actors);
+
+        internal static string FlightPostureRecipe(bool resized,bool brace) =>
+            $"flight-posture-{(brace ? "brace" : "ground")}-{(resized ? "resized" : "native")}";
+
+        internal static (Duel Game,FlightPostureInputs Inputs) AuthorFlightPosture(bool resized,bool brace)
+        {
             var board=RidgeMap.Generate(68231);
-            var game=ScaleBattle(rules,map:board);
+            var survey=Scenario.Situation.Proposals(resized ? board.WithScale(FlightContactScale(true)) : board);
+            var game=ScaleBattle(FlightContactRules(),map:survey);
+            var ground=GuardGround(board);
+            var actors=brace ? new[]{(0,0),(1,1)} : new[]{(0,2),(0,3),(0,0),(1,4),(1,5)};
+            return (game,new FlightPostureInputs(resized,brace,actors.Select(entry =>
+            {
+                var (seat,point)=entry;
+                var p=ground[point];
+                return new FlightPostureActor(game.StageScaleActor(seat,Hull.Patrol,p,hold:true),p.X,p.Y);
+            }).ToArray()));
+        }
+
+        internal static bool AtFlightPostureCut(Duel game,FlightPostureInputs inputs,bool resized,bool brace)
+        {
+            if(inputs.Brace!=brace || inputs.Resized!=resized ||
+                !AtFlightStart(game,68231,FlightContactScale(resized)) ||
+                inputs.Actors==null || inputs.Actors.Length!=(brace ? 2 : 5) ||
+                inputs.Actors.Any(actor=>actor==null) ||
+                inputs.Actors.Select(a=>a.Id).Distinct().Count()!=inputs.Actors.Length) return false;
+            for(int i=0;i<inputs.Actors.Length;i++)
+            {
+                int seat=i<(brace ? 1 : 3) ? 0 : 1;
+                var stance=inputs.Actors[i];
+                if(game.View(seat).ReportedContact(stance.Id) is not { Kind:Hull.Patrol,Fire:FirePolicy.Hold } guard ||
+                    (guard.Seat,guard.X,guard.Y)!=(seat,stance.X,stance.Y) || guard.Detail.Deployed ||
+                    guard.Health!=guard.Maximum) return false;
+            }
+            return true;
+        }
+
+        internal static void VerifyFlightPostureHistory(Duel game,RecordedMatch cut,bool brace) =>
+            VerifyFlightContactHistory(game,cut,brace ? 5 : 8);
+
+        private static void FlightPosture(bool resized,bool brace)
+        {
+            var (game,inputs)=Scenario.Situation.Load<FlightPostureInputs>(FlightPostureRecipe(resized,brace),
+                startGameplay:false);
+            var actors=inputs.Actors;
+            if(brace) game.CheckBraceSections(actors[0].Id,actors[1].Id,resized);
+            else game.CheckGroundStroke(actors[0].Id,actors[1].Id,actors[2].Id,actors[3].Id,actors[4].Id,resized);
+        }
+
+        private static void WideFlightContacts()
+        {
+            var game=ScaleBattle(FlightContactRules(),map:RidgeMap.Generate(68231));
             const int spacing=5000;
             var lot=ScaleLot(game,Hull.Tower,spacing*3);
             var origin=lot.ToWorld(-lot.LocalHalfX-spacing*3,0);
@@ -267,57 +426,67 @@ namespace Crossing
             March(game,0,ally,(origin.X+spacing*2,origin.Y));
             game.CheckFlightCut(source,ally,tower);
             game.CheckFlightBounds(source,ally);
+        }
 
-            // Anisotropic test fit only. A cached stock section or a
-            // clearance box would give the wrong occupied native volume.
-            RidgeScaleEdit Resize(Side side)
-            {
-                var s=board.Scale.For(side,Hull.Patrol);
-                return new RidgeScaleEdit(s.Key,s.Width*95/100,s.Depth*110/100,s.Height*107/100);
-            }
-            var changed=board.Scale.With(Resize(Side.FarShore),Resize(Side.Custodians));
-            var fitted=ScaleBattle(rules,map:board.WithScale(changed));
+        private static void ResizedGuardSections()
+        {
+            var board=RidgeMap.Generate(68231);
+            var fitted=ScaleBattle(FlightContactRules(),map:board.WithScale(FlightContactScale(true)));
             var ground=GuardGround(board);
             fitted.CheckGuardSections(ground[0],ground[1]);
+        }
 
-            // The same parked positions and accepted posture orders must
-            // expose separate receivers only while deployed.
-            void Braces(bool resized)
+        internal static void FlightContacts() => global::Checks.RunFamilies("FLIGHT_CONTACTS");
+
+        internal static IEnumerable<global::Checks.Family> FlightContactFamilies()
+        {
+            static global::Checks.Family Case(string leaf,Action test) => global::Checks.Family.Probe(() =>
             {
-                var b=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,
-                    survey:resized ? board.WithScale(changed) : board);
-                Scenario.Order(b,0,Ready);
-                Scenario.Order(b,1,Ready);
-                b.StageScaleDuel();
-                int fs=b.StageScaleActor(0,Hull.Patrol,ground[0],hold:true);
-                int cu=b.StageScaleActor(1,Hull.Patrol,ground[1],hold:true);
-                b.CheckBraceSections(fs,cu,resized);
-            }
+                test();
+                Console.WriteLine($"PASS FlightContacts/{leaf}");
+            },leaf.Replace('/','.'));
+
+            yield return Case("closed-expiry",CheckClosedExpiry);
+            yield return Case("flight-durations",CheckFlightDurations);
+            yield return Case("wide/ordered-ally-and-tower",WideFlightContacts);
+            yield return Case("compact/contacts",()=>
+                ScaleBattle(FlightContactRules(),map:RidgeMap.Generate(615,true)).CheckFlightCut());
+            yield return Case("resized-guard-sections",ResizedGuardSections);
             foreach(bool resized in new[]{false,true})
             {
-                Braces(resized);
-                var g=Scenario.Open(Arena.Ridge,Side.FarShore,Side.Custodians,rules,
-                    survey:resized ? board.WithScale(changed) : board);
-                Scenario.Order(g,0,Ready);
-                Scenario.Order(g,1,Ready);
-                g.StageScaleDuel();
-                int cross=g.StageScaleActor(0,Hull.Patrol,ground[2],hold:true);
-                int steep=g.StageScaleActor(0,Hull.Patrol,ground[3],hold:true);
-                int flat=g.StageScaleActor(0,Hull.Patrol,ground[0],hold:true);
-                int ward=g.StageScaleActor(1,Hull.Patrol,ground[4],hold:true);
-                int bow=g.StageScaleActor(1,Hull.Patrol,ground[5],hold:true);
-                g.CheckGroundStroke(cross,steep,flat,ward,bow,resized);
+                string fit=resized ? "resized" : "native";
+                yield return Case($"brace/{fit}",()=>FlightPosture(resized,true));
+                yield return Case($"ground/{fit}",()=>FlightPosture(resized,false));
+            }
+            foreach(int owner in new[]{0,1})
+            {
+                yield return Case($"dock-sections/seat-{owner}",()=>
+                {
+                    var rules=FlightContactRules();
+                    DockTrial(rules).CheckDockSections(owner,rules);
+                });
+                yield return Case($"dock-approach/seat-{owner}/normal",()=>DockApproach(owner,false));
+                yield return Case($"dock-approach/seat-{owner}/canted",()=>DockApproach(owner,true));
             }
 
-            var compact=RidgeMap.Generate(615,true);
-            ScaleBattle(rules,map:compact).CheckFlightCut();
-            for(int seat=0;seat<2;seat++) DockTrial(rules).CheckDockSections(seat,rules);
-            for(int seat=0;seat<2;seat++)
+            yield return Case("real-paid-guard-transit",PaidGuardFire);
+            foreach(var (mode,leaf) in new[]{
+                (GuardCase.Clear,"clear"),(GuardCase.Displaced,"displaced"),(GuardCase.VictimKilled,"victim-killed"),
+                (GuardCase.ShooterKilled,"shooter-killed"),(GuardCase.Friendly,"friendly"),(GuardCase.Zero,"zero")})
+                yield return Case($"GuardLane/{leaf}",()=>GuardLane(mode));
+            foreach(bool indexed in new[]{false,true})
             {
-                DockApproach(rules,seat,0);
-                DockApproach(rules,seat,DockCant(seat));
+                string mode=indexed ? "indexed" : "scalar";
+                yield return Case($"GuardVolley/{mode}",()=>GuardVolley(indexed));
+                yield return Case($"GuardPromotion/{mode}",()=>GuardPromotion(indexed));
             }
-            global::Checks.LiveGuards();
+            yield return Case("GuardClock/unequal-interval-order",GuardClock);
+            yield return Case("GuardSight/visible-at-launch",()=>GuardSight(true));
+            yield return Case("GuardSight/hidden-at-launch",()=>GuardSight(false));
+            yield return Case("GuardSightCut/window",GuardSightCut);
+            yield return Case("GuardSegmentSight/segment",GuardSegmentSight);
+            yield return Case("GuardSegmentPublication/publication",GuardSegmentPublication);
+            yield return Case("GuardRejected/rejected-mount",GuardRejected);
         }
     }
 

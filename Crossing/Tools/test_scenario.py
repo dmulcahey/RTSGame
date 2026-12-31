@@ -185,14 +185,22 @@ class Batches(unittest.TestCase):
         flight = families[suite + ".LiveFlightArchive"]
         flight["approach"].append("contact.rcm")
         families[suite + ".VerifyCombatArchiveApproach"] = flight
+        flight_suite = "FLIGHT_CONTACTS"
+        paid_transit = flight_suite + ".real-paid-guard-transit"
+        dock_approach = flight_suite + ".dock-approach.seat-0.normal"
+        families[paid_transit] = flight
         self.scenario_sources(families)
-        self.situation_catalogue(self.root, {})
-        names = {**self.names, suite: entry(suite)}
+        catalogue = self.situation_catalogue(self.root, {dock_approach: ["flight-dock-approach-0-normal"]})
+        dock = self.situation_bundle(catalogue, "flight-dock-approach-0-normal")
+        names = {**self.names, suite: entry(suite), flight_suite: entry(flight_suite)}
         projects = self.root / "Tests/Fixtures/Scenarios"
 
         def files(*keys):
             fragment = {"members": [{"key": suite + "." + key} for key in keys]} if keys else None
             return list(scenario.runtime_files(args, names, False, fragment))
+
+        def flight_files(key):
+            return list(scenario.runtime_files(["suite", flight_suite], names, False, {"key": key}))
 
         with patch.object(scenario, "PROJECT", self.root):
             for directory in ("issues", "approach"):
@@ -206,10 +214,15 @@ class Batches(unittest.TestCase):
             self.assertEqual(files(), files("CombatIssues", "LiveFlightArchive"))
             self.assertEqual(len(files()), 5)
             self.assertEqual(files("VerifyCombatArchiveApproach"), files("LiveFlightArchive"))
+            self.assertEqual(flight_files(paid_transit), files("LiveFlightArchive"))
+            self.assertEqual(flight_files(dock_approach), sorted(dock.iterdir()))
             (projects / "approach/contact.rcm").unlink()
             self.assertEqual(files("CombatIssues"), issues)
             with self.assertRaisesRegex(ValueError, "Incomplete or unlisted"):
                 files("LiveFlightArchive")
+            with self.assertRaisesRegex(ValueError, "Incomplete or unlisted"):
+                flight_files(paid_transit)
+            self.assertEqual(flight_files(dock_approach), sorted(dock.iterdir()))
             # A regression added after the original suite split still needs
             # its journal when the ordinary worker receives just this case.
             roster = "ROSTER_AI_ORDERS"

@@ -174,6 +174,30 @@
     "ENGAGEMENT.VolleyRanks": [
       "engagement-ready-roster"
     ],
+    "FLIGHT_CONTACTS.brace.native": [
+      "flight-posture-brace-native"
+    ],
+    "FLIGHT_CONTACTS.brace.resized": [
+      "flight-posture-brace-resized"
+    ],
+    "FLIGHT_CONTACTS.dock-approach.seat-0.canted": [
+      "flight-dock-approach-0-canted"
+    ],
+    "FLIGHT_CONTACTS.dock-approach.seat-0.normal": [
+      "flight-dock-approach-0-normal"
+    ],
+    "FLIGHT_CONTACTS.dock-approach.seat-1.canted": [
+      "flight-dock-approach-1-canted"
+    ],
+    "FLIGHT_CONTACTS.dock-approach.seat-1.normal": [
+      "flight-dock-approach-1-normal"
+    ],
+    "FLIGHT_CONTACTS.ground.native": [
+      "flight-posture-ground-native"
+    ],
+    "FLIGHT_CONTACTS.ground.resized": [
+      "flight-posture-ground-resized"
+    ],
     "HARVEST_LANES.ConstructionSupply.FourthLot": [
       "harvest-construction-opening"
     ],
@@ -260,6 +284,16 @@
     "REACH.DuelChecks.ReachChecks.LiveOpening.1.FarShore": [
       "live-opening-1-far"
     ],
+    "REACH.DuelChecks.TrailChecks": [
+      "trail-north-convoy-wide-0",
+      "trail-north-convoy-wide-1",
+      "trail-north-convoy-compact-0",
+      "trail-north-convoy-compact-1",
+      "trail-crew-through-1-west",
+      "trail-crew-through-1-east",
+      "trail-crew-through-0-west",
+      "trail-crew-through-0-east"
+    ],
     "REACH.DuelChecks.WorksRecoveryEdges": [
       "works-recovery-normal-seat-0",
       "works-recovery-normal-seat-1",
@@ -301,7 +335,15 @@
       "works-recovery-normal-seat-0",
       "works-recovery-normal-seat-1",
       "works-recovery-reversed-seat-0",
-      "works-recovery-reversed-seat-1"
+      "works-recovery-reversed-seat-1",
+      "trail-north-convoy-wide-0",
+      "trail-north-convoy-wide-1",
+      "trail-north-convoy-compact-0",
+      "trail-north-convoy-compact-1",
+      "trail-crew-through-1-west",
+      "trail-crew-through-1-east",
+      "trail-crew-through-0-west",
+      "trail-crew-through-0-east"
     ],
     "RIDGE_FOCUS.DuelChecks.RidgeFocus": [
       "field-project-0",
@@ -1075,6 +1117,30 @@
     ],
     "TIMELINE.WindowKnowledgeChecks": [
       "timeline-ready"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.CrewThrough.0.East": [
+      "trail-crew-through-0-east"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.CrewThrough.0.West": [
+      "trail-crew-through-0-west"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.CrewThrough.1.East": [
+      "trail-crew-through-1-east"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.CrewThrough.1.West": [
+      "trail-crew-through-1-west"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.NorthConvoy.Compact.0": [
+      "trail-north-convoy-compact-0"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.NorthConvoy.Compact.1": [
+      "trail-north-convoy-compact-1"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.NorthConvoy.Wide.0": [
+      "trail-north-convoy-wide-0"
+    ],
+    "TRAIL.DuelChecks.TrailChecks.NorthConvoy.Wide.1": [
+      "trail-north-convoy-wide-1"
     ]
   },
   "version": 1

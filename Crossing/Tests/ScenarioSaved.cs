@@ -511,6 +511,38 @@ namespace Crossing
                             historyInputs:3, verifyHistory:DuelChecks.VerifyEndingStartHistory,
                             scale:() => DuelChecks.EndingStartScale(seat, mode)));
                 }
+                foreach (bool compact in new[] { false, true })
+                foreach (int seat in new[] { 0, 1 })
+                    recipes.Add($"trail-north-convoy-{(compact ? "compact" : "wide")}-{seat}",
+                        Define(() => DuelChecks.AuthorNorthConvoy(compact,seat),
+                            "Loaded crew and fitted escort before paying for three crossings",
+                            (d,x) => DuelChecks.AtNorthConvoyCut(d,x,compact,seat),
+                            historyInputs:4, verifyHistory:DuelChecks.VerifyNorthConvoyHistory));
+
+                foreach (int seat in new[] { 0, 1 })
+                foreach (int side in new[] { -1, 1 })
+                    recipes.Add($"trail-crew-through-{seat}-{(side<0 ? "west" : "east")}",
+                        Define(() => DuelChecks.AuthorCrewThrough(seat,side),
+                            "Commissioned home and occupied escort lane before paid-cargo motion",
+                            (d,x) => DuelChecks.AtCrewThroughCut(d,x,seat,side),
+                            historyInputs:6, verifyHistory:DuelChecks.VerifyCrewThroughHistory));
+
+                foreach (int owner in new[] { 0, 1 })
+                foreach (bool canted in new[] { false, true })
+                    recipes.Add(DuelChecks.FlightDockApproachRecipe(owner,canted),
+                        Define(() => DuelChecks.AuthorFlightDockApproach(owner,canted),
+                            "Occupied stock Guard and Dock before first pursuit order",
+                            (d,x) => DuelChecks.AtFlightDockApproachCut(d,x,owner,canted),
+                            historyInputs:5, verifyHistory:DuelChecks.VerifyFlightDockApproachHistory));
+                foreach (bool resized in new[] { false, true })
+                foreach (bool brace in new[] { true, false })
+                    recipes.Add(DuelChecks.FlightPostureRecipe(resized,brace),
+                        Define(() => DuelChecks.AuthorFlightPosture(resized,brace),
+                            "Fitted Patrols before public deploy and pack",
+                            (d,x) => DuelChecks.AtFlightPostureCut(d,x,resized,brace),
+                            historyInputs:brace ? 5 : 8, verifyHistory:(d,cut) => DuelChecks.VerifyFlightPostureHistory(d,cut,brace),
+                            scale:() => DuelChecks.FlightContactScale(resized)));
+
                 foreach (bool miss in new[] { false, true })
                     recipes.Add(miss ? "ending-guard-miss" : "ending-guard-hit",
                         Define(() => DuelChecks.AuthorEndingGuard(miss),

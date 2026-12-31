@@ -70,6 +70,13 @@ internal static partial class Checks
     private static IEnumerable<Family> ReachFamilies() =>
         FromProbe(DuelChecks.ReachChecks, ProbeFamilies(DuelChecks.ReachProbes(), originalTitle: true));
 
+    private static readonly Family[] FlightContactCases =
+        FromProbe(DuelChecks.FlightContacts, DuelChecks.FlightContactFamilies()).ToArray();
+
+    private static readonly Family[] TrailCases =
+        FromProbe(DuelChecks.RidgeAdminV2, new[] { Family.Probe(DuelChecks.RidgeAdminV2) })
+            .Concat(FromProbe(DuelChecks.TrailChecks, DuelChecks.TrailFamilies())).ToArray();
+
     // A case keeps its original assertion owner when a suite is partitioned.
     // Resolve it from the actual producing delegate, independently of the label.
     internal static IEnumerable<Family> FromProbe(Action original, IEnumerable<Family> cases)
@@ -117,6 +124,15 @@ internal static partial class Checks
             if (families.Length != expected.Length || expected.Any(f => !families.Contains(f)))
                 throw new InvalidDataException("A reach case lost or exchanged its original probe or investment decision.");
         }
+        var required = suite switch
+        {
+            "FLIGHT_CONTACTS" => FlightContactCases,
+            "TRAIL" => TrailCases,
+            _ => null
+        };
+        if (required != null &&
+            (families.Length != required.Length || required.Any(f => !families.Contains(f))))
+            throw new InvalidDataException("A flight contact or trail case lost or exchanged its original probe.");
         if (suite is "RIDGE_ROLES" or "SCALE_HARVEST")
         {
             if (IndustrialCases.Any(expected => !families.Contains(expected)) ||
@@ -211,6 +227,18 @@ internal static partial class Checks
                 Reject(suite, cases.Where(c => c != far).ToArray());
                 Reject(suite, cases.Select(c => c == far ? c with { Test = custodian.Test } : c).ToArray());
                 Reject(suite, cases.Select(c => c == far ? c with { Owner = null } : c).ToArray());
+                ValidateFamilies(suite, cases.Reverse().ToArray());
+            }
+            if (suite is "FLIGHT_CONTACTS" or "TRAIL")
+            {
+                var (first, second) = suite == "FLIGHT_CONTACTS"
+                    ? ("dock-approach.seat-0.normal", "dock-approach.seat-0.canted")
+                    : ("DuelChecks.TrailChecks.NorthConvoy.Wide.0", "DuelChecks.TrailChecks.NorthConvoy.Compact.0");
+                var original = cases.Single(c => c.Name == first);
+                var other = cases.Single(c => c.Name == second);
+                Reject(suite, cases.Where(c => c != original).ToArray());
+                Reject(suite, cases.Select(c => c == original ? c with { Test = other.Test } : c).ToArray());
+                Reject(suite, cases.Select(c => c == original ? c with { Owner = null } : c).ToArray());
                 ValidateFamilies(suite, cases.Reverse().ToArray());
             }
             if (suite == "LAYOUT")

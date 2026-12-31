@@ -1,29 +1,6 @@
 #nullable enable
 using System;
 using System.Linq;
-using Crossing;
-
-// Use the existing independent recorder scopes and aggregate failures.
-// A bad paid opening must not mask a separate collision or privacy defect.
-internal static partial class Checks
-{
-    internal static void LiveGuards()
-    {
-        RunProbes(DuelChecks.PaidGuardFire,
-            ()=>DuelChecks.GuardLane(DuelChecks.GuardCase.Clear),
-            ()=>DuelChecks.GuardLane(DuelChecks.GuardCase.Displaced),
-            ()=>DuelChecks.GuardLane(DuelChecks.GuardCase.VictimKilled),
-            ()=>DuelChecks.GuardLane(DuelChecks.GuardCase.ShooterKilled),
-            ()=>DuelChecks.GuardLane(DuelChecks.GuardCase.Friendly),
-            ()=>DuelChecks.GuardLane(DuelChecks.GuardCase.Zero),
-            ()=>DuelChecks.GuardVolley(false),()=>DuelChecks.GuardVolley(true),
-            DuelChecks.GuardClock,
-            ()=>DuelChecks.GuardPromotion(false),()=>DuelChecks.GuardPromotion(true),
-            ()=>DuelChecks.GuardSight(false),()=>DuelChecks.GuardSight(true),DuelChecks.GuardSightCut,
-            DuelChecks.GuardSegmentSight,DuelChecks.GuardSegmentPublication,DuelChecks.GuardRejected);
-        Console.WriteLine("PASS staged Guard transit, misses, friendly obstruction, casualties, zero, simultaneous threshold, disclosure and rejected mount");
-    }
-}
 
 namespace Crossing
 {
@@ -132,7 +109,7 @@ namespace Crossing
             int launch=-1,last=-1;
             int[] impact={-1,-1};
             int[] damage={0,0};
-            var tape=LegalGuardTransit(game=>
+            void Observe(Duel game)
             {
                 int tick=game.Tick;
                 if(launch<0) { launch=tick; last=tick-1; }
@@ -170,7 +147,16 @@ namespace Crossing
                     Require(own.Health==game.Config.Hits(Hull.Patrol)-damage[seat],
                         $"Paid Guard {self} health {own.Health}, observed loss {damage[seat]}, tick {tick}");
                 }
-            });
+            }
+
+            // VerifyCombatArchiveApproach independently replays the six paid
+            // approach orders. This case restores its exact authorized contact
+            // and issues the two attacks again through the live simulation.
+            var (_,contact,original)=OpenGuardArchive();
+            RecordedMatch tape;
+            using(Scenario.TimedGameplay(contact,"real-paid-guard-transit"))
+                tape=RecordGuardContact(contact,GuardTransitRules(),contact.BoardCode,Observe);
+            CheckGuardContactMarks(tape,original);
             Require(!tape.Staged && launch==tape.StartTick+1 && last==tape.EndTick && impact.All(t=>t>launch && t<last),"Incomplete paid Guard observation");
             Console.WriteLine($"PASS paid Guard Steps {launch}..{last}, impacts {impact[0]}/{impact[1]}, hull losses {damage[0]}/{damage[1]}");
         }

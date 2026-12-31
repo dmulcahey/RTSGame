@@ -103,7 +103,7 @@ class Dispatch(unittest.TestCase):
         self.assertEqual((reviewed["reviewed"], reviewed["eligibleCandidates"], reviewed["shortDirect"]),
                          (1127, 637, 490))
         self.assertEqual((reviewed["exactSelectorAndPredicates"], reviewed["wholeSelectorOnly"],
-                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (409, 0, 717, False))
+                          reviewed["unboundChildren"], reviewed["allDueResolved"]), (448, 0, 678, False))
         self.assertEqual(reviewed["coupledAssertionBindings"], 1)
         # A whole-suite pass has no per-predicate timing. Both restored and
         # procedural cases remain due until their own invocation is bound.
@@ -1265,6 +1265,93 @@ class Dispatch(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "roster AI captures"):
             checkout.verify_roster_ai_captures(folder, skipped, orders)
 
+
+    def test_flight_contacts_and_trail_require_original_outcomes_and_current_timing(self):
+        catalogue = checkout.record(Path(checkout.__file__).with_name("checkout_inventory.json"))
+        review = checkout.reviewed_gameplay(catalogue, {row[0]: row[4] for row in catalogue["managedRoutes"]})
+        flight, trail = checkout.FLIGHT_ROOT, checkout.TRAIL_ROOT
+        cases = [row for row in review["caseBindings"] if row["root"] in (flight, trail)]
+        self.assertEqual(sum(row["root"] == flight and row["selector"] is not None for row in cases), 31)
+        self.assertEqual(sum(row["root"] == trail and row["selector"] is not None for row in cases), 8)
+        convoy = "TRAIL.DuelChecks.TrailChecks.NorthConvoy.Compact.0"
+        crew = "TRAIL.DuelChecks.TrailChecks.CrewThrough.1.West"
+        dock = "FLIGHT_CONTACTS.dock-approach.seat-1.canted"
+        paid = "FLIGHT_CONTACTS.real-paid-guard-transit"
+        direct = "FLIGHT_CONTACTS.GuardLane.friendly"
+        for provider, count, required in (
+                ("FLIGHT_CONTACTS", 33, (paid, direct, "FLIGHT_CONTACTS.closed-expiry")),
+                ("TRAIL", 15, (convoy, crew, "TRAIL.RidgeAdminV2", "TRAIL.DuelChecks.TrailChecks.BridgePermits"))):
+            jobs = [dict(key=f"{provider}.{child}", suite=provider, owner=owner)
+                    for _, suite, owner, *_ in catalogue["managedRoutes"] if suite == provider
+                    for child in catalogue["managedProbeChildren"][owner]]
+            self.assertEqual(len(jobs), count)
+            checkout.scenario.verify_recorded_cases(jobs, catalogue, provider)
+            for selector in required:
+                others = [job for job in jobs if job["key"] != selector]
+                self.assertEqual(len(others), count - 1)
+                with self.assertRaisesRegex(ValueError, "differ from the checkout inventory"):
+                    checkout.scenario.verify_recorded_cases(others, catalogue, provider)
+
+        log = self.folder / "routes.log"
+        witnesses = {
+            convoy: ["PASS field convoy compact=True seat=0 slot=64 carrier=205 guard=213 cargo=7 "
+                     "maxGap=5050 openMask=00000000000000010000000000000000 paid=240"],
+            crew: [
+                "CREW A1B4D4E7 seat=1 side=-1 to receiver carrier=200 guard=210 arrived=221 "
+                "maxGapMm=5010 finalGapMm=4560 paid=7",
+                "CREW A1B4D4E7 seat=1 side=-1 to ore carrier=400 guard=450 arrived=460 "
+                "maxGapMm=5020 finalGapMm=4480 paid=7",
+                "PASS Frontier CrewThrough seat=1 side=-1: actual hold, seven paid once, physical outbound "
+                "dispatch and manual escort stop",
+            ],
+            dock: ["PASS staged Guard 0 to Dock 1/3527 at 6000,-2500 via -20,4000, fired at -21,4020",
+                   "PASS FlightContacts/dock-approach/seat-1/canted"],
+            paid: ["PASS paid Guard Steps 20..31, impacts 24/25, hull losses 5/6",
+                   "PASS FlightContacts/real-paid-guard-transit"],
+            direct: ["PASS FlightContacts/GuardLane/friendly"],
+        }
+        for selector, lines in witnesses.items():
+            with self.subTest(selector=selector):
+                log.write_text("\n".join(lines))
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+                for altered in (lines[1:], lines + lines[:1]):
+                    log.write_text("\n".join(altered))
+                    with self.assertRaises(ValueError):
+                        checkout.verify_reviewed_probe_outcomes(log, selector)
+        for selector, wrong, substitution in (
+                (convoy, "slot=64", "slot=65"), (crew, "arrived=460", "arrived=445"),
+                (dock, "1/3527", "1/0"), (paid, "impacts 24/25", "impacts 20/25"),
+                (direct, "/friendly", "/zero")):
+            log.write_text("\n".join(witnesses[selector]).replace(wrong, substitution))
+            with self.assertRaises(ValueError):
+                checkout.verify_reviewed_probe_outcomes(log, selector)
+
+        def measure(selector, name=None, *, accepted=0, rejected=0, status="passed"):
+            if name is None:
+                row = dict(CaseId=selector, Passed=True, Complete=False, LiveTicks=0)
+            else:
+                counts = dict(LiveTicks=100, LiveUs=1_000, HeldSteps=0, ActorRows=400,
+                              AcceptedOrders=accepted, RejectedOrders=rejected)
+                row = dict(CaseId=selector, Passed=True, Complete=True, SetupTicks=5, SpanCount=1,
+                           Spans=[dict(Name=name, **counts)], **counts)
+            sample = dict(allDueResolved=False, caseBindings=deepcopy(cases))
+            provider = selector.split(".", 1)[0]
+            checkout.account_gameplay_timing(sample, {provider: dict(cases={selector: dict(status=status, timing=row)})})
+            return sample["timingCoverage"]
+
+        self.assertEqual(measure(paid, "real-paid-guard-transit", accepted=2)["covered"], 1)
+        self.assertEqual(measure(convoy, "north-convoy", accepted=6, rejected=1)["covered"], 1)
+        self.assertEqual(measure(crew, "crew-through", accepted=4)["covered"], 1)
+        self.assertEqual(measure(crew, "crew-through", accepted=4, status="reused")["covered"], 0)
+        coverage = measure(direct)
+        self.assertEqual((coverage["shortDirectCovered"], coverage["shortDirectAtOrAboveThreshold"],
+                          coverage["liveTicks"]), (1, 0, 0))
+        with self.assertRaisesRegex(ValueError, "gameplay spans"):
+            measure(crew, "north-convoy", accepted=4)
+        with self.assertRaisesRegex(ValueError, "Unexpected gameplay transition"):
+            measure(convoy, "north-convoy", accepted=6, rejected=0)
+        with self.assertRaisesRegex(ValueError, "reported live timing"):
+            measure(direct, "GuardLane/friendly")
 
     def test_field_angles_and_live_opening_require_current_exact_spans_and_outcomes(self):
         log = self.folder / "probe.log"

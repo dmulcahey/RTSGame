@@ -150,7 +150,7 @@ OWNER_BOUND_CASE_SUITES = frozenset(("BOARD_LIBRARY", "SIGHTING_GAP", "ROSTER_WI
                                      "TIMELINE", "COMBAT_ARCHIVE", "PACKET_CHANGES", "DEPOT_STATE",
                                      "ROSTER_COMBAT", "ROSTER_LIFETIME", "CARGO_PROJECTION", "DUE_WORK", "RULE_PREREQUISITES",
                                      "ROSTER_AI_ORDERS", "HARVEST_SIGHT", "HARVEST_LANES", "ROSTER_TOOLS",
-                                     "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT", "REACH",
+                                     "COMBAT_WIRE", "SCALE_HARVEST", "ENGAGEMENT", "REACH", "FLIGHT_CONTACTS", "TRAIL",
                                      "ROSTER_FINAL", "ROSTER_AI", "ROSTER_TEAMS", "ACTIVE_SEAT_READY", "ROSTER_FFA", "ROSTER_COAST"))
 PROJECT_PROBES = ("DuelChecks.BayTraffic", "DuelChecks.PowerCut")
 GROUPED_PROBES = {
@@ -1159,7 +1159,7 @@ def runtime_files(args, names, allow_native, fragment=None, *, catalogue=None):
         yield HOST
     if suite == "SYNTHETIC_INPUT":
         yield from scenario_sources([suite])
-    recorded = {"COMBAT_ARCHIVE", "HARVEST_LANES", "RIDGE_ROLES", "ROSTER_AI_ORDERS", "ROSTER_WIRE"}
+    recorded = {"COMBAT_ARCHIVE", "FLIGHT_CONTACTS", "HARVEST_LANES", "RIDGE_ROLES", "ROSTER_AI_ORDERS", "ROSTER_WIRE"}
     if suite in recorded or bundle and recorded.intersection(requested_suites([args])):
         yield from scenario_sources(cases=args, fragment=fragment)
     if suite is not None or bundle:
