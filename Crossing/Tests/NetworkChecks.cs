@@ -30,13 +30,13 @@ internal static partial class NetworkChecks
         // update here and an old-peer refusal in StalledReader.
         // Keep every arena id separate from the physical packet tag.
         foreach(Arena arena in Enum.GetValues(typeof(Arena)))
-            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL44 packet tag");
-        const uint expected = 0x34344C44u;
+            Require(((byte)arena & 0xf8)==0,$"arena {arena} overlaps the DL45 packet tag");
+        const uint expected = 0x35344C44u;
         Require(DuelWire.Version == expected, $"expected peer 0x{expected:X8}, got {WireLabel} (0x{DuelWire.Version:X8})");
         using var bytes = new MemoryStream();
         using var hello = new BinaryWriter(bytes);
         hello.Write(expected);
-        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x33344C44u),
+        Require(WireLabel == Encoding.ASCII.GetString(bytes.ToArray()) && WireLabel != FormatWireLabel(0x34344C44u),
             $"wire label {WireLabel} disagrees with the hello or also labels a retired peer");
     }
 
@@ -1636,7 +1636,7 @@ internal static partial class NetworkChecks
             0x30314C44u, 0x31314C44u, 0x32314C44u, 0x33314C44u, 0x34314C44u,
             0x35314C44u, 0x36314C44u, 0x37314C44u, 0x38314C44u, 0x39314C44u,
             0x30324C44u, 0x31324C44u, 0x32324C44u, 0x33324C44u, 0x34324C44u,
-            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u, 0x39334C44u, 0x30344C44u, 0x31344C44u, 0x32344C44u, 0x33344C44u
+            0x35324C44u, 0x36324C44u, 0x37324C44u, 0x38324C44u, 0x39324C44u, 0x30334C44u, 0x31334C44u, 0x32334C44u, 0x33334C44u, 0x34334C44u, 0x35334C44u, 0x36334C44u, 0x37334C44u, 0x38334C44u, 0x39334C44u, 0x30344C44u, 0x31344C44u, 0x32344C44u, 0x33344C44u, 0x34344C44u
         })
         using (var old = new TcpClient(AddressFamily.InterNetwork) { ReceiveTimeout = 2000 })
         {
@@ -2041,25 +2041,29 @@ internal static partial class NetworkChecks
     private const int IdentityBytes=3*sizeof(byte);
     private const int IdentitiesOffset=MasksOffset+5*sizeof(int);
 
-    // Owner operations carry one byte. Use the real field writer and
-    // reader with independent expected bytes and a deliberately short
-    // survey so an invalid value cannot alias another reach or no order.
+    // The parser validates a signed slot against the receiver's actual survey.
+    // Expected bytes below are built independently of the production codec.
     private static void CrossingOperationBounds()
     {
-        const int limit=byte.MaxValue;
-        Require(RidgeMap.MaxPassages==limit,"Owner crossing field width differs from survey bound");
-        static byte Encode(int count,int id)
+        static byte[] Field(int id)
+        {
+            var bytes=new byte[sizeof(int)];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes,id);
+            return bytes;
+        }
+        static byte[] Encode(int count,int id)
         {
             using var bytes=new MemoryStream();
             using var writer=new BinaryWriter(bytes);
             DuelWire.WriteSpanId(writer,count,id);
-            Require(bytes.Length==1,"Unexpected crossing ID width");
-            return bytes.ToArray()[0];
+            return bytes.ToArray();
         }
-        static int Decode(int count,byte code)
+        static int Decode(int count,byte[] code)
         {
-            using var input=new BinaryReader(new MemoryStream(new[]{code},false));
-            return DuelWire.ReadSpanId(input,count);
+            using var input=new BinaryReader(new MemoryStream(code,false));
+            int id=DuelWire.ReadSpanId(input,count);
+            Require(input.BaseStream.Position==code.Length,"Wrong owner crossing field width");
+            return id;
         }
         static void Refuse(Action action)
         {
@@ -2067,22 +2071,30 @@ internal static partial class NetworkChecks
             catch(InvalidDataException) { return; }
             throw new InvalidOperationException("Accepted an invalid or aliased crossing ID");
         }
-        Require(Encode(0,-1)==0 && Decode(0,0)==-1,"No-crossing sentinel changed");
+        Require(Encode(0,-1).SequenceEqual(Field(-1)) && Decode(0,Field(-1))==-1,"No-crossing sentinel changed");
         Refuse(()=>Encode(0,0));
-        Refuse(()=>Decode(0,1));
+        Refuse(()=>Decode(0,Field(0)));
+        const int limit=RidgeMap.MaxPassages;
         foreach(int count in new[]{1,32,33,64,65,128,129,limit})
         {
-            Require(Encode(count,count-1)==count && Decode(count,(byte)count)==count-1,
+            Require(Encode(count,count-1).SequenceEqual(Field(count-1)) && Decode(count,Field(count-1))==count-1,
                 $"Last owner crossing failed for {count} slots");
             Refuse(()=>Encode(count,count));
-            Refuse(()=>Decode(count-1,(byte)count));
+            Refuse(()=>Decode(count-1,Field(count-1)));
         }
         Refuse(()=>Encode(limit,-2));
+        Refuse(()=>Decode(limit,Field(-2)));
         Refuse(()=>Encode(limit+1,limit));
-        Refuse(()=>Decode(limit+1,0));
+        Refuse(()=>Decode(limit+1,Field(-1)));
+        try
+        {
+            Decode(limit,Field(0)[..3]);
+            throw new InvalidOperationException("Accepted a truncated survey slot.");
+        }
+        catch(EndOfStreamException) { }
     }
 
-    // Match a whole DL44 crossing row in a genuine encoded view. Corrupt
+    // Match a whole DL45 crossing row in a genuine encoded view. Corrupt
     // the peer bytes only, so the writer cannot accidentally mask a reader bug.
     private static void CrossingFrames(DuelView source,int i)
     {
@@ -2092,7 +2104,7 @@ internal static partial class NetworkChecks
         var received=copy.Passages[i];
         Require(copy.Layout.SpanNearY(i)==map.SpanNearY(i) && copy.Layout.SpanFarY(i)==map.SpanFarY(i) &&
             received.Y==p.Y && received.FarY==p.FarY && received.Builder==p.Builder &&
-            received.Total==p.Total && received.Left==p.Left,"DL44 landing or reservation changed");
+            received.Total==p.Total && received.Left==p.Left,"DL45 landing or reservation changed");
         using var bytes=new MemoryStream();
         using var field=new BinaryWriter(bytes);
         field.Write(map.SpanNearY(i)); field.Write(map.SpanFarY(i));

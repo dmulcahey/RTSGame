@@ -27,7 +27,7 @@ CHANNELS = {
     'Sites': 'RidgeConfig RidgeGrid DuelTransport',
     'InitialMobile': 'RidgeConfig ScaleOpenings',
     'Walkers': 'DuelTransport MatchStream MatchState RidgeArmyGesture RidgeFormation RidgeFlightLedger '
-               'RidgeFlightState RidgeOrders DuelOrders',
+               'RidgeFlightState RidgeOrders DuelOrders TransitWireChecks',
     'Contacts': 'DuelTypes RidgeConfig RidgeCandidates',
     'Command.Orders': 'MatchRecording MatchPlan RidgeArmyGesture RidgeIncidentInput',
     'Save.Mobile': 'ActorState',
@@ -52,8 +52,8 @@ CHANNELS = {
     'Layout.MaxSites': 'MatchTerrain MatchDirective RidgeGrid RidgeAI RidgeStanding RidgeIndustry RidgePanel DuelLink',
     'DirectiveCodec.QueueLimit': 'Duel DuelLink DuelTransport MatchState MatchStream RidgeIntentAuthority '
                                  'RidgeIntentDesk TransitWireChecks ActiveRosterChecks',
-    'MatchStream.CollectionBudget': 'MatchPlayback MatchState RidgeGrid',
-    'DuelTransport.MaxReport': 'DuelLink ReportChanges TransitWireChecks',
+    'MatchStream.CollectionBudget': 'MatchPlayback MatchState RidgeGrid RidgeFelling',
+    'DuelTransport.MaxReport': 'DuelLink ReportChanges TransitWireChecks WorkerClearing',
 }
 
 # Include indirect readers in preflight, the digest seal and sparse KitTransfer
@@ -85,7 +85,7 @@ GROUPS = {
     'Crossing/Tools/Atlas/inspection': 'WatchSequence',
     'Crossing/Server': 'Program HostCadence DuelHost',
     'Crossing/Tests': '''
-        ScenarioFixtures TransitWireChecks RecordingChecks ScenarioFiles ActiveRosterChecks
+        ScenarioFixtures TransitWireChecks WorkerClearing RecordingChecks ScenarioFiles ActiveRosterChecks
         ScenarioCommand RoleHost ScaleOpenings WatchParity ScenarioScript''',
 }
 CS = {name: f'{folder}/{name}.cs' for folder, names in GROUPS.items() for name in names.split()}
@@ -738,19 +738,37 @@ def live_readers(readers, values):
     lane_owner = code('RidgeScaleSnapshot')
     demand(re.search(r'Math\.Max\(\w+,RidgeFelling\.GroupWidth\(this,\w+\)\)', lane_owner)
            and re.search(r'\w+<=RidgeDesigns\.Last;', lane_owner), 'RidgeScaleSnapshot excludes a hull')
-    frame = (1 << 16) - 1
-    demand(re.search(r'CutCapacity=ushort.MaxValue;', lanes), 'RidgeFelling station width')
-    demand(re.search(r'<=CutCapacity-\w+\.Cuts\.Length;', lanes), 'RidgeFelling shared station capacity')
-    demand(re.search(r'\.Count\([^;]+,CutCapacity\)', lanes), 'RidgeFelling station reader')
+    demand(re.search(r'\.FixedRows\([^;]+,MatchStream\.CollectionBudget,CutRowBytes\(pending,includeFace\)\)', lanes),
+           'RidgeFelling saved cut collection and byte budgets')
+    row = one(lanes, r'intCutRowBytes\(boolpending,boolincludeFace=false\)=>([^;]+);', 'RidgeFelling')
+    for pending, face in ((False, False), (True, False), (True, True)):
+        concrete = row.replace('(pending?1:0)', str(int(pending))).replace('(includeFace?2:0)', str(2*int(face)))
+        quantity(concrete, {}, (3+int(pending)+2*int(face))*SIZE['int'], 'RidgeFelling cut row')
     wire = code('DuelLink')
-    for method in ('WriteCutRows', 'ReadCutRows'):
-        scope = block(wire, method + r'\([^;{}]*\)', method)
-        # Endpoints exercise the remaining allowance after the first batch.
-        remaining = one(scope, r'([<>]=?RidgeMap.CutCapacity-\w+)', method)
-        endpoints(remaining, 'RidgeMap.CutCapacity', frame, method, used=37)
-    demand(re.search(r'ReadCutRows\([^;]*,true,\w+.Length\)', wire), 'Pending cuts missing prior rows')
-    cut_bytes = one(code('TransitWireChecks'), r'RidgeMap\.CutCapacity\*(\d+)\*sizeof\(int\)', 'TransitWireChecks')
-    demand(int(cut_bytes) * SIZE['int'] == struct.calcsize('<4i'), 'TransitWireChecks cut reserve')
+    payload = block(wire, r'longCutPayload\([^;{}]*\)', 'DuelLink')
+    headroom = one(payload, r'bytes>(DuelTransport\.MaxReport[-\w.*()]+)\)throw', 'DuelLink cut payload')
+    for used in (0, 65536*3*SIZE['int'], budget-2*SIZE['int']):
+        quantity(headroom, {'DuelTransport.MaxReport': budget, 'usedBytes': used},
+                 budget-2*SIZE['int']-used, 'DuelLink cut payload')
+    writer = block(wire, r'voidWriteCutRows\([^;{}]*\)', 'DuelLink')
+    reader = block(wire, r'Cut\[\]ReadCutRows\([^;{}]*\)', 'DuelLink')
+    demand('CutPayload(records.Length,pending,usedBytes);' in writer and
+           'CutPayload(count,pending,usedBytes);' in reader and 'input.Length-input.Position<bytes' in reader,
+           'DuelLink missing cut byte guard')
+    for call in ('WriteCutRows', 'ReadCutRows'):
+        demand(re.search(call + r'\([^;]*,true,\(long\)\w+\.Length\*RidgeMap\.CutRowBytes\(false\)\)', wire),
+               'Pending cuts not charged against completed payload')
+    cut_bytes = one(code('TransitWireChecks'), r'longwoodland=\(ushort\.MaxValue\+1L\)\*(\d+)\*sizeof\(int\)',
+                    'TransitWireChecks')
+    demand(int(cut_bytes) * SIZE['int'] == struct.calcsize('<4i'), 'TransitWireChecks pending cut reserve')
+    pressure = one(code('TransitWireChecks'), r'longreserved=([^;]+);', 'TransitWireChecks report stress')
+    for walkers, contacts in ((values['Walkers'], values['Wire.Contacts']), (7, 11)):
+        # Inventory marks include sites. Only a mobile can carry appended orders.
+        sizes = {'woodland': 13, 'RidgeCapacity.Walkers': walkers, 'RidgeCapacity.Wire.Contacts': contacts,
+                 'DirectiveCodec.QueueLimit': 5, 'DirectiveCodec.Size': DIRECTIVE_BYTES,
+                 'mark': 20, 'DuelOrders.OutcomeLimit': 9, 'receipt': 38}
+        quantity(pressure.replace('(long)', ''), sizes, 13 + walkers * 5 * DIRECTIVE_BYTES + contacts * 20 + 9 * 38,
+                 'TransitWireChecks contact and order reserve')
 
     # Compare upload shapes at a partial and a full draw. The GPU fixture
     # checks the actual upload, fallback and last visible row independently.
@@ -821,6 +839,9 @@ def passage_readers(sources, readers, values):
     wire = readers[CS['DuelLink']]
     count, index = one(wire, r'intCheckSpanId\(int(\w+),int(\w+)\)', 'DuelLink')
     guard = block(wire, r'intCheckSpanId\(int\w+,int\w+\)', 'DuelLink')
+    demand(re.search(r'voidWriteSpanId\([^;]*?\)=>\w+\.Write\(CheckSpanId\(\w+,\w+\)\);', wire)
+           and re.search(r'intReadSpanId\([^;]*?\)=>CheckSpanId\(\w+,\w+\.ReadInt32\(\)\);', wire),
+           'DuelLink signed crossing slot width')
     endpoints(guard, 'RidgeMap.MaxPassages', limit, 'DuelLink')
     test = one(guard, index + r'([<>]=?' + count + r'(?:[-+]\d+)?)', 'DuelLink crossing ID')
     for n in (0, 1, 32, 64, limit):
@@ -959,13 +980,12 @@ def check_abi(readers):
                   r'\w+<0\|\|\w+>RidgeCapacity\.MobilePerSeat\(\w+\.SeatCount,\w+\.Layout\.Scale\.Profile,0\)-\w+',
                   r'\(uint\)\w+>BattleEvent\.NetworkLimit'):
         demand(re.search(r'int\w+=\w+\.ReadInt32\(\);if\(' + guard, wire), 'DuelLink int32 bounded count')
-    # A second UInt16 count (e.g. pending orders) cannot witness a
-    # narrowed clearing count. Check only the live clearing endpoints.
+    # Check the clearing endpoints independently of the owner queue count.
     cuts_out = block(wire, r'voidWriteCutRows\([^()]*\)', 'DuelLink clearing writer')
     cuts_in = block(wire, r'RidgeMap\.Cut\[\]ReadCutRows\([^()]*\)', 'DuelLink clearing reader')
-    demand(re.search(r'\.Write\(checked\(\(ushort\)\w+\.Length\)\);', cuts_out)
-           and re.match(r'int\w+=\w+\.ReadUInt16\(\);', cuts_in),
-           'DuelLink clearings require unsigned 16-bit lengths')
+    demand(re.search(r'\.Write\(\w+\.Length\);', cuts_out)
+           and re.match(r'int\w+=\w+\.ReadInt32\(\);', cuts_in),
+           'DuelLink clearings require signed 32-bit lengths')
     check_seat_claims(readers)
     for owner, width in (('WordBits', 64), ('Capacity', 128)):
         quantity(one(readers[CS['DuelTypes']], 'constint' + owner + r'=([^;]+);', CS['DuelTypes']),

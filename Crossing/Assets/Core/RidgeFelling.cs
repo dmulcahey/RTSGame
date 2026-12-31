@@ -351,7 +351,6 @@ namespace Crossing
                 }
                 return false;
             }
-            internal bool HasCentre(Cut cut)=>widths!=null && widths.ContainsKey((cut.X,cut.Y));
             internal bool Done(Cut cut)=>widths!=null && widths.TryGetValue((cut.X,cut.Y),out int width) && width>=cut.Width;
             internal bool Matches(CutLayer other)
             {
@@ -403,22 +402,10 @@ namespace Crossing
             preceding.CopyTo(first,local,0,local.Length);
             return NeedsCut(cut,new WoodCut(this,new CutLayer(local)));
         }
-        // A seat sends one unsigned 16-bit station count per list.
-        // Completed and in-progress records share that single allowance.
-        internal const int CutCapacity=ushort.MaxValue;
-        internal bool SpaceFor(int n)=>n>=0 && n<=CutCapacity-cutLayer.Cuts.Length;
         internal RidgeMap ExtendCuts(IReadOnlyList<Cut> additions)
         {
-            if(!SpaceFor(additions.Count))
-            {
-                // A stale seat can learn a wider opening at a known
-                // centre even when every station slot is already occupied.
-                int fresh=0;
-                foreach(var cut in additions) if(!cutLayer.HasCentre(cut)) fresh++;
-                if(!SpaceFor(fresh)) throw new InvalidOperationException("Too many woodland cuts.");
-            }
             var prior=cutLayer.Cuts;
-            var next=new Cut[prior.Length+additions.Count];
+            var next=new Cut[checked(prior.Length+additions.Count)];
             prior.CopyTo(next,0);
             for(int i=0;i<additions.Count;i++) next[prior.Length+i]=additions[i];
             return WithCuts(new CutLayer(next));
@@ -617,7 +604,7 @@ namespace Crossing
             if(!map.Contains(d.X,d.Y) || !map.Contains(d.X2,d.Y2))
                 return new RidgeLaneOffer("Keep the lane inside the survey.");
             var lane=new Lane(d);
-            int first=-1,ticks=0,needed=view.KnownWorkCount;
+            int first=-1,ticks=0;
             var planned=new List<RidgeMap.Cut>();
             for(int i=0;i<=lane.Steps;i++)
             {
@@ -628,11 +615,9 @@ namespace Crossing
                 if(first<0) first=i;
                 planned.Add(cut);
                 int left=view.LaneLeft(cut);
-                if(left==0) needed++;
                 ticks=checked(ticks+(left>0 ? left : cut.Quote(view.Config)));
             }
             if(first<0) return new RidgeLaneOffer("No standing woodland along this lane.");
-            if(!map.SpaceFor(needed)) return new RidgeLaneOffer("No remaining survey space for this lane.");
             var front=lane.At(first);
             var stand=first>0 ? lane.At(first-1) : front;
             int x=stand.X,y=stand.Y;
@@ -680,7 +665,6 @@ namespace Crossing
     internal readonly partial struct RuleQuery
     {
         internal int GroveLeft(int id)=>game!=null ? game.GroveLeft(Seat,id) : view!.Features[id].WorkTicks;
-        internal int KnownWorkCount=>game!=null ? game.KnownWorkCount(Seat) : view!.LaneWork.Length;
         internal int LaneLeft(RidgeMap.Cut mark)
         {
             if(game!=null) return game.LaneLeft(Seat,mark);
@@ -706,13 +690,6 @@ namespace Crossing
             { Lane=new RidgeFelling.Lane(order); At=first; }
         }
         internal int GroveLeft(int seat,int id)=>SeesFeature(seat,id) ? groveLeft[id] : 0;
-        internal int KnownWorkCount(int seat)
-        {
-            int n=0;
-            foreach(var p in laneWork)
-                if(RidgeVisible(seat,p.X,p.Y) || RidgeVisible(seat,p.FaceX,p.FaceY)) n++;
-            return n;
-        }
         internal int LaneLeft(int seat,RidgeMap.Cut mark)
         {
             foreach(var p in laneWork)
@@ -776,8 +753,6 @@ namespace Crossing
             SetHull(u,mark.X-u.MapX,mark.Y-u.MapY);
             int pos=0;
             while(pos<laneWork.Count && !laneWork[pos].Same(mark)) pos++;
-            if(pos==laneWork.Count && !map.SpaceFor(laneWork.Count+1))
-            { FinishFelling(u,Standby.Capacity); return; }
             int remaining=pos==laneWork.Count ? mark.Quote(Config) : laneWork[pos].Left;
             u.WorkTicks=remaining-1;
             if(u.WorkTicks>0)
@@ -822,14 +797,19 @@ namespace Crossing
         // Checkpoint layers and seat packets carry only *their own* known
         // records. Reject malformed sizes and invalid positions before
         // building any spatial index.
+        internal static int CutRowBytes(bool pending,bool includeFace=false) =>
+            (3+(pending?1:0)+(includeFace?2:0))*sizeof(int);
+
         internal static Cut[] TransferCuts(MatchStream io,RidgeMap map,IReadOnlyList<Cut>? source,
-            bool pending,bool includeFace=false,int? wireCount=null)
+            bool pending,bool includeFace=false,int? wireCount=null,bool streamRows=false)
         {
-            int n=wireCount??io.Count(source?.Count??0,CutCapacity);
-            MatchStream.Check((uint)n<=CutCapacity && (io.Reading || source?.Count==n),"Invalid clearing count.");
-            MatchStream.Check(!pending || map.SpaceFor(n),"Too many unfinished clearings.");
+            int n=wireCount??io.FixedRows(source?.Count??0,MatchStream.CollectionBudget,CutRowBytes(pending,includeFace));
+            MatchStream.Check(n>=0 && (io.Reading || source?.Count==n),"Invalid clearing count.");
             if(n==0) return Array.Empty<Cut>();
-            var result=io.Reading ? new Cut[n] : Array.Empty<Cut>();
+            // Raw network streams cannot establish remaining length. Grow
+            // storage only as complete valid records arrive on that path.
+            var streamed=io.Reading && streamRows ? new List<Cut>() : null;
+            var result=io.Reading && streamed==null ? new Cut[n] : Array.Empty<Cut>();
             // A broader lane can still be in progress over a narrower
             // completed centre. Exactly repeated work is never a new job.
             var seen=new HashSet<(int,int,int)>();
@@ -841,9 +821,10 @@ namespace Crossing
                 MatchStream.Check((!includeFace || p.ValidFace(map)) && p.Valid(map,pending) &&
                     seen.Add((p.X,p.Y,pending ? p.Width : 0)) && (!pending || !map.Cuts.Done(p)) &&
                     (io.Reading || pending || src.Left==0),"Invalid clearing record.");
-                if(io.Reading) result[i]=p;
+                if(streamed!=null) streamed.Add(p);
+                else if(io.Reading) result[i]=p;
             }
-            return result;
+            return streamed?.ToArray()??result;
         }
         internal static CutLayer ReadCuts(Cut[] cuts)=>cuts.Length==0 ? CutLayer.Empty : new CutLayer(cuts);
     }

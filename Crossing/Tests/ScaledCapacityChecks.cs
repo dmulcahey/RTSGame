@@ -594,8 +594,8 @@ namespace Crossing
             }
             byte[] row=expected.ToArray();
             int at=wire.AsSpan().IndexOf(row);
-            Require(at>0 && wire.AsSpan(at+1).IndexOf(row)<0 && DuelWire.Version==0x34344C44,
-                "Incorrect or ambiguous DL44 study summary");
+            Require(at>0 && wire.AsSpan(at+1).IndexOf(row)<0 && DuelWire.Version==0x35344C44,
+                "Incorrect or ambiguous DL45 study summary");
             var invalid=new System.Collections.Generic.List<string>();
             void Refuse(Action test,string name)
             {
@@ -614,7 +614,7 @@ namespace Crossing
             Refuse(()=>ReadWrong(at+4,second),"wire producer");
             Refuse(()=>ReadWrong(at+8,active.Lab.Left-1),"wire clock");
             Refuse(()=>ReadWrong(at+19,active.Lab.Paid+1),"wire price");
-            // DL44 owner row, independent of the sender and the first-lab
+            // DL45 owner row, independent of the sender and the first-lab
             // summary. Leave the first row untouched and duplicate its subject.
             using var tools=new MemoryStream();
             using(var values=new BinaryWriter(tools,System.Text.Encoding.UTF8,true))
@@ -624,7 +624,7 @@ namespace Crossing
             }
             byte[] terms=tools.ToArray();
             int index=wire.AsSpan().IndexOf(terms);
-            Require(index>0 && wire.AsSpan(index+1).IndexOf(terms)<0,"Missing unique DL44 Tools row");
+            Require(index>0 && wire.AsSpan(index+1).IndexOf(terms)<0,"Missing unique DL45 Tools row");
             Refuse(()=>ReadWrong(index,3),"duplicate incoming subject");
             using var sink=new BinaryWriter(Stream.Null);
             var changed=decoded.ReportedContact(second)!;

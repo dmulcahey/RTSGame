@@ -138,12 +138,12 @@ namespace Crossing
             int x=(body.L+body.R)/2,y=(body.T+body.B)/2;
             var station=new RidgeMap.Cut(x,y,RidgeFelling.MinWidth);
             Require(station.Valid(field,false) && field.NeedsCut(station) &&
-                RidgeFeature.WoodlotContains(field,id,x,y) && field.SpaceFor(RidgeMap.CutCapacity),
-                "Expected intact woodland and an unused clearing allowance");
+                RidgeFeature.WoodlotContains(field,id,x,y) && field.Cuts.Cuts.Length==0,
+                "Expected intact woodland and an empty clearing layer");
             var cut=field.ExtendCuts(new[]{station});
             Require(cut.CutAt(x,y) && !RidgeFeature.WoodlotContains(cut,id,x,y) &&
-                cut.SpaceFor(RidgeMap.CutCapacity-1) && !cut.SpaceFor(RidgeMap.CutCapacity),
-                "The station did not clear real woodland and consume exactly one slot");
+                cut.Cuts.Cuts.Length==1,
+                "The station did not clear real woodland and publish exactly one record");
             var cold=EncodeDigestValue(cut);
             var faces=cut.GroveLips(id);
             var warm=EncodeDigestValue(cut);
@@ -160,10 +160,10 @@ namespace Crossing
                 "Clearing digest lost the completed station");
             var wider=new RidgeMap.Cut(x,y,station.Width+1);
             var widened=cut.ExtendCuts(new[]{wider});
-            Require(widened.SpaceFor(RidgeMap.CutCapacity-1) && !widened.SpaceFor(RidgeMap.CutCapacity) &&
+            Require(widened.Cuts.Cuts.Length==1 &&
                 !cold.SequenceEqual(EncodeDigestValue(widened)) &&
                 EncodeDigestValue(widened.Cuts).SequenceEqual(EncodeDigestValue(new[]{wider})),
-                "Widening a known station lost its width or spent another slot");
+                "Widening a known station lost its width or duplicated its record");
         }
 
         private static void DeploymentDigest()

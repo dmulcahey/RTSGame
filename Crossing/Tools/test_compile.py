@@ -916,25 +916,29 @@ class ServerProcess {{
         state.write_text(original)
         projections.check(self.project)
 
-    def test_woodland_packet_shares_one_station_allowance(self):
-        # Recheck the warmed peer protocol proof before launching a player. Lane
-        # recordings exercise actual bytes and the last legal station.
+    def test_woodland_packet_bounds_bytes_without_a_station_allowance(self):
         projections.check(self.project)
         for name, old, bad in (
-                ('Assets/Core/RidgeFelling.cs', 'n<=CutCapacity-cutLayer.Cuts.Length;',
-                 'n<=CutCapacity;'),
-                ('Assets/Core/RidgeFelling.cs', 'source?.Count??0,CutCapacity);',
-                 'source?.Count??0,CutCapacity-1);'),
-                ('Assets/Link/DuelLink.cs', 'writer.Write(checked((ushort)records.Length));',
-                 'writer.Write(checked((byte)records.Length));'),
-                ('Assets/Link/DuelLink.cs', 'int count=reader.ReadUInt16();',
-                 'int count=reader.ReadByte();'),
-                ('Assets/Link/DuelLink.cs', 'count>RidgeMap.CutCapacity-used)',
-                 'count>=RidgeMap.CutCapacity-used)'),
-                ('Assets/Link/DuelLink.cs', 'ReadCutRows(r,v.Layout,true,known.Length);',
+                ('Assets/Core/RidgeFelling.cs', 'MatchStream.CollectionBudget,CutRowBytes(pending,includeFace)',
+                 'MatchStream.CollectionBudget-1,CutRowBytes(pending,includeFace)'),
+                ('Assets/Link/DuelLink.cs', 'writer.Write(records.Length);',
+                 'writer.Write(checked((ushort)records.Length));'),
+                ('Assets/Link/DuelLink.cs', 'int count=reader.ReadInt32();',
+                 'int count=reader.ReadUInt16();'),
+                ('Assets/Link/DuelLink.cs', 'w.Write(CheckSpanId(slots,id));',
+                 'w.Write((byte)CheckSpanId(slots,id));'),
+                ('Assets/Link/DuelLink.cs', 'CheckSpanId(slots,r.ReadInt32());',
+                 'CheckSpanId(slots,r.ReadByte());'),
+                ('Assets/Link/DuelLink.cs', 'bytes>DuelTransport.MaxReport-2*sizeof(int)-usedBytes)',
+                 'bytes>DuelTransport.MaxReport-3*sizeof(int)-usedBytes)'),
+                ('Assets/Link/DuelLink.cs', 'ReadCutRows(r,v.Layout,true,(long)known.Length*RidgeMap.CutRowBytes(false));',
                  'ReadCutRows(r,v.Layout,true,0);'),
-                ('Tests/TransitWireChecks.cs', 'RidgeMap.CutCapacity*4*sizeof(int)',
-                 'RidgeMap.CutCapacity*3*sizeof(int)')):
+                ('Tests/TransitWireChecks.cs', '(long)RidgeCapacity.Walkers*DirectiveCodec.QueueLimit',
+                 '(long)RidgeCapacity.Wire.Contacts*DirectiveCodec.QueueLimit'),
+                ('Tests/TransitWireChecks.cs', '(long)RidgeCapacity.Wire.Contacts*mark',
+                 '(long)RidgeCapacity.Walkers*mark'),
+                ('Tests/TransitWireChecks.cs', '(ushort.MaxValue+1L)*4*sizeof(int)',
+                 '(ushort.MaxValue+1L)*3*sizeof(int)')):
             with self.subTest(reader=name, binding=old):
                 path=self.project/name
                 original=path.read_text()

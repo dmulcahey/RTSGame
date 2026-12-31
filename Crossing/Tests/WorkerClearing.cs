@@ -7,6 +7,13 @@ using static Crossing.RidgeLayout;
 
 namespace Crossing
 {
+    public sealed partial class Duel
+    {
+        // Deliberately staged history: exercise current cutting with a
+        // large hidden prefix without playing out thousands of old orders.
+        internal void StageLaneHistory(RidgeMap.Cut[] pending) => laneWork.AddRange(pending);
+    }
+
     public static partial class DuelChecks
     {
         public static void WorkerClearing()
@@ -524,12 +531,24 @@ namespace Crossing
             Console.WriteLine($"PASS land profile widths {smaller.MaximumLaneWidth}/{stock}/{maximum} mm, frame {frame}, shared order, restore and replay");
         }
 
-        // Exercise the live seat codec independently of the terrain index.
-        // These synthetic rows establish framing, not a gameplay workload.
-        // Guard the wire boundary and shared allowance whenever it changes.
+        // Exercise the network path where a reported length cannot be trusted.
+        private sealed class LaneInput : MemoryStream
+        {
+            internal LaneInput(byte[] data,int size) : base(data,0,size,false) { }
+            public override bool CanSeek => false;
+            public override long Length => throw new NotSupportedException();
+            public override long Position
+            {
+                get => throw new NotSupportedException();
+                set => throw new NotSupportedException();
+            }
+        }
+
+        // Synthetic rows exercise framing and resource refusal. The
+        // separate hidden-history test exercises an actual paid cut.
         private static void LaneWireLimits(RidgeMap map)
         {
-            const int n=ushort.MaxValue;
+            const int n=ushort.MaxValue+1;
             var rows=new RidgeMap.Cut[n];
             int x=OriginX-n/2,y=map.MainY;
             for(int i=0;i<n;i++) rows[i]=new RidgeMap.Cut(x+i,y,
@@ -538,55 +557,157 @@ namespace Crossing
             using var writer=new BinaryWriter(data);
             using var reader=new BinaryReader(data);
             DuelWire.WriteCutRows(writer,map,rows,false,0);
-            long bytes=sizeof(ushort)+(long)n*3*sizeof(int);
-            Require(data.Length==bytes && data.GetBuffer()[0]==255 && data.GetBuffer()[1]==255,
-                "Clearing count was truncated or used an oversized field.");
+            long payload=(long)n*3*sizeof(int);
+            long bytes=sizeof(int)+payload;
+            Require(data.Length==bytes && BinaryPrimitives.ReadInt32LittleEndian(data.GetBuffer())==n,
+                "Clearing count did not carry 65,536 records.");
             data.Position=0;
             var decoded=DuelWire.ReadCutRows(reader,map,false,0);
             Require(decoded.Length==n && decoded[^1].Same(rows[^1]) && data.Position==bytes,
                 "Lost the final clearing record.");
+            // A live reader cannot seek or trust a size declaration. It
+            // must validate each complete row before admitting the array.
+            using(var pipe=new BinaryReader(new LaneInput(data.GetBuffer(),(int)bytes)))
+            {
+                var streamed=DuelWire.ReadCutRows(pipe,map,false,0);
+                Require(streamed.SequenceEqual(decoded),"Streamed clearing rows differed from a bounded packet.");
+            }
+            using(var shortPipe=new BinaryReader(new LaneInput(data.GetBuffer(),(int)bytes-1)))
+            {
+                try
+                {
+                    DuelWire.ReadCutRows(shortPipe,map,false,0);
+                    throw new InvalidOperationException("Partial last clearing row was published.");
+                }
+                catch(EndOfStreamException) { }
+            }
+            var layer=RidgeMap.ReadCuts(decoded);
+            Require(layer.Bounds.Length==n && layer.Contains(rows[^1].X,rows[^1].Y,true),
+                "A broad final cut disappeared from the physical index.");
+            data.SetLength(0);
+            RidgeMap.TransferCuts(new MatchStream(writer),map,rows,false);
+            Require(data.Length==bytes,"Saved clearing rows changed framing.");
+            data.Position=0;
+            var saved=RidgeMap.TransferCuts(new MatchStream(reader),map,null,false);
+            Require(saved.Length==n && saved[^1].Same(rows[^1]) && data.Position==bytes,
+                "Save omitted the final clearing record.");
+
             static void Refuse(Action read,string label)
             {
                 try { read(); }
                 catch(InvalidDataException) { return; }
                 throw new InvalidOperationException("Accepted invalid clearing "+label);
             }
-            Refuse(()=>DuelWire.WriteCutRows(writer,map,new RidgeMap.Cut[n+1],false,0),"count");
+            void Reset(int count)
+            {
+                data.SetLength(0);
+                writer.Write(count);
+            }
+            long used=DuelTransport.MaxReport-2*sizeof(int)-4*sizeof(int);
+            var next=new[]{new RidgeMap.Cut(x-1,y,map.Scale.MaximumLaneWidth,1)};
+            Refuse(()=>DuelWire.WriteCutRows(writer,map,next,true,used+1),"outbound report byte overflow");
+            Reset(1);
+            writer.Write(next[0].X); writer.Write(next[0].Y);
+            writer.Write(next[0].Width); writer.Write(next[0].Left);
             data.Position=0;
-            Refuse(()=>DuelWire.ReadCutRows(reader,map,false,1),"undersized remaining allowance");
-            data.SetLength(0);
-            writer.Write((ushort)2);
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,true,used+1),"inbound report byte overflow");
+            data.Position=0;
+            Require(DuelWire.ReadCutRows(reader,map,true,used).Single().Same(next[0]),
+                "Rejected the last pending row that fits the report byte budget.");
+            data.Position=data.Length-sizeof(int);
+            int maximum=LaneStationTicks(next[0].Width,RidgeFelling.MaxTicks);
+            writer.Write(maximum);
+            data.Position=0;
+            Require(DuelWire.ReadCutRows(reader,map,true,0).Single().Left==maximum,
+                "Rejected the maximum legal work for this physical station.");
+            data.Position=data.Length-sizeof(int);
+            writer.Write(checked(maximum+1));
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,true,0),"impossible pending duration");
+
+            Reset(-1);
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"negative count");
+            Reset(int.MaxValue);
+            data.Position=0;
+            Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"oversized count");
+            Reset(2);
             writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MinWidth);
             data.Position=0;
             Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"short body");
+            data.Position=0;
+            Refuse(()=>RidgeMap.TransferCuts(new MatchStream(reader),map,null,false),"short saved body");
             data.Position=data.Length;
             writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MinWidth);
             data.Position=0;
             Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"duplicate centre");
-            data.SetLength(0);
-            writer.Write((ushort)1);
+            Reset(1);
             writer.Write(x); writer.Write(y); writer.Write(map.Scale.MaximumLaneWidth+1);
             data.Position=0;
             Refuse(()=>DuelWire.ReadCutRows(reader,map,false,0),"invalid width");
-            data.SetLength(0);
-            writer.Write((ushort)1);
+            Reset(1);
             writer.Write(x); writer.Write(y); writer.Write(RidgeFelling.MinWidth); writer.Write(0);
             data.Position=0;
             Refuse(()=>DuelWire.ReadCutRows(reader,map,true,0),"zero pending work");
-            data.Position=0;
-            Refuse(()=>DuelWire.ReadCutRows(reader,map,true,n),"completed plus unfinished overflow");
+
             data.SetLength(0);
-            var last=new[]{new RidgeMap.Cut(x,y,map.Scale.MaximumLaneWidth,1)};
-            DuelWire.WriteCutRows(writer,map,last,true,n-1);
+            DuelWire.WriteCutRows(writer,map,next,true,payload);
             data.Position=0;
-            var active=DuelWire.ReadCutRows(reader,map,true,n-1);
-            Require(active.Length==1 && active[0].Same(last[0]) && active[0].Left==1,
-                "Lost work at the shared completed plus pending limit.");
-            data.Position=data.Length-sizeof(int);
-            writer.Write(RidgeFelling.MaxTicks+1);
-            data.Position=0;
-            Refuse(()=>DuelWire.ReadCutRows(reader,map,true,n-1),"impossible pending duration");
-            Console.WriteLine($"PASS clearing wire {n} rows, {bytes} bytes including ushort, overflow and malformed controls");
+            var active=DuelWire.ReadCutRows(reader,map,true,payload);
+            Require(active.Length==1 && active[0].Same(next[0]) && active[0].Left==1,
+                "Lost unfinished work after 65,536 completed records.");
+            Console.WriteLine($"PASS clearing wire and save {n} rows, {bytes} bytes, byte-budget and malformed controls");
+        }
+
+        private static void LaneWithHiddenHistory(RidgeMap survey,int id)
+        {
+            // Hold the private resource draw fixed. Only the first history
+            // contains the hidden work being tested.
+            var host=survey.WithPrivateDeposits();
+            var live=CutBoard(host,work:RidgeConfig.Setting(GridField("fellTicks")).Initial);
+            var control=CutBoard(host,work:live.Config.FellTicks);
+            Require(live.ResourceFixtureMap.SameDeposits(control.ResourceFixtureMap),
+                "Hidden lane controls used different private deposits.");
+            int hand=AtWood(live,survey,0,id,RidgeSite.Access);
+            Require(AtWood(control,survey,0,id,RidgeSite.Access)==hand,"Matched lane crew");
+            var enemy=Own(live,1,Hull.Base);
+            var old=new RidgeMap.Cut[ushort.MaxValue];
+            for(int i=0;i<old.Length;i++)
+            {
+                int x=enemy.X+i%256-128,y=enemy.Y+i/256-128;
+                old[i]=new RidgeMap.Cut(x,y,RidgeFelling.MinWidth,1,x,y);
+            }
+            live.StageLaneHistory(old);
+            var before=live.View(0);
+            var without=control.View(0);
+            Require(before.LaneWork.Length==0 && SeatPacket(before).SequenceEqual(SeatPacket(without)),
+                $"A hidden prefix changed the seat's report ({before.LaneWork.Length} visible work rows).");
+            var g=CuttingPoint(survey,id);
+            int width=RidgeFelling.GroupWidth(before,new[]{hand});
+            var a=RidgeFelling.PreviewLane(before,hand,g.X,g.Y+g.Depth,g.X,
+                g.Y+g.Depth-Math.Min(g.Depth,RidgeMap.ReliefPitch*3),width);
+            var b=RidgeFelling.PreviewLane(without,hand,g.X,g.Y+g.Depth,g.X,
+                g.Y+g.Depth-Math.Min(g.Depth,RidgeMap.ReliefPitch*3),width);
+            Require(a.Allowed && b.Allowed && a.Order.Same(b.Order) && a.Ticks==b.Ticks && a.TravelTicks==b.TravelTicks,
+                "A hidden prefix changed the cutting offer.");
+            var mark=new RidgeFelling.Lane(a.Order).At(a.First);
+            Scenario.Order(live,0,a.Order);
+            Scenario.Order(control,0,b.Order);
+            Until(live,3*Duel.Rate,()=>Actor(live,0,hand).WorkTicks>0,"The 65,536th working station was refused.");
+            Advance(control,live.Tick-control.Tick);
+            int remainder=LaneStationTicks(mark.Width,live.Config.FellTicks)-1;
+            var seat=ShelterPacket(live,0);
+            Require(seat.LaneWork.Single().Same(mark) && seat.LaneWork[0].Left==remainder &&
+                SeatPacket(seat).SequenceEqual(SeatPacket(ShelterPacket(control,0))),
+                "The first tick of the extra station differed or disclosed hidden work.");
+            var saved=live.SaveState();
+            var restored=Duel.RestoreState(saved);
+            Require(restored.SaveState().SequenceEqual(saved),"Restore lost staged or new pending work.");
+            Advance(live,remainder); Advance(restored,remainder); Advance(control,remainder);
+            Require(live.View(0).Layout.Cuts.Done(mark) && live.SaveState().SequenceEqual(restored.SaveState()) &&
+                SeatPacket(live.View(0)).SequenceEqual(SeatPacket(control.View(0))),
+                "The additional station did not complete like the control after restore.");
+            Console.WriteLine("PASS 65,536th physical clearing station, matched seat knowledge, work and restore");
         }
 
         private static int LaneStationTicks(int width,int groveTicks) =>
@@ -601,13 +722,13 @@ namespace Crossing
                 "The report did not retain the first lane station's remaining work.");
 
             // One count, three signed mm fields, one remaining-work field.
-            // Define the legacy layout independently of both codec directions.
-            var expected=new byte[18];
-            BinaryPrimitives.WriteUInt16LittleEndian(expected,1);
-            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(2),station.X);
-            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(6),station.Y);
-            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(10),station.Width);
-            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(14),remaining);
+            // Define the layout independently of both codec directions.
+            var expected=new byte[20];
+            BinaryPrimitives.WriteInt32LittleEndian(expected,1);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(4),station.X);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(8),station.Y);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(12),station.Width);
+            BinaryPrimitives.WriteInt32LittleEndian(expected.AsSpan(16),remaining);
             using var bytes=new MemoryStream();
             using var writer=new BinaryWriter(bytes);
             using var reader=new BinaryReader(bytes);
@@ -744,6 +865,7 @@ namespace Crossing
                 {
                     LaneProfiles(v.Layout,v.Config);
                     LaneWireLimits(v.Layout);
+                    Scenario.Isolated(()=>LaneWithHiddenHistory(survey,id));
                     LaneOrderGeometry(v.Layout,id,width);
                     LaneEscort(v,hand,x,y,y2);
                     Scenario.Isolated(()=>ScaledLane(survey,id));

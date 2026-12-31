@@ -63,7 +63,7 @@ namespace Crossing
             throw new InvalidOperationException("Accepted "+why);
         }
 
-        // DL44 has no Full packet. Check its actual private directory against
+        // DL45 has no Full packet. Check its actual private directory against
         // the fixture declarations independently of both serializer and reader.
         internal static void AudienceProjection()
         {
@@ -128,10 +128,10 @@ namespace Crossing
             RejectRecording(()=>DuelWire.WriteView(writer,full),"Full encoded as a player packet");
             Require(packet.Length==0,"Privileged prefix escaped on refusal");
             var bytes=SeatPacket(seat,out var decoded,preparedSurvey:seat.Layout.Survey);
-            // DL44: Playing, tick, viewer, winner, stock, plan, map, count,
+            // DL45: Playing, tick, viewer, winner, stock, plan, map, count,
             // aim revision, 64 ASCII digest bytes and projectile speed precede the directory.
             using var header=new BinaryReader(new MemoryStream(bytes,false));
-            Require(DuelWire.Version==0x34344C44 && header.ReadByte()==2 && header.ReadInt32()==1 &&
+            Require(DuelWire.Version==0x35344C44 && header.ReadByte()==2 && header.ReadInt32()==1 &&
                 header.ReadInt32()==0 && header.ReadInt32()==-1 && header.ReadInt32()==seat.Stock &&
                 header.ReadInt32()==1 && header.ReadByte()==0xD2 && header.ReadInt32()==seat.Units.Length &&
                 header.ReadInt32()==3 && header.ReadBytes(64).Length==64 && header.ReadInt32()==seat.GuardSpeedMmPerSecond &&
@@ -140,7 +140,7 @@ namespace Crossing
                 header.ReadInt32()==3 && header.ReadBytes(12).SequenceEqual(new byte[]{0,0,0,0,1,0,1,0,0,1,0,0}) &&
                 !decoded.IsAllSeatsObserver && decoded.Seat==0 && decoded.SightMask==3 && decoded.ControlMask==3 &&
                 decoded.ReportedContact(unseen.Id)==null && decoded.ReportedContact(friend.Id)?.HasOwnerFacts==false,
-                "DL44 private directory, grants or decoded contacts changed");
+                "DL45 private directory, grants or decoded contacts changed");
             CheckParticipant(decoded);
             int before=record.InputCount;
             Require(game.Apply(1,new Directive(Maneuver.Concede)) && !game.Controls(0,1) &&
@@ -238,7 +238,7 @@ namespace Crossing
     }
 }
 
-// RST v10 and DL44 both encode a participant's commitment as an Int32.
+// RST v10 and DL45 both encode a participant's commitment as an Int32.
 // Exercise each direction independently. Never corrupt an attached recorder.
 namespace Crossing
 {
@@ -292,7 +292,7 @@ namespace Crossing
             int first=game.CommitmentOffset(state);
             var view=game.View(last);
             var bytes=SeatPacket(view,out var decoded,preparedSurvey:view.Layout.Survey);
-            Require(Duel.StateFormat==10 && DuelWire.Version==0x34344C44 && bytes[0]==2 &&
+            Require(Duel.StateFormat==10 && DuelWire.Version==0x35344C44 && bytes[0]==2 &&
                 state.AsSpan(first,12).SequenceEqual(new byte[]{1,0,0,0,1,0,0,0,0,0,0,0}) &&
                 BitConverter.ToInt32(bytes,wire)==0 && decoded.Plan==0 && !isolated.AllActiveSeatsReady,
                 "Pending commitment bytes or meaning changed");

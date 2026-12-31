@@ -171,13 +171,16 @@ namespace Crossing
             // and full queue, sighting and receipt reserves at the same time.
             const int receipt=sizeof(long)+7*sizeof(int)+2*sizeof(byte), mark=2*sizeof(long)+sizeof(int);
             int backlog=BattleEvent.NetworkLimit;
-            // The two cut lists share one budget. Pending rows carry one
-            // more int than completed cuts. The quiet packet owns all counts.
-            long woodland=(long)RidgeMap.CutCapacity*4*sizeof(int)+ForestCue.Sectors*(sizeof(int)+sizeof(byte));
-            long reserved=woodland+(long)RidgeCapacity.Wire.Contacts*(DirectiveCodec.QueueLimit*DirectiveCodec.Size+mark)
-                +(long)DuelOrders.OutcomeLimit*receipt;
-            Require(TransitReportHeader+quiet.Length+(long)backlog*(row+bore)+reserved<=DuelTransport.MaxReport,
-                "Projectile launch pressure exhausted the report reserve");
+            // Stress the actual packet envelope with more pending stations
+            // than the previous 16-bit count allowed. The quiet packet owns the headers.
+            long woodland=(ushort.MaxValue+1L)*4*sizeof(int)+ForestCue.Sectors*(sizeof(int)+sizeof(byte));
+            // Every contact can have a sighting. Only mobile actors own
+            // an itinerary. The wire rejects a queued order on a building.
+            long reserved=woodland+(long)RidgeCapacity.Walkers*DirectiveCodec.QueueLimit*DirectiveCodec.Size
+                +(long)RidgeCapacity.Wire.Contacts*mark+(long)DuelOrders.OutcomeLimit*receipt;
+            long required=TransitReportHeader+quiet.Length+(long)backlog*(row+bore)+reserved;
+            Require(required<=DuelTransport.MaxReport,
+                $"Projectile launch pressure needs {required} bytes, envelope {DuelTransport.MaxReport}");
             var excess=(byte[])quiet.Clone();
             BinaryPrimitives.WriteInt32LittleEndian(excess.AsSpan(quiet.Length-sizeof(int)),checked(backlog+1));
             BinaryPrimitives.WriteInt64LittleEndian(excess.AsSpan(quiet.Length-sizeof(int)-2*sizeof(long)),backlog+1L);

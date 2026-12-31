@@ -15,14 +15,14 @@ namespace Crossing
         public static void Write(BinaryWriter writer, DuelView report) => DuelWire.WriteView(writer, report);
     }
 #endif
-    // DL44 uses bounded Int32 wreck rows and a UInt16 pending order count.
+    // DL45 uses signed Int32 crossing slots and byte-checked Int32 clearing row counts.
     // Seat-private work and the home directory remain separately authorized.
     // Reject older peers at the hello, before they occupy a seat.
     // Private, unencrypted protocol for loopback and trusted LANs only.
     // No general-purpose object deserialization, client-supplied sizes or seat IDs.
     internal static class DuelWire
     {
-        public const uint Version = 0x34344C44;
+        public const uint Version = 0x35344C44;
         public const int HelloBytes = 37, OrderBytes = DirectiveCodec.Size;
         // Reject stale or mixed layouts before reading variable-length fields.
         private const byte RidgeTag = 0xD0 | (byte)Arena.Ridge;
@@ -921,8 +921,8 @@ namespace Crossing
             if(marks!=null) v.SetRememberedBuildings(marks.ToArray());
         }
 
-        // Owner operations reserve zero for no order. One byte addresses
-        // the actual surveyed slots plus that sentinel. Never wrap an ID.
+        // A signed survey slot, or -1 when no crossing is ordered.
+        // The physical survey owns the available slots on both peers.
         private static int CheckSpanId(int slots,int id)
         {
             if((uint)slots>RidgeMap.MaxPassages || id < -1 || id>=slots)
@@ -931,10 +931,10 @@ namespace Crossing
         }
 
         internal static void WriteSpanId(BinaryWriter w,int slots,int id) =>
-            w.Write(checked((byte)(CheckSpanId(slots,id)+1)));
+            w.Write(CheckSpanId(slots,id));
 
         internal static int ReadSpanId(BinaryReader r,int slots) =>
-            CheckSpanId(slots,r.ReadByte()-1);
+            CheckSpanId(slots,r.ReadInt32());
 
         internal static void WriteActorOperations(BinaryWriter w,DuelView v,Contact u)
         {
@@ -997,28 +997,33 @@ namespace Crossing
             view.SetForestCues(cues);
         }
 
-        // One little-endian ushort per list, followed by signed mm
-        // triples and, for work in progress, the authorized ticks left.
-        // Checkpoints keep their own collection accounting in MatchStream.
-        internal static void WriteCutRows(BinaryWriter writer,RidgeMap map,RidgeMap.Cut[] records,bool pending,int used)
+        // The report envelope budgets bytes. Cutting work itself has no
+        // station allowance shared with serialization or other seats.
+        private static long CutPayload(int count,bool pending,long usedBytes)
         {
-            if((uint)used>RidgeMap.CutCapacity || records.Length>RidgeMap.CutCapacity-used)
-                throw new InvalidDataException("Too many clearing records.");
-            writer.Write(checked((ushort)records.Length));
+            long bytes=checked((long)count*RidgeMap.CutRowBytes(pending));
+            if(count<0 || usedBytes<0 || bytes>DuelTransport.MaxReport-2*sizeof(int)-usedBytes)
+                throw new InvalidDataException("Clearing records exceed the report byte budget.");
+            return bytes;
+        }
+
+        internal static void WriteCutRows(BinaryWriter writer,RidgeMap map,RidgeMap.Cut[] records,bool pending,long usedBytes)
+        {
+            CutPayload(records.Length,pending,usedBytes);
+            writer.Write(records.Length);
             if(records.Length>0)
                 RidgeMap.TransferCuts(new MatchStream(writer),map,records,pending,wireCount:records.Length);
         }
 
-        internal static RidgeMap.Cut[] ReadCutRows(BinaryReader reader,RidgeMap map,bool pending,int used)
+        internal static RidgeMap.Cut[] ReadCutRows(BinaryReader reader,RidgeMap map,bool pending,long usedBytes)
         {
-            int count=reader.ReadUInt16();
-            if((uint)used>RidgeMap.CutCapacity || count>RidgeMap.CutCapacity-used)
-                throw new InvalidDataException("Too many clearing records.");
+            int count=reader.ReadInt32();
+            long bytes=CutPayload(count,pending,usedBytes);
             if(count==0) return Array.Empty<RidgeMap.Cut>();
             var input=reader.BaseStream;
-            if(input.CanSeek && input.Length-input.Position<count*(pending?4:3)*sizeof(int))
+            if(input.CanSeek && input.Length-input.Position<bytes)
                 throw new InvalidDataException("Truncated clearing records.");
-            return RidgeMap.TransferCuts(new MatchStream(reader),map,null,pending,wireCount:count);
+            return RidgeMap.TransferCuts(new MatchStream(reader),map,null,pending,wireCount:count,streamRows:!input.CanSeek);
         }
 
         // The same eligibility applies before either field is narrowed
@@ -1084,7 +1089,7 @@ namespace Crossing
             }
             var cuts=v.Layout.Cuts.Cuts;
             WriteCutRows(w,v.Layout,cuts,false,0);
-            WriteCutRows(w,v.Layout,v.LaneWork,true,cuts.Length);
+            WriteCutRows(w,v.Layout,v.LaneWork,true,(long)cuts.Length*RidgeMap.CutRowBytes(false));
             w.Write(v.PowerSupply); w.Write(v.PowerDemand); w.Write(v.PowerUsed);
             w.Write(v.ComputeSupply); w.Write(v.ComputeDemand); w.Write(v.ComputeUsed);
             w.Write((byte)v.GridPriority); w.Write(v.Salvaged);
@@ -1232,7 +1237,7 @@ namespace Crossing
             }
             var known=ReadCutRows(r,v.Layout,false,0);
             v.Layout=v.Layout.WithCuts(RidgeMap.ReadCuts(known)).WithClearings(cleared);
-            v.LaneWork=ReadCutRows(r,v.Layout,true,known.Length);
+            v.LaneWork=ReadCutRows(r,v.Layout,true,(long)known.Length*RidgeMap.CutRowBytes(false));
             v.PowerSupply=Amount(r); v.PowerDemand=Amount(r); v.PowerUsed=Amount(r);
             v.ComputeSupply=Amount(r); v.ComputeDemand=Amount(r); v.ComputeUsed=Amount(r);
             v.GridPriority=r.ReadByte(); v.Salvaged=Amount(r);
