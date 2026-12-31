@@ -1406,26 +1406,46 @@ namespace Crossing
                 }
             }
 
-            private int ScoutTerrain(RidgeMap map,Contact? scout,HashSet<int>? claimed,HashSet<int>? unavailable)
+            private int ScoutTerrain(DuelView view,Contact? scout,HashSet<int>? claimed,HashSet<int>? unavailable,
+                bool shareProspects)
             {
                 int best=-1, oldest=int.MaxValue;
                 long nearest=long.MaxValue;
+                var sensor=scout==null ? null : RidgeAdvance.Observe(view,scout);
                 for (int i=0;i<search.Count;++i)
                 {
                     var area=search[i];
                     if (claimed?.Contains(i)==true || unavailable?.Contains(i)==true ||
                         area.RetryAfter>=observedTick && area.RetryAfter>0) continue;
-                    // Keep combat objectives and general reconnaissance.
-                    // Finish a discovered deposit before the wider search.
                     var p=area.Point;
-                    int priority=scout==null && area.BuildingId!=0 ? -2 :
-                        area.Last==0 && districts.Contains(p) ? -1 : area.Last;
-                    if(area.Last==0 && area.BuildingId==0 && prospector!=0 && scout?.Id==prospector)
-                    {
-                        if(inspections.Contains(p)) priority=-3;
-                        else if(area.Prospect) priority=-2;
-                    }
+                    bool district=districts.Contains(p);
                     long distance=scout==null ? i : Distance(scout,p.X,p.Y);
+                    int priority=area.Last;
+                    if(scout==null)
+                    {
+                        if(area.BuildingId!=0) priority=-2;
+                        else if(area.Last==0 && district) priority=-1;
+                    }
+                    else if(area.BuildingId!=0)
+                    {
+                        // A report from another observer does not finish the
+                        // scout's approach. Keep a nearby, independent view
+                        // worthwhile until this scout can see the position.
+                        if(area.Last<=observedTick || sensor!=null &&
+                            distance<=Squared(2*sensor.Range.Limit) &&
+                            !new RidgeVision.Source(scout.Id,scout.X,scout.Y,sensor).Covers(view,p.X,p.Y))
+                            priority=-2;
+                    }
+                    else if(area.Last==0)
+                    {
+                        bool inspection=inspections.Contains(p);
+                        if(district) priority=-3;
+                        // A newly discovered stock check may be useful, but
+                        // it should not pull a scout away from a nearer contact.
+                        else if(scout.Id==prospector && inspection) priority=-2;
+                        else if(scout.Id==prospector && area.Prospect) priority=-1;
+                        else if(!shareProspects && prospector!=0 && (inspection || area.Prospect)) continue;
+                    }
                     if (priority>oldest || priority==oldest && distance>=nearest) continue;
                     best=i; nearest=distance; oldest=priority;
                 }

@@ -691,7 +691,6 @@ namespace Crossing
             internal struct Choice
             {
                 internal int Goal,Slot;
-                internal bool Reset;
             }
 
             internal struct Lookout
@@ -2553,13 +2552,15 @@ namespace Crossing
                 try
                 {
                     var claims=batch?.Claims ?? (scouts.Length>1 ? new HashSet<int>() : null);
+                    var committed=free && !anchoring.HasValue ? ScoutCommitments(view,scouts) : null;
+                    if(committed!=null) claims?.UnionWith(committed.Values);
                     var choices=batch==null ? default : batch.Choices.Span;
                     var sites=batch==null ? default : batch.Sites.Span;
                     if(batch!=null)
                     {
                         for(int i=0;i<scouts.Length;i++)
                         {
-                            var step=ScoutChoice(view,scouts[i],claims,sites,out var order,anchoring);
+                            var step=ScoutChoice(view,scouts[i],claims,sites,out var order,anchoring,committed);
                             if(step.Slot>=0)
                             {
                                 step.Slot=batch.Orders.Count;
@@ -2568,6 +2569,7 @@ namespace Crossing
                             choices[i]=step;
                         }
                         claims!.Clear();
+                        if(committed!=null) claims.UnionWith(committed.Values);
                         if(batch.Orders.Count>1)
                         {
                             prepared=writer.Prepare(view.Seat,batch.Orders.Rows);
@@ -2592,7 +2594,7 @@ namespace Crossing
                         Directive order;
                         if(changed)
                         {
-                            step=ScoutChoice(view,scout,claims,sites,out order,anchoring);
+                            step=ScoutChoice(view,scout,claims,sites,out order,anchoring,committed);
 #if CROSSING_CHECKS
                             if(batch!=null) batch.Revisions++;
 #endif
@@ -2600,7 +2602,6 @@ namespace Crossing
                         else
                         {
                             step=choices[i];
-                            if(step.Reset) claims!.Clear();
                             if(step.Goal>=0) claims!.Add(step.Goal);
                             order=step.Slot<0 ? default : orders[step.Slot];
                         }
@@ -2629,6 +2630,54 @@ namespace Crossing
                     try { if(prepared.HasValue) writer.Finish(complete ? prepared.Value : -1,batch!.Orders.Rows); }
                     finally { batch?.End(); }
                 }
+            }
+
+            // The accepted destination is the lookout. Recover its claim
+            // from the same seat report on every plan, including after restore.
+            private Dictionary<int,int>? ScoutCommitments(DuelView view,Contact[] scouts)
+            {
+                int pitch=RidgeAdvance.Sight(view,Hull.Scout);
+                if(pitch<=0) return null;
+                HashSet<(int X,int Y)>? targets=null;
+                HashSet<(int X,int Y)>? nearby=null;
+                Contact? example=null;
+                foreach(var scout in scouts)
+                {
+                    if(scout.State!=Work.Move || scout.RouteHeld || (scout.X,scout.Y)==(scout.TargetX,scout.TargetY)) continue;
+                    example??=scout;
+                    (targets??=new()).Add((scout.TargetX,scout.TargetY));
+                    nearby??=new();
+                    for(int j=-1;j<=1;j++)
+                    for(int i=-1;i<=1;i++)
+                        nearby.Add((scout.TargetX/pitch+i,scout.TargetY/pitch+j));
+                }
+                if(example==null) return null;
+
+                var matches=new Dictionary<(int X,int Y),int>();
+                for(int i=0;i<search.Count;i++)
+                {
+                    var goal=search[i];
+                    var p=goal.Point;
+                    if(goal.BuildingId==0 || !nearby!.Contains((p.X/pitch,p.Y/pitch))) continue;
+                    for(int side=-1;side<=1;side+=2)
+                    {
+                        var q=Lookout(view,example,i,0,out bool blocked,side:side);
+                        if(blocked || !targets!.Contains(q)) continue;
+                        if(matches.TryGetValue(q,out int previous))
+                        {
+                            var prior=search[previous].Point;
+                            if(RidgeSpan(q.X,q.Y,prior.X,prior.Y)<=RidgeSpan(q.X,q.Y,p.X,p.Y)) continue;
+                        }
+                        matches[q]=i;
+                    }
+                }
+                if(matches.Count==0) return null;
+                var committed=new Dictionary<int,int>();
+                foreach(var scout in scouts)
+                    if(scout.State==Work.Move && !scout.RouteHeld &&
+                        matches.TryGetValue((scout.TargetX,scout.TargetY),out int goal))
+                        committed.Add(scout.Id,goal);
+                return committed;
             }
 
             // Prefer a clear local leg towards distant objectives. If the
@@ -2697,8 +2746,7 @@ namespace Crossing
                 if(crossing && !anchoring.HasValue && unit.Kind==Hull.Patrol &&
                     unit.State==Work.Move && (sx!=unit.TargetX || sy!=unit.TargetY) &&
                     Math.Sqrt(remaining)-Math.Sqrt(best)<pitch/2.0) return true;
-                // Keep the lookout as a possible detour. ScoutChoice can
-                // still use another direct leg from the same report. Only
+                // Keep the lookout when a local leg barely advances. Only
                 // the selected order needs a full route around the ridge.
                 if(!approach && !anchoring.HasValue && unit.Kind==Hull.Scout &&
                     (!direct || Math.Sqrt(remaining)-Math.Sqrt(best)<pitch/2.0))
@@ -2738,10 +2786,13 @@ namespace Crossing
             }
 
             private ScoutBatch.Choice ScoutChoice(DuelView view,Contact scout,HashSet<int>? claimed,
-                Span<ScoutBatch.Lookout> sites,out Directive order,RidgeSite? anchoring=null)
+                Span<ScoutBatch.Lookout> sites,out Directive order,RidgeSite? anchoring=null,
+                Dictionary<int,int>? committed=null)
             {
                 order=default;
                 var map=view.Layout;
+                if(committed?.TryGetValue(scout.Id,out int current)==true)
+                    return new ScoutBatch.Choice { Goal=current,Slot=-1 };
                 // Finish an accepted local survey step instead of reversing
                 // halfway when distant prospects change rank. WatchCrossing
                 // still handles urgent observations before orders settle.
@@ -2751,24 +2802,18 @@ namespace Crossing
                     RidgeConvoy.Clear(map,scout.Kind,scout.X,scout.Y,scout.TargetX,scout.TargetY))
                     return new ScoutBatch.Choice { Goal=-1,Slot=-1 };
                 HashSet<int>? unavailable=null;
-                (int Goal,int X,int Y)? detour=null;
-                bool reset=false;
+                bool share=false;
                 while(true)
                 {
-                    int next=Destination(view,scout,claimed,unavailable);
-                    if(next<0 && detour is { } pending)
+                    int next=Destination(view,scout,share ? null : claimed,unavailable,share);
+                    if(next<0 && !share && (claimed is { Count:>0 } || prospector!=0 && prospector!=scout.Id))
                     {
-                        claimed?.Add(pending.Goal);
-                        order=new Directive(Maneuver.March,scout.Id,pending.X,pending.Y);
-                        return new ScoutBatch.Choice { Goal=pending.Goal,Reset=reset,Slot=0 };
+                        // Scouts can share when they have no independent task.
+                        // Keep existing claims and the designated supply scout.
+                        share=true;
+                        continue;
                     }
-                    if(next<0 && !reset)
-                    {
-                        reset=true;
-                        claimed?.Clear();
-                        next=Destination(view,scout,null,unavailable);
-                    }
-                    var choice=new ScoutBatch.Choice { Goal=next,Reset=reset,Slot=-1 };
+                    var choice=new ScoutBatch.Choice { Goal=next,Slot=-1 };
                     if(next<0) return choice;
 
                     // Only the lookout is common to all scouts in this report.
@@ -2783,20 +2828,17 @@ namespace Crossing
                         if(!sites.IsEmpty) sites[next]=site;
                     }
                     int x=site.X,y=site.Y;
-                    if(site.Blocked || view.Layout.FreePlacement && !SurveyLeg(view,scout,ref x,ref y,anchoring))
+                    bool tactical=map.FreePlacement && !anchoring.HasValue && search[next].BuildingId!=0;
+                    if(site.Blocked || (tactical ? !RidgeConvoy.Fits(map,scout.Kind,x,y) ||
+                        map.ConvoyWalls(scout.Kind).Portals?.Disconnected(map,scout.X,scout.Y,x,y)==true :
+                        map.FreePlacement && !SurveyLeg(view,scout,ref x,ref y,anchoring)))
                     {
                         (unavailable??=new HashSet<int>()).Add(next);
                         continue;
                     }
-                    // Retain one real indirect objective in priority order.
-                    // Its authoritative refusal still uses the normal retry.
-                    if(map.FreePlacement && !anchoring.HasValue && Reposition(view,scout,x,y) &&
-                        !RidgeConvoy.Clear(map,scout.Kind,scout.X,scout.Y,x,y))
-                    {
-                        detour??=(next,x,y);
-                        (unavailable??=new HashSet<int>()).Add(next);
-                        continue;
-                    }
+                    // A short route towards a lower-ranked objective can undo
+                    // the last leg entirely. Keep the chosen observation and
+                    // let normal movement resolve its actual detour or refuse.
                     claimed?.Add(next);
                     if(!Reposition(view,scout,x,y)) return choice;
                     order=new Directive(Maneuver.March,scout.Id,x,y);
@@ -2826,9 +2868,9 @@ namespace Crossing
             // among unknowns. Combatants investigate observed sites or follow
             // the same sweep if the scout was lost. No opposing start key.
             internal int Destination(DuelView view, Contact? scout,HashSet<int>? claimed=null,
-                HashSet<int>? unavailable=null)
+                HashSet<int>? unavailable=null,bool shareProspects=true)
             {
-                if (view.Layout.FreePlacement) return ScoutTerrain(view.Layout,scout,claimed,unavailable);
+                if (view.Layout.FreePlacement) return ScoutTerrain(view,scout,claimed,unavailable,shareProspects);
                 int best = -1;
                 long shortest = long.MaxValue;
                 int oldest = int.MaxValue;
@@ -2866,20 +2908,20 @@ namespace Crossing
                 search[objective].RetryAfter=view.Tick+view.Config.ThinkTicks;
 
             private (int X, int Y) Lookout(DuelView view, Contact unit, int objective, int index,
-                out bool blocked,RidgeSite? reported=null,PatrolStops? stops=null)
+                out bool blocked,RidgeSite? reported=null,PatrolStops? stops=null,int side=0)
             {
                 blocked=false;
                 // Public sightlines only. Look from outside a footprint,
                 // spread arrivals and use the opposite approach when obstructed.
                 if (objective<0) return (unit.X,unit.Y);
                 var p = view.Layout.FreePlacement ? search[objective].Point : view.Layout.Pad(objective);
-                int dir = unit.X<p.X ? -1 : 1;
+                int dir = side!=0 ? side : unit.X<p.X ? -1 : 1;
                 int sight = RidgeAdvance.Sight(view,unit.Kind);
                 int distance = unit.Kind == Hull.Scout ? sight * 4 / 5 : Math.Min(sight - 1000, 5200 + 2150 * (index / 7));
                 bool inspect=unit.Kind==Hull.Patrol && reported.HasValue;
                 // A view-range lookout can never measure an unsurveyed
                 // deposit. Only close in once its exact position is known.
-                if(unit.Kind==Hull.Scout && view.Layout.FreePlacement)
+                if(unit.Kind==Hull.Scout && view.Layout.FreePlacement && search[objective].BuildingId==0)
                 {
                     if(search[objective].Prospect && RidgeConvoy.Fits(view.Layout,unit.Kind,p.X,p.Y))
                         return p;

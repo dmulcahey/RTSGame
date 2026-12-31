@@ -41,22 +41,24 @@ namespace Crossing
                 planner.search.Add(new Observation(yard.X,yard.Y));
                 int x=yard.X,y=yard.Y;
                 if(planner.Destination(v,scout)!=0 || SurveyLeg(v,scout,ref x,ref y)) return false;
-                // Staged lookout positions isolate denied and legal legs.
-                // The inaccessible first goal must not be claimed, retained,
-                // or retried when the formation resets its claims.
+                // The blocked goal must not displace existing claims when a
+                // scout falls back to sharing a legal lookout.
                 planner.search.Add(new Observation(door.X,door.Y){Last=1});
+                var home=v.Layout.Pad(v.HomePad);
+                planner.search.Add(new Observation(home.X,home.Y){Last=2});
                 var sites=new ScoutBatch.Lookout[] {
-                    new() { Known=true,X=yard.X,Y=yard.Y }, new() { Known=true,X=door.X,Y=door.Y } };
-                var claims=new System.Collections.Generic.HashSet<int> { 1 };
+                    new() { Known=true,X=yard.X,Y=yard.Y }, new() { Known=true,X=door.X,Y=door.Y },
+                    new() { Known=true,X=home.X,Y=home.Y } };
+                var claims=new System.Collections.Generic.HashSet<int> { 1,2 };
                 var bid=planner.ScoutChoice(v,scout,claims,sites,out _);
-                if(bid.Goal!=1 || !bid.Reset || claims.Count!=1 || !claims.Contains(1) ||
+                if(bid.Goal!=1 || !claims.SetEquals(new[]{1,2}) ||
                     planner.Destination(v,scout)!=0) return false;
                 var clear=new DuelView { Seat=v.Seat,Tick=v.Tick,NetworkActive=v.NetworkActive,
                     Fit=v.Fit,Config=v.Config,Layout=open }
                     .WithRoster(RidgeRoster.Pair(v.Participants[0].Faction,v.Participants[1].Faction,false));
                 if(planner.ScoutChoice(clear,scout,null,sites,out _).Goal!=0 ||
                     !SurveyLeg(clear,scout,ref x,ref y)) return false;
-                planner.search.RemoveAt(1);
+                planner.search.RemoveRange(1,2);
                 planner.Retry(clear,0);
                 planner.observedTick=v.Tick+v.Config.ThinkTicks;
                 if(planner.Destination(clear,scout)!=-1) return false;
