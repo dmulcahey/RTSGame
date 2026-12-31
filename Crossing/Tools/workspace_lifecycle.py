@@ -156,10 +156,17 @@ def _pin(root, item, mode, *, downgrade=False):
         raise
 
 
+@contextmanager
 def _gate(root, *, create=True):
     if not create:
         require((root/'gate').is_file(), 'Missing workspace gate')
-    return _lock(root/'gate', fcntl.LOCK_EX, create=create)
+    with _lock(root/'gate', fcntl.LOCK_EX, create=create) as gate:
+        try:
+            yield gate
+        finally:
+            # A sibling's crash guard may have forked with this description.
+            # Release the registry edit explicitly. Lifetime pins stay inherited.
+            fcntl.flock(gate, fcntl.LOCK_UN)
 
 
 def _key(dest):

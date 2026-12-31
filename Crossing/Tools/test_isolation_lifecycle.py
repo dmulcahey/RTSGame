@@ -646,9 +646,24 @@ esac
         code = ('import sys; data=sys.stdin.buffer.read(); sys.stdout.buffer.write(data); '
                 'sys.stderr.write(str(len(data)))')
         data = b'\x00history\n' * 8192
-        with isolation.slot('managed', project=self.project):
+        watch = isolation._watch
+        gates = [self.root / 'gate', isolation._directory() / 'gate']
+
+        def launch_with_busy_gates(process):
+            # Reproduce a sibling registering a workspace and editing the queue
+            # across the fork. Only the lifetime pins should outlive these edits.
+            with lifecycle._gate(self.root), isolation._gate(fcntl.LOCK_EX):
+                for path in gates:
+                    with path.open('r+') as stream, self.assertRaises(BlockingIOError):
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                return watch(process)
+
+        with isolation.slot('managed', project=self.project), patch.object(isolation, '_watch', launch_with_busy_gates):
             with isolation.process([sys.executable, '-IB', '-c', code], stdin=subprocess.PIPE,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE) as child:
+                for path in gates:
+                    with self.subTest(path=path), path.open('r+') as stream:
+                        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 out, err = child.communicate(data, timeout=3)
                 self.assertEqual((child.returncode, out, err), (0, data, str(len(data)).encode()))
             self.hooks.release.assert_not_called()

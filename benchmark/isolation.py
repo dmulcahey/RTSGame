@@ -130,7 +130,12 @@ def _gate(mode):
             fcntl.flock(gate, mode)
         except BlockingIOError as exc:
             raise BlockingIOError(exc.errno, 'Scheduler queue gate busy') from exc
-        yield root
+        try:
+            yield root
+        finally:
+            # A guard forked by another thread can retain this file description
+            # long after the queue edit. Release only the edit lock here.
+            fcntl.flock(gate, fcntl.LOCK_UN)
 
 
 def _queue_snapshot():
